@@ -1,7 +1,16 @@
 // `gen_state.vl` — the state the code generator owns, all of it in the module being built (`Module`): the
 // writer (`Writer`) with the function it is in (`FnCtx`), and the reps, heap types, helpers and shared
 // globals the module holds so far.
+import { First } from "./first_value"
 import { IrFn } from "./ir"
+import {
+  HeapType,
+  heapArray,
+  heapList,
+  heapNum,
+  heapRecord,
+  heapRef,
+} from "./heap_types"
 import { Reps, repsNew } from "./rep_table"
 
 // A file is a rope of chunks, never one array, since the collector caps one object at 64 MiB: only a
@@ -100,12 +109,9 @@ export type Module = {
   // Why the module can't be built whatever its functions hold, or "".
   why: string,
   reps: Reps,
-  // What each heap type is, in order of its index: a `TSK_*` family and the row within it (0 when
-  // the family has one). `heaps` holds the index of each shared type (`heapAt`), -1 until one asks for it.
-  allocKind: i32[],
-  allocSlot: i32[],
+  // The index of each shared heap type (`heapAt`), -1 until one asks for it; and of all heap types
+  // (`Reps.types`), the name of each own one, "" for a shared one, and each name's index.
   heaps: i32[],
-  // The own heap types' names, by row, and each name's index.
   typeNames: string[],
   typeAt: Map<string, i32>,
   // The helpers numbered after the module's functions, in the order a site first called them: a map store
@@ -142,8 +148,6 @@ export function moduleNew(unit: UnitModule): Module {
     unit,
     why: "",
     reps: repsNew(),
-    allocKind: [],
-    allocSlot: [],
     heaps,
     typeNames: [],
     typeAt: Map(),
@@ -173,11 +177,19 @@ export type FlatRow = { frBack: i32, frRec: i32, frNum: i32, frLanes: i32 }
 export type FlatOp = "get" | "set" | "default" | "copy" | "fixed"
 // Function `fhFn`, which does `fhOp` on row `fhRow`. `fhArg`: how many records a literal takes.
 export type FlatHelp = { fhOp: FlatOp, fhRow: i32, fhArg: i32, fhFn: i32 }
-// A global that code asked for: its `SYNTH_*` kind, what it is over, and a constant's initializer.
-export type Synth = { syKind: i32, syArg: i32, syInit: u8[] }
+// A global that code asked for: its `SYNTH_*` kind, what it is over, and what a constant or a field holds first.
+export type Synth = { syKind: i32, syArg: i32, syFirst: First | null }
 // A function whose calls may become copies of it: the node ending it, and for one with such a node
-// what it reads, each once.
-export type Leaf = { lfFn: IrFn, lfRoot: i32, lfReads: i32[] }
+// what it reads, each once. `lfHolds` is `irHoldsParams`' answer, `lfCost` its statements, and one that is not `lfSmall` is copied only
+// for the records it is passed.
+export type Leaf = {
+  lfFn: IrFn,
+  lfRoot: i32,
+  lfReads: i32[],
+  lfHolds: boolean[],
+  lfCost: i32,
+  lfSmall: boolean,
+}
 
 // The emitter's state for the one function body being laid out and lowered. Every frame builder
 // starts it with `fnCtxFresh`, so no cursor or flag outlives its function.
@@ -307,7 +319,7 @@ export function mapDeletes(gen: Module): boolean {
 export function isOpt(gen: Module): boolean { return gen.unit.umOptimized }
 
 // The kinds of the globals that code asks for (`Module.synths`): an empty backing or a constant
-// initializer (`syInit`), which a body reads instead of allocating, and what follows.
+// object (`syFirst`), which a body reads instead of allocating, and what follows.
 export const SYNTH_EMPTY_BACKING = 0
 export const SYNTH_CONST_REF = 2
 // A string append site outside any loop: the buffer it allocated last (`(mut (ref null $back))`)
@@ -316,7 +328,7 @@ export const SYNTH_SITE_BUF = 3
 export const SYNTH_SITE_EDGE = 4
 // The byte list template holes are rendered into (`synthFmtScratchIdx`).
 export const SYNTH_FMT_SCRATCH = 6
-// A field of a module variable held as its fields; its `syArg` is the number's valtype.
+// A field of a module variable held as its fields: a number, whose zero is `syFirst`.
 export const SYNTH_FIELD = 7
 // A unit's string literal; its `syArg` is its text's place in `synthNames`.
 export const SYNTH_STR = 9
@@ -328,9 +340,9 @@ export function synthAdd(
   gen: Module,
   kind: i32,
   arg: i32,
-  init: u8[] | null = null,
+  first: First | null = null,
 ): i32 {
-  gen.synths.push({ syKind: kind, syArg: arg, syInit: init ?? [] })
+  gen.synths.push({ syKind: kind, syArg: arg, syFirst: first })
   return gen.unit.umGlobals.length + gen.synths.length - 1
 }
 
@@ -412,14 +424,15 @@ export const LBK_V128_LIST = 14
 // The lazy-row code of the string-op frame's first slot; its slot j is code `STR_FRAME + j`.
 export const STR_FRAME = 1000
 
-// Makes the next heap type, row `slot` of family `kind`: its index. Every type of the module has one slot in
-// the single rec group, in the order they are made.
-export function mAllocType(gen: Module, kind: i32, slot: i32): i32 {
-  gen.allocKind.push(kind)
-  gen.allocSlot.push(slot)
-  return gen.allocKind.length - 1
+// Makes the next heap type, `t` or null where it is set later: its index. `name` is "" for a shared one. Every
+// type of the module has one slot in the single rec group, in the order they are made.
+export function mAllocType(gen: Module, name: string, t: HeapType | null): i32 {
+  gen.reps.types.push(t)
+  gen.typeNames.push(name)
+  return gen.reps.types.length - 1
 }
 
+// The shared heap types, each its place in `Module.heaps`.
 export const TSK_I32_ARRAY = 4
 export const TSK_STR_BACK = 5
 export const TSK_STR_HEADER = 6
@@ -427,12 +440,11 @@ export const TSK_I32_LIST = 7
 export const TSK_STRLIST_BACK = 10
 export const TSK_STRLIST_WRAP = 11
 export const TSK_I64_ARRAY = 17
-export const TSK_I64_LIST = 18
+const TSK_I64_LIST = 18
 export const TSK_U8_ARRAY = 21
 export const TSK_U8_LIST = 22
-export const TSK_HANDED = 36 // slot = a unit producer's own type (`repStoreType`)
 
-// The places of `Module.heaps`: a shared type's family, plus two for each packed row past the first.
+// Two for each packed row.
 const HEAPS = TSK_U8_LIST + 7
 
 // The index of shared type `at` (a place of `Module.heaps`). The first ask makes the `n` types from place
@@ -440,11 +452,38 @@ const HEAPS = TSK_U8_LIST + 7
 function heapAt(gen: Module, at: i32, from: i32, n: i32): i32 {
   if gen.heaps[at] < 0 {
     for t in from until from + n {
-      const row = if t < TSK_U8_ARRAY { 0 } else { (t - TSK_U8_ARRAY) ~/ 2 }
-      gen.heaps[t] = mAllocType(gen, t - row * 2, row)
+      gen.heaps[t] = mAllocType(gen, "", sharedType(gen, t))
     }
   }
   return gen.heaps[at]
+}
+
+// What shared type `at` is, over those made before it. A string is a view of its bytes, which its slices
+// share: only its hash, kept once worked out, changes.
+function sharedType(gen: Module, at: i32): HeapType {
+  if at == TSK_I32_ARRAY { return heapArray(heapNum("i32")) }
+  if at == TSK_STR_BACK { return heapArray(heapNum("i8")) }
+  if at == TSK_STR_HEADER {
+    return heapRecord(
+      [
+        heapRef(gen.heaps[TSK_STR_BACK], false, false),
+        heapNum("i32", false),
+        heapNum("i32", false),
+        heapNum("i32"),
+      ],
+    )
+  }
+  if at == TSK_I32_LIST { return heapList(gen.heaps[TSK_I32_ARRAY]) }
+  if at == TSK_STRLIST_BACK {
+    return heapArray(heapRef(gen.heaps[TSK_STR_HEADER], true))
+  }
+  if at == TSK_I64_ARRAY { return heapArray(heapNum("i64")) }
+  if at == TSK_STRLIST_WRAP || at == TSK_I64_LIST {
+    return heapList(gen.heaps[at - 1])
+  }
+  const row = (at - TSK_U8_ARRAY) ~/ 2
+  if at == TSK_U8_LIST + row * 2 { return heapList(gen.heaps[at - 1]) }
+  return heapArray(heapNum(if row < PK_U16 { "i8" } else { "i16" }))
 }
 
 // The raw `(array (mut i32))`, which is the backing of an `i32[]` and of a map's flags, index and hashes,

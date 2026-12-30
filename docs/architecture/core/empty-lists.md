@@ -9,6 +9,8 @@
 ## Interface
 
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
+- `compiler/core/opens.vl:typeNow` alone puts an open part beside null, and `besideNulls` does so before each walk.
+  `opens.vl:isNullSoFar` and `hasRest` say it to `lists.vl:elementAt`, `values.vl:meets` and `values.vl:remade`.
 - `compiler/core/opens.vl:partsOf` says where the open parts of a type are, and `withParts` puts others in their place.
 - `compiler/core/opens.vl:toldMembers` says which members of a union a use tells whole, and `opens.vl:pairedWith` which
   member of the other type tells one of several records.
@@ -55,8 +57,9 @@ two lists, `T` and `U | null`, the first take the whole of the other type, and `
 What a name took out of a new record or list that a place then makes again at another type is found anew. That happens
 before the next walk, since later uses in this one still read the type that is no more (`Opens.remakes`). An open part
 of a result that a caller asks for keeps its key from the first walk on (`opens.vl:adopted`): counted anew, it would
-take that of another part which has a type since. A value that takes the type which it just gave a place of no type is
-not made again (`values.vl:remade`): two lists that fill each other would be made at each other's part in turn.
+take that of another part which has a type since. A new value that goes as it
+is to a place with a part beside null is not made again while another walk is due (`values.vl:remade`): two lists that
+fill each other would be made at each other's part in turn.
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
@@ -183,6 +186,8 @@ that type and becomes what gave it.
 
 ## Gaps
 
+- A record made from a guarded read of a list that heard only null can have a field that may be null: `opens.vl:rise`
+  takes null out of what the part beside it hears at the top alone.
 - An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one
   that comes to its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused
   for `const r = succeed(1, [])`, as `r.ok` is a `boolean`. The step that removes it: the walk of a ruled-out arm

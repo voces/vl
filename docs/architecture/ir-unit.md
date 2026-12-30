@@ -25,7 +25,7 @@ module, and none is kept.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
    content names its own id, so the producer keeps one reservation per such type.
-3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
+3. `unitType` and `unitTypeSet` add a heap type (`compiler/heap_types.vl:HeapType`: its fields, what it extends, what can change), under a name of the same kind. `repStoreNote` says which heap type a rep is held
    on and, for a list, its backing array type; a string's is noted too, on `runtimeType("string")`. Every reader that goes from a rep to a heap asks this table.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes. A temp is read or dropped once, and the temps waiting to be read are read in
    the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit
@@ -45,7 +45,7 @@ module, and none is kept.
    ([`ir-verify`](ir-verify.md)) and the lowering last, and answers the code entry and the indexes in it, or
    why the unit is broken.
 6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
-   earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is
+   earlier offer of it. Where it answers true, the unit's body may be copied where it is
    called (`compiler/ir_inline.vl:irInlineCalls`). A unit that still calls anything is never copied, so
    units that call each other in a ring stay calls. The offer takes the `IrFn` and the needs, also of a
    unit whose code was kept, right after `unitKept` or `unitMake` has answered for it. It answers false
@@ -100,16 +100,21 @@ statements, such as one that fills a table, each is made where it is used.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
 dropped, or be assigned to a variable of which the same is true (`listLeak`). An empty list, one of over
-10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by the
-instructions that build it (`compiler/ir_unit_store.vl:constName`), with each type and text in them by name,
+10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by what
+the list holds (`compiler/ir_unit_store.vl:constName`), with its types by name,
 so the name means the same list in any module, and a text's global comes before the list's.
+
+**First values.** What a module holds before its code runs is data (`compiler/first_value.vl`). `ProgramStart` has what
+each of the producer's variables holds first and the functions that start the module, in order. A text, constant list,
+box or other global that code asks for is a `Variable` too, which `unitLinkRest` gives with its entry. The data names
+numbers by their bits, strings by their text and heap types by number. `compiler/first_wasm.vl:variableEntry` is the one writer of a global's entry from it.
 
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
 and of another as values, and answers its shape. What a map stores its keys and values as is read from
-the entries of the lists' array types (`elemStored`), never from the reps that read them, so maps over
+the lists' array types (`elemStored`), never from the reps that read them, so maps over
 the same lists are one shape in whatever order they are made. A map on `Sub[]`'s lists may be read at a
 type that `Sub` extends, and `rhsNotBare` refuses a write its lists can't hold. Where the values hold
-the map itself, `unitMapType` notes the map's heap type before their entries are set, and `unitMap`
+the map itself, `unitMapType` notes the map's heap type before those are set, and `unitMap`
 comes after. The operations name the shape:
 `RMapNew` (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
@@ -156,7 +161,7 @@ is a signed number (kind `heap`), so index 64 takes two bytes there and one else
 **Kept code.** `unitMake` runs `unitCode` and keeps the bytes without their indexes; each index is a
 hole with a kind and a name. `nameOf` names an index by asking for each thing there is by name until one
 has that index, so a name that a unit holds can always be asked for in a later module. A global that code asked for is
-named by its text, by what a constant list is built of, by its append's place and end, by the type of an empty block, or as the digits' scratch
+named by its text, by what a constant list or box holds, by its append's place and end, by the type of an empty block, or as the digits' scratch
 or one of a failing index's two. A map's heap type is named by its kind of key and its lists,
 and a map's helper by that type. A helper that compares or hashes is named by the content of the rep it works on,
 with heap types by name: reps of one content are stored alike, and one's helper serves the other. The module's
@@ -172,7 +177,7 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unParams`, `unRet` | its own signature |
 | `unStorage` | the rep of each type its code is written at; the one for no value needs no row |
 | `unGlobals` | the storage of each global it uses |
-| `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
+| `unTypes` | the heap types its code names that no listed storage is held on, such as a box's |
 | `unCallees` | each called function's parameter and result storage, whether it never returns, and whether it is calm (`ulCalm`): it changes nothing that another function can see |
 | `unMapDeletes` | whether the program deletes from a map, for a unit that walks one: a map's own operations have the answer in its heap type's entry |
 
@@ -203,7 +208,7 @@ notes changed after a key was made from them. The needs are held against storage
 type name: see the gap below.
 
 **Under `-O`.** `unitsPlan` takes every function of the module with its needs, once, before any `unitMake`
-and when each heap type has its entry. It decides which records cross calls as their fields
+and when each heap type is set. It decides which records cross calls as their fields
 ([`record-fields`](record-fields.md)) and rewrites the units; `unitSig` answers the signature a function
 then has, for its entry in the type and function sections. Then it decides which lists are flat
 ([`flat-lists`](flat-lists.md)); `unitLinkRest` gives their arrays the type that holds numbers. `unitMake` refuses a unit the plan has not
@@ -216,7 +221,7 @@ each module, or is fixed:
 | Setting | How kept code answers for it |
 |---|---|
 | what the producer says of the module (`UnitModule`) | said beside each field; a test refuses a field that says nothing |
-| what a unit asks for: reps, heap types, helpers, asked globals (`Module.helpRows`, `synths`, `allocKind`, `heaps`, the storage notes in `reps`) | names; a rep and its notes through the key's graphs |
+| what a unit asks for: reps, heap types, helpers, asked globals (`Module.helpRows`, `synths`, `typeNames`, `heaps`, the heap types and storage notes in `reps`) | names; a rep and its notes through the key's graphs |
 | the rest of the `Module` | fixed: `moduleNew` gives each its start value |
 | what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
 | the byte writers' state (`Writer`, in the `Module`) | `peepholes` is off only under `-O`, which keeps no code; `why`, the first refusal, is emptied after each unit and else ends the build (`unitLinkRest`); the rest is fixed: written before it is read in each unit, or put back after use |
@@ -236,10 +241,14 @@ answered for this module.
 ## Prevents by construction
 
 A function's code depending on a checker type, a syntax node, an earlier compile, or on which of the
-module's functions were kept from an earlier module.
+module's functions were kept from an earlier module; a global whose type, mutability and first value come from
+different writers.
 
 ## Interface
 
+- **Heap types:** set by `compiler/ir_unit.vl:unitTypeSet` for a producer's own and by `compiler/gen_state.vl:sharedType`
+  for the shared ones, read through `compiler/ir_rep_store.vl:repHeapType`, or all in turn by `compiler/ir_unit_store.vl:unitFacts`. `compiler/gen_types.vl:heapTypeEntry` alone
+  writes one's entry.
 - **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote` and
   `compiler/ir_unit_map.vl:unitMap`.
 - **Readers:** `compiler/ir_reps.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
@@ -251,6 +260,9 @@ module's functions were kept from an earlier module.
   key, and `notListed` holds them against the `IrFn`.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
+- **First values:** `compiler/core/unit.vl:variableOf` makes those of the producer's variables, and
+  `compiler/gen_open.vl:synthVariable` those of asked-for globals. `compiler/first_wasm.vl:variableEntry` and
+  `compiler/core/text_data.vl:textData` read them.
 - **State:** the offers (`Module.leaves`, `compiler/ir_inline.vl`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit. Its module's helpers and globals are given where first asked for.
 - **Facts on the operation**, which the producer gives:
@@ -283,16 +295,22 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 
 ## Status and gaps
 
+- Parts of a heap type are said twice: a list type's backing is noted in `Reps.backOf` and worked out by
+  `compiler/emit_bytes.vl:listBackOfWrap`, which could read the type's first part. The field numbers of lists, and of maps
+  (`compiler/ir_rep_store.vl:MF_KEYS`), match `compiler/heap_types.vl:heapList` and
+  `compiler/ir_unit_map.vl:mapType` by hand.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
 - No map holds an atom or `boolean | null`, as no list a unit uses does.
-- A write to a list isn't checked against the entry of its array type, as one to a map is: a producer
+- A write to a list isn't checked against its array type, as one to a map is: a producer
   that reads `Sub[]`'s lists at a wider type must not write through it.
 - One join takes at most 32 integers.
+- Two first values still follow wasm's layout: the digits' scratch is a record of its array, length and capacity, and
+  not a `FirstList`, and `FirstList` names its array's heap type.
 - The lowering writes zeros for a text over 10,000 bytes, and the producer fills it from a data segment as the
   program starts (`compiler/core/text_data.vl`).
 - `unitCode` refuses a function with a variable that is a list of atoms or `boolean | null`.
-- A record field is read and written at its full width: a producer's `struct` entry must not pack one.
+- A record field is read and written at its full width: a producer's record type must not pack one.
 - What a function's `IrFn` holds because of another declaration (a value known not to be null after a call,
   say) is not checked, save the callee's row: the digest must hold each such decision of the producer.
 - `unitCode` refuses a call that hands over or takes back captures.

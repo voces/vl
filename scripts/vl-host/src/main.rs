@@ -274,7 +274,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// The identity of a std tree, as 16 hex digits: FNV-1a 64 over
 /// `<name>\0<byte length>\0<source>\0` per module, in sorted name order. `stdHash` in
-/// scripts/gen-std.vl computes the same digest, and tests/vl/std_cmd.test.vl compares the two.
+/// tools/vl/std_tree.vl computes the same digest, and tests/vl/std_cmd.test.vl compares the two.
 fn std_hash<'a>(modules: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
     let h = modules.fold(FNV_BASIS, |h, (name, src)| {
         let h = fnv1a(h, format!("{name}\0{}\0", src.len()).as_bytes());
@@ -4845,11 +4845,7 @@ fn opt_pipe_options() -> Result<i32> {
         "fault" => 256 | 512,
         other => bail!("$VL_OPT_ROUNDTRIP={other} — expected `1` or `fault`"),
     };
-    let bits = [
-        (set("VL_OPT_ESCAPE_DUMP"), 65536),
-        (set("VL_OPT_NO_CHUNK"), 262144),
-    ];
-    Ok(bits.iter().filter(|(on, _)| *on).fold(roundtrip, |acc, (_, bit)| acc | bit))
+    Ok(roundtrip | if set("VL_OPT_NO_CHUNK") { 262144 } else { 0 })
 }
 
 /// The argv the seed is given for `args`, with what only the host knows ahead of the caller's own:
@@ -4900,7 +4896,7 @@ fn build_facts(run: bool, tests: bool) -> Result<Vec<String>> {
         String::new(),
         String::new(),
         String::new(),
-        std::env::var("VL_OPT_ESCAPE_DUMP").unwrap_or_default(),
+        String::new(),
         // The install hint a missing binaryen names.
         if cfg!(target_os = "macos") { "macos" } else { "" }.to_string(),
     ];

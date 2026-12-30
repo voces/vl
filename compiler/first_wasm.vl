@@ -1,0 +1,176 @@
+// The entry of a wasm module's global section for each variable and constant object of `first_value.vl`.
+
+import {
+  First,
+  FirstFunction,
+  FirstList,
+  FirstNull,
+  FirstNum,
+  FirstRecord,
+  FirstText,
+  FirstZeros,
+  NumKind,
+  Variable,
+} from "./first_value"
+import { putSleb, putUleb } from "./wasm_names"
+
+// Where the file has a heap type, one of the two that a string is made of, and the global of a text.
+export type Places = {
+  heap: (at: i32) => i32,
+  runtime: (name: "string" | "string bytes") => i32,
+  text: (text: string) => i32,
+}
+
+export function variableEntry(x: Variable, at: Places): u8[] {
+  const out: u8[] = []
+  const first = x.vrFirst
+  if first is FirstNum {
+    out.push(valueType(first.fnKind) as% u8)
+  } else {
+    out.push(if x.vrFixed { 0x64 } else { 0x63 }) // ref, ref null
+    putSleb(out, heapOf(first, at))
+  }
+  out.push(if x.vrFixed { 0 } else { 1 })
+  putFirst(out, first, at)
+  out.push(0x0b)
+  return out
+}
+
+function valueType(k: NumKind): i32 {
+  return match k {
+    "i32" => 0x7f
+    "i64" => 0x7e
+    "f32" => 0x7d
+    "f64" => 0x7c
+    "v128" => 0x7b
+  }
+}
+
+function heapOf(x: First, at: Places): i32 {
+  return match x {
+    FirstNull => at.heap(x.nuHeap)
+    FirstText => at.runtime("string")
+    FirstRecord => at.heap(x.rcHeap)
+    FirstFunction => at.heap(x.fuHeap)
+    FirstList => at.heap(x.flHeap)
+    FirstZeros => at.heap(x.zrHeap)
+    FirstNum => 0
+  }
+}
+
+// The instructions that make `x`. A string inside another object is a read of its text's global.
+function putFirst(out: u8[], x: First, at: Places) {
+  match x {
+    FirstNum => putNum(out, x)
+    FirstNull => {
+      out.push(0xd0) // ref.null
+      putSleb(out, at.heap(x.nuHeap))
+    }
+    FirstText => {
+      const n = x.ftText.length
+      if x.ftFilled {
+        putZeros(out, n, at.runtime("string bytes"))
+      } else {
+        for k in 0 until n { putInt(out, x.ftText[k]) }
+        putArray(out, n, at.runtime("string bytes"))
+      }
+      // Where it starts, its length, and a hash not worked out yet.
+      putInt(out, 0)
+      putInt(out, n)
+      putInt(out, 0)
+      putNew(out, at.runtime("string"))
+    }
+    FirstRecord => {
+      putParts(out, x.rcFields, at)
+      putNew(out, at.heap(x.rcHeap))
+    }
+    FirstFunction => {
+      putInt(out, x.fuNumber)
+      putNew(out, at.heap(x.fuHeap))
+    }
+    FirstList => {
+      const n = x.flElems.length
+      putParts(out, x.flElems, at)
+      putArray(out, n, at.heap(x.flBack))
+      // How many elements there are and have room.
+      putInt(out, n)
+      putInt(out, n)
+      putNew(out, at.heap(x.flHeap))
+    }
+    // An empty array is made of no values, which takes a byte or two less.
+    FirstZeros => if x.zrCount == 0 { putArray(out, 0, at.heap(x.zrHeap)) } else { putZeros(out, x.zrCount, at.heap(x.zrHeap)) }
+  }
+}
+
+function putParts(out: u8[], xs: First[], at: Places) {
+  for x in xs {
+    if x is FirstText {
+      out.push(0x23) // global.get
+      putUleb(out, at.text(x.ftText))
+    } else {
+      putFirst(out, x, at)
+    }
+  }
+}
+
+function putNum(out: u8[], x: FirstNum) {
+  match x.fnKind {
+    "i32" => putInt(out, x.fnBits as% i32)
+    "i64" => {
+      out.push(0x42)
+      let left = x.fnBits
+      while left < -64 || left > 63 {
+        out.push((left & 127 | 128) as% u8)
+        left = left >> 7
+      }
+      out.push((left & 127) as% u8)
+    }
+    "f32" => {
+      out.push(0x43)
+      putBits(out, x.fnBits, 4)
+    }
+    "f64" => {
+      out.push(0x44)
+      putBits(out, x.fnBits, 8)
+    }
+    "v128" => {
+      out.push(0xfd)
+      out.push(0x0c)
+      putBits(out, 0, 8)
+      putBits(out, 0, 8)
+    }
+  }
+}
+
+// The lowest `n` bytes of `bits`, the least first.
+function putBits(out: u8[], bits: i64, n: i32) {
+  for k in 0 until n { out.push((bits >> (8 * k as i64)) as% u8) }
+}
+
+function putInt(out: u8[], n: i32) {
+  out.push(0x41)
+  putSleb(out, n)
+}
+
+// `struct.new`.
+function putNew(out: u8[], heap: i32) {
+  out.push(0xfb)
+  out.push(0)
+  putUleb(out, heap)
+}
+
+// `array.new_fixed` of the `n` values before it.
+function putArray(out: u8[], n: i32, heap: i32) {
+  out.push(0xfb)
+  out.push(8)
+  putUleb(out, heap)
+  putUleb(out, n)
+}
+
+// `array.new_default`.
+function putZeros(out: u8[], n: i32, heap: i32) {
+  putInt(out, n)
+  out.push(0xfb)
+  out.push(7)
+  putUleb(out, heap)
+}

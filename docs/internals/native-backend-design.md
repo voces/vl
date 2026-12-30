@@ -15,7 +15,10 @@ closed Logical IR ──► MachIR (SSA, virtual registers) ──► register a
 
 - **Input.** The native backend lowers closed Logical IR directly. WasmGC's physical choices
   (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, in
-  the wasm backend only, so nothing the native backend reads was shaped by wasm.
+  the wasm backend only, so no operation the native backend reads was shaped by wasm. What each kind of
+  object holds is data (`compiler/heap_types.vl`), from which the wasm backend writes its type
+  section. Those layouts are wasm's; the first native backend uses them as they are, and a layout of
+  its own replaces them type by type.
 - **What the IR gives that wasm hides.** The checker's proved types, so no cast where wasm needs a
   `ref.cast`; the proved bounds `ir_bce.vl` keeps; a typed code pointer for a function value, so
   `fnrep`'s Direct and Tag classes need no table and no signature check; and layout freedom: a
@@ -72,13 +75,12 @@ VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 
 **Order.** Each step is a PR of its own.
 
-1. Serve the rest of the pump in the driver: `vl seed`, `vl std`, `vl addr2line`, help, colour, `--root`.
-2. Carry `std` in the driver as VL source, so it is one file.
-3. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child that
+1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
+2. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child that
    runs beside others. Each is a row of `FS_FLOOR` and a name of `std` that the owner approves.
-4. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-5. The compile cache in the driver, once it starts as fast as a hit answers.
-6. At N3 the driver is `vl` on linux-x64, and the Rust host leaves with the last target at N6.
+3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
+4. The compile cache in the driver, once it starts as fast as a hit answers.
+5. At N3 the driver is `vl` on linux-x64, and the Rust host leaves with the last target at N6.
 
 ## Stages
 

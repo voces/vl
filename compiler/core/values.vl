@@ -193,7 +193,7 @@ import {
   unionOf,
   unnamed,
 } from "./shapes"
-import { split } from "./joins"
+import { givingAny, split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import {
   heldAt,
@@ -495,6 +495,9 @@ export type Walk = {
   live: boolean,
   // Whether it may not after all: a call before it gives nothing because something is wrong in it.
   doubt: boolean,
+  // How far out the code left since a walk over parts that nothing says began: the place in `loops` of the outermost loop
+  // that it went on at, -1 for the end of the function or none at all, and `STAYED` where it did not leave.
+  left: i32,
   unset: Unset,
   again: boolean,
   faults: Fault[],
@@ -942,6 +945,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     leaving: Map(),
     live: true,
     doubt: false,
+    left: STAYED,
     unset: [],
     again: false,
     faults: [],
@@ -2605,6 +2609,7 @@ function functionsInside(
 ): boolean {
   const key = pairKey(from, to)
   if seen.has(key) { return true }
+  const isWhole = seen.length == 0
   seen[key] = true
   // One value keeps the function that is known beside its type.
   const one = if mayBeNull(w.ts, from) { split(w.ts, from, NULL).no } else { from }
@@ -2619,9 +2624,10 @@ function functionsInside(
     const beside = membersOf(w.ts, to)
     if typeAt(w.ts, structure(w.ts, own)).form == "func"
       && beside.some((t) => same(w.ts, t, own)) {
-      // The functions that the place names go where the value's own names know this type alone.
+      // The functions that the place names go where the value's own names know this type alone. No name shares a function
+      // that is the whole value.
       for t in beside {
-        if isKnown(w.ts, t) { w.run.stood(w, t, own, node, false) }
+        if !isWhole && isKnown(w.ts, t) { w.run.stood(w, t, own, node, false) }
       }
       continue
     }
@@ -3071,9 +3077,11 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
       .concat(membersOf(ts, b))
       .map((m) => if isKnown(ts, m) { m } else { slotType(ts, m) })
     const written = all.filter((m) => !isKnown(ts, m))
-    if written.every((m) => same(ts, m, written[0])) { return unionOf(ts, all) }
-    const one = oneFunc(ts, written)
-    return if one < 0 { NEVER } else { unionOf(ts, all.filter((m) => isKnown(ts, m)).concat([one])) }
+    const one = if written.length == 0 { -1 } else { oneFunc(ts, written) }
+    // Several written types stay several, each with the function that its variable is known to hold, since a test asks which
+    // one it is (T8.3).
+    if one < 0 { return unionOf(ts, membersOf(ts, a).concat(membersOf(ts, b))) }
+    return unionOf(ts, all.filter((m) => isKnown(ts, m)).concat([one]))
   }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
@@ -3084,6 +3092,35 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if goes(a, b) { return b }
   if goes(b, a) { return a }
   return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
+}
+
+// The function types `all` without those that another of them takes.
+export function widestOf(ts: Types, all: i32[]): i32[] {
+  const takes = (to: i32, m: i32) => deliver(ts, m, to, false).how != "refused"
+  let out: i32[] = []
+  for m in all {
+    if !out.some((o) => takes(o, m)) {
+      out = [...out.filter((o) => !takes(m, o)), m]
+    }
+  }
+  return out
+}
+
+// The type through which a value of type `t` is called, where that is several written function types: the one that takes the
+// others, or one that gives what any of them does (T9.14). The functions known beside them, also by a variable of a written
+// type, stay and are told by number. -1 for another type, or where the parameters differ.
+export function calledAs(ts: Types, t: i32): i32 {
+  if !isFunction(ts, t) { return -1 }
+  const all = membersOf(ts, t)
+  const written = all.filter((m) => !isKnown(ts, ownOf(ts, m)))
+  if written.length < 2 { return -1 }
+  const wide = widestOf(ts, written)
+  const one = if wide.length == 1 { wide[0] } else { givingAny(ts, wide) }
+  if one == NEVER { return -1 }
+  return heldAt(
+    ts,
+    unionOf(ts, all.filter((m) => isKnown(ts, ownOf(ts, m))).concat([one])),
+  )
 }
 
 // Whether each value of type `t` is a function.
@@ -3287,6 +3324,19 @@ export function unseat(w: Walk, b: Binding, at: i32) {
   }
   if k != at { return }
   if over == null { w.bySlot[b.slot] = b.under } else { over.under = b.under }
+}
+
+// `Walk.left` where no path left.
+export const STAYED = 2147483647
+
+// Ends the path at hand, which goes on at loop `to`, or never comes to the next statement of the function.
+export function endsPath(w: Walk, to: Loop | null = null) {
+  if w.live {
+    let k = if to == null { -1 } else { w.loops.length - 1 }
+    while k >= 0 && w.loops[k] !== to { k -= 1 }
+    if k < w.left { w.left = k }
+  }
+  w.live = false
 }
 
 // Makes its name mean `b` until the innermost scope ends. `_` is no name (S2.7).

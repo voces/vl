@@ -91,7 +91,6 @@ const K_SINK = 5
 const K_ANSWER0 = 6
 const K_VALIDATED = 7
 const K_STAGE = 9
-const K_STEP_READ = 10
 const K_RUNG_READ = 11
 const K_MAP_READ = 12
 const K_WAT_SCRATCH = 13
@@ -114,7 +113,7 @@ export type Build = {
   rung: i32, // 1 for `-O`, 3 for `-O3`, 0 for neither
   low: i32,  // the `--low-memory-unused` bytes, -1 for none
   // The host's facts (`--build-host=`): the chain's option bits, `1` at 2 when `vl run` asked for
-  // the module, the escape step's dump path at 6, `macos` at 7 when the install hint is macOS's,
+  // the module, `macos` at 7 when the install hint is macOS's,
   // and for `vl run` the `--root` directory, `1` when stdin is a terminal and `1` when the source is
   // a test file whose module `vl test` runs. The others are always empty.
   facts: string[],
@@ -140,7 +139,6 @@ export type Build = {
   optFresh: boolean,
   stages: string[][],
   stageAt: i32,
-  stageThen: i32,
 }
 export type BuildReq = { cmd: i32, path: string, data: string, bytes: u8[] }
 
@@ -185,7 +183,6 @@ export function buildBegin(
     optFresh: false,
     stages: [],
     stageAt: 0,
-    stageThen: K_NONE,
   }
 }
 
@@ -309,10 +306,6 @@ export function buildResume(
     if failed != "" { return bFail(bld, failed, EXIT_FAILED) }
     return bNextStage(bld)
   }
-  if k == K_STEP_READ {
-    if found == 0 { return bReadBack(bld, bld.sink) }
-    return bServe(bld, optPipeResumeOf(1, bytes))
-  }
   if k == K_RUNG_READ {
     if found == 0 { return bReadBack(bld, bOutLabel(bld)) }
     bld.module = bytes
@@ -415,7 +408,6 @@ function bServe(bld: Build, rq: i32): i32 {
   const data = optOutBytes()
   if rq == 0 {
     bStagesOf(bld, bArgvOut())
-    bld.stageThen = K_RUNG_READ
     bPut(bld, BUILD_WRITE_BYTES, bld.sink, "", data)
     return bNextStage(bld)
   }
@@ -441,19 +433,9 @@ function bServe(bld: Build, rq: i32): i32 {
       K_ANSWER0,
     )
   }
-  if rq == 8 {
-    const dump = bld.facts[6]
-    if dump == "" { return bServe(bld, optPipeResume(0)) }
-    return bAsk(bld, BUILD_WRITE_BYTES, dump, "", data, K_ANSWER0)
-  }
-  if rq == 9 {
-    bStagesOf(bld, bArgvOut())
-    bld.stageThen = K_STEP_READ
-    bPut(bld, BUILD_WRITE_BYTES, bld.sink, "", data)
-    return bNextStage(bld)
-  }
   if rq == 10 {
-    bErr(bld, "Error: " + __str_from_bytes__(data, 0, data.length))
+    const said = "Error: " + __str_from_bytes__(data, 0, data.length)
+    return bFail(bld, said, EXIT_COMPILER_BUG)
   } else {
     const unknown = "Error: the compiler's -O pipeline made a request this host does not know: "
     bErr(bld, unknown + i32ToStr(rq))
@@ -478,7 +460,7 @@ function bNextStage(bld: Build): i32 {
     bld.stageAt = bld.stageAt + 1
     return bAsk(bld, BUILD_SPAWN, "wasm-opt", join(argv, "\n"), [], K_STAGE)
   }
-  return bAsk(bld, BUILD_READ_BYTES, bld.sink, "", [], bld.stageThen)
+  return bAsk(bld, BUILD_READ_BYTES, bld.sink, "", [], K_RUNG_READ)
 }
 
 // The module the chain ended with (or the emitter's, with no `-O`): its map and its
@@ -836,14 +818,22 @@ function bSeedRead(bld: Build, found: i32, bytes: u8[]): i32 {
   return bEnd(bld, 0)
 }
 
-// The parsed `vl std`. `facts`: the resolved std's origin, its module count and hash, the embedded
-// copy's hash and count, `<name>\t<bytes>` per embedded module, then the resolved directory ("" for
-// the embedded copy), which may span lines. `--list`, `--hash` and `--dump` speak for the embedded
-// copy whatever std this run would use; the report names that one.
+// The parsed `vl std`. `facts`: the resolved std's origin, count and hash, the embedded copy's hash and
+// count (0: none), `<name>\t<bytes>` per embedded module, then the resolved directory ("" for the embedded
+// copy), which may span lines. `--list`, `--hash` and `--dump` speak for the embedded copy whatever std
+// this run would use, and fail where there is none; the report names that std.
 export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
   const end = 5 + bNum(facts[4], 0)
   bld.facts = facts.slice(0, end)
+  const dir = join(facts.slice(end, facts.length), "\n")
   const mode = argsGet(bld.args, "mode")
+  if mode != "" && end == 5 {
+    return bFail(
+      bld,
+      "Error: this vl carries no std of its own; it reads " + dir,
+      EXIT_FAILED,
+    )
+  }
   if mode == "hash" { return bSay(bld, facts[3] + "\n") }
   if mode == "list" {
     let out = ""
@@ -854,11 +844,10 @@ export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
     bld.stageAt = 4
     return bStdNext(bld)
   }
-  const dir = join(facts.slice(end, facts.length), "\n")
   let out = "std: embedded in this binary\n"
   if dir != "" { out = "std: " + dir + " (" + facts[0] + ")\n" }
   out = out + "     " + facts[1] + " modules, " + facts[2] + "\n"
-  if dir != "" {
+  if dir != "" && end > 5 {
     const same = if facts[2] == facts[3] { " (identical)" } else { " (DIFFERENT)" }
     out = out
       + "     embedded: "
