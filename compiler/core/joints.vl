@@ -15,6 +15,7 @@ import {
   spelledTree,
   valueTree,
 } from "./consts"
+import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import { knownAs } from "./fits"
 import { join, settle } from "./joins"
@@ -361,7 +362,7 @@ export function armValue(w: Walk, node: i32, want: i32, of: i32): Value {
     if isNear || !isSeveral(w.ts, want) { return v }
     hearTyped(w, of, v, want)
     if of < 0 || v.tree == null || !v.tree.bits { return v }
-    const typed = w.i.typedIn[factAt(w, outermost(w, of))] ?? []
+    const typed = typedAround(w, of, want)
     if typed.length > 0 {
       const x = besideNumbers(w, v, typed, want, node)
       // The place may have no member for its type there.
@@ -374,8 +375,9 @@ export function armValue(w: Walk, node: i32, want: i32, of: i32): Value {
   w.around[at] = if of < 0 { -1 } else { bare(of) }
   const v = w.run.expr(w, node, want)
   w.nested.pop()
+  const all = numberTypes(w.ts, want)
   // Others each go to the place by themselves.
-  return if v.tree == null || !v.tree.bits || isLoop(at) || isSeveral(w.ts, want) { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
+  return if v.tree == null || !v.tree.bits || isLoop(at) || all.length != 1 || all[0] != I32 { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
 }
 
 // Whether a place of type `to` has several number types, or none but literals (T2.3a).
@@ -396,18 +398,38 @@ function outermost(w: Walk, node: i32): i32 {
   return at
 }
 
-// Notes for the whole of the joins around `node` that `v` is a typed number in one, on its way to a place of type
-// `want`. Beside one, a constant that needs an `i64` or an `f64` counts too (T3.6).
+// Notes number `v`, in a part of join `node` on its way to a place of type `want`, for the whole of the joins around it.
 export function hearTyped(w: Walk, node: i32, v: Value, want: i32) {
-  if !w.live || node < 0 || v.ty < 0 || !isSeveral(w.ts, want) { return }
+  if !w.live || node < 0 || !isSeveral(w.ts, want) { return }
   const at = factAt(w, outermost(w, node))
-  const all = w.i.typedIn[at] ?? []
-  if addNumbers(w.ts, v, all)
-    || all.length > 0 && (addWide(v, all) || addDecimal(w.ts, v, all, want)) {
-    w.i.typedIn[at] = all
+  const all = w.i.typedIn[at] ?? { typed: [], needs: [] }
+  const m = v.maybe
+  const isNew_ = if m != null && m.ty >= 0 { addNumbers(w.ts, plain(m.ty, ovOf(-1)), all.typed) } else { v.ty >= 0 && addNumbers(w.ts, v, all.typed) }
+  const t = v.tree
+  const own = if t == null || t.bits { I32 } else if waysOf(t).some((k) => k.float) { F64 } else { aloneType(t) }
+  const isNeed = own != I32 && !all.needs.includes(own)
+  if isNeed { all.needs.push(own) }
+  w.i.typedIn[at] = all
+  if (isNew_ || isNeed) && all.typed.length > 0 {
     w.i.meetsAnew = true
     w.again = true
   }
+}
+
+// The number types that decide how a radix constant in join `node` is read, none where every number is a constant.
+// Beside typed ones, a decimal constant counts by the type that it takes in a place of type `want`.
+function typedAround(w: Walk, node: i32, want: i32): i32[] {
+  const all = w.i.typedIn[factAt(w, outermost(w, node))]
+  if all == null || all.typed.length == 0 { return [] }
+  const has = numbersOf(w.ts, want)
+  const isWide = all.needs.includes(I64) && has.includes(I64)
+  if isWide {
+    return if all.typed.includes(I64) { all.typed } else { all.typed.concat([I64]) }
+  }
+  const isFraction = all.needs.length > 0
+    && has.includes(F64)
+    && all.typed.every((x) => x == I32)
+  return if isFraction { all.typed.concat([F64]) } else { all.typed }
 }
 
 // `v`, whose place asks for no type, beside typed numbers of types `others`: beside several of them, or an `f32`, a
