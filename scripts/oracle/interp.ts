@@ -5223,11 +5223,13 @@ export class Interp {
   severalNumbers(e: Expr, env: Env): Ty | null {
     try { return this.severalAt(this.staticTy(e, env), env); } catch { return null; }
   }
-  // The radix constant `v` that `e` gives, read for `t`, where that is one number type, whatever it meets (T3.6),
+  // The radix constant `v` that `e` gives, read for `t`, where that has one number type, whatever it meets (T3.6),
   // else null.
   radixAt(v: Val, e: Expr, t: Ty | null, env: Env): Val | null {
-    const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
-    if (r?.k !== "name" || !NUMERIC.has(r.name) || !(v instanceof Lit) || !v.radix || treeHas(e, "float")) return null;
+    const all = t && !mentionsParam(t, env) ? this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env)) : [];
+    const nums = all.filter((x) => x.k === "name" && NUMERIC.has(x.name));
+    const r = nums.length === 1 && all.every((x) => x === nums[0] || x.k === "null" || x.k === "name") ? nums[0] : null;
+    if (r?.k !== "name" || !NUMERIC.has(r.name) || !(v instanceof Lit) || !v.radix || treeHas(e, "float") || this.litMemberOf(v, t!, env) !== null) return null;
     return this.convert(isConstTree(e) ? this.eval(e, env, r) : v, r, env);
   }
   // `t` where it is a union with several number types, else null.

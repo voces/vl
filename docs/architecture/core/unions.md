@@ -255,8 +255,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- A radix constant in a record at a union of records, in `[x] == [0xFF]`, left of a `??` or in a choice given for a type
-  parameter is read with no place, and one in a constant with a float literal by the `f32` beside it ([rows of T2.3a](../../internals/core-open-work.md)).
+- A radix constant is read with no place in a record at a union of records, in `[x] == [0xFF]`, left of a `??` and for a
+  type parameter; an `f32` reads one with a float literal, and one literal type none ([rows](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an argument still open, as `[]`; and beside a list of a union type
   (`calls.vl:unseenAt`).
