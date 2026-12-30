@@ -113,6 +113,11 @@ type Caller = {
   crLabels: Labels | null,
 }
 
+// Whether a parameter of `f` is a record.
+function takesRecord(f: IrFn): boolean {
+  return f.irParams.some((p) => repNodeAt(f.reps, f.irVars[p].vRep) is RRecord)
+}
+
 // The function a caller of `pos` may hold a copy of, or null.
 export function irLeafAt(gen: Module, pos: i32): IrFn | null {
   return gen.leaves[pos]?.lfFn
@@ -129,12 +134,14 @@ export function irLeafNote(gen: Module, pos: i32, f: IrFn): boolean {
   const r = leafRoot(f)
   // The checker refuses a source local that may be read before it is assigned.
   const cost = if r < 0 { genCost(f) } else { 0 }
-  if r < 0 && (cost < 0 || !setFirst(f)) { return false }
+  const most = if recMaker(f) || tellsApart(f) { INL_BUDGET_WIDE } else { INL_BUDGET }
+  if cost < 0 || cost > most && !takesRecord(f) || r < 0 && !setFirst(f) {
+    return false
+  }
   const holds = irHoldsParams(f)
   // A loop costs more than the call that a copy of it saves, unless a record gains by it.
-  const small = (holds.length > 0 || !f.irNodes.some((n) => n is SLoop))
-    && cost
-    <= if recMaker(f) || tellsApart(f) { INL_BUDGET_WIDE } else { INL_BUDGET }
+  const small = cost <= most
+    && (holds.length > 0 || !f.irNodes.some((n) => n is SLoop))
   if !small && holds.length == 0 { return false }
   const reads: i32[] = []
   if r >= 0 { leafReads(f, r, reads) }
@@ -152,6 +159,7 @@ export function irLeafNote(gen: Module, pos: i32, f: IrFn): boolean {
 // Whether each local of `f` is set before it is read, whichever way its body runs: a copy's local
 // keeps the last copy's value where a call's starts at zero.
 function setFirst(f: IrFn): boolean {
+  if !f.irVars.some((w) => w.vKind == "local") { return true }
   const d = irDuOf(f)
   for w, v in f.irVars {
     if w.vKind == "local" && !irDuSetFirst(f, d, v) { return false }
@@ -361,12 +369,14 @@ export function irInlineCalls(gen: Module, f: IrFn): i32 {
   return n
 }
 
+const HOLDS_NONE: boolean[] = []
+
 // The calls of `cr`'s function whose copies leave a record that it builds local, taken off `crLeft`.
 function meltsIn(gen: Module, cr: Caller): Set<i32> {
   const f = cr.crFn
   const holds = (n: IrNode): boolean[] => {
     const c = stmtCall(n)
-    return if c == null { [] } else { gen.leaves[c.caCallee]?.lfHolds ?? [] }
+    return if c == null { HOLDS_NONE } else { gen.leaves[c.caCallee]?.lfHolds ?? HOLDS_NONE }
   }
   if !f.irNodes.some((n) => holds(n).length > 0) { return Set() }
   const may = (_id: i32, n: IrNode, m: i32): boolean => {
