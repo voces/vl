@@ -162,12 +162,29 @@ function id<T>(x: T): T { return x }
 const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
 ```
 
-So must a lambda that goes where no function type is written:
+Where no function type is written, a function that is already in the variable, field, list or map counts as
+one, if all its parameters have types and any other function there takes as many:
+
+```vl
+const steps = [(s: string) => s]
+steps.push(() => "done")
+print(steps[1]("a")) // prints done
+```
+
+A lambda has the parameters that it leaves out, so `steps[1] is () => string` is false here.
+
+Anywhere else, a lambda must take every parameter. Examples are an argument for a parameter without a type,
+and one branch of an `if` whose other branch gives the typed function:
 
 ```vl
 function run(f) { return f(1) }
 print(run(() => 3)) // refused: argument 1: wrong number of arguments: expected 0, got 1
 ```
+
+> Status: partial: a lambda must still take every parameter in a list literal whose type is not written, beside
+> a function with an optional, default or rest parameter, in a place that may also hold `null` or another value
+> that is no function, where the list, map or record came through a parameter, and, inside a function, in a
+> field, list or map of the function around it.
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
@@ -851,11 +868,15 @@ function G<A, B>(v: A | B): A | B { return v }
 print(G(5)) // prints 5
 ```
 
-**When no parameter mentions it.** Such a type parameter is decided by the first of
-these that says something:
+**When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if
+each argument for it is one of these:
+- an empty `[]`
+- a value that another member of a union accepts whole, as `null` does for `A | null`, or `5` for `A | i32`
+
+The first of these that says something then decides:
 1. The type expected where the call's result goes.
 2. How the result is used later. Two uses that need different types are refused.
-3. If it appears in the result and nothing uses the result, it is `never`.
+3. If neither does, it is `never`.
 
 Each call is decided separately.
 
@@ -866,6 +887,10 @@ p.push(0.5) // this use decides
 print(p.length) // prints 1
 function mkId<A>(): (x: A) => A { return (x: A) => x }
 print(mkId()(1.5)) // prints 1.5
+function listOf<A>(v: A | null): A[] { return if v == null { [] } else { [v] } }
+const names = listOf(null)
+names.push("Ann") // this use decides
+print(names[0]) // prints Ann
 ```
 
 ```vl
@@ -898,14 +923,10 @@ const k: (x: f64) => f64 = sel(gid)
 print(k(1.5)) // prints 1.5
 ```
 
-**When its argument says nothing about it.** The type parameter is `never` if no other argument decides
-it and either of these holds:
-- Its argument is an empty `[]`.
-- Another member of a union accepts the whole argument, as `null` does for `A | null`, or `5` for
-  `A | i32`.
+**When it is `never`**, it disappears from a union in the result's type: `A | null` becomes `null`.
 
-In the result's type, a union member that becomes `never` disappears: `A | null` becomes `null`. The
-body's return is checked with `never` too:
+**The body must fit the type that was decided.** Below, the type of `y` decides that `A` is `boolean`, but
+`G` would return the `i32`. The same holds when `A` is `never`.
 
 ```vl
 function G<A>(v: A | i32): A { return v }
@@ -949,10 +970,8 @@ print(fs[0]("a")) // prints a
 > does not change what runs.
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
-> at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. Where the
-> argument says nothing about a type parameter, the type expected of the result decides it before
-> `never` does, and in some calls so does a later use. The refusal of two conflicting uses does not name
-> the use that decided the parameter.
+> at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two conflicting
+> uses does not name the use that decided the parameter.
 
 ### <a id="t9-6a"></a>**T9.6a** A literal beside a list of literal types
 
@@ -1937,10 +1956,9 @@ only what the program passes:
 - `(q) => q.name + "!"` does not fit `(q) => q.name`, because a `name` that is a number cannot be
   added to a string.
 - `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
-- `(_) => "x"` fits `(q: string) => q`. `() => "x"` does not, because a lambda may leave a parameter
-  out only where a function type is written. It does fit if the export writes the list's type, as in
-  `export const pages: ((q: string) => string)[] = [(q) => q]`. An annotation on `q` alone is not
-  enough.
+- `(_) => "x"` fits `(q: string) => q`, and so does `() => "x"`, because `q` has a type ([T8.3](#t8-3)).
+  `() => 1` does not fit `(q) => 1`, because that `q` has none. It does if the export writes the list's type, as in
+  `export const pages: ((q: string) => i32)[] = [(q) => 1]`.
 
 ```vl
 // file: lib.vl
