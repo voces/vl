@@ -91,7 +91,8 @@ What a value is made of goes where the value goes. An element, or a map's value,
 out of (`Made.lists`), so a place that gives the element a type gives it to the container
 (`compiler/core/values.vl:findMade`). A choice is made of both its arms, and a null arm adds nothing. A call
 that gives an argument back is made of that argument, and so is one whose result and one parameter are
-written as the same type parameter (`compiler/core/calls.vl:onlyFrom`). One with a name, or in a container,
+written as the same type (`compiler/core/calls.vl:onlyFrom`), `T[]` and `readonly T[]` counting as one: what the
+place asks of the result it asks of the argument, also of one that began empty. One with a name, or in a container,
 takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A container that began
 empty takes its type from the place instead ([T6.1a](../../spec/records.md#t6-1a)), and the literals put in it are
 written at that type. A map of functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.

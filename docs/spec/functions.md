@@ -746,6 +746,21 @@ const a: i64 = 2
 print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 ```
 
+A literal does not widen a list, map or record of literal types. If `T` is `"on" | "off"` because
+another argument holds values of that type, a literal argument for `T` must be `"on"` or `"off"`:
+
+```vl
+function has<T>(xs: readonly T[], x: T): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+const states: ("on" | "off")[] = ["on"]
+print(has(states, "off")) // prints false
+print(has(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
+```
+
 A literal argument may first take a type from the body ([T9.5](#t9-5), [T9.5a](#t9-5a),
 [T9.5b](#t9-5b)). When a parameter's type is a union of type parameters, an argument
 that fits only the union as a whole gives each of them its type: `G(5)` above makes both `A` and `B` an
