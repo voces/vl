@@ -180,9 +180,10 @@ A method call takes the function whose `self` takes the receiver as an argument,
 (`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
 `show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. So is one on a
 union whose members, each asked alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across
-modules), or some of which hold the method in a field and fit no member of `self` with it (`overloads.vl:heldPast`). Operators are found the same way, and so is what meets a bound,
-which asks another module only where one has none, never where it has several (`overloads.vl:Found`). Next a call asks
-the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in for its
+modules), or some of which hold the method in a field and fit no member of `self` with it (`overloads.vl:heldPast`).
+A member that `self` names (`generics.vl:selfAt`) isn't asked across modules: the function is written for it in the
+union. Operators are found the same way, and so is what meets a bound, which asks another module only where one has
+none, never where it has several (`overloads.vl:Found`). Next a call asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in for its
 kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no receiver to go by and is refused.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared

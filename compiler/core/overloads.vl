@@ -195,13 +195,12 @@ export function takersOf(w: Walk, all: Answer[], x: Value): Answer[] {
 
 // The members of `t` that hold method `name` in a field, where the others don't, and that no member of `self` with such
 // a field takes: a call on one of them takes the field (E11.6). A `self` that takes them so is written for the whole
-// union (E11.7). `self` is the first parameter's type, or -1 for anything, and `s` the signature that has it, if any.
+// union (E11.7). `selfOf` gives the type of `self` in the call, or -1 for anything.
 export function heldPast(
   w: Walk,
-  s: Signature | null,
-  self: i32,
   t: i32,
   name: string,
+  selfOf: () => i32,
 ): i32[] {
   const all = membersOf(w.ts, t)
   const holds = (m: i32) => {
@@ -210,8 +209,11 @@ export function heldPast(
   }
   const has = all.filter(holds)
   if has.length == 0 || has.length == all.length { return [] }
+  const self = selfOf()
   const own = if self < 0 { [] } else { membersOf(w.ts, self).filter(holds) }
-  return has.filter((m) => !own.some((one) => isTaken(w, s, one, m)))
+  return has.filter(
+    (m) => !own.some((one) => deliver(w.ts, m, one, false).how != "refused"),
+  )
 }
 
 // Whether `a` and `b` are one function.
@@ -231,7 +233,7 @@ export function besideFound(
 ): Answer | null {
   const all = membersOf(w.ts, t)
   if all.length < 2 { return null }
-  const self = selfOf(f.sig)
+  const self = w.run.selfAt(w, f, t)
   const own = if self < 0 { [] } else { membersOf(w.ts, self) }
   for k in all {
     if own.some((one) => same(w.ts, one, k)) { continue }
@@ -244,13 +246,6 @@ export function besideFound(
     }
   }
   return null
-}
-
-// The type that the `self` of `s` is written with, or -1 where it takes anything.
-export function selfOf(s: Signature | null): i32 {
-  if s == null || s.params.length == 0 { return -1 }
-  const h = s.holes
-  return if h != null && h.types.includes(s.params[0]) { -1 } else { s.params[0] }
 }
 
 // The same for `x` as one value, whatever its members find.
@@ -299,30 +294,24 @@ function buildsSelf(w: Walk, s: Signature, t: i32): boolean {
 // is refused, and never passed over (E11.6).
 export function admits(w: Walk, s: Signature, t: i32): boolean {
   const self = s.params[0]
-  if self < 0 || isTaken(w, s, self, t) { return true }
-  return !hasHole(w.ts, s, self) && isOfKind(w.ts, s, t)
-}
-
-// Whether a place of type `self`, with type parameters of `s` in it or none, takes a value of type `t`. One with some
-// goes by the form and the names of the fields alone.
-function isTaken(w: Walk, s: Signature | null, self: i32, t: i32): boolean {
-  if s == null || !hasHole(w.ts, s, self) {
-    return deliver(w.ts, t, self, false).how != "refused"
+  if self < 0 { return true }
+  if hasHole(w.ts, s, self) {
+    const n = kindOf(w.ts, self)
+    // One of several lists, maps or sets is given as the one that it is (T9.9).
+    if n.form == "list" {
+      return membersOf(w.ts, t).every((m) => listNode(w, m) != null)
+    }
+    const form = n.form
+    if form == "map" || form == "set" {
+      return membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == form)
+    }
+    if n.form != "record" { return true }
+    return membersOf(w.ts, t).every((m) => {
+      const r = recordNode(w, m)
+      return r != null && n.names.every((f) => r.names.includes(f))
+    })
   }
-  const n = kindOf(w.ts, self)
-  // One of several lists, maps or sets is given as the one that it is (T9.9).
-  if n.form == "list" {
-    return membersOf(w.ts, t).every((m) => listNode(w, m) != null)
-  }
-  const form = n.form
-  if form == "map" || form == "set" {
-    return membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == form)
-  }
-  if n.form != "record" { return true }
-  return membersOf(w.ts, t).every((m) => {
-    const r = recordNode(w, m)
-    return r != null && n.names.every((f) => r.names.includes(f))
-  })
+  return deliver(w.ts, t, self, false).how != "refused" || isOfKind(w.ts, s, t)
 }
 
 // Whether the first parameter of `s` says that it takes the kind of each member of `t`.
@@ -517,7 +506,7 @@ export function onlyOf(w: Walk, all: Answer[], t: i32, name: string): Found {
   const fit = takersOf(w, all, plain(t, ovOf(-1)))
   if fit.length == 0 { return { f: null, several: false } }
   if fit.length > 1
-    || heldPast(w, fit[0].sig, selfOf(fit[0].sig), t, name).length > 0 {
+    || heldPast(w, t, name, () => w.run.selfAt(w, fit[0], t)).length > 0 {
     return { f: null, several: true }
   }
   return { f: fit[0], several: false }
