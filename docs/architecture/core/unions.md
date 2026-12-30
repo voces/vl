@@ -142,12 +142,10 @@ nulls goes to its place arm by arm, however deep it is, and says nothing to the 
 literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
 for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
 
-**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
-gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
-Where two of the members don't mix, the operator is refused and names them.
-Which operator works at which number type is one answer (`joins.vl:works`), asked by constants, by typed values and by each
-pair of a union's members.
-A whole number that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
+**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and gives a value
+of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)). It is refused where two members
+don't mix. Constants, typed values and members ask `joins.vl:works` which operator works at which number type. A whole number
+that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
 **Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
 and only then makes the variable that they all write, of the type of its place or of what they are together. A
@@ -224,8 +222,6 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
   leaves of one is also of its member's type, and is compared with that.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
-- An operator that constants, typed values or a union's members take at a number type where the others refuse it: all ask
-  `joins.vl:works`.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
 ## How it is checked
