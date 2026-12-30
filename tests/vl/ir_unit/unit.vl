@@ -110,6 +110,10 @@ import {
   MAP_OP_KEYS,
   MAP_OP_VALS,
 } from "../../../compiler/ir"
+import { Module, writerNew } from "../../../compiler/gen_state"
+
+// The module that the test builds, which `unitsOpen` makes.
+let gen: Module = { wr: writerNew(true) }
 
 // ── the reps, and their heap types: every index is below 64, one byte ──
 
@@ -189,7 +193,7 @@ function leb(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
 
 // Starts a module whose first `pad` heap types are nobody's.
 function open(pad: i32): Reps {
-  unitsOpen(
+  gen = unitsOpen(
     {
       umImports: HOST.length,
       umFuncs: FUNCS,
@@ -262,7 +266,7 @@ function open(pad: i32): Reps {
   // A map from the elements `key` of `keys` to those, `val`, of `vals`; a set where `vals` is -1.
   const map = (keys: i32, key: i32, vals: i32, val: i32): Shape => {
     const rep = repMint({ rmVal: val, rmKey: key })
-    const shape = unitMap(rep, keys, vals)
+    const shape = unitMap(gen, rep, keys, vals)
     expect(shape >= 0).toBeTrue()
     return { rep, shape, keys, key, val }
   }
@@ -299,9 +303,9 @@ function open(pad: i32): Reps {
   const nests = repMint({ rlsElem: nest })
   const nestBack = unitType("nests back")
   repStoreNote(nests, unitType("nests"), nestBack)
-  const nestTy = unitMapType(nest, ints, nests)
+  const nestTy = unitMapType(gen, nest, ints, nests)
   expect(nestTy >= 0).toBeTrue()
-  expect(unitMap(nest, ints, nests)).toEqual(-1)
+  expect(unitMap(gen, nest, ints, nests)).toEqual(-1)
   unitTypeSet(nestBack, bytes("80 0 94 99 \{leb(nestTy)} 1"))
   unitTypeSet(
     repStoreHeap(nests),
@@ -327,7 +331,7 @@ function open(pad: i32): Reps {
     counts: map(ints, i, ints, i),
     nest: {
       rep: nest,
-      shape: unitMap(nest, ints, nests),
+      shape: unitMap(gen, nest, ints, nests),
       keys: ints,
       key: i,
       val: nest,
@@ -1210,11 +1214,11 @@ function needs(g: IrFn): UnitNeeds {
 function made(store: UnitStore, name: string): KeptUnit {
   const g = build(name)
   const n = needs(g)
-  const kept = unitKept(store, name, n)
+  const kept = unitKept(gen, store, name, n)
   if kept == null { lowered.push(name) }
-  const u = kept ?? unitMake(store, g, n)
+  const u = kept ?? unitMake(gen, store, g, n)
   expect("\{name}: \{u.kuWhy}").toEqual(name + ": ")
-  if OFFERED.includes(name) && unitOffer(store, g, n) { taken.push(name) }
+  if OFFERED.includes(name) && unitOffer(gen, store, g, n) { taken.push(name) }
   return u
 }
 
@@ -1240,7 +1244,7 @@ function moduleOf(store: UnitStore): u8[] {
 
 // The bytes of the module of `units`, one per name.
 function module(store: UnitStore, units: KeptUnit[]): u8[] {
-  const l = unitLinkOpen(store)
+  const l = unitLinkOpen(gen, store)
   const linked = units.map((u) => unitLink(l, u))
   const sig = unitLinkType(l, "sig")
   const byteList = unitLinkRuntime(l, "u8[]")
@@ -1360,7 +1364,7 @@ it("runs functions built by hand", () => {
   }
   // A returned call takes its tail form; a slot is found.
   const seen = (name: string) => {
-    const c = unitCode(build(name))
+    const c = unitCode(gen, build(name))
     return c.ucRefs.map(
       (r) => "\{r.wrKind} \{r.wrIndex} \{c.ucCode[r.wrAt - 1]}",
     )
@@ -1372,7 +1376,7 @@ it("runs functions built by hand", () => {
   // sum, one with a block copy before it for a list's copy, one where the turns call.
   let shape = ""
   for at in NAMES.indexOf("few") until EXPORTS {
-    const c = unitCode(build(NAMES[at]))
+    const c = unitCode(gen, build(NAMES[at]))
     const loops = c.ucCode.map((x) => "\{x}").join(" ").split(" 3 64 ").length
       - 1
     shape = shape + "\{NAMES[at]} \{loops}"
@@ -1448,12 +1452,12 @@ it("writes a function again where one it copied has changed", () => {
   R = open(0)
   madeAll(store, [])
   const uses = build("uses")
-  expect(unitMake(unitStoreNew(), uses, needs(uses)).kuWhy).toEqual(
+  expect(unitMake(gen, unitStoreNew(), uses, needs(uses)).kuWhy).toEqual(
     "it calls bump, which another store offered",
   )
   const area = build("area")
-  unitCode(area)
-  expect(unitMake(store, area, needs(area)).kuWhy).toEqual(
+  unitCode(gen, area)
+  expect(unitMake(gen, store, area, needs(area)).kuWhy).toEqual(
     "it was offered or coded before it was made",
   )
 })
@@ -1467,13 +1471,13 @@ it("offers a function only while what it copied still holds", () => {
     const again = (name: string) => {
       const f = build(name)
       const n = needs(f)
-      const u = unitKept(store, name, n) ?? unitMake(store, f, n)
+      const u = unitKept(gen, store, name, n) ?? unitMake(gen, store, f, n)
       expect(u.kuWhy).toEqual("")
-      return () => unitOffer(store, f, n)
+      return () => unitOffer(gen, store, f, n)
     }
     const bump = again("bump")
     const clamp = build("clamp")
-    expect(unitKept(store, "clamp", needs(clamp)) != null).toEqual(kept)
+    expect(unitKept(gen, store, "clamp", needs(clamp)) != null).toEqual(kept)
     const offer = again("clamp")
     expect(bump()).toBeTrue()
     expect(offer()).toBeFalse()
@@ -1482,21 +1486,21 @@ it("offers a function only while what it copied still holds", () => {
   // `early` holds a copy of `bump`, which is then taken back: `clamp`'s kept code calls it.
   const n = needs(build("clamp"))
   const early = build("clamp")
-  expect(unitMake(store, early, n).kuWhy).toEqual("")
-  expect(unitOffer(store, build("bump"), n)).toBeFalse()
-  expect(unitMake(store, build("clamp"), n).kuWhy).toEqual("")
-  expect(unitOffer(store, early, n)).toBeFalse()
+  expect(unitMake(gen, store, early, n).kuWhy).toEqual("")
+  expect(unitOffer(gen, store, build("bump"), n)).toBeFalse()
+  expect(unitMake(gen, store, build("clamp"), n).kuWhy).toEqual("")
+  expect(unitOffer(gen, store, early, n)).toBeFalse()
   // What another store has offered is neither copied nor called from kept code.
   const uses = needs(build("uses"))
-  expect(unitMake(store, build("uses"), uses).kuWhy).toEqual("")
-  expect(unitKept(store, "uses", uses) != null).toBeTrue()
+  expect(unitMake(gen, store, build("uses"), uses).kuWhy).toEqual("")
+  expect(unitKept(gen, store, "uses", uses) != null).toBeTrue()
   const other = unitStoreNew()
-  expect(unitMake(other, build("area"), needs(build("area"))).kuWhy).toEqual("")
-  expect(unitOffer(other, build("area"), needs(build("area")))).toBeTrue()
-  expect(unitKept(store, "uses", uses)).toEqual(null)
-  expect(unitOffer(store, build("uses"), uses)).toBeFalse()
+  expect(unitMake(gen, other, build("area"), needs(build("area"))).kuWhy).toEqual("")
+  expect(unitOffer(gen, other, build("area"), needs(build("area")))).toBeTrue()
+  expect(unitKept(gen, store, "uses", uses)).toEqual(null)
+  expect(unitOffer(gen, store, build("uses"), uses)).toBeFalse()
   R = open(0)
-  expect(unitCode(early).ucWhy).toEqual("it was built for another module")
+  expect(unitCode(gen, early).ucWhy).toEqual("it was built for another module")
 })
 
 it("takes back an offer where the next one is refused", () => {
@@ -1505,15 +1509,15 @@ it("takes back an offer where the next one is refused", () => {
   const calls = () => {
     fn("few")
     ret(let_(R.i, call(R.i, "bump", [R.i], [N])))
-    return unitCode(done()).ucRefs.length
+    return unitCode(gen, done()).ucRefs.length
   }
   const offer = (v: () => Opnd) => {
     fn("bump")
     ret(v())
     const f = done()
     const n = needs(f)
-    unitMake(store, f, n)
-    return unitOffer(store, f, n)
+    unitMake(gen, store, f, n)
+    return unitOffer(gen, store, f, n)
   }
   expect(calls()).toEqual(1)
   expect(offer(() => add(N, k(1)))).toBeTrue()
@@ -1535,7 +1539,7 @@ it("tells a table slot from a large number", () => {
   R = open(0)
   fn("large")
   ret(add(N, k(134217728)))
-  expect(unitCode(done()).ucRefs.length).toEqual(0)
+  expect(unitCode(gen, done()).ucRefs.length).toEqual(0)
 })
 
 // Why string operation `o` over `a`, integers where `holes` says, is refused.
@@ -1551,7 +1555,7 @@ function why(v: () => Opnd): string {
   R = open(0)
   fn("broken")
   ret(v())
-  return unitCode(done()).ucWhy.split(" at node")[0]
+  return unitCode(gen, done()).ucWhy.split(" at node")[0]
 }
 
 it("says why a function is broken", () => {
@@ -1712,14 +1716,14 @@ it("says why a function is broken", () => {
   expect(put).toEqual("node 2 has a value of another rep than its map's")
   // No map is on a list of small integers, or on two kinds of list.
   R = open(0)
-  expect(unitMap(repMint({ rmVal: R.u8, rmKey: R.i }), R.ints, R.bytes)).toEqual(
+  expect(unitMap(gen, repMint({ rmVal: R.u8, rmKey: R.i }), R.ints, R.bytes)).toEqual(
     -1,
   )
-  expect(unitMap(repMint({ rmVal: R.i, rmKey: R.i }), R.strs, R.ints)).toEqual(
+  expect(unitMap(gen, repMint({ rmVal: R.i, rmKey: R.i }), R.strs, R.ints)).toEqual(
     -1,
   )
-  expect(unitMap(R.byName.rep, R.strs, R.strs)).toEqual(-1)
-  expect(unitMap(R.byName.rep, R.strs, R.ints)).toEqual(R.byName.shape)
+  expect(unitMap(gen, R.byName.rep, R.strs, R.strs)).toEqual(-1)
+  expect(unitMap(gen, R.byName.rep, R.strs, R.ints)).toEqual(R.byName.shape)
   // Nothing reads a packed element.
   const bytes = () => {
     const packed = repMint({ rlsElem: repMint({ rpK: "u8", rpPacked: 1 }) })
@@ -1733,13 +1737,13 @@ it("says why a function is broken", () => {
 // again afterwards, as in a function whose code is kept.
 function ownLocals(f: IrFn, vars: i32[]): boolean[] {
   const have = () => vars.map((v) => f.irVars[v].vSlot >= 0)
-  expect(unitReady(f)).toEqual("")
+  expect(unitReady(gen, f)).toEqual("")
   const before = have()
   const was = irShareLocals(f)
   const out = have()
   if was != null { irUnshare(f, was) }
   expect(have()).toEqual(before)
-  expect(unitCode(f).ucWhy).toEqual("")
+  expect(unitCode(gen, f).ucWhy).toEqual("")
   expect(have()).toEqual(before)
   return out
 }
@@ -1837,7 +1841,7 @@ it("casts a value that may be null, and cuts a number down", () => {
         },
       ),
     )
-    return unitCode(done()).ucCode
+    return unitCode(gen, done()).ucCode
   }
   // `ref.cast null` lets the null through, and `ref.cast` traps on it.
   expect(has(cast(1), "251 23")).toBeTrue()
@@ -1853,7 +1857,7 @@ it("casts a value that may be null, and cuts a number down", () => {
     )
     stmt({ dpV: widen(r, src, dst, from) })
     ret(N)
-    return has(unitCode(done()).ucCode, "\{code}")
+    return has(unitCode(gen, done()).ucCode, "\{code}")
   }
   expect(down(R.i, 3, 1, 167)).toBeTrue()
   expect(down(R.i, 4, 1, 170)).toBeTrue()

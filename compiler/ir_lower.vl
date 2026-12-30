@@ -201,7 +201,7 @@ import {
   STK_SPILL,
   stackifyMarks,
 } from "./ir_stackify"
-import { ALLOC_LIT_CHUNK } from "./gen_state"
+import { ALLOC_LIT_CHUNK, Module, Writer } from "./gen_state"
 import { NEW_FIXED_MAX } from "./gen_state"
 
 import { idxRowsOn } from "./gen_ops"
@@ -221,7 +221,6 @@ import {
   PK_U16,
   SYNTH_FIELD,
   aTy,
-  fc,
   fnCtxFresh,
   gMapDeletes,
   gSynthArg,
@@ -237,6 +236,8 @@ export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
 
 // One try at lowering a function. `lowerTry` makes a fresh one for each, which every step takes first.
 export type Lowering = {
+  gen: Module,
+  wr: Writer,
   fn: IrFn,
   refs: RefLowering,
   // Why the try failed, "" while it holds.
@@ -374,7 +375,7 @@ export function irLRetry(lw: Lowering, why: string) {
   lw.miss = "stack-order retry"
   forceLocals(lw)
   if !retryPending(lw) {
-    emitFail(
+    emitFail(lw.wr, 
       "internal compiler error: a stack-order miss no retry holds (" + why + ")",
     )
   }
@@ -422,20 +423,20 @@ function ownedSlot(lw: Lowering, v: i32): i32 {
   }
   const vt = if heldLocal(lw.fn, v) { repValtype(varRepOf(lw, v)) } else { repSlotValtype(varRepOf(lw, v)) }
   if vt.length == 0 { return -1 }
-  const s = irOnceSlotAt(vt, v + 1)
+  const s = irOnceSlotAt(lw.wr, vt, v + 1)
   lw.vars[v].own = s
   return s
 }
 
 // Writes synthetic global `i` where it is a field of a module variable (`SYNTH_FIELD`); false,
 // writing nothing, where it is not.
-export function fieldGlobalDecl(i: i32): boolean {
+export function fieldGlobalDecl(gen: Module, i: i32): boolean {
   if gSynthKind[i] != SYNTH_FIELD { return false }
   const vt: u8[] = [gSynthArg[i] as% u8]
-  wBytes(vt)
-  wU8(GLOBAL_MUT)
-  valtypeZeroInit(vt)
-  fbEnd()
+  wBytes(gen.wr, vt)
+  wU8(gen.wr, GLOBAL_MUT)
+  valtypeZeroInit(gen.wr, vt)
+  fbEnd(gen.wr)
   return true
 }
 
@@ -555,7 +556,7 @@ function tempAsLocal(lw: Lowering, v: i32): boolean {
   // for its owner on the stack.
   if rhsReadsUnmapped(lw, r, Map()) { return false }
   // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
-  const at0 = wPos()
+  const at0 = wPos(lw.wr)
   const top = lw.live.length > 0 && lw.live[lw.live.length - 1].end == at0
   lw.seq = []
   const outer = lw.writing
@@ -570,12 +571,12 @@ function tempAsLocal(lw: Lowering, v: i32): boolean {
 }
 
 // Writes the zero of valtype `vt` (`cellZeroInit`).
-export function valtypeZeroInit(vt: u8[]): boolean {
-  if vt.length == 1 && vt[0] == 127 { fbI32Const(0) }
-  else if vt.length == 1 && vt[0] == 126 { fbI64Const(0, 0) }
-  else if vt.length == 1 && vt[0] == 124 { fbF64Const("0.0") }
-  else if vt.length == 1 && vt[0] == 125 { fbF32ConstBits(0) }
-  else if vt.length == 1 && vt[0] == 123 { fbV128ConstZero() }
+export function valtypeZeroInit(wr: Writer, vt: u8[]): boolean {
+  if vt.length == 1 && vt[0] == 127 { fbI32Const(wr, 0) }
+  else if vt.length == 1 && vt[0] == 126 { fbI64Const(wr, 0, 0) }
+  else if vt.length == 1 && vt[0] == 124 { fbF64Const(wr, "0.0") }
+  else if vt.length == 1 && vt[0] == 125 { fbF32ConstBits(wr, 0) }
+  else if vt.length == 1 && vt[0] == 123 { fbV128ConstZero(wr) }
   else { return false }
   return true
 }
@@ -619,10 +620,10 @@ function tempRepValtype(lw: Lowering, v: i32): u8[] {
 function tempLocalRead(lw: Lowering, v: i32) {
   const x = varOf(lw, v)
   aboveLive(lw)
-  fbLocalGet(x.slot)
+  fbLocalGet(lw.wr, x.slot)
   // Only a nullable reference local is recovered.
   if repIsNonNull(varRepOf(lw, v)) && x.vt.length > 0 && x.vt[0] == 0x63 {
-    fbRefAsNonNull()
+    fbRefAsNonNull(lw.wr)
   }
   const h = x.hold
   if h != null { holdClose(lw, h) }
@@ -634,9 +635,9 @@ function tempLocalRead(lw: Lowering, v: i32) {
 function tempSlotTake(lw: Lowering, v: i32): boolean {
   const s = tempSlotFor(lw, v)
   if s < 0 { return false }
-  fbLocalSet(s)
+  fbLocalSet(lw.wr, s)
   lw.vars[v].slot = s
-  lw.vars[v].depth = fc.ctrlDepth
+  lw.vars[v].depth = lw.wr.fc.ctrlDepth
   return true
 }
 
@@ -744,7 +745,7 @@ export function irLOpnd(lw: Lowering, o: Opnd) {
         if !takeUse(lw, v) { return irLMiss(lw, "non-stack temp: used twice") }
         const ts = varOf(lw, v).slot
         if ts >= 0 {
-          if fc.ctrlDepth > varOf(lw, v).depth { lw.skipped.push(v) }
+          if lw.wr.fc.ctrlDepth > varOf(lw, v).depth { lw.skipped.push(v) }
           return tempLocalRead(lw, v)
         }
         tempRhsWrite(lw, v)
@@ -762,8 +763,8 @@ export function irLOpnd(lw: Lowering, o: Opnd) {
       }
       leaf(lw)
       aboveLive(lw)
-      fbLocalGet(s)
-      if unitNonNull(lw, v) && v != lw.nnElide { fbRefAsNonNull() }
+      fbLocalGet(lw.wr, s)
+      if unitNonNull(lw, v) && v != lw.nnElide { fbRefAsNonNull(lw.wr) }
     }
     OImm => {
       leaf(lw)
@@ -782,13 +783,13 @@ function strOpnd(lw: Lowering, o: OStr) {
   if !lw.fn.irUnit || repPrim(o.osRep) != "str" {
     return irLMiss(lw, "string literal")
   }
-  return fbGlobalGet(synthStrIdx(o.osText))
+  return fbGlobalGet(lw.wr, synthStrIdx(o.osText))
 }
 
 // The bytes written since the top live value ended are stack-neutral, as a value set into a local
 // is, so a read of that value still finds it on top.
 function liveNeutral(lw: Lowering) {
-  if lw.live.length > 0 { lw.live[lw.live.length - 1].end = wPos() }
+  if lw.live.length > 0 { lw.live[lw.live.length - 1].end = wPos(lw.wr) }
 }
 
 // Takes stack value `v` off the live stack when it is the lowest above the floor, the next a
@@ -807,8 +808,8 @@ function liveTake(lw: Lowering, v: i32): boolean {
 // set before it: `liveTake` knows by its bytes that something is above the value.
 function aboveLive(lw: Lowering) {
   const n = lw.live.length
-  if n > lw.floor + lw.rootRun && lw.live[n - 1].end == wPos() {
-    fbLastForget()
+  if n > lw.floor + lw.rootRun && lw.live[n - 1].end == wPos(lw.wr) {
+    fbLastForget(lw.wr)
   }
 }
 
@@ -821,7 +822,7 @@ function livePush(lw: Lowering, v: i32) {
     return 0
   }
   varOf(lw, v).staged = true
-  lw.live.push({ v: v, end: wPos() })
+  lw.live.push({ v: v, end: wPos(lw.wr) })
   return 0
 }
 
@@ -837,10 +838,10 @@ function imm(lw: Lowering, o: OImm) {
   const p = repPrim(o.oiRep)
   if p == null { return irLMiss(lw, "immediate rep") }
   match p {
-    "i32" | "bool" => fbI32Const(o.oiBits as% i32)
-    "i64" => fbI64Const((o.oiBits >> 32) as% i32, o.oiBits as% i32)
-    "f32" => fbF32ConstBits(o.oiBits)
-    "f64" => fbF64ConstBits(o.oiBits)
+    "i32" | "bool" => fbI32Const(lw.wr, o.oiBits as% i32)
+    "i64" => fbI64Const(lw.wr, (o.oiBits >> 32) as% i32, o.oiBits as% i32)
+    "f32" => fbF32ConstBits(lw.wr, o.oiBits)
+    "f64" => fbF64ConstBits(lw.wr, o.oiBits)
     "str" | "u8" | "null" | "v128" => irLMiss(lw, "immediate at " + p)
   }
   return 0
@@ -871,13 +872,13 @@ function primOp(lw: Lowering, r: RPrimOp) {
     }
     // Legacy's `0 - x`.
     if ps == "i32" {
-      fbI32Const(0)
+      fbI32Const(lw.wr, 0)
       irLOpnd(lw, x)
-      fbI32Bin(107) // i32.sub
+      fbI32Bin(lw.wr, 107) // i32.sub
     } else {
-      fbI64Const(0, 0)
+      fbI64Const(lw.wr, 0, 0)
       irLOpnd(lw, x)
-      fbI32Bin(125) // i64.sub
+      fbI32Bin(lw.wr, 125) // i64.sub
     }
     return 0
   }
@@ -888,7 +889,7 @@ function primOp(lw: Lowering, r: RPrimOp) {
   for x in a { irLOpnd(lw, x) }
   const code = primOpcode(r.poOp, p)
   if code < 0 { return irLMiss(lw, r.poOp + " over " + ps) }
-  return fbI32Bin(code)
+  return fbI32Bin(lw.wr, code)
 }
 
 function floatRem(lw: Lowering, a: Opnd[], atF32: boolean) {
@@ -898,18 +899,18 @@ function floatRem(lw: Lowering, a: Opnd[], atF32: boolean) {
   // With a value staged on the stack, as `makeRec` reads it, the operands are taken before the
   // left is widened, so the left is widened under the right through a slot (`spillTop`).
   if atF32 && stagedLive(lw) {
-    const slots = [lazySlot(0, 61)]
+    const slots = [lazySlot(lw.wr, 0, 61)]
     takeThenSpill(lw, a, slots)
-    f64RemOperandTail(true)
-    reloadTop(slots)
-    f64RemOperandTail(true)
-    return f64RemCallTail(true)
+    f64RemOperandTail(lw.wr, true)
+    reloadTop(lw.wr, slots)
+    f64RemOperandTail(lw.wr, true)
+    return f64RemCallTail(lw.gen, true)
   }
   for x in a {
     irLOpnd(lw, x)
-    f64RemOperandTail(atF32)
+    f64RemOperandTail(lw.wr, atF32)
   }
-  return f64RemCallTail(atF32)
+  return f64RemCallTail(lw.gen, atF32)
 }
 
 // With a value staged on the stack, every operand is taken first, in order, and only then is the
@@ -917,7 +918,7 @@ function floatRem(lw: Lowering, a: Opnd[], atF32: boolean) {
 // value and an operand's read (`liveTake`), and evaluation order is the operands'.
 export function takeThenSpill(lw: Lowering, a: Opnd[], slots: i32[]) {
   for x in a { irLOpnd(lw, x) }
-  spillTop(slots)
+  spillTop(lw.wr, slots)
 }
 
 // Whether a value is staged on the stack above the floor, taken only while nothing is written
@@ -945,17 +946,17 @@ function call(lw: Lowering, c: RCall, tail: boolean) {
   // A call whose callee hands captures back is followed by their sets, so it is no tail, unless
   // this function hands back the same ones (`wbIsRet`).
   if tail && !c.caNever && (c.caWb.length == 0 || wbIsRet(lw, c)) {
-    fbReturnCall(c.caCallee)
+    fbReturnCall(lw.wr, c.caCallee)
   } else {
-    fbCall(c.caCallee)
+    fbCall(lw.wr, c.caCallee)
     let j = c.caWb.length - 1
     while j >= 0 {
       const w = irLBindLocal(lw, c.caWb[j])
       if w < 0 { return irLMiss(lw, "call write-back slot") }
-      fbLocalSet(w)
+      fbLocalSet(lw.wr, w)
       j = j - 1
     }
-    if c.caNever { fbUnreachable() }
+    if c.caNever { fbUnreachable(lw.wr) }
   }
   return 0
 }
@@ -1000,7 +1001,7 @@ function rhs(lw: Lowering, r: Rhs) {
     RRawOp => rawOp(lw, r)
     RRel => {
       leaf(lw)
-      if r.rlSlot { fbI32ConstWide(r.rlVal) } else { fbI32Const(r.rlVal) }
+      if r.rlSlot { fbI32ConstWide(lw.wr, r.rlVal) } else { fbI32Const(lw.wr, r.rlVal) }
     }
   }
   return 0
@@ -1013,39 +1014,39 @@ function rawOp(lw: Lowering, r: RRawOp) {
     const s = if k is OVar { varSlot(lw, k.ov) } else { -1 }
     if s < 0 { return irLMiss(lw, "tag64 of a non-variable") }
     leaf(lw)
-    return fbMapTagOfI64(s)
+    return fbMapTagOfI64(lw.wr, s)
   }
   const h = r.rwHeap
   if r.rwOp == "struct.new" && lw.fn.irUnit && r.rwArgs.length <= 1 {
     const g = rawConstBox(lw, h, r.rwArgs)
     if g >= 0 {
       leaf(lw)
-      return fbGlobalGet(g)
+      return fbGlobalGet(lw.wr, g)
     }
   }
   if r.rwArgs.length == 0 { leaf(lw) }
   for a in r.rwArgs { irLOpnd(lw, a) }
   match r.rwOp {
-    "struct.get" => fbStructGet(h, r.rwImm)
-    "struct.new" => fbStructNew(h)
-    "array.get" => fbArrayGet(h)
-    "array.new_default" => fbArrayNewDefault(h)
-    "array.len" => fbArrayLen()
-    "ref.eq" => fbRefEq()
-    "ref.cast" => if r.rwImm == 1 { fbRefCastNull(h) } else { fbRefCast(h) }
-    "ref.as_non_null" => fbRefAsNonNull()
-    "ref.null" => fbRefNull(h)
-    "ref.is_null" => fbRefIsNull()
-    "call" => fbCall(r.rwImm)
+    "struct.get" => fbStructGet(lw.wr, h, r.rwImm)
+    "struct.new" => fbStructNew(lw.wr, h)
+    "array.get" => fbArrayGet(lw.gen, h)
+    "array.new_default" => fbArrayNewDefault(lw.gen, h)
+    "array.len" => fbArrayLen(lw.wr)
+    "ref.eq" => fbRefEq(lw.wr)
+    "ref.cast" => if r.rwImm == 1 { fbRefCastNull(lw.wr, h) } else { fbRefCast(lw.wr, h) }
+    "ref.as_non_null" => fbRefAsNonNull(lw.wr)
+    "ref.null" => fbRefNull(lw.wr, h)
+    "ref.is_null" => fbRefIsNull(lw.wr)
+    "call" => fbCall(lw.wr, r.rwImm)
     "test" => 0
     "tag64" => 0
-    "bits64" => fbI64ReinterpretF64()
-    "ref.test" => fbRefTest(h)
-    "select" => fbSelect()
+    "bits64" => fbI64ReinterpretF64(lw.wr)
+    "ref.test" => fbRefTest(lw.wr, h)
+    "select" => fbSelect(lw.wr)
     "tee" => {
       const s = varSlot(lw, r.rwImm)
       if s < 0 { return irLMiss(lw, "unmapped slot") }
-      fbLocalTee(s)
+      fbLocalTee(lw.wr, s)
     }
   }
   return 0
@@ -1062,10 +1063,10 @@ function rawConstBox(lw: Lowering, h: i32, args: Opnd[]): i32 {
     return -1
   }
   const init: u8[] = []
-  const prev = wTarget(init)
+  const prev = wTarget(lw.wr, init)
   if args.length > 0 { irLOpnd(lw, args[0]) }
-  fbStructNew(h)
-  wTarget(prev)
+  fbStructNew(lw.wr, h)
+  wTarget(lw.wr, prev)
   return synthConstRefIdx(h, init)
 }
 
@@ -1076,12 +1077,12 @@ function rawEff(lw: Lowering, n: SRawOp, pending: i32[]) {
   irLSettle(lw, pending)
   const h = n.srHeap
   match n.srOp {
-    "struct.set" => fbStructSet(h, n.srImm)
-    "array.set" => fbArraySet(h)
-    "array.copy" => fbArrayCopy(h, n.srImm)
-    "array.init_data" => fbArrayInitData(h, n.srImm)
-    "array.fill" => fbArrayFill(h)
-    "call" => fbCall(n.srImm)
+    "struct.set" => fbStructSet(lw.gen, h, n.srImm)
+    "array.set" => fbArraySet(lw.gen, h)
+    "array.copy" => fbArrayCopy(lw.gen, h, n.srImm)
+    "array.init_data" => fbArrayInitData(lw.wr, h, n.srImm)
+    "array.fill" => fbArrayFill(lw.gen, h)
+    "call" => fbCall(lw.wr, n.srImm)
   }
   return 0
 }
@@ -1091,28 +1092,28 @@ function makeRec(lw: Lowering, r: RMakeRec) {
   const own = repStoreHeap(lw.fn.irVars[lw.dst].vRep)
   if own != -1 {
     for o in r.mrFields { irLOpnd(lw, o) }
-    return fbStructNew(own)
+    return fbStructNew(lw.wr, own)
   }
   return irLMiss(lw, "record storage")
 }
 // With one value per slot of `slots` on the stack, the last on top: each set into its slot, top
 // first, so what is written next lands below them; `reloadTop` reads them back in order.
-function spillTop(slots: i32[]) {
+function spillTop(wr: Writer, slots: i32[]) {
   let fi = slots.length - 1
   while fi >= 0 {
-    fbLocalSet(slots[fi])
+    fbLocalSet(wr, slots[fi])
     fi = fi - 1
   }
 }
 
-function reloadTop(slots: i32[]) {
-  for sl in slots { fbLocalGet(sl) }
+function reloadTop(wr: Writer, slots: i32[]) {
+  for sl in slots { fbLocalGet(wr, sl) }
 }
 
 // `RRecMember`: the record read, then its field at the row's heap.
 function recMember(lw: Lowering, r: RRecMember) {
   irLOpnd(lw, r.rmbV)
-  fbStructGet(r.rmbHeap, r.rmbField)
+  fbStructGet(lw.wr, r.rmbHeap, r.rmbField)
   return 0
 }
 
@@ -1120,7 +1121,7 @@ function recMember(lw: Lowering, r: RRecMember) {
 function setField(lw: Lowering, n: SSetField) {
   irLOpnd(lw, n.sfV)
   irLOpnd(lw, n.sfSrc)
-  return fbStructSet(repStoreHeap(opRepOf(lw, n.sfV)), n.sfIx)
+  return fbStructSet(lw.gen, repStoreHeap(opRepOf(lw, n.sfV)), n.sfIx)
 }
 
 // `RGetField`: the record, then the field read and its recover, and the read's own recover,
@@ -1132,7 +1133,7 @@ function getField(lw: Lowering, r: RGetField) {
     lw.nnElide = if u is OVar { u.ov } else { -1 }
     irLOpnd(lw, u)
     lw.nnElide = -1
-    return fbStructGet(own, r.gfIx)
+    return fbStructGet(lw.wr, own, r.gfIx)
   }
   return irLMiss(lw, "field storage")
 }
@@ -1150,7 +1151,7 @@ function deliverWrite(lw: Lowering, r: RDeliver) {
   irLOpnd(lw, r.dvV)
   return match o {
     "retag" => 0
-    DWiden => if numNarrows(o.dwSrc, o.dwDst) { numNarrowTail(o.dwSrc, o.dwDst) } else { emitNumOpOf(o.dwSrc, o.dwDst) }
+    DWiden => if numNarrows(o.dwSrc, o.dwDst) { numNarrowTail(lw.wr, o.dwSrc, o.dwDst) } else { emitNumOpOf(lw.wr, o.dwSrc, o.dwDst) }
   }
 }
 
@@ -1180,7 +1181,7 @@ export function holdOpen(lw: Lowering, vt: u8[]): Hold {
     }
   }
   lw.tagN = lw.tagN + 1
-  return { hdVt: vt, hdSlot: irOnceSlotAt(vt, -1 - lw.tagN) }
+  return { hdVt: vt, hdSlot: irOnceSlotAt(lw.wr, vt, -1 - lw.tagN) }
 }
 export function holdClose(lw: Lowering, h: Hold): i32 {
   lw.free.push(h)
@@ -1191,17 +1192,17 @@ export function i32Hold(lw: Lowering): Hold { return holdOpen(lw, [127]) }
 // A hold of a non-null reference to heap `heap`.
 export function refHold(lw: Lowering, heap: i32): Hold {
   const vt: u8[] = []
-  const prev = wTarget(vt)
-  fbRefValtype(heap)
-  wTarget(prev)
+  const prev = wTarget(lw.wr, vt)
+  fbRefValtype(lw.wr, heap)
+  wTarget(lw.wr, prev)
   return holdOpen(lw, vt)
 }
 
 function refNulHold(lw: Lowering, heap: i32): Hold {
   const vt: u8[] = []
-  const prev = wTarget(vt)
-  fbRefNullValtype(heap)
-  wTarget(prev)
+  const prev = wTarget(lw.wr, vt)
+  fbRefNullValtype(lw.wr, heap)
+  wTarget(lw.wr, prev)
   return holdOpen(lw, vt)
 }
 
@@ -1211,13 +1212,13 @@ function listNew(lw: Lowering, r: RListNew): i32 {
   if h.length != 2 { return -1 }
   const n = i32Hold(lw)
   irLOpnd(lw, r.lnLen)
-  fbLocalSet(n.hdSlot)
+  fbLocalSet(lw.wr, n.hdSlot)
   for v in r.lnFill { irLOpnd(lw, v) }
-  fbLocalGet(n.hdSlot)
-  if r.lnFill.length == 0 { fbArrayNewDefault(h[1]) } else { fbArrayNew(h[1]) }
-  fbLocalGet(n.hdSlot)
-  fbLocalGet(n.hdSlot)
-  fbStructNew(h[0])
+  fbLocalGet(lw.wr, n.hdSlot)
+  if r.lnFill.length == 0 { fbArrayNewDefault(lw.gen, h[1]) } else { fbArrayNew(lw.gen, h[1]) }
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbStructNew(lw.wr, h[0])
   return holdClose(lw, n)
 }
 
@@ -1226,10 +1227,10 @@ function listNew(lw: Lowering, r: RListNew): i32 {
 function memOp(lw: Lowering, r: RMemOp): i32 {
   for o in r.moArgs { irLOpnd(lw, o) }
   match r.moArm {
-    "size" => fbMemorySize()
-    "grow" => fbMemoryGrow()
-    "fill" => fbMemBulk(MISC_MEMORY_FILL, 1)
-    "copy" => fbMemBulk(MISC_MEMORY_COPY, 2)
+    "size" => fbMemorySize(lw.wr)
+    "grow" => fbMemoryGrow(lw.wr)
+    "fill" => fbMemBulk(lw.wr, MISC_MEMORY_FILL, 1)
+    "copy" => fbMemBulk(lw.wr, MISC_MEMORY_COPY, 2)
   }
   return if memOpIsVoid(r.moArm) { 1 } else { 0 }
 }
@@ -1239,25 +1240,25 @@ function numIntr(lw: Lowering, r: RNumIntr) {
   for a in r.nxArgs { irLOpnd(lw, a) }
   const wide = r.nxPrim == "i64"
   return match r.nxSel {
-    "op" => if r.nxOp >= 0xfc00 { truncSatTail(r.nxOp & 0xff) } else { fbI32Bin(r.nxOp) }
-    "abs" => intSelTail("abs", wide)
-    "min" => intSelTail("min", wide)
-    "max" => intSelTail("max", wide)
+    "op" => if r.nxOp >= 0xfc00 { truncSatTail(lw.wr, r.nxOp & 0xff) } else { fbI32Bin(lw.wr, r.nxOp) }
+    "abs" => intSelTail(lw.wr, "abs", wide)
+    "min" => intSelTail(lw.wr, "min", wide)
+    "max" => intSelTail(lw.wr, "max", wide)
   }
 }
 
 // `RSimd`: the value operands, then the instruction with its lane immediates.
 function simd(lw: Lowering, r: RSimd) {
   for a in r.sdArgs { irLOpnd(lw, a) }
-  fbVecOp(r.sdOp)
-  for k in r.sdImm { wU8(k) }
+  fbVecOp(lw.wr, r.sdOp)
+  for k in r.sdImm { wU8(lw.wr, k) }
   return 0
 }
 
 // `RMemAccess`: its operands, then the access.
 function memAccess(lw: Lowering, r: RMemAccess) {
   addrOpnds(lw, r.mmArgs)
-  return fbMemAccess(r.mmOp, r.mmAlign, r.mmOff)
+  return fbMemAccess(lw.wr, r.mmOp, r.mmAlign, r.mmOff)
 }
 
 // An access's operands, its address read from wasm local `slot` where that is not -1.
@@ -1268,9 +1269,9 @@ function addrOpnds(lw: Lowering, args: Opnd[]) {
 // `RAtomic`: its operands, then the instruction: a memarg, or a fence's one zero byte (its align).
 function atomic(lw: Lowering, r: RAtomic) {
   addrOpnds(lw, r.amArgs)
-  fbAtomicOp(r.amOp)
-  wU8(r.amAlign)
-  if r.amArgs.length > 0 { wULEB(r.amOff as% i32) }
+  fbAtomicOp(lw.wr, r.amOp)
+  wU8(lw.wr, r.amAlign)
+  if r.amArgs.length > 0 { wULEB(lw.wr, r.amOff as% i32) }
   return 0
 }
 
@@ -1282,13 +1283,13 @@ function listCopy(lw: Lowering, r: RListCopy) {
     return irLMiss(lw, "list copy refused")
   }
   irLOpnd(lw, r.lcArgs[0])
-  fbStructGet(h[0], 0)
+  fbStructGet(lw.wr, h[0], 0)
   irLOpnd(lw, r.lcArgs[1])
   irLOpnd(lw, r.lcArgs[2])
-  fbStructGet(h[0], 0)
+  fbStructGet(lw.wr, h[0], 0)
   irLOpnd(lw, r.lcArgs[3])
   irLOpnd(lw, r.lcArgs[4])
-  fbArrayCopy(h[1], h[1])
+  fbArrayCopy(lw.gen, h[1], h[1])
   return 0
 }
 
@@ -1300,7 +1301,7 @@ function listCopyChecked(lw: Lowering, r: RListCopy) {
     return irLMiss(lw, "list copy refused")
   }
   for a in r.lcArgs { irLOpnd(lw, a) }
-  fbCall(helpListCopyFn(h[0], h[1]))
+  fbCall(lw.wr, helpListCopyFn(h[0], h[1]))
   return 0
 }
 
@@ -1314,16 +1315,16 @@ function makeList(lw: Lowering, r: RMakeList) {
   const g = if r.mlIter { forIterConst(lw, r, h) } else { -1 }
   if g >= 0 {
     for e in r.mlElems { irLSkip(lw, e) }
-    return fbGlobalGet(g)
+    return fbGlobalGet(lw.wr, g)
   }
   const w = litElemWidth(lw.fn.irVars[lw.dst].vRep)
   if w < 0 { return irLMiss(lw, "list literal element width") }
   if n > listLitCap(w == 0) { return longList(lw, r, h) }
   for e in r.mlElems { irLOpnd(lw, e) }
-  fbBacking(h[1], n)
-  fbI32Const(n) // len
-  fbI32Const(if n > 0 { n } else { LIST_OPEN_CAP }) // cap
-  fbStructNew(h[0])
+  fbBacking(lw.gen, h[1], n)
+  fbI32Const(lw.wr, n) // len
+  fbI32Const(lw.wr, if n > 0 { n } else { LIST_OPEN_CAP }) // cap
+  fbStructNew(lw.wr, h[0])
   return 0
 }
 
@@ -1345,19 +1346,19 @@ function litElemWidth(l: i32): i32 {
 // order, a run of them at a time (`litRun`).
 function longList(lw: Lowering, r: RMakeList, h: i32[]) {
   const n = r.mlElems.length
-  fbI32Const(n)
-  fbArrayNewDefault(h[1])
+  fbI32Const(lw.wr, n)
+  fbArrayNewDefault(lw.gen, h[1])
   const dst = refHold(lw, h[1])
-  fbLocalSet(dst.hdSlot)
+  fbLocalSet(lw.wr, dst.hdSlot)
   let i = 0
   while i < n {
     const to = if n - i > ALLOC_LIT_CHUNK { i + ALLOC_LIT_CHUNK } else { n }
     litRun(lw, r, h[1], dst, i, to)
     i = to
   }
-  fbLocalGet(dst.hdSlot)
+  fbLocalGet(lw.wr, dst.hdSlot)
   holdClose(lw, dst)
-  return arrLitWrap(n, h[0])
+  return arrLitWrap(lw.wr, n, h[0])
 }
 
 // Stores elements `from` up to `to` of literal `r` in the backing `dst` holds, of heap `bTy`: one
@@ -1370,14 +1371,14 @@ function litRun(
   from: i32,
   to: i32,
 ) {
-  fbLocalGet(dst.hdSlot)
-  fbI32Const(from)
+  fbLocalGet(lw.wr, dst.hdSlot)
+  fbI32Const(lw.wr, from)
   for i in from until to { irLOpnd(lw, r.mlElems[i]) }
-  if to - from == 1 { return fbArraySet(bTy) }
-  fbArrayNewFixed(bTy, to - from)
-  fbI32Const(0)
-  fbI32Const(to - from)
-  return fbArrayCopy(bTy, bTy)
+  if to - from == 1 { return fbArraySet(lw.gen, bTy) }
+  fbArrayNewFixed(lw.gen, bTy, to - from)
+  fbI32Const(lw.wr, 0)
+  fbI32Const(lw.wr, to - from)
+  return fbArrayCopy(lw.gen, bTy, bTy)
 }
 
 // The module constant of `for` iterable `r` at heaps `h`, or -1 where it is empty, past the operand
@@ -1386,12 +1387,12 @@ function forIterConst(lw: Lowering, r: RMakeList, h: i32[]): i32 {
   const n = r.mlElems.length
   if n == 0 || n > NEW_FIXED_MAX { return -1 }
   const init: u8[] = []
-  const prev = wTarget(init)
+  const prev = wTarget(lw.wr, init)
   let ok = true
   let i = 0
   while ok && i < n {
     const one: u8[] = []
-    wTarget(one)
+    wTarget(lw.wr, one)
     forIterElem(lw, r.mlElems[i])
     // A unit's text is one global's read.
     const e = r.mlElems[i]
@@ -1399,10 +1400,10 @@ function forIterConst(lw: Lowering, r: RMakeList, h: i32[]): i32 {
     for x in one { init.push(x) }
     i = i + 1
   }
-  wTarget(init)
-  fbArrayNewFixed(h[1], n)
-  arrLitWrap(n, h[0])
-  wTarget(prev)
+  wTarget(lw.wr, init)
+  fbArrayNewFixed(lw.gen, h[1], n)
+  arrLitWrap(lw.wr, n, h[0])
+  wTarget(lw.wr, prev)
   return if ok { synthConstRefIdx(h[0], init) } else { -1 }
 }
 
@@ -1431,38 +1432,38 @@ function listJoin(lw: Lowering, r: RListJoin): i32 {
   for _ in r.jnSrcs { ls.push(refNulHold(lw, h[0])) }
   while i > 0 {
     i = i - 1
-    fbLocalSet(ls[i].hdSlot)
+    fbLocalSet(lw.wr, ls[i].hdSlot)
   }
   const n = i32Hold(lw)
   const at = i32Hold(lw)
   const bk = refHold(lw, h[1])
   while i < ls.length {
-    fbLocalGet(ls[i].hdSlot)
-    fbStructGet(h[0], 1)
-    if i > 0 { fbI32Bin(0x6a) }
+    fbLocalGet(lw.wr, ls[i].hdSlot)
+    fbStructGet(lw.wr, h[0], 1)
+    if i > 0 { fbI32Bin(lw.wr, 0x6a) }
     i = i + 1
   }
-  fbLocalTee(n.hdSlot)
-  fbArrayNewDefault(h[1])
-  fbLocalSet(bk.hdSlot)
+  fbLocalTee(lw.wr, n.hdSlot)
+  fbArrayNewDefault(lw.gen, h[1])
+  fbLocalSet(lw.wr, bk.hdSlot)
   i = 0
   while i < ls.length {
-    fbLocalGet(bk.hdSlot)
+    fbLocalGet(lw.wr, bk.hdSlot)
     if i == 0 {
-      fbI32Const(0)
+      fbI32Const(lw.wr, 0)
     } else {
-      if i > 1 { fbLocalGet(at.hdSlot) }
-      fbLocalGet(ls[i - 1].hdSlot)
-      fbStructGet(h[0], 1)
-      if i > 1 { fbI32Bin(0x6a) }
-      if i + 1 < ls.length { fbLocalTee(at.hdSlot) }
+      if i > 1 { fbLocalGet(lw.wr, at.hdSlot) }
+      fbLocalGet(lw.wr, ls[i - 1].hdSlot)
+      fbStructGet(lw.wr, h[0], 1)
+      if i > 1 { fbI32Bin(lw.wr, 0x6a) }
+      if i + 1 < ls.length { fbLocalTee(lw.wr, at.hdSlot) }
     }
-    fbLocalGet(ls[i].hdSlot)
-    fbStructGet(h[0], 0)
-    fbI32Const(0)
-    fbLocalGet(ls[i].hdSlot)
-    fbStructGet(h[0], 1)
-    fbArrayCopy(h[1], h[1])
+    fbLocalGet(lw.wr, ls[i].hdSlot)
+    fbStructGet(lw.wr, h[0], 0)
+    fbI32Const(lw.wr, 0)
+    fbLocalGet(lw.wr, ls[i].hdSlot)
+    fbStructGet(lw.wr, h[0], 1)
+    fbArrayCopy(lw.gen, h[1], h[1])
     i = i + 1
   }
   for l in ls { holdClose(lw, l) }
@@ -1477,10 +1478,10 @@ function listWrapClose(
   n: Hold,
   at: Hold,
 ): i32 {
-  fbLocalGet(bk.hdSlot)
-  fbLocalGet(n.hdSlot)
-  fbLocalGet(n.hdSlot)
-  fbStructNew(wrap)
+  fbLocalGet(lw.wr, bk.hdSlot)
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbStructNew(lw.wr, wrap)
   for x in [bk, n, at] { holdClose(lw, x) }
   return 0
 }
@@ -1493,31 +1494,31 @@ export function listSliceTail(lw: Lowering, h: i32[], end: boolean): i32 {
   const n = i32Hold(lw)
   const l = refHold(lw, h[0])
   const bk = refHold(lw, h[1])
-  if end { fbLocalSet(e.hdSlot) }
-  fbLocalSet(s.hdSlot)
-  fbLocalTee(l.hdSlot)
-  fbStructGet(h[0], 1)
-  fbLocalSet(n.hdSlot)
-  emitClampIdx(s.hdSlot, n.hdSlot)
-  fbLocalSet(s.hdSlot)
-  if end { emitClampIdx(e.hdSlot, n.hdSlot) } else { fbLocalGet(n.hdSlot) }
-  fbLocalGet(s.hdSlot)
-  fbI32Bin(0x6b)
-  fbLocalTee(n.hdSlot)
-  fbI32Const(0)
-  fbLocalGet(n.hdSlot)
-  fbI32Const(0)
-  fbI32Bin(0x4a) // i32.gt_s
-  fbSelect()
-  fbLocalTee(n.hdSlot)
-  fbArrayNewDefault(h[1])
-  fbLocalTee(bk.hdSlot)
-  fbI32Const(0)
-  fbLocalGet(l.hdSlot)
-  fbStructGet(h[0], 0)
-  fbLocalGet(s.hdSlot)
-  fbLocalGet(n.hdSlot)
-  fbArrayCopy(h[1], h[1])
+  if end { fbLocalSet(lw.wr, e.hdSlot) }
+  fbLocalSet(lw.wr, s.hdSlot)
+  fbLocalTee(lw.wr, l.hdSlot)
+  fbStructGet(lw.wr, h[0], 1)
+  fbLocalSet(lw.wr, n.hdSlot)
+  emitClampIdx(lw.wr, s.hdSlot, n.hdSlot)
+  fbLocalSet(lw.wr, s.hdSlot)
+  if end { emitClampIdx(lw.wr, e.hdSlot, n.hdSlot) } else { fbLocalGet(lw.wr, n.hdSlot) }
+  fbLocalGet(lw.wr, s.hdSlot)
+  fbI32Bin(lw.wr, 0x6b)
+  fbLocalTee(lw.wr, n.hdSlot)
+  fbI32Const(lw.wr, 0)
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbI32Const(lw.wr, 0)
+  fbI32Bin(lw.wr, 0x4a) // i32.gt_s
+  fbSelect(lw.wr)
+  fbLocalTee(lw.wr, n.hdSlot)
+  fbArrayNewDefault(lw.gen, h[1])
+  fbLocalTee(lw.wr, bk.hdSlot)
+  fbI32Const(lw.wr, 0)
+  fbLocalGet(lw.wr, l.hdSlot)
+  fbStructGet(lw.wr, h[0], 0)
+  fbLocalGet(lw.wr, s.hdSlot)
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbArrayCopy(lw.gen, h[1], h[1])
   holdClose(lw, l)
   holdClose(lw, e)
   return listWrapClose(lw, h[0], bk, n, s)
@@ -1526,8 +1527,8 @@ export function listSliceTail(lw: Lowering, h: i32[], end: boolean): i32 {
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
 function globalGetRhs(lw: Lowering, r: RGlobalGet) {
   if r.ggSym < -1 {
-    fbGlobalGet(-2 - r.ggSym)
-    if r.ggNonNull { fbRefAsNonNull() }
+    fbGlobalGet(lw.wr, -2 - r.ggSym)
+    if r.ggNonNull { fbRefAsNonNull(lw.wr) }
     return 0
   }
   return irLMiss(lw, "a global no index names")
@@ -1539,15 +1540,15 @@ function varRepOf(lw: Lowering, v: i32): i32 { return lw.fn.irVars[v].vRep }
 // `RPrint`: the string, then its stream.
 function printOp(lw: Lowering, r: RPrint) {
   irLOpnd(lw, r.pnV)
-  const sb = strScr()
-  fbLocalSet(sb)
-  return emitPrintStrFromScratch(sb, r.pnFlush)
+  const sb = strScr(lw.wr)
+  fbLocalSet(lw.wr, sb)
+  return emitPrintStrFromScratch(lw.gen, sb, r.pnFlush)
 }
 
 // `RMapOp`: `size` is the receiver's live entry count.
 function mapOp(lw: Lowering, r: RMapOp) {
   irLOpnd(lw, r.mpArgs[0])
-  fbStructGet(mapTypeIdxOf(r.mpShape), MF_SIZE)
+  fbStructGet(lw.wr, mapTypeIdxOf(lw.gen, r.mpShape), MF_SIZE)
   return 0
 }
 
@@ -1574,24 +1575,24 @@ function entryVal(
 ) {
   if r is RMapEntryRead {
     irLOpnd(lw, r.meLoc)
-    fbStructGet(mapTypeIdxOf(r.meShape), MF_VALS)
+    fbStructGet(lw.wr, mapTypeIdxOf(lw.gen, r.meShape), MF_VALS)
     irLOpnd(lw, r.meEntry)
     if r.meFrom != 0 {
-      fbI32Const(1)
-      fbI32Bin(107) // 0x6b i32.sub
+      fbI32Const(lw.wr, 1)
+      fbI32Bin(lw.wr, 107) // 0x6b i32.sub
     }
-    fbArrayGet(mvValsBackOf(r.meShape))
-    if nonNull { fbRefAsNonNull() }
+    fbArrayGet(lw.gen, mvValsBackOf(lw.gen, r.meShape))
+    if nonNull { fbRefAsNonNull(lw.wr) }
     return 0
   }
   const h = listHeapsAt(opRepOf(lw, r.elV))
   if h.length != 2 { return irLMiss(lw, "list element storage") }
   if r.elTake { listCut(lw, r.elV, r.elIx) }
   irLOpnd(lw, r.elV)
-  fbStructGet(h[0], 0)
+  fbStructGet(lw.wr, h[0], 0)
   irLOpnd(lw, r.elIx)
-  fbArrayGet(h[1])
-  if nonNull && flatRowOf(h[1]) < 0 { fbRefAsNonNull() }
+  fbArrayGet(lw.gen, h[1])
+  if nonNull && flatRowOf(h[1]) < 0 { fbRefAsNonNull(lw.wr) }
   return 0
 }
 
@@ -1601,17 +1602,17 @@ export function listCut(lw: Lowering, v: Opnd, n: Opnd) {
   if h.length != 2 { return irLMiss(lw, "list cut storage") }
   irLOpnd(lw, v)
   irLOpnd(lw, n)
-  return fbStructSet(h[0], 1)
+  return fbStructSet(lw.gen, h[0], 1)
 }
 
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
 // against 0 when `hoHit`.
 function mapHelperOp(lw: Lowering, r: RMapHelperOp) {
   for a in r.hoArgs { irLOpnd(lw, a) }
-  if mapOpTail(r.hoOp, r.hoShape) < 0 { return -1 }
+  if mapOpTail(lw.gen, r.hoOp, r.hoShape) < 0 { return -1 }
   if r.hoHit {
-    fbI32Const(0)
-    fbI32Bin(71) // 0x47 i32.ne
+    fbI32Const(lw.wr, 0)
+    fbI32Bin(lw.wr, 71) // 0x47 i32.ne
   }
   return 0
 }
@@ -1624,9 +1625,9 @@ function mapSet(lw: Lowering, r: RMapSet) {
   const sh = r.msShape
   const setFn = mapSetFnOf(sh)
   if setFn < 0 {
-    return emitFail("internal: a map store's shape reserved no store helper")
+    return emitFail(lw.wr, "internal: a map store's shape reserved no store helper")
   }
-  fbCall(setFn)
+  fbCall(lw.wr, setFn)
   return 0
 }
 
@@ -1665,18 +1666,18 @@ function heldAssign(lw: Lowering, v: i32, src: Opnd, pending: i32[]): i32 {
   if at.length != 2 { return irLMiss(lw, "held list storage") }
   const h: ListHeld = {
     lhBackTy: at[1],
-    lhBack: heapStashSlot(at[1]),
-    lhLen: strI32Slot(),
+    lhBack: heapStashSlot(lw.wr, at[1]),
+    lhLen: strI32Slot(lw.wr),
   }
   lw.vars[v].held = h
   cond(lw, src, pending)
-  const w = heapStashSlot(at[0])
-  fbLocalTee(w)
-  fbStructGet(at[0], 0)
-  fbLocalSet(h.lhBack)
-  fbLocalGet(w)
-  fbStructGet(at[0], 1)
-  return fbLocalSet(h.lhLen)
+  const w = heapStashSlot(lw.wr, at[0])
+  fbLocalTee(lw.wr, w)
+  fbStructGet(lw.wr, at[0], 0)
+  fbLocalSet(lw.wr, h.lhBack)
+  fbLocalGet(lw.wr, w)
+  fbStructGet(lw.wr, at[0], 1)
+  return fbLocalSet(lw.wr, h.lhLen)
 }
 
 // Split view `v`'s definition from slice temp `src`: the slice written into `v`'s header locals.
@@ -1690,8 +1691,8 @@ function viewAssign(lw: Lowering, v: i32, src: Opnd, pending: i32[]): i32 {
   cond(lw, src, pending)
   // A source that did not take the request leaves a header, which fills the locals and the cache.
   const c = viewCacheOf(lw, v)
-  if viewReqTake(lw, t).length == 3 || t < 0 { return strViewFill(hdr, c) }
-  return strViewReset(c)
+  if viewReqTake(lw, t).length == 3 || t < 0 { return strViewFill(lw.gen, hdr, c) }
+  return strViewReset(lw.gen, c)
 }
 
 // Whether variable `v` is a split view (`irStrViewSplit`): out of line, so the recursive
@@ -1702,7 +1703,7 @@ function isView(lw: Lowering, v: i32): boolean {
 
 function viewSlotsOf(lw: Lowering, v: i32): i32[] {
   const x = varOf(lw, v)
-  if x.view.length == 0 { x.view = strViewSlots() }
+  if x.view.length == 0 { x.view = strViewSlots(lw.wr) }
   return x.view
 }
 
@@ -1711,15 +1712,15 @@ function viewSlotsOf(lw: Lowering, v: i32): i32[] {
 function viewCacheOf(lw: Lowering, v: i32): i32 {
   if !isView(lw, v) { return -1 }
   const x = varOf(lw, v)
-  if x.cache < 0 { x.cache = strViewCacheSlot() }
+  if x.cache < 0 { x.cache = strViewCacheSlot(lw.wr) }
   return x.cache
 }
 
 // Split view `v` as a header ref: its cache's, built from the locals on the first read.
 function viewHeaderOf(lw: Lowering, v: i32): i32 {
   const c = viewCacheOf(lw, v)
-  if c < 0 { return strViewHeader(viewSlotsOf(lw, v)) }
-  return strViewLazy(viewSlotsOf(lw, v), c)
+  if c < 0 { return strViewHeader(lw.gen, viewSlotsOf(lw, v)) }
+  return strViewLazy(lw.gen, viewSlotsOf(lw, v), c)
 }
 
 // Asks temp `t`'s slice to write its header into `hdr`; a negative `t` asks nothing.
@@ -1755,10 +1756,10 @@ export function irLViewOf(lw: Lowering, o: Opnd): i32[] {
   if varOf(lw, v).staged { return [] }
   const r = tempRhs(lw, v)
   if !(r is RStrOp) || r.soOp != "slice" { return [] }
-  const s = strViewSlots()
+  const s = strViewSlots(lw.wr)
   viewReqSet(lw, v, s)
   irLOpnd(lw, o)
-  if viewReqTake(lw, v).length == 3 { strViewFill(s, -1) }
+  if viewReqTake(lw, v).length == 3 { strViewFill(lw.gen, s, -1) }
   return s
 }
 
@@ -2046,12 +2047,12 @@ function nodeNow(
         return irLMiss(lw, "slotless local at a rep with no valtype")
       }
       if s < 0 { return irLMiss(lw, "unmapped slot") }
-      fbLocalSet(s)
+      fbLocalSet(lw.wr, s)
     }
     SGlobalSet => {
       if n.gsSym < -1 {
         cond(lw, n.gsSrc, pending)
-        return fbGlobalSet(-2 - n.gsSym)
+        return fbGlobalSet(lw.wr, -2 - n.gsSym)
       }
       return irLMiss(lw, "a global no index names")
     }
@@ -2063,7 +2064,7 @@ function nodeNow(
         call(lw, r, t)
         irLSettle(lw, pending)
         const si = irSigOf(lw.fn, r.caCallee)
-        if !t && si >= 0 && !repIsNoValue(lw.fn.irSigRet[si]) { fbDrop() }
+        if !t && si >= 0 && !repIsNoValue(lw.fn.irSigRet[si]) { fbDrop(lw.wr) }
         return 0
       }
       if (
@@ -2094,7 +2095,7 @@ function nodeNow(
       if r is RListCopy {
         if r.lcAt < 0 {
           listCopyChecked(lw, r)
-          fbDrop()
+          fbDrop(lw.wr)
         } else {
           listCopy(lw, r)
         }
@@ -2104,28 +2105,28 @@ function nodeNow(
       if r is RSimd || r is RNumIntr {
         if r is RSimd { simd(lw, r) } else if r is RNumIntr { numIntr(lw, r) }
         irLSettle(lw, pending)
-        fbDrop()
+        fbDrop(lw.wr)
         return 0
       }
       // A store leaves nothing; a discarded load's value is dropped.
       if r is RMemAccess {
         memAccess(lw, r)
         irLSettle(lw, pending)
-        if r.mmArgs.length == 1 { fbDrop() }
+        if r.mmArgs.length == 1 { fbDrop(lw.wr) }
         return 0
       }
       // A store and a fence leave nothing; any other discarded atomic's value is dropped.
       if r is RAtomic {
         atomic(lw, r)
         irLSettle(lw, pending)
-        if r.amResPrim != "" { fbDrop() }
+        if r.amResPrim != "" { fbDrop(lw.wr) }
         return 0
       }
       // The bulk pair leaves nothing; any other memory op's discarded value is dropped.
       if r is RMemOp {
         const v = memOp(lw, r)
         irLSettle(lw, pending)
-        if v == 0 { fbDrop() }
+        if v == 0 { fbDrop(lw.wr) }
         return 0
       }
       irLMiss(lw, "effect outside I1")
@@ -2133,19 +2134,19 @@ function nodeNow(
     SBlock => {
       if n.bkOut >= 0 { return valuedBlock(lw, n, pending) }
       irLSettle(lw, pending)
-      fbBlock(64)
+      fbBlock(lw.wr, 64)
       lw.frames.push(n.bkLabel)
       body(lw, n.bkBody, false, -1)
       lw.frames.pop()
-      fbEnd()
+      fbEnd(lw.wr)
     }
     SLoop => {
       irLSettle(lw, pending)
-      fbLoop()
+      fbLoop(lw.wr)
       lw.frames.push(n.lpLabel)
       body(lw, n.lpBody, false, -1)
       lw.frames.pop()
-      fbEnd()
+      fbEnd(lw.wr)
     }
     SIf => irLMiss(lw, "an `if` outside a body walk")
     SBr => {
@@ -2153,7 +2154,7 @@ function nodeNow(
       irLSettle(lw, pending)
       const d = brDepth(lw, n.brLabel)
       if d < 0 { return irLMiss(lw, "branch out of its frames") }
-      fbBr(d)
+      fbBr(lw.wr, d)
     }
     SReturn => {
       // A helper's last value falls through its `end`, as the hand-written bodies did; a
@@ -2169,11 +2170,11 @@ function nodeNow(
     SRawOp => rawEff(lw, n, pending)
     STrap => {
       irLSettle(lw, pending)
-      fbUnreachable()
+      fbUnreachable(lw.wr)
     }
     SDrop => {
       cond(lw, n.dpV, pending)
-      fbDrop()
+      fbDrop(lw.wr)
     }
     SBoundsCheck => 0
     SListSet => {
@@ -2211,39 +2212,39 @@ function intSwitch(lw: Lowering, n: SIntSwitch, pending: i32[], tail: boolean) {
   if !switchFrameOpen(lw, t) { return 0 }
   outOpenedAt(lw, t, from)
   lw.frames.push(-1)
-  const endDepth = fc.ctrlDepth
+  const endDepth = lw.wr.fc.ctrlDepth
   for k in 0 to m {
-    fbBlock(64)
+    fbBlock(lw.wr, 64)
     lw.frames.push(-1)
   }
   irLOpnd(lw, n.isOn)
   if n.isWide {
-    fbI64Const(lo >> 31, lo)
-    fbI32Bin(125) // 0x7d i64.sub
-    fbI32WrapI64()
-    fbI32Const(span + 1)
+    fbI64Const(lw.wr, lo >> 31, lo)
+    fbI32Bin(lw.wr, 125) // 0x7d i64.sub
+    fbI32WrapI64(lw.wr)
+    fbI32Const(lw.wr, span + 1)
     irLOpnd(lw, n.isOn)
-    fbI64Const(lo >> 31, lo)
-    fbI32Bin(125) // 0x7d i64.sub
-    fbI64Const(0, span + 1)
-    fbI32Bin(84) // 0x54 i64.lt_u
-    fbSelect()
+    fbI64Const(lw.wr, lo >> 31, lo)
+    fbI32Bin(lw.wr, 125) // 0x7d i64.sub
+    fbI64Const(lw.wr, 0, span + 1)
+    fbI32Bin(lw.wr, 84) // 0x54 i64.lt_u
+    fbSelect(lw.wr)
   } else if lo != 0 {
-    fbI32Const(lo)
-    fbI32Bin(107) // 0x6b i32.sub
+    fbI32Const(lw.wr, lo)
+    fbI32Bin(lw.wr, 107) // 0x6b i32.sub
   }
-  fbBrTable(n.isTable, m)
+  fbBrTable(lw.wr, n.isTable, m)
   const armTail = n.isTail && tail
   for a in n.isArms {
-    fbEnd()
+    fbEnd(lw.wr)
     lw.frames.pop()
     body(lw, a, armTail, t)
-    fbBr(fc.ctrlDepth - endDepth)
+    fbBr(lw.wr, lw.wr.fc.ctrlDepth - endDepth)
   }
-  fbEnd()
+  fbEnd(lw.wr)
   lw.frames.pop()
   body(lw, n.isElse, armTail, t)
-  fbEnd()
+  fbEnd(lw.wr)
   lw.frames.pop()
   lw.floor = floor
   for r in roots { pending.push(r) }
@@ -2257,7 +2258,7 @@ function intSwitch(lw: Lowering, n: SIntSwitch, pending: i32[], tail: boolean) {
 // Opens a switch's outer frame at the type of its out `t`, as a valued `if` opens. False on a miss.
 function switchFrameOpen(lw: Lowering, t: i32): boolean {
   if t < 0 {
-    fbBlock(64)
+    fbBlock(lw.wr, 64)
     return true
   }
   const vt = repValtype(varRepOf(lw, t))
@@ -2265,8 +2266,8 @@ function switchFrameOpen(lw: Lowering, t: i32): boolean {
     irLMiss(lw, "valued switch rep")
     return false
   }
-  fbOpenBlock()
-  wBytes(vt)
+  fbOpenBlock(lw.wr)
+  wBytes(lw.wr, vt)
   return true
 }
 
@@ -2307,7 +2308,7 @@ function ifOpen(
         irLMiss(lw, "branch out of its frames")
         return "written"
       }
-      fbBrIf(d)
+      fbBrIf(lw.wr, d)
       return "written"
     }
   }
@@ -2327,20 +2328,20 @@ function ifOpen(
         irLMiss(lw, "branch out of its frames")
         return "written"
       }
-      fbI32Eqz()
-      fbBrIf(d)
+      fbI32Eqz(lw.wr)
+      fbBrIf(lw.wr, d)
     }
     return "written"
   }
-  fbIf(64)
+  fbIf(lw.wr, 64)
   lw.frames.push(-1)
   body(lw, n.siThen, tail, -1)
   if n.siElse.length > 0 || n.siElseKw {
-    fbElse()
+    fbElse(lw.wr)
     return { oiElse: n.siElse, oiOut: -1, oiFloor: floor, oiRoots: roots }
   }
   lw.frames.pop()
-  fbEnd()
+  fbEnd(lw.wr)
   voidIfUnstage(lw, floor, roots, pending)
   return "written"
 }
@@ -2425,12 +2426,12 @@ function liveCountIn(lw: Lowering, vs: i32[]): i32 {
 function tempRhsWrite(lw: Lowering, v: i32) {
   const outer = lw.dst
   lw.dst = v
-  const from = curLen()
+  const from = curLen(lw.wr)
   const rc = rhs(lw, tempRhs(lw, v))
   lw.dst = outer
   const read = varOf(lw, v).rowNode
-  if read >= 0 && curLen() > from {
-    lw.rows.push({ rwAst: read, rwFrom: from, rwTo: curLen() })
+  if read >= 0 && curLen(lw.wr) > from {
+    lw.rows.push({ rwAst: read, rwFrom: from, rwTo: curLen(lw.wr) })
   }
   return rc
 }
@@ -2475,19 +2476,19 @@ function valuedIfOpen(
   lw.floor = lw.live.length
   for r in roots { pending.push(r) }
   const from = lw.buf.length + 1
-  fbOpenIf()
-  wBytes(vt)
+  fbOpenIf(lw.wr)
+  wBytes(lw.wr, vt)
   outOpenedAt(lw, t, from)
   lw.frames.push(-1)
   body(lw, n.siThen, false, t)
-  fbElse()
+  fbElse(lw.wr)
   return { oiElse: n.siElse, oiOut: t, oiFloor: floor, oiRoots: [] }
 }
 
 // Ends `if` `o`, once its `else` is written; a valued `if`'s out joins `pending`, the body the `if` stands in.
 function ifClose(lw: Lowering, o: OpenIf, pending: i32[]) {
   lw.frames.pop()
-  fbEnd()
+  fbEnd(lw.wr)
   if o.oiOut < 0 { return voidIfUnstage(lw, o.oiFloor, o.oiRoots, pending) }
   lw.floor = o.oiFloor
   livePush(lw, o.oiOut)
@@ -2504,12 +2505,12 @@ function valuedBlock(lw: Lowering, n: SBlock, pending: i32[]) {
   const vt = repValtype(varRepOf(lw, t))
   if vt.length == 0 { return irLMiss(lw, "valued block rep") }
   irLSettle(lw, pending)
-  fbOpenBlock()
-  wBytes(vt)
+  fbOpenBlock(lw.wr)
+  wBytes(lw.wr, vt)
   lw.frames.push(n.bkLabel)
   body(lw, n.bkBody, false, t)
   lw.frames.pop()
-  fbEnd()
+  fbEnd(lw.wr)
   livePush(lw, t)
   pending.push(t)
   return 0
@@ -2525,7 +2526,7 @@ function ret(lw: Lowering, n: SReturn, pending: i32[]) {
   if !n.rtHas {
     irLSettle(lw, pending)
     retExtra(lw)
-    return fbReturnOp()
+    return fbReturnOp(lw.wr)
   }
   // A retagged call is the same value, so it is a tail call too.
   const outer = retagOf(lw, n.rtV)
@@ -2547,7 +2548,7 @@ function ret(lw: Lowering, n: SReturn, pending: i32[]) {
   }
   cond(lw, n.rtV, pending)
   retExtra(lw)
-  return fbReturnOp()
+  return fbReturnOp(lw.wr)
 }
 
 // The captures a lifted function hands back after its result (`irRetExtra`), pushed before each exit's `fbReturnOp`.
@@ -2555,14 +2556,14 @@ function retExtra(lw: Lowering) {
   for v in lw.fn.irRetExtra {
     const w = irLBindLocal(lw, v)
     if w < 0 { return irLMiss(lw, "lifted extra result slot") }
-    fbLocalGet(w)
+    fbLocalGet(lw.wr, w)
   }
   return 0
 }
 
 function spanOpen(lw: Lowering, id: i32) {
   for j in 0 until irSpansAtCount(lw.fn, id) {
-    lw.spans.push({ span: irSpanAtOf(lw.fn, id, j), at: curLen() })
+    lw.spans.push({ span: irSpanAtOf(lw.fn, id, j), at: curLen(lw.wr) })
   }
   return 0
 }
@@ -2577,8 +2578,8 @@ function spanClose(lw: Lowering, id: i32) {
     if s == null { break }
     if lw.fn.irSpanLast[s.span] == id {
       const ast = lw.fn.irSpanAst[s.span]
-      if curLen() > s.at && ast >= 0 {
-        lw.rows.push({ rwAst: ast, rwFrom: s.at, rwTo: curLen() })
+      if curLen(lw.wr) > s.at && ast >= 0 {
+        lw.rows.push({ rwAst: ast, rwFrom: s.at, rwTo: curLen(lw.wr) })
       }
       need = need - 1
     } else {
@@ -2592,27 +2593,29 @@ function spanClose(lw: Lowering, id: i32) {
   }
 }
 
-function curLen(): i32 { return wPos() }
+function curLen(wr: Writer): i32 { return wPos(wr) }
 
 // The lowering's write position, which an element read's row starts at.
-export function irLAt(): i32 { return wPos() }
+export function irLAt(wr: Writer): i32 { return wPos(wr) }
 
 // Keeps the element read written from `from` on as it stands where names and the source map are emitted: its
 // row covers those bytes, so no peephole may unwrite them.
 export function irLIndexRow(lw: Lowering, from: i32) {
-  if idxRowsOn() && lw.buf.length > from { fbLastForget() }
+  if idxRowsOn() && lw.buf.length > from { fbLastForget(lw.wr) }
   return 0
 }
 
 // One try at lowering `f`'s body up to its `end`, into `buf`, or a mismatch class in `miss`. `kept` are the
 // temps an earlier try skipped, and `forced` is whether one missed the stack's order.
-function lowerTry(
+function lowerTry(gen: Module, 
   f: IrFn,
   refs: RefLowering,
   kept: Map<i32, boolean>,
   forced: boolean,
 ): Lowering {
   const lw: Lowering = {
+    gen,
+    wr: gen.wr,
     fn: f,
     refs: refs,
     miss: "",
@@ -2642,17 +2645,17 @@ function lowerTry(
   }
   noteMarks(lw, f)
   // The builders keep the emitter's control depth; it goes back as found.
-  const prev = wTarget(lw.buf)
+  const prev = wTarget(gen.wr, lw.buf)
   const valued = !repIsNoValue(f.irRetRep)
   // Legacy tail-calls a void body's last call, but not the start function's, nor in a lifted
   // body that hands captures back after it (`irRetExtra`).
   body(lw, f.irBody, !valued && f.irUnit && f.irRetExtra.length == 0, -1)
   retExtra(lw)
-  fbEnd()
-  wTarget(prev)
+  fbEnd(gen.wr)
+  wTarget(gen.wr, prev)
   // Every frame a builder opened is closed, so the one depth not given back is the function's
   // own `end`'s, which opened none.
-  fc.ctrlDepth = fc.ctrlDepth + 1
+  gen.wr.fc.ctrlDepth = gen.wr.fc.ctrlDepth + 1
   return lw
 }
 
@@ -2701,13 +2704,13 @@ function framed(lw: Lowering, locals: u8[]): u8[] {
   const bodyAt = code.length
   const out: u8[] = []
   // `wBytes` carries a relocated constant's row with the bytes that hold it.
-  const p2 = wTarget(code)
-  wBytes(lw.buf)
-  wTarget(out)
-  wULEB(code.length)
+  const p2 = wTarget(lw.wr, code)
+  wBytes(lw.wr, lw.buf)
+  wTarget(lw.wr, out)
+  wULEB(lw.wr, code.length)
   const shift = out.length + bodyAt
-  wBytes(code)
-  wTarget(p2)
+  wBytes(lw.wr, code)
+  wTarget(lw.wr, p2)
   for r in lw.rows {
     r.rwFrom = r.rwFrom + shift
     r.rwTo = r.rwTo + shift
@@ -2719,14 +2722,14 @@ function framed(lw: Lowering, locals: u8[]): u8[] {
 // variables, one per slot after its parameters. With `rows`, which takes the bytes of each statement, `f` has a
 // frame of its own: its scratch slots sit after its own locals. An IrFn is never cached, so a callee
 // index it read is current. "" when written, else the miss, with nothing written.
-export function irLower(
+export function irLower(gen: Module, 
   f: IrFn,
   out: u8[],
   refs: RefLowering,
   rows: EntryRow[] | null,
 ): string {
   const ownFrame = rows != null
-  fc = fnCtxFresh()
+  gen.wr.fc = fnCtxFresh()
   // By run of locals declared alike: how many, their rep, and 1 for ones that need no default.
   const runs: i32[] = []
   let slot = f.irParams.length
@@ -2747,36 +2750,36 @@ export function irLower(
     }
   }
   // The frame counts the thunk's own locals as fixed slots, so its scratch frames follow them.
-  if ownFrame { fbBeginFunc(slot) }
-  let lw = lowerTry(f, refs, Map(), false)
+  if ownFrame { fbBeginFunc(gen.wr, slot) }
+  let lw = lowerTry(gen, f, refs, Map(), false)
   while f.irUnit && tempsRetry(lw) {
-    fbResetLazyFrame()
-    lw = lowerTry(f, refs, lw.kept, lw.forced)
+    fbResetLazyFrame(gen.wr)
+    lw = lowerTry(gen, f, refs, lw.kept, lw.forced)
   }
   const scratch: u8[] = []
-  if ownFrame { fbEmitLocalsVec(scratch) }
+  if ownFrame { fbEmitLocalsVec(gen, scratch) }
   if !slotsOk { irLMiss(lw, "helper locals") }
   if lw.miss != "" { return lw.miss }
   const locals: u8[] = []
-  const prev = wTarget(locals)
+  const prev = wTarget(gen.wr, locals)
   // The scratch vector's leading count is its runs', added to this one's.
   const sc = if ownFrame { lebAt(scratch) } else { [0, 0] }
-  wULEB(runs.length ~/ 3 + sc[0])
+  wULEB(gen.wr, runs.length ~/ 3 + sc[0])
   for i in 0 until runs.length step 3 {
-    wULEB(runs[i])
+    wULEB(gen.wr, runs[i])
     // Another local of a unit is nullable, since a read may stand where no write is known to be before
     // it. A helper sets its own on a straight line first.
     const nul = f.irUnit && runs[i + 2] == 0
     const vt = if nul { repSlotValtype(runs[i + 1]) } else { repValtype(runs[i + 1]) }
     if vt.length == 0 { irLMiss(lw, "helper local rep") }
-    wBytes(vt)
+    wBytes(gen.wr, vt)
   }
-  for k in sc[1] until scratch.length { wU8(scratch[k]) }
-  wTarget(prev)
+  for k in sc[1] until scratch.length { wU8(gen.wr, scratch[k]) }
+  wTarget(gen.wr, prev)
   if lw.miss != "" { return lw.miss }
-  const p3 = wTarget(out)
-  wBytes(framed(lw, locals))
-  wTarget(p3)
+  const p3 = wTarget(gen.wr, out)
+  wBytes(gen.wr, framed(lw, locals))
+  wTarget(gen.wr, p3)
   if rows != null {
     for r in lw.rows { rows.push(r) }
   }
@@ -2801,10 +2804,10 @@ function lebAt(b: u8[]): i32[] {
 // One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
 // LEB. Loads and stores share this encoding exactly; they differ only in their stack effect,
 // which the caller has arranged.
-function fbMemAccess(op: i32, alignExp: i32, off: i64) {
-  if op >= 0xfd00 { fbVecOp(op & 0xff) } else { wU8(op) }
-  wU8(alignExp)
-  wULEB(off as% i32)
+function fbMemAccess(wr: Writer, op: i32, alignExp: i32, off: i64) {
+  if op >= 0xfd00 { fbVecOp(wr, op & 0xff) } else { wU8(wr, op) }
+  wU8(wr, alignExp)
+  wULEB(wr, off as% i32)
   return 0
 }
 
@@ -2814,34 +2817,34 @@ type IntSelOp = "abs" | "min" | "max"
 // After an integer `abs`/`min`/`max`'s operands at i32 (i64 when `wide`): the `select` that
 // computes it, its operands staged in the min/max frame (i32 at +0/+1, i64 at +2/+3). `abs` is
 // `0 - x` when `x` is negative and wraps as the subtraction does, so `abs(i32.MIN)` is `i32.MIN`.
-function intSelTail(op: IntSelOp, wide: boolean): i32 {
+function intSelTail(wr: Writer, op: IntSelOp, wide: boolean): i32 {
   const w = if wide { 2 } else { 0 }
-  const s0 = intMinMaxStashSlot(w)
+  const s0 = intMinMaxStashSlot(wr, w)
   if op == "abs" {
-    fbLocalSet(s0)
-    if wide { fbI64Const(0, 0) } else { fbI32Const(0) }
-    fbLocalGet(s0)
+    fbLocalSet(wr, s0)
+    if wide { fbI64Const(wr, 0, 0) } else { fbI32Const(wr, 0) }
+    fbLocalGet(wr, s0)
     // i32.sub 0x6b · i64.sub 0x7d
-    if wide { fbI32Bin(0x7d) } else { fbI32Bin(0x6b) }
-    fbLocalGet(s0)
-    fbLocalGet(s0)
-    if wide { fbI64Const(0, 0) } else { fbI32Const(0) }
+    if wide { fbI32Bin(wr, 0x7d) } else { fbI32Bin(wr, 0x6b) }
+    fbLocalGet(wr, s0)
+    fbLocalGet(wr, s0)
+    if wide { fbI64Const(wr, 0, 0) } else { fbI32Const(wr, 0) }
     // i32.lt_s 0x48 · i64.lt_s 0x53
-    if wide { fbI32Bin(0x53) } else { fbI32Bin(0x48) }
-    fbSelect() // → the negation when the operand is negative
+    if wide { fbI32Bin(wr, 0x53) } else { fbI32Bin(wr, 0x48) }
+    fbSelect(wr) // → the negation when the operand is negative
     return 0
   }
-  const s1 = intMinMaxStashSlot(w + 1)
+  const s1 = intMinMaxStashSlot(wr, w + 1)
   // i32.lt_s 0x48 · i32.gt_s 0x4a · i64.lt_s 0x53 · i64.gt_s 0x55
   const cmp = (if wide { 0x53 } else { 0x48 })
     + (if op == "max" { 2 } else { 0 })
-  fbLocalSet(s1)
-  fbLocalTee(s0)
-  fbLocalGet(s1)
-  fbLocalGet(s0)
-  fbLocalGet(s1)
-  fbI32Bin(cmp)
-  fbSelect() // → the first operand when the compare holds
+  fbLocalSet(wr, s1)
+  fbLocalTee(wr, s0)
+  fbLocalGet(wr, s1)
+  fbLocalGet(wr, s0)
+  fbLocalGet(wr, s1)
+  fbI32Bin(wr, cmp)
+  fbSelect(wr) // → the first operand when the compare holds
   return 0
 }
 
@@ -2849,23 +2852,23 @@ function intSelTail(op: IntSelOp, wide: boolean): i32 {
 function emitMapNew(lw: Lowering, slot: i32) {
   const own = repMapAt(slot)
   if own == null { return irLMiss(lw, "a map of no storage") }
-  fbBacking(own.keysBack, 0) // MF_KEYS, in the key's own rep
-  fbBacking(mvValsBackOf(slot), 0) // MF_VALS
+  fbBacking(lw.gen, own.keysBack, 0) // MF_KEYS, in the key's own rep
+  fbBacking(lw.gen, mvValsBackOf(lw.gen, slot), 0) // MF_VALS
   // live: in a module that deletes it grows in lockstep with the keys backing.
-  fbBacking(aTy(), 0)
+  fbBacking(lw.gen, aTy(), 0)
   // index: empty, small mode. The append past `SMALL_MAP` entries builds it (`__map_resize__`);
   // from then occupancy, dead markers included, stays under 1/2 by resizing at `count*2 >= cap`,
   // so every probe reaches a free slot under any mix of inserts and deletes.
-  fbBacking(aTy(), 0)
+  fbBacking(lw.gen, aTy(), 0)
   // count = 0, size = 0.
-  fbI32Const(0)
-  fbI32Const(0)
+  fbI32Const(lw.wr, 0)
+  fbI32Const(lw.wr, 0)
   // seqs (empty) and the next sequence (0), in a module that deletes.
   if gMapDeletes {
-    fbBacking(ia64Ty(), 0)
-    fbI64Const(0, 0)
+    fbBacking(lw.gen, ia64Ty(), 0)
+    fbI64Const(lw.wr, 0, 0)
   }
   // map struct { keys, vals, live, index, count, size, hashes[, seqs, next] }.
-  fbStructNew(mapTypeIdxOf(slot))
+  fbStructNew(lw.wr, mapTypeIdxOf(lw.gen, slot))
   return 0
 }

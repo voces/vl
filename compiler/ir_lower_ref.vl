@@ -114,6 +114,7 @@ import { strEqLitForm } from "./gen_ops"
 import {
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
+  Module,
   gOptimized,
   helpListGrowFn,
   helpStrHashFn,
@@ -126,13 +127,13 @@ import { strScrField, strViewEqFn } from "./ir_str_view_bytes"
 import { strJoinsViews } from "./ir_str_view"
 
 // Lowers runtime helper `f` onto `out`; "" when written, else the miss (`irLower`).
-export function irLowerHelper(f: IrFn, out: u8[]): string {
-  return irLower(f, out, refLowering(), null)
+export function irLowerHelper(gen: Module, f: IrFn, out: u8[]): string {
+  return irLower(gen, f, out, refLowering(), null)
 }
 
 // Lowers unit `f`, written in a frame of its own, onto `out`, and notes the bytes of each statement in `rows`.
-export function irLowerThunk(f: IrFn, out: u8[], rows: EntryRow[]): string {
-  return irLower(f, out, refLowering(), rows)
+export function irLowerThunk(gen: Module, f: IrFn, out: u8[], rows: EntryRow[]): string {
+  return irLower(gen, f, out, refLowering(), rows)
 }
 
 function refLowering(): RefLowering {
@@ -152,7 +153,7 @@ function irLowerRefList(lw: Lowering, r: Rhs): i32 {
   if r is RListPushMany { return lowerPushMany(lw, r, true) }
   if r is RListSlice { return lowerListSlice(lw, r) }
   if !(r is RListGet) { return irLMiss(lw, "list rhs") }
-  const from = irLAt()
+  const from = irLAt(lw.wr)
   const got = getFree(lw, r)
   irLIndexRow(lw, from)
   return got
@@ -164,41 +165,41 @@ function irLowerRefList(lw: Lowering, r: Rhs): i32 {
 function strByte(lw: Lowering, r: RListGet, hdr: i32[]): i32 {
   const proven = hdr.length == 3 && r.lgProven
   if proven {
-    fbLocalGet(hdr[0])
-    fbLocalGet(hdr[1])
+    fbLocalGet(lw.wr, hdr[0])
+    fbLocalGet(lw.wr, hdr[1])
   }
   irLOpnd(lw, r.lgIx)
-  if !proven { return rawStrGetTail(hdr) }
-  fbI32Bin(106) // i32.add
-  fbArrayGet(sBackTy())
+  if !proven { return rawStrGetTail(lw.gen, hdr) }
+  fbI32Bin(lw.wr, 106) // i32.add
+  fbArrayGet(lw.gen, sBackTy())
   return 0
 }
 
 // Read `r` of flat row `fr` after its receiver, unless header `held` has it, and its index: the guard,
 // then the lanes. `wL` holds a receiver at list heap `wrap`.
-function flatGet(
+function flatGet(gen: Module, 
   r: RListGet,
   fr: i32,
   wrap: i32,
   wL: i32,
   held: ListHeld | null,
 ) {
-  const ix = listIdxStash(wL)
-  fbLocalGet(ix)
+  const ix = listIdxStash(gen.wr, wL)
+  fbLocalGet(gen.wr, ix)
   if held != null {
-    emitListIdxGuardHeld(held, r.lgProven)
+    emitListIdxGuardHeld(gen, held, r.lgProven)
   } else {
-    emitListIdxGuard(wL, wrap, r.lgProven)
+    emitListIdxGuard(gen, wL, wrap, r.lgProven)
   }
   // the guard's backing and index, which each load pushes for itself
-  fbDrop()
-  fbDrop()
+  fbDrop(gen.wr)
+  fbDrop(gen.wr)
   const back = () => {
-    if held != null { return fbLocalGet(held.lhBack) }
-    fbLocalGet(wL)
-    return fbStructGet(wrap, 0)
+    if held != null { return fbLocalGet(gen.wr, held.lhBack) }
+    fbLocalGet(gen.wr, wL)
+    return fbStructGet(gen.wr, wrap, 0)
   }
-  return flatReadAt(fr, r.lgSlots, back, ix, 0)
+  return flatReadAt(gen, fr, r.lgSlots, back, ix, 0)
 }
 
 // Scalar or string list operand `o`'s list rep, a narrowed nullable list's inner rep included.
@@ -222,32 +223,32 @@ function getFree(lw: Lowering, r: RListGet): i32 {
     if fr >= 0 {
       const at = irLIndexParts(lw, r.lgIx)
       if at.length == 2 {
-        const back = () => fbLocalGet(held.lhBack)
-        return flatReadAt(fr, r.lgSlots, back, at[0], at[1])
+        const back = () => fbLocalGet(lw.wr, held.lhBack)
+        return flatReadAt(lw.gen, fr, r.lgSlots, back, at[0], at[1])
       }
     } else if irLCalm(lw, r.lgIx) {
-      fbLocalGet(held.lhBack)
+      fbLocalGet(lw.wr, held.lhBack)
       irLOpnd(lw, r.lgIx)
-      fbArrayGet(held.lhBackTy)
-      if n is RList && repIsNonNull(n.rlsElem) { fbRefAsNonNull() }
+      fbArrayGet(lw.gen, held.lhBackTy)
+      if n is RList && repIsNonNull(n.rlsElem) { fbRefAsNonNull(lw.wr) }
       return 0
     }
   }
   if held == null { irLOpnd(lw, r.lgV) }
   irLOpnd(lw, r.lgIx)
   if fr >= 0 {
-    const wL = if held != null { -1 } else { listWrapLocal(l) }
-    return flatGet(r, fr, repStoreHeap(l), wL, held)
+    const wL = if held != null { -1 } else { listWrapLocal(lw.gen, l) }
+    return flatGet(lw.gen, r, fr, repStoreHeap(l), wL, held)
   }
   if repListGetTail(lw, r, held) < 0 { return -1 }
   // A backing holds a reference nullable, for its default; one never null is read as itself.
-  if n is RList && repIsNonNull(n.rlsElem) { fbRefAsNonNull() }
+  if n is RList && repIsNonNull(n.rlsElem) { fbRefAsNonNull(lw.wr) }
   return 0
 }
 
 // The scratch local a list of rep `l` is held in across its guard.
-function listWrapLocal(l: i32): i32 {
-  return irOnceSlotAt(repSlotValtype(l), 0)
+function listWrapLocal(gen: Module, l: i32): i32 {
+  return irOnceSlotAt(gen.wr, repSlotValtype(l), 0)
 }
 
 // A scalar or string list read after its receiver and index: the guard, over header `held` or the
@@ -255,17 +256,17 @@ function listWrapLocal(l: i32): i32 {
 function repListGetTail(lw: Lowering, r: RListGet, held: ListHeld | null): i32 {
   const h = listRepHeaps(listRepOf(lw, r.lgV))
   if h.length != 2 {
-    return emitFail(
+    return emitFail(lw.wr, 
       "emitProgram: internal: a list read's receiver has no list rep",
     )
   }
   if held != null {
-    emitListIdxGuardHeld(held, r.lgProven)
-    fbArrayGet(h[1])
+    emitListIdxGuardHeld(lw.gen, held, r.lgProven)
+    fbArrayGet(lw.gen, h[1])
     return 0
   }
-  emitListIdxGuard(listWrapLocal(listRepOf(lw, r.lgV)), h[0], r.lgProven)
-  fbArrayGet(h[1])
+  emitListIdxGuard(lw.gen, listWrapLocal(lw.gen, listRepOf(lw, r.lgV)), h[0], r.lgProven)
+  fbArrayGet(lw.gen, h[1])
   return 0
 }
 
@@ -283,7 +284,7 @@ function lowerPush(lw: Lowering, r: RListPush, want: boolean): i32 {
   if vt.length == 0 { return irLMiss(lw, "push value local") }
   irLOpnd(lw, x)
   const hd = holdOpen(lw, vt)
-  fbLocalSet(hd.hdSlot)
+  fbLocalSet(lw.wr, hd.hdSlot)
   pushAppend(lw, l, h, x, hd, want)
   return holdClose(lw, hd)
 }
@@ -306,28 +307,28 @@ function irLowerRefListSet(lw: Lowering, n: SListSet): i32 {
   const plain = !(x is OVar) || irLVarLocal(lw, x) >= 0
   const held = irLHeldList(lw, n.lsV)
   if held != null && n.lsProven && irLCalm(lw, n.lsIx) && irLCalm(lw, x) {
-    fbLocalGet(held.lhBack)
+    fbLocalGet(lw.wr, held.lhBack)
     irLOpnd(lw, n.lsIx)
     irLOpnd(lw, x)
-    return fbArraySet(held.lhBackTy)
+    return fbArraySet(lw.gen, held.lhBackTy)
   }
   if held == null { irLOpnd(lw, n.lsV) }
   irLOpnd(lw, n.lsIx)
   if !plain { irLOpnd(lw, x) }
   const hd = if plain { null } else { holdOpen(lw, repSlotValtype(opRepOf(lw, x))) }
-  if hd != null { fbLocalSet(hd.hdSlot) }
+  if hd != null { fbLocalSet(lw.wr, hd.hdSlot) }
   if held != null {
-    emitListIdxGuardHeld(held, n.lsProven)
+    emitListIdxGuardHeld(lw.gen, held, n.lsProven)
   } else {
-    emitListIdxGuard(listWrapLocal(l), h[0], n.lsProven)
+    emitListIdxGuard(lw.gen, listWrapLocal(lw.gen, l), h[0], n.lsProven)
   }
   if hd == null {
     irLOpnd(lw, x)
   } else {
-    fbLocalGet(hd.hdSlot)
+    fbLocalGet(lw.wr, hd.hdSlot)
     holdClose(lw, hd)
   }
-  return fbArraySet(h[1])
+  return fbArraySet(lw.gen, h[1])
 }
 
 // A list op in statement position.
@@ -357,29 +358,29 @@ function siteTail(lw: Lowering, r: RStrOp, parts: i32[][]): i32 {
     const end = if g.sgMode == 2 { "last " } else { "first " }
     const key = synthNameKey(end + g.sgName)
     const n = r.soArgs.length
-    return strSiteCatTail(n, g.sgMode, key, r.soHoles, g.sgShared, parts)
+    return strSiteCatTail(lw.gen, n, g.sgMode, key, r.soHoles, g.sgShared, parts)
   }
   return irLMiss(lw, "string append site")
 }
 
 // The slice's three fields, built into a header, or held in view locals `into` where asked.
-function sliceInto(into: i32[], hv: i32[]): i32 {
-  strSliceTail(hv)
+function sliceInto(gen: Module, into: i32[], hv: i32[]): i32 {
+  strSliceTail(gen, hv)
   if into.length != 3 {
-    fbStrNew()
+    fbStrNew(gen)
     return 0
   }
-  fbLocalSet(into[2])
-  fbLocalSet(into[1])
-  fbLocalSet(into[0])
+  fbLocalSet(gen.wr, into[2])
+  fbLocalSet(gen.wr, into[1])
+  fbLocalSet(gen.wr, into[0])
   return 0
 }
 
 // Two strings on the stack to whether their order's sign meets signed `i32` compare `cmp` against 0.
-function strOrderTail(cmp: i32) {
-  fbCall(helpStrOrderFn())
-  fbI32Const(0)
-  fbI32Bin(cmp)
+function strOrderTail(gen: Module, cmp: i32) {
+  fbCall(gen.wr, helpStrOrderFn())
+  fbI32Const(gen.wr, 0)
+  fbI32Bin(gen.wr, cmp)
   return 0
 }
 
@@ -390,20 +391,20 @@ function lowerStr(lw: Lowering, r: RStrOp): i32 { return strFree(lw, r) }
 // The operator of `RStrOp` `r` whose operands, all written, are all it reads.
 function strOpTail(lw: Lowering, r: RStrOp): i32 {
   return match r.soOp {
-    "concat" => strCatTail(r.soArgs.length, r.soHoles, [])
-    "cplen" => strCpLenTail()
-    "cpat" => strCpAtTail(false)
-    "cpstep" => strCpAtTail(true)
-    "charbound" => strIsCharBoundaryTail()
-    "bytes" => strBytesTail()
-    "hash" => fbCall(helpStrHashFn())
-    "indexof" => strIndexOfTail()
-    "lt" => strOrderTail(0x48)
-    "gt" => strOrderTail(0x4a)
-    "le" => strOrderTail(0x4c)
-    "ge" => strOrderTail(0x4e)
-    "fromcp" => fromCpTail()
-    "frombytes" => strFromBytesTail()
+    "concat" => strCatTail(lw.gen, r.soArgs.length, r.soHoles, [])
+    "cplen" => strCpLenTail(lw.gen)
+    "cpat" => strCpAtTail(lw.gen, false)
+    "cpstep" => strCpAtTail(lw.gen, true)
+    "charbound" => strIsCharBoundaryTail(lw.gen)
+    "bytes" => strBytesTail(lw.gen)
+    "hash" => fbCall(lw.wr, helpStrHashFn())
+    "indexof" => strIndexOfTail(lw.gen)
+    "lt" => strOrderTail(lw.gen, 0x48)
+    "gt" => strOrderTail(lw.gen, 0x4a)
+    "le" => strOrderTail(lw.gen, 0x4c)
+    "ge" => strOrderTail(lw.gen, 0x4e)
+    "fromcp" => fromCpTail(lw.gen)
+    "frombytes" => strFromBytesTail(lw.gen)
     "len" | "at" | "site" | "slice" | "eq" | "fromcps" | "charcode" => irLMiss(lw, "string operator " + r.soOp)
   }
 }
@@ -431,7 +432,7 @@ function strFree(lw: Lowering, r: RStrOp): i32 {
       parts.push(pv)
     }
     if op == "site" { return siteTail(lw, r, parts) }
-    return strCatTail(r.soArgs.length, r.soHoles, parts)
+    return strCatTail(lw.gen, r.soArgs.length, r.soHoles, parts)
   }
   const into = if op == "slice" { irLViewWant(lw) } else { [] }
   const viewed = op == "slice" || op == "charcode"
@@ -439,15 +440,15 @@ function strFree(lw: Lowering, r: RStrOp): i32 {
   for a, i in r.soArgs {
     if i > 0 || hv.length != 3 { irLOpnd(lw, a) }
   }
-  if op == "slice" { return sliceInto(into, hv) }
-  if op == "charcode" { return rawStrGetTail(hv) }
+  if op == "slice" { return sliceInto(lw.gen, into, hv) }
+  if op == "charcode" { return rawStrGetTail(lw.gen, hv) }
   if op == "fromcps" {
     const list = listRepHeaps(listRepOf(lw, r.soArgs[0]))[0]
-    fbStructGet(list, 0)
-    fbI32Const(0)
+    fbStructGet(lw.wr, list, 0)
+    fbI32Const(lw.wr, 0)
     irLOpnd(lw, r.soArgs[0])
-    fbStructGet(list, 1)
-    return fbCall(helpUtf8EncFn())
+    fbStructGet(lw.wr, list, 1)
+    return fbCall(lw.wr, helpUtf8EncFn())
   }
   return strOpTail(lw, r)
 }
@@ -469,12 +470,12 @@ function strEq(
   irLOpnd(lw, a[0])
   if lit == null {
     irLOpnd(lw, a[1])
-    return emitStrEqCore()
+    return emitStrEqCore(lw.gen)
   }
   const f = if tells == null { strEqLitForm(lit.length) } else { 2 }
-  strEqLitHead(lit, f, tells)
+  strEqLitHead(lw.gen, lit, f, tells)
   if f == 3 { irLOpnd(lw, a[1]) } else { irLSkip(lw, a[1]) }
-  return strEqLitTail(f)
+  return strEqLitTail(lw.gen, f)
 }
 
 // The longest literal a held view is compared with byte by byte. A view is never the pooled
@@ -491,49 +492,49 @@ function viewEq(
   hv: i32[],
 ): i32 {
   if bytes == null {
-    viewFields(hv)
+    viewFields(lw.gen, hv)
     irLOpnd(lw, a[1])
-    return fbCall(strViewEqFn())
+    return fbCall(lw.wr, strViewEqFn())
   }
-  fbLocalGet(hv[2])
+  fbLocalGet(lw.wr, hv[2])
   if bytes.length == 0 {
-    fbI32Eqz()
+    fbI32Eqz(lw.wr)
     return irLSkip(lw, a[1])
   }
-  fbI32Const(bytes.length)
-  fbI32Bin(70) // i32.eq
-  fbIf(127)
+  fbI32Const(lw.wr, bytes.length)
+  fbI32Bin(lw.wr, 70) // i32.eq
+  fbIf(lw.wr, 127)
   if tells != null || bytes.length <= VIEW_EQ_INLINE_BYTES {
     irLSkip(lw, a[1])
     const n = if tells == null { bytes.length } else { tells.length }
     for i in 0 until n {
       const k = if tells == null { i } else { tells[i] }
-      fbLocalGet(hv[0])
-      fbLocalGet(hv[1])
+      fbLocalGet(lw.wr, hv[0])
+      fbLocalGet(lw.wr, hv[1])
       if k > 0 {
-        fbI32Const(k)
-        fbI32Bin(106) // i32.add
+        fbI32Const(lw.wr, k)
+        fbI32Bin(lw.wr, 106) // i32.add
       }
-      fbArrayGet(sBackTy())
-      fbI32Const(bytes[k])
-      fbI32Bin(70)
-      if i > 0 { fbI32Bin(113) } // i32.and
+      fbArrayGet(lw.gen, sBackTy())
+      fbI32Const(lw.wr, bytes[k])
+      fbI32Bin(lw.wr, 70)
+      if i > 0 { fbI32Bin(lw.wr, 113) } // i32.and
     }
   } else {
-    viewFields(hv)
+    viewFields(lw.gen, hv)
     irLOpnd(lw, a[1])
-    fbCall(strViewEqFn())
+    fbCall(lw.wr, strViewEqFn())
   }
-  fbElse()
-  fbI32Const(0)
-  return fbEnd()
+  fbElse(lw.wr)
+  fbI32Const(lw.wr, 0)
+  return fbEnd(lw.wr)
 }
 
 // The three fields of a string held in view locals `hv`, as `__str_eq_view__` takes them.
-function viewFields(hv: i32[]) {
-  strScrField(hv, -1, 0)
-  fbLocalGet(hv[1])
-  fbLocalGet(hv[2])
+function viewFields(gen: Module, hv: i32[]) {
+  strScrField(gen, hv, -1, 0)
+  fbLocalGet(gen.wr, hv[1])
+  fbLocalGet(gen.wr, hv[2])
 }
 
 function sameOpnd(a: Opnd, b: Opnd): boolean {
@@ -544,12 +545,12 @@ function sameOpnd(a: Opnd, b: Opnd): boolean {
 // it without the receiver.
 function lowerLen(lw: Lowering, r: RListLen): i32 {
   const held = irLHeldList(lw, r.llV)
-  if held != null { return fbLocalGet(held.lhLen) }
+  if held != null { return fbLocalGet(lw.wr, held.lhLen) }
   const hv = if repPrim(opRepOf(lw, r.llV)) == "str" { irLViewOf(lw, r.llV) } else { [] }
-  if hv.length == 3 { return fbLocalGet(hv[2]) }
+  if hv.length == 3 { return fbLocalGet(lw.wr, hv[2]) }
   irLOpnd(lw, r.llV)
-  if repPrim(opRepOf(lw, r.llV)) == "str" { return fbStrLen() }
-  return fbStructGet(listRepHeaps(listRepOf(lw, r.llV))[0], 1)
+  if repPrim(opRepOf(lw, r.llV)) == "str" { return fbStrLen(lw.gen) }
+  return fbStructGet(lw.wr, listRepHeaps(listRepOf(lw, r.llV))[0], 1)
 }
 
 // After a variadic push's run is on the stack: the receiver grown to the new length where its
@@ -570,66 +571,66 @@ function pushManyTail(
   const totL = tot.hdSlot
   const cap = i32Hold(lw)
   const capL = cap.hdSlot
-  fbLocalSet(srcS)
+  fbLocalSet(lw.wr, srcS)
   // tot = recv.len + new.len
-  fbLocalGet(recvS)
-  fbStructGet(wrap, 1)
-  fbLocalGet(srcS)
-  fbStructGet(wrap, 1)
-  fbI32Bin(106) // 0x6a i32.add
-  fbLocalSet(totL)
-  fbLocalGet(recvS)
-  fbStructGet(wrap, 2)
-  fbLocalTee(capL)
-  fbLocalGet(totL)
-  fbI32Bin(72)  // 0x48 i32.lt_s
-  fbIf(64)      // 0x04 if, 0x40 void blocktype
+  fbLocalGet(lw.wr, recvS)
+  fbStructGet(lw.wr, wrap, 1)
+  fbLocalGet(lw.wr, srcS)
+  fbStructGet(lw.wr, wrap, 1)
+  fbI32Bin(lw.wr, 106) // 0x6a i32.add
+  fbLocalSet(lw.wr, totL)
+  fbLocalGet(lw.wr, recvS)
+  fbStructGet(lw.wr, wrap, 2)
+  fbLocalTee(lw.wr, capL)
+  fbLocalGet(lw.wr, totL)
+  fbI32Bin(lw.wr, 72)  // 0x48 i32.lt_s
+  fbIf(lw.wr, 64)      // 0x04 if, 0x40 void blocktype
   // cap = max(2 * cap, tot); a doubling past `i32` is negative, and the length wins.
-  fbLocalGet(capL)
-  fbI32Const(2)
-  fbI32Bin(108) // 0x6c i32.mul
-  fbLocalTee(capL)
-  fbLocalGet(totL)
-  fbLocalGet(capL)
-  fbLocalGet(totL)
-  fbI32Bin(74)  // 0x4a i32.gt_s
-  fbSelect()
-  fbLocalTee(capL)
-  fbArrayNewDefault(back)
-  fbLocalSet(backS)
-  fbLocalGet(backS)
-  fbI32Const(0)
-  fbLocalGet(recvS)
-  fbStructGet(wrap, 0)
-  fbI32Const(0)
-  fbLocalGet(recvS)
-  fbStructGet(wrap, 1)
-  fbArrayCopy(back, back)
-  fbLocalGet(recvS)
-  fbLocalGet(backS)
-  fbRefAsNonNull()
-  fbStructSet(wrap, 0)
-  fbLocalGet(recvS)
-  fbLocalGet(capL)
-  fbStructSet(wrap, 2)
-  fbEnd()       // 0x0b end (if)
+  fbLocalGet(lw.wr, capL)
+  fbI32Const(lw.wr, 2)
+  fbI32Bin(lw.wr, 108) // 0x6c i32.mul
+  fbLocalTee(lw.wr, capL)
+  fbLocalGet(lw.wr, totL)
+  fbLocalGet(lw.wr, capL)
+  fbLocalGet(lw.wr, totL)
+  fbI32Bin(lw.wr, 74)  // 0x4a i32.gt_s
+  fbSelect(lw.wr)
+  fbLocalTee(lw.wr, capL)
+  fbArrayNewDefault(lw.gen, back)
+  fbLocalSet(lw.wr, backS)
+  fbLocalGet(lw.wr, backS)
+  fbI32Const(lw.wr, 0)
+  fbLocalGet(lw.wr, recvS)
+  fbStructGet(lw.wr, wrap, 0)
+  fbI32Const(lw.wr, 0)
+  fbLocalGet(lw.wr, recvS)
+  fbStructGet(lw.wr, wrap, 1)
+  fbArrayCopy(lw.gen, back, back)
+  fbLocalGet(lw.wr, recvS)
+  fbLocalGet(lw.wr, backS)
+  fbRefAsNonNull(lw.wr)
+  fbStructSet(lw.gen, wrap, 0)
+  fbLocalGet(lw.wr, recvS)
+  fbLocalGet(lw.wr, capL)
+  fbStructSet(lw.gen, wrap, 2)
+  fbEnd(lw.wr)       // 0x0b end (if)
   // recv.backing[recv.len ..] = new
-  fbLocalGet(recvS)
-  fbStructGet(wrap, 0)
-  fbLocalGet(recvS)
-  fbStructGet(wrap, 1)
-  fbLocalGet(srcS)
-  fbStructGet(wrap, 0)
-  fbI32Const(0)
-  fbLocalGet(srcS)
-  fbStructGet(wrap, 1)
-  fbArrayCopy(back, back)
-  fbLocalGet(recvS)
-  fbLocalGet(totL)
-  fbStructSet(wrap, 1)
+  fbLocalGet(lw.wr, recvS)
+  fbStructGet(lw.wr, wrap, 0)
+  fbLocalGet(lw.wr, recvS)
+  fbStructGet(lw.wr, wrap, 1)
+  fbLocalGet(lw.wr, srcS)
+  fbStructGet(lw.wr, wrap, 0)
+  fbI32Const(lw.wr, 0)
+  fbLocalGet(lw.wr, srcS)
+  fbStructGet(lw.wr, wrap, 1)
+  fbArrayCopy(lw.gen, back, back)
+  fbLocalGet(lw.wr, recvS)
+  fbLocalGet(lw.wr, totL)
+  fbStructSet(lw.gen, wrap, 1)
   // The value a `.push` yields is the new length, read back from the field this
   // same sequence just wrote, so the two cannot disagree.
-  if wantValue { fbLocalGet(totL) }
+  if wantValue { fbLocalGet(lw.wr, totL) }
   holdClose(lw, cap)
   holdClose(lw, tot)
   holdClose(lw, grown)
@@ -649,48 +650,48 @@ function pushAppend(
   const lTy = h[0]
   const aTy = h[1]
   // if len(L) >= cap(L): a fixed-marked list's capacity is below its length (`LIST_FIXED_CAP`)
-  pushListLen(lIdx, lTy)
-  pushListCap(lIdx, lTy)
-  fbI32Bin(78) // 0x4e i32.ge_s
-  fbIf(64)     // 0x04 if, 0x40 void blocktype
+  pushListLen(lw.wr, lIdx, lTy)
+  pushListCap(lw.wr, lIdx, lTy)
+  fbI32Bin(lw.wr, 78) // 0x4e i32.ge_s
+  fbIf(lw.wr, 64)     // 0x04 if, 0x40 void blocktype
   // The grow is the shape's one shared helper, except in an optimised build, which grows inline
   // where binaryen can see the list does not escape and melt or drop the grow (as map sets do).
   if gOptimized == 0 {
-    fbLocalGet(lIdx)
-    fbCall(helpListGrowFn(lTy, aTy))
+    fbLocalGet(lw.wr, lIdx)
+    fbCall(lw.wr, helpListGrowFn(lTy, aTy))
   } else {
     const cap = i32Hold(lw)
     const back = refHold(lw, aTy)
-    pushGrowInline(lIdx, lTy, aTy, cap.hdSlot, back.hdSlot)
+    pushGrowInline(lw.gen, lIdx, lTy, aTy, cap.hdSlot, back.hdSlot)
     holdClose(lw, back)
     holdClose(lw, cap)
   }
-  fbEnd() // 0x0b end (if)
+  fbEnd(lw.wr) // 0x0b end (if)
   // backing(L)[len(L)] = V
-  pushListBacking(lIdx, lTy)
-  pushListLen(lIdx, lTy)
+  pushListBacking(lw.wr, lIdx, lTy)
+  pushListLen(lw.wr, lIdx, lTy)
   pushedVal(lw, x, held)
-  fbArraySet(aTy) // 0xfb 0x0e <aTy>
+  fbArraySet(lw.gen, aTy) // 0xfb 0x0e <aTy>
   // L.len = len(L) + 1
-  fbLocalGet(lIdx)    // local.get L
-  pushListLen(lIdx, lTy)
-  fbI32Const(1)       // i32.const 1
-  fbI32Bin(106)       // 0x6a i32.add
-  fbStructSet(lTy, 1) // 0xfb 0x05 <lTy> field 1: len
+  fbLocalGet(lw.wr, lIdx)    // local.get L
+  pushListLen(lw.wr, lIdx, lTy)
+  fbI32Const(lw.wr, 1)       // i32.const 1
+  fbI32Bin(lw.wr, 106)       // 0x6a i32.add
+  fbStructSet(lw.gen, lTy, 1) // 0xfb 0x05 <lTy> field 1: len
   // The new length, read back from the field the line above wrote. Emitted
   // only in value position; a bare `.push` statement leaves the stack empty.
-  if wantValue { pushListLen(lIdx, lTy) }
+  if wantValue { pushListLen(lw.wr, lIdx, lTy) }
   return 0
 }
 
 function pushedVal(lw: Lowering, x: Opnd, held: Hold | null) {
-  return if held != null { fbLocalGet(held.hdSlot) } else { irLOpnd(lw, x) }
+  return if held != null { fbLocalGet(lw.wr, held.hdSlot) } else { irLOpnd(lw, x) }
 }
 
 // The grow arm of a push into list local `lIdx`, inline: the new capacity (4 when it is under 2 or
 // a mark, else twice) into `capIdx`, a fresh backing into `backIdx`, the live prefix copied over,
 // both stored back. `__grow_<row>__` is the same block over its parameter.
-function pushGrowInline(
+function pushGrowInline(gen: Module, 
   lIdx: i32,
   lTy: i32,
   aTy: i32,
@@ -698,37 +699,37 @@ function pushGrowInline(
   backIdx: i32,
 ) {
   if LIST_OPEN_DEBUG == 1 {
-    pushListCap(lIdx, lTy)
-    fbI32Const(LIST_OPEN_CAP)
-    fbI32Bin(70) // 0x46 i32.eq
-    fbIf(64)
-    fbUnreachable()
-    fbEnd()
+    pushListCap(gen.wr, lIdx, lTy)
+    fbI32Const(gen.wr, LIST_OPEN_CAP)
+    fbI32Bin(gen.wr, 70) // 0x46 i32.eq
+    fbIf(gen.wr, 64)
+    fbUnreachable(gen.wr)
+    fbEnd(gen.wr)
   }
-  pushListCap(lIdx, lTy)
-  fbI32Const(1)
-  fbI32Bin(76) // 0x4c i32.le_s
-  fbIf(127)
-  fbI32Const(4)
-  fbElse()
-  pushListCap(lIdx, lTy)
-  fbI32Const(2)
-  fbI32Bin(108) // 0x6c i32.mul
-  fbEnd()
-  fbLocalSet(capIdx)
-  fbLocalGet(capIdx)
-  fbArrayNewDefault(aTy)
-  fbLocalSet(backIdx)
-  fbLocalGet(backIdx)
-  fbI32Const(0)
-  pushListBacking(lIdx, lTy)
-  fbI32Const(0)
-  pushListLen(lIdx, lTy)
-  fbArrayCopy(aTy, aTy)
-  fbLocalGet(lIdx)
-  fbLocalGet(backIdx)
-  fbStructSet(lTy, 0)
-  fbLocalGet(lIdx)
-  fbLocalGet(capIdx)
-  fbStructSet(lTy, 2)
+  pushListCap(gen.wr, lIdx, lTy)
+  fbI32Const(gen.wr, 1)
+  fbI32Bin(gen.wr, 76) // 0x4c i32.le_s
+  fbIf(gen.wr, 127)
+  fbI32Const(gen.wr, 4)
+  fbElse(gen.wr)
+  pushListCap(gen.wr, lIdx, lTy)
+  fbI32Const(gen.wr, 2)
+  fbI32Bin(gen.wr, 108) // 0x6c i32.mul
+  fbEnd(gen.wr)
+  fbLocalSet(gen.wr, capIdx)
+  fbLocalGet(gen.wr, capIdx)
+  fbArrayNewDefault(gen, aTy)
+  fbLocalSet(gen.wr, backIdx)
+  fbLocalGet(gen.wr, backIdx)
+  fbI32Const(gen.wr, 0)
+  pushListBacking(gen.wr, lIdx, lTy)
+  fbI32Const(gen.wr, 0)
+  pushListLen(gen.wr, lIdx, lTy)
+  fbArrayCopy(gen, aTy, aTy)
+  fbLocalGet(gen.wr, lIdx)
+  fbLocalGet(gen.wr, backIdx)
+  fbStructSet(gen, lTy, 0)
+  fbLocalGet(gen.wr, lIdx)
+  fbLocalGet(gen.wr, capIdx)
+  fbStructSet(gen, lTy, 2)
 }

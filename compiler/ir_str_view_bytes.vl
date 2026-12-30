@@ -18,6 +18,8 @@ import {
 } from "./emit_bytes"
 import {
   HELP_STR_EQ_VIEW,
+  Module,
+  Writer,
   gHelpStrEqView,
   sTy,
   tailHelpPush,
@@ -25,76 +27,76 @@ import {
 
 // Three fresh lazy-frame locals holding a string header split into its backing (code 5),
 // start and len (4): fresh, never deduped, since a split view stays live across its reads.
-export function strViewSlots(): i32[] {
+export function strViewSlots(wr: Writer): i32[] {
   const out: i32[] = []
-  for code in [5, 4, 4] { out.push(lazySlot(0, code)) }
+  for code in [5, 4, 4] { out.push(lazySlot(wr, 0, code)) }
   return out
 }
 
 // A fresh lazy-frame local for a split view's header cache, a nullable header: code 58, not
 // the header stash's 6, which `strHdrSlot` reuses while the cache is live.
-export function strViewCacheSlot(): i32 { return lazySlot(0, 58) }
+export function strViewCacheSlot(wr: Writer): i32 { return lazySlot(wr, 0, 58) }
 
 // Fills view locals `hdr` from a header on the stack, read off one evaluation through a fresh
 // code 6 header slot, which becomes cache `c` when the view has one: a producer that leaves a
 // header where locals are asked for.
-export function strViewFill(hdr: i32[], c: i32) {
-  const hs = if c >= 0 { c } else { strViewCacheSlot() }
-  fbLocalSet(hs)
+export function strViewFill(gen: Module, hdr: i32[], c: i32) {
+  const hs = if c >= 0 { c } else { strViewCacheSlot(gen.wr) }
+  fbLocalSet(gen.wr, hs)
   for f in 0 until 3 {
-    fbLocalGet(hs)
-    if f == 0 { fbStrBack() }
-    else if f == 1 { fbStrStart() }
-    else { fbStrLen() }
-    fbLocalSet(hdr[f])
+    fbLocalGet(gen.wr, hs)
+    if f == 0 { fbStrBack(gen) }
+    else if f == 1 { fbStrStart(gen) }
+    else { fbStrLen(gen) }
+    fbLocalSet(gen.wr, hdr[f])
   }
   return 0
 }
 
 // Clears cache `c` at its view's definition, so a header built from earlier locals is not read.
-export function strViewReset(c: i32) {
+export function strViewReset(gen: Module, c: i32) {
   if c < 0 { return 0 }
-  fbRefNull(sTy())
-  fbLocalSet(c)
+  fbRefNull(gen.wr, sTy())
+  fbLocalSet(gen.wr, c)
   return 0
 }
 
 // Builds a header from view locals `hdr`: a reader that needs the view as a value.
-export function strViewHeader(hdr: i32[]) {
-  fbLocalGet(hdr[0])
-  fbRefAsNonNull()
-  fbLocalGet(hdr[1])
-  fbLocalGet(hdr[2])
-  fbStrNew()
+export function strViewHeader(gen: Module, hdr: i32[]) {
+  fbLocalGet(gen.wr, hdr[0])
+  fbRefAsNonNull(gen.wr)
+  fbLocalGet(gen.wr, hdr[1])
+  fbLocalGet(gen.wr, hdr[2])
+  fbStrNew(gen)
   return 0
 }
 
 // The header of view locals `hdr` from cache `c`, built into it on the first read since the
 // definition, so a view's value reads allocate at most what its slice did.
-export function strViewLazy(hdr: i32[], c: i32) {
-  fbBlockRefNul(sTy())
-  fbLocalGet(c)
-  fbBrOnNonNull()
-  strViewHeader(hdr)
-  fbLocalTee(c)
-  fbRefAsNonNull()
-  fbEnd()
+export function strViewLazy(gen: Module, hdr: i32[], c: i32) {
+  fbBlockRefNul(gen.wr, sTy())
+  fbLocalGet(gen.wr, c)
+  fbBrOnNonNull(gen.wr)
+  strViewHeader(gen, hdr)
+  fbLocalTee(gen.wr, c)
+  fbRefAsNonNull(gen.wr)
+  fbEnd(gen.wr)
   return 0
 }
 
 // Pushes field `f` (0 backing, 1 start, 2 len) of a string held in view locals `hv`, or, with [],
 // of the header in local `slot`.
-export function strScrField(hv: i32[], slot: i32, f: i32) {
+export function strScrField(gen: Module, hv: i32[], slot: i32, f: i32) {
   if hv.length == 3 {
-    fbLocalGet(hv[f])
+    fbLocalGet(gen.wr, hv[f])
     // The backing's local is nullable for its default; the field it stands for is not.
-    if f == 0 { fbRefAsNonNull() }
+    if f == 0 { fbRefAsNonNull(gen.wr) }
     return 0
   }
-  fbLocalGet(slot)
-  if f == 0 { return fbStrBack() }
-  if f == 1 { return fbStrStart() }
-  return fbStrLen()
+  fbLocalGet(gen.wr, slot)
+  if f == 0 { return fbStrBack(gen) }
+  if f == 1 { return fbStrStart(gen) }
+  return fbStrLen(gen)
 }
 
 // The `__str_eq_view__` helper's function index (`irStrEqViewFnCode`), minted on first ask: the
