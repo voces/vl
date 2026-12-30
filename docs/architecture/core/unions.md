@@ -214,9 +214,9 @@ whatever their fields are, but two that only a `new` type in a part keeps apart 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type
-  is made of.
-- An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
+- A value that differs from itself: `==` compares two parts that one member of both their places' types takes by what they
+  hold (`overlaps.vl:areOfOne`), and keys and hashes, which are of one type, by what a nominal type is made of.
+- An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
   leaves of one is also of its member's type, and is compared with that. Where tests alone keep two sides apart, and the types of their places share a value, the answer is a constant with a warning (`exprs.vl:areShownApart`). It is asked after a value written out was made for the other side. A number beside a union takes its member only later, so numbers of two types never count as apart there.
@@ -264,8 +264,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
   says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)`
   isn't. Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
-- A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is a
-  union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the null.
+- Two `new` types over the same several types, each beside null or another member, are compared by what they are made of:
+  with `U` and `X` as `new (i32 | string)`, a `U | null` and an `X | null` that hold one number are equal.
 - The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
   null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g() ?? {
   a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a: 2, b: [1]
