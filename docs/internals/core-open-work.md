@@ -141,6 +141,22 @@ With another message:
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - `v as? C` is null and `v as! C` stops the program, not refused, for a record type `C` that no value of `v` can be. `v is C` is
   false in a function that has a type parameter or a parameter without a type, or in one inside it (N2.2a).
+- A test of a float beside other types narrows nothing (N2.3): in `if x == 2.5 { return x * 2.0 }`, an `f64 | null` stays one.
+- A local `function` that uses a variable without a type is "not built yet", also below the assignment (S2.3): `let x`, `x = 4`,
+  `function g() { return x }`. So is a lambda, if the variable may be assigned after it or the lambda assigns it.
+- A variable that starts as null doesn't take a union from where it is used (S2.2): `let x = null`,
+  `if c { x = 1 } else { x = "a" }`, `return x` under `: i32 | string | null`.
+- A declaration whose value calls a function value moves up, not refused (S3.6): `let h = () => 1`, `h = () => 2`,
+  `const n = h()` below a function that reads `n`.
+- A `readonly` field of a record that is built field by field (S2.3a) can't be assigned again once every field is assigned:
+  `p.y = 2`, `p.x = 1`, `p.x = 3` for a `readonly x`. In a loop it can after the record was stored: `p.x = i`, `p.y = i`,
+  `out.push(p)` writes the `readonly y` of the record in `out` in the second round.
+- Passing, returning or storing a function counts as running it only where its type is written or where it is called (S3.2a):
+  `const holder = [get]` is accepted above the variable that `get` reads. With a written type,
+  `const o: { n: i32, go: () => i32 } = { n: 3, go: f }` is refused for an `f` that reads `o.n`.
+- A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
+  test of a `let` that an exported function writes, `run(g)` keeps the test if the program's `g` is harmless. So does a direct `g()` after an `is` test of a record. A `let` that only a
+  function no other module can call writes loses its test, though it could keep it.
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of
   `core/tree.vl:readFrom`. `entry.vl`, which holds the same function, builds.

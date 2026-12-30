@@ -233,10 +233,11 @@ const q: u8[] | K[] = a
 print(q is K[]) // prints true
 ```
 
-**An empty list** fits `K[]` in either of these cases, whatever type its variable was declared with:
-- its element type is still undecided ([records.md §T6.1a](records.md#t6-1a));
-- some value could belong to both its element type and `K`. This is why an empty `string[]` is not a
-  `K[]` above.
+**An empty list** has no elements to look at, so the element type that it was made with decides, not the
+type of the variable. It fits `K[]` in either of these cases:
+- Some value could belong to both that type and `K`. So an empty `i32[]` is a `K[]` above, and an
+  empty `string[]` is not.
+- Nothing in the program has decided its element type ([records.md §T6.1a](records.md#t6-1a)).
 
 **A map** typed `Map<K, V1>` fits `Map<K, V2>`, where `V2` is narrower than `V1`, when every value in it
 is a `V2`. An empty map fits. How the map stores its values does not matter, and this also holds for a
@@ -249,8 +250,11 @@ print(w is Map<string, string>) // prints true
 ```
 
 **How long it lasts.** Where the test holds, elements and values have the narrower type until something
-may store a value that does not fit. That can be a write through any variable that holds the list or
-map, or a call that may write it ([N5.1](#n5-1)). A write of a value that fits does not end it.
+may store a value that does not fit:
+- a write to the list or map, or to another one that may be the same, such as a second parameter;
+- a call that may write it ([N5.1](#n5-1)).
+
+A write of a value that fits does not end it.
 
 ```vl
 type K = 1 | 2
@@ -310,10 +314,9 @@ function f(x: i32 | string): i32 {
 print(f(2)) // prints 3
 ```
 
-**New values are not limited to the literal.** If `x`'s type before the test does not name the literal
-itself, the test limits only `x`. Anything whose type is worked out from `x`, such as a new variable, a
-list, a record or a type argument, gets the type that `x` was compared at, such as `i32` or `string`.
-Here `acc` is an `i32`:
+**What you make from `x` is not limited to the literal.** This is about a new variable, a list, a record
+or a type argument that gets its type from `x`. If `x` was an `i32` before the test, so is `acc` here,
+though `n` itself is `0`. From an `i32 | string` that was compared with `2` you get an `i32` too:
 
 ```vl
 function f(n: i32): i32 {
@@ -327,7 +330,23 @@ function f(n: i32): i32 {
 print(f(0)) // prints 3
 ```
 
+It is different if `x`'s type already named the literal, as `"a" | "b"` names `"a"`. Then a list `[x]` is
+an `"a"[]`:
+
+```vl
+type K = "a" | "b"
+function f(k: K) {
+  if k == "a" {
+    const xs = [k]
+    xs.push("b") // refused: push: expected "a", got "b"
+  }
+}
+```
+
 > Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.
+
+> Status: partial: a test for a float, such as `x == 2.5`, does not narrow a type that also holds something else,
+> such as `f64 | null`.
 
 ### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 
@@ -557,7 +576,8 @@ print(f([4])) // prints 5
 
 **What shows that a list is not empty:**
 - `if k.length > 0` or `while k.length > 0`, inside the block. `!= 0`, `>= 1` and `0 < k.length` work
-  too.
+  too. The opposite test with a `return` shows nothing: after `if k.length == 0 { return 0 }`, `k.pop()`
+  still gives `T | null`.
 - The statement `k.push(…)`, for the rest of the block it is in. At least one argument must not be a
   spread, since a spread list may be empty.
 
@@ -654,8 +674,11 @@ function f(c: boolean): boolean {
 }
 ```
 
-**A path that always leaves** adds no types ([N3.2](#n3-2)). **A path that skips the code** does. It
-leaves the place as it was before, with whatever the test that skipped the code showed.
+**A path that always leaves** adds no types ([N3.2](#n3-2)).
+
+**A path that skips the code** adds the types that the place had before, together with what the test
+showed on that path. In the first example, `t` is a `string` on the path that skips the `if`. In the
+second, `x` is still an `i64` if `c` is false.
 
 **These have several paths**, as a statement or inside an expression:
 - an `if`, including the path that skips it when it has no `else`;
@@ -818,9 +841,9 @@ statements the place has its declared type, until you test it again or assign to
 
 ### <a id="n5-1a"></a>**N5.1a** Calls to a function from outside the module
 
-A module can be handed a function it cannot see: as an argument, inside a list
-or record it shares, or as a method of a type it does not know. Calling one ends what a test showed
-about anything other modules could change.
+A module can be handed a function that another module wrote: as an argument, inside a list or record
+that both use, or as a method of a type it does not know. Calling one ends what a test showed about
+anything that other modules could change. For calls of the module's own functions, see [N5.1](#n5-1).
 
 ```vl
 // file: lib.vl
@@ -859,21 +882,29 @@ import { clear, get } from "./lib"
 print(get(() => { clear() })) // prints 1
 ```
 
-Other modules could change:
-- a `let` of the module that is exported, or that a function other modules can reach writes;
+**Other modules could change:**
+- a `let` of the module that is exported;
+- a `let` of the module that is written by a function which other modules can call. That function may
+  also write it through another one that it calls;
 - a parameter or a local `let` that a closure writes, once that closure has been handed on;
-- what a record, list or map holds, unless no other module can reach it. This includes what `is` or a
-  length test showed.
+- what a record, list or map holds, unless no other module can reach it. So a call also ends what `is`
+  showed of it, or a test of its length.
 
-Any other test of a parameter, a `const` or a local `let` itself keeps holding, such as `p != null`. So
-does `c.kind == "m"` where that record's `kind` can hold nothing else.
+**What keeps holding:**
+- a test of a parameter, a `const` or a local `let` itself, such as `p != null`, but not an `is` or length
+  test of a record, list or map;
+- `c.kind == "m"`, if that record's `kind` can hold nothing else.
 
-The same holds when the module calls its own function, and that one calls the function handed in. A
-function that a module imports by name is not such a function: its own module
+**Calling it through another function.** It is the same if the module calls its own function, and that
+one calls the function handed in. A function that the module imports by name is different: its own module
 says what it changes and whether it runs functions it was handed.
 
 > Why: A module checks the same whoever imports it, and an error is in the module that has to change
 > ([modules.md §M7.1](modules.md#m7-1)).
+
+> Status: partial: what the function handed in does in the program decides whether a test still holds, if a
+> function of the module calls it, or for an `is` test of a record. A `let` that only a function no other module
+> can call writes loses its test too.
 
 ### <a id="n5-2"></a>**N5.2** Writes inside a loop
 
