@@ -18,7 +18,15 @@ import {
   withLeft,
   works,
 } from "./joins"
-import { Made, becomes, isGiven, metMade, namedMade, numeralIn } from "./made"
+import {
+  Made,
+  becomes,
+  elsewhere,
+  isGiven,
+  metMade,
+  namedMade,
+  numeralIn,
+} from "./made"
 import { unquoted } from "./annotations"
 import { eachValue, isIdleTest, testArms } from "./idle"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
@@ -2233,6 +2241,10 @@ function besideWritten(
   const isNewL = isMadeHere(l)
   const isNewR = isMadeHere(r)
   if same(w.ts, l.ty, r.ty) { return { l, r, byValue: isNewL || isNewR } }
+  if losesNames(w, l, r) || losesNames(w, r, l) {
+    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+    return null
+  }
   const right = if isNewR { madeNext(w, r, l, n.binRight) } else { null }
   if right != null && right.isNext { return { l, r: right.v, byValue: true } }
   const left = if isNewL { madeNext(w, l, r, n.binLeft) } else { null }
@@ -2327,6 +2339,21 @@ function isMadeHere(v: Value): boolean {
   return v.read == null
     && (all.length > 0 || v.constants)
     && !all.some((m) => m.named)
+}
+
+// Whether `v` is a choice that has its type from an arm that comes from elsewhere, and another arm holds a constant that
+// `other` has a nominal type for: it is of its base by then, and would count as unequal (T10.2).
+function losesNames(w: Walk, v: Value, other: Value): boolean {
+  const all = v.arms ?? []
+  if v.read != null
+    || !all.some((m) => m.named)
+    || !haveOtherNames(w.ts, v.ty, other.ty) {
+    return false
+  }
+  const made = all.filter((m) => !m.named).map((m) => exactly(w, m))
+  return besideMade(w.ts, made, v.ty, other.ty).some(
+    (o) => o.how == "some" && !same(w.ts, o.told, o.at),
+  )
 }
 
 // `v`, which is written out, as it is made beside `other`; or what keeps the two from being compared.
@@ -3357,14 +3384,12 @@ function chosen(
       const m = arm.value.made
       if m != null { all.push(m) }
       for one in arm.value.arms ?? [] { all.push(one) }
+      // One arm that comes from elsewhere keeps the choice from being written out there.
+      if m == null && arm.value.arms == null && !isOfConstants(arm.value) {
+        all.push(elsewhere(arm.value.ty))
+      }
     }
-    // One arm that comes from elsewhere keeps the choice from being written out there.
-    if all.length > 0
-      && given.every(
-        (arm) => isOfConstants(arm.value) || arm.value.made != null || arm.value.arms != null,
-      ) {
-      v.arms = all
-    }
+    if all.some((m) => !m.named) { v.arms = all }
   }
   return v
 }

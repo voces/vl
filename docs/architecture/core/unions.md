@@ -286,7 +286,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   null } else { 3 }` is refused unless a type is written.
 - Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed `{
   k: N, j: i32 }` passes the test for each.
-- Beside an arm that has a type, a named constant in a `==` is of its base, and mostly refused, also in a new record: `if b {
+- Beside an arm that has a type, a named constant in a `==` is of its base and refused, also in a new record: `if b {
   k } else { { a: c } }`. A text put together from constants in an arm is of its base too: `if b { t + "b" } else { null }`.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`, `(M |
   string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`, `{ a: M, b: 4 } | { a: i32, b: i32 }` and the
