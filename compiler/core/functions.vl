@@ -31,7 +31,7 @@ import {
 } from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, given, isOpen, isShown, openIn } from "./opens"
-import { asWritten, holdsHole } from "./fits"
+import { asWritten, holdsHole, isKnown } from "./fits"
 import {
   assignsIn,
   freeIn,
@@ -194,8 +194,7 @@ export function besideHoles<T>(
 function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
   if node < 0 || to < 0 { return }
   const n = nodeAt(bare(node))
-  const isHole = (m: i32) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m)
-  if (inside || !(n is FuncDecl)) && membersOf(w.ts, to).some(isHole) { return }
+  if (inside || !(n is FuncDecl)) && mayBeHole(w, to) { return }
   // The one member of `to` of the form that the literal has.
   const only = (form: string): TypeNode | null => {
     const found = membersOf(w.ts, to)
@@ -239,6 +238,13 @@ function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
   }
 }
 
+// Whether a place of type `to` may be a type parameter itself, as in `T | F`.
+function mayBeHole(w: Walk, to: i32): boolean {
+  return membersOf(w.ts, to).some(
+    (m) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m),
+  )
+}
+
 // The function types in `want`.
 function funcsIn(w: Walk, want: i32): i32[] {
   if want < 0 { return [] }
@@ -258,15 +264,20 @@ function placeFor(w: Walk, count: i32, want: i32): i32 {
 }
 
 // How many parameters lambda `d`, at `decl`, has at a place of type `want`: its own, and those of the place that it
-// leaves out (T8.3). It leaves none out where its own number fits a type there. -1 after a fault, where the types
+// leaves out (T8.3). It leaves none out where its own number fits a type there, or a type parameter does. -1 after a fault, where the types
 // there have different numbers of them.
 function countAt(w: Walk, d: FuncDecl, decl: i32, want: i32): i32 {
   const own = d.fnParams.length
   const least = d.fnParams.filter(isAsked).length
   const last = if own == 0 { null } else { nodeAt(d.fnParams[own - 1]) }
   const counts = funcsIn(w, want).map((m) => countOf(w, m))
+  // A type parameter there may take the lambda as it is, or did in the round before.
+  const isOwn = (m: i32) => isOpen(w.opens, m) || isKnown(w.ts, m)
   if last is Param && last.parRest != 0
-    || counts.some((n) => n >= least && n <= own) {
+    || counts.length == 0
+    || counts.some((n) => n >= least && n <= own)
+    || mayBeHole(w, want)
+    || membersOf(w.ts, want).some(isOwn) {
     return own
   }
   const more = counts.filter((n) => n > own)

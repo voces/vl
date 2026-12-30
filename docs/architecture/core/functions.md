@@ -136,8 +136,8 @@ place of type `F` is delivered there once (`stood`): an instance of its own (`In
 `F`'s types, calls the function, and gives the result at `F`'s type. That walk checks that the function fits, so a fault
 in it is told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if that
 were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
-(`functions.vl:lambdaHere`). It does so only where its own number fits no type there (`countAt`). One known at `F` may
-go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
+(`functions.vl:lambdaHere`). `countAt` alone decides that: not where its own number fits a type there, or a `T` may. One
+known at `F` may go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
 (`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
