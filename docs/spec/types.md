@@ -752,6 +752,28 @@ print(w is A) // prints true
 print(w is B) // prints true
 ```
 
+**A record literal that leaves out a field** ([T4.4](records.md#t4-4)) does not say which member it is by
+that field. If each of two members has a field that it leaves out and the other lacks, it is refused:
+
+```vl
+type Person = { name: string, email: string | null }
+type Company = { name: string, website: string | null }
+const v: Person | Company = { name: "Ann" } // refused: this object literal fits Person and Company, and nothing in it says which one it is
+```
+
+Write one of those fields to choose:
+
+```vl
+type Person = { name: string, email: string | null }
+type Company = { name: string, website: string | null }
+const v: Person | Company = { name: "Ann", email: null }
+print(v is Person) // prints true
+print(v is Company) // prints false
+```
+
+If the literal gives every field of a member and no others, it takes that member, and no field is added. So
+`{ x: 1 }` as an `{ x: i32 } | { x: i32, y: i32 | null }` is only the first of the two members.
+
 **A field of a record literal** can have only one type. Where the members give the field different types,
 it takes the type that its value would take in a union of those types. So `{ x: 1 }` as an
 `{ x: i64 } | { x: f64 }` has an `i64`, as `1` has in an `i64 | f64`. It is then only the first of the

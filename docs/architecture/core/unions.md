@@ -123,10 +123,11 @@ joins. A record that exists keeps its type, so beside one that doesn't go to tha
 union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
 fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
-takes it (`made.vl:madeAt`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
-(`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. A list in
-a spread has its place's type. A constant goes to a union with several nominal members that take it as the one made of its
-own type, else by `deliver.vl:landNew`.
+takes it (`made.vl:madeAt`). A literal that several members take is all of them, or is refused where only a field that it
+leaves out makes it one and not another (`deliver.vl:contenders`, `values.vl:isTorn`). `joints.vl:armValue` reads each radix
+constant of a join as the union reads it alone (`unions.vl:readFor`) before anything meets it, and gives one of more than 32
+bits the type of its member there. A list in a spread has its place's type, and a constant goes to a union with several nominal
+members that take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The

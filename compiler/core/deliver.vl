@@ -302,9 +302,14 @@ function landRecord(
   const guarded = at.some(
     (x) => !hides(ts, plain, x) && stands(ts, plain, x, "value") != YES,
   )
-  if fresh && (guarded || why != "none") {
+  if fresh && (guarded || why != "none" || qs.length > 1) {
     const built = qs.filter((x) => stands(ts, own, x, "fresh") != NO)
-    if built.length > 0 { return buildRecord(ts, own, built, to, under) }
+    if qs.length > 1 && isTorn(ts, own, built, qs, under) {
+      return refused("several")
+    }
+    if built.length > 0 && (guarded || why != "none") {
+      return buildRecord(ts, own, built, to, under)
+    }
     if why != "none" { return landNew(ts, own, qs, why) }
   }
   if why != "none" { return refused(why) }
@@ -370,6 +375,92 @@ export function agrees(
   )
 }
 
+// The members of `to` that a new value of type `from` may be just as well as each other.
+export function rivals(ts: Types, from: i32, to: i32): i32[] {
+  const qs = membersOf(ts, slotType(ts, to))
+  const built = qs.filter((x) => stands(ts, from, x, "fresh") != NO)
+  if !isRecord(ts, from) { return built }
+  const fit = contenders(ts, from, built, [])
+  return (if fit.length == 0 { built } else { fit }).concat(
+    newBeside(ts, from, fit, qs),
+  )
+}
+
+// Those of `built` that nothing in a new record of type `own` rules out: the one with its fields and no others, if there
+// is one, else the ones with all of its fields, else all; and of these, those that have each field at the type that it
+// takes among them.
+function contenders(ts: Types, own: i32, built: i32[], under: i64[]): i32[] {
+  const full = built.filter((x) => namesAll(ts, x, own))
+  const whole = full.filter((x) => namesAll(ts, own, x))
+  return fittest(
+    ts,
+    own,
+    if whole.length > 0 { whole } else if full.length > 0 { full } else { built },
+    under,
+  )
+}
+
+// Whether a new record of type `own` would be one of `built`, or a nominal one of `qs`, and not another only by a field
+// that it leaves out. One that has every field of one of them leaves out nothing.
+function isTorn(
+  ts: Types,
+  own: i32,
+  built: i32[],
+  qs: i32[],
+  under: i64[],
+): boolean {
+  if built.length == 0 || asWritten(ts, built[0]).name != "" { return false }
+  const fit = contenders(ts, own, built, under)
+  const all = fit.concat(newBeside(ts, own, fit, qs))
+  if fit.length == 0 { return true }
+  if all.length < 2 || all.some((x) => namesAll(ts, own, x)) { return false }
+  const made = namesOf(ts, own).concat(namesOf(ts, mostFields(ts, all)))
+  return all.some((x) => namesOf(ts, x).some((f) => !made.includes(f)))
+}
+
+// Whether record `x` has each field that `own` has.
+function namesAll(ts: Types, x: i32, own: i32): boolean {
+  const names = namesOf(ts, x)
+  return namesOf(ts, own).every((f) => names.includes(f))
+}
+
+// The nominal ones of `qs` that a new record of type `own` may be as well as one of `fit`, none of which has just its fields.
+function newBeside(ts: Types, own: i32, fit: i32[], qs: i32[]): i32[] {
+  return if fit.some((x) => namesAll(ts, x, own) && namesAll(ts, own, x)) { [] } else { newOf(ts, own, qs) }
+}
+
+// The names of the fields of record `t`, or of the one that a nominal `t` is made of.
+export function namesOf(ts: Types, t: i32): string[] {
+  return typeAt(ts, structure(ts, if isNew(ts, t) { rootOf(ts, t) } else { t })).names
+}
+
+// Those of `all` that take what each field of a new record of type `own` is among them: a number is of one type there.
+function fittest(ts: Types, own: i32, all: i32[], under: i64[]): i32[] {
+  const n = asWritten(ts, own)
+  let out = all
+  for f, i in n.names {
+    const typeIn = (x: i32) => {
+      const y = asWritten(ts, x)
+      const at = y.names.indexOf(f)
+      return if at < 0 { -1 } else { y.kids[at] }
+    }
+    const t = n.kids[i]
+    if sortOf(ts, t) != "numeral" && !isNumber(literalBase(ts, t)) { continue }
+    const tys = all.map(typeIn).filter((k) => k >= 0)
+    if tys.length == 0 { continue }
+    const d = deliver(ts, t, unionOf(ts, tys), true)
+    if d.how == "refused" { continue }
+    const lands = shapeOf(ts, knownMembers(ts, d.at)[0])
+    out = out.filter((x) => {
+      const k = typeIn(x)
+      return k < 0
+        || shapeMembers(ts, k).includes(lands)
+        || stands(ts, lands, k, "field") != NO
+    })
+  }
+  return out
+}
+
 // Builds a record literal of type `own` that fits each of `built`, members of `to`: every field at
 // a type those members give it, so that the record is all of them.
 function buildRecord(
@@ -379,28 +470,29 @@ function buildRecord(
   to: i32,
   under: i64[],
 ): Delivery {
-  const first = mostFields(ts, built)
-  const y = asWritten(ts, first)
-  if membersOf(ts, to).length == 1 || y.name != "" {
+  const fit = contenders(ts, own, built, under)
+  const first = mostFields(ts, if fit.length == 0 { built } else { fit })
+  if membersOf(ts, to).length == 1 || asWritten(ts, first).name != "" {
     return done("build", first)
   }
   const n = asWritten(ts, own)
-  const ys = built.map((x) => asWritten(ts, x))
+  const made = n.names.concat(
+    namesOf(ts, first).filter((f) => !n.names.includes(f)),
+  )
+  const ys = fit.map((x) => asWritten(ts, x))
   const fields: Field[] = []
-  for f in n.names.concat(y.names.filter((g) => !n.names.includes(g))) {
+  for f in made {
     const has = ys.filter((o) => o.names.includes(f))
     const at = n.names.indexOf(f)
+    const ty = fieldBuilt(
+      ts,
+      if at < 0 { -1 } else { n.kids[at] },
+      has.map((o) => o.kids[o.names.indexOf(f)]),
+      under,
+    )
+    if ty == NEVER { return refused("several") }
     fields.push(
-      {
-        name: f,
-        ty: fieldBuilt(
-          ts,
-          if at < 0 { -1 } else { n.kids[at] },
-          has.map((o) => o.kids[o.names.indexOf(f)]),
-          under,
-        ),
-        readonly_: has.some((o) => o.marks[o.names.indexOf(f)]),
-      },
+      { name: f, ty, readonly_: has.some((o) => o.marks[o.names.indexOf(f)]) },
     )
   }
   const all = recordOf(ts, fields)
@@ -417,7 +509,8 @@ function buildRecord(
 
 // The type a literal field of type `t`, -1 where it is left out, is built at: one of `tys` that takes
 // it as a value, else one it can be built at. `under` holds the choices this one is inside: a value of
-// a recursive type that no type takes meets its own choice again, and any of `tys` refuses it.
+// a recursive type that no type takes meets its own choice again, and any of `tys` refuses it. NEVER where nothing
+// picks one.
 function fieldBuilt(ts: Types, t: i32, tys: i32[], under: i64[]): i32 {
   if tys.length == 0 { return t }
   if t < 0 || tys.length == 1 { return tys[0] }
@@ -427,6 +520,7 @@ function fieldBuilt(ts: Types, t: i32, tys: i32[], under: i64[]): i32 {
   const key = pairKey(shapeOf(ts, t), shapeOf(ts, to))
   if takes.length == 0 && under.includes(key) { return tys[0] }
   const d = if takes.length > 0 { deliver(ts, t, to, false) } else { deliverIn(ts, t, to, true, under.concat([key])) }
+  if d.why == "several" { return NEVER }
   const lands = shapeOf(ts, knownMembers(ts, d.at)[0])
   for o in from {
     if shapeMembers(ts, o).includes(lands) { return o }
