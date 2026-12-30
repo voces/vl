@@ -29,6 +29,7 @@ import {
   SReturn,
   SSetField,
   STrap,
+  irNodeOpnds,
   irPushBodies,
   irRhsOpnds,
   irRhsWrites,
@@ -84,11 +85,10 @@ function noteUses(p: DuPairs, os: Opnd[], at: i32) {
 }
 
 function noteDef(p: DuPairs, v: i32, at: i32, k: DuDefKind) {
-  if v < 0 { return 0 }
+  if v < 0 { return }
   p.dpDefV.push(v)
   p.dpDefN.push(at)
   p.dpDefK.push(k)
-  return 0
 }
 
 // A right-hand side's reads, and the variables it writes besides its destination (`irRhsWrites`).
@@ -102,6 +102,11 @@ function noteRhs(p: DuPairs, r: Rhs, at: i32) {
 // `outOf` maps each open block's label to its out variable.
 function noteStmt(p: DuPairs, n: IrNode, at: i32, outOf: Map<i32, i32>) {
   match n {
+    SLet => {
+      noteRhs(p, n.lRhs, at)
+      noteDef(p, n.lDst, at, "let")
+    }
+    SEffect => noteRhs(p, n.efRhs, at)
     SAssign => {
       noteUse(p, n.asSrc, at)
       noteDef(p, n.asDst, at, "assign")
@@ -109,51 +114,23 @@ function noteStmt(p: DuPairs, n: IrNode, at: i32, outOf: Map<i32, i32>) {
     SBlock => {
       outOf[n.bkLabel] = n.bkOut
     }
-    SBoundsCheck => {
-      noteUse(p, n.bcV, at)
-      noteUse(p, n.bcIx, at)
-    }
     SBr => {
       if n.brHas {
         noteUse(p, n.brVal, at)
         noteDef(p, outOf[n.brLabel] ?? -1, at, "brOut")
       }
     }
-    SDrop => {
-      noteUse(p, n.dpV, at)
-    }
-    SEffect => {
-      noteRhs(p, n.efRhs, at)
-    }
-    SGlobalSet => {
-      noteUse(p, n.gsSrc, at)
-    }
-    SIf => {
-      noteUse(p, n.siCond, at)
-    }
-    SIntSwitch => {
-      noteUse(p, n.isOn, at)
-    }
-    SLet => {
-      noteRhs(p, n.lRhs, at)
-      noteDef(p, n.lDst, at, "let")
-    }
-    SListSet => {
-      noteUse(p, n.lsV, at)
-      noteUse(p, n.lsIx, at)
-      noteUse(p, n.lsSrc, at)
-    }
-    SLoop | STrap => {}
-    SRawOp => {
-      noteUses(p, n.srArgs, at)
-    }
-    SReturn => {
-      if n.rtHas { noteUse(p, n.rtV, at) }
-    }
-    SSetField => {
-      noteUse(p, n.sfV, at)
-      noteUse(p, n.sfSrc, at)
-    }
+    SBoundsCheck |
+      SDrop |
+      SGlobalSet |
+      SIf |
+      SIntSwitch |
+      SListSet |
+      SLoop |
+      SRawOp |
+      SReturn |
+      SSetField |
+      STrap => noteUses(p, irNodeOpnds(n), at)
   }
 }
 
@@ -284,7 +261,6 @@ function duWalkInto(f: IrFn, from: i32[], p: DuPairs, parent: i32[]) {
       while owner.length < bodies.length { owner.push(id) }
     }
   }
-  return 0
 }
 
 // The nodes that write variable `v`, `-1` for a parameter's entry; empty for an id out of range.
@@ -383,9 +359,8 @@ export function irDuSetAt(f: IrFn, d: IrDu, v: i32, u: i32): boolean {
 // read or one around it, as WebAssembly asks of a local with no default.
 export function irDuHeld(f: IrFn, d: IrDu) {
   placeAll(f, d)
-  let v = 0
-  while v < f.irVars.length {
-    if f.irVars[v].vKind == "local" {
+  for irVar, v in f.irVars {
+    if irVar.vKind == "local" {
       let held = true
       let i = d.duUseLo[v]
       while held && i < d.duUseLo[v + 1] {
@@ -394,9 +369,7 @@ export function irDuHeld(f: IrFn, d: IrDu) {
       }
       if held { f.irHeld[v] = true }
     }
-    v = v + 1
   }
-  return 0
 }
 
 // Whether local `v` of `f` is set before every read, whichever way the body runs: by an assignment, or by an `if` that
