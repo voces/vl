@@ -45,7 +45,8 @@ A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]
 
 Null alone says nothing of what else is there. The first other value `T` in the same walk gives the name `T | null`, and
 from the next walk on the name is null beside an open part of its own, which a later use gives its type
-(`opens.vl:typeNow`). A value that may be null says so too where only its list is new, as `if c { [] } else { null }`
+(`opens.vl:typeNow`). That part never hears null, and where no use says it, no value has its type: a test for the rest
+leaves none, and a message shows the null alone. A value that may be null says so too where only its list is new, as `if c { [] } else { null }`
 (`lists.vl:intoSlot`).
 
 What a name took out of a new record or list that a place then makes again at another type is found anew. That happens
@@ -153,6 +154,8 @@ that type and becomes what gave it.
 
 - An empty list that no use can fill once the new value around it is made again: that type names the
   open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
+- A first null taken as the whole type of a list: only `typeNow` hands out the type of a part, and it gives none that is
+  null and closed.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says which open parts a type
   has. Whether a type without their names has a part of no type yet is asked of its shape, see Gaps.
 - A new record, list, map or function in a result that is made at another type than its function is written with:
@@ -226,6 +229,9 @@ that type and becomes what gave it.
 - Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
+- Null alone in a part that came in with an argument stays the whole type past the walk that heard it, since `typeNow`
+  leaves those as they are, so `rise` says beside null in that walk too. The step that removes it: a caller is told of
+  the part beside null as of any other (`opens.vl:toldBy`).
 - Two uses of one function that say two types, `c("a")` and `c(1.5)` for `const c = konst(2)` and
   `konst<A, B>(a: A): (b: B) => A`, are refused
   (`generics/unbound-type-param-result-uses-disagree.vl`). That is the rule, and no step removes it.

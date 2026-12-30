@@ -24,7 +24,7 @@ import {
   givenKey,
 } from "./record"
 import { LetDecl } from "../ast"
-import { join, startsWith } from "std:str"
+import { endsWith, join, startsWith } from "std:str"
 import {
   isKnown,
   isNumber,
@@ -157,12 +157,21 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   return typeNow(x, o, key, reader)
 }
 
+// What the key of a part that stands beside null ends with, after that of the part that is both.
+const BESIDE = " beside null"
+
 // The type of `o`, the part `key`, so far. Null alone says that null is there and nothing of what else is: beside it
 // stands a part of its own, which a later use gives its type.
 function typeNow(x: Opens, o: OpenType, key: string, reader: OpenOf): i32 {
   if o.ty < 0 { return o.name }
-  if reader != "caller" && given(x, o.ty) == NULL {
-    o.ty = unionOf(x.ts, [openAt(x, key + " beside null", reader), NULL])
+  const now = given(x, o.ty)
+  if reader != "caller" && shapeOf(x.ts, now) == NULL && !isOpen(x, now) {
+    if endsWith(key, BESIDE) {
+      // It went round to the part that it stands in.
+      o.ty = -1
+      return o.name
+    }
+    o.ty = unionOf(x.ts, [openAt(x, key + BESIDE, reader), NULL])
   }
   return given(x, o.ty)
 }
@@ -1387,8 +1396,8 @@ function isOfArgument(x: Opens, name: i32): boolean {
   return o != null && rootOf(x, o).reader == "caller"
 }
 
-// Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk or is a
-// member of `from`, a type that a test takes apart. No value is one here: once a use gives it a type, the function is walked
+// Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk, stands
+// beside null, or is a member of `from`, a type that a test takes apart. No value is one here: once a use gives it a type, the function is walked
 // anew.
 export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
   if !x.all.has(t) { return isVacant(x.ts, t) && !walksArm(x, t) }
@@ -1396,6 +1405,7 @@ export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
   return o != null
     && (o.reader == "caller"
     || o.owner != ownerOf(x.i)
+    || endsWith(typeAt(x.ts, t).name, BESIDE)
     || from >= 0 && untyped(x.ts, from).includes(t))
     && x.all.has(given(x, t))
     && !walksArm(x, t)
@@ -1502,7 +1512,10 @@ const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 // docs/architecture/core/empty-lists.md). Two parts that meet are one from then on. A numeral in `t` is a
 // number written out.
 export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
-  const t = outliving(x, name, of)
+  const all = outliving(x, name, of)
+  // One that stands beside null hears of the rest alone.
+  const t = if endsWith(typeAt(x.ts, name).name, BESIDE) { unionOf(x.ts, allMembers(x.ts, all).filter((m) => m != NULL)) } else { all }
+  if t == NEVER && all != NEVER { return }
   const by: OpenBy = if how != "view" && how != "zero" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
