@@ -29,9 +29,11 @@ import { join, startsWith } from "std:str"
 import {
   isKnown,
   isNumber,
+  isUndecidedOf,
   kindOf,
   knownAs,
   madeKind,
+  mayFit,
   mayHoldGiven,
   ownOf,
 } from "./fits"
@@ -78,6 +80,7 @@ import {
   heldAt,
   listOf,
   mapOf,
+  provedAs,
   recordOf,
   seenAs,
   setOf,
@@ -682,13 +685,69 @@ export function withPart(x: Opens, t: i32, from: i32, to: i32): i32 {
   )
 }
 
+// What the text of a parameter, type `text`, says of an argument for it, where the type parameters `from` stand for `to`.
+// A place that may be a type parameter itself, as in `X` and `X | string[]`, takes what the argument has there and says
+// nothing, `UNKNOWN`. Neither does one of two records of which only one names a type parameter.
+export function saidByText(x: Opens, text: i32, from: i32[], to: i32[]): i32 {
+  return saidByTextIn(x, text, from, to, Map())
+}
+
+// The same, where `done` has what is known of the types looked at. One that holds itself is told where it begins.
+function saidByTextIn(
+  x: Opens,
+  text: i32,
+  from: i32[],
+  to: i32[],
+  done: Map<i32, i32>,
+): i32 {
+  const had = done[text]
+  if had != null { return had }
+  done[text] = UNKNOWN
+  const ms = membersOf(x.ts, text)
+  const said = if ms.some((m) => isEither(x, m, ms)) { UNKNOWN } else { unionOf(
+    x.ts,
+    ms.map((m) => {
+      const n = kindOf(x.ts, m)
+      if n.form != "record" || atUnknown(x, m) == m {
+        return atArguments(x, m, from, to)
+      }
+      return recordOf(
+        x.ts,
+        n.names.mapIndexed(
+          (name, i) => ({ name, ty: saidByTextIn(x, n.kids[i], from, to, done), readonly_: n.marks[i] }),
+        ),
+      )
+    }),
+  ) }
+  done[text] = said
+  return said
+}
+
+// Whether `m`, one of the types `ms` that a parameter may have, is what a type parameter says and another of them may be
+// the same value: nothing then says which one an argument is.
+function isEither(x: Opens, m: i32, ms: i32[]): boolean {
+  if x.ts.params.has(m) { return true }
+  const form = kindOf(x.ts, m).form
+  return atUnknown(x, m) != m
+    && ms.some((k) => k != m && kindOf(x.ts, k).form == form)
+}
+
 // `t` with `UNKNOWN` in the place of each type parameter.
 export function atUnknown(x: Opens, t: i32): i32 {
+  return atArguments(x, t, [], [])
+}
+
+// `t` with `to[i]` in the place of type parameter `from[i]`, and `UNKNOWN` in that of any other.
+function atArguments(x: Opens, t: i32, from: i32[], to: i32[]): i32 {
   return withLeaves(
     x,
     t,
     (p) => x.ts.params.has(p) || typeAt(x.ts, p).kids.length == 0,
-    (p) => if x.ts.params.has(p) { UNKNOWN } else { p },
+    (p) => {
+      if !x.ts.params.has(p) { return p }
+      const i = from.indexOf(p)
+      return if i < 0 || i >= to.length { UNKNOWN } else { to[i] }
+    },
   )
 }
 
@@ -1067,6 +1126,78 @@ export function isShown(x: Opens, t: i32): boolean {
       return o != null && saidOf(x, n.kids[0], n.kids[1], rootOf(x, o)) >= 0
     })
   })
+}
+
+// The members of `t`, known on one of two paths, as they are past the place where the paths meet; `t` itself where
+// nothing in it is open. What a test showed of a container that nothing gave a type yet holds in the test's arm alone,
+// so of a member that `other` doesn't have too, only the rest of what the test showed stays.
+export function untold(x: Opens, t: i32, other: i32): i32[] {
+  if !isOpen(x, t) { return [t] }
+  const others = membersOf(x.ts, other)
+  return membersOf(x.ts, t).map((m) => {
+    if others.includes(m) || !isShown(x, m) { return m }
+    const own = typeAt(x.ts, m).kids[0]
+    const known = typeAt(x.ts, m).kids[1]
+    return provedAs(x.ts, own, stillOpen(x, own, known, Map()))
+  })
+}
+
+// `known`, what a test showed of a value of type `own`, with the open parts of `own` in the place of what the test says
+// of them. A member that one of `own` without an open part may be stays as it is. `done` has what is known of the pairs
+// looked at: a type that holds itself comes round to one.
+function stillOpen(x: Opens, own: i32, known: i32, done: Map<i64, i32>): i32 {
+  if !isOpen(x, own) { return known }
+  if x.all.has(own) || saysOnlyOpen(x, own, known) { return own }
+  const here = pairKey(own, known)
+  const had = done[here]
+  if had != null { return had }
+  done[here] = own
+  const out: i32[] = []
+  for k in membersOf(x.ts, known) {
+    const y = kindOf(x.ts, k)
+    const from = membersOf(x.ts, own).filter(
+      (m) => kindOf(x.ts, m).form == y.form && mayFit(x.ts, m, k),
+    )
+    if from.length == 0 || !from.every((m) => isOpen(x, m)) {
+      out.push(k)
+      continue
+    }
+    for m in from {
+      out.push(if saysOnlyOpen(x, m, k) { m } else { partsOpen(x, m, k, done) })
+    }
+  }
+  const to = unionOf(x.ts, out)
+  done[here] = to
+  return to
+}
+
+// `stillOpen` of each part of `known`, a type of one form with `own`.
+function partsOpen(x: Opens, own: i32, known: i32, done: Map<i64, i32>): i32 {
+  const n = kindOf(x.ts, own)
+  const y = kindOf(x.ts, known)
+  const part = (i: i32) => {
+    const at = if y.form == "record" { n.names.indexOf(y.names[i]) } else { i }
+    return if at < 0 { y.kids[i] } else { stillOpen(x, n.kids[at], y.kids[i], done) }
+  }
+  return if y.form == "record" { recordOf(
+    x.ts,
+    y.names.mapIndexed((name, i) => ({ name, ty: part(i), readonly_: y.marks[i] })),
+  ) } else if y.form == "list" { listOf(x.ts, part(0), y.marks[0]) } else if y.form == "set" { setOf(x.ts, part(0), y.marks[0]) } else if y.form == "map" { mapOf(x.ts, part(0), part(1), y.marks[0]) } else { own }
+}
+
+// Whether `known` says no more than `own` but of its open parts: both are one declaration, with the same arguments
+// elsewhere, or a nominal type that a test took whole.
+function saysOnlyOpen(x: Opens, own: i32, known: i32): boolean {
+  const n = typeAt(x.ts, own)
+  const y = typeAt(x.ts, known)
+  return isUndecidedOf(x.ts, own, known)
+    || n.form == "alias"
+    && y.form == "alias"
+    && n.name == y.name
+    && n.kids.length == y.kids.length
+    && n.kids
+    .mapIndexed((k, i) => k == y.kids[i] || isOpen(x, k))
+    .every((t) => t)
 }
 
 // Notes a use at `node` of a value of type `t` that meets a `with_`: of each open part in it that this says something

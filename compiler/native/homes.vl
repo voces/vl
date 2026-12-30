@@ -1,0 +1,296 @@
+// Gives each variable of a function its home, a register or a slot of the frame, by one scan over the statement tree in
+// the order it is written: a variable takes a home from its first mention to its last, and gives it back.
+import { includes, mapIndexed } from "std:array"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  RCall,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irNodeOpnds,
+  irOpndRep,
+} from "../ir"
+import { Fn, NOWHERE, RegKind, SLOTS, isFloat, kindOf } from "./gen"
+import { R10, R12, R13, R14, R15, R8, R9, RBP, RBX, RDI, RSI } from "./x64"
+
+// The registers of arguments, which a call may change, and those that a function gives back as it found them.
+export const ARGS = [RDI, RSI, R8, R9, R10]
+const SAVED = [RBX, RBP, R12, R13, R14, R15]
+export const FLOAT_ARGS = [18, 19, 20, 21, 22, 23]
+const FLOAT_SAVED = [24, 25, 26, 27, 28, 29, 30]
+
+// The homes that arguments of `kinds` come in, in order: a register while one of its kind is left, then the stack.
+export function argHomes(kinds: RegKind[]): i32[] {
+  let ints = 0
+  let floats = 0
+  let stack = 0
+  const out: i32[] = []
+  for k in kinds {
+    if isFloat(k) && floats < FLOAT_ARGS.length {
+      out.push(FLOAT_ARGS[floats])
+      floats += 1
+    } else if !isFloat(k) && ints < ARGS.length {
+      out.push(ARGS[ints])
+      ints += 1
+    } else {
+      out.push(-1 - stack)
+      stack += 1
+    }
+  }
+  return out
+}
+
+// The stretch in which variable `v` needs its home. `weight` says how often it is used, and `crosses` whether a call
+// lies in it. `came`: the home that it comes in as a parameter, or `NOWHERE`.
+type Span = {
+  v: i32,
+  from: i32,
+  to: i32,
+  weight: i32,
+  crosses: boolean,
+  came: i32,
+}
+
+// A loop's stretch, and the variables named in it.
+type Loop = { from: i32, to: i32, names: i32[] }
+
+// The scan: its place now, by variable the stretch and weight so far, and the places of calls in order.
+type Scan = {
+  fn: Fn,
+  at: i32,
+  spans: Span[],
+  calls: i32[],
+  loops: Loop[],
+}
+
+const DEEP = 1000000
+
+function touch(s: Scan, v: i32, at: i32, around: Loop[]) {
+  const x = s.spans[v]
+  if x.from < 0 || at < x.from { x.from = at }
+  if at > x.to { x.to = at }
+  let w = 1
+  for l in around {
+    if w < DEEP { w = w * 8 }
+    l.names.push(v)
+  }
+  // It stays a number, however often a loop names the variable.
+  if x.weight < DEEP * 1000 { x.weight += w }
+}
+
+function rhsOf(n: IrNode): Rhs | null {
+  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+}
+
+// Whether `n` runs a call, after which only the registers that a function gives back hold what they did.
+function calls(f: IrFn, n: IrNode): boolean {
+  const r = rhsOf(n)
+  return n is SRawOp
+    || r is RCall | RPrint
+    || r is RPrimOp
+    && r.poOp == "rem"
+    && isFloat(kindOf(f, irOpndRep(f, r.poArgs[0])))
+}
+
+function scan(s: Scan, body: i32[], around: Loop[]) {
+  const f = s.fn.f
+  for id, i in body {
+    const n = f.irNodes[id]
+    s.at += 2
+    const at = s.at
+    for o in irNodeOpnds(n) {
+      // A temp that goes straight into a variable has no place of its own.
+      if o is OVar && !s.fn.into.has(o.ov) { touch(s, o.ov, at, around) }
+    }
+    if calls(f, n) { s.calls.push(at) }
+    const r = rhsOf(n)
+    if r is RRawOp && r.rwOp == "tee" { touch(s, r.rwImm, at + 1, around) }
+    match n {
+      SLet => {
+        const next = if i + 1 < body.length { f.irNodes[body[i + 1]] } else { null }
+        const straight = next is SAssign && isPassedOn(s.fn, n.lDst, next)
+        if next is SAssign && straight { s.fn.into[n.lDst] = next.asDst }
+        touch(s, s.fn.into[n.lDst] ?? n.lDst, at + 1, around)
+      }
+      SAssign => touch(s, n.asDst, at + 1, around)
+      SLoop => {
+        const l: Loop = { from: at, to: at, names: [] }
+        s.loops.push(l)
+        scan(s, n.lpBody, around.concat([l]))
+        s.at += 2
+        l.to = s.at
+      }
+      SBlock => {
+        scan(s, n.bkBody, around)
+        end(s, n.bkOut, around)
+      }
+      SIf => {
+        scan(s, n.siThen, around)
+        scan(s, n.siElse, around)
+        end(s, n.siOut, around)
+      }
+      SIntSwitch => {
+        for b in n.isArms { scan(s, b, around) }
+        scan(s, n.isElse, around)
+        end(s, n.isOut, around)
+      }
+      // A branch writes its block's variable, whose stretch begins at that block's end: what else holds the register
+      // before that is dead there, and the branch goes there.
+      SBr => {}
+      SBoundsCheck | SDrop | SEffect | SGlobalSet | SListSet | SRawOp | SReturn | SSetField | STrap => {}
+    }
+  }
+}
+
+// The end of a statement that gives variable `out` its value, or none where it is -1.
+function end(s: Scan, out: i32, around: Loop[]) {
+  s.at += 2
+  if out >= 0 { touch(s, out, s.at, around) }
+}
+
+// Whether `next`, right behind the `let` of temp `v`, is all that reads it, and only copies it.
+function isPassedOn(fn: Fn, v: i32, next: SAssign): boolean {
+  const src = next.asSrc
+  return src is OVar
+    && src.ov == v
+    && fn.uses[v] == 1
+    && fn.varKinds[v] == fn.varKinds[next.asDst]
+}
+
+// Whether one of `calls` lies in `from` up to `to`; at `to` itself it reads the variable, and what it changes is dead.
+function hasCall(calls: i32[], from: i32, to: i32): boolean {
+  let lo = 0
+  let hi = calls.length
+  while lo < hi {
+    const mid = (lo + hi) ~/ 2
+    if calls[mid] < from { lo = mid + 1 } else { hi = mid }
+  }
+  return lo < calls.length && calls[lo] < to
+}
+
+// Fills in `fn.homes`, `fn.into`, `fn.saved`, `fn.slots` and `fn.stackArgs`. Gives the locals that a read may find before
+// anything is written to them, which start as zero.
+export function giveHomes(fn: Fn): i32[] {
+  const f = fn.f
+  const s: Scan = {
+    fn,
+    at: 0,
+    spans: f.irVars.mapIndexed(
+      (_, v) => ({ v, from: -1, to: -1, weight: 0, crosses: false, came: NOWHERE }),
+    ),
+    calls: [],
+    loops: [],
+  }
+  for h, i in argHomes(f.irParams.map((v) => fn.varKinds[v])) {
+    const x = s.spans[f.irParams[i]]
+    x.from = 0
+    x.to = 0
+    x.came = h
+    if h < 0 { fn.stackArgs += 1 }
+  }
+  scan(s, f.irBody, [])
+  const zeros: i32[] = []
+  for x in s.spans {
+    if f.irVars[x.v].vKind == "local" && x.from >= 0 && !f.irHeld.has(x.v) {
+      x.from = 1
+      zeros.push(x.v)
+    }
+  }
+  // What lives when a loop begins lives to its end, for the next time around. A loop stands before those in it, so going
+  // back, an inner one's end is taken into account by the outer.
+  const loops = s.loops.length
+  for k in 1 to loops {
+    const l = s.loops[loops - k]
+    for v in l.names {
+      const x = s.spans[v]
+      if x.from < l.from && x.to < l.to { x.to = l.to }
+    }
+  }
+  // A parameter that nothing reads needs no home.
+  const spans = byStart(s.spans.filter((x) => x.to > 0), s.at)
+  for x in spans { x.crosses = hasCall(s.calls, x.from, x.to) }
+  const holds: (Span | null)[] = []
+  for _r in 0 until SLOTS { holds.push(null) }
+  for x in spans { giveOne(fn, holds, x) }
+  return zeros
+}
+
+// `spans` in the order they begin, the last at `last + 1` or before it.
+function byStart(spans: Span[], last: i32): Span[] {
+  const at: Span[][] = []
+  for _i in 0 to last + 1 { at.push([]) }
+  for x in spans { at[x.from].push(x) }
+  const out: Span[] = []
+  for xs in at {
+    for x in xs { out.push(x) }
+  }
+  return out
+}
+
+// The home of `x` in memory: where it came on the stack, or a slot of its own.
+function toFrame(fn: Fn, x: Span) {
+  if x.came < 0 && x.came != NOWHERE {
+    fn.homes[x.v] = x.came
+    return
+  }
+  fn.homes[x.v] = SLOTS + fn.slots
+  fn.slots += 1
+}
+
+// Gives `x` a register that is free, or that of a variable used less, which goes to the frame for all its life.
+function giveOne(fn: Fn, holds: (Span | null)[], x: Span) {
+  const kind = fn.varKinds[x.v]
+  if kind == "none" { return }
+  for h, r in holds {
+    if h != null && h.to <= x.from { holds[r] = null }
+  }
+  const saved = if isFloat(kind) { FLOAT_SAVED } else { SAVED }
+  const changed = if isFloat(kind) { FLOAT_ARGS } else { ARGS }
+  // The registers of arguments come last first, so that parameters keep theirs.
+  const all: i32[] = []
+  if !x.crosses {
+    if x.came >= 0 { all.push(x.came) }
+    const n = changed.length
+    for k in 1 to n { all.push(changed[n - k]) }
+  }
+  const from = all.concat(saved)
+  let to = -1
+  for r in from {
+    if to < 0 && holds[r] == null { to = r }
+  }
+  if to < 0 {
+    let least = x.weight
+    for r in from {
+      const h = holds[r]
+      if h != null && h.weight < least {
+        least = h.weight
+        to = r
+      }
+    }
+    if to < 0 { return toFrame(fn, x) }
+    const out = holds[to]
+    if out != null { toFrame(fn, out) }
+  }
+  holds[to] = x
+  fn.homes[x.v] = to
+  if saved.includes(to) && !fn.saved.includes(to) { fn.saved.push(to) }
+}

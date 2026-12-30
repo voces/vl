@@ -45,7 +45,7 @@ module, and none is kept.
    ([`ir-verify`](ir-verify.md)) and the lowering last, and answers the code entry and the indexes in it, or
    why the unit is broken.
 6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
-   earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is
+   earlier offer of it. Where it answers true, the unit's body may be copied where it is
    called (`compiler/ir_inline.vl:irInlineCalls`). A unit that still calls anything is never copied, so
    units that call each other in a ring stay calls. The offer takes the `IrFn` and the needs, also of a
    unit whose code was kept, right after `unitKept` or `unitMake` has answered for it. It answers false
@@ -100,9 +100,14 @@ statements, such as one that fills a table, each is made where it is used.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
 dropped, or be assigned to a variable of which the same is true (`listLeak`). An empty list, one of over
-10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by the
-instructions that build it (`compiler/ir_unit_store.vl:constName`), with each type and text in them by name,
+10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by what
+the list holds (`compiler/ir_unit_store.vl:constName`), with its types by name,
 so the name means the same list in any module, and a text's global comes before the list's.
+
+**First values.** What a module holds before its code runs is data (`compiler/first_value.vl`). `ProgramStart` has what
+each of the producer's variables holds first and the functions that start the module, in order. A text, constant list,
+box or other global that code asks for is a `Variable` too, which `unitLinkRest` gives with its entry. The data names
+numbers by their bits, strings by their text and heap types by number. `compiler/first_wasm.vl:variableEntry` is the one writer of a global's entry from it.
 
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
 and of another as values, and answers its shape. What a map stores its keys and values as is read from
@@ -156,7 +161,7 @@ is a signed number (kind `heap`), so index 64 takes two bytes there and one else
 **Kept code.** `unitMake` runs `unitCode` and keeps the bytes without their indexes; each index is a
 hole with a kind and a name. `nameOf` names an index by asking for each thing there is by name until one
 has that index, so a name that a unit holds can always be asked for in a later module. A global that code asked for is
-named by its text, by what a constant list is built of, by its append's place and end, by the type of an empty block, or as the digits' scratch
+named by its text, by what a constant list or box holds, by its append's place and end, by the type of an empty block, or as the digits' scratch
 or one of a failing index's two. A map's heap type is named by its kind of key and its lists,
 and a map's helper by that type. A helper that compares or hashes is named by the content of the rep it works on,
 with heap types by name: reps of one content are stored alike, and one's helper serves the other. The module's
@@ -236,7 +241,8 @@ answered for this module.
 ## Prevents by construction
 
 A function's code depending on a checker type, a syntax node, an earlier compile, or on which of the
-module's functions were kept from an earlier module.
+module's functions were kept from an earlier module; a global whose type, mutability and first value come from
+different writers.
 
 ## Interface
 
@@ -254,6 +260,9 @@ module's functions were kept from an earlier module.
   key, and `notListed` holds them against the `IrFn`.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
+- **First values:** `compiler/core/unit.vl:variableOf` makes those of the producer's variables, and
+  `compiler/gen_open.vl:synthVariable` those of asked-for globals. `compiler/first_wasm.vl:variableEntry` and
+  `compiler/core/text_data.vl:textData` read them.
 - **State:** the offers (`Module.leaves`, `compiler/ir_inline.vl`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit. Its module's helpers and globals are given where first asked for.
 - **Facts on the operation**, which the producer gives:
@@ -296,6 +305,8 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 - A write to a list isn't checked against its array type, as one to a map is: a producer
   that reads `Sub[]`'s lists at a wider type must not write through it.
 - One join takes at most 32 integers.
+- Two first values still follow wasm's layout: the digits' scratch is a record of its array, length and capacity, and
+  not a `FirstList`, and `FirstList` names its array's heap type.
 - The lowering writes zeros for a text over 10,000 bytes, and the producer fills it from a data segment as the
   program starts (`compiler/core/text_data.vl`).
 - `unitCode` refuses a function with a variable that is a list of atoms or `boolean | null`.
