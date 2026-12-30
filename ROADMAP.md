@@ -11,7 +11,7 @@ native `vl` CLI, and an in-browser playground.
 - **Language specification:** [`docs/spec/README.md`](docs/spec/README.md) (open questions in
   [`docs/spec/OPEN-QUESTIONS.md`](docs/spec/OPEN-QUESTIONS.md)).
 - **Open defects:** the known cases in [`tests/cases/known/`](tests/cases/known/), one program
-  per defect, each filing today's outcome with `// @known D<id> <outcome>`.
+  per defect, each filing today's outcome with `// @known D<id> <outcome>` beside the right one.
 
 ## Current priorities
 
