@@ -33,25 +33,39 @@ export type Fact = {
   way: i32[],
 }
 
-// Facts in the order that a walk learns them: the newest one of a part is what is known of it. By index, `older` is
-// where the fact before it of the same variable stands, or -1; `ending` has the indexes of those that a call or
-// a write to a field can end, and `newest` where the last one of each variable stands, by slot.
-// `whole` is the last count at which a place found nothing of the fact ended, at first the one that it begins at.
+// Facts in the order that a walk learns them. By index, `older` is where the fact before it of the same variable
+// stands, `sooner` and `later` the ones of the same part before and after it, each or -1. `ending` has those that a call
+// or a write to a field can end, `newest` the last of each variable, by slot, and `whole` the last count at which a place
+// found nothing of the fact ended, at first the one that it begins at.
 export type Known = {
   facts: Fact[],
   older: i32[],
+  later: i32[],
+  sooner: i32[],
   ending: i32[],
   whole: i32[],
   newest: Map<i32, i32>,
 }
 
 export function newKnown(): Known {
-  return { facts: [], older: [], ending: [], whole: [], newest: Map() }
+  return {
+    facts: [],
+    older: [],
+    later: [],
+    sooner: [],
+    ending: [],
+    whole: [],
+    newest: Map(),
+  }
 }
 
 // Adds fact `f` to `k`, over what is known of its part before.
 export function learn(k: Known, f: Fact) {
   const at = k.facts.length
+  const had = newestOf(k, f.slot, f.path, at)
+  if had >= 0 { k.later[had] = at }
+  k.later.push(-1)
+  k.sooner.push(had)
   k.facts.push(f)
   k.whole.push(f.at)
   k.older.push(k.newest[f.slot] ?? -1)
@@ -64,6 +78,9 @@ export function unlearn(k: Known, mark: i32) {
   while k.facts.length > mark {
     const at = k.facts.length - 1
     k.newest[k.facts[at].slot] = k.older[at]
+    if k.sooner[at] >= 0 { k.later[k.sooner[at]] = -1 }
+    k.later.pop()
+    k.sooner.pop()
     if k.facts[at].ends { k.ending.pop() }
     k.facts.pop()
     k.older.pop()
@@ -81,6 +98,16 @@ export function newestOf(k: Known, slot: i32, path: string, below: i32): i32 {
 }
 
 // Whether the fact at `at` is the newest one of its part.
-export function isNewest(k: Known, at: i32): boolean {
-  return newestOf(k, k.facts[at].slot, k.facts[at].path, k.facts.length) == at
+export function isNewest(k: Known, at: i32): boolean { return k.later[at] < 0 }
+
+// Whether the fact at `at` is the newest one of its part among the first `below`.
+export function isNewestBelow(k: Known, at: i32, below: i32): boolean {
+  return at < below && (k.later[at] < 0 || k.later[at] >= below)
+}
+
+// Whether a fact after the first `below` is of the same part as the one at `at`, which is among them.
+export function isPassed(k: Known, at: i32, below: i32): boolean {
+  let next = k.later[at]
+  while next >= 0 && next < below { next = k.later[next] }
+  return next >= 0
 }

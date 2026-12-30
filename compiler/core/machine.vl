@@ -11,23 +11,20 @@ import {
   simdRow,
   simdRowLaneMax,
 } from "../check_intrinsics"
-import { Opnd, Rhs, ovOf, sIf } from "../ir"
+import { Opnd, Rhs, ovOf } from "../ir"
 import {
   Callee,
   assign,
-  branch,
+  binary,
   call,
-  closeBody,
-  closeLoop,
   imm,
-  leaveUnless,
   let_,
   local,
-  newLabel,
-  openBody,
+  loop,
   readGlobal,
   stepOn,
   stmt,
+  when,
   writeGlobal,
 } from "./code"
 import { constAt, isRun } from "./consts"
@@ -114,7 +111,7 @@ export function logged(w: Walk, n: Given, node: i32): Value {
   const at = local(w.b, I32)
   assign(w.b, at, os[0])
   const end = local(w.b, I32)
-  assign(w.b, end, let_(w.b, I32, { poOp: "add", poArgs: [ovOf(at), os[1]] }))
+  assign(w.b, end, binary(w.b, I32, "add", ovOf(at), os[1]))
   const read = (offset: i64) => let_(
     w.b,
     I32,
@@ -126,31 +123,22 @@ export function logged(w: Walk, n: Given, node: i32): Value {
       mmOff: offset,
     },
   )
-  const out = newLabel(w.b)
-  const again = newLabel(w.b)
-  const outer = openBody(w.b)
-  leaveUnless(
-    w.b,
-    let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(at), ovOf(end)] }),
-    out,
-  )
-  const other = let_(w.b, BOOL, { poOp: "ne", poArgs: [read(0), imm(I32, 0)] })
-  const inner = openBody(w.b)
-  stmt(w.b, { tpWhy: 0 })
-  stmt(w.b, sIf(other, closeBody(w.b, inner), [], -1, false))
-  const f: Callee = {
-    key: "__print_i32__",
-    host: true,
-    back: false,
-    params: [I32],
-    result: VOID,
-  }
-  event(w, "host", f.key, node)
-  w.b.node = node
-  stmt(w.b, { efRhs: call(w.b, f, [read(4)]) })
-  stepOn(w.b, at, imm(I32, 8))
-  branch(w.b, again)
-  closeLoop(w.b, outer, again, out)
+  const isLeft = () => binary(w.b, BOOL, "lt", ovOf(at), ovOf(end))
+  loop(w.b, isLeft, (_again, _out) => {
+    const other = binary(w.b, BOOL, "ne", read(0), imm(I32, 0))
+    when(w.b, other, () => { stmt(w.b, { tpWhy: 0 }) })
+    const f: Callee = {
+      key: "__print_i32__",
+      host: true,
+      back: false,
+      params: [I32],
+      result: VOID,
+    }
+    event(w, "host", f.key, node)
+    w.b.node = node
+    stmt(w.b, { efRhs: call(w.b, f, [read(4)]) })
+    stepOn(w.b, at, imm(I32, 8))
+  })
   return plain(VOID, ovOf(-1))
 }
 

@@ -16,7 +16,7 @@ import {
 } from "./stands"
 import { callAtNothing } from "./open_values"
 import { Asked, AskedTakers, PAST_TEST } from "./asked"
-import { Made, madeAt } from "./made"
+import { Made, leavesOut, madeAt, writableOf } from "./made"
 import {
   anyOpen,
   anyResult,
@@ -122,6 +122,7 @@ import {
 import {
   Through,
   boundBy,
+  isTaken,
   leftBy,
   lentIn,
   lentTo,
@@ -194,6 +195,7 @@ import {
   takesAlong,
 } from "./functions"
 import { isListCall, listCall } from "./list_calls"
+import { reached, reaches, toldIn } from "./reach"
 import {
   calledTok,
   capturedBy,
@@ -233,10 +235,10 @@ import {
   isLiteralAt,
   isNum,
   isTemp,
+  isWritten,
   literalKind,
   mayBeNull,
   meets,
-  nameFor,
   noValue,
   noteRises,
   nothing,
@@ -860,8 +862,11 @@ export function callTo(
   if first != null { twinsMeet(w, first.ty, firstAt) }
   let on = first
   if first != null && isOpen(w.opens, first.ty) {
-    if !isStd(a.home) { goesOn(w, first, firstAt) }
-    else if askBody(w, a).looksInto { on = lookedAt(w, first, node) }
+    if !isStd(a.home) {
+      goesOn(w, first, firstAt)
+    } else if askBody(w, a).looksInto && readThrough(w.ts, a.sig, a.sig) != 0 {
+      on = lookedAt(w, first, node)
+    }
   }
   const v = ran(w, a, n, on, firstAt, node, from, want, ended, by)
   callEnded(w, ended)
@@ -1039,10 +1044,19 @@ function ran(
     marks[0] = w.b.at.length
   }
   noteLambdas(w, a, own, places, first, firstAt, node)
+  const wrong = w.faults.length
+  const noted = toldIn(w)
+  const said = if types_.length > 0 { null } else { reached(w, a, s, node, want) }
+  const alone: i32[] = if said == null { [] } else { saidWhole(w, s, said) }
   for arg, i in own {
     const p = places[i]
     const to = s.params[p]
-    const v = if hasHole(w.ts, s, to) { besideHoles(w, [arg], to, () => w.run.expr(w, arg, -1)) } else { w.run.expr(w, arg, to) }
+    const v = if hasHole(w.ts, s, to) { besideHoles(
+      w,
+      [arg],
+      said?.params[p] ?? to,
+      () => w.run.expr(w, arg, if said == null || isName(arg) { -1 } else { alone[p] }),
+    ) } else { w.run.expr(w, arg, to) }
     // A parameter with no type takes its type from the argument.
     if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { asTyped(w, v, arg) }
     nodes[p] = arg
@@ -1055,10 +1069,15 @@ function ran(
     const all = if hasHole(w.ts, s, to) { besideHoles(
       w,
       more,
-      slotType(w.ts, elementOf(w.ts, to)),
-      () => restOf(w, more, -1, node),
+      slotType(w.ts, elementOf(w.ts, said?.params[single] ?? to)),
+      () => restOf(w, more, if said == null { -1 } else { alone[single] }, node),
     ) } else { restOf(w, more, to, node) }
-    if all == null { return noValue() }
+    if all == null {
+      if types_.length == 0 {
+        reaches(w, s, noValue(), wrong, noted, node, want)
+      }
+      return noValue()
+    }
     nodes[single] = node
     vs[single] = all
     marks[single] = w.b.at.length
@@ -1121,9 +1140,19 @@ function ran(
     want,
     ended,
   )
+  if types_.length == 0 { reaches(w, s, gives, wrong, noted, node, want) }
   findsShared(w, a, nodes, vs, gives, want)
   return gives
 }
+
+// The parameters of `said`, which is `s` at what the place of a call says, that say something of a whole argument: -1 for
+// one with a type parameter left in it.
+function saidWhole(w: Walk, s: Signature, said: Signature): i32[] {
+  return said.params.map((p) => if hasHole(w.ts, s, p) { -1 } else { p })
+}
+
+// Whether `node` is a name: nothing is made there.
+function isName(node: i32): boolean { return nodeAt(bare(node)) is Ident }
 
 // Whether default `d` of a parameter, or -1, stands in for its argument wherever the function is called from.
 function isFilled(d: i32): boolean {
@@ -1579,9 +1608,14 @@ function run(
       if s.params[k] < 0 { return noValue() }
     }
   }
+  const h = s.holes
+  const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
+  // Whether the function only looks into it, which tells a list that began empty nothing.
+  const isLooked = through >= 0 && readThrough(w.ts, s, sig) == through
   if isStd(a.home) {
     for p, k in sig.params {
       if k >= g.vs.length
+        || k == through
         || !isOpen(w.opens, vs[k].ty)
         || !onlyRead(w.ts, sig, p) {
         continue
@@ -1592,7 +1626,6 @@ function run(
       }
     }
   }
-  const h = s.holes
   // The parameters that the body has a say in: with no type written, or with a type parameter in it that has no
   // bound (T9.5).
   const free = if h == null || args.length > 0 { [] } else { unbounded(a.node, h.types) }
@@ -1601,14 +1634,29 @@ function run(
     (p) => h != null && args.length == 0 && p >= 0 && hasPart(w.ts, p, h.types),
   )
   let bare = s.params.map((_p) => false)
-  const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
+  // The type parameters that a result which isn't written has none of.
+  let hidden: boolean[] | null = null
   if h != null {
-    const met = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
-    if met == null { return noValue() }
+    const wide = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
+    if wide == null { return noValue() }
+    const less = if s.result >= 0
+      || w.i.near
+      || !vs.some((v) => isWritten(v) && literalOf(w.ts, v) >= 0) { null } else { unseenAt(w, a, h, s, vs, node, want, textsAt(nodes, left_), wide) }
+    if less != null { hidden = less.hidden }
+    const met = less?.args ?? wide
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
     s = withMore(at, nodes.length - at.params.length)
+    // One that began empty is made at the type of the result's place, as through a parameter that isn't `readonly`, but where
+    // that has no place for a field that its records have.
+    if isLooked && isOpen(w.opens, vs[through].ty) {
+      const p = writableOf(w.ts, s.params[through])
+      const has = given(w.opens, vs[through].ty)
+      if !same(w.ts, p, writableOf(w.ts, has)) && !leavesOut(w.ts, p, has) {
+        s.params[through] = p
+      }
+    }
     for p, k in sig.params {
       if p >= 0 && hasHole(w.ts, sig, p) {
         checkFields(w, nodes[k], s.params[k], p, h.types)
@@ -1686,7 +1734,7 @@ function run(
   }
   // The type parameters are bound anew where the body gives an argument another type than its own.
   const ask = (types: i32[]) => {
-    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart) }
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart, hidden) }
     now = next ?? first_
     if h == null { return askAt(types, -1) }
     return askAt(
@@ -1784,13 +1832,7 @@ function run(
       apartIn(w.opens, t, i.opens, k, node, holeName(i, k))
     }
   }
-  const carried = toldBy(
-    w.opens,
-    types,
-    i.opens,
-    "of " + placeName(w, node),
-    node,
-  )
+  const carried = toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
   for t in now.args {
     if isOwnOpen(w.opens, t) {
       carried.from.push(t)
@@ -1835,7 +1877,7 @@ function run(
     }
     i = askAt(i.params, ty) ?? i
     settle(w.run.solve, i, w.i, w.run.walk)
-    toldBy(w.opens, types, i.opens, "of " + placeName(w, node), node)
+    toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
 
     hearsOuts(w.opens, ty, i.opens)
     ty = namedAs(w.opens, i.result, ty, i.opens)
@@ -1952,15 +1994,138 @@ function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
   return if s.result < 0 { askBody(w, a).makes } else { holdsFunc(w.ts, s.result) }
 }
 
-// The parameter of `s` that alone says what type its result has: both are written as one type, and no other
-// parameter has a type parameter that is in it. Or -1.
+// The types that the arguments `vs` give the type parameters of `a`, whose result isn't written, where a literal widens
+// none that the result has nothing of; and which those are. Null where that is `wide`, or the result is still open. A walk
+// that is `Instance.near` asks for none, as they change no result, and so a chain of calls is walked once for each.
+function unseenAt(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  vs: Value[],
+  node: i32,
+  want: i32,
+  nodes: i32[],
+  wide: i32[],
+): { args: i32[], hidden: boolean[] } | null {
+  const said = w.faults.length
+  const at = (hidden: boolean[]) => {
+    const args = boundBy(w, a, h, s, vs, node, want, nodes, hidden)
+    while w.faults.length > said { w.faults.pop() }
+    return args
+  }
+  const less = at(wide.map((_t) => true))
+  if less == null || less.mapIndexed((t, k) => t == wide[k]).every((x) => x) {
+    return null
+  }
+  const { leaned } = w.run.ts
+  const was = askAmong(w.run, true)
+  const gives = resultFor(w, a, h, wide, vs, nodes, node)
+  askAmong(w.run, was)
+  w.run.ts.leaned = leaned
+  if gives < 0 { return null }
+  const hidden = wide.mapIndexed(
+    (t, k) => t != less[k] && !mayHold(w, gives, t, less[k], Set()),
+  )
+  if !hidden.some((x) => x) { return null }
+  const args = at(hidden)
+  return if args == null { null } else { { args, hidden } }
+}
+
+// Whether a part of `t` takes a member of `wide` that `less` does not, or is a function made there, whose type says none.
+function mayHold(
+  w: Walk,
+  t: i32,
+  wide: i32,
+  less: i32,
+  seen: Set<i32>,
+): boolean {
+  if t < 0 || isKnown(w.ts, t) { return true }
+  if seen.has(t) { return false }
+  seen.add(t)
+  const goes = (m: i32, to: i32) => deliver(w.ts, m, to, false).how != "refused"
+  if t != VOID
+    && t != NEVER
+    && membersOf(w.ts, wide).some((m) => !goes(m, less) && goes(m, t)) {
+    return true
+  }
+  return kindOf(w.ts, t).kids.some((k) => mayHold(w, k, wide, less, seen))
+}
+
+// The type that `a` gives at the type arguments `args`, or -1 where nothing says it yet.
+function resultFor(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  vs: Value[],
+  nodes: i32[],
+  node: i32,
+): i32 {
+  const s = signatureAt(w, a, args.map((t) => settledName(w.ts, t)), node)
+  if s == null { return -1 }
+  const params = vs.mapIndexed(
+    (v, k) => if k < s.params.length && s.params[k] >= 0 { s.params[k] } else { v.ty },
+  )
+  const all = params.concat(args)
+  if all.some((t) => t < 0 || isOpen(w.opens, t))
+    || grows(w.run, w.i, a.node, all, node) {
+    return -1
+  }
+  const { within } = a
+  const around = if within != null { within.args } else { lentTo(w, a, args, parametersOf(w, a, h, nodes, vs, node)) }
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    params,
+    around.concat(args),
+    -1,
+    -1,
+    false,
+    a.shown,
+  )
+  if i.asker == null && isFresh(i) {
+    i.asker = w.i
+    i.askedAt = node
+  }
+  if within != null && (i.at == NEW || i.taken) {
+    i.around = a.around
+    i.reach = a.reach
+    for name, t in within.types { i.types[name] = t }
+    w.run.placed[i.key] = true
+  }
+  noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  return if i.at == SETTLED && !isOpen(w.opens, i.result) { i.result } else { -1 }
+}
+
+// `onlyFrom` of `s`, which `sig` writes, where the function only reads what it takes there, or -1. A list that began empty
+// goes to it as to one that isn't `readonly`, so that the place of the result gives it a type, also before a dot.
+function readThrough(
+  ts: Types,
+  s: Signature | null,
+  sig: Signature | null,
+): i32 {
+  const holes = s?.holes
+  if s == null || sig == null || holes == null { return -1 }
+  const at = onlyFrom(ts, s, holes.types)
+  return if at >= 0 && onlyRead(ts, sig, sig.params[at]) { at } else { -1 }
+}
+
+// The parameter of `s` that alone says what type its result has: both are written as one type, but for a `readonly` of the
+// list, map or set itself, and no other parameter has a type parameter that is in it. Or -1.
 function onlyFrom(ts: Types, s: Signature, holes: i32[]): i32 {
   const own = holes.filter((t) => s.result >= 0 && hasPart(ts, s.result, [t]))
   if own.length == 0 { return -1 }
   let at = -1
   for p, k in s.params {
     if p < 0 || !hasPart(ts, p, own) { continue }
-    if at >= 0 || !same(ts, p, s.result) { return -1 }
+    if at >= 0 || !same(ts, writableOf(ts, p), writableOf(ts, s.result)) {
+      return -1
+    }
     at = k
   }
   return at
@@ -2012,6 +2177,7 @@ function boundAt(
   node: i32,
   want: i32,
   keeps: boolean,
+  hidden: boolean[] | null,
 ): Bound | null {
   const own = vs.mapIndexed((v, k) => {
     const p = first.s.params[k]
@@ -2022,7 +2188,7 @@ function boundAt(
   })
   if own.mapIndexed((v, k) => v === vs[k]).every((x) => x) { return null }
   const said = w.faults.length
-  const met = boundBy(w, a, h, sig, own, node, want, [])
+  const met = boundBy(w, a, h, sig, own, node, want, [], hidden)
   const s = if met == null { null } else { signatureAt(w, a, met.map((t) => settledName(w.ts, t)), node) }
   const fits = s != null
     && w.faults.length == said
@@ -2038,18 +2204,6 @@ function boundAt(
       met.map((t) => argumentAt(w, settledName(w.ts, t), keeps)),
     ),
   }
-}
-
-// Whether argument `v` goes to a parameter of type `p`.
-function isTaken(w: Walk, v: Value, p: i32): boolean {
-  if p < 0
-    || deliver(w.ts, v.ty, p, false).how != "refused"
-    || nameFor(w, v, p) >= 0 {
-    return true
-  }
-  const m = v.made
-  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
-    || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
 // The type that a parameter written at `p` has for `v`, out of argument `node`. A lambda written there takes its

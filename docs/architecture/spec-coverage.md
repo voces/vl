@@ -22,9 +22,8 @@ A rule moves from unowned to owned in the change that states it on its mechanism
 
 ## <a id="to-propose"></a>To propose
 
-Mechanisms that unowned rules need and that have no page yet, each with the invariant it would
-hold. Each becomes a proposal under [`proposals/`](proposals/README.md), and its row leaves this
-list in the same change.
+Mechanisms that unowned rules need and that have no page yet, each with the invariant it would hold. Each becomes a
+proposal under [`proposals/`](proposals/README.md), and its row leaves this list in the same change.
 
 | id | invariant |
 |---|---|
@@ -127,6 +126,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [T9.5a](../spec/functions.md#t9-5a) | [`core`](core/README.md) | partial |
 | [T9.5b](../spec/functions.md#t9-5b) | [`core`](core/README.md) | partial |
 | [T9.6](../spec/functions.md#t9-6) | [`core`](core/README.md) | partial |
+| [T9.6a](../spec/functions.md#t9-6a), [T9.6b](../spec/functions.md#t9-6b) | [`core`](core/README.md) | partial |
 | [T9.7](../spec/functions.md#t9-7) | [`core`](core/README.md) | partial |
 | [T9.8](../spec/functions.md#t9-8) | [`core`](core/README.md) | partial |
 | [T9.9](../spec/functions.md#t9-9) | [`core`](core/README.md) | partial |

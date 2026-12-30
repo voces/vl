@@ -4,55 +4,34 @@
 // binding is in scope throughout its block, a function's name from before its body, the
 // module frame from everywhere, and a parameter default reads the module frame.
 import {
-  ArrayLit,
   AsExpr,
-  BinExpr,
   Block,
-  BoolLit,
-  BreakStmt,
   Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
   IfStmt,
-  ImportDecl,
-  Index,
   IsExpr,
   LetDecl,
-  LoopVar,
   MatchExpr,
   Member,
-  NullLit,
-  NumLit,
   ObjLit,
   OptMember,
   P,
   Param,
-  Paren,
   Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
   TypeRef,
-  Unary,
   UnionDecl,
-  WhileStmt,
   annTsWrittenOf,
   binderNameAt,
   blockWalkOf,
   callTyArgsOf,
-  isExprKid,
+  elseIfLink,
   matchPatValueName,
   nodeAt,
-  nodeChildrenPush,
+  nodeChildren,
+  nodeSpineChildren,
   tsTypeofAny,
   tsTypeofOps,
   typeofSigFnSet,
@@ -78,7 +57,6 @@ let bdCur: i32[] = []
 let bdMod: i32[] = []
 let bdLogSid: i32[] = []
 let bdLogPrev: i32[] = []
-let bdKids: i32[] = []
 // Function bodies entered. Until a block's walk reaches a `let` of its own, `bdCur` holds it as
 // `-2 - decl`; `bdPendDepth` gives the function depth of its block and `bdPendOuter` the
 // declaration its name has around the block, or -1.
@@ -102,10 +80,9 @@ export function bindProgram(rootIx: i32) {
   bdMod = []
   bdLogSid = []
   bdLogPrev = []
-  bdKids = []
   bdFnDepth = 0
   binderReset()
-  if rootIx < 0 || rootIx >= P.nodes.length { return 0 }
+  if rootIx < 0 || rootIx >= P.nodes.length { return }
   const r = nodeAt(rootIx)
   if r is Program {
     for s in r.progStmts { bdModuleNote(s) }
@@ -113,7 +90,6 @@ export function bindProgram(rootIx: i32) {
   bdWalk(rootIx)
   bdPendDepth = Map()
   bdPendOuter = Map()
-  return 0
 }
 
 // The declaration each `Ident` of a parse that the checker doesn't read names, by node, and whether
@@ -148,11 +124,10 @@ function bdWalkVars(at: i32): i32[] {
 }
 
 function bdModuleNote(s: i32) {
-  if s < 0 || s >= P.nodes.length { return 0 }
+  if s < 0 || s >= P.nodes.length { return }
   const nm = binderNameAt(s)
-  if nm == "" { return 0 }
+  if nm == "" { return }
   bdPut(bdMod, sidOf(nm), s)
-  return 0
 }
 
 function bdPut(a: i32[], sid: i32, v: i32) {
@@ -219,9 +194,9 @@ function bdEarlyNote(ix: i32, sid: i32) {
   return 0
 }
 
-// Each kind that holds an identifier walks its slots directly; a declaration kind binds.
+// Binds what is under `ix`; a kind that only has its children walked has no arm.
 function bdWalk(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
+  if ix < 0 || ix >= P.nodes.length { return }
   const n = nodeAt(ix)
   // An instantiation's type arguments (`f<typeof x>` with no call) may spell a `typeof`.
   if tsTypeofAny() && !(n is Call) {
@@ -232,34 +207,16 @@ function bdWalk(ix: i32) {
       const sid = sidOfNode(ix)
       const d = bdResolve(sid, false)
       bdEarlyNote(ix, sid)
-      return bdSet(ix, d)
+      bdSet(ix, d)
     }
-    TypeRef => {
-      if !tsTypeofAny() { return 0 }
-      return bdTypeof(annTsWrittenOf(ix))
-    }
-    NumLit | StrLit | CharLit | BoolLit | NullLit | ErrExpr | LoopVar => {
-      return 0
-    }
-    ShapeForm => {
-      bdWalk(n.shA)
-      return bdWalk(n.shB)
+    IsExpr | AsExpr | TypeRef => {
+      bdKidsWalk(ix)
+      if tsTypeofAny() { bdTypeof(annTsWrittenOf(ix)) }
     }
     UnionDecl => {
-      if !tsTypeofAny() { return 0 }
-      let k = 0
-      while k < n.udVariants.length {
-        bdTypeof(udTsRootAt(ix, k))
-        k = k + 1
+      if tsTypeofAny() {
+        for k in 0 until n.udVariants.length { bdTypeof(udTsRootAt(ix, k)) }
       }
-      return 0
-    }
-    BreakStmt | ContinueStmt | ImportDecl => {
-      return 0
-    }
-    BinExpr => {
-      bdWalk(n.binLeft)
-      return bdWalk(n.binRight)
     }
     Call => {
       bdWalk(n.callFn)
@@ -268,73 +225,29 @@ function bdWalk(ix: i32) {
         for t in callTyArgsOf(ix) { bdWalk(t) }
       }
       for a in n.callArgs { bdWalk(a) }
-      return 0
-    }
-    Member => {
-      return bdWalk(n.memObj)
-    }
-    Paren => {
-      return bdWalk(n.parInner)
-    }
-    RetStmt => {
-      return bdWalk(n.retArg)
-    }
-    Index => {
-      bdWalk(n.idxArr)
-      return bdWalk(n.idxIndex)
-    }
-    Unary => {
-      return bdWalk(n.unArg)
-    }
-    IsExpr => {
-      bdWalk(isExprKid(n))
-      if !tsTypeofAny() { return 0 }
-      return bdTypeof(annTsWrittenOf(ix))
-    }
-    AsExpr => {
-      bdWalk(n.asObj)
-      if !tsTypeofAny() { return 0 }
-      return bdTypeof(annTsWrittenOf(ix))
-    }
-    OptMember => {
-      return bdWalk(n.omObj)
-    }
-    Spread => {
-      return bdWalk(n.spdArg)
-    }
-    FieldInit => {
-      return bdWalk(n.fiValue)
-    }
-    ArrayLit => {
-      for e in n.arrElems { bdWalk(e) }
-      return 0
     }
     ObjLit => {
       // A lowered record walk declares its `f.name` and `f.index` around its value (T9.12).
       const mark = bdLogSid.length
       for lv in bdWalkVars(ix) { bdDeclare(lv) }
-      for f in n.objFields { bdWalk(f) }
-      return bdClose(mark)
-    }
-    WhileStmt => {
-      bdWalk(n.whileCond)
-      return bdWalk(n.whileBody)
+      bdKidsWalk(ix)
+      bdClose(mark)
     }
     Block => {
       const mark = bdLogSid.length
       // A lowered field walk's block declares its `f.name` and `f.index` (T9.12).
       for lv in bdWalkVars(blockWalkOf(n)) { bdDeclare(lv) }
       for s in n.blkStmts { bdHoist(s) }
-      for s in n.blkStmts { bdWalk(s) }
-      return bdClose(mark)
+      bdKidsWalk(ix)
+      bdClose(mark)
     }
     LetDecl => {
       bdWalk(n.letInit)
       if tsTypeofAny() { bdWalk(n.letType) }
-      return bdDeclare(ix)
+      bdDeclare(ix)
     }
     FuncDecl => {
-      return bdFunc(n, ix)
+      bdFunc(n, ix)
     }
     ForRange => {
       bdWalk(n.frFrom)
@@ -343,7 +256,7 @@ function bdWalk(ix: i32) {
       const mark = bdLogSid.length
       bdDeclare(ix)
       bdWalk(n.frBody)
-      return bdClose(mark)
+      bdClose(mark)
     }
     ForIn => {
       bdWalk(n.fiIter)
@@ -351,16 +264,16 @@ function bdWalk(ix: i32) {
       bdDeclare(n.fiDecl1)
       if n.fiDecl2 >= 0 { bdDeclare(n.fiDecl2) }
       bdWalk(n.fiBody)
-      return bdClose(mark)
+      bdClose(mark)
     }
     MatchExpr => {
-      return bdMatch(n)
+      bdMatch(n)
     }
     IfStmt => {
-      return bdIfChain(ix)
+      bdIfChain(ix)
     }
-    Param | FieldDef | TypeDecl | Program => {
-      return bdKidsWalk(ix)
+    _ => {
+      bdKidsWalk(ix)
     }
   }
 }
@@ -405,33 +318,20 @@ function bdMemberCallee(callIx: i32, fx: i32) {
 // An `else if` chain, walked link by link rather than recursed, so its depth costs no stack.
 function bdIfChain(ix: i32) {
   let at = ix
-  while at >= 0 && at < P.nodes.length {
-    const n = nodeAt(at)
-    if !(n is IfStmt) { return bdWalk(at) }
-    bdWalk(n.ifCond)
-    bdWalk(n.ifThen)
-    at = n.ifElse
+  while at >= 0 {
+    for k in nodeSpineChildren(at) { bdWalk(k) }
+    at = elseIfLink(at)
   }
-  return 0
 }
 
-// Every child of `ix`, through the shared stack.
 function bdKidsWalk(ix: i32) {
-  const base = bdKids.length
-  const k = nodeChildrenPush(ix, bdKids)
-  let i = 0
-  while i < k {
-    bdWalk(bdKids[base + i])
-    i = i + 1
-  }
-  while bdKids.length > base { bdKids.pop() }
-  return 0
+  for k in nodeChildren(ix) { bdWalk(k) }
 }
 
 // A named function statement of a block binds before any statement of the block, as a
 // top-level one does in the module frame. A `let` has its name from there too, with no value yet.
 function bdHoist(s: i32) {
-  if s < 0 || s >= P.nodes.length { return 0 }
+  if s < 0 || s >= P.nodes.length { return }
   const n = nodeAt(s)
   if n is FuncDecl && n.fnName != "" { bdDeclare(s) }
   const sid = if n is LetDecl { sidOfNode(s) } else { -1 }
@@ -443,7 +343,6 @@ function bdHoist(s: i32) {
     bdLogPrev.push(prev)
     bdPut(bdCur, sid, -2 - s)
   }
-  return 0
 }
 
 // A function's name binds where it stands, before its body, so a self-call resolves; its
@@ -463,7 +362,7 @@ function bdFunc(n: FuncDecl, ix: i32) {
 
 // A parameter default is substituted at each call site and may name only a module binding.
 function bdParam(p: i32, f: i32) {
-  if p < 0 || p >= P.nodes.length { return 0 }
+  if p < 0 || p >= P.nodes.length { return }
   const pn = nodeAt(p)
   if pn is Param {
     const at = unwrapParen(pn.parDefault)
@@ -475,7 +374,6 @@ function bdParam(p: i32, f: i32) {
     bdSigWalk(pn.parType, f)
     bdDeclare(p)
   }
-  return 0
 }
 
 // A single-pattern arm's payload clause binds into that arm's body alone.
@@ -484,13 +382,12 @@ function bdParam(p: i32, f: i32) {
 function bdPatName(p: i32) {
   const pn = nodeAt(p)
   if pn is IsExpr {
-    if pn.isVariant == "null" { return 0 }
+    if pn.isVariant == "null" { return }
     const sid = sidOf(matchPatValueName(p, pn.isVariant))
     const d = bdResolve(sid, false)
     bdEarlyNote(p, sid)
     if d != IDENT_BUILTIN { bdSet(p, d) }
   }
-  return 0
 }
 
 function bdMatch(n: MatchExpr) {
@@ -499,9 +396,7 @@ function bdMatch(n: MatchExpr) {
     bdWalk(p)
     bdPatName(p)
   }
-  let k = 0
-  while k < n.matchArmStart.length {
-    const start = n.matchArmStart[k]
+  for start, k in n.matchArmStart {
     const mark = bdLogSid.length
     let j = 0
     while j < n.matchArmCount[k] {
@@ -519,7 +414,6 @@ function bdMatch(n: MatchExpr) {
     }
     if k < n.matchBodies.length { bdWalk(n.matchBodies[k]) }
     bdClose(mark)
-    k = k + 1
   }
   return 0
 }

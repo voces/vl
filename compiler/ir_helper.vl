@@ -45,18 +45,11 @@ import {
   irVarNew,
   sIf,
 } from "./ir"
-import { irLowerHelper, valtypeOf } from "./ir_lower"
+import { irLowerHelper } from "./ir_lower"
 import { irVerify } from "./ir_verify"
-import {
-  emitFail,
-  wFuncTypeTag,
-  wU8,
-  wULEB,
-  wValI32,
-  wValRef,
-} from "./emit_bytes"
+import { emitFail } from "./emit_bytes"
 import { repNodeAt, repRawOf } from "./rep_table"
-import { RNullable, RRaw } from "./rep_node"
+import { RNullable } from "./rep_node"
 import {
   KEY_OP_FEQ,
   KEY_OP_HASH,
@@ -64,7 +57,6 @@ import {
   KEY_OP_OWN_HASH,
   KEY_OP_OWN_SAME,
   KEY_OP_PROBE,
-  KEY_OP_RESIZE,
   KEY_OP_SAME,
   eqRepElem,
   eqRepIsStr,
@@ -139,6 +131,9 @@ function finish(name: string, out: u8[]): i32 {
   if why != "" { return emitFail("emitProgram: helper " + name + ": " + why) }
   return 0
 }
+
+// The helper that `finish` lowered last.
+export function irHelperMade(): IrFn { return hf }
 
 function node(n: IrNode, rep: i32): i32 { return irNodeNew(hf, n, rep) }
 
@@ -364,8 +359,7 @@ export function irStrHashFnCode(out: u8[]): i32 {
       if w == 4 { lim } else { n },
     )
     open()
-    let k = 0
-    while k < w {
+    for k in 0 until w {
       set(
         h,
         op(
@@ -375,7 +369,6 @@ export function irStrHashFnCode(out: u8[]): i32 {
           i32(HASH_TIMES),
         ),
       )
-      k = k + 1
     }
     set(i, add(i, i32(w)))
     hb[hb.length - 1].push(br(1))
@@ -475,8 +468,7 @@ function eqBytesTail(l: EqLocals, name: string, out: u8[]): i32 {
   const done = test("gt", i, lim)
   open()
   let acc = op(I32(), "xor", byteAt(ab, i), byteAt(bb, add(i, d)))
-  let k = 1
-  while k < 8 {
+  for k in 1 until 8 {
     const pair = op(
       I32(),
       "xor",
@@ -484,7 +476,6 @@ function eqBytesTail(l: EqLocals, name: string, out: u8[]): i32 {
       byteAt(bb, add(add(i, d), i32(k))),
     )
     acc = op(I32(), "or", acc, pair)
-    k = k + 1
   }
   yieldIf(raw(BOOL(), "test", -1, [acc], 0), i32(0))
   set(i, add(i, i32(8)))
@@ -829,10 +820,8 @@ export function irU8Load8FnCode(out: u8[]): i32 {
   const half = (from: i32) => {
     const at = (k: i32) => raw(I32(), "array.get", ba8Ty(), [bk, add(i, i32(from + k))], 0)
     let v = at(0)
-    let k = 1
-    while k < 4 {
+    for k in 1 until 4 {
       v = op(I32(), "or", v, op(I32(), "shl", at(k), i32(8 * k)))
-      k = k + 1
     }
     return instr(I64(), 0xad, [v])
   }
@@ -850,14 +839,12 @@ export function irU8Store8FnCode(out: u8[]): i32 {
   const bk = local(repRawOf(ba8Ty(), true), 3)
   set(bk, hostBytes(l))
   const half = local(I32(), 4)
-  let k = 0
-  while k < 8 {
+  for k in 0 until 8 {
     if k == 0 { set(half, instr(I32(), 0xa7, [w])) }
     if k == 4 {
       set(half, instr(I32(), 0xa7, [op(I64(), "shru", w, oiOf(I64(), 32))]))
     }
     eff("array.set", ba8Ty(), [bk, add(i, i32(k)), shru(half, 8 * (k % 4))], 0)
-    k = k + 1
   }
   ret(i)
   return finish("__vl_u8_store8__", out)
@@ -990,8 +977,7 @@ function encRead(bk: Opnd, start: Opnd, i: OVar, cp: OVar) {
 // The bytes of a `width`-byte sequence for `cp` at `o[w ..]`: a lead byte, then six bits a
 // continuation; then `w` moves past them.
 function encBytes(o: Opnd, w: OVar, cp: OVar, width: i32) {
-  let b = 0
-  while b < width {
+  for b in 0 until width {
     const at = plus(w, b)
     const sh = 6 * (width - 1 - b)
     let v: Opnd = cp
@@ -1004,7 +990,6 @@ function encBytes(o: Opnd, w: OVar, cp: OVar, width: i32) {
       v = or(i32(128), and(if sh == 0 { cp } else { shru(cp, sh) }, 63))
     }
     eff("array.set", sBackTy(), [o, at, v], 0)
-    b = b + 1
   }
   set(w, add(w, i32(width)))
 }
@@ -1013,7 +998,7 @@ function encBytes(o: Opnd, w: OVar, cp: OVar, width: i32) {
 function encArms(o: Opnd, w: OVar, cp: OVar, width: i32) {
   if width == 4 {
     encBytes(o, w, cp, 4)
-    return 0
+    return
   }
   const fits = test(
     "lt",
@@ -1028,7 +1013,6 @@ function encArms(o: Opnd, w: OVar, cp: OVar, width: i32) {
   open()
   encArms(o, w, cp, width + 1)
   put(sIf(fits, one, close(), -1, true))
-  return 0
 }
 
 // `__utf8_enc__(back, start, len) -> (ref str)`: the UTF-8 encoding of the `len` code points at
@@ -1700,7 +1684,7 @@ function setProbe(t: MapCompactTys, m: Opnd, key: Opnd, h: Opnd, slot: OVar) {
       slot,
       raw(I32(), "call", -1, [h, ix, count, lv, kb, key], helpMapProbeFn()),
     )
-    return 0
+    return
   }
   const kb = mapArr(m, t.mapTy, MF_KEYS, t.keysBack)
   const count = field(m, t.mapTy, MF_COUNT, I32())
@@ -1709,7 +1693,6 @@ function setProbe(t: MapCompactTys, m: Opnd, key: Opnd, h: Opnd, slot: OVar) {
     slot,
     raw(I32(), "call", -1, [ix, key, kb, count, lv], mapProbeFnOf(t.keyKind)),
   )
-  return 0
 }
 
 // Sets `ent` to probe slot `slot`'s entry in map `m`, 0 for none: a small map's negative slot
@@ -1784,17 +1767,6 @@ function mapSetKeyRep(kk: i32): i32 {
   if kk == MAP_KEY_STR { return str() }
   if kk >= MAP_KEY_VAL { return keyReadRep(repKeyAt(kk - MAP_KEY_VAL)) }
   return I32()
-}
-
-// The functype of `__map_set_<row>__` over shape tys `t` and value rep `valRep`: the same reps
-// `irMapSetFnCode` takes its parameters at.
-export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
-  wFuncTypeTag()
-  wULEB(3)
-  wParamValtype(arr(t.mapTy, false))
-  wParamValtype(mapSetKeyRep(t.keyKind))
-  wParamValtype(valRep)
-  wULEB(0)
 }
 
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
@@ -1933,24 +1905,6 @@ export function irMapSetFnCode(out: u8[], row: i32): i32 {
   const miss = close()
   put(sIf(truthy(ent), hit, miss, -1, true))
   return finish("__map_set__", out)
-}
-
-// The functype of map operation `op`'s helper over shape tys `t`: the map, then for a delete or
-// a find the key `irMapSetFuncType` takes; a delete or find answers an i32, a keys or values
-// copy its list, and a clear nothing.
-export function irMapOpFuncType(op: i32, t: MapCompactTys) {
-  const keyed = op == MAP_OP_DELETE || op == MAP_OP_FIND
-  wFuncTypeTag()
-  wULEB(if keyed { 2 } else { 1 })
-  wParamValtype(arr(t.mapTy, false))
-  if keyed { wParamValtype(mapSetKeyRep(t.keyKind)) }
-  if op == MAP_OP_CLEAR {
-    wULEB(0)
-    return 0
-  }
-  wULEB(1)
-  if keyed { wValI32() } else { wValRef(mapListWrap(op, t), false) }
-  return 0
 }
 
 // The body of map operation `op`'s helper over shape tys `t`, one producer per operation.
@@ -2545,24 +2499,6 @@ export function irListCopyFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
 
 // —— key compares ——
 
-// `$eq`'s functype for key compare row `row`: two values at their parameter rep (`keyParamRep`), and
-// an i32 0/1 result.
-export function irEqRepFuncType(row: i32) {
-  wFuncTypeTag()
-  wULEB(2)
-  wParamValtype(keyParamRep(gEqRep[row]))
-  wParamValtype(keyParamRep(gEqRep[row]))
-  wULEB(1)
-  wValI32()
-  return 0
-}
-
-function wParamValtype(r: i32) {
-  const n = repNodeAt(r)
-  if n is RRaw { return wValRef(n.rwHeap, n.rwNull) }
-  return wU8(valtypeOf(r))
-}
-
 // The rep a helper takes a list, a record or a string of rep `r` at: a reference that may be null.
 function keyParamRep(r: i32): i32 {
   if eqRepList(r) >= 0 { return arr(repStoreHeap(eqRepList(r)), true) }
@@ -2823,42 +2759,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
   return irMapResizeIntFnCode(out, 3 + arg)
-}
-
-// The functype of map key helper row `row`.
-export function irKeyHelpFuncType(row: i32) {
-  const op = gKeyHelpOp[row]
-  const arg = gKeyHelpArg[row]
-  wFuncTypeTag()
-  if op == KEY_OP_PROBE || op == KEY_OP_RESIZE {
-    const back = arr(mValKeyBackOf(arg), false)
-    wULEB(if op == KEY_OP_PROBE { 5 } else { 4 })
-    wParamValtype(arr(aTy(), false))
-    if op == KEY_OP_PROBE { wParamValtype(keyReadRep(repKeyAt(arg))) }
-    wParamValtype(back)
-    if op == KEY_OP_PROBE {
-      wParamValtype(I32())
-      wParamValtype(arr(aTy(), false))
-    } else {
-      wParamValtype(arr(aTy(), false))
-      wParamValtype(I32())
-    }
-    wULEB(1)
-    if op == KEY_OP_PROBE {
-      wValI32()
-    } else {
-      wParamValtype(arr(aTy(), false))
-    }
-    return 0
-  }
-  const two = op == KEY_OP_FEQ || op == KEY_OP_SAME
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
-  wULEB(if two { 2 } else { 1 })
-  wParamValtype(p)
-  if two { wParamValtype(p) }
-  wULEB(1)
-  wValI32()
-  return 0
 }
 
 // SameValueZero over two floats of number kind `w`: `==`, or both NaN.
