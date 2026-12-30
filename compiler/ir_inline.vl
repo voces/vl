@@ -1,7 +1,7 @@
 // `ir_inline.vl` — the IR inliner: a direct same-module call of a function claimed earlier is
 // replaced, after the caller is built, by a copy of that function's nodes (ir-design-2026-11.md).
 // Two rules: a leaf (one tree of listed value nodes over its parameters) is copied as a tree; any
-// other callee whose statements fit `INL_BUDGET` and whose right sides are of the
+// other callee whose statements fit their budget (`genCost`) and whose right sides are of the
 // listed kinds is copied statement by statement, its arguments read in place or spilled to locals.
 // The copy keeps the callee's reps. The callee is still emitted. A callee claimed after its caller is
 // called, not copied.
@@ -27,6 +27,7 @@ import {
   RNumIntr,
   RPrimOp,
   RRawOp,
+  RRel,
   RStrOp,
   Rhs,
   SAssign,
@@ -74,8 +75,9 @@ const IL_MAX_NODES = 12
 // The most statements, nested ones counted, a body copied by the general rule may hold.
 const INL_BUDGET = 16
 
-// The same for a callee that builds a record of numbers (`recMaker`): a cross product's 23.
-const INL_BUDGET_REC = 26
+// The same for a callee that builds a record of numbers (`recMaker`), a cross product's 23, and for one that calls the
+// function a value holds (`tellsApart`), which two small functions take to 20.
+const INL_BUDGET_WIDE = 26
 
 // `lfRoot`'s mark for a callee the general rule claimed: it has no single ending node.
 const IL_GEN = -2
@@ -469,6 +471,11 @@ function recMaker(f: IrFn): boolean {
   return false
 }
 
+// Whether `f` tells which function a value holds, by the functions' numbers.
+function tellsApart(f: IrFn): boolean {
+  return f.irNodes.some((n) => n is SLet && n.lRhs is RRel)
+}
+
 // The index in body `bd` of the let defining caller temp `v`, when it is at or before `limit`;
 // -1 for none.
 function defIndex(bd: IlBody, v: i32, limit: i32): i32 {
@@ -752,12 +759,12 @@ function copyRhs(wr: Writer, cp: IlCopy, r: Rhs): Rhs {
 // The statements `f`'s body holds, nested ones counted, when the general rule may copy it, else
 // -1: built once, no helper, thunk or fragment, no handed-back captures or fold rows; every
 // statement one `genNodeOk` copies; a `return` only as the body's last statement; and at most
-// `INL_BUDGET` statements.
+// `INL_BUDGET` statements, or `INL_BUDGET_WIDE`.
 function genCost(f: IrFn): i32 {
   if !copyable(f) { return -1 }
   const b = f.irBody
   if b.length == 0 { return -1 }
-  const most = if recMaker(f) { INL_BUDGET_REC } else { INL_BUDGET }
+  const most = if recMaker(f) || tellsApart(f) { INL_BUDGET_WIDE } else { INL_BUDGET }
   let n = 0
   for x, k in b {
     const c = genNodeCost(f, x, k == b.length - 1)
@@ -821,9 +828,10 @@ function genRhsOk(f: IrFn, r: Rhs): boolean {
     const v = r.gfV
     return v is OVar && irFieldRow(f, v.ov) >= 0
   }
-  // How a unit reads a part of a record that has one of several layouts.
+  // How a unit reads a part of a record that has one of several layouts, and tells which function a value holds.
   if (
-    r is RRawOp && (r.rwOp == "ref.test" || r.rwOp == "ref.cast")
+    r is RRel
+    || r is RRawOp && (r.rwOp == "ref.test" || r.rwOp == "ref.cast")
     || r is RDeliver && r.dvOp == "retag"
   ) {
     return true

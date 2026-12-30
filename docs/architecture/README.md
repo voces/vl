@@ -185,9 +185,6 @@ program compiled by the previous seed.
   `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
   producers and readers named, the prevented class named, no per-spelling arms, the page edited
   in place.
-- **Spec coverage.** [`spec-coverage.md`](spec-coverage.md) maps every spec rule to the mechanism
-  that implements it, and names the mechanism each unowned rule should belong to. It is an index
-  page, not a mechanism page, so the list of what a page holds does not apply to it.
 - **Known cases.** A known case's `// Mechanism:` header line names the mechanism that the defect was filed
   against; a new one names an id from the table above (or `none` with a proposal), so `grep -rh "^// Mechanism:" tests/cases/known | sort | uniq -c`
   counts the open defects against each mechanism. Owners and order are in `ROADMAP.md`.
