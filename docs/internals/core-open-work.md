@@ -58,9 +58,9 @@ the owner, who may change the rule instead.
   "c", t: 2 }])` for `(P | C<T>)[]` with `k: "c"` in `C<T>` needs `f<i32>(…)`.
 - A record that has the fields of such a `D<T>` and fits it at no type is not taken as a `P`: `{ v: i32, a: i32, b:
   string }` for `D<T> = { v: i32, a: T, b: T }`, or a `D<string>` where `T: i32 | f64`. Nor is one that fits only for
-  some of its values, as `{ v: i32, t: i32[] | null }` for `t: T[]`, or that fits two members at different types, as `{
-  v: i32, a: i32, b: string }` at `P | A<T> | B<T>` with `a: T` in one and `b: T` in the other. `f<i32>(x)` takes each
-  that the types allow.
+  some of its values, as `{ v: i32, t: i32[] | null }` for `t: T[]`, or `{ v: i32, f: (() => void) | null }` for `f: (()
+  => T) | null`. At `P | A<T> | B<T>`, with `a: T` in one and `b: T` in the other, a `{ v: i32, a: i32, b: string }`
+  says the `T` of `A`, so another argument can't be a `string`. `f<i32>(x)` takes each that the types allow.
 - `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
   functions take different types: "not built yet: a test between two function types".
 - A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`
