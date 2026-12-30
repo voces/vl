@@ -801,37 +801,76 @@ function typeofHere(w: Walk, node: i32, top: boolean): i32 {
   const f = if isNamed { own } else { functionOf(w, t) }
   const name = placeText(node)
   if f == null {
-    if args.length == 0 { return t }
+    if args.length == 0 {
+      const generic = genericIn(w, t, name, Set())
+      return if generic == null { t } else { noOneType(w, node, generic) }
+    }
     fault(w, node, { q: "not generic", name })
     return -1
   }
   const s = f.sig
-  const holes = if s == null || s.holes == null { 0 } else { s.holes.names.length }
-  if holes == 0 && args.length > 0 {
+  if args.length > 0 && (s?.holes?.names.length ?? 0) == 0 {
     fault(w, node, { q: "not generic", name })
     return -1
   }
-  if args.length == 0
-    && s != null
-    && (holes > 0 || s.params.some((p) => p < 0)) {
-    fault(
-      w,
-      node,
-      {
-        q: "annotation",
-        name: "`typeof "
-          + name
-          + "`: `"
-          + name
-          + "` holds a generic function, so it names no one type here — annotate the place with the instance you mean",
-      },
-    )
-    return -1
-  }
+  if args.length == 0 && hasManyTypes(f) { return noOneType(w, node, name) }
   // What is wrong with its declaration is said there.
   if s != null && (s.params.includes(NEVER) || s.result == NEVER) { return -1 }
   const at = typeOfFunction(w, f, args)
   return if at >= 0 { at } else if isNamed || args.length > 0 { noTypeOf(w, node) } else { t }
+}
+
+// Whether `a` is a function that each call gives types of its own (T9.5).
+function hasManyTypes(a: Answer): boolean {
+  const s = a.sig
+  return s != null
+    && ((s.holes?.names.length ?? 0) > 0 || s.params.some((p) => p < 0))
+}
+
+// Where a value of type `t`, which the text calls `path`, has a generic function inside it, in a record, list, map or
+// set at any depth: the path of the fields down to it, or null. A place that also holds a function with a type of its
+// own, or that has a written function type, takes others at that type.
+function genericIn(
+  w: Walk,
+  t: i32,
+  path: string,
+  seen: Set<i32>,
+): string | null {
+  let generic = false
+  let hasType = false
+  for m in membersOf(w.ts, knownAs(w.ts, t)) {
+    const n = typeNode(w.ts, structure(w.ts, m))
+    if n.form == "known" || n.form == "func" {
+      const a = functionOf(w, m)
+      if a != null && hasManyTypes(a) { generic = true } else { hasType = true }
+      continue
+    }
+    if seen.has(m) { continue }
+    seen.add(m)
+    for k, i in n.kids {
+      const at = if n.form == "record" { path + "." + n.names[i] } else { path }
+      const found = genericIn(w, k, at, seen)
+      if found != null { return found }
+    }
+  }
+  return if generic && !hasType { path } else { null }
+}
+
+// Refuses the `typeof` at `node`, since `path`, its operand or a field in it, holds a generic function (T11.3).
+function noOneType(w: Walk, node: i32, path: string): i32 {
+  fault(
+    w,
+    node,
+    {
+      q: "annotation",
+      name: "`typeof "
+        + placeText(node)
+        + "`: `"
+        + path
+        + "` holds a generic function, so it names no one type here — annotate the place with the instance you mean",
+    },
+  )
+  return -1
 }
 
 // The type of function `a` at type arguments `args`, or -1 where it is not built. It takes a value for each parameter,

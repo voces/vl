@@ -913,8 +913,8 @@ export const base = [1].length
 print(k)
 ```
 
-- **Naming a function** is not a read. Using it as a value is a point where it may run, as in
-  [statements.md §S3.2a](statements.md#s3-2a).
+- **Naming a function** is not a read. Putting it where a function type is written is a point where it may
+  run ([statements.md §S3.2a](statements.md#s3-2a)).
 - **A call** counts as a read if VL cannot tell which function it calls.
 - **A `const` that holds just a lambda** (`const f = (n: i32) => …`) counts as a function. What its
   body reads is still followed.

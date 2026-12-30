@@ -124,7 +124,15 @@ import {
 import { isSpread } from "./build_lists"
 import { Tree, constAt, isRun, literalTree, namedTree } from "./consts"
 import { knowHanded } from "./handed_facts"
-import { Answer, Instance, Step, bodiesOf, restOn, takenAt } from "./record"
+import {
+  Answer,
+  Event,
+  Instance,
+  Step,
+  bodiesOf,
+  restOn,
+  takenAt,
+} from "./record"
 import {
   BOOL,
   F64,
@@ -980,6 +988,29 @@ function commonDeclared(
   return b
 }
 
+// Has `write` note that a variable has its value, literal `init`, whose events are those from `above` on. A function that
+// stands in the literal itself can be called from there on, and not from where it stands (S3.2a).
+function storedIn(w: Walk, init: i32, above: i32, write: () => void) {
+  const its = w.events.slice(above, w.events.length)
+  const parts: Set<i32> = Set()
+  if its.some((e) => e.does == "call") {
+    for k in partsOf(init) { parts.add(k) }
+  }
+  const held = (e: Event) => e.does == "call" && parts.has(bare(e.node))
+  if !its.some(held) {
+    write()
+    return
+  }
+  while w.events.length > above { w.events.pop() }
+  for e in its {
+    if !held(e) { w.events.push(e) }
+  }
+  write()
+  for e in its {
+    if held(e) { w.events.push(e) }
+  }
+}
+
 // Declares `b`, a variable of the module that functions share, and stores what it begins with.
 function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if n.letInit < 0 {
@@ -998,6 +1029,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   const dropped = isDropped(w, node)
   const wider = w.run.cells[node]?.raised.has(node) ?? false
   const since = beforeAll(w)
+  const above = w.events.length
   const v = expr(
     w,
     n.letInit,
@@ -1007,7 +1039,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if !b.written || dropped { asOwn(w, v, n.letInit) }
   if dropped { gotShared(w, node, v) }
   bind(w, b)
-  event(w, "write", b.cell, node)
+  storedIn(w, n.letInit, above, () => event(w, "write", b.cell, node))
   if v.ty == VOID {
     fault(w, node, { q: "novalue" })
     return
@@ -1214,9 +1246,11 @@ function saysNever(d: FuncDecl): boolean {
 // Whether the result of `d`, the type `result` here, allows null: a written one for every type argument (S8.1), and the one
 // that a place gave a lambda for the type arguments of this instance.
 function allowsNull(w: Walk, d: FuncDecl, result: i32): boolean {
-  if d.fnRet < 0 { return mayBeNull(w.ts, result) }
-  if d.fnTyParams.some((p) => !w.i.types.has(p)) { return false }
-  return mayBeNull(w.ts, resultWith(w, d, (_) => I32))
+  if d.fnRet >= 0 && d.fnTyParams.some((p) => !w.i.types.has(p)) {
+    return false
+  }
+  const t = if d.fnRet < 0 { result } else { resultWith(w, d, (_) => I32) }
+  return shapeOf(w.ts, t) == NULL || mayBeNull(w.ts, t)
 }
 
 function giveBack(w: Walk, arg: i32, node: i32) {
@@ -2557,12 +2591,8 @@ function functionBody(w: Walk, i: Instance) {
   } else if w.live && result != VOID && result != NEVER {
     const isNull = allowsNull(w, d, result)
     const end = tailOf(d.fnBody)
-    const n = if end < 0 { null } else { nodeAt(end) }
-    // A choice with an arm that ends in no value is there for what it does, and null is a result. So is a call with no
-    // value in a lambda, whose author wrote no result that it could have missed.
-    const does = isNull
-      && (n is IfStmt || n is MatchExpr || d.fnRet < 0)
-      && !leavesValues(w, end)
+    // What ends in no value is there for what it does, and null is a result (E13.1).
+    const does = isNull && !leavesValues(w, end)
     const tail = if does { -1 } else { end }
     if tail < 0 && !w.i.open && isNull {
       // A body that ends with no `return` gives null where the result may be null.
