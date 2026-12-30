@@ -90,7 +90,9 @@ source ─► lexer ─► parser ─► node arena ─► core walk ───�
   core's walk. A build refuses only what `vl check` could not know, and each such refusal is a defect.
 - **State lives from the phase that produces it to the last phase that reads it.** The driver
   releases it through one registry, the per-compile reset, so no fact survives from one
-  compilation to the next. What only the walk reads is let go before code is made (`record.vl:dropWalks`).
+  compilation to the next: the syntax, for one, is a single value, replaced whole (`ast.vl:parserReset`).
+  What a later compile may reuse is a cache keyed by the text it came from, or a counter, and its
+  declaration says that it lasts. What only the walk reads is let go before code is made (`record.vl:dropWalks`).
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 
