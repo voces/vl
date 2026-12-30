@@ -46,21 +46,21 @@ stored alike goes to the one that each function in it picks by itself (`unions.v
 through a `readonly` view is in the box of its own layout.
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it does not, and each
-member is on one side at least: a record whose place gives its functions another type than `target` is on the second, whatever
-its own functions fit. A value that an earlier test showed more of stays on the first side of a test for the type it had
-before. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the heap type, the slot's
-layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits several members holds
-for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and told apart only by the functions in them
-are asked as one type, whose parts have the types of all of them (`looks.vl:together`): each part is then told by its
+member is on one side at least: a record whose place gives its functions another type than `target` is on the second,
+whatever its own functions fit. A value that an earlier test showed more of stays on the first side of a test for the type it
+had before. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the heap type, the
+slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits several members
+holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and told apart only by the functions
+in them are asked as one type, whose parts have the types of all of them (`looks.vl:together`): each part is then told by its
 function's number. In a numbered arm the functions are of that member's types, so its type answers. A test is refused by name
 where a function of the program would pass and the type of its place says no (`looks.vl:passesPast`). A record that came with
-more fields than its member has may be laid out as another member is, and `Layouts.owns` says which types the program lays out
-so. A test that no value of the declared type passes is false, with a warning ([findings](findings.md)). It is refused where
-that rests on how a wider place stores a number, a record or a map, and where the tested record has a field that no member
-declares. Where no type is written for a variable, a test for a record goes by the type that its values give it
+more fields than its member has may be laid out as another member is, and `Layouts.owns` says which types the program lays
+out so. A test that no value of the declared type passes is false, with a warning ([findings](findings.md)). It is refused
+where that rests on how a wider place stores a number, a record or a map, and where the tested record has a field that no
+member declares. Where no type is written for a variable, a test for a record goes by the type that its values give it
 (`tests.vl:givenAt`), whatever tests show (`Binding.whole`). Where the type comes from a caller, also one of a function
-around, the arm is skipped. A list that nothing gave an element type yet passes each test for a list. A text that can only be
-one of some fixed texts is told by its length where no other has that length, and else by its hash, which a string keeps
+around, the arm is skipped. A list that nothing gave an element type yet passes each test for a list. In a loose program
+([core](README.md)) one of some fixed texts is told by its length if no other has it, else by its hash, which a string keeps
 (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them, where one statement sets it, or
 none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it itself. Where a text that is asked
 for shares its hash with another, each test reads the length, and the few units where texts of that length differ.
