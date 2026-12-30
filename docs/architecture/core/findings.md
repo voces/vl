@@ -28,6 +28,10 @@ function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`. 
 of its walk inside that walk, since the outer function's types may be in its body (`findings.vl:agreed`). A `match` on
 an unknown type runs an arm that nobody knows, so what stands before it may be written there (`kinds.vl:lookedAt`).
 
+A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
+which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
+defaults behind it. Of `a?.b?.c` where `a` is null, only the first `?.` is told of (`findings.vl:firstOfChains`).
+
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints. std's own code is left out.
 
