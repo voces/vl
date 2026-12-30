@@ -65,8 +65,9 @@ compiler in a worker losing another root's record.
 ## Gaps
 
 - `tools/vl/main.vl` writes the `CMD_*` numbers by hand, builds a module that no engine has judged (it stops where a
-  check asks for a verdict), takes a path's spelling for its real path, and has a copy of the rule for a module's root. The first ends when `compiler/cli.vl` exports the
-  numbers, the others with a validator in VL and a floor row.
+  check asks for a verdict), takes a path's spelling for its real path, and has a copy of the rule for a module's root. The numbers
+  end when `compiler/cli.vl` exports them, the verdict with a validator in VL, the spelling with a floor row, and the
+  copy when the compiler finds a module's root itself.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
   when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
