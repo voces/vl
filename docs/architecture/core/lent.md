@@ -13,7 +13,12 @@ the caller's.
 nothing for it, by the caller in a call by name, and at a written type by the function's own module if the type named
 there brings that method. Where a module that is asked has several for it, the bound is refused.
 
-**Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
+**Invariant of failed casts.** A failed plain `as` hands back the value where the text gives it a union, by a written type
+that it is read from or the written result of a function called, and else `null`, and never by a type argument
+([E8.6](../../spec/expressions.md#e8-6)). Where the text leaves it open and a type argument may decide it, the cast is
+refused.
+
+**Class prevented.** A failed cast that hands back something else because a call made a type parameter a union. A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own, and a function value that does what another module than the one that names it says.
 
 ## Interface
@@ -137,9 +142,10 @@ its own, and a function value that does what another module than the one that na
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
-- A plain `as` goes by the written type of what it reads alone. Refused where a type argument that is a union may have
-  made the value one: after a test or an assignment of it, and for a value without a written type (`handsBack`). What
-  gets a wrong answer is listed in [Open work](../../internals/core-open-work.md).
+- A plain `as` in a function with type parameters, or with a parameter without a type, is refused where a type argument
+  that is a union may have made the value one and the text leaves that open (`handsBack`): after a test or an assignment
+  of the value, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the
+  text has. What gets a wrong answer is listed in [Open work](../../internals/core-open-work.md).
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result
