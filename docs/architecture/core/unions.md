@@ -189,8 +189,8 @@ that makes a constant of another one has to say whether a name was in it (`value
 of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
-member with no type parameter takes the values that it can, but for a record that a larger member with one takes too
-(`bind.vl:atItsOwn`), or `self is D<T>` would be false for a `D<i32>`. What is left binds it (`bind.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is. Of two records that would bind one `T` to types with none in common, the first does.
+member with no type parameter takes the values that it can, and what is left binds the parameter
+(`bind.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put

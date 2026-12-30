@@ -138,15 +138,7 @@ import {
   unbuilt,
 } from "./values"
 import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
-import {
-  Met,
-  addMet,
-  atItsOwn,
-  atWrittenType,
-  hasParam,
-  metBySaid,
-  typeOf,
-} from "./bind"
+import { Met, addMet, atWrittenType, hasParam, metBySaid, typeOf } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -173,33 +165,35 @@ export function signatureAt(
   return at
 }
 
-// The members that method `a` writes in the type of its `self`, as a call on a `t` has them, or null where no type is
-// written. A type parameter that is a member itself names none. The others stand for what the call bound, `args`, and
-// where that is open or not known yet, for what `t` alone says.
-export function selfAt(
-  w: Walk,
-  a: Answer | null,
-  t: i32,
-  args: i32[],
-): i32[] | null {
+// The members that method `a` writes in the type of its `self`, at the type arguments `args` of a call, or null where no
+// type is written. A type parameter that is a member itself names none. One that the call
+// leaves open stays in them, and so they take no value there.
+export function selfWith(w: Walk, a: Answer | null, args: i32[]): i32[] | null {
   const s = if a == null { null } else { a.sig }
   if s == null || s.params.length == 0 || s.params[0] < 0 { return null }
   const all = membersOf(w.ts, s.params[0])
   const h = s.holes
   if h == null { return all }
   const named = all.filter((m) => !h.types.some((x) => same(w.ts, m, x)))
-  const isBound = (k: i32) => k < args.length && args[k] >= 0 && !isOpen(w.opens, args[k])
-  const past: i32[] = []
-  for hole, k in h.types {
-    if isBound(k) { past.push(hole) }
-  }
   return named.map((m) => {
-    let out = atItsOwn(w, m, t, past, [])
+    let out = m
     for hole, k in h.types {
-      if isBound(k) { out = withPart(w.opens, out, hole, args[k]) }
+      const t = given(w.opens, args[k])
+      if t >= 0 && !isOpen(w.opens, t) { out = withPart(w.opens, out, hole, t) }
     }
     return out
   })
+}
+
+// The same in a call on a `t` of which no more is known.
+export function selfAt(w: Walk, a: Answer | null, t: i32): i32[] | null {
+  const s = if a == null { null } else { a.sig }
+  const h = if s == null { null } else { s.holes }
+  if s == null || h == null { return selfWith(w, a, []) }
+  const vs = s.params.mapIndexed(
+    (_p, i) => plain(if i == 0 { t } else { NEVER }, ovOf(-1)),
+  )
+  return selfWith(w, a, metBySaid(w, h, s, vs, []).map((met) => typeOf(w, met)))
 }
 
 // Whether `t` and `u` each name one function, not the same, and the two have one signature with every type
