@@ -1,0 +1,70 @@
+// `tools/vl/main.vl`, the compiler and its host as one vl program, builds what the native host builds: a small
+// program, and itself. Each build of the compiler takes about a minute.
+
+import { expect, it, toEqual } from "std:test"
+import { readFile, readTextFile } from "std:fs"
+import { includes } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+const SRC = "import { join } from \"std:str\"\nimport { part } from \"root:part\"\nprint(join([\"a\", part], \"-\"))\n"
+
+function ran(root: string, argv: string[]) {
+  const all = ["env", "PWD=" + root, "VL_STD=" + root + "/std", env("VL_BIN")]
+  return runIn(root, [...all, ...argv])
+}
+
+function built(root: string, argv: string[], out: string): u8[] {
+  expect(ran(root, [...argv, "-o", out]).code).toEqual(0)
+  const bytes = readFile(out)
+  return if bytes is u8[] { bytes } else { [] }
+}
+
+function sources(module: string): string {
+  const text = readTextFile(module + ".map")
+  return if text is string { text } else { text.msg }
+}
+
+it("the vl host builds a program, and itself, as the native host does", () => {
+  const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
+  const dir = scratchDir("vl-host-in-vl")
+  writeIn(dir, "vl.json", "")
+  writeIn(dir, "part.vl", "export const part = \"b\"\n")
+  const small = writeIn(dir, "small.vl", SRC)
+  const main = "tools/vl/main.vl"
+  const first = dir + "/first.wasm"
+  const own = built(root, ["build", main], first)
+  const inVl = ["run", first, "--"]
+  const a = dir + "/a.wasm"
+  const b = dir + "/b.wasm"
+  const want = built(root, ["build", small, "--source-map"], a)
+  expect(want.length > 0).toEqual(true)
+  built(root, [...inVl, "build", small, "--source-map"], b)
+  expect(sources(b)).toEqual(sources(a))
+  const plain = built(root, ["build", small], a)
+  expect(built(root, [...inVl, "build", small], b) == plain).toEqual(true)
+  for cmd in ["fmt", "type"] {
+    const said = ran(root, [...inVl, cmd, small]).stdout
+    expect(said).toEqual(ran(root, [cmd, small]).stdout)
+  }
+  for flags in [["--codegen"], ["--compiler", first]] {
+    expect(ran(root, [...inVl, "check", small, ...flags]).code == 0).toEqual(
+      false,
+    )
+  }
+  // A fix rests on the engine's verdict, so none is written.
+  const once = "let x = 1\nprint(x)\n"
+  const fixed = writeIn(dir, "fix.vl", once)
+  ran(root, [...inVl, "check", "--fix", fixed])
+  expect(readTextFile(fixed) == once).toEqual(true)
+  // `root:` is found through `..`, and a `vl.json` that says anything is refused.
+  const sub = scratchDir("vl-host-in-vl/sub")
+  const up = sub + "/../small.vl"
+  expect(built(root, [...inVl, "build", up], b).length > 0).toEqual(true)
+  const bad = scratchDir("vl-host-in-vl-bad")
+  writeIn(bad, "vl.json", "{}")
+  const said = ran(root, [...inVl, "check", writeIn(bad, "a.vl", "print(1)\n")])
+  expect(decodeUtf8Lossy(said.stderr).includes("must be empty")).toEqual(true)
+  const second = dir + "/second.wasm"
+  expect(built(root, [...inVl, "build", main], second) == own).toEqual(true)
+})

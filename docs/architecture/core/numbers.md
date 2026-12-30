@@ -4,8 +4,8 @@
 
 **Status:** partial. The gaps are below.
 
-**Invariant.** A calculation over written numbers gives the same number however many choices it has and whichever of their branches
-leave, or it is refused.
+**Invariant.** A number has the same value and the same type however many choices it goes through and whichever of their
+branches leave, or the program is refused.
 
 ## How it works
 
@@ -35,14 +35,18 @@ decimal is no constant: it takes the count modulo the size of its place or cast
 ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 
 **A `let` that a number begins.** Its type can change to the other one of its kind
-([T2.5](../../spec/types.md#t2-5)). `values.vl:widen` alone asks for that, from the type of the place that the variable
-goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `delivered` asks
-it of each value that is stored, and `asked` of an arm whose choice has a type of its own before it goes to the place.
-A copy of a value (`lists.vl:named`) still says which variable it was read from.
+([T2.5](../../spec/types.md#t2-5)). A use asks for that by `values.vl:widen`, from the type of the place that the variable
+goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it
+for each value that is stored and for an arm of a choice whose place is known. A choice says itself which variables its
+arms read (`Value.reads`, which `namesMeeting` notes), for a place that is known only later, as the element type of a
+generic call is. A value that a test, a cast or a store makes says nothing of it. A copy that the compiler makes of a
+value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
+variable of its own, whose uses say nothing of the first.
 
 ## Prevents by construction
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
+- A `let` that keeps its width because the type of the place of a choice is known only after the choice.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
 - A constant that has the type it has alone, and wraps, because another branch leaves.
 - A `>>>` whose width depends on whether there are few enough choices to be worked out here.
@@ -53,10 +57,19 @@ A copy of a value (`lists.vl:named`) still says which variable it was read from.
 forms of the same calculations side by side.
 `tests/cases/numerics/choice-whose-other-branch-leaves-is-its-constant.vl` has each way to leave a branch.
 `tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
-`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place.
+`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
+`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
+once the call is.
 
 ## Gaps
 
+- A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
+  to an `i64` (`const h = (): i64 => x`), and where a test showed which number it is: `if x == 5 { to64(x) }`. Neither
+  read says which variable it is of.
+- A `let` that one use makes an `i64` is refused where another needs an `i32` and `narrowed` can't take it back, which it
+  does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
+  of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
+- A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so

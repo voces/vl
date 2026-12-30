@@ -1,0 +1,617 @@
+// Preflight: yes
+// The native backend's instructions as GNU objdump reads them back: each instruction with every register, each
+// form of address, and the constants around the widths that they are written in.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { writeFile } from "std:fs"
+import { split } from "std:str"
+import { mustRun, scratchDir } from "../support/harness"
+import {
+  ADD,
+  ADDSD,
+  ADDSS,
+  AND,
+  ANDPS,
+  Asm,
+  CC_A,
+  CC_AE,
+  CC_B,
+  CC_BE,
+  CC_E,
+  CC_G,
+  CC_GE,
+  CC_L,
+  CC_LE,
+  CC_NE,
+  CC_NO,
+  CC_NP,
+  CC_NS,
+  CC_O,
+  CC_P,
+  CC_S,
+  CMP,
+  CVTSD2SS,
+  CVTSI2SD,
+  CVTSI2SS,
+  CVTSS2SD,
+  CVTTSD2SI,
+  CVTTSS2SI,
+  DIV,
+  DIVSD,
+  DIVSS,
+  DOWN,
+  IDIV,
+  IMUL,
+  LEA,
+  LZCNT,
+  MAXSD,
+  MAXSS,
+  MINSD,
+  MINSS,
+  MOV,
+  MOV16_TO,
+  MOV8_TO,
+  MOVAPS,
+  MOVD,
+  MOVD_TO,
+  MOVSD,
+  MOVSD_TO,
+  MOVSS,
+  MOVSS_TO,
+  MOVSX16,
+  MOVSX8,
+  MOVSXD,
+  MOVZX16,
+  MOVZX8,
+  MOV_TO,
+  MUL,
+  MULSD,
+  MULSS,
+  Mem,
+  NEAREST,
+  NEG,
+  NOT,
+  OR,
+  ORPS,
+  POPCNT,
+  Place,
+  R10,
+  R11,
+  R12,
+  R13,
+  R14,
+  R15,
+  R8,
+  R9,
+  RAX,
+  RBP,
+  RBX,
+  RCX,
+  RDI,
+  RDX,
+  ROL,
+  ROR,
+  ROUNDSD,
+  ROUNDSS,
+  RSI,
+  RSP,
+  SAR,
+  SHL,
+  SHR,
+  SQRTSD,
+  SQRTSS,
+  SUB,
+  SUBSD,
+  SUBSS,
+  TEST,
+  TO_ZERO,
+  TZCNT,
+  UCOMISD,
+  UCOMISS,
+  UP,
+  XMM0,
+  XOR,
+  XORPS,
+  bind,
+  call,
+  cmov,
+  cpuid,
+  imulImm,
+  ins,
+  insImm,
+  insRound,
+  jcc,
+  jmp,
+  jmpTable,
+  link,
+  memAt,
+  movImm,
+  newAsm,
+  newLabel,
+  pop,
+  push,
+  repMovsb,
+  ret,
+  setcc,
+  shift,
+  shiftCl,
+  signToRdx,
+  storeImm,
+  storeImm8,
+  syscall,
+  ud2,
+  unary,
+} from "../../../compiler/native/x64"
+
+const AT = 0x401000
+const WORD = [
+  "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10",
+  "r11", "r12", "r13", "r14", "r15",
+]
+const HALF = [
+  "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d",
+  "r11d", "r12d", "r13d", "r14d", "r15d",
+]
+const SHORT = [
+  "ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w",
+  "r12w", "r13w", "r14w", "r15w",
+]
+const BYTE = [
+  "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b",
+  "r11b", "r12b", "r13b", "r14b", "r15b",
+]
+const CONDITIONS: Named[] = [
+  { name: "o", code: CC_O },
+  { name: "no", code: CC_NO },
+  { name: "b", code: CC_B },
+  { name: "ae", code: CC_AE },
+  { name: "e", code: CC_E },
+  { name: "ne", code: CC_NE },
+  { name: "be", code: CC_BE },
+  { name: "a", code: CC_A },
+  { name: "s", code: CC_S },
+  { name: "ns", code: CC_NS },
+  { name: "p", code: CC_P },
+  { name: "np", code: CC_NP },
+  { name: "l", code: CC_L },
+  { name: "ge", code: CC_GE },
+  { name: "le", code: CC_LE },
+  { name: "g", code: CC_G },
+]
+const REGISTERS: Named[] = [
+  { name: "rax", code: RAX },
+  { name: "rcx", code: RCX },
+  { name: "rdx", code: RDX },
+  { name: "rbx", code: RBX },
+  { name: "rsp", code: RSP },
+  { name: "rbp", code: RBP },
+  { name: "rsi", code: RSI },
+  { name: "rdi", code: RDI },
+  { name: "r8", code: R8 },
+  { name: "r9", code: R9 },
+  { name: "r10", code: R10 },
+  { name: "r11", code: R11 },
+  { name: "r12", code: R12 },
+  { name: "r13", code: R13 },
+  { name: "r14", code: R14 },
+  { name: "r15", code: R15 },
+]
+const DIGITS = "0123456789abcdef"
+
+// What a register or a place is, by the bytes of it that an instruction uses.
+type Size = "1" | "2" | "4" | "8" | "16" | "lea"
+
+type Named = { name: string, code: i32 }
+type Sized = { name: string, code: i32, size: Size }
+
+// What was written, and the line that objdump should give for each instruction.
+type Said = { a: Asm, lines: string[] }
+
+function hex(v: i64): string {
+  let out = ""
+  let x = v
+  for _k in 0 until 16 {
+    const d = (x & 15) as% i32
+    out = DIGITS.slice(d, d + 1) + out
+    x = x >> 4
+    // The shift keeps the sign, so a negative number ends by its sixteen digits.
+    if x == 0 { break }
+  }
+  return "0x" + out
+}
+
+function reg(r: i32, size: Size): string {
+  if r >= XMM0 { return "xmm\{r - XMM0}" }
+  return match size {
+    "1" => BYTE[r]
+    "2" => SHORT[r]
+    "4" => HALF[r]
+    _ => WORD[r]
+  }
+}
+
+function spot(m: Mem, size: Size): string {
+  const kind = match size {
+    "1" => "BYTE PTR "
+    "2" => "WORD PTR "
+    "4" => "DWORD PTR "
+    "8" => "QWORD PTR "
+    "16" => "XMMWORD PTR "
+    "lea" => ""
+  }
+  if m.base < 0 && m.index < 0 {
+    return kind
+      + "ds:"
+      + hex(m.disp as i64 & if m.disp < 0 { -1 } else { 0xffffffff })
+  }
+  let sum = if m.base < 0 { "" } else { WORD[m.base] }
+  if m.index >= 0 {
+    if sum != "" { sum += "+" }
+    sum += "\{WORD[m.index]}*\{1 << m.scale}"
+  }
+  // rbp, r13 and an index with no base have a displacement even where it is 0.
+  if m.disp < 0 {
+    sum += "-" + hex(-(m.disp as i64))
+  } else if m.disp > 0 || m.base < 0 || (m.base & 7) == RBP {
+    sum += "+" + hex(m.disp as i64)
+  }
+  return kind + "[" + sum + "]"
+}
+
+function place(p: Place, size: Size): string {
+  return if p is i32 { reg(p, size) } else { spot(p, size) }
+}
+
+function check(name: string, s: Said) {
+  if !link(s.a, AT) { fail("a label has no place") }
+  const path = scratchDir("native_x64_" + name) + "/code"
+  if writeFile(path, s.a.code) != null { fail("could not write " + path) }
+  const text = mustRun(
+    "objdump",
+    [
+      "-D",
+      "-w",
+      "-z",
+      "-b",
+      "binary",
+      "-m",
+      "i386:x86-64",
+      "-M",
+      "intel",
+      "--adjust-vma=\{AT}",
+      path,
+    ],
+  )
+  let i = 0
+  for l in split(text, "\n") {
+    const cells = split(l, "\t")
+    if cells.length < 3 { continue }
+    const words = split(cells[2], " ").filter((w) => w != "")
+    // Some versions of objdump leave out the segments of `rep movs`.
+    const bare = split(words.join(" "), "es:[").join("[")
+    const got = split(bare, "ds:[").join("[")
+    const want = if i < s.lines.length { s.lines[i] } else { "the end" }
+    if got != want { fail("\{cells[0]} \{cells[1]}: \{got}, not \{want}") }
+    i += 1
+  }
+  expect(i).toEqual(s.lines.length)
+}
+
+function open(): Said { return { a: newAsm(), lines: [] } }
+
+const NEAR: Mem[] = [
+  memAt(-1, 0x20000008),
+  memAt(RAX, 0),
+  memAt(RSP, 8),
+  memAt(R11, 4096),
+  { base: 13, index: 12, scale: 3, disp: -8 },
+]
+
+// `code` over all registers of its two kinds, and the places of `NEAR`.
+function each(
+  s: Said,
+  name: string,
+  code: i32,
+  wide: boolean,
+  regs: i32,
+  regSize: Size,
+  places: i32,
+  size: Size,
+  store: boolean = false,
+  onlyMem: boolean = false,
+) {
+  for r in regs until regs + 16 {
+    const say = (p: Place) => {
+      ins(s.a, code, wide, r, p)
+      const x = reg(r, regSize)
+      const y = place(p, size)
+      s.lines.push(
+        if store { "\{name} \{y},\{x}" } else { "\{name} \{x},\{y}" },
+      )
+    }
+    if !onlyMem {
+      for q in places until places + 16 { say(q) }
+    }
+    for m in NEAR { say(m) }
+  }
+}
+
+it("general registers, 32 and 64 bits", () => {
+  const s = open()
+  const plain: Named[] = [
+    { name: "add", code: ADD },
+    { name: "or", code: OR },
+    { name: "and", code: AND },
+    { name: "sub", code: SUB },
+    { name: "xor", code: XOR },
+    { name: "cmp", code: CMP },
+    { name: "imul", code: IMUL },
+    { name: "mov", code: MOV },
+    { name: "popcnt", code: POPCNT },
+    { name: "tzcnt", code: TZCNT },
+    { name: "lzcnt", code: LZCNT },
+  ]
+  for wide in [false, true] {
+    const size: Size = if wide { "8" } else { "4" }
+    for { name, code } in plain { each(s, name, code, wide, 0, size, 0, size) }
+    each(s, "test", TEST, wide, 0, size, 0, size, store: true)
+    each(s, "mov", MOV_TO, wide, 0, size, 0, size, store: true)
+    each(s, "lea", LEA, wide, 0, size, 0, "lea", onlyMem: true)
+    each(s, "movzx", MOVZX8, wide, 0, size, 0, "1")
+    each(s, "movsx", MOVSX8, wide, 0, size, 0, "1")
+    each(s, "movzx", MOVZX16, wide, 0, size, 0, "2")
+    each(s, "movsx", MOVSX16, wide, 0, size, 0, "2")
+  }
+  each(s, "movsxd", MOVSXD, true, 0, "8", 0, "4")
+  each(s, "mov", MOV8_TO, false, 0, "1", 0, "1", store: true)
+  each(s, "mov", MOV16_TO, false, 0, "2", 0, "2", store: true)
+  check("general", s)
+})
+
+it("SSE registers", () => {
+  const s = open()
+  const x = XMM0
+  const plain: Sized[] = [
+    { name: "addsd", code: ADDSD, size: "8" },
+    { name: "addss", code: ADDSS, size: "4" },
+    { name: "mulsd", code: MULSD, size: "8" },
+    { name: "mulss", code: MULSS, size: "4" },
+    { name: "subsd", code: SUBSD, size: "8" },
+    { name: "subss", code: SUBSS, size: "4" },
+    { name: "minsd", code: MINSD, size: "8" },
+    { name: "minss", code: MINSS, size: "4" },
+    { name: "divsd", code: DIVSD, size: "8" },
+    { name: "divss", code: DIVSS, size: "4" },
+    { name: "maxsd", code: MAXSD, size: "8" },
+    { name: "maxss", code: MAXSS, size: "4" },
+    { name: "sqrtsd", code: SQRTSD, size: "8" },
+    { name: "sqrtss", code: SQRTSS, size: "4" },
+    { name: "ucomisd", code: UCOMISD, size: "8" },
+    { name: "ucomiss", code: UCOMISS, size: "4" },
+    { name: "andps", code: ANDPS, size: "16" },
+    { name: "orps", code: ORPS, size: "16" },
+    { name: "xorps", code: XORPS, size: "16" },
+    { name: "movaps", code: MOVAPS, size: "16" },
+    { name: "movsd", code: MOVSD, size: "8" },
+    { name: "movss", code: MOVSS, size: "4" },
+    { name: "cvtsd2ss", code: CVTSD2SS, size: "8" },
+    { name: "cvtss2sd", code: CVTSS2SD, size: "4" },
+  ]
+  for { name, code, size } in plain {
+    each(s, name, code, false, x, size, x, size)
+  }
+  each(s, "movsd", MOVSD_TO, false, x, "8", x, "8", store: true)
+  each(s, "movss", MOVSS_TO, false, x, "4", x, "4", store: true)
+  for wide in [false, true] {
+    const size: Size = if wide { "8" } else { "4" }
+    const mov = if wide { "movq" } else { "movd" }
+    each(s, "cvtsi2sd", CVTSI2SD, wide, x, size, 0, size)
+    each(s, "cvtsi2ss", CVTSI2SS, wide, x, size, 0, size)
+    each(s, "cvttsd2si", CVTTSD2SI, wide, 0, size, x, "8")
+    each(s, "cvttss2si", CVTTSS2SI, wide, 0, size, x, "4")
+    each(s, mov, MOVD, wide, x, size, 0, size)
+    each(s, mov, MOVD_TO, wide, x, size, 0, size, store: true)
+  }
+  for how in [NEAREST, DOWN, UP, TO_ZERO] {
+    for r in 0 until 16 {
+      insRound(s.a, ROUNDSD, x + r, x + 15 - r, how)
+      s.lines.push("roundsd xmm\{r},xmm\{15 - r},\{hex(how as i64)}")
+      insRound(s.a, ROUNDSS, x + r, memAt(r, 8), how)
+      s.lines.push(
+        "roundss xmm\{r},\{spot(memAt(r, 8), "4")},\{hex(how as i64)}",
+      )
+    }
+  }
+  check("sse", s)
+})
+
+it("every form of address", () => {
+  const s = open()
+  const far = [0, 1, -1, 127, 128, -128, -129, 2147483647, -2147483648]
+  for base in -1 until 16 {
+    for index in -1 until 16 {
+      if index == RSP { continue }
+      for scale in 0 until 4 {
+        if index < 0 && scale > 0 { continue }
+        for disp in far {
+          const m: Mem = { base, index, scale, disp }
+          ins(s.a, MOV, true, (base + index + 16) & 15, m)
+          s.lines.push("mov \{WORD[(base + index + 16) & 15]},\{spot(m, "8")}")
+        }
+      }
+    }
+  }
+  check("address", s)
+})
+
+// A constant as objdump writes it where it is widened to `wide` or 32 bits.
+function wide(v: i32, isWide: boolean): string {
+  return hex(if isWide { v as i64 } else { v as i64 & 0xffffffff })
+}
+
+it("constants", () => {
+  const s = open()
+  const values = [
+    0, 1, -1, 127, 128, -128, -129, 255, 65536, 2147483647, -2147483648,
+  ]
+  const plain: Named[] = [
+    { name: "add", code: ADD },
+    { name: "or", code: OR },
+    { name: "and", code: AND },
+    { name: "sub", code: SUB },
+    { name: "xor", code: XOR },
+    { name: "cmp", code: CMP },
+  ]
+  const places: Place[] = [RCX, R11, memAt(RSP, 8), memAt(-1, 0x20000008)]
+  for isWide in [false, true] {
+    const size: Size = if isWide { "8" } else { "4" }
+    for v in values {
+      for p in places {
+        for { name, code } in plain {
+          insImm(s.a, code, isWide, p, v)
+          s.lines.push("\{name} \{place(p, size)},\{wide(v, isWide)}")
+        }
+        imulImm(s.a, isWide, R11, p, v)
+        s.lines.push(
+          "imul \{reg(R11, size)},\{place(p, size)},\{wide(v, isWide)}",
+        )
+        storeImm(s.a, isWide, p, v)
+        s.lines.push("mov \{place(p, size)},\{wide(v, isWide)}")
+      }
+    }
+    for by in [1, 31, 63] {
+      for p in places {
+        const shifts: Named[] = [
+          { name: "rol", code: ROL },
+          { name: "ror", code: ROR },
+          { name: "shl", code: SHL },
+          { name: "shr", code: SHR },
+          { name: "sar", code: SAR },
+        ]
+        for { name, code: op } in shifts {
+          shift(s.a, op, isWide, p, by)
+          s.lines.push("\{name} \{place(p, size)},\{hex(by as i64)}")
+          shiftCl(s.a, op, isWide, p)
+          s.lines.push("\{name} \{place(p, size)},cl")
+        }
+      }
+    }
+  }
+  for r in 0 until 16 {
+    storeImm8(s.a, r, 200)
+    s.lines.push("mov \{BYTE[r]},0xc8")
+    storeImm8(s.a, memAt(r, 0), 10)
+    s.lines.push("mov \{spot(memAt(r, 0), "1")},0xa")
+    for v in [0, 1, 2147483648, 4294967295] {
+      movImm(s.a, r, v)
+      s.lines.push("mov \{HALF[r]},\{hex(v)}")
+    }
+    for v in [-1, -2147483648] {
+      movImm(s.a, r, v)
+      s.lines.push("mov \{WORD[r]},\{hex(v)}")
+    }
+    for v in [4294967296, -2147483649, 9223372036854775807] {
+      movImm(s.a, r, v)
+      s.lines.push("movabs \{WORD[r]},\{hex(v)}")
+    }
+  }
+  check("constants", s)
+})
+
+it("one operand, conditions and the rest", () => {
+  const s = open()
+  const a = s.a
+  const back = newLabel(a)
+  const on = newLabel(a)
+  bind(a, back)
+  for isWide in [false, true] {
+    const size: Size = if isWide { "8" } else { "4" }
+    const ops: Named[] = [
+      { name: "not", code: NOT },
+      { name: "neg", code: NEG },
+      { name: "mul", code: MUL },
+      { name: "div", code: DIV },
+      { name: "idiv", code: IDIV },
+    ]
+    for { name, code: op } in ops {
+      for r in 0 until 16 {
+        unary(a, op, isWide, r)
+        s.lines.push("\{name} \{reg(r, size)}")
+        unary(a, op, isWide, memAt(r, -4))
+        s.lines.push("\{name} \{spot(memAt(r, -4), size)}")
+      }
+    }
+    for { name, code: cc } in CONDITIONS {
+      cmov(a, cc, isWide, cc, 15 - cc)
+      s.lines.push("cmov\{name} \{reg(cc, size)},\{reg(15 - cc, size)}")
+      cmov(a, cc, isWide, cc, memAt(cc, 1))
+      s.lines.push("cmov\{name} \{reg(cc, size)},\{spot(memAt(cc, 1), size)}")
+    }
+  }
+  for { name, code: cc } in CONDITIONS {
+    for r in 0 until 16 {
+      setcc(a, cc, r)
+      s.lines.push("set\{name} \{BYTE[r]}")
+    }
+    setcc(a, cc, memAt(RSP, 0))
+    s.lines.push("set\{name} \{spot(memAt(RSP, 0), "1")}")
+  }
+  for { name, code: r } in REGISTERS {
+    push(a, r)
+    pop(a, r)
+    s.lines.push("push \{name}", "pop \{name}")
+  }
+  signToRdx(a, false)
+  signToRdx(a, true)
+  ret(a, 0)
+  ret(a, 4096 + 8)
+  repMovsb(a)
+  syscall(a)
+  cpuid(a)
+  ud2(a)
+  s.lines.push(
+    "cdq",
+    "cqo",
+    "ret",
+    "ret 0x1008",
+    "rep movs BYTE PTR [rdi],BYTE PTR [rsi]",
+    "syscall",
+    "cpuid",
+    "ud2",
+  )
+  // A table's address is that of the byte behind the jump.
+  for { name, code: r } in REGISTERS {
+    if r == RSP { continue }
+    jmpTable(a, r, [])
+    s.lines.push(
+      "jmp QWORD PTR [\{name}*8+\{hex((AT + a.code.length) as i64)}]",
+    )
+  }
+  // Branches to both sides: 5 bytes for `jmp` and `call`, and 6 for a condition.
+  const end = hex((AT + a.code.length + 2 * (5 + 5 + 16 * 6)) as i64)
+  for l in [back, on] {
+    const to = if l == back { hex(AT as i64) } else { end }
+    jmp(a, l)
+    call(a, l)
+    s.lines.push("jmp \{to}", "call \{to}")
+    for { name, code: cc } in CONDITIONS {
+      jcc(a, cc, l)
+      s.lines.push("j\{name} \{to}")
+    }
+  }
+  bind(a, on)
+  check("rest", s)
+})
+
+it("a label with no place does not link", () => {
+  const a = newAsm()
+  jmp(a, newLabel(a))
+  expect(link(a, AT)).toEqual(false)
+})
+
+it("code past 2 GiB does not link", () => {
+  const a = newAsm()
+  ret(a, 0)
+  expect(link(a, 2147483646)).toEqual(true)
+  expect(link(a, 2147483647)).toEqual(false)
+})
