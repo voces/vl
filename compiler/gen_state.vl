@@ -69,8 +69,8 @@ export function writerNew(peepholes: boolean): Writer {
 // globals; and the function in each table slot. `umIntText` is the index of `std:fmt`'s
 // `toStringI64Into`, or -1, under one name in every module; `umOptimized` shapes the code for `-O`.
 export type UnitModule = {
-  // Beside each: how a function's kept code answers for it (`ir_unit_store.vl`), in its key, by a name that
-  // `unitLink` looks up in each module, or not at all, since only the plan of an `-O` module reads it.
+  // Beside each: how a function's kept code answers for it (`ir_unit_store.vl`), by a name that `unitLink`
+  // looks up in each module, or not at all: only the plan of an `-O` module reads it, or no code is kept.
   umImports: i32,      // name: only which functions are imports
   umFuncs: string[],   // name
   umGlobals: string[], // name
@@ -85,17 +85,22 @@ export type UnitModule = {
   umIntText: i32, // name: `i`
   // Whether the program deletes from a map, which gives every map two more fields.
   umMapDeletes: boolean, // name: a map type's, whose entry shows it
-  umOptimized: boolean,  // key
+  umOptimized: boolean, // none: an `-O` module neither takes nor keeps code
 }
+
+// Which module a kept unit or a store's graphs belong to, compared by `===`: each module has its own.
+export type ModuleMark = { mmModule: boolean }
 
 // The module being built. `ir_unit.vl:unitsOpen` makes one, and what writes a part of it takes it.
 export type Module = {
+  // Which module this is, for code kept from others.
+  mark: ModuleMark,
   wr: Writer,
   unit: UnitModule,
   // Why the module can't be built whatever its functions hold, or "".
   why: string,
   reps: Reps,
-  // What each heap type is, in the order they were made: a `TSK_*` family and the row within it (0 when
+  // What each heap type is, in order of its index: a `TSK_*` family and the row within it (0 when
   // the family has one). `heaps` holds the index of each shared type (`heapAt`), -1 until one asks for it.
   allocKind: i32[],
   allocSlot: i32[],
@@ -132,6 +137,7 @@ export function moduleNew(unit: UnitModule): Module {
   const heaps: i32[] = []
   for _ in 0 until HEAPS { heaps.push(-1) }
   return {
+    mark: { mmModule: true },
     wr: writerNew(!unit.umOptimized),
     unit,
     why: "",
@@ -442,9 +448,9 @@ function heapAt(gen: Module, at: i32, from: i32, n: i32): i32 {
 }
 
 // The raw `(array (mut i32))`, which is the backing of an `i32[]` and of a map's flags, index and hashes,
-// and the string's two types, made with it: the backing, `(array (mut i8))` of UTF-8 bytes, and the header,
-// `(struct (ref $back) i32 i32 (mut i32))`: the backing, where the view starts, its length in bytes (not
-// `array.len`, which counts a sibling view's too) and its kept hash. A slice makes a header only.
+// and the string's two types, made with it: the backing, `(array (mut i8))` in UTF-8, and the header,
+// `(struct (ref $back) i32 i32 (mut i32))`: the backing, where the view starts, how long it is (never read
+// as `array.len`, which spans a sibling view too) and its kept hash. A slice makes a header only.
 export function aTy(gen: Module): i32 {
   return heapAt(gen, TSK_I32_ARRAY, TSK_I32_ARRAY, 3)
 }
@@ -479,7 +485,7 @@ export function ia64Ty(gen: Module): i32 {
 
 // The backing and the wrapper of packed list row `row` (`PK_U8` .. `PK_I16`): an `(array (mut i8))` or
 // `(mut i16)`, which `fbArrayGet` reads with the row's sign, under the scalar list wrapper. -1 for a row that
-// names no width: there is no default, so a caller with none fails loudly (`pkWrapAt`).
+// names no width: there is no default, so a caller with none fails loudly (`pkBackAt`).
 export function pkBackTy(gen: Module, row: i32): i32 {
   if row < PK_U8 || row > PK_I16 { return -1 }
   const at = TSK_U8_ARRAY + row * 2
