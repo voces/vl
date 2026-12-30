@@ -3182,6 +3182,7 @@ export class Interp {
         env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
+      if (!viaValue) this.bindBesideEmpty(d, pos, named, bind, env);
       // T8.3: a lambda written in place may leave out parameters at the end.
       const mayLeaveOut = d.name === "<lambda>" && !d.held;
       if (pi < pos.length && !mayLeaveOut) throw new TypeFault(`too many arguments to ${d.name}`);
@@ -4308,6 +4309,34 @@ export class Interp {
     // A bound type is read in the callee's scope: names only the caller sees are spelled out.
     for (const [k, t] of m) { const c = this.closeTy(t, env, d.tparams); if (c) m.set(k, c); else m.delete(k); }
     return m.size ? m : null;
+  }
+  // T6.1a: an empty list literal decides nothing, so a `T` that the call leaves open is the type its
+  // constants beside the list default to (`g(1, [])` is `g<i32>`). Read off the arguments' values.
+  bindBesideEmpty(d: FnDecl, pos: { e: Expr | null }[], named: Map<string, { e: Expr | null }>, bind: Map<string, Ty> | null, env: Env): void {
+    const constant = (e: Expr): boolean => e.k === "str" || isConstTree(e) || (e.k === "bin" && e.op === "??" && constant(e.r));
+    const arm = (b: Stmt[] | null): boolean => b?.length === 1 && b[0].k === "expr" && constants(b[0].e);
+    const constants = (e: Expr): boolean => e.k === "list" ? e.items.length > 0 && e.items.every(constant) : e.k === "if" && arm(e.t) && arm(e.f);
+    const kindOf = (v: Val): string | null => typeof v === "string" ? "string" : numKind(litDefault1(v));
+    for (const t of d.tparams) {
+      if (bind?.has(t)) continue;
+      const kinds = new Set<string | null>();
+      const empty: [Val, Ty][] = [];
+      let pi = 0;
+      for (const p of d.params) {
+        const e = (named.get(p.name) ?? (p.rest ? null : pos[pi++]))?.e;
+        if (!e || !p.ty || !mentions(p.ty, t)) continue;
+        const v = env.vars.get(p.name)!.v, list = p.ty.k === "list";
+        const at = p.ty.k === "list" ? p.ty.el : p.ty;
+        const bare = at.k === "name" && at.name === t;
+        if (bare && list && e.k === "list" && !e.items.length) empty.push([v, p.ty]);
+        else if (bare && list && constants(e)) for (const x of v as Val[]) kinds.add(kindOf(x));
+        else kinds.add(bare && !list && constant(e) ? kindOf(v) : null);
+      }
+      const [k] = kinds;
+      if (!empty.length || kinds.size !== 1 || !k) continue;
+      env.types.set(t, { params: [], ty: { k: "name", name: k, args: [] }, bound: true });
+      for (const [v, ty] of empty) if (!builtAt.has(v as object)) builtAt.set(v as object, { t: ty, env });
+    }
   }
   // `t` with each name bound in `env` (an alias, or a type parameter the caller binds) replaced by
   // its definition, so it means the same in another scope; null where a name is open there.

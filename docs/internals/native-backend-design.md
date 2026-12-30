@@ -73,8 +73,8 @@ same program: identical stdout, exit code and trap reason.
 | N6 | Windows x64; the release builds `vl` with `vl` | as N3; `Cargo.toml`, `build.rs` and the cargo steps leave CI |
 | N7 | optimizing tier: SIMD, atomics, a sampling profiler over the frame table | self-compile wall time against the wasmtime build |
 
-Stage H runs beside N1 to N6. N1 starts once Logical IR is closed (master plan WO-2.3) and its
-mid-end passes are in place (WO-4.2). The Rust host is gone at N6 plus H.
+Stage H runs beside N1 to N6. N1 starts once Logical IR is closed and its
+mid-end passes are in place. The Rust host is gone at N6 plus H.
 
 ## Policies
 
