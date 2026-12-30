@@ -123,7 +123,15 @@ import {
 import { isSpread } from "./build_lists"
 import { Tree, constAt, isRun, literalTree, namedTree } from "./consts"
 import { knowHanded } from "./handed_facts"
-import { Answer, Instance, Step, bodiesOf, restOn, takenAt } from "./record"
+import {
+  Answer,
+  Event,
+  Instance,
+  Step,
+  bodiesOf,
+  restOn,
+  takenAt,
+} from "./record"
 import {
   BOOL,
   F64,
@@ -962,6 +970,29 @@ function commonDeclared(
   return b
 }
 
+// Has `write` note that a variable has its value, literal `init`, whose events are those from `above` on. A function that
+// stands in the literal itself can be called from there on, and not from where it stands (S3.2a).
+function storedIn(w: Walk, init: i32, above: i32, write: () => void) {
+  const its = w.events.slice(above, w.events.length)
+  const parts: Set<i32> = Set()
+  if its.some((e) => e.does == "call") {
+    for k in partsOf(init) { parts.add(k) }
+  }
+  const held = (e: Event) => e.does == "call" && parts.has(bare(e.node))
+  if !its.some(held) {
+    write()
+    return
+  }
+  while w.events.length > above { w.events.pop() }
+  for e in its {
+    if !held(e) { w.events.push(e) }
+  }
+  write()
+  for e in its {
+    if held(e) { w.events.push(e) }
+  }
+}
+
 // Declares `b`, a variable of the module that functions share, and stores what it begins with.
 function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if n.letInit < 0 {
@@ -980,6 +1011,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   const dropped = isDropped(w, node)
   const wider = w.run.cells[node]?.raised.has(node) ?? false
   const since = beforeAll(w)
+  const above = w.events.length
   const v = expr(
     w,
     n.letInit,
@@ -989,7 +1021,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if !b.written || dropped { asOwn(w, v, n.letInit) }
   if dropped { gotShared(w, node, v) }
   bind(w, b)
-  event(w, "write", b.cell, node)
+  storedIn(w, n.letInit, above, () => event(w, "write", b.cell, node))
   if v.ty == VOID {
     fault(w, node, { q: "novalue" })
     return
