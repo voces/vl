@@ -205,14 +205,16 @@ With another message:
 - Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 16 rows at 1.25 times their reading): a
   chain of `let`s that each take the last one's `i64`, a round for each; a call through a table of 800 functions; 6,000
   statements inside each other (`core/paths.vl:countsAt` reads each write once for every branch around it); 2,400 distinct
-  unions, which cost 2.56 times what 120 do; record types that hold one twice; and eleven that are just over it.
-- A chain of 16 or more `const` floats that each name the last one twice, where the build fills the cache: the record of such
-  a value is written once for each path to it, so 16 take 1 s and 20 take 20 s. With `VL_NO_CACHE=compile` they take no time.
+  unions, which cost 2.2 times what 120 do; record types that hold one twice; and eleven that are just over it.
+- Records that hold one another in a ring: each one's name writes the whole ring (`shapes.vl:knotGroup`), so a ring of 400
+  costs 22 times what one of 100 does.
 - Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
   types, double per level: 5.8 s at 14.
-- In the build of the compiler (397 G of fuel) three walks take more than is needed to check or write a function, in G: the
-  keys of kept code (`ir_unit_store.vl:keyText`, 23), a function that is walked again in its place (`mend.vl:mend`, 18), and
-  the names that calls end (`through_writes.vl:throughWrites` and `nulls.vl:endsOf`).
+- A module is walked again as a whole (`module.vl:settleModule`) where a use gives a variable that a lambda shares, such as
+  `const put = [0, 0]`, another type (`values.vl:changed`), though only the function around it and what calls that read it. In
+  the build of the compiler this takes 40 modules twice, 28% of all expressions walked.
+- A choice with a constant in one arm and a typed number in the other takes its function one more walk
+  (`exprs.vl:addNumbers`, 9% there).
 
 ## Slow programs
 
