@@ -87,11 +87,22 @@ import {
   unitLinkOpen,
   unitLinkRest,
   unitLinkRuntime,
-  unitLinkText,
+  unitLinkVariable,
   unitMake,
   unitsPlan,
 } from "../ir_unit_store"
 import { irIsCalm } from "../ir_effect"
+import {
+  First,
+  FirstNum,
+  NumKind,
+  ProgramStart,
+  Variable,
+  firstNum,
+  numKind,
+  textsIn,
+  zeroVariable,
+} from "../first_value"
 import {
   RBox,
   RLayouts,
@@ -207,10 +218,14 @@ import {
   HELP_INT_FAIL,
   HELP_NUM_FAIL,
   Module,
+  SYNTH_FIELD,
+  SYNTH_IDX_FAIL,
   UnitModule,
   helpFn,
 } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
+import { tailHelpFnCode } from "../gen_helpers"
+import { Closed } from "./closed"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
 import {
@@ -294,6 +309,8 @@ export type Built = {
   entries: CodeEntry[],
   units: KeptUnit[],
   side: HostSide | null,
+  // Gives the program for another backend, of a build for `-O`.
+  closed: (() => Closed) | null,
 }
 
 // One build: the rep of each core type and of each storage that `layouts` numbers, what the function
@@ -323,7 +340,7 @@ type Build = {
   // The numbers of the module variables whose list the whole program only reads.
   lists: Map<string, Opnd[]>,
   // The module variables that hold one record or list of constants from the start.
-  fixed: Map<string, Fixed>,
+  fixed: Map<string, First>,
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
@@ -744,9 +761,9 @@ export function buildProgram(
     if globals.has(key)
       && !seen.includes(globals[key] ?? 0)
       && starts.includes(x.by.key)
-      && repOf(p, g.cells[key]?.ty ?? NEVER) == repOf(p, x.fixed.ty)
-      && canFix(p, x.fixed) {
-      p.fixed[key] = x.fixed
+      && repOf(p, g.cells[key]?.ty ?? NEVER) == repOf(p, x.fixed.ty) {
+      const own = objectOf(p, x.fixed)
+      if own != null { p.fixed[key] = own }
     }
   }
   const fixedNow = fixedSyms(p)
@@ -883,15 +900,41 @@ export function buildProgram(
   for h in helpers { units.push(unitHostHelper(gen, h)) }
   const x: Outside = {
     imports,
-    globals: kept,
+    start: {
+      psVariables: kept
+        .slice(taken, kept.length)
+        .map((v) => variableOf(p, w, v)),
+      psStarts: w.starts.map((i) => numberOf(p, i.key)),
+    },
     taken,
     helpers,
     memory: if g.memory || io { memory } else { null },
   }
   const texts: Set<string> = Set()
-  for f in p.fixed.values() { textsOf(f, texts) }
+  for f in p.fixed.values() { textsIn(f, texts) }
   const link = unitLinkOpen(gen, k.store, taken, [...texts.values()])
-  return fileOf(p, w, owns, x, link, units, sigs)
+  const file = fileOf(p, w, owns, x, link, units, sigs)
+  if optimized {
+    file.closed = () => ({
+      fns: waiting.map((u) => u.puFn),
+      numbers,
+      imports: names.slice(0, imports.length),
+      externs: w.hosts.map((h) => h.name),
+      starts: x.start.psStarts,
+      globals: [
+        ...kept.slice(0, taken).map((_v): i64 | null => null),
+        ...x.start.psVariables.map(
+          (v): i64 | null => if v.vrFirst is FirstNum { v.vrFirst.fnBits } else { null },
+        ),
+        ...gen.synths.map(
+          (x): i64 | null => if [SYNTH_FIELD, SYNTH_IDX_FAIL].includes(x.syKind) { 0 } else { null },
+        ),
+      ],
+      helperAt: (kind) => helpFn(gen, kind),
+      helper: (kind) => tailHelpFnCode(gen, [], kind),
+    })
+  }
+  return file
 }
 
 // Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
@@ -2292,34 +2335,6 @@ function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
   putSleb(out, if heap < 0 { heap } else { unitLinkAt(l, heap) })
 }
 
-function putSleb64(out: u8[], v: i64) {
-  let left = v
-  while left < -64 || left > 63 {
-    out.push((left & 127 | 128) as% u8)
-    left = left >> 7
-  }
-  out.push((left & 127) as% u8)
-}
-
-// The entry of a constant scalar of type `t`.
-function constantEntry(t: i32, bits: i64): u8[] {
-  const out: u8[] = []
-  if t == I64 {
-    pushAll(out, [0x7e, 0, 0x42])
-    putSleb64(out, bits)
-  } else if t == F32 || t == F64 {
-    pushAll(out, if t == F32 { [0x7d, 0, 0x43] } else { [0x7c, 0, 0x44] })
-    for k in 0 until (if t == F32 { 4 } else { 8 }) {
-      out.push((bits >> (8 * k as i64)) as% u8)
-    }
-  } else {
-    pushAll(out, [0x7f, 0, 0x41])
-    putSleb(out, bits as% i32)
-  }
-  out.push(0x0b)
-  return out
-}
-
 // The module variables of `p.fixed`, as the IR names them.
 function fixedSyms(p: Build): Set<i32> {
   const out: Set<i32> = Set()
@@ -2327,132 +2342,70 @@ function fixedSyms(p: Build): Set<i32> {
   return out
 }
 
-// Whether the file's entry can make `x`: each part is on the rep that its place has.
-function canFix(p: Build, x: Fixed): boolean {
+// `x` as an object that the file holds, or null where a part is on another rep than its place.
+function objectOf(p: Build, x: Fixed): First | null {
   const r = repOf(p, x.ty)
   const n = repNodeAt(p.gen.reps, r)
   const kids = if n is RList && x.list { [n.rlsElem] } else if n is RRecord && !x.list { n.rrFields } else { [] }
-  if p.nullable.has(r) || p.several.has(r) || p.structs.has(r) { return false }
-  if kids.length != (if x.list { 1 } else { x.parts.length }) { return false }
+  if p.nullable.has(r) || p.several.has(r) || p.structs.has(r) { return null }
+  if kids.length != (if x.list { 1 } else { x.parts.length }) { return null }
+  const parts: First[] = []
   for e, i in x.parts {
     const at = kids[if x.list { 0 } else { i }]
     const o = e.o
     const of = e.of
     if of != null {
-      if x.list || repOf(p, of.ty) != at || !canFix(p, of) { return false }
+      const own = if x.list || repOf(p, of.ty) != at { null } else { objectOf(p, of) }
+      if own == null { return null }
+      parts.push(own)
       continue
     }
     const has = if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { NEVER }
     const k = repNodeAt(p.gen.reps, at)
     if repOf(p, has) != at || p.nullable.has(at) || !(k is RPrim) {
-      return false
+      return null
     }
-    if (k.rpK == "str") != (o is OStr) { return false }
+    if (k.rpK == "str") != (o is OStr) { return null }
+    if o is OStr { parts.push({ ftText: o.osText, ftFilled: false }) }
+    else if o is OImm { parts.push(firstNum(kindOf(p, has), o.oiBits)) }
   }
-  return true
+  const heap = repStoreHeap(p.gen.reps, r)
+  return if x.list { { flHeap: heap, flBack: repStoreBack(p.gen.reps, r), flElems: parts } } else { { rcHeap: heap, rcFields: parts } }
 }
 
-// Adds the texts in `x` to `out`.
-function textsOf(x: Fixed, out: Set<string>) {
-  for e in x.parts {
-    const o = e.o
-    const of = e.of
-    if of != null { textsOf(of, out) } else if o is OStr { out.add(o.osText) }
-  }
+function kindOf(p: Build, t: i32): NumKind {
+  const n = repNodeAt(p.gen.reps, repOf(p, t))
+  return numKind(if n is RPrim { n.rpK } else { null })
 }
 
-// Writes what makes `x`, one of `p.fixed`.
-function putFixed(p: Build, l: UnitLink, out: u8[], x: Fixed) {
-  const r = repOf(p, x.ty)
-  for e in x.parts {
-    const o = e.o
-    const of = e.of
-    if of != null {
-      putFixed(p, l, out, of)
-    } else if o is OImm {
-      const entry = constantEntry(shapeOf(p.ts, o.oiRep), o.oiBits)
-      pushAll(out, entry.slice(2, entry.length - 1))
-    } else if o is OStr {
-      out.push(0x23)
-      putUleb(out, unitLinkText(l, o.osText))
+// What the file's own variable `g` holds first.
+function variableOf(p: Build, w: Walked, g: Global): Variable {
+  if g.key == WINDOW {
+    return {
+      vrFirst: firstNum("i32", p.facts[FACTS.window] ?? 0),
+      vrFixed: false,
     }
   }
-  if x.list {
-    putGc(out, 8, unitLinkAt(l, repStoreBack(p.gen.reps, r)))
-    putUleb(out, x.parts.length)
-    for _k in 0 until 2 { putInt(out, x.parts.length) }
+  for e in w.exports {
+    const k = e.known
+    if k == null || cellOf(e) != g.key { continue }
+    const o = k.op
+    const bits = if k.tree != null { constAt(k.tree, shapeOf(p.ts, g.ty)).bits } else if o is OImm { o.oiBits } else { 0 }
+    return { vrFirst: firstNum(kindOf(p, g.ty), bits), vrFixed: true }
   }
-  putGc(out, 0, unitLinkAt(l, repStoreHeap(p.gen.reps, r)))
-}
-
-function putInt(out: u8[], k: i32) {
-  out.push(0x41)
-  putSleb(out, k)
-}
-
-// GC operation `op` on heap type `heap`: 0 is `struct.new`, 8 is `array.new_fixed`.
-function putGc(out: u8[], op: i32, heap: i32) {
-  pushAll(out, [0xfb, op as% u8])
-  putUleb(out, heap)
-}
-
-// The entry of a variable that begins as zero, or as no string.
-function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
-  const t = g.ty
-  const own: u8[] = []
-  putType(p, l, own, t)
-  const kind = own[0]
   const fixed = p.fixed[g.key]
-  if fixed != null {
-    own.push(0)
-    putFixed(p, l, own, fixed)
-  } else if kind == 0x64 && isFunctionObject(p.ts, g) {
-    // A function that captures nothing is one object, which holds its number.
-    own.push(0)
-    own.push(0x41)
-    let n = p.slots[typeKey(p.ts, g.ty)] ?? 0
-    while n > 63 {
-      own.push((n & 127 | 128) as% u8)
-      n = n >> 7
-    }
-    own.push(n as% u8)
-    own.push(0xfb)
-    own.push(0)
-    putUleb(own, unitLinkAt(l, repStoreHeap(p.gen.reps, repOf(p, t))))
-  } else if kind == 0x64 || kind == 0x63 {
-    own[0] = 0x63
-    const heap = own.slice(1, own.length)
-    own.push(1)
-    own.push(0xd0)
-    pushAll(own, heap)
-  } else {
-    own.push(1)
-    match kind {
-      0x7e => {
-        own.push(0x42)
-        own.push(0)
-      }
-      0x7b => {
-        own.push(0xfd)
-        own.push(0x0c)
-        for _k in 0 until 16 { own.push(0) }
-      }
-      0x7d => {
-        own.push(0x43)
-        for _k in 0 until 4 { own.push(0) }
-      }
-      0x7c => {
-        own.push(0x44)
-        for _k in 0 until 8 { own.push(0) }
-      }
-      _ => {
-        own.push(0x41)
-        own.push(0)
-      }
-    }
+  if fixed != null { return { vrFirst: fixed, vrFixed: true } }
+  const r = repOf(p, g.ty)
+  if repValtype(p.gen.reps, r).length == 0 {
+    p.missing = "a variable of this type"
   }
-  own.push(0x0b)
-  return own
+  if isMachine(p.gen.reps, r) { return zeroVariable(kindOf(p, g.ty)) }
+  const heap = repStoreHeap(p.gen.reps, r)
+  if !isFunctionObject(p.ts, g) {
+    return { vrFirst: { nuHeap: heap }, vrFixed: false }
+  }
+  const slot = p.slots[typeKey(p.ts, g.ty)] ?? 0
+  return { vrFirst: { fuHeap: heap, fuNumber: slot }, vrFixed: true }
 }
 
 function sigOf(p: Build, l: UnitLink, params: i32[], result: i32): u8[] {
@@ -2520,29 +2473,11 @@ function declaredName(f: Instance): string {
   return if rest == "" { "__start__" } else { rest }
 }
 
-// The entry of the file's own variable `g`.
-function ownEntry(p: Build, l: UnitLink, w: Walked, g: Global): u8[] {
-  if g.key == WINDOW {
-    const out = constantEntry(I32, p.facts[FACTS.window] ?? 0)
-    out[1] = 1
-    return out
-  }
-  for e in w.exports {
-    const k = e.known
-    if k == null || cellOf(e) != g.key { continue }
-    const ty = shapeOf(p.ts, g.ty)
-    const o = k.op
-    const bits = if k.tree != null { constAt(k.tree, ty).bits } else if o is OImm { o.oiBits } else { 0 }
-    return constantEntry(ty, bits)
-  }
-  return globalEntry(p, l, g)
-}
-
-// What a file has beside its code: its imports, its module variables, the first `taken` of them the
-// host's, the helpers it gives the host, and its memory where it has one.
+// What a file has beside its code: its imports, what it holds before its code runs, how many of its variables are the
+// host's, which come first, the helpers it gives the host, and its memory where it has one.
 type Outside = {
   imports: Import[],
-  globals: Global[],
+  start: ProgramStart,
   taken: i32,
   helpers: string[],
   memory: MemFacts | null,
@@ -2616,9 +2551,7 @@ function fileOf(
       return sigText(p, l, g.sgParams, g.sgResults)
     })
   for h in x.helpers { own.push(helperSig(p, l, h)) }
-  const cells = x.globals
-    .slice(x.taken, x.globals.length)
-    .map((g) => ownEntry(p, l, w, g))
+  const cells = x.start.psVariables.map((v) => unitLinkVariable(l, v))
   const rest = unitLinkRest(l)
   const named = w.exports.some((e) => e.code != null && e.name == "memory")
   if named && x.memory != null {
@@ -2669,7 +2602,7 @@ function fileOf(
   // The host starts one function, so one last function starts each module in turn.
   const from = x.imports.length + code.length
   putUleb(funcs, sigIndex(sigs, sigOf(p, l, [], VOID)))
-  code.push(startsCode(w.starts.map((i) => numberOf(p, i.key)), data, from - 1))
+  code.push(startsCode(x.start.psStarts, data, from - 1))
   const types: u8[] = []
   putUleb(types, sigs.entries.length + (if heap > 0 { 1 } else { 0 }))
   if heap > 0 {
@@ -2711,7 +2644,7 @@ function fileOf(
   // The host reads where an index failed in the globals that the lowering names so.
   for g, i in rest.urGlobals {
     if TRAP_GLOBALS.includes(g.lgName) {
-      shown.push({ name: g.lgName, kind: 3, at: x.globals.length + i })
+      shown.push({ name: g.lgName, kind: 3, at: x.taken + cells.length + i })
     }
   }
   for s in shown {
