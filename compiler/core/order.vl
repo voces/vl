@@ -11,8 +11,6 @@ import { LetDecl, hostMayCallBack, i32ToStr } from "../ast"
 import {
   Effect,
   Effects,
-  askAbout,
-  changedBy,
   changesOld,
   effectOf,
   ensure,
@@ -21,13 +19,14 @@ import {
   newEffects,
   runBy,
 } from "./effects"
+import { Holders, changedBy, holdersOf } from "./holders"
 import { Event, Instance, Module, isInside } from "./record"
 import { walkInstance } from "./stmts"
 import { Run } from "./values"
 import { fill } from "./saved_code"
 import { Export } from "./exports"
 import { hostKey } from "./hosts"
-import { AskedEarly, Fault, Why, WhyKind, faultAt } from "./asked"
+import { AlsoEarly, AskedEarly, Fault, Why, WhyKind, faultAt } from "./asked"
 import { nodeAt } from "./tree"
 
 // A variable that has no value where the start begins, and the event that declares it, in step `step`.
@@ -59,9 +58,9 @@ type Moving = {
   callers: Callers | null,
   writes: Writes | null,
   writers: Map<string, i32[]>,
-  // The functions that change the object of each late variable themselves, and with those that call
-  // one, by variable.
-  changers: Map<string, i32[]> | null,
+  // The functions that change the object of each late variable, and with those that call one, by variable.
+  holders: Holders | null,
+  changers: Map<string, i32[]>,
   changing: Map<string, boolean[]>,
   // The steps that write each of the start's own code variables, and the variables of modules that
   // each step reads and writes, and what it calls.
@@ -120,7 +119,7 @@ export function orderStart(
   base: i32,
   exports: Export[],
   later: Instance[] | null,
-): Fault | null {
+): Fault[] {
   const seen: Map<string, boolean> = Map()
   const left: Left[] = leftBelow(run, m).map((key) => ({ key, node: -1 }))
   for s in later ?? [] {
@@ -142,13 +141,13 @@ export function orderStart(
       later == null,
     )
     const found = ask(a)
-    if found.why != null { return found.why }
+    if found.wrong.length > 0 { return found.wrong }
     if a.mv.before.length == 0 {
       noteLeft(a, m)
       m.calm = seen.length == 0
         && a.looked.length == 0
         && left.length + m.left.length == 0
-      return null
+      return []
     }
     const nodes = moved(a)
     const text = nodes.map(i32ToStr).join(" ")
@@ -210,7 +209,7 @@ function asking(
     looked: Map(),
     named: Map(),
     mv: {
-      fx: newEffects(run.ts, run.all, codes),
+      fx: newEffects(run.ts, run.all, codes, true),
       effects: Map(),
       needs: Map(),
       stuck: Map(),
@@ -220,7 +219,8 @@ function asking(
       writes: null,
       open: Map(),
       writers: Map(),
-      changers: null,
+      holders: null,
+      changers: Map(),
       changing: Map(),
       sets: Map(),
       names: Map(),
@@ -230,12 +230,47 @@ function asking(
 
 // ── asking ──────────────────────────────────────────────────────────────────
 
-// What is wrong, and the first declaration that moves, as what would be wrong if it didn't.
-type Found = { why: Fault | null, first: Fault | null }
+// What is wrong, one for each run that reaches a variable too early, and the first declaration that moves,
+// as what would be wrong if it didn't, or none. `also` belongs to the last one wrong. `told` has the variables
+// that one of them names.
+type Found = {
+  wrong: Fault[],
+  first: Fault[],
+  also: AlsoEarly[],
+  told: Map<string, boolean>,
+}
 
-// Looks for a use of a variable before its value, and notes in `a.mv` what must move.
+// Notes that the variable `l` is used too early: in what is wrong with the run looked into if there is something
+// already, which `wrong` has the number of before it, and else as `say` has it.
+function tell(
+  found: Found,
+  l: Late,
+  wrong: i32,
+  say: (also: AlsoEarly[]) => Fault,
+) {
+  if found.told.has(l.key) { return }
+  found.told[l.key] = true
+  if found.wrong.length == wrong {
+    found.also = []
+    found.wrong.push(say(found.also))
+  } else {
+    found.also.push({ name: nameOf(l.key), decl: l.node, bare: l.bare })
+  }
+}
+
+// Whether a declaration stays, for `why`, only because it needs a variable that is told already: it can move once
+// that one is where it should be.
+function restsOnTold(a: Asking, found: Found, why: Why | null): boolean {
+  return why != null
+    && why.what == "needs"
+    && (found.told.has(a.start.home.key + "#" + why.text)
+    || restsOnTold(a, found, why.needs))
+    && why.rest.every((w) => restsOnTold(a, found, w))
+}
+
+// Looks for uses of variables before their values, and notes in `a.mv` what must move.
 function ask(a: Asking): Found {
-  const found: Found = { why: null, first: null }
+  const found: Found = { wrong: [], first: [], also: [], told: Map() }
   const events = a.start.events
   let first = -1
   let step = 0
@@ -268,35 +303,44 @@ function ask(a: Asking): Found {
   step = 0
   for e, k in events {
     while a.start.steps[step].events <= k { step += 1 }
+    // What can't move above one run may move above a later one.
+    if found.wrong.length > 0 { a.mv.stuck.clear() }
     if e.does == "end" || e.does == "back" {
       for i in if e.does == "end" && !a.ends { [] } else { a.exports } {
-        found.why = look(a, i, e, k, step, found)
-        if found.why != null { return found }
+        look(a, i, e, k, step, found)
       }
     } else if counts(e) {
       const i = calleeOf(a, e)
-      found.why = if i >= 0 || e.does == "call" { look(a, i, e, k, step, found) } else { unwalked(a, e, e, k) }
-      if found.why != null { return found }
+      if i >= 0 || e.does == "call" {
+        look(a, i, e, k, step, found)
+      } else {
+        const why = unwalked(a, e, e, k)
+        if why != null {
+          if found.wrong.length == 0 { found.wrong.push(why) }
+          return found
+        }
+      }
     } else if e.does == "read" {
       // One that names it here: a default of a call, or a variable of another module.
       const l = a.late[e.key]
       if l == null || !isLate(l, e, k) || a.mv.needs.has(l.step) { continue }
       const moves = !l.bare && canMove(a, l.step, e, k, step)
-      if moves && found.first != null { continue }
-      const why = early(
-        a,
-        l,
-        e,
-        [],
-        false,
-        if moves { because("told", -1, "") } else { a.mv.stuck[l.step] },
-      )
       if moves {
-        found.first = why
-      } else {
-        found.why = why
-        return found
+        if found.first.length == 0 {
+          found.first.push(
+            early(a, l, e, [], false, because("told", -1, ""), []),
+          )
+        }
+        continue
       }
+      const why = if l.bare { null } else { a.mv.stuck[l.step] }
+      if restsOnTold(a, found, why) { continue }
+      tell(
+        found,
+        l,
+        found.wrong.length,
+        (also) => early(a, l, e, [], false, why, also),
+      )
     }
   }
   return found
@@ -503,15 +547,9 @@ function reaches(far: i32[], a: Asking, i: i32, k: i32): boolean {
 // ── a function that reaches one ─────────────────────────────────────────────
 
 // Looks into function `i` and all that it calls, run by event `e`, the `k`th, in step `step`.
-function look(
-  a: Asking,
-  i: i32,
-  e: Event,
-  k: i32,
-  step: i32,
-  found: Found,
-): Fault | null {
-  if !reaches(a.far, a, i, k) && !reaches(a.bare, a, i, k) { return null }
+function look(a: Asking, i: i32, e: Event, k: i32, step: i32, found: Found) {
+  if !reaches(a.far, a, i, k) && !reaches(a.bare, a, i, k) { return }
+  const before = found.wrong.length
   const list = a.run.all.list
   // The function that calls each one here.
   const by: Map<i32, i32> = Map()
@@ -537,7 +575,10 @@ function look(
         const c = calleeOf(a, x)
         if c < 0 && x.does == "unreached" {
           const why = unwalked(a, x, e, k)
-          if why != null { return why }
+          if why != null {
+            if found.wrong.length == 0 { found.wrong.push(why) }
+            return
+          }
           continue
         }
         if !by.has(c) && (reaches(a.far, a, c, k) || reaches(a.bare, a, c, k)) {
@@ -549,28 +590,34 @@ function look(
       const write = x.does == "write"
       const l = if write || x.does == "read" { a.late[x.key] } else { null }
       if l == null || !isLate(l, e, k) || l.bare && write { continue }
-      const wrong = (writes: boolean, why: Why | null): Fault => {
+      const said = (writes: boolean, why: Why | null, also: AlsoEarly[]): Fault => {
         const chain: i32[] = []
         let g = f
         while g >= 0 {
           chain.push(g)
           g = by[g] ?? -1
         }
-        return early(a, l, e, chain.reversed(), writes, why)
+        return early(a, l, e, chain.reversed(), writes, why, also)
       }
-      if l.bare || write { return wrong(write, null) }
+      if l.bare || write {
+        tell(found, l, before, (also) => said(write, null, also))
+        continue
+      }
       const changers = changersOf(a, l.key)
-      if changers != null && changers[i] { return wrong(true, null) }
+      if changers != null && changers[i] {
+        tell(found, l, before, (also) => said(true, null, also))
+        continue
+      }
       if a.mv.needs.has(l.step) { continue }
       if !canMove(a, l.step, e, k, step) {
-        return wrong(write, a.mv.stuck[l.step])
-      }
-      if found.first == null {
-        found.first = wrong(write, because("told", -1, ""))
+        const why = a.mv.stuck[l.step]
+        if restsOnTold(a, found, why) { continue }
+        tell(found, l, before, (also) => said(false, why, also))
+      } else if found.first.length == 0 {
+        found.first.push(said(false, because("told", -1, ""), []))
       }
     }
   }
-  return null
 }
 
 function early(
@@ -580,6 +627,7 @@ function early(
   chain: i32[],
   write: boolean,
   why: Why | null,
+  also: AlsoEarly[],
 ): Fault {
   const list = a.run.all.list
   const asked: AskedEarly = {
@@ -591,6 +639,7 @@ function early(
     bare: l.bare,
     write,
     why,
+    also,
   }
   return faultAt(
     if e.does == "end" { list[chain[0]].decl } else { e.node },
@@ -629,8 +678,6 @@ function canMove(a: Asking, d: i32, e: Event, k: i32, s: i32): boolean {
   if d < 0 { return false }
   if a.mv.needs.has(d) { return true }
   if a.mv.stuck.has(d) { return false }
-  // Before the first effect, which tells their objects apart.
-  changersOf(a, "")
   const needs: i32[] = []
   const ring = d <= s || a.mv.open.has(d)
   a.mv.open[d] = true
@@ -646,7 +693,7 @@ function canMove(a: Asking, d: i32, e: Event, k: i32, s: i32): boolean {
 }
 
 function because(what: WhyKind, node: i32, text: string): Why {
-  return { what, node, text, needs: null }
+  return { what, node, text, needs: null, rest: [] }
 }
 
 function whyNot(
@@ -674,25 +721,48 @@ function whyNot(
     return because("writes", -1, "")
   }
   // What it needs.
+  const lacks: Why[] = []
   for key, _t in names.reads {
     const l = a.late[key]
     if l == null || !isLate(l, e, k) { continue }
     if key == own { return because("itself", -1, "") }
     const ok = !l.bare && canMove(a, l.step, e, k, s)
-    if !ok { return needing(a, l.step, nameOf(key)) }
-    needs.push(l.step)
+    if ok {
+      needs.push(l.step)
+    } else {
+      lacks.push(needing(a, l.step, nameOf(key)))
+    }
   }
   for v, _t in x.uses {
     const t = makerOf(a, v)
     if t < s && !e.unset.includes(v) { continue }
     const made = nodeAt(a.start.steps[t].node)
     const ok = t > s && canMove(a, t, e, k, s)
-    if !ok {
-      return needing(a, t, if made is LetDecl { made.letName } else { "" })
+    if ok {
+      needs.push(t)
+    } else {
+      lacks.push(needing(a, t, if made is LetDecl { made.letName } else { "" }))
     }
-    needs.push(t)
   }
-  // What the steps between change.
+  const between = whatChanges(a, d, n, x, names, s)
+  if lacks.length == 0 { return between }
+  const why = lacks[0]
+  for w in lacks.slice(1, lacks.length) { why.rest.push(w) }
+  if between != null { why.rest.push(between) }
+  return why
+}
+
+// What the steps from `s` to the declaration `n`, step `d`, change that its value, which does `x` and reads
+// and writes `names`, comes from.
+function whatChanges(
+  a: Asking,
+  d: i32,
+  n: LetDecl,
+  x: Effect,
+  names: Names,
+  s: i32,
+): Why | null {
+  const own = a.start.home.key + "#" + n.letName
   const sums = sumsOf(a)
   const objects = looksAtOld(x) && sums.objects[d] > sums.objects[s]
   const bytes = x.loads && sums.bytes[d] > sums.bytes[s]
@@ -722,11 +792,17 @@ function whyNot(
       }
     }
   }
+  const holders = findHolders(a)
+  for t in s until d {
+    if changedBy(holders, effectAt(a, t), [own]).length > 0 {
+      return because("held", a.start.steps[t].node, n.letName)
+    }
+  }
   const changers = changersOf(a, own)
   if changers != null {
     for t in stepsRunning(a, changers) {
       if t >= s && t < d {
-        return because("variable", a.start.steps[t].node, n.letName)
+        return because("held", a.start.steps[t].node, n.letName)
       }
     }
   }
@@ -747,6 +823,7 @@ function needing(a: Asking, step: i32, name: string): Why {
     node: -1,
     text: name,
     needs: a.mv.stuck[step] ?? because("unassigned", -1, ""),
+    rest: [],
   }
 }
 
@@ -774,20 +851,22 @@ function eventsOf(a: Asking, t: i32): Event[] {
 function effectAt(a: Asking, t: i32): Effect {
   const had = a.mv.effects[t]
   if had != null { return had }
+  const fx = a.mv.fx
   const own = eventsOf(a, t)
   const keys = own.filter(runs).map((x) => x.key)
   if own.some((x) => x.does == "back") {
-    for i in a.mv.fx.exports { keys.push(i.key) }
+    for i in fx.exports { keys.push(i.key) }
   }
-  ensure(a.mv.fx, keys)
+  ensure(fx, keys)
   const steps = a.start.steps
   fill(a.run.ts, a.start.code)
   const from = if t == 0 { 0 } else { steps[t - 1].code }
   const x = effectOf(
-    a.mv.fx,
+    fx,
     a.start.code,
     a.start.code.body.slice(from, steps[t].code),
     if t == 0 { 0 } else { steps[t - 1].vars },
+    true,
   )
   a.mv.effects[t] = x
   return x
@@ -873,26 +952,65 @@ function noteWrites(to: Map<string, i32[]>, events: Event[], by: i32) {
   }
 }
 
-// The functions that change the object of the late variable `key`, or null for none.
-function changersOf(a: Asking, key: string): boolean[] | null {
-  const list = a.run.all.list
-  let all = a.mv.changers
-  if all == null {
-    all = Map()
-    a.mv.changers = all
-    for name, l in a.late {
-      if !l.bare { askAbout(a.mv.fx, name) }
-    }
-    ensure(a.mv.fx, list.map((i) => i.key))
-    for i, k in list {
-      const e = a.mv.fx.of[i.key]
-      for name in if e == null { [] } else { changedBy(a.mv.fx, e) } {
-        const own = all[name]
-        if own == null { all[name] = [k] } else { own.push(k) }
+// Who holds which objects in the start, with the functions that change those of late variables.
+function findHolders(a: Asking): Holders {
+  const had = a.mv.holders
+  if had != null { return had }
+  const fx = a.mv.fx
+  const does: Effect[] = []
+  const todo: string[] = []
+  const note = (events: Event[]) => {
+    for x in events {
+      if runs(x) {
+        todo.push(x.key)
+      } else if x.does == "back" {
+        for i in fx.exports { todo.push(i.key) }
       }
     }
   }
-  const ks = all[key]
+  for t in 0 until a.start.steps.length {
+    does.push(effectAt(a, t))
+    note(eventsOf(a, t))
+  }
+  // A function that is only stored counts as run too (S3.2a).
+  const list = a.run.all.list
+  const seen: Map<i32, boolean> = Map()
+  while todo.length > 0 {
+    for k in runBy(fx, todo.pop() ?? "") {
+      if seen.has(k) { continue }
+      seen[k] = true
+      ensure(fx, [list[k].key])
+      const e = fx.of[list[k].key]
+      if e != null { does.push(e) }
+      note(list[k].events)
+    }
+  }
+  const late: string[] = []
+  for key, l in a.late {
+    if !l.bare { late.push(key) }
+  }
+  const own = a.start.home.key + "#"
+  const h = holdersOf(
+    fx,
+    does,
+    late,
+    (key) => startsWith(key, own) && !a.open.has(key),
+  )
+  for k, _n in seen {
+    const e = fx.of[list[k].key]
+    for name in if e == null { [] } else { changedBy(h, e, late) } {
+      const by = a.mv.changers[name]
+      if by == null { a.mv.changers[name] = [k] } else { by.push(k) }
+    }
+  }
+  a.mv.holders = h
+  return h
+}
+
+// The functions that change the object of the late variable `key`, or null for none.
+function changersOf(a: Asking, key: string): boolean[] | null {
+  findHolders(a)
+  const ks = a.mv.changers[key]
   if ks == null { return null }
   const had = a.mv.changing[key]
   if had != null { return had }

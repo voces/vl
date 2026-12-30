@@ -29,8 +29,7 @@ module, and none is kept.
 3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
    on and, for a list, its backing array type. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
-4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
-   and no syntax node (-1). A temp is read or dropped once, and the temps waiting to be read are read in
+4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes. A temp is read or dropped once, and the temps waiting to be read are read in
    the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit
    that breaks this is invalid, and `unitCode` refuses it. A unit that may read a local before setting it reads zero there. It is
    never copied, and neither is one whose first write of a local does not come before every read.
@@ -85,12 +84,22 @@ length. `RListCut` drops the tail, to a length no greater than the list's. `RLis
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
+**Choices by number.** `compiler/ir_switch.vl` takes the chains of `if`s that compare one integer with constants. Where a
+chain only picks a constant by a local that constants alone are written to, each of those writes writes the picked
+constant (`irPicks`) and the chain goes: a choice between numbers whose type its place decides comes as two such chains.
+It does so only where every read of the local is a test of that chain, an assignment, or a statement that sets it on every
+way, comes before the chain (`irDuSetAt`), each write is a constant, or a copy of a variable read once that only constants
+are written to and that is set before the copy in the same way, and the next statement alone reads the choice. An `if`
+that gave the number then gives the choice.
+A chain of 16 values or more that lie close together is one jump over a table (`irSwitches`). A link of a chain that is
+too sparse is not asked again, so the time grows with the length of the chain.
+
 **Constant objects.** A raw `struct.new` with no operand or one immediate reads an object that the module holds once
 (`ir_lower.vl:rawConstBox`). A producer may write one only of a type whose field is never written and whose
 objects are never compared, as a number's box is; nothing checks that. In a function of more than 2,000
 statements, such as one that fills a table, each is made where it is used.
 
-**Constant lists.** `RMakeList` with `mlIter` and `mlAt` -1 reads a list that the module holds once per type and the constants that build it.
+**Constant lists.** `RMakeList` with `mlIter` reads a list that the module holds once per type and the constants that build it.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
 dropped, or be assigned to a variable of which the same is true (`listLeak`). An empty list, one of over
@@ -105,24 +114,22 @@ the same lists are one shape in whatever order they are made. A map on `Sub[]`'s
 type that `Sub` extends, and `rhsNotBare` refuses a write its lists can't hold. Where the values hold
 the map itself, `unitMapType` notes the map's heap type before their entries are set, and `unitMap`
 comes after. The operations name the shape:
-`RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
+`RMapNew` (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
 clear, the keys and values as lists). A find answers the entry counted from 1, or 0;
 a walk counts from 0, and `meFrom` says which an entry read takes. Maps
 stored alike share a shape, so a rep has to name the key and the value both, a set's
 value being void. String, `i32` and
-boolean keys are on the runtime's own lists; any other key a value `==` compares, numbers with `NaN`
-equal to itself. For keys that the helpers can't read, `repKeyFnsNote` says which of the producer's
+boolean keys are on the runtime's own lists; other keys are numbers, lists and records of such, and
+references to these that may be null (`compiler/ir_eq.vl:keyCompares`), with `NaN` equal to itself. For keys that the helpers can't read, `repKeyFnsNote` says which of the producer's
 functions hash one and compare two. `umMapDeletes` says whether the program deletes from a map: only then does each
 map number its entries and mark the live ones. A walk reads the fields `MF_*` of
 `compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry whose
 `MF_LIVE` is 0 and, where the entry at its place has another number after the body, goes on from the
 answer of a raw `call` of `unitMapResync()`.
 
-**Equality.** `RValEq` with `veAt` -1 compares two lists or records of one rep, or two values of a
-rep that is one of those, a string or null, wherever the compare helpers' own planner
-(`compiler/ir_eq.vl:eqPairPlan`) takes the pair. Two numbers or booleans are an `RPrimOp` and two
-strings an `RStrOp`. Values stored differently are converted first.
+**Equality.** Two numbers or booleans are an `RPrimOp` and two strings an `RStrOp`. Every other `==` is a
+call of a function that the producer writes: a unit with an `RValEq` is refused.
 
 **Loops.** A counting loop is an `SBlock` of one `SLoop` whose body is the let of its test, `if test
 {} else { br out }`, the source body, and last `t = v + k`, `v = t` and the branch back. `v` is a
@@ -217,9 +224,9 @@ each module, or is fixed:
 | the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use; `lwTempTagN` counts on, and its numbers are only compared with each other |
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
-| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
+| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
 | the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
-| the low-memory promise | no unit's code reads it: `ir_inline.vl` skips it for units, and the random check varies it |
+| the low-memory promise | no unit's code reads it, and the random check varies it |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.

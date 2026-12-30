@@ -20,6 +20,7 @@ import {
   shapeSubjAt,
   shapeTyAt,
   tsKidAt,
+  tsKidN,
   tsKindAt,
   tsTextAt,
 } from "../ast"
@@ -34,7 +35,13 @@ import { hasPart, isNew, membersOf, same, shapeOf } from "./shapes"
 import { NEVER, NULL, UNKNOWN } from "./table"
 import { typeAt } from "./tops"
 import { Value, Walk, bare, fault, mayBeNull, noValue, unbuilt } from "./values"
-import { annTsOf, nodeAt, shapeInferRows, shapeRowOf } from "./tree"
+import {
+  annTsOf,
+  nodeAt,
+  shapeInferRows,
+  shapeNullInferPat,
+  shapeRowOf,
+} from "./tree"
 
 // The arm or branch that an instance takes, a node or -1 for an `else` that is not there, and what the names
 // that its pattern binds with `infer` mean there.
@@ -190,7 +197,7 @@ function fits(w: Walk, t: i32, p: i32, names: Map<string, i32>): boolean {
     return form == "func" || form == "known"
   }
   if shapeInferRows(p).length > 0 {
-    return !isNew(w.ts, t) && binds(w, t, p, at, names)
+    return namesParts(p) && !isNew(w.ts, t) && binds(w, t, p, at, names)
   }
   const x = typeAt(w, p)
   if x == NEVER { return false }
@@ -249,4 +256,39 @@ function binds(
   return x.form == "map"
     && same(w.ts, x.kids[0], n.kids[0])
     && same(w.ts, x.kids[1], n.kids[1])
+}
+
+// Whether pattern `p`, which has an `infer`, is one of the forms that may (T9.11f).
+export function namesParts(p: i32): boolean {
+  return shapeNullInferPat(p) || takesParts(annTsOf(p))
+}
+
+// Whether the pattern spelled at `ts` is of one list, map or set, with an `infer` for a whole part alone.
+function takesParts(ts: i32): boolean {
+  const at = unwrapped(ts)
+  const kind = tsKindAt(at)
+  if kind == TS_APP {
+    const takes = match tsTextAt(at) {
+      "Map" => 2
+      "Set" => 1
+      _ => -1
+    }
+    if tsKidN(at) != takes { return false }
+  } else if kind != TS_ARR && kind != TS_MAP {
+    return false
+  }
+  for k in 0 until tsKidN(at) {
+    const part = unwrapped(tsKidAt(at, k))
+    if tsKindAt(part) != TS_INFER && infers(part) { return false }
+  }
+  return true
+}
+
+function infers(at: i32): boolean {
+  if at < 0 { return false }
+  if tsKindAt(at) == TS_INFER { return true }
+  for k in 0 until tsKidN(at) {
+    if infers(tsKidAt(at, k)) { return true }
+  }
+  return false
 }

@@ -1,0 +1,777 @@
+// The rule that lets two literal texts be compared by reference: a text stored at a type that names literal texts and
+// no `string` (a fixed type) is the program's one object for it. Every statement that hands a value on is asked here,
+// once, whether it keeps to that. A text by itself that may be another object is looked up on the way
+// (`fixed_texts.vl`). Anything else leaves the program loose: it then compares texts by what they say.
+
+import {
+  IrNode,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
+  OVar,
+  Opnd,
+  RAtomic,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RListCopy,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRecMember,
+  RRel,
+  RSimd,
+  RStrOp,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+} from "../ir"
+import { every, includes, some } from "std:array"
+import {
+  BOX_PUT,
+  BOX_SLOT,
+  BOX_TAKE,
+  BOX_VIEW,
+  Callee,
+  Code,
+  WALK_KEY,
+} from "./code"
+import { isAny } from "./fits"
+import { fieldNames, nameIn } from "./parts"
+import { Host, Instance } from "./record"
+import {
+  haveNoCommon,
+  layoutsIn,
+  shapeMembers,
+  shapeOf,
+  structure,
+  typeKey,
+  unionOf,
+  untested,
+} from "./shapes"
+import {
+  NEVER,
+  STR,
+  Texts,
+  TypeNode,
+  Types,
+  UNKNOWN,
+  VOID,
+  pairKey,
+  typeAt,
+} from "./table"
+
+// `itself`: a text by itself that may be another object than the program's. `apart`: no single step puts it right.
+type Fit = "fits" | "itself" | "apart"
+
+// A value of type `from` goes where a `to` is. `part`: inside a container that isn't made there. `before`: it can be
+// changed while it is still stored as a `from`.
+type Flow = { from: i32, to: i32, part: boolean, before: boolean }
+
+// What the code of a program hands on, each pair of types once.
+export type Flows = {
+  // By step, the pairs of types that `Reader.once` did and that look nothing up.
+  done: Map<i32, Set<i64>>,
+  met: Set<i64>,
+  flows: Flow[],
+  // By name: the first call of each function, and those at other types.
+  called: Map<string, Callee>,
+  others: Callee[],
+  sigs: Map<string, { params: i32[], result: i32 }>,
+  // The type of the record of each function that captures.
+  closures: Map<string, i32>,
+  // A step whose types say too little.
+  unsaid: boolean,
+}
+
+export function newFlows(): Flows {
+  return {
+    done: Map(),
+    met: Set(),
+    flows: [],
+    called: Map(),
+    others: [],
+    sigs: Map(),
+    closures: Map(),
+    unsaid: false,
+  }
+}
+
+// ── types ───────────────────────────────────────────────────────────────────
+
+// The members of `t` as they are stored: what only a test showed is left out, and a slot is what it is written at.
+function membersAt(ts: Types, t: i32): i32[] {
+  const all = shapeMembers(ts, untested(ts, t))
+  if !all.some((m) => typeAt(ts, m).form == "held") { return all }
+  const out: i32[] = []
+  for m in all {
+    const n = typeAt(ts, m)
+    for x in if n.form == "held" { membersAt(ts, n.kids[0]) } else { [m] } {
+      if !out.includes(x) { out.push(x) }
+    }
+  }
+  return out
+}
+
+// Which texts a value of type `t` may itself be.
+function textsOf(ts: Types, t: i32): Texts {
+  const had = ts.textsAt[t]
+  if had != null { return had }
+  let out: Texts = "none"
+  for m in membersAt(ts, t) {
+    if m == STR || m == UNKNOWN || isAny(ts, m) {
+      out = "any"
+      break
+    }
+    if typeAt(ts, m).form == "strLit" { out = "fixed" }
+  }
+  ts.textsAt[t] = out
+  return out
+}
+
+// Whether a text stored at type `t` is the program's one object for it.
+export function isFixedType(ts: Types, t: i32): boolean {
+  return t >= 0 && textsOf(ts, t) == "fixed"
+}
+
+// The literal texts that a value of type `t` may itself be.
+export function literalsAt(ts: Types, t: i32): string[] {
+  return membersAt(ts, t)
+    .map((m) => typeAt(ts, m))
+    .filter((n) => n.form == "strLit")
+    .map((n) => n.name)
+}
+
+function isContainerNode(n: TypeNode): boolean {
+  return n.form == "list"
+    || n.form == "map"
+    || n.form == "set"
+    || n.form == "record"
+}
+
+// Whether a value of type `t` is or holds a text, only a literal one where `fixed` says so.
+function hasTexts(
+  ts: Types,
+  t: i32,
+  fixed: boolean,
+  given: Set<i32> | null = null,
+): boolean {
+  if t < 0 { return false }
+  const own = textsOf(ts, t)
+  if own == "fixed" || own == "any" && !fixed { return true }
+  const key = pairKey(t, if fixed { 1 } else { 0 })
+  const had = ts.textsIn[key]
+  if had != null { return had }
+  const met: Set<i32> = given ?? Set()
+  const s = untested(ts, t)
+  if met.has(s) { return false }
+  met.add(s)
+  const out = membersAt(ts, t).some((m) => {
+    const n = typeAt(ts, structure(ts, m))
+    return isContainerNode(n) && n.kids.some((k) => hasTexts(ts, k, fixed, met))
+  })
+  // Inside a type that holds itself, "no" may rest on what isn't answered yet.
+  if out || given == null { ts.textsIn[key] = out }
+  return out
+}
+
+// Whether a container of type `t` holds a text.
+function holdsText(ts: Types, t: i32): boolean {
+  return membersAt(ts, t).some((m) => {
+    const n = typeAt(ts, structure(ts, m))
+    return isContainerNode(n) && n.kids.some((k) => hasTexts(ts, k, false))
+  })
+}
+
+// Whether a function is or is in a value of type `t`.
+function hasFunction(
+  ts: Types,
+  t: i32,
+  given: Set<i32> | null = null,
+): boolean {
+  const met: Set<i32> = given ?? Set()
+  const s = shapeOf(ts, t)
+  if met.has(s) { return false }
+  met.add(s)
+  return shapeMembers(ts, s).some((m) => {
+    const n = typeAt(ts, structure(ts, m))
+    return n.form == "func"
+      || n.form == "known"
+      || n.kids.some((k) => hasFunction(ts, k, met))
+  })
+}
+
+function pairOf(from: i32, to: i32, part: boolean): i64 {
+  return pairKey(from, to) * 2 + (if part { 1 as i64 } else { 0 })
+}
+
+// Whether a `from` may be another object than the program's for a text that a `to` is.
+function isLookedUp(ts: Types, from: i32, to: i32): boolean {
+  return isFixedType(ts, to) && from >= 0 && textsOf(ts, from) == "any"
+}
+
+// No field has this name.
+const IN_ANY = ""
+
+// The fields that some step of the program hides: a record goes to a type that doesn't name them. By name, with their
+// types. A value passes for a type with a field that its own lacks only where one of these is behind it.
+// Under `IN_ANY`, those that went where any value goes, which hides all that they hold.
+type Hidden = { fields: Map<string, i32[]>, grew: boolean }
+
+// How a `from` fits where a `to` is, and what it hides there, which goes into `h`.
+function fitOf(
+  ts: Types,
+  h: Hidden,
+  from: i32,
+  to: i32,
+  part: boolean,
+  given: Set<i64> | null = null,
+): Fit {
+  const met: Set<i64> = given ?? Set()
+  if untested(ts, from) == untested(ts, to) { return "fits" }
+  const key = pairOf(from, to, part)
+  // A pair that is asked about already fits if all the others do.
+  if met.has(key) { return "fits" }
+  met.add(key)
+  const alone = isLookedUp(ts, from, to)
+  if alone && part { return "apart" }
+  const goal = membersAt(ts, to)
+  for m in membersAt(ts, from) {
+    if isAny(ts, m) || m == UNKNOWN {
+      if holdsText(ts, to) || h.fields.has(IN_ANY) { return "apart" }
+      continue
+    }
+    const n = typeAt(ts, structure(ts, m))
+    if isContainerNode(n) && !goal.every((x) => isReadAs(ts, h, m, n, x, met)) {
+      return "apart"
+    }
+  }
+  return if alone { "itself" } else { "fits" }
+}
+
+// Whether a value of record `n` may be one of record `z` too. Only literals rule it out: a field of any other type may
+// have a value of the other's, as an `i32` where a `readonly f64` is.
+function mayBeRecord(ts: Types, h: Hidden, n: TypeNode, z: TypeNode): boolean {
+  for name, i in z.names {
+    const at = n.names.indexOf(name)
+    if at < 0 {
+      if !h.fields.has(name) { return false }
+    } else if haveNoCommon(ts, n.kids[at], z.kids[i]) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the texts in a container `m`, whose node is `n`, are what one who takes it for an `x` may read and write.
+function isReadAs(
+  ts: Types,
+  h: Hidden,
+  m: i32,
+  n: TypeNode,
+  x: i32,
+  met: Set<i64>,
+): boolean {
+  const z = typeAt(ts, structure(ts, x))
+  if (isAny(ts, x) || x == UNKNOWN) && hasTexts(ts, m, false) {
+    hide(h, IN_ANY, m)
+  }
+  if z.form != n.form || m == x { return true }
+  // A part stored as a `has` is read, and written unless `isRead`, as a `kid`.
+  const fits = (has: i32, kid: i32, isRead: boolean): boolean => {
+    return fitOf(ts, h, has, kid, true, met) == "fits"
+      && (isRead || !isFixedType(ts, has) || textsOf(ts, kid) != "any")
+  }
+  if n.form != "record" {
+    for kid, i in z.kids {
+      if !fits(n.kids[i], kid, z.marks[0]) { return false }
+    }
+    return true
+  }
+  if !mayBeRecord(ts, h, n, z) { return true }
+  for name, i in n.names {
+    if !z.names.includes(name) { hide(h, name, n.kids[i]) }
+  }
+  for name, i in z.names {
+    const at = n.names.indexOf(name)
+    const all = if at < 0 { h.fields[name] ?? [] } else { [n.kids[at]] }
+    if !all.every((has) => fits(has, z.kids[i], z.marks[i])) { return false }
+  }
+  return true
+}
+
+function hide(h: Hidden, name: string, t: i32) {
+  const all = h.fields[name] ?? []
+  if all.includes(t) { return }
+  all.push(t)
+  h.fields[name] = all
+  h.grew = true
+}
+
+// The types of part `at` of a value of type `t`, one for each member that has it.
+function kidsOf(ts: Types, t: i32, at: i32): i32[] {
+  if t < 0 { return [] }
+  const name = nameIn(fieldNames(ts, t), at)
+  const out: i32[] = []
+  for m in membersAt(ts, t) {
+    const n = typeAt(ts, structure(ts, m))
+    if !isContainerNode(n) { continue }
+    const k = if n.form == "record" { n.names.indexOf(name) } else { at }
+    if k >= 0 && k < n.kids.length && !out.includes(n.kids[k]) {
+      out.push(n.kids[k])
+    }
+  }
+  return out
+}
+
+// ── statements ──────────────────────────────────────────────────────────────
+
+// Takes a value of type `from` that goes where a `to` is. `o` is the operand that has it, or null for what the statement
+// gives. `part`: it can't be changed on the way.
+type Take = (from: i32, to: i32, o: Opnd | null, part: boolean) => void
+
+// What the reader of code `c` is told: `unsaid` of a step whose types say too little, `rec` of the record of a function.
+// `once` does what it is given for step `step` from one type to another, and may leave it out where it did before.
+type Reader = {
+  take: Take,
+  unsaid: () => void,
+  rec: (t: i32) => void,
+  once: (step: i32, from: i32, to: i32, f: () => void) => void,
+}
+
+// The step of `Reader.once` that takes a value out of a box. The others are the places of the parts that come out.
+const UNBOXED = -1
+
+function typeIn(c: Code, o: Opnd): i32 {
+  return if o is OVar && o.ov >= 0 { c.vars[o.ov].ty } else { NEVER }
+}
+
+// Tells `q` of each value that statement `n` of `c` hands on. `outs` has the variable of each block by its label.
+function flowsIn(
+  ts: Types,
+  c: Code,
+  n: IrNode,
+  outs: Map<i32, i32>,
+  q: Reader,
+) {
+  const give = (o: Opnd, to: i32) => { q.take(typeIn(c, o), to, o, false) }
+  match n {
+    SLet => {
+      flowsOf(ts, c, n.lRhs, c.vars[n.lDst].ty, q)
+    }
+    SEffect => {
+      flowsOf(ts, c, n.efRhs, VOID, q)
+    }
+    SAssign => {
+      give(n.asSrc, c.vars[n.asDst].ty)
+    }
+    SReturn => {
+      if n.rtHas { give(n.rtV, c.result) }
+    }
+    SBr => {
+      const out = outs[n.brLabel] ?? -1
+      if n.brHas && out >= 0 { give(n.brVal, c.vars[out].ty) }
+    }
+    SGlobalSet => {
+      give(n.gsSrc, c.globals[n.gsSym].ty)
+    }
+    SListSet => {
+      goesIn(ts, c, n.lsSrc, n.lsV, 0, q)
+    }
+    SSetField => {
+      goesIn(ts, c, n.sfSrc, n.sfV, n.sfIx, q)
+    }
+    SBlock | SBoundsCheck | SDrop | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
+  }
+}
+
+// `o` goes into part `at` of what `into` holds.
+function goesIn(ts: Types, c: Code, o: Opnd, into: Opnd, at: i32, q: Reader) {
+  const kids = kidsOf(ts, typeIn(c, into), at)
+  if kids.length == 0 && hasTexts(ts, typeIn(c, o), false) { q.unsaid() }
+  for k in kids { q.take(typeIn(c, o), k, o, kids.length > 1) }
+}
+
+function flowsOf(ts: Types, c: Code, r: Rhs, to: i32, q: Reader) {
+  const gives = (from: i32) => { q.take(from, to, null, false) }
+  // Part `at` of what `o` holds comes out.
+  const comesOut = (o: Opnd, at: i32) => {
+    const from = typeIn(c, o)
+    q.once(at, from, to, () => {
+      const kids = kidsOf(ts, from, at)
+      if kids.length == 0 && hasTexts(ts, to, false) { q.unsaid() }
+      for k in kids { gives(k) }
+    })
+  }
+  // The parts `a` of a list or map become those of list `b`.
+  const partsGo = (a: i32, at: i32, b: i32) => {
+    for x in kidsOf(ts, a, at) {
+      for y in kidsOf(ts, b, 0) { q.take(x, y, null, true) }
+    }
+  }
+  const made = (o: Opnd, at: i32) => {
+    for k in kidsOf(ts, to, at) { q.take(typeIn(c, o), k, o, false) }
+  }
+  match r {
+    RDeliver => {
+      gives(typeIn(c, r.dvV))
+    }
+    RCopy => {
+      gives(typeIn(c, r.cpV))
+    }
+    RGlobalGet => {
+      gives(c.globals[r.ggSym].ty)
+    }
+    RCall => {
+      const f = c.calls[r.caCallee]
+      for o, i in r.caArgs {
+        if i < f.params.length { q.take(typeIn(c, o), f.params[i], o, false) }
+      }
+      // A text from outside is no object of the program.
+      gives(if f.host && isFixedType(ts, f.result) { STR } else { f.result })
+    }
+    RGetField => {
+      comesOut(r.gfV, r.gfIx)
+    }
+    RListGet => {
+      comesOut(r.lgV, 0)
+    }
+    RListElem => {
+      comesOut(r.elV, 0)
+    }
+    RMapEntryRead => {
+      comesOut(r.meLoc, 1)
+    }
+    RListPush => {
+      goesIn(ts, c, r.lpX, r.lpV, 0, q)
+    }
+    RListPushMany => {
+      partsGo(typeIn(c, r.pmL), 0, typeIn(c, r.pmV))
+    }
+    RListJoin => {
+      for o in r.jnSrcs { partsGo(typeIn(c, o), 0, to) }
+    }
+    RListSlice => {
+      partsGo(typeIn(c, r.scV), 0, to)
+    }
+    RListCopy => {
+      partsGo(typeIn(c, r.lcArgs[2]), 0, typeIn(c, r.lcArgs[0]))
+    }
+    RListNew => {
+      for o in r.lnFill { made(o, 0) }
+    }
+    RMakeList => {
+      for o in r.mlElems { made(o, 0) }
+    }
+    RMakeRec => {
+      const n = typeAt(ts, structure(ts, untested(ts, to)))
+      if n.form == "record" && n.name != "" { q.rec(to) }
+      for o, i in r.mrFields { made(o, i) }
+    }
+    RMapSet => {
+      goesIn(ts, c, r.msKey, r.msLoc, 0, q)
+      goesIn(ts, c, r.msVal, r.msLoc, 1, q)
+    }
+    RMapHelperOp => {
+      if r.hoOp == MAP_OP_KEYS { partsGo(typeIn(c, r.hoArgs[0]), 0, to) }
+      if r.hoOp == MAP_OP_VALS { partsGo(typeIn(c, r.hoArgs[0]), 1, to) }
+    }
+    RRawOp => {
+      rawFlows(ts, c, r, to, q)
+    }
+    RStrOp => {
+      gives(STR)
+    }
+    RAtomic |
+      RListCut |
+      RListLen |
+      RMapNew |
+      RMapOp |
+      RMemAccess |
+      RMemOp |
+      RNumIntr |
+      RPrimOp |
+      RPrint |
+      RRecMember |
+      RRel |
+      RSimd |
+      RValEq => {
+      if hasTexts(ts, to, true) { q.unsaid() }
+    }
+  }
+}
+
+// The same for a step that the walk names by a type.
+function rawFlows(ts: Types, c: Code, r: RRawOp, to: i32, q: Reader) {
+  const from = if r.rwArgs.length == 0 { NEVER } else { typeIn(c, r.rwArgs[0]) }
+  const gives = (t: i32) => { q.take(t, to, null, false) }
+  if r.rwOp == "ref.cast" {
+    const n = typeAt(ts, structure(ts, untested(ts, to)))
+    // The number in a function says which record it is.
+    if n.form == "record" && n.name != "" { q.rec(to) } else { gives(from) }
+  } else if r.rwOp == "ref.as_non_null" {
+    gives(from)
+  } else if r.rwOp != "call" {
+    if hasTexts(ts, to, false) && r.rwOp != "ref.null" { q.unsaid() }
+  } else if r.rwHeap == WALK_KEY {
+    const kids = kidsOf(ts, from, 0)
+    if kids.length == 0 && hasTexts(ts, to, false) { q.unsaid() }
+    for k in kids { gives(k) }
+  } else if r.rwHeap == BOX_PUT || r.rwHeap == BOX_SLOT {
+    gives(from)
+  } else if r.rwHeap == BOX_TAKE || r.rwHeap == BOX_VIEW {
+    // The box says that the value has one of the layouts of `to`.
+    q.once(UNBOXED, from, to, () => {
+      const all = layoutsIn(ts, to)
+      const has = membersAt(ts, from).filter(
+        (m) => isContainerNode(typeAt(ts, structure(ts, m)))
+          || layoutsIn(ts, m).some((l) => all.includes(l)),
+      )
+      gives(if has.length == 0 { from } else { unionOf(ts, has) })
+    })
+  } else if hasTexts(ts, to, false) {
+    q.unsaid()
+  }
+}
+
+// ── the program ─────────────────────────────────────────────────────────────
+
+function outsOf(c: Code): Map<i32, i32> {
+  const out: Map<i32, i32> = Map()
+  for n in c.stmts {
+    if n is SBlock && n.bkOut >= 0 { out[n.bkLabel] = n.bkOut }
+  }
+  return out
+}
+
+function noteFlow(
+  f: Flows,
+  from: i32,
+  to: i32,
+  part: boolean,
+  before: boolean,
+) {
+  if from == to
+    || from < 0
+    || to < 0
+    || to == VOID
+    || to == NEVER
+    || from == NEVER {
+    return
+  }
+  const key = pairOf(from, to, part) * 2 + (if before { 1 as i64 } else { 0 })
+  if f.met.has(key) { return }
+  f.met.add(key)
+  f.flows.push({ from, to, part, before })
+}
+
+// Notes what the code of `i` hands on. Its statements are there.
+export function noteFlows(ts: Types, f: Flows, i: Instance) {
+  const c = i.code
+  const params: i32[] = []
+  for k in 0 until c.params { params.push(c.vars[k].ty) }
+  f.sigs[i.key] = { params, result: c.result }
+  for x in c.calls {
+    if x.host { continue }
+    const had = f.called[x.key]
+    if had == null {
+      f.called[x.key] = x
+    } else if had.result != x.result || had.params != x.params {
+      f.others.push(x)
+    }
+  }
+  const outs = outsOf(c)
+  let asked = false
+  const q: Reader = {
+    once: (step, from, to, read) => {
+      const key = pairKey(from, to)
+      const done = f.done[step] ?? Set()
+      if done.has(key) { return }
+      asked = false
+      read()
+      // Each function that looks a text up is told so.
+      if !asked {
+        done.add(key)
+        f.done[step] = done
+      }
+    },
+    take: (from, to, o, part) => {
+      if !part && isLookedUp(ts, from, to) {
+        c.looksUp = true
+        asked = true
+      }
+      noteFlow(f, from, to, part, o != null)
+    },
+    unsaid: () => { f.unsaid = true },
+    rec: (t) => {
+      const name = typeAt(ts, structure(ts, t)).name
+      const had = f.closures[name]
+      if had == null {
+        f.closures[name] = t
+      } else {
+        // Whoever makes the record and whoever reads it have to agree.
+        noteFlow(f, t, had, true, false)
+        noteFlow(f, had, t, true, false)
+      }
+    },
+  }
+  for n in c.stmts { flowsIn(ts, c, n, outs, q) }
+}
+
+// A text by itself, stored as a `at`, that becomes the program's object among those of `to`.
+export type Lookup = { at: i32, to: i32 }
+
+export function lookupKey(ts: Types, x: Lookup): string {
+  return "text " + typeKey(ts, x.at) + " in " + typeKey(ts, x.to)
+}
+
+// Whether the program is loose, and else the texts that it looks up. `through` are the calls that go to a function by
+// its number, with the functions that each may go to.
+export function settleFlows(
+  ts: Types,
+  f: Flows,
+  through: { call: Callee, to: string[] }[],
+): Map<string, Lookup> | null {
+  if f.unsaid { return null }
+  const calls = f.called.values().concat(f.others)
+  const numbered: Set<string> = Set()
+  for x in through {
+    numbered.add(x.call.key)
+    for key in x.to {
+      calls.push(
+        {
+          key,
+          host: false,
+          back: false,
+          params: x.call.params,
+          result: x.call.result,
+        },
+      )
+    }
+  }
+  // Without a fixed type nothing is compared by reference.
+  const isFixed = (t: i32) => t >= 0 && hasTexts(ts, t, true)
+  if !f.flows.some((x) => isFixed(x.from) || isFixed(x.to))
+    && !calls.some((x) => x.params.some(isFixed) || isFixed(x.result)) {
+    return Map()
+  }
+  const h: Hidden = { fields: Map(), grew: false }
+  // Each round knows the fields that the rounds before it found hidden.
+  while true {
+    h.grew = false
+    const out = lookupsAmong(ts, f, calls, numbered, h)
+    if out == null || !h.grew { return out }
+  }
+}
+
+// The texts that the steps of `f` and `calls` look up, or null where one has no answer. A call that nothing is known of is one.
+function lookupsAmong(
+  ts: Types,
+  f: Flows,
+  calls: Callee[],
+  // The calls that go to a function by its number.
+  numbered: Set<string>,
+  h: Hidden,
+): Map<string, Lookup> | null {
+  const out: Map<string, Lookup> = Map()
+  for x in f.flows {
+    const fit = fitOf(ts, h, x.from, x.to, x.part)
+    if fit == "apart" { return null }
+    if fit == "itself" {
+      const l = { at: if x.before { x.from } else { x.to }, to: x.to }
+      out[lookupKey(ts, l)] = l
+    }
+  }
+  for x in calls {
+    const s = f.sigs[x.key]
+    if s == null {
+      if numbered.has(x.key) { continue }
+      return null
+    }
+    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true) == "fits"
+    if !goes(s.result, x.result) { return null }
+    for t, k in x.params {
+      if k < s.params.length && !goes(t, s.params[k]) { return null }
+    }
+  }
+  return out
+}
+
+// What statement `n` of `c` looks up: operand `o`, or null for what it gives.
+export type LookedUp = { node: i32, o: OVar | null, by: Lookup }
+
+export function lookupsIn(ts: Types, c: Code): LookedUp[] {
+  const out: LookedUp[] = []
+  if !c.looksUp { return out }
+  const outs = outsOf(c)
+  for n, node in c.stmts {
+    const q: Reader = {
+      take: (from, to, o, part) => {
+        if part || !isLookedUp(ts, from, to) { return }
+        if o is OVar { out.push({ node, o, by: { at: from, to } }) }
+        else if o == null { out.push({ node, o: null, by: { at: to, to } }) }
+      },
+      unsaid: () => {},
+      rec: (_t) => {},
+      once: (_step, _from, _to, f) => { f() },
+    }
+    flowsIn(ts, c, n, outs, q)
+  }
+  return out
+}
+
+// Whether the host may put a text into a container of the program, or hand one to a function in it: raw JavaScript
+// can pass any container on that it got.
+export function isOpenToHost(
+  ts: Types,
+  exports: Instance[],
+  hosts: Host[],
+): boolean {
+  const takes: i32[] = []
+  const gives: i32[] = []
+  for i in exports {
+    for t in i.params { takes.push(t) }
+    gives.push(i.result)
+  }
+  for h in hosts {
+    for t in h.params { gives.push(t) }
+    takes.push(h.result)
+  }
+  return takes.some((t) => t >= 0 && (hasFunction(ts, t) || holdsText(ts, t)))
+    || gives.some((t) => t >= 0 && hasFunction(ts, t))
+}

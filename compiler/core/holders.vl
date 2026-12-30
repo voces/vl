@@ -1,0 +1,249 @@
+// Which objects each variable may hold while a module starts, and which may be in each object, so that a change of one
+// object is told from a change of another (S3.6). Worked out from the effects of all that the start runs (effects.vl)
+// without regard to their order: more is held here than at any one time, never less.
+
+import { i32ToStr } from "../ast"
+import {
+  ASKED,
+  ELSEWHERE,
+  Effect,
+  Effects,
+  INSIDE,
+  NEW,
+  PARAM,
+  Place,
+  Places,
+  addAll,
+  formOf,
+  holds,
+  kindOf,
+  place,
+} from "./effects"
+import { shapeOf } from "./shapes"
+import { Types } from "./table"
+
+// An object here is a place without `INSIDE`: `NEW` with the number of the effect that makes it, and `ELSEWHERE`
+// for all that no effect makes. What a late variable gives is marked by its own `ASKED` beside its objects: a change
+// at a place counts for the variable if the mark is there.
+export type Holders = {
+  fx: Effects,
+  // By variable and by object, as places.
+  vars: Map<i32, Places>,
+  parts: Map<i32, Places>,
+  // The object that one counts as, where it isn't itself. All that something is put into together count as one, except
+  // marks, so that functions that fill the same few lists don't take the cube of their number.
+  same: Map<i32, Place>,
+  // What is found at each place, asked before.
+  known: Map<i32, Places>,
+}
+
+// The holders for a start that does all of `does`, whose variables `late` have no value where it begins. `isOwn`
+// says whether nothing but these effects gives a variable a value.
+export function holdersOf(
+  fx: Effects,
+  does: Effect[],
+  late: string[],
+  isOwn: (key: string) => boolean,
+): Holders {
+  const h: Holders = {
+    fx,
+    vars: Map(),
+    parts: Map(),
+    same: Map(),
+    known: Map(),
+  }
+  into(h, h.parts, ELSEWHERE, only(ELSEWHERE))
+  const given: Map<i32, boolean> = Map()
+  for e in does {
+    for _p, to in e.goes {
+      for s, _t in to {
+        if s % 2 == 0 { given[s ~/ 2] = true }
+      }
+    }
+  }
+  for key, n in fx.names {
+    const v = place(ASKED, n)
+    if !given.has(v) || !isOwn(key) { into(h, h.vars, v, only(ELSEWHERE)) }
+    if late.includes(key) {
+      into(h, h.vars, v, only(v))
+      into(h, h.parts, v, only(v))
+    }
+  }
+  let more = true
+  while more {
+    more = false
+    h.known = Map()
+    for e, by in does {
+      for p, to in e.goes {
+        const what = at(h, p, by)
+        if what.length == 0 { continue }
+        for s in to.keys() {
+          if s % 2 == 0 {
+            if into(h, h.vars, s ~/ 2, what) { more = true }
+            continue
+          }
+          const os = at(h, s ~/ 2, by)
+          if join(h, os) { more = true }
+          for o, _t in os {
+            if into(h, h.parts, itself(h, o), what) { more = true }
+          }
+        }
+      }
+      if into(h, h.parts, itself(h, place(NEW, by)), found(h, e.within, by)) {
+        more = true
+      }
+    }
+  }
+  h.known = Map()
+  return h
+}
+
+function only(p: Place): Places {
+  const out: Places = Map()
+  out[p] = true
+  return out
+}
+
+// The object that `o` counts as.
+function itself(h: Holders, o: Place): Place {
+  let last = o
+  while true {
+    const next = h.same[last] ?? last
+    if next == last { return last }
+    last = next
+  }
+}
+
+// Makes one object of `os`, whose parts are those of each. Gives whether it had to.
+function join(h: Holders, os: Places): boolean {
+  let one = -1
+  let any = false
+  for p, _t in os {
+    const o = itself(h, p)
+    if kindOf(o) == ASKED || o == one { continue }
+    if one < 0 {
+      one = o
+      continue
+    }
+    h.same[o] = one
+    any = true
+    const had = h.parts[o]
+    if had != null { into(h, h.parts, one, had) }
+    h.parts.delete(o)
+  }
+  return any
+}
+
+function into(
+  h: Holders,
+  all: Map<i32, Places>,
+  to: Place,
+  what: Places,
+): boolean {
+  if what.length == 0 { return false }
+  let had = all[to]
+  if had == null {
+    had = Map()
+    all[to] = had
+  }
+  const before = had.length
+  for p, _t in what { had[itself(h, p)] = true }
+  return had.length > before
+}
+
+// The objects at the places `ps` of effect `by`.
+function found(h: Holders, ps: Places, by: i32): Places {
+  const out: Places = Map()
+  for p, _t in ps { addAll(out, at(h, p, by)) }
+  return out
+}
+
+function at(h: Holders, p: Place, by: i32): Places {
+  // What a parameter holds is told where the function is called.
+  if kindOf(p) == PARAM { return Map() }
+  if kindOf(p) == NEW { return only(itself(h, place(NEW, by))) }
+  const had = h.known[p]
+  if had != null { return had }
+  const out: Places = Map()
+  if (p & -2) == ELSEWHERE {
+    reach(h, only(itself(h, ELSEWHERE)), out)
+  } else {
+    const own = h.vars[p & -2] ?? Map()
+    if (p & INSIDE) == 0 {
+      for o, _t in own { out[itself(h, o)] = true }
+    } else {
+      for o, _t in own { reach(h, h.parts[itself(h, o)] ?? Map(), out) }
+    }
+  }
+  h.known[p] = out
+  return out
+}
+
+// Adds `from` and all that is in them to `out`.
+function reach(h: Holders, from: Places, out: Places) {
+  const todo = from.keys()
+  while todo.length > 0 {
+    const o = itself(h, todo.pop() ?? ELSEWHERE)
+    if out.has(o) { continue }
+    out[o] = true
+    for q, _t in h.parts[o] ?? Map() { todo.push(q) }
+  }
+}
+
+// Which of the variables `late` have an object that `e` may change.
+export function changedBy(h: Holders, e: Effect, late: string[]): string[] {
+  if e.any { return late }
+  return late.filter((key) => {
+    const n = h.fx.asked[key] ?? -1
+    if n < 0 { return false }
+    const of = h.fx.types[n] ?? -1
+    return e.changes
+      .keys()
+      .some(
+        (p) => at(h, p, 0).has(place(ASKED, n))
+          && (e.kinds[p] ?? Map()).keys().some((t) => canBe(h.fx.ts, t, of, Map())),
+      )
+  })
+}
+
+// Whether an object of type `t` may be the one that a variable of type `of` holds, or one in it. -1 is any type. `seen`
+// has the types asked on the way.
+function canBe(ts: Types, t: i32, of: i32, seen: Map<i32, boolean>): boolean {
+  if t < 0 || of < 0 || canMeet(ts, t, of, Map()) { return true }
+  const s = shapeOf(ts, of)
+  if seen.has(s) { return false }
+  seen[s] = true
+  const n = formOf(ts, of)
+  return HOLDERS.includes(n.form)
+    && n.kids.some((k) => holds(ts, k) && canBe(ts, t, k, seen))
+}
+
+const HOLDERS = ["list", "map", "set", "record"]
+
+// Whether one value can be seen at the types `t` and `u`. Two records may each show some fields of a larger one, so
+// only a field that both have tells them apart. `asked` has the pairs asked on the way: one that comes again adds nothing.
+function canMeet(
+  ts: Types,
+  t: i32,
+  u: i32,
+  asked: Map<string, boolean>,
+): boolean {
+  const pair = i32ToStr(shapeOf(ts, t)) + " " + i32ToStr(shapeOf(ts, u))
+  if shapeOf(ts, t) == shapeOf(ts, u) || asked.has(pair) { return true }
+  asked[pair] = true
+  const a = formOf(ts, t)
+  const b = formOf(ts, u)
+  const one = HOLDERS.includes(a.form)
+  const other = HOLDERS.includes(b.form)
+  if !one || !other {
+    return !((one || !holds(ts, t)) && (other || !holds(ts, u)))
+  }
+  if a.form != b.form { return false }
+  for k, i in a.kids {
+    const at = if a.form == "record" { b.names.indexOf(a.names[i]) } else { i }
+    if at >= 0 && at < b.kids.length && !canMeet(ts, k, b.kids[at], asked) {
+      return false
+    }
+  }
+  return true
+}
