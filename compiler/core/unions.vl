@@ -123,6 +123,7 @@ import {
   goesOn,
   heldAs,
   isAll,
+  isFunction,
   isGone,
   isNum,
   isTemp,
@@ -144,11 +145,7 @@ import {
 
 export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
   if t <= NEVER {
-    unbuilt(
-      w,
-      w.b.node,
-      "a value in a union that only function types tell apart",
-    )
+    unbuilt(w, w.b.node, FUNCTIONS_ALONE)
     return nothing(w, ty).op
   }
   return let_(
@@ -237,18 +234,14 @@ function layoutOf(ts: Types, at: i32, to: i32): i32 {
 // them by itself (T3.1); all of them where no one type has every pick. `met` are the types around `own`.
 function closest(ts: Types, own: i32, ks: i32[], met: i32[]): i32[] {
   if ks.length < 2 || met.includes(own) || !holdsFunc(ts, own) { return ks }
-  const isFunction = (t: i32) => {
-    const form = kindOf(ts, t).form
-    return form == "func" || form == "known"
-  }
-  const fs = membersOf(ts, own).filter(isFunction)
+  const fs = membersOf(ts, own).filter((m) => isFunction(ts, m))
   if fs.length > 0 {
     let near = ks
     for f in fs {
       const goes: i32[] = []
       for k in near {
         for x in membersOf(ts, k) {
-          if isFunction(x)
+          if isFunction(ts, x)
             && !goes.some((g) => same(ts, g, x))
             && stands(ts, f, x, "value") != NO {
             goes.push(x)
@@ -443,9 +436,19 @@ export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const apart = partedBy(ts, from, to)
   if apart != NEVER {
     const x = lasting(w, o)
-    const both = split(ts, from, apart)
-    const cond = if isKnown(ts, apart) && !boxed { isThat(w, x, from, apart) } else { step(w, BOOL, BOX_LOOK, x, apart) }
     const part = (t: i32) => restored(w, narrowedTo(w, x, from, t), t, to)
+    if isFunction(ts, ownOf(ts, apart)) {
+      const all = membersOf(ts, from)
+      const place = placesIn(ts, from, apart)
+      const alike = if boxed { all.filter((m) => placesIn(ts, from, m) == place) } else { all }
+      const functions = () => byFunction(w, x, from, alike, to)
+      if alike.length == all.length { return functions() }
+      const rest = unionOf(ts, all.filter((m) => !alike.includes(m)))
+      const cond = step(w, BOOL, BOX_IS, x, place[0])
+      return choice(w, to, cond, functions, () => part(rest))
+    }
+    const both = split(ts, from, apart)
+    const cond = step(w, BOOL, BOX_LOOK, x, apart)
     return choice(w, to, cond, () => part(both.yes), () => part(both.no))
   }
   const ways = waysTo(ts, from, to)
@@ -468,15 +471,34 @@ export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   )
 }
 
-// Whether `o`, a function of type `from` or null, is `known`, by its number.
-function isThat(w: Walk, o: Opnd, from: i32, known: i32): Opnd {
-  const eq = () => isNumbered(
-    w.b,
-    narrowedTo(w, o, from, split(w.ts, from, NULL).no),
-    typeKey(w.ts, known),
+const FUNCTIONS_ALONE = "a value in a union that only function types tell apart"
+
+// `o`, of type `from` and one of its members `ms`, functions stored alike or null, as a place of type `to` holds it. Only
+// its number tells a function, and says nothing of the type that one came as. So each goes there as what `from` says.
+function byFunction(w: Walk, o: Opnd, from: i32, ms: i32[], to: i32): Opnd {
+  const ts = w.ts
+  const place = (m: i32) => layoutOf(ts, arrive(ts, m, to).at, to)
+  const as_ = (m: i32) => restored(w, narrowedTo(w, o, from, m), m, to)
+  if ms.every((m) => place(m) == place(ms[0])) { return as_(ms[0]) }
+  const known = (m: i32) => isKnown(ts, ownOf(ts, m))
+  const mayBe = (f: i32, m: i32) => if known(m) { same(ts, ownOf(ts, m), ownOf(ts, f)) } else { stands(ts, ownOf(ts, f), m, "value") != NO }
+  const one = ms.find((m) => m == NULL)
+    ?? ms.find(
+    (f) => known(f) && ms.filter((m) => mayBe(f, m)).length == 1,
   )
-  if !mayBeNull(w.ts, from) { return eq() }
-  return choice(w, BOOL, isNull(w, o, from), () => imm(BOOL, 0), eq)
+  if one == null {
+    unbuilt(w, w.b.node, FUNCTIONS_ALONE)
+    return nothing(w, to).op
+  }
+  const cond = if one == NULL { isNull(w, o, from) } else { isNumbered(w.b, narrowedTo(w, o, from, one), typeKey(ts, ownOf(ts, one))) }
+  const rest = ms.filter((m) => m != one)
+  return choice(
+    w,
+    to,
+    cond,
+    () => as_(one),
+    () => byFunction(w, o, from, rest, to),
+  )
 }
 
 // Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
