@@ -4,7 +4,8 @@
 
 **Status:** partial. The gaps are below.
 
-**Invariant.** A calculation over written numbers gives the same number however many choices it has, or it is refused.
+**Invariant.** A calculation over written numbers gives the same number however many choices it has and whichever of their branches
+leave, or it is refused.
 
 ## How it works
 
@@ -13,11 +14,11 @@ tree. `opTree` works out each combination of its choices: that is a short calcul
 computes it (`computedTree`), or it is refused where the place may not hold it: that is a long one.
 
 **A branch that leaves.** A branch that every path leaves gives no number and has no say. Where the other one of the two is
-a constant, the choice is that constant, marked as `Tree.chosen`. A calculation takes it as the constant alone, so its
-place decides the type. What asks whether a name for it is a constant too (`isFixed`) finds a choice, as with two ways: a
-`const` that holds it has a type of its own. Every choice that is made when the program runs asks this first
-(`exprs.vl:byNumbers`), and so does a loop that one `break` leaves with a value. Where the types decide the test, the one
-arm is the value.
+a constant, the choice is that constant, marked as `Tree.chosen`. Every choice that is made when the program runs asks
+this first (`exprs.vl:byNumbers`); where the types decide the test, the one arm is the value. A calculation takes it as
+the constant alone, so its place decides the type, and a division by one that is 0 is refused. What holds it, casts it
+with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixed`), so a `const` of it has a type of its
+own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
@@ -56,6 +57,8 @@ forms of the same calculations side by side.
 
 ## Gaps
 
+- A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
+  holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
