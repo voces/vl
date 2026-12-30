@@ -123,8 +123,8 @@ a union as the member whose fields and literals are the only ones to take it, or
 fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
 takes it (`made.vl:madeAt`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
-(`unions.vl:readFor`) before anything meets it, so it goes there as the same decimal one does; `readAt` makes one
-of more than 32 bits a typed `i64`. The left side of `??` has no place; a list in a spread has its place's type. A constant
+(`unions.vl:readFor`) before anything meets it, so it goes there as the same decimal one does; `readAt` gives
+one of more than 32 bits the type of the member that it goes to alone. The left side of `??` has no place; a list in a spread has its place's type. A constant
 goes to a union with several nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a

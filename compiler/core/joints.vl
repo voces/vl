@@ -32,7 +32,14 @@ import {
   VOID,
   typeAt,
 } from "./table"
-import { literalOf, noMember, numberTypes, readFor } from "./unions"
+import {
+  landsAs,
+  literalInto,
+  literalOf,
+  noMember,
+  numberTypes,
+  readFor,
+} from "./unions"
 import {
   Value,
   Walk,
@@ -369,16 +376,24 @@ function readAt(w: Walk, v: Value, to: i32, node: i32): Value {
   if to < 0 || t == null || !t.bits || membersOf(w.ts, to).length < 2 {
     return v
   }
-  const all = numberTypes(w.ts, to)
-  if all.includes(I64) {
-    if all.length == 1 { return likewise(v, longTree(t)) }
-    // More than 32 bits are an `i64` for all that they meet.
-    if isWideLeaf(t) { return plain(I64, numberAt(w, v, I64, node)) }
-  }
   const read = readFor(w.ts, v, to)
-  if read == null || read.tree == null { return v }
-  const x = likewise(v, read.tree)
-  return if noMember(w, v, x, to, node) { noValue() } else { x }
+  const x = likewise(v, if read == null { t } else { read.tree ?? t })
+  if x.tree != null
+    && isWideLeaf(x.tree)
+    && numberTypes(w.ts, to).includes(I64) {
+    // More than 32 bits are an `i64` for all that they meet.
+    const at = landsAs(w.ts, x, to)
+    const o = literalInto(w, x, at, node)
+    return if o == null { v } else { plain(at, o) }
+  }
+  return if read == null { v } else if noMember(w, v, x, to, node) { noValue() } else { x }
+}
+
+// The parts `vs` of a list whose place asks for no type, each radix constant as `asSpelled` reads it.
+export function allSpelled(ts: Types, vs: Value[]): void {
+  const typed: i32[] = []
+  for v in vs { addNumbers(ts, v, typed) }
+  for v, k in vs { vs[k] = asSpelled(v, typed) }
 }
 
 // `v`, whose place asks for no type, beside typed numbers of types `others`: beside several types, or an `f32`, a
@@ -392,6 +407,16 @@ export function asSpelled(v: Value, others: i32[]): Value {
     return v
   }
   return likewise(v, spelledTree(t, others.includes(I64)))
+}
+
+// Constant `v` on its way to `to`, what the arms of a choice are together: a type of literals alone has an `i64` as its bits.
+export function asMet(ts: Types, v: Value, to: i32): Value {
+  const t = v.tree
+  return if t != null
+    && t.bits
+    && v.ty == I64
+    && !isGone(to)
+    && numberTypes(ts, to).length == 0 { likewise(v, longTree(t)) } else { v }
 }
 
 // Constant `t` in place of `v`.
