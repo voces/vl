@@ -3,13 +3,21 @@
 import { isCalled, isOthersEnd, saysNothing } from "./stands"
 import { EARLY, holdsLate } from "./common_records"
 import { commonFrom } from "./common_vars"
-import { awaitsType, given, isOpen, underOneName } from "./opens"
+import { awaitsType, given, hasNoValue, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
 import { every, find, findIndex, mapIndexed } from "std:array"
 import { arrive, deliver } from "./deliver"
 import { startsWith } from "std:str"
-import { elementOf, isIntegerOp, join, settle, split, works } from "./joins"
+import {
+  elementOf,
+  isIntegerOp,
+  join,
+  settle,
+  split,
+  withLeft,
+  works,
+} from "./joins"
 import { Made, becomes, isGiven, metMade, namedMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { eachValue, isIdleTest, testArms } from "./idle"
@@ -195,11 +203,14 @@ import {
   sortOf,
 } from "./table"
 import {
+  allMembers,
   blind,
   hasPart,
   isBox,
   isNew,
+  isNullAlone,
   isSeveral,
+  leftOut,
   literalBase,
   membersOf,
   rewrite,
@@ -316,6 +327,7 @@ import {
   readElement,
   repeatable,
   rightSide,
+  unread,
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
@@ -372,11 +384,13 @@ import {
   PartKnown,
   backAt,
   factsIn,
+  fallsOut,
   forked,
+  knowBeside,
   knowBoth,
-  knowOnly,
   knowPast,
   knownSince,
+  leaves,
 } from "./paths"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
 import { funcOf, heldAt, listOf, openedType, slotType, varies } from "./types"
@@ -782,10 +796,16 @@ function firstStore(
 // Whether a store of `v` makes `b`, a `let` with neither a type nor a value, one that may be null too, from the
 // next round on.
 function addsNull(w: Walk, b: Binding, v: Value): boolean {
-  if !b.bare || isGone(v.ty) || v.ty == VOID { return false }
+  // One of a record that no value can be yet takes null, and a value says what that record is.
+  if !b.bare || isGone(v.ty) || v.ty == VOID || leftOut(w.ts, b.ty).length > 0 {
+    return false
+  }
   const isNull = shapeOf(w.ts, b.ty) == NULL
   const getsNull = shapeOf(w.ts, v.ty) == NULL
-  if isNull && getsNull || !isNull && mayBeNull(w.ts, b.ty) { return false }
+  if isNull && getsNull && !addsLeft(w.ts, b.ty, v.ty)
+    || !isNull && mayBeNull(w.ts, b.ty) {
+    return false
+  }
   if !isNull && !getsNull && !mayBeNull(w.ts, v.ty) { return false }
   const h = keeperOf(w, b, b.node)
   if !canChange(w, h) { return false }
@@ -801,6 +821,10 @@ function addsNull(w: Walk, b: Binding, v: Value): boolean {
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   if !b.written { asOwn(w, v, node) }
+  // A null out of a variable has the parts of the record that the variable may hold later.
+  if v.named >= 0 && isOpen(w.opens, b.ty) {
+    meets(w, v.named, b.ty, "place", node)
+  }
   if addsNull(w, b, v) { return plain(b.ty, ovOf(-1)) }
   let o: Opnd = ovOf(-1)
   const h = keeperOf(w, b, b.width)
@@ -953,13 +977,21 @@ function wholeType(w: Walk, b: Binding, v: Value): i32 {
   return if same(w.ts, all, b.ty) || takes && !varies(w.ts, d) || v.ty == NEVER { NEVER } else { all }
 }
 
+// Whether `from`, null so far, has a record of no value yet that `to` doesn't have.
+function addsLeft(ts: Types, to: i32, from: i32): boolean {
+  const had = leftOut(ts, to)
+  return leftOut(ts, from).some((m) => !had.some((h) => same(ts, h, m)))
+}
+
 // Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
 // no type written, the `let` is that value's type or null from the next round on. This round still
 // refuses the value, so a round that is not walked again leaves no store out. Gives that type where `v` is that first
 // one, else `NEVER`.
 function fills(w: Walk, b: Binding, v: Value): i32 {
-  if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return NEVER }
-  if isGone(v.ty) || v.ty == VOID || shapeOf(w.ts, v.ty) == NULL {
+  if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return NEVER }
+  if isGone(v.ty)
+    || v.ty == VOID
+    || shapeOf(w.ts, v.ty) == NULL && !addsLeft(w.ts, b.ty, v.ty) {
     return NEVER
   }
   const h = keeperOf(w, b, b.node)
@@ -1571,7 +1603,7 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
   forget(w, mark)
   const rest = closeBody(w.b, outer)
   w.unset = before
-  w.b.at = []
+  openBody(w.b)
   assign(w.b, out, imm(BOOL, if and { 0 } else { 1 }))
   const known = closeBody(w.b, outer)
   stmt(
@@ -1603,12 +1635,16 @@ function asserted(w: Walk, at: i32, node: i32): Value {
     stmt(w.b, sIf(has, [], closeBody(w.b, outer), -1, false))
     return m.take()
   }
-  if shapeOf(w.ts, v.ty) == NULL {
+  if isNullAlone(w.ts, v.ty) {
     fault(w, at, { q: "always null" })
     return noValue()
   }
   if !isGone(v.ty) {
     findsNull(w, node, isSome(w, v), "dead-non-null-assertion", v.ty, at, "!")
+  }
+  if shapeOf(w.ts, v.ty) == NULL {
+    const left = split(w.ts, v.ty, NULL).no
+    return if hasNoValue(w.opens, left, v.ty) { unread(w) } else { plain(left, v.op) }
   }
   if !mayBeNull(w.ts, v.ty) { return v }
   // The stop is written out, so that a build with `-O` stops the same way.
@@ -2443,11 +2479,6 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
   return arm
 }
 
-function leaves(node: i32): boolean {
-  const n = nodeAt(node)
-  return n is RetStmt || n is BreakStmt || n is ContinueStmt
-}
-
 function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if typeTestAt(n.ifCond) >= 0 {
     if isIdleTest(w, n) {
@@ -2492,9 +2523,25 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   // Past an arm that never ends or is never taken, what the other one knows still holds.
   const thenEnds = a.live && !rulesOut(yes)
   const elseEnds = b.live && !rulesOut(no)
-  if thenEnds && elseEnds { knowBoth(w, fork, thenKnown, elseKnown) }
-  else if thenEnds { knowOnly(w, fork, thenKnown) }
-  else if elseEnds { knowOnly(w, fork, elseKnown) }
+  if thenEnds && elseEnds {
+    knowBoth(w, fork, thenKnown, elseKnown)
+  } else if thenEnds {
+    knowBeside(
+      w,
+      fork,
+      thenKnown,
+      elseKnown,
+      () => rulesOut(no) && fallsOut(n.ifElse),
+    )
+  } else if elseEnds {
+    knowBeside(
+      w,
+      fork,
+      elseKnown,
+      thenKnown,
+      () => rulesOut(yes) && fallsOut(n.ifThen),
+    )
+  }
   if rulesOut(yes) != rulesOut(no) {
     return theArm(w, if rulesOut(yes) { b } else { a }, outer)
   }
@@ -2592,7 +2639,11 @@ function firstOf(
     // Null alone is never the answer.
     const o = operand(w, l, at)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
-    return firstOf(w, ways.slice(0, ways.length - 1), node, want, false)
+    const v = firstOf(w, ways.slice(0, ways.length - 1), node, want, false)
+    if !isGone(v.ty) && shapeOf(w.ts, v.ty) == NULL {
+      v.ty = withLeft(w.ts, v.ty, [l.ty])
+    }
+    return v
   }
   if m == null && !mayBeNull(w.ts, l.ty) { return l }
   const held = if m == null { lasting(w, operand(w, l, at)) } else { l.op }
@@ -3316,6 +3367,26 @@ export function armType(w: Walk, a: Value, b: Value, node: i32): i32 {
 
 // `armType`, where the caller asks `twinsMeet` of what it makes of the type.
 function metType(w: Walk, a: Value, b: Value): i32 {
+  const t = metNow(w, a, b)
+  if isGone(t) || isGone(a.ty) || isGone(b.ty) { return t }
+  return withLeft(w.ts, withoutAlike(w.ts, t, a.ty, b.ty), [a.ty, b.ty])
+}
+
+// `t`, the type of an `a` or a `b`, without each record of `b` that no value can be yet and that is like one of `a`. Two
+// calls leave them open, and what is one place's is said once.
+function withoutAlike(ts: Types, t: i32, a: i32, b: i32): i32 {
+  if leftOut(ts, t).length < 2 { return t }
+  const own = allMembers(ts, a)
+  const twice = leftOut(ts, t).filter(
+    (m) => !own.includes(m)
+      && allMembers(ts, b).includes(m)
+      && own.some((x) => same(ts, x, m)),
+  )
+  return if twice.length == 0 { t } else { unionOf(ts, allMembers(ts, t).filter((m) => !twice.includes(m))) }
+}
+
+// The same but for the records that no value can be yet.
+function metNow(w: Walk, a: Value, b: Value): i32 {
   if isGone(a.ty) || isGone(b.ty) { return goneBy([a.ty, b.ty]).ty }
   // A list written out here says no more of an open one than its numbers would.
   w.opens.isChoice = true
