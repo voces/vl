@@ -60,7 +60,7 @@ more fields than its member has may be laid out as another member is, and `Layou
 out so. A test that no value of the declared type passes is false, with a warning ([findings](findings.md)). It is refused
 where that rests on how a wider place stores a number, a record or a map, and where the tested record has a field that no
 member declares. Where no type is written for a variable, a test for a record goes by the type that its values give it
-(`tests.vl:givenAt`), whatever tests show (`Binding.whole`). Where the type comes from a caller, also one of a function
+(`tests.vl:givenAt`, for a part by its variable's, `wholeIn`), whatever tests show (`Binding.whole`). Where the type comes from a caller, also one of a function
 around, the arm is skipped. A list that nothing gave an element type yet passes each test for a list. In a loose program
 ([core](README.md)) one of some fixed texts is told by its length if no other has it, else by its hash, which a string keeps
 (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them, where one statement sets it, or
@@ -218,7 +218,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
-  leaves of one is also of its member's type, and is compared with that.
+  leaves of one is also of its member's type, and is compared with that. Where tests alone keep two sides apart, and the types of their places share a value, the answer is a constant with a warning (`exprs.vl:areShownApart`). It is asked after a value written out was made for the other side. A number beside a union takes its member only later, so numbers of two types never count as apart there.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
@@ -312,7 +312,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   several results. In a choice or a loop it does.
 - A list or a record that is written out is not compared with a `new (i32[] | null)` or the like.
 - Past tests that leave each side one type, `newtypes.vl:atBase` refuses by what is left, also where the places share a
-  type: `x == y` where a test left the `N` of `x: N | string`, and `y` is a `string`.
+  type: `x == y` where a test left the `N` of `x: N | string`, and `y` is a `string`. So is a literal that only a member ruled out by a test takes, as `x == 3` for `x: i64 | string` past `x is i64`.
 - A text or boolean that is computed or held by a `let`, as `"a" + ""` or a choice of two texts, is not compared with a
   nominal type over several, and `includes` takes no record written out for a list of one.
 - A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as `[{ id: 3 }]`

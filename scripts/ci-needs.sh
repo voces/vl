@@ -9,7 +9,7 @@
 # list prints `true`. It fails closed: an empty or unreadable change list reaches every job, and so does
 # any change to std, the host, the seed's scripts or ci.yml; only a path outside a job's list (a doc, a
 # tool no job runs) skips it. ci.yml runs the job's steps only on `true`, and the job stays green
-# either way, so CI's inherit and tree verdicts still see it.
+# either way, so CI's inherit verdict still sees it.
 #
 # The files of `$new` are built into the tooling compiler alone (compiler/entry_tooling.vl), so they leave the
 # seed byte for byte as it is, and reach only the jobs that build that compiler.

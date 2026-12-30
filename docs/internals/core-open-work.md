@@ -8,7 +8,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | What | Example | What to write |
 |---|---|---|
 | a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where a choice gives it to a generic call or to one of several types of map | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `l.fill(if c { x } else { 1 })` for `l: i64[]`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
-| an `is` test of a choice between two functions without written types is true for the type of the one chosen ([T8.3](../spec/functions.md#t8-3)), and refused where the choice is read from a field: `known/D21176` | `const v = if c { str } else { bo }` for `function str(_a) { return "s" }`, `function bo(_a) { return true }`: `v is (a: i32) => string` | a `const` of its own for each function |
+| an `is` test of a choice between two functions without written types is true for the type of the one chosen ([T8.3](../spec/functions.md#t8-3)): `known/D21176` | `const v = if c { str } else { bo }` for `function str(_a) { return "s" }`, `function bo(_a) { return true }`: `v is (a: i32) => string` | a `const` of its own for each function |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
@@ -185,16 +185,12 @@ With another message:
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
   function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
-- A `const` out of a record that a function's result went into, asked twice (E3.1a): `if v == "b" { if v == "a" { … } }` for
-  `const w = { f: mk() }`, `const v = w.f` and `function mk(): "a" | "b"` is "cannot compare". With `const v = mk()` it works.
 - A list out of a list literal that a `readonly` list of unions views, in a program where a function reads one of the two:
   `x[0].push(9)` for `const x = [[1, 2]]`, `const v: readonly (readonly f64[] | string)[] = x` and `() => x.length` is "no
   method '.push'". With `x: i32[][]` it works.
 - A getter in a lambda whose place says its parameter's type: `xs.filter((v) => v.x > 0.5)` for `xs: F32x4[]`. `(v: F32x4)` works.
-- An element of a list, told by a field with a literal (N2.4): `if xs[0].k == "a" { xs[0].w }` for `xs: S[]` and
-  `type S = { k: "a", w: i32 } | { k: "b", s: string }`. `const x = xs[0]` works.
-- The value of a map after a test for null, once a call was made that can't write the map: `m["k"].pop()`, `m["k"].add(2)` on a
-  `Set`, or a function that reads a field of a `F32x4` in it. The next `m["k"].length` "may be `null` again".
+- An entry or an element after a test, past a `pop` of a list of the same kind that isn't its own: `m["k"].length` after
+  `m["k"].pop()` for `m: Map<string, i32[][]>`, or past a call of a function that takes an element out of any list.
 - A write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`.
 - A number: a constant calculation that passes 64 bits on the way (`((3000000000 * (-1)) >>> 47) << 61`), an `f32` that meets
   `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`, T2.3b), a choice with a number past
@@ -246,6 +242,9 @@ With another message:
   written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
 - A function that uses a function's `const b = []`, filled by a `push`, and goes into a record of the module (`a.f = () => b.length`)
   or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`.
+- `==` beside a choice of two records written out, of which the other side holds one or none, as
+  `x == (if s { { a: 3 } } else { { a: "3" } })` for `x: { a: i32 } | string`: the types "do not settle". Give the choice a
+  name with a type first.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - `v as? C` is null and `v as! C` stops the program, not refused, for a record type `C` that no value of `v` can be. `v is C` is
