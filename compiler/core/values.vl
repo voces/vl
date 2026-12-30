@@ -311,6 +311,8 @@ export type Value = {
   ways: Way[] | null,
   // Whether it chooses from constants, beside which other arms give nothing of what nominal types are made of.
   constants: boolean,
+  // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
+  reads: Binding[] | null,
 }
 
 // One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
@@ -1099,6 +1101,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     named: -1,
     ways: null,
     constants: false,
+    reads: null,
   }
 }
 
@@ -1346,6 +1349,7 @@ export function plain(ty: i32, op: Opnd): Value {
     named: -1,
     ways: null,
     constants: false,
+    reads: null,
   }
 }
 
@@ -1383,6 +1387,7 @@ export function constant(t: Tree, called: boolean): Value {
     named: -1,
     ways: null,
     constants: false,
+    reads: null,
   }
 }
 
@@ -1643,6 +1648,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     room: v.room,
     ways: v.ways,
     constants: v.constants,
+    reads: v.reads,
   }
 }
 
@@ -1711,7 +1717,7 @@ export function givenBy(b: Binding): i32 {
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
   const r = v.read
-  widen(w, r, at)
+  goesTo(w, v, at)
   if r != null && r.written && isNum(unnamed(w.ts, r.ty)) {
     const all = shapeMembers(w.ts, to)
     if all.some(isNum) && !all.includes(unnamed(w.ts, r.ty)) {
@@ -2400,7 +2406,7 @@ function deliveredNow(
     }
   }
   const from = v.ty
-  widen(w, v.read, to)
+  goesTo(w, v, to)
   const d = arrive(w.ts, from, to)
   if d.how == "refused" {
     if maySuit(w.ts, from, to) { return v.op }
@@ -2902,11 +2908,18 @@ export function namedAmong(w: Walk, a: Value, b: Value): i32 {
   return if mayBeNull(ts, other.ty) { nullable(ts, name) } else { name }
 }
 
-// Gives `v`, the meeting of `arms` at `node`, the type that it has by its name.
+// Gives `v`, the meeting of `arms` at `node`, the type that it has by its name, and what the arms read.
 export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
   if arms.length == 0 || isGone(v.ty) || v.ty == VOID { return }
   v.constants = arms.some(isOfConstants)
     && arms.every((x) => isOfConstants(x) || !holdsBase(w.ts, x.ty))
+  const reads: Binding[] = []
+  for x in arms {
+    const r = x.read
+    if r != null && r.width >= 0 { reads.push(r) }
+    for b in x.reads ?? [] { reads.push(b) }
+  }
+  if reads.length > 0 { v.reads = reads }
   let all = arms[0]
   for x in arms {
     const next = plain(x.ty, x.op)
@@ -3209,6 +3222,7 @@ export function inVariable(w: Walk, v: Value): Value {
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))
   r.read = v.read
+  r.reads = v.reads
   r.wide = v.wide
   r.words = v.words
   r.typed = v.typed
@@ -3225,6 +3239,12 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   const now = h.raised[node]
   const isNullable = now != null && now != to && mayBeNull(w.ts, now)
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
+}
+
+// Tells each variable whose number `v` may be that it goes to a place of type `at`.
+function goesTo(w: Walk, v: Value, at: i32) {
+  widen(w, v.read, at)
+  for r in v.reads ?? [] { widen(w, r, at) }
 }
 
 // Gives the variable `r` that a use at type `at` reads, if any, another number type of its own kind on the next round,
