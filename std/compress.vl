@@ -15,8 +15,8 @@ import { min, remU } from "std:math"
 
 // Why reading stopped. `"header"`: not this format. `"end"`: the input is cut off. `"data"`: a broken
 // block. `"checksum"`: the content doesn't match its checksum or length. `"trailing"`: bytes after
-// the stream. `"limit"`: content over `limit` bytes. `at` is an offset into the input, near the
-// problem, and `msg` is prose.
+// the stream. `"limit"`: content over `limit` bytes. `at` is an offset into the input: the end of
+// the stream for `"trailing"`, else near the problem. `msg` is prose.
 export type InflateError = {
   at: i32,
   kind: "header" | "end" | "data" | "checksum" | "trailing" | "limit",
@@ -89,9 +89,9 @@ function reverseBits(code: i32, n: i32): i32 {
 
 const FAST = 10
 
-// A set of codes to read. `fast` is indexed by the next `FAST` bits and gives `symbol << 4 | length`,
-// or 0 if the code is longer or there is none. `count` and `symbols` (ordered by code) find any code
-// bit by bit.
+// A set of codes to read. `fast` is indexed by the next bits, 10 or as many as the longest code has
+// if that is fewer, and gives `symbol << 4 | length`, or 0 if the code is longer or there is none.
+// `count` and `symbols` (ordered by code) find any code bit by bit.
 type Codes = { fast: i32[], count: i32[], symbols: i32[] }
 
 // The codes with the lengths `lens[from until to]`, or `null` if no such set exists. As in zlib, a set
@@ -111,7 +111,10 @@ function readCodes(lens: readonly i32[], from: i32, to: i32): Codes | null {
   }
   if left > 0 && used > 0 && !(used == 1 && count[1] == 1) { return null }
   const symbols = filled(used, 0)
-  const fast = filled(1 << FAST, 0)
+  let width = MAX_BITS
+  while width > 0 && count[width] == 0 { width -= 1 }
+  width = min(width, FAST)
+  const fast = filled(1 << width, 0)
   for i in from until to {
     const n = lens[i]
     if n == 0 { continue }
@@ -119,9 +122,9 @@ function readCodes(lens: readonly i32[], from: i32, to: i32): Codes | null {
     start[n] += 1
     const code = next[n]
     next[n] += 1
-    if n > FAST { continue }
+    if n > width { continue }
     let at = reverseBits(code, n)
-    while at < 1 << FAST {
+    while at < fast.length {
       fast[at] = ((i - from) << 4) | n
       at += 1 << n
     }
@@ -179,7 +182,7 @@ function takeBits(r: Reader, n: i32): i32 {
 function takeSymbol(r: Reader, codes: Codes): i32 {
   refill(r)
   const bits = r.hold as% i32
-  const fast = codes.fast[bits & ((1 << FAST) - 1)]
+  const fast = codes.fast[bits & (codes.fast.length - 1)]
   const e = if fast != 0 { fast } else { slowCode(codes, bits) }
   if e == 0 {
     // Too few bits to tell counts as the end of the input.
@@ -268,11 +271,19 @@ function storedBlock(r: Reader, out: u8[], limit: i32): InflateError | null {
 
 type BlockCodes = { literals: Codes, distances: Codes }
 
-function fixedCodes(): BlockCodes | InflateError {
-  // The two symbols past 29 have codes, but stand for nothing.
-  const literals = readCodes(fixedLiterals(), 0, LITERALS)
-  const distances = readCodes(filled(32, 5), 0, 32)
-  return { literals: literals!, distances: distances! }
+let fixed: BlockCodes | null = null
+
+// The codes of a block that brings none, made for the first one: a program that never reads one then
+// holds none of this. The two distances past 29 have codes, but stand for nothing.
+function fixedCodes(): BlockCodes {
+  const made = fixed
+  if made != null { return made }
+  const codes: BlockCodes = {
+    literals: readCodes(fixedLiterals(), 0, LITERALS)!,
+    distances: readCodes(filled(32, 5), 0, 32)!,
+  }
+  fixed = codes
+  return codes
 }
 
 // The codes at the start of a block that brings its own.
@@ -366,11 +377,7 @@ function cutOff(src: u8[]): InflateError {
 }
 
 function badChecksum(at: i32): InflateError {
-  return {
-    at,
-    kind: "checksum",
-    msg: "the content does not match its checksum",
-  }
+  return { at, kind: "checksum", msg: "the bytes do not match their checksum" }
 }
 
 const NO_LIMIT = 2147483647
@@ -480,6 +487,10 @@ function gzipBody(src: u8[], at: i32): i32 | InflateError {
   }
   if (flags & 2) != 0 { p += 2 }
   if p > src.length { return short }
+  if (flags & 2) != 0
+    && u16le(src, p - 2) != (crc32(src.slice(at, p - 2)) & 0xffff) {
+    return badChecksum(p - 2)
+  }
   return p
 }
 
@@ -599,30 +610,25 @@ function writeCodes(lens: readonly i32[]): i32[] {
 
 function putCode(w: Writer, code: i32) { putBits(w, code >> 4, code & 15) }
 
-// The symbol of each length, 3 to 258, and of each distance. A distance over 256 is looked up by its
-// high bits: `DIST_SYMBOL[256 + (d - 1 >> 7)]`.
-const LENGTH_SYMBOL = symbolsOf(LENGTH_BASE, MAX_MATCH + 1)
-const DIST_SYMBOL = distanceSymbols()
+// The symbol of each length up to 258, and of each distance, filled by the first `fillSymbols`. A
+// distance over 256 is looked up by its high bits: `DIST_SYMBOL[256 + (d - 1 >> 7)]`.
+const LENGTH_SYMBOL: i32[] = []
+const DIST_SYMBOL: i32[] = []
 
-function symbolsOf(base: readonly i32[], n: i32): i32[] {
-  const out = []
+function fillSymbols() {
+  if LENGTH_SYMBOL.length > 0 { return }
   let s = 0
-  for v in 0 until n {
-    while s + 1 < base.length && base[s + 1] <= v { s += 1 }
-    out.push(s)
+  for v in 0 to MAX_MATCH {
+    while s + 1 < LENGTH_BASE.length && LENGTH_BASE[s + 1] <= v { s += 1 }
+    LENGTH_SYMBOL.push(s)
   }
-  return out
-}
-
-function distanceSymbols(): i32[] {
-  const near = symbolsOf(DIST_BASE, 257)
-  const out = near.slice(1)
-  let s = 0
-  for i in 0 until 256 {
-    while s + 1 < DISTANCES && DIST_BASE[s + 1] <= i * 128 + 1 { s += 1 }
-    out.push(s)
+  s = 0
+  for i in 0 until 512 {
+    const d = if i < 256 { i + 1 } else { (i - 256) * 128 + 1 }
+    if i == 256 { s = 0 }
+    while s + 1 < DISTANCES && DIST_BASE[s + 1] <= d { s += 1 }
+    DIST_SYMBOL.push(s)
   }
-  return out
 }
 
 function distanceSymbol(d: i32): i32 {
@@ -669,10 +675,10 @@ function putBlock(
   let ownBits = 14 + 3 * nOrder + extra
   for r in runs { ownBits += runLens[r & 31] + runExtra(r & 31) }
   let fixedBits = extra
-  const fixed = fixedLiterals()
+  const fixedLens = fixedLiterals()
   for s in 0 until 286 {
     ownBits += litUses[s] * litLens[s]
-    fixedBits += litUses[s] * fixed[s]
+    fixedBits += litUses[s] * fixedLens[s]
   }
   for s in 0 until DISTANCES {
     ownBits += distUses[s] * distLens[s]
@@ -687,7 +693,7 @@ function putBlock(
   putBits(w, if last { 1 } else { 0 }, 1)
   if fixedBits <= ownBits {
     putBits(w, 1, 2)
-    litLens = fixed
+    litLens = fixedLens
     distLens = filled(DISTANCES, 5)
   } else {
     putBits(w, 2, 2)
@@ -787,6 +793,7 @@ const LAZY = 16
 
 // Append `src` to `out` as one DEFLATE stream.
 function deflateTo(src: u8[], out: u8[]) {
+  fillSymbols()
   const w: Writer = { out, hold: 0, count: 0 }
   const n = src.length
   // The last place with each hash of three bytes, and for each place in the window the one before it
