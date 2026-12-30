@@ -26,6 +26,26 @@ What an assignment showed of a module's `let` stays refused in a function below 
 ([N5.3](../spec/narrowing.md#n5-3)): `let s: string | null = null`, `s = "ab"`, `function n() { return s.length }`. That
 is the rule, and the message names the test to write.
 
+## Where the core differs from the spec on functions
+
+Each has a `Status:` line at its rule in [functions.md](../spec/functions.md), T9.11e at T9.11g. The first four and the last
+four wait for the owner, who may change the rule instead.
+
+| Rule | Example | Rule says | Core does |
+|---|---|---|---|
+| [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
+| [T9.5b](../spec/functions.md#t9-5b), an assignment to a nullable place | `k([5])` for `let s: f64[] \| null = null` and `function k(xs) { s = xs; return xs[0] / 2 }` | doesn't count: refused | 2.5 |
+| [T9.6](../spec/functions.md#t9-6), an argument that says nothing | `const r = l([])`, `r.push("a")` for `function l<A>(v: A[]): A[] { return v }` | `A` is `never`: refused | the expected type decides, or for `[]` a later use. For `function m<A>(v: A \| null): A[] { return [] }` it refuses `m(null).push("a")` |
+| [T9.11e](../spec/functions.md#t9-11e), an operator under `_` | `f(1)` for `function f<T>(x: T): i32 { return match T { i32[] => 0, _ => x + 1 } }` | refused | 2 |
+| [T9.11g](../spec/functions.md#t9-11g), a call at a type with the same parts | `f(Map<string, i32>(), 1)` for a `match` arm `Map<infer K, infer V> => if n == 0 { 3 } else { f(Map<V, K>(), n - 1) }` | refused | 3 |
+| [T9.11g](../spec/functions.md#t9-11g), a `T[]` passed to another shape function | `g(1)` for `d([x])` in the `_` arm of `g<T>(x: T)`, where `d` has an arm `(infer E)[] => 1` | refused | 1 |
+| [T8.3](../spec/functions.md#t8-3), a function with an optional parameter that fits two members | `const f: F = g` for `type F = ((a: i32) => i32) \| ((a: i32, b: i32) => i32)` and `function g(a: i32, _b?: i32): i32 { return a }` | takes the member with two | refused |
+| [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
+| [T9.11f](../spec/functions.md#t9-11f), a written type in a map pattern that names an `infer` of an arm around the `match` | `match T { (infer E)[] => match U { Map<string, E> => "in", _ => "out" }, _ => "o" }` | refused | takes it, and chooses the right arm |
+| [T9.13](../spec/functions.md#t9-13), a type parameter with another bound, passed on | `f(x)` in `g<U: i32 \| f64>(x: U)` for `f<T: i32 \| f64 \| string>(x: T)` | refused | takes it |
+| [T9.15](../spec/functions.md#t9-15), a use of a `let` where a function type is expected | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f: (n: i32) => void) { f(1) }` | `m = a` is refused | prints a. For an `f: (n: i32) => i32` it refuses `t(m)`, not `m = a` |
+| [T11.3](../spec/functions.md#t11-3), `typeof` of a record or list with a generic function inside | `const o = { f: (x) => x }`, `const p: typeof o = o` | refused | takes it. As a parameter's or a result's type: "not built yet: a value of this type" |
+
 ## Valid programs that are not built
 
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
@@ -112,6 +132,8 @@ With another message:
 
 ## Faults
 
+- A list pattern beside `null`, `match T { (infer E)[] | null => "in", _ => "out" }`, stops the compiler with a trap where `T`
+  accepts null (`i32 | null`, `i32[] | null`). For another `T` it is refused, as it should be ([T9.11f](../spec/functions.md#t9-11f)).
 - `__load_f64__(p, D + 8)` with a constant `D` is refused. A constant that is the sum works (`memarg_offset`).
 - Maps of functions put into a map without a written type, `const ms = Map(); ms["a"] = m1; ms["b"] = m0`: "not built yet: a
   function written through its type where others know the functions by name". With the type of `ms` written it works.
