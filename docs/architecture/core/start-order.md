@@ -72,8 +72,11 @@ program whose declaration moves.
 
 ## Gaps
 
-- What an object holds is not told apart by field, nor by time: where a late list is stored in one field of a record, a
-  change of a list of that type in another field keeps the declaration where it is.
+- What a variable or an object holds is not told apart by field, element, time or branch: where a late list is stored in
+  one field of a record, a change of a list of that type in another field keeps the declaration where it is. So does a
+  change of a list that a variable gets once it no longer has the late one.
+- All that one function or one statement of the start makes counts as one object: in
+  `const p = { pos: { x: 0 }, home: spawn }`, a change of `p.pos` counts as one of a late `spawn`.
 - Two records that share no field count as one object that may have both, so a change of one keeps the other's
   declaration where it is if both are in one object.
 - A chain of some 2,000 declarations that each need the next is deeper than the stack.
