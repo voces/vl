@@ -31,7 +31,7 @@ import {
 } from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, given, isOpen, isShown, openIn } from "./opens"
-import { asWritten, holdsHole } from "./fits"
+import { asWritten, holdsHole, isKnown } from "./fits"
 import {
   assignsIn,
   freeIn,
@@ -102,7 +102,7 @@ import {
   orderBy,
   typeAt,
 } from "./table"
-import { nodeAt, nodeChildren } from "./tree"
+import { DISCARD, nodeAt, nodeChildren } from "./tree"
 import { ofLiteral } from "./unions"
 
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
@@ -111,17 +111,28 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const b = localFunction(w, "", decl)
   const d = funcAt(decl)
   const f = b.func
-  const func = if d == null { -1 } else { placeFor(w, d, want) }
-  if d == null || f == null || func < 0 { return calledLocal(w, b, decl) }
+  const count = if d == null { -1 } else { countAt(w, d, decl, want) }
+  if d != null && count < 0 { return null }
+  const func = placeFor(w, count, want)
+  if d == null || f == null { return calledLocal(w, b, decl) }
+  if func < 0 {
+    if count > d.fnParams.length {
+      for _k in 0 until count { f.takes.push(-1) }
+      f.key += "(" + intText(count) + ")"
+    }
+    return calledLocal(w, b, decl)
+  }
   const place = typeAt(w.ts, structure(w.ts, func)).kids
   const written = asWritten(w.ts, func).kids
   const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
   const last = said.length - 1
   if place[last] == VOID { w.idle.add(decl) }
-  f.takes = d.fnParams.mapIndexed((p, k) => {
-    const isBare = isUntyped(p)
-    return if !isBare { -1 } else if isOfParameters(w, written[k]) { written[k] } else { said[k] }
-  })
+  f.takes = place
+    .slice(0, last)
+    .mapIndexed((_t, k) => {
+      const isBare = k >= d.fnParams.length || isUntyped(d.fnParams[k])
+      return if !isBare { -1 } else if isOfParameters(w, written[k]) { written[k] } else { said[k] }
+    })
   if d.fnRet < 0 && place[last] != VOID {
     // What it gives says an open part there, once all that it takes has a type.
     const tells = isOpen(w.opens, written[last])
@@ -133,7 +144,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
     f.gives = if isKept && !tells { place[last] } else if !isKept && isOfParameters(w, written[last]) { written[last] } else { said[last] }
   }
   if f.gives >= 0 { f.key += "=" + typeKey(w.ts, f.gives) }
-  if f.takes.some((t) => t >= 0) {
+  if last > d.fnParams.length || f.takes.some((t) => t >= 0) {
     f.key += "("
       + f.takes
       .map((t) => if t < 0 { "" } else { typeKey(w.ts, t) })
@@ -183,8 +194,7 @@ export function besideHoles<T>(
 function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
   if node < 0 || to < 0 { return }
   const n = nodeAt(bare(node))
-  const isHole = (m: i32) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m)
-  if (inside || !(n is FuncDecl)) && membersOf(w.ts, to).some(isHole) { return }
+  if (inside || !(n is FuncDecl)) && mayBeHole(w, to) { return }
   // The one member of `to` of the form that the literal has.
   const only = (form: string): TypeNode | null => {
     const found = membersOf(w.ts, to)
@@ -228,14 +238,60 @@ function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
   }
 }
 
-// The one function type in `want` with as many parameters as lambda `d`, or -1.
-function placeFor(w: Walk, d: FuncDecl, want: i32): i32 {
-  if want < 0 { return -1 }
-  const found = membersOf(w.ts, want).filter((m) => {
-    const n = typeAt(w.ts, structure(w.ts, m))
-    return n.form == "func" && n.kids.length == d.fnParams.length + 1
-  })
+// Whether a place of type `to` may be a type parameter itself, as in `T | F`.
+function mayBeHole(w: Walk, to: i32): boolean {
+  return membersOf(w.ts, to).some(
+    (m) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m),
+  )
+}
+
+// The function types in `want`.
+function funcsIn(w: Walk, want: i32): i32[] {
+  if want < 0 { return [] }
+  return membersOf(w.ts, want).filter(
+    (m) => typeAt(w.ts, structure(w.ts, m)).form == "func",
+  )
+}
+
+function countOf(w: Walk, func: i32): i32 {
+  return typeAt(w.ts, structure(w.ts, func)).kids.length - 1
+}
+
+// The one function type in `want` with `count` parameters, or -1.
+function placeFor(w: Walk, count: i32, want: i32): i32 {
+  const found = funcsIn(w, want).filter((m) => countOf(w, m) == count)
   return if found.length == 1 { found[0] } else { -1 }
+}
+
+// How many parameters lambda `d`, at `decl`, has at a place of type `want`: its own, and those of the place that it
+// leaves out (T8.3). It leaves none out where its own number fits a type there, or where a type parameter there may take
+// it. -1 after a fault, where the types there have different numbers of them.
+function countAt(w: Walk, d: FuncDecl, decl: i32, want: i32): i32 {
+  const own = d.fnParams.length
+  const least = d.fnParams.filter(isAsked).length
+  const last = if own == 0 { null } else { nodeAt(d.fnParams[own - 1]) }
+  const counts = funcsIn(w, want).map((m) => countOf(w, m))
+  // A type parameter there may take the lambda as it is, or did in the round before.
+  const isOwn = (m: i32) => isKnown(w.ts, m)
+    || isOpen(w.opens, m) && typeAt(w.ts, structure(w.ts, m)).form != "func"
+  if last is Param && last.parRest != 0
+    || counts.length == 0
+    || counts.some((n) => n >= least && n <= own)
+    || mayBeHole(w, want)
+    || membersOf(w.ts, want).some(isOwn) {
+    return own
+  }
+  const more = counts.filter((n) => n > own)
+  if more.length == 0 { return own }
+  if more.every((n) => n == more[0]) { return more[0] }
+  fault(w, decl, { q: "several fit", on: want })
+  return -1
+}
+
+// Whether a call has to give parameter `p`.
+function isAsked(p: i32): boolean {
+  const n = nodeAt(p)
+  return n is Param && n.parDefault < 0 && n.parRest == 0
 }
 
 // Whether all of `t`, a part of what a place asks for, is known. Nothing said a part that is `NOTHING` yet.
@@ -519,7 +575,14 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     // The place of a lambda says what it gives, also where no path through its body has a value to give.
     if f.sig != null && f.gives >= 0 { f.sig.result = f.gives }
     for t, k in f.takes {
-      if t >= 0 && f.sig != null { f.sig.params[k] = t }
+      if f.sig == null { continue }
+      if k >= f.sig.params.length {
+        f.sig.params.push(t)
+        f.sig.names.push(DISCARD)
+        f.sig.defaults.push(-1)
+      } else if t >= 0 {
+        f.sig.params[k] = t
+      }
     }
     for x in own.faults { w.faults.push(x) }
     if f.sig != null {
@@ -721,6 +784,11 @@ function asCaptured(w: Walk, a: Answer, b: Binding, node: i32): Value {
 // The variables among `around`, which a call passes on.
 export function passedTo(around: Binding[]): Binding[] {
   return around.filter(isPassed)
+}
+
+// How many parameters instance `i` of a function has by itself, with those that a lambda leaves out (T8.3).
+export function takenBy(i: Instance): i32 {
+  return i.params.length - passedTo(i.around).length
 }
 
 export function isPassed(b: Binding): boolean {
