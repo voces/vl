@@ -50,6 +50,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    one field of a record says nothing of the others, and neither does a use that meets nothing at a part.
 7. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
    which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
+8. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
+   nothing decided. It passes a test for an `N` with any argument there, as an open list does, and none for another
+   declaration or another decided argument (`fits.vl:isUndecidedOf`). In the arm it is an `N` with the tested argument.
 
 ## Prevents by construction
 
@@ -63,6 +66,11 @@ in records, are compared with outputs worked out from the rule.
 
 ## Gaps
 
+- In a union, an arm that uses nothing gives the type too: after `if b is N<boolean> { print("x") }` for a `b` of type
+  `N<T> | null`, or of a plain `{ v: T[] } | null`, it is an `N<boolean>`. The step that removes it: the arms meet past
+  the test with the open part, not with what the test showed.
+- A nominal type at `T | null`, as `mk<T>(): N<T | null>` gives, fails the test for `N<i32 | null>` in a list, a field or
+  a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`).
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
   a module's container in a lambda.

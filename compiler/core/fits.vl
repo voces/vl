@@ -39,6 +39,7 @@ import {
   typeAt,
 } from "./table"
 import {
+  allMembers,
   armName,
   armOf,
   armType,
@@ -60,6 +61,7 @@ import {
   structure,
   toldAlike,
   unionOf,
+  untyped,
 } from "./shapes"
 import {
   heldAt,
@@ -897,7 +899,7 @@ export function mayFit(ts: Types, m: i32, x: i32): boolean {
 export function tests(ts: Types, m: i32, x: i32): i32 {
   const a = shapeOf(ts, m)
   const b = shapeOf(ts, x)
-  if a == b { return FITS }
+  if a == b || isUndecidedOf(ts, m, x) { return FITS }
   if tellsApart(ts, a, b, false) { return NEVER_FITS }
   return solve(
     ts,
@@ -967,8 +969,49 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
     "known" | "func" => if y.form == "func" && standsBy(ts, standTable(ts, q), a, b, "value") != NO { FITS } else { NEVER_FITS }
     "record" => if alike && y.name == "" && y.names.every((f) => n.names.includes(f)) { fieldsTest(ts, q, n, y) } else { NEVER_FITS }
     "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
-    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "new" | "alias" | "knot" => NEVER_FITS
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "alias" | "knot" => NEVER_FITS
+    "new" => if isUndecidedOf(ts, a, b) { FITS } else { NEVER_FITS }
   }
+}
+
+// Whether `a` and `b` are one declared `new` type, at type arguments that differ only in parts of `a` that nothing gave a
+// type yet: a use may still make the value a `b` (T6.1a).
+export function isUndecidedOf(ts: Types, a: i32, b: i32): boolean {
+  return isNew(ts, a) && isNew(ts, b) && mayBecome(ts, a, b, [])
+}
+
+// Whether type `a` is `b` once the parts of `a` that nothing gave a type yet have one. `open` holds the pairs around.
+function mayBecome(ts: Types, a: i32, b: i32, open: i64[]): boolean {
+  const p = shapeOf(ts, a)
+  const q = shapeOf(ts, b)
+  // Not by their shapes: a `T | null` has that of its null.
+  const pair = pairKey(a, b)
+  if p == NOTHING
+    || p == q && untyped(ts, a).length == 0
+    || open.includes(pair) {
+    return true
+  }
+  const around = open.concat([pair])
+  const ms = allMembers(ts, a)
+  const xs = allMembers(ts, b)
+  if ms.length > 1 || xs.length > 1 {
+    return ms.every((k) => xs.some((x) => mayBecome(ts, k, x, around)))
+      && xs.every((x) => ms.some((k) => mayBecome(ts, k, x, around)))
+  }
+  const n = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  if n.form != y.form || n.name != y.name { return false }
+  if n.kids.length == 0 || n.kids.length != y.kids.length { return false }
+  for name, i in n.names {
+    if name != y.names[i] { return false }
+  }
+  for mark, i in n.marks {
+    if mark != y.marks[i] { return false }
+  }
+  for k, i in n.kids {
+    if !mayBecome(ts, k, y.kids[i], around) { return false }
+  }
+  return true
 }
 
 // `testPart` for a value of type `n.kids[0]` that is known as `n.kids[1]`, one of several types. A
@@ -1188,7 +1231,7 @@ function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
     return if lit == -1 { testPart(ts, q, heldAt(ts, m), x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
   }
   for own in shapeMembers(ts, a) {
-    if names.includes(own) {
+    if names.some((x) => own == x || isUndecidedOf(ts, own, x)) {
       any = FITS
       continue
     }
