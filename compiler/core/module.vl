@@ -251,6 +251,7 @@ export function newRun(
     roundKnew: 0,
     mayWait: false,
     waited: false,
+    takes: { on: false, wanted: false },
     endless: Set(),
     walks: 0,
     makers: Map(),
@@ -536,6 +537,7 @@ function settleModule(
 ): Instance[] {
   if isStd(m) && !runs(m) { return [] }
   run.open = m.key
+  run.takes.on = false
   m.begun = false
   run.filled = Map()
   run.bases = Map()
@@ -560,7 +562,7 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
-  const tells: Tells = { refused: 0, guessed: 0 }
+  const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
   let own: Instance[] = []
   run.roundKnew = -1
   // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
@@ -640,8 +642,8 @@ function settleModule(
 const MOST_TELLS = 100
 const MOST_GUESSES = 10
 
-// The walks of each kind so far.
-type Tells = { refused: i32, guessed: i32 }
+// The walks of each kind so far, and whether one with `Run.takes` may come last.
+type Tells = { refused: i32, guessed: i32, mayTake: boolean }
 
 // In `Instance.stores` of a module's start, the types of the slots there that take functions of a module above.
 const LENT_SLOT = "(lent slot)"
@@ -664,6 +666,7 @@ function beginRound(run: Run, mayWait: boolean) {
   run.roundKnew = knows
   run.waited = false
   run.stale = false
+  run.takes.wanted = false
   run.anew = Set()
   run.fed = Set()
   run.readers = Map()
@@ -698,26 +701,33 @@ function tellsIn(
     if i.faults.length > 0 { isWrong = true }
   }
   if !isWrong { return false }
-  const more = reachesMore(
-    run,
-    reached().filter((i) => made.has(i.key)),
-    tells.guessed < MOST_GUESSES,
-    isRight,
-  )
+  const here = reached().filter((i) => made.has(i.key))
+  const more = reachesMore(run, here, tells.guessed < MOST_GUESSES, isRight)
   if more == "refused" { tells.refused += 1 }
   if more == "guessed" { tells.guessed += 1 }
-  return more != "no"
+  if more != "no" || run.takes.on { return more != "no" }
+  // The last try is `takes`.
+  run.takes.on = tells.mayTake
+    && run.takes.wanted
+    && here.some((i) => i.faults.length > 0)
+  return run.takes.on
 }
 
 // What `ask` gives, functions of `m` asked for once no module is open: it is run again until the variables of
-// common_vars.vl in them keep their types.
-function askStill(run: Run, m: Module, ask: () => Instance[]): Instance[] {
+// common_vars.vl in them keep their types. `mayTake` is false where the walk may have mistakes that aren't told.
+function askStill(
+  run: Run,
+  m: Module,
+  ask: () => Instance[],
+  mayTake: boolean = true,
+): Instance[] {
   const before = run.all.list.length
   const commons = run.commons.length
   let rounds = 0
   let waits = 0
-  const tells: Tells = { refused: 0, guessed: 0 }
+  const tells: Tells = { refused: 0, guessed: 0, mayTake }
   run.roundKnew = -1
+  run.takes.on = false
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
@@ -1140,7 +1150,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
       if isAll { return }
     }
     if hasBound(node) {
-      const i = askStill(run, m, () => [at(UNKNOWN)])[0]
+      const i = askStill(run, m, () => [at(UNKNOWN)], false)[0]
       for f in i.faults {
         const q = f.asked
         // A part of what the bound names has its type at every call.

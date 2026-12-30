@@ -1253,9 +1253,9 @@ exact.
 
 ### <a id="e9-1a"></a>**E9.1a** Constants from branches
 
-If every branch of an `if` or `match` gives a constant, a calculation with it is still checked and
-computed as one, for each branch by itself. The same goes for a loop or labelled block where every
-`break` gives a constant.
+If every branch of an `if` or `match` gives a constant or leaves, as with a `return`, a calculation with
+it is still checked and computed as one, for each branch by itself. The same goes for a loop or labelled
+block where every `break` gives a constant.
 
 ```vl
 function c(): boolean { return true }
@@ -1300,8 +1300,6 @@ print(y) // prints 2147483648
 
 > Why: Written without the `if`, each path would be checked in this way, so it is checked with the `if`
 > too. The one difference is where [T2.3b](types.md#t2-3b) takes the size from the widest branch.
-
-> Status: partial: a calculation with such a value where a branch exits is computed at its type and wraps.
 
 ## <a id="e10"></a>E10. Evaluation order
 

@@ -158,11 +158,12 @@ import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   Tree,
   aloneType,
+  chosenTree,
   computedTree,
   constAt,
   countTree,
   isDivision,
-  isRun,
+  isFixed,
   isZeroAt,
   literalTree,
   needsTwoWidths,
@@ -335,6 +336,7 @@ import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
 import { bothAre, sidesOf, valuesOf } from "./equals"
 import {
   Overlap,
+  canBeEqual,
   clash,
   haveOtherNames,
   haveOtherNumbers,
@@ -726,7 +728,7 @@ export function typeBegun(w: Walk, node: i32, v: Value): i32 {
 }
 
 // Whether `v` is a literal, so that the uses of what holds it say its width.
-function isBorn(v: Value): boolean { return v.tree != null && !isRun(v.tree) }
+function isBorn(v: Value): boolean { return v.tree != null && isFixed(v.tree) }
 
 // Notes in `b`, a variable with no type written and of the type that `typeBegun` gives, what its first value `v`, of
 // node `at`, says of it.
@@ -1846,7 +1848,7 @@ function shift(
   if p == null || t != I32 && t != I64 || from != I32 && from != I64 {
     return wrongOperands(w, op, l, r, node)
   }
-  if r.tree != null && !isRun(r.tree) {
+  if r.tree != null && isFixed(r.tree) {
     const c = constAt(r.tree, from)
     if badConstant(w, c.amiss, rAt, from, c.text) { return noValue() }
     if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
@@ -2037,7 +2039,31 @@ function equal(
   const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const written = besideWritten(w, op, l, r, node, n)
   if written == null { return noValue() }
+  if areShownApart(w, written.l, written.r, n) {
+    findsApart(w, node, op, true, written.l.ty, written.r.ty, false)
+    return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
+  }
   return equalNow(w, op, written.l, written.r, node, n, written.byValue)
+}
+
+// Whether only what tests showed of the two sides of `n` says that no value is both: the types of their places decide
+// whether they may be compared (E3.1a).
+function areShownApart(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
+  // Most have the first of their members in common, or are of the types of their places.
+  const first = (t: i32) => literalBase(w.ts, shapeOf(w.ts, membersOf(w.ts, t)[0]))
+  if first(l.ty) == first(r.ty) { return false }
+  if [l, r].some((v) => shapeOf(w.ts, v.ty) == NULL) { return false }
+  const a = givenAt(w, n.binLeft, l.ty)
+  const b = givenAt(w, n.binRight, r.ty)
+  if a == l.ty && b == r.ty { return false }
+  // A value of a nominal type meets one of what the type is made of, and a number one of another type: beside a union a
+  // literal takes the type of a member only later (E3.1).
+  if overlap(w.ts, l.ty, r.ty, false).how != "apart"
+    || canBeEqual(w.ts, l.ty, r.ty, true)
+    || overlap(w.ts, basesIn(w, l.ty), basesIn(w, r.ty), false).how != "apart" {
+    return false
+  }
+  return overlap(w.ts, a, b, false).how != "apart" && haveCommon(w.ts, a, b)
 }
 
 // `equal`, once what is written out has the type that it is compared at. `byValue` is as for `overlap`.
@@ -2860,6 +2886,8 @@ function byNumbers(
   want: i32,
   outer: i32[],
 ): Value {
+  const only = onlyConstant(w, c, a, b, outer)
+  if only != null { return only }
   if want >= 0 {
     for x in [a, b] {
       if x.live { asked(w, x.value, want) }
@@ -2938,6 +2966,27 @@ function byNumbers(
   v.joint = node
   v.loose = loose
   return v
+}
+
+// The constant that the choice by `c` gives where one arm is a constant and every path leaves the other one: the place of
+// the choice decides its type, as that of a constant alone (E9.1a). Or null.
+function onlyConstant(
+  w: Walk,
+  c: Opnd,
+  a: Arm,
+  b: Arm,
+  outer: i32[],
+): Value | null {
+  if a.live == b.live { return null }
+  const x = if a.live { a } else { b }
+  const t = x.value.tree
+  if t == null { return null }
+  w.b.at = x.body
+  const kept = repeatable(w, t)
+  w.b.at = outer
+  w.unset = meetUnset([a, b])
+  stmt(w.b, sIf(c, a.body, b.body, -1, false))
+  return constant(chosenTree(kept), x.value.called)
 }
 
 // The value of arm `x` of choice `node`, where it is a choice of its own between unlike constants: a number of
