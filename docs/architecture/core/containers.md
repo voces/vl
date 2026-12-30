@@ -230,9 +230,12 @@ it goes to is asked of the types, without the literals and nominal types that a 
 record stored as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Where the walk knows the set's
 own type, `compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a type that the set can't hold
 gives false. A number of a wider type is one of the set's where converting it to the set's own loses nothing
-(`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this. A list, map or set
-that is put in a slot of a union is there as the member of its own type alone, whatever tests it passes
-(`storage.vl:pairsFresh`), so a write to that member finds one layout.
+(`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
+
+**Containers in a slot of a union.** A list, map or set put there is logged at the members of its own layout alone
+(`storage.vl:pairsFresh`), since a test keeps a container's own type (`types.vl:provedAs`). So a write to a member finds
+one layout. Beside a nominal type it is logged at every member that it may pass as, since a test of what holds it doesn't
+see the name.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
@@ -270,6 +273,10 @@ compared, and used as keys, where the answer is known from how they were made.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
   stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
   made at one of the types and refused.
+- `has`, `add` and `delete` on one of several sets of records are refused as not built.
+- A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
+  `B`. A read of it can then trap, and a write put in what `N` does not hold.
+- An index into a map of a nominal type stops the compiler.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
