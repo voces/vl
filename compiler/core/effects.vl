@@ -3,6 +3,8 @@
 // may do anything, so that a new one can only keep a declaration where it is.
 
 import {
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
   MAP_OP_KEYS,
   OVar,
   Opnd,
@@ -77,6 +79,7 @@ import {
   I64,
   NEVER,
   STR,
+  TypeNode,
   Types,
   VOID,
   typeAt,
@@ -87,6 +90,8 @@ import {
 // With `INSIDE`, any object that can be reached from there.
 type Place = i32
 const ELSEWHERE: Place = 0
+// Elsewhere too, but the object that a `const` in `apart` holds.
+const SETTLED: Place = 16
 const INSIDE = 1
 const PARAM = 1
 const MADE = 2
@@ -124,6 +129,10 @@ export type Effect = {
   gives: Places,
   within: Places,
   puts: Map<i32, Places>,
+  // The types of the objects that it changes elsewhere, or -1 for any.
+  kinds: Map<i32, boolean>,
+  // The variables of modules that it gives an object made in it that nothing else holds.
+  owned: Map<string, boolean>,
   // Whether it reads bytes of memory, or may write some.
   loads: boolean,
   stores: boolean,
@@ -144,6 +153,8 @@ function none(): Effect {
     gives: Map(),
     within: Map(),
     puts: Map(),
+    kinds: Map(),
+    owned: Map(),
     loads: false,
     stores: false,
     host: "",
@@ -155,7 +166,11 @@ function none(): Effect {
 }
 
 function size(e: Effect): i32 {
-  let n = e.changes.length + e.looks.length + e.gives.length + e.within.length
+  let n = e.kinds.length
+    + e.changes.length
+    + e.looks.length
+    + e.gives.length
+    + e.within.length
   for _p, ps in e.puts { n += ps.length }
   for b in [e.loads, e.stores, e.host != "", e.any, e.stops] {
     if b { n += 1 }
@@ -177,6 +192,12 @@ export type Effects = {
   asked: Map<string, i32>,
   names: string[],
   spilt: Map<i32, boolean>,
+  // The `const`s that no other variable had the object of when they got it, and whether each variable asked
+  // about got such an object, by number.
+  apart: Map<string, boolean>,
+  own: Map<i32, boolean>,
+  // The type of each variable asked about, by number, once a function reads it.
+  types: Map<i32, i32>,
   // The functions that a host function may call back.
   exports: Instance[],
   // The numbers of those that stand at each written function type, by the key of a call through it.
@@ -190,8 +211,15 @@ export function changedBy(fx: Effects, e: Effect): string[] {
   for p, _t in e.changes {
     if kindOf(p) == ASKED { out[fx.names[p / 16]] = true }
   }
-  if e.changes.has(ELSEWHERE) {
-    for n, _t in fx.spilt { out[fx.names[n]] = true }
+  const far = e.changes.has(ELSEWHERE)
+  const near = e.changes.has(SETTLED)
+  if far || near {
+    for n, _t in fx.spilt {
+      if near && !fx.own.has(n)
+        || far && e.kinds.keys().some((t) => canBe(fx.ts, t, fx.types[n] ?? -1)) {
+        out[fx.names[n]] = true
+      }
+    }
   }
   return out.keys()
 }
@@ -216,6 +244,9 @@ export function newEffects(
     asked: Map(),
     names: [],
     spilt: Map(),
+    apart: Map(),
+    own: Map(),
+    types: Map(),
     exports,
     through,
   }
@@ -252,6 +283,27 @@ function holds(ts: Types, t: i32): boolean {
     || s == NEVER)
 }
 
+function formOf(ts: Types, t: i32): TypeNode {
+  return typeAt(ts, structure(ts, shapeOf(ts, ownOf(ts, t))))
+}
+
+// Whether an object of type `t` may be the one that a variable of type `of` holds, or one in it. -1 is any type.
+function canBe(ts: Types, t: i32, of: i32): boolean {
+  if t < 0 || of < 0 { return true }
+  const a = formOf(ts, t)
+  const b = formOf(ts, of)
+  const forms = ["list", "map", "set", "record"]
+  if !forms.includes(a.form)
+    || !forms.includes(b.form)
+    || b.kids.some((k) => holds(ts, k)) {
+    return true
+  }
+  if a.form != b.form { return false }
+  return a.form != "list"
+    || holds(ts, a.kids[0])
+    || shapeOf(ts, a.kids[0]) == shapeOf(ts, b.kids[0])
+}
+
 // Reading a stretch of code. `held` is what each variable may hold and `parts` what is in the objects
 // of each place, by field, "" for an element or any part. Both only grow, so the statements are gone
 // over until neither does.
@@ -262,6 +314,8 @@ type Reading = {
   own: i32,
   held: Map<i32, Places>,
   parts: Map<i32, Map<string, Places>>,
+  // What it gives variables of modules.
+  globals: Map<string, Places>,
   out: Effect,
   grew: boolean,
 }
@@ -279,6 +333,7 @@ export function effectOf(
     own,
     held: Map(),
     parts: Map(),
+    globals: Map(),
     out: none(),
     grew: true,
   }
@@ -290,6 +345,7 @@ export function effectOf(
   }
   if r.out.any {
     add(r.out.changes, ELSEWHERE)
+    r.out.kinds[-1] = true
     add(r.out.looks, ELSEWHERE)
     add(r.out.gives, ELSEWHERE)
     r.out.loads = true
@@ -388,6 +444,19 @@ function part(r: Reading, ps: Places, name: string): Places {
   return out
 }
 
+// What the list, map or set `o` holds: nothing where that is only numbers and texts.
+function inside(r: Reading, o: Opnd): Places {
+  const ts = r.fx.ts
+  if o is OVar && o.ov >= 0 {
+    const n = formOf(ts, r.code.vars[o.ov].ty)
+    if ["list", "map", "set"].includes(n.form)
+      && !n.kids.some((k) => holds(ts, k)) {
+      return Map()
+    }
+  }
+  return part(r, at(r, o), "")
+}
+
 // `ps` and all that can be reached from them.
 function reach(r: Reading, ps: Places): Places {
   const out: Places = Map()
@@ -407,7 +476,7 @@ function reach(r: Reading, ps: Places): Places {
 function put(r: Reading, to: Places, name: string, what: Places) {
   if what.length == 0 { return }
   for p, _t in to {
-    if p < 2 || kindOf(p) == ASKED { spill(r, what) }
+    if kindOf(p) == ELSEWHERE || kindOf(p) == ASKED { spill(r, what, p) }
     let own = r.parts[p & -2]
     if own == null {
       own = Map()
@@ -424,10 +493,12 @@ function put(r: Reading, to: Places, name: string, what: Places) {
   }
 }
 
-function spill(r: Reading, what: Places) {
+// Notes the variables asked about whose objects go into those of `to` with `what`. What is put back into the
+// variable that it came from is in no other object by that.
+function spill(r: Reading, what: Places, to: Place) {
   if r.fx.asked.length == 0 { return }
-  for p, _t in what {
-    if kindOf(p) == ASKED { r.fx.spilt[p / 16] = true }
+  for p, _t in reach(r, what) {
+    if kindOf(p) == ASKED && (p & -2) != (to & -2) { r.fx.spilt[p / 16] = true }
   }
 }
 
@@ -438,16 +509,19 @@ function note(to: Places, ps: Places) {
   }
 }
 
-function change(r: Reading, ps: Places) { note(r.out.changes, ps) }
+// Notes a change of the objects `ps`, which `o` holds.
+function change(r: Reading, ps: Places, o: Opnd | null) {
+  note(r.out.changes, ps)
+  if ps.has(ELSEWHERE) {
+    r.out.kinds[if o is OVar && o.ov >= 0 { r.code.vars[o.ov].ty } else { -1 }] = true
+  }
+}
 function look(r: Reading, ps: Places) { note(r.out.looks, ps) }
 
 function fieldName(r: Reading, o: Opnd, ix: i32): string {
   const ts = r.fx.ts
   if !(o is OVar) { return "" }
-  const n = typeAt(
-    ts,
-    structure(ts, shapeOf(ts, ownOf(ts, r.code.vars[o.ov].ty))),
-  )
+  const n = formOf(ts, r.code.vars[o.ov].ty)
   return if n.form == "record" && ix < n.names.length { n.names[ix] } else { "" }
 }
 
@@ -462,12 +536,22 @@ function step(r: Reading, id: i32) {
   } else if n is SAssign {
     leave(r, n.asDst, at(r, n.asSrc))
   } else if n is SGlobalSet {
-    spill(r, at(r, n.gsSrc))
+    const key = r.code.globals[n.gsSym].key
+    const what = at(r, n.gsSrc)
+    spill(r, what, ELSEWHERE)
+    const had = r.globals[key]
+    if had == null {
+      const all: Places = Map()
+      addAll(all, what)
+      r.globals[key] = all
+    } else {
+      addAll(had, what)
+    }
   } else if n is SSetField {
-    change(r, at(r, n.sfV))
+    change(r, at(r, n.sfV), n.sfV)
     put(r, at(r, n.sfV), fieldName(r, n.sfV, n.sfIx), at(r, n.sfSrc))
   } else if n is SListSet {
-    change(r, at(r, n.lsV))
+    change(r, at(r, n.lsV), n.lsV)
     put(r, at(r, n.lsV), "", at(r, n.lsSrc))
   } else if n is SBoundsCheck {
     look(r, at(r, n.bcV))
@@ -492,8 +576,14 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
     if isFunctionObject(r.fx.ts, g) { return ps }
     const key = g.key
     const n = r.fx.asked[key]
-    if n != null { ps[place(ASKED, n)] = true }
-    else if !isOwnOfStd(key) { ps[ELSEWHERE] = true }
+    if n != null {
+      ps[place(ASKED, n)] = true
+      r.fx.types[n] = g.ty
+    } else if r.fx.apart.has(key) {
+      ps[SETTLED] = true
+    } else if !isOwnOfStd(key) {
+      ps[ELSEWHERE] = true
+    }
     return ps
   }
   if h is RPrint {
@@ -523,7 +613,7 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
     const new = made(id)
     for o in irRhsOpnds(h) {
       look(r, at(r, o))
-      put(r, new, "", part(r, at(r, o), ""))
+      put(r, new, "", inside(r, o))
     }
     return new
   }
@@ -541,33 +631,39 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
   }
   if h is RListElem {
     look(r, at(r, h.elV))
-    if h.elTake { change(r, at(r, h.elV)) }
+    if h.elTake { change(r, at(r, h.elV), h.elV) }
     return part(r, at(r, h.elV), "")
   }
   if h is RListCut {
-    change(r, at(r, h.lkV))
+    change(r, at(r, h.lkV), h.lkV)
     return Map()
   }
   if h is RMapHelperOp && h.hoOp >= MAP_OP_KEYS {
     const new = made(id)
     for o in h.hoArgs {
       look(r, at(r, o))
-      put(r, new, "", part(r, at(r, o), ""))
+      put(r, new, "", inside(r, o))
     }
     return new
+  }
+  if h is RMapHelperOp && (h.hoOp == MAP_OP_DELETE || h.hoOp == MAP_OP_CLEAR) {
+    // It only takes out of the map, its first operand.
+    for o in h.hoArgs { look(r, reach(r, at(r, o))) }
+    change(r, at(r, h.hoArgs[0]), h.hoArgs[0])
+    return Map()
   }
   if h is RListPush {
     // It gives the new length.
     look(r, at(r, h.lpV))
-    change(r, at(r, h.lpV))
+    change(r, at(r, h.lpV), h.lpV)
     put(r, at(r, h.lpV), "", at(r, h.lpX))
     return Map()
   }
   if h is RListPushMany {
     look(r, at(r, h.pmL))
     look(r, at(r, h.pmV))
-    change(r, at(r, h.pmV))
-    put(r, at(r, h.pmV), "", part(r, at(r, h.pmL), ""))
+    change(r, at(r, h.pmV), h.pmV)
+    put(r, at(r, h.pmV), "", inside(r, h.pmL))
     return Map()
   }
   if h is RListCopy {
@@ -575,13 +671,13 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
     const from = at(r, h.lcArgs[2])
     look(r, from)
     look(r, to)
-    change(r, to)
-    put(r, to, "", part(r, from, ""))
+    change(r, to, h.lcArgs[0])
+    put(r, to, "", inside(r, h.lcArgs[2]))
     return Map()
   }
   if h is RMapSet {
     look(r, at(r, h.msLoc))
-    change(r, at(r, h.msLoc))
+    change(r, at(r, h.msLoc), h.msLoc)
     put(r, at(r, h.msLoc), "", at(r, h.msKey))
     put(r, at(r, h.msLoc), "", at(r, h.msVal))
     return Map()
@@ -617,15 +713,23 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
   // A walk over a map changes nothing in it.
   const walks = h is RRawOp && h.rwHeap <= WALK_COUNT
   if irRhsEffect(h).rxWrite && !walks {
-    change(r, all)
+    change(r, all, null)
     put(r, all, "", all)
   }
   return all
 }
 
-function unnamed(ps: Places): Places {
+function unnamed(r: Reading, ps: Places): Places {
   const out: Places = Map()
-  for p, _t in ps { add(out, if kindOf(p) == ASKED { ELSEWHERE } else { p }) }
+  for p, _t in ps {
+    if kindOf(p) != ASKED {
+      add(out, p)
+    } else if (p & INSIDE) == 0 && r.fx.apart.has(r.fx.names[p / 16]) {
+      add(out, SETTLED)
+    } else {
+      add(out, ELSEWHERE)
+    }
+  }
   return out
 }
 
@@ -640,23 +744,30 @@ function called(r: Reading, h: RCall, id: i32): Places {
       any[ELSEWHERE] = true
       // What an export gives is the host's.
       for x in r.fx.exports {
-        spill(r, does(r, x.key, x.params.map((_t) => any), id))
+        spill(r, does(r, x.key, [], x.params.map((_t) => any), id), ELSEWHERE)
       }
     }
     return Map()
   }
-  return does(r, f.key, h.caArgs.map((o) => at(r, o)), id)
+  return does(r, f.key, h.caArgs, h.caArgs.map((o) => at(r, o)), id)
 }
 
-// Notes what a run of function `key` over `args` does at statement `id`, and gives what it returns.
-function does(r: Reading, key: string, args: Places[], id: i32): Places {
+// Notes what a run of function `key` does at statement `id`, and gives what it returns. `args` are what it is
+// handed in the operands `os`, or in none that is known.
+function does(
+  r: Reading,
+  key: string,
+  os: Opnd[],
+  args: Places[],
+  id: i32,
+): Places {
   const e = r.fx.of[key]
   if e == null {
     const out: Places = Map()
     // One that is not read yet does nothing here: its caller is read again after it.
     if r.fx.all.byKey.has(key) { return out }
     for k in r.fx.through[key] ?? [] {
-      addAll(out, does(r, r.fx.all.list[k].key, args, id))
+      addAll(out, does(r, r.fx.all.list[k].key, os, args, id))
     }
     return out
   }
@@ -679,8 +790,30 @@ function does(r: Reading, key: string, args: Places[], id: i32): Places {
     return out
   }
   // What it does to the variables asked about is its own.
-  change(r, from(unnamed(e.changes)))
-  look(r, from(unnamed(e.looks)))
+  for p, _t in unnamed(r, e.changes) {
+    const one: Places = Map()
+    one[p] = true
+    // One from elsewhere has the types that the function notes, or its own as a variable asked about.
+    if p == ELSEWHERE {
+      note(r.out.changes, one)
+    } else {
+      change(
+        r,
+        from(one),
+        if kindOf(p) == PARAM && (p & INSIDE) == 0 && p / 16 < os.length { os[p / 16] } else { null },
+      )
+    }
+  }
+  for t, _t in e.kinds { r.out.kinds[t] = true }
+  for p, _t in e.changes {
+    if kindOf(p) != ASKED { continue }
+    if (p & INSIDE) != 0 {
+      r.out.kinds[-1] = true
+    } else if !r.fx.apart.has(r.fx.names[p / 16]) {
+      r.out.kinds[r.fx.types[p / 16] ?? -1] = true
+    }
+  }
+  look(r, from(unnamed(r, e.looks)))
   if e.loads { r.out.loads = true }
   if e.stores { r.out.stores = true }
   if e.host != "" { r.out.host = e.host }
@@ -712,6 +845,41 @@ function finish(r: Reading) {
     const all: Places = Map()
     for _n, ps in own { addAll(all, reach(r, ps)) }
     r.out.puts[p] = seen(all)
+  }
+  // Of what it leaves in any other object or variable, its caller has to know what it was handed or gets.
+  const leave_ = (to: Place, ps: Places) => {
+    const all: Places = Map()
+    for p, _t in reach(r, ps) {
+      if kindOf(p) == PARAM || kindOf(p) == MADE { all[p] = true }
+    }
+    if all.length == 0 { return }
+    const had = r.out.puts[to]
+    if had == null {
+      r.out.puts[to] = seen(all)
+    } else {
+      addAll(had, seen(all))
+    }
+  }
+  const kept: Places = Map()
+  for to, own in r.parts {
+    if kindOf(to) == MADE { continue }
+    for _n, ps in own {
+      addAll(kept, reach(r, ps))
+      if kindOf(to) != PARAM { leave_(to, ps) }
+    }
+  }
+  for key, ps in r.globals {
+    leave_(ELSEWHERE, ps)
+    const others: Places = Map()
+    addAll(others, kept)
+    for other, qs in r.globals {
+      if other != key { addAll(others, reach(r, qs)) }
+    }
+    if !r.out.any
+      && ps.length > 0
+      && ps.keys().every((p) => kindOf(p) == MADE && !others.has(p)) {
+      r.out.owned[key] = true
+    }
   }
   const in_ = reach(r, news)
   for p, _t in news { in_.delete(p) }

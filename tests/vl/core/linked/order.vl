@@ -361,3 +361,114 @@ it(
     )
   },
 )
+
+it(
+  "moves an empty map or list above a stored function, whoever else empties or orders it",
+  () => {
+    const src = (change: string): string => start(
+      "const events: i32[] = []\n"
+        + "function relic() { events.push(1) }\n"
+        + "const c: { k: () => void } = { k: () => { relic(); print(names.length); print(rows.length) } }\n"
+        + "export function p() { "
+        + change
+        + " }\n"
+        + "const names: Map<i32, string> = Map()\n"
+        + "const rows: { n: i32 }[] = []\n",
+    )
+    const order = "events names rows c"
+    expect(src("names.clear()")).toEqual(order)
+    expect(src("names.delete(1)")).toEqual(order)
+    expect(src("if rows.length > 1 { rows[0] = rows[1] }")).toEqual(order)
+  },
+)
+
+it("still sees a change through another name of the list", () => {
+  const src = "let hold: i32[] = [0]\nfunction get() { hold = n; print(n.length) }\n"
+    + "function set() { hold.push(1) }\nfunction both() { set(); print(n.length) }\nboth()\nconst n: i32[] = []\nget()\n"
+  expect(start(src).includes("`n` may be written before its initializer runs")).toEqual(
+    true,
+  )
+})
+
+it(
+  "sees that a function stores what it is handed, itself or in a new record",
+  () => {
+    const src = (keep: string): string => start(
+      "type B = { a: i32[] }\nlet box: B = { a: [] }\nlet hold: i32[] = [0]\nfunction keep(x: i32[]) { "
+        + keep
+        + " }\nfunction link() { keep(n) }\nfunction set() { hold.push(1) }\n"
+        + "export function wipe() { n.clear() }\nlink()\nset()\nconst n: i32[] = []",
+    )
+    const wrong = "what runs at line 9 writes `n`"
+    expect(src("hold = x").includes(wrong)).toEqual(true)
+    expect(src("box = { a: x }; hold = box.a").includes(wrong)).toEqual(true)
+    expect(src("hold = x.slice(0, x.length)")).toEqual("box hold n")
+    // `events` can't be the list of `n`.
+    const events = "const events: i32[] = []\nlet hold: i32[] = [0]\nfunction link() { hold = n }\nfunction set() { events.push(1) }\n"
+    expect(start(events + "link()\nset()\nconst n: i32[] = []")).toEqual(
+      "events hold n",
+    )
+  },
+)
+
+it("tells which variable's object a function changes", () => {
+  const src = (more: string): string => start(
+    "let hold: Map<i32, i32> = Map()\nfunction link() { hold = n }\nfunction add() { more[1] = 1 }\nfunction set() { add() }\n"
+      + "print(one())\nconst first = 1 + 1\nconst more: Map<i32, i32> = "
+      + more
+      + "\nlink()\nset()\nconst n: Map<i32, i32> = Map()\nfunction one(): i32 { return first }\n"
+      + "function pick(): Map<i32, i32> { return hold }\nfunction make(): Map<i32, i32> { return Map() }\n"
+      + "function both(): Map<i32, i32> {\n  const m: Map<i32, i32> = Map()\n  hold = m\n  return m\n}",
+  )
+  expect(src("Map()")).toEqual("hold first more n")
+  expect(src("make()")).toEqual("hold first more n")
+  const wrong = "what runs at line 9 writes `n`"
+  expect(src("pick()").includes(wrong)).toEqual(true)
+  // What `both` gives is the object of `hold` too.
+  expect(src("both()").includes(wrong)).toEqual(true)
+})
+
+it(
+  "sees what a function puts into another late list, and an object of another type apart",
+  () => {
+    const kept = "let hold: i32[] = []\nfunction nop() {}\nfunction keep(x: i32[]) { box.push(x) }\nfunction link() { keep(n) }\n"
+      + "function grab() { hold = box[0] }\nfunction set() { hold.push(1) }\nexport function wipe() { n.clear() }\nnop()\n"
+      + "const box: i32[][] = []\nlink()\ngrab()\nset()\nconst n: i32[] = []"
+    expect(start(kept).includes("what runs at line 12 writes `n`")).toEqual(
+      true,
+    )
+    const other = "let cur: i32[] = []\nlet last: string[] = []\nfunction use(x: string[]) { last = x }\nfunction go() { use(words) }\n"
+      + "function bump() { cur.push(1) }\ngo()\nbump()\nconst words: string[] = [\"a\"]"
+    expect(start(other)).toEqual("cur last words")
+  },
+)
+
+it("names no variable that can move once those named are in place", () => {
+  const src = "const xs = [1]\nfunction f(): i32 { return n }\nfunction g(): i32 { return n + p }\nconst a = f()\nconst b = g()\n"
+    + "xs.pop()\nconst n = xs.length\nconst p = n + 1"
+  expect(start(src)).toEqual(
+    "`n` may be read before its initializer runs: running `f` here reaches it, and it is initialised at line 7, and it cannot move above here: what runs at line 6 changes a list, map or object, which may be what its initializer reads",
+  )
+})
+
+it(
+  "names a variable that has a reason of its own to stay beside a need",
+  () => {
+    const src = "const xs = [1]\nfunction g(): i32 { return p + n }\nconst a = g()\nxs.pop()\nconst p = xs.length\nconst n = p + xs.length"
+    expect(start(src).endsWith("the same run reaches `n` (line 6) too early")).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "names every variable that a run reaches too early, and each run that reaches one",
+  () => {
+    const src = "function get(): i32 { return n + p + q }\nfunction more(): i32 { return n + r }\nconst a = get()\nconst b = more()\n"
+      + "const n = a + 1\nconst p = [2].length\nconst q = loud()\nlet r: i32\nfunction loud(): i32 { print(1); return 1 }"
+    expect(start(src)).toEqual(
+      "`n` may be read before its initializer runs: running `get` here reaches it, and it is initialised at line 5, and it cannot move above here: its initializer needs `a`, which cannot move either: its initializer reads it; the same run reaches `q` (line 7) too early; "
+        + "`r` may be read before it is assigned: running `more` here reaches it, and no top-level code assigns it on every path before this point",
+    )
+  },
+)
