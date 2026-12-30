@@ -157,6 +157,7 @@ import {
 } from "./check_builtin_names"
 import {
   LintRow,
+  LintSites,
   lint,
   lintCodeAt,
   lintColAt,
@@ -165,19 +166,9 @@ import {
   lintLineAt,
   lintMsgAt,
   lintReset,
-  lintSetPlusLinks,
-  lintSetScalarReads,
-  lintSetSource,
-  lintSetStrIndexes,
   lintSevAt,
 } from "./lint"
-import {
-  fmtAddComment,
-  fmtKeepAt,
-  fmtResetComments,
-  fmtSetSource,
-  formatProgram,
-} from "./format"
+import { fmtKeepAt, formatProgram } from "./format"
 import { fmtDrift } from "./format_drift"
 import { i32ListEq, i32ListHas, strListHas, strMapListPush } from "./listutil"
 
@@ -975,19 +966,13 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable, rows: PlRow[]) {
   }
 }
 
-// Hand the lint module `m`'s banked links when the bank covers `src`, else none.
-function plusLinksFor(m: i32, src: string) {
+// What the banked check says of module `m`, when the bank covers `src`.
+function lintSitesFor(m: i32, src: string): LintSites | null {
   const ok = plArmed && m >= 0 && m < plSrcs.length && m < plLinks.length
   if ok && m < plStrIdx.length && m < plScalar.length && plSrcs[m] == src {
-    lintSetPlusLinks(plLinks[m], true)
-    lintSetStrIndexes(plStrIdx[m], true)
-    lintSetScalarReads(plScalar[m], true)
-  } else {
-    const none: Map<i32, i32> = Map()
-    lintSetPlusLinks(none, false)
-    lintSetStrIndexes(none, false)
-    lintSetScalarReads(none, false)
+    return { plus: plLinks[m], strIdx: plStrIdx[m], scalar: plScalar[m] }
   }
+  return null
 }
 
 // The VL checkout this process resolves `std:` from — the same tree `std_source()`
@@ -1116,10 +1101,7 @@ function lintSrcRun(): i32 {
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
   markNeverCallsByDecl()
-  lintSetSource(vcSource())
-  plusLinksFor(0, vcSource())
-  lint(root)
-  return lintCount()
+  return lint(root, vcSource(), lintSitesFor(0, vcSource()))
 }
 
 export function lintSevLen(i: i32): i32 { return lintSevAt(i).length }
@@ -1332,9 +1314,7 @@ function lintGraphRun(): i32 {
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() && !dgDropped() {
         markNeverCallsByDecl()
-        lintSetSource(modSrcs[m])
-        plusLinksFor(m, modSrcs[m])
-        lint(root)
+        lint(root, modSrcs[m], lintSitesFor(m, modSrcs[m]))
         lgCopySink(m)
         lgKeep(m, sites, count)
       }
@@ -1384,10 +1364,7 @@ function withSeparators(src: string, at: i32[]): string {
 
 function formatText(src: string): i32 {
   parseStateReset()
-  // Lex once, feeding tokens into the parser AND the formatter's comment table
-  // (the formatter slices spans from `src` and places comments around them).
-  fmtSetSource(src)
-  fmtResetComments()
+  // Lexed once, for the parser and for the formatter, which places the comments.
   const r = tokenize(src)
   let i = 0
   while i < r.tokens.length {
@@ -1396,11 +1373,6 @@ function formatText(src: string): i32 {
   }
   for lexed in r.diags {
     diagAtSpot(lexed.msg, lexed.line, lexed.col, lexed.endCol, 0)
-  }
-  for cm in r.comments {
-    let tr = 0
-    if cm.trailing { tr = 1 }
-    fmtAddComment(cm.text, cm.start, cm.line, tr)
   }
   if P.diags.length > 0 { return -1 }
   const parsed = parseProgramFaithful()
@@ -1414,13 +1386,15 @@ function formatText(src: string): i32 {
   if parsed.sepAt.length > 0 {
     return formatText(withSeparators(src, parsed.sepAt))
   }
-  vcFmtOut = formatProgram(parsed.root)
+  const kept: i32[] = []
+  let done = formatProgram(parsed.root, src, r.comments, kept)
   // A statement the printer would change beyond its layout is printed as written instead.
-  let drift = fmtDrift(src, r, vcFmtOut)
-  while drift >= 0 && fmtKeepAt(drift) {
-    vcFmtOut = formatProgram(parsed.root)
-    drift = fmtDrift(src, r, vcFmtOut)
+  let drift = fmtDrift(src, r, done)
+  while drift >= 0 && fmtKeepAt(done.printed, kept, drift) {
+    done = formatProgram(parsed.root, src, r.comments, kept)
+    drift = fmtDrift(src, r, done)
   }
+  vcFmtOut = done.text
   if drift >= 0 { return -2 }
   // ── round-trip safety gate ──────────────────────────────────────────────────
   // Re-parses the output: a printer bug's unparseable text is a loud -2, never data loss
@@ -3342,17 +3316,12 @@ function modNotExportedNote(
 // indexed already, and the re-export is the answer only where its module is imported already.
 function modMissingImportIndex() {
   // The written imports only: an injected home edge is no import a hint can tell the author to edit.
-  const wMod: i32[] = []
-  const wKey: string[] = []
-  const wSpec: string[] = []
-  for r in imps {
-    if impWritten(r) {
-      wMod.push(r.mod)
-      wKey.push(r.key)
-      wSpec.push(r.spec)
-    }
-  }
-  mimpBegin(modKeys, wMod, wKey, wSpec)
+  // Copies: a cached row takes its module's new index when the next graph is staged.
+  const written = imps.filter(impWritten)
+  mimpBegin(
+    modKeys,
+    written.map((r) => ({ mod: r.mod, key: r.key, spec: r.spec })),
+  )
   for x in exps { mimpAddExport(x.name, x.mod, -1) }
   for x in reExps {
     const from = modExportOrigin(x.mod, x.name)
