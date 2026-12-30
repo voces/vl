@@ -188,9 +188,11 @@ and any other key by trying each. Records are equal by their fields, whatever ty
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
 that its place does not name count. So the type of a slot rules out only what no layout there can equal
 (`overlaps.vl:canBeEqual`). Where the two types that the program compares name other fields in the records at one place,
-those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): such a compare reads both sides at the types of their
-places (`Mode.placed`). What a member of both types takes is compared by its fields. Numbers of two types are never
-equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
+or a `new` type there beside another type, those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)), which nothing
+stored says: such a compare reads both sides at the types of their places (`Mode.placed`). Two parts that one member of
+both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked again at each union on the way down. A
+field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say. So
+are numbers in a part of several types, which is compared member by member (`tests.vl:pair`).
 Two members with numbers of two types in the same part are equal only where that part is null or empty in both
 (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
 parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
@@ -300,4 +302,9 @@ compared, and used as keys, where the answer is known from how they were made.
   a new form is not found missing by the compiler.
 - A write that would break a record names the first place that puts one of that type in a slot, an import's before others.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
+- `x == y` is false where nothing stored says which member of its union a value is, and only the first of them is kept
+  apart from the other side by a `new` type: for one `{ z: A }` as an `{ readonly z: i32 } | { z: A }` and as an
+  `{ readonly z: A } | { z: A }`, `type A = new i32`.
+- An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
+  `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
 - `v == { k: s, x: 1 }` for `{ k: "a", x: i64 } | { k: "b", x: f64 }` is refused as not built.

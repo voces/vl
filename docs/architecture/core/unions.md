@@ -197,10 +197,10 @@ in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec
 written out is made at the member that it would be at as the value of a place of the other side's type: of several
 records that have the same types for its fields, the one with just those. Where the types leave several
 (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
-refused as two such numbers are. A `new` type's value is compared as what the type is made of: `M | null` with `i32 |
-null`, or with a constant that has a name (`tests.vl:asBase`). Two declared types that share no value but for that are
-refused, as `M` with `i32` or with another `new` type. Two records in unions count as sharing a value whatever their
-fields are, but for two that only a `new` type in a part keeps apart: those are refused unless both sides may be null.
+refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
+(`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
+refused. A named constant is compared with the base (`tests.vl:asBase`). Two records in unions count as sharing a value
+whatever their fields are, but two that only a `new` type in a part keeps apart are refused unless both may be null.
 
 ## Prevents by construction
 
