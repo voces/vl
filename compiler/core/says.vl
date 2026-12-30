@@ -60,7 +60,7 @@ import { baseIn, hasPart, membersOf, same, unionOf } from "./shapes"
 import { I32, NEVER, NULL, intText, setBody } from "./table"
 import { split } from "./joins"
 import { writtenType } from "./tests"
-import { asideIn, isBelow, partAt, sharedNamed } from "./tops"
+import { asideIn, isBelow, partAt } from "./tops"
 import {
   annTsOf,
   callHasTyArgs,
@@ -194,13 +194,12 @@ function textsOf(w: Walk): TypeTexts {
     around: Map(),
     bare: Set(),
     inBare: Set(),
-    holding: false,
     casting: Set(),
   }
   w.run.typeTexts[home.key] = out
   addNames(out, home.root, [], [])
   // A module's own statements have no declaration.
-  if addCasting(out, home.root, false, false, false, false).lambda {
+  if addCasting(out, home.root, false, false, false).lambda {
     out.casting.add(-1)
   }
   return out
@@ -259,7 +258,7 @@ function addNames(to: TypeTexts, node: i32, around: i32[], names: Named[]) {
 
 // Adds the functions at or inside `node`, as `TypeTexts` has them. `isBare`: a lambda here goes to no place with a type.
 // `varied`: a function around it has a type parameter or a parameter without a type. `inBare`: one that no place gives a
-// type is around it. `inPart`: it is an element or a field of a list or a record written out. Gives whether there is a
+// type is around it. Gives whether there is a
 // plain `as`, and whether a lambda with a parameter without a type has one.
 function addCasting(
   to: TypeTexts,
@@ -267,7 +266,6 @@ function addCasting(
   isBare: boolean,
   varied: boolean,
   inBare: boolean,
-  inPart: boolean,
 ): { cast: boolean, lambda: boolean } {
   if node < 0 { return { cast: false, lambda: false } }
   const n = nodeAt(node)
@@ -280,20 +278,12 @@ function addCasting(
   const isOwn = takesAny && (isBare || !isLambda)
   if n is FuncDecl && inBare { to.inBare.add(node) }
   if isOwn { to.bare.add(node) }
-  if isOwn && inPart { to.holding = true }
   const inside = varied || takesAny || n is FuncDecl && n.fnTyParams.length > 0
   const passes = if n is LetDecl { n.letType < 0 } else if n is Param { n.parType < 0 } else if n is FuncDecl { n.fnRet < 0 && (isBare || !isLambda) } else { isBare && !(n is Call || n is AsExpr || n is BinExpr && n.binOp == "=") }
   let cast = n is AsExpr && n.asMode == "prop"
   let lambda = false
   for c in nodeChildren(node) {
-    const has = addCasting(
-      to,
-      c,
-      passes,
-      inside,
-      inBare || isOwn,
-      n is ArrayLit || n is FieldInit,
-    )
+    const has = addCasting(to, c, passes, inside, inBare || isOwn)
     cast = cast || has.cast
     lambda = lambda || has.lambda
   }
@@ -1347,8 +1337,8 @@ function isCalled(w: Walk): boolean {
     || all.inBare.has(w.i.decl)
 }
 
-// The same for lambda `node` that an assignment puts into the place `to`. A variable without a type that begins with a lambda
-// holds functions that each call gives their types.
+// The same for lambda `node` that an assignment puts into the place `to`. The type of the place is known only in the walk of
+// the lambda: a parameter for which that says none gets `Walk.unplaced` (`functions.vl:lambdaHere`).
 export function noteAssigned(w: Walk, to: i32, node: i32) {
   const d = nodeAt(bare(node))
   if !(d is FuncDecl) || !isSaying(w) { return }
@@ -1358,23 +1348,11 @@ export function noteAssigned(w: Walk, to: i32, node: i32) {
     w.takes[bare(node)] = n.kids.slice(0, n.kids.length - 1)
     return
   }
-  let at = bare(to)
-  while objectOf(at) >= 0 { at = objectOf(at) }
-  const root = if at < 0 { null } else { nodeAt(at) }
-  const b = if root is Ident { bindingOf(w, root.identName) ?? sharedNamed(w, root.identName) } else { null }
-  const v = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
-  const isWritten = v is LetDecl && v.letType >= 0
-    || v is Param && v.parType >= 0
-  const isFree = at == bare(to)
-    && v is LetDecl
-    && v.letType < 0
-    && v.letInit >= 0
-    && isLambda(v.letInit)
-  // Of a record or a list that holds a lambda which no place gave its types, each call gives them.
-  const isOwn = (isWritten || !textsOf(w).holding)
-    && (same(w.ts, says, ownMark(w)) || !isCalled(w))
-  const all = if isFree { callMark(w) } else if isOwn { ownMark(w) } else { unsaid(w) }
-  w.takes[bare(node)] = d.fnParams.map((_p) => all)
+  const isOwn = same(w.ts, says, ownMark(w)) || !isCalled(w)
+  w.takes[bare(node)] = d.fnParams.map(
+    (_p) => if isOwn { ownMark(w) } else { unsaid(w) },
+  )
+  w.unplaced[bare(node)] = callMark(w)
 }
 
 // What the text says of the variable that `node` declares without a type, which begins with the value of `init`.

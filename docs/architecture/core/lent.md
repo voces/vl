@@ -166,14 +166,13 @@ or the same type as one beside it.
   with a name whose module has the method, where the value's own type finds another: also for one of the body's own,
   which a written type then settles.
 
-- A plain `as` is refused where a type argument that is a union may have made the value one and the text doesn't say it:
-  the arms of an `if` or a `match`, `x ?? y`, an element of a list without a written type, a call of a function without a
-  written result that has several statements or is in another module, a call of a lambda without a written result, a field
-  that a pattern takes from what such a call gives, a variable that a function inside changes, and `typeof x`. So is one in a
-  lambda that an assignment gives to a place in a variable without a type, where the module has a list or a record
-  without one that holds a lambda (`TypeTexts.holding`), and one
-  after a write of a value of a type which the call also gave the type parameter: `x = 1.5` for a `T | f64` where `T` is
-  `f64`.
+- A plain `as` is refused where a type argument that is a union may have made the value one and the text doesn't say
+  it: the arms of an `if` or a `match`, `x ?? y`, an element of a list without a written type, a call of a function
+  without a written result that has several statements or is in another module, a call of a lambda without a written
+  result, a field that a pattern takes from what such a call gives, a variable that a function inside changes, and
+  `typeof x`. So is a part of a list or a record that a call gives, unless the callee is of the same module and is one
+  expression of which the text says the same, and one after a write of a value of a type which the call also gave the
+  type parameter: `x = 1.5` for a `T | f64` where `T` is `f64`.
 
 ## How it is checked
 
