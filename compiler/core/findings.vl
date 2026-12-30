@@ -5,10 +5,11 @@ import { FindingQ, Said } from "./asked"
 import { plainly } from "./costs"
 import { letGo } from "./growth"
 import { Instance, Module, isStd, newInstance } from "./record"
-import { Run } from "./values"
+import { intText } from "./table"
+import { Run, bare } from "./values"
 import { judgeWritten } from "./redundant"
 import { openIn, reachedFrom, unknownAt } from "./place"
-import { nodeLastTok, nodeStartTok } from "./tree"
+import { nodeLastTok, nodeStartTok, tokKind } from "./tree"
 import { Unused, newUnused, unusedIn } from "./unused"
 
 // `open`: a walk of each function whose types a caller chooses. `blank`: what `unknownOf` gave, by declaration.
@@ -155,6 +156,36 @@ export function codeOf(q: FindingQ): string {
     "endless compare" => "deep-record-compare"
     "redundant-type" | "inferred-export-param" | "prefer-match" | "same-type-members" | "return-void-value" | "deep-record-compare" | "non-home-to-string" | "comment-cuts-expression" | "filled-shares-value" => q
   }
+}
+
+// The kind of token that a finding `q` about an operator is marked from, or "" for one about all of its node.
+function operatorKind(q: FindingQ): string {
+  return if q == "dead-coalesce-default" || q == "dead-coalesce-left" { "QUESTION_QUESTION" } else if q == "dead-optional-chain" { "QUESTION_DOT" } else if q == "dead-non-null-assertion" { "BANG" } else { "" }
+}
+
+// `all` without each `?.` and `!` that follows from another: in `a?.b?.c` for an `a` that is null, the first `?.` says it.
+export function firstOfChains(all: Said[]): Said[] {
+  const follows = (s: Said) => s.what.q == "dead-optional-chain" || s.what.q == "dead-non-null-assertion"
+  const key = (q: string, node: i32) => q + " " + intText(node)
+  const told: Set<string> = Set()
+  for s in all {
+    if follows(s) { told.add(key(s.what.q, s.node)) }
+  }
+  return if told.length < 2 { all } else { all.filter((s) => !follows(s) || !told.has(key(s.what.q, bare(s.what.of)))) }
+}
+
+// The token of the operator behind its operand that `s` is about, or -1 where it is about all of its node.
+export function operatorOf(s: Said): i32 {
+  const kind = operatorKind(s.what.q)
+  // Asked first: the place of any other finding has the bodies of its file read.
+  if kind == "" { return -1 }
+  const from = nodeLastTok(s.what.of)
+  if from < 0 { return -1 }
+  // Only parentheses that close and line ends stand between the two.
+  for t in from + 1 to nodeLastTok(s.node) {
+    if tokKind(t) == kind { return t }
+  }
+  return -1
 }
 
 function note(all: Map<i32, Said[]>, s: Said) {
