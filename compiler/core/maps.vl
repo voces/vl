@@ -308,7 +308,7 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
       marks: [from, from],
       node: p.node,
     }
-    const key = keyIn(w, one, true)
+    const key = keyIn(w, one, true, false)
     if key == null { return imm(BOOL, 0) }
     w.b.node = node
     return let_(
@@ -321,8 +321,13 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
 }
 
 // Key `p.at` of map `p.list`, as an operand, or null after a fault. `now` says that nothing is computed between
-// this and its use.
-export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
+// this and its use, and `stores` that the map may keep the key.
+export function keyIn(
+  w: Walk,
+  p: Place,
+  now: boolean,
+  stores: boolean,
+): Opnd | null {
   if holdsAnyValue(w.ts, p.at.ty) {
     unbuilt(w, p.node, ANY_TEST)
     return null
@@ -337,8 +342,8 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
   }
   const wrong = w.faults.length
   const ty = p.list.ty
-  // Types of map that are stored as one each take the key.
-  const k = if isMaps(w, ty) { intoEach(w, p.at, membersOf(w.ts, ty), p.node, (m) => keyOperand(w, p.at, m, p.node)) } else { keyOperand(w, p.at, ty, p.node) }
+  // Types of map that are stored as one each take a key that is stored, and are asked for one that any of them may hold.
+  const k = if !isMaps(w, ty) { keyOperand(w, p.at, ty, p.node) } else if stores { intoEach(w, p.at, membersOf(w.ts, ty), p.node, (m) => keyOperand(w, p.at, m, p.node)) } else { intoSlot(w, p.at, keysOf(w, ty), p.node) }
   if k == null || w.faults.length > wrong { return null }
   return if now { k } else { lasting(w, k) }
 }
@@ -362,7 +367,7 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     plainly("reads present", p.list.ty, node, ""),
   )
   const asked = isAsked(w, node)
-  const key = keyIn(w, p, true) ?? keyMeanwhile(w, p)
+  const key = keyIn(w, p, true, false) ?? keyMeanwhile(w, p)
   if key == null { return noValue() }
   const m = mapIn(w, p)
   w.b.node = node
@@ -512,7 +517,7 @@ export function putEntry(
     const v = w.run.expr(w, n.binRight, -1)
     return if isGone(v.ty) { noValue() } else { unbuilt(w, node, "null") }
   }
-  const key = keyIn(w, p, false)
+  const key = keyIn(w, p, false, true)
   fills(w, p.list, n.binLeft)
   const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
   growsPart(w, n, v)
@@ -551,7 +556,7 @@ export function putEach(w: Walk, p: Place, n: BinExpr, node: i32): Value {
     const o = lasting(w, x.op)
     const one: Place = { list: plain(x.ty, o), at: i, marks: p.marks, node: p.node }
     if mapWritable(w, one.list, n.binLeft, "index assignment") {
-      const key = keyIn(w, one, false)
+      const key = keyIn(w, one, false, true)
       if key != null { writeEntry(w, one, key, v, node, n.binRight, false) }
     }
     return ovOf(-1)
@@ -648,7 +653,7 @@ export function mapMethod(
   }
   if name == "get" { return readEntry(w, p, node) }
   if name == "has" && isPastKeys(w, p) { return hasEach(w, p, node) }
-  const key = keyIn(w, p, many == 1)
+  const key = keyIn(w, p, many == 1, name == "set" || name == "add")
   if name == "set" {
     fills(w, m, node)
     const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))
@@ -782,6 +787,7 @@ export function severalMethod(
       marks: [from, w.b.at.length],
       node: n.callArgs[0],
     },
+    false,
     false,
   )
   if key == null { return noValue() }

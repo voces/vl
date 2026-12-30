@@ -70,13 +70,8 @@ texts of that length differ.
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
 does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
 (`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
-or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
-whether it takes the key and the value (`maps.vl:putEach`).
-
-What a test shows of a list, map or set that may be of several types stored as one is what it holds, and not which of the types it
-has: a `K[]` with a `string[]` beside it passes a test for `string[]`. So each value written there has to go into
-every one of them (`lists.vl:intoEach`, which `intoPart` asks for an element or an entry and `maps.vl:keyIn` for a key), and the
-fault names one that doesn't take it.
+or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write goes into each of
+the types ([containers](containers.md), "Writes").
 
 A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm
 of its own (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made
