@@ -3,7 +3,7 @@
 //
 // A register is one number, 0-15 for the general ones and 16-31 for the SSE ones, so that one table of a register
 // allocator can hold both. An instruction takes a register and a place, and reads as Intel's syntax does: the
-// target first. `wide` asks for 64 bits of a general register.
+// target first. `wide` asks for 64 bits of a general register. An operand that an instruction can't have traps.
 
 export const RAX = 0
 export const RCX = 1
@@ -64,7 +64,8 @@ export const MOV_TO = 0x89
 export const MOV8_TO = 0x88 | BYTE_REG | BYTE_PLACE
 export const MOV16_TO = 0x89 | P66
 
-// Of `ins`, with SSE registers: the f64 form, and the f32 one with `32`.
+// Of `ins`, with SSE registers: `SD` for an f64, `SS` for an f32. From register to register `MOVSD` and
+// `MOVSS` keep the upper bits, which `MOVAPS` copies too. The four that end in `PS` read 16 bytes, aligned, from memory.
 export const ADDSD = 0x0f58 | PF2
 export const ADDSS = 0x0f58 | PF3
 export const MULSD = 0x0f59 | PF2
@@ -85,7 +86,7 @@ export const ANDPS = 0x0f54
 export const ORPS = 0x0f56
 export const XORPS = 0x0f57
 export const MOVAPS = 0x0f28
-// Loads clear the rest of the register.
+// From memory they clear the rest of the register.
 export const MOVSD = 0x0f10 | PF2
 export const MOVSS = 0x0f10 | PF3
 export const MOVSD_TO = 0x0f11 | PF2
@@ -156,8 +157,10 @@ export function newLabel(a: Asm): i32 {
 
 export function bind(a: Asm, label: i32) { a.labels[label] = a.code.length }
 
-// Every use of a label, for code that is loaded at address `base`. False where a used label has no place.
+// Fills in every use of a label, for code that is loaded at address `base`. False where a used label has no place, or
+// where the code ends past the 2 GiB that an address in four bytes reaches.
 export function link(a: Asm, base: i32): boolean {
+  if base > 2147483647 - a.code.length { return false }
   for f in a.fixes {
     const to = a.labels[f.label]
     if to < 0 { return false }
@@ -166,6 +169,11 @@ export function link(a: Asm, base: i32): boolean {
   }
   return true
 }
+
+function must(ok: boolean) {
+  if !ok { __trap__() }
+}
+function mustBeGeneral(r: i32) { must(r >= 0 && r < XMM0) }
 
 function byte(a: Asm, x: i32) { a.code.push(x as% u8) }
 
@@ -189,6 +197,7 @@ function modrm(a: Asm, mod: i32, reg: i32, low: i32) {
 function operands(a: Asm, reg: i32, place: Place) {
   if place is i32 { return modrm(a, 3, reg, place) }
   const { base, index, scale, disp } = place
+  must(index != RSP && base < XMM0 && index < XMM0)
   if base < 0 {
     // No base: a SIB byte that names rbp under mod 0, and four bytes of displacement.
     modrm(a, 0, reg, RSP)
@@ -214,6 +223,7 @@ function high(r: i32, to: i32): i32 {
 
 // Instruction `code` with register `reg`, or the digit that belongs to its opcode, and `place`.
 export function ins(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
+  must(!wide || code != MOV16_TO)
   const prefix = (code >> 24) & 3
   if prefix > 0 {
     byte(a, if prefix == 1 { 0x66 } else if prefix == 2 { 0xf3 } else { 0xf2 })
@@ -235,6 +245,7 @@ export function ins(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
 
 // One of `ADD` to `CMP` on `place` and the constant `v`.
 export function insImm(a: Asm, code: i32, wide: boolean, place: Place, v: i32) {
+  must(code <= CMP && (code & 7) == 3)
   const small = isSmall(v)
   ins(a, if small { 0x83 } else { 0x81 }, wide, code >> 3, place)
   if small { byte(a, v) } else { dword(a, v) }
@@ -266,6 +277,7 @@ export function shiftCl(a: Asm, op: i32, wide: boolean, place: Place) {
 
 // Puts `v` in register `r`, all 64 bits of it, by the shortest instruction that leaves the flags alone.
 export function movImm(a: Asm, r: i32, v: i64) {
+  mustBeGeneral(r)
   if v < -2147483648 || v > 0xffffffff {
     byte(a, 0x48 | high(r, 0))
     byte(a, 0xb8 | (r & 7))
@@ -300,10 +312,12 @@ export function setcc(a: Asm, cc: i32, place: Place) {
 }
 
 export function push(a: Asm, r: i32) {
+  mustBeGeneral(r)
   if r >= R8 { byte(a, 0x41) }
   byte(a, 0x50 | (r & 7))
 }
 export function pop(a: Asm, r: i32) {
+  mustBeGeneral(r)
   if r >= R8 { byte(a, 0x41) }
   byte(a, 0x58 | (r & 7))
 }
@@ -334,6 +348,7 @@ export function jmpTable(a: Asm, r: i32, to: i32[]) {
 
 // Returns, and takes `drop` bytes of arguments off the stack.
 export function ret(a: Asm, drop: i32) {
+  must(drop >= 0 && drop < 65536)
   if drop == 0 { return byte(a, 0xc3) }
   byte(a, 0xc2)
   byte(a, drop)
