@@ -179,11 +179,11 @@ own functions and those it imports, whose first parameters are of kinds that sha
 A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
 (`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
 `show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. So is one on a
-union whose members, each asked alone, find different functions, or where only some hold the method in a field
-(`overloads.vl:heldBySome`). Operators and the methods that a bound asks for are found by the same two. Next it asks
-the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in
-for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
-receiver to go by and is refused.
+union whose members, each asked alone, find different functions, or some of which hold the method in a field where
+`self` doesn't name them (`overloads.vl:heldPast`). Operators are found the same way, and so is what meets a bound,
+which asks another module only where one has none, never where it has several (`overloads.vl:Found`). Next a call asks
+the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in for its
+kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no receiver to go by and is refused.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared
 names in a call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose
@@ -281,6 +281,7 @@ function around it once more.
 
 - A loop's bound read from a place that its body has given to another value.
 - A body checked at one type and compiled at another.
+- A call on a union that runs another function than a call on the member that it holds.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
 - A calculation with choices of literals that wraps because it had a type before its place asked for one.

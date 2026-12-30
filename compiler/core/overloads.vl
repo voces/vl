@@ -193,15 +193,26 @@ export function takersOf(w: Walk, all: Answer[], x: Value): Answer[] {
   return out
 }
 
-// The members of `t` that hold method `name` in a field, where the others don't: a call of one of them takes the field
-// before any function (E11.6).
-export function heldBySome(w: Walk, t: i32, name: string): i32[] {
+// The members of `t` that hold method `name` in a field, where the others don't and a function whose `self` is a
+// `self` takes them only as records with more fields than its own: a call of one of them takes the field (E11.6). One
+// whose `self` names such a member, or is -1 for anything, is a function for the whole union (E11.7).
+export function heldPast(w: Walk, self: i32, t: i32, name: string): i32[] {
+  if self < 0 { return [] }
   const all = membersOf(w.ts, t)
-  const out = all.filter((m) => {
+  const has = all.filter((m) => {
     const r = recordNode(w, m)
     return r != null && r.names.includes(name)
   })
-  return if out.length < all.length { out } else { [] }
+  if has.length == all.length { return [] }
+  const own = membersOf(w.ts, self).map((m) => kindNamed(w.ts, m))
+  return has.filter((m) => !own.includes(kindNamed(w.ts, m)))
+}
+
+// The type that the `self` of `s` is written with, or -1 where it takes anything.
+export function selfOf(s: Signature | null): i32 {
+  if s == null || s.params.length == 0 { return -1 }
+  const h = s.holes
+  return if h != null && h.types.includes(s.params[0]) { -1 } else { s.params[0] }
 }
 
 // The same for `x` as one value, whatever its members find.
@@ -443,25 +454,23 @@ export function checkShared(
   }
 }
 
+// What a method call finds: `f`, or null where there is none, or where `several` could be meant and the call is refused.
+// Only where there is none may another module be asked.
+export type Found = { f: Answer | null, several: boolean }
+
 // The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one
 // beside the type that `t` is named by (E11.6).
-export function foundIn(
-  w: Walk,
-  m: Module,
-  t: i32,
-  name: string,
-): Answer | null {
-  for all in [meaningsIn(w, m, name), broughtTo(w, m, t, name)] {
-    const fit = takersOf(w, all, plain(t, ovOf(-1)))
-    if fit.length > 0 {
-      return if fit.length == 1 && heldBySome(w, t, name).length == 0 { fit[0] } else { null }
-    }
-  }
-  return null
+export function foundIn(w: Walk, m: Module, t: i32, name: string): Found {
+  const own = onlyOf(w, meaningsIn(w, m, name), t, name)
+  return if own.f != null || own.several { own } else { onlyOf(w, broughtTo(w, m, t, name), t, name) }
 }
 
-// The one of `all` that takes a `t`, or null.
-export function onlyOf(w: Walk, all: Answer[], t: i32): Answer | null {
+// The one of `all`, functions called `name`, that takes a `t`.
+export function onlyOf(w: Walk, all: Answer[], t: i32, name: string): Found {
   const fit = takersOf(w, all, plain(t, ovOf(-1)))
-  return if fit.length == 1 { fit[0] } else { null }
+  if fit.length == 0 { return { f: null, several: false } }
+  if fit.length > 1 || heldPast(w, selfOf(fit[0].sig), t, name).length > 0 {
+    return { f: null, several: true }
+  }
+  return { f: fit[0], several: false }
 }

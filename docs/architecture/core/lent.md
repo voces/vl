@@ -11,7 +11,7 @@ the caller's.
 
 **Invariant of function values.** A bound of a function value is met by the module that names it, and where that has
 nothing for it, by the caller in a call by name, and at a written type by the function's own module if the type named
-there brings that method.
+there brings that method. Where a module that is asked has several for it, the bound is refused.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own, and a function value that does what another module than the one that names it says.
@@ -43,7 +43,7 @@ its own, and a function value that does what another module than the one that na
   ([reuse](reuse.md)). A reader of the type arguments counts from the end.
 - The body looks first at what was lent for the type parameter that the program's text says the value is of, then
   at what its own module means by the name. A method is lent only where that module has none for the whole type
-  argument, so the two never compete there, and one that takes a narrower type is not asked. Written type arguments
+  argument, or several, of which a call would be refused, so the two never compete there, and one that takes a narrower type is not asked. Written type arguments
   say it themselves.
 - What the text says of an expression is a type in which each type parameter is a mark, a type of its own, and so is a
   part of which nothing is said (`says.vl:saidOf`). It comes from written types: that of a variable, a field, an
