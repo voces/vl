@@ -424,8 +424,8 @@ it("tells which variable's object a function changes", () => {
   expect(src("make()")).toEqual("hold first more n")
   const wrong = "what runs at line 9 writes `n`"
   expect(src("pick()").includes(wrong)).toEqual(true)
-  // What `both` gives is the object of `hold` too.
-  expect(src("both()").includes(wrong)).toEqual(true)
+  // What `both` gives is what `hold` had before `n`.
+  expect(src("both()")).toEqual("hold first more n")
 })
 
 it(
@@ -536,7 +536,12 @@ it(
     const once = "let queue: string[] = []\nlet shown: string[] = []\nfunction init() { shown = row }\nfunction add() { queue.push(\"b\") }\ninit()\nadd()\nconst row = [\"a\"]"
     expect(start(once)).toEqual("queue shown row")
     expect(
-      start(once + "\nfunction swap() { queue = shown }").includes("writes `row`"),
+      start(
+        once.replace("add()\nconst", "swap()\nadd()\nconst")
+          + "\nfunction swap() { queue = shown }",
+      ).includes(
+        "writes `row`",
+      ),
     ).toEqual(
       true,
     )
@@ -547,3 +552,34 @@ it("tells a list that a function is handed from one that it stores", () => {
   const src = "let hold: i32[] = []\nconst own: i32[] = []\nfunction add(to: i32[]) { to.push(1) }\nfunction link() { hold = n; add(own) }\nlink()\nconst n: i32[] = []"
   expect(start(src)).toEqual("hold own n")
 })
+
+it("tells a list that is in an object from one that it stores", () => {
+  const src = (own: string): string => start(
+    "let shown: string[] = []\nfunction init() { shown = row }\ninit()\n"
+      + own
+      + "\nconst row = [\"a\"]",
+  )
+  const moved = [
+    "const box: { items: string[] } = { items: [] }\nbox.items.push(\"k\")",
+    "const box: string[][] = [[], []]\nbox[0].push(\"k\")\nfor b in box { b.push(\"z\") }",
+    "const box: Map<string, string[]> = Map()\nbox[\"k\"] = []\nbox[\"k\"]?.push(\"a\")",
+    "let box: string[] = []\nfunction drop() { box = box.filter((x) => x != \"a\") }\nbox.push(\"a\")\ndrop()",
+  ]
+  for own in moved { expect(src(own)).toEqual("shown row box") }
+  // The list goes into the object in a function, or comes back out of one.
+  const stays = [
+    "const box: { items: string[] } = { items: [] }\nfunction fill() { box.items = shown }\nfill()\nbox.items.push(\"k\")",
+    "const box: string[][] = []\nbox.push(shown)\nfor b in box { b.push(\"z\") }",
+    "function get(): string[] { return row }\nconst box = get()\nbox.push(\"k\")",
+    "function get(): { l: string[] } { return { l: row } }\nconst { l } = get()\nl.push(\"k\")",
+  ]
+  for own in stays { expect(src(own).includes("writes `row`")).toEqual(true) }
+})
+
+it(
+  "moves the list of a field that a function stores in a record inside another",
+  () => {
+    const src = "type P = { items: i32[] }\nconst box: { at: P } = { at: { items: [] } }\nfunction link() { box.at.items = n }\nlink()\nconst n: i32[] = [1]"
+    expect(start(src)).toEqual("box n")
+  },
+)

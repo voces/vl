@@ -12,8 +12,6 @@ import { isDigit } from "../lexer"
 import {
   Effect,
   Effects,
-  askAbout,
-  changedBy,
   changesOld,
   effectOf,
   ensure,
@@ -22,6 +20,7 @@ import {
   newEffects,
   runBy,
 } from "./effects"
+import { Holders, changedBy, holdersOf } from "./holders"
 import { Event, Instance, Module } from "./record"
 import { walkInstance } from "./stmts"
 import { Run } from "./values"
@@ -60,16 +59,14 @@ type Moving = {
   callers: Callers | null,
   writes: Writes | null,
   writers: Map<string, i32[]>,
-  // The functions that change the object of each late variable themselves, and with those that call
-  // one, by variable.
-  changers: Map<string, i32[]> | null,
+  // The functions that change the object of each late variable, and with those that call one, by variable.
+  holders: Holders | null,
+  changers: Map<string, i32[]>,
   changing: Map<string, boolean[]>,
   // The steps that write each of the start's own code variables, and the variables of modules that
   // each step reads and writes, and what it calls.
   sets: Map<i32, i32[]>,
   names: Map<i32, Names>,
-  // The variables of the module that have a value before anything runs.
-  early: string[],
 }
 
 // Who calls each function from number `base` on: those from `from[i]` to `from[i + 1]` in `by`.
@@ -213,7 +210,7 @@ function asking(
     looked: Map(),
     named: Map(),
     mv: {
-      fx: newEffects(run.ts, run.all, codes),
+      fx: newEffects(run.ts, run.all, codes, true),
       effects: Map(),
       needs: Map(),
       stuck: Map(),
@@ -223,11 +220,11 @@ function asking(
       writes: null,
       open: Map(),
       writers: Map(),
-      changers: null,
+      holders: null,
+      changers: Map(),
       changing: Map(),
       sets: Map(),
       names: Map(),
-      early: [],
     },
   }
 }
@@ -297,7 +294,6 @@ function ask(a: Asking): Found {
       if first >= 0 || bare {
         a.late[e.key] = { key: e.key, node: e.node, at: k, step, last: k, bare }
       }
-      if first < 0 && !bare { a.mv.early.push(e.key) }
     } else if first < 0 && (counts(e) || e.does == "read") {
       first = k
     }
@@ -685,8 +681,6 @@ function canMove(a: Asking, d: i32, e: Event, k: i32, s: i32): boolean {
   if d < 0 { return false }
   if a.mv.needs.has(d) { return true }
   if a.mv.stuck.has(d) { return false }
-  // Before the first effect, which tells their objects apart.
-  changersOf(a, "")
   const needs: i32[] = []
   const ring = d <= s || a.mv.open.has(d)
   a.mv.open[d] = true
@@ -801,8 +795,9 @@ function whatChanges(
       }
     }
   }
+  const holders = findHolders(a)
   for t in s until d {
-    if changedBy(a.mv.fx, effectAt(a, t)).includes(own) {
+    if changedBy(holders, effectAt(a, t), [own]).length > 0 {
       return because("variable", a.start.steps[t].node, n.letName)
     }
   }
@@ -859,12 +854,7 @@ function eventsOf(a: Asking, t: i32): Event[] {
 function effectAt(a: Asking, t: i32): Effect {
   const had = a.mv.effects[t]
   if had != null { return had }
-  const x = effectIn(a, a.mv.fx, t)
-  a.mv.effects[t] = x
-  return x
-}
-
-function effectIn(a: Asking, fx: Effects, t: i32): Effect {
+  const fx = a.mv.fx
   const own = eventsOf(a, t)
   const keys = own.filter(runs).map((x) => x.key)
   if own.some((x) => x.does == "back") {
@@ -874,12 +864,15 @@ function effectIn(a: Asking, fx: Effects, t: i32): Effect {
   const steps = a.start.steps
   fill(a.run.ts, a.start.code)
   const from = if t == 0 { 0 } else { steps[t - 1].code }
-  return effectOf(
+  const x = effectOf(
     fx,
     a.start.code,
     a.start.code.body.slice(from, steps[t].code),
     if t == 0 { 0 } else { steps[t - 1].vars },
+    true,
   )
+  a.mv.effects[t] = x
+  return x
 }
 
 function sumsOf(a: Asking): Sums {
@@ -962,51 +955,65 @@ function noteWrites(to: Map<string, i32[]>, events: Event[], by: i32) {
   }
 }
 
-// Notes which variables have an object that no late one can share, before anything is asked of what functions
-// change.
-function noteOwn(a: Asking) {
-  const to = a.mv.fx
-  const once = (key: string): boolean => !isWritten(a, key) && (a.mv.writes?.steps[key] ?? []).length < 2
-  for key in a.mv.early {
-    if once(key) { to.apart[key] = true }
-  }
-  const fx = newEffects(a.run.ts, a.run.all, to.exports)
-  const sets: Map<i32, boolean> = Map()
-  for t in 0 until a.start.steps.length {
-    const x = effectIn(a, fx, t)
-    for v, _t in x.sets { sets[v] = true }
-    for v, _t in x.ownVars { to.ownVars[v] = true }
-    for key, _t in x.owned {
-      const n = to.asked[key]
-      if n == null || a.late[key]?.step != t { continue }
-      to.own[n] = true
-      if once(key) { to.apart[key] = true }
+// Who holds which objects in the start, with the functions that change those of late variables.
+function findHolders(a: Asking): Holders {
+  const had = a.mv.holders
+  if had != null { return had }
+  const fx = a.mv.fx
+  const does: Effect[] = []
+  const todo: string[] = []
+  const note = (events: Event[]) => {
+    for x in events {
+      if runs(x) {
+        todo.push(x.key)
+      } else if x.does == "back" {
+        for i in fx.exports { todo.push(i.key) }
+      }
     }
   }
-  for v, _t in sets { to.ownVars.delete(v) }
+  for t in 0 until a.start.steps.length {
+    does.push(effectAt(a, t))
+    note(eventsOf(a, t))
+  }
+  // A function that is only stored counts as run too (S3.2a).
+  const list = a.run.all.list
+  const seen: Map<i32, boolean> = Map()
+  while todo.length > 0 {
+    for k in runBy(fx, todo.pop() ?? "") {
+      if seen.has(k) { continue }
+      seen[k] = true
+      ensure(fx, [list[k].key])
+      const e = fx.of[list[k].key]
+      if e != null { does.push(e) }
+      note(list[k].events)
+    }
+  }
+  const late: string[] = []
+  for key, l in a.late {
+    if !l.bare { late.push(key) }
+  }
+  const own = a.start.home.key + "#"
+  const h = holdersOf(
+    fx,
+    does,
+    late,
+    (key) => startsWith(key, own) && !a.open.has(key),
+  )
+  for k, _n in seen {
+    const e = fx.of[list[k].key]
+    for name in if e == null { [] } else { changedBy(h, e, late) } {
+      const by = a.mv.changers[name]
+      if by == null { a.mv.changers[name] = [k] } else { by.push(k) }
+    }
+  }
+  a.mv.holders = h
+  return h
 }
 
 // The functions that change the object of the late variable `key`, or null for none.
 function changersOf(a: Asking, key: string): boolean[] | null {
-  const list = a.run.all.list
-  let all = a.mv.changers
-  if all == null {
-    all = Map()
-    a.mv.changers = all
-    for name, l in a.late {
-      if !l.bare { askAbout(a.mv.fx, name) }
-    }
-    noteOwn(a)
-    ensure(a.mv.fx, list.map((i) => i.key))
-    for i, k in list {
-      const e = a.mv.fx.of[i.key]
-      for name in if e == null { [] } else { changedBy(a.mv.fx, e) } {
-        const own = all[name]
-        if own == null { all[name] = [k] } else { own.push(k) }
-      }
-    }
-  }
-  const ks = all[key]
+  findHolders(a)
+  const ks = a.mv.changers[key]
   if ks == null { return null }
   const had = a.mv.changing[key]
   if had != null { return had }

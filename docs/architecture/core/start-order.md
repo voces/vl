@@ -32,16 +32,17 @@ prints what it would print with the declaration written there
 variable that the run reaches and that stays where it is, except one that can move once those named are in place.
 A later run point of the same module names only the others.
 
-**What code changes.** `compiler/core/effects.vl` reads this off the code the walk wrote, only for
-functions that step 4 asks about, callees first. It follows objects by where they come from: a
-parameter, one made here, a variable asked about, or elsewhere. What a function changes in a parameter
-becomes a change to what its caller passed. A change to an object from elsewhere may be one to a variable
-asked about if some function puts that variable's object into another object or variable, and one value can have both
-types: a list and a map never are the same object, nor two lists, maps or records whose parts differ in type. Moving things about within the object, or taking them out of a map, puts it nowhere. The object of a variable
-that gets a value once is told from the others if its initializer makes it and keeps it nowhere else
-(`Effect.owned`), or if it has it before anything runs.
-An operation without a rule may do anything, so a new one
-can only keep a declaration where it is.
+**What code changes.** `compiler/core/effects.vl` reads this off the code the walk wrote, only for functions that the
+start runs, once step 4 asks, callees first. It follows objects by where they come from: a parameter, one made here, a
+variable, or elsewhere. What a function changes in a parameter, or stores of it, is told again of what its caller
+passed. An operation without a rule may do anything, so a new one can only keep a declaration where it is.
+
+**Who holds an object.** `compiler/core/holders.vl` takes together what all of these functions and steps store. It
+works out which objects each variable of the module and of its start may hold, and which are in each object. A
+late variable marks what it gives, so a change counts for it where its mark arrives: through a second name, a field, an
+element or the result of a function. The order of the stores doesn't count: what a variable holds at some time, it may
+hold always. One value has to fit both types too: a list and a map never are the same object, nor two lists, maps or
+records whose parts differ in type.
 
 **A function value counts twice.** Handing one over at a written type is a run point, since it may be called from
 there on (`stands.vl:stood` notes the event), so what it uses must have a value there. A call through the type
@@ -71,8 +72,8 @@ program whose declaration moves.
 
 ## Gaps
 
-- A change of an object that a variable with several values holds, or of one in another object, counts as one of
-  every late variable of that type whose object some function stores, so its declaration stays.
+- What an object holds is not told apart by field, nor by time: where a late list is stored in one field of a record, a
+  change of a list of that type in another field keeps the declaration where it is.
 - Two records that share no field count as one object that may have both, so a change of one keeps the other's
-  declaration where it is if some function stores it.
+  declaration where it is if both are in one object.
 - A chain of some 2,000 declarations that each need the next is deeper than the stack.
