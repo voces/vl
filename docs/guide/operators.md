@@ -50,7 +50,7 @@ literal is one constant, so `-1 as u8` is refused (no byte holds -1) while `-1 a
 | `+` | two numbers | the wider of the two | also `string + string` (concatenation) and `T[] + T[]` (a new list) |
 | `-` `*` | two numbers | the wider of the two | integer overflow wraps (below) |
 | `~/` | two integers | that integer type | truncates toward zero: `-7 ~/ 2` is `-3`; traps on a zero divisor and on `MIN ~/ -1` |
-| `/` | two numbers, at least one a float | the float type | IEEE division: `1.0 / 0.0` is `Infinity`; refused between two integers |
+| `/` | two numbers, at least one a float | the float type | IEEE division: `1.0 / 0.0` is `Infinity`; between two integers it is refused: write `~/`, or `a as f64 / b` to keep the fraction |
 | `%` | two numbers | the wider of the two | the truncated remainder (below) |
 | unary `-` | a number | the same type | |
 
@@ -59,6 +59,14 @@ Two operands of different numeric types meet at the wider type: `i32` with `i64`
 with `f64`, are refused, because the conversion could lose information; write the cast you
 mean. Nothing narrows implicitly: `x as! i32` goes the other way and fails if the value does
 not fit (see [Casts](#casts) below).
+
+For a program written with `/` between integers, a script writes `~/` wherever the compiler refuses the `/`. It changes the
+files in place, and lists what you have to decide yourself. It doesn't find a `/` in a function that nothing calls:
+
+```sh
+curl -LO https://raw.githubusercontent.com/voces/vl/master/scripts/migrate-division.vl
+vl run migrate-division.vl -- src/
+```
 
 ### Integer overflow wraps
 

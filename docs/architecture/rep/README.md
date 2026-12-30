@@ -14,8 +14,8 @@ its set's, fixed before any rep reads it.
 A rep is how a value of a checked instance type is laid out in wasm. It is decided once per type
 and read everywhere a value is built, moved or declared.
 
-1. **The rep tree.** `RepNode` (`compiler/rep_node.vl`) is the closed set: a primitive, an atom, a list,
-   a map, a box, a closure, a record, a nullable, no value (`never` and `void`), records of several
+1. **The rep tree.** `RepNode` (`compiler/rep_node.vl`) is the closed set: a primitive, a list,
+   a map, a box, a record, a nullable, no value (`never` and `void`), records of several
    layouts, a raw helper heap, and `RUnsup` for a type with no rep. `repMint` hash-conses a node, so one
    structure is one id. A type that holds itself takes its id first (`repReserve`) and its node after
    (`repSet`).
@@ -40,9 +40,6 @@ and read everywhere a value is built, moved or declared.
 - **Readers** (consume it): `compiler/ir_lower.vl:valtypeOf` (valtypes),
   `compiler/ir_lower.vl:repLocalValtype` (a declared local), `compiler/ir_verify.vl:irVerify` (the
   checks).
-- **Heap of a storage kind**: `compiler/emit_bytes.vl:vkHeap` is the byte writer's one answer for
-  the heap type a `VKind` refers to. The valtype, null, field-storage and list-slot writers
-  (`fbValtype`, `fbValtypeNullable`, `pushFieldStorage`, `spreadWrapIdx`) read it.
 
 ## Entry points
 
@@ -62,7 +59,7 @@ and read everywhere a value is built, moved or declared.
 
 A value written at one valtype and declared or read at another, which surfaces as an invalid
 module or a silent re-read on the way. A classifier answering a read's
-kind differently from the storage it reads: a string or atom routed at the other's valtype.
+kind differently from the storage it reads: a string or a number routed at the other's valtype.
 A cell's declared type, its null and its field storage naming different heaps for one kind.
 
 ## Status

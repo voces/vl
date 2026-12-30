@@ -1,34 +1,29 @@
 // Write `~/` for each `/` that the compiler refuses between two integers, in the VL sources under the given paths.
 // Kind: codemod
 // Siblings: scripts/spec-links.vl rewrites the links of docs/spec, not programs
-// Run by hand: when sources written before `/` refused two integers come in, as from a branch or another project
+// Run by hand: when programs written before `/` refused two integers move to a `vl` that refuses them
 //
-//     vl run scripts/migrate-division.vl -- [--compiler W] <file or directory>...
+//     curl -LO https://raw.githubusercontent.com/voces/vl/master/scripts/migrate-division.vl
+//     vl run migrate-division.vl -- [--compiler W] <file or directory>...
+//
+// One file that needs only `vl`: it imports nothing but std, and asks the `vl` that runs it, with its compiler or with W.
 //
 // The compiler says where. Each round checks the files and changes what the errors on `/` and `/=` name; at the end all are
-// checked once more, and what is left is listed: a `/` that calls use with integers and floats, one in a union, or one that the
-// place in the error doesn't single out. Not found: a `/` in the text of a string, or in a function that nothing calls.
+// checked once more, and what is left is listed: a `/` that calls use with integers and floats, one in a union, one that the
+// place in the error doesn't single out, or a file that doesn't parse or whose import fails. Not found: a `/` in the text of a string, or in a function that nothing calls.
 // Of a directory it checks the files that hold a `/` or import another file; one named by itself brings its imports along.
 // In a test case the column of an `@error-at` moves with the code before it.
 
 import { programArgs } from "std:args"
-import { split, trim } from "std:str"
-import { Utf8Error } from "std:utf8"
-import { die, envOr, isDir, isFile } from "./lib/common"
-import { makeTempDir, writeText } from "./lib/corpus"
-import {
-  Diag,
-  Wave,
-  digitsAt,
-  parseRecord,
-  rawText,
-  roundRobin,
-  runWaves,
-  spawnJobs,
-  walkVl,
-} from "./lib/directives"
+import { parseI32 } from "std:fmt"
+import { IoError, listDir, pathKind, readTextFile, writeTextFile } from "std:fs"
+import { JsonError, fromJson } from "std:json"
+import { min } from "std:math"
+import { joinPath } from "std:path"
+import { exit, processId, runProgram } from "std:process"
+import { isAsciiDigit, split, trim } from "std:str"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 
-const VL = envOr("VL_BIN", "scripts/vl-host/target/release/vl")
 const REFUSED = [
   "`/` does not divide two integers: ", "`/=` does not divide two integers: ",
 ]
@@ -37,7 +32,26 @@ const LOOK = [
   "`/` does not divide two integers, ",
   "operator '~/' is integer-only",
 ]
+// The errors that keep a file from being checked for the others.
+const UNCHECKED = ["parse", "import", "read"]
+// How many files one run of `vl check` takes: a command line has a limit, and so has memory.
+const BLOCK = 100
 const CASE_COLUMN = "// @error-at "
+
+// What `vl check --batch --json` says of one file, and one finding in it: places are 1-based, `endLine` is there only past
+// `line`.
+type Checked = { file: string, diagnostics: Diag[] }
+
+type Diag = {
+  file: string,
+  severity: string,
+  stage: string,
+  line: i32 | null,
+  col: i32 | null,
+  endLine: i32 | null,
+  endCol: i32 | null,
+  message: string,
+}
 
 // A refused calculation of `file`, all numbers 0-based. `to` is where it ends, or null: the message tells only the start of one
 // in a function whose types a call decides. `assigns`: it is a `/=`.
@@ -49,53 +63,71 @@ function has(text: string, all: string[]): boolean {
   return all.some((s) => text.includes(s))
 }
 
+function die(why: string): never {
+  print("migrate-division: \{why}")
+  exit(2)
+}
+
+function read(path: string): string {
+  const text = readTextFile(path)
+  if text is IoError { die("cannot read \{path}: \{text.msg}") }
+  return text
+}
+
+// The number that starts at `at`, and where it ends.
+function digitsAt(text: string, at: i32): i32[] {
+  let end = at
+  while end < text.length && text[end].isAsciiDigit() { end = end + 1 }
+  return [parseI32(text.slice(at, end)) ?? 0, end]
+}
+
 // ── asking the compiler ───────────────────────────────────────────────────────────────
+
+// The `vl` that runs this script, which need not be in PATH. Windows looks beside the running program by itself.
+function ownVl(): string {
+  const exe = "/proc/\{processId()}/exe"
+  if pathKind(exe) == "file" { return exe }
+  const ps = runProgram("ps", ["-o", "comm=", "-p", "\{processId()}"])
+  const name = if ps is IoError || ps.code != 0 { "" } else { trim(decodeUtf8Lossy(ps.stdout)) }
+  return if name == "" { "vl" } else { name }
+}
 
 // What the compiler says of `paths`, each with the one of them that brought it.
 function checked(
-  compiler: string,
-  dir: string,
+  vl: string,
+  flags: string[],
   paths: string[],
 ): { root: string, d: Diag }[] {
-  const jobs = spawnJobs()
   const out = []
-  let left = roundRobin(paths, jobs)
-  while left.length > 0 {
-    const waves = left.mapIndexed(
-      (block, k): Wave => ({
-        prefix: "\{dir}/check\{k}",
-        argv: [
-          "env",
-          "NO_COLOR=1",
-          VL,
-          "check",
-          "--batch",
-          "--json",
-          "--skip-imports",
-          ...block,
-          "--compiler",
-          compiler,
-        ],
-      }),
+  let at = 0
+  while at < paths.length {
+    const block = paths.slice(at, min(at + BLOCK, paths.length))
+    const r = runProgram(
+      vl,
+      [
+        "check",
+        "--batch",
+        "--json",
+        "--skip-imports",
+        ...flags,
+        ...block,
+      ],
     )
-    const why = runWaves(dir, waves, jobs)
-    if why != "" { die("migrate-division: \{why}", 2) }
-    const next = []
-    for block, k in left {
-      let n = 0
-      for l in split(rawText("\{dir}/check\{k}.stdout"), "\n") {
-        const rec = if l == "" { "" } else { parseRecord(l) }
-        if rec is string { continue }
-        n = n + 1
-        for d in rec.diagnostics { out.push({ root: rec.file, d }) }
-      }
-      // The compiler died on a file without a record: the rest is asked again.
-      if n < block.length {
-        print("no answer for \{block[n]}")
-        if n + 1 < block.length { next.push(block.slice(n + 1, block.length)) }
-      }
+    if r is IoError { die("cannot run \{vl}: \{r.msg}") }
+    let n = 0
+    for l in split(decodeUtf8Lossy(r.stdout), "\n") {
+      const rec = fromJson<Checked>(l)
+      if rec is JsonError { continue }
+      n = n + 1
+      for d in rec.value.diagnostics { out.push({ root: rec.value.file, d }) }
     }
-    left = next
+    if n == 0 && r.code != 70 { die(trim(decodeUtf8Lossy(r.stderr))) }
+    // Exit 70: the compiler died on the file without a record, and the rest is asked again.
+    if n < block.length {
+      print("no answer for \{block[n]}")
+      n = n + 1
+    }
+    at = at + n
   }
   return out
 }
@@ -106,24 +138,22 @@ function spotOf(d: Diag): Spot | null {
   const assigns = d.message.includes(REFUSED[1])
   const at = d.message.lastIndexOf(", at ")
   if at < 0 || !d.message.endsWith(")") {
-    const last = if d.endLine < 0 { d.line } else { d.endLine }
+    const line = d.line
+    const col = d.col
+    const end = d.endCol
+    if line == null || col == null || end == null { return null }
     return {
       file: d.file,
-      from: { line: d.line - 1, col: d.col - 1 },
-      to: { line: last - 1, col: d.endCol - 1 },
+      from: { line: line - 1, col: col - 1 },
+      to: { line: (d.endLine ?? line) - 1, col: end - 1 },
       assigns,
     }
   }
   const of = d.message.lastIndexOf("` of ")
   const file = if of < 0 { d.file } else { d.message.slice(of + 5, at) }
-  const line = digitsAt(d.message, at + 5)
-  const col = digitsAt(d.message, line[1] + 1)
-  return {
-    file,
-    from: { line: line[0] - 1, col: col[0] - 1 },
-    to: null,
-    assigns,
-  }
+  const l = digitsAt(d.message, at + 5)
+  const c = digitsAt(d.message, l[1] + 1)
+  return { file, from: { line: l[0] - 1, col: c[0] - 1 }, to: null, assigns }
 }
 
 // ── changing the text ─────────────────────────────────────────────────────────────────
@@ -210,7 +240,7 @@ function slashes(src: string, from: i32, to: i32): i32[] {
     if c == '/' && depth == 0 && src[at - 1] != '~' { out.push(at) }
     if "([{".includes(text) { depth = depth + 1 }
     if ")]}".includes(text) { depth = depth - 1 }
-    if text != " " && text != "\n" { last = text }
+    if !" \t\r\n".includes(text) { last = text }
     at = at + 1
   }
   return out
@@ -266,32 +296,49 @@ function changed(src: string, spots: Spot[]): { text: string, count: i32 } {
 
 // ── the run ───────────────────────────────────────────────────────────────────────────
 
-const given = programArgs()
-if given is Utf8Error { die("migrate-division: an argument is not text", 2) }
-let args = [...given]
-let compiler = "build/vl-compiler.wasm"
-if args.length > 1 && args[0] == "--compiler" {
-  compiler = args[1]
-  args = args.slice(2, args.length)
-}
-if args.length == 0 {
-  die("usage: migrate-division.vl [--compiler W] <file or directory>...", 2)
-}
-
-const all: string[] = []
-for a in args {
-  if !isDir(a) {
-    all.push(a)
-    continue
-  }
-  for p in walkVl(a, "") {
-    const src = rawText("\{a}/\{p}")
-    if divides(src) || src.includes("from \"./") || src.includes("from \"../") {
-      all.push("\{a}/\{p}")
+// The `.vl` files of the folder `dir` that can have a `/` to change, and those that can't be read: the compiler says why.
+function filesIn(dir: string): string[] {
+  const names = listDir(dir)
+  if names is IoError { die("cannot read \{dir}: \{names.msg}") }
+  const out = []
+  for n in names {
+    const p = if dir == "." { n } else { joinPath(dir, n) }
+    if n.startsWith(".") { continue }
+    if pathKind(p) == "dir" {
+      out.push(...filesIn(p))
+    } else if n.endsWith(".vl") {
+      const src = readTextFile(p)
+      if src is IoError
+        || divides(src)
+        || src.includes("from \".")
+        || src.includes("from \"root:") {
+        out.push(p)
+      }
     }
   }
+  return out
 }
-const dir = makeTempDir()
+
+const given = programArgs()
+if given is Utf8Error { die("an argument is not text") }
+const flags = if given.length > 1 && given[0] == "--compiler" { given.slice(0, 2) } else { [] }
+const named = given.slice(flags.length, given.length)
+if named.length == 0 {
+  print("usage: migrate-division.vl [--compiler W] <file or directory>...")
+  exit(2)
+}
+const all: string[] = []
+for g in named {
+  // As the compiler names a file that another one imports.
+  const a = if g.startsWith("./") && g.length > 2 { g.slice(2, g.length) } else { g }
+  if pathKind(a) == "dir" {
+    all.push(...filesIn(a))
+  } else {
+    read(a)
+    all.push(a)
+  }
+}
+const vl = ownVl()
 const files = Set()
 let look = []
 let total = 0
@@ -302,27 +349,33 @@ while !isLast {
   const byFile = Map()
   const again = Set()
   const left = Set()
-  for { root, d } in checked(compiler, dir, paths) {
+  for { root, d } in checked(vl, flags, paths) {
     // An error in std shows in each file that uses it.
     if d.severity != "error" || d.file.startsWith("std:") { continue }
-    if has(d.message, LOOK) {
-      left.add("\{d.file}:\{d.line}:\{d.col} \{trim(d.message)}")
+    if has(d.message, LOOK) || UNCHECKED.includes(d.stage) {
+      left.add("\{d.file}:\{d.line ?? 0}:\{d.col ?? 0} \{trim(d.message)}")
     }
     const s = spotOf(d)
-    if s == null || !isFile(s.file) { continue }
+    if s == null || pathKind(s.file) != "file" { continue }
     again.add(root)
     const had = byFile[s.file]
     if had == null { byFile[s.file] = [s] } else { had.push(s) }
   }
-  let moved = false
+  // The texts written in this round. A file can have two names, as `src/a.vl` and its full path: under the second one its
+  // places are out of date, and the next round finds what is left.
+  const written = Set()
   for file, spots in byFile {
-    const now = changed(rawText(file), spots)
+    const src = read(file)
+    if written.has(src) { continue }
+    const now = changed(src, spots)
     if now.count == 0 { continue }
-    writeText(file, now.text)
+    const failed = writeTextFile(file, now.text)
+    if failed != null { die("cannot write \{file}: \{failed.msg}") }
     files.add(file)
     total = total + now.count
-    moved = true
+    written.add(now.text)
   }
+  const moved = written.length > 0
   isLast = !moved && paths.length == all.length
   look = left.values()
   paths = if moved { again.values() } else { all }

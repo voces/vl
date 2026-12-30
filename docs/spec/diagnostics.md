@@ -828,7 +828,8 @@ computed value. To get the values themselves, use `INFINITY` and `NAN` from `std
 ### <a id="d6-4"></a>**D6.4** Dividing an integer by a constant zero
 
 An integer `~/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
-§T2.4](types.md#t2-4), [expressions.md §E9](expressions.md#e9)). A float `0.0` is not.
+§T2.4](types.md#t2-4), [expressions.md §E9](expressions.md#e9)). A `const` with an annotation is not
+such a constant, so dividing by it stops the program when it runs. A float `0.0` is no error.
 
 ```vl
 function f(a: i32): i32 { return a ~/ 0 } // refused: division by zero

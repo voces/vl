@@ -1,21 +1,11 @@
 import { emitClampIdx } from "./gen_ops"
-import { ListHeld } from "./emit_lazy_plans"
+import { ListHeld } from "./gen_slots"
 import { emitListIdxTrapOf } from "./ir_index_trap"
-import { atomKindNeedsValueBox } from "./emit_plan_union"
 import { strScrField } from "./ir_str_view_bytes"
 import { strScr } from "./gen_slots"
 
+// `wasmEmit.vl` — shared tails of the lowering: a list index's guard and a slice's bounds.
 import {
-  gLitSegAt,
-  gStrDataLen,
-  gStrDataParts,
-  gStrDataStart,
-} from "./emit_state"
-// `wasmEmit.vl` — shared tails of the lowering: a value box, a literal's data segment, a clamped index.
-import {
-  boxNew,
-  boxNewDirect,
-  emitFail,
   fbEnd,
   fbI32Bin,
   fbI32Const,
@@ -23,81 +13,9 @@ import {
   fbLocalGet,
   fbLocalSet,
   fbSelect,
-  fbStrHead,
-  fbStructNew,
   idxGuardTake,
   listIdxStash,
-  vidHeapIs,
 } from "./emit_bytes"
-import { vbHeapIdxOfKind } from "./emit_rep"
-
-// The membership half of `x is A` — emitted after the arm's tag test and `i32.and`ed
-// onto it, for each field the tag alone cannot settle. `A`'s tag names the shape; where two
-// declared types share a shape, the ruling makes `is` a question about the value. It emits
-// nothing when no field needs it (`variantDiscrimFieldNeeded`).
-
-// Coerce an expression into a union-box position whose wasm rep is `(ref $uBox)` — a call
-// argument to a union param, or a return typed as the union. A concrete variant-struct value is
-// a raw `(ref $variant)`, since a struct that is a union member is allocated as a kind-8 variant
-// local so it narrows in place, and that raw ref does not match the boxed rep.
-
-// Box it into the shared `{tag, payload}` rep exactly as `emitUnionBox` boxes a struct literal —
-// the variant ref is the payload type, so no field copy. Box-typed positions only; exported for
-// `emit_sections.vl`'s module-global cells, which are box-typed too.
-
-// After a box's tag and a value-atom payload of kind `k`: a scalar's value box, its own box with
-// the tag as its id; else the payload, a vector's value box included, boxed
-// directly when `direct`, through `__box_new__` otherwise.
-export function atomArmBoxTail(k: i32, direct: boolean): i32 {
-  if atomKindNeedsValueBox(k) || k == 14 {
-    const vb = vbHeapIdxOfKind(k)
-    if vb < 0 { return emitFail("emitProgram: union atom has no value box") }
-    fbStructNew(vb)
-    if vidHeapIs(vb) { return 0 }
-  }
-  return if direct { boxNewDirect() } else { boxNew(false) }
-}
-
-// ── G8: string-keyed maps — the open-addressing hash map ─────────────────────
-
-// The data segment holding the `n` bytes of `parts`: the one a literal of the same bytes already
-// registered, else a new one. Bytes are compared whole, a hash only finding the candidates; a
-// segment is raw bytes `array.new_data` reads at its array's type, so any element type shares it.
-export function litSegOf(parts: { b: u8[] }[], n: i32): i32 {
-  let h = n
-  for p in parts {
-    for x in p.b { h = (h ^ (x as i32)) * 16777619 }
-  }
-  const cands = gLitSegAt.get(h) ?? []
-  for c in cands {
-    if gStrDataLen[c] == n && litSegBytesAre(c, parts) { return c }
-  }
-  const seg = gStrDataLen.length
-  gStrDataStart.push(gStrDataParts.length)
-  gStrDataLen.push(n)
-  for p in parts { gStrDataParts.push(p) }
-  cands.push(seg)
-  gLitSegAt.set(h, cands)
-  return seg
-}
-
-// Whether segment `seg`'s bytes begin with `parts`' bytes, byte for byte (its length is the caller's).
-function litSegBytesAre(seg: i32, parts: { b: u8[] }[]): boolean {
-  const end = if seg + 1 < gStrDataStart.length { gStrDataStart[seg + 1] } else { gStrDataParts.length }
-  let pi = gStrDataStart[seg]
-  let j = 0
-  for p in parts {
-    for x in p.b {
-      while pi < end && j >= gStrDataParts[pi].b.length {
-        pi = pi + 1
-        j = 0
-      }
-      if pi >= end || gStrDataParts[pi].b[j] != x { return false }
-      j = j + 1
-    }
-  }
-  return true
-}
 
 // `emitListIdxGuard` over a list whose header is held in locals (`irHoldHeaders`), only the index on
 // the stack: leaves the same [backing, safe index] pair, with no guard where the IR proved the index.
@@ -137,7 +55,7 @@ function setStrScrI(n: i32) {
 // backing over the clamped range, with no copy: its backing, start and len, which the caller
 // builds into a header (`fbStrNew`) or holds in locals. A receiver in view locals `hv` pushed
 // nothing.
-export function strSliceTail(hv: i32[], head: boolean) {
+export function strSliceTail(hv: i32[]) {
   setStrScrI(1)                                  // raw end → I1
   setStrScrI(0)                                  // raw start → I0
   if hv.length != 3 { fbLocalSet(strScr() + 0) } // local.set strScrA (receiver)
@@ -162,9 +80,7 @@ export function strSliceTail(hv: i32[], head: boolean) {
   fbSelect()
   setStrScrI(3)
   // The VIEW: same backing, start biased by the receiver's own start, len = I3. This is
-  // the whole lowering now — no allocation of elements, no copy. A header built here takes its
-  // head first (`head`); one held in locals takes none.
-  if head { fbStrHead() }
+  // the whole lowering now — no allocation of elements, no copy.
   strScrField(hv, strScr() + 0, 0) // field 0: the SHARED backing
   strScrField(hv, strScr() + 0, 1) // field 1: the receiver's own start …
   pushStrScrI(0)
