@@ -75,12 +75,16 @@ import {
   BOOL,
   F32,
   F64,
+  I16,
   I32,
   I64,
+  I8,
   NEVER,
   STR,
   TypeNode,
   Types,
+  U16,
+  U8,
   VOID,
   typeAt,
 } from "./table"
@@ -129,8 +133,8 @@ export type Effect = {
   gives: Places,
   within: Places,
   puts: Map<i32, Places>,
-  // The types of the objects that it changes elsewhere, or -1 for any.
-  kinds: Map<i32, boolean>,
+  // The types of the objects that it changes in each place, -1 for any.
+  kinds: Map<i32, Map<i32, boolean>>,
   // The variables of modules that it gives an object made in it that nothing else holds.
   owned: Map<string, boolean>,
   // Whether it reads bytes of memory, or may write some.
@@ -166,12 +170,9 @@ function none(): Effect {
 }
 
 function size(e: Effect): i32 {
-  let n = e.kinds.length
-    + e.changes.length
-    + e.looks.length
-    + e.gives.length
-    + e.within.length
+  let n = e.changes.length + e.looks.length + e.gives.length + e.within.length
   for _p, ps in e.puts { n += ps.length }
+  for _p, ts in e.kinds { n += ts.length }
   for b in [e.loads, e.stores, e.host != "", e.any, e.stops] {
     if b { n += 1 }
   }
@@ -209,14 +210,14 @@ export function changedBy(fx: Effects, e: Effect): string[] {
   if e.changes.length == 0 || fx.asked.length == 0 { return [] }
   const out: Map<string, boolean> = Map()
   for p, _t in e.changes {
-    if kindOf(p) == ASKED { out[fx.names[p / 16]] = true }
-  }
-  const far = e.changes.has(ELSEWHERE)
-  const near = e.changes.has(SETTLED)
-  if far || near {
-    for n, _t in fx.spilt {
-      if near && !fx.own.has(n)
-        || far && e.kinds.keys().some((t) => canBe(fx.ts, t, fx.types[n] ?? -1)) {
+    const name = if kindOf(p) == ASKED { fx.names[p / 16] } else { "" }
+    if name != "" { out[name] = true }
+    // The object of a variable that shares it with none, or only with one that got it from there.
+    const alone = p == SETTLED || (p & INSIDE) == 0 && fx.apart.has(name)
+    for n, _s in fx.spilt {
+      if alone && fx.own.has(n) || out.has(fx.names[n]) { continue }
+      const of = fx.types[n] ?? -1
+      if (e.kinds[p] ?? Map()).keys().some((t) => canBe(fx.ts, t, of, 0)) {
         out[fx.names[n]] = true
       }
     }
@@ -272,36 +273,49 @@ export function isOwnOfStd(key: string): boolean {
 
 // Whether a value of type `t` can be, or hold, an object that code changes.
 function holds(ts: Types, t: i32): boolean {
-  const s = shapeOf(ts, t)
-  return !(s == I32
-    || s == I64
-    || s == F32
-    || s == F64
-    || s == BOOL
-    || s == STR
-    || s == VOID
-    || s == NEVER)
+  return !PLAIN.includes(shapeOf(ts, t))
 }
 
+const PLAIN = [I32, I64, F32, F64, BOOL, STR, VOID, NEVER, U8, I8, U16, I16]
+
 function formOf(ts: Types, t: i32): TypeNode {
-  return typeAt(ts, structure(ts, shapeOf(ts, ownOf(ts, t))))
+  const own = ownOf(ts, t)
+  const n = typeAt(ts, own)
+  return typeAt(
+    ts,
+    structure(ts, if n.form == "held" { n.kids[0] } else { own }),
+  )
 }
 
 // Whether an object of type `t` may be the one that a variable of type `of` holds, or one in it. -1 is any type.
-function canBe(ts: Types, t: i32, of: i32): boolean {
-  if t < 0 || of < 0 { return true }
+function canBe(ts: Types, t: i32, of: i32, depth: i32): boolean {
+  if t < 0 || of < 0 || depth > 4 || canMeet(ts, t, of, 0) { return true }
+  const n = formOf(ts, of)
+  return HOLDERS.includes(n.form)
+    && n.kids.some((k) => holds(ts, k) && canBe(ts, t, k, depth + 1))
+}
+
+const HOLDERS = ["list", "map", "set", "record"]
+
+// Whether one value can be seen at the types `t` and `u`. Two records may each show some fields of a larger one, so
+// only a field that both have tells them apart.
+function canMeet(ts: Types, t: i32, u: i32, depth: i32): boolean {
+  if shapeOf(ts, t) == shapeOf(ts, u) || depth > 4 { return true }
   const a = formOf(ts, t)
-  const b = formOf(ts, of)
-  const forms = ["list", "map", "set", "record"]
-  if !forms.includes(a.form)
-    || !forms.includes(b.form)
-    || b.kids.some((k) => holds(ts, k)) {
-    return true
+  const b = formOf(ts, u)
+  const one = HOLDERS.includes(a.form)
+  const other = HOLDERS.includes(b.form)
+  if !one || !other {
+    return !((one || !holds(ts, t)) && (other || !holds(ts, u)))
   }
   if a.form != b.form { return false }
-  return a.form != "list"
-    || holds(ts, a.kids[0])
-    || shapeOf(ts, a.kids[0]) == shapeOf(ts, b.kids[0])
+  for k, i in a.kids {
+    const at = if a.form == "record" { b.names.indexOf(a.names[i]) } else { i }
+    if at >= 0 && at < b.kids.length && !canMeet(ts, k, b.kids[at], depth + 1) {
+      return false
+    }
+  }
+  return true
 }
 
 // Reading a stretch of code. `held` is what each variable may hold and `parts` what is in the objects
@@ -345,7 +359,6 @@ export function effectOf(
   }
   if r.out.any {
     add(r.out.changes, ELSEWHERE)
-    r.out.kinds[-1] = true
     add(r.out.looks, ELSEWHERE)
     add(r.out.gives, ELSEWHERE)
     r.out.loads = true
@@ -511,11 +524,27 @@ function note(to: Places, ps: Places) {
 
 // Notes a change of the objects `ps`, which `o` holds.
 function change(r: Reading, ps: Places, o: Opnd | null) {
+  const types: Places = Map()
+  types[if o is OVar && o.ov >= 0 { r.code.vars[o.ov].ty } else { -1 }] = true
+  changeAt(r, ps, types)
+}
+
+// The same for objects of `types`.
+function changeAt(r: Reading, ps: Places, types: Map<i32, boolean>) {
   note(r.out.changes, ps)
-  if ps.has(ELSEWHERE) {
-    r.out.kinds[if o is OVar && o.ov >= 0 { r.code.vars[o.ov].ty } else { -1 }] = true
+  for p, _t in ps {
+    if kindOf(p) == MADE { continue }
+    const had = r.out.kinds[p]
+    if had == null {
+      const all: Places = Map()
+      addAll(all, types)
+      r.out.kinds[p] = all
+    } else {
+      addAll(had, types)
+    }
   }
 }
+
 function look(r: Reading, ps: Places) { note(r.out.looks, ps) }
 
 function fieldName(r: Reading, o: Opnd, ix: i32): string {
@@ -744,30 +773,23 @@ function called(r: Reading, h: RCall, id: i32): Places {
       any[ELSEWHERE] = true
       // What an export gives is the host's.
       for x in r.fx.exports {
-        spill(r, does(r, x.key, [], x.params.map((_t) => any), id), ELSEWHERE)
+        spill(r, does(r, x.key, x.params.map((_t) => any), id), ELSEWHERE)
       }
     }
     return Map()
   }
-  return does(r, f.key, h.caArgs, h.caArgs.map((o) => at(r, o)), id)
+  return does(r, f.key, h.caArgs.map((o) => at(r, o)), id)
 }
 
-// Notes what a run of function `key` does at statement `id`, and gives what it returns. `args` are what it is
-// handed in the operands `os`, or in none that is known.
-function does(
-  r: Reading,
-  key: string,
-  os: Opnd[],
-  args: Places[],
-  id: i32,
-): Places {
+// Notes what a run of function `key` over `args` does at statement `id`, and gives what it returns.
+function does(r: Reading, key: string, args: Places[], id: i32): Places {
   const e = r.fx.of[key]
   if e == null {
     const out: Places = Map()
     // One that is not read yet does nothing here: its caller is read again after it.
     if r.fx.all.byKey.has(key) { return out }
     for k in r.fx.through[key] ?? [] {
-      addAll(out, does(r, r.fx.all.list[k].key, os, args, id))
+      addAll(out, does(r, r.fx.all.list[k].key, args, id))
     }
     return out
   }
@@ -790,28 +812,10 @@ function does(
     return out
   }
   // What it does to the variables asked about is its own.
-  for p, _t in unnamed(r, e.changes) {
+  for p, _t in e.changes {
     const one: Places = Map()
     one[p] = true
-    // One from elsewhere has the types that the function notes, or its own as a variable asked about.
-    if p == ELSEWHERE {
-      note(r.out.changes, one)
-    } else {
-      change(
-        r,
-        from(one),
-        if kindOf(p) == PARAM && (p & INSIDE) == 0 && p / 16 < os.length { os[p / 16] } else { null },
-      )
-    }
-  }
-  for t, _t in e.kinds { r.out.kinds[t] = true }
-  for p, _t in e.changes {
-    if kindOf(p) != ASKED { continue }
-    if (p & INSIDE) != 0 {
-      r.out.kinds[-1] = true
-    } else if !r.fx.apart.has(r.fx.names[p / 16]) {
-      r.out.kinds[r.fx.types[p / 16] ?? -1] = true
-    }
+    changeAt(r, from(unnamed(r, one)), e.kinds[p] ?? Map())
   }
   look(r, from(unnamed(r, e.looks)))
   if e.loads { r.out.loads = true }

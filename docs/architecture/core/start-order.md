@@ -36,8 +36,8 @@ A later run point of the same module names only the others.
 functions that step 4 asks about, callees first. It follows objects by where they come from: a
 parameter, one made here, a variable asked about, or elsewhere. What a function changes in a parameter
 becomes a change to what its caller passed. A change to an object from elsewhere may be one to a variable
-asked about if some function puts that variable's object into another object or variable, and their types allow
-it. Moving things about within the object, or taking them out of a map, puts it nowhere. The object of a `const`
+asked about if some function puts that variable's object into another object or variable, and one value can have both
+types: a list and a map never are the same object, nor two lists, maps or records whose parts differ in type. Moving things about within the object, or taking them out of a map, puts it nowhere. The object of a `const`
 is told from the others if its initializer makes it and keeps it nowhere else (`Effect.owned`).
 An operation without a rule may do anything, so a new one
 can only keep a declaration where it is.
@@ -70,7 +70,7 @@ program whose declaration moves.
 
 ## Gaps
 
-- A write through an object that holds another isn't seen as a write of the variable that the other came from:
-  `hold.a[1] = 1` after `hold = { a: n }`, or a call of a stored function that was handed `n`. Nor is a change of one
-  late variable's object seen as one of a second late variable that shares it, as after `m = n`.
+- A call of a stored function that was handed a late variable's object isn't seen as a write of it.
+- Two records that share no field count as one object that may have both, so a change of one keeps the other's
+  declaration where it is if some function stores it.
 - A chain of some 2,000 declarations that each need the next is deeper than the stack.
