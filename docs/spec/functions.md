@@ -890,7 +890,9 @@ argument's type passes the test at the type decided. A type argument, as in `get
 ```vl
 type P = { v: i32 }
 type D<T> = { v: i32, t: T }
-function get<T>(x: P | D<T>, _y: P | D<T>): T | null { return if x is D<T> { x.t } else { null } }
+function get<T>(x: P | D<T>, _y: P | D<T>): T | null {
+  return if x is D<T> { x.t } else { null }
+}
 const a: D<string> = { v: 1, t: "a" }
 const b: D<i32> = { v: 1, t: 2 }
 print(get(a, a)) // prints a
