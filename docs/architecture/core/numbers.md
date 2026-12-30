@@ -13,8 +13,10 @@ tree. `opTree` works out each combination of its choices: that is a short calcul
 computes it (`computedTree`), or it is refused where the place may not hold it: that is a long one.
 
 **A branch that leaves.** A branch that every path leaves gives no number and has no say. Where the other one of the two is
-a constant, the choice is that constant (`exprs.vl:onlyConstant`), so its place decides the type. An `if`, a `match` and
-a `??` make every choice through `byNumbers`, which asks this first, and a loop hears only the `break`s that give a value.
+a constant, the choice has that one way (`consts.vl:onlyTree`), so its place decides the type, and a `const` that holds it
+has a type of its own, as with any choice. Every choice that is made when the program runs asks this first
+(`exprs.vl:byNumbers`). Where the types decide the test, the one arm is the value, and a loop hears only the `break`s that
+give one.
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
