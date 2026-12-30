@@ -11,8 +11,8 @@ export class Unsupported extends Error {}
 export type Tok = { k: string; v: string; nl: boolean; line: number; col?: number; parts?: (string | Tok[])[] };
 
 const PUNCT = [
-  ">>>=", "<<=", ">>=", "...", "===", "!==", ">>>", "as%", "&&", "||", "??", "?.", "==", "!=", "<=", ">=",
-  "<<", ">>", "=>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--",
+  ">>>=", "~/=", "<<=", ">>=", "...", "===", "!==", ">>>", "as%", "&&", "||", "??", "?.", "==", "!=", "<=", ">=",
+  "<<", ">>", "=>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "~/", "++", "--",
   "+", "-", "*", "/", "%", "<", ">", "=", "!", "&", "|", "^", "~", "(", ")", "[", "]", "{",
   "}", ",", ":", ";", ".", "?", "@",
 ];
@@ -213,7 +213,7 @@ export type Stmt =
 
 const BIN: string[][] = [
   ["??", "||"], ["&&"], ["==", "!=", "===", "!=="], ["<", "<=", ">", ">="], ["|"], ["^"], ["&"], ["<<", ">>", ">>>"],
-  ["+", "-"], ["*", "/", "%"],
+  ["+", "-"], ["*", "/", "~/", "%"],
 ];
 
 export class Parser {
@@ -287,7 +287,7 @@ export class Parser {
           const nt = this.peek();
           if (nt.k === "str") { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
           // or by the bare operator: function +(self: V, o: V)
-          if (nt.k === "p" && ["+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!="].includes(nt.v)) { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
+          if (nt.k === "p" && ["+", "-", "*", "/", "~/", "%", "<", ">", "<=", ">=", "==", "!="].includes(nt.v)) { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
           return { k: "fn", fn: this.fnDecl(this.ident()) };
         }
         case "type": {
@@ -600,7 +600,7 @@ export class Parser {
   // ── expressions ──
   expr(): Expr {
     const l = this.binary(0);
-    for (const op of ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]) {
+    for (const op of ["=", "+=", "-=", "*=", "/=", "~/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]) {
       if (this.at(op) && this.peek().k === "p") {
         const line = this.t[this.i++].line;
         return { k: "assign", op, target: l, e: this.expr(), line };
