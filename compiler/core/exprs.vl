@@ -42,12 +42,10 @@ import {
   addWide,
   armValue,
   asDecimal,
-  asSpelled,
   besideNumbers,
   goesApart,
   goesAsOne,
   goesByArm,
-  hearTyped,
   holdsBits,
   isMixed,
   isNumeric,
@@ -516,17 +514,11 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
     IsExpr => isTest(w, n, node)
-    MatchExpr => matchValue(
-      w,
-      n,
-      node,
-      want,
-      { of: (w, b, to) => armOf(w, b, to, node), given: armWith, choice },
-    )
+    MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
     AsExpr => castOf(w, n, node)
     FuncDecl => madeInside(w, want, node, (t) => lambda(w, node, t))
     WhileStmt | ForRange | ForIn => w.run.loopValue(w, node, want)
-    Block => theArm(w, armOf(w, node, want, node), w.b.at)
+    Block => theArm(w, armOf(w, node, want), w.b.at)
     ShapeForm => {
       match n.shKind {
         SHAPE_WALK => fieldWalk(w, n, node)
@@ -2402,8 +2394,7 @@ function equality(
 
 // ── joins ───────────────────────────────────────────────────────────────────
 
-// `of` is the choice that it is an arm of.
-function armOf(w: Walk, node: i32, want: i32, of: i32): Arm {
+function armOf(w: Walk, node: i32, want: i32): Arm {
   const arm: Arm = { body: [], value: noValue(), node, live: true, unset: [] }
   const live = w.live
   const outer = openBody(w.b)
@@ -2415,7 +2406,7 @@ function armOf(w: Walk, node: i32, want: i32, of: i32): Arm {
         w.run.statement(w, s)
       } else {
         arm.node = s
-        arm.value = armValue(w, s, want, of)
+        arm.value = armValue(w, s, want)
       }
     })
   })
@@ -2440,13 +2431,13 @@ function leaves(node: i32): boolean {
 function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if typeTestAt(n.ifCond) >= 0 {
     if isIdleTest(w, n) {
-      return eachValue(w, testArms(n), (b) => armOf(w, b, want, node))
+      return eachValue(w, testArms(n), (b) => armOf(w, b, want))
     }
     const t = branchFor(w, n)
     let v = noValue()
     if t == null { return v }
     if t.body < 0 { return nullValue() }
-    within(w, t, () => { v = theArm(w, armOf(w, t.body, want, node), w.b.at) })
+    within(w, t, () => { v = theArm(w, armOf(w, t.body, want), w.b.at) })
     return v
   }
   const c = condition(w, n.ifCond, "if")
@@ -2461,9 +2452,9 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   findsArms(w, n)
   if rulesOut(yes) {
     hearDead(w, n.ifThen, yes)
-    ruledOut(w, yes, () => { armOf(w, n.ifThen, want, node) })
+    ruledOut(w, yes, () => { armOf(w, n.ifThen, want) })
   }
-  const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want, node) }
+  const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   const thenKnown = knownSince(w, fork)
   forget(w, mark)
   w.unset = unset
@@ -2472,10 +2463,10 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   knowAll(w, no)
   if rulesOut(no) && n.ifElse >= 0 {
     hearDead(w, n.ifElse, no)
-    ruledOut(w, no, () => { armOf(w, n.ifElse, want, node) })
+    ruledOut(w, no, () => { armOf(w, n.ifElse, want) })
   }
   // With no `else` the value is null (E13.2).
-  const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want, node) }
+  const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
   const elseKnown = knownSince(w, fork)
   forget(w, mark)
   // Past an arm that never ends or is never taken, what the other one knows still holds.
@@ -2545,7 +2536,7 @@ function firstOf(
   whole: boolean,
 ): Value {
   const at = ways[ways.length - 1]
-  if ways.length == 1 { return armValue(w, at, want, node) }
+  if ways.length == 1 { return armValue(w, at, want) }
   w.asks = bare(at)
   const own = expr(w, at, -1)
   if own.maybe == null && isGone(own.ty) {
@@ -2553,7 +2544,6 @@ function firstOf(
     return own
   }
   if mayBeAny(w, own) { return unbuilt(w, at, ANY_TEST) }
-  hearTyped(w, node, own, want)
   const l = withInner(w, own, at)
   const m = l.maybe
   if m == null || m.ty >= 0 {
@@ -2801,8 +2791,6 @@ function byNumbers(
 ): Value {
   let alone = want < 0 || w.nested.includes(node)
   const isInner = w.nested.includes(node)
-  const others = w.i.joins[factAt(w, node)] ?? []
-  const coded = a.body.length + b.body.length > 0
   if !alone {
     for x in [a, b] {
       if x.live && goesAsOne(w.ts, want, [x.value]) {
@@ -2810,6 +2798,8 @@ function byNumbers(
       }
     }
   }
+  const others = w.i.joins[factAt(w, node)] ?? []
+  const coded = a.body.length + b.body.length > 0
   const loose = a.live
     && b.live
     && others.length == 0
@@ -2835,10 +2825,7 @@ function byNumbers(
   w.i.joins[factAt(w, node)] = others
   if others.length > 0 {
     // A choice inside this one is made first, and has the type it has alone.
-    for x in [a, b] {
-      if alone { x.value = asSpelled(x.value, others) }
-      x.value = madeFirst(w, x, node, false)
-    }
+    for x in [a, b] { x.value = madeFirst(w, x, node, false) }
   }
   const p = a.value.tree
   const q = b.value.tree

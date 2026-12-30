@@ -3,15 +3,7 @@
 
 import { concat, every, includes, some } from "std:array"
 import { max, min } from "std:math"
-import {
-  ArrayLit,
-  BinExpr,
-  ForIn,
-  ForRange,
-  IfStmt,
-  MatchExpr,
-  WhileStmt,
-} from "../ast"
+import { BinExpr, IfStmt, MatchExpr } from "../ast"
 import {
   Tree,
   aloneType,
@@ -21,10 +13,8 @@ import {
   isRun,
   longTree,
   narrowTree,
-  spelledTree,
   valueTree,
 } from "./consts"
-import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import { knownAs } from "./fits"
 import { join, settle } from "./joins"
@@ -301,14 +291,15 @@ export function besideNumbers(
   const written = v.tree
   // Unlike constants of one choice each go there by themselves.
   if written == null || others.length == 0 || isMixed(written) { return v }
-  // Beside a float or several number types it is the number that its digits spell (T2.3a).
-  const one = others.length == 1 && (others[0] == I32 || others[0] == I64)
   const reads = written.bits
     && !written.float
-    && one
-    && others[0] == I32
+    && others.includes(I32)
+    && !others.includes(I64)
+    && !(others.includes(F64) && written.kids.length == 0)
     && constAt(written, I32).amiss != "none"
-  const t = if reads { narrowTree(written) } else if !one && written.bits { valueTree(written, others.includes(I64)) } else { written }
+  // Beside both whole types, the result of an operation is the number that its digits work out (T2.3).
+  const both = others.includes(I32) && others.includes(I64)
+  const t = if reads { narrowTree(written) } else if both && written.bits && written.kids.length > 0 { valueTree(written, true) } else { written }
   const own = literalOf(w.ts, v)
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
@@ -361,99 +352,28 @@ function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
   return if isPastI64(t) { I64 } else { -1 }
 }
 
-// The value of `node`, which meets others in join `of`, or none at -1, on its way to a place of type `want`. A choice among them that is
-// one of several radix numbers is made first, and is then of the type it has alone. All else is heard and read here.
-export function armValue(w: Walk, node: i32, want: i32, of: i32): Value {
+// The value of `node`, which meets others on its way to a place of type `want`. A choice among them that is
+// one of several radix numbers is made first, and is then of the type it has alone.
+export function armValue(w: Walk, node: i32, want: i32): Value {
   const at = bare(node)
-  const isNear = isChoice(at) || isLoop(at)
-  if !isNear || !takesNumbers(w.ts, want) {
-    const v = w.run.expr(w, node, want)
-    if isNear || want < 0 { return v }
-    hearTyped(w, of, v, want)
-    if of < 0 || v.tree == null || !v.tree.bits { return v }
-    const typed = typedAround(w, of, want)
-    const x = if typed.length > 0 { besideNumbers(w, v, typed, want, node) } else { v }
-    // The place may have no member for its type beside those.
-    if x.tree == null || typed.length == 1 && typed[0] != F32 { return x }
-    // Of several number types an element goes to its own by itself.
-    return if typed.length == 0 && isSeveral(w.ts, want) && nodeAt(bare(of)) is ArrayLit { x } else { readAlone(w.ts, x, want) }
-  }
+  if !isChoice(at) { return readAt(w.ts, w.run.expr(w, node, want), want) }
+  if !takesNumbers(w.ts, want) { return w.run.expr(w, node, want) }
   w.nested.push(at)
-  w.around[at] = if of < 0 { -1 } else { bare(of) }
   const v = w.run.expr(w, node, want)
   w.nested.pop()
-  const all = numberTypes(w.ts, want)
-  // Others each go to the place by themselves.
-  return if v.tree == null || !v.tree.bits || isLoop(at) || all.length != 1 || all[0] != I32 { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
+  // Decimal ones each go to the place by themselves.
+  return if v.tree == null || !v.tree.bits { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
 }
 
-// Whether a place of type `to` has several number types, or none but literals (T2.3a).
-function isSeveral(ts: Types, to: i32): boolean {
-  return to >= 0
-    && numberTypes(ts, to).length != 1
-    && numbersOf(ts, to).length > 0
-}
-
-// The join that holds all joins around `node`, a part of which each of them is.
-function outermost(w: Walk, node: i32): i32 {
-  let at = bare(node)
-  while w.nested.includes(at) {
-    const of = w.around[at] ?? -1
-    if of < 0 { return at }
-    at = of
-  }
-  return at
-}
-
-// Notes number `v`, in a part of join `node` on its way to a place of type `want`, for the whole of the joins around it.
-export function hearTyped(w: Walk, node: i32, v: Value, want: i32) {
-  if !w.live || node < 0 || !isSeveral(w.ts, want) { return }
-  const at = factAt(w, outermost(w, node))
-  const all = w.i.typedIn[at] ?? { typed: [], needs: [] }
-  const m = v.maybe
-  const isNew_ = if m != null && m.ty >= 0 { addNumbers(w.ts, plain(m.ty, ovOf(-1)), all.typed) } else { v.ty >= 0 && addNumbers(w.ts, v, all.typed) }
+// Radix constant `v`, or a choice of them, as the decimal one that union `to` reads it as (T2.3a), so that it goes there
+// by itself, whatever meets it. The bits of an `i32` stay as they are.
+function readAt(ts: Types, v: Value, to: i32): Value {
   const t = v.tree
-  const own = if t == null || t.bits { I32 } else if waysOf(t).some((k) => k.float) { F64 } else { aloneType(t) }
-  const isNeed = own != I32 && !all.needs.includes(own)
-  if isNeed { all.needs.push(own) }
-  w.i.typedIn[at] = all
-  if (isNew_ || isNeed) && all.typed.length > 0 {
-    w.i.meetsAnew = true
-    w.again = true
-  }
-}
-
-// The number types that decide how a radix constant in join `node` is read, none where every number is a constant.
-// Beside typed ones, a decimal constant counts by the type that it takes in a place of type `want`.
-function typedAround(w: Walk, node: i32, want: i32): i32[] {
-  const all = w.i.typedIn[factAt(w, outermost(w, node))]
-  if all == null || all.typed.length == 0 { return [] }
-  const has = numbersOf(w.ts, want)
-  const isWide = all.needs.includes(I64) && has.includes(I64)
-  if isWide {
-    return if all.typed.includes(I64) { all.typed } else { all.typed.concat([I64]) }
-  }
-  const isFraction = all.needs.length > 0
-    && has.includes(F64)
-    && all.typed.every((x) => x == I32)
-  return if isFraction { all.typed.concat([F64]) } else { all.typed }
-}
-
-// `v`, whose place asks for no type, beside typed numbers of types `others`: beside several of them, or an `f32`, a
-// radix one is the number that it spells (T3.6). An `f64` holds that in any case.
-export function asSpelled(v: Value, others: i32[]): Value {
-  const isOwn = others.length == 0 || others.length == 1 && others[0] != F32
-  return if isOwn { v } else { spelled(v, others) }
-}
-
-// Radix constant `v`, or a choice of them, with no typed number beside it, as union `to` reads it (T2.3a).
-function readAlone(ts: Types, v: Value, to: i32): Value {
-  const t = v.tree
-  if t == null || membersOf(ts, to).length < 2 { return v }
+  if to < 0 || t == null || !t.bits || membersOf(ts, to).length < 2 { return v }
   const all = numberTypes(ts, to)
   if all.length == 1 && all[0] == I32 { return v }
   const read = readFor(ts, v, to)
-  const own = if read != null && read.tree != null { read.tree } else if all.length == 1 && all[0] == I64 { longTree(t) } else { t }
+  const own = if read != null && read.tree != null { read.tree } else if all.includes(I64) { longTree(t) } else { t }
   const has = numbersOf(ts, to)
   // One past an `i32` is of the float there, as the constant alone would be.
   const isFloat = !own.bits
@@ -468,24 +388,10 @@ function readAlone(ts: Types, v: Value, to: i32): Value {
   return x
 }
 
-// Radix constant `v`, or a choice of them, as the numbers that the digits spell, on its way to number types `all`.
-function spelled(v: Value, all: i32[]): Value {
-  if v.tree == null || !v.tree.bits { return v }
-  const x = constant(spelledTree(v.tree, all.includes(I64)), v.called)
-  x.end = v.end
-  x.joint = v.joint
-  return x
-}
-
 // Whether `node` chooses one of several values.
 function isChoice(node: i32): boolean {
   const n = nodeAt(node)
   return n is IfStmt || n is MatchExpr || n is BinExpr && n.binOp == "??"
-}
-
-function isLoop(node: i32): boolean {
-  const n = nodeAt(node)
-  return n is WhileStmt || n is ForRange || n is ForIn
 }
 
 // ── what a whole number is below ────────────────────────────────────────────
