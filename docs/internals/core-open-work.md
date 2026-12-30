@@ -178,8 +178,6 @@ compiler does better. None of these changes what a program prints.
   (`memarg_const_fold`, `memarg_offset`). `--low-memory-unused` does that only below 1 KiB, whatever size it names. A load that
   is widened and masked isn't one `i64.load32_u` (`opt_folds`), and two shifts around a mask don't become one
   (`shift_mask_fold`).
-- *Jump tables.* A `match` that ends a function with a written result type, or that ends one as a statement, gets none:
-  1,000 dense arms are 1,000 compares (`deep_else_chain`).
 - *Allocations.* A `let` that a function inside assigns lives in a cell, also where that function is only called
   (`closure_lift_shape`). A union that an `if` fills has a box in each arm (`release_melt:union-*`), and a list whose
   pushes are counted keeps its backing array (`list-wrapper-push-reserved`). One to four records more are built that a call

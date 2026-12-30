@@ -13,44 +13,163 @@ import {
   SLet,
   irPushBodies,
 } from "./ir"
+import { IrDu, irDuDefKinds, irDuDefs, irDuUses, irDuVars } from "./ir_defuse"
 import { repPrim } from "./rep_table"
 
 // The fewest values that a table is made for. Below it the comparisons run faster: most take a branch that
 // the machine guesses, and an optimizer turns small arms into code without one.
 const MIN_VALUES = 16
 
-// What a chain compares, the arm each value goes to, and the links' bodies in order.
+// What a chain compares, the arm each value goes to, and the links' bodies in order. `links` and `named` have each
+// link's `if` and the values that its test names, and `tests` counts the comparisons.
 type Chain = {
   on: Opnd | null,
+  links: i32[],
+  named: i32[][],
   to: Map<i32, i32>,
   arms: i32[][],
   rest: i32[],
+  tests: i32,
 }
 
-// Turns the chains of `f` into tables where their values lie close together.
-export function irSwitches(f: IrFn) {
+// Writes the constant that a chain picks by a number where the number itself is written, in place of the number, and
+// takes the chain out: `v = 1` with `if v == 0 { 7 } else if v == 1 { 9 } else { 4 }` after it is `r = 9`. `v` is a
+// local that only constants are written to and only this chain reads.
+export function irPicks(f: IrFn, d: IrDu) {
   const todo: i32[][] = [f.irBody]
+  const past: Map<i32, boolean> = Map()
+  const moved: Map<i32, boolean> = Map()
   while todo.length > 0 {
     const b = todo.pop() ?? []
-    switchesIn(f, b)
+    const out: i32[] = []
+    for id, i in b {
+      const n = f.irNodes[id]
+      const tests = if n is SIf && n.siOut >= 0 && !past.has(id) { testsAt(f, d, out, n.siCond) } else { null }
+      const c = if n is SIf && tests != null { chainOf(f, d, id, n, tests) } else { null }
+      if n is SIf && tests != null && c != null {
+        if isReadBy(d, n.siOut, b, i + 1) && isPicked(f, d, c, n.siOut, moved) {
+          for _t in tests { out.pop() }
+          continue
+        }
+        for link in c.links { past[link] = true }
+      }
+      out.push(id)
+    }
+    while b.length > out.length { b.pop() }
+    for id, i in out { b[i] = id }
     for id in b { irPushBodies(f, id, todo, []) }
   }
 }
 
-// Turns the chains that begin in body `b`, whose tests stand right before them.
-function switchesIn(f: IrFn, b: i32[]) {
+// Whether chain `c` only picks a constant for `to` by a local that nothing else reads, whose writes then write that
+// constant to `to` instead. `d` has no true writes of the variables in `moved`, which another chain gave others.
+function isPicked(
+  f: IrFn,
+  d: IrDu,
+  c: Chain,
+  to: i32,
+  moved: Map<i32, boolean>,
+): boolean {
+  const on = c.on
+  if !(on is OVar) || on.ov >= irDuVars(d) || f.irVars[on.ov].vKind != "local" {
+    return false
+  }
+  if irDuUses(d, on.ov).length != c.tests { return false }
+  const picked: OImm[] = []
+  for a in c.arms.concat([c.rest]) {
+    const n = if a.length == 1 { f.irNodes[a[0]] } else { null }
+    const k = if n is SAssign { n.asSrc } else { null }
+    if !(k is OImm) { return false }
+    picked.push(k)
+  }
+  // The writes of the number, and those of each variable that one of them takes it from.
+  const writes: i32[] = []
+  const vars = [on.ov]
+  let at = 0
+  while at < vars.length {
+    const v = vars[at]
+    if moved.has(v) { return false }
+    const kinds = irDuDefKinds(d, v)
+    for id, i in irDuDefs(d, v) {
+      const n = if id < 0 { null } else { f.irNodes[id] }
+      if n is SIf && n.siOut == v { continue }
+      const from = if n is SAssign && kinds[i] == "assign" { n.asSrc } else { null }
+      if from is OImm {
+        writes.push(id)
+      } else if from is OVar && at == 0 && isReadOnce(f, d, from.ov) {
+        writes.push(id)
+        vars.push(from.ov)
+      } else {
+        return false
+      }
+    }
+    at += 1
+  }
+  const isWide = repPrim(f.irVars[on.ov].vRep) == "i64"
+  for id in writes {
+    const n = f.irNodes[id]
+    if !(n is SAssign) { continue }
+    const k = n.asSrc
+    f.irNodes[id] = {
+      asDst: if n.asDst == on.ov { to } else { n.asDst },
+      asSrc: if k is OImm { picked[armFor(c, k, isWide)] } else { k },
+    }
+  }
+  for v in vars.slice(1, vars.length) { f.irVars[v].vRep = f.irVars[to].vRep }
+  f.irVars[to].vKind = "local"
+  moved[to] = true
+  for v in vars { moved[v] = true }
+  return true
+}
+
+// Which arm of `c` takes `k`, an `i64` where it `isWide`; the one past the last where none does.
+function armFor(c: Chain, k: OImm, isWide: boolean): i32 {
+  const low = k.oiBits as% i32
+  return if isWide && k.oiBits != low as i64 { c.arms.length } else { c.to[low] ?? c.arms.length }
+}
+
+// Whether only statement `i` of `b` reads `v`: nothing is written between.
+function isReadBy(d: IrDu, v: i32, b: i32[], i: i32): boolean {
+  if v >= irDuVars(d) || i >= b.length { return false }
+  const all = irDuUses(d, v)
+  return all.length == 1 && all[0] == b[i]
+}
+
+function isReadOnce(f: IrFn, d: IrDu, v: i32): boolean {
+  return v >= 0
+    && v < irDuVars(d)
+    && f.irVars[v].vKind != "param"
+    && irDuUses(d, v).length == 1
+}
+
+// Turns the chains of `f`, whose uses `d` has, into tables where their values lie close together.
+export function irSwitches(f: IrFn, d: IrDu) {
+  const todo: i32[][] = [f.irBody]
+  const apart: Map<i32, boolean> = Map()
+  while todo.length > 0 {
+    const b = todo.pop() ?? []
+    switchesIn(f, d, b, apart)
+    for id in b { irPushBodies(f, id, todo, []) }
+  }
+}
+
+// Turns the chains that begin in body `b`, whose tests stand right before them. No table begins at a link that
+// `apart` has: what a chain says of its links is worked out once, at its first.
+function switchesIn(f: IrFn, d: IrDu, b: i32[], apart: Map<i32, boolean>) {
   const out: i32[] = []
   let isMade = false
   for id in b {
     const n = f.irNodes[id]
-    if n is SIf {
-      const tests = testsAt(f, out, n.siCond)
-      const c = if tests == null { null } else { chainOf(f, n, tests) }
+    if n is SIf && !(apart[id] ?? false) {
+      const tests = testsAt(f, d, out, n.siCond)
+      const c = if tests == null { null } else { chainOf(f, d, id, n, tests) }
       const s = if c == null { null } else { tableOf(f, c, n.siOut) }
       if tests != null && s != null {
         for _t in tests { out.pop() }
         f.irNodes[id] = s
         isMade = true
+      } else if c != null {
+        for link in c.links.slice(0, firstClose(c)) { apart[link] = true }
       }
     }
     out.push(id)
@@ -61,24 +180,51 @@ function switchesIn(f: IrFn, b: i32[]) {
 }
 
 // The statements at the end of `b` that work out `cond`, a comparison with a constant or several joined by
-// `or`, or null where it is something else. Nothing but `cond` reads what they give.
-function testsAt(f: IrFn, b: i32[], cond: Opnd): i32[] | null {
+// `or`, or null where it is something else. Nothing but `cond` reads what they give. A copy in a local that one of them
+// alone reads is among them.
+function testsAt(f: IrFn, d: IrDu, b: i32[], cond: Opnd): i32[] | null {
   const want = [cond]
   const out: i32[] = []
   let k = b.length - 1
   while want.length > 0 {
     const o = want.pop()
     const n = if k >= 0 { f.irNodes[b[k]] } else { null }
-    if !(o is OVar) || !(n is SLet) || n.lDst != o.ov { return null }
+    if !(o is OVar) { return null }
+    out.push(if k >= 0 { b[k] } else { -1 })
+    k -= 1
+    if n is SAssign && isCopyFor(f, d, n, o) {
+      want.push(n.asSrc)
+      continue
+    }
+    if !(n is SLet) || n.lDst != o.ov { return null }
     const r = n.lRhs
     if !(r is RPrimOp) || r.poArgs.length != 2 { return null }
     const isOr = r.poOp == "or"
     if !isOr && r.poOp != "eq" { return null }
-    if isOr { want.push(...r.poArgs) }
-    out.push(b[k])
-    k = k - 1
+    if isOr {
+      want.push(...r.poArgs)
+      continue
+    }
+    const before = if k >= 0 { f.irNodes[b[k]] } else { null }
+    if before is SAssign
+      && (isCopyFor(f, d, before, r.poArgs[0])
+        || isCopyFor(f, d, before, r.poArgs[1])) {
+      out.push(b[k])
+      k -= 1
+    }
   }
   return out
+}
+
+// Whether `n` copies a value into the local that `o` reads, which nothing else writes or reads.
+function isCopyFor(f: IrFn, d: IrDu, n: SAssign, o: Opnd): boolean {
+  return o is OVar
+    && n.asDst == o.ov
+    && n.asSrc is OVar
+    && f.irVars[o.ov].vKind == "local"
+    && o.ov < irDuVars(d)
+    && irDuDefs(d, o.ov).length == 1
+    && irDuUses(d, o.ov).length == 1
 }
 
 // Adds to `c` that the values which `tests` name go to its next arm, unless an arm before it has them; false
@@ -86,13 +232,20 @@ function testsAt(f: IrFn, b: i32[], cond: Opnd): i32[] | null {
 function takesValues(f: IrFn, c: Chain, tests: i32[]): boolean {
   const named: i32[] = []
   let on = c.on
+  const copied: Map<i32, Opnd> = Map()
   for id in tests {
     const n = f.irNodes[id]
+    if n is SAssign { copied[n.asDst] = n.asSrc }
+  }
+  for id in tests {
+    const n = f.irNodes[id]
+    if n is SAssign { continue }
     const r = if n is SLet { n.lRhs } else { null }
     if !(r is RPrimOp) { return false }
     if r.poOp == "or" { continue }
     const isLeft = r.poArgs[0] is OImm
-    const x = r.poArgs[if isLeft { 1 } else { 0 }]
+    const own = r.poArgs[if isLeft { 1 } else { 0 }]
+    const x = if own is OVar { copied[own.ov] ?? own } else { own }
     const k = r.poArgs[if isLeft { 0 } else { 1 }]
     if !(x is OVar) || !(k is OImm) || x.ov < 0 { return false }
     if on == null {
@@ -107,15 +260,31 @@ function takesValues(f: IrFn, c: Chain, tests: i32[]): boolean {
     named.push(k.oiBits as% i32)
   }
   c.on = on
+  c.named.push(named)
+  c.tests += named.length
   for v in named {
     if !c.to.has(v) { c.to[v] = c.arms.length }
   }
   return true
 }
 
-// The chain that `head` begins, whose own test is `tests`.
-function chainOf(f: IrFn, head: SIf, tests: i32[]): Chain | null {
-  const c: Chain = { on: null, to: Map(), arms: [], rest: head.siElse }
+// The chain that `head`, node `id`, begins, whose own test is `tests`.
+function chainOf(
+  f: IrFn,
+  d: IrDu,
+  id: i32,
+  head: SIf,
+  tests: i32[],
+): Chain | null {
+  const c: Chain = {
+    on: null,
+    links: [id],
+    named: [],
+    to: Map(),
+    arms: [],
+    rest: head.siElse,
+    tests: 0,
+  }
   if !takesValues(f, c, tests) { return null }
   c.arms.push(head.siThen)
   let out = head.siOut
@@ -126,10 +295,11 @@ function chainOf(f: IrFn, head: SIf, tests: i32[]): Chain | null {
     const n = if at < 0 { null } else { f.irNodes[b[at]] }
     if !(n is SIf) || (n.siOut < 0) != (out < 0) { return c }
     if out >= 0 && !isStoreOf(f.irNodes[b[at + 1]], out, n.siOut) { return c }
-    const next = testsAt(f, b.slice(0, at), n.siCond)
+    const next = testsAt(f, d, b.slice(0, at), n.siCond)
     if next == null || next.length != at || !takesValues(f, c, next) {
       return c
     }
+    c.links.push(b[at])
     c.arms.push(n.siThen)
     c.rest = n.siElse
     out = n.siOut
@@ -141,22 +311,43 @@ function isStoreOf(n: IrNode, to: i32, from: i32): boolean {
   return src is OVar && src.ov == from
 }
 
+// The first link of `c` whose values and those after it lie close together, or how many links `c` has.
+function firstClose(c: Chain): i32 {
+  const seen: Map<i32, boolean> = Map()
+  let lo = 2147483647
+  let hi = -2147483647 - 1
+  let first = c.links.length
+  let k = first - 1
+  while k >= 0 {
+    for v in c.named[k] {
+      seen[v] = true
+      lo = lo.min(v)
+      hi = hi.max(v)
+    }
+    if areClose(seen.length, lo, hi) { first = k }
+    k -= 1
+  }
+  return first
+}
+
+// Whether a table is made for `n` values from `lo` to `hi`.
+function areClose(n: i32, lo: i32, hi: i32): boolean {
+  return n >= MIN_VALUES && hi as i64 - lo as i64 < (2 * n + 8) as i64
+}
+
 // The table for `c`, which gives its value in `out` (-1 for none), or null where comparing is better.
 function tableOf(f: IrFn, c: Chain, out: i32): SIntSwitch | null {
   const on = c.on
-  if !(on is OVar) || c.to.length < MIN_VALUES { return null }
+  if !(on is OVar) { return null }
   let lo = 2147483647
   let hi = -2147483647 - 1
   for v, _arm in c.to {
     lo = lo.min(v)
     hi = hi.max(v)
   }
-  const span = hi as i64 - lo as i64
-  if span >= (2 * c.to.length + 8) as i64 { return null }
+  if !areClose(c.to.length, lo, hi) { return null }
   const table: i32[] = []
-  for d in 0 until (span as% i32) + 1 {
-    table.push(c.to[lo + d] ?? c.arms.length)
-  }
+  for d in 0 to hi - lo { table.push(c.to[lo + d] ?? c.arms.length) }
   if out >= 0 {
     for a in c.arms { givesIn(f, a, out) }
     givesIn(f, c.rest, out)

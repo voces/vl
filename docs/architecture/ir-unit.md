@@ -84,6 +84,12 @@ length, or whether an index is outside. `RListCut` drops the tail, to a length n
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
+**Choices by number.** `compiler/ir_switch.vl` takes the chains of `if`s that compare one integer with constants. Where a
+chain only picks a constant by a local that constants alone are written to, each of those writes writes the picked
+constant (`irPicks`) and the chain goes: a choice between numbers whose type its place decides comes as two such chains.
+A chain of 16 values or more that lie close together is one jump over a table (`irSwitches`). A link of a chain that is
+too sparse is not asked again, so the time grows with the length of the chain.
+
 **Constant objects.** A raw `struct.new` with no operand or one immediate reads an object that the module holds once
 (`ir_lower.vl:rawConstBox`). A producer may write one only of a type whose field is never written and whose
 objects are never compared, as a number's box is; nothing checks that. In a function of more than 2,000
