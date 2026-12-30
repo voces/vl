@@ -27,7 +27,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | one record in lists of two types of a union is unequal to itself by `==`, though `has` finds it (E3.1a) | `w == q` for `w: A[] \| C[]` and `q: A[] \| B[]` that hold one `{ n: 1, z: "s" }`, `type A = { n: i32 }`, `type B = { n: i32, z: string }`, `type C = { q: i32 }`. With `w: A[] \| B[]` it is true. So with a `C[]` beside a `(C \| N)[]` | places of one type |
 | two records with a `readonly f64[]` of the same numbers are unequal where one stores an `i32[]` | `x == y` for `{ a: readonly f64[] }` over `const l: i32[] = [1]` and `const g: f64[] = [1]` is false, `x.a == y.a` is true | compare the lists |
 | a test for a `new` type whose list a call left without a type is false (N2.2) | `b is N<i32>` for `const b = mk()`, `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` that gives an empty one | `const b: N<i32> = mk()` |
-| a function without a written result that gives an `i32` passes a test for one that gives an `f64`, in a union bound | `t is { k: i32, val: () => f64 }` for `t: T`, `T: { k: i32, val: () => f64 } \| { k: i32, z: i32, val: () => i32 }` and `{ k: 1, z: 2, val: () => 2 }` is true | test `z` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -49,7 +48,6 @@ the owner, who may change the rule instead.
 |---|---|---|---|
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
-| [T9.3](../spec/functions.md#t9-3), a generic function received and called at two types: `known/D21177` | `mid(same)` for `function mid(a) { print(a(3)); print(a("x")) }` and `function same<T>(k: T): T { return k }` | refused: `a` has one type there | prints both |
 | [T9.5b](../spec/functions.md#t9-5b), a list literal with literals inside a list that isn't one kind | `sum([["a", null], { w: 3 }])` for `function sum(a) { const n: (("a" \| "b" \| null)[] \| { w: i32 })[] \| null = a }` | takes it | refused: got `((string \| null)[] \| { w: i32 })[]`. With `["a", null]` alone at `("a" \| "b" \| null)[] \| null` it works |
 | [T9.14](../spec/functions.md#t9-14), a generic function read after an assignment | `const v: (b: boolean) => boolean = k` for `let k = plus`, `k = inner`, where only `inner` gives a boolean | reads `inner` | refused: got both |
 | [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |

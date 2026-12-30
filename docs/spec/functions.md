@@ -558,7 +558,18 @@ print(w()(3)) // prints 3
 print(w()("s")) // prints s
 ```
 
-Inside a function that receives a generic function and calls it, the received function has one type.
+A function can call a generic function that it receives at several types too, where no type is written for
+the parameter. The body is checked for each function passed in, and a call that this function can't take is
+refused.
+
+```vl
+function report(log) {
+  log("done")
+  log(3)
+}
+report((v) => print("got \{v}")) // prints got done, then got 3
+report((v: string) => print(v)) // refused: argument 1: expected string, got 3 (in `report`, at 3:7)
+```
 
 > Why: A call through the variable may use any type, so the variable cannot hold a function that
 > accepts only one.
