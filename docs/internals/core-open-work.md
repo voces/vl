@@ -10,14 +10,9 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is refused, though `ms` is an `f64` | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
-<<<<<<< HEAD
-| a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n / 2` of `w` is 1, not 1.5 | a field with a literal of its own in each, as `kind: "a"` |
-| a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
-=======
 | a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n is i32` of `w` is true, though `w` is a `B` | a field with a literal of its own in each, as `kind: "a"` |
-| a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
->>>>>>> origin/master
-| a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
+| a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
+ a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
 | a `push` that fits every type of a list is refused through a name ([E8.6a](../spec/expressions.md#e8-6a)) | `const xs = get() as! i32[]`, `xs.push(1)` for `get(): i32[] \| K[]` and `type K = 1 \| 2` | `(get() as! i32[]).push(1)` |
 | a value that the function built itself isn't kept at the type of a cast (E8.6a) | `const xs: i32[] = [1, 2]`, `return xs as! K[]` in a function that gives a `K[]` | `return [...(xs as! K[])]` |
@@ -86,7 +81,7 @@ four wait for the owner, who may change the rule instead.
 
 With "expected …, got …":
 
-- A literal in a call inside the call that takes it: `generics/destination-binds-literal-type-param.vl`. So is one whose place
+- A decimal by its name in a call at a place of another number type: `generics/destination-binds-literal-type-param.vl`. So is one whose place
   is that of the result of a function it is passed on to: `function two(x): f64[] { return id(x) }` with `two([3])`.
 - A new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
   and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
