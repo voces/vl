@@ -1,6 +1,9 @@
-import { wBytes } from "./emit_bytes"
+import { pkBackAt, wBytes, wSLEB, wU8 } from "./emit_bytes"
 import { repStoreTypeAt } from "./ir_rep_store"
 import {
+  Module,
+  PK_I16,
+  PK_U16,
   TSK_HANDED,
   TSK_I32_ARRAY,
   TSK_I32_LIST,
@@ -12,169 +15,110 @@ import {
   TSK_STR_HEADER,
   TSK_U8_ARRAY,
   TSK_U8_LIST,
-} from "./gen_state"
-import { i32ToStr } from "./ast"
-import { emitFail, pkBackAt, pkWrapAt, wSLEB, wU8 } from "./emit_bytes"
-import {
-  PK_I16,
-  PK_U16,
+  Writer,
   aTy,
-  ia64TypeIdx,
-  il64TypeIdx,
-  lTypeIdx,
+  ia64Ty,
   mkArrTy,
-  mkListTy,
   sBackTy,
   sTy,
 } from "./gen_state"
 
-// The rec-group entries `emitTypeSection` has written so far; entry k is heap type k.
-export let tsEmitted = 0
-
-// The entry about to be written must be the one the family's own index global records as `idx`.
-// A disagreement means that global is set from a different counter position than the entry's
-// allocation, which the walk over the recorded order cannot see.
-export function tsEntryAt(idx: i32, what: string) {
-  if idx != tsEmitted {
-    emitFail(
-      "emitProgram: the type section desyncs from the type-index allocation at the "
-        + what
-        + " type — `mAssignTypeIndices` recorded index "
-        + i32ToStr(idx)
-        + ", the section is writing entry "
-        + i32ToStr(tsEmitted),
-    )
-  }
-  tsEmitted = tsEmitted + 1
-}
-
-// The entry `idx` as a mutable scalar array `(array (mut <storage>))`, `storage` a valtype or
-// packed storage-type byte.
-export function tsArray(idx: i32, what: string, storage: i32) {
-  tsEntryAt(idx, what)
-  return tsArrayBody(storage)
-}
-
 // The body of a mutable scalar array, whose header the caller writes first.
-export function tsArrayBody(storage: i32) {
-  wU8(94) // 0x5e array
-  wU8(storage)
-  wU8(1)  // mutable
+export function tsArrayBody(wr: Writer, storage: i32) {
+  wU8(wr, 94) // 0x5e array
+  wU8(wr, storage)
+  wU8(wr, 1)  // mutable
 }
 
-// The entry `idx` as a mutable nullable-ref array `(array (mut (ref null $elem)))`.
-export function tsRefArray(idx: i32, what: string, elem: i32) {
-  tsEntryAt(idx, what)
-  wU8(94) // 0x5e array
-  wU8(99) // 0x63 (ref null ht)
-  wSLEB(elem)
-  wU8(1)  // mutable
+// A mutable nullable-ref array `(array (mut (ref null $elem)))`.
+function tsRefArray(gen: Module, elem: i32) {
+  wU8(gen.wr, 94) // 0x5e array
+  wU8(gen.wr, 99) // 0x63 (ref null ht)
+  wSLEB(gen.wr, elem)
+  wU8(gen.wr, 1)  // mutable
 }
 
 // The body of a list wrapper `{ backing: (ref $back), len: i32, cap: i32 }` — the one triple
 // every list rep uses, over its own backing. The caller writes the entry header first.
-export function tsListWrapBody(back: i32) {
-  wU8(95)  // 0x5f struct
-  wU8(3)   // 3 fields
-  wU8(100) // field 0 backing: 0x64 (ref ht) — non-null
-  wSLEB(back)
-  wU8(1)   // mutable
-  wU8(127) // field 1 len: 0x7f i32
-  wU8(1)   // mutable
-  wU8(127) // field 2 cap: 0x7f i32
-  wU8(1)   // mutable
+export function tsListWrapBody(wr: Writer, back: i32) {
+  wU8(wr, 95)  // 0x5f struct
+  wU8(wr, 3)   // 3 fields
+  wU8(wr, 100) // field 0 backing: 0x64 (ref ht) — non-null
+  wSLEB(wr, back)
+  wU8(wr, 1)   // mutable
+  wU8(wr, 127) // field 1 len: 0x7f i32
+  wU8(wr, 1)   // mutable
+  wU8(wr, 127) // field 2 cap: 0x7f i32
+  wU8(wr, 1)   // mutable
 }
 
-// `$aTypeIdx`, the i32-list and map backing.
-export function tsI32Array() { return tsArray(aTy(), "i32 array", 127) }
+// The i32-list and map backing.
+export function tsI32Array(gen: Module) { return tsArrayBody(gen.wr, 127) }
 
-// `string`'s own backing array heap type (`$sBackIdx`), minted with the i32 array and
+// `string`'s own backing array heap type (`sBackTy`), minted with the i32 array and
 // emitted immediately after it. Its storage type is packed i8 and its elements are UTF-8
-// bytes, not i32 code points. It is not `ba8TypeIdx` (the `u8[]` backing) even though the two
+// bytes, not i32 code points. It is not `ba8Ty` (the `u8[]` backing) even though the two
 // are now structurally identical: iso-recursive identity is (rec group, position), so keeping the index separate is what makes a missed lowering site invalid wasm instead of a silent share.
-export function tsStrBack() { return tsArray(sBackTy(), "string backing", 120) }
+export function tsStrBack(gen: Module) { return tsArrayBody(gen.wr, 120) }
 
-// The string header (`$sTypeIdx`) — a `string` value is this struct, a view over the backing
-// above: `{ backing: (ref $sBackIdx), start: i32, len: i32, hash: i32 }`. Field indices are
+// The string header (`sTy`) — a `string` value is this struct, a view over the backing
+// above: `{ backing: (ref $back), start: i32, len: i32, hash: i32 }`. Field indices are
 // fixed: backing=0, start=1, len=2, hash=3. The first three are immutable, letting a view
 // alias its parent's backing with no invalidation risk; `hash` is mutable but is a memo of a pure function of the other three, so a slice memoises its own range and nothing else changes.
-export function tsStrHeader() {
-  tsEntryAt(sTy(), "string header")
-  wU8(95)          // 0x5f struct
-  wU8(4)
-  wU8(100)         // field 0 backing: 0x64 (ref ht) — non-null
-  wSLEB(sBackTy()) // ...to the string backing array
-  wU8(0)           // immutable
-  wU8(127)         // field 1 start: 0x7f i32
-  wU8(0)           // immutable
-  wU8(127)         // field 2 len: 0x7f i32
-  wU8(0)           // immutable
-  wU8(127)         // field 3 hash: 0x7f i32
-  wU8(1)           // MUTABLE — the memo, see above
+export function tsStrHeader(gen: Module) {
+  wU8(gen.wr, 95)             // 0x5f struct
+  wU8(gen.wr, 4)
+  wU8(gen.wr, 100)            // field 0 backing: 0x64 (ref ht) — non-null
+  wSLEB(gen.wr, sBackTy(gen)) // ...to the string backing array
+  wU8(gen.wr, 0)              // immutable
+  wU8(gen.wr, 127)            // field 1 start: 0x7f i32
+  wU8(gen.wr, 0)              // immutable
+  wU8(gen.wr, 127)            // field 2 len: 0x7f i32
+  wU8(gen.wr, 0)              // immutable
+  wU8(gen.wr, 127)            // field 3 hash: 0x7f i32
+  wU8(gen.wr, 1)              // MUTABLE — the memo, see above
 }
 
-export function tsI32List() {
-  tsEntryAt(lTypeIdx, "i32 list wrapper")
-  return tsListWrapBody(aTy())
+export function tsI32List(gen: Module) {
+  return tsListWrapBody(gen.wr, aTy(gen))
 }
 
 // The string-ref list types, shared by the map's keys list and any `string[]` field. The
 // backing's element is nullable so `array.new_default` defaults spare slots to null.
-export function tsStrListBack() {
-  return tsRefArray(mkArrTy(), "string-list backing", sTy())
+export function tsStrListBack(gen: Module) { return tsRefArray(gen, sTy(gen)) }
+
+export function tsStrListWrap(gen: Module) {
+  return tsListWrapBody(gen.wr, mkArrTy(gen))
 }
 
-export function tsStrListWrap() {
-  tsEntryAt(mkListTy(), "string-list wrapper")
-  return tsListWrapBody(mkArrTy())
-}
-
-export function tsI64Array() { return tsArray(ia64TypeIdx, "i64 array", 126) }
+export function tsI64Array(gen: Module) { return tsArrayBody(gen.wr, 126) }
 
 // A packed list row's backing: `0x78` (`i8`) or `0x77` (`i16`) storage is not a valtype, so
 // `array.get` is invalid on it and `fbArrayGet` picks `_s` or `_u` off this index.
-export function tsPackedArray(row: i32) {
+export function tsPackedArray(gen: Module, row: i32) {
   const st = if row == PK_U16 || row == PK_I16 { 119 } else { 120 }
-  return tsArray(pkBackAt(row), "packed array", st)
+  return tsArrayBody(gen.wr, st)
 }
 
-export function tsPackedList(row: i32) {
-  tsEntryAt(pkWrapAt(row), "packed list wrapper")
-  return tsListWrapBody(pkBackAt(row))
+export function tsPackedList(gen: Module, row: i32) {
+  return tsListWrapBody(gen.wr, pkBackAt(gen, row))
 }
 
 // Writes the entry of heap type kind `kind`, slot `slot`, where it is one of this file's; false, writing nothing, where it is not.
-export function tsRuntimeEntry(kind: i32, slot: i32): boolean {
-  if kind == TSK_I32_ARRAY {
-    tsI32Array()
-  } else if kind == TSK_STR_BACK {
-    tsStrBack()
-  } else if kind == TSK_STR_HEADER {
-    tsStrHeader()
-  } else if kind == TSK_I32_LIST {
-    tsI32List()
-  } else if kind == TSK_STRLIST_BACK {
-    tsStrListBack()
-  } else if kind == TSK_STRLIST_WRAP {
-    tsStrListWrap()
-  } else if kind == TSK_I64_ARRAY {
-    tsI64Array()
-  } else if kind == TSK_I64_LIST {
-    tsI64List()
-  } else if kind == TSK_U8_ARRAY {
-    tsPackedArray(slot)
-  } else if kind == TSK_U8_LIST {
-    tsPackedList(slot)
-  } else if kind == TSK_HANDED {
-    tsEmitted = tsEmitted + 1
-    wBytes(repStoreTypeAt(slot))
-  } else {
-    return false
-  }
+export function tsRuntimeEntry(gen: Module, kind: i32, slot: i32): boolean {
+  if kind == TSK_I32_ARRAY { tsI32Array(gen) }
+  else if kind == TSK_STR_BACK { tsStrBack(gen) }
+  else if kind == TSK_STR_HEADER { tsStrHeader(gen) }
+  else if kind == TSK_I32_LIST { tsI32List(gen) }
+  else if kind == TSK_STRLIST_BACK { tsStrListBack(gen) }
+  else if kind == TSK_STRLIST_WRAP { tsStrListWrap(gen) }
+  else if kind == TSK_I64_ARRAY { tsI64Array(gen) }
+  else if kind == TSK_I64_LIST { tsI64List(gen) }
+  else if kind == TSK_U8_ARRAY { tsPackedArray(gen, slot) }
+  else if kind == TSK_U8_LIST { tsPackedList(gen, slot) }
+  else if kind == TSK_HANDED { wBytes(gen.wr, repStoreTypeAt(gen.reps, slot)) }
+  else { return false }
   return true
 }
 
-function tsI64List() {
-  tsEntryAt(il64TypeIdx, "i64 list wrapper")
-  return tsListWrapBody(ia64TypeIdx)
-}
+function tsI64List(gen: Module) { return tsListWrapBody(gen.wr, ia64Ty(gen)) }

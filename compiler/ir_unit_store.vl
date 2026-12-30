@@ -1,75 +1,68 @@
 // A unit's code kept from one module to the next (docs/architecture/ir-unit.md). Kept code names what
 // it refers to and holds no index; its key holds everything its bytes depend on. A module is put
 // together from kept code alone, so its bytes don't show which units it lowered itself.
-import { repCount, repNever, repNodeAt, repNodeKids } from "./rep_table"
+import { REP_NEVER, Reps, repCount, repNodeAt, repNodeKids } from "./rep_table"
 import { EntryRow } from "./ir_lower"
 import {
+  FlatOp,
+  HELP_F64_REM,
+  HELP_IDX_FAIL,
+  HELP_INT_FAIL,
   HELP_MAP_COMPACT,
+  HELP_MAP_LIVE,
   HELP_MAP_OP,
+  HELP_MAP_PROBE,
+  HELP_MAP_PROBE_I32,
+  HELP_MAP_RESIZE,
+  HELP_MAP_RESIZE_INT,
+  HELP_MAP_RESYNC,
+  HELP_MAP_SEQ,
+  HELP_NUM_FAIL,
+  HELP_STR_BYTES,
+  HELP_STR_CONCAT,
+  HELP_STR_EQ,
+  HELP_STR_EQ_VIEW,
+  HELP_STR_FROM_BYTES,
+  HELP_STR_HASH,
+  HELP_STR_INDEX_OF,
+  HELP_STR_ORDER,
+  HELP_UTF8_CPLEN,
+  HELP_UTF8_DEC,
+  HELP_UTF8_ENC,
   MAP_OP_ROWS,
+  Module,
+  ModuleMark,
   SYNTH_CONST_REF,
   SYNTH_EMPTY_BACKING,
   SYNTH_FIELD,
   SYNTH_FMT_SCRATCH,
+  SYNTH_IDX_FAIL,
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
   SYNTH_STR,
   TAIL_HELP,
-  gGrowATy,
-  gGrowLTy,
-  gSynthArg,
-  gSynthBase,
-  gSynthInit,
-  gSynthKind,
-  gTailFnRows,
-  helpF64RemFn,
+  helpFn,
   helpListCopyFn,
   helpListGrowFn,
-  helpMapCompactFn,
-  helpMapLiveFn,
   helpMapOpFn,
-  helpMapProbeFn,
-  helpMapProbeI32Fn,
-  helpMapResizeFn,
-  helpMapResizeIntFn,
-  helpMapResyncFn,
-  helpMapSeqFn,
-  helpNumFailFn,
-  helpStrBytesFn,
-  helpStrConcatFn,
-  helpStrEqFn,
-  helpStrFromBytesFn,
-  helpStrHashFn,
-  helpStrIndexOfFn,
-  helpStrOrderFn,
-  helpUtf8CpLenFn,
-  helpUtf8DecFn,
-  helpUtf8EncFn,
   synthFmtScratchIdx,
   synthGlobalIdx,
   synthNameKey,
-  synthNames,
   synthSitePairIdx,
   synthStrIdx,
 } from "./gen_state"
-import { mapSetFnOf } from "./emit_bytes"
+import { mapSetFnOf, wTarget } from "./emit_bytes"
 import { mapRowShape, mapShapeRow } from "./map_shapes"
 import {
   KEY_OP_HASH,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
-  gEqRep,
-  gEqRepFn,
-  gKeyHelpArg,
-  gKeyHelpFn,
-  gKeyHelpOp,
   helpEqRepFn,
   helpKeyFn,
 } from "./ir_eq"
 import { i32ToStr } from "./ast"
 import { synthConstRefIdx } from "./emit_state"
-
 import {
   IrFn,
   MAP_OP_VALS,
@@ -78,12 +71,13 @@ import {
   RCall,
   SEffect,
   SLet,
+  StoreMark,
+  UnitHolds,
+  UnitUnder,
   irNodeOpnds,
 } from "./ir"
-import { UnitHolds, UnitUnder } from "./ir"
-import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
+import { idxFailFn } from "./ir_index_trap"
 import { irLeafAt, irLeafForget, irLeafNote } from "./ir_inline"
-import { strViewEqFn } from "./ir_str_view_bytes"
 import {
   repKeyAt,
   repKeyBack,
@@ -102,14 +96,10 @@ import {
   unitGlobalEntry,
   unitHelper,
   unitHostCode,
-  unitModule,
-  unitModuleWhy,
   unitReady,
-  unitSession,
   unitTypeEntry,
   unitTypeName,
   unitTypeNamed,
-  unitTypeNames,
   unitTypeSet,
 } from "./ir_unit"
 import {
@@ -134,26 +124,12 @@ import {
 } from "./wasm_refs"
 import { digestOfText } from "./core/digest"
 import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
-import { wTarget } from "./emit_bytes"
 import { tsArrayBody } from "./gen_types"
 import { flatDecideUnits } from "./ir_flat"
-import {
-  FLAT_HELP_BASE,
-  FlatOp,
-  flatFn,
-  flatHelpAt,
-  flatRowAt,
-  flatRowOf,
-  flatRows,
-} from "./ir_flat_rows"
+import { FLAT_HELP_BASE, flatFn, flatRowOf } from "./ir_flat_rows"
 import { recHeld } from "./ir_rec_facts"
 import { recValuePlan } from "./ir_rec_value"
-import {
-  RecFacts,
-  noRecFacts,
-  recFactsSet,
-  recWritesNote,
-} from "./ir_rec_writes"
+import { RecFacts, Recs, noRecFacts, recsNew } from "./ir_rec_writes"
 
 // ── names ───────────────────────────────────────────────────────────────────
 
@@ -185,64 +161,65 @@ const RUNTIME: RuntimeType[] = [
 ]
 
 // The shared helpers that serve every module alike.
-type FixedHelper = { fhName: string, fhAsk: () => i32 }
+type FixedHelper = { fhName: string, fhKind: i32 }
 const FIXED: FixedHelper[] = [
-  { fhName: "str_hash", fhAsk: helpStrHashFn },
-  { fhName: "str_eq", fhAsk: helpStrEqFn },
-  { fhName: "str_eq_view", fhAsk: strViewEqFn },
-  { fhName: "str_order", fhAsk: helpStrOrderFn },
-  { fhName: "str_index_of", fhAsk: helpStrIndexOfFn },
-  { fhName: "str_concat", fhAsk: helpStrConcatFn },
-  { fhName: "str_bytes", fhAsk: helpStrBytesFn },
+  { fhName: "str_hash", fhKind: HELP_STR_HASH },
+  { fhName: "str_eq", fhKind: HELP_STR_EQ },
+  { fhName: "str_eq_view", fhKind: HELP_STR_EQ_VIEW },
+  { fhName: "str_order", fhKind: HELP_STR_ORDER },
+  {
+    fhName: "str_index_of",
+    fhKind: HELP_STR_INDEX_OF,
+  },
+  { fhName: "str_concat", fhKind: HELP_STR_CONCAT },
+  { fhName: "str_bytes", fhKind: HELP_STR_BYTES },
   {
     fhName: "str_from_bytes",
-    fhAsk: helpStrFromBytesFn,
+    fhKind: HELP_STR_FROM_BYTES,
   },
-  { fhName: "f64_rem", fhAsk: helpF64RemFn },
-  { fhName: "index_fail", fhAsk: idxFailFn },
-  {
-    fhName: "int_fail",
-    fhAsk: () => helpNumFailFn(false),
-  },
-  {
-    fhName: "num_fail",
-    fhAsk: () => helpNumFailFn(true),
-  },
-  { fhName: "utf8_dec", fhAsk: helpUtf8DecFn },
-  { fhName: "utf8_enc", fhAsk: helpUtf8EncFn },
-  { fhName: "utf8_cplen", fhAsk: helpUtf8CpLenFn },
-  { fhName: "map_probe", fhAsk: helpMapProbeFn },
-  { fhName: "map_resize", fhAsk: helpMapResizeFn },
+  { fhName: "f64_rem", fhKind: HELP_F64_REM },
+  { fhName: "index_fail", fhKind: HELP_IDX_FAIL },
+  { fhName: "int_fail", fhKind: HELP_INT_FAIL },
+  { fhName: "num_fail", fhKind: HELP_NUM_FAIL },
+  { fhName: "utf8_dec", fhKind: HELP_UTF8_DEC },
+  { fhName: "utf8_enc", fhKind: HELP_UTF8_ENC },
+  { fhName: "utf8_cplen", fhKind: HELP_UTF8_CPLEN },
+  { fhName: "map_probe", fhKind: HELP_MAP_PROBE },
+  { fhName: "map_resize", fhKind: HELP_MAP_RESIZE },
   {
     fhName: "map_probe_i32",
-    fhAsk: helpMapProbeI32Fn,
+    fhKind: HELP_MAP_PROBE_I32,
   },
   {
     fhName: "map_resize_i32",
-    fhAsk: helpMapResizeIntFn,
+    fhKind: HELP_MAP_RESIZE_INT,
   },
-  { fhName: "map_resync", fhAsk: helpMapResyncFn },
-  { fhName: "map_seq", fhAsk: helpMapSeqFn },
-  { fhName: "map_live", fhAsk: helpMapLiveFn },
+  { fhName: "map_resync", fhKind: HELP_MAP_RESYNC },
+  { fhName: "map_seq", fhKind: HELP_MAP_SEQ },
+  { fhName: "map_live", fhKind: HELP_MAP_LIVE },
 ]
+
+function fixedFn(gen: Module, h: FixedHelper): i32 {
+  return if h.fhKind == HELP_IDX_FAIL { idxFailFn(gen) } else { helpFn(gen, h.fhKind) }
+}
 
 // `s` with its length first, so that a run of them reads one way only.
 export function part(s: string): string { return i32ToStr(s.length) + ":" + s }
 
-export function typeName(ix: i32): string {
-  const own = unitTypeName(ix)
+export function typeName(gen: Module, ix: i32): string {
+  const own = unitTypeName(gen, ix)
   if own != "" { return "t" + own }
   for w in RUNTIME {
-    if runtimeType(w) == ix { return "r" + w }
+    if runtimeType(gen, w) == ix { return "r" + w }
   }
   return ""
 }
 
-function typeAsk(name: string): i32 {
+function typeAsk(gen: Module, name: string): i32 {
   if name == "" { return -1 }
-  if name[0] == 't' { return unitTypeNamed(name.slice(1, name.length)) }
+  if name[0] == 't' { return unitTypeNamed(gen, name.slice(1, name.length)) }
   for w in RUNTIME {
-    if name == "r" + w { return runtimeType(w) }
+    if name == "r" + w { return runtimeType(gen, w) }
   }
   return -1
 }
@@ -260,20 +237,20 @@ function partAt(s: string, from: i32): Part {
 }
 
 // Rep `r` by its content: its heap types by name, and all it holds.
-export function repName(r: i32): string {
-  return nameIfNamed(graphsNew(true), r)
+export function repName(gen: Module, r: i32): string {
+  return nameIfNamed(gen, graphsNew(true), r)
 }
 
-function nameIfNamed(gs: Graphs, r: i32): string {
-  const g = graphIn(gs, r)
+function nameIfNamed(gen: Module, gs: Graphs, r: i32): string {
+  const g = graphIn(gen, gs, r)
   return if g.grWhy == "" { g.grSaid } else { "" }
 }
 
 // The module's reps by name. Two of one name are stored alike, so either will do.
-function repsNamed(): Map<string, i32> {
+function repsNamed(gen: Module): Map<string, i32> {
   const out: Map<string, i32> = Map()
   const gs = graphsNew(true)
-  for i in 0 until repCount() { out[nameIfNamed(gs, i)] = i }
+  for i in 0 until repCount(gen.reps) { out[nameIfNamed(gen, gs, i)] = i }
   return out
 }
 
@@ -287,34 +264,36 @@ function parts(head: string, a: string[]): string {
   return out
 }
 
-function helperName(ix: i32): string {
+function helperName(gen: Module, ix: i32): string {
   for h in FIXED {
-    if h.fhAsk() == ix { return "h" + h.fhName }
+    if fixedFn(gen, h) == ix { return "h" + h.fhName }
   }
-  for l, i in gGrowLTy {
-    const of = [typeName(l), typeName(gGrowATy[i])]
-    if helpListGrowFn(l, gGrowATy[i]) == ix { return parts("g", of) }
-    if helpListCopyFn(l, gGrowATy[i]) == ix { return parts("c", of) }
+  for l in gen.lists {
+    const of = [typeName(gen, l.lsWrap), typeName(gen, l.lsBack)]
+    if helpListGrowFn(gen, l.lsWrap, l.lsBack) == ix { return parts("g", of) }
+    if helpListCopyFn(gen, l.lsWrap, l.lsBack) == ix { return parts("c", of) }
   }
-  for f, i in gEqRepFn {
-    if f == ix { return parts("q", [repName(gEqRep[i])]) }
+  for r in gen.eqReps {
+    if helpEqRepFn(gen, r) == ix { return parts("q", [repName(gen, r)]) }
   }
-  for f, i in gKeyHelpFn {
-    if f == ix {
-      const op = gKeyHelpOp[i]
-      const arg = gKeyHelpArg[i]
-      const of = if keyOpOnKind(op) { [i32ToStr(arg)] } else if keyOpOnRep(op) { [repName(arg)] } else { [repName(repKeyAt(arg)), typeName(repKeyBack(arg))] }
-      return parts("k" + i32ToStr(op) + ".", of)
+  for h in gen.keyHelps {
+    if h.khFn == ix {
+      const arg = h.khArg
+      const of = if keyOpOnKind(h.khOp) { [i32ToStr(arg)] } else if keyOpOnRep(h.khOp) { [repName(gen, arg)] } else { [
+        repName(gen, repKeyAt(gen.reps, arg)),
+        typeName(gen, repKeyBack(gen.reps, arg)),
+      ] }
+      return parts("k" + i32ToStr(h.khOp) + ".", of)
     }
   }
-  const at = ix - unitModule().umFuncs.length
-  if at < 0 || at >= gTailFnRows.length { return "" }
-  const row = gTailFnRows[at]
-  if row < TAIL_HELP { return parts("w", [shapeName(mapRowShape(row))]) }
+  const at = ix - gen.unit.umFuncs.length
+  if at < 0 || at >= gen.helpRows.length { return "" }
+  const row = gen.helpRows[at]
+  if row < TAIL_HELP { return parts("w", [shapeName(gen, mapRowShape(row))]) }
   const kind = row - TAIL_HELP
   if kind >= FLAT_HELP_BASE {
-    const h = flatHelpAt(kind - FLAT_HELP_BASE)
-    const of = typeName(flatRowAt(h.fhRow).frBack)
+    const h = gen.flatHelps[kind - FLAT_HELP_BASE]
+    const of = typeName(gen, gen.flat[h.fhRow].frBack)
     // A read's `fhArg` is -1.
     return parts("l", [h.fhOp, i32ToStr(h.fhArg + 1), of])
   }
@@ -323,11 +302,11 @@ function helperName(ix: i32): string {
     const op = (kind - HELP_MAP_OP) ~/ MAP_OP_ROWS
     return parts(
       "m" + i32ToStr(op) + ".",
-      [shapeName(mapRowShape((kind - HELP_MAP_OP) % MAP_OP_ROWS))],
+      [shapeName(gen, mapRowShape((kind - HELP_MAP_OP) % MAP_OP_ROWS))],
     )
   }
   if kind >= HELP_MAP_COMPACT && kind < HELP_MAP_OP {
-    return parts("p", [shapeName(mapRowShape(kind - HELP_MAP_COMPACT))])
+    return parts("p", [shapeName(gen, mapRowShape(kind - HELP_MAP_COMPACT))])
   }
   return ""
 }
@@ -343,69 +322,70 @@ function keyOpOnRep(op: i32): boolean {
 }
 
 // A map shape by its heap type, and the shape of the one named `name`, or -1.
-function shapeName(shape: i32): string {
-  const t = repMapAt(shape)
-  return if t == null { "" } else { typeName(t.mapTy) }
+function shapeName(gen: Module, shape: i32): string {
+  const t = repMapAt(gen.reps, shape)
+  return if t == null { "" } else { typeName(gen, t.mapTy) }
 }
-function shapeAsk(name: string): i32 {
+function shapeAsk(gen: Module, name: string): i32 {
   let slot = 0
-  while shapeName(slot) != "" {
-    if shapeName(slot) == name { return slot }
+  while shapeName(gen, slot) != "" {
+    if shapeName(gen, slot) == name { return slot }
     slot = slot + 1
   }
   return -1
 }
 
 // The index of helper `name`, where the module's reps are `reps` by name (`repsNamed`), or -1.
-function helperAsk(name: string, reps: Map<string, i32>): i32 {
+function helperAsk(gen: Module, name: string, reps: Map<string, i32>): i32 {
   for h in FIXED {
-    if name == "h" + h.fhName { return h.fhAsk() }
+    if name == "h" + h.fhName { return fixedFn(gen, h) }
   }
   const kind = name[0]
   if kind == 'g' || kind == 'c' {
     const l = partAt(name, 1)
-    const wrap = typeAsk(l.ptText)
-    const back = typeAsk(partAt(name, l.ptEnd).ptText)
+    const wrap = typeAsk(gen, l.ptText)
+    const back = typeAsk(gen, partAt(name, l.ptEnd).ptText)
     if wrap < 0 || back < 0 { return -1 }
-    return if kind == 'g' { helpListGrowFn(wrap, back) } else { helpListCopyFn(wrap, back) }
+    return if kind == 'g' { helpListGrowFn(gen, wrap, back) } else { helpListCopyFn(gen, wrap, back) }
   }
   if kind == 'l' {
     const op = partAt(name, 1)
     const arg = partAt(name, op.ptEnd)
-    const row = flatRowOf(typeAsk(partAt(name, arg.ptEnd).ptText))
+    const row = flatRowOf(gen, typeAsk(gen, partAt(name, arg.ptEnd).ptText))
     for o in FLAT_OPS {
       if row >= 0 && o == op.ptText {
-        return flatFn(o, row, partNumber(arg.ptText) - 1)
+        return flatFn(gen, o, row, partNumber(arg.ptText) - 1)
       }
     }
     return -1
   }
   if kind == 'q' {
     const r = reps[partAt(name, 1).ptText] ?? -1
-    return if r < 0 { -1 } else { helpEqRepFn(r) }
+    return if r < 0 { -1 } else { helpEqRepFn(gen, r) }
   }
   if kind == 'w' || kind == 'p' {
-    const shape = shapeAsk(partAt(name, 1).ptText)
+    const shape = shapeAsk(gen, partAt(name, 1).ptText)
     if shape < 0 { return -1 }
-    return if kind == 'w' { mapSetFnOf(shape) } else { helpMapCompactFn(mapShapeRow(shape)) }
+    return if kind == 'w' { mapSetFnOf(gen, shape) } else { helpFn(gen, HELP_MAP_COMPACT + mapShapeRow(shape)) }
   }
   if kind != 'k' && kind != 'm' { return -1 }
   // An operation's one digit, then what it is over.
   const op = name[1] - '0'
   const of = partAt(name, 3)
   if kind == 'm' {
-    const shape = shapeAsk(of.ptText)
-    return if shape < 0 { -1 } else { helpMapOpFn(op, mapShapeRow(shape)) }
+    const shape = shapeAsk(gen, of.ptText)
+    return if shape < 0 { -1 } else { helpMapOpFn(gen, op, mapShapeRow(shape)) }
   }
-  if keyOpOnKind(op) { return helpKeyFn(op, partNumber(of.ptText)) }
+  if keyOpOnKind(op) { return helpKeyFn(gen, op, partNumber(of.ptText)) }
   if keyOpOnRep(op) {
     const r = reps[of.ptText] ?? -1
-    return if r < 0 { -1 } else { helpKeyFn(op, r) }
+    return if r < 0 { -1 } else { helpKeyFn(gen, op, r) }
   }
-  const back = typeAsk(partAt(name, of.ptEnd).ptText)
-  for i in 0 until repKeyCount() {
-    if repName(repKeyAt(i)) == of.ptText && repKeyBack(i) == back {
-      return helpKeyFn(op, i)
+  const back = typeAsk(gen, partAt(name, of.ptEnd).ptText)
+  for i in 0 until repKeyCount(gen.reps) {
+    if repName(gen, repKeyAt(gen.reps, i)) == of.ptText
+      && repKeyBack(gen.reps, i) == back {
+      return helpKeyFn(gen, op, i)
     }
   }
   return -1
@@ -423,16 +403,16 @@ const INDEX_FAIL = ["__vl_trap_index__", "__vl_trap_length__"]
 // The name of the global that code asked for as the module's `i`th: `s` a text, `b` and `e` an append's
 // buffer and frontier, `d` the digits' scratch, `n` a type's empty block, `l` a constant list, `v` a field
 // of a variable that an `-O` module holds as its fields.
-function globalName(i: i32): string {
-  const arg = gSynthArg[i]
-  return match gSynthKind[i] {
-    SYNTH_STR => "s" + synthNames[arg]
-    SYNTH_SITE_BUF => "b" + synthNames[arg]
-    SYNTH_SITE_EDGE => "e" + synthNames[arg]
+function globalName(gen: Module, i: i32): string {
+  const arg = gen.synths[i].syArg
+  return match gen.synths[i].syKind {
+    SYNTH_STR => "s" + gen.synthNames[arg]
+    SYNTH_SITE_BUF => "b" + gen.synthNames[arg]
+    SYNTH_SITE_EDGE => "e" + gen.synthNames[arg]
     SYNTH_FMT_SCRATCH => "d"
-    SYNTH_EMPTY_BACKING => if typeName(arg) == "" { "" } else { "n" + typeName(arg) }
+    SYNTH_EMPTY_BACKING => if typeName(gen, arg) == "" { "" } else { "n" + typeName(gen, arg) }
     SYNTH_IDX_FAIL => INDEX_FAIL[arg]
-    SYNTH_CONST_REF => constName(gSynthInit[i])
+    SYNTH_CONST_REF => constName(gen, gen.synths[i].syInit)
     SYNTH_FIELD => "v" + i32ToStr(i)
     _ => ""
   }
@@ -440,11 +420,14 @@ function globalName(i: i32): string {
 
 // The name of the constant that instructions `init` build: a part for each byte, as a number, and for what
 // each index names, the last its own type.
-function constName(init: u8[]): string {
+function constName(gen: Module, init: u8[]): string {
   const refs: WasmRef[] = []
   const p: Piece = { pcBytes: [], pcHoles: [] }
   const read = instrRefs(init, wcNew(init, 0, init.length), refs)
-  if !read || !pieceOf(init, 0, refs, p, nameOf) { return "" }
+  if !read
+    || !pieceOf(init, 0, refs, p, (k: WasmRefKind, ix: i32) => nameOf(gen, k, ix)) {
+    return ""
+  }
   let out = "l"
   let from = 0
   for h in p.pcHoles {
@@ -469,59 +452,64 @@ function constParts(name: string): string[] {
 }
 
 // The global of the constant of name `name`.
-function constAsk(name: string): i32 {
+function constAsk(gen: Module, name: string): i32 {
   const init: u8[] = []
   let ix = -1
   for s in constParts(name) {
     if s[0] >= '0' && s[0] <= '9' {
       init.push(partNumber(s) as% u8)
     } else {
-      ix = if s[0] == 's' { synthStrIdx(s.slice(1, s.length)) } else { typeAsk(s) }
+      ix = if s[0] == 's' { synthStrIdx(gen, s.slice(1, s.length)) } else { typeAsk(gen, s) }
       if ix < 0 { return -1 }
       putNumber(init, ix, indexLen("type", ix))
     }
   }
-  return synthConstRefIdx(ix, init)
+  return synthConstRefIdx(gen, ix, init)
 }
 
 // Where the global of name `name` stands among them, asked for, or -1.
-function globalAsk(name: string): i32 {
+function globalAsk(gen: Module, name: string): i32 {
   const of = name.slice(1, name.length)
   if name[0] == '_' {
-    idxFailFn()
-    for k, i in gSynthKind {
-      if k == SYNTH_IDX_FAIL && globalName(i) == name { return i }
+    idxFailFn(gen)
+    for y, i in gen.synths {
+      if y.syKind == SYNTH_IDX_FAIL && globalName(gen, i) == name { return i }
     }
     return -1
   }
   const at = match name.slice(0, 1) {
-    "s" => synthStrIdx(of)
-    "l" => constAsk(name)
-    "b" | "e" => synthSitePairIdx(synthNameKey(of))
-    "d" => synthFmtScratchIdx(0)
-    "n" => synthGlobalIdx(SYNTH_EMPTY_BACKING, typeAsk(of))
-    "v" => gSynthBase + partNumber(of)
+    "s" => synthStrIdx(gen, of)
+    "l" => constAsk(gen, name)
+    "b" | "e" => synthSitePairIdx(gen, synthNameKey(gen, of))
+    "d" => synthFmtScratchIdx(gen)
+    "n" => synthGlobalIdx(gen, SYNTH_EMPTY_BACKING, typeAsk(gen, of))
+    "v" => gen.unit.umGlobals.length + partNumber(of)
     _ => -1
   }
   // An append's two globals are neighbours.
-  const from = if at < 0 { -1 } else { at - gSynthBase + (if name[0] == 'e' { 1 } else { 0 }) }
-  return if from >= 0 && from < gSynthKind.length && globalName(from) == name { from } else { -1 }
+  const from = if at < 0 { -1 } else { at - gen.unit.umGlobals.length + (if name[0] == 'e' { 1 } else { 0 }) }
+  return if from >= 0 && from < gen.synths.length && globalName(gen, from) == name { from } else { -1 }
 }
 
 // The name of index `ix` of kind `k`, or "" where another module couldn't find what it is.
-function nameOf(k: WasmRefKind, ix: i32): string {
-  const m = unitModule()
+function nameOf(gen: Module, k: WasmRefKind, ix: i32): string {
+  const m = gen.unit
   return match k {
-    "type" | "heap" => typeName(ix)
-    "func" => if ix == m.umIntText { "i" } else if ix < m.umFuncs.length { "f" + m.umFuncs[ix] } else { helperName(ix) }
-    "global" => if ix < m.umGlobals.length { "o" + m.umGlobals[ix] } else { globalName(ix - m.umGlobals.length) }
+    "type" | "heap" => typeName(gen, ix)
+    "func" => if ix == m.umIntText { "i" } else if ix < m.umFuncs.length { "f" + m.umFuncs[ix] } else { helperName(gen, ix) }
+    "global" => if ix < m.umGlobals.length { "o" + m.umGlobals[ix] } else { globalName(gen, ix - m.umGlobals.length) }
     "slot" => if ix < m.umSlots.length { m.umSlots[ix] } else { "" }
     "data" => ""
   }
 }
 
 // `nameOf` once for each index in a module, since a large module has a million indexes and few things to name.
-function nameIn(store: UnitStore, k: WasmRefKind, ix: i32): string {
+function nameIn(
+  gen: Module,
+  store: UnitStore,
+  k: WasmRefKind,
+  ix: i32,
+): string {
   const of = match k {
     "type" | "heap" => 0
     "func" => 1
@@ -531,7 +519,7 @@ function nameIn(store: UnitStore, k: WasmRefKind, ix: i32): string {
   }
   const had = store.usNames[ix * 8 + of]
   if had != null { return had }
-  const name = nameOf(k, ix)
+  const name = nameOf(gen, k, ix)
   if name != "" { store.usNames[ix * 8 + of] = name }
   return name
 }
@@ -614,9 +602,16 @@ function sumsOf(lens: i32[]): i32[] {
   return out
 }
 
-function typePiece(entry: u8[], out: Piece): boolean {
+function typePiece(gen: Module, entry: u8[], out: Piece): boolean {
   const refs: WasmRef[] = []
-  return wasmTypeRefsOf(entry, refs) && pieceOf(entry, 0, refs, out, nameOf)
+  return wasmTypeRefsOf(entry, refs)
+    && pieceOf(
+    entry,
+    0,
+    refs,
+    out,
+    (k: WasmRefKind, ix: i32) => nameOf(gen, k, ix),
+  )
 }
 
 // ── what a unit's bytes depend on ───────────────────────────────────────────
@@ -706,30 +701,30 @@ function putAsk(o: Own, at: i32) {
 
 // Heap type `ix` by name, then its entry where it is one of the module's own: a name comes from a declaration, and
 // stays when the type's shape changes.
-function heapOwn(ix: i32, named: boolean): Own {
+function heapOwn(gen: Module, ix: i32, named: boolean): Own {
   const o = ownNew()
-  const name = typeName(ix)
+  const name = typeName(gen, ix)
   putText(o, part(name))
   if name == "" { o.owWhy = "a listed storage is on a heap type with no name" }
   if named || name == "" || name[0] != 't' { return o }
   const p: Piece = { pcBytes: [], pcHoles: [] }
-  if !typePiece(unitTypeEntry(ix), p) {
+  if !typePiece(gen, unitTypeEntry(gen, ix), p) {
     o.owWhy = "heap type " + name + " has no readable entry"
     return o
   }
   putText(o, p.pcBytes.map((b) => "." + i32ToStr(b as i32)).join(""))
   for h in p.pcHoles {
     putText(o, "," + i32ToStr(h.hoAt) + ",")
-    putHeap(o, typeAsk(h.hoName))
+    putHeap(o, typeAsk(gen, h.hoName))
   }
   putText(o, ";")
   return o
 }
 
 // Rep `r`: its heap types and what it holds.
-function repOwn(r: i32): Own {
+function repOwn(reps: Reps, r: i32): Own {
   const o = ownNew()
-  const n = repNodeAt(r)
+  const n = repNodeAt(reps, r)
   if n == null {
     putText(o, "?")
     return o
@@ -740,9 +735,9 @@ function repOwn(r: i32): Own {
     putText(o, ")")
   }
   putText(o, "@")
-  putHeap(o, repStoreHeap(r))
+  putHeap(o, repStoreHeap(reps, r))
   putText(o, "/")
-  putHeap(o, repStoreBack(r))
+  putHeap(o, repStoreBack(reps, r))
   match n {
     RPrim => {
       putText(o, n.rpK + "." + i32ToStr(n.rpPacked))
@@ -786,15 +781,15 @@ function repOwn(r: i32): Own {
   return o
 }
 
-function ownOf(gs: Graphs, at: i32): Own {
-  return if at < -1 { heapOwn(-2 - at, gs.gsNamed) } else { repOwn(at) }
+function ownOf(gen: Module, gs: Graphs, at: i32): Own {
+  return if at < -1 { heapOwn(gen, -2 - at, gs.gsNamed) } else { repOwn(gen.reps, at) }
 }
 
 // The graph of rep `at`, or of heap type `-2 - at`, once for each. Two are the same where their digests are.
-function graphIn(gs: Graphs, at: i32): Graph {
+function graphIn(gen: Module, gs: Graphs, at: i32): Graph {
   const had = gs.gsDone[at]
   if had != null { return had }
-  reachFrom(gs, at)
+  reachFrom(gen, gs, at)
   return gs.gsDone[at]
     ?? {
     grOwn: ownNew(),
@@ -806,16 +801,16 @@ function graphIn(gs: Graphs, at: i32): Graph {
 
 // Writes the graph of `at` and those under it. Answers the first place in `gsOpen` that these reach: where that is
 // `at`'s own, all from there on hold one another.
-function reachFrom(gs: Graphs, at: i32): i32 {
+function reachFrom(gen: Module, gs: Graphs, at: i32): i32 {
   const place = gs.gsOpen.length
-  const own = ownOf(gs, at)
+  const own = ownOf(gen, gs, at)
   gs.gsOpen.push(at)
   gs.gsOwn.push(own)
   gs.gsAt[at] = place
   let low = place
   for x in own.owAsks {
     if gs.gsDone.has(x) { continue }
-    const to = gs.gsAt[x] ?? reachFrom(gs, x)
+    const to = gs.gsAt[x] ?? reachFrom(gen, gs, x)
     if to < low { low = to }
   }
   if low == place { closeGroup(gs, place) }
@@ -928,28 +923,28 @@ function ownText(gs: Graphs, o: Own, open: (at: i32) => string): string {
 }
 
 // Whether what `at` holds itself is still what its graph `g` says.
-function isStill(g: Graph, at: i32): boolean {
+function isStill(reps: Reps, g: Graph, at: i32): boolean {
   if at < 0 { return true }
-  const now = repOwn(at)
+  const now = repOwn(reps, at)
   return now.owTexts == g.grOwn.owTexts && now.owAsks == g.grOwn.owAsks
 }
 
 // Makes `store` this module's, at the module's first use of it.
-function storeHere(store: UnitStore) {
-  if store.usIn == unitSession { return }
-  store.usIn = unitSession
+function storeHere(gen: Module, store: UnitStore) {
+  if store.usIn === gen.mark { return }
+  store.usIn = gen.mark
   store.usPlanned = Map()
   store.usGraphs = graphsNew(false)
   store.usNames = Map()
   store.usUnder = null
-  store.usFuncs = byName(unitModule().umFuncs)
+  store.usFuncs = byName(gen.unit.umFuncs)
 }
 
 // The key of needs `n`.
-function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
-  storeHere(store)
+function keyText(gen: Module, store: UnitStore, n: UnitNeeds): UnitUnder {
+  storeHere(gen, store)
   const k: UnitUnder = {
-    uuStore: store.usId,
+    uuStore: store.usMark,
     uuKey: "",
     uuHolds: holdsNew(store.usGraphs),
     uuWhy: "",
@@ -960,7 +955,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   const row = (of: string, ats: i32[]) => {
     name(of)
     for at in ats {
-      const g = graphIn(store.usGraphs, at)
+      const g = graphIn(gen, store.usGraphs, at)
       k.uuHolds.uhParts.push(g.grHolds)
       if g.grWhy != "" { k.uuWhy = g.grWhy }
       key.push("#" + g.grSaid + ";")
@@ -973,24 +968,24 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   end()
   for x in n.unGlobals { row(x.usType, [x.usRep]) }
   end()
-  for t in n.unTypes { row(t, [-2 - unitTypeNamed(t)]) }
+  for t in n.unTypes { row(t, [-2 - unitTypeNamed(gen, t)]) }
   end()
   // The module's `toStringI64Into` is named by its part in the module, also where the unit calls it itself.
-  const at = unitModule().umIntText
-  const names = unitModule().umFuncs
+  const at = gen.unit.umIntText
+  const names = gen.unit.umFuncs
   const text = if at < 0 || at >= names.length { "" } else { names[at] }
   for c in n.unCallees {
     name(if c.ulName == text { "I" } else { "" })
     name(if c.ulNever { "N" } else { "" })
     name(if c.ulCalm { "C" } else { "" })
     // A copy of its body brings all that the body depends on.
-    const g = irLeafAt(store.usFuncs[c.ulName] ?? -1)
+    const g = irLeafAt(gen, store.usFuncs[c.ulName] ?? -1)
     const u = if g == null { null } else { g.irUnder }
     name(if u == null { "" } else { u.uuKey })
     if u != null {
       // As one part: functions that copy each other's bodies reach the same storage by many ways.
       k.uuHolds.uhParts.push(u.uuHolds)
-      if u.uuStore != store.usId {
+      if u.uuStore !== store.usMark {
         k.uuWhy = "it calls " + c.ulName + ", which another store offered"
       }
     }
@@ -1001,40 +996,44 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
 }
 
 // The key of needs `n` and what comes with it.
-function underOf(store: UnitStore, n: UnitNeeds): UnitUnder {
-  storeHere(store)
-  const k = keyText(store, n)
+function underOf(gen: Module, store: UnitStore, n: UnitNeeds): UnitUnder {
+  storeHere(gen, store)
+  const k = keyText(gen, store, n)
   k.uuKey = digestOfText(k.uuKey)
   store.usUnder = { unNeeds: n, unKey: k }
   return k
 }
 
 // `underOf` for a function just looked for or made: no offer comes in between, so its key still holds.
-function underStill(store: UnitStore, n: UnitNeeds): UnitUnder {
-  storeHere(store)
+function underStill(gen: Module, store: UnitStore, n: UnitNeeds): UnitUnder {
+  storeHere(gen, store)
   const had = store.usUnder
-  return if had != null && had.unNeeds === n { had.unKey } else { underOf(store, n) }
+  return if had != null && had.unNeeds === n { had.unKey } else { underOf(gen, store, n) }
 }
 
 // Everything the bytes of a unit with needs `n` depend on, as one text that reads one way only.
-export function unitKeyText(store: UnitStore, n: UnitNeeds): string {
-  return keyText(store, n).uuKey
+export function unitKeyText(
+  gen: Module,
+  store: UnitStore,
+  n: UnitNeeds,
+): string {
+  return keyText(gen, store, n).uuKey
 }
 
 // The digest of `unitKeyText`.
-export function unitKey(store: UnitStore, n: UnitNeeds): string {
-  return underOf(store, n).uuKey
+export function unitKey(gen: Module, store: UnitStore, n: UnitNeeds): string {
+  return underOf(gen, store, n).uuKey
 }
 
 // What `f` uses that needs `n` do not list, or "". It is asked before the passes, which hold values at
 // no rep but these and their parts.
-function notListed(f: IrFn, n: UnitNeeds): string {
-  const m = unitModule()
+function notListed(gen: Module, f: IrFn, n: UnitNeeds): string {
+  const m = gen.unit
   if n.unMapDeletes && !m.umMapDeletes {
     return "it says the program deletes from a map and the module that it does not"
   }
   const known: Map<i32, boolean> = Map()
-  known[repNever()] = true
+  known[REP_NEVER] = true
   for x in n.unStorage { known[x.usRep] = true }
   const params: i32[] = []
   for v in f.irParams { params.push(f.irVars[v].vRep) }
@@ -1102,15 +1101,15 @@ export type KeptUnit = {
   kuHoles: Hole[],
   // The bytes each statement span built, by its `irSpanAst`, counted without the indexes.
   kuRows: EntryRow[],
-  // The last module it holds in (`unitSession`).
-  kuIn: i32,
+  // The last module it holds in.
+  kuIn: ModuleMark | null,
 }
 // Kept units by function name, and the storage graphs of module `usIn`. A producer that keeps nothing
 // passes a new one for each module.
 export type UnitStore = {
   usKept: Map<string, KeptUnit>,
   usGraphs: Graphs,
-  usIn: i32,
+  usIn: ModuleMark | null,
   // The index of each of the module's functions.
   usFuncs: Map<string, i32>,
   // Those the module's plan has covered, by index (`unitsPlan`).
@@ -1120,41 +1119,45 @@ export type UnitStore = {
   // The last needs asked about, and their key.
   usUnder: { unNeeds: UnitNeeds, unKey: UnitUnder } | null,
   // Tells one store from another.
-  usId: i32,
+  usMark: StoreMark,
 }
-let storesMade = 0
 export function unitStoreNew(): UnitStore {
-  storesMade = storesMade + 1
   return {
     usKept: Map(),
     usGraphs: graphsNew(false),
-    usIn: -1,
+    usIn: null,
     usFuncs: Map(),
     usPlanned: Map(),
     usNames: Map(),
     usUnder: null,
-    usId: storesMade,
+    usMark: { smStore: true },
   }
 }
 
 // The code kept for function `name`, where it still has needs `n`.
 export function unitKept(
+  gen: Module,
   store: UnitStore,
   name: string,
   n: UnitNeeds,
 ): KeptUnit | null {
   const k = store.usKept[name]
-  const t = underOf(store, n)
-  if unitModule().umOptimized { return null }
+  const t = underOf(gen, store, n)
+  if gen.unit.umOptimized { return null }
   if k == null || k.kuKey != t.uuKey || t.uuWhy != "" { return null }
-  k.kuIn = unitSession
+  k.kuIn = gen.mark
   return k
 }
 
 // Lowers `f`, which has needs `n`, and keeps its code, or says in `kuWhy` what is wrong with it.
-export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
+export function unitMake(
+  gen: Module,
+  store: UnitStore,
+  f: IrFn,
+  n: UnitNeeds,
+): KeptUnit {
   const p: Piece = { pcBytes: [], pcHoles: [] }
-  const t = underStill(store, n)
+  const t = underStill(gen, store, n)
   const k: KeptUnit = {
     kuName: f.irName,
     kuWhy: t.uuWhy,
@@ -1162,19 +1165,19 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
     kuBytes: p.pcBytes,
     kuHoles: p.pcHoles,
     kuRows: [],
-    kuIn: unitSession,
+    kuIn: gen.mark,
   }
-  if unitModule().umOptimized {
+  if gen.unit.umOptimized {
     if k.kuWhy == "" { k.kuWhy = notPlanned(store, f, t) }
   } else {
     if f.irReady { k.kuWhy = "it was offered or coded before it was made" }
-    if k.kuWhy == "" { k.kuWhy = notListed(f, n) }
+    if k.kuWhy == "" { k.kuWhy = notListed(gen, f, n) }
   }
   if k.kuWhy != "" { return k }
   f.irUnder = t
-  const c = unitCode(f)
+  const c = unitCode(gen, f)
   k.kuWhy = c.ucWhy
-  const namer = (of: WasmRefKind, ix: i32) => nameIn(store, of, ix)
+  const namer = (of: WasmRefKind, ix: i32) => nameIn(gen, store, of, ix)
   if c.ucWhy == "" && !codePiece(c.ucCode, c.ucRefs, p, namer) {
     k.kuWhy = "an index in the code has no name"
   }
@@ -1188,7 +1191,7 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   const kept: Set<string> = Set()
   const isKept = (name: string): boolean => {
     if kept.has(name) { return true }
-    const g = store.usGraphs.gsDone[-2 - typeAsk(name)]
+    const g = store.usGraphs.gsDone[-2 - typeAsk(gen, name)]
     if g == null { return false }
     while !groups.has(g.grHolds.uhAt) {
       if looked == near.length { return false }
@@ -1212,18 +1215,23 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
     }
     if !listed { k.kuWhy = "it names " + h.hoName + ", which is not listed" }
   }
-  if k.kuWhy == "" && !unitModule().umOptimized { store.usKept[f.irName] = k }
+  if k.kuWhy == "" && !gen.unit.umOptimized { store.usKept[f.irName] = k }
   return k
 }
 
 // The code of host helper `name` (`emit_abi_kind.vl`), a function of the producer's under that name.
-export function unitHostHelper(name: string): KeptUnit {
+export function unitHostHelper(gen: Module, name: string): KeptUnit {
   const p: Piece = { pcBytes: [], pcHoles: [] }
   const refs: WasmRef[] = []
-  const code = unitHostCode(name)
+  const code = unitHostCode(gen, name)
   const ok = code.length > 0
     && wasmRefsOf(code, refs)
-    && codePiece(code, refs, p, nameOf)
+    && codePiece(
+    code,
+    refs,
+    p,
+    (k: WasmRefKind, ix: i32) => nameOf(gen, k, ix),
+  )
   return {
     kuName: name,
     kuWhy: if ok { "" } else { "the host helper " + name + " can't be written" },
@@ -1231,26 +1239,31 @@ export function unitHostHelper(name: string): KeptUnit {
     kuBytes: p.pcBytes,
     kuHoles: p.pcHoles,
     kuRows: [],
-    kuIn: unitSession,
+    kuIn: gen.mark,
   }
 }
 
 // Offers `f` to the units kept or made after it; answers whether their code may hold a copy of its body.
 // `store` has answered for `f` with needs `n` in this module, with the same offers of the functions `f`
 // calls as now: so the body is the same one where its code comes from an earlier module.
-export function unitOffer(store: UnitStore, f: IrFn, n: UnitNeeds): boolean {
-  const t = underStill(store, n)
+export function unitOffer(
+  gen: Module,
+  store: UnitStore,
+  f: IrFn,
+  n: UnitNeeds,
+): boolean {
+  const t = underStill(gen, store, n)
   const at = store.usFuncs[f.irName] ?? -1
   store.usUnder = null
-  irLeafForget(at)
+  irLeafForget(gen, at)
   const k = store.usKept[f.irName]
-  if t.uuWhy != "" || k == null || k.kuIn != unitSession { return false }
+  if t.uuWhy != "" || k == null || k.kuIn !== gen.mark { return false }
   if k.kuKey != t.uuKey { return false }
   const u = f.irUnder
-  const same = u != null && u.uuStore == store.usId && u.uuKey == t.uuKey
-  if if f.irReady { !same } else { notListed(f, n) != "" } { return false }
+  const same = u != null && u.uuStore === store.usMark && u.uuKey == t.uuKey
+  if if f.irReady { !same } else { notListed(gen, f, n) != "" } { return false }
   f.irUnder = t
-  return unitReady(f) == "" && irLeafNote(at, f)
+  return unitReady(gen, f) == "" && irLeafNote(gen, at, f)
 }
 
 // ── the module ──────────────────────────────────────────────────────────────
@@ -1261,6 +1274,7 @@ type Asked = { akBase: i32, akAt: Map<string, i32>, akOrder: string[] }
 // A module being put together. Its heap types too are numbered as its code first names them, a type
 // after the types it extends.
 export type UnitLink = {
+  ukGen: Module,
   ukWhy: string,
   ukStore: UnitStore,
   ukFuncs: Map<string, i32>,
@@ -1299,15 +1313,17 @@ function askedAt(a: Asked, name: string): i32 {
 // `texts` are the texts that the entries of the module's own globals read, each once, and `after` is how
 // many of its globals are imports.
 export function unitLinkOpen(
+  gen: Module,
   store: UnitStore,
   after: i32 = 0,
   texts: string[] | null = null,
 ): UnitLink {
-  const m = unitModule()
+  const m = gen.unit
   const first = askedNew(after)
   for t in texts ?? [] { askedAt(first, "s" + t) }
   return {
-    ukWhy: unitModuleWhy(),
+    ukGen: gen,
+    ukWhy: gen.why,
     ukStore: store,
     ukFuncs: byName(m.umFuncs),
     ukGlobals: byName(m.umGlobals),
@@ -1331,14 +1347,14 @@ function linkMiss(l: UnitLink, what: string): i32 {
 function linkType(l: UnitLink, name: string): i32 {
   const had = l.ukTypes[name]
   if had != null { return had }
-  const ix = typeAsk(name)
+  const ix = typeAsk(l.ukGen, name)
   if ix < 0 { return linkMiss(l, "type " + name) }
   const refs: WasmRef[] = []
-  if !wasmTypeRefsOf(unitTypeEntry(ix), refs) {
+  if !wasmTypeRefsOf(unitTypeEntry(l.ukGen, ix), refs) {
     return linkMiss(l, "readable type " + name)
   }
   for r in refs {
-    if r.wrKind == "type" { linkType(l, typeName(r.wrIndex)) }
+    if r.wrKind == "type" { linkType(l, typeName(l.ukGen, r.wrIndex)) }
   }
   const at = l.ukTypeOrder.length
   l.ukTypes[name] = at
@@ -1356,7 +1372,7 @@ export function unitLinkRuntime(l: UnitLink, k: RuntimeType): i32 {
 
 // The file's number of the type that is `heap` while units are made.
 export function unitLinkAt(l: UnitLink, heap: i32): i32 {
-  return linkType(l, typeName(heap))
+  return linkType(l, typeName(l.ukGen, heap))
 }
 
 // The file's number of the global that is `at` while units are made.
@@ -1377,7 +1393,7 @@ function linkOwn(l: UnitLink, own: string): i32 {
 function linkIndex(l: UnitLink, h: Hole): i32 {
   const name = h.hoName
   const own = name.slice(1, name.length)
-  const text = unitModule().umIntText
+  const text = l.ukGen.unit.umIntText
   return match h.hoKind {
     "type" | "heap" => linkType(l, name)
     "global" => if name[0] == 'o' { linkOwn(l, own) } else { linkAsked(l, name) }
@@ -1448,9 +1464,9 @@ function linkPiece(
 
 // The code entry of the next function of the module, in the order of their indexes.
 export function unitLink(l: UnitLink, k: KeptUnit): u8[] {
-  const names = unitModule().umFuncs
+  const names = l.ukGen.unit.umFuncs
   if l.ukWhy == "" { l.ukWhy = k.kuWhy }
-  if k.kuIn != unitSession {
+  if k.kuIn !== l.ukGen.mark {
     linkMiss(l, "answer for the kept code of " + k.kuName)
   }
   if l.ukNext >= names.length || names[l.ukNext] != k.kuName {
@@ -1497,40 +1513,45 @@ export function unitLinkRest(l: UnitLink): UnitRest {
     urGlobals: [],
     urTypes: [],
   }
-  if l.ukNext != unitModule().umFuncs.length {
+  if l.ukNext != l.ukGen.unit.umFuncs.length {
     linkMiss(l, "code for function " + i32ToStr(l.ukNext))
   }
-  if l.ukWhy == "" { l.ukWhy = unitModuleWhy() }
+  if l.ukWhy == "" { l.ukWhy = l.ukGen.why }
   // A key is made from the notes its types have by then, which must be the last.
   const had = l.ukStore
-  for at, g in (if had.usIn == unitSession { had.usGraphs.gsDone } else { Map() }) {
-    if !isStill(g, at) {
+  for at, g in (if had.usIn === l.ukGen.mark { had.usGraphs.gsDone } else { Map() }) {
+    if !isStill(l.ukGen.reps, g, at) {
       linkMiss(l, "one storage for a type: it changed after a key was made")
     }
   }
   // The keys above name every list's boxed backing. A flat one is an array of its records' numbers.
-  for r in flatRows() {
+  for r in l.ukGen.flat {
     const entry: u8[] = []
-    const prev = wTarget(entry)
-    tsArrayBody(r.frNum)
-    wTarget(prev)
-    unitTypeSet(r.frBack, entry)
+    const prev = wTarget(l.ukGen.wr, entry)
+    tsArrayBody(l.ukGen.wr, r.frNum)
+    wTarget(l.ukGen.wr, prev)
+    unitTypeSet(l.ukGen, r.frBack, entry)
   }
   let reps: Map<string, i32> = Map()
   while l.ukWhy == "" && out.urHelpers.length < l.ukHelps.akOrder.length {
     const name = l.ukHelps.akOrder[out.urHelpers.length]
     if reps.length == 0 && (name[0] == 'q' || name[0] == 'k') {
-      reps = repsNamed()
+      reps = repsNamed(l.ukGen)
     }
-    const ix = helperAsk(name, reps)
-    const h = if ix < 0 { null } else { unitHelper(gTailFnRows[ix - unitModule().umFuncs.length]) }
+    const ix = helperAsk(l.ukGen, name, reps)
+    const h = if ix < 0 { null } else { unitHelper(l.ukGen, l.ukGen.helpRows[ix - l.ukGen.unit.umFuncs.length]) }
     const refs: WasmRef[] = []
     const sig: Piece = { pcBytes: [], pcHoles: [] }
     const code: Piece = { pcBytes: [], pcHoles: [] }
     if h == null
-      || !typePiece(h.uhSig, sig)
+      || !typePiece(l.ukGen, h.uhSig, sig)
       || !wasmRefsOf(h.uhCode, refs)
-      || !codePiece(h.uhCode, refs, code, nameOf) {
+      || !codePiece(
+        h.uhCode,
+        refs,
+        code,
+        (k: WasmRefKind, ix: i32) => nameOf(l.ukGen, k, ix),
+      ) {
       linkMiss(l, "helper " + name)
       return out
     }
@@ -1543,11 +1564,18 @@ export function unitLinkRest(l: UnitLink): UnitRest {
     )
   }
   for name in l.ukTexts.akOrder.concat(l.ukAsked.akOrder) {
-    const at = globalAsk(name)
-    const entry = if at < 0 { [] } else { unitGlobalEntry(at) }
+    const at = globalAsk(l.ukGen, name)
+    const entry = if at < 0 { [] } else { unitGlobalEntry(l.ukGen, at) }
     const refs: WasmRef[] = []
     const p: Piece = { pcBytes: [], pcHoles: [] }
-    if !wasmGlobalRefsOf(entry, refs) || !pieceOf(entry, 0, refs, p, nameOf) {
+    if !wasmGlobalRefsOf(entry, refs)
+      || !pieceOf(
+        entry,
+        0,
+        refs,
+        p,
+        (k: WasmRefKind, ix: i32) => nameOf(l.ukGen, k, ix),
+      ) {
       linkMiss(l, "global " + name)
       return out
     }
@@ -1561,12 +1589,20 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   }
   while l.ukWhy == "" && out.urTypes.length < l.ukTypeOrder.length {
     const p: Piece = { pcBytes: [], pcHoles: [] }
-    if !typePiece(unitTypeEntry(typeAsk(l.ukTypeOrder[out.urTypes.length])), p) {
+    if !typePiece(
+        l.ukGen,
+        unitTypeEntry(
+          l.ukGen,
+          typeAsk(l.ukGen, l.ukTypeOrder[out.urTypes.length]),
+        ),
+        p,
+      ) {
       linkMiss(l, "readable type")
       return out
     }
     out.urTypes.push(linkPiece(l, p.pcBytes, p.pcHoles, false))
   }
+  if l.ukWhy == "" { l.ukWhy = l.ukGen.wr.why }
   return out
 }
 
@@ -1575,32 +1611,33 @@ export function unitLinkRest(l: UnitLink): UnitRest {
 // One function of the module: what the producer built, and its needs.
 export type PlanUnit = { puFn: IrFn, puNeeds: UnitNeeds }
 
-// The last module that got a plan (`unitSession`).
-let plannedIn = -1
-
 // Decides which records the functions of an `-O` module pass and return as their fields, and rewrites
 // them (`recValuePlan`), then which lists hold their records' fields side by side (`flatDecideUnits`);
 // answers why it can't, or "". It takes every function of the module but the imports, once, before
 // `unitMake`, when each heap type has its entry.
-export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
-  const m = unitModule()
+export function unitsPlan(
+  gen: Module,
+  store: UnitStore,
+  all: PlanUnit[],
+): string {
+  const m = gen.unit
   if !m.umOptimized { return "only an `-O` module has a plan" }
-  if plannedIn == unitSession { return "the module has its plan" }
-  plannedIn = unitSession
+  if gen.planned { return "the module has its plan" }
+  gen.planned = true
   const of: Map<i32, IrFn> = Map()
-  storeHere(store)
+  storeHere(gen, store)
   for u in all {
     const f = u.puFn
     const n = u.puNeeds
     const at = store.usFuncs[f.irName] ?? -1
-    const t = underOf(store, n)
+    const t = underOf(gen, store, n)
     let why = t.uuWhy
     if at < m.umImports || of.has(at) {
       why = "it is given twice or is no function of the module"
     }
     if f.irReady { why = "it was coded before the plan" }
-    if why == "" { why = notListed(f, n) }
-    if why == "" { why = unitReady(f) }
+    if why == "" { why = notListed(gen, f, n) }
+    if why == "" { why = unitReady(gen, f) }
     if why != "" { return f.irName + ": " + why }
     f.irUnder = t
     of[at] = f
@@ -1610,10 +1647,9 @@ export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
     const given = at < m.umImports || of.has(at) || name.slice(0, 5) == "__vl_"
     if !given { return name + ": the plan needs it" }
   }
-  recFactsSet(unitFacts(of))
-  recWritesNote(of, [])
-  recValuePlan(of, [], true, repNever())
-  flatDecideUnits(of)
+  const rs: Recs = recsNew(gen, unitFacts(gen, of), of)
+  recValuePlan(rs, of)
+  flatDecideUnits(rs, of)
   store.usPlanned = of
   return ""
 }
@@ -1625,20 +1661,20 @@ function notPlanned(store: UnitStore, f: IrFn, t: UnitUnder): string {
   if store.usPlanned[at] !== f || u == null {
     return "no plan of the module has seen it"
   }
-  return if u.uuKey == t.uuKey && u.uuStore == t.uuStore { "" } else { "it was planned with other needs" }
+  return if u.uuKey == t.uuKey && u.uuStore === t.uuStore { "" } else { "it was planned with other needs" }
 }
 
 // What the plan asks of a module of units beside their IR, `of` by index.
-function unitFacts(of: Map<i32, IrFn>): RecFacts {
-  const m = unitModule()
+function unitFacts(gen: Module, of: Map<i32, IrFn>): RecFacts {
+  const m = gen.unit
   const out = noRecFacts()
   out.rfExports = m.umExports
   out.rfImports = m.umImports
   for ix in m.umCells { out.rfCells[-2 - ix] = true }
-  for name in unitTypeNames() {
-    const ix = unitTypeNamed(name)
+  for name in gen.typeNames {
+    const ix = unitTypeNamed(gen, name)
     const over: i32[] = []
-    typeForm(entryAt(ix), over)
+    typeForm(entryAt(gen, ix), over)
     if over.length > 0 { out.rfUp[ix] = over[0] }
   }
   for at, f in of {
@@ -1653,8 +1689,10 @@ function unitFacts(of: Map<i32, IrFn>): RecFacts {
     const reps = [f.irRetRep]
     for v in f.irVars { reps.push(v.vRep) }
     for r in reps {
-      const n = repNodeKids(r).length
-      if !out.rfPlaces.has(r) && recHeld(r) && fieldsAt(repStoreHeap(r)) == n {
+      const n = repNodeKids(gen.reps, r).length
+      if !out.rfPlaces.has(r)
+        && recHeld(gen.reps, r)
+        && fieldsAt(gen, repStoreHeap(gen.reps, r)) == n {
         const slots: i32[] = []
         for i in 0 until n { slots.push(i) }
         out.rfPlaces[r] = { rpSlots: slots, rpRow: -1 }
@@ -1664,14 +1702,14 @@ function unitFacts(of: Map<i32, IrFn>): RecFacts {
   return out
 }
 
-function entryAt(ix: i32): WasmCursor {
-  const entry = unitTypeEntry(ix)
+function entryAt(gen: Module, ix: i32): WasmCursor {
+  const entry = unitTypeEntry(gen, ix)
   return wcNew(entry, 0, entry.length)
 }
 
 // How many fields own heap type `ix` has, or -1 where it is no record's.
-function fieldsAt(ix: i32): i32 {
-  if unitTypeName(ix) == "" { return -1 }
-  const c = entryAt(ix)
+function fieldsAt(gen: Module, ix: i32): i32 {
+  if unitTypeName(gen, ix) == "" { return -1 }
+  const c = entryAt(gen, ix)
   return if typeForm(c, []) == 0x5f { wcU32(c) } else { -1 }
 }

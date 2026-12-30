@@ -15,11 +15,13 @@ import {
   count,
   done,
   elem,
+  gen,
   k,
   len,
   let_,
   local,
   num,
+  opened,
   own,
   prim,
   push,
@@ -42,13 +44,10 @@ import {
   sIf,
 } from "../../../compiler/ir"
 import {
-  UnitModule,
-  repMint,
   runtimeType,
   unitCode,
   unitType,
   unitTypeSet,
-  unitsOpen,
 } from "../../../compiler/ir_unit"
 import {
   KeptUnit,
@@ -64,6 +63,17 @@ import {
   unitsPlan,
 } from "../../../compiler/ir_unit_store"
 import { repStoreHeap, repStoreNote } from "../../../compiler/ir_rep_store"
+import {
+  REP_BOOL,
+  REP_F32,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  REP_STR,
+  REP_U8,
+  repMint,
+} from "../../../compiler/rep_table"
+import { UnitModule } from "../../../compiler/gen_state"
 
 let seed: i64 = 20261225
 function rnd(n: i32): i32 {
@@ -146,19 +156,19 @@ function open(names: string[], turn: i32, pad: i32) {
     umOptimized: optimized,
     umCells: [],
   }
-  unitsOpen(m)
+  opened(m)
   scalars()
   for i in 0 until pad {
-    unitTypeSet(unitType("other\{i}"), bytes("80 0 95 0"))
+    unitTypeSet(gen, unitType(gen, "other\{i}"), bytes("80 0 95 0"))
   }
   R = {
-    i: repMint({ rpK: "i32", rpPacked: 0 }),
-    b: repMint({ rpK: "bool", rpPacked: 0 }),
-    s: repMint({ rpK: "str", rpPacked: 0 }),
-    l: repMint({ rpK: "i64", rpPacked: 0 }),
-    d: repMint({ rpK: "f64", rpPacked: 0 }),
-    e: repMint({ rpK: "f32", rpPacked: 0 }),
-    byte: repMint({ rpK: "u8", rpPacked: 0 }),
+    i: REP_I32,
+    b: REP_BOOL,
+    s: REP_STR,
+    l: REP_I64,
+    d: REP_F64,
+    e: REP_F32,
+    byte: REP_U8,
   }
   LISTS = Map()
   for at in 0 until KINDS.length {
@@ -172,22 +182,37 @@ function open(names: string[], turn: i32, pad: i32) {
       "f64" => R.d
       "text" => R.s
     }
-    const r = repMint({ rlsElem: of })
+    const r = repMint(gen.reps, { rlsElem: of })
     LISTS[kind] = r
     const made = (entry: string) => {
       const back = own(kind + " back", r, entry)
       const b = "\{back & 127 | 128} \{back >> 7}"
       const wrap = own(kind, r, "80 0 95 3 100 \{b} 1 127 1 127 1")
-      repStoreNote(r, wrap, back)
+      repStoreNote(gen.reps, r, wrap, back)
     }
     match kind {
       "flag" => made("80 0 94 127 1")
       "i64" => made("80 0 94 126 1")
       "f32" => made("80 0 94 125 1")
       "f64" => made("80 0 94 124 1")
-      "i32" => repStoreNote(r, runtimeType("i32[]"), runtimeType("i32[] numbers"))
-      "u8" => repStoreNote(r, runtimeType("u8[]"), runtimeType("u8[] bytes"))
-      "text" => repStoreNote(r, runtimeType("string[]"), runtimeType("string[] strings"))
+      "i32" => repStoreNote(
+        gen.reps,
+        r,
+        runtimeType(gen, "i32[]"),
+        runtimeType(gen, "i32[] numbers"),
+      )
+      "u8" => repStoreNote(
+        gen.reps,
+        r,
+        runtimeType(gen, "u8[]"),
+        runtimeType(gen, "u8[] bytes"),
+      )
+      "text" => repStoreNote(
+        gen.reps,
+        r,
+        runtimeType(gen, "string[]"),
+        runtimeType(gen, "string[] strings"),
+      )
     }
   }
 }
@@ -327,18 +352,18 @@ function module(
     const f = reads(name, of[name]!)
     return { puFn: f, puNeeds: needs(f, of[name]!.map(shown).join(", ")) }
   })
-  if optimized { expect(unitsPlan(store, all)).toEqual("") }
+  if optimized { expect(unitsPlan(gen, store, all)).toEqual("") }
   const units: KeptUnit[] = all.map((x) => {
     const f = x.puFn
     const n = x.puNeeds
     const name = f.irName
-    const old = unitKept(store, name, n)
+    const old = unitKept(gen, store, name, n)
     if old != null { had.push(name) }
-    const u = old ?? unitMake(store, f, n)
+    const u = old ?? unitMake(gen, store, f, n)
     expect(u.kuWhy).toEqual("")
     return u
   })
-  const l = unitLinkOpen(store)
+  const l = unitLinkOpen(gen, store)
   const code = units.map((u) => unitLink(l, u))
   const rest = unitLinkRest(l)
   expect(l.ukWhy).toEqual("")
@@ -457,7 +482,7 @@ it("refuses to share a list that may change or get out", () => {
     set(v, share(few))
     use(v)
     ret(len(v))
-    return unitCode(done()).ucWhy
+    return unitCode(gen, done()).ucWhy
   }
   const list = () => LISTS["i32"]!
   const again = (v: i32): i32 => {
@@ -484,9 +509,9 @@ it("refuses to share a list that may change or get out", () => {
     "node 2" + leak,
   )
   const back = (v: i32) => raw(
-    repMint({ rwHeap: runtimeType("i32[] numbers"), rwNull: false }),
+    repMint(gen.reps, { rwHeap: runtimeType(gen, "i32[] numbers"), rwNull: false }),
     "struct.get",
-    repStoreHeap(list()),
+    repStoreHeap(gen.reps, list()),
     [ovOf(v)],
   )
   expect(why((v) => stmt({ dpV: back(v) }))).toEqual("node 2" + leak)

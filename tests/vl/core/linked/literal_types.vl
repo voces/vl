@@ -152,6 +152,194 @@ it(
   },
 )
 
+// `next` needs an `i64`, and `outer` only hands its number on to it.
+const NEXT = [
+  "function next(x) {",
+  "  const _m: i64 = x",
+  "  return x + 1",
+  "}",
+  "function outer(x) { return next(x) }",
+]
+
+it(
+  "makes a whole number an `i64` for a function that it is handed on to where a place takes the result",
+  () => {
+    const calls = [
+      "function three(x) {",
+      "  const y = x",
+      "  return outer(y)",
+      "}",
+      "function left(x = 2147483647) { return outer(x) }",
+      "function typed<T>(x: T) { return outer(x) }",
+      "function point(x) { return { at: outer(x) } }",
+      "function gives(): i64 { return outer(2147483647) }",
+      "function takes(v: i64) { print(v) }",
+      "const a: i64 = three(2147483647)",
+      "const b: i64 | null = left()",
+      "const c: { at: i64 } = point(2147483647)",
+      "const d: i64[] = [typed(2147483647)]",
+      "print(a)",
+      "print(b)",
+      "print(c.at)",
+      "print(d[0])",
+      "print(gives())",
+      "takes(outer(2147483647))",
+      "function shows(x) { print(outer(x)) }",
+      "shows(2147483647)",
+      "function both(x) {",
+      "  print(outer(x))",
+      "  return x + 1",
+      "}",
+      "both(2147483647)",
+    ]
+    const all = "2147483648 2147483648 2147483648 2147483648 2147483648 2147483648 2147483648 2147483648"
+    expect(prints("wide on", NEXT.concat(calls))).toEqual(all)
+    expect(prints("wide on, last", calls.concat(NEXT))).toEqual(all)
+  },
+)
+
+it(
+  "leaves a handed whole number an `i32` where code outside the call would see an `i64`",
+  () => {
+    expect(
+      prints(
+        "narrow on",
+        NEXT.concat(
+          [
+            "print(outer(2147483647))",
+            "const p = { q: { a: outer(5) } }",
+            "const s: i32 = p.q.a",
+            "print(s)",
+            "let last = 0",
+            "function keep(x) {",
+            "  last = x",
+            "  outer(x)",
+            "}",
+            "keep(1)",
+            "print([10, 20][last])",
+            "let t = 0",
+            "function each(x, f) {",
+            "  next(x)",
+            "  f(x)",
+            "}",
+            "each(1, (y) => { t = y })",
+            "print([10, 20][t])",
+            "const xs = []",
+            "function put(l, x) {",
+            "  next(x)",
+            "  l.push(x)",
+            "}",
+            "put(xs, 1)",
+            "print([10, 20][xs[0]])",
+            "function at(x) {",
+            "  outer(x)",
+            "  print([10, 20][x])",
+            "}",
+            "at(1)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "-2147483648 6 20 20 20 20",
+    )
+  },
+)
+
+it(
+  "leaves a handed whole number an `i32` that shares its type parameter with an older value",
+  () => {
+    expect(
+      prints(
+        "shared by type",
+        NEXT.concat(
+          [
+            "function add<T>(l: T[], x: T) {",
+            "  outer(x)",
+            "  l.push(x)",
+            "}",
+            "const l = [0]",
+            "add(l, 1)",
+            "print([10, 20][l[1]])",
+            "const e = []",
+            "add(e, 1)",
+            "print([10, 20][e[0]])",
+            "function eq<T>(a: T, b: T): boolean {",
+            "  outer(b)",
+            "  return a == b",
+            "}",
+            "let k = 3",
+            "print(eq(k, 3))",
+            "k = k + 2147483647",
+            "print(k)",
+            "function to<T>(b: { l: T[] }, x: T) {",
+            "  outer(x)",
+            "  b.l.push(x)",
+            "}",
+            "to({ l: l }, 0)",
+            "print([10, 20][l[2]])",
+            "let q = 0",
+            "const f = (t) => { q = t }",
+            "function run<T>(g: (t: T) => void, x: T) {",
+            "  outer(x)",
+            "  g(x)",
+            "}",
+            "run(f, 1)",
+            "print([10, 20][q])",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "20 20 true -2147483646 10 20",
+    )
+  },
+)
+
+it(
+  "keeps a function written in a call whose number was tried at an `i64`",
+  () => {
+    expect(
+      prints(
+        "tried beside a function",
+        NEXT.concat(
+          [
+            "function ap<T>(x: T, f: () => T): T {",
+            "  next(x)",
+            "  return f()",
+            "}",
+            "print(ap(1, () => 2))",
+            "function two() { return 2 }",
+            "print(ap(1, two))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "2 2",
+    )
+  },
+)
+
+it(
+  "finds an `i64` through functions that call each other, whichever is called first",
+  () => {
+    const ring = [
+      "function f(n: i32, x) { if n > 0 { g(n - 1, x) } else { next(x) } }",
+      "function g(n: i32, x) {",
+      "  print(x + 1)",
+      "  if n > 0 { f(n - 1, x) }",
+      "}",
+    ]
+    const a = "f(1, 2147483647)"
+    const b = "g(1, 2147483647)"
+    const each = "2147483648 2147483648"
+    expect(prints("wide ring f", NEXT.concat(ring).concat([a, b]))).toEqual(
+      each,
+    )
+    expect(prints("wide ring g", ring.concat(NEXT).concat([b, a]))).toEqual(
+      each,
+    )
+  },
+)
+
 it(
   "builds a literal the same in functions that call each other, whichever is called first",
   () => {

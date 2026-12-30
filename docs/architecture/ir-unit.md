@@ -16,9 +16,8 @@ module, and none is kept.
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
 `ir_rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
-1. `unitsOpen` starts it, through the reset of the code generator's own files that every program's emit
-   starts with too (`compiler/gen_open.vl:genOpen`). Where a checked program was compiled in the same
-   instance, `genStateLeft` first clears what it left in the rest. `unitsOpen` takes the names of the functions, globals and
+1. `unitsOpen` starts it, and gives the `Module` (`compiler/gen_state.vl`) that every function writing a part of
+   it takes. It holds all that the code generator keeps: no file has a state of its own, save caches of operands and of numbers' texts by what they hold. `unitsOpen` takes the names of the functions, globals and
    table slots the producer gives out itself, in index order, what the host reaches (`umExports`,
    `umHostGlobals`; the table must not be exported), which globals code sets before it reads them (`umCells`),
    and whether the build is `-O`. A name is made from content (the
@@ -217,18 +216,16 @@ each module, or is fixed:
 
 | Setting | How kept code answers for it |
 |---|---|
-| what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
-| what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
-| the rest of the emitter's state | fixed: `genOpen` and `genStateLeft`, which `unitsOpen` runs, give each its start value, and only a whole program's passes change it |
-| what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
-| the byte writers' state (`fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use |
-| the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
+| what the producer says of the module (`UnitModule`) | said beside each field; a test refuses a field that says nothing |
+| what a unit asks for: reps, heap types, helpers, asked globals (`Module.helpRows`, `synths`, `allocKind`, `heaps`, the storage notes in `reps`) | names; a rep and its notes through the key's graphs |
+| the rest of the `Module` | fixed: `moduleNew` gives each its start value |
+| what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
+| the byte writers' state (`Writer`, in the `Module`) | `peepholes` is off only under `-O`, which keeps no code; `why`, the first refusal, is emptied after each unit and else ends the build (`unitLinkRest`); the rest is fixed: written before it is read in each unit, or put back after use |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
-| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
-| the low-memory promise | no unit's code reads it, and the random check varies it |
+| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and no code of the `Module` can read them |
 
-The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
-entries' writers before that call writes it.
+The rows cover what `unitCode` and the helpers' and entries' writers can read: the fields of the `Module` they
+are given, and the arena, the one thing they read that isn't handed to them.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types, shared helpers and the globals the code asks for are numbered as the kept code first names them (a
@@ -257,10 +254,8 @@ its functions were kept from an earlier module.
   key, and `notListed` holds them against the `IrFn`.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
-- **State:** the offers (`compiler/ir_inline.vl`), forgotten by every module's and program's reset
-  (`irInlineReset`). `IrFn.irReady` says a unit's loops, copies and passes are done.
-- **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
-  given where first asked for.
+- **State:** the offers (`Module.leaves`, `compiler/ir_inline.vl`). `IrFn.irReady` says a unit's loops, copies and passes are done.
+- **`IrFn.irUnit`** marks a unit. Its module's helpers and globals are given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
   `RMakeList.mlIter` (nothing writes or keeps the list; `unitReady` holds the unit to it),
   `OStr.osText` (a literal's text) and `RStrOp.soGrow` (how an append grows its string).
@@ -281,7 +276,7 @@ orders, compares kept code with fresh code, and runs each module on Node against
 `tests/vl/ir_unit/store.vl` lowers random functions, each in two programs. The second has one thing
 changed that the function depends on, and everything its key is meant to leave out: other type, function
 and global numbers, another order of types and functions, other storage for what it doesn't use, another
-function lowered before it, other prints, another function in the part of `toStringI64Into`, another promise about low memory. Three functions are
+function lowered before it, other prints, another function in the part of `toStringI64Into`. Three functions are
 offered to it, one of which copies another. Wherever the key is the same, kept code is compared with fresh code; where only
 the second kind changed, the key must be the same. For each row of the key and the offers, a key blind to it
 must be caught using old code.
@@ -310,5 +305,5 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
   kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
   for, the fields it reads through a raw reference among them.
 - A data segment has no name, so a unit that uses one is refused.
-- A store is in memory. Nothing in today's compile passes one.
+- A store is in memory. `compiler/core/kept.vl` makes the one a compile uses.
 - Only a unit of the same module is offered.

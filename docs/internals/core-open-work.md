@@ -7,7 +7,8 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 | What | Example | What to write |
 |---|---|---|
-| a wrong number in a small integer field that a walk builds: `{ for field f: F in T: e }` doesn't keep its low 8 or 16 bits (T1.3), nor refuse a literal too large for it. The write `r.[f] = e` does | `function f<T>(x: T): T { return { for field g: F in T: x.[g] + 200 } }` for a `flat type V = { b: u8, a: i32 }` with `b: 100`: `b` is 300, not 44 | `r.[g] = x.[g] + 200` on a `let r: T` |
+| a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where a choice gives it to a generic call or to one of several types of map | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `l.fill(if c { x } else { 1 })` for `l: i64[]`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
+| an `is` test of a choice between two functions without written types is true for the type of the one chosen ([T8.3](../spec/functions.md#t8-3)), and refused where the choice is read from a field: `known/D21176` | `const v = if c { str } else { bo }` for `function str(_a) { return "s" }`, `function bo(_a) { return true }`: `v is (a: i32) => string` | a `const` of its own for each function |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
@@ -15,11 +16,12 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
 | a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
-| a `push` that fits every type of a list is refused through a name ([E8.6a](../spec/expressions.md#e8-6a)) | `const xs = get() as! i32[]`, `xs.push(1)` for `get(): i32[] \| K[]` and `type K = 1 \| 2` | `(get() as! i32[]).push(1)` |
+| a write of a record that fits every type of a list is refused if the program reads such a list, and the message names a `readonly` that isn't there ([E8.6a](../spec/expressions.md#e8-6a)) | `get().push({ n: 2 })` or `bs.push({ n: 2 })`, and `get().length`, for `get(): A[] \| B[]`, `type A = { n: i32 }`, `type B = { n: 1 \| 2 }`, where `get` gives a `bs: B[]`. So with `get()[0] = { n: 2 }` | `bs.length`: read the list only through a name of the one type |
 | a value that the function built itself isn't kept at the type of a cast (E8.6a) | `const xs: i32[] = [1, 2]`, `return xs as! K[]` in a function that gives a `K[]` | `return [...(xs as! K[])]` |
 | a plain `as` that may fail is "not built yet" where a type argument, or a part of one, is a union, and a test, an assignment or a value of which the text says nothing leaves open whether the value is still of the type parameter (E8.6). So is one of such a value in a lambda without parameter types that begins a variable without a type, or inside a function or lambda that has a parameter without a type, whatever the call gives | `if x == null { return null }`, `return x as i32` for `x: T \| null`, called with an `i32 \| string`; `const f = (x) => x as i32`; `xs.map((c: i32): i32 \| Err => dd(c) as i32)` for an `xs` without a type and a `dd` without a written result | `const d: i32 \| Err = dd(c)`, `d as i32`; or `as? i32` and a test for `null` |
 | a failed plain `as` in a lambda without parameter types that is assigned, pushed to a list without a type, called in place or given to a parameter that says no types for it, hands back a value of a union where a call alone gives it that (E8.6, T9.5) | `let l = (_x): i32 \| string \| null => 0`, `l = (x): i32 \| string \| null => x as i32`: `l(u)` gives `"zz"`, not `null` | the type of `x` |
 | a failed plain `as` hands back `null` where the members of a written union are one type in a call, or one of them is `null`, after a test that the text can't follow (E8.6) | `if x is f64 { return 0 }`, `return x as i32` for `x: T \| E`, called with an `f64` and a `string` | `x as? i32` and a test for `null` |
+| one argument that says two types for `T`, which don't convert, through two members of a union is accepted with one of them, by an order that the program doesn't show, and no message (T9.6) | `get({ v: 1, a: 1, b: "s" })` for `function get<T>(x: A<T> \| B<T>): T \| null`, `type A<T> = { v: i32, a: T }`, `type B<T> = { v: i32, b: T }`: `T` is an `i32`. So at `P \| A<T> \| B<T>` | `get<string>(…)` or `get<i32>(…)` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -41,6 +43,9 @@ the owner, who may change the rule instead.
 |---|---|---|---|
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
+| [T9.3](../spec/functions.md#t9-3), a generic function received and called at two types: `known/D21177` | `mid(same)` for `function mid(a) { print(a(3)); print(a("x")) }` and `function same<T>(k: T): T { return k }` | refused: `a` has one type there | prints both |
+| [T9.5b](../spec/functions.md#t9-5b), a list literal with literals inside a list that isn't one kind | `sum([["a", null], { w: 3 }])` for `function sum(a) { const n: (("a" \| "b" \| null)[] \| { w: i32 })[] \| null = a }` | takes it | refused: got `((string \| null)[] \| { w: i32 })[]`. With `["a", null]` alone at `("a" \| "b" \| null)[] \| null` it works |
+| [T9.14](../spec/functions.md#t9-14), a generic function read after an assignment | `const v: (b: boolean) => boolean = k` for `let k = plus`, `k = inner`, where only `inner` gives a boolean | reads `inner` | refused: got both |
 | [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |
 | [T9.11g](../spec/functions.md#t9-11g), types that grow several times before a branch ends them | `f<i32>(1)` for `function f<T>(n: i32): i32 { return match T { i32[][][][] => 4, _ => f<T[]>(n) } }` | takes it | refused as growing without end, with a message that says so. With `i32[][][]` it works |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
@@ -48,10 +53,35 @@ the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
-- A method whose `self` has the field at a type parameter, on a union with such a member, where the type comes from
-  outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])` and `function f(v: P | M)
-  { const xs = []; v.name(xs); return xs }`, a use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T`
-  that only a bound's own parameters, or the type expected of the result, would say. `v.name<i64>(xs)` works.
+- A `u8`, `i8`, `u16` or `i16` field of a record built field by field, set where the record may be made already, as in a
+  loop: `for i in 0 until 2 { r.b = i }` on a `let r: V` for `flat type V = { b: u8 }`
+  (`compiler/core/build_records.vl:isWider` takes the `i32` of its variable for a second type). `std:json`'s `fromJson`
+  relies on it to refuse such a field: taken, a 300 in the text would be read as 44, so it needs a check of its own first.
+- A method whose `self` has the field at a type parameter that the receiver leaves open, on a union with such a member,
+  where the type comes from outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])`,
+  `D<T>` with `t: T | null`, `M` with `t: null`, and `function f(v: P | M) { const xs = []; v.name(xs); return xs }`, a
+  use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T` that only a bound's own parameters, or the type
+  expected of the result, would say. `v.name<i64>(xs)` works.
+- A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
+  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A record written as the argument itself
+  is made at a wider number type. One inside a list or another record is not, nor does it keep its texts: `f([{ v: 1, k:
+  "c", t: 2 }])` for `(P | C<T>)[]` with `k: "c"` in `C<T>` needs `f<i32>(…)`.
+- A record that has the fields of such a `D<T>` and fits it at no type is not taken as a `P`: `{ v: i32, a: i32, b:
+  string }` for `D<T> = { v: i32, a: T, b: T }`, or a `D<string>` where `T: i32 | f64`. Nor is one that fits only for
+  some of its values, as `{ v: i32, t: i32[] | null }` for `t: T[]`, or `{ v: i32, f: (() => void) | null }` for `f: (()
+  => T) | null`. At `P | A<T> | B<T>`, with `a: T` in one and `b: T` in the other, a `{ v: i32, a: i32, b: string }`
+  says the `T` of `A`, so another argument can't be a `string`. `f<i32>(x)` takes each that the types allow.
+- A generic function whose own type parameter would be `void`, in a record beside a smaller one: for `f: (g: () => void)
+  => T` in `F<T>` and `function run<A>(g: () => A): i32`, `get({ v: 1, f: run })` at `P | F<T>` takes the record for a
+  `P`. `get<i32>(…)` works.
+- For a place `(n: i32) => T`, a function with one more parameter, that a call can leave out, where its result isn't
+  written or its own parameter is generic: `g(add)` with `function add(n: i32, by = 3) { return n + by }`, or `function
+  a<A>(n: A, by: i32 = 3): A`. `function add(n: i32, by: i32 = 3): i32` works.
+- `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
+  functions take or give different types: "not built yet: a test between two function types".
+- A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`
+  for `x: P | L`, `L = { v: i32, t: string[] }`, given a `{ v: i32, t: string[] | null }`. The compiler stops with an
+  internal error.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
 - A method of the module that declares union `U`, on what a test leaves of a `U | null` or a `U | C`, or on a `U` in the
@@ -115,11 +145,33 @@ With "expected …, got …":
   (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`).
 - A lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`).
+- A cast of a union to a record type narrower than one of its members, as `u as? B` for `u: A | C`, `type A = { n: i32 | string }`,
+  `type B = { n: string }` and `type C = { m: i32 }` ([E8.6](../spec/expressions.md#e8-6)): a read of `n` from the result says
+  that `C` has no `n`. With `if u is B { u.n }` it works.
 - A list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]`.
 - A number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
   base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` is refused.
 - Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
+
+- A choice of `[]` and null, or of a value and null that a function without a written type gives, as the first value of an
+  untyped `Map()` or of an empty list: `m["k"] = if c { [] } else { null }`, and `m["k"] = rd()` for `let p = null`,
+  `function rd() { return p?.a }`, `p = { a: 2 }`. So with `xs.push(…)`. The first value decides the type before all of its own
+  is known. Likewise `m["a"] = null`, then `m["b"] = { a: 7 }` (a number or a list there works), `m["k"] = o.v` for
+  an `f32` in `const o = { v: y }` that a `{ v: f64 }` views, and `v[0] = 1.25` for a
+  `const v = m["k"]` that holds a `__array_new_default__(3)`.
+- A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
+  (T3.6). With the types written it works.
+- A list literal that a `let` got later, or that a function hands out, at a place of another number type (T6.2a): for
+  `let q = [{ v: 1 }]`, `q = [{ v: 3 }]`, a `const c: { v: i64 }[] = q` in a function, and `const c: { v: i64 }[] = f()` for
+  `function f() { return q }`. In one scope, or with a `const q` read in the function, it works.
+- A list of records with a union in a field, that a function without a written result gives:
+  `function mk() { return [{ z: { f: 5 } }, { z: { f: "s" } }] }` at `{ z: { f: i32 } | { f: string } }[]`.
+- A record literal of a union that holds itself, read in a lambda or from a field: `const v = c`, `s(v)` in a lambda for
+  `const c = { v: 3, next: { e: 1 } }` nested once more, `type N = { v: i32, next: N | null } | { e: i32 }` and `s(n: N)`.
+- A generic result whose second type parameter nothing gives: `const v: (b: string) => f64 = d()` for
+  `function d() { return bind1(first, 2.5) }`, `first<A, B>(a: A, _b: B): A` and `bind1<A, B>(f: (a: A, b: B) => A, a: A): (b: B) => A`:
+  "got (nothing) => f64".
 
 With another message:
 
@@ -127,6 +179,16 @@ With another message:
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
   function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
+- A `const` out of a record that a function's result went into, asked twice (E3.1a): `if v == "b" { if v == "a" { … } }` for
+  `const w = { f: mk() }`, `const v = w.f` and `function mk(): "a" | "b"` is "cannot compare". With `const v = mk()` it works.
+- A list out of a list literal that a `readonly` list of unions views, in a program where a function reads one of the two:
+  `x[0].push(9)` for `const x = [[1, 2]]`, `const v: readonly (readonly f64[] | string)[] = x` and `() => x.length` is "no
+  method '.push'". With `x: i32[][]` it works.
+- A getter in a lambda whose place says its parameter's type: `xs.filter((v) => v.x > 0.5)` for `xs: F32x4[]`. `(v: F32x4)` works.
+- An element of a list, told by a field with a literal (N2.4): `if xs[0].k == "a" { xs[0].w }` for `xs: S[]` and
+  `type S = { k: "a", w: i32 } | { k: "b", s: string }`. `const x = xs[0]` works.
+- The value of a map after a test for null, once a call was made that can't write the map: `m["k"].pop()`, `m["k"].add(2)` on a
+  `Set`, or a function that reads a field of a `F32x4` in it. The next `m["k"].length` "may be `null` again".
 - A write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`.
 - A number: a constant calculation that passes 64 bits on the way (`((3000000000 * (-1)) >>> 47) << 61`), an `f32` that meets
   `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`, T2.3b), a choice with a number past
@@ -189,9 +251,6 @@ With another message:
   `if c { x = 1 } else { x = "a" }`, `return x` under `: i32 | string | null`.
 - A declaration whose value calls a function value moves up, not refused (S3.6): `let h = () => 1`, `h = () => 2`,
   `const n = h()` below a function that reads `n`.
-- A `readonly` field of a record that is built field by field (S2.3a) can't be assigned again once every field is assigned:
-  `p.y = 2`, `p.x = 1`, `p.x = 3` for a `readonly x`. In a loop it can after the record was stored: `p.x = i`, `p.y = i`,
-  `out.push(p)` writes the `readonly y` of the record in `out` in the second round.
 - `typeof` of a record, list or map that holds a function, and whose own type isn't written (T11.3), as the type of a parameter or a result:
   `function k(o: typeof o1)` for `const o1 = { f: (a: i32) => a }` is "not built yet: a value of this type". Elsewhere such a
   type takes a function of another type: `const l = [(a: i32) => a]`, `const k: typeof l = [(a: boolean) => a]`.

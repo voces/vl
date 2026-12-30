@@ -41,6 +41,7 @@ import { irDuOf, irDuSetFirst, irWritesIn, irWrittenIn } from "./ir_defuse"
 import { irSliceDef } from "./ir_str_view"
 import { CopyFact, irLoopStep, irLoopTest, letRhsIn } from "./ir_loop_copy"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
+import { Module } from "./gen_state"
 
 // The most trips, and the most statements summed over every copy, a loop is written out at.
 export const UNROLL_MAX_TRIPS = 16
@@ -76,6 +77,7 @@ export type WriteOut = "no" | "small" | "kept" | "always"
 // (`irLoopTest`), the source body, from `end` the step, and the back edge; `before` is what
 // runs before it, which a limit may be added to.
 export function irLoopWrite(
+  gen: Module,
   w: LoopSite,
   before: i32[],
   body: i32[],
@@ -97,7 +99,7 @@ export function irLoopWrite(
       return out
     }
   }
-  const shape = irLoopShape(f, body, w.lsTop, w.lsOut)
+  const shape = irLoopShape(gen, f, body, w.lsTop, w.lsOut)
   const l = f.irNodes[body[0]]
   const test = if l is SLet { l.lDst } else { -1 }
   if shape is CopyFact { copyPrologue(w, out, shape, test) }
@@ -449,8 +451,8 @@ function boundListOf(f: IrFn, b: i32[], o: Opnd): i32 {
 
 // Writes the loops of `f`, built with no syntax tree, innermost first: each a block of one loop
 // whose body ends `t = v + k; v = t; br`. `noValue` is the rep of a statement with no value.
-export function irUnitLoops(f: IrFn, noValue: i32) {
-  loopsIn(f, f.irBody, noValue, labelsPast(f, 0))
+export function irUnitLoops(gen: Module, f: IrFn, noValue: i32) {
+  loopsIn(gen, f, f.irBody, noValue, labelsPast(f, 0))
 }
 
 // Gives labels from `from` that no statement of `f` has.
@@ -523,12 +525,12 @@ function slicesIn(w: LoopSite, before: i32[], body: i32[]): Map<i32, boolean> {
   return out
 }
 
-function loopsIn(f: IrFn, b: i32[], noValue: i32, label: Labels) {
+function loopsIn(gen: Module, f: IrFn, b: i32[], noValue: i32, label: Labels) {
   const all = b.length
   for id, j in b.slice(0, b.length) {
     const subs: i32[][] = []
     irPushBodies(f, id, subs, [])
-    for s in subs { loopsIn(f, s, noValue, label) }
+    for s in subs { loopsIn(gen, f, s, noValue, label) }
     const n = f.irNodes[id]
     const lp = if n is SBlock && n.bkOut < 0 && n.bkBody.length == 1 { f.irNodes[n.bkBody[0]] } else { null }
     if !(n is SBlock) || !(lp is SLoop) || lp.lpBody.length < 5 { continue }
@@ -539,7 +541,7 @@ function loopsIn(f: IrFn, b: i32[], noValue: i32, label: Labels) {
     while b.length > at { b.pop() }
     lengthBefore(site, b, id, lp.lpBody)
     const end = lp.lpBody.length - 3
-    const body = irLoopWrite(site, b, lp.lpBody, end, "kept")
+    const body = irLoopWrite(gen, site, b, lp.lpBody, end, "kept")
     f.irNodes[id] = { bkLabel: n.bkLabel, bkBody: body, bkOut: -1 }
     for x in after { b.push(x) }
   }
