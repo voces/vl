@@ -27,7 +27,7 @@ module, and none is kept.
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
    content names its own id, so the producer keeps one reservation per such type.
 3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
-   on and, for a list, its backing array type. Each reader that would go from a rep through its
+   on and, for a list, its backing array type; a string's is noted too, on `runtimeType("string")`. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes. A temp is read or dropped once, and the temps waiting to be read are read in
    the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit

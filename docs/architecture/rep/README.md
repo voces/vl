@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** Representation is decided from the rep alone: a rep names the heap its value is
-held at, so one function over an exhaustive `RepNode` match gives every value's wasm valtype, and
+held at, so one function of the rep gives every value's wasm valtype, and
 the verifier checks every move and every declared slot against it. A function leaf's storage is
 its set's, fixed before any rep reads it.
 
@@ -26,9 +26,10 @@ and read everywhere a value is built, moved or declared.
    changes; a change of rep is an explicit `RDeliver` into a new variable.
 4. **Rep to valtype.** A list, record or map rep has the one heap its storage note names. Two reps on one heap
    are allowed, and a delivery between them is a retag that writes no bytes, admitted only where the
-   source's heap is the destination's or extends it (`compiler/ir_verify.vl:retagFits`). One exhaustive
-   match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
-   temporary from that one answer.
+   source's heap is the destination's or extends it (`compiler/ir_verify.vl:retagFits`). One
+   function (`compiler/ir_rep_store.vl:repValtype`) answers each rep's valtype from its node and its storage note,
+   and every record field, local, parameter, result and block the IR has is declared from that answer. A
+   helper's function type comes from the reps of its own IR (`compiler/ir_unit.vl:unitHelper`).
 5. **The verifier.** `irVerify` checks closed reps, rep agreement on every definition, assignment
    and declared slot against that one answer (a retag admits heap subtyping). A unit that breaks a
    rule is an internal compiler error at that unit, never a fallback.
@@ -37,15 +38,14 @@ and read everywhere a value is built, moved or declared.
 
 - **Producers** (write the fact): `compiler/core/storage.vl:storageOf` (how the core stores a type) and
   `compiler/core/unit.vl:minted` (its rep, with its heap type).
-- **Readers** (consume it): `compiler/ir_lower.vl:valtypeOf` (valtypes),
-  `compiler/ir_lower.vl:repLocalValtype` (a declared local), `compiler/ir_verify.vl:irVerify` (the
-  checks).
+- **Readers** (consume it): `compiler/ir_rep_store.vl:repValtype` (a value's valtype), its
+  `repSlotValtype` (that of a slot that may be null) and `compiler/ir_verify.vl:irVerify` (the checks).
 
 ## Entry points
 
 - `compiler/rep_node.vl:RepNode`: the closed set of reps.
 - `compiler/rep_table.vl:repMint`: hash-conses a rep node.
-- `compiler/ir_lower.vl:valtypeOf`: a scalar rep's valtype.
+- `compiler/ir_rep_store.vl:repValtype`: how a value of a rep is declared.
 - `compiler/ir_verify.vl:irVerify`: checks reps and their agreement on every unit.
 
 ## How it is checked
@@ -64,7 +64,10 @@ A cell's declared type, its null and its field storage naming different heaps fo
 
 ## Status
 
-Partial. The rep tree is the one producer for the IR; a box rep names no heap, and several paths turn a value
-into a valtype.
+Partial. The rep tree is the one producer for the IR, and one function turns a rep into a valtype. Code written
+without IR spells its own types: the helpers of flat lists (`compiler/ir_flat_help.vl:flatHelpType`) and of a failed
+index (`compiler/ir_index_trap.vl:idxFailFuncType`), the types a host calls with
+(`compiler/core/unit.vl:helperSig`), and the headers of lists and maps (`compiler/core/unit.vl:mintedList`,
+`compiler/gen_helpers.vl:tsMapStructBody`). Each goes when its code is built as IR or its header has a rep.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: rep$" tests/cases/known`.

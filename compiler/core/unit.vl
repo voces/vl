@@ -76,7 +76,6 @@ import {
   unitNew,
   unitSig,
   unitType,
-  unitTypeName,
   unitTypeSet,
   unitsOpen,
 } from "../ir_unit"
@@ -93,7 +92,6 @@ import {
   unitLinkRest,
   unitLinkRuntime,
   unitLinkText,
-  unitLinkType,
   unitMake,
   unitsPlan,
 } from "../ir_unit_store"
@@ -112,10 +110,12 @@ import { KEY_OP_HASH_NUM, helpKeyFn } from "../ir_eq"
 import { repNodeAt } from "../rep_table"
 import {
   repMapSlot,
+  repSlotValtype,
   repStoreBack,
   repStoreHeap,
   repStoreNote,
   repStoreOver,
+  repValtype,
 } from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
@@ -292,11 +292,6 @@ type Build = {
   layouts: Layouts,
   reps: Map<i32, i32>,
   minted: Map<i32, i32>,
-  // By rep: the bytes that spell its type in a heap type's entry, and its own heap type's name.
-  wasm: Map<i32, u8[]>,
-  heaps: Map<i32, string>,
-  // By rep: the type of the runtime's that it is on.
-  runtime: Map<i32, RuntimeType>,
   // The types that the function being written uses, and the reps of parts of them.
   uses: Map<i32, i32>,
   kin: Map<i32, boolean>,
@@ -685,9 +680,6 @@ export function buildProgram(
     layouts,
     reps: Map(),
     minted: Map(),
-    wasm: Map(),
-    heaps: Map(),
-    runtime: Map(),
     uses: Map(),
     kin: Map(),
     numbers,
@@ -964,8 +956,6 @@ function writeTypes(p: Build) {
   for m in p.maps {
     const heap = unitMapType(m.own, m.keys, m.vals, m.fns != null)
     if heap < 0 { p.missing = "a map with keys or values of this type" }
-    p.wasm[m.own] = refTo(heap)
-    p.heaps[m.own] = unitTypeName(heap)
   }
   for x in p.later {
     const entry: u8[] = []
@@ -977,7 +967,7 @@ function writeTypes(p: Build) {
     entry.push(if x.isArray { 0x5e } else { 0x5f })
     if !x.isArray { putUleb(entry, x.parts.length) }
     for r in x.parts {
-      pushAll(entry, if x.isArray { p.wasm[r] ?? [] } else { given(p, r) })
+      pushAll(entry, if x.isArray { repSlotValtype(r) } else { repValtype(r) })
       entry.push(1)
     }
     unitTypeSet(x.heap, entry)
@@ -1009,7 +999,6 @@ function made(p: Build, r: i32, n: RepNode): i32 {
   if n is RPrim && n.rpK == "str" {
     repStoreNote(own, runtimeType("string"), -1)
   }
-  p.wasm[own] = wasmType(n)
   return own
 }
 
@@ -1019,7 +1008,6 @@ function opened(p: Build, r: i32, heap: i32, back: i32): i32 {
   const own = repReserve()
   p.minted[r] = own
   repStoreNote(own, heap, back)
-  p.wasm[own] = refTo(heap)
   return own
 }
 
@@ -1045,7 +1033,6 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
         if text { "string[] strings" } else { "i32[] numbers" },
       ),
     )
-    p.runtime[own] = if text { "string[]" } else { "i32[]" }
     const elem = minted(p, n.rlsElem)
     p.kids[own] = [elem]
     return filled(p, r, own, { rlsElem: elem })
@@ -1067,7 +1054,6 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
       _ => "i16[] bytes"
     }
     const own = opened(p, r, runtimeType(name), runtimeType(back))
-    p.runtime[own] = name
     // A boolean takes one byte, and a list of them is on the type of a `u8[]`.
     const elem = if isBool { repMint({ rpK: "u8", rpPacked: 0 }) } else { minted(p, n.rlsElem) }
     return filled(p, r, own, { rlsElem: elem })
@@ -1076,7 +1062,6 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   const back = unitType(key + " elements")
   const list = unitType(key)
   const own = opened(p, r, list, back)
-  p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
   p.later.push(
@@ -1105,7 +1090,6 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   const over = if startsWith(typeAt(p.ts, t).name, CLOSURE) { repStoreHeap(minted(p, storageOf(p.ts, p.layouts, functionObject(p.ts)))) } else { -1 }
   const heap = unitType(key)
   const own = opened(p, r, heap, -1)
-  p.heaps[own] = key
   if over >= 0 { repStoreOver(heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
@@ -1158,15 +1142,6 @@ function mintedMap(p: Build, r: i32): i32 {
     )
   }
   return at
-}
-
-// How a value of rep `r` is kept in a field. Only a variable, a place in a list that nothing is in
-// yet and a value that may be null are null.
-function given(p: Build, r: i32): u8[] {
-  const out: u8[] = []
-  pushAll(out, p.wasm[r] ?? [])
-  if out.length > 1 && !p.nullable.has(r) { out[0] = 0x64 }
-  return out
 }
 
 // A value of several types is a reference to any struct, which is on the heap type of one of them.
@@ -1295,19 +1270,11 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   // One that its own value holds is made with that.
   const had = p.minted[r]
   if had != null { return had }
-  const bytes = p.wasm[inner] ?? []
-  if bytes.length > 1 {
+  if repStoreHeap(inner) != -1 {
     const own = repMint({ rnInner: inner })
     p.minted[r] = own
     repStoreNote(own, repStoreHeap(inner), repStoreBack(inner))
-    p.wasm[own] = bytes
     p.nullable[own] = -1
-    const heap = p.heaps[inner]
-    const shared = p.runtime[inner]
-    const e = repAt(p.layouts, n.rnInner)
-    if e is RPrim && e.rpK == "str" { p.runtime[own] = "string" }
-    if heap != null { p.heaps[own] = heap }
-    if shared != null { p.runtime[own] = shared }
     if p.several.has(inner) { p.structs[own] = true }
     const kids = p.kids[inner]
     if kids != null { p.kids[own] = kids }
@@ -1324,8 +1291,6 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   )
   p.minted[r] = own
   repStoreNote(own, heap, -1)
-  p.wasm[own] = refTo(heap)
-  p.heaps[own] = key
   p.nullable[own] = heap
   return own
 }
@@ -1526,21 +1491,6 @@ function isBarred(p: Build, has: i32, to: i32): boolean {
     return false
   }
   return membersOf(p.ts, to).every((m) => !canHold(p.ts, knownAs(p.ts, m), own))
-}
-
-// How WebAssembly spells the type of a value of rep `n`, a number or a string.
-function wasmType(n: RepNode): u8[] {
-  if !(n is RPrim) { return [] }
-  if n.rpK == "str" { return refTo(runtimeType("string")) }
-  const at = ["i64", "f32", "f64", "v128"].indexOf(n.rpK)
-  return if at < 0 { [0x7f] } else { [[0x7e, 0x7d, 0x7c, 0x7b][at]] }
-}
-
-// A reference to a value on heap type `heap`, or null.
-function refTo(heap: i32): u8[] {
-  const out: u8[] = [0x63]
-  putSleb(out, heap)
-  return out
 }
 
 // What the code of a function, written down as `ir`, depends on. `digest` stands for its body.
@@ -2304,25 +2254,15 @@ function isMachine(r: i32): boolean {
 }
 
 function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
-  const n = repNodeAt(r)
-  if isMachine(r) {
-    pushAll(out, p.wasm[r] ?? [])
+  const vt = repValtype(r)
+  if vt.length == 0 {
+    p.missing = "a parameter or a result of this type"
     return
   }
-  out.push(if p.nullable.has(r) { 0x63 } else { 0x64 })
-  const own = p.heaps[r]
-  const shared = p.runtime[r]
-  if own != null {
-    putSleb(out, unitLinkType(l, own))
-  } else if shared != null {
-    putSleb(out, unitLinkRuntime(l, shared))
-  } else if n is RPrim {
-    putSleb(out, unitLinkRuntime(l, "string"))
-  } else if n is RLayouts || n is RBox || p.structs.has(r) {
-    putSleb(out, STRUCT)
-  } else {
-    p.missing = "a parameter or a result of this type"
-  }
+  out.push(vt[0])
+  if vt.length == 1 { return }
+  const heap = repStoreHeap(r)
+  putSleb(out, if heap < 0 { heap } else { unitLinkAt(l, heap) })
 }
 
 function putSleb64(out: u8[], v: i64) {
@@ -2451,7 +2391,7 @@ function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
     own.push(n as% u8)
     own.push(0xfb)
     own.push(0)
-    putUleb(own, unitLinkType(l, p.heaps[repOf(p, t)] ?? ""))
+    putUleb(own, unitLinkAt(l, repStoreHeap(repOf(p, t))))
   } else if kind == 0x64 || kind == 0x63 {
     own[0] = 0x63
     const heap = own.slice(1, own.length)

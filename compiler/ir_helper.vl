@@ -45,18 +45,11 @@ import {
   irVarNew,
   sIf,
 } from "./ir"
-import { irLowerHelper, valtypeOf } from "./ir_lower"
+import { irLowerHelper } from "./ir_lower"
 import { irVerify } from "./ir_verify"
-import {
-  emitFail,
-  wFuncTypeTag,
-  wU8,
-  wULEB,
-  wValI32,
-  wValRef,
-} from "./emit_bytes"
+import { emitFail } from "./emit_bytes"
 import { repNodeAt, repRawOf } from "./rep_table"
-import { RNullable, RRaw } from "./rep_node"
+import { RNullable } from "./rep_node"
 import {
   KEY_OP_FEQ,
   KEY_OP_HASH,
@@ -64,7 +57,6 @@ import {
   KEY_OP_OWN_HASH,
   KEY_OP_OWN_SAME,
   KEY_OP_PROBE,
-  KEY_OP_RESIZE,
   KEY_OP_SAME,
   eqRepElem,
   eqRepIsStr,
@@ -139,6 +131,9 @@ function finish(name: string, out: u8[]): i32 {
   if why != "" { return emitFail("emitProgram: helper " + name + ": " + why) }
   return 0
 }
+
+// The helper that `finish` lowered last.
+export function irHelperMade(): IrFn { return hf }
 
 function node(n: IrNode, rep: i32): i32 { return irNodeNew(hf, n, rep) }
 
@@ -1786,17 +1781,6 @@ function mapSetKeyRep(kk: i32): i32 {
   return I32()
 }
 
-// The functype of `__map_set_<row>__` over shape tys `t` and value rep `valRep`: the same reps
-// `irMapSetFnCode` takes its parameters at.
-export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
-  wFuncTypeTag()
-  wULEB(3)
-  wParamValtype(arr(t.mapTy, false))
-  wParamValtype(mapSetKeyRep(t.keyKind))
-  wParamValtype(valRep)
-  wULEB(0)
-}
-
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
 // overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
 // entries outnumber its live ones by `INITIAL_CAP`, stored as given (T7.3), and indexed, and the
@@ -1933,24 +1917,6 @@ export function irMapSetFnCode(out: u8[], row: i32): i32 {
   const miss = close()
   put(sIf(truthy(ent), hit, miss, -1, true))
   return finish("__map_set__", out)
-}
-
-// The functype of map operation `op`'s helper over shape tys `t`: the map, then for a delete or
-// a find the key `irMapSetFuncType` takes; a delete or find answers an i32, a keys or values
-// copy its list, and a clear nothing.
-export function irMapOpFuncType(op: i32, t: MapCompactTys) {
-  const keyed = op == MAP_OP_DELETE || op == MAP_OP_FIND
-  wFuncTypeTag()
-  wULEB(if keyed { 2 } else { 1 })
-  wParamValtype(arr(t.mapTy, false))
-  if keyed { wParamValtype(mapSetKeyRep(t.keyKind)) }
-  if op == MAP_OP_CLEAR {
-    wULEB(0)
-    return 0
-  }
-  wULEB(1)
-  if keyed { wValI32() } else { wValRef(mapListWrap(op, t), false) }
-  return 0
 }
 
 // The body of map operation `op`'s helper over shape tys `t`, one producer per operation.
@@ -2545,24 +2511,6 @@ export function irListCopyFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
 
 // —— key compares ——
 
-// `$eq`'s functype for key compare row `row`: two values at their parameter rep (`keyParamRep`), and
-// an i32 0/1 result.
-export function irEqRepFuncType(row: i32) {
-  wFuncTypeTag()
-  wULEB(2)
-  wParamValtype(keyParamRep(gEqRep[row]))
-  wParamValtype(keyParamRep(gEqRep[row]))
-  wULEB(1)
-  wValI32()
-  return 0
-}
-
-function wParamValtype(r: i32) {
-  const n = repNodeAt(r)
-  if n is RRaw { return wValRef(n.rwHeap, n.rwNull) }
-  return wU8(valtypeOf(r))
-}
-
 // The rep a helper takes a list, a record or a string of rep `r` at: a reference that may be null.
 function keyParamRep(r: i32): i32 {
   if eqRepList(r) >= 0 { return arr(repStoreHeap(eqRepList(r)), true) }
@@ -2823,42 +2771,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
   return irMapResizeIntFnCode(out, 3 + arg)
-}
-
-// The functype of map key helper row `row`.
-export function irKeyHelpFuncType(row: i32) {
-  const op = gKeyHelpOp[row]
-  const arg = gKeyHelpArg[row]
-  wFuncTypeTag()
-  if op == KEY_OP_PROBE || op == KEY_OP_RESIZE {
-    const back = arr(mValKeyBackOf(arg), false)
-    wULEB(if op == KEY_OP_PROBE { 5 } else { 4 })
-    wParamValtype(arr(aTy(), false))
-    if op == KEY_OP_PROBE { wParamValtype(keyReadRep(repKeyAt(arg))) }
-    wParamValtype(back)
-    if op == KEY_OP_PROBE {
-      wParamValtype(I32())
-      wParamValtype(arr(aTy(), false))
-    } else {
-      wParamValtype(arr(aTy(), false))
-      wParamValtype(I32())
-    }
-    wULEB(1)
-    if op == KEY_OP_PROBE {
-      wValI32()
-    } else {
-      wParamValtype(arr(aTy(), false))
-    }
-    return 0
-  }
-  const two = op == KEY_OP_FEQ || op == KEY_OP_SAME
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
-  wULEB(if two { 2 } else { 1 })
-  wParamValtype(p)
-  if two { wParamValtype(p) }
-  wULEB(1)
-  wValI32()
-  return 0
 }
 
 // SameValueZero over two floats of number kind `w`: `==`, or both NaN.

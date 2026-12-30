@@ -104,7 +104,7 @@ line says how much.
 | mechanism | invariant | status |
 |---|---|---|
 | [`core`](core/README.md) | what a type is, what fits where and what a join gives are functions of the types alone; only the table closed after the last module says how a slot is stored | partial |
-| [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
+| [`rep`](rep/README.md) | a value's wasm type is one function of its rep and the heap type noted for it | partial |
 | [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
 | [`ir-loops`](ir-loops.md) | a loop is written out, copied as a block or unrolled, and a call is inlined, only where the IR proves the same answers, order and traps | partial |
