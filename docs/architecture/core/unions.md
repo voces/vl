@@ -199,8 +199,9 @@ records that have the same types for its fields, the one with just those. Where 
 (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
 refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
 (`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
-refused. A constant, written or named, alone or in an arm of a choice, is compared as the `new` type beside it
-(`beside.vl:besideMade`), and a value typed as a literal, `1 | 2`, is one of its base. Two records in unions share a value
+refused. A constant (`values.vl:isOfConstants`: a literal, a name for one, a calculation with numbers of those, or a choice
+of them that no variable holds) is compared as the `new` type beside it: alone by `exprs.vl:nominalFor`, else by
+`beside.vl:besideMade`. A value typed as a literal, `1 | 2`, is one of its base. Two records in unions share a value
 whatever their fields are, but two that only a `new` type in a part keeps apart are refused unless both may be null.
 
 ## Prevents by construction
@@ -215,8 +216,7 @@ whatever their fields are, but two that only a `new` type in a part keeps apart 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself: two parts that one member of both places takes are compared by what they hold
-  (`overlaps.vl:areOfOne`), and keys and hashes, which are of one type, by what a nominal type is made of.
+- A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
@@ -286,7 +286,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   null } else { 3 }` is refused unless a type is written.
 - Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed `{
   k: N, j: i32 }` passes the test for each.
-- Beside an arm that has a type, a named constant is of its base in a `==`, also in a new record: `if b { k } else { { a: c } }`.
+- Beside an arm that has a type, a named constant in a `==` is of its base, and mostly refused, also in a new record: `if b {
+  k } else { { a: c } }`. A text put together from constants in an arm is of its base too: `if b { t + "b" } else { null }`.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`, `(M |
   string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`, `{ a: M, b: 4 } | { a: i32, b: i32 }` and the
   like for maps. A value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes
@@ -334,7 +335,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   it is refused. A choice of numbers runs.
 - Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list takes
   its constants last.
-- A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one written without
   a name that has the members of two declared unions that each have a `toString`.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
