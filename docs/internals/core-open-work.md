@@ -62,7 +62,7 @@ the owner, who may change the rule instead.
   => T) | null`. At `P | A<T> | B<T>`, with `a: T` in one and `b: T` in the other, a `{ v: i32, a: i32, b: string }`
   says the `T` of `A`, so another argument can't be a `string`. `f<i32>(x)` takes each that the types allow.
 - `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
-  functions take different types: "not built yet: a test between two function types".
+  functions take or give different types: "not built yet: a test between two function types".
 - A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`
   for `x: P | L`, `L = { v: i32, t: string[] }`, given a `{ v: i32, t: string[] | null }`. The compiler stops with an
   internal error.

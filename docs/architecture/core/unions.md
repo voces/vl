@@ -185,11 +185,12 @@ has one of these in it. A sum of constants (`four + 1`) is written out, and `fou
 that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
 of two new values, or makes one at the type of a place, asks both.
 
-**Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a member
-without one takes the values that it can, and what is left binds the parameter (`bind.vl:addIn`). A value that may pass
-the test for a narrower member at some type binds it there (`closest`). Its type then has to pass the test for one of
-those at the types bound (`goesNear`), so no such value goes to a wider one by its type; a choice or a list of `{ v }`
-beside `{ v, t }` has the type `{ v }`. For `T | T[]`, a list is a `T` unless another argument says what `T` is.
+**Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one
+takes what it can, and the rest binds the parameter (`bind.vl:addIn`). A value that may pass the test for a narrower
+member at some type binds it there (`closest`). Its type then has to pass the test for one of those at the types bound
+(`goesNear`), so none goes to a wider one by its type; a choice of `{ v }` and `{ v, t }` has the type `{ v }`. None
+stands for a function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides
+`T`.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
