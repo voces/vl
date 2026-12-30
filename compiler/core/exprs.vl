@@ -38,8 +38,11 @@ import {
   equalSeveral,
   givenAt,
   haveCommon,
+  landsOn,
   pair,
   placeAt,
+  readBeside,
+  typeTaken,
   unfolded,
   valueless,
   writtenOf,
@@ -50,6 +53,8 @@ import {
   addWide,
   armValue,
   asDecimal,
+  asMet,
+  asSpelled,
   besideNumbers,
   goesApart,
   goesAsOne,
@@ -336,6 +341,7 @@ import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
 import { bothAre, sidesOf, valuesOf } from "./equals"
 import {
   Overlap,
+  canBeEqual,
   clash,
   haveOtherNames,
   haveOtherNumbers,
@@ -2016,8 +2022,8 @@ function equal(
 ): Value {
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
-  const left = bareNull(left_)
-  const right = bareNull(right_)
+  const left = readBeside(w, bareNull(left_), typeTaken(right_))
+  const right = readBeside(w, bareNull(right_), typeTaken(left_))
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
     return unbuilt(w, node, ANY_TEST)
   }
@@ -2032,13 +2038,38 @@ function equal(
   if shapeOf(w.ts, left.ty) == NULL && hasInnerNull(w.ts, right.ty) {
     return nullTest(w, op, withInner(w, right, node), node)
   }
+  const at = if left.tree == null { landsOn(w, right, left.ty) } else { landsOn(w, left, right.ty) }
   const lhs = besideConstant(w, left, right)
   const rhs = besideConstant(w, right, left)
   const l = besideNumber(w, besideSeveral(w, lhs, rhs.ty, n.binLeft), rhs)
   const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const written = besideWritten(w, op, l, r, node, n)
   if written == null { return noValue() }
-  return equalNow(w, op, written.l, written.r, node, n, written.byValue)
+  if areShownApart(w, written.l, written.r, n) {
+    findsApart(w, node, op, true, written.l.ty, written.r.ty, false)
+    return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
+  }
+  return equalNow(w, op, written.l, written.r, at, node, n, written.byValue)
+}
+
+// Whether only what tests showed of the two sides of `n` says that no value is both: the types of their places decide
+// whether they may be compared (E3.1a).
+function areShownApart(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
+  // Most have the first of their members in common, or are of the types of their places.
+  const first = (t: i32) => literalBase(w.ts, shapeOf(w.ts, membersOf(w.ts, t)[0]))
+  if first(l.ty) == first(r.ty) { return false }
+  if [l, r].some((v) => shapeOf(w.ts, v.ty) == NULL) { return false }
+  const a = givenAt(w, n.binLeft, l.ty)
+  const b = givenAt(w, n.binRight, r.ty)
+  if a == l.ty && b == r.ty { return false }
+  // A value of a nominal type meets one of what the type is made of, and a number one of another type: beside a union a
+  // literal takes the type of a member only later (E3.1).
+  if overlap(w.ts, l.ty, r.ty, false).how != "apart"
+    || canBeEqual(w.ts, l.ty, r.ty, true)
+    || overlap(w.ts, basesIn(w, l.ty), basesIn(w, r.ty), false).how != "apart" {
+    return false
+  }
+  return overlap(w.ts, a, b, false).how != "apart" && haveCommon(w.ts, a, b)
 }
 
 // `equal`, once what is written out has the type that it is compared at. `byValue` is as for `overlap`.
@@ -2047,6 +2078,7 @@ function equalNow(
   op: string,
   l: Value,
   r: Value,
+  at: i32,
   node: i32,
   n: BinExpr,
   byValue: boolean,
@@ -2061,6 +2093,7 @@ function equalNow(
     n.binRight,
     node,
     op,
+    at,
     // Two members that have no value in common are what the two values may be, and no fault.
     (l_, r_) => {
       // The right one first, so that the code it adds doesn't move the end of the left one's.
@@ -2904,7 +2937,10 @@ function byNumbers(
   w.i.joins[factAt(w, node)] = others
   if others.length > 0 {
     // A choice inside this one is made first, and has the type it has alone.
-    for x in [a, b] { x.value = madeFirst(w, x, node, false) }
+    for x in [a, b] {
+      if want < 0 { x.value = asSpelled(x.value, others) }
+      x.value = madeFirst(w, x, node, false)
+    }
   }
   const p = a.value.tree
   const q = b.value.tree
@@ -3188,7 +3224,7 @@ function chosen(
       continue
     }
     w.b.at = arm.body
-    assign(w.b, out, deliverTo(w, arm.value, ty, arm.node))
+    assign(w.b, out, deliverTo(w, asMet(w.ts, arm.value, ty), ty, arm.node))
   }
   w.b.at = outer
   stmt(w.b, sIf(c, a.body, b.body, out, true))
