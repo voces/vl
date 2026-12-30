@@ -506,9 +506,9 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
 }
 
 // `self` as compact RFC 8259 text with the fields its type names, in the order of their names (which may change),
-// or an error: a NaN, an infinity, or values nested past 128, as in a ring. It takes the types of `fromJson`, and
-// a union of simple types with one list, map or record. A mixed literal wants its type: `toJson<Json>([[1], ["a"]])`.
-// Test a `T | E` first: either is written.
+// or an error: a NaN, an infinity, values nested past 128, as in a ring, or one that fits two records of a union. It
+// takes the types of `fromJson`, and unions with several number types. A mixed literal wants its type:
+// `toJson<Json>([[1], ["a"]])`. Test a `T | E` first: either is written.
 export function toJson<T>(self: T): string | JsonError {
   const r: Rend = { err: null, b: rendBuf, n: 0 }
   if !write<T>(r, self, 0) {
@@ -1665,25 +1665,102 @@ function noRecord(c: Choice): string {
   return if c.whole > 1 { FITS_TWO } else if c.path != "" { "no record that the type lists has this value here" } else { "the object lacks a member of each record that the type lists" }
 }
 
-// Past the list or object at `p.i`, which nothing checks, or to the end.
-function skipNested(p: Scan) {
-  const s = p.s
-  let i = p.i
+// The first byte past the string at `i`, which nothing checks, or past the end.
+function pastString(s: string, i: i32): i32 {
+  let k = i + 1
+  while k < s.length && s[k] != 34 { k = k + (if s[k] == 92 { 2 } else { 1 }) }
+  return k + 1
+}
+
+// The same for the list or object at `i`.
+function pastNested(s: string, i: i32): i32 {
+  let k = i
   let deep = 0
-  while i < s.length {
-    const c = s[i]
-    i = i + 1
+  while k < s.length {
+    const c = s[k]
     if c == 34 {
-      while i < s.length && s[i] != 34 { i = i + (if s[i] == 92 { 2 } else { 1 }) }
-      i = i + 1
-    } else if c == 91 || c == 123 {
+      k = pastString(s, k)
+      continue
+    }
+    k = k + 1
+    if c == 91 || c == 123 {
       deep = deep + 1
     } else if c == 93 || c == 125 {
       deep = deep - 1
-      if deep == 0 { break }
+      if deep == 0 { return k }
     }
   }
-  p.i = i
+  return k
+}
+
+// Whether the name at `p.i` is that of a literal field of `M`.
+function hasTag<M>(p: Scan): boolean {
+  for field f: F in M {
+    if nameIs(p, f.name) { return isLiteral<F, string, i32>(null) != null }
+  }
+  return false
+}
+
+// Whether `x` is the literal of the field of `M` that has the name at `p.i`, or null without such a field.
+function tagIs<M>(p: Scan, x: Json): boolean | null {
+  for field f: F in M {
+    if nameIs(p, f.name) { return isLiteral<F, string, i32>(x) }
+  }
+  return null
+}
+
+// The place of the one record of `T` that the first literal field in the object at `p.i` leaves, or -1 where that
+// takes a look at all its members. `p.i` stays where it is, and so does an error.
+function byTag<T>(p: Scan): i32 {
+  const start = p.i
+  p.i = start + 1
+  let c = peek(p)
+  while c == 34 {
+    let isTag = false
+    for member M in T {
+      match M { record => { isTag = isTag || hasTag<M>(p) } _ => {} }
+    }
+    const lo = p.i
+    p.i = pastString(p.s, lo)
+    if peek(p) != 58 { break }
+    p.i = p.i + 1
+    c = peek(p)
+    if isTag {
+      const x = if c == 91 || c == 123 { null } else { pValue(p, 0) }
+      p.i = lo
+      let place = -1
+      let left = 0
+      let at = 0
+      for member M in T {
+        match M {
+          record => {
+            const right = if p.err == null { tagIs<M>(p, x) } else { null }
+            if right != false {
+              left = left + 1
+              place = if right == true { at } else { -1 }
+            }
+            at = at + 1
+          }
+          _ => {}
+        }
+      }
+      p.i = start
+      p.err = null
+      return if left == 1 { place } else { -1 }
+    }
+    if c == 34 {
+      p.i = pastString(p.s, p.i)
+    } else if c == 91 || c == 123 {
+      p.i = pastNested(p.s, p.i)
+    } else {
+      while p.i < p.s.length && p.s[p.i] != 44 && p.s[p.i] != 125 { p.i = p.i + 1 }
+    }
+    if peek(p) != 44 { break }
+    p.i = p.i + 1
+    c = peek(p)
+  }
+  p.i = start
+  return -1
 }
 
 const NESTED: Json = []
@@ -1699,7 +1776,7 @@ function glance(p: Scan): Map<string, Json> {
     if p.err != null { return m }
     const c = peek(p)
     if c == 91 || c == 123 {
-      skipNested(p)
+      p.i = pastNested(p.s, p.i)
       m[k] = NESTED
     } else {
       m[k] = pValue(p, 0)
@@ -1712,7 +1789,8 @@ function glance(p: Scan): Map<string, Json> {
 
 function readObject<T>(p: Scan, depth: i32): T | null {
   let place = 0
-  if countRecords<T>() > 1 {
+  if countRecords<T>() > 1 { place = byTag<T>(p) }
+  if place < 0 {
     const start = p.i
     const members = glance(p)
     p.i = start
@@ -1834,8 +1912,8 @@ function needsLiterals<T, L>() {
 
 // `self` read as a `T`, or the first error met: `fromJson<Config>(text)`. A key that `T` has no field for
 // is dropped, or an "unknown" error with `strict: true`; a missing one is `null` where the field takes it;
-// `8080.0` is an `i32`. `T` is built of strings, numbers, booleans, `null`, literals, lists, string-keyed
-// maps, records and `Json`; a `new` type, a `Set`, a small integer and a union of records are refused.
+// `8080.0` is an `i32`. `T` is built of strings, numbers, booleans, `null`, literals, lists, string-keyed maps, records,
+// `Json`, and unions whose members JSON tells apart: records by a literal, such as `kind: "circle"`, or a field of their own.
 export function fromJson<T>(
   self: string,
   strict: boolean = false,
