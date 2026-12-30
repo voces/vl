@@ -7,27 +7,20 @@
 // literal-binding solver's tables live in `check_num_lit_state.vl`, whose steps import these.
 
 import { nodeLastTok } from "./fmt_util"
-import { MW_OTHER, methodStores, methodWriteKind } from "./write_sites"
 import {
   ArrayLit,
-  AsExpr,
   BinExpr,
   Block,
-  Call,
-  FieldInit,
-  FuncDecl,
   Ident,
   IfStmt,
   Index,
   LetDecl,
   MatchExpr,
   NumLit,
-  ObjLit,
   P,
   Paren,
   Unary,
   declHasExportKw,
-  i32ToStr,
   nodeAt,
   tailValueLeaves,
   tokStart,
@@ -50,10 +43,8 @@ import {
   TY_F64,
   TY_I32,
   TY_I64,
-  TY_U8,
   TyArray,
   TyLit,
-  TyObj,
   TyUnion,
   intLitTextBaseTy,
   litBaseTy,
@@ -72,157 +63,30 @@ import {
   cexFitsSigned,
   cexIntExactAt,
   cexIsWhole,
-  cexLexeme,
   cexNeg,
   cexNotConst,
   cexOfLexeme,
   cexOk,
   cexPatFits,
   cexPatternHex,
-  cexScaleBits,
   cexShortest,
 } from "./const_exact"
 import {
   f32LitOverflows,
-  f64LitOverflows,
   intLexemeIsExactF32,
   intLexemeIsExactF64,
   numLexFitsI32,
-  numLexIs2Pow31,
   numLexIsFloat,
   numLexRadixBits,
   parseI32,
 } from "./emit_bignum"
 
-// Is `ix` a `let`/`const` with no annotation whose initializer is a numeric literal, a
-// non-empty list literal of them, or a record literal with a numeric-literal field?
-export function letDeclIsUnannotNumLit(ix: i32): boolean {
-  const n = nodeAt(ix)
-  if n is LetDecl {
-    if n.letType >= 0 || n.letInit < 0 { return false }
-    const iv = nodeAt(parenPeelIx(n.letInit))
-    if iv is ObjLit {
-      for fi in iv.objFields {
-        const f = nodeAt(fi)
-        if f is FieldInit {
-          if cexLitPeel(f.fiValue) >= 0 { return true }
-        }
-      }
-      return false
-    }
-    if iv is ArrayLit {
-      if iv.arrElems.length == 0 { return false }
-      for el in iv.arrElems {
-        if cexLitPeel(el) < 0 { return false }
-      }
-      return true
-    }
-    return cexLitPeel(n.letInit) >= 0
-  }
-  return false
-}
-
-// Can a binding of type `ty` hold a defaulted numeric literal: `f64`, `i32`, a list or a
-// record? The cheap test every declaration pays before the initializer is read.
-export function numLitBindCandidateTy(ty: i32): boolean {
-  if ty == TY_F64 || ty == TY_I32 { return true }
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  return t is TyArray || t is TyObj
-}
-
 // The pin demand on a hole an integer-spelled binding is stored into: no pin may make it a float
 // (T2.5: a literal's spelling fixes its kind).
 export const OP_INTKIND = "integer-spelled binding"
 
-// Use kinds: the binding flows INTO a typed destination, a typed value flows into it, or another
-// literal binding (`lbiTy` is its candidate) flows into it. An operand chooses nothing.
-export const LBI_UP = 0
-
-export const LBI_LO = 1
-
-export const LBI_EDGE = 3
-
-// A candidate read inside an integer intrinsic's operand flows into the store's target, which
-// does not flow back: the operand chooses nothing (`lbiIntrEdge`).
-export const LBI_EDGE_FWD = 2
-
-// And vetoes, which choose nothing and keep the default when the choice breaks one: a float
-// literal operand (not `i64`), a bitwise or shift operand (an integer), `==` an integer (not `f32`).
-export const LBI_FLOAT = 4
-
-export const LBI_INT = 5
-
-export const LBI_NOT_F32 = 6
-
-// A binding inside an expression delivered to `lbiTy`: a veto on any type wider than that.
-export const LBI_TREE = 8
-
-// A numeric literal stored into it: `lbiTy` is the set of types that hold the literal
-// (`LBI_FIT_*`), and `LBI_FIT_SAME` when it has one value at every width that holds it.
-export const LBI_LIT = 7
-
-// A store whose typed leaf is a hole (`t = t + xs[i]` in an un-annotated generic): `lbiTy` is it.
-export const LBI_HOLE = 9
-
-export const LBI_FIT_I32 = 1
-
-export const LBI_FIT_I64 = 2
-
-export const LBI_FIT_F32 = 4
-
-export const LBI_FIT_F64 = 8
-
-export const LBI_FIT_SAME = 16
-
-// An un-annotated binding that is not exported, in `lbiExpMod`.
-export const LBI_LOCAL = -2
-
-// A read's widening marks beside a type: the same at every width (compared with an `i32`
-// literal), and the same at `i32` and `i64` (inside a constant tree that never leaves `i32`).
-export const LBI_WIDE_ANY = -2
-
-export const LBI_WIDE_I64 = -3
-
-// How deep a tree `lbiTreeReads` and the constant evaluation look, from a start depth.
-export const LBI_TREE_DEPTH = 32
-
-export const LBI_CONST_DEPTH = 28
-
 // A filter every literal binding's name sets (`lbiNameKey`), so most reads skip the lookup.
 export const LBI_KEYS = 1024
-
-// Whether the constant literal at `ix` is of the number type `ty`'s kind, integer or float, and
-// its exact value fits `ty`.
-export function lbiOperandFits(ix: i32, ty: i32): boolean {
-  const lit = cexLitPeel(ix)
-  if lit < 0 { return false }
-  const l = nodeAt(lit)
-  if !(l is NumLit) { return false }
-  let v = cexOfLexeme(l.numText)
-  if !cexOk(v) { return false }
-  if intLitIsNegated(ix) { v = cexNeg(v) }
-  const isF = ty == TY_F32 || ty == TY_F64
-  if v.cxFloat != isF { return false }
-  return cexFitsAt(v, cexLexeme(v), ty)
-}
-
-// Is `ty` one of the four scalar numbers the solve chooses between?
-export function lbiNumTy(ty: i32): boolean {
-  return ty >= 0
-    && (ty == TY_I32 || ty == TY_I64 || ty == TY_F32 || ty == TY_F64)
-}
-
-// The type the bare numeric literal `ix` has with no context: `f64` for a float, `i32` for an
-// integer that fits it (`-2147483648` does), else `i64`.
-export function lbiLitDefault(ix: i32): i32 {
-  const lex = intLitLexemeOf(ix)
-  if lex == "" { return TY_F64 }
-  if numLexFitsI32(lex) { return TY_I32 }
-  const e = nodeAt(parenPeelIx(ix))
-  if e is Unary && numLexIs2Pow31(lex) { return TY_I32 }
-  return TY_I64
-}
 
 // The filter slot of `name`: its first character and its length.
 export function lbiNameKey(name: string): i32 {
@@ -276,25 +140,6 @@ export function lbiOpClass(op: string): i32 {
   return LBI_OP_NONE
 }
 
-// Push the leaves of the arithmetic tree at `ix` onto `out`: every node under it that is not a
-// parenthesis, a negation or an operator whose result is its operands' number.
-export function lbiTreeLeaves(ix: i32, out: i32[], depth: i32) {
-  if ix < 0 || ix >= P.nodes.length || depth > 32 { return 0 }
-  const p = parenPeelIx(ix)
-  if p < 0 || p >= P.nodes.length { return 0 }
-  const neg = exprNegatedArg(p)
-  if neg >= 0 { return lbiTreeLeaves(neg, out, depth + 1) }
-  const n = nodeAt(p)
-  if n is BinExpr {
-    if n.binCompound.length == 0 && lbiArithOp(n.binOp) {
-      lbiTreeLeaves(n.binLeft, out, depth + 1)
-      return lbiTreeLeaves(n.binRight, out, depth + 1)
-    }
-  }
-  out.push(p)
-  return 0
-}
-
 // The operand of the negation at `ix`, or -1 when `ix` is not one.
 export function exprNegatedArg(ix: i32): i32 {
   const n = nodeAt(ix)
@@ -306,39 +151,6 @@ export function exprNegatedArg(ix: i32): i32 {
 
 // Every other node, a call, a char or a string among them, is not a constant this fold computes.
 export function cexLeafNotConst(): Cex { return cexNotConst() }
-
-// Whether the node at `ix` could root a tree worth folding: an operator, or a `~` or a chain of
-// negations. A single negated literal is already the literal a fold would write.
-export function cexRootShape(ix: i32): boolean {
-  const e = nodeAt(ix)
-  if e is BinExpr { return true }
-  if e is Unary {
-    if e.unOp == "~" { return true }
-    if e.unOp != "-" { return false }
-    return !(nodeAt(parenPeelIx(e.unArg)) is NumLit)
-  }
-  return cexNoRoot()
-}
-
-// Every other node, a literal or a name among them, roots no tree a fold would rewrite.
-function cexNoRoot(): boolean { return false }
-
-// A literal or a name, the other nodes a constant tree holds, has nothing below it to keep.
-export function cexKeepLeaf(): i32 { return 0 }
-
-// Every other node, a call, a char or a string among them, is no constant tree.
-export function cexShapeNotTree(): i32 { return 0 }
-
-// A float constant past the largest double stays the IEEE computation written, since VL has
-// no spelling for the infinity it rounds to.
-export function cexPastF64(v: Cex): boolean {
-  if !v.cxFloat { return false }
-  // A double's largest finite value is below 2^1024; only a value near it needs the encoder.
-  const b = cexScaleBits(v)
-  if b < 1020 { return false }
-  if b > 1026 { return true }
-  return f64LitOverflows(cexLexeme(v))
-}
 
 // A literal, the one other node a constant tree holds, names nothing.
 export function cexNamesNone(): i32 { return 0 }
@@ -362,13 +174,6 @@ export function cexLitPeel(ix: i32): i32 {
 
 // Every other node is no integer or float literal.
 function cexNotLit(): i32 { return -1 }
-
-// Whether the decimal lexeme `t` is 2^63, which a negation makes the least i64.
-export function cexIsMinI64(t: string): boolean {
-  if numLexRadixBits(t) >= 0 { return false }
-  const v = cexOfLexeme(t)
-  return cexOk(v) && cexFitsSigned(cexNeg(v), 64)
-}
 
 // The float member of `dstTy` an integer constant `v` no integer member holds lands on (T3.1).
 export function cexFloatMemberAt(v: Cex, dstTy: i32): i32 {
@@ -422,19 +227,6 @@ export function intLitMisfitAtFloat(ix: i32, ft: i32): string {
   return cexMisfitMsg(v, tyToStr(ft), true, "")
 }
 
-// `intLitMisfitAtFloat` at the member of `dstTy`, a number or a union, the literal at `ix` lands
-// on: beside no `i32` or `i64` member, one no literal member holds lands on the float (T2.2).
-export function intLitMisfitAtMember(ix: i32, dstTy: i32): string {
-  const lex = intLitLexemeOf(ix)
-  if lex == "" || numLexIsFloat(lex) { return "" }
-  const sign = if intLitIsNegated(ix) { "-" } else { "" }
-  const m = numDstPrim(dstTy, intLitTextBaseTy(sign + lex))
-  return intLitMisfitAtFloat(
-    ix,
-    if m >= 0 { m } else { radixFloatMember(dstTy) },
-  )
-}
-
 // Why `v` does not fit the type named `tyName`: past its range, a fraction at an integer, or an
 // integer a float cannot hold exactly.
 export function cexMisfitMsg(
@@ -475,35 +267,6 @@ export function cexMisfitMsg(
   return "constant " + shown + " overflows " + tyName
 }
 
-// Queue the integer operands of `at` for `cexWideConstNote`. True when `at` is a leaf that could
-// make the value `i64` by itself: not a literal, not an operator.
-export function cexWidePushOperands(at: i32, todo: i32[]): boolean {
-  const e = nodeAt(at)
-  if e is BinExpr {
-    if (
-      binIntOnlyOp(e.binOp)
-      || e.binOp == "+"
-      || e.binOp == "-"
-      || e.binOp == "*"
-      || e.binOp == "/"
-      || e.binOp == "%"
-    ) {
-      todo.push(e.binLeft)
-      todo.push(e.binRight)
-    }
-    return false
-  }
-  if e is Unary {
-    if e.unOp == "-" || e.unOp == "~" { todo.push(e.unArg) }
-    return false
-  }
-  if e is NumLit { return false }
-  return cexWideLeaf()
-}
-
-// Every other node is a leaf whose `i64` the note does not look inside.
-function cexWideLeaf(): boolean { return true }
-
 // `v` as a refusal quotes it; a float a fold made names the expression it came from (`from`),
 // since its IEEE rounding is what surprises (an integer constant is exact).
 export function cexShownFrom(v: Cex, from: string): string {
@@ -536,213 +299,8 @@ function cexSignedDec(v: Cex): string {
   return cexDecText(v)
 }
 
-// The literal ends the chain `cexRetype` walks, typed above.
-export function cexRetypeLeaf(): i32 { return 0 }
-
-// The types that hold the bare numeric literal `ix` (`LBI_FIT_*`), with `LBI_FIT_SAME` when it
-// means one value at every one of them: a float, or an integer that is neither past `i32` nor a
-// radix pattern reaching bit 31, which reads `-1` at `i32` and 4294967295 at `i64`.
-export function lbiLitFits(ix: i32): i32 {
-  const lex = intLitLexemeOf(ix)
-  if lex == "" { return LBI_FIT_F32 | LBI_FIT_F64 | LBI_FIT_SAME }
-  let m = LBI_FIT_I64
-  if isExactF64IntLitExpr(ix) || numLexFitsI32(lex) { m = m | LBI_FIT_F64 }
-  if isExactF32IntLitExpr(ix) { m = m | LBI_FIT_F32 }
-  if lbiLitDefault(ix) == TY_I32 {
-    m = m | LBI_FIT_I32
-    if numLexRadixBits(lex) < 32 { m = m | LBI_FIT_SAME }
-  }
-  return m
-}
-
-// Is type `t` in the fit set `m`?
-function lbiFitHas(m: i32, t: i32): boolean {
-  if t == TY_I32 { return (m & LBI_FIT_I32) != 0 }
-  if t == TY_I64 { return (m & LBI_FIT_I64) != 0 }
-  if t == TY_F32 { return (m & LBI_FIT_F32) != 0 }
-  return t == TY_F64 && (m & LBI_FIT_F64) != 0
-}
-
-// Does `a` widen implicitly to `b`? The lattice VL admits: `i32` to `i64` and `f64`, `f32` to
-// `f64`.
-function lbiLe(a: i32, b: i32): boolean {
-  if a == b { return true }
-  if a == TY_I32 { return b == TY_I64 || b == TY_F64 }
-  return a == TY_F32 && b == TY_F64
-}
-
-// The least type both widen to, or -1.
-function lbiJoin(a: i32, b: i32): i32 {
-  if a < 0 || b < 0 { return -1 }
-  if lbiLe(a, b) { return b }
-  if lbiLe(b, a) { return a }
-  if (a == TY_I32 && b == TY_F32) || (a == TY_F32 && b == TY_I32) {
-    return TY_F64
-  }
-  return -1
-}
-
-// The greatest type that widens to both, or -1.
-function lbiMeet(a: i32, b: i32): i32 {
-  if a < 0 || b < 0 { return -1 }
-  if lbiLe(a, b) { return a }
-  if lbiLe(b, a) { return b }
-  if (a == TY_I64 && b == TY_F64) || (a == TY_F64 && b == TY_I64) {
-    return TY_I32
-  }
-  return -1
-}
-
-// Does the initializer of `decl`, defaulting to `def`, keep its value at type `t`?
-export function lbiFits(decl: i32, def: i32, t: i32): boolean {
-  const n = nodeAt(decl)
-  if n is LetDecl {
-    // A float-kind binding widens only to a float that holds its value (T2.5).
-    if def == TY_F32 { return t == TY_F32 || t == TY_F64 }
-    if def == TY_F64 {
-      return t == TY_F64 || (t == TY_F32 && intLitLexemeOf(n.letInit) == "")
-    }
-    if t == TY_I64 { return true }
-    if t == TY_I32 { return def == TY_I32 }
-  }
-  return false
-}
-
-// Does type `t` satisfy a row of kind `k` supplying `u`?
-export function lbiRowTakes(k: i32, u: i32, t: i32): boolean {
-  if k == LBI_UP { return lbiLe(t, u) }
-  if k == LBI_FLOAT { return t != TY_I64 }
-  if k == LBI_INT { return t == TY_I32 || t == TY_I64 }
-  if k == LBI_NOT_F32 { return t != TY_F32 }
-  if k == LBI_TREE { return lbiLe(t, u) }
-  if k == LBI_LIT { return lbiFitHas(u, t) }
-  if k == LBI_LO { return lbiLe(u, t) }
-  return lbiLe(t, u) || lbiLe(u, t)
-}
-
-function lbiTakesAll(
-  decl: i32,
-  def: i32,
-  ks: i32[],
-  us: i32[],
-  t: i32,
-): boolean {
-  if !lbiFits(decl, def, t) { return false }
-  let i = 0
-  while i < us.length {
-    if !lbiRowTakes(ks[i], us[i], t) { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// The type rows `ks`/`us` give `decl`, or -1 when no type satisfies them all: the join of every
-// typed use (`f64` when only float literals are), else the meet of the destinations, else the
-// narrowest type that satisfies them all and the join widens to, else the narrowest that does.
-// With `least`, the default never widens the answer: the narrowest type the rows need wins.
-export function lbiChoose(
-  decl: i32,
-  def: i32,
-  ks: i32[],
-  us: i32[],
-  least: boolean,
-): i32 {
-  let j = -1
-  let typed = false
-  let m = -1
-  let i = 0
-  while i < us.length {
-    if ks[i] < LBI_FLOAT {
-      if typed { j = lbiJoin(j, us[i]) } else { j = us[i] }
-      typed = true
-    }
-    if ks[i] == LBI_UP {
-      if m < 0 { m = us[i] } else { m = lbiMeet(m, us[i]) }
-    }
-    i = i + 1
-  }
-  if !typed && !least { j = def }
-  // A store joins with the literal's own type, except that a float literal adopts the float
-  // stored into it, as any literal beside a typed value does (spec T3.6).
-  let stored = false
-  for k in ks {
-    if k == LBI_LO && !least { stored = true }
-  }
-  const adopts = def == TY_F64 && (j == TY_F32 || j == TY_F64)
-  if stored && j >= 0 && !adopts { j = lbiJoin(j, def) }
-  if j >= 0 && lbiTakesAll(decl, def, ks, us, j) { return j }
-  if m >= 0 && lbiTakesAll(decl, def, ks, us, m) { return m }
-  const order = [TY_I32, TY_F32, TY_I64, TY_F64]
-  let any = -1
-  for t in order {
-    if lbiTakesAll(decl, def, ks, us, t) {
-      if j >= 0 && lbiLe(j, t) { return t }
-      if any < 0 { any = t }
-    }
-  }
-  return any
-}
-
-// Is row kind `k` a store of one candidate into another?
-export function lbiEdgeKind(k: i32): boolean {
-  return k == LBI_EDGE || k == LBI_EDGE_FWD
-}
-
 // Is `t` an integer type?
 export function lbiIntTy(t: i32): boolean { return t == TY_I32 || t == TY_I64 }
-
-// What a use of kind `k` supplying `u` needs, as a refusal names it.
-export function lbiNeeds(k: i32, u: i32): string {
-  if k == LBI_FLOAT { return "a float type" }
-  if k == LBI_INT { return "an integer type" }
-  if k == LBI_NOT_F32 {
-    return "a type `==` compares with an integer literal, which `f32` is not"
-  }
-  if k == LBI_LIT { return "a type that holds the literal stored there" }
-  return "`" + tyToStr(u) + "`"
-}
-
-// Does a read carrying the widening mark `w` have the same value at `i32` as at type `t`?
-export function lbiReadNeutral(w: i32, t: i32): boolean {
-  if w == LBI_WIDE_ANY { return true }
-  if w == LBI_WIDE_I64 { return t == TY_I64 }
-  return w >= 0 && lbiLe(t, w)
-}
-
-// The name `ix` spells, through parentheses, or "".
-export function numLitNameAt(ix: i32): string {
-  const p = parenPeelIx(ix)
-  if p < 0 || p >= P.nodes.length { return "" }
-  const n = nodeAt(p)
-  if n is Ident { return n.identName }
-  return ""
-}
-
-// The written value of assignment `n`: its right side, or a compound assignment's operand.
-export function numLitAssignedValue(n: BinExpr): i32 {
-  const inner = nodeAt(n.binRight)
-  if n.binCompound != "" && inner is BinExpr { return inner.binRight }
-  return n.binRight
-}
-
-// Does call `c` pass a value to list method `prop` that is not a numeric literal? A reader or
-// remover by `methodWriteKind`, or a callback-taking walk, stores nothing, so it never counts.
-export function numLitCallStoresNonLit(
-  c: Call,
-  prop: string,
-  from: i32,
-): boolean {
-  if methodWriteKind(prop) != MW_OTHER && !methodStores(prop) { return false }
-  if prop == "map" || prop == "filter" || prop == "slice" || prop == "length" {
-    return false
-  }
-  let i = from
-  while i < c.callArgs.length {
-    if cexLitPeel(c.callArgs[i]) < 0 { return true }
-    i = i + 1
-  }
-  return false
-}
 
 // The binding a mismatch's value reads, directly or through one index, or -1.
 export function numLitReadIdent(at: i32): i32 {
@@ -866,12 +424,17 @@ export function numLitFitsStore(
   return base == "f64" && got == "f32"
 }
 
-// The primitive type a scalar suggestion names: `f32`, `i64` or `f64`.
+// The widths a literal can take beside `i32`.
+type LitWidth = "f32" | "i64" | "f64"
+
+// The primitive type a scalar suggestion names, -1 for a word that names none.
 export function numLitPrimTy(c: string): i32 {
-  if c == "f32" { return TY_F32 }
-  if c == "i64" { return TY_I64 }
-  if c == "f64" { return TY_F64 }
-  return -1
+  if !(c is LitWidth) { return -1 }
+  return match c {
+    "f32" => TY_F32
+    "i64" => TY_I64
+    "f64" => TY_F64
+  }
 }
 
 // Does every integer literal in initializer `ix` (a literal, or a list of them) keep its value as
@@ -917,46 +480,10 @@ function nodeStartOf(ix: i32): i32 {
   return tokStart(tk)
 }
 
-// The call whose callee is the read `r` (a name, or a member call by it), through parentheses;
-// -1 when `r` is not a callee.
-export function numLitFnCallOf(r: i32, par: Map<i32, i32>): i32 {
-  let c = r
-  let p = par[c] ?? -1
-  while p >= 0 && nodeAt(p) is Paren {
-    c = p
-    p = par[p] ?? -1
-  }
-  if p < 0 { return -1 }
-  const call = nodeAt(p)
-  if call is Call {
-    if call.callFn == c { return p }
-  }
-  return -1
-}
-
 // `export ` when the top-level declaration `decl` carries the keyword, else "".
 function exportKwOf(decl: i32): string {
   if declHasExportKw(decl) { return "export " }
   return ""
-}
-
-// Is primitive type `t` an integer one?
-export function numLitIsInt(t: i32): boolean {
-  return t == TY_I32 || t == TY_I64 || t == TY_U8
-}
-
-// Is `c` the last statement of block `p`, the body of a function?
-export function numLitIsFnTail(c: i32, p: i32, par: Map<i32, i32>): boolean {
-  const b = nodeAt(p)
-  if b is Block {
-    const n = b.blkStmts.length
-    if n == 0 || b.blkStmts[n - 1] != c { return false }
-    const f = par[p] ?? -1
-    if f < 0 || f >= P.nodes.length { return false }
-    const fd = nodeAt(f)
-    if fd is FuncDecl { return fd.fnBody == p }
-  }
-  return false
 }
 
 // Is `ix` a float literal (`cexLitPeel`), spelled with a `.` or an exponent, that f32 holds? It
@@ -1203,19 +730,6 @@ function litMemberWidth(ix: i32): i32 {
   return if litBaseTy(t) == TY_I64 { 64 } else { -1 }
 }
 
-// Whether one of the tail values `leaves` is a bare radix literal.
-export function radixLeafAmong(leaves: i32[]): boolean {
-  let i = 0
-  while i < leaves.length {
-    const n = nodeAt(parenPeelIx(leaves[i]))
-    if n is NumLit {
-      if numLexRadixBits(n.numText) >= 0 { return true }
-    }
-    i = i + 1
-  }
-  return false
-}
-
 // How the node at `ix` stands as an operator tree over integer literals alone: -1 when it is not
 // one, 0 for a bare (or negated) literal, 1 for a tree of arithmetic operators, 2 for one with a
 // bitwise or shift operator, which has no float form. A tree deeper than `depth` answers -1 and
@@ -1426,27 +940,6 @@ function numBasePrim(nm: string): i32 {
   return numLitPrimTy(nm)
 }
 
-// Whether `ix` is a zero integer literal (`0`, `00`, `0x0`, `-0`), bare or converted with `as`.
-export function fillIsLitZero(ix: i32): boolean {
-  const x = parenPeelIx(ix)
-  if x < 0 || x >= P.nodes.length { return false }
-  const n = nodeAt(x)
-  if n is AsExpr { return fillIsLitZero(n.asObj) }
-  if n is Unary {
-    if n.unOp == "-" || n.unOp == "+" { return fillIsLitZero(n.unArg) }
-    return false
-  }
-  return numLitIsZero(x)
-}
-
-// Whether node `x` is an integer number literal whose value is zero, in any base.
-function numLitIsZero(x: i32): boolean {
-  const n = nodeAt(x)
-  if !(n is NumLit) { return false }
-  const v = cexOfLexeme(n.numText)
-  return cexOk(v) && !v.cxFloat && cexDecText(v) == "0"
-}
-
 // The bitwise ops and the shifts, in one list read by both `checkBinary`'s reject and
 // `binOpDefinedFor`'s pin mirror — the two homes must agree about the operator set, so this
 // predicate is their single source. `%` is excluded: float remainder has a lowering
@@ -1511,36 +1004,6 @@ export function intLitIsNegated(ix: i32): boolean {
 // The literal itself, the one other node `intLitLexemeOf` admits, carries no sign.
 function intLitSignless(): boolean { return false }
 
-export function shiftCountMsg(
-  op: string,
-  lex: string,
-  neg: boolean,
-  w: i32,
-): string {
-  let c = lex
-  if neg { c = "-" + lex }
-  const ws = i32ToStr(w)
-  const msg = "shift count "
-    + c
-    + " is out of range for an i"
-    + ws
-    + " operand (0 to "
-    + i32ToStr(w - 1)
-    + ") — `"
-    + op
-    + "` would take it modulo "
-    + ws
-  if w != 32 || neg || !numLexFitsI32(lex) || !cexCountBelow(lex, 64) {
-    return msg
-  }
-  return msg
-    + "; widen the operand (`(x as i64) "
-    + op
-    + " "
-    + c
-    + "`) or give it an i64 destination"
-}
-
 // The base scalar (`"i32"`/`"i64"`/`"f64"`) an array's numeric literal-union element reps as,
 // or "" when `ty` is not an array over one — the numeric twin of `tyIsLitUnionArray`, a value
 // rather than a predicate because the three bases pick three different list wrappers (unlike
@@ -1550,31 +1013,6 @@ export function numLitUnionArrayBaseName(ty: i32): string {
   const t = tyAt(ty)
   if t is TyArray { return numLitUnionBaseName(tyElemOf(t)) }
   return ""
-}
-
-// The `NumLit` an integer-literal pattern delivers — the pattern node itself, or the operand
-// of the `Unary "-"` the negative spelling mints — or -1 for any other pattern. `patIx` back
-// means positive, anything else negative, which is the `neg` flag every reader below takes.
-export function matchPatIntNumOf(patIx: i32) {
-  if patIx < 0 { return -1 }
-  const pn = nodeAt(patIx)
-  if pn is NumLit { return patIx }
-  return matchNegPatNum(patIx)
-}
-
-// The `NumLit` a negative integer pattern negates, or -1 when the `Unary` is not that shape.
-// `parseMatchPattern` mints a `Unary` in pattern position only as `-` over a number, so the
-// miss is a defensive floor rather than a reachable spelling — and the operand read is
-// bound-tested (an unbounded `P.nodes[...]` would trap the compiler instead of diagnosing).
-export function matchNegPatNum(patIx: i32) {
-  const pn = nodeAt(patIx)
-  if pn is Unary {
-    if pn.unOp == "-" && pn.unArg >= 0 && pn.unArg < P.nodes.length {
-      const inner = nodeAt(pn.unArg)
-      if inner is NumLit { return pn.unArg }
-    }
-  }
-  return -1
 }
 
 export function numCastCanFail(src: string, tgt: string): boolean {
@@ -1590,69 +1028,3 @@ export function numCastCanFail(src: string, tgt: string): boolean {
 // The answer for a cast target that is no narrowing numeric domain (`ref`, `str`, `boolean`,
 // a record name): a numeric cast to it is not a bounds question, so it can never fail here.
 function castTargetNeverNarrows(_tgt: string): boolean { return false }
-
-// A shift's count when it is an integer literal in `1 .. 63`, else -1. An `i32` operand shifts
-// by the count modulo 32, which leaves it below `2^(64-k)` too.
-export function castShiftCount(ix: i32): i32 {
-  const lex = intLitLexemeOf(ix)
-  if lex == "" || intLitIsNegated(ix) || !numLexFitsI32(lex) { return -1 }
-  if !cexCountBelow(lex, 64) { return -1 }
-  return parseI32(lex)
-}
-
-// Why the domain `dom` cannot hold the constant `v`, or "" when it holds it exactly. A float
-// domain rounds, so only a value past its finite range misfits there.
-export function castConstMisfit(
-  v: Cex,
-  dom: string,
-  p: i32,
-  from: string,
-): string {
-  const shown = castConstShown(v, p, from)
-  if dom == "f32" || dom == "f64" {
-    if dom == "f64" && !cexPastF64(v) { return "" }
-    let lex = cexDecText(v) + ".0"
-    if v.cxFloat { lex = cexLexeme(v) }
-    if dom == "f32" && !f32LitOverflows(lex) { return "" }
-    return "constant "
-      + shown
-      + " does not fit `"
-      + dom
-      + "`: it is past the largest finite "
-      + dom
-  }
-  if v.cxFloat && !cexIsWhole(v) {
-    return "constant "
-      + shown
-      + " is not a whole number, so `"
-      + dom
-      + "` cannot hold it"
-  }
-  let fits = false
-  let range = ""
-  if dom == "u8" {
-    fits = (!v.cxNeg || cexDecText(v) == "0") && cexFitsSigned(v, 9)
-    range = "0..=255"
-  } else if dom == "i32" {
-    fits = cexFitsSigned(v, 32)
-    range = "-2147483648..=2147483647"
-  } else {
-    fits = cexFitsSigned(v, 64)
-    range = "-9223372036854775808..=9223372036854775807"
-  }
-  if fits { return "" }
-  return "constant " + shown + " does not fit `" + dom + "` (" + range + ")"
-}
-
-// The constant `v` at `p` as the refusal quotes it: a literal the author wrote by its own spelling,
-// a tree, or the literal a fold made of one (`from`), by its value.
-function castConstShown(v: Cex, p: i32, from: string): string {
-  if from != "" { return cexShownFrom(v, from) }
-  const e = nodeAt(p)
-  if e is NumLit { return e.numText }
-  if e is Unary {
-    const a = nodeAt(parenPeelIx(e.unArg))
-    if e.unOp == "-" && a is NumLit { return "-" + a.numText }
-  }
-  return cexShown(v)
-}

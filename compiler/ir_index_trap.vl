@@ -4,7 +4,6 @@
 // scan notes a program that can fail an index, and only its module has the helper and the globals.
 
 import {
-  EXPORT_GLOBAL,
   GLOBAL_MUT,
   arrayGetRaw,
   emitFail,
@@ -31,7 +30,6 @@ import {
   stashStrRecvIdx,
   strHdrSlot,
   wBytes,
-  wName,
   wTarget,
   wU8,
   wULEB,
@@ -52,10 +50,6 @@ import {
   synthGlobalIdx,
   tailHelpPush,
 } from "./gen_state"
-import { Call, Index, Member, Node, nodeAt } from "./ast"
-import { repNodeAt } from "./rep_table"
-import { RMap } from "./rep_node"
-import { repAt } from "./ir_rep"
 
 // The synthetic-global kind of the pair.
 export const SYNTH_IDX_FAIL = 8
@@ -73,25 +67,6 @@ export function idxFailReset() {
   idxFailAt = -1
 }
 
-// Whether node `n` calls a `.map`, whose callback may shorten the list it reads, or a
-// string's checked read by name.
-function isIndexingCall(n: Node): boolean {
-  if !(n is Call) || n.callFn < 0 { return false }
-  const f = nodeAt(n.callFn)
-  return f is Member
-    && (f.memProp == "map" || f.memProp == "cpAt" || f.memProp == "charCodeAt")
-}
-
-// Whether node `n` indexes a list or a string: a map's own read is not one.
-function isCheckedIndex(n: Node): boolean {
-  return n is Index && !(repNodeAt(repAt(n.idxArr, -1)) is RMap)
-}
-
-// Notes node `n` when it can fail an index. `emitListIdxTrapOf` refuses a check no note covers.
-export function idxFailNote(n: Node) {
-  idxFailNeeded = idxFailNeeded || isCheckedIndex(n) || isIndexingCall(n)
-}
-
 // The helper's function index, or -1 when the module has none. Where helpers are given on asking,
 // the first ask gives it and its globals.
 export function idxFailFn(): i32 {
@@ -103,27 +78,10 @@ export function idxFailFn(): i32 {
   return idxFailHelper
 }
 
-// How many helper functions the module has here: one, or none.
-export function idxFailCount(): i32 { return if idxFailNeeded { 1 } else { 0 } }
-
-// Gives the helper function index `next`; answers the next free one.
-export function idxFailAssign(next: i32): i32 {
-  if idxFailNeeded { idxFailHelper = next }
-  return next + idxFailCount()
-}
-
 // The helper's parameter and result types, for `helpFuncType`: a plain build's answers 0.
 export const IDX_FAIL_PARAMS = "ii"
 export function idxFailResult(): string {
   return if gOptimized == 0 { "i" } else { "" }
-}
-
-// The name-section entry, when reserved.
-export function idxFailName() {
-  if !idxFailNeeded { return 0 }
-  wULEB(idxFailHelper)
-  wName("__index_fail__")
-  return 0
 }
 
 // The helper's code entry.
@@ -166,21 +124,6 @@ export function idxFailGlobalDecl(i: i32): boolean {
   fbEnd()
   return true
 }
-
-// The pair's export-section entries, `2 * idxFailCount()` of them.
-export function idxFailExports() {
-  if !idxFailNeeded { return 0 }
-  wName("__vl_trap_index__")
-  wU8(EXPORT_GLOBAL)
-  wULEB(idxFailAt)
-  wName("__vl_trap_length__")
-  wU8(EXPORT_GLOBAL)
-  wULEB(idxFailAt + 1)
-  return 0
-}
-
-// Whether the file exports the pair.
-export function idxFailUsed(): boolean { return idxFailNeeded }
 
 // Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
 // index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and

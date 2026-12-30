@@ -16,9 +16,7 @@
 # tests/vl-scripts/ci_needs.test.vl holds them out of compiler/entry.vl's imports.
 #
 #   l2, engine, cost, corpus   ci-cost part 2, engine parity, ci-cost part 1, checks-suites
-#   today   every check of today's compiler alone: all but a change to `$new`, docs and the new core's own tests.
-#           The saved IR units (compiler/ir_unit_store.vl), which only the tooling compiler has, use core/digest.vl.
-#   core    the checks of the new core
+#   core    the programs' other builds and the tests that link the compiler
 #   host, floor   ci-embed-seed's two builds; neither reads the compiler
 set -euo pipefail
 job=${1:?usage: scripts/ci-needs.sh <job> < changed-paths}
@@ -32,8 +30,7 @@ case "$job" in
   engine) paths=$old; own='^(tests/cases/|scripts/engine-parity|tests/vl/engine\.test\.vl$|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;
   cost) paths=$old; own='^(scripts/plumb-shape|tests/vl-scaling/)' ;;
   corpus) paths=$old; own='^(tests/cases/|tests/vl-oracle/)' ;;
-  today) paths=$(printf '%s\n' "$paths" | grep -Fx compiler/core/digest.vl || true; printf '%s\n' "$old" | grep -Ev '^(docs/|[^/]*\.md$|tests/vl/core/|scripts/both-cores/)' || true); own='.' ;;
-  core) own='^(tests/(cases|node|vl)/|bench/|docs/(spec|guide)/|lsp/src/|scripts/(both-cores|new-core-fixpoint|build-new-core|gate)|runtime/)' ;;
+  core) own='^(tests/(cases|node|vl)/|bench/|docs/(spec|guide)/|lsp/src/|scripts/(other-builds|build-repeats|gate)|runtime/)' ;;
   host) shared='^(scripts/vl-host/|scripts/fetch-seed\.sh$|\.github/workflows/ci\.yml$)'; own=$shared ;;
   floor) shared='^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$'; own=$shared ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;

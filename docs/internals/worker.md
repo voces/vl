@@ -81,6 +81,6 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
    When touching checker or codegen soundness, also run `node scripts/oracle/oracle.ts cases`.
 4. **Submit**:
    - The PR body is at most 25 lines: summary, `Spec:`, `Architecture:`, net `+A/-D` lines and files, required verdicts, and one proof line. A split or move says so and is not called a deletion.
-   - `READY` means that the fast tier is green on the head and, for a change to `compiler/` or `std/`, that `scripts/both-cores.vl -- --check --opt`, the linked tests (`tests/vl/core`) and `scripts/new-core-fixpoint.vl -- --entry` passed locally. Send `READY #<pr> <sha>` to the integrator, who runs CI's full tier once for a batch of PRs.
+   - `READY` means that the fast tier is green on the head and, for a change to `compiler/` or `std/`, that the corpus oracle (`tests/vl-oracle`), `scripts/other-builds.vl`, the linked tests (`tests/vl/core`) and `scripts/refresh-compiler.sh --prove-fixpoint` passed locally. Send `READY #<pr> <sha>` to the integrator, who runs CI's full tier once for a batch of PRs.
    - Only a PR that lands alone takes the `full` label: once, on the head to submit, after its reviews pass. It starts the full tier, about an hour of machine time. A push runs the fast tier only, so a later head needs `full` taken off and put on again. Then `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`.
    - Push nothing to the branch after `READY` unless the integrator asks.

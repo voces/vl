@@ -1,0 +1,195 @@
+# Open work on the core
+
+What the compiler's core ([architecture](../architecture/core/README.md)) still refuses, gets wrong or makes slower than
+it could. Each entry names a program that shows it. A case is under `tests/cases/`.
+
+## First to repair
+
+| What | Example | What to write |
+|---|---|---|
+| a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is 0, not 0.5 | `ms: 1.0`, or a list with a type |
+| a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
+| a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
+| a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
+| a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
+| a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
+
+The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
+
+- Two lists of one storage are equal where their places read them as lists of two number types in a union, such as
+  `{ readonly l: readonly i32[] | string }` and the same with `i64` over two `{ l: i32[] }`.
+  [E3.1a](../spec/expressions.md#e3-1a) makes them unequal. So with two maps of one storage.
+- The compiler stops with a fault of its own at a set or map whose key holds a `v128` that the key's type doesn't name.
+
+What an assignment showed of a module's `let` stays refused in a function below it
+([N5.3](../spec/narrowing.md#n5-3)): `let s: string | null = null`, `s = "ab"`, `function n() { return s.length }`. That
+is the rule, and the message names the test to write.
+
+## Valid programs that are not built
+
+- `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
+- Storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
+  as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
+  that has to tell a list from a `readonly` one (`known/D20830`,
+  `lists/record-list-into-a-union-holding-its-own-type-beside-a-view.vl`,
+  `unions/number-list-boxed-as-the-wider-list-beside-a-literal-list.vl`), a write into several types of list
+  (`unions/nested-one-list-member-union-positions.vl`), a set or map read at another element type
+  (`sets/union-elements-take-the-list-s-members.vl`, `sets/readonly-view-member-beside-one-that-cannot-view.vl`,
+  `narrowing/set-map-test-unwritten-then-arm-reads-it-empty.vl`), and `==` of parts stored apart
+  (`lists/error-list-eq-elements-stored-apart.vl`).
+- A function's type as a value of the program: a choice by a type that nothing has given yet
+  (`generics/shape-fn-value-callback.vl`, `generics/shape-passers-bound.vl`), a test between two function types
+  (`unions/lists-of-records-that-hold-lists-of-function-records.vl`), and a function written through its type (`known/D17013`).
+- One of several functions in a variable (`closures/hole-fn-generic-pushed-list-spread.vl`,
+  `generics/generic-fn-value-fits-other-typaram-binding.vl`, `generics/type-parameter-slot-reached-*`).
+- Single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
+  `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
+  (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
+  in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
+  `m.get(k) ?? []`.
+- A result written wider than its value, from a call that leaves a type parameter open, has its written type:
+  `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test.
+- A second function put in a list of a record that a function made, after a call that gives one of two such records:
+  `const v = mk()`, `v.p.push(() => 7)`, then `both(v, null).p.push(() => 8)` for `u ?? v`.
+
+## Valid programs that are refused
+
+With "expected …, got …":
+
+- A literal in a call inside the call that takes it: `generics/destination-binds-literal-type-param.vl`. So is one whose place
+  is that of the result of a function it is passed on to: `function two(x): f64[] { return id(x) }` with `two([3])`.
+- A new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
+  and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
+  `gb<T>(v: { p: T[], n: f32 })`. So is one of a parameter without a type, put in a list literal for one call and passed as
+  it is to another.
+- A write of the first value to a field `T | null` of a new record, where no other use says `T`: `const c = mk()`, `c.v = "a"`
+  for `function mk<T>(): { v: T | null } { return { v: null } }`.
+- A `let` that begins as null reads as null until something is written (N4.1):
+  `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
+  `types/null-hole-fill-after-join-runs.vl`.
+- A list that a test narrowed, after a write that fits and in a copy of one of its rows
+  (`soundness/list-element-narrowing-row-copy-runs.vl`, `soundness/list-element-narrowing-survives-harmless-writes.vl`).
+- A copy of a list of functions counts what the other is given:
+  `closures/generic-list-slice-copy-own-instances.vl`, `closures/generic-list-sliced-called-at-two-types.vl`.
+- A type parameter: one that is `never` in a function's result (`generics/optional-call-never-result-per-instance.vl`),
+  one that only the result names, inside a record (`generics/return-only-type-param-bound-by-destination-runs.vl`), a test
+  that no value passes (`generics/type-parameter-list-copy-into-concrete-param.vl`), and a union of maps as the argument (T9.9,
+  `maps/map-twin-union-is-its-one-map.vl`).
+- A new record that a place would make wider: one in a list whose length another function reads
+  (`globals/start-instance-list-init-positions.vl`), one that a `let` gets later and the function returns
+  (`unions/rowless-literal-at-variant-arm-in-each-position.vl`), one that a call gave and a lambda returns
+  (`globals/heap-nullable-cell-q58-return.vl`), and a parameter that reaches the place inside a list or a record
+  (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`).
+- A lambda without a written result that gives `string | null` beside a `string`
+  (`generics/callback-return-only-type-var-keeps-order.vl`).
+- A list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]`.
+- A number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
+  base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` divides whole numbers.
+- Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
+  (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
+
+With another message:
+
+- A list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`.
+- A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
+- A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
+  function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
+- A write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`.
+- A number: a constant calculation that passes 64 bits on the way (`((3000000000 * (-1)) >>> 47) << 61`), an `f32` that meets
+  `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`, T2.3b), a choice with a number past
+  `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`) or cast where it is written
+  (`numerics/radix-wide-join-narrowing-cast.vl`), `as i32` of a choice with a fraction in a branch, and a calculation with
+  more than 256 combinations of whole numbers that may leave the type of its place.
+- A `flat` type tested for in a union with a plain record that it fits (`types/flat-brand-is-test-plain-nullable.vl`, T4.8).
+- Single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
+  that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a
+  parameter named twice in a function of a dependency that nothing reaches
+  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
+  (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a).
+- 181 cases print once the types that the core asks for are written in them. Until then their output is not checked.
+
+## Faults
+
+- `__load_f64__(p, D + 8)` with a constant `D` is refused. A constant that is the sum works (`memarg_offset`).
+- Maps of functions put into a map without a written type, `const ms = Map(); ms["a"] = m1; ms["b"] = m0`: "not built yet: a
+  function written through its type where others know the functions by name". With the type of `ms` written it works.
+- Chains of 10,000 `else if`s or arms of a `match` overflow V8's stack, so the editor and the playground refuse them
+  with an error that names the chain (`syntax.vl:longestChain`, `tests/node/deep_else_chain.ts`). Chains of 750 links
+  work there in a compiler built with `-O`, 500 for an `if` that gives a value. The `vl` command takes 100,000, but not on
+  its small stack (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`).
+- A function nested 10,000 levels deep runs out of the compiler's memory, and 4,000 levels take over a minute. 2,000 work
+  (`tests/vl-opt/deep_nesting.test.vl`).
+- Of 600 random programs of the oracle (`scripts/oracle/typed-check.sh`), nine are refused, two of them rightly. The others are
+  "a call of a value" for a function out of a list that met a list of texts in a choice, a write into a list that is either
+  written out or given by a generic function (`v[0] = f` for `const v = if c { [g] } else { one(h) }`), and the next three.
+- A function beside a written type that it doesn't go to: `pick(false, (n: i32) => n + 1, g)` for a `g: (n: i32 | null) => i32`
+  and `pick<T>(c: boolean, a: T, b: T)`. Write the parameter as `n: i32 | null`, or `pick<(n: i32) => i32>(…)`.
+- A list out of a generic function, handed to a generic function with one more function: `const gs = add(fs, h)` for
+  `add<T>(xs: T[], x: T): T[]` and a `fs` that another `add` gave. It works where `fs` has its type written.
+- A `.push` right on a choice of a written list and one of functions known by name out of a field or a map, as in
+  `(m.get("a") ?? s).push(f)`: "no method `.push`". Name it first, with its type.
+- Functions composed by a `reduce` whose first one has no written type: `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`.
+- A function put into a list or map that begins empty, that it uses, and that a function declares: `const q = []`, then
+  `q.push(() => { print(q.length) })`. Write its type, or a first element.
+- An exported function that keeps its own results in a list and gives a function which uses that list, with no result type
+  written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
+- A function that uses a function's `const b = []`, filled by a `push`, and goes into a record of the module (`a.f = () => b.length`)
+  or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`.
+- A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
+  and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
+- `v as? C` is null and `v as! C` stops the program, not refused, for a record type `C` that no value of `v` can be. `v is C` is
+  false in a function that has a type parameter or a parameter without a type, or in one inside it (N2.2a).
+- Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
+- `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of
+  `core/tree.vl:readFrom`. `entry.vl`, which holds the same function, builds.
+- A fault in the IR of a program names a type by its shape and not by its name.
+- `vl check --fix` takes away an annotation that a list needs, for a list that a generic call fills and one that a `readonly`
+  list of unions views (`FIX_CHANGES` in `scripts/other-builds.vl`).
+- An error has no code: `--json` gives none (D4.4), and no quick fix reads `ufcs-not-method`, `range-never-runs`,
+  `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`.
+- A hint on a redundant annotation is left out for a function's variable that one inside it shares and for a lambda without a
+  written result ([findings](../architecture/core/findings.md)).
+
+## Slow compiles
+
+- Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 16 rows at 1.25 times their reading): a
+  chain of `let`s that each take the last one's `i64`, a round for each; a call through a table of 800 functions; 6,000
+  statements inside each other (`core/paths.vl:countsAt` reads each write once for every branch around it); 2,400 distinct
+  unions, which cost 4.39 times what 120 do; record types that hold one twice; and eleven that are just over it.
+- A chain of 16 or more `const` floats that each name the last one twice, where the build fills the cache: the record of such
+  a value is written once for each path to it, so 16 take 1 s and 20 take 20 s. With `VL_NO_CACHE=compile` they take no time.
+- Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
+  types, double per level: 5.8 s at 14.
+- A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
+  whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
+- In the build of the compiler three walks take the most that isn't needed to check or write a function, in G of fuel of 537:
+  the kinds of the types that hold themselves (`self_held.vl:tied`, 33), the types that places get from calls through
+  function types (`mend.vl:mend`, 29), and what a call ends of what is known (`through_writes.vl:throughWrites`, 19).
+
+## Slow programs
+
+`tests/vl-opt` holds counts of the built code. Where one is worse than it could be, its test says so and fails once the
+compiler does better. None of these changes what a program prints.
+
+- *Linear memory.* The constant part of an address stays an add and doesn't become the access's offset
+  (`memarg_const_fold`, `memarg_offset`). `--low-memory-unused` does that only below 1 KiB, whatever size it names. A load that
+  is widened and masked isn't one `i64.load32_u` (`opt_folds`), and two shifts around a mask don't become one
+  (`shift_mask_fold`).
+- *Jump tables.* A `match` that ends a function with a written result type, or that ends one as a statement, gets none:
+  1,000 dense arms are 1,000 compares (`deep_else_chain`).
+- *Allocations.* A `let` that a function inside assigns lives in a cell, also where that function is only called
+  (`closure_lift_shape`). A union that an `if` fills has a box in each arm (`release_melt:union-*`), and a list whose
+  pushes are counted keeps its backing array (`list-wrapper-push-reserved`). One to four records more are built that a call
+  only reads (`release_escape:record-result`, `release_multivalue:heap-held`, `subtyped`, `fresh-argument`).
+  `strings/json-render` and `unions/arm-read-wide` are the benchmarks that show it most.
+- *Loops.* A loop over a range with a written end, `0 to n`, keeps the check of the index
+  (`list_walk_hoist`, `release_bce:range-proven`).
+
+## Code that nothing needs
+
+`compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
+scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. `ir_lower.vl:rhs` leads
+to branches for right-hand sides that no producer makes, and `ir_verify_facts.vl` to facts that no plan gives. An `Rhs`
+or `IrNode` member that nothing constructs goes with its branch in `ir_lower.vl`, `ir_verify.vl` and the passes, and then the
+script finds the next part.

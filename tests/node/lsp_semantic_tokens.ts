@@ -12,7 +12,7 @@
 // (also included in `npm run test:node`).
 
 import { test } from "node:test";
-import { probing, byCore } from "./support/lsp.ts";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   SEMANTIC_TOKEN_LEGEND,
@@ -185,7 +185,7 @@ test("wasm-tokens: a deep-`is` program's generated walkers reach no query family
     }
     // And the user's own program is still fully classified — the guard must not
     // have swallowed the source it was written to protect.
-    const want = face === "imported" ? byCore("bump a m n", "m a n bump") : byCore("a m n", "m a n");
+    const want = face === "imported" ? "m a n bump" : "m a n";
     if (names.join(" ") !== want) {
       throw new Error(`${face}: want the bindings ${want}, got ${JSON.stringify(names)}`);
     }

@@ -7,7 +7,7 @@
 // and stripped before the scan, so the case reads the way the user's screen does.
 
 import { test } from "node:test";
-import { seedChecker, byCore } from "./support/lsp.ts";
+import { seedChecker } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   callSiteAt,
@@ -283,7 +283,7 @@ test("signature-help(wasm): a generic function shows its DECLARED form", { skip:
 
 test("signature-help(wasm): a function-typed VALUE has types but no parameter names", { skip: ignore }, async () => {
   const got = await helpAt(SRC, 11, 7);
-  if (got !== byCore("lam(i32, string) => i32 @i32", "lam(a: i32, b: string) => i32 @a: i32")) {
+  if (got !== "lam(a: i32, b: string) => i32 @a: i32") {
     throw new Error(`want the nameless render, got ${got}`);
   }
 });
@@ -420,7 +420,7 @@ test("signature-help(wasm): defaults reach the label — literal, module const, 
   }
   const three = await helpAt(src, 7, 5);
   const wantThree =
-    `at(t: string, c: ${byCore("{file: string, line: i32, col: i32}", "{col: i32, file: string, line: i32}")} = __callsite__) => string @t: string`;
+    `at(t: string, c: {col: i32, file: string, line: i32} = __callsite__) => string @t: string`;
   if (three !== wantThree) {
     throw new Error(`want the intrinsic rendered, got ${three}`);
   }
@@ -483,8 +483,8 @@ test("hover(wasm): a function-typed binding and its alias show the written param
     await checker.hoverTypeAt(src, key, read, 0, 6),
     await checker.hoverTypeAt(src, key, read, 1, 6),
   ].join(" | ");
-  const want = `(fn: i32, rcx: i64) => i32 | ${byCore("(i32, i64)", "(a: i32, b: i64)")} => i32 | ` +
-    `(fn: i32, rcx: i64) => i32 | ${byCore("((i32, i64) => i32)", "(i32, i64) => i32")}`;
+  const want = `(fn: i32, rcx: i64) => i32 | (a: i32, b: i64) => i32 | ` +
+    `(fn: i32, rcx: i64) => i32 | (i32, i64) => i32`;
   if (got !== want) throw new Error(`want ${want}\n got ${got}`);
 });
 

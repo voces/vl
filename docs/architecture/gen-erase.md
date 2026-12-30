@@ -15,8 +15,8 @@ whose output then changes is a clause-1 find.
 [`oracle`](oracle.md) page describes. An erasure then removes the annotation of a place whose type
 the checker infers from its uses, so the program exercises the inference instead of the annotation.
 Each class of place has a legality rule: the inference fact under which the erased place infers the
-intended type. It comes from [`hole-infer`](hole-infer/README.md),
-`list-elem-fact` or `place-solve`.
+intended type. The rules are [`core`](core/README.md)'s
+([functions](core/functions.md), [empty lists](core/empty-lists.md)).
 
 | class | place | erasable when | state |
 |---|---|---|---|

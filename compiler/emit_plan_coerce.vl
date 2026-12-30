@@ -14,7 +14,6 @@ import {
 import { primTyIxOfName } from "./check_decl_scan"
 import { nodeTyIxOf } from "./check_node_tys"
 import { listArmAt } from "./check_fit_rules"
-import { listShareOf } from "./check_emit_queries"
 import {
   T,
   TyFunc,
@@ -23,44 +22,20 @@ import {
   mkNullableTy,
   nhInnerOpen,
   tyAt,
-  tyIsRecord,
 } from "./check_types"
 import { structIndexOfTy } from "./emit_atom_kinds"
 import { unwrapParen } from "./emit_base"
 import { ifRefJoinOf } from "./emit_plan_if_join"
 import { boxDstTyAt, nodeTyAt } from "./emit_capture_frames"
 import {
-  callIsArrSlice,
-  callIsMapFilter,
   exprStruct,
-  exprUnion,
   structIndexOfExpr,
   unionBoxStoreTyOf,
 } from "./emit_classify"
 import { elabInstTyAt } from "./emit_elab"
-import { narrowedStructArmVi } from "./emit_local_scope"
-import {
-  repOfTy,
-  repRecordKidOf,
-  repVariantShapeRowOf,
-  valueBoxOfTy,
-} from "./emit_rep"
-import { repNodeAt, repTyOf } from "./rep_table"
-import { RClosure, RNullable, RPrim, RRecord } from "./rep_node"
-import {
-  narrowedNulStructArm,
-  structRowOfAnnTy,
-  structRowOfRecordTy,
-} from "./emit_shape_rows"
-import {
-  sFieldCount,
-  sFieldNames,
-  sFieldStart,
-  uVarRow,
-  unNames,
-  variantHeap,
-  variantRowOf,
-} from "./emit_state"
+import { repOfTy, repVariantShapeRowOf, valueBoxOfTy } from "./emit_rep"
+import { structRowOfAnnTy } from "./emit_shape_rows"
+import { uVarRow, unNames, variantHeap, variantRowOf } from "./emit_state"
 import { sHeapIdx } from "./gen_state"
 import { nodeTyInOf } from "./emit_ty_canon"
 import {
@@ -71,13 +46,7 @@ import {
 } from "./emit_union_atoms"
 import { unRowOfTyKey } from "./emit_union_tykey"
 import { nodeSrcOf } from "./symbols"
-import { flattenVariantsInto, nullableInnerOrNone, tyHasTyVar } from "./tyquery"
-
-// The record type the copy delivery `exprIx` owes in `fnIx` builds, at that instance; -1 for none.
-export function recCopyDstTyAt(exprIx: i32, fnIx: i32): i32 {
-  const t = recCopyTyOf(exprIx)
-  return if t < 0 { -1 } else { instTyOrSelf(t, fnIx) }
-}
+import { tyHasTyVar } from "./tyquery"
 
 // The row a delivery of `exprIx` copies its record into (`recCopyTyOf`): a struct row, `-2 - vi`
 // for the variant row `vi` of an arm type, or -1 when the record is already built there or no
@@ -147,17 +116,6 @@ function boxRecordIsTagSet(ty: i32): boolean {
   return false
 }
 
-// Whether `valIx` is boxed into a union at its delivery: its record is stored as a box and reaches
-// a registry row, or it is already a box of its own union (`emitUnionBoxAtRecord`'s rungs).
-export function boxOwedAtRecord(valIx: i32, fnIx: i32): boolean {
-  if boxOwedAt(valIx, fnIx) { return true }
-  // An already-boxed value is delivered as its own union only where no other coercion is
-  // recorded at it: a union of maps read as its one map unboxes (`mapUnbox`).
-  return exprUnion(valIx, fnIx)
-    && coerceKindAt(valIx, fnIx) == "none"
-    && boxTyName(nodeTyAt(valIx, fnIx)) != ""
-}
-
 // Whether recorded type `r` is stored as a box of a union its type names.
 function boxRecordOwed(r: i32): boolean {
   return r >= 0
@@ -198,15 +156,6 @@ export function listCopyAtNode(ix: i32): i32 {
   return listCopyTyOf(o)
 }
 
-// Who else reaches the list delivered at `ix`, judged there or at the node `ix` stands in for: no
-// one a `.map`, `.filter` or `.slice` result.
-export function listShareAt(ix: i32, fnIx: i32) {
-  const u = unwrapParen(ix)
-  if callIsMapFilter(u, fnIx) || callIsArrSlice(u, fnIx) { return "sole" }
-  const s = listShareOf(ix)
-  return if s == "none" { listShareOf(nodeSrcOf(u)) } else { s }
-}
-
 // The list type node `ix`'s delivery copies or views its list as in instance `fnIx`: the record
 // (`listCopyAtNode`), or where that is a union a generic pass left open, the arm the instance's
 // list lands in (`listArmAt`); -1 for none.
@@ -214,13 +163,6 @@ export function listCopyArmAt(ix: i32, fnIx: i32): i32 {
   const t = instTyOrSelf(listCopyAtNode(ix), fnIx)
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyUnion) { return t }
   return listArmAt(nodeTyAt(ix, fnIx), t)
-}
-
-// The list member of union type `d` a list of type `s` lands in by the checker's rule (`listArmAt`);
-// -1 where it names none.
-export function listLandsTy(s: i32, d: i32): i32 {
-  const t = listArmAt(s, d)
-  return if t == d { -1 } else { t }
 }
 
 // The coercion a delivery's checker record owes at its node: a list copy into another
@@ -266,23 +208,6 @@ export function instTyOrSelf(t: i32, fnIx: i32): i32 {
   return t
 }
 
-// The cast target is the destination's heap and not `variantHeap(vi)`: the slot is what the store
-// must satisfy, and where the arm is merged with a declared twin the indices are the same
-// anyway. Not a change to `exprUnion`, which would move every narrowed struct receiver.
-export function narrowedArmNeedsUnbox(exprIx: i32, fnIx: i32): boolean {
-  if ifJoinsAtRecord(exprIx, fnIx) { return false }
-  if (
-    narrowedStructArmVi(exprIx, fnIx) < 0
-    && !narrowedNulStructArm(exprIx, fnIx)
-    && !exprTyIsRecord(exprIx, false, fnIx)
-    && !exprTyIsRecord(exprIx, true, fnIx)
-    && exprRecordArmsTy(exprIx, fnIx) < 0
-  ) {
-    return false
-  }
-  return exprUnion(exprIx, fnIx)
-}
-
 // Whether `exprIx` is a value `if` joined at a record's own row (`ifRefJoinOf`): each arm then
 // unboxes a narrowed read itself (`refIfArmOf`'s `unbox`), so the `if`'s value is never a box.
 export function ifJoinsAtRecord(exprIx: i32, fnIx: i32): boolean {
@@ -298,88 +223,4 @@ export function joinKindIsRecord(k: VKind): boolean {
     "struct" | "nulstruct" | "variant" | "nulvariant" => true
     "i32" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "i64" | "f64" | "f64list" | "f32" | "v128" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" => false
   }
-}
-
-// The checker's union type of `exprIx` where every member is a record, which the checker let a
-// record slot take because each member fits it; -1 otherwise.
-export function exprRecordArmsTy(exprIx: i32, fnIx: i32): i32 {
-  if exprIx < 0 { return -1 }
-  const ty = nodeTyAt(unwrapParen(exprIx), fnIx)
-  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyUnion) { return -1 }
-  const ms: i32[] = []
-  flattenVariantsInto(ty, ms)
-  for m in ms {
-    if !tyIsRecord(m) { return -1 }
-  }
-  return ty
-}
-
-// Whether the checker typed `exprIx` as one record, or as `record | null` when `nullable`.
-// A box of that type is a union of same-shape records collapsed to the record, so
-// its payload is the record itself.
-export function exprTyIsRecord(
-  exprIx: i32,
-  nullable: boolean,
-  fnIx: i32,
-): boolean {
-  if exprIx < 0 { return false }
-  const ty = nodeTyAt(unwrapParen(exprIx), fnIx)
-  if nullable { return ty >= 0 && tyIsRecord(nullableInnerOrNone(ty)) }
-  return tyIsRecord(ty)
-}
-
-// Whether a record copy from record rep `src` into record rep `dst` crosses a set's ids: a field
-// both name held as an id (or a nullable id's box) where the destination holds a closure (or its
-// niche), at any depth. The copy's plan copies a field as its checker type holds it, so it would
-// write the id raw; every other difference (a number's width, a field the source lacks) it takes.
-export function recCopyCrossesTag(src: i32, dst: i32): boolean {
-  const a = repNodeAt(src)
-  const d = repNodeAt(dst)
-  if (
-    !(a is RRecord)
-    || !(d is RRecord)
-    || a.rrVariant
-    || d.rrVariant
-    || src == dst
-  ) {
-    return false
-  }
-  const dty = repTyOf(dst)
-  const sty = repTyOf(src)
-  const si = structRowOfRecordTy(dty)
-  if si < 0 || si >= sFieldStart.length { return false }
-  let fi = 0
-  while fi < sFieldCount[si] {
-    const nm = sFieldNames[sFieldStart[si] + fi]
-    const dk = repRecordKidOf(dst, dty, nm)
-    const sk = repRecordKidOf(src, sty, nm)
-    if dk >= 0 && sk >= 0 && dk < d.rrFields.length && sk < a.rrFields.length {
-      const fr = a.rrFields[sk]
-      const dfr = d.rrFields[dk]
-      if (
-        idRep(fr) && repNodeAt(dfr) is RClosure
-        || idBoxRep(fr) && cloNiche(dfr)
-      ) {
-        return true
-      }
-      if recCopyCrossesTag(fr, dfr) { return true }
-    }
-    fi = fi + 1
-  }
-  return false
-}
-
-function idRep(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RPrim && n.rpPacked == 0 && n.rpK == "i32"
-}
-
-function idBoxRep(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 4 && idRep(n.rnInner)
-}
-
-function cloNiche(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 1 && repNodeAt(n.rnInner) is RClosure
 }

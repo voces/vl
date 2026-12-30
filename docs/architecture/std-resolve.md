@@ -55,17 +55,9 @@ own sentinels (`lsp/src/moduleGraph.ts:WORKSPACE_SENTINELS`), a different fact.
 **`vl:intrinsics` is the compiler's own.** The one other scheme a specifier may name is the
 reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
 loader commits it itself, with no source, so no host reads it. Its exports are each numeric
-intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). An import's merge target is the
-intrinsic's plain name (`modIntrTarget`), so the checker and the emitter see the intrinsic itself,
-and an alias renames it: the emitter's intrinsic route (`numIntrCallReached`) resolves by
-that name, and the binder writes no node. `modIntrPlains` is complete before any rewrite, since
-every module's rename map is built (`modCollectSelfFns`) before the first statement is rewritten. The merge's rewrite renames a program binding of that plain
-name apart (`modShadowBind`), the rule an ambient function has, so no binding captures the import.
-`std:math` re-exports them under their plain names. A plain name is bound only by an import or a
-declaration: a read that no rename row and no shadow binds is renamed apart to a spelling nothing
-declares (`compiler/today_build.vl:modIntrUnboundRenamed`; the single-source rewrite adds a row for a
-top-level declaration), so it is the undeclared name, which `undeclaredImportRaise` refuses naming
-`std:math`, the plain names' one home, whichever other module exports a same-named function.
+intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). `std:math` re-exports them
+under their plain names, which only an import or a declaration binds. The core gives an imported one its operation by
+its plain name.
 
 **The native host picks the root once per process.** `std_source` decides on first use and
 caches the answer:
@@ -108,9 +100,7 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
 - **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
   `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
-  `scripts/vl-host/src/main.rs:resolved_std_modules`; the missing-import hint's receiver fit,
-  `compiler/check_demands.vl:stdRecvFits`, over the generated table's spelling (builtin leaves,
-  type parameters, `[]`, `{[K]:V}` for a map, a leading `readonly`, `|`).
+  `scripts/vl-host/src/main.rs:resolved_std_modules`.
 
 ## Entry points
 
@@ -123,10 +113,7 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
 - `compiler/driver.vl:modPathKey`: a file's key in the compilation's form, read by the resolver,
   the module commit and the cache lookup; `compiler/driver.vl:modAbsKey`: a file's identity, read
   by the root map and `modIdKeyOf`.
-- `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds (producer);
-  `compiler/driver.vl:modIntrTarget` is its merge target and notes the plain name, which
-  `modShadowBind` and `modRenamed` read to rename a same-named binding apart, and
-  `compiler/today_build.vl:modImportIsIntrinsic` reads the origin for the reserved-name check.
+- `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds.
 - `compiler/driver.vl:stdExportsText`: the std export table the generator reads back.
 - `scripts/gen-std.vl:collectStdSources`: the walk every embedded copy is written from.
 

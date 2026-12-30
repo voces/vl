@@ -23,7 +23,6 @@ import {
   tyAt,
   tyElemOf,
   tyEmitEpoch,
-  tyEmitUndone,
   tyEq,
   tyKeyOf,
   tyReachesSelf,
@@ -32,11 +31,9 @@ import {
   tyVarRenames,
   unionAliasDeclNameOfTy,
 } from "./check_types"
-import { i32ToStr } from "./ast"
 import { Interner, internIdIn, internNew } from "./intern"
 import { flattenVariantsInto, unMemPeelAliasWrapper } from "./tyquery"
 import { fnTagTyIsTagged } from "./check_fn_tag_facts"
-import { i32ListHas } from "./listutil"
 
 // The id kinds. `CK_UNION` is a member set or list per equality, `CK_SEQ` `tyEq`'s ordered union,
 // `CK_BRAND` a newtype over its base, `CK_BACK` a cycle's back reference and `CK_NOM` a recursive
@@ -116,37 +113,6 @@ export function tyFirstSpelled(ts: i32[], ty: i32): i32 {
 // an instance key's (aliases erased, brands kept, function storage left out).
 export function tyCanonBranded(ty: i32): i32 { return canonOf(ty, CF_KEY) }
 
-// A key two types share only when they are one type up to `tySameSet` and are stored alike: set id,
-// rep id (provisional before the variant shapes are primed) and function-leaf tagging. A fold of
-// two keys into one instance keys by this, so it never joins two storages.
-export function tyCanonFoldKey(ty: i32): string {
-  if ty < 0 { return "?" }
-  const rep = canonOf(ty, CF_LAYOUT)
-  return "#"
-    + i32ToStr(tyCanonSet(ty))
-    + "/"
-    + i32ToStr(rep)
-    + ":"
-    + canonFnTags(ty, [])
-}
-
-// Marks the rep ids final, with `arm` the rep tree's union-arm test: called once the variant
-// shapes are primed.
-export function canonRepFinal(arm: (ty: i32) => boolean) {
-  canonArmFn = arm
-  canonRepReady = true
-  canonRepStale = true
-  return 0
-}
-
-// Starts a program's rep ids afresh: provisional until `canonRepFinal`.
-export function canonRepUnready() {
-  canonArmFn = canonArmUnset
-  canonRepReady = false
-  canonRepStale = true
-  return 0
-}
-
 // Marks the rep ids stale: the rep tree dropped its nodes, and a record's arm status may have
 // moved with them. The next outermost id walk forgets them.
 export function canonRepDirty() {
@@ -164,9 +130,7 @@ function canonStr(s: string): i32 {
 
 // Whether record type `ty` is a union arm, as the rep tree stores it: `canonRepFinal` binds it to
 // `repTyIsVariant`, which this module cannot import; unbound, no record is an arm.
-let canonArmFn: (ty: i32) => boolean = canonArmUnset
-let canonRepReady = false
-
+const canonArmFn: (ty: i32) => boolean = canonArmUnset
 function canonArmUnset(_ty: i32): boolean { return false }
 
 // Whether the rep ids must be forgotten at the next outermost walk (`canonRepDirty`).
@@ -183,10 +147,6 @@ function canonSync() {
   canonMemo = [[], [], [], [], [], []]
   return 0
 }
-
-// The emit epoch less the bumps a hole journal undid, for the window check at the end of
-// `emitProgram`.
-export function sealEpoch(): i32 { return tyEmitEpoch - tyEmitUndone }
 
 function canonMemoAt(ty: i32, fl: i32): i32 {
   const memo = canonMemo[fl]
@@ -558,44 +518,5 @@ function canonUnion(xs: i32[], fl: i32): i32 {
 
 // `tySame` for an emit-side caller.
 export function tySameSealed(a: i32, b: i32): boolean { return tySame(a, b) }
-// Whether lists `a` and `b` hold pairwise the same types.
-export function tysSameSealed(a: i32[], b: i32[]): boolean {
-  if a.length != b.length { return false }
-  let i = 0
-  while i < a.length {
-    if !tySameSealed(a[i], b[i]) { return false }
-    i = i + 1
-  }
-  return true
-}
-
 // `tyEq` for an emit-side caller.
 export function tyEqSealed(a: i32, b: i32): boolean { return tyEq(a, b) }
-
-// Each function leaf of `ty`, in walk order, as `T` where it holds a tagged set and `F` where not.
-// `path` holds the types being walked, so a shared subtree counts at each position and a cycle once.
-function canonFnTags(ty: i32, path: i32[]): string {
-  if ty < 0 || i32ListHas(path, ty) { return "" }
-  path.push(ty)
-  const t = tyAt(ty)
-  const r = match t {
-    TyFunc => if fnTagTyIsTagged(ty) { "T" } else { "F" }
-    TyArray => canonFnTags(tyElemOf(t), path)
-    TyNullable => canonFnTags(t.nInner, path)
-    TyMap => canonFnTags(tyKeyOf(t), path) + canonFnTags(tyValOf(t), path)
-    TyObj => {
-      let o = ""
-      for f in t.objFieldTypes { o = o + canonFnTags(f, path) }
-      o
-    }
-    TyUnion => {
-      let u = ""
-      for m in t.uMembers { u = u + canonFnTags(m, path) }
-      u
-    }
-    // A leaf holds no function.
-    TyPrim | TyErr | TyVar | TyLit | TyNeg => ""
-  }
-  path.pop()
-  return r
-}

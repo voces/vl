@@ -1,46 +1,27 @@
 // Numeric operator typing over a numeric union, and literal adoption: the tails of a value
 // join, an `f32` peer, and a literal tree taking its destination's width.
 // Does not import the checker.
-import {
-  HDW_ALL,
-  HD_LITW,
-  hdBase,
-  hdField,
-  hdInner,
-  hdKind,
-  hdRootThrough,
-  hdRowOf,
-  litWidthOwnTy,
-  tyConvListRoot,
-} from "./check_hole_pins"
-import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
+import { HDW_ALL, hdRootThrough } from "./check_hole_pins"
+import { SparseTable, sparseNew, sparseSet } from "./sparse_table"
 import {
   ArrayLit,
   BinExpr,
   Block,
   FieldInit,
-  FuncDecl,
   IfStmt,
-  JT_JOIN,
-  JT_LEAF,
-  JT_LINK,
   MatchExpr,
   NumLit,
   ObjLit,
   P,
-  Param,
   Paren,
-  Spread,
   Unary,
-  arenaEpochNow,
   joinTailFlat,
-  joinTailP,
   joinTailParens,
   nodeAt,
   tailValueLeaves,
 } from "./ast"
 import { inferQuiet } from "./check_cursor"
-import { joinNumOf, tpGradualMember, tyDeliveryHole } from "./check_tp_join"
+import { joinNumOf } from "./check_tp_join"
 import {
   adoptTyNote,
   adoptUnrecorded,
@@ -55,10 +36,7 @@ import {
   binFloatOperandPair,
   binIntOnlyOp,
   binShiftOp,
-  cexCountBelow,
-  cexFitsAt,
   cexFloatMemberAt,
-  cexLitPeel,
   cmpF32LitAdopts,
   intLitLexemeOf,
   isExactF64IntLitExpr,
@@ -79,11 +57,7 @@ import {
   cexEvalAt,
   cexEvalWide,
   cexFloatUse,
-  cexIsTree,
   cexKeptF32Tree,
-  cexLeafWide,
-  cexRadixTree,
-  cexRetype,
   cexRewrite,
   litTreeWideTy,
   radixOpTree,
@@ -95,9 +69,8 @@ import {
   cexDecText,
   cexFitsSigned,
   cexOk,
-  cexWrapSigned,
 } from "./const_exact"
-import { numLexFitsI32, numLexIsFloat, numLexRadixBits } from "./emit_bignum"
+import { numLexIsFloat, numLexRadixBits } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
 import {
   flattenVariantsInto,
@@ -108,7 +81,6 @@ import {
   sameNumeric,
   tyHasTyVar,
   tyHoldsNonI32Num,
-  tyIsFloatPrim,
 } from "./tyquery"
 import {
   T,
@@ -118,35 +90,21 @@ import {
   TY_I64,
   TyArray,
   TyLit,
-  TyNullable,
   TyObj,
   TyPrim,
   TyUnion,
   TyVar,
-  mkArrayTy,
   mkNullableTy,
-  mkUnionRow,
   objFieldType,
   tyAt,
   tyBearsNull,
   tyElemOf,
-  tyHasHole,
   tyIsDeclaredParam,
-  tyJoinMarked,
-  tyMapMinted,
   tyNumScalarBaseName,
-  tyPrimNameOf,
   tySame,
-  tyWideUnionMinted,
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
 import { cwPeel } from "./check_write_scan"
-import {
-  adoptSumReset,
-  jtLinkFn,
-  jtLinkedJoin,
-  numAdoptSum,
-} from "./check_jt_state"
 import { i32ListHas } from "./listutil"
 
 // The type an integer literal of an operator tree adopted from its destination or a wide peer
@@ -240,17 +198,6 @@ export function numUnionResultTy(n: BinExpr, lt: i32, rt: i32): i32 {
   return mkUnionTy(res)
 }
 
-// Whether `dstTy` is a member of the number union `ct`, or `ct` is no number union.
-export function coalUnionHolds(ct: i32, dstTy: i32): boolean {
-  const ms = numUnionMembersOf(nonNullTy(ct))
-  if ms.length == 0 { return true }
-  const d = nonNullTy(dstTy)
-  for m in ms {
-    if m == d || tySame(m, d) { return true }
-  }
-  return false
-}
-
 // Splits the value `if`, `match` or block at `ix` into `spine`, its `if` and `match` nodes, and
 // `leaves`, the tail values they yield.
 export function valueTailSplit(ix: i32, spine: i32[], leaves: i32[]) {
@@ -313,148 +260,12 @@ export function f32LitTailsAdopt(srcExpr: i32, dstTy: i32): boolean {
   return true
 }
 
-// Whether the value at `ix`, or every tail of a value `if`, `match` or block at it, is a numeric
-// literal the float `ft` takes beside a value of its type: at `f32` one an `f32` binding takes, at
-// `f64` one it holds exactly (spec T3.6).
-export function litTailsTakeFloat(ix: i32, ft: i32): boolean {
-  if numLitOwnTy(ix) >= 0 { return litTakesFloat(ix, ft) }
-  const lix = valueJoinAt(ix)
-  if lix < 0 { return false }
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(lix, spine, leaves)
-  if leaves.length == 0 { return false }
-  for lf in leaves {
-    if !litTakesFloat(lf, ft) { return false }
-  }
-  return true
-}
-
-// Folds each radix tree among the joined values `leaves` that the one float type of the typed values
-// holds exactly into that value's literal, which joins as the
-// literal it is (T3.6). For an arm in an `open` body, a tree its integer type holds joins at that
-// type and folds at the union: an outer join an instance types reads the inner one's type.
-export function radixLeavesAtFloat(leaves: i32[], open: boolean) {
-  if adoptUnrecorded() { return }
-  let ft = -1
-  for lf in leaves {
-    if !radixOpTree(lf) && numLitOwnTy(lf) < 0 {
-      const t = nodeTyOf(lf)
-      if ft >= 0 && !tySame(ft, t) { return }
-      ft = t
-    }
-  }
-  if !tyIsFloatPrim(ft) { return }
-  for lf in leaves {
-    if radixOpTree(lf) {
-      const v = radixTreeExact(lf, 32)
-      const bits = if nodeTyOf(lf) == TY_I64 { 64 } else { 32 }
-      if v != null && open && cexFitsSigned(v, bits) { continue }
-      if v != null && cexFitsAt(v, "", ft) {
-        cexRewrite(parenPeelIx(lf), v)
-        cexRetype(parenPeelIx(lf), numLitOwnTy(lf))
-      }
-    }
-  }
-}
-
-// Whether function `fd` has a type parameter or an un-annotated parameter.
-export function fnOwnTyOpen(fd: i32): boolean {
-  if fd < 0 { return false }
-  const f = nodeAt(fd)
-  if !(f is FuncDecl) { return false }
-  if f.fnTyParams.length > 0 { return true }
-  for q in f.fnParams {
-    const pn = nodeAt(q)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
-}
-
-// Whether the bare literal at `ix` is one the float `ft` takes, as `litTailsTakeFloat` reads it.
-export function litTakesFloat(ix: i32, ft: i32): boolean {
-  if primNameOf(ft) == "f32" { return isF32AdoptingLitExpr(ix) }
-  return primNameOf(ft) == "f64" && numLitDstTy(ix, ft) >= 0
-}
-
-// What `numPairOpTy` reads of `n` (at node `ix`) beyond its operator: which operands are
-// literals that adapt. Two nodes with one shape answer every member pair alike; an operand
-// that is a value `if`, `match` or block makes the shape `n`'s own.
-export function binLitShape(n: BinExpr, ix: i32): i32 {
-  const l = binOperandLitShape(n.binLeft)
-  const r = binOperandLitShape(n.binRight)
-  if l < 0 || r < 0 { return 4 * 4 + ix }
-  return l + 4 * r
-}
-
-// `binLitShape`'s code for one operand: 0 none, 1 an exact-f64 integer literal, 2 an
-// f32-adopting literal, 3 both, or -1 for a join whose tails decide.
-function binOperandLitShape(ix: i32): i32 {
-  if valueJoinAt(ix) >= 0 { return -1 }
-  let s = 0
-  if isExactF64IntLitExpr(ix) { s = s + 1 }
-  if isF32AdoptingLitExpr(ix) { s = s + 2 }
-  return s
-}
-
 // An operand beside an `f32` peer `peerTy` that adopts f32 as a literal does: a bare literal,
 // a value `if`, `match` or block whose every tail is one, or a float tree over such joins.
 export function f32AdoptingOperand(ix: i32, peerTy: i32): boolean {
   if isF32AdoptingLitExpr(ix) { return true }
   if f32LitTailsAdopt(ix, peerTy) { return true }
   return f32JoinTreeAt(ix) && floatTreeAdoptDst(ix, peerTy) >= 0
-}
-
-// Whether the `i64` join at `srcExpr` (a `??`, or a value `if`, `match` or block) holds only
-// values `f64` holds exactly: integer literals up to 2^53 and `i32`, `f32` or `f64` values. Such a
-// join is `i64` only because a literal outgrew i32, so it converts into `f64` exactly.
-export function f64ExactJoinLeaves(
-  srcExpr: i32,
-  srcTy: i32,
-  dstTy: i32,
-): boolean {
-  if (
-    srcTy < 0
-    || dstTy < 0
-    || primNameOf(srcTy) != "i64"
-    || primNameOf(dstTy) != "f64"
-  ) {
-    return false
-  }
-  const lix = parenPeelIx(srcExpr)
-  if lix < 0 { return false }
-  const todo: i32[] = [lix]
-  let n = 0
-  while todo.length > 0 {
-    const at = parenPeelIx(todo.pop())
-    if at < 0 { return false }
-    const e = nodeAt(at)
-    if e is BinExpr && e.binOp == "??" {
-      todo.push(e.binRight)
-      if !f64ExactValue(nonNullTy(nodeTyOf(e.binLeft))) { return false }
-      n = n + 1
-    } else if e is IfStmt || e is MatchExpr || e is Block {
-      const spine: i32[] = []
-      const leaves: i32[] = []
-      valueTailSplit(at, spine, leaves)
-      if leaves.length == 0 { return false }
-      for l in leaves { todo.push(l) }
-    } else if at == lix {
-      return false
-    } else if !isExactF64IntLitExpr(at) && !f64ExactValue(nodeTyOf(at)) {
-      return false
-    } else {
-      n = n + 1
-    }
-  }
-  return n > 0
-}
-
-// Whether every value of type `t` is exact in `f64`: an `i32`, `f32` or `f64`.
-function f64ExactValue(t: i32): boolean {
-  if t < 0 { return false }
-  const pn = primNameOf(t)
-  return pn == "i32" || pn == "f32" || pn == "f64"
 }
 
 // Types every node of the literal tree at `ix` as `ty`, its literals through `litTreeTy` so a
@@ -485,32 +296,6 @@ export function litTreeAdopt(ix: i32, ty: i32): i32 {
     return litTreeAdopt(e.binRight, ty)
   }
   return litTreeAdoptLeaf(ix, ty)
-}
-
-// Whether `ix` shifts a literal tree by a constant count of 32 to 63, which makes that untyped
-// operand an `i64` (spec E6.2).
-export function shiftWidensLit(ix: i32): boolean {
-  const e = nodeAt(parenPeelIx(ix))
-  if !(e is BinExpr) || !binShiftOp(e.binOp) || litTreeOps(e.binLeft) < 0 {
-    return false
-  }
-  const cv = cexEvalAt(e.binRight, 0)
-  if !cexOk(cv) || cv.cxFloat || cv.cxNeg { return false }
-  const lex = cexDecText(cv)
-  return numLexFitsI32(lex) && cexCountBelow(lex, 64) && !cexCountBelow(lex, 32)
-}
-
-// The left operand of the shift at `ix` built at `ty`: `i64` where its count widens it, `i32` at
-// an `i32` destination, where the count is then refused.
-export function shiftLitAdopt(ix: i32, ty: i32): i32 {
-  const sx = parenPeelIx(ix)
-  if sx < 0 || sx >= P.nodes.length { return ty }
-  const e = nodeAt(sx)
-  if !(e is BinExpr) || adoptUnrecorded() { return ty }
-  litTreeAdopt(e.binLeft, ty)
-  adoptTyNote(sx, ty)
-  tailParensSync(ix)
-  return ty
 }
 
 // A tree's other nodes are its literals (`litTreeOps` admits no other), each recorded so a
@@ -572,76 +357,6 @@ function litTreeValueAt(ix: i32, dstTy: i32): Cex | null {
   return radixTreeExact(ix, 32)
 }
 
-// Whether an `i64` literal tree is read again at `dstTy`: a radix tree, one read there as its value,
-// or one a float reads as its 64-bit computation (`litTreeWideTy`).
-export function litTreeI64ReadAt(ix: i32, dstTy: i32): boolean {
-  return radixOpTree(ix)
-    || litTreeValueAt(ix, dstTy) != null
-    || radixFloatAt(dstTy) >= 0 && litTreeWideTy(ix, dstTy) == TY_I64
-}
-
-// Whether assignment `ix`, stored in a `cell` and read at `place` (-1 for none), chains to a radix
-// pattern past `i32`'s signed range that one of them reads at another width than the chain's `i32`.
-function asgChainsWideRadix(ix: i32, cell: i32, place: i32): boolean {
-  const at = tyPrimNameOf(nonNullTy(place))
-  if tyPrimNameOf(nonNullTy(cell)) != null && (at == null || at == "i32") {
-    return false
-  }
-  const v = asgChainEnd(ix)
-  if v == parenPeelIx(ix) || !cexRadixTree(v) { return false }
-  const x = radixTreeExact(v, 32)
-  return x != null && !cexFitsSigned(x, 32)
-}
-
-// How many widths the radix literal written as `ix` to a cell of type `cell` and read at `place`
-// (-1 for unread) has: 0 where `ix` is no such literal.
-export function asgRadixWidths(ix: i32, cell: i32, place: i32): i32 {
-  if place >= 0 && asgChainsWideRadix(ix, cell, place) { return 2 }
-  if asgBranchesWideRadix(ix, cell) { return 2 }
-  const n = nodeAt(parenPeelIx(ix))
-  if n is BinExpr && n.binOp == "??" { return 0 }
-  return if cexRadixTree(ix) { 1 } else { 0 }
-}
-
-// Whether the write of `ix` to a cell of type `cell` that holds a number wider than `i32` has a
-// radix literal past `i32` in an `if` or `match` branch that is read at two widths: through a chain,
-// or beside a branch that is no literal in a nullable or union cell.
-function asgBranchesWideRadix(ix: i32, cell: i32): boolean {
-  const ms: i32[] = []
-  flattenVariantsInto(nonNullTy(cell), ms)
-  if ms.length == 0 { ms.push(nonNullTy(cell)) }
-  let holds = false
-  for m in ms {
-    if isNumericPrimTy(m) && tyPrimNameOf(m) != "i32" { holds = true }
-  }
-  const v = asgChainEnd(ix)
-  if !holds || valueJoinAt(v) < 0 { return false }
-  let chain = v != parenPeelIx(ix)
-  let wide = false
-  let mixed = false
-  for l in valueTailLeaves(v) {
-    const x = asgChainEnd(l)
-    const e = radixTreeExact(x, 32)
-    if e == null { mixed = true }
-    if e != null && cexRadixTree(x) && !cexFitsSigned(e, 32) {
-      wide = true
-      if x != parenPeelIx(l) { chain = true }
-    }
-  }
-  return wide && (chain || mixed && tyPrimNameOf(cell) == null)
-}
-
-// The value a chain of writes `a = b = v` at `ix` stores, past parentheses.
-function asgChainEnd(ix: i32): i32 {
-  let v = parenPeelIx(ix)
-  let n = if v >= 0 { nodeAt(v) } else { null }
-  while v >= 0 && n is BinExpr && n.binOp == "=" {
-    v = parenPeelIx(n.binRight)
-    n = if v >= 0 { nodeAt(v) } else { null }
-  }
-  return v
-}
-
 function radixTreeExact(ix: i32, bits: i32): Cex | null {
   if instanceRecheck() { return null }
   cexAtRadixValue(bits)
@@ -649,28 +364,6 @@ function radixTreeExact(ix: i32, bits: i32): Cex | null {
   cexAtRadixValue(0)
   if !cexOk(v) || v.cxFloat { return null }
   return v
-}
-
-// Whether a member of union `t` with both integers holds the exact value of radix tree `ix`.
-export function radixTreeHeld(ix: i32, t: i32): boolean {
-  const v = radixTreeExact(ix, 32)
-  return v != null && (cexFitsSigned(v, 64) || cexFloatMemberAt(v, t) >= 0)
-}
-
-// A literal tree under `as%` (E8.4): a radix one computes exactly and keeps its value's low 64
-// bits, folded into that `i64` literal; any other is adopted at `i64`. Answers the adopted type or -1.
-export function litTreeAdoptWrap(ix: i32): i32 {
-  // Each path of a join is wrapped as the tree it is, and the join is built at `i64`.
-  if valueJoinAt(ix) == parenPeelIx(ix) && !adoptUnrecorded() {
-    for lf in valueTailLeaves(ix) { litTreeAdoptWrap(lf) }
-    litTreeRadixPin(ix, TY_I64)
-    return litTreeAdopt(ix, TY_I64)
-  }
-  const v = if ix >= 0 && radixOpTree(ix) { radixTreeExact(ix, 64) } else { null }
-  if v == null { return litTreeAdoptDst(ix, TY_I64) }
-  if adoptUnrecorded() { return TY_I64 }
-  cexRewrite(ix, cexWrapSigned(v, 64))
-  return litTreeAdopt(ix, TY_I64)
 }
 
 // Admits or refuses folded literal `ix` at `dstTy` as a decimal one is: `cexDeliver`, set by
@@ -722,23 +415,6 @@ export function litTreePeerWidth(ix: i32, peer: i32): i32 {
   return litTreeWideTy(ix, peer)
 }
 
-// `litTreePeerWidth`, adopted: every node of the tree typed at that width. Answers the adopted
-// type, or -1; a speculative check answers without recording.
-export function litTreeAdoptPeer(ix: i32, peer: i32): i32 {
-  if ix < 0 { return -1 }
-  // Beside a float a literal tree is read as at a float destination (T2.3); a join beside one is
-  // `radixLitAdoptPeer`'s.
-  if tyIsFloatPrim(peer)
-    && litTreeOps(ix) >= 1
-    && valueJoinAt(ix) < 0
-    && !instanceRecheck() {
-    return litTreeAdoptDst(ix, peer)
-  }
-  const ty = litTreePeerWidth(ix, peer)
-  if ty < 0 || adoptUnrecorded() { return ty }
-  return litTreeAdopt(ix, ty)
-}
-
 // A float tree the fold kept whole (`1.0 / 0.0`) at an `f32` use computes there in IEEE `f32`
 // arithmetic, as the same expression runs (E9.1). Answers the adopted type, or -1; a
 // speculative check answers without recording.
@@ -757,13 +433,6 @@ export function f32JoinTreeAt(ix: i32): boolean {
   const top = nodeAt(parenPeelIx(ix))
   if !(top is BinExpr || top is Unary) { return false }
   return f32TreeBits(ix, 16) == 3
-}
-
-// Whether `ix` is a float literal, or a join or float tree of literals an `f32` takes, which
-// an `f32` operand of a float intrinsic adopts as an operator's does: `min(a, if c {…})`.
-export function f32LitOperandAt(ix: i32): boolean {
-  const k = f32TreeBits(ix, 16)
-  return k >= 0 && (k & 1) == 1
 }
 
 // `f32JoinTreeAt`'s walk: bit 1 a float literal, bit 2 a value join, or -1 for no such tree.
@@ -807,11 +476,6 @@ function f32TreeBits(ix: i32, depth: i32): i32 {
 // Every other node, a name or a call among them, is no literal tree.
 function f32TreeNone(): i32 { return -1 }
 
-export function litTreeTyOf(ix: i32): i32 {
-  if ix >= 0 { return sparseGet(litTreeTy, ix) }
-  return -1
-}
-
 // The values a delivery of `srcExpr` hands over: the value itself, or every tail of a value
 // `if`, `match` or block, so a literal in an arm is walked as the bare literal is.
 export function valueTailLeaves(srcExpr: i32): i32[] {
@@ -819,451 +483,6 @@ export function valueTailLeaves(srcExpr: i32): i32[] {
   const leaves: i32[] = []
   valueTailSplit(srcExpr, spine, leaves)
   return leaves
-}
-
-// The cheap gate ahead of `recordMapUnbox`: only a union (a box, or a value join typed as one)
-// or a list or record literal, which is walked to its parts, can record anything.
-export function mapDeliveryMayRecord(
-  srcExpr: i32,
-  srcTy: i32,
-  dstTy: i32,
-): boolean {
-  if !tyMapMinted && !(tyWideUnionMinted && tyHoldsNonI32Num(dstTy)) {
-    return false
-  }
-  if srcTy >= 0 && srcTy < T.tys.length {
-    const st = tyAt(srcTy)
-    if st is TyUnion || st is TyNullable { return true }
-  }
-  if nodeIsCtorLit(srcExpr) { return true }
-  if !nodeIsValueJoin(srcExpr) { return false }
-  // Every tail of a value `if` or `match`, which joins record literals as one record rather
-  // than a union.
-  const ls = valueTailLeaves(srcExpr)
-  let i = 0
-  while i < ls.length {
-    if nodeIsCtorLit(ls[i]) { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// Whether node `ix` is a list or record literal.
-function nodeIsCtorLit(ix: i32): boolean {
-  const n = nodeAt(ix)
-  return n is ArrayLit || n is ObjLit
-}
-
-// Whether node `ix` is an `if` or a `match`, the two value joins with tails.
-export function nodeIsValueJoin(ix: i32): boolean {
-  const n = nodeAt(ix)
-  return n is IfStmt || n is MatchExpr
-}
-
-// A list literal's elements and a value `if` or `match`'s tails take the type `t` they join to,
-// so `[1, 2.5]` holds an f64 `1`. Only a type holding a number other than `i32` moves one. An
-// inner join whose summary says its tail already sits at `t` is passed over whole (join-tail).
-export function numLitAdoptJoin(ix: i32, t: i32): i32 {
-  if ix < 0 || t < 0 || !stampsStand() || !tyHoldsNonI32Num(t) { return 0 }
-  const list = nodeAt(ix)
-  if list is ArrayLit {
-    radixElemsAtInts(list.arrElems, numDstPartTy(t, true, ""))
-    return numLitAdoptBody(ix, t)
-  }
-  joinArmsSettle(ix)
-  const sum = !elabCapLive() && !adoptUnrecorded()
-  const root = cwPeel(ix)
-  const rn = if root >= 0 && root < P.nodes.length { nodeAt(root) } else { null }
-  if sum && (rn is IfStmt || rn is MatchExpr) && !jtLinkedJoin(root) {
-    jtLinkFn(root)
-  }
-  const nodes: i32[] = []
-  const ends: i32[] = []
-  const kind: i32[] = []
-  const parens: i32[] = []
-  numJoinTree(ix, t, sum, nodes, ends, kind, parens)
-  const keeps = numJoinFold(nodes, ends, kind, true, t)
-  // A tail's context is the type of the typed others (T3.6), so a tree's own `i64` makes none;
-  // beside literals alone it is delivered as it is alone.
-  const typed = joinTypedMembers(nodes)
-  const wide = typed.length == 0 || i32ListHas(typed, TY_I64)
-  let heldTo = 0
-  let k = 1
-  while k < nodes.length {
-    if kind[k] != NJ_LEAF && keeps[k] && ends[k] > heldTo { heldTo = ends[k] }
-    if kind[k] == NJ_LEAF {
-      const rt = njRadixTy(nodes, ends, kind, k, t)
-      if rt >= 0 { radixReadAt(nodes[k], rt) }
-    }
-    // A tail its join wrote a number for takes it where `joinNumTaken` (kind 18) says so, inside
-    // a join that keeps its own type too, since that join counted the tail.
-    const bn = if kind[k] == NJ_LEAF { numLitHoleMintFn(18, nodes[k], t, -1) } else { -1 }
-    if kind[k] == NJ_LEAF && (k >= heldTo || bn >= 0) {
-      const lt = if bn >= 0 { bn } else { t }
-      numLitAdoptPart(nodes[k], lt)
-      joinTreeTailAdopt(nodes[k], lt, wide)
-    }
-    k = k + 1
-  }
-  numLitJoinSpineSync(nodes, ends, kind, t)
-  if !adoptUnrecorded() { tailParensNote(parens) }
-  // A summary stands only where the type-write hook can drop it: on a join its tail is linked to.
-  if sum && jtLinkedJoin(root) && numJoinFold(nodes, ends, kind, false, t)[0] {
-    numAdoptSum[root] = [t, arenaEpochNow()]
-  }
-  return 0
-}
-
-// The number and other types the typed values among the joined `vals` have, a union's each.
-export function joinTypedMembers(vals: i32[]): i32[] {
-  const out: i32[] = []
-  for v in vals {
-    if !radixOpTree(v)
-      && numLitOwnTy(v) < 0
-      && !nodeIsValueJoin(parenPeelIx(v)) {
-      flattenVariantsInto(nonNullTy(nodeTyOf(v)), out)
-    }
-  }
-  return out
-}
-
-// The type leaf `k` of a `numJoinTree`, a radix literal or tree, is read at in a join of type `t`
-// with both integers, or -1 where it is its `i32` pattern or another rule reads it: the join nearest
-// to it with a typed value decides, since an inner join or `else if` link is joined first (T3.6).
-function njRadixTy(
-  nodes: i32[],
-  ends: i32[],
-  kind: i32[],
-  k: i32,
-  t: i32,
-): i32 {
-  if litTreeOps(nodes[k]) < 0 || !cexRadixTree(nodes[k]) { return -1 }
-  let j = k - 1
-  while j >= 0 {
-    if ends[j] > k {
-      const vals: i32[] = []
-      let i = j + 1
-      while i < ends[j] {
-        if kind[i] == NJ_LEAF || kind[i] == NJ_HELD { vals.push(nodes[i]) }
-        i = i + 1
-      }
-      const at = joinIntsOf(vals)
-      if at != JOIN_UNTYPED { return joinRadixTy(at, nodes[k], t) }
-    }
-    j = j - 1
-  }
-  return -1
-}
-
-// The type radix literal or tree `ix` is read at among joined values `at` describes, at a join of
-// type `t`, or -1.
-function joinRadixTy(at: i32, ix: i32, t: i32): i32 {
-  if at == JOIN_I64 { return TY_I64 }
-  if at != JOIN_BOTH_INTS || !radixInI64(ix) || !radixIntValueCtx(t) {
-    return -1
-  }
-  return t
-}
-
-// Reads each radix element of a list literal of joined type `t` at the type its typed elements
-// give it, as the `if` that spells the join does (T3.6).
-function radixElemsAtInts(elems: i32[], t: i32) {
-  if t < 0 || t != TY_I64 && !radixIntValueCtx(t) { return }
-  let at = -1
-  for el in elems {
-    if litTreeOps(el) >= 0 && cexRadixTree(el) {
-      if at < 0 { at = joinIntsOf(elems) }
-      const rt = joinRadixTy(at, el, t)
-      if rt >= 0 { radixReadAt(el, rt) }
-    }
-  }
-}
-
-// What the typed values among joined `vals` give their radix literals (T3.6): nothing, the `i32`
-// pattern each takes before the join meets a destination, the `i64` one (a literal past `i32`
-// makes an `i32` join `i64` too), or, beside both, the value its digits spell (T2.3).
-export const JOIN_UNTYPED = 0
-export const JOIN_I32 = 1
-export const JOIN_I64 = 2
-export const JOIN_BOTH_INTS = 3
-export const JOIN_OTHER = 4
-export function joinIntsOf(vals: i32[]): i32 {
-  const ms = joinTypedMembers(vals)
-  if ms.length == 0 { return JOIN_UNTYPED }
-  const has32 = i32ListHas(ms, TY_I32)
-  const has64 = i32ListHas(ms, TY_I64)
-  if has32 && has64 { return JOIN_BOTH_INTS }
-  for t in ms {
-    if t != TY_I32 && t != TY_I64 { return JOIN_OTHER }
-  }
-  if has64 { return JOIN_I64 }
-  for v in vals {
-    if litTreeOps(v) >= 0 && (nodeTyOf(v) == TY_I64 || cexLeafWide(v)) {
-      return JOIN_I64
-    }
-  }
-  return JOIN_I32
-}
-
-// Whether `ix` is a radix literal or tree whose exact value an `i64` holds.
-function radixInI64(ix: i32): boolean {
-  if litTreeOps(ix) < 0 || !cexRadixTree(ix) { return false }
-  const v = radixTreeExact(ix, 32)
-  return v != null && cexFitsSigned(v, 64)
-}
-
-// Rewrites radix tree `ix`, typed `i64` by a wide leaf and read by no destination, into the
-// literal of its 64-bit pattern (T2.3).
-function treePatternSettle(ix: i32) {
-  const p = parenPeelIx(ix)
-  if adoptUnrecorded()
-    || instanceRecheck()
-    || nodeTyOf(p) != TY_I64
-    || !radixOpTree(p) {
-    return
-  }
-  const v = cexEvalWide(p, 64, false)
-  if !cexOk(v) || v.cxFloat { return }
-  cexRewrite(p, v)
-  litTreeAdopt(p, TY_I64)
-}
-
-// An inner join is joined first (T3.6), so beside a typed value each radix tree of an inner join
-// among the joined `arms` is the pattern it is there. One of integers alone takes the outer type, and
-// one beside a parameter the type a call gives it.
-export function innerJoinsSettle(arms: i32[]) {
-  let typed = false
-  for a in arms {
-    const j = cwPeel(a)
-    if j < 0 || !nodeIsValueJoin(j) || !joinHoldsRadix(j) { continue }
-    if !typed && !joinTypedAmong(joinArmsLeaves(arms), false) { return }
-    typed = true
-    const pn = primNameOf(nodeTyOf(j))
-    if pn != "i64" && pn != "i32" && !joinTypedAmong(valueTailLeaves(j), true) {
-      tplJoinSettle(j)
-    }
-  }
-}
-
-// Per join, whether a radix tree is among its values, and the arena epoch of that answer, so a nest
-// of joins is walked once.
-let radixJoinSum: Map<i32, i32[]> = Map()
-
-// Whether an arm of the join `j`, or of a join in it, is a radix tree.
-function joinHoldsRadix(j: i32): boolean {
-  const s = radixJoinSum.get(j) ?? null
-  if s != null && s[1] == arenaEpochNow() { return s[0] == 1 }
-  const ents: i32[] = []
-  const kinds: i32[] = []
-  joinTailP(j, ents, kinds, [], [])
-  let has = false
-  let i = 0
-  while i < ents.length && !has {
-    has = if kinds[i] == JT_JOIN { joinHoldsRadix(ents[i]) } else { kinds[i] == JT_LEAF && radixOpTree(ents[i]) }
-    i = i + 1
-  }
-  radixJoinSum[j] = [if has { 1 } else { 0 }, arenaEpochNow()]
-  return has
-}
-
-// `innerJoinsSettle` over the arms of the join at `ix`, its `else if` links among them.
-export function joinArmsSettle(ix: i32) {
-  if !nodeIsValueJoin(cwPeel(ix)) { return }
-  const ents: i32[] = []
-  joinTailP(parenPeelIx(ix), ents, [], [], [])
-  innerJoinsSettle(ents)
-}
-
-// The values the joined `arms` yield.
-function joinArmsLeaves(arms: i32[]): i32[] {
-  const out: i32[] = []
-  for a in arms {
-    for lf in valueTailLeaves(a) { out.push(lf) }
-  }
-  return out
-}
-
-// Whether a value among the joined `leaves` is typed: no literal and no radix tree; where `open`,
-// one whose type a call decides.
-function joinTypedAmong(leaves: i32[], open: boolean): boolean {
-  for lf in leaves {
-    if !radixOpTree(lf)
-      && numLitOwnTy(lf) < 0
-      && (!open || tyHasHole(nodeTyOf(lf))) {
-      return true
-    }
-  }
-  return false
-}
-
-// The value join at `ix` in a string hole has no destination (L7.3), so each radix tree among its
-// arms is the pattern it is on its own.
-export function tplJoinSettle(ix: i32) {
-  if valueJoinAt(ix) < 0 { return }
-  for lf in valueTailLeaves(ix) { treePatternSettle(lf) }
-}
-
-// Reads radix literal or tree `ix`, an arm or element, at `t`: `i64`, or a union with both integers.
-function radixReadAt(ix: i32, t: i32) {
-  if adoptUnrecorded() { return }
-  if radixOpTree(ix) {
-    litTreeAdoptDst(ix, t)
-  } else {
-    const p = parenPeelIx(ix)
-    litWide64SetAt(p, true)
-    litTreeAdopt(p, TY_I64)
-  }
-}
-
-// A join tail that is a tree of literals computes at the join's type `t`, as a bare literal
-// tail is built there, so `if c { 0xFFFFFFFF % 7 } else { 3000000000 }` is 3 (spec T3.6).
-function joinTreeTailAdopt(lf: i32, t: i32, wide: boolean) {
-  if nodeTyOf(lf) == t { return 0 }
-  // A parameter beside it may be a float at a call, which reads its value.
-  if !wide && radixTreeAtFloatMember(lf, t, tyHasHole(t), false) { return 0 }
-  return litTreeAdoptDst(lf, t)
-}
-
-// Folds the literal tree `ix`, a radix one or one typed `i64`, beside a value of type `t` into its
-// exact value where a float member of `t` holds it or `always` (a call may make `t` a float, or the
-// operator is to refuse it), one past `i64` only where `past` (the caller keeps the `i64` member's
-// own). A tree of the 32-bit context `t` keeps its pattern (T2.3). Whether it folded.
-export function radixTreeAtFloatMember(
-  ix: i32,
-  t: i32,
-  always: boolean,
-  past: boolean,
-): boolean {
-  if adoptUnrecorded() { return false }
-  if radixCtxWidth(t) != 64 && nodeTyOf(ix) != TY_I64 { return false }
-  // A tree over a folded radix operand is typed `i64` and spells no radix literal.
-  if !radixOpTree(ix) && (nodeTyOf(ix) != TY_I64 || litTreeOps(ix) < 1) {
-    return false
-  }
-  const v = radixTreeExact(ix, 64)
-  if v == null { return false }
-  const held = cexFloatMemberAt(v, t) >= 0
-  if !held && !always || !cexFitsSigned(v, 64) && !(past && held) {
-    return false
-  }
-  cexRewrite(ix, v)
-  if !cexFitsSigned(v, 64) { cexFloatUse(ix) }
-  if !cexFitsSigned(v, 32) { litTreeAdopt(ix, TY_I64) }
-  return true
-}
-
-// The kinds of a `numJoinTree` node: a value, an `if` or `match` walked, or an inner join whose
-// summary holds its tail at the type, passed over.
-const NJ_LEAF = 0
-const NJ_JOIN = 1
-const NJ_HELD = 2
-
-// Appends join `x`'s tail to `nodes` in preorder, `x` first, from `joinTail`: each node's kind and
-// the index past its own; an inner join with a summary at `t` stands alone where `sum`. Each
-// parenthesis the walked tails pass through goes into `parens`.
-function numJoinTree(
-  x: i32,
-  t: i32,
-  sum: boolean,
-  nodes: i32[],
-  ends: i32[],
-  kind: i32[],
-  parens: i32[],
-) {
-  const me = nodes.length
-  nodes.push(x)
-  kind.push(NJ_JOIN)
-  ends.push(0)
-  const ents: i32[] = []
-  const kinds: i32[] = []
-  const xe: i32[] = []
-  joinTailP(x, ents, kinds, xe, parens)
-  const loc: i32[] = []
-  let i = 0
-  while i < ents.length {
-    const e = ents[i]
-    loc.push(nodes.length)
-    const s = numAdoptSum.get(e) ?? null
-    if kinds[i] == JT_JOIN
-      && !(sum && s != null && s[0] == t && s[1] == arenaEpochNow()) {
-      numJoinTree(e, t, sum, nodes, ends, kind, parens)
-    } else {
-      nodes.push(e)
-      kind.push(
-        if kinds[i] == JT_LEAF { NJ_LEAF } else if kinds[i] == JT_JOIN { NJ_HELD } else { NJ_JOIN },
-      )
-      ends.push(nodes.length)
-    }
-    i = i + 1
-  }
-  i = 0
-  while i < ents.length {
-    if kinds[i] == JT_LINK {
-      ends[loc[i]] = if xe[i] < ents.length { loc[xe[i]] } else { nodes.length }
-    }
-    i = i + 1
-  }
-  ends[me] = nodes.length
-  return 0
-}
-
-// Per node of a `numJoinTree`, bottom-up: where `anyKept`, whether a value under it keeps its own
-// type at `t` (no literal and typed otherwise); else whether every value under it is
-// typed `t`. A passed-over join answers no and yes.
-function numJoinFold(
-  nodes: i32[],
-  ends: i32[],
-  kind: i32[],
-  anyKept: boolean,
-  t: i32,
-): boolean[] {
-  const r: boolean[] = []
-  for _ in nodes { r.push(false) }
-  let k = nodes.length - 1
-  while k >= 0 {
-    const n = nodes[k]
-    if kind[k] == NJ_LEAF {
-      r[k] = if anyKept { numLitDstTy(n, t) < 0 && litTreeOps(n) < 0 && nodeTyOf(n) != t } else { nodeTyOf(n) == t }
-    } else if kind[k] == NJ_HELD {
-      r[k] = !anyKept
-    } else {
-      let v = !anyKept
-      let c = k + 1
-      while c < ends[k] {
-        if r[c] == anyKept { v = anyKept }
-        c = ends[c]
-      }
-      r[k] = v
-    }
-    k = k - 1
-  }
-  return r
-}
-
-// Types each value `if` or `match` nested in a join (`nodes[0]`) as `t` once every tail it yields
-// holds `t`, so an inner join of literals is built at the width they adopted.
-function numLitJoinSpineSync(nodes: i32[], ends: i32[], kind: i32[], t: i32) {
-  if inferQuiet { return 0 }
-  const all = numJoinFold(nodes, ends, kind, false, t)
-  let k = 1
-  while k < nodes.length {
-    const sp = nodes[k]
-    if kind[k] != NJ_LEAF
-      && nodeTyOf(sp) != t
-      && all[k]
-      && sp < nodeTyIx.length {
-      adoptTyNote(sp, t)
-    }
-    k = k + 1
-  }
-  return 0
-}
-
-// Clears this module's tables (called from `initChecker`).
-export function numAdoptReset() {
-  adoptSumReset()
-  radixJoinSum = Map()
-  return litTreeTy = sparseNew(-1)
 }
 
 // A bare literal delivered into a numeric destination, or met by a numeric operand, types at that
@@ -1280,83 +499,6 @@ export function numLitAdoptDst(ix: i32, dstTy: i32): i32 {
   if t < 0 { return -1 }
   if primNameOf(t) == "f64" || primNameOf(t) == "f32" { cexFloatUse(ix) }
   return numLitRetype(ix, t)
-}
-
-// `numLitAdoptDst` at a cast's target, where a radix literal the float does not hold exactly
-// takes the float too and is rounded there (spec T2.3).
-export function numLitAdoptCastDst(ix: i32, dstTy: i32): i32 {
-  if adoptUnrecorded() || !stampsStand() || litPinN.length > 0 { return -1 }
-  castTreeSettle(ix, dstTy, nodeTyOf(ix))
-  let t = numLitDstTy(ix, dstTy)
-  if t < 0 { t = radixLitCastFloatTy(ix, dstTy) }
-  if t < 0 { return -1 }
-  return numLitRetype(ix, t)
-}
-
-// Computes the radix tree `ix`, the operand of a cast to the float `dstTy` or an arm of it, whose
-// whole is typed `joinTy` (E8.1): at 64 bits for `f64` or an `i64`, else at 32. It becomes the
-// literal of that value, which the cast rounds; a literal written alone already spells its own.
-function castTreeSettle(ix: i32, dstTy: i32, joinTy: i32) {
-  const p = parenPeelIx(ix)
-  if !tyIsFloatPrim(dstTy)
-    || !cexIsTree(p)
-    || !cexRadixTree(p)
-    || instanceRecheck() {
-    return
-  }
-  const bits = if primNameOf(dstTy) == "f32" && joinTy != TY_I64 { 32 } else { 64 }
-  const v = cexEvalWide(p, bits, false)
-  if !cexOk(v) || v.cxFloat { return }
-  const own = nodeTyOf(p)
-  cexRewrite(p, cexAsPattern(v))
-  cexRetype(p, own)
-}
-
-// Whether each of `leaves` is an integer constant.
-function allConstInts(leaves: i32[]): boolean {
-  for lf in leaves {
-    const v = cexEvalWide(lf, 64, false)
-    if !cexOk(v) || v.cxFloat { return false }
-  }
-  return true
-}
-
-// `numLitAdoptDst` over a literal, or over every tail of a value `if`, `match` or block when each
-// holds its value at `prim`; the join's `if` and `match` nodes are then typed `prim` too, so it is
-// built at the width its literals are.
-export function numLitAdoptTails(ix: i32, prim: i32) {
-  numLitTailsAt(ix, prim, false)
-}
-
-// `numLitAdoptTails` at a cast's target, each tail taking it as a bare literal cast there does.
-export function numLitAdoptCastTails(ix: i32, prim: i32) {
-  numLitTailsAt(ix, prim, true)
-}
-
-// The two above: `cast` reads each tail as `numLitAdoptCastDst` does, else as `numLitAdoptDst`.
-function numLitTailsAt(ix: i32, prim: i32, cast: boolean) {
-  const lix = valueJoinAt(ix)
-  if lix < 0 {
-    if cast { numLitAdoptCastDst(ix, prim) } else { numLitAdoptDst(ix, prim) }
-    return
-  }
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(lix, spine, leaves)
-  if adoptUnrecorded() || !stampsStand() || litPinN.length > 0 { return }
-  // An arm that is no constant fixes the join's type, and the cast converts that.
-  if cast && !instanceRecheck() && allConstInts(leaves) {
-    const jt = nodeTyOf(lix)
-    for lf in leaves { castTreeSettle(lf, prim, jt) }
-  }
-  if !numLitLeavesFit(leaves, prim, cast) { return }
-  for lf in leaves {
-    if cast { numLitAdoptCastDst(lf, prim) } else { numLitAdoptDst(lf, prim) }
-  }
-  // The spine is typed where its leaves are: an instance's re-check notes it as it notes them.
-  for sp in spine { adoptTyNote(sp, prim) }
-  // From `ix`: the parentheses around the whole join are read in its place too.
-  tailParensSync(ix)
 }
 
 // Types the parens and negations from `ix` down to its literal as `t`. Answers `t`.
@@ -1411,15 +553,6 @@ function numLitPeerPrim(peer: i32): i32 {
   return if p >= 0 && p != TY_I32 { p } else { -1 }
 }
 
-// A literal operand `ix` (a literal, or a value join of literals) beside peer `peer` takes the
-// peer's width; beside a hole of its function (`holeInScope`) it holds the width the pin decides.
-export function numLitAdoptPeer(ix: i32, peer: i32, holeInScope: boolean) {
-  const p = numLitPeerPrim(peer)
-  if p >= 0 { numLitAdoptTails(ix, p) }
-  else if holeInScope { numLitHoleNote(ix, peer, "op") }
-  return 0
-}
-
 // The width literal operand `root` (of pre-type `own`) takes at pin `pin` under `rule` (`op`
 // beside a peer, `dst` at a destination, `tree` a literal tree beside a peer, `conv` a number or a
 // list of numbers joined at the pin by T2.6): the rule the concrete adoption applies there,
@@ -1443,57 +576,6 @@ function numMembersReach(own: i32, pin: i32): boolean {
     if m != pin && !numWidens(m, pin) { return false }
   }
   return ms.length > 0
-}
-
-// Whether `t` is a number type or a union of number types.
-export function numTyOrUnion(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const ms: i32[] = []
-  flattenVariantsInto(t, ms)
-  for m in ms {
-    if !isNumericPrimTy(m) { return false }
-  }
-  return ms.length > 0
-}
-
-// Whether `numLitWidthRuleAt` under `rule` answers only `pin` or -1 (the term's own type) at a
-// pin that is no union: `conv`, whose members reach the pin or not, and `dst`, a literal that fits
-// the pin or not. At a union pin `dst` may take one member.
-export function numLitRulePinOrOwn(rule: string): boolean {
-  return rule == "conv" || rule == "dst"
-}
-
-// Type `t` with each width term whose rule `numLitRulePinOrOwn` names, through list elements, nullables and
-// unions, read as one of its two answers: its own type where `own`, else its base (with `null`
-// beside `T | null`). -1 where `t` holds no such term.
-export function tyLitWidthFace(t: i32, own: boolean): i32 {
-  if t < 0 || t >= T.tys.length || !tyHasTyVar(t) { return -1 }
-  const r = hdRowOf(t)
-  if r >= 0 {
-    if hdKind[r] != HD_LITW || !numLitRulePinOrOwn(hdField[r]) { return -1 }
-    if own { return litWidthOwnTy(r) }
-    return if hdInner[r] != litWidthOwnTy(r) { mkNullableTy(hdBase[r]) } else { hdBase[r] }
-  }
-  const v = tyAt(t)
-  if v is TyArray {
-    const e = tyLitWidthFace(tyElemOf(v), own)
-    return if e >= 0 { mkArrayTy(e) } else { -1 }
-  }
-  if v is TyNullable {
-    const i = tyLitWidthFace(v.nInner, own)
-    return if i >= 0 { mkNullableTy(i) } else { -1 }
-  }
-  if !(v is TyUnion) { return -1 }
-  const ms: i32[] = []
-  let hit = false
-  for m in v.uMembers {
-    const f = tyLitWidthFace(m, own)
-    if f >= 0 { hit = true }
-    const fm = if f >= 0 { f } else { m }
-    if !i32ListHas(ms, fm) { ms.push(fm) }
-  }
-  if !hit { return -1 }
-  return if ms.length == 1 { ms[0] } else { mkUnionRow(ms, v.uJoin, 0) }
 }
 
 function numLitWidthRuleAt(rule: string, root: i32, own: i32, pin: i32): i32 {
@@ -1535,35 +617,6 @@ function numLitLeavesOf(j: i32): i32[] {
     if numLitOwnTy(lf) >= 0 { out.push(lf) }
   }
   return out
-}
-
-// Whether every leaf of join `j` but one is a numeric literal, and that one is typed a hole.
-function numLitJoinLeavesOk(j: i32): boolean {
-  const lix = valueJoinAt(j)
-  if lix < 0 { return false }
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(lix, spine, leaves)
-  let holes = 0
-  for lf in leaves {
-    const t = nodeTyOf(lf)
-    const v = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-    if numLitOwnTy(lf) < 0 {
-      if !(v is TyVar) { return false }
-      holes = holes + 1
-    }
-  }
-  return holes == 1
-}
-
-// Join `j` of one arm typed inference hole `hole` with arms of numeric literals joined at `litTy`,
-// as a derivation of the hole (`HD_LITJ`) each pin answers by T3.6; each literal then takes its
-// width at that join (`HD_LITW`, `dst`). -1 where the template joins them itself.
-export function numLitJoinHole(hole: i32, j: i32, litTy: i32): i32 {
-  if !numLitJoinLeavesOk(j) { return -1 }
-  const lits = numLitLeavesOf(j)
-  if lits.length == 0 { return -1 }
-  return numHoleJoin(10, hole, j, litTy, lits)
 }
 
 // Argument `arg` of number type `ty` beside a hole argument at one type variable: the binding
@@ -1609,77 +662,12 @@ function numHoleJoin(
   return h
 }
 
-// The written union of type parameter `p` with the numeric literal leaves `lits`: each literal
-// typed its width at `p`'s pin (`HD_LITW`, `dst`), and the union of `p` and those widths, which
-// re-joins at each pin as T3.6 joins the literal there. -1 where a literal cannot take one.
-export function numLitParamJoin(p: i32, lits: i32[]): i32 {
-  if !stampsStand() || elabCapLive() || litPinN.length > 0 || lits.length == 0 {
-    return -1
-  }
-  for lf in lits {
-    for n in numLitChain(lf) {
-      const pre = nodeTyOf(n)
-      if pre < 0 || tyHasTyVar(pre) { return -1 }
-    }
-  }
-  const ms: i32[] = [p]
-  for lf in lits {
-    const w = numLitHoleMintFn(7, nodeTyOf(lf), lf, p)
-    if w < 0 { return -1 }
-    for n in numLitChain(lf) {
-      const nw = if n == lf { w } else { numLitHoleMintFn(7, nodeTyOf(n), lf, p) }
-      if nw >= 0 { adoptTyNote(n, nw) }
-    }
-    if !i32ListHas(ms, w) { ms.push(w) }
-  }
-  return tyJoinMarked(mkUnionTy(ms), 1)
-}
-
-// The element type of list literal `elems` (typed `ets`) whose elements are one type parameter,
-// declared or the body's own parameter hole or a derivation the gradual view reads as one
-// (`tpGradualMember`), and numeric literals, as `numLitParamJoin` writes it; -1 for any other.
-export function numLitListParamJoin(elems: i32[], ets: i32[]): i32 {
-  let p = -1
-  const lits: i32[] = []
-  let k = 0
-  while k < elems.length && k < ets.length {
-    const t = ets[k]
-    if numLitOwnTy(elems[k]) >= 0 { lits.push(elems[k]) }
-    else if tpGradualMember(t) && (p < 0 || p == t) { p = t }
-    else { return -1 }
-    k = k + 1
-  }
-  if p < 0 { return -1 }
-  return numLitParamJoin(p, lits)
-}
-
-// The join `j` of a hole arm typed `h` with an arm of numeric literals typed `lt`, as one
-// derivation of the hole (`numLitJoinHole`); -1 for any other pair of arms.
-export function litArmJoinHole(
-  h: i32,
-  hLit: boolean,
-  lt: i32,
-  j: i32,
-  litOnly: boolean,
-): i32 {
-  if hLit || !litOnly || j < 0 { return -1 }
-  return numLitJoinHole(h, j, lt)
-}
-
 // The checker core's slot (`checkerForceFn`'s kinds: 6, 7 and 11 mint the hole, 18 `joinNumTaken`),
 // installed by `checkProgramPass`: the derived-hole tables and `joinNumTaken` sit above this module.
 function numLitHoleMintNone(_k: i32, _a: i32, _b: i32, _c: i32): i32 {
   return -1
 }
 export let numLitHoleMintFn: (k: i32, a: i32, b: i32, c: i32) => i32 = numLitHoleMintNone
-
-// A literal tree `tree` beside hole `hole` of its function: every node `litTreeAdopt` would type
-// holds the width each pin gives the tree (`HD_LITW` rule `tree`). Answers whether it did.
-export function litTreeHoleNote(tree: i32, hole: i32): boolean {
-  const top = nodeAt(parenPeelIx(tree))
-  if !(top is BinExpr || top is Unary) || litTreeOps(tree) < 0 { return false }
-  return numLitHoleNote(tree, hole, "tree")
-}
 
 // The nodes `litTreeAdopt` types for the literal tree at `ix`, into `out`: a shift's count only
 // where it is a literal, as `litTreeAdopt` types it.
@@ -1783,216 +771,6 @@ export function numLitDstHole(ix: i32, dst: i32, nullable: boolean): i32 {
   )
 }
 
-// The width typed number `ix` (of type `own`), a part of a fresh list literal, or list literal
-// `ix` of number elements joined at `own`, is built at beside destination type parameter `dst`:
-// the pin where it is `own` or T2.6 converts `own` to it, else `own` (`HD_LITW`, `conv`), with
-// `null` as `numLitDstHole`; -1 where `own` is no number or no key binds `dst`.
-export function numValConvHole(
-  ix: i32,
-  own: i32,
-  dst: i32,
-  nullable: boolean,
-): i32 {
-  const d = nonNullTy(dst)
-  if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
-  if !numTyOrUnion(own) { return -1 }
-  return numLitHoleMintFn(
-    17,
-    if nullable { mkNullableTy(own) } else { own },
-    ix,
-    d,
-  )
-}
-
-// A literal a join widened past its own type (`-1` beside `3000000000`), delivered on its own
-// into a numeric destination it fits, takes that destination instead. Answers whether it did.
-export function numLitReadopt(ix: i32, srcTy: i32, dstTy: i32): boolean {
-  const own = numLitOwnTy(ix)
-  if own < 0 || srcTy == own || !isNumericPrimTy(srcTy) { return false }
-  if numLitDstTy(ix, dstTy) < 0 { return false }
-  return numLitAdoptDst(ix, dstTy) >= 0
-}
-
-// `numLitAdoptDst` through what a delivery hands over: every tail of a value `if`, `match` or
-// block, and each element of a list literal and field of a record literal against its own
-// destination, so `const g: i64[] = [7, 8]` holds i64 literals, at any depth.
-export function numLitAdoptDeep(ix: i32, dstTy: i32): i32 {
-  if ix < 0 || dstTy < 0 { return 0 }
-  const at = cwPeel(ix)
-  if at < 0 || at >= P.nodes.length { return 0 }
-  // A value join or block splits into its tails; a literal, a negation, or a list or record
-  // literal is its own one part.
-  const e = nodeAt(at)
-  if e is IfStmt || e is MatchExpr || e is Block {
-    if stampsStand() { numLitAdoptDeepJoin(ix, dstTy) }
-    return 0
-  }
-  // A literal adopts from `ix`, so the parentheses around it are typed with it.
-  if e is NumLit || e is Unary {
-    if stampsStand() { numLitAdoptPart(ix, dstTy) }
-    return 0
-  }
-  if e is ArrayLit || e is ObjLit {
-    if stampsStand() { numLitAdoptPart(at, dstTy) }
-    return 0
-  }
-  // A `??` over a union hands over its default when the left side is null, so the default is a
-  // delivered part; a `??` of one number type builds its default at that type, and so does one
-  // whose number union the destination is no member of: the union is built, then converted.
-  if (
-    e is BinExpr
-    && e.binOp == "??"
-    && !isNumericPrimTy(nonNullTy(nodeTyOf(at)))
-    && coalUnionHolds(nodeTyOf(at), dstTy)
-  ) {
-    return numLitAdoptDeep(e.binRight, dstTy)
-  }
-  return numLitPartOpaque()
-}
-
-// The union of the members each tail of an all-literal join selects at `dstTy` (T3.6), or -1
-// where a tail is no literal or the tails select one member.
-function numLitArmsUnion(at: i32, dstTy: i32): i32 {
-  const ms: i32[] = []
-  for lf in valueTailLeaves(at) {
-    if cexLitPeel(lf) < 0 { return -1 }
-    const lt = numLitDstTy(lf, dstTy)
-    if lt < 0 { return -1 }
-    if !i32ListHas(ms, lt) { ms.push(lt) }
-  }
-  if ms.length < 2 { return -1 }
-  return mkUnionTy(ms)
-}
-
-// The tails of value join `at` delivered to `dstTy`: when every one is a literal adopting one type
-// there, the join is built at it with them (`numLitAdoptTails`), and when they select
-// several members, at their union; else a literal tail keeps the join's own type, and only a list
-// or record literal's parts adopt their destinations.
-function numLitAdoptDeepJoin(at: i32, dstTy: i32) {
-  // At a hole each tail takes the width each pin gives it (`numLitHoleNote`).
-  numLitAdoptDst(at, dstTy)
-  const t = numLitJoinDstTy(at, dstTy)
-  if t >= 0 {
-    numLitAdoptTails(at, t)
-    return 0
-  }
-  const u = numLitArmsUnion(at, dstTy)
-  if u >= 0 {
-    numLitAdoptTails(at, u)
-    return 0
-  }
-  for lf in valueTailLeaves(at) {
-    const ln = nodeAt(lf)
-    if ln is ArrayLit || ln is ObjLit { numLitAdoptPart(lf, dstTy) }
-  }
-  return 0
-}
-
-// One already-checked delivered value of `numLitAdoptDeep`. One whose recorded type is its
-// destination holds its literals at that width: its own check or join adopted them.
-function numLitAdoptPart(ix: i32, dstTy: i32): i32 {
-  if nodeTyOf(ix) == dstTy { return 0 }
-  // A list of numbers a join built at its one width term is delivered as built.
-  if tyConvListRoot(nodeTyOf(ix)) == ix { return 0 }
-  return numLitAdoptBody(ix, dstTy)
-}
-
-// A literal adopts; a list or record literal walks its parts against the destination's one
-// list or record arm, when that arm holds a number other than `i32`.
-function numLitAdoptBody(ix: i32, dstTy: i32): i32 {
-  if numLitAdoptDst(ix, dstTy) >= 0 { return 0 }
-  const e = nodeAt(ix)
-  if (e is ArrayLit || e is ObjLit) && numLitPartsAtHole(ix, dstTy) { return 0 }
-  if e is ArrayLit {
-    const pe = numDstPartTy(dstTy, true, "")
-    if pe < 0 { return 0 }
-    for el in e.arrElems {
-      const sp = nodeAt(el)
-      if sp is Spread {
-        numLitAdoptDeep(sp.spdArg, numSoleArm(dstTy, true))
-      } else {
-        numLitAdoptDeep(el, pe)
-      }
-    }
-    return 0
-  }
-  if e is ObjLit {
-    for fx in e.objFields {
-      const f = nodeAt(fx)
-      if f is FieldInit {
-        const ft = numDstPartTy(dstTy, false, f.fiName)
-        if ft >= 0 { numLitAdoptDeep(f.fiValue, ft) }
-      }
-    }
-  }
-  return numLitPartOpaque()
-}
-
-// A list or record literal delivered at `dst`'s hole (`tyDeliveryHole`): each part at its element
-// (`HD_ELEM`) or field (`HD_FLD`), so its literals take each pin's part width (`HD_LITW`, `dst`); a
-// spread at the hole itself, and a part with no number literal mints nothing. Whether it has one.
-function numLitPartsAtHole(ix: i32, dst: i32): boolean {
-  const d = tyDeliveryHole(dst)
-  if d < 0 { return false }
-  const e = nodeAt(ix)
-  if e is ArrayLit {
-    let eh = -2
-    for el in e.arrElems {
-      const sp = nodeAt(el)
-      if sp is Spread {
-        numLitAdoptDeep(sp.spdArg, d)
-      } else if numPartHasLit(el) {
-        if eh == -2 { eh = numLitHoleMintFn(12, -1, ix, d) }
-        if eh >= 0 { numLitAdoptDeep(el, eh) }
-      }
-    }
-  } else if e is ObjLit {
-    for fx in e.objFields {
-      const f = nodeAt(fx)
-      if f is FieldInit && numPartHasLit(f.fiValue) {
-        const fh = numLitHoleMintFn(13, fx, ix, d)
-        if fh >= 0 { numLitAdoptDeep(f.fiValue, fh) }
-      }
-    }
-  }
-  return true
-}
-
-// Whether delivered part `ix` holds a number literal `numLitAdoptDeep` reaches: a literal, or a
-// join, list or record literal holding one.
-function numPartHasLit(ix: i32): boolean {
-  const at = cwPeel(ix)
-  if at < 0 || at >= P.nodes.length { return false }
-  if numLitOwnTy(at) >= 0 || litTreeOps(at) >= 0 { return true }
-  const e = nodeAt(at)
-  if e is IfStmt || e is MatchExpr || e is Block {
-    for lf in valueTailLeaves(at) {
-      if lf != at && numPartHasLit(lf) { return true }
-    }
-    return false
-  }
-  if e is ArrayLit {
-    for el in e.arrElems {
-      const sp = nodeAt(el)
-      if numPartHasLit(if sp is Spread { sp.spdArg } else { el }) {
-        return true
-      }
-    }
-    return false
-  }
-  if e is ObjLit {
-    for fx in e.objFields {
-      const f = nodeAt(fx)
-      if f is FieldInit && numPartHasLit(f.fiValue) { return true }
-    }
-    return false
-  }
-  return numPartNoLit()
-}
-
-// Any other part holds no number literal `numLitAdoptDeep` reaches: its own check typed it.
-function numPartNoLit(): boolean { return false }
-
 // The part of destination `dstTy` a list literal's element (`list`) or a record literal's field
 // `name` is delivered at, by `numLitAdoptBody`'s rule: its one list or record arm's element or
 // field; -1 where it has none, and the part's literals keep their own type.
@@ -2061,9 +839,6 @@ function numLitPartFits(v: i32, ft: i32): boolean {
 
 // `numSoleArm` answers only a list or a record, so no other arm has a part.
 function numNoPartTy(): i32 { return -1 }
-
-// Any other delivered value holds no literal a destination reaches: its own check typed it.
-function numLitPartOpaque(): i32 { return 0 }
 
 // The one list (`list`) or record member of `dstTy`, peeling a nullable, or -1 when it has none
 // or several; a list member whose element holds no number is no candidate.

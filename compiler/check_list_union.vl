@@ -1,36 +1,14 @@
 import {
   UM_IS_PAT_TY,
   UM_IS_VAR_TY,
-  undoNodeBanksSet,
   undoReplayI32Below,
   undoReplaySparseBelow,
-  undoSetNodeI32,
-  undoSetNodeSparse,
 } from "./check_map_undo"
 // The list-union rewrite: the annotations it mints, the writes and declarations it leaves
 // alone, the `is` type columns a monomorphized body banks, and the apart joins of a
 // type-parameter `if` that a pin re-joins. Emptied by `listUnionReset`.
 // Does not import the checker.
-import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
-import { identFnDeclOf } from "./check_scopes"
-import { i32ListHas } from "./listutil"
-import {
-  Call,
-  Ident,
-  Node,
-  P,
-  adoptNodeTok,
-  arenaSetNode,
-  binderNameAt,
-  mkBlock,
-  mkBool,
-  mkCall,
-  mkIdent,
-  mkIf,
-  nodeAt,
-  unwrapParen,
-  valueIfAdd,
-} from "./ast"
+import { SparseTable, sparseGet, sparseNew } from "./sparse_table"
 import {
   TyArray,
   TyErr,
@@ -58,48 +36,22 @@ import {
   tyValOpen,
 } from "./check_types"
 import { luAnyTyVar, nonNullTy, tyHasTyVar, tyMapValOf } from "./tyquery"
-import { nodeTyIsAt, nodeTyIx } from "./check_node_tys"
-import { IDENT_BUILTIN, identFromDecl, identSet } from "./symbols"
+import { nodeTyIsAt } from "./check_node_tys"
 import { hdRowOf, tyLitWidthRows } from "./check_hole_pins"
-
-// The `Index` and `Member` nodes an assignment writes through, which the list-union read
-// rewrite leaves alone.
-export let luWriteTgt: Map<i32, boolean> = Map()
-
-// Each `?.` step the guarded-chain lowering rewrote, keyed by its site: a copy of the step as
-// written, through which a later step of the same chain reads it.
-let optLowOrig: Map<i32, i32> = Map()
-export function optLowOrigPut(k: i32, v: i32) { optLowOrig.set(k, v) }
-export function optLowOrigOf(k: i32): i32 { return optLowOrig[k] ?? -1 }
-export function luWriteTgtPut(k: i32, v: boolean) { luWriteTgt.set(k, v) }
 
 // The source position of each loop binding the list-union rewrite minted: the iterable's node,
 // which precedes every read of the binding in the body, though the binding is minted later.
 export let luDeclPos: Map<i32, i32> = Map()
-export function luDeclPosPut(k: i32, v: i32) { luDeclPos.set(k, v) }
-
 // The type each annotation the list-union rewrite minted stands for, keyed by its `TypeRef`.
 export let luAnnTy: Map<i32, i32> = Map()
-export function luAnnTyPut(k: i32, v: i32) { luAnnTy.set(k, v) }
-
 // The type each `is` test minted by the list-union rewrite spells, keyed by its `IsExpr`; a
 // pin's recheck does not overwrite it as it does `isVarTyIx`.
 export let luIsTy: Map<i32, i32> = Map()
-export function luIsTyPut(k: i32, v: i32) { luIsTy.set(k, v) }
 export function luIsTyOf(k: i32): i32 { return luIsTy[k] ?? -1 }
-// The rewrite's `is` tests whose arms read alike (a list's length, the same read of every
-// member): the builder merges members stored alike there, since no arm's read can tell them apart.
-export let luAlike: Map<i32, boolean> = Map()
-export function luAlikePut(k: i32) { luAlike.set(k, true) }
-export function luArmsReadAlike(k: i32): boolean { return luAlike[k] ?? false }
-
 // The type an `is` test's pattern resolves to, before `isVarTyIx` meets it with the operand
 // : `x is i32` over `7 | 1` tests `1` but its pattern is `i32`. Keyed by the
 // `IsExpr`; -1 for a node no check banked.
 export let isPatTyIx: Map<i32, i32> = Map()
-export function isPatTyIxPut(k: i32, v: i32) {
-  return undoSetNodeI32(UM_IS_PAT_TY, isPatTyIx, k, v)
-}
 export function isPatTyIxOf(k: i32): i32 { return isPatTyIx[k] ?? -1 }
 
 // The `is`-test type sidecar: the arena type an `IsExpr`'s check type resolves to, keyed by
@@ -118,9 +70,6 @@ export function isTyUndo(from: i32, bound: i32) {
 // reads it as its operand's type at the test (`isObjTyAtClosedOf`), for any target. A quiet pass
 // of an instance's re-check never writes it.
 export let isObjTyAt: SparseTable = sparseNew(-1)
-export function isObjTyAtNote(k: i32, v: i32) {
-  return sparseSet(isObjTyAt, k, v)
-}
 // The banked type at `is` node `k` where it is closed (no type variable or hole), else -1: an
 // instance reads it as the operand's type at the test, and the storage where it is open.
 export function isObjTyAtClosedOf(k: i32): i32 {
@@ -128,72 +77,11 @@ export function isObjTyAtClosedOf(k: i32): i32 {
   return if t >= 0 && !tyHasTyVar(t) && !tyHasHole(t) { t } else { -1 }
 }
 
-export function isVarTyIxReset() {
-  isVarTyIx = sparseNew(-1)
-  isObjTyAt = sparseNew(-1)
-  isFnArmNodes = []
-  return isListArmNodes = []
-}
-export function isVarTyIxSetAt(k: i32, v: i32) {
-  undoSetNodeSparse(UM_IS_VAR_TY, isVarTyIx, k, v)
-  isFnArmNote(k, v)
-  return isListArmNote(k, v)
-}
-// The `is` nodes whose test type is a function type or a union of them, in the order banked: the
-// tests the tag decision reads for a set its members answer differently (`ftIsMixedSets`).
-export let isFnArmNodes: i32[] = []
-function isFnArmNote(k: i32, v: i32) {
-  if v < 0 { return 0 }
-  const t = tyAt(v)
-  let fn = t is TyFunc
-  if t is TyUnion {
-    fn = t.uMembers.length > 0
-    for m in t.uMembers {
-      if m < 0 || !(tyAt(m) is TyFunc) { fn = false }
-    }
-  }
-  if fn && !i32ListHas(isFnArmNodes, k) { isFnArmNodes.push(k) }
-  return 0
-}
-// The `is` nodes whose test type is a list of records, in the order banked: the arms the emitter
-// may owe a list no annotation or literal built, read before the type indices are dealt.
-export let isListArmNodes: i32[] = []
-function isListArmNote(k: i32, v: i32) {
-  if v < 0 { return 0 }
-  const t = tyAt(v)
-  if t is TyArray && !tyElemOpen(t) && tyAt(tyElemOf(t)) is TyObj {
-    isListArmNodes.push(k)
-  }
-  return 0
-}
-
-// The length the four sidecars above present to a bounded write: the arena as `checkProgram`
-// found it, and for `isVarTyIx` also past any row a monomorphized clone banked. The columns
-// themselves hold only up to the last row written, since almost every node reads -1.
-export let isTyColCap = 0
-export function isTyColCapSet(v: i32) { return isTyColCap = v }
-
-export let isVarTyIxCap = 0
-export function isVarTyIxCapSet(v: i32) { return isVarTyIxCap = v }
-
 // The arena type the `is` test at node `ix` checks AGAINST — what the narrowing binds the
 // tested place to — or -1 for a node the checker never resolved (an emitter-synthesized
 // `is`, or a non-`IsExpr` node). Recorded by `checkIsExprNode`; read under a frame's instance.
 export function isVarTyIxOf(ix: i32) {
   return nodeTyIsAt(ix, sparseGet(isVarTyIx, ix))
-}
-
-// The `isVarTyIx` twin of `recordClonedNodeTy`: `checkIsExprNode` banks the resolved check
-// type at every `is` node the checker sees, but a node the monomorphizer mints postdates
-// that pass and reads -1 forever. For a substituted test (`is T` at `T := i32`) this resolves
-// the row the new spelling names, via the same `nameToTy` route. Returns the banked row, or -1.
-export function recordClonedIsVarTyIx(nodeIx: i32, ty: i32) {
-  if nodeIx < 0 { return -1 }
-  if ty < 0 { return -1 }
-  undoSetNodeSparse(UM_IS_VAR_TY, isVarTyIx, nodeIx, ty)
-  isListArmNote(nodeIx, ty)
-  if isVarTyIxCap <= nodeIx { isVarTyIxCap = nodeIx + 1 }
-  return ty
 }
 
 // Whether a pin's per-arm read declines members `ms`: a map arm whose value holds a record, whose
@@ -217,53 +105,9 @@ function luElemHoldsRecord(e: i32): boolean {
   return t is TyObj
 }
 
-// The element unions pins typed a union-of-lists read at, which no declaration spells: the
-// emitter registers their boxes before it lowers the reads.
-export let luPinElemTys: i32[] = []
-export function luPinElemNote(ty: i32) {
-  if ty < 0 { return 0 }
-  for t in luPinElemTys {
-    if t == ty { return 0 }
-  }
-  luPinElemTys.push(ty)
-  return 0
-}
-
 // How many pinned re-checks (`monoRecheckBegin`) are open. The body under one is shared by
 // every instance, so a check-time arena rewrite that depends on the pin must not run.
 export let monoRecheckDepth = 0
-export function inMonoRecheck(): boolean { return monoRecheckDepth > 0 }
-export function monoRecheckDepthSet(v: i32) {
-  undoNodeBanksSet(v > 0)
-  return monoRecheckDepth = v
-}
-
-// Whether `recv` is a receiver the rewrite itself bound. An arm reading one as a union is an
-// `is` test that did not narrow, which a second rewrite would only repeat without end.
-export function luOwnRecv(recv: i32): boolean {
-  if recv < 0 { return false }
-  const r = nodeAt(recv)
-  if r is Ident { return r.identName.slice(0, 3) == "$lu" }
-  return false
-}
-
-// The members of `ty` when it is a union of two or more lists, otherwise empty. Not over a
-// type parameter's list, a literal element other than one member's literal union
-// beside closed members, or a readonly member beside any member holding a readonly list, whose reads
-// do not lower; nor under a pinned re-check.
-export function luMembers(ty: i32): i32[] {
-  const none: i32[] = []
-  if inMonoRecheck() { return none }
-  return luMembersAt(ty)
-}
-
-// Whether a read over the union of lists `ms` is typed and left unrewritten, its instance
-// lowering it per arm: in a pin's re-check, and where a member's element is a term each
-// pin answers (a literal's width beside a type parameter), which no `is` test can spell.
-export function luReadsPerArm(ms: i32[]): boolean {
-  return inMonoRecheck() || luHoldsWidthArm(ms)
-}
-
 // Whether a list member of `ms` has an element holding a literal's width term.
 function luHoldsWidthArm(ms: i32[]): boolean {
   for m in ms {
@@ -312,15 +156,6 @@ export function luMembersAt(ty: i32): i32[] {
     return t.uMembers
   }
   return none
-}
-
-// The members of `ty` when it is a union of two or more maps (or of two or more sets) whose
-// keys agree, otherwise empty. Not over a type parameter key, a literal key or value, or under
-// a pinned re-check, as `luMembers`.
-export function lmMembers(ty: i32): i32[] {
-  const none: i32[] = []
-  if inMonoRecheck() { return none }
-  return lmMembersAt(ty)
 }
 
 // `lmMembers` without its pinned re-check guard, for a read the pin types and its instance
@@ -432,95 +267,3 @@ function luHasLitIn(ty: i32, path: i32[]): boolean {
 // Where declaration `ix` stands in source order: its own index, or for a loop binding the
 // list-union rewrite minted after its body, the position of the loop's iterable.
 export function luDeclPosOf(ix: i32): i32 { return luDeclPos[ix] ?? ix }
-
-// Node `n`, minted by the rewrite, anchored at the rewritten site's token.
-export function luAt(n: i32, site: i32): i32 {
-  adoptNodeTok(n, site)
-  return n
-}
-
-// A read of `decl`, a declaration the rewrite minted, bound to it.
-export function luRef(decl: i32, site: i32, pos: i32): i32 {
-  let name = ""
-  if decl >= 0 && decl < P.nodes.length { name = binderNameAt(decl) }
-  const r = luAt(mkIdent(name, pos), site)
-  identFromDecl(r, decl)
-  return r
-}
-
-// A read of the `__trap__` intrinsic.
-export function luTrap(site: i32, pos: i32): i32 {
-  const r = luAt(mkIdent("__trap__", pos), site)
-  identSet(r, IDENT_BUILTIN)
-  return r
-}
-
-// Whether receiver `recv` of a union with members `ms` lowers at each pin: a type parameter's
-// list returned through a function value is not built as the union there, so its reads stay
-// refused rather than lowered over a value of another rep.
-export function luRecvLowers(recv: i32, ms: i32[]): boolean {
-  if !luAnyTyVar(ms) { return true }
-  const r = nodeAt(unwrapParen(recv))
-  if r is Call {
-    if r.callFn < 0 { return false }
-    const f = nodeAt(r.callFn)
-    if f is Ident { return identFnDeclOf(r.callFn) >= 0 }
-    return false
-  }
-  return true
-}
-
-// Sizes the node-keyed columns to the nodes the rewrite minted, so the real pass records them.
-export function luGrow() {
-  while nodeTyIx.length < P.nodes.length { nodeTyIx.push(-1) }
-  isTyColCap = P.nodes.length
-  isVarTyIxCap = P.nodes.length
-  return 0
-}
-
-// Overwrites `site` with `if true { stmts } else { __trap__() }`, the value form of a block.
-// The condition has no position, which is how the constant-condition lint tells it is not the author's.
-export function luValueAt(site: i32, stmts: i32[], pos: i32) {
-  const cond = luAt(mkBool(1, -1), site)
-  const thenB = luAt(mkBlock(stmts, pos), site)
-  const none: i32[] = []
-  const trap = luAt(mkCall(luTrap(site, pos), none, pos), site)
-  const tl: i32[] = []
-  tl.push(trap)
-  const elseB = luAt(mkBlock(tl, pos), site)
-  const w: Node = { ifCond: cond, ifThen: thenB, ifElse: elseB, pos: pos }
-  arenaSetNode(site, w)
-  valueIfAdd(site)
-  return luGrow()
-}
-
-// A fresh value node holding `stmts`, the last one its value, shaped as `luValueAt` shapes a site.
-export function luValueNode(site: i32, stmts: i32[], pos: i32): i32 {
-  const cond = luAt(mkBool(1, -1), site)
-  const thenB = luAt(mkBlock(stmts, pos), site)
-  const none: i32[] = []
-  const trap = luAt(mkCall(luTrap(site, pos), none, pos), site)
-  const tl: i32[] = []
-  tl.push(trap)
-  const elseB = luAt(mkBlock(tl, pos), site)
-  const v = luAt(mkIf(cond, thenB, elseB, pos), site)
-  valueIfAdd(v)
-  luGrow()
-  return v
-}
-
-export function listUnionReset() {
-  isVarTyIx = sparseNew(-1)
-  isObjTyAt = sparseNew(-1)
-  isListArmNodes = []
-  isTyColCap = 0
-  isVarTyIxCap = 0
-  luWriteTgt = Map()
-  optLowOrig = Map()
-  luDeclPos = Map()
-  luAnnTy = Map()
-  luIsTy = Map()
-  luAlike = Map()
-  luPinElemTys = []
-  return isPatTyIx = Map()
-}
