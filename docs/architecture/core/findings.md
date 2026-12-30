@@ -47,8 +47,9 @@ no safer, but a caller's choice of type still tells nothing. It has the code of 
   field that the type of a place doesn't name, or a compare inside std, as of `xs.indexOf(x)`.
 
 `filled-shares-value` is asked of each call of `filled` and `fill` of `std:array` (`costs.vl:findsShared`), by the types
-of the value and of the slots: both have to be of one that can be changed, so an `i32[]` in the slots of a
-`(readonly i32[])[]` is not told. A record all of whose fields are `readonly` can't be changed, whatever they hold.
+of the value and of the slots: something has to be open to change through both, at any depth, so an `i32[]` in the
+slots of a `(readonly i32[])[]` is not told, and a record with a `readonly` field that holds an `i32[]` is. Whether the
+program does change it is not asked. A count written as `0` or `1` shares nothing.
 
 `comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
@@ -191,6 +192,8 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   one more thing the function rests on. The same goes for a variable of a function around it that it doesn't read, for
   one that a test narrowed to one number, and behind `if c { a } else { b } // 2`.
 - `f(a // 2)` and `if a // 2 > 1 {` are errors in the syntax, and the error doesn't name the comment.
+- In a generic function, a list that is put into slots which take a type parameter beside it is not told of:
+  `filled(2, [1])` for a `(T | i32[])[]`.
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
 - A pattern is judged by the variable's declared type where only its first value is narrower.
 - `redundant-type` is not found for some variables of a function that one inside it shares, or for a function whose

@@ -19,7 +19,7 @@ import { listNode, madeAs, slotOf } from "./lists"
 import { holdsItself, overlap } from "./overlaps"
 import { Answer } from "./record"
 import { recordNode } from "./records"
-import { membersOf, rootOf } from "./shapes"
+import { membersOf, rootOf, shapeOf } from "./shapes"
 import { F32, F64, NULL } from "./table"
 import { Value, Walk, bare, finds, isGone } from "./values"
 import { nodeAt } from "./tree"
@@ -74,6 +74,13 @@ export function findsShared(
   if a.home.key != "std:array" || !(a.name == "filled" || a.name == "fill") {
     return
   }
+  // One slot shares nothing.
+  const count = nodeAt(bare(nodes[0]))
+  if a.name == "filled"
+    && count is NumLit
+    && ["0", "1"].includes(count.numText) {
+    return
+  }
   const v = vs[1].ty
   const isAsked = want >= 0
     && membersOf(w.ts, want).some((l) => listNode(w, l) != null)
@@ -82,19 +89,23 @@ export function findsShared(
   finds(
     w,
     nodes[1],
-    isChangeable(w, v)
-      && membersOf(w.ts, list).some((l) => isChangeable(w, slotOf(w, l))),
+    isChangeable(w, v, [])
+      && membersOf(w.ts, list).some((l) => isChangeable(w, slotOf(w, l), [])),
     plainly("filled-shares-value", v, nodes[1], a.name),
   )
 }
 
-// Whether a value of type `t` can be changed itself: a list, map or set that is not `readonly`, or a record with a field
-// that is not.
-function isChangeable(w: Walk, t: i32): boolean {
+// Whether something can be changed through a value of type `t`: a list, map or set that is not `readonly`, or a record
+// with a field that is not, itself or anywhere in it. `seen` has the types asked before.
+function isChangeable(w: Walk, t: i32, seen: i32[]): boolean {
+  const s = shapeOf(w.ts, t)
+  if seen.includes(s) { return false }
+  seen.push(s)
   return membersOf(w.ts, t).some((m) => {
     const n = madeAs(w, m)
     return ["list", "map", "set", "record"].includes(n.form)
-      && n.marks.some((isFixed) => !isFixed)
+      && (n.marks.some((isFixed) => !isFixed)
+      || n.kids.some((k) => isChangeable(w, k, seen)))
   })
 }
 
