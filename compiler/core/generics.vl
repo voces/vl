@@ -64,8 +64,9 @@ import {
   leaves,
   openAt,
   toldMembers,
+  withPart,
 } from "./opens"
-import { foundIn, getterOf, onlyOf, publicsOf } from "./overloads"
+import { Found, foundIn, getterOf, isOne, onlyOf, publicsOf } from "./overloads"
 import {
   Answer,
   Holes,
@@ -162,6 +163,37 @@ export function signatureAt(
   at.holes = null
   if hasOpen(w, s, s.result, args) { at.result = -1 }
   return at
+}
+
+// The members that method `a` writes in the type of its `self`, at the type arguments `args` of a call, or null where no
+// type is written. A type parameter that is a member itself names none. One that the call
+// leaves open stays in them, and so they take no value there.
+export function selfWith(w: Walk, a: Answer | null, args: i32[]): i32[] | null {
+  const s = if a == null { null } else { a.sig }
+  if s == null || s.params.length == 0 || s.params[0] < 0 { return null }
+  const all = membersOf(w.ts, s.params[0])
+  const h = s.holes
+  if h == null { return all }
+  const named = all.filter((m) => !h.types.some((x) => same(w.ts, m, x)))
+  return named.map((m) => {
+    let out = m
+    for hole, k in h.types {
+      const t = given(w.opens, args[k])
+      if t >= 0 && !isOpen(w.opens, t) { out = withPart(w.opens, out, hole, t) }
+    }
+    return out
+  })
+}
+
+// The same in a call on a `t` of which no more is known.
+export function selfAt(w: Walk, a: Answer | null, t: i32): i32[] | null {
+  const s = if a == null { null } else { a.sig }
+  const h = if s == null { null } else { s.holes }
+  if s == null || h == null { return selfWith(w, a, []) }
+  const vs = s.params.mapIndexed(
+    (_p, i) => plain(if i == 0 { t } else { NEVER }, ovOf(-1)),
+  )
+  return selfWith(w, a, metBySaid(w, h, s, vs, []).map((met) => typeOf(w, met)))
 }
 
 // Whether `t` and `u` each name one function, not the same, and the two have one signature with every type
@@ -293,7 +325,10 @@ export function boundBy(
   node: i32,
   want: i32,
   nodes: i32[],
+  hidden: boolean[] | null = null,
 ): i32[] | null {
+  // Whether the result has none of type parameter `k` in it: as it is written, or else as `hidden` says.
+  const unseen = (k: i32) => if s.result < 0 { hidden != null && hidden[k] } else { !hasPart(w.ts, s.result, [h.types[k]]) }
   const met = metBySaid(w, h, s, vs, nodes)
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
@@ -306,7 +341,7 @@ export function boundBy(
     if fit.length > 0 { return fit[0] }
     const place = placeOf(w, s, found, h.types[k], want)
     if place != NEVER { return place }
-    const own = typeOf(w, found)
+    const own = typeOf(w, found, unseen(k))
     const free = s.result == h.types[k]
       && isNum(unnamed(w.ts, want))
       && isNum(unnamed(w.ts, own))
@@ -326,7 +361,12 @@ export function boundBy(
     fault(
       w,
       node,
-      { q: "bound", on: typeOf(w, found), bound: boundName(a.node, k), lacks },
+      {
+        q: "bound",
+        on: typeOf(w, found, unseen(k)),
+        bound: boundName(a.node, k),
+        lacks,
+      },
     )
     return null
   }
@@ -920,11 +960,11 @@ function ownFor(w: Walk, t: i32, name: string, of: string): Lent {
       || heldMethod(w, p.arg, name) != null {
       continue
     }
-    const whole = foundIn(w, w.i.home, p.arg, name)
+    const whole = foundIn(w, w.i.home, p.arg, name).f
     if whole == null { return { f: null, unsure: true } }
     if of != "" { return { f: whole, unsure: false } }
     if heldMethod(w, t, name) != null
-      || !isOne(whole, foundIn(w, w.i.home, t, name)) {
+      || !isOne(whole, foundIn(w, w.i.home, t, name).f) {
       return { f: null, unsure: true }
     }
   }
@@ -1034,11 +1074,6 @@ function otherThrough(name: string): string {
   return "`"
     + name
     + "` of a bound handed on to a bound that names it at another type"
-}
-
-// Whether `a` and `b` are one function.
-function isOne(a: Answer, b: Answer | null): boolean {
-  return b != null && a.home.key == b.home.key && a.name == b.name
 }
 
 function askText(own: Walk, decl: i32, at: i32): string {
@@ -1180,6 +1215,7 @@ function methodIn(
     unbuilt(w, node, "a method that a bound asks for")
     return null
   }
+  if met.several { return { part: "several", name: tsTextAt(at), ty: NEVER } }
   const a = met.f
   const f = if a == null { -1 } else { knownFunc(w.ts, a.home.key + "#" + a.name, []) }
   const lacks = methodBy(
@@ -1197,7 +1233,7 @@ function methodIn(
   }
   if a == null { return lacks }
   // The body looks the method up from its own module first: another one there would be taken for the caller's.
-  const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
+  const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)).f }
   if b != null && !isOne(b, a) {
     unbuilt(w, node, "a method that a bound asks for")
   }
@@ -1218,27 +1254,40 @@ function metBy(
   t: i32,
   name: string,
   of: string,
-): Lent {
+): MetBy {
   if by == null
     || by.m.key == w.m.key
       && by.lent == lentHere(w.ts, w.i.args)
       && w.i.stands == null {
     const lent = lentIn(w, t, name, of)
-    return if lent.unsure || lent.f != null { lent } else { { f: foundIn(w, w.m, t, name), unsure: false } }
+    return if lent.unsure || lent.f != null { { f: lent.f, unsure: lent.unsure, several: false } } else { certain(foundIn(w, w.m, t, name)) }
   }
-  if by.lent != "" { return { f: null, unsure: true } }
-  const f = foundIn(w, by.m, t, name)
+  if by.lent != "" { return { f: null, unsure: true, several: false } }
+  const found = foundIn(w, by.m, t, name)
+  if found.several { return certain(found) }
+  const f = found.f
   // An instance that calls a function at a written type is no caller of the program's, and its types have no names.
   if w.i.stands != null {
-    return { f: f ?? onlyOf(w, publicsOf(w, home.key, name), t), unsure: false }
+    return certain(
+      if f != null { found } else { onlyOf(w, publicsOf(w, home.key, name), t, name) },
+    )
   }
   const here = metBy(w, home, null, t, name, of)
   const g = here.f
   if f == null || here.unsure { return here }
   return {
     f,
-    unsure: g != null && (f.home.key != g.home.key || f.name != g.name),
+    unsure: here.several
+      || g != null && (f.home.key != g.home.key || f.name != g.name),
+    several: false,
   }
+}
+
+// What meets a bound's method: what `Lent` says, or that `several` functions could.
+type MetBy = { f: Answer | null, unsure: boolean, several: boolean }
+
+function certain(x: Found): MetBy {
+  return { f: x.f, unsure: false, several: x.several }
 }
 
 // The functions that a call of `a` from `w` lends to the instance at type arguments `args`, which they stand in front of:
@@ -1258,7 +1307,8 @@ export function lentTo(
     const at = fnTpBoundOf(a.node, k)
     if at < 0 || isOpen(w.opens, t) { continue }
     for name in methodsAsked(a.home, annTsOf(at)) {
-      if heldMethod(w, t, name) != null || foundIn(w, a.home, t, name) != null {
+      if heldMethod(w, t, name) != null
+        || foundIn(w, a.home, t, name).f != null {
         continue
       }
       const f = metBy(w, a.home, a.by, t, name, names[k]).f
