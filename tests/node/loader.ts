@@ -402,8 +402,8 @@ test("loader: a failed list index reaches the `trap` sink once, and a later trap
       `const xs = [1, 2]
 export function at(i: i32): i32 { return xs[i] }
 extern function swallow(i: i32): i32
-export function nest(i: i32): i32 { return swallow(i) / (i - i) }
-export function div(a: i32, b: i32): i32 { return a / b }
+export function nest(i: i32): i32 { return swallow(i) ~/ (i - i) }
+export function div(a: i32, b: i32): i32 { return a ~/ b }
 `,
       flags,
     );
