@@ -23,7 +23,7 @@ import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { putSleb, putUleb } from "../wasm_names"
 import { Code } from "./code"
 import { Tree, constAt, literalTree, opTree } from "./consts"
-import { Ask, Look, PartAsk, isPlainLook } from "./looks"
+import { Ask, Look, PartAsk, byReference, isPlainLook } from "./looks"
 import { WALK_COUNT, WALK_KEY, WALK_LIVE } from "./code"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, idsBefore, keptBefore } from "./retag"
@@ -102,6 +102,8 @@ export type Boxing = {
   slid: (o: Opnd, from: i32, to: i32) => Rhs,
   // The place of function `t` among those with a number.
   slot: (t: i32) => i32,
+  // Whether a text stored at type `t` is the program's one object for it.
+  shared: (t: i32) => boolean,
   missing: (what: string) => void,
 }
 
@@ -211,7 +213,7 @@ function textTests(b: Boxing, s: Steps, c: Code): TextTest[] {
     const o = if q is RRawOp { q.rwArgs[0] } else { null }
     if !(o is OVar) { continue }
     const l = b.look({ t: typeOf(c, o), x: r.rwImm })
-    if l.how != "one" { continue }
+    if l.how != "one" || b.shared(typeOf(c, o)) { continue }
     const others = l.others
     if others == null { continue }
     const named = (t: i32) => typeAt(b.ts, t).name
@@ -418,7 +420,20 @@ function looked(
     })
     return anyOf(b, w, l.literals.map(has))
   }
-  return if isPlainLook(l) { plainLook(b, w, l, o, b.storage(a.t)) } else { b.ask(f, a, o) }
+  return askedOf(b, f, w, l, a, o)
+}
+
+// The answer of `l`, which `a` asks of `o`.
+function askedOf(b: Boxing, f: IrFn, w: Writer, l: Look, a: Ask, o: Opnd): Rhs {
+  const r = b.storage(a.t)
+  if b.shared(a.t) {
+    const one = byReference(b.ts, l)
+    if one != null {
+      const x = if one.length == 1 { o } else { w.keep(b.rep(r), o) }
+      return anyOf(b, w, one.map((t) => isText(b, x, typeAt(b.ts, t).name)))
+    }
+  }
+  return if isPlainLook(l) { plainLook(b, w, l, o, r) } else { b.ask(f, a, o) }
 }
 
 // ── parts ───────────────────────────────────────────────────────────────────
@@ -705,6 +720,16 @@ function tells(text: string, alike: string[]): i32[] | null {
   return at
 }
 
+// Whether `x`, one of the program's own texts or null, is `text`.
+function isText(b: Boxing, x: Opnd, text: string): Rhs {
+  return {
+    rwOp: "ref.eq",
+    rwHeap: -1,
+    rwArgs: [x, { osRep: b.repOf(STR), osText: text }],
+    rwImm: 0,
+  }
+}
+
 function equalsText(b: Boxing, x: Opnd, text: string, by: i32[] | null): Rhs {
   return {
     soOp: "eq",
@@ -725,6 +750,62 @@ function isLiteral(b: Boxing, x: Opnd, lit: i32, t: i32): Rhs {
 
 function wholeTree(text: string): Tree {
   return if text.startsWith("-") { opTree("neg", [literalTree(text.slice(1, text.length))]) } else { literalTree(text) }
+}
+
+// The function `name` that takes a value stored as type `at` says and gives it with the program's own object in place of
+// a text, one of `texts`. Only a host can hand it another text, and it stops there.
+export function textFunction(
+  b: Boxing,
+  name: string,
+  at: i32,
+  texts: string[],
+): IrFn {
+  const rep = b.repOf(at)
+  const str = b.repOf(STR)
+  const bool = b.repOf(BOOL)
+  const f = unitNew(name, rep)
+  const m: Making = {
+    f,
+    at: [],
+    plain: { none: bool, int: b.repOf(I32), bool },
+  }
+  const v = param(m, rep)
+  const q: Asking = { b, m, w: writerOf(m), labels: 0 }
+  const r = b.storage(at)
+  const n = repAt(b.ls, r)
+  const give = (x: Opnd) => { stmt(m, { rtHas: true, rtV: x }) }
+  let x = v
+  if n is RBox {
+    const isIt = let_(m, bool, isOneOf(b, q.w, v, r, heapsAt(b, r, STR)))
+    const outer = startIf(q)
+    give(v)
+    const other = m.at
+    m.at = outer
+    stmt(m, sIf(isIt, [], other, -1, true))
+    x = inVar(m, str, let_(m, str, asHeap(v, refHeapOf(str))))
+  } else if n is RNullable {
+    const none = let_(
+      m,
+      bool,
+      { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [v], rwImm: 0 },
+    )
+    const outer = startIf(q)
+    give(v)
+    endIf(q, none, outer)
+    x = inVar(m, str, let_(m, str, b.slid(v, rep, str)))
+  }
+  for t in texts {
+    const isIt = let_(m, bool, equalsText(b, x, t, null))
+    const outer = startIf(q)
+    const own: Opnd = { osRep: str, osText: t }
+    give(
+      if rep == str { own } else { let_(m, rep, { dvV: own, dvOp: "retag" }) },
+    )
+    endIf(q, isIt, outer)
+  }
+  stmt(m, { tpWhy: 0 })
+  f.irBody = m.at
+  return f
 }
 
 // The function `name` that answers `l` about a value of type `t`.
@@ -876,8 +957,7 @@ function passes(q: Asking, a: Ask, x: Opnd): Opnd {
   const l = q.b.look(a)
   // An answer that the types give reads nothing.
   if l.how == "yes" || l.how == "no" { inVar(q.m, q.b.repOf(a.t), x) }
-  const r = if isPlainLook(l) { plainLook(q.b, q.w, l, x, q.b.storage(a.t)) } else { q.b.ask(q.m.f, a, x) }
-  return let_(q.m, q.m.plain.bool, r)
+  return let_(q.m, q.m.plain.bool, askedOf(q.b, q.m.f, q.w, l, a, x))
 }
 
 // Part `at` of record `o`.
@@ -906,7 +986,7 @@ function entriesPass(q: Asking, set: PartAsk[], o: Opnd, r: i32) {
       const outer = startIf(q)
       for p in set {
         const rep = q.b.repOf(p.ask.t)
-        const x = if p.at == 0 { walkStep(m, rep, WALK_KEY, [o, at]) } else { let_(m, rep, { meLoc: o, meEntry: at, meFrom: 0, meShape: shape, meNul: false }) }
+        const x = if p.at == 0 { walkStep(m, rep, WALK_KEY, [o, at]) } else { let_(m, rep, { meLoc: o, meEntry: at, meFrom: 0, meShape: shape }) }
         leaveWhereNot(m, passes(q, p.ask, x), out)
       }
       endIf(q, live, outer)
@@ -936,11 +1016,7 @@ function eachPasses(q: Asking, a: Ask, o: Opnd) {
   eachTurn(
     q,
     (at, out) => {
-      const x = let_(
-        m,
-        q.b.repOf(a.t),
-        { elV: o, elIx: at, elNul: false, elTake: false },
-      )
+      const x = let_(m, q.b.repOf(a.t), { elV: o, elIx: at, elTake: false })
       leaveWhereNot(m, passes(q, a, x), out)
     },
     () => let_(m, m.plain.int, { llV: o }),

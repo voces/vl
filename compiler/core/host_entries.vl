@@ -1,0 +1,62 @@
+// The functions that the host calls in place of exports that take literal texts by themselves. Such a one looks each up
+// (`literal_flow.vl`) and goes on to the export, whose own code and callers have nothing to ask.
+
+import { ovOf } from "../ir"
+import { some } from "std:array"
+import { UNREACHED, call, let_, newBuilder, param, stmt } from "./code"
+import { Export } from "./exports"
+import { isFixedType } from "./literal_flow"
+import { Instance, newInstance } from "./record"
+import { shapeMembers, unionOf, untested } from "./shapes"
+import { NEVER, STR, Types, VOID, typeAt } from "./table"
+
+// `t`, a type of values by themselves, with any text where it names some.
+function withAnyText(ts: Types, t: i32): i32 {
+  return unionOf(
+    ts,
+    shapeMembers(ts, untested(ts, t)).map(
+      (m) => if typeAt(ts, m).form == "strLit" { STR } else { m },
+    ),
+  )
+}
+
+function entryOf(ts: Types, f: Instance): Instance {
+  const params = f.params.map(
+    (t) => if isFixedType(ts, t) { withAnyText(ts, t) } else { t },
+  )
+  const out = newInstance("host " + f.key, f.home, -1, params, f.result)
+  const b = newBuilder(f.result)
+  const args = params.map((t) => ovOf(param(b, t)))
+  const r = call(
+    b,
+    {
+      key: f.key,
+      host: false,
+      back: false,
+      params: f.params,
+      result: f.result,
+    },
+    args,
+  )
+  if f.result == VOID || f.result == NEVER {
+    stmt(b, { efRhs: r })
+    if f.result == NEVER { stmt(b, { tpWhy: UNREACHED }) }
+  } else {
+    stmt(b, { rtHas: true, rtV: let_(b, f.result, r) })
+  }
+  out.code = b.code
+  return out
+}
+
+// Gives each of `exports` that takes such texts its entry, and returns the entries.
+export function makeEntries(ts: Types, exports: Export[]): Instance[] {
+  const made: Map<string, Instance> = Map()
+  for x in exports {
+    const f = x.code
+    if f == null || !f.params.some((t) => isFixedType(ts, t)) { continue }
+    const entry = made[f.key] ?? entryOf(ts, f)
+    made[f.key] = entry
+    x.entry = entry
+  }
+  return made.values()
+}
