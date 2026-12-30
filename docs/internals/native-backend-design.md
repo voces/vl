@@ -58,7 +58,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/main.vl` is its replacement |
-| `vl test`, `vl check` and `--batch` on several workers | 900 | a way to run several processes at once, or threads |
+| `vl test`, `vl check` and `--batch` on several workers | 900 | concurrency in the language |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
 | finding `std` and a module's root | 500 | a carried copy of `std` as VL source |
@@ -76,11 +76,10 @@ VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 **Order.** Each step is a PR of its own.
 
 1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
-2. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child that
-   runs beside others. Each is a row of `FS_FLOOR` and a name of `std` that the owner approves.
-3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-4. The compile cache in the driver, once it starts as fast as a hit answers.
-5. At N3 the driver is `vl` on linux-x64, and the Rust host leaves with the last target at N6.
+2. `vl run` and `vl test` in the driver: the program built and started as a process. Tests on several workers wait for
+   concurrency in the language, and stay with the Rust host until then.
+3. The compile cache in the driver, once it starts as fast as a hit answers.
+4. At N3 the driver is `vl` on linux-x64, and the Rust host leaves with the last target at N6.
 
 ## Stages
 
