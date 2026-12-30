@@ -176,7 +176,7 @@ import {
   intText,
   isContainer,
 } from "./table"
-import { heldAt, knownFunc, seenAs, slotType } from "./types"
+import { knownFunc, seenAs, slotType } from "./types"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
 import {
   answerOf,
@@ -218,6 +218,7 @@ import {
   bare,
   besideNull,
   bindingOf,
+  calledAs,
   deliverTo,
   event,
   exactly,
@@ -232,7 +233,6 @@ import {
   hearNear,
   heard,
   inVariable,
-  isFunction,
   isGone,
   isLiteralAt,
   isNum,
@@ -268,7 +268,7 @@ import {
   turned,
 } from "./nulls"
 import { handedFacts, standingFor } from "./handed_facts"
-import { calledAs, elementOf } from "./joins"
+import { elementOf } from "./joins"
 import { lookedAtBy } from "./free_names"
 import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
 
@@ -381,19 +381,14 @@ function ofValue(w: Walk, n: Call, node: i32, want: i32): Value {
   return callValueOf(w, n, w.run.expr(w, n.callFn, -1), node, want)
 }
 
-// `f`, whose type holds several function types with the same parameters, as a value of the one that they make: a call
-// gives a result of any of them (T9.14).
-function asOneFunction(w: Walk, f: Value, node: i32): Value {
-  const all = membersOf(w.ts, f.ty)
-  const written = all.filter((m) => !isKnown(w.ts, m))
-  if written.length < 2 || !isFunction(w.ts, f.ty) { return f }
-  const one = calledAs(w.ts, written)
-  if one == NEVER { return f }
-  const to = heldAt(
-    w.ts,
-    unionOf(w.ts, all.filter((m) => isKnown(w.ts, m)).concat([one])),
-  )
-  return plain(to, deliverTo(w, f, to, node))
+// `f` as a value of the type it is called through.
+function asCallee(w: Walk, f: Value, node: i32): Value {
+  const to = if isGone(f.ty) { -1 } else { calledAs(w.ts, f.ty) }
+  if to < 0 { return f }
+  const out = plain(to, deliverTo(w, f, to, node))
+  out.read = f.read
+  out.tick = f.tick
+  return out
 }
 
 // The call `n` of `called`, what its callee gives.
@@ -404,7 +399,7 @@ function callValueOf(
   node: i32,
   want: i32,
 ): Value {
-  const f = if isGone(called.ty) { called } else { asOneFunction(w, called, node) }
+  const f = asCallee(w, called, node)
   if isGone(f.ty) {
     handUnknown(w, n.callArgs, f.ty)
     return goneBy([f.ty])
@@ -1257,14 +1252,15 @@ function fillsIn(
   }
 }
 
-// Calls function value `f`, in a variable, with `given`, each out of the node in `givenAt`.
+// Calls function value `callee`, in a variable, with `given`, each out of the node in `givenAt`.
 export function callValue(
   w: Walk,
-  f: Value,
+  callee: Value,
   givenAt: i32[],
   given: Value[],
   node: i32,
 ): Value {
+  const f = asCallee(w, callee, node)
   const via = funcAt(w.ts, f.ty)
   // A function that this module never sees writes anything that others can reach (N5.1a).
   const guest = w.guest

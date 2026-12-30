@@ -59,11 +59,13 @@ import { functionOf } from "./tops"
 import {
   Value,
   Walk,
+  calledAs,
   isFunction,
   isNum,
   isWritten,
   meets,
   plain,
+  widestOf,
 } from "./values"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { isByCalls, slotType } from "./types"
@@ -343,7 +345,8 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const named = m.inner || v.read != null
   if n.form == "func" {
     for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, shared) }
-    const own = kindOf(w.ts, v.ty)
+    const one = calledAs(w.ts, v.ty)
+    const own = kindOf(w.ts, if one < 0 { v.ty } else { one })
     if own.form != "func" || own.kids.length != n.kids.length { return }
     for k, i in n.kids {
       // A slot that takes a value of any type says nothing of it.
@@ -468,12 +471,6 @@ function addWritten(
   }
 }
 
-// Whether a place of one of the types `a` and `b` takes the other.
-function isTakenByOther(w: Walk, a: i32, b: i32): boolean {
-  return deliver(w.ts, a, b, false).how != "refused"
-    || deliver(w.ts, b, a, false).how != "refused"
-}
-
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
 // but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
 // goes before what a function takes, which takes a narrower value too. `isUnseen` says that the call gives nothing back
@@ -542,10 +539,12 @@ export function typeOf(w: Walk, met: Met[], isUnseen: boolean = false): i32 {
         && isNum(shapeOf(w.ts, all.ty))
         && isNum(shapeOf(w.ts, v.ty))
       const t = if wide { commonNumber(w.ts, all.ty, v.ty) } else { w.run.meet(w, all, v, -1) }
-      if t != NEVER
-        && (membersOf(w.ts, t).length == 1
-          || isFunction(w.ts, t) && isTakenByOther(w, all.ty, v.ty)) {
+      if t != NEVER && membersOf(w.ts, t).length == 1 {
         all.ty = knownAs(w.ts, t)
+      } else if t != NEVER && isFunction(w.ts, t) {
+        // Of several function types it is the one that takes the others.
+        const wide = widestOf(w.ts, membersOf(w.ts, t))
+        if wide.length == 1 { all.ty = knownAs(w.ts, wide[0]) }
       }
     }
   }

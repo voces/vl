@@ -190,7 +190,8 @@ it is. An arm belongs to one union: a value that goes to another gets the box it
 is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose parameters it is
 written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the first counts
 ([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came as
-(`joins.vl:meets`), and a call goes through the one type that all with the same parameters make (`calls.vl:asOneFunction`).
+(`joins.vl:meets`). Every call, a method's such as `map` too, and a type parameter that its result says go through one type
+of them (`values.vl:calledAs`): the one that takes the others, or with the same parameters one that gives any result.
 Out of a variable of no written type the number says which it is (`unions.vl:byFunction`), and one that fits two types there
 is refused. A test asks whether the member fits the tested type, so a function put at `F` is a `G` too where `F` fits `G`. A
 function in a place of one function type has no such box: a test for another type compares its number with those of the
@@ -320,7 +321,7 @@ Each of these is refused by name.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
   stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
   writes (`own_records.vl`).
-- A call of a value of type `F | G` that no test has narrowed, where their parameters differ.
+- A call of a value of type `F | G` that no test has narrowed, where their parameters differ and neither takes the other.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
 - A function that captures one made at its own place, eight deep, written in a loop to what it captures (`closures.vl:nestedIn`).

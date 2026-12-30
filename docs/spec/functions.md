@@ -281,9 +281,9 @@ const f: F = () => 1 // refused: this function fits more than one member of the 
 ```
 
 **Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
-function's returns, may give different functions where no type is written. The value is then a union of
-their function types, and an `is` test answers for the function that was chosen. [T9.14](#t9-14) gives the
-type of a call through it. The call is refused when one of the functions cannot take its arguments.
+function's returns, may give different functions where no type is written. The value is the function that
+was chosen, and an `is` test answers for that function ([narrowing.md §N2.2](narrowing.md#n2-2)). A call must
+suit every function that the value may hold ([T9.14](#t9-14)).
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
@@ -294,12 +294,21 @@ print(pick(true) is (x: i32) => i32) // prints true
 print(pick(false) is (x: i32) => i32) // prints false
 ```
 
+```vl
+function inc(x: i32): i32 { return x + 1 }
+function up(s: string): string { return s + "!" }
+function pick(c: boolean) { return if c { inc } else { up } }
+print(pick(true)(1)) // refused: argument 1: expected string, got 1
+```
+
 > Why: A lambda written in place shows which parameters it takes, and a name does not. A value in a
 > union holds one function, so choosing among several members it fits would be arbitrary. A lambda's
 > body does not choose, because the choice would then depend on where the body happens to check.
 
-> Status: partial: a call through a union of annotated function types whose parameters differ is refused as
-> "not built yet: a call of a value".
+> Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of
+> a value" if their parameters differ and none of them takes the others. A function in a union is tested as the
+> annotated type that it was put there with: one that gives a `string`, from a variable of type
+> `(x: i32) => string | null`, is not a `(x: i32) => string` there, though it is in the variable.
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
@@ -558,16 +567,23 @@ print(w()(3)) // prints 3
 print(w()("s")) // prints s
 ```
 
-A function can call a generic function that it receives at several types too, where no type is written for
-the parameter. The body is checked for each function passed in, and a call that this function can't take is
-refused.
+A function can also receive a generic function and call it at several types. The parameter has no written
+type, or a type parameter such as `F`. Each call checks the body with the function that is passed
+([T9.5](#t9-5)). It is refused if the body calls that function with an argument it cannot take.
 
 ```vl
 function report(log) {
   log("done")
   log(3)
 }
-report((v) => print("got \{v}")) // prints got done, then got 3
+report((v) => print("got \{v}")) // prints got done, got 3
+```
+
+```vl
+function report(log) {
+  log("done")
+  log(3)
+}
 report((v: string) => print(v)) // refused: argument 1: expected string, got 3 (in `report`, at 3:7)
 ```
 
