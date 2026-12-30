@@ -1,6 +1,6 @@
 # Worker procedure
 
-A worker owns one chapter: one work order from [`cleanup-master-plan.md`](cleanup-master-plan.md), on the files and functions its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
+A worker owns one chapter: one work order, on the files and functions its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
 
 ## Chapter lifecycle
 
@@ -55,7 +55,6 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
 - **Second to merge**: when a chapter that shares a file with yours lands first, merge master, rebuild, and rerun your checks before `READY`.
 - **Owner-locked surfaces** (`AGENTS.md`) stay untouched unless the brief carries the owner's approval.
 - **Check the caps early**: `vl run scripts/check-health-caps.vl`. It reports compiler lines, which have no cap; code that supersedes other code still deletes it.
-- **Never patch paths scheduled for deletion** (the list is in `AGENTS.md`). Route through the target mechanism and delete the legacy arm.
 - **No vacuous tests or silent-to-loud dodges**: every new `@run` test asserts `@log` or `@trap`, and turning a miscompile into *"not yet supported by codegen"* does not close a bug.
 
 ## Performance measurements

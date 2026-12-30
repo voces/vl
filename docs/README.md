@@ -20,7 +20,6 @@ maps the rest.
   [`../AGENTS.md`](../AGENTS.md).
 - `internals/`: evergreen contributor process and operational references (open defects are the
   known cases in [`../tests/cases/known/`](../tests/cases/known/)):
-  - [`internals/cleanup-master-plan.md`](internals/cleanup-master-plan.md) — active cleanup roadmap, spec refinements, and ordered work orders.
   - [`internals/integrator.md`](internals/integrator.md) — integrator procedure: state, account handoff, starting chapters, and merging.
   - [`internals/worker.md`](internals/worker.md) — worker procedure: chapter lifecycle, setup, ownership, verification, and READY.
   - [`internals/dev-reference.md`](internals/dev-reference.md) — pipeline layout, CLI commands, host build rules, disassembly/probes, ratchets, and corpus workflows.

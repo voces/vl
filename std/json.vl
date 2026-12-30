@@ -427,17 +427,17 @@ function isWs(c: i32): boolean {
 // Skips whitespace from `p.i` and answers the byte there, or -1 at end of input.
 function peek(p: Scan): i32 {
   const s = p.s
+  const i = p.i
+  if i < s.length && s[i] > 32 { return s[i] }
+  return skipWs(p)
+}
+
+function skipWs(p: Scan): i32 {
+  const s = p.s
   let i = p.i
-  while i < s.length {
-    const c = s[i]
-    if c > 32 || !isWs(c) {
-      p.i = i
-      return c
-    }
-    i = i + 1
-  }
+  while i < s.length && isWs(s[i]) { i = i + 1 }
   p.i = i
-  return -1
+  return if i < s.length { s[i] } else { -1 }
 }
 
 function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
@@ -754,12 +754,14 @@ function pNumber(p: Scan): Json {
 
 // `word` at `p.i`, consumed. The three JSON literals are the only keywords.
 function eatWord(p: Scan, word: string): boolean {
+  const s = p.s
+  const at = p.i
+  const n = word.length
+  if at + n > s.length { return false }
   let k = 0
-  while k < word.length {
-    if byteAt(p, p.i + k) != word[k] { return false }
-    k = k + 1
-  }
-  p.i = p.i + word.length
+  while k < n && s[at + k] == word[k] { k = k + 1 }
+  if k < n { return false }
+  p.i = at + n
   return true
 }
 
@@ -1211,14 +1213,22 @@ function isEmpty(p: Scan, end: i32): boolean {
 // Past one element or member: whether another follows. An error is no.
 function more(p: Scan, end: i32): boolean {
   const c = peek(p)
-  const where = if end == 93 { " in an array" } else { " in an object" }
   if c == 44 {
     p.i = p.i + 1
-    if peek(p) == end { raiseHere(p, p.i, "syntax", "trailing comma" + where) }
-    return p.err == null
-  }
-  if c == end {
+    if peek(p) != end { return true }
+  } else if c == end {
     p.i = p.i + 1
+    return false
+  }
+  noMore(p, c, end)
+  return false
+}
+
+// The error where `more` finds byte `c` and neither another element nor the `end`.
+function noMore(p: Scan, c: i32, end: i32) {
+  const where = if end == 93 { " in an array" } else { " in an object" }
+  if c == 44 {
+    raiseHere(p, p.i, "syntax", "trailing comma" + where)
   } else if c < 0 {
     raiseHere(p, p.s.length, "syntax", "unexpected end of input")
   } else {
@@ -1229,7 +1239,6 @@ function more(p: Scan, end: i32): boolean {
       "expected ',' or '" + (if end == 93 { "]" } else { "}" }) + "'" + where,
     )
   }
-  return false
 }
 
 function readList<E>(p: Scan, depth: i32): E[] | null {
@@ -1308,12 +1317,12 @@ function isPlainName(p: Scan): boolean {
   return true
 }
 
-// Whether the plain name at `p.i` is `k`.
+// Whether the name `k`, which needs no escape, stands at `p.i`.
 function nameIs(p: Scan, k: string): boolean {
   const s = p.s
   const lo = p.i + 1
   const n = k.length
-  if lo + n >= s.length || s[lo + n] != 34 { return false }
+  if lo + n >= s.length || s[lo + n] != 34 || s[lo - 1] != 34 { return false }
   let i = 0
   while i < n && s[lo + i] == k[i] { i = i + 1 }
   return i == n
@@ -1321,23 +1330,11 @@ function nameIs(p: Scan, k: string): boolean {
 
 function nothing<F>(): F | null { return null }
 
-// The fields of a record that the text gave, by index: a bit each for the first 64.
-type Given = { low: i64, high: i32[] }
-
-function isGiven(g: Given, at: i32): boolean {
-  if at < 64 { return (g.low >> (at as i64)) & 1 != 0 }
-  for i in g.high {
-    if i == at { return true }
+function isAmong(xs: i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
   }
   return false
-}
-
-function give(g: Given, at: i32) {
-  if at < 64 {
-    g.low = g.low | (1 as i64) << (at as i64)
-  } else {
-    g.high.push(at)
-  }
 }
 
 function readRecord<T>(p: Scan, depth: i32): T | null {
@@ -1345,22 +1342,33 @@ function readRecord<T>(p: Scan, depth: i32): T | null {
   const start = p.i
   if !enter(p, depth, 123) { return null }
   let r: T
-  const g: Given = { low: 0, high: [] }
+  // The fields that the text gave, by index: a bit each for the first 64.
+  let low: i64 = 0
+  const high: i32[] = []
   let extra: Set<string> | null = null
   let go = !isEmpty(p, 125)
+  // The member's name where the bytes at `p.i` don't show it: `lo` is where it starts.
+  let k: string | null = null
+  let lo = p.i
+  // One turn over the fields reads the members that come in the order it takes, that of the names.
   while go {
-    peek(p)
-    const lo = p.i
-    const plain = isPlainName(p)
-    let k = if plain { "" } else { readName(p) }
-    if p.err != null { return null }
     let hit = false
     for field f: F in T {
-      if !hit && (if plain { nameIs(p, f.name) } else { k == f.name }) {
+      if go && (if k == null { nameIs(p, f.name) } else { k == f.name }) {
         hit = true
-        if isGiven(g, f.index) { twice(p, lo) }
-        give(g, f.index)
-        if plain { p.i = lo + f.name.length + 2 }
+        if k == null {
+          lo = p.i
+          p.i = lo + f.name.length + 2
+        }
+        k = null
+        if f.index < 64 {
+          const bit = (1 as i64) << (f.index as i64)
+          if low & bit != 0 { twice(p, lo) }
+          low = low | bit
+        } else {
+          if isAmong(high, f.index) { twice(p, lo) }
+          high.push(f.index)
+        }
         colon(p)
         if p.err != null { return null }
         const v = read<F>(p, depth + 1)
@@ -1369,32 +1377,41 @@ function readRecord<T>(p: Scan, depth: i32): T | null {
           return null
         }
         if v is F { r.[f] = v }
+        go = more(p, 125)
       }
     }
-    if !hit {
-      if plain { k = readName(p) }
-      if p.err == null && p.strict {
-        raiseHere(p, lo, "unknown", NO_FIELD)
-        sealErr(p, ptrSeg(k))
-      }
+    if hit || !go { continue }
+    if k == null {
+      lo = p.i
+      const plain = isPlainName(p)
+      k = readName(p)
       if p.err != null { return null }
-      const seen = extra ?? Set<string>()
-      if seen.has(k) { twice(p, lo) }
-      colon(p)
-      if p.err != null { return null }
-      seen.add(k)
-      extra = seen
-      pValue(p, depth + 1)
-      if p.err != null {
-        sealErr(p, ptrSeg(k))
-        return null
-      }
+      if !plain { continue }
+    }
+    const name = k
+    k = null
+    if p.strict {
+      raiseHere(p, lo, "unknown", NO_FIELD)
+      sealErr(p, ptrSeg(name))
+      return null
+    }
+    const seen = extra ?? Set<string>()
+    if seen.has(name) { twice(p, lo) }
+    colon(p)
+    if p.err != null { return null }
+    seen.add(name)
+    extra = seen
+    pValue(p, depth + 1)
+    if p.err != null {
+      sealErr(p, ptrSeg(name))
+      return null
     }
     go = more(p, 125)
   }
   if p.err != null { return null }
   for field f: F in T {
-    if p.err == null && !isGiven(g, f.index) {
+    const given = if f.index < 64 { low >> (f.index as i64) & 1 != 0 } else { isAmong(high, f.index) }
+    if p.err == null && !given {
       const v = nothing<F>()
       if v is F {
         r.[f] = v

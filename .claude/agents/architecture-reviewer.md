@@ -19,8 +19,7 @@ A reviewer who grades rows cannot see this; one who grades the mechanism can.
 2. The level-1 page of every mechanism the change names or touches
    (`docs/architecture/<id>.md` or `<id>/README.md`), and any proposal it implements
    (`docs/architecture/proposals/<id>.md`).
-3. `AGENTS.md` "The Deletion Gate and physical ceilings": families, not point fixes, and no
-   fixes on paths scheduled for deletion.
+3. `AGENTS.md` "The Deletion Gate and physical ceilings": families, not point fixes.
 
 ## The rubric
 
@@ -45,8 +44,7 @@ command you ran and its output.
 4. **No per-spelling arms.** The change adds no new case keyed on a syntactic spelling, a
    holder or delivery position, a field count, or a per-reader fallback, in place of the general
    rule. Look for:
-   - new `if` or `match` arms in `check_fn_tag.vl`, `emit_elab.vl`, `emit_mono.vl`,
-     `recFreshConvert*`, or any `*Plain` / `*Of<Position>` classifier;
+   - new `if` or `match` arms in a classifier of spellings or positions;
    - whitelists that grow by one entry;
    - new refusal sentences that name a mechanism instead of a contract.
 
@@ -106,12 +104,6 @@ come from. Name concrete spellings, positions or readers that the change leaves 
 neighbours of what it fixed. This is the most predictive part of the review, so make it
 specific enough to write a probe from. The PR body quotes it; the author probes each
 neighbour and either shows it runs or files it.
-
-Predictions are weakest on hole-infer, where the next rows are often not neighbours of the
-patched spelling. For a hole-infer change, also predict for:
-- uncalled or escaping hole-typed lambdas (F1c);
-- template-versus-instance walks over hole literals (F2);
-- hole demands recorded at the wrong type, or pinned by a literal key (F8).
 
 End with exactly one verdict:
 - **BY CONSTRUCTION**: every item passes.

@@ -18,7 +18,7 @@ from the record, since telling takes a write, an identity compare or a host.
 
 ## Prevents by construction
 
-A write the copy would miss. `compiler/ir_rec_writes.vl:recWritesNote` notes the two nodes that
+A write the copy would miss. `compiler/ir_rec_writes.vl:recsNew` notes the two nodes that
 write a field and the calls of every body, and closes the writes over the calls: `recWrites`
 answers for a body and everything it may run. The scan runs even where the plan cannot, since
 [`flat-lists`](flat-lists.md) asks it too, and before it has run every record counts as written.

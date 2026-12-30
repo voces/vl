@@ -51,21 +51,10 @@ declared at one valtype and written at another is a broken rule at the unit.
 
 ## Interface
 
+- `compiler/ir_verify.vl:irVerify` answers an `IrVerdict`: the first broken rule, its node and why.
 - **Producer** of the facts checked: `compiler/core/`, which hands over each function with a rep on every variable and
   node.
 - **Reader** of the verdict: `compiler/ir_unit.vl`, which turns a broken rule into the unit's refusal.
-
-## Entry points
-
-- `compiler/ir_verify.vl:irVerify`: the rule walk over one unit.
-- `compiler/ir_verify.vl:IrVerdict`: the first broken rule, its node and why.
-- `compiler/ir_verify_bounds.vl:irBoundsRule`: the bounds rule.
-
-## How it is checked
-
-The verifier runs on every unit of every build, so the self-compile, the corpus (the distilled
-cases in `tests/cases/distilled/` among it), the rep fuzzer (`scripts/rep-fuzz-check.vl`)
-and the typed generator (`scripts/oracle/typed-check.sh`) all exercise it.
 
 ## Prevents by construction
 
@@ -74,7 +63,6 @@ wrong value, with no unit named.
 
 ## Status and gaps
 
-Partial: the rules above run on every unit, but which moves they check is a subset.
 - Trap order is not checked: a pass that moves a bounds check, cast or trap past an effect is not
   caught.
 - The bounds rule checks only the fused shape; a check a pass separates from its access is unchecked.
@@ -82,5 +70,4 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   holds, so a box delivered at a union that reads one of its tags as another arm passes.
 - Struct-row fit (a value built at one row delivered at another) is not checked: the module it
   yields is one the validator refuses.
-- The byte builder keeps no typed operand stack.
 - The unit is verified once after all passes, so a pass that breaks a rule is not named.
