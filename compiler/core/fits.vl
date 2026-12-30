@@ -12,6 +12,7 @@ import {
   I32,
   I64,
   I8,
+  Kept,
   NEVER,
   NOTHING,
   NULL,
@@ -325,11 +326,22 @@ export function widens(a: i32, b: i32): boolean {
 const PLACES: Place[] = ["value", "field", "read", "part", "slot", "fresh"]
 
 export function stands(ts: Types, a: i32, b: i32, place: Place): i32 {
+  return standsBy(ts, ts.fits, a, b, place)
+}
+
+// `stands`, with its answers kept in `table`.
+function standsBy(
+  ts: Types,
+  table: Kept<i64, i32>,
+  a: i32,
+  b: i32,
+  place: Place,
+): i32 {
   const x = shapeOf(ts, a)
   const y = shapeOf(ts, b)
   if standsAlone(x, y) { return YES }
   if tellsApart(ts, x, y, place == "fresh") { return NO }
-  return solve(ts, ts.fits, YES, standsKey(x, y, place), (q, key) => {
+  return solve(ts, table, YES, standsKey(x, y, place), (q, key) => {
     const hi = (key >> 32) as% i32
     return standsFresh(ts, q, hi ~/ 8, key as% i32, PLACES[hi % 8])
   })
@@ -392,6 +404,12 @@ function standsKey(a: i32, b: i32, place: Place): i64 {
 function ask(ts: Types, q: Asking, a0: i32, b0: i32, place: Place): i32 {
   const a = shapeOf(ts, a0)
   const b = shapeOf(ts, b0)
+  // No type of a value is `void`.
+  if q.table === ts.standAtSome
+    && [a, b].includes(VOID)
+    && [a, b].includes(UNKNOWN) {
+    return NO
+  }
   return if standsAlone(a, b) { YES } else { askPart(q, standsKey(a, b, place)) }
 }
 
@@ -648,7 +666,10 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
   if x.form == "known" && y.form == "func" {
-    return if ts.knownFits(a, b) { YES } else { NO }
+    if !ts.knownFits(a, b) { return NO }
+    // Of what it hands on, only a `void` where any type of a value goes can still refuse it.
+    const own = if q.table === ts.standAtSome { ts.knownUsed(a, b) } else { -1 }
+    return if own < 0 || stands(ts, own, b, "value") == NO { YES } else { ask(ts, q, own, b, "value") }
   }
   if x.form != y.form { return NO }
   return match x.form {
@@ -887,6 +908,18 @@ export function tests(ts: Types, m: i32, x: i32): i32 {
   )
 }
 
+// `tests` where a part of `m` or `x` of type `UNKNOWN` stands for any one type, by what type `m` says alone: a record may
+// have more fields than it says.
+export function testsAtSome(ts: Types, m: i32, x: i32): i32 {
+  return solve(
+    ts,
+    ts.atSome,
+    FITS,
+    pairKey(shapeOf(ts, m), shapeOf(ts, x)),
+    (q, key) => testFresh(ts, q, (key >> 32) as% i32, key as% i32),
+  )
+}
+
 // `tests`, with `BY_NAME` where only a nominal type inside tells some value of type `m` from an `x`.
 export function namesTest(ts: Types, m: i32, x: i32): i32 {
   const a = shapeOf(ts, m)
@@ -931,8 +964,7 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
   return match n.form {
     "seen" | "proved" => knownTest(ts, q, n, b)
     "held" => heldTest(ts, q, n.kids[0], b, y)
-    "known" => if y.form == "func" && ts.knownFits(a, b) { FITS } else { NEVER_FITS }
-    "func" => if alike && stands(ts, a, b, "value") != NO { FITS } else { NEVER_FITS }
+    "known" | "func" => if y.form == "func" && standsBy(ts, standTable(ts, q), a, b, "value") != NO { FITS } else { NEVER_FITS }
     "record" => if alike && y.name == "" && y.names.every((f) => n.names.includes(f)) { fieldsTest(ts, q, n, y) } else { NEVER_FITS }
     "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "new" | "alias" | "knot" => NEVER_FITS
@@ -955,7 +987,7 @@ function knownTest(ts: Types, q: Asking, n: TypeNode, b: i32): i32 {
 // A slot written at `k` may hold a record with more fields than `k` has.
 function heldTest(ts: Types, q: Asking, k: i32, b: i32, y: TypeNode): i32 {
   const r = testPart(ts, q, k, b)
-  return if y.form == "record" { most(r, wider(ts, q, k, y)) } else { r }
+  return if y.form == "record" && q.table !== ts.atSome { most(r, wider(ts, q, k, y)) } else { r }
 }
 
 // What a value says of two types that it is asked for at once: `BY_NAME` stays beside all but `FITS`.
@@ -1062,13 +1094,19 @@ export function readsOther(
   return false
 }
 
+// Where the answers of `stands` that question `q` of a test asks for are kept.
+function standTable(ts: Types, q: Asking): Kept<i64, i32> {
+  return if q.table === ts.atSome { ts.standAtSome } else { ts.fits }
+}
+
 function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   let r = FITS
   for f, i in y.names {
     const at = n.names.indexOf(f)
     if at < 0 { continue }
     const own = n.kids[at]
-    if y.marks[i] && readsAs(ts, own, y.kids[i]) {
+    if y.marks[i]
+      && standsBy(ts, standTable(ts, q), own, y.kids[i], "part") != NO {
       if n.marks[at] && losesNumber(ts, own, y.kids[i]) {
         r = least(r, MAY_FIT)
       }
@@ -1139,6 +1177,10 @@ function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
   let any = NEVER_FITS
   const ms = unnamed(ts, a)
   const xs = shapeMembers(ts, b)
+  if q.table === ts.atSome {
+    if xs.includes(UNKNOWN) { return FITS }
+    if ms.includes(UNKNOWN) { return MAY_FIT }
+  }
   const names = xs.filter((x) => isNew(ts, x))
   let isNamed = false
   const pass = (m: i32, x: i32) => {
