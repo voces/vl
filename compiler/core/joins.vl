@@ -40,6 +40,7 @@ import {
   allMembers,
   bare,
   baseIn,
+  baseOf,
   compareShapes,
   holdsLeft,
   isNew,
@@ -799,13 +800,12 @@ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
   return metRecord(ts, ns, (tys) => meet(ts, tys, w))
 }
 
-// `meet` of two types of which one is nominal: that one, or those of the several types it is made of that pass.
+// `meet` of two types of which one is nominal: what that is made of, if a test for the other lets it pass.
 function meetNamed(ts: Types, a: i32, b: i32, w: Overlap): i32 {
-  const m = if isNew(ts, a) { a } else { b }
-  const x = if m == a { b } else { a }
-  if !passesAsBase(ts, m, x) { return NEVER }
-  const own = openedType(ts, m)
-  return if own == m { m } else { meet(ts, [own, x], w) }
+  const own = if isNew(ts, a) { a } else { b }
+  const x = if own == a { b } else { a }
+  const at = passedPart(ts, own, x)
+  return if at == own { NEVER } else { meet(ts, [at, x], w) }
 }
 
 // Which of `a` and `b` is a whole number that the other, a number type, holds, or `never`.
@@ -968,11 +968,8 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
 // A part of type `own` in a value that a test showed to have a `known` there. A number that no number type
 // of `known` holds is one of its whole numbers, whatever type stores it: `K` in an `i64[]` that is a `K[]`. Where those
 // are of two number types it stays the number that is stored.
-function shownPart(ts: Types, at: i32, known: i32): i32 {
-  const own = openedPart(ts, at, known)
-  const told = split(ts, own, known).yes
-  const passed = membersOf(ts, own).filter((m) => passesAsBase(ts, m, known))
-  const yes = if passed.length == 0 { told } else { unionOf(ts, passed.concat(membersOf(ts, told))) }
+function shownPart(ts: Types, own: i32, known: i32): i32 {
+  const yes = split(ts, passedPart(ts, own, known), known).yes
   const isNumeric = (m: i32) => isNumber(storageBase(shapeOf(ts, m)))
   const all = membersOf(ts, known)
   const whole = all.filter((m) => typeAt(ts, shapeOf(ts, m)).form == "intLit")
@@ -985,24 +982,23 @@ function shownPart(ts: Types, at: i32, known: i32): i32 {
   return unionOf(ts, out)
 }
 
-// Whether a part of nominal type `m` passes a test for `known` as what it is made of. It stays of the nominal type
-// (T10.2), which neither `split` nor `tests` takes for a `known`.
-function passesAsBase(ts: Types, m: i32, known: i32): boolean {
-  const own = slotType(ts, m)
+// Part type `t` as a test for `known` takes it: a nominal type that the test doesn't name is what it is made of
+// (T10.2), where that may pass.
+function passedPart(ts: Types, t: i32, known: i32): i32 {
   const asked = membersOf(ts, known)
-  return isNew(ts, own)
-    && !asked.some((x) => same(ts, own, x))
-    && unnamed(ts, own).some((k) => asked.some((x) => mayFit(ts, k, x)))
-}
-
-// Part type `t` with what a nominal type of several types is made of, where a test for `known` lets it pass as that.
-function openedPart(ts: Types, t: i32, known: i32): i32 {
-  const opens = (m: i32) => openedType(ts, m) != m && passesAsBase(ts, m, known)
+  const passes = (m: i32) => {
+    const own = slotType(ts, m)
+    return isNew(ts, own)
+      && !asked.some((x) => same(ts, own, x))
+      && unnamed(ts, own).some((k) => asked.some((x) => mayFit(ts, k, x)))
+  }
   const ms = membersOf(ts, t)
-  if !ms.some(opens) { return t }
+  if !ms.some(passes) { return t }
   return unionOf(
     ts,
-    ms.map((m) => if opens(m) { openedType(ts, m) } else { m }),
+    ms.map(
+      (m) => if passes(m) { passedPart(ts, baseOf(ts, slotType(ts, m)), known) } else { m },
+    ),
   )
 }
 
