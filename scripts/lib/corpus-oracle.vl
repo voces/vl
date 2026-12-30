@@ -14,13 +14,7 @@ import { decodeUtf8Lossy } from "std:utf8"
 import { endsWith, indexOf, join, split, startsWith, trim } from "std:str"
 import { includes, sort } from "std:array"
 import { jsonStr, lstripWs } from "./common"
-import {
-  CaseDirectives,
-  Diag,
-  KNOWN_OUTCOMES,
-  digitsAt,
-  foldMsg,
-} from "./directives"
+import { CaseDirectives, Diag, digitsAt, foldMsg } from "./directives"
 
 function text(path: string): string {
   const b = readFile(path)
@@ -204,10 +198,21 @@ export function assertCase(
 ): string {
   if d.malformed != "" { return d.malformed }
   if d.known != "" { return "a @known case is graded by assertKnown" }
-  if d.wants.length > 0 {
+  if d.wants.length + d.wantErrors.length > 0 {
     return "@want goes with @known; a passing case states its output with @log"
   }
-  if d.logs.length > 0 && !d.run {
+  return assertDeclared(d, d.run, r, ran)
+}
+
+// Whether `r` is what the lines of `d` on output, traps and messages say: "" when it is, else why
+// not. `run` says that the program is to run.
+function assertDeclared(
+  d: CaseDirectives,
+  run: boolean,
+  r: Outcome,
+  ran: () => Ran,
+): string {
+  if d.logs.length > 0 && !run {
     return "@log needs @run: a check-mode case never runs, so its @log lines are never read"
   }
   if d.unknown.length > 0 {
@@ -216,7 +221,7 @@ export function assertCase(
     return "unrecognized directive(s): " + join(ks, ", ")
   }
   if d.emitErrors.length > 0 {
-    if d.run { return "@emit-error cannot be combined with @run/@trap" }
+    if run { return "@emit-error cannot be combined with @run/@trap" }
     if d.errors.length > 0 || d.errorsAt.length > 0 {
       return "@emit-error cannot be combined with @error/@error-at — a checker reject never reaches the emit stage"
     }
@@ -307,7 +312,7 @@ export function assertCase(
     return "unexpected error(s) (declare with @error if intended): "
       + fmtDiags(extra)
   }
-  if !d.run { return "" }
+  if !run { return "" }
   if r.module == "" {
     return "@run but the compile's rc=\{r.rc}; diagnostics: "
       + fmtDiags(r.diags)
@@ -362,13 +367,19 @@ export function assertCase(
   return ""
 }
 
-// What a `@known` case's program does today, in `KNOWN_OUTCOMES` terms: `r` is its `--codegen`
-// check, `ran` runs the kept module. A run that matches every `@want` line is `runs`.
+// What a `@known` case's program does today: "right" when it prints the `@want` lines or is refused
+// with every `@want-error`, else one of `KNOWN_OUTCOMES`. `r` is its `--codegen` check, `ran` runs
+// the kept module.
 export function knownOutcomeOf(
   d: CaseDirectives,
   r: Outcome,
   ran: () => Ran,
 ): string {
+  if d.wantErrors.length > 0
+    && r.rc != 0
+    && d.wantErrors.every((w) => r.diags.some((e) => matches(e.message, w))) {
+    return "right"
+  }
   for e in r.diags {
     if e.stage == "validate" { return "silent_invalid_wasm" }
   }
@@ -377,19 +388,34 @@ export function knownOutcomeOf(
   const x = ran()
   if x.kind == "trap" { return "trap_loads" }
   if x.kind == "refused" { return "silent_invalid_wasm" }
-  if d.wants.length > 0 {
-    return if fmtStrs(x.logs) == fmtStrs(d.wants) { "runs" } else { "silent_wrong_value" }
-  }
-  return if d.knownOutcome == "silent_wrong_value" { d.knownOutcome } else { "runs" }
+  return if d.wants.length > 0 && fmtStrs(x.logs) == fmtStrs(d.wants) { "right" } else { "silent_wrong_value" }
 }
 
-// The verdict on a `@known` case whose program today does `got`: "" when that is the filed
-// outcome, else what moved and how to re-file the case.
-export function assertKnown(d: CaseDirectives, got: string): string {
-  if got == d.knownOutcome { return "" }
-  const fixed = got == "runs" && d.wants.length > 0
-  const how = if fixed { "it prints its @want lines: make it a regression case (drop @known, turn each @want into @log, add @run) and move it to its area" } else if includes(KNOWN_OUTCOMES, got) { "re-file it with `@known \{d.known} \{got}` if the change is intended, or fix the regression" } else { "grade it with the rest of the corpus by re-filing it with its outcome" }
-  return "known case \{d.known} files \{d.knownOutcome} but today it is \{got}; \{how}"
+// The verdict on a `@known` case whose program today does `got`: "" when that is the filed outcome
+// with the filed output or message, else what moved and how to re-file the case.
+export function assertKnown(
+  d: CaseDirectives,
+  got: string,
+  r: Outcome,
+  ran: () => Ran,
+): string {
+  if (d.wants.length == 0) == (d.wantErrors.length == 0) {
+    return "a known case says what is right: the output with @want, or the refusal with @want-error"
+  }
+  const files = "known case \{d.known} files \{d.knownOutcome}"
+  if got == "right" {
+    return "\{files} but today it is right: make it a regression case (drop @known and the lines on today's answer, turn @want into @run and @log, @want-error into @error) and move it to its area"
+  }
+  if got != d.knownOutcome {
+    return "\{files} but today it is \{got}; re-file it with `@known \{d.known} \{got}` if the change is intended, or fix the regression"
+  }
+  if got == "silent_invalid_wasm" { return "" }
+  const runs = got == "silent_wrong_value" || got == "trap_loads"
+  const why = assertDeclared(d, runs, r, ran)
+  if why == "" && got == "trap_loads" && d.trap.length == 0 {
+    return "\{files} without its reason: add it with @trap"
+  }
+  return if why == "" { "" } else { "\{files}, and its @log, @trap and @error lines hold what comes today: \{why}" }
 }
 
 // `:?<digits>:<digits>` at the start: a source-map position, which the wasm pipeline has none of.

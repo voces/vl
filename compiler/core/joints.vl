@@ -10,8 +10,10 @@ import {
   constAt,
   isPastI64,
   isRun,
+  isWideLeaf,
+  longTree,
   narrowTree,
-  valueTree,
+  spelledTree,
 } from "./consts"
 import { deliver } from "./deliver"
 import { knownAs } from "./fits"
@@ -30,7 +32,14 @@ import {
   VOID,
   typeAt,
 } from "./table"
-import { literalOf } from "./unions"
+import {
+  landsAs,
+  literalInto,
+  literalOf,
+  noMember,
+  numberTypes,
+  readFor,
+} from "./unions"
 import {
   Value,
   Walk,
@@ -39,6 +48,7 @@ import {
   factAt,
   isGone,
   isNum,
+  noValue,
   numberAt,
   plain,
 } from "./values"
@@ -291,13 +301,10 @@ export function besideNumbers(
   if written == null || others.length == 0 || isMixed(written) { return v }
   const reads = written.bits
     && !written.float
-    && others.includes(I32)
-    && !others.includes(I64)
-    && !(others.includes(F64) && written.kids.length == 0)
+    && others.length == 1
+    && others[0] == I32
     && constAt(written, I32).amiss != "none"
-  // Beside both whole types, the result of an operation is the number that its digits work out (T2.3).
-  const both = others.includes(I32) && others.includes(I64)
-  const t = if reads { narrowTree(written) } else if both && written.bits && written.kids.length > 0 { valueTree(written) } else { written }
+  const t = if reads { narrowTree(written) } else { written }
   const own = literalOf(w.ts, v)
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
@@ -328,7 +335,7 @@ export function asDecimal(w: Walk, v: Value, others: i32[], node: i32): Value {
 function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
   // A radix constant is the number that it spells where an `i64` is (T2.3).
   if t.bits && !t.float && others.includes(I64) { return I64 }
-  // Written alone beside an `i32` that can't hold that number, it is a decimal one (T3.6).
+  // Written alone beside an `f64` it is that number, which an `i32` can't hold.
   if t.bits
     && t.kids.length == 0
     && !t.float
@@ -354,14 +361,70 @@ function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
 // one of several radix numbers is made first, and is then of the type it has alone.
 export function armValue(w: Walk, node: i32, want: i32): Value {
   const at = bare(node)
-  if !takesNumbers(w.ts, want) || !isChoice(at) {
-    return w.run.expr(w, node, want)
-  }
+  if !isChoice(at) { return readAt(w, w.run.expr(w, node, want), want, node) }
+  if !takesNumbers(w.ts, want) { return w.run.expr(w, node, want) }
   w.nested.push(at)
   const v = w.run.expr(w, node, want)
   w.nested.pop()
   // Decimal ones each go to the place by themselves.
   return if v.tree == null || !v.tree.bits { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
+}
+
+// Constant `v` as union `to` reads it (T2.3a), so that it goes there by itself, whatever meets it.
+function readAt(w: Walk, v: Value, to: i32, node: i32): Value {
+  const t = v.tree
+  if to < 0 || t == null || !t.bits || membersOf(w.ts, to).length < 2 {
+    return v
+  }
+  const read = readFor(w.ts, v, to)
+  const x = likewise(v, if read == null { t } else { read.tree ?? t })
+  if x.tree != null
+    && isWideLeaf(x.tree)
+    && numberTypes(w.ts, to).includes(I64) {
+    // More than 32 bits are an `i64` for all that they meet.
+    const at = landsAs(w.ts, x, to)
+    const o = literalInto(w, x, at, node)
+    return if o == null { v } else { plain(at, o) }
+  }
+  return if read == null { v } else if noMember(w, v, x, to, node) { noValue() } else { x }
+}
+
+// The parts `vs` of a list whose place asks for no type, each radix constant as `asSpelled` reads it.
+export function allSpelled(ts: Types, vs: Value[]): void {
+  const typed: i32[] = []
+  for v in vs { addNumbers(ts, v, typed) }
+  for v, k in vs { vs[k] = asSpelled(v, typed) }
+}
+
+// `v`, whose place asks for no type, beside typed numbers of types `others`: beside several types, or an `f32`, a
+// radix constant is the number that its digits spell (T3.6). One beside an `f64` is read by `typeBeside`.
+export function asSpelled(v: Value, others: i32[]): Value {
+  const t = v.tree
+  if t == null
+    || !t.bits
+    || others.length == 0
+    || others.length == 1 && others[0] != F32 {
+    return v
+  }
+  return likewise(v, spelledTree(t, others.includes(I64)))
+}
+
+// Constant `v` on its way to `to`, what the arms of a choice are together: a type of literals alone has an `i64` as its bits.
+export function asMet(ts: Types, v: Value, to: i32): Value {
+  const t = v.tree
+  return if t != null
+    && t.bits
+    && v.ty == I64
+    && !isGone(to)
+    && numberTypes(ts, to).length == 0 { likewise(v, longTree(t)) } else { v }
+}
+
+// Constant `t` in place of `v`.
+function likewise(v: Value, t: Tree): Value {
+  const x = constant(t, v.called)
+  x.end = v.end
+  x.joint = v.joint
+  return x
 }
 
 // Whether `node` chooses one of several values.

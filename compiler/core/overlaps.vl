@@ -183,11 +183,17 @@ function overlapOf(
   return best
 }
 
-// Whether a value that a slot of type `a` holds and one that a slot of type `b` does can be equal: a record there may
-// have more fields than its type names. The walk has refused what can't be compared, so this only rules out: numbers
-// of two types are compared as numbers are, and two lists, maps or sets may both be empty.
-export function canBeEqual(ts: Types, a: i32, b: i32): boolean {
-  return equalIn(ts, a, b, Map())
+// Whether a value in a slot of type `a` and one in a slot of type `b` can be equal, where the walk took the comparison:
+// numbers of two types are compared as numbers, a record may have more fields than its type names, and two lists, maps
+// or sets may both be empty. `isWritten` asks it of the two sides in the text: a literal may still take the other side's
+// type, also an `i64` a float's, and records whose types name other fields are never equal (E3.1a).
+export function canBeEqual(
+  ts: Types,
+  a: i32,
+  b: i32,
+  isWritten: boolean = false,
+): boolean {
+  return equalIn(ts, a, b, Map(), isWritten)
 }
 
 // `known` has the answers so far. A pair inside itself adds nothing to its own.
@@ -196,6 +202,7 @@ function equalIn(
   a: i32,
   b: i32,
   known: Map<string, boolean>,
+  isWritten: boolean,
 ): boolean {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
@@ -205,35 +212,37 @@ function equalIn(
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
-    return ms.some((m) => ks.some((k) => equalIn(ts, m, k, known)))
+    return ms.some((m) => ks.some((k) => equalIn(ts, m, k, known, isWritten)))
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
   if l != s && r != t && l == r { return s == t }
-  if l != s || r != t { return equalIn(ts, l, r, known) }
+  if l != s || r != t { return equalIn(ts, l, r, known, isWritten) }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
   if x.form == "new" || y.form == "new" {
     // A storage has no nominal types, so one beside a type without a name is what it is made of.
     return (s == t || x.form != y.form)
-      && equalIn(ts, rootOf(ts, s), rootOf(ts, t), known)
+      && equalIn(ts, rootOf(ts, s), rootOf(ts, t), known, isWritten)
   }
   if x.form != y.form { return false }
   if x.form == "prim" {
     // No place reads both an `i64` and a float as one type.
     const isApart = s == I64 && [F32, F64].includes(t)
       || t == I64 && [F32, F64].includes(s)
-    return s == t && s != V128 || isNumber(s) && isNumber(t) && !isApart
+    return s == t && s != V128
+      || isNumber(s) && isNumber(t) && (isWritten || !isApart)
   }
   if ["list", "map", "set"].includes(x.form) { return true }
   if x.form != "record" || isAny(ts, s) || isAny(ts, t) { return false }
+  if isWritten && otherNames(x, y) { return false }
   const key = typeKey(ts, s) + "," + typeKey(ts, t)
   const had = known[key]
   if had != null { return had }
   known[key] = true
   for n, i in x.names {
     const j = y.names.indexOf(n)
-    if j >= 0 && !equalIn(ts, x.kids[i], y.kids[j], known) {
+    if j >= 0 && !equalIn(ts, x.kids[i], y.kids[j], known, isWritten) {
       known[key] = false
       return false
     }

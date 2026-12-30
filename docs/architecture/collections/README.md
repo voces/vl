@@ -68,7 +68,8 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    included, takes the value-key layout: a struct whose keys backing
    is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
    `keys()` copies the backing with no conversion. A `null` key marks nothing: an index slot
-   holds an entry number, and a dead entry is one whose `live` flag is 0, tested before its key.
+   holds an entry number. A delete sets it to -1, which no probe hits, and the entry's `live` flag to 0, which the scan of
+   a small map tests before the key.
    `compiler/ir_eq.vl:keyCompares` says which reps can be keys without functions of their own:
    any other one is an error, never a fallback. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. The map stores the key as
@@ -95,7 +96,7 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    transition, empty to placed, is the append's resize once `count` passes `SMALL_MAP` (8):
    allocation dominates a small map's cost (on JSC it is priced per byte), and an 8-entry scan
    costs no more than a probe. A string-keyed placed index holds entry numbers, and a string
-   entry's hash is its key header's memo (`strings.md`, `irStrHashFnCode`), never a second copy;
+   entry's hash is its key header's memo (`strings.md`, `irStrHashFnCode`), which every stored key has, never a second copy;
    an `i32`-keyed one holds `(key, entry)` pairs. Iteration walks the entry lists, so order is insertion order whatever the
    index does. An integer key is hashed with an integer mix, not formatted as a string (formatting
    is the cost an integer-keyed table exists to avoid) and not by identity (keys that share their
@@ -152,7 +153,7 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
   source and another view, written and unwritten.
 - `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
   check before every element access (`compiler/ir_verify_bounds.vl`).
-- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
+- `scripts/fuzz-nightly.sh` (nightly): rep-composition fuzz over list and map shapes.
 - The `value-key-grid` named set (`tests/cases/distilled/`): each T7.3 key
   constructor at each map position; and
   `tests/cases/maps/value-key-*.vl`.

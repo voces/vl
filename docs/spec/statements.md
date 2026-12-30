@@ -1336,7 +1336,7 @@ function k(x: "a" | "b" | null): i32 {
 > Why: If only a test above makes an arm useless, the arm is unneeded code and not a mistake. Adding a test
 > above a `match` then never breaks it.
 
-> Status: partial: no warning is given for a type that the variable's first value ruled out, as in the first example.
+> Status: partial: no warning is given for a type that the variable's first value ruled out, as in the first example. At a `const` such as `const v: Id | f64 = 5` for `type Id = new i64`, a pattern `5` is taken and never fits, where it is refused for a parameter.
 
 ### <a id="s7-5"></a>**S7.5** Matching an integer
 

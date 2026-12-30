@@ -21,7 +21,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a failed plain `as` in a lambda without parameter types that is assigned, pushed to a list without a type, called in place or given to a parameter that says no types for it, hands back a value of a union where a call alone gives it that (E8.6, T9.5) | `let l = (_x): i32 \| string \| null => 0`, `l = (x): i32 \| string \| null => x as i32`: `l(u)` gives `"zz"`, not `null` | the type of `x` |
 | a failed plain `as` hands back `null` where the members of a written union are one type in a call, or one of them is `null`, after a test that the text can't follow (E8.6) | `if x is f64 { return 0 }`, `return x as i32` for `x: T \| E`, called with an `f64` and a `string` | `x as? i32` and a test for `null` |
 | one argument that says two types for `T`, which don't convert, through two members of a union is accepted with one of them, by an order that the program doesn't show, and no message (T9.6) | `get({ v: 1, a: 1, b: "s" })` for `function get<T>(x: A<T> \| B<T>): T \| null`, `type A<T> = { v: i32, a: T }`, `type B<T> = { v: i32, b: T }`: `T` is an `i32`. So at `P \| A<T> \| B<T>` | `get<string>(…)` or `get<i32>(…)` |
-| a calculation with a choice of literals whose other branch leaves has the choice's own type, and wraps, where its place needs an `i64` or an `f64` | `return 2147483647 + (if c { 1 } else { return 0 })` in a function that gives an `i64` is -2147483648. With `else { 0 }` it is 2147483648 | `if !c { return 0 }` before it |
 | a whole number for a type parameter that also types a lambda in the call stays an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `ap(2147483647, (v) => v)` for `function ap<T>(x: T, f: (t: T) => T): i64 { const y: i64 = x; return x * 2 }` gives -2 | `ap<i64>(…)` |
 | lists that differ in a `new` type, or in one and its base, are compared by what is stored, and so count as equal; two such values by themselves are refused ([E3.1a](../spec/expressions.md#e3-1a)) | `xs == ys` for `xs: A[]`, `ys: B[]`, `type A = new i32`, `type B = new i32` and a 1 in each is true. So inside a record or a union | compare the bases: `xs.map((x) => x as i32)` |
 | one record in lists of two types of a union is unequal to itself by `==`, though `has` finds it (E3.1a) | `w == q` for `w: A[] \| C[]` and `q: A[] \| B[]` that hold one `{ n: 1, z: "s" }`, `type A = { n: i32 }`, `type B = { n: i32, z: string }`, `type C = { q: i32 }`. With `w: A[] \| B[]` it is true. So with a `C[]` beside a `(C \| N)[]` | places of one type |
@@ -146,7 +145,7 @@ With "expected …, got …":
   (`globals/start-instance-list-init-positions.vl`), one that a `let` gets later and the function returns
   (`unions/rowless-literal-at-variant-arm-in-each-position.vl`), one that a call gave and a lambda returns
   (`globals/heap-nullable-cell-q58-return.vl`), and a parameter that reaches the place inside a list or a record
-  (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`).
+  (`known/D18324`, `known/D20404`, `known/D20405`).
 - A lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`).
 - A cast of a union to a record type narrower than one of its members, as `u as? B` for `u: A | C`, `type A = { n: i32 | string }`,
@@ -186,16 +185,12 @@ With another message:
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
   function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
-- A `const` out of a record that a function's result went into, asked twice (E3.1a): `if v == "b" { if v == "a" { … } }` for
-  `const w = { f: mk() }`, `const v = w.f` and `function mk(): "a" | "b"` is "cannot compare". With `const v = mk()` it works.
 - A list out of a list literal that a `readonly` list of unions views, in a program where a function reads one of the two:
   `x[0].push(9)` for `const x = [[1, 2]]`, `const v: readonly (readonly f64[] | string)[] = x` and `() => x.length` is "no
   method '.push'". With `x: i32[][]` it works.
 - A getter in a lambda whose place says its parameter's type: `xs.filter((v) => v.x > 0.5)` for `xs: F32x4[]`. `(v: F32x4)` works.
-- An element of a list, told by a field with a literal (N2.4): `if xs[0].k == "a" { xs[0].w }` for `xs: S[]` and
-  `type S = { k: "a", w: i32 } | { k: "b", s: string }`. `const x = xs[0]` works.
-- The value of a map after a test for null, once a call was made that can't write the map: `m["k"].pop()`, `m["k"].add(2)` on a
-  `Set`, or a function that reads a field of a `F32x4` in it. The next `m["k"].length` "may be `null` again".
+- An entry or an element after a test, past a `pop` of a list of the same kind that isn't its own: `m["k"].length` after
+  `m["k"].pop()` for `m: Map<string, i32[][]>`, or past a call of a function that takes an element out of any list.
 - A write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`.
 - A number: a constant calculation that passes 64 bits on the way (`((3000000000 * (-1)) >>> 47) << 61`), an `f32` that meets
   `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`, T2.3b), a choice with a number past
@@ -206,8 +201,8 @@ With another message:
 - Single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
   that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a
   parameter named twice in a function of a dependency that nothing reaches
-  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
-  (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a).
+  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), and two literal types of long texts compared in a
+  getter (`getters/getter-step-budget-allows.vl`).
 - 181 cases print once the types that the core asks for are written in them. Until then their output is not checked.
 
 ## Faults
@@ -247,6 +242,9 @@ With another message:
   written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
 - A function that uses a function's `const b = []`, filled by a `push`, and goes into a record of the module (`a.f = () => b.length`)
   or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`.
+- `==` beside a choice of two records written out, of which the other side holds one or none, as
+  `x == (if s { { a: 3 } } else { { a: "3" } })` for `x: { a: i32 } | string`: the types "do not settle". Give the choice a
+  name with a type first.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - `v as? C` is null and `v as! C` stops the program, not refused, for a record type `C` that no value of `v` can be. `v is C` is
@@ -325,6 +323,24 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [T4.5b](../spec/records.md#t4-5b), a field read in a function at the top of a module | `const g = () => r.f + 1` for `const r = { f: 7 }`, after `show(r)` for `function show(j: { f: i32 \| null })` | reads as `i32` | "not built yet: a field at the type that its record's literal gave it, in another function or list". Inside a function it works |
 | [T4.10](../spec/records.md#t4-10), two new records with a different string in one field | `const r = if c { { k: "a", v: 1 } } else { { k: "b", v: "s" } }`, then `if r.k == "a" { print(r.v + 2) }` | a union, so `r.v` is an `i32` | one `{k: string, v: string \| i32}`: refused. So with a `const a = "a"` as the field, and with fields of the types `1` and `2`. With `k: "a"` and `k: "b"` as annotated parameters it works |
 | [T4.10](../spec/records.md#t4-10), a new record with more fields than the other | `const xs = [{ a: 1 }, { a: 1, b: 2 }]`, `xs[1] is { a: i32, b: i32 }` | a union, so the test may be made | an `{a: i32}`: the test is refused |
-| [T3.6](../spec/types.md#t3-6), a join of literals inside a join | `const v: i32 \| f64 = if c { 1 } else if d { 2 } else { 2.5 }` | the inner join is an `f64`, so every branch is | the 1 and the 2 are `i32`. Not where the inner join is on the left of `??`, a number is hexadecimal, or the type lists the literals, as `1 \| 2 \| f64`: there it follows the rule |
+| [T2.3a](../spec/types.md#t2-3a), a hexadecimal number in a record at a union of records | `const v: { x: i32 } \| { x: f64 } = { x: 0xFFFFFFFF }` | the field takes what `i32 \| f64` would, 4294967295 | an `i32`, -1. A list or record literal beside `==` has the same gap: `[x] == [0xFFFFFFFF]` is false for a `1 \| 4294967295` that has it. A direct call `toString(0xFFFFFFFF)` gives "-1". In `(if c { 0xFFFFFFFF } else { null }) ?? x` for an `f64` `x` it is an `i32` too: the left side is walked with no place. For an `x: i32 \| f32`, `[x] == [0xFFFFFFFF]` is refused, and false in decimal |
+| [T3.6](../spec/types.md#t3-6), a hexadecimal number that the `f32` beside it cannot hold, after `return` or `break` | `if c { return 0xFFFFFFFF }`, `return x` for an `f32` `x` | an `i64`, as in decimal | refused: it fits no member of `i32 \| f32`. So it is in an `if`, `match` or `??` at a plain `f64`, where the message names an `i32 \| f32` that nobody wrote |
+| [T2.3a](../spec/types.md#t2-3a), `==` with a number of more than 32 bits | `x == 0xFFFFFFFFFFFFFFFF` for an `i32` `x` that is -1 | false | true: `equal` reads the 64 bits, which fit an `i32`. In a branch, `x == (if c { 0xFFFFFFFFFFFFFFFF } else { 1 })` is true for an `i32 \| i64` `x` too |
+| [T2.3a](../spec/types.md#t2-3a), a number of more than 32 bits after a test for a literal that the union has beside an `i64` | `if x == -1 { print(x == 0xFFFFFFFFFFFFFFFF) }` for an `x: -1 \| i64` | true, as without the test | refused: "constant 18446744073709551615 is not exact at f64". So it is as a pattern, and for a `5 \| i64` after `x == 5` |
+| [T2.3a](../spec/types.md#t2-3a), a pattern of 32 bits with the highest one set, where a test left only an `f64` | `if x == null { return }`, then `match x { 0xFFFFFFFF => 1, _ => 2 }` for an `x: f64 \| null` | fits 4294967295 | "not built yet: this pattern". `4294967295` and `0x100000000` work there, and so does `0xFFFFFFFF` without the test |
+| [N2.3](../spec/narrowing.md#n2-3), a test for a literal that goes to a `new` type made of several types | `if v == 5 { … } else { print(v is B) }` for a `v: string \| B` with `type B = new (i32 \| f64)` | true for a `B` | false: `joins.vl:splitFresh` opens `B` for good. `v is 5`, `v == 0x5`, and `v == "b"` for an `i32 \| B` with `type B = new (i64 \| string)` do the same. At a union of two such types, copying `v` after `if v != 5` stops the compiler (an index out of bounds) |
+| [N2.3](../spec/narrowing.md#n2-3), the same `==` twice | `if v == 4294967295 { … } else { print(v == 4294967295) }` for a `v: A \| 4294967295` with `type A = new (i32 \| f64)` that is an `A` | false | true: the first test asks for the literal member, and the second one for the `f64` of what is left. So it is at an `f64 \| 4294967295` |
+| [T3.6](../spec/types.md#t3-6), a whole number past 32 bits in a new list with a typed `i32` and a float literal | `[0x8000000000000000, n, 2.5]` and `[n, 2.5, 0x8000000000000000]` | the same number in both | the `i64` in the first, an `f64` in the second. The returns of a function do the same, and so do decimal numbers |
+| [T3.6](../spec/types.md#t3-6), a hexadecimal number beside a typed `i32` at a plain `i64` or `f64` | `const v: i64 = if c { k } else { 0xFFFFFFFF }` for an `i32` `k` | 4294967295, as in a list or after `return` | -1, which `literals/hex-width-through-value-if.vl` pins. At an `f64`, `0x8000000000000000` is -9223372036854776000 there |
+| [T3.6](../spec/types.md#t3-6), a hexadecimal number in an inner join of literals, no type asked for | `if c { 2.5 } else if d { 1 } else { 0xFFFFFFFF }` | -1, as with the inner join in a `const` | 4294967295: the inner join hears of the 2.5 |
+| [T3.6](../spec/types.md#t3-6), a whole number past an `i32` beside an `f32` at an `f32 \| f64` | `[s, 0x8000000000000000]` and the same `if`, for an `f32` `s` | the same member in both | an `f64` in the list, an `f32` in the `if`; for `0x100000000` the reverse, and for decimal numbers past an `i32` too. So `[d, 0xFFFFFFFF]` as an `(i64 \| f64)[]` holds an `f64` for an `f64` `d`, and the `if` gives an `i64` |
+| [T3.6](../spec/types.md#t3-6), a number of more than 32 bits that the float beside it cannot hold | `if c { return s }`, `return 0xFFFFFFFFFFFFFFFF` for an `f32` `s` | refused, as in `[s, 0xFFFFFFFFFFFFFFFF]` | the `i64` -1. So after `break`, and in `match k { 0 => n, 1 => 2.5, _ => 0xFFFFFFFFFFFFFFFF }` for an `i32` `n` |
+| [S7.4a](../spec/statements.md#s7-4a), a number pattern at a `const` whose `new` type holds it beside a float | `match v { 5 => "hit", _ => "miss" }` for `const v: Id \| f64 = 5` and `type Id = new i64` | refused, as for a parameter `v` | taken, and never fits, though `v == 5` is true |
+| [T3.6](../spec/types.md#t3-6), a big hexadecimal number in an inner join at a plain `f64`, beside a value known to be one literal | `const g: f64 = if k == 1 { k } else if k == 2 { 0x8000000000000000 } else { 3 }` | 9223372036854776000 | refused, as "expected f64, got i64". Reading the constant for its place before the arms meet would repair it, and drop `joints.vl:asMet` |
+| [T3.4](../spec/types.md#t3-4), `is` with a hexadecimal number | `x is 0xFFFFFFFF` for an `i32` `x` that is -1 | true, as `x == 0xFFFFFFFF` | false: a type spells its digits |
+| [T3.4](../spec/types.md#t3-4), `is` with a number at a `new` integer type beside another number type | `v is 5` for a `v: Id \| f64` with `type Id = new i64` that holds the `f64` 5.0 | true, as `v == 5` | false, and true for an `Id` of 5, where `v == 5` is false |
+| [T3.6](../spec/types.md#t3-6), a new list whose literals have no common type | `const xs = [0x8000000000000000, 2.5]` | an `(i64 \| f64)[]` | "not built yet: a list of several types" |
+| [T3.6](../spec/types.md#t3-6), a join of literals inside a join | `const v: i32 \| f64 = if c { 1 } else if d { 2 } else { 2.5 }` | the inner join is an `f64`, so every branch is | the 1 and the 2 are `i32`. Not where the inner join is on the left of `??`, or the type lists the literals, as `1 \| 2 \| f64`: there it follows the rule. |
+| [T3.6](../spec/types.md#t3-6), a literal in a list beside a typed value and a float literal | `const xs: (i32 \| f64)[] = [n, 2.5, 7]` for an `i32` `n` | 7 is an `f64` | an `i32`, the type of `n` |
 | [T6.2a](../spec/records.md#t6-2a), a list literal used at an `f64[]` | `const xs = [1]`, `const f = () => xs`, `const ys: f64[] = xs` | refused, as without the lambda | takes it, and `xs` is an `f64[]` |
 | [T6.2a](../spec/records.md#t6-2a), an element that holds a list literal, used at an `i64[]` | `const a = [1]`, `const m = [a]`, `const c: i64[] = m[0]` | refused, as for a field `r.list` | takes it, and all have an `i64[]` |

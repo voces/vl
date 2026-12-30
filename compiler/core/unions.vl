@@ -69,9 +69,10 @@ import {
   isLongChoice,
   isPastI64,
   isRun,
+  longTree,
   narrowTree,
   spelled,
-  valueTree,
+  spelledTree,
 } from "./consts"
 import {
   BOOL,
@@ -1291,22 +1292,24 @@ function constantType(ts: Types, t: Tree): i32 {
   return numeralIn(ts, t)
 }
 
-// Radix constant `v` as a union `to` with an `i32` reads it (T2.3): the value that its digits spell beside an
-// `i64` or a literal of one, else the `i32` with those bits. Null where it is no such constant.
+// Radix constant `v` as a union `to` reads it (T2.3a), or null where `v` goes there as it is: the bits of the union's one
+// number type, and beside several or none the number that its digits spell, but for more than 32 bits beside an `i64`.
 export function readFor(ts: Types, v: Value, to: i32): Value | null {
   const t = v.tree
-  const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
   if t == null || !t.bits || t.float { return null }
-  if !ms.includes(I32)
-    && ms.some((m) => m != I64 && literalBase(ts, m) == I64) {
-    // An `i64` literal is the number that its digits spell. A float reads any other by itself.
-    const x = constant(valueTree(t), v.called)
-    const isFloat = ms.includes(F32) || ms.includes(F64)
-    return if (x.tree?.bits ?? true) || isFloat && !ms.includes(literalOf(ts, x)) { null } else { x }
+  const all = numberTypes(ts, to)
+  if all.length > 0 && membersOf(ts, openedType(ts, to)).length < 2 {
+    return null
   }
-  if ms.length < 2 || !ms.includes(I32) { return null }
-  const x = if ms.includes(I64) { valueTree(t) } else { narrowTree(t) }
-  return if x.bits { null } else { constant(x, v.called) }
+  const one = if all.length == 1 { all[0] } else { -1 }
+  const x = if one == I32 { narrowTree(t) } else if one == I64 { longTree(t) } else { spelledTree(t, all.includes(I64)) }
+  return if x === t || t.op != "pick" && x.bits { null } else { constant(x, v.called) }
+}
+
+// The number types among the members of `t`, where a literal is none and a nominal type is what it is made of.
+export function numberTypes(ts: Types, t: i32): i32[] {
+  const all = membersOf(ts, openedType(ts, t)).map((m) => rootOf(ts, m))
+  return [I32, I64, F32, F64].filter((n) => all.includes(n))
 }
 
 // The number type at which a place of type `to` takes `t`, a long choice, where that isn't the one that it has alone, or -1.
@@ -1316,7 +1319,9 @@ function longAt(ts: Types, t: Tree, to: i32): i32 {
   const own = aloneType(t)
   const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
   if t.bits && ms.includes(I32) && ms.includes(I64) { return NEVER }
-  if ms.includes(own) { return -1 }
+  // As an `i32` a radix one would wrap, where a float beside it has the number (T2.3a).
+  const wraps = t.bits && own == I32 && numberTypes(ts, to).length > 1
+  if ms.includes(own) && !wraps { return -1 }
   return [I64, F64, F32].find((n) => ms.includes(n)) ?? -1
 }
 
@@ -1365,6 +1370,37 @@ function ownWay(t: Tree): Tree {
   return if t.op == "float" { t.kids[0] } else { t }
 }
 
+// Whether radix constant `v`, which union `to` reads as `read`, goes to no member though it seems to: it is more than an
+// `i64` holds, or its bits would go there. That is a fault at `node`.
+export function noMember(
+  w: Walk,
+  v: Value,
+  read: Value,
+  to: i32,
+  node: i32,
+): boolean {
+  const t = v.tree
+  const ms = membersOf(w.ts, to)
+  if t == null
+    || t.op == "pick"
+    || !(read.tree?.float ?? false) && !ms.includes(v.ty)
+    || ms.includes(landsAs(w.ts, read, to)) {
+    return false
+  }
+  // Bits that a cast gives, where a literal has them.
+  const hasBits = v.ty == I32 && t.op == ""
+  fault(
+    w,
+    node,
+    {
+      q: if hasBits { "no member bits" } else { "no member" },
+      on: to,
+      name: spelled(t),
+    },
+  )
+  return true
+}
+
 // Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
 export function literalInto(
   w: Walk,
@@ -1388,10 +1424,8 @@ export function literalInto(
   const read = readFor(w.ts, v, to)
   if read != null {
     const o = literalInto(w, read, to, node)
-    if o != null || t == null || !(read.tree?.float ?? false) { return o }
-    // More than an `i64` holds, where no float takes it.
-    fault(w, node, { q: "no member", on: to, name: spelled(t) })
-    return ovOf(-1)
+    if o != null || t == null { return o }
+    return if noMember(w, v, read, to, node) { ovOf(-1) } else { null }
   }
   const long = if t == null { -1 } else { longAt(w.ts, t, to) }
   if long == NEVER {

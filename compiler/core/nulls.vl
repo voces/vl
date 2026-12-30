@@ -64,7 +64,15 @@ import {
 } from "./fits"
 import { hasNoValue, isOpen } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
-import { ANY_TEST, testedAt, unfolded, writtenType } from "./tests"
+import {
+  ANY_TEST,
+  equalTells,
+  literalAt,
+  readBeside,
+  testedAt,
+  unfolded,
+  writtenType,
+} from "./tests"
 import { looksIn, stillPasses } from "./looked"
 import { givesEmpty, lengthIn } from "./nonempty"
 import { ownRecords } from "./own_records"
@@ -624,8 +632,7 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
     f.at,
     s,
     (e) => sparesRest(w.ts, f, s, e)
-      && (!isOwn
-      || reaching(w.ts, e.held, saidOf(f)).every((k) => allAmong(w.ts, k, f.ty))),
+      && (!isOwn || landing(w.ts, e, saidOf(f)).every((k) => allAmong(w.ts, k, f.ty))),
   )
 }
 
@@ -635,15 +642,24 @@ function sparesRest(ts: Types, f: Fact, s: string, e: End): boolean {
   if f.path != "" && f.hops == 0 { return false }
   for name, k in f.steps {
     if name != s || k < f.hops && isAtPlace(f, k) { continue }
-    const ok = if k < f.hops { missesStep(ts, f.way, k, e.held) } else { stillPasses(ts, f.ty, lookedName(s), e.gave) }
+    const ok = if k < f.hops { missesStep(ts, f.way, k, e) } else { stillPasses(ts, f.ty, lookedName(s), e.gave) }
     if !ok { return false }
   }
   return true
 }
 
-// Whether no write of a `gave` went to step `k` of a place whose steps hold what `way` says.
-function missesStep(ts: Types, way: i32[], k: i32, gave: i32): boolean {
-  return k < way.length && reaching(ts, gave, way[k]).length == 0
+// Whether write `e` didn't go to step `k` of a place whose steps hold what `way` says.
+function missesStep(ts: Types, way: i32[], k: i32, e: End): boolean {
+  return k < way.length && landing(ts, e, way[k]).length == 0
+}
+
+// What write `e` may have left in a place of type `said`, -1 where that isn't known: nothing where a list or a map with
+// the elements of the one that it went to is never around such a place. Null is in lists and maps of every kind.
+function landing(ts: Types, e: End, said: i32): i32[] {
+  const all = reaching(ts, e.held, said)
+  if e.into < 0 || said < 0 { return all }
+  const own = membersOf(ts, elementOf(ts, e.into)).filter((m) => m != NULL)
+  return if own.length > 0 && own.every((m) => cantHold(ts, said, m)) { [] } else { all }
 }
 
 // What the place of fact `f` may hold, or -1.
@@ -714,8 +730,10 @@ function putSince(w: Walk, f: Fact): i32 {
   if !allAmong(w.ts, f.ty, f.ty) { return -1 }
   const all = [f.ty]
   const adds = (e: End) => {
-    all.push(...reaching(w.ts, e.held, saidOf(f)))
-    return true
+    const put = landing(w.ts, e, saidOf(f))
+    all.push(...put)
+    // After a removal the place has its declared type (N4.3).
+    return e.into < 0 || put.length == 0
   }
   for s in f.steps {
     if endedAt(w, s) <= f.at { continue }
@@ -1290,10 +1308,16 @@ export function storedAt(w: Walk, at: i32, to: i32, value: i32) {
 }
 
 // Counts a store of a `value` into an element or an entry of type `to` at the key named `key`, "" for an
-// index that is not written out.
-function storedUnder(w: Walk, key: string, to: i32, value: i32) {
+// index that is not written out. `into` is the list or map where that is known.
+function storedUnder(
+  w: Walk,
+  key: string,
+  to: i32,
+  value: i32,
+  into: i32 = -1,
+) {
   const name = if key == "" { "[at]" } else { AT + key }
-  puts(w, name, NO_PART, to, value)
+  puts(w, name, NO_PART, to, value, into)
   w.wrote[name] = true
 }
 
@@ -1304,6 +1328,23 @@ export function storedKey(w: Walk, key: i32, to: i32, value: i32) {
   if w.b.changes != w.changed + 1 { return }
   w.changed = w.b.changes
   storedUnder(w, keyAt(key), to, value)
+}
+
+// Notes that the code since `storedSoFar` took something out of the list or map that is read as an `of`, at the key
+// written at `key` or, for -1, anywhere, and wrote nothing else. A place that may be one of its own then holds whatever
+// its type says (N4.3).
+export function tookOut(w: Walk, of: i32, key: i32) {
+  if w.b.changes != w.changed + 1 { return }
+  w.changed = w.b.changes
+  const from = ownOf(w.ts, of)
+  const e = elementOf(w.ts, from)
+  const read = if e < 0 || isGone(e) || keyOf(w.ts, from) < 0 { e } else { unionOf(w.ts, [e, NULL]) }
+  storedUnder(w, if key < 0 { "" } else { keyAt(key) }, read, read, from)
+}
+
+// Notes that the statement written last changed a set, which has no place that a test is of.
+export function addedOne(w: Walk) {
+  if w.b.changes == w.changed + 1 { w.changed = w.b.changes }
 }
 
 // What a call that writes `b` itself says that it writes.
@@ -1681,7 +1722,7 @@ export function again(w: Walk, f: Fact, over: string[]): Fact {
 // The type that a place takes from a read of a place of type `own` which a test showed to be a `ty`, or -1 where
 // that is `ty`. A literal that `own` does not name is a value of the type it is of there (N2.3): the test compared
 // values of that type, and what begins with one may hold another.
-function typedFrom(ts: Types, own: i32, ty: i32): i32 {
+export function typedFrom(ts: Types, own: i32, ty: i32): i32 {
   const key = pairKey(own, ty)
   const had = ts.typedFrom[key]
   if had != null { return had }
@@ -2117,7 +2158,7 @@ export function partHolds(
   if callEnds(w, before.tick, p.steps) { return }
   for name, k in p.steps.slice(0, p.steps.length - own) {
     // A write since then that can't have gone to what is on the way moved nothing.
-    if !givenSince(w, before.tick, name, (e) => missesStep(w.ts, way, k, e.held)) {
+    if !givenSince(w, before.tick, name, (e) => missesStep(w.ts, way, k, e)) {
       return
     }
   }
@@ -2407,7 +2448,7 @@ function onlyField(ts: Types, t: i32, x: i32): string {
   return one
 }
 
-// The type that part `p` is read at here, or -1, as for an element, an entry and what is in one.
+// The type that part `p` is read at here, or -1.
 function typeOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, null) }
 
 // By step of part `p`, a type that holds whatever is written there, or -1: what the type of the record, list or map
@@ -2436,9 +2477,11 @@ function typeAlong(w: Walk, p: Spot, way: i32[] | null): i32 {
     }
     if way != null { t = ownOf(w.ts, t) }
     if startsWith(q, AT) {
-      const e = if way != null { elementOf(w.ts, t) } else { -1 }
+      const e = elementOf(w.ts, t)
       t = if e >= 0 && keyOf(w.ts, t) >= 0 { unionOf(w.ts, [e, NULL]) } else { e }
       path = path + "[" + q.slice(AT.length, q.length) + "]"
+      const known = if way == null { knownAt(w, p.b, path) } else { -1 }
+      if known >= 0 { t = known }
       if way != null { way.push(t) }
     } else {
       path = path + "." + q
@@ -2473,12 +2516,44 @@ export function unwalkedTests(w: Walk, node: i32) {
   }
 }
 
+// The type of `node` where it is a literal or the name of one, or -1. A radix one has the type that it is read at.
+function comparedWith(w: Walk, node: i32): i32 {
+  const t = writtenType(w, node)
+  if t >= 0 { return t }
+  const v = literalAt(w, node)
+  return if v == null || v.tree == null || !v.tree.bits { -1 } else { v.ty }
+}
+
 // What a comparison with a literal shows of the other side.
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
-  const l = writtenType(w, n.binLeft)
-  const r = writtenType(w, n.binRight)
-  if l >= 0 && r < 0 { showSplit(w, n.binRight, l, yes, out) }
-  if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
+  const l = comparedWith(w, n.binLeft)
+  const r = comparedWith(w, n.binRight)
+  if l >= 0 && r < 0 { showLiteral(w, n.binLeft, l, n.binRight, yes, out) }
+  if r >= 0 && l < 0 { showLiteral(w, n.binRight, r, n.binLeft, yes, out) }
+}
+
+// What a comparison with the literal at `lit`, of type `own`, shows of the value of `node`.
+function showLiteral(
+  w: Walk,
+  lit: i32,
+  own: i32,
+  node: i32,
+  yes: boolean,
+  out: Fact[],
+) {
+  const t = w.testedTy[bare(node)]
+  if t == null { return }
+  const v = literalAt(w, lit)
+  if v == null || v.tree == null || isGone(t) {
+    showSplit(w, node, own, yes, out)
+    return
+  }
+  const p = testedSpot(w, node)
+  const whole = if p != null && p.path == "" { p.b.ty } else { w.raw[bare(node)] ?? t }
+  const seen = typedFrom(w.ts, whole, t)
+  const x = equalTells(w, readBeside(w, v, if seen >= 0 { seen } else { t }), t)
+  // A member may also hold another number.
+  if x.ty >= 0 && (x.lit || yes) { showSplit(w, node, x.ty, yes, out) }
 }
 
 // The part of a list that a fact is about which says that the list holds something. No name is called that.

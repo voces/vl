@@ -53,8 +53,8 @@
 # the WORKING seed its published form (scripts/optimize-seed.vl: binaryen 130 `-O`, inlining off,
 # refused unless it compiles the compiler back to the fixpoint byte for byte). With
 # --prove-fixpoint each rung past the first compiles with the optimized form of its input, so the
-# rung that closes the ladder is that back-compile; CI's `seed-fixpoint` job proves the plain
-# `compile(fixpoint) == fixpoint` beside the run (proof-latency-2026-12.md §7 item 5). A marker
+# rung that closes the ladder is that back-compile; the nightly and the release prove the plain
+# `compile(fixpoint) == fixpoint`. A marker
 # `<seed>.optimized` names the fixpoint and its hash; every tool that measures the seed itself
 # reads the fixpoint through scripts/fixpoint-seed.sh. CI and the gate jobs refresh this way, where
 # many compiles follow one refresh; the local edit-refresh-run loop stays plain. VL_SEED_PLAIN=1 refuses the flag's work
