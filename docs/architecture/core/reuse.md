@@ -96,8 +96,9 @@ through the same bytes (`record.vl:Saved`).
 - **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
   `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
   `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
-- **A field of `record.vl:Walked` is saved, and one of `Walking` is found anew by each build.** What a number of a
-  saved record means, a type, a node or a count, is a letter in `saved.vl:sortsOf`.
+- **One walk writes and reads the fields of `record.vl:Walked`, and each build finds those of `Walking` anew.** A field
+  reaches the instance through `takeWalked` or, for what it was asked for as, `saved.vl:getInstance`. What a number
+  means, a type, a node or a count, is a letter in `letterOf` for `Walked` and in `sortsOf` for the records in it.
 - **What a module's walk made stands or falls together** (`reuse.vl:groupOf`): its own instances, those of the
   functions inside others among them, and its **guests**. A guest is an instance of a module below that was made
   while the module was walked and that no file of its own module can hold: it can come back to the module
