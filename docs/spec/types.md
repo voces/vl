@@ -753,15 +753,15 @@ print(w is A) // prints true
 print(w is B) // prints true
 ```
 
-**A field of a record literal** can have only one type. Where the members give the field different types,
-it takes the type that its value would take in a union of those types. So `{ x: 1 }` as an
-`{ x: i64 } | { x: f64 }` has an `i64`, as `1` has in an `i64 | f64`. It is then only the first of the
-two members.
+**A field of a record literal** can have only one type. If some members have every field of the literal,
+only those count. Where they give the field different types, it takes the type that its value would take in
+a union of those types. So `{ x: 1 }` as an `{ x: i64 } | { x: f64 }` has an `i64`, as `1` has in an
+`i64 | f64`. It is then only the first of the two members.
 
-**A record literal that leaves out a field** ([T4.4](records.md#t4-4)) may fit several members. Only those
-that have every field it gives count, if there are any. If it has all the fields of one of them, no field
-is added. Otherwise one of them must have all the fields of the others, or the literal is refused. Write a
-field that only one of them has, such as `email: null`:
+**A record literal that leaves out a field** ([T4.4](records.md#t4-4)) may fit several of those members.
+If it has every field of one of them, no field is added. Otherwise, one of them must have all the fields
+that are left out, or the literal is refused. You can write a field that only one of them has, such as
+`email: null`:
 
 ```vl
 type Person = { name: string, email: string | null }

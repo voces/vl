@@ -110,7 +110,8 @@ print(p == q) // prints false
 ### <a id="t4-4"></a>**T4.4** Which fields a record literal needs
 
 A record literal must give every field, except those that can be `null`. A field you leave out is
-`null`. In a union, the fields that are left must still say which member it is ([T3.1a](types.md#t3-1a)).
+`null`. In a union, a literal that leaves out a field is refused if it could be one member or
+another ([T3.1a](types.md#t3-1a)).
 
 ```vl
 type O = { a: i32 | null, b: string | null }

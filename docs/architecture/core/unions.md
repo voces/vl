@@ -17,7 +17,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
-| which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `rivals` | `landRecord`, `made.vl:isBetween` for values that meet, the message of `values.vl:tornAt` |
+| which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left | `landRecord`, `isBetween` for values that meet, the message of `values.vl:tornAt` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -207,7 +207,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 ## Prevents by construction
 
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
-- A new record that is one member by the order they are written in, or in a join and not in a place: all ask `contenders`.
+- A new record that is one member by the order they are written in, or in a join and not in a place: both ask `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
@@ -332,8 +332,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   beside it or to an `{ x: i64, y: i64 }`.
 - A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there, so
   it is refused. A choice of numbers runs.
-- Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list takes
-  its constants last.
+- Values meet two at a time: results `"a"`, `"b"`, then `id` are refused, and run with `id` first. A list takes constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one written without
   a name that has the members of two declared unions that each have a `toString`.
@@ -344,7 +343,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, never runs and gives no warning ([S7.7](../../spec/statements.md#s7-7)).
 - An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
-- A list that nothing is put in goes to no place of another list type. An empty one in a record picks a member by itself.
+- A list that nothing is put in goes to no place of another list type. In a new record at a union it picks a member by
+  itself. So does a new record that a lambda gives at a union of functions, as `() => ({ name: "a" })`.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
 - Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>
   n, () => n + 1]`.
