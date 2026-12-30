@@ -3,7 +3,7 @@
 This directory states VL's surface: what a program means, which programs are legal, and
 what the standard library and the command-line tool promise. It does not say how the
 compiler achieves any of that. Representations, passes and emitted wasm are covered in
-`docs/ARCHITECTURE.md` and `docs/internals/`.
+`docs/architecture/` and `docs/internals/`.
 
 Each chapter states the rules in force today, says why where the reason is not evident, and is
 marked where the compiler has not caught up.

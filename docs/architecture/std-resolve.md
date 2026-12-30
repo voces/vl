@@ -42,7 +42,7 @@ query, and with no marker above the file it answers `--root`, which the host rea
 command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone, which the seed commits (`cliRunSource`). Every
 compile asks its entry's root as a recorded read (`note_compiling`), which a cache hit replays, so a
 `vl.json` holding more than whitespace stops every compiling command with exit 1. The answer is staged beside the module's source
-(`RootIn`, `modRootCommit`, keyed by `modAbsKey`) and recorded by the compile cache with every
+(`modRootCommit`, keyed by `modAbsKey`) and recorded by the compile cache with every
 other read, so a cached build keys on the root it saw. The same root keys the module's stable id
 (`modIdKeyOf`) and resolves its `root:` imports (`modResolve`), so a file has one root for both. A
 `root:` path whose segments are all names is joined to that root and keyed by `modPathKey`, so a
@@ -74,9 +74,8 @@ the binary that it ignores. `read_module_key` routes every `std:` key through
 where it looked and why that root was chosen. The compile cache records each read, so a cached
 build is keyed on the std bytes it actually saw.
 
-**Other hosts pin their own root the same way.** The Deno test runners resolve `std:` relative
-to the checkout. The LSP and the playground resolve it from `std/embedded.ts` through one reader
-wrapper in `lsp/src/editorText.ts`. Each host serves one root for a whole compilation.
+**The LSP and the playground** resolve `std:` from `std/embedded.ts` through one reader wrapper in
+`lsp/src/editorText.ts`, one root for a whole compilation.
 
 **The embedded copies are generated.** `scripts/gen-std.vl` walks `std/` once and writes the
 binary's table (`scripts/vl-host/src/std_embedded.rs`), the LSP's and playground's
@@ -89,33 +88,18 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
 
 ## Interface
 
-- **Producers** (write the fact): `scripts/vl-host/src/main.rs:std_source` (the root),
-  `scripts/gen-std.vl:collectStdSources` (the embedded copies), `compiler/driver.vl:modAbsKey`
-  (a file's identity) and `compiler/driver.vl:modPathKey` (its key), read by
-  `modResolveSpecifier`, `modCommitStr`, `modCommitCached`, `modRootCommit` and `modIdKeyOf`;
-  `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor` (a file's
-  root), read through the staged root map by `modIdKeyOf` and `modResolve`;
-  `compiler/driver.vl:modResolve` (a specifier's key or refusal), read by the import scan, the
-  import diagnostic and the LSP's `WasmChecker.resolveSpecifier`.
-- **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
-  `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
-  through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
-  `scripts/vl-host/src/main.rs:resolved_std_modules`.
-
-## Entry points
-
-- `scripts/vl-host/src/main.rs:std_source`: the one root, decided once per process.
-- `scripts/vl-host/src/main.rs:dev_tree`: the development checkout the executable sits in, if any.
-- `scripts/vl-host/src/main.rs:read_module_key`: the single host reply to every module read.
-- `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
-- `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
-  `vl:intrinsics` pass verbatim.
-- `compiler/driver.vl:modPathKey`: a file's key in the compilation's form, read by the resolver,
-  the module commit and the cache lookup; `compiler/driver.vl:modAbsKey`: a file's identity, read
-  by the root map and `modIdKeyOf`.
+- `scripts/vl-host/src/main.rs:std_source`: the one root, decided once per process
+  (`scripts/vl-host/src/main.rs:dev_tree` finds a development checkout).
+- `scripts/vl-host/src/main.rs:read_module_key`: the host's one reply to every module read;
+  `scripts/vl-host/src/main.rs:read_std_module` turns a `std:` key into source.
+- `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor`: a file's root.
+- `compiler/driver.vl:modResolve`: a specifier's key or refusal, read by the import scan, the import
+  diagnostic and the LSP's `WasmChecker.resolveSpecifier`. `compiler/driver.vl:modResolveSpecifier`
+  finds the key.
+- `compiler/driver.vl:modAbsKey`: a file's identity. `compiler/driver.vl:modPathKey`: its key.
 - `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds.
-- `compiler/driver.vl:stdExportsText`: the std export table the generator reads back.
-- `scripts/gen-std.vl:collectStdSources`: the walk every embedded copy is written from.
+- `scripts/gen-std.vl:collectStdSources`: the walk that every embedded copy is written from, with
+  `compiler/driver.vl:stdExportsText` for the export table.
 
 ## How it is checked
 
@@ -143,9 +127,6 @@ std sources its seed never saw. An imported intrinsic that computes otherwise th
 the import binds that intrinsic, not a wrapper of it. A plain intrinsic name a module reads without
 binding it.
 
-## Status
+## Gaps
 
-Partial. Every host serves one std root per compilation, chosen by a fixed ladder; module keys are
-lexical, so a path through a symlink keys apart from its target.
-The open defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: std-resolve$" tests/cases/known`.
+Module keys are lexical, so a path through a symlink keys apart from its target.
