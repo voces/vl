@@ -7,9 +7,9 @@ numbers, strings, functions, and [lists and records](containers.md), also [empty
 them](tested-empty.md). A check and a compile use it through `compiler/core_build.vl`, and it answers
 [what the editor asks](editor.md) too. The driver reaches it through one list of functions (`compiler/driver.vl:Core`).
 
-**Invariant.** What a type is, what fits where and what a join gives are functions of the types
-alone; only the table closed after the last module says how a slot is stored. A module's answers
-don't change when another module does.
+**Invariant.** What a type is, what fits where and what a join gives are functions of the types alone; only the
+table closed after the last module says how a slot is stored. A module's answers don't change when another
+module does. Unless a program is loose, a text at a fixed type is the program's one object for it.
 
 ## Prevents by construction
 
@@ -18,7 +18,7 @@ don't change when another module does.
 - A top-level function taken for one inside another because of what its name spells.
 - A type question on recursive types that never ends.
 - A value read where it is stored as another function type than it was stored at.
-- Two objects for one text of the program's source.
+- Two objects for one text of the program's source, or a compare by reference with another object.
 - A layout, or a round of the walk, that changes because a function type did. A layout says how many
   members of a union only function types tell apart, never which types.
 
@@ -45,6 +45,7 @@ don't change when another module does.
 | `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
 | `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing, a method that gives nothing used as a value | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
+| `literal_flow.vl` | whether texts are compared by reference | `compiler/core/literal_flow.vl:settleFlows`, `compiler/core/literal_flow.vl:isFixedType` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
@@ -237,6 +238,15 @@ test shows a record of two types' fields that mostly no value has. A rep is a
 string with a backing of its own size, since a string is appended to in place where its backing has room. A short one
 lists its bytes there. The others start as zeros, and the start function fills them from one data segment before it runs
 any module (`text_data.vl:textData`).
+
+**Texts compared by reference.** A type is *fixed* where it names literal texts and no `string`, as `"a" | "b"`, and its
+texts are compared by reference (`boxes.vl:isText`). `literal_flow.vl` reads every statement that hands a value on. One
+fits, or hands on a text by itself that the program may have made, as `return s` past `s is K`, and a function looks up
+the program's own object there (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the
+program *loose*, comparing texts by what they say. So does a container of texts that goes on as another type's, or an
+export that takes one. A record that goes to a type without one of its fields hides it (`Hidden`), and a type with it
+may find it again, unless both name literals in one field and none in common. What goes where any value may hides all.
+Writes that a slot's type doesn't take are refused (`writes.vl:brokenWrites`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).

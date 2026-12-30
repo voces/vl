@@ -60,7 +60,7 @@ types the program lays out so. A test that no value of the declared type passes 
 the tested record has a field that no member declares. Where no type is written for a variable, a test for a record goes by
 the type that its values give it (`tests.vl:givenAt`), whatever tests show (`Binding.whole`). Where the type comes from a
 caller, also one of a function around, the arm is skipped. A list that nothing gave an element type yet passes each test for
-a list. A text that can only be one of some fixed texts is told by its length where no other has that length, and else by
+a list. In a loose program ([core](README.md)) one of some fixed texts is told by its length if no other has it, else by
 its hash, which a string keeps (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them,
 where one statement sets it, or none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it
 itself. Where a text that is asked for shares its hash with another, each test reads the length, and the few units where
