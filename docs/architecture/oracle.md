@@ -15,10 +15,8 @@ shares no code or runtime with the checker, the emitter or the seed, so a miscom
 both sides the same way. Values are plain dynamic values with no representation decisions; each
 rule cites the spec clause it implements. A run ends in output, a trap the spec requires, a type
 fault (a value reached a place its type forbids, so the checker accepted an unsound program), or
-"outside the subset", which yields no verdict. It reads exactly two facts from the checker,
-because they are inference rather than semantics: whether a literal binding's adoption stood, and
-the type an un-annotated function was checked at (`adoptions.txt`, `fntys.txt`). Being an external
-tool, independent of the compiler it checks, it adds nothing to the `vl` binary.
+"outside the subset", which yields no verdict. It reads nothing from the checker.
+Being an external tool, independent of the compiler it checks, it adds nothing to the `vl` binary.
 
 **The generators.** Each writes well-typed programs that carry no expectation; the oracle
 supplies it.
@@ -65,9 +63,7 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
 ## How it is checked
 
 - `scripts/gate.sh` runs `typed-check.sh --gate` (the typed generator), `rep-fuzz-check.vl`, and
-  `oracle.ts cases`, which holds the interpreter to each `@run` case's pin. The two
-  checker-sourced facts (`adoptions.txt`, `fntys.txt`) are held fresh against the compiler by the
-  corpus oracle (`scripts/lib/corpus-oracle.vl`), case by case, in the compile it already does.
+  `oracle.ts cases`, which holds the interpreter to each `@run` case's pin.
   `rep-fuzz-check.vl` refuses any
   baseline line that is not a refusal before it runs.
 - `.github/workflows/nightly.yml` runs `scripts/fuzz-sweep.vl` on the same frozen seeds each night over every

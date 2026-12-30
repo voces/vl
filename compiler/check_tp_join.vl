@@ -22,11 +22,8 @@ import {
   HD_GALT,
   HD_GIS,
   HD_GNOT,
-  HD_JOIN,
   hdAlt,
   hdBase,
-  hdDeliveryOf,
-  hdInner,
   hdKind,
   hdMintFn,
   hdRootThrough,
@@ -37,11 +34,10 @@ import {
   holeBaseTy,
   tyIsNonNullHoleRead,
   tyLitWidthRows,
-  tyParamsApart,
   tyVarsOnlyLitWidth,
 } from "./check_hole_pins"
 import { tyParamOfDecl, tyVarOwnerOf, tyVarsOneParam } from "./check_types"
-import { UM_DJOIN_RELAYED, undoReplayBool, undoSetBool } from "./check_map_undo"
+import { UM_DJOIN_RELAYED, undoReplayBool } from "./check_map_undo"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -53,7 +49,6 @@ import {
 import {
   T,
   TY_ERR,
-  TY_NULL,
   TY_VOID,
   TyArray,
   TyErr,
@@ -66,11 +61,8 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  mkElseRemUnionRow,
   mkJoinNullableTy,
   mkNullableTy,
-  nullableInnerOrNone,
-  tyArrayElemIx,
   tyAt,
   tyBearsNull,
   tyEqSameHoles,
@@ -81,18 +73,8 @@ import {
   tyJoinMinted,
 } from "./check_types"
 import { mkHoleJoinUnionTy, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
-import { i32ListHas } from "./listutil"
 import { fnDeclIx } from "./check_write_scan"
 import { declOrigOf } from "./symbols"
-
-// The else remainder of an `is` test over a type parameter's list in union `cur`
-// (`mkElseRemUnionRow`): `substTyDeep` reads it as `cur`, and each instance's emitter reads the
-// remainder there, where `T[]` and `i32[]` are apart (or one list). -1 when `cur` is no union.
-export function mkTvElseRemTy(cur: i32): i32 {
-  const u = tyAt(cur)
-  if !(u is TyUnion) { return -1 }
-  return mkElseRemUnionRow(u, cur)
-}
 
 // The parameter holes some join kept apart as an implicit type parameter: an instance
 // binding one re-joins such a join through its holes' binding.
@@ -221,15 +203,6 @@ export function holeTpJoinTruncate(n: i32) {
   return 0
 }
 
-// Whether one of the hole names `ns` is a parameter hole some join kept apart.
-export function holeNamesTpJoin(ns: string[]): boolean {
-  if holeTpJoinNames.length == 0 { return false }
-  for n in ns {
-    if holeTpJoinNames.get(n) ?? false { return true }
-  }
-  return false
-}
-
 // Whether `name` is the hole of one of the parameters of function declaration `owner`.
 function holeNameOfDecl(name: string, owner: i32): boolean {
   if name.length < 2 || name[0] != "?"[0] { return false }
@@ -240,31 +213,6 @@ function holeNameOfDecl(name: string, owner: i32): boolean {
     return holeNameIsParamOf(name, fd.fnName, owner, fd.fnParams.length)
   }
   return false
-}
-
-// Whether `at` and `exp` hold type parameters an instance may bind apart (`tyParamsApart`),
-// every hole among them a parameter of `owner`, the body whose pin then asks.
-export function tyParamsApartIn(at: i32, exp: i32, owner: i32): boolean {
-  return tyParamsApart(at, exp)
-    && tyHolesOwnedBy(at, owner, 0)
-    && tyHolesOwnedBy(exp, owner, 0)
-}
-
-// Whether every hole `ty` holds is a parameter of function declaration `owner`, so a pair the
-// pin keeps apart names the enclosing body's own parameters rather than a callee's. It
-// walks the list and nullable shapes `tyParamsApart` admits.
-function tyHolesOwnedBy(ty: i32, owner: i32, depth: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || depth > 8 { return false }
-  const t = tyAt(ty)
-  if t is TyVar {
-    return t.tvName.length == 0
-      || t.tvName[0] != "?"[0]
-      || holeNameOfDecl(t.tvName, owner)
-  }
-  const el = tyArrayElemIx(ty)
-  if el >= 0 { return tyHolesOwnedBy(el, owner, depth + 1) }
-  const inner = nullableInnerOrNone(ty)
-  return inner < 0 || tyHolesOwnedBy(inner, owner, depth + 1)
 }
 
 // A union holding a declared type parameter is gradual as the bare parameter is: an operation
@@ -323,75 +271,11 @@ export function tyHoleUnionView(u: i32): i32 {
   return h
 }
 
-// Whether `t` is a join term (`HD_JOIN`): a hole that stands for a join, as a deferred join does.
-export function tyIsJoinTerm(t: i32): boolean {
-  const r = if t >= 0 && t < T.tys.length && tyAt(t) is TyVar { hdRowOf(t) } else { -1 }
-  return r >= 0 && hdKind[r] == HD_JOIN
-}
-
-// The template face of join term `t` (the join its arms make before any pin), else `t`.
-export function tyJoinTermFace(t: i32): i32 {
-  return if tyIsJoinTerm(t) { hdInner[hdRowOf(t)] } else { t }
-}
-
-// Whether `t` is a gradual union, or a join term whose face is one: the shape every
-// gradual-union rule reads.
-export function tyIsGradualTerm(t: i32): boolean {
-  const f = tyJoinTermFace(t)
-  if f < 0 || f >= T.tys.length { return false }
-  const u = tyAt(f)
-  return u is TyUnion && unionHasDeclaredParam(u.uMembers)
-}
-
-// The hole a delivery at destination `dst` is made at, past its `null`: the hole, a join term, or
-// the hole a deferred join stands for (`HD_ARMJ` of one fact based on its first hole); a join read
-// at its non-null face where it bears `null`. -1 where `dst` is none of these. A literal's parts
-// delivered there are minted off it.
-export function tyDeliveryHole(dst: i32): i32 {
-  const d = nonNullTy(dst)
-  if d < 0 || d >= T.tys.length { return -1 }
-  const term = tyIsJoinTerm(d)
-  if tyAt(d) is TyVar && !(term && tyBearsNull(hdInner[hdRowOf(d)])) {
-    return d
-  }
-  if !term && !tyIsDeferredJoin(d) { return -1 }
-  const seen = hdDeliveryOf[d] ?? -2
-  if seen >= -1 { return seen }
-  const t = tyAt(d)
-  let h = if term { d } else { -1 }
-  if t is TyUnion {
-    for m in t.uMembers {
-      if h < 0 && tyIsHole(m) && !tyIsDeclaredParam(m) {
-        h = hdMintFn(HD_ARMJ, d, d, m)
-      }
-    }
-  }
-  if h >= 0 && (term || tyBearsNull(d)) {
-    h = hdMintFn(HD_GNOT, -1, TY_NULL, h)
-  }
-  hdDeliveryOf[d] = h
-  return h
-}
-
 // Whether union member `m` is a gradual parameter, the non-null read of one under a null test,
 // or a value computed off a parameter's hole: whatever the keep-apart joined apart.
 export function tpGradualMember(m: i32): boolean {
   if tyIsNonNullHoleRead(m) { return tyIsGradualParam(holeBaseTy(m)) }
   return tyIsGradualParam(m) || paramHoleRootVia(m, true) >= 0
-}
-
-// Whether a `??` over non-null left type `l` with a default typed `d` joins apart: `l` is a
-// declared type parameter, or a written union of them, and `d` a concrete type, or (for one
-// parameter) another declared parameter; or `l` is closed and `d` a declared type parameter.
-export function coalParamDefault(l: i32, d: i32): boolean {
-  if l < 0 || d < 0 || l == d { return false }
-  if d >= T.tys.length || isNullTy(d) { return false }
-  if paramOnlyUnion(l) { return !tyHasTyVar(d) }
-  // No instance's default is known to fit a closed left.
-  if tyIsDeclaredParam(d) && !tyHasTyVar(l) { return true }
-  if !tyIsDeclaredParam(l) { return false }
-  if tyIsDeclaredParam(d) { return !sameDeclaredTyParam(l, d) }
-  return !tyHasTyVar(d)
 }
 
 // Whether `t` is a written union whose every member is a declared type parameter.
@@ -403,14 +287,6 @@ export function paramOnlyUnion(t: i32): boolean {
     if !tyIsDeclaredParam(m) { return false }
   }
   return true
-}
-
-// Whether a member of `ms` is a declared type parameter or a parameter hole.
-export function unionHasDeclaredParam(ms: i32[]): boolean {
-  for m in ms {
-    if tyIsGradualParam(m) { return true }
-  }
-  return false
 }
 
 // Whether `a` and `b` are two rows of one declared type parameter or one parameter's hole:
@@ -447,13 +323,6 @@ export function paramJoinDropsNull(u: i32, o: i32): boolean {
     }
   }
   return false
-}
-
-// Whether `t` is a union holding a declared type parameter, decided per instance.
-export function tyIsParamUnion(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const u = tyAt(t)
-  return u is TyUnion && unionHasDeclaredParam(u.uMembers)
 }
 
 // How many `if`/`match` arm joins are being taken: the one place `tpOpenJoin` applies.
@@ -739,88 +608,6 @@ function tyParamOfOpenBody(p: i32): boolean {
   return false
 }
 
-// A call's deferred join `tyIx` as a union each pin of the body being checked re-joins apart,
-// when `keep` (the callee joins its arms apart, or declares its return) and every member is
-// that body's own parameter; -1 for `collapseDeferredJoin` to decide.
-export function keptParamUnion(tyIx: i32, keep: boolean): i32 {
-  if tyIx < 0 || tyIx >= T.tys.length || !keep { return -1 }
-  const ms: i32[] = []
-  flattenVariantsInto(tyIx, ms)
-  const own: i32[] = []
-  let nul = false
-  for m in ms {
-    if isNullTy(m) { nul = true }
-    else if !i32ListHas(own, m) { own.push(m) }
-  }
-  const tc = mkJoinUnionTy(own, 2)
-  if !tpOwnParamsOnly(tc) { return -1 }
-  noteHoleTpJoin(tc)
-  if !nul { return tc }
-  // The null stays the wrapper, as a body declaring these parameters keeps it.
-  const res = mkJoinNullableTy(tc, 2)
-  noteHoleTpJoin(res)
-  return res
-}
-
-// Whether deferred join `tyIx` is two or more of the checked body's own parameters beside a null:
-// the callee boxes that join at every pin, so it is kept rather than collapsed. Without the null
-// a pin may join the two as one number, which only the collapse reads.
-export function joinOverOwnParams(tyIx: i32): boolean {
-  if tyIx < 0 || tyIx >= T.tys.length { return false }
-  const ms: i32[] = []
-  flattenVariantsInto(tyIx, ms)
-  const own: i32[] = []
-  let nul = false
-  for m in ms {
-    if isNullTy(m) { nul = true }
-    else if !i32ListHas(own, m) { own.push(m) }
-  }
-  if !nul || own.length < 2 { return false }
-  for m in own {
-    if !tyIsGradualParam(m) || !tyParamOfInnermostBody(m) { return false }
-  }
-  return true
-}
-
-// Whether union `t`'s members are two or more parameters of the body being checked, declared or
-// holes, and nothing else.
-function tpOwnParamsOnly(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const u = tyAt(t)
-  if !(u is TyUnion) || u.uMembers.length < 2 { return false }
-  for m in u.uMembers {
-    if !tyIsGradualParam(m) || !tyParamOfInnermostBody(m) { return false }
-  }
-  return true
-}
-
-// Whether deferred join `tyIx` holds two or more type parameters, or parameter holes, of a body
-// being checked and no other hole: a lambda's join of them, which each instance builds at its pin.
-export function deferredJoinOverOpenParams(tyIx: i32): boolean {
-  if tyIx < 0 || tyIx >= T.tys.length { return false }
-  const ms: i32[] = []
-  flattenVariantsInto(tyIx, ms)
-  const names: string[] = []
-  let hole = false
-  let nul = false
-  for m in ms {
-    if m < 0 || m >= T.tys.length { return false }
-    const mt = tyAt(m)
-    if isNullTy(m) { nul = true }
-    if mt is TyVar {
-      if !gradualParamOfOpenBody(m) { return false }
-      if !tyIsDeclaredParam(m) { hole = true }
-      let seen = false
-      for nm in names {
-        if nm == mt.tvName { seen = true }
-      }
-      if !seen { names.push(mt.tvName) }
-    }
-  }
-  // A hole instance reads a join of holes only through its null.
-  return names.length >= 2 && (nul || !hole)
-}
-
 // A type that is, or wraps, a deferred join — a union still carrying a hole member. It denotes no
 // runtime shape of its own: each call site re-folds it to the single arm that site's pinned
 // argument reaches, so the codegen-support floors that reject a genuine inferred union skip it.
@@ -845,22 +632,6 @@ export function tyIsDeferredJoin(tyIx: i32) {
     }
     // no other type wraps a deferred join
     TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-  }
-  return false
-}
-
-// A deferred join with a concrete, non-null arm beside its holes (`string | _`), or a join term
-// whose face is one: every pin re-folds it to a union wider than the hole alone. False for
-// `_ | null` and for a join of holes only, which a pin may fold to one of its holes.
-export function tyIsArmedDeferredJoin(tyIx: i32): boolean {
-  if tyIsJoinTerm(tyIx) { return tyIsArmedDeferredJoin(hdInner[hdRowOf(tyIx)]) }
-  if !tyIsDeferredJoin(tyIx) || tyBearsNull(tyIx) { return false }
-  const t = tyAt(tyIx)
-  if !(t is TyUnion) { return false }
-  let i = 0
-  while i < t.uMembers.length {
-    if !tyIsHole(t.uMembers[i]) { return true }
-    i = i + 1
   }
   return false
 }
@@ -949,10 +720,6 @@ export let dJoinTy: i32[] = []
 // The deferred joins `inferRetTyOf` has handed a return accumulator, by type: a call's join,
 // not a join of the returning body's own arms. Rolled back with the dJoin rows.
 export let dJoinRelayed: Map<i32, boolean> = Map()
-export function dJoinRelayedMark(t: i32) {
-  return undoSetBool(UM_DJOIN_RELAYED, dJoinRelayed, t, true)
-}
-
 // Drops the deferred-join rows past `n`, both columns together, and the relays logged since
 // `undo`.
 export function dJoinTruncate(n: i32, undo: i32) {
@@ -964,26 +731,9 @@ export function dJoinTruncate(n: i32, undo: i32) {
   return 0
 }
 
-// The joins typed by their destination rather than their arms.
-export let joinByWant: Map<i32, boolean> = Map()
 // Per literal tail, the number its innermost join gives it (spec T3.6), written by that join
 // alone (`joinNumSet`); whether the tail takes it at a destination is the member chooser's.
 export let joinNumAt: Map<i32, i32> = Map()
-// The join that wrote each `joinNumAt` entry.
-let joinNumBy: Map<i32, i32> = Map()
-
-// Writes number `n` for literal tail `x` as join `by`'s, unless another join wrote it first: the
-// joins are checked inner first, so an enclosing join never rewrites an inner one's number.
-export function joinNumSet(x: i32, n: i32, by: i32) {
-  if x < 0 || n < 0 { return 0 }
-  const w = joinNumBy.get(x) ?? by
-  if w == by {
-    joinNumAt.set(x, n)
-    joinNumBy.set(x, by)
-  }
-  return 0
-}
-
 // The number written for join arm or tail `x` (`joinNumAt`), keyed at the expression it yields
 // through parentheses and a block's last statement; -1 where none is written.
 export function joinNumOf(x: i32): i32 {
@@ -995,16 +745,4 @@ export function joinNumOf(x: i32): i32 {
     }
   }
   return if t >= 0 { joinNumAt.get(t) ?? -1 } else { -1 }
-}
-
-// Clears the deferred and escaped join rows, their keyed maps and `joinByWant` for a new
-// program.
-export function joinRowsReset() {
-  dJoinNode = []
-  dJoinTy = []
-  dJoinRelayed = Map()
-  joinByWant = Map()
-  joinNumAt = Map()
-  joinNumBy = Map()
-  return 0
 }

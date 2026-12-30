@@ -1,16 +1,7 @@
 // Open list rows: the links that make two array rows carry one element, the default-row
 // licence, and the callee a parked cast on a hole speaks for.
 // Does not import the checker.
-import {
-  BinExpr,
-  FuncDecl,
-  Ident,
-  LetDecl,
-  P,
-  Param,
-  i32ToStr,
-  nodeAt,
-} from "./ast"
+import { i32ToStr } from "./ast"
 import {
   T,
   TyArray,
@@ -24,44 +15,15 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  mkArrayTy,
-  mkMapOf,
-  mkNullableTy,
   mkRowApart,
   tyAt,
   tyElemOf,
   tyElemOpen,
-  tyEq,
-  tyKeyOf,
   tyKeyOpen,
-  tyPinElem,
-  tyPinKey,
-  tyPinVal,
   tyRowsShareHole,
-  tyValOf,
   tyValOpen,
 } from "./check_types"
-import {
-  CW_OCC_ASG,
-  CW_OCC_BIND,
-  cwBindingOf,
-  cwBoundInitOf,
-  cwCalleeDeclOf,
-  cwIxKind,
-  cwIxNode,
-  cwOccNext,
-  cwOccWalk,
-  cwPeel,
-} from "./check_write_scan"
 import { i32ListHas } from "./listutil"
-
-// Hole names whose body applied an `as` cast to the hole itself (`a as i32`), one row per
-// cast site. Both type-level obligations — a bare `as` needs a declared home for what it
-// propagates, and `as?` yields `T | null` exactly when the cast can fail — are decided from
-// the operand's type, which a hole does not carry, so the pinning call site re-asks them.
-export let holeCastNames: string[] = []
-
-export let arrDefCallTy: i32[] = []
 
 // Two open array holes that met at a store (`b = a` between two un-annotated bindings,
 // and every other position `constrainEmpty` covers). Neither pins the other, and a later use
@@ -75,50 +37,9 @@ export let holeLinkB: i32[] = []
 export let holeLinkAt: i32[] = []
 export let holeLinkSrcTop: i32[] = []
 export let holeLinkDstTop: i32[] = []
-let linkSiteAt = -1
-let linkSiteSrc = -1
-let linkSiteDst = -1
-
-// Names the delivery the links noted until the next call belong to; `-1`s clear it.
-export function holeLinkSiteSet(at: i32, srcTy: i32, dstTy: i32) {
-  linkSiteAt = at
-  linkSiteSrc = srcTy
-  linkSiteDst = dstTy
-  return 0
-}
-
-// Is `ty` the row an `__array_new_default__` call returned? That membership is the whole licence
-// to default an open element to `i32`: it says `array.new_default` already promised every slot
-// its zero, which a bare `[]` never did — that hole is genuinely under-determined and gets a
-// diagnostic instead.
-export function arrDefRowIsCall(ty: i32) {
-  if ty < 0 { return false }
-  let j = 0
-  while j < arrDefCallTy.length {
-    if arrDefCallTy[j] == ty { return true }
-    j = j + 1
-  }
-  return false
-}
-
-// …or one hop from such a row through a recorded hole link, which is what `let b = a` between
-// two open bindings leaves behind (`noteHoleLink`): `b`'s row is not the call's, and the default
-// it is entitled to arrives through the pair. This is the licence question, not the propagation
-// `resolveHoleLinks` performs — a row it cannot reach is exactly a row no pin decided.
-export function arrDefRowServed(ty: i32) {
-  if arrDefRowIsCall(ty) { return true }
-  let i = 0
-  while i < holeLinkA.length {
-    if holeLinkA[i] == ty {
-      if arrDefRowIsCall(holeLinkB[i]) { return true }
-    }
-    if holeLinkB[i] == ty {
-      if arrDefRowIsCall(holeLinkA[i]) { return true }
-    }
-    i = i + 1
-  }
-  return false
-}
+const linkSiteAt = -1
+const linkSiteSrc = -1
+const linkSiteDst = -1
 
 // Row `ty` and every row a chain of recorded hole links joins to it.
 export function holeLinkClosure(ty: i32): i32[] {
@@ -141,20 +62,6 @@ export function holeLinkClosure(ty: i32): i32[] {
   return rows
 }
 
-// The element of the list row `ty` or of a row a hole link joins to it, or -1 while all are open.
-export function linkedRowElem(ty: i32): i32 {
-  const rows = holeLinkClosure(ty)
-  let k = 0
-  while k < rows.length {
-    const t = tyAt(rows[k])
-    if t is TyArray {
-      if !tyElemOpen(t) { return tyElemOf(t) }
-    }
-    k = k + 1
-  }
-  return -1
-}
-
 // Record that the two array rows `a` and `b` must carry the same element. Deduped, because
 // one `b = a` inside a loop body is checked once but a repeated store spelling is not.
 export function noteHoleLink(a: i32, b: i32) {
@@ -173,191 +80,14 @@ export function noteHoleLink(a: i32, b: i32) {
   return 0
 }
 
-// The declared name of parameter `i` in a `Param`-node list, or "" — the call site's half of
-// the direct-read rule above. A call through a function value has no declaration to read, and
-// answers "", which declines every parked cast rather than adjudicating one blind.
-export function declParamNameAt(dParams: i32[], i: i32): string {
-  if i < 0 || i >= dParams.length { return "" }
-  const pn = nodeAt(dParams[i])
-  if pn is Param { return pn.parName }
-  return ""
-}
-
-// The name of parameter `i` of the callee a parked cast on hole `name` speaks for: the declared
-// function's, else the lambda a `const` binds once, so a call through it re-asks the cast.
-export function holeCastParamName(
-  callFnIx: i32,
-  dParams: i32[],
-  i: i32,
-  name: string,
-): string {
-  const dn = declParamNameAt(dParams, i)
-  if dn != "" { return dn }
-  let parked = false
-  for hn in holeCastNames {
-    if hn == name { parked = true }
-  }
-  if !parked { return "" }
-  hcWrittenMemo = Map()
-  const ld = holeCastCalleeDeclOf(callFnIx, 8)
-  if ld < 0 { return "" }
-  const f = nodeAt(ld)
-  if f is FuncDecl { return declParamNameAt(f.fnParams, i) }
-  return ""
-}
-
-// The `FuncDecl` a callee reaches, through up to `depth` `const` aliases of a function or a
-// lambda (`const j = k`), or -1.
-function holeCastCalleeDeclOf(callFnIx: i32, depth: i32): i32 {
-  const d = cwCalleeDeclOf(callFnIx)
-  if d >= 0 || depth <= 0 { return d }
-  const b = cwBindingOf(callFnIx)
-  const init = cwBoundInitOf(b)
-  if init < 0 { return holeCastWrittenDeclOf(b, depth) }
-  if !(nodeAt(init) is Ident) { return -1 }
-  return holeCastCalleeDeclOf(init, depth - 1)
-}
-
-// `holeCastWrittenDeclOf`'s answers within one callee lookup, by binding: a chain of bindings
-// each re-pointed several times would otherwise be walked once per path through it.
-let hcWrittenMemo: Map<i32, i32> = Map()
-
-// The one `FuncDecl` every write of the binding `b` (`cwBindingOf`) reaches, its initialiser and
-// each whole re-pointing `nm = e` alike, or -1 when two writes reach different ones.
-function holeCastWrittenDeclOf(b: i32, depth: i32): i32 {
-  if b < 0 { return -1 }
-  const seen = hcWrittenMemo[b] ?? -2
-  if seen != -2 { return seen }
-  // A cycle (`a = b`, `b = a`) reads as no answer while it is being walked.
-  hcWrittenMemo[b] = -1
-  const r = holeCastWrittenDeclGo(b, depth)
-  hcWrittenMemo[b] = r
-  return r
-}
-
-function holeCastWrittenDeclGo(b: i32, depth: i32): i32 {
-  let one = -1
-  const ow = cwOccWalk(b)
-  while cwOccNext(ow) {
-    const r = ow.row
-    let src = -1
-    const k = cwIxKind[r]
-    if k == CW_OCC_BIND || k == CW_OCC_ASG {
-      const w = nodeAt(cwIxNode[r])
-      if w is LetDecl {
-        src = cwPeel(w.letInit)
-      } else if w is BinExpr {
-        const lhs = nodeAt(cwPeel(w.binLeft))
-        if !(lhs is Ident) { return -1 }
-        src = cwPeel(w.binRight)
-      }
-      if src < 0 || src >= P.nodes.length { return -1 }
-      let d = -1
-      if nodeAt(src) is FuncDecl { d = src }
-      else if nodeAt(src) is Ident { d = holeCastCalleeDeclOf(src, depth - 1) }
-      if d < 0 || (one >= 0 && d != one) { return -1 }
-      one = d
-    }
-  }
-  return one
-}
-
-// Every `FuncDecl` a callee binding re-pointed at different functions reaches, through its
-// initialiser and each whole re-pointing, when `holeCastParamName` names none of them: each
-// one's parked casts are re-asked under its own parameter. Empty when any write is not
-// a function or a name of one.
-export function holeCastReachedDecls(callFnIx: i32): i32[] {
-  const out: i32[] = []
-  if holeCastNames.length == 0 || cwCalleeDeclOf(callFnIx) >= 0 { return out }
-  const b = cwBindingOf(callFnIx)
-  if b < 0 || cwBoundInitOf(b) >= 0 { return out }
-  hcWrittenMemo = Map()
-  const ow = cwOccWalk(b)
-  while cwOccNext(ow) {
-    const r = ow.row
-    const k = cwIxKind[r]
-    if k == CW_OCC_BIND || k == CW_OCC_ASG {
-      const w = nodeAt(cwIxNode[r])
-      let src = -1
-      if w is LetDecl {
-        src = cwPeel(w.letInit)
-      } else if w is BinExpr {
-        if !(nodeAt(cwPeel(w.binLeft)) is Ident) { return [] }
-        src = cwPeel(w.binRight)
-      }
-      if src < 0 || src >= P.nodes.length { return [] }
-      let d = -1
-      if nodeAt(src) is FuncDecl { d = src }
-      else if nodeAt(src) is Ident { d = holeCastCalleeDeclOf(src, 7) }
-      if d < 0 { return [] }
-      if !i32ListHas(out, d) { out.push(d) }
-    }
-  }
-  return out
-}
-
 // The row an `is` test narrowed an unwritten collection to, and that collection's own
 // row, one pair per test. A write through the narrowed row pins the unwritten one to it.
-let narPinTgt: i32[] = []
-let narPinOpen: i32[] = []
-// The first pair a write may pin through: an instance's re-check pins only through the tests it
-// noted itself, since the program's check decided every earlier pair and its end settled each row.
-let narPinFrom = 0
-
-// Whether an instance re-check is running, where rows are settled and a write pins at once.
-export let narPinLive = false
-
-// Starts (at the pairs noted so far) or ends (at 0) an instance re-check's own pairs.
-export function narPinFromMark(on: boolean) {
-  narPinFrom = if on { narPinTgt.length } else { 0 }
-  narPinLive = on
-  return 0
-}
-
-// Each `is` test that narrowed a hole to a collection row: the row its then arm reads the hole at,
-// and the hole. A demand through the row is the hole's, recorded in the body's scheme
-// (`noteNarrowCstr`), which each call handing the hole an unwritten collection makes on it.
-let holeNarTgt: i32[] = []
-let holeNarHole: i32[] = []
-
-export function noteHoleNarrow(tgt: i32, hole: i32) {
-  holeNarTgt.push(tgt)
-  holeNarHole.push(hole)
-  return 0
-}
-
-// The hole `is` target row `tgt` narrows, or -1.
-export function holeNarHoleOf(tgt: i32): i32 {
-  let i = 0
-  while i < holeNarTgt.length {
-    if holeNarTgt[i] == tgt { return holeNarHole[i] }
-    i = i + 1
-  }
-  return -1
-}
-
-// Pins unwritten row `open` to target row `tgt`'s slots; 0, or the row it is already apart at.
-export function narPinApply(tgt: i32, open: i32): i32 {
-  return narPinDemand(tgt, open)
-}
-
-// Records that `is` target row `tgt` narrows unwritten collection row `open`.
-export function noteNarPin(tgt: i32, open: i32) {
-  narPinTgt.push(tgt)
-  narPinOpen.push(open)
-  return 0
-}
-
+const narPinTgt: i32[] = []
+const narPinOpen: i32[] = []
 // The unwritten collection rows a narrowing demand pinned, and of those the rows a write
 // outside any narrowed arm then fixed: T6.1 ranks that write first, recorded after the row closed.
-let narDemandPinned: i32[] = []
-let outsideFixedRows: i32[] = []
-// Each test apart from its operand only through a demand's pin (`IST_CLASH`): its then arm's row
-// and the pinned row. Each such arm's first demand waits for the program's end (`narClashJudge`).
-let narClashTgt: i32[] = []
-let narClashOpen: i32[] = []
-let narClashAt: i32[] = []
-
+const narDemandPinned: i32[] = []
+const outsideFixedRows: i32[] = []
 // Whether row `r`, or a row linked to it, is in `rows`.
 function closureIn(rows: i32[], r: i32): boolean {
   if rows.length == 0 || r < 0 || r >= T.tys.length { return false }
@@ -372,55 +102,6 @@ export function rowPinnedByDemandOnly(r: i32): boolean {
   return closureIn(narDemandPinned, r) && !closureIn(outsideFixedRows, r)
 }
 
-// A write through row `recv`, or a value use of it, that no `is` test narrowed: it fixes a
-// demand-pinned row outside any arm.
-export function noteOutsideFix(recv: i32) {
-  if narPinOpensOf(recv).length > 0 || holeNarHoleOf(recv) >= 0 { return 0 }
-  if !closureIn(narDemandPinned, recv) { return 0 }
-  for x in holeLinkClosure(recv) {
-    if !i32ListHas(outsideFixedRows, x) { outsideFixedRows.push(x) }
-  }
-  return 0
-}
-
-// Records that clash test target row `tgt` narrows demand-pinned row `open`.
-export function noteNarClash(tgt: i32, open: i32) {
-  narClashTgt.push(tgt)
-  narClashOpen.push(open)
-  narClashAt.push(-1)
-  return 0
-}
-
-// A demand at `ix` through row `tgt`: true where `tgt` is a clash arm's row, whose first demand is
-// kept for `narClashJudge` and pins nothing.
-export function narClashDemandNote(tgt: i32, ix: i32): boolean {
-  let i = 0
-  while i < narClashTgt.length {
-    if narClashTgt[i] == tgt {
-      if narClashAt[i] < 0 && !narPinLive { narClashAt[i] = ix }
-      return true
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// At the program's end: each clash arm's demand where no write outside an arm fixed the row, as
-// `[row the arm needs, row the other arm fixed, site]` triples; T6.1 refuses the pair.
-export function narClashRefusals(): i32[] {
-  const out: i32[] = []
-  let i = 0
-  while i < narClashTgt.length {
-    if narClashAt[i] >= 0 && !closureIn(outsideFixedRows, narClashOpen[i]) {
-      out.push(narClashTgt[i])
-      out.push(narClashOpen[i])
-      out.push(narClashAt[i])
-    }
-    i = i + 1
-  }
-  return out
-}
-
 // The rows vacuous `is` tests met unwritten that stayed so at the program's end (`vacIsRow`).
 export let vacStayedRows: i32[] = []
 
@@ -429,34 +110,9 @@ export function vacRowStayedUnwritten(r: i32): boolean {
   return i32ListHas(vacStayedRows, r)
 }
 
-// The collection rows a read-only binding settled at the default before any write.
-export let readSettledRows: i32[] = []
-export function noteReadSettledRow(r: i32) {
-  if !i32ListHas(readSettledRows, r) { readSettledRows.push(r) }
-  return 0
-}
-
 // The collection rows a write met while open, with the rows linked to each then (L2 S4-1): a row
 // a write fixed, recorded at the write, never read off the element the program's end settled.
 export let writtenRows: i32[] = []
-
-// Records a write through collection row `r` (a push, index store, map `set` or set `add`, or a
-// hole callee's write into a binding), when an element, key or value of it is still open.
-export function noteRowWritten(r: i32) {
-  // A row only a default closed is still written here; the instance-key row is no one list's.
-  if (
-    r < 0
-    || r >= T.tys.length
-    || instOpenRowIs(r)
-    || !tyRowOpen(r) && !i32ListHas(readSettledRows, r) && !rowSettled(r)
-  ) {
-    return 0
-  }
-  for x in holeLinkClosure(r) {
-    if !i32ListHas(writtenRows, x) { writtenRows.push(x) }
-  }
-  return 0
-}
 
 // Whether a write fixed collection row `r`, or a row linked to it: the one "unwritten collection
 // row" fact, false for a row only a default or a delivery settled.
@@ -473,24 +129,6 @@ export function rowWritten(r: i32): boolean {
 // instance per binding is solved to this variable, not the default, so each key reads it.
 export const instAllocSlotEntry: Map<i32, string> = Map()
 export const instAllocSlotWhich: Map<i32, i32> = Map()
-// Empties the slot-variable tables for a new program.
-export function allocSlotTablesReset() {
-  instAllocSlotEntry.clear()
-  instAllocSlotWhich.clear()
-  return 0
-}
-
-// Whether list or map row `r` has an open element, key or value.
-function tyRowOpen(r: i32): boolean {
-  const t = tyAt(r)
-  return match t {
-    TyArray => tyElemOpen(t)
-    TyMap => tyKeyOpen(t) || tyValOpen(t)
-    // A row that is no list or map holds no element, key or value of its own to write.
-    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
-  }
-}
-
 // The unwritten collection rows an `is` test narrowed to row `tgt` (`noteNarPin`).
 export function narPinOpensOf(tgt: i32): i32[] {
   const out: i32[] = []
@@ -500,114 +138,6 @@ export function narPinOpensOf(tgt: i32): i32[] {
     i = i + 1
   }
   return out
-}
-
-// A write through row `recv`: pins every unwritten collection an `is` test narrowed to it to
-// that row's element. 0 when nothing applied or every pin agrees, else the row already pinned
-// to another element, which the caller refuses as a direct second write is refused.
-export function narPinWrite(recv: i32): i32 {
-  noteOutsideFix(recv)
-  let i = narPinFrom
-  while i < narPinTgt.length {
-    if narPinTgt[i] == recv {
-      const r = narPinDemand(recv, narPinOpen[i])
-      if r != 0 { return r }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// `narPinOne` for a narrowing demand, noting the row where it pinned an open one.
-function narPinDemand(tgt: i32, open: i32): i32 {
-  const was = tyRowOpen(open)
-  const r = narPinOne(tgt, open)
-  if r == 0 && was && !narPinLive && !i32ListHas(narDemandPinned, open) {
-    narDemandPinned.push(open)
-  }
-  return r
-}
-
-function narPinOne(tgt: i32, open: i32): i32 {
-  if tgt < 0 || open < 0 { return 0 }
-  const g = tyAt(tgt)
-  const o = tyAt(open)
-  if g is TyArray && o is TyArray {
-    if tyElemOpen(o) {
-      tyPinElem(o, tyElemOf(g))
-      return 0
-    }
-    if tyEq(tyElemOf(o), tyElemOf(g)) { return 0 }
-    return narPinInner(tyElemOf(g), tyElemOf(o), open)
-  }
-  if g is TyMap && o is TyMap {
-    if tyKeyOpen(o) { tyPinKey(o, tyKeyOf(g)) }
-    else if !tyEq(tyKeyOf(o), tyKeyOf(g)) { return open }
-    if tyValOpen(o) {
-      tyPinVal(o, tyValOf(g))
-      return 0
-    }
-    if tyEq(tyValOf(o), tyValOf(g)) { return 0 }
-    return narPinInner(tyValOf(g), tyValOf(o), open)
-  }
-  return if tyEq(tgt, open) { 0 } else { open }
-}
-
-// `narPinOne` one level in, where a mismatch names the outer row `outer`.
-function narPinInner(tgt: i32, open: i32, outer: i32): i32 {
-  const r = narPinOne(tgt, open)
-  return if r != 0 { outer } else { 0 }
-}
-
-// `is` nodes whose operand held an unwritten collection of the tested kind, with that
-// collection's row, and the unwritten rows union members are, settled at the program's end.
-export let vacIsNode: i32[] = []
-export let vacIsRow: i32[] = []
-// Per vacuous node, its unwritten rows at test time: `vacIsOpen[vacIsLo[i] .. vacIsLo[i + 1]]`.
-export let vacIsLo: i32[] = []
-export let vacIsOpen: i32[] = []
-export let openUnionRows: i32[] = []
-
-// Per dead-arm reason the narrowing collected (`deadElseNote`), the vacuous `is` node whose settled
-// row decides it, or -1 for a reason that holds now.
-export let deadElseVac: i32[] = []
-
-// A vacuous test's arms, whose deadness waits for the program's end (L2 S4-1): the arm dead when
-// the settled row matches (`vacArmMatch`, its warning `vacArmWhy`) and the arm dead when it never
-// can (`vacArmNever`); -1 for no such arm. `vacArmWarn` and `vacArmStamp` carry what the check
-// allowed then: a warning, and a dead-arm note.
-export let vacArmTest: i32[] = []
-export let vacArmMatch: i32[] = []
-export let vacArmNever: i32[] = []
-export let vacArmWhy: string[] = []
-export let vacArmWarn: boolean[] = []
-export let vacArmStamp: boolean[] = []
-
-// Records the arms of vacuous `is` node `test`, decided when its rows settle.
-export function noteVacArms(
-  test: i32,
-  matchArm: i32,
-  neverArm: i32,
-  why: string,
-  warn: boolean,
-  stamp: boolean,
-) {
-  vacArmTest.push(test)
-  vacArmMatch.push(matchArm)
-  vacArmNever.push(neverArm)
-  vacArmWhy.push(why)
-  vacArmWarn.push(warn)
-  vacArmStamp.push(stamp)
-  return 0
-}
-
-// Records that `is` node `ix` tests unwritten collection row `open`.
-export function noteVacuousIs(ix: i32, open: i32, rows: i32[]) {
-  vacIsNode.push(ix)
-  vacIsRow.push(open)
-  vacIsLo.push(vacIsOpen.length)
-  for r in rows { vacIsOpen.push(r) }
-  return 0
 }
 
 // Rows the unbound default settled rather than a write pinned: an `is` test of one stays vacuous.
@@ -621,7 +151,7 @@ export function noteSettledRow(r: i32) {
 
 // By closed collection type, the row an instance key binds for one of it nothing writes: apart from
 // every written one's, so its identity says which one the instance has.
-let instOpenRows: Map<i32, i32> = Map()
+const instOpenRows: Map<i32, i32> = Map()
 
 // The unwritten row of closed collection type `t`, minted at the first ask.
 export function instOpenTy(t: i32): i32 {
@@ -631,14 +161,6 @@ export function instOpenTy(t: i32): i32 {
   instOpenRows[t] = r
   noteSettledRow(r)
   return r
-}
-
-// Whether `r` is a row `instOpenTy` minted.
-function instOpenRowIs(r: i32): boolean {
-  for t in instOpenRows.keys() {
-    if instOpenRows[t] == r { return true }
-  }
-  return false
 }
 
 // The type open collection row `r` closes to, `t` being its written type: `t` itself where a write
@@ -728,38 +250,6 @@ function unwrittenMarkIn(t: i32, seen: i32[]): string {
   return if s == "" { "" } else { "(" + s + ")" }
 }
 
-// Type `t` with each row the default settled, under lists and nullables, as the written type a place
-// holds.
-export function tyAsWritten(t: i32): i32 {
-  if t < 0 || t >= T.tys.length { return t }
-  const r = tyAt(t)
-  match r {
-    TyArray => {
-      const e = tyElemOf(r)
-      const w = tyAsWritten(e)
-      return if w != e || rowSettled(t) { mkArrayTy(w) } else { t }
-    }
-    TyMap => {
-      return if rowSettled(t) { mkMapOf(r, tyKeyOf(r), tyValOf(r)) } else { t }
-    }
-    TyNullable => {
-      const w = tyAsWritten(r.nInner)
-      return if w != r.nInner { mkNullableTy(w) } else { t }
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyVar | TyLit | TyNeg => {
-      return t
-    }
-  }
-}
-
-// Type `t` with only its own row, or its nullable's inner one, as written: what it holds keeps its mark.
-export function tyRowAsWritten(t: i32): i32 {
-  const r = tyAt(t)
-  if r is TyNullable { return mkNullableTy(tyRowAsWritten(r.nInner)) }
-  if !rowSettled(t) { return t }
-  return if r is TyArray { mkArrayTy(tyElemOf(r)) } else { tyAsWritten(t) }
-}
-
 // Whether a default settled collection row `r`, or a row sharing a hole with it.
 export function rowSettled(r: i32): boolean {
   if i32ListHas(settledRows, r) { return true }
@@ -767,54 +257,4 @@ export function rowSettled(r: i32): boolean {
     if tyRowsShareHole(s, r) { return true }
   }
   return false
-}
-
-// Records the unwritten rows `rows` a union's members are.
-export function noteOpenUnionRows(rows: i32[]) {
-  for r in rows {
-    if !i32ListHas(openUnionRows, r) { openUnionRows.push(r) }
-  }
-  return 0
-}
-
-// Clears this module's tables (called from `initChecker`).
-export function holeLinksReset() {
-  vacIsNode = []
-  vacIsRow = []
-  vacIsLo = []
-  vacIsOpen = []
-  vacStayedRows = []
-  writtenRows = []
-  readSettledRows = []
-  deadElseVac = []
-  vacArmTest = []
-  vacArmMatch = []
-  vacArmNever = []
-  vacArmWhy = []
-  vacArmWarn = []
-  vacArmStamp = []
-  openUnionRows = []
-  settledRows = []
-  instOpenRows = Map()
-  narPinTgt = []
-  narPinOpen = []
-  narDemandPinned = []
-  outsideFixedRows = []
-  narClashTgt = []
-  narClashOpen = []
-  narClashAt = []
-  narPinFrom = 0
-  narPinLive = false
-  holeNarTgt = []
-  holeNarHole = []
-  holeCastNames = []
-  arrDefCallTy = []
-  holeLinkA = []
-  holeLinkB = []
-  holeLinkAt = []
-  holeLinkSrcTop = []
-  holeLinkDstTop = []
-  linkSiteAt = -1
-  linkSiteSrc = -1
-  return linkSiteDst = -1
 }

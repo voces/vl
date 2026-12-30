@@ -29,15 +29,10 @@ import {
   tyIsLitUnionArray,
   tyValOf,
 } from "./check_types"
-import { code0KindOf, sScanLim, structIndexOfTy } from "./emit_atom_kinds"
-import { recNarrowRecordOf } from "./check_bind_adopt"
-import { rowFieldCode0Kind } from "./emit_join_records"
-import { isStructOfTy, mvValLowersTy } from "./emit_mv_slots"
 import {
   MV_ARM_NOHINT,
   fieldCodeOfListRep,
   repOfTy,
-  repRowOfTyStruct,
   repVariantShapeRowOf,
   valueBoxOfTy,
 } from "./emit_rep"
@@ -47,104 +42,16 @@ import {
   FC_I32,
   FC_I32_LIST,
   FC_I64,
-  FC_MAP,
   FC_NUL_CLOSURE,
   FC_REF_LIST,
   FC_STR,
-  FC_STRUCT,
   FC_UNION,
   FC_V128,
-  sFieldCount,
-  sFieldNames,
-  sFieldStart,
-  sTyIx,
   uVarTyIx,
   uVariants,
 } from "./emit_state"
 import { FC_F32 } from "./gen_state"
 import { primIsSubWord, tyEmitPrimOf } from "./tyquery"
-
-// Whether record `ty` is stored at a struct row: its own, one of its storage key, or that of the
-// one declared record it is narrower than. This decides only the code (15, "a nested struct"),
-// never which row.
-function tyHasStructRowShallow(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyObj) { return false }
-  if structIndexOfTy(ty) >= 0 || repRowOfTyStruct(ty, sScanLim()) >= 0 {
-    return true
-  }
-  const nr = recNarrowRecordOf(ty)
-  return nr >= 0
-    && (structIndexOfTy(nr) >= 0 || repRowOfTyStruct(nr, sScanLim()) >= 0)
-}
-
-// `fieldCodeOfTy` for the matcher only: `fieldCodeOfTy` serves two
-// consumers — the matcher below, which only compares a code, and `nameFieldCodeTy`, which
-// feeds the path that records `sFieldStoreTy`. Code 15 is a two-part answer (code plus an
-// element name), so widening it there would leave `refSlot` unresolved; widening only here doesn't.
-export function fieldCodeForMatch(ty: i32): i32 {
-  const c = fieldCodeOfTy(ty)
-  if c != -2 { return c }
-  if ty < 0 { return -2 }
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and `_`-less: a new arena variant with a match field code must name
-  // it here rather than take the `-2` and fall to the spelling ladder.
-  match t {
-    TyObj => {
-      if isStructOfTy(ty) { return FC_STRUCT }
-      if tyHasStructRowShallow(ty) { return FC_STRUCT }
-    }
-    TyNullable => {
-      if isStructOfTy(t.nInner) { return FC_STRUCT }
-      if tyHasStructRowShallow(t.nInner) { return FC_STRUCT }
-    }
-    TyMap => {
-      // A map-typed field is code 19, gated identically to the spelling ladder
-      // (`mvValLowersTy`): a map whose value the classifier can't lower keeps failing loudly.
-      if mvValLowersTy(tyValOf(t)) == 1 { return FC_MAP }
-    }
-    TyPrim | TyErr | TyFunc | TyUnion | TyArray | TyVar | TyLit | TyNeg => {
-      // No match field code of its own; the spelling ladder answers.
-    }
-  }
-  return -2
-}
-
-// Whether every field of record type `ty` whose type is a code-0 kind (`i32` or `boolean`) has
-// that same kind in row `si`'s own type; true where `ty` is no record, `si` no row, or a row
-// field's type is unknown or a hole.
-export function code0FieldsFitRow(ty: i32, si: i32): boolean {
-  if si < 0 || si >= sTyIx.length || ty < 0 || ty >= T.tys.length {
-    return true
-  }
-  const t = tyAt(ty)
-  if !(t is TyObj) { return true }
-  let k = 0
-  while k < t.objFieldNames.length && k < t.objFieldTypes.length {
-    const tk = code0KindOf(t.objFieldTypes[k])
-    if tk != 0 {
-      const rk = rowFieldCode0Kind(si, t.objFieldNames[k])
-      if rk != 0 && rk != tk { return false }
-    }
-    k = k + 1
-  }
-  return true
-}
-
-// Whether no field of row `p` is `i32` in one of rows `p` and `c` and `boolean` in the other.
-// The two share a layout, so a supertype edge would validate while relating two records the
-// checker keeps apart; a call pinned to either then reads the other's row.
-export function rowBoolI32Agree(p: i32, c: i32): boolean {
-  if p < 0 || p >= sFieldCount.length { return true }
-  let k = 0
-  while k < sFieldCount[p] {
-    const nm = sFieldNames[sFieldStart[p] + k]
-    const pk = rowFieldCode0Kind(p, nm)
-    const ck = rowFieldCode0Kind(c, nm)
-    if (pk == 1 && ck == 2) || (pk == 2 && ck == 1) { return false }
-    k = k + 1
-  }
-  return true
-}
 
 // The arm whose own type renders as the record `ty` does — the arm recorded at that record
 // itself, else the first with its fields in its order, each spelled alike; -1 for none.

@@ -23,7 +23,7 @@ const module: WebAssembly.Module | undefined = (() => {
 export const assertSeed = (): boolean => module !== undefined;
 
 /** A fresh instance of the seed. Throws only if called without checking `assertSeed`. */
-export const seedExports = (core?: string): Exports => {
+export const seedExports = (): Exports => {
   if (!module) throw new Error("no seed at build/vl-compiler.wasm");
-  return instanceOf(module, core);
+  return instanceOf(module);
 };

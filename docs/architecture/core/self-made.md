@@ -194,7 +194,7 @@ part a type that leads back to the part itself.
 - Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
   that the program never calls, or calls at several types. Calls of the functions in other places count too, and so do those
   of each instance of a generic function around the place.
-  Such a place that also meets a function of a written type, with calls at two types, is among them, as today's core has it.
+  Such a place that also meets a function of a written type, with calls at two types, is among them.
 - Refused, with a text that shows both types alike: such a function in a value of a generic type with a name,
   `const z: Box<F> = box(h)`.
 - Refused by name: such places in an imported module, whether an importer calls them or not, unless the module calls them itself or

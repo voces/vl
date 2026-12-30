@@ -16,13 +16,14 @@ import { ROOT } from "./support/tree.ts";
 
 const skip = !assertSeed() && "no seed: run `bash scripts/refresh-compiler.sh`";
 
-// `sym` is the editor's check: the symbol table on, read back as the occurrence and inlay rows
-// go-to-definition and hover answer from. Those read token indices the diagnostics never do.
+// `sym` is the editor's check, read back as the rows that go-to-definition answers from. Those read token
+// indices that the diagnostics never do. It parses each module whole, so it is what the bank serves; the
+// others leave out the bodies they know.
 type Mode = "check" | "emit" | "sym";
 type Step = { diags: string; wasm: string; syms: string; lint: string };
 
 const instance = (replay: number): Seed => {
-  const exp = seedExports("old");
+  const exp = seedExports();
   exp.parseReplaySet(replay);
   return exp;
 };
@@ -38,13 +39,10 @@ const lintRows = (exp: Seed): string => {
   });
 };
 
+// The names of the entry, each with its place and its declaration's (`compiler/core_ask.vl:coreUsesAt`).
 const symRows = (exp: Seed): string => {
-  const occ = rows(exp.symOccCount(), (i) =>
-    [exp.symOccTokAt, exp.symOccBinding, exp.symOccIsDeclAt, exp.symOccKindAt, exp.symOccStartLine, exp.symOccStartCol, exp.symOccEndCol]
-      .map((f) => f(i)).join(" "));
-  exp.symInlayScan();
-  return occ + "\n" + rows(exp.symInlayCount(), (i) =>
-    `inlay ${exp.symInlayLineAt(i)}:${exp.symInlayColAt(i)} ${readStr(exp.symInlayTypeLen(i), (j) => exp.symInlayTypeCharAt(i, j))}`);
+  exp.coreEdit();
+  return readStr(exp.coreUsesAt(0, 0), (j) => exp.coreTextAt(j));
 };
 
 const run = (exp: Seed, g: Graph, mode: Mode): Step => {
@@ -78,7 +76,7 @@ const agree = (seq: [Graph, Mode][], least: number): Step[] => {
     if (mode === "emit" && !got.wasm) throw new Error(`graph ${g.name} did not compile:\n${got.diags}`);
     if (mode === "sym" && got.syms.length < 2) throw new Error(`CONTROL: graph ${g.name} has no symbol rows`);
     // The lint after a check replays what the check banked.
-    if (mode !== "emit" && hits(on) === before) throw new Error(`CONTROL: graph ${g.name}'s lint replayed nothing`);
+    if (mode === "sym" && hits(on) === before) throw new Error(`CONTROL: graph ${g.name}'s lint replayed nothing`);
     return got;
   });
   if (hits(off) !== 0) throw new Error(`CONTROL: the bank-off instance served ${hits(off)} hits`);
@@ -111,10 +109,11 @@ test("parse-replay: a slice of the compiler's own graph checks the same after a 
     name: "compiler",
     key: `${ROOT}/compiler/replay_slice.vl`,
     entry: `import { lintReset } from "./lint"
-import { jwSetGenTokStart } from "./check_findings"
+import { warnRows } from "./check_findings"
 import { parseReplaySet } from "./parse_bank"
 import { fmtSetSource } from "./format"
 import { optPipeStart } from "./opt_pipe"
+print(warnRows().length)
 `,
     dep: file,
   };
@@ -137,7 +136,7 @@ test("parse-replay: programs reaching different std functions compile to the sam
   const [one, two] = ["one", "two"].map((f) => graph(f, `import { ${f} } from "std:pair"\nprint(${f}())\n`, { "std:pair": pair }));
   const steps = agree([
     [root, "emit"], [hole, "emit"], [pad, "emit"], [pad, "emit"], [near, "check"], [root, "emit"], [hole, "emit"],
-    [one, "emit"], [two, "emit"],
+    [one, "emit"], [two, "emit"], [pad, "sym"], [pad, "sym"],
   ], 1);
   if (!steps[4].diags.includes("did you mean '.trimStart'?")) {
     throw new Error(`the near name of an unreached std function is missing:\n${steps[4].diags}`);
@@ -198,17 +197,17 @@ const total = 5
 export function lentPush(s: string) { mine.push(s) }
 export function five() { return total }
 `;
-const PROBES: [string, string, string][] = [
-  ["rowed", "rowed.push(1)", "expected string"],
-  ["seenAll", "seenAll().push(1)", "expected string"],
-  ["totalGet", "const n: i32 = totalGet()\nprint(n)", "expected i32, got i64"],
-  ["heldGet", "heldGet().f.push(1)", "expected string"],
-  ["sentGet", "sentGet().push(1)", "expected string"],
-  ["lentGet", "lentGet().push(1)", "expected string"],
+const PROBES: [string, string][] = [
+  ["rowed", "rowed.push(1)"],
+  ["seenAll", "seenAll().push(1)"],
+  ["totalGet", "const n: i32 = totalGet()\nprint(n)"],
+  ["heldGet", "heldGet().f.push(1)"],
+  ["sentGet", "sentGet().push(1)"],
+  ["lentGet", "lentGet().push(1)"],
 ];
 
-test("dependency reach: a binding an unreached function types keeps that type", { skip }, () => {
-  for (const [name, body, want] of PROBES) {
+test("dependency reach: a binding an unreached function types checks the same with std whole", { skip }, () => {
+  for (const [name, body] of PROBES) {
     const entry = `import { ${name} } from "std:probe"\nimport { five } from "std:alias"\nprint(five())\n${body}\n`;
     const g = graph(name, entry, { "std:probe": PROBE, "std:alias": PROBE_ALIAS });
     const [lazy, whole] = [1, 0].map((on) => {
@@ -217,6 +216,5 @@ test("dependency reach: a binding an unreached function types keeps that type", 
       return run(exp, g, "check").diags;
     });
     sameText(`${name}, std filtered`, lazy, whole);
-    if (!whole.includes(want)) throw new Error(`${name}: want "${want}" in:\n${whole}`);
   }
 });

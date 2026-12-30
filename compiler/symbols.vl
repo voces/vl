@@ -10,63 +10,31 @@
 // modules into one arena and renames colliding top-level names; a renamed name is a
 // different string, so it interns to a different id and the merge needs no remap.
 import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
   Block,
-  BoolLit,
-  BreakStmt,
   Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
   ForRange,
   FuncDecl,
   Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
   LetDecl,
   LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
   P,
   Param,
   Paren,
-  Program,
   RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
   arenaEditBumpCount,
   arenaEditCount,
   arenaEditSlotAt,
-  arenaNoteRefWrite,
   binderNameAt,
   loopVarName,
   nodeAt,
   nodeChildren,
-  nodeChildrenPush,
   ovSiteSetOf,
   ufcsAliasInScope,
   ufcsModOfNode,
   ufcsSiteRoot,
 } from "./ast"
 import { i32ListHas } from "./listutil"
-import { PagedTable, pagedGet, pagedNew, pagedSet } from "./sparse_table"
+import { PagedTable, pagedGet, pagedNew } from "./sparse_table"
 
 // ── the table ────────────────────────────────────────────────────────────────
 // `sidMap` is the only place a name→id decision is made, and it probes before it
@@ -112,33 +80,18 @@ let sidNode: i32[] = []
 let sidLogPos = 0
 let sidLogBumps = 0
 
-// R4 — `sidNode[ix]` must equal `sidOf` of the node's name now, or an identifier resolves to
-// the wrong symbol silently. A lazy slot holds until a name is rewritten in place; every such
-// write calls this with the declaration a renamed `Ident` now names (-1 when the caller
-// cannot say), and that writer set is re-grepped from R3's six fields.
-export function sidNoteNodeName(ix: i32, declIx: i32) {
-  arenaNoteRefWrite()
-  if ix < 0 { return 0 }
-  if ix < P.nodes.length {
-    if nodeAt(ix) is Ident { identSet(ix, declIx) }
-  }
-  if ix >= sidNode.length { return 0 }
-  sidNode[ix] = SID_UNFILLED
-  return 0
-}
-
 // `identDeclIx[ix]`: the declaration the `Ident` at `ix` resolves to, written by the checker's
 // last full pass and carried through rewrites; -1 unresolved, `IDENT_BUILTIN` declared by no
 // node (a builtin, an extern, a type name). `declOrig[d]` is the declaration a minted
 // declaration `d` stands for.
 export const IDENT_BUILTIN = -2
-let identDeclIx: i32[] = []
-let declOrig: Map<i32, i32> = Map()
+const identDeclIx: i32[] = []
+const declOrig: Map<i32, i32> = Map()
 
 // `declShadowIx[d]`: the declaration of the same name that `d` hides where it is declared, by the
 // binder's scoping rule; absent for none. `declMoved` maps a declaration a rewrite moved to its new node.
-let declShadowIx: Map<i32, i32> = Map()
-let declMoved: Map<i32, i32> = Map()
+const declShadowIx: Map<i32, i32> = Map()
+const declMoved: Map<i32, i32> = Map()
 // `declRootIx[d]`: the outermost declaration `d`'s chain of hidden ones reaches, or -2 before it
 // is asked; dropped whenever the chain is written.
 let declRootIx: PagedTable = pagedNew(-2)
@@ -154,287 +107,38 @@ export function listTestOpenAt(ix: i32): boolean {
     || i32ListHas(listIsOpenOnly, nodeSrcOr(ix))
 }
 
-// Whether the checker typed an `is` test of a list type: the one reader of the list element fact
-// (`ir_fnrep.vl`), so only such a program is walked for its list allocation classes.
-export let listIsTestSeen = false
-export function listIsTestNote() {
-  listIsTestSeen = true
-  return 0
-}
-
-// Drop both tables; the checker calls this once per full pass, so the last pass's answer stands.
-export function identColReset() {
-  listIsOpenOnly = []
-  listIsTestSeen = false
-  identDeclIx = []
-  identArm = Map()
-  memberSlot = Map()
-  memberDecl = []
-  memberFn = []
-  declOrig = Map()
-  declShadowIx = Map()
-  declMoved = Map()
-  declRootIx = pagedNew(-2)
-  return 0
-}
-
 // The declaration `Ident` `ix` resolves to, `IDENT_BUILTIN`, or -1 when none is recorded.
 export function identDeclOf(ix: i32) {
   if ix < 0 || ix >= identDeclIx.length { return -1 }
   return identDeclIx[ix]
 }
 
-// The lazy check's mask (lazy-check.md, the mask): per node of the arena at prune time, 1 plus the
-// function whose pruned body holds it; at a declaration outside every pruned body, PRUNE_DECL for
-// one whose own body is pruned, PRUNE_ASKS for one a demand may read, else 0, which a declaration
-// the lazy check holds state for never is. A minted node answers for the node it copies.
-const PRUNE_DECL = -2
-const PRUNE_ASKS = -1
 let astPruned: PagedTable = pagedNew(0)
 let astPrunedLen = 0
 let astPrunedAny = false
 // The functions whose bodies the driver pruned, in order, and those of them whose body a check
 // has read since (`pruneBodyRead`).
-let astPrunedDecls: i32[] = []
-let astPrunedRead: Map<i32, boolean> = Map()
-// Per node minted after the mask, the live view's mask answer for the node it copies (`maskAt`),
-// or MASK_UNSET; fixed at its first read until an unprune clears it.
-const MASK_UNSET = -3
-let astMintMask: i32[] = []
-
-// The subtree a lazy check prunes for declaration `d`: a function's body, a binding's initialiser;
-// -1 for neither.
-export function prunableOf(d: i32): i32 {
-  if d < 0 || d >= P.nodes.length { return -1 }
-  const n = nodeAt(d)
-  match n {
-    FuncDecl => {
-      return n.fnBody
-    }
-    LetDecl => {
-      return n.letInit
-    }
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | Paren | ArrayLit | BinExpr | ObjLit | Ident | Call | Member | OptMember | ErrExpr | Param | TypeRef | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
-      return -1
-    }
-  }
-}
-
-// Marks every node of the body or initialiser (`prunableOf`) of each declaration in `decls` pruned.
-export function nodesPrune(decls: i32[]) {
-  if astPrunedLen < P.nodes.length { astPrunedLen = P.nodes.length }
-  const todo: i32[] = []
-  for d in decls {
-    const body = prunableOf(d)
-    if body >= 0 {
-      astPrunedAny = true
-      astPrunedDecls.push(d)
-      todo.push(body)
-      while todo.length > 0 {
-        const at = todo.pop()
-        if at >= 0 && at < astPrunedLen && pagedGet(astPruned, at) == 0 {
-          pagedSet(astPruned, at, d + 1)
-          nodeChildrenPush(at, todo)
-        }
-      }
-    }
-  }
-  for d in astPrunedDecls { maskDeclMark(d, PRUNE_DECL) }
-  for l in pruneUseLets.keys() { maskDeclMark(l, PRUNE_ASKS) }
-  return 0
-}
-
-// Marks declaration node `d`, unmarked and outside every pruned body, `v`.
-function maskDeclMark(d: i32, v: i32) {
-  if d >= 0 && d < astPrunedLen && pagedGet(astPruned, d) == 0 {
-    pagedSet(astPruned, d, v)
-  }
-  return 0
-}
-
-// The node `ix` copies, followed to one the mask covers, or -1 when it copies none. A one-step
-// chain needs no seen set, so cycle detection starts at the second step.
-const maskSeenNone: Map<i32, boolean> = Map()
-function maskOrigin(ix: i32): i32 {
-  let at = ix
-  let seen = maskSeenNone
-  let steps = 0
-  while at >= astPrunedLen {
-    if steps == 1 { seen = Map() }
-    if steps > 0 {
-      if seen.has(at) { return -1 }
-      seen[at] = true
-    }
-    steps = steps + 1
-    const t = instTemplateOf(at)
-    at = if t >= 0 { t } else { nodeSrcOf(at) }
-    if at < 0 { return -1 }
-  }
-  return at
-}
-
-// The mask's answer for node `ix`: 1 plus the function whose pruned body holds it, else 0 or less.
-function maskAt(ix: i32): i32 {
-  if ix < astPrunedLen { return pagedGet(astPruned, ix) }
-  const k = ix - astPrunedLen
-  while astMintMask.length <= k { astMintMask.push(MASK_UNSET) }
-  if astMintMask[k] == MASK_UNSET {
-    const o = maskOrigin(ix)
-    astMintMask[k] = pagedGet(astPruned, o)
-  }
-  return astMintMask[k]
-}
-
-// The top-level function whose pruned body holds node `ix`, following a copy to its origin, or -1.
-export function nodePrunedOwner(ix: i32): i32 {
-  if !astPrunedAny || ix < 0 { return -1 }
-  const at = if ix < astPrunedLen { ix } else { maskOrigin(ix) }
-  const m = pagedGet(astPruned, at)
-  return if m > 0 { m - 1 } else { -1 }
-}
-
-// A check read function `d`'s body; the build guard asks it of every pruned function it keeps.
-export function pruneBodyRead(d: i32) {
-  const o = if astPrunedAny && d >= 0 { maskOrigin(d) } else { -1 }
-  if o >= 0 { astPrunedRead[o] = true }
-  return 0
-}
 
 // The top-level bindings whose type comes from their uses (statements.md S2.2), the candidates a
 // kept read makes demand every body that writes or delivers them.
-let pruneUseLets: Map<i32, boolean> = Map()
-export function pruneUseLetsSet(lets: i32[]) {
-  pruneUseLets = Map()
-  for l in lets {
-    const n = nodeAt(l)
-    pruneUseLets[l] = n is LetDecl && n.letKw == "let"
-  }
-  return 0
-}
-export function pruneUseLet(d: i32): boolean { return pruneUseLets.has(d) }
-// Whether use-typed binding `d` is a `let`, every reference to which can decide it.
-export function pruneUseLetIsLet(d: i32): boolean {
-  return pruneUseLets[d] ?? false
-}
-
 // Clears the mask for a new compile.
 export function nodePruneReset() {
-  astHeld = Map()
-  astHeldKept = []
   astPruned = pagedNew(0)
   astPrunedLen = 0
   astPrunedAny = false
-  astPrunedDecls = []
-  astPrunedRead = Map()
-  pruneUseLets = Map()
-  astMintMask = []
   liveFrozen = false
   liveLateDemand = -1
   return 0
 }
 
 // The std functions whose bodies' references to functions the lazy check holds
-// (`lazy_check.vl:lazyHoldBody`), which the driver's starting set did not follow.
-let astHeld: Map<i32, boolean> = Map()
-let astHeldKept: i32[] = []
-export function nodesHold(decls: Map<i32, boolean>, kept: i32[]) {
-  astHeld = decls
-  astHeldKept = kept
-  for d in decls.keys() { maskDeclMark(d, PRUNE_ASKS) }
-  return 0
-}
-export function declHeld(d: i32): boolean { return astHeld.has(d) }
-// The held functions whose bodies the driver kept.
-export function heldDecls(): i32[] { return astHeldKept }
-
-// Whether any body is pruned in this compile.
-export function prunedAny(): boolean { return astPrunedAny }
-
-// The functions whose bodies the driver pruned; a demand may have unpruned some since.
-export function prunedDecls(): i32[] { return astPrunedDecls }
-
-// Whether node `ix` lies in a pruned body.
-export function nodePruned(ix: i32): boolean { return nodePrunedOwner(ix) >= 0 }
-
-// The first node at or after `ix` outside every pruned body, or the arena's length: the live view
-// a pass after the last re-check walks (lazy-check.md, the live view).
-export function liveNodeNext(ix: i32): i32 {
-  let at = if ix < 0 { 0 } else { ix }
-  if !astPrunedAny { return at }
-  if at < astPrunedLen && pagedGet(astPruned, at) <= 0 { return at }
-  const n = P.nodes.length
-  while at < n && maskAt(at) > 0 { at = at + 1 }
-  return at
-}
-
-// From the elaboration on, the live view is fixed: the passes that walk it skip a body demanded
-// later, so the driver reports the first such demand as an internal error.
-export function liveFreeze() { liveFrozen = true }
-export function liveLateDemandOf(): i32 { return liveLateDemand }
+//, which the driver's starting set did not follow.
 let liveFrozen = false
 let liveLateDemand = -1
 
-// Whether declaration `d`'s body or initialiser (`prunableOf`) is pruned; one outside every pruned
-// body answers from its own mark.
-export function declBodyPruned(d: i32): boolean {
-  if !astPrunedAny { return false }
-  const m = if d >= 0 && d < astPrunedLen { pagedGet(astPruned, d) } else { 1 }
-  if m <= 0 { return m == PRUNE_DECL }
-  const b = prunableOf(d)
-  return b >= 0 && nodePruned(b)
-}
-
-// Clears the pruned marks of declaration `d`'s body or initialiser.
-export function nodeUnprune(d: i32) {
-  astMintMask = []
-  const body = prunableOf(d)
-  if body < 0 { return 0 }
-  if liveFrozen && liveLateDemand < 0 { liveLateDemand = d }
-  if d >= 0 && d < astPrunedLen && pagedGet(astPruned, d) == PRUNE_DECL {
-    pagedSet(astPruned, d, PRUNE_ASKS)
-  }
-  const todo: i32[] = [body]
-  while todo.length > 0 {
-    const at = todo.pop()
-    if at >= 0 && at < astPrunedLen && pagedGet(astPruned, at) > 0 {
-      // A function nested in the body stays one a demand may read.
-      pagedSet(
-        astPruned,
-        at,
-        if nodeAt(at) is FuncDecl { PRUNE_ASKS } else { 0 },
-      )
-      nodeChildrenPush(at, todo)
-    }
-  }
-  return 0
-}
-
-// The functions among `slots` whose `kept` entry is set, copies followed to their declaration,
-// that the driver pruned and no check read since, their names joined, or "": the build guard.
-export function prunedKeptNames(slots: i32[], kept: boolean[]): string {
-  const pruned: Map<i32, boolean> = Map()
-  for d in astPrunedDecls { pruned[d] = true }
-  let out = ""
-  let i = 0
-  while i < slots.length && i < kept.length {
-    const o = if kept[i] { maskOrigin(slots[i]) } else { -1 }
-    if o >= 0 && pruned.has(o) && !astPrunedRead.has(o) {
-      const fd = nodeAt(o)
-      if out != "" { out = out + "`, `" }
-      out = out + if fd is FuncDecl { fd.fnName } else { "<node>" }
-    }
-    i = i + 1
-  }
-  return out
-}
-
-// The demand the checker installs (`lazy_check.vl:lazyDemandAt`): site `site` refers to `decl`.
+// The demand the checker installs: site `site` refers to `decl`.
 function siteDemandNone(_site: i32, _decl: i32): i32 { return 0 }
-let siteDemandFn: (site: i32, decl: i32) => i32 = siteDemandNone
-export function siteDemandSet(f: (site: i32, decl: i32) => i32) {
-  return siteDemandFn = f
-}
-
+const siteDemandFn: (site: i32, decl: i32) => i32 = siteDemandNone
 // The one writer of a site's reference to a declaration (lazy-check.md): every table that maps a
 // site to a declaration records through it, so a kept site's reference demands a pruned body.
 // A declaration the mask leaves unmarked can demand nothing, so its sites skip the demand.
@@ -449,13 +153,9 @@ export function siteDeclRecord(site: i32, decl: i32) {
   return 0
 }
 
-// The run-point listener the checker installs (`check_init_order.vl:ioNoteSite`): site `site`
+// The run-point listener the checker installs: site `site`
 // in the code being checked names `decl`.
-let siteRunFn: (site: i32, decl: i32) => i32 = siteDemandNone
-export function siteRunSet(f: (site: i32, decl: i32) => i32) {
-  return siteRunFn = f
-}
-
+const siteRunFn: (site: i32, decl: i32) => i32 = siteDemandNone
 // Record that `Ident` `ix` resolves to declaration `declIx`.
 export function identSet(ix: i32, declIx: i32) {
   if ix < 0 { return 0 }
@@ -480,24 +180,6 @@ export function declShadowOf(d: i32) {
   return declMoved[o] ?? o
 }
 
-// The outermost declaration `d`'s chain of hidden declarations (`declShadowOf`) reaches: `d`
-// itself when it hides none, and any negative slot unchanged. Walked once per declaration.
-export function declOutermostOf(d: i32): i32 {
-  if d < 0 { return d }
-  const have = pagedGet(declRootIx, d)
-  if have != -2 { return have }
-  let k = d
-  let o = declShadowOf(k)
-  let hops = 0
-  while o >= 0 && hops < 64 {
-    k = o
-    o = declShadowOf(k)
-    hops = hops + 1
-  }
-  pagedSet(declRootIx, d, k)
-  return k
-}
-
 // Declaration `d` at its node after any move.
 export function declMovedOf(d: i32) {
   if d < 0 { return d }
@@ -512,12 +194,6 @@ export function declOrigOf(d: i32) { return declOrig[d] ?? -1 }
 // (`tests/cases/generics/hole-call-generic-lambda-arg.vl` stops running under that reading).
 let instTemplate: Map<i32, i32> = Map()
 
-// Notes mono instance declaration `inst` as copied from template declaration `tpl`.
-export function instTemplateNote(inst: i32, tpl: i32) {
-  instTemplate[inst] = tpl
-  return 0
-}
-
 // The template declaration mono instance `d` copies (`instTemplateNote`), -1 for none.
 export function instTemplateOf(d: i32): i32 { return instTemplate[d] ?? -1 }
 
@@ -525,27 +201,9 @@ export function instTemplateOf(d: i32): i32 { return instTemplate[d] ?? -1 }
 // keyed by. Dense over the noted range: slot `i` is node `nodeSrcBase + i`'s source, or -1.
 let nodeSrcBase = 0
 let nodeSrcAt: i32[] = []
-// Every node with a source, in first-note order.
-let nodeSrcCopies: i32[] = []
-
-// Each loop-value carrier `let` the rewrite minted, to the loop whose value it holds.
-let lvCarrierLoop: Map<i32, i32> = Map()
-
-export function lvCarrierNote(d: i32, loop: i32) {
-  lvCarrierLoop[d] = loop
-  return 0
-}
-
-// The loop whose value carrier `let` `d` holds, or -1 when `d` is no such carrier.
-export function lvCarrierLoopOf(d: i32): i32 { return lvCarrierLoop[d] ?? -1 }
 
 // Each declaration an emit rewrite minted, to a node of the checked tree in the same scope.
 let mintDeclAnchor: Map<i32, i32> = Map()
-
-export function mintDeclAnchorNote(d: i32, at: i32) {
-  if d >= 0 && at >= 0 { mintDeclAnchor[d] = at }
-  return 0
-}
 
 // The node standing in scope for the minted declaration `d`, or -1 for any other.
 export function mintDeclAnchorOf(d: i32): i32 { return mintDeclAnchor[d] ?? -1 }
@@ -553,41 +211,9 @@ export function mintDeclAnchorOf(d: i32): i32 { return mintDeclAnchor[d] ?? -1 }
 // node inherits it where `nodeSrcNote` records the copy, so no rebuild loses which copy a node is.
 let nodeCopyKeyAt: Map<i32, i32> = Map()
 
-export function nodeCopyKeyNote(ix: i32, c: i32) {
-  if ix >= 0 { nodeCopyKeyAt[ix] = c }
-  return 0
-}
-
-export function nodeCopyKeyOf(ix: i32): i32 { return nodeCopyKeyAt[ix] ?? -1 }
-
 // The key node `ix` is read at in a frame whose key is `k`: its walk copy's where it is one.
 export function nodeCopyKeyOr(ix: i32, k: i32): i32 {
   return nodeCopyKeyAt[ix] ?? k
-}
-
-export function nodeSrcNote(newIx: i32, oldIx: i32) {
-  if newIx >= 0 && oldIx >= 0 && newIx != oldIx {
-    const ck = nodeCopyKeyAt[oldIx] ?? -1
-    if ck >= 0 { nodeCopyKeyAt[newIx] = ck }
-    const os = nodeSrcOf(oldIx)
-    const src = if os >= 0 { os } else { oldIx }
-    if nodeSrcAt.length == 0 { nodeSrcBase = newIx }
-    if newIx < nodeSrcBase { nodeSrcRebase(newIx) }
-    while nodeSrcBase + nodeSrcAt.length <= newIx { nodeSrcAt.push(-1) }
-    if nodeSrcAt[newIx - nodeSrcBase] < 0 { nodeSrcCopies.push(newIx) }
-    nodeSrcAt[newIx - nodeSrcBase] = src
-  }
-  return 0
-}
-
-// Moves the dense range's start down to `lo`.
-function nodeSrcRebase(lo: i32) {
-  const at: i32[] = []
-  while at.length < nodeSrcBase - lo { at.push(-1) }
-  for v in nodeSrcAt { at.push(v) }
-  nodeSrcAt = at
-  nodeSrcBase = lo
-  return 0
 }
 
 // The source node `ix` copies, or -1 when it copies none.
@@ -624,77 +250,26 @@ export function nodeSrcOr(ix: i32): i32 {
   return if s >= 0 { s } else { ix }
 }
 
-// Every node with a source, in first-note order.
-export function nodeSrcCopiesList(): i32[] { return nodeSrcCopies }
-
 // The callees of a function set's dispatch arms, and every copy of one: each is bound to its
 // member's declaration whatever its name resolves to.
-let identArm: Map<i32, boolean> = Map()
-
-// Marks `Ident` `ix` as a dispatch arm's callee.
-export function identArmNote(ix: i32) {
-  if ix >= 0 { identArm[ix] = true }
-  return 0
-}
+const identArm: Map<i32, boolean> = Map()
 
 // Whether `Ident` `ix` is a dispatch arm's callee or a copy of one.
 export function identIsArm(ix: i32): boolean { return identArm[ix] ?? false }
 
-// A minted node `newIx` stands for the same binding as `oldIx`: an `Ident` copies its entry,
-// a minted declaration records `oldIx`'s original (or `oldIx` itself) as the one it stands for.
-export function identFrom(newIx: i32, oldIx: i32) {
-  if newIx < 0 || newIx >= P.nodes.length { return 0 }
-  if nodeAt(newIx) is Ident {
-    if identArm[oldIx] ?? false { identArm[newIx] = true }
-    return identSet(newIx, identDeclOf(oldIx))
-  }
-  if oldIx < 0 { return 0 }
-  const md = memberDeclOf(oldIx)
-  if md != -1 { memberRecord(newIx, md, memberMethodOf(oldIx)) }
-  const o = declOrigOf(oldIx)
-  if o >= 0 { declOrig[newIx] = o } else { declOrig[newIx] = oldIx }
-  return 0
-}
-
-// Each identifier resolving to a key of `moved` (a declaration a rewrite moved to a fresh node,
-// leaving another node at its index) resolves to the key's value instead. One walk of the column.
-export function identRedirect(moved: Map<i32, i32>) {
-  if moved.length == 0 { return 0 }
-  for from in moved.keys() {
-    const to = moved[from] ?? -1
-    if to >= 0 {
-      declMoved[from] = to
-      declShadowSet(to, declShadowOf(from))
-    }
-  }
-  let i = 0
-  while i < identDeclIx.length {
-    const to = moved[identDeclIx[i]] ?? -1
-    if to >= 0 { identSet(i, to) }
-    i = i + 1
-  }
-  let k = 0
-  while k < memberDecl.length {
-    const to = moved[memberDecl[k]] ?? -1
-    if to >= 0 { memberDecl[k] = to }
-    k = k + 1
-  }
-  return 0
-}
-
 // `memberSlot[c]`: the row of member call `c`, or of its member callee, in the columns below.
 // Keyed sparsely, since few nodes are member calls; the rows are dense, so a redirect walks
 // recorded calls only.
-let memberSlot: Map<i32, i32> = Map()
+const memberSlot: Map<i32, i32> = Map()
 
 // `memberDecl[r]`: the declaration row `r`'s property names where the call stands, by lexical
 // scope; `IDENT_BUILTIN` declared by no node. One producer for the checker and the emitter, so
 // the two cannot dispatch one call to different functions.
-let memberDecl: i32[] = []
+const memberDecl: i32[] = []
 
 // `memberFn[r]`: the method `memberDecl[r]` declares when it is recorded, or -1. A lowering pass
 // may replace a binding's initialiser later, so the emitter reads the method from here.
-let memberFn: i32[] = []
+const memberFn: i32[] = []
 
 // Record that member call `callIx`'s property names declaration `declIx`, on the call and on its
 // member callee, which is the node the write scan holds.
@@ -818,14 +393,6 @@ export function fnParamsOfDecl(d: i32): i32[] {
   return none
 }
 
-// A minted node `newIx` stands for declaration `declIx`, with no old node to copy from.
-export function identFromDecl(newIx: i32, declIx: i32) {
-  if newIx < 0 || newIx >= P.nodes.length { return 0 }
-  if nodeAt(newIx) is Ident { return identSet(newIx, declIx) }
-  if declIx >= 0 { declOrig[newIx] = declIx }
-  return 0
-}
-
 // The interned id of the arena node `ix`'s primary name, or -1 if it has none.
 // An i32 array read on every call after the first.
 export function sidOfNode(ix: i32) {
@@ -867,13 +434,6 @@ function sidSyncEdits() {
   return 0
 }
 
-// Drop the carrier's rows from arena index `n` on: the arena popped them and may reuse the
-// indices for different nodes.
-export function sidNodeTruncate(n: i32) {
-  while sidNode.length > n { sidNode.pop() }
-  return 0
-}
-
 // Per-compile reset (R2), called wherever `P.nodes = []` is: the carrier is keyed by
 // arena index, so a reset arena reusing an index reads the previous program's answer.
 // Every sid-keyed table must be dropped with it — the driver pairs each `sidReset()`
@@ -884,10 +444,8 @@ export function sidReset() {
   sidNode = []
   nodeSrcBase = 0
   nodeSrcAt = []
-  nodeSrcCopies = []
   nodeCopyKeyAt = Map()
   instTemplate = Map()
-  lvCarrierLoop = Map()
   mintDeclAnchor = Map()
   sidLogPos = arenaEditCount()
   sidLogBumps = arenaEditBumpCount()

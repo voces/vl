@@ -1,0 +1,298 @@
+// Whether a program does the same however it is built: with `-O`, from what an earlier build left in the
+// cache folder, and after `vl check --fix`; and whether the compiler works something out more than once.
+// Kind: ratchet
+// Siblings: tests/vl-oracle grades each case by what it declares, built once and without `-O`
+//
+//     vl run scripts/other-builds.vl [-- flags]
+//
+//   --shard A/N   every Nth program, from the Ath; the checks of the cache folder and of repeated work belong to
+//                 shard 1
+//   --only P      the programs whose path starts with P, and nothing else
+//   --all         build every program a second time, and not one in four
+//
+// The programs are the cases that run and the benchmarks, each held to its `meta.json`. The checks of the cache folder are in
+// scripts/lib/build-records.vl; those of repeated work in scripts/lib/build-repeats.vl, with their limits in
+// scripts/build-repeats.txt. Exits 1 when a program differs or a limit is passed.
+
+import { programArgs } from "std:args"
+import { includes } from "std:array"
+import { exit } from "std:process"
+import { JsonError, at, parseJson } from "std:json"
+import { join, replaceAll, split, startsWith, trim } from "std:str"
+import { Utf8Error } from "std:utf8"
+import { die, envOr, exists } from "./lib/common"
+import { brokenRecords } from "./lib/build-records"
+import {
+  knownRepeats,
+  repeatsBetween,
+  repeatsWithin,
+  strayRepeats,
+} from "./lib/build-repeats"
+import { spawn, writeText } from "./lib/corpus"
+import {
+  EXPECTED_DIVERGENCES,
+  classifyRun,
+  oracleCases,
+  trapReasons,
+} from "./lib/corpus-oracle"
+import {
+  RunResult,
+  parseCaseDirectives,
+  parseShard,
+  rawText,
+  readRunLeg,
+  roundRobin,
+  runLegWaves,
+  runWaves,
+  spawnJobs,
+  tierOf,
+  walkVl,
+} from "./lib/directives"
+
+// The cases that `--fix` may change or break: a constant with no type written takes the number type of each use, a
+// dropped last value is offered `return` where the function gives none, `${n}` becomes a hole, and two gaps with
+// lists (docs/internals/core-open-work.md).
+const FIX_CHANGES = [
+  "closures/uncalled-hole-fn-if-arm-value.vl",
+  "functions/return-rule-matrix-discarded-tails.vl",
+  "maps/map-filled-by-a-call-and-counted-takes-a-later-type.vl",
+  "types/typeof-use-chosen-width-observed.vl",
+  "math/number-home-method-late-receiver.vl",
+  "unions/const-radix-pattern-reads-scrutinee-context.vl",
+  "lint/dollar-brace-hole-reads.vl",
+  "lint/dollar-brace-hole.vl",
+  "lists/readonly-union-list-arm-view.vl",
+]
+const LIMITS = "scripts/build-repeats.txt"
+// Seconds a program may take, compile and run; wasm-opt needs some for a large one on a busy machine.
+const LIMIT = "300"
+
+function shell(cmd: string): string {
+  const r = spawn("sh", ["-c", cmd])
+  if r.code != 0 { die("other-builds: `\{cmd}` failed: \{r.err}", 2) }
+  return trim(r.out)
+}
+
+const VL = shell(
+  "realpath $(command -v \{envOr("VL_BIN", "scripts/vl-host/target/release/vl")})",
+)
+const SEED = shell(
+  "realpath \{envOr("VL_COMPILER_WASM", "build/vl-compiler.wasm")}",
+)
+
+function flag(argv: string[], name: string): string {
+  const at = argv.indexOf(name)
+  return if at >= 0 && at + 1 < argv.length { argv[at + 1] } else { "" }
+}
+
+function programs(only: string): string[] {
+  const out: string[] = []
+  for c in oracleCases("tests/cases") {
+    if EXPECTED_DIVERGENCES[c.name] != null { continue }
+    const d = parseCaseDirectives(rawText(c.entry))
+    const tier = tierOf(d)
+    if (tier == "run" || tier == "trap") && d.skip == null { out.push(c.entry) }
+  }
+  for f in walkVl(".", "bench") {
+    if exists(f.slice(0, f.lastIndexOf("/")) + "/meta.json") { out.push(f) }
+  }
+  return out.filter((f) => startsWith(f, only))
+}
+
+// An empty folder of this run, by its whole path.
+function folder(dir: string, name: string): string {
+  return shell("mkdir -p \{dir}/\{name} && realpath \{dir}/\{name}")
+}
+
+// The setting that names the wasm-opt to use, where the environment has none: the native build, which writes the
+// bytes of npm's many times faster (scripts/fetch-binaryen.sh).
+function optimizer(): string[] {
+  if envOr("VL_WASM_OPT", "") != "" { return [] }
+  return ["VL_WASM_OPT=\{shell("scripts/fetch-binaryen.sh")}/wasm-opt"]
+}
+
+function runs(
+  dir: string,
+  ps: string[],
+  flags: string[],
+): Map<string, RunResult> {
+  // More groups than run at a time, so that a slow one leaves the others something to do.
+  const groups = spawnJobs() * 4
+  const setting = ["env", "VL_NO_CACHE=compile", "NO_COLOR=1", ...optimizer()]
+  const waves = runLegWaves(
+    VL,
+    SEED,
+    ps,
+    groups,
+    dir,
+    ["--concise", "--case-timeout", LIMIT, ...flags],
+  ).map(
+    (w) => ({ prefix: w.prefix, argv: [...setting, ...w.argv] }),
+  )
+  const why = runWaves(dir, waves, spawnJobs())
+  if why != "" { die("other-builds: \{why}", 2) }
+  const leg = readRunLeg(ps, groups, dir)
+  if leg.err != "" { die("other-builds: \{leg.err}", 2) }
+  return leg.results
+}
+
+// How a program ended and what it printed. A file built with `-O` holds no function names, so a trap's is left out.
+function ended(r: RunResult | null, reasons: Map<string, string>): string {
+  if r == null { return "no answer" }
+  const c = classifyRun(reasons, r.out, r.err)
+  if c.why != "" { return "refused: \{c.why}" }
+  const at = c.ran.message.indexOf(" — ")
+  const said = if c.ran.kind == "trap" && at >= 0 { c.ran.message.slice(at, c.ran.message.length) } else { c.ran.message }
+  return "\{c.ran.kind}\{said}\n\{r.out}"
+}
+
+// What the benchmark `p` has to print, null for a case, which tests/vl-oracle grades.
+function wanted(p: string): string | null {
+  if !startsWith(p, "bench/") { return null }
+  const j = parseJson(rawText(p.slice(0, p.lastIndexOf("/")) + "/meta.json"))
+  if j is JsonError {
+    die("other-builds: \{p}: its meta.json does not parse", 2)
+  }
+  const own = if p.endsWith("/opt.vl") { at(j, "expectOpt") } else { null }
+  const said = own ?? at(j, "expect")
+  return if said is string { said } else { null }
+}
+
+// The programs that don't run, print something else than they have to, or do something else when built with `-O`.
+function apart(dir: string, ps: string[]): string[] {
+  const reasons = trapReasons(".")
+  const plain = runs(folder(dir, "plain"), ps, [])
+  const optimized = runs(folder(dir, "optimized"), ps, ["-O"])
+  const out: string[] = []
+  for p in ps {
+    const was = ended(plain[p], reasons)
+    const now = ended(optimized[p], reasons)
+    if was == "no answer" || startsWith(was, "refused") {
+      out.push("does not run: \{p}\n  \{was}")
+      continue
+    }
+    const want = wanted(p)
+    if want != null && was != "ran\n\{want}" {
+      out.push("wrong answer: \{p}\n  wanted: \{want}\n  \{was}")
+    }
+    if now != was {
+      out.push("other with -O: \{p}\n  without: \{was}\n  with: \{now}")
+    }
+  }
+  print(
+    "with -O: \{ps.length - out.length} of \{ps.length} programs do the same",
+  )
+  return out
+}
+
+// The programs whose second build, from what the first left in the cache folder, is not the build from
+// nothing. The two write different names, so that no whole file is taken.
+function again(dir: string, ps: string[]): string[] {
+  const to = folder(dir, "again")
+  writeText(to + "/list", join(ps, "\n") + "\n")
+  const build = "\{VL} build --compiler \{SEED} \"$1\""
+  const one = "t=$(mktemp -d \{to}/XXXXXX); export VL_COMPILE_CACHE=1 VL_CACHE_DIR=\{to}/c; "
+    + "\{build} -o $t/a > $t/1 2>&1; \{build} --names -o $t/b > $t/2 2>&1; "
+    + "VL_NO_CACHE=1 \{build} --names -o $t/d > $t/3 2>&1; "
+    + "tail -n +2 $t/2 > $t/w; tail -n +2 $t/3 | cmp -s - $t/w && cmp -s $t/b $t/d "
+    + "|| echo \"$1\"; rm -rf $t"
+  const bad = shell(
+    "xargs -P \{spawnJobs()} -n 1 sh -c '\{one}' sh < \{to}/list",
+  )
+  const out = split(bad, "\n").filter((l) => l != "")
+  print(
+    "built twice: \{ps.length - out.length} of \{ps.length} programs are the build from nothing",
+  )
+  return out.map((p) => "other from the cache folder: \{p}")
+}
+
+// The cases that `vl check --fix` breaks or changes the answer of, `FIX_CHANGES` aside. A case that imports a
+// file beside it is left out.
+function fixes(dir: string, ps: string[]): string[] {
+  const to = folder(dir, "fixes")
+  const was: Map<string, string> = Map()
+  const from: Map<string, string> = Map()
+  for p in ps {
+    const text = rawText(p)
+    if !startsWith(p, "tests/cases/") || text.includes("from \".") { continue }
+    if FIX_CHANGES.some((f) => p == "tests/cases/" + f) { continue }
+    const copy = "\{to}/" + replaceAll(p, "/", "__")
+    writeText(copy, text)
+    was[copy] = text
+    from[copy] = p
+  }
+  writeText(to + "/list", was.keys().map((p) => p + "\n").join(""))
+  const said = shell(
+    "xargs -r -P \{spawnJobs()} -n 50 env NO_COLOR=1 \{VL} check --fix --compiler \{SEED} < \{to}/list > \{to}/said 2>&1; "
+      + "grep -A 4 'left this alone' \{to}/said || true",
+  )
+  const out: string[] = []
+  for l in split(said, "\n") {
+    if startsWith(l, "  at ") {
+      out.push(
+        "`--fix` offers what breaks \{replaceAll(l.slice(5, l.length), to + "/", "")}",
+      )
+    }
+  }
+  const changed = was.keys().filter((p) => rawText(p) != was[p])
+  const reasons = trapReasons(".")
+  const before = runs(
+    folder(dir, "unfixed"),
+    changed.map((p) => from[p] ?? ""),
+    [],
+  )
+  const after = runs(folder(dir, "fixed"), changed, [])
+  for p in changed {
+    const name = from[p] ?? ""
+    const a = ended(before[name], reasons)
+    const b = ended(after[p], reasons)
+    if a != b {
+      out.push("other after `--fix`: \{name}\n  before: \{a}\n  after: \{b}")
+    }
+  }
+  print("`--fix` changed \{changed.length} of \{was.length} cases")
+  return out
+}
+
+// What the compiler works out more than once.
+function repeats(dir: string): string[] {
+  const known = knownRepeats(LIMITS)
+  const bad = [
+    ...strayRepeats(known),
+    ...repeatsWithin(VL, SEED, folder(dir, "within"), known),
+    ...repeatsBetween(VL, SEED, folder(dir, "between"), known),
+  ]
+  if bad.length > 0 {
+    bad.push(
+      "the limits are in \{LIMITS}; docs/internals/profiling-the-compiler.md says how to find where the work is",
+    )
+  }
+  return bad
+}
+
+function main(argv: string[]) {
+  const shard = parseShard(flag(argv, "--shard"))
+  if shard == null { die("other-builds: --shard takes A/N", 2) }
+  const only = flag(argv, "--only")
+  const mine = roundRobin(programs(only), shard[1])[shard[0] - 1]
+  const dir = shell("mktemp -d")
+  const bad = [
+    ...apart(dir, mine),
+    ...again(
+      dir,
+      if includes(argv, "--all") { mine } else { roundRobin(mine, 4)[0] },
+    ),
+    ...fixes(dir, mine),
+  ]
+  if shard[0] == 1 && only == "" {
+    bad.push(...brokenRecords(VL, SEED, folder(dir, "records")))
+    bad.push(...repeats(dir))
+  }
+  shell("rm -rf \{dir}")
+  for b in bad { print(b) }
+  if bad.length > 0 { exit(1) }
+}
+
+const given = programArgs()
+if given is Utf8Error { die("other-builds: a flag isn't UTF-8", 2) }
+main(given)

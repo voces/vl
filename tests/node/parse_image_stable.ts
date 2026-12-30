@@ -18,12 +18,10 @@ type Image = { diff: number; flags: number; externs: number; start: number[] };
  * serve lib.vl's tokens from the token cache. */
 const imagesOf = (gs: Graph[]): Map<string, Image>[] => {
   const exp = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(COMPILER)), {}).exports as unknown as Seed;
-  // The images are of the parse that today's core runs.
-  exp.setCoreNew(0);
   exp.parseImageArm(1);
   return gs.map((g) => {
     stage(exp, g);
-    exp.checkSrc();
+    exp.checkSrcSym();
     return new Map(
       Array.from({ length: exp.parseImageCount() }, (_, i) => [
         readStr(exp.parseImageKeyLen(i), (j) => exp.parseImageKeyAt(i, j)),

@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-unions`
 
-**Status:** partial. A union is a value of the new core: it is made, stored, joined, tested by `is`,
+**Status:** partial. A union is a value of the core: it is made, stored, joined, tested by `is`,
 `match` and `==`, read, cast from and written into a string.
 
 **Invariant.** What a value of several types is, is asked in one way by every construct: the types answer
@@ -228,7 +228,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 `tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their
 refusal.
-`vl run scripts/both-cores.vl` compares every program of `tests/cases` with its recorded output.
+The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` with its recorded output.
 
 ## Casts
 

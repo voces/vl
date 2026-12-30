@@ -165,7 +165,7 @@ export type Ty =
   | { k: "typeof"; path: string[] };
 
 export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
-// `col`: a lambda's first token's column, which keys the checker's fact about it (interp.ts `fnTys`).
+// `col`: a lambda's first token's column.
 export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number; col?: number };
 
 export type Expr =

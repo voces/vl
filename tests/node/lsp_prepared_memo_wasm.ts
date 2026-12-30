@@ -19,7 +19,6 @@ import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { instanceOf } from "./support/seed.ts";
-import { byCore, NEW_CORE } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -210,7 +209,7 @@ test("wasm-memo: the whole keystroke burst is ONE graph check", { skip: ignore }
   const lex = await tokensRequest(c, edited, read);
   if (lex.length === 0) throw new Error("want lexical tokens for the edited text, got none");
   const hints = await c.inlayHintsAt(edited, ENTRY_KEY, read);
-  want("the inlay hint for `r`", hints.map((h) => h.type).join(","), byCore("i32", "i32,a,b"));
+  want("the inlay hint for `r`", hints.map((h) => h.type).join(","), "i32,a,b");
   want("the burst is one graph check", c.graphCheckCount() - before, 1);
 });
 
@@ -229,15 +228,15 @@ test("wasm-memo: a lexical scan keeps the check only over the text already stage
   // so the staging must be gone — the answer has to be re-earned, not reused.
   c.tokens("const q = 2\nprint(q)\n");
   want("`r` after a lexical scan of another text", await hoverRequest(c, entry, read, 1, 6), "i32");
-  // The new core keeps its program apart from what reads one text.
-  want("which cost a re-check", c.graphCheckCount(), byCore(2, 1));
+  // The core keeps its program apart from what reads one text.
+  want("which cost a re-check", c.graphCheckCount(), 1);
 
   // And the DESTRUCTIVE parse-only passes still downgrade the same text: `lint`
   // re-lexes into `P.toks` and re-parses the arena, so the tables are gone even
   // though the module table is not.
   c.lint(entry);
   want("`r` after a lint of the same text", await hoverRequest(c, entry, read, 1, 6), "i32");
-  want("which cost its own check", c.graphCheckCount(), byCore(3, 1));
+  want("which cost its own check", c.graphCheckCount(), 1);
 });
 
 // The raw seed instance, driven the way `wasmChecker`'s `check` used to: stage
@@ -275,16 +274,11 @@ test("wasm-memo: the diagnostics are the plain check's, message for message", { 
   want("two errors", got.length, 2);
   want("same diagnostics as `checkSrc`", got.join("\n"), plainCheckDiags(twoErrors).join("\n"));
 
-  // The new core has no `is` that looks through JSON, so any clean program does there.
+  // Any clean program does here.
   // A deep-`is` program runs a SECOND pass over its rewritten walkers, and the
   // rewrite raises no diagnostic of its own, so the symbol check must agree with the plain one on a clean file:
   // none, both ways.
-  const deepIs = NEW_CORE ? "print(1)\n" : `type Json = null | boolean | f64 | string | Json[] | Map<string, Json>
-type Cfg = { port: i32, host: string | null }
-let g: Json = null
-function a(): i32 { if !(g is Cfg) { return 0 }; return g.port }
-print(a())
-`;
+  const deepIs = "print(1)\n";
   const deep = await c.check(deepIs, ENTRY_KEY, read);
   want("a clean deep-\`is\` file is clean in the editor", deep.length, 0);
   want("and in the plain check", plainCheckDiags(deepIs).length, 0);

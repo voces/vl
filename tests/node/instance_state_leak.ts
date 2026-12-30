@@ -16,7 +16,6 @@ import { nativeRun } from "./support/nativeRun.ts";
 import { seedExports } from "./support/sharedInstance.ts";
 import { stageGraph, stageWithStd } from "./support/stdGraph.ts";
 import { assertEq, COMPILER, ROOT, SEED_SKIP } from "./support/vl.ts";
-import { NEW_CORE } from "./support/lsp.ts";
 
 type Exports = ReturnType<typeof seedExports>;
 
@@ -195,7 +194,7 @@ for (const [order, steps] of ORDERS) {
 }
 
 test("instance-leak: a refused program is refused with the same message again", { skip }, () => {
-  const src = NEW_CORE ? 'const x: i32 = "no"\n' : caseText("known/D18639-two-unions-record-arms-differ-literal.vl");
+  const src = 'const x: i32 = "no"\n';
   const e = seedExports();
   const first = compile(e, src);
   if (typeof first !== "string") throw new Error("the program compiles: pick another refused one");

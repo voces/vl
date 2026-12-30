@@ -1,14 +1,7 @@
-import { cpsToUtf8 } from "./strutil"
-import {
-  ALLOC_LIT_CHUNK,
-  isRecvStagedNonNull,
-  isRecvStagedSlot,
-} from "./gen_state"
+import { ALLOC_LIT_CHUNK } from "./gen_state"
 import { NEW_FIXED_MAX } from "./gen_state"
-import { ikOwnBindings } from "./check_write_scan"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { mapSetShapeOfKey } from "./map_shapes"
-import { primTyIxOfName } from "./check_decl_scan"
 import { srcmapFileOfTok } from "./srcmap"
 
 // `emit_base.vl` — the emitter's pure vocabulary: type-name analysis (`name*`/`ty*`/
@@ -17,30 +10,20 @@ import { srcmapFileOfTok } from "./srcmap"
 // `emit_query`) import.
 
 import { memoKeyNew, memoPassMoved } from "./memo"
-import { strListHas, strListIndexOf } from "./listutil"
+import { strListHas } from "./listutil"
 import {
-  nodeTyIsClosureArray,
   nodeTyIsFunc,
-  nodeTyIsNulBool,
   nodeTyIsNulClosure,
   nodeTyIxOf,
   nodeTyPrimName,
 } from "./check_node_tys"
-import { declAnnRawTsOf, declAnnRawTyName } from "./check_gen_alias_anns"
-import { recRepFnHas } from "./check_rec_rows"
 import {
   T,
-  TY_NEVER,
-  TY_VOID,
   TyArray,
-  TyFunc,
   TyLit,
   TyMap,
   TyNullable,
   TyPrim,
-  TyVar,
-  litUnionAliasNameOfTy,
-  litUnionInlineNameOfTy,
   nhInnerOpen,
   numLitUnionBaseTy,
   tyArrayElemIx,
@@ -51,27 +34,19 @@ import {
   tyIsNullableLitUnion,
   tyIsPrimNamed,
   tyKeyOf,
-  tyMentionsTyVarNamed,
   tyNulInnerIsPrim,
 } from "./check_types"
-import { adoptedTyAt } from "./check_core_state"
 import {
   declKeyOf,
   declOrigOf,
   identDeclOf,
   sidArrGet,
   sidArrPut,
-  sidLookup,
   sidOf,
   sidOfNode,
 } from "./symbols"
-import { isNullTy, nulLitUnionPeelTy } from "./tyquery"
-import {
-  isPatTyIxOf,
-  isVarTyIxOf,
-  luArmsReadAlike,
-  luIsTyOf,
-} from "./check_list_union"
+import { isNullTy } from "./tyquery"
+import { isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
 // ── the type-name grammars this file calls, homed in `tyname.vl` ──
 // A leaf with zero imports; this file binds them for its own calls and republishes
 // none — every emitter module asks the home directly. The layering is one-directional:
@@ -113,31 +88,23 @@ import {
   ShapeForm,
   Spread,
   StrLit,
-  TS_ARR,
   TypeDecl,
   TypeRef,
   Unary,
   UnionDecl,
   WhileStmt,
-  annTsOf,
   declNameTokOf,
-  elseIfLink,
   i32ToStr,
   nodeAt,
   nodeChildren,
   nodeContains,
-  nodeSpineChildren,
   nodeTokOf,
   nodeValueChildren,
   tokLine,
   tokStreamLen,
   tokText,
-  tsKindAt,
-  tsMentionsAnyName,
-  tsTextAt,
   unwrapParen,
 } from "./ast"
-import { decodeStr, strToCps } from "./strutil"
 import { mapKeyKindOfTy } from "./check_ty_rep"
 export { unwrapParen } from "./ast"
 
@@ -150,20 +117,6 @@ export { unwrapParen } from "./ast"
 // not cost the caller a rebuild of its own. `resetParentLetCache` clears every entry
 // at `emitProgram` start — a stale block index from a prior compile must not be trusted.
 let plCacheBlock: i32 = -1
-
-// Evicts every cached plan — the next ask for ANY block, even the one just built, rebuilds.
-// Nothing here can distinguish "this block's own plan changed" from "a different block is
-// being asked about", so a caller that knows the arena moved under a cached block must call
-// this explicitly.
-export function plCacheBust() {
-  plCacheBlock = -1
-  let i = 0
-  while i < plSavedBlock.length {
-    plSavedBlock[i] = -1
-    i = i + 1
-  }
-  return 0
-}
 
 // One block's let plan.
 type PlPlan = {
@@ -251,9 +204,9 @@ let pl = plNew()
 
 // The parked plans, most recent first, with the block and generation each belongs to. A
 // parked plan's stamps all name its own generation, so loading it back needs no rebuild.
-let plSaved: PlPlan[] = []
-let plSavedBlock: i32[] = []
-let plSavedGen: i32[] = []
+const plSaved: PlPlan[] = []
+const plSavedBlock: i32[] = []
+const plSavedGen: i32[] = []
 // How many plans stay parked besides the current one: a caller, its callee, and the chain a
 // callee's own inferred return reaches.
 const PL_PARKED = 3
@@ -269,45 +222,45 @@ let mlvBuilt: boolean = false
 // `if`/`while`/`for`/bare block, which is a start-function local, not a global. Behind
 // `moduleLocalLetOf`. A top-level `LetDecl`
 // is deliberately absent: that is a global, addressable directly, and never a capture.
-let mllMap: Map<string, i32> = Map()
+const mllMap: Map<string, i32> = Map()
 // Is `mllMap` non-empty? A branch, so a program with no such binding pays no string hash.
 let mllAny: boolean = false
 // The names `mllMap` holds more than one binding for. Two sibling top-level blocks may each
 // bind `p`, and the map is first-wins, so a reader that needs the binding a given call site
 // denotes must decline rather than take the first: pinning one block's ref binding
 // over another block's i32 is a `runs -> not-runs`. `moduleLocalLetOfUnique` is that reader.
-let mllDup: Map<string, boolean> = Map()
+const mllDup: Map<string, boolean> = Map()
 // The second-and-later bindings behind each `mllDup` name, as rows chained per name in walk
 // order (`mllMoreHead`/`mllMoreTail` → first/last row, `mllMoreNext` → the next, -1 ends),
 // read through `moduleLocalLetAll`. Beside the first-wins map rather than in it: the common
 // name has exactly one binding and must not pay for a list.
-let mllMoreHead: Map<string, i32> = Map()
-let mllMoreTail: Map<string, i32> = Map()
-let mllMoreNext: i32[] = []
-let mllMoreIxs: i32[] = []
+const mllMoreHead: Map<string, i32> = Map()
+const mllMoreTail: Map<string, i32> = Map()
+const mllMoreNext: i32[] = []
+const mllMoreIxs: i32[] = []
 // The module-scope BLOCK node owning each binding above, parallel to the two columns and to
 // `mllMap` — the second half of a reader's scope test, since a binding is denoted only from
 // inside the block that owns it. The arena is post-order, so a block's own index is
 // the last index in its subtree and `atIx <= owner` IS "has not left the block".
-let mllOwner: Map<string, i32> = Map()
-let mllMoreOwners: i32[] = []
+const mllOwner: Map<string, i32> = Map()
+const mllMoreOwners: i32[] = []
 // `moduleLocalLetOfAt`'s per-name plan, built on the name's first positioned query: its
 // bindings sorted by index into one slice of `mllSort*`, each linked to the nearest earlier
 // binding whose block encloses it. `mllSortOff[name]` is the slice start, -2 when two of the
 // name's blocks overlap without nesting, so that name keeps the linear scan.
-let mllSortOff: Map<string, i32> = Map()
-let mllSortCnt: Map<string, i32> = Map()
-let mllSortAt: i32[] = []
-let mllSortEnd: i32[] = []
-let mllSortUp: i32[] = []
+const mllSortOff: Map<string, i32> = Map()
+const mllSortCnt: Map<string, i32> = Map()
+const mllSortAt: i32[] = []
+const mllSortEnd: i32[] = []
+const mllSortUp: i32[] = []
 
 // One frame's answers to "does frame `fcbFrame` or an enclosing one bind this name", by sid:
 // `fcbSidVal` is 1 or 0 where `fcbSidGen` matches `fcbGen`. Asking about another frame bumps the
 // generation, so a stale row never answers for it.
 let fcbFrame: i32 = -1
 let fcbGen: i32 = 0
-let fcbSidGen: i32[] = []
-let fcbSidVal: i32[] = []
+const fcbSidGen: i32[] = []
+const fcbSidVal: i32[] = []
 
 // The banked answer for `sid` in frame `fnIx`, or -1 when none is banked.
 export function frameBindsCacheGet(fnIx: i32, sid: i32): i32 {
@@ -333,8 +286,8 @@ export function frameBindsCachePut(sid: i32, v: i32) {
 let pshFrame: i32 = -1
 let pshBody: i32 = -1
 let pshGen: i32 = 0
-let pshSidGen: i32[] = []
-let pshSidVal: i32[] = []
+const pshSidGen: i32[] = []
+const pshSidVal: i32[] = []
 
 // Whether `sid` names a parameter of the function node `fnIx` that some `let` or loop variable
 // of its body shadows somewhere: the only case a read of the parameter's name needs its
@@ -372,69 +325,13 @@ export function paramShadowedInBody(fnIx: i32, sid: i32): boolean {
   return false
 }
 
-// Drops this file's sid-keyed rows. Paired with `symbols.sidReset` by the driver
-// (`emit_sections.sidKeyedTablesReset`) because the id space is re-keyed there: a generation
-// stamp defends against a stale key, never against a re-keyed universe — program N+1 would
-// re-issue `plGen` from 0 and match program N's rows, handing out that program's arena indices.
-export function sidResetParentLet() {
-  plCacheBlock = -1
-  pl = plNew()
-  plGen = 0
-  plGenTop = 0
-  plLxIdxKey = Map()
-  plLxIdxGen = []
-  plLxIdxLo = []
-  plLxIdxHi = []
-  plLxIdxLoop = []
-  plLxIdxUp = []
-  plSaved = []
-  plSavedBlock = []
-  plSavedGen = []
-  fcbFrame = -1
-  fcbGen = 0
-  fcbSidGen = []
-  fcbSidVal = []
-  pshFrame = -1
-  pshBody = -1
-  pshGen = 0
-  pshSidGen = []
-  pshSidVal = []
-  return 0
-}
-
 // A callee node a rewrite minted past its frame's body, keyed to the call it replaced the
 // callee of, so a positional scope question can be asked at the call's own source position.
-let callOrigin: Map<i32, i32> = Map()
-
-export function noteCallOrigin(minted: i32, callIx: i32) {
-  callOrigin[minted] = callIx
-  return 0
-}
+const callOrigin: Map<i32, i32> = Map()
 
 // The source position that stands for node `ix`: the originating call for a minted callee,
 // else `ix` itself.
 export function callOriginOf(ix: i32): i32 { return callOrigin[ix] ?? ix }
-
-export function resetParentLetCache() {
-  callOrigin = Map()
-  sidResetParentLet()
-  mlvBuilt = false
-  mllMap = Map()
-  mllDup = Map()
-  mllMoreHead = Map()
-  mllMoreTail = Map()
-  mllMoreNext = []
-  mllMoreIxs = []
-  mllOwner = Map()
-  mllMoreOwners = []
-  mllSortOff = Map()
-  mllSortCnt = Map()
-  mllSortAt = []
-  mllSortEnd = []
-  mllSortUp = []
-  mllAny = false
-  return 0
-}
 
 // Fills `plCacheMap` (the sid arrays) with every `LetDecl` of the frame at `blockIx`,
 // first-wins in pre-order: every block, a value `if`'s or `match` arm's included, since a wasm
@@ -713,14 +610,6 @@ export function moduleLocalLetOf(rootIx: i32, name: string) {
   mlvBuild(rootIx)
   if !mllAny { return -1 }
   return mllMap[name] ?? -1
-}
-
-// `moduleLocalLetOf`, but -1 when the module scope binds `name` in more than one block — the
-// unpositioned rung of `moduleLocalLetOfAt`, whose answer denotes the binding only while the
-// name is unambiguous. The monomorphizer's pin needs the denoted binding — taking the
-// first turned a working two-block program into invalid wasm.
-export function moduleLocalLetOfUnique(rootIx: i32, name: string) {
-  return moduleLocalLetOfAt(rootIx, name, -1)
 }
 
 // Every module-scope block-local binding of `name`, in walk order, appended to `out`. The
@@ -1300,12 +1189,12 @@ const PL_LX_SCAN = 8
 // One sid's loop rows sorted by header (`plLxIdxLo`) with each row's innermost enclosing row of
 // the same sid (`plLxIdxUp`), keyed by sid and valid while its build's `plGen` is current,
 // which names one block's plan: generations are never reissued within a program.
-let plLxIdxKey: Map<i32, i32> = Map()
-let plLxIdxGen: i32[] = []
-let plLxIdxLo: i32[][] = []
-let plLxIdxHi: i32[][] = []
-let plLxIdxLoop: i32[][] = []
-let plLxIdxUp: i32[][] = []
+const plLxIdxKey: Map<i32, i32> = Map()
+const plLxIdxGen: i32[] = []
+const plLxIdxLo: i32[][] = []
+const plLxIdxHi: i32[][] = []
+const plLxIdxLoop: i32[][] = []
+const plLxIdxUp: i32[][] = []
 
 // The index entry of `sid`'s rows in the current plan, built on first need.
 function plLxIndexOf(sid: i32): i32 {
@@ -1509,34 +1398,6 @@ export function objFieldSrcOrder(
   }
   return ord
 }
-// `objIx`'s initialisers in source order as (layout slot, initialiser) pairs over the same span
-// `objFieldSrcOrder` reads. An initialiser whose name the layout lacks (a field the shape it
-// flows into drops) pairs with -1 and still runs, for its effect alone.
-export function objFieldSrcPairs(
-  objIx: i32,
-  names: string[],
-  start: i32,
-  cnt: i32,
-): i32[] {
-  const out: i32[] = []
-  const o = nodeAt(objIx)
-  if o is ObjLit {
-    for fx in o.objFields {
-      const f = nodeAt(fx)
-      if f is FieldInit {
-        let slot = -1
-        let k = 0
-        while k < cnt && slot < 0 {
-          if names[start + k] == f.fiName { slot = k }
-          k = k + 1
-        }
-        out.push(slot)
-        out.push(f.fiValue)
-      }
-    }
-  }
-  return out
-}
 // Whether the literal at `objIx` sets a name the layout span lacks, a field the shape it is
 // built at drops, with an initialiser that has to run. A constant initialiser (`isConstInit`)
 // cannot be observed or trap, so it is skipped, which keeps a global's literal a constexpr.
@@ -1616,14 +1477,6 @@ export function isTestsNull(ix: i32): boolean {
 // : its arena index, -1 when none is staged, the local, and whether a re-read
 // recovers a non-null ref. Every read of the node is then a `local.get`.
 export let isRecvStagedIx = -1
-// Unstages any receiver at compile start, so an earlier compile's node index is never read.
-export function isRecvStageReset() {
-  isRecvStagedIx = -1
-  isRecvStagedSlot = 0
-  isRecvStagedNonNull = false
-  return 0
-}
-
 // True when the operand at `exprIx` is a place that can be re-evaluated without side
 // effects. Every multi-compare union lowering re-reads its operand once per compare
 // (`emitUnionLitIs` reads it twice — tag, then payload), so a non-re-readable receiver would
@@ -1761,136 +1614,9 @@ export function placeNarrowKeyOf(exprIx: i32): string {
   }
   return ""
 }
-// The code point char literal `e` denotes, or -1 when its lexeme does not denote exactly one.
-export function charLitCp(e: CharLit): i32 {
-  const cps = decodeStr(strToCps(e.charText))
-  return if cps.length == 1 { cps[0] } else { -1 }
-}
-
-// A lexeme at least this long decodes piece by piece in `litUtf8`.
-export const LIT_PIECE = 1048576
-
-// Appends the bytes, in UTF-8, that lexeme `lex` denotes, `cpsToUtf8(decodeStr(strToCps(lex)))`, to `out`
-// as parts of its own and returns their count, decoding pieces of about `LIT_PIECE` code points so
-// no `i32[]` outgrows its size cap. A piece ends only where no escape is open: before an
-// escape's backslash, or sixteen code points past the last one where the previous is not whitespace.
-export function litUtf8(lex: string, out: { b: u8[] }[]): i32 {
-  const first = out.length
-  out.push({ b: [] }) // this literal's first part, so no byte lands in an earlier one
-  let piece: i32[] = []
-  let lastBs = -1
-  let prevBs = false
-  let run = 0
-  for cp in lex {
-    if run == 1 && cp == 10 {
-      run = 2
-      piece.push(cp)
-    } else if run > 0 && (cp == 32 || cp == 9) {
-      // A line continuation's indentation, which `decodeStr` drops: left out of the piece, so
-      // a run of any length cannot keep a piece from ending.
-      run = 2
-    } else {
-      run = 0
-      const n = piece.length
-      const opens = cp == 92 && !prevBs
-      if n >= LIT_PIECE && litPieceEnds(piece, lastBs, opens) {
-        piece.push(34) // the closing delimiter `decodeStr` strips
-        litPieceFlush(piece, out)
-        piece = [34]
-        lastBs = -1
-      }
-      if prevBs && (cp == 10 || cp == 13) { run = litRunAfter(cp) }
-      if opens { lastBs = piece.length }
-      prevBs = opens
-      piece.push(cp)
-    }
-  }
-  litPieceFlush(piece, out)
-  let n = 0
-  let k = first
-  while k < out.length {
-    n = n + out[k].b.length
-    k = k + 1
-  }
-  return n
-}
-
-// The continuation state after an escape's newline `cp`: 1 when a `\r` may still take one
-// `\n`, else 2, inside the indentation run.
-function litRunAfter(cp: i32): i32 {
-  if cp == 13 { return 1 }
-  return 2
-}
-
-// Whether a piece may end before a code point that `opens` an escape or not, given the index
-// of the piece's last escape-opening backslash (-1 for none).
-function litPieceEnds(piece: i32[], lastBs: i32, opens: boolean): boolean {
-  if opens || lastBs < 0 { return true }
-  const n = piece.length
-  if n - lastBs <= 16 { return false }
-  const p = piece[n - 1]
-  return p != 32 && p != 9 && p != 10 && p != 13
-}
-
 // A literal's bytes are kept in parts of at most this many, so no one `u8[]` holds them all.
 export const LIT_PART = 16777216
 
-// The name an assignment `t = v` at `ix` writes, when `t` is one: the assignment's value is that
-// name re-read. Else `ix`.
-export function asgNameTargetOf(ix: i32): i32 {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  if !(n is BinExpr) || n.binOp != "=" { return ix }
-  const t = unwrapParen(n.binLeft)
-  return if t >= 0 && t < P.nodes.length && nodeAt(t) is Ident { t } else { ix }
-}
-
-// Decode one delimited piece and append the bytes it encodes to the parts `out`.
-function litPieceFlush(piece: i32[], out: { b: u8[] }[]) {
-  const bytes = cpsToUtf8(decodeStr(piece))
-  let i = 0
-  while i < bytes.length {
-    if out[out.length - 1].b.length >= LIT_PART { out.push({ b: [] }) }
-    out[out.length - 1].b.push(bytes[i])
-    i = i + 1
-  }
-  return 0
-}
-// The call `?.` call guard `ifIx` holds, `if r != null { call } else { null }` with its test maybe
-// already folded to `true`; -1 for any other node.
-export function optGuardCall(ifIx: i32): i32 {
-  if optGuardTest(ifIx) == -2 || ifIx < 0 || ifIx >= P.nodes.length {
-    return -1
-  }
-  const n = nodeAt(ifIx)
-  if !(n is IfStmt) || n.ifElse < 0 || n.ifElse >= P.nodes.length { return -1 }
-  const eb = nodeAt(n.ifElse)
-  const tb = nodeAt(n.ifThen)
-  if (
-    !(eb is Block)
-    || eb.blkStmts.length != 1
-    || !(nodeAt(eb.blkStmts[0]) is NullLit)
-  ) {
-    return -1
-  }
-  if !(tb is Block) || tb.blkStmts.length != 1 { return -1 }
-  return tb.blkStmts[0]
-}
-
-// The receiver read `r` a `?.` call guard's test `r != null` reads (`optGuardCall`): -1 where the
-// test is folded to `true`, -2 where `ifIx` is no `if` with an `else` testing either.
-export function optGuardTest(ifIx: i32): i32 {
-  if ifIx < 0 || ifIx >= P.nodes.length { return -2 }
-  const n = nodeAt(ifIx)
-  if !(n is IfStmt) || n.ifElse < 0 { return -2 }
-  const ci = unwrapParen(n.ifCond)
-  if ci < 0 || ci >= P.nodes.length { return -2 }
-  const c = nodeAt(ci)
-  if c is BoolLit && c.boolVal == 1 { return -1 }
-  if !(c is BinExpr) || c.binOp != "!=" || !(nodeAt(c.binRight) is NullLit) {
-    return -2
-  }
-  return c.binLeft
-}
 // Every variable some `is K[]` tests, by declaration and by name, scanned on first ask and again
 // after a pass: a read of none of them has no pushed-through arm to look for.
 const listIsKey = memoKeyNew(1)
@@ -1898,12 +1624,6 @@ let listIsNames: string[] = []
 let listIsUndeclNames: string[] = []
 let listIsDecls: Map<i32, boolean> = Map()
 let listIsScanned = 0
-
-// Whether some `is` over a list type, anywhere in the program, tests a variable named `name`.
-export function listIsTestedName(name: string): boolean {
-  listIsScan()
-  return strListHas(listIsNames, name)
-}
 
 // Whether `Ident` `ix` reads a binding some `is K[]` tests over a list type: by its declaration,
 // and by name only where the read or a test has no recorded declaration.
@@ -1957,14 +1677,6 @@ function listIsScan() {
 // separator sits inside a quoted literal member (`Box<"a,b" | "c" | null>`), silently
 // rebuilding the annotation from the wrong split — sometimes into a module the runtime cannot parse. `sep` must not itself be a grouper; the home returns at the first hit.
 
-// True if the annotation node at `tyIx` is `boolean|null` — the niche scalar nullable
-// (host: `nullSentinel`): an i32 holding 0/1, with the spare value 2 encoding `null` (no
-// box). `== null` is a sentinel compare; narrowing to non-null is purely type-level (the i32 is already 0/1 in the branch).
-export function tyIsNulBool(tyIx: i32) {
-  // Structural (destringify): the arena decides — a `TyNullable` over the `boolean` prim.
-  // `nodeTyIsNulString` is this test's `string` sibling.
-  return nodeTyIsNulBool(tyIx)
-}
 // True if the type-annotation node at `tyIx` is `boolean`/`bool`. Structural (destringify):
 // the arena decides, matching the `tyIsNulBool` sibling directly above. Uses `nodeTyPrimName`,
 // not the already-imported `nodeTyWidenedRepName` — the widened form is a superset (it also
@@ -1991,62 +1703,12 @@ export function litLexIsMember(lex: string, texts: string[]) {
   return false
 }
 
-// The non-null union name a `K | null` niche of arena type `ty` records: the literal union's
-// alias (a written `K`, or an annotated inline set's hidden one, as the anonymous twin
-// `anonFieldElemName` records), else its inline member spelling. "" when `ty` is not the niche.
-export function nulLitUnionInnerNameOfTy(ty: i32): string {
-  const lt = nulLitUnionPeelTy(ty)
-  if lt < 0 { return "" }
-  const al = litUnionAliasNameOfTy(lt)
-  if al != "" { return al }
-  return litUnionInlineNameOfTy(lt)
-}
 // 1 if the type-annotation node at `tyIx` is a nullable function `(fn) | null`, else 0 — the
 // closure dual of the `nulstruct` rep. Purely structural, like its nullable-niche siblings
 // (`nameIsClosureArrayTy`, `tyIsNulBool`): the `Ty`
 // arena is the only source, and a node the arena does not cover answers 0 rather than falling back to a re-parse of the node's synthetic name.
 export function nulCloFlag(tyIx: i32) {
   if nodeTyIsNulClosure(tyIx) { return 1 }
-  return 0
-}
-// 1 if the annotation node at `tyIx` declares `void` or `never`, read off its recorded type,
-// else 0. Neither leaves a result: a `never` body ends in a trap each call site follows with
-// `unreachable`.
-export function retVoidAnnFlag(tyIx: i32) {
-  if tyIx < 0 { return 0 }
-  const t0 = adoptedTyAt(tyIx, -1)
-  const ty = if t0 >= 0 { t0 } else { nodeTyIxOf(tyIx) }
-  return if ty == TY_VOID || ty == TY_NEVER { 1 } else { 0 }
-}
-// Structural (destringify): the annotation node at `tyIx` is an array whose element is a
-// nullable closure — a `TyArray` over a `TyNullable` over a `TyFunc`, read off the arena;
-// `nodeTyIsClosureArray` covers only the bare-closure element, so this is that classifier's nullable-element arm.
-function tyIsNulClosureArrayNode(tyIx: i32) {
-  const ty = nodeTyIxOf(tyIx)
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyArray {
-    const e = tyElemOf(t)
-    if e >= 0 {
-      const et = tyAt(e)
-      if et is TyNullable {
-        if et.nInner < 0 || et.nInner >= T.tys.length { return false }
-        const inner = tyAt(et.nInner)
-        if inner is TyFunc { return true }
-      }
-    }
-  }
-  return false
-}
-// 1 if the type-annotation node at `tyIx` is an array of functions (`((i32) => i32)[]`),
-// else 0 — the closure-element ref-list guard `vtKindOfType` checks before the kind-14
-// function-type test.
-export function nameIsClosureArrayTy(tyIx: i32) {
-  if nodeTyIsClosureArray(tyIx) { return 1 }
-  // A nullable-closure-element array (`(((i32) => boolean) | null)[]`, kind-5 niche):
-  // `nodeTyIsClosureArray` has no nullable-element arm, so the same arena spine answers it
-  // here — a `TyArray` over a `TyNullable` over a `TyFunc`.
-  if tyIsNulClosureArrayNode(tyIx) { return 1 }
   return 0
 }
 // Whether the array literal at `ix` builds a plain scalar backing: every element a number or
@@ -2159,10 +1821,6 @@ export function tyIsStrList(ty: i32): boolean {
   if e < 0 { return false }
   return tyIsPrimNamed(e, "string") || tyNulInnerIsPrim(e, "string")
 }
-// Whether `ty` is a list whose element is a string-literal set, one literal included.
-export function tyIsStrLitSetList(ty: i32): boolean {
-  return tyIsLitUnionOrLit(tyArrayElemIx(ty))
-}
 // True if the type-annotation node at `tyIx` is a nullable bare map (`Map<string, V> | null`) —
 // the nullable twin of `nodeTyIsMap`. A `TyNullable` over a `TyMap`: the `| null` peel and the bare-map test the
 // name pair spells as two scans are one walk down two variant tags, with no union split and no substring.
@@ -2178,20 +1836,6 @@ export function tyIsNulBareMap(tyIx: i32) {
   return false
 }
 
-// True if the node at `ix` is a struct `type` declaration (a single-level narrowing
-// helper, so callers avoid an inline `is TypeDecl` on the wide `Node` union).
-export function nodeIsTypeDecl(ix: i32) {
-  const s = nodeAt(ix)
-  if s is TypeDecl { return true }
-  return false
-}
-// True when a declared type-parameter name binds nothing because a builtin type spelling wins
-// it: `type Box<i32> = { v: i32 }` has no parameter, only a field of type `i32`. This is the
-// checker's leaf-resolution order read as a predicate (`primTyOfName` first, the live parameter
-// second, the declared registry third): substituting at a primitive-named parameter would hand the emitter a field type the checker never agreed to. The bound is `primTyOfName`'s accept set.
-export function gaeParamShadowed(name: string) {
-  return primTyIxOfName(name) >= 0
-}
 // Lexicographic `a < b` over two strings by code point (VL has no `<` on `string`).
 // Compares char-by-char: at the first differing position the smaller code point wins;
 // if one is a prefix of the other, the shorter is smaller. Equal strings are NOT `<`.
@@ -2208,48 +1852,6 @@ export function strLess(a: string, b: string) {
   }
   return na < nb
 }
-// The declared-struct index — the arena NODE of the first top-level `TypeDecl` at each
-// declared name's interned id, or -1. `declStructStmtsLen` stamps the statement list it
-// answers for, so a reader holding a list of another length rebuilds rather than read rows
-// that belong to a different program.
-let declStructNodeBySid: i32[] = []
-let declStructStmtsLen = -1
-
-// Forgets the stamp at compile start: a new program's list can share the old one's length.
-export function declStructIndexReset() {
-  declStructStmtsLen = -1
-  return 0
-}
-
-// Rebuilds the index from `stmts`. `collectU` calls it before its walk, the first pass that
-// asks: only the parser mints a `TypeDecl` and only the driver's module merge appends a
-// top-level statement, so both are settled before any emit pass runs. First declaration
-// wins, matching the forward scans this replaces.
-export function declStructIndexBuild(stmts: i32[]) {
-  declStructNodeBySid = []
-  declStructStmtsLen = stmts.length
-  let i = 0
-  while i < stmts.length {
-    const s = nodeAt(stmts[i])
-    if s is TypeDecl {
-      const dsid = sidOf(s.tdName)
-      if sidArrGet(declStructNodeBySid, dsid) < 0 {
-        sidArrPut(declStructNodeBySid, dsid, stmts[i])
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// The arena node of the top-level `type <name> = …` declaring `name`, or -1. Asked during
-// `collectU` — BEFORE `collectS` runs — so it reads the index above rather than the
-// not-yet-populated `sNames` table. A name never interned is a name no declaration carries.
-export function declStructNodeOf(stmts: i32[], name: string) {
-  if declStructStmtsLen != stmts.length { declStructIndexBuild(stmts) }
-  return sidArrGet(declStructNodeBySid, sidLookup(name))
-}
-
 // The synthetic type-name string of the annotation node at `tyIx` (a `TypeRef`), or
 // "" if `tyIx` is unset / not a type name. Lets the inline-union scan read a param /
 // return annotation's name without a `P.nodes[...] is TypeRef` round-trip at the call
@@ -2288,193 +1890,6 @@ export function tyIsFuncType(tyIx: i32) {
   if nodeTyIxOf(tyIx) >= 0 { return nodeTyIsFunc(tyIx) }
   return false
 }
-// Is the FuncDecl at arena index `fnIx` generic: bindings of its own (`ikOwnBindings`: a type
-// parameter, an un-annotated one, or a result holding its own allocation), or a parameter some
-// call hands a wider rep (an instance per rep)?
-export function monoIsGenericDecl(fnIx: i32) {
-  return ikOwnBindings(fnIx) || nodeAt(fnIx) is FuncDecl && recRepFnHas(fnIx)
-}
-// The type parameter of `typarams` named `name`, or "": a parameter named for a primitive binds
-// nothing (`gaeParamShadowed`), or the param would rewrite to the argument's type while the
-// return keeps the builtin (check-clean, invalid wasm).
-export function monoTyParamOf(name: string, typarams: string[]) {
-  return if strListHas(typarams, name) && !gaeParamShadowed(name) { name } else { "" }
-}
-
-// The type parameter of `tps` an annotation of type `ty` rides on: `ty` is that parameter or a
-// list of it, one `[]` rung deep, because the branch it feeds writes back exactly one rung. A row
-// a nested generic's rename moved apart answers by its declared name; "" for any other type.
-export function monoTyParamOfTy(ty: i32, tps: string[]): string {
-  if ty < 0 || ty >= T.tys.length { return "" }
-  let v = tyAt(ty)
-  if v is TyArray {
-    const e = tyArrayElemIx(ty)
-    if e < 0 { return "" }
-    v = tyAt(e)
-  }
-  if !(v is TyVar) { return "" }
-  const k = strListIndexOf(tyParamShadowTo, v.tvName)
-  const nm = if k >= 0 { tyParamShadowName[k] } else { v.tvName }
-  return monoTyParamOf(nm, tps)
-}
-
-// The renamed-apart type variables of the current emission and the parameter each stands for.
-let tyParamShadowName: string[] = []
-let tyParamShadowTo: string[] = []
-
-// Clears the rename table, at the start of an emission's rename pass.
-export function tyParamShadowReset() {
-  tyParamShadowName = []
-  tyParamShadowTo = []
-  return 0
-}
-
-// Records that type variable `alias` is declared type parameter `name`.
-export function tyParamShadowNote(alias: string, name: string) {
-  tyParamShadowName.push(name)
-  tyParamShadowTo.push(alias)
-  return 0
-}
-
-// The first-use-wins binding of type-param `tp` in the per-call binding lists,
-// or "" if unbound.
-export function monoBindOf(tvN: string[], tvV: string[], tp: string) {
-  let i = 0
-  while i < tvN.length {
-    if tvN[i] == tp { return tvV[i] }
-    i = i + 1
-  }
-  return ""
-}
-// The parser's spelling tree for the check type of each `IsExpr` monomorphization re-minted,
-// keyed by the copy: a copy keeps its source's spelling but has no tree of its own.
-let monoIsCopyTs: Map<i32, i32> = Map()
-
-// The type with type variables each emitter-minted `TypeRef` spells, keyed by the node, where
-// the node itself records no type so that each instance resolves the spelling afresh.
-let monoAnnOpenTy: Map<i32, i32> = Map()
-
-// Empties the copy-tree and open-type columns for a new program.
-export function monoIsCopyReset() {
-  monoIsCopyTs = Map()
-  monoAnnOpenTy = Map()
-  return 0
-}
-
-// Records that minted `TypeRef` `tr` spells `ty`, a type naming type variables.
-export function monoAnnOpenTyNote(tr: i32, ty: i32) {
-  monoAnnOpenTy.set(tr, ty)
-  return 0
-}
-
-// The type-variable-bearing type minted `TypeRef` `ix` spells, or -1.
-export function monoAnnOpenTyOf(ix: i32): i32 { return monoAnnOpenTy[ix] ?? -1 }
-
-// Records that `IsExpr` `copy` re-mints `src` with the same check-type spelling.
-export function monoIsCopyNote(copy: i32, src: i32) {
-  const t = monoIsTsOf(src)
-  if t >= 0 { monoIsCopyTs.set(copy, t) }
-  return 0
-}
-
-// The spelling tree of `IsExpr` `ix`'s check type: its own, else its source's when it is a
-// re-minted copy; -1 when neither exists.
-export function monoIsTsOf(ix: i32): i32 {
-  const t = annTsOf(ix)
-  if t >= 0 { return t }
-  return monoIsCopyTs[ix] ?? -1
-}
-
-// Does type `ty` name one of `typarams` anywhere in its structure? A primitive-spelled
-// parameter (`gaeParamShadowed`) binds nothing and never counts; false for a hole.
-export function monoTyMentionsTyParam(ty: i32, typarams: string[]): boolean {
-  if ty < 0 { return false }
-  for tp in typarams {
-    if !gaeParamShadowed(tp) && tyMentionsTyVarNamed(ty, tp) { return true }
-  }
-  return false
-}
-
-// Whether the type of annotation node `pt` names a type parameter of `typarams` that the binding
-// `tvN` leaves unbound. A primitive-spelled parameter binds nothing and never counts.
-export function monoParamTyOpenAt(
-  pt: i32,
-  typarams: string[],
-  tvN: string[],
-): boolean {
-  const ty = if pt >= 0 { nodeTyIxOf(pt) } else { -1 }
-  if ty < 0 { return false }
-  for tp in typarams {
-    if (
-      !gaeParamShadowed(tp)
-      && tyMentionsTyVarNamed(ty, tp)
-      && !strListHas(tvN, tp)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-// Does the annotation at node `ix` (a `TypeRef`, or an `IsExpr`'s check type) name one of
-// `typarams`? Read from its tree as declared before canon, else its live tree, else a type: an
-// `is` test's spelled type, else `ty`, else a minted node's open type, else the node's own.
-// `ix` -1 asks of `ty` alone.
-export function monoAnnHasTyParam(
-  ix: i32,
-  ty: i32,
-  typarams: string[],
-): boolean {
-  if ix < 0 { return monoTyMentionsTyParam(ty, typarams) }
-  const live: string[] = []
-  for tp in typarams {
-    if !gaeParamShadowed(tp) { live.push(tp) }
-  }
-  const raw = declAnnRawTsOf(ix)
-  if raw >= 0 && tsMentionsAnyName(raw, live) { return true }
-  const ts = monoIsTsOf(ix)
-  if ts >= 0 { return tsMentionsAnyName(ts, live) }
-  if nodeAt(ix) is IsExpr {
-    const lu = luIsTyOf(ix)
-    if lu >= 0 { return monoTyMentionsTyParam(lu, typarams) }
-    return monoTyMentionsTyParam(ty, typarams)
-  }
-  let t = ty
-  if t < 0 { t = monoAnnOpenTyOf(ix) }
-  if t < 0 { t = nodeTyIxOf(ix) }
-  return monoTyMentionsTyParam(t, typarams)
-}
-
-// The annotation name to read for a generic function's parameter or return: the arena's
-// canon'd spelling, except where the annotation names a type parameter — there, the declared
-// one. `canonEmitTypeNames` has no scope, so `type Id = i32` alongside
-// `function ident<Id>(v: Id): Id` would resolve the parameter to `i32`, disagreeing with the checker.
-export function monoDeclAnnName(
-  nodeIx: i32,
-  canoned: string,
-  typarams: string[],
-) {
-  const raw = declAnnRawTyName(nodeIx)
-  if raw == "" { return canoned }
-  // A read-only view keeps the canon'd spelling: the parameter ladders spell no raw `readonly`.
-  const rt = declAnnRawTsOf(nodeIx)
-  if rt >= 0 && tsKindAt(rt) == TS_ARR && tsTextAt(rt) == "readonly" {
-    return canoned
-  }
-  if !monoAnnHasTyParam(nodeIx, -1, typarams) { return canoned }
-  return raw
-}
-
-// Is `op` an operator that may dispatch to a `self`-method / operator field?
-// Assignment, equality (structural compare), the logicals and `??` keep their
-// native forms.
-export function drwDispatchOp(op: string) {
-  if op == "=" { return false }
-  if op == "==" || op == "!=" { return false }
-  if op == "&&" || op == "||" || op == "??" { return false }
-  return true
-}
-
 // The map shape of a set type (`mapSetShapeOfKey` of its key), `0` when `ty` is not a set (a map,
 // a hole, or no type). The set flavor is the arena's `mSet` bit.
 export function setShapeOfTy(ty: i32): i32 {
@@ -2485,37 +1900,6 @@ export function setShapeOfTy(ty: i32): i32 {
     return mapSetShapeOfKey(mapKeyKindOfTy(tyKeyOf(t)))
   }
   return 0
-}
-
-// Does the subtree at `ix` carry a spelling `monoFoldTyParamLayout` substitutes — an `is`
-// whose check type mentions a type parameter, or a `T.field` layout constant? Those are
-// the two places a type parameter reaches the emitter as source text. Walked through
-// `nodeChildren` rather than a second copy of the fold's arm ladder, which would drift.
-export function monoNodeNamesTyParam(ix: i32, typarams: string[]) {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  if typarams.length == 0 { return false }
-  const n = nodeAt(ix)
-  if n is IsExpr {
-    if monoAnnHasTyParam(ix, isVarTyIxOf(ix), typarams) { return true }
-  }
-  if n is Member {
-    const mo = nodeAt(n.memObj)
-    if mo is Ident {
-      if monoTyParamOf(mo.identName, typarams) != "" { return true }
-    }
-  }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = ix
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      if monoNodeNamesTyParam(kids[i], typarams) { return true }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return false
 }
 
 // Where `isIx` sits under `ix`: 0 not there, 2 when a region it narrows reads `name` (an `if`
@@ -2616,12 +2000,6 @@ export function condNegates(ix: i32, isIx: i32): boolean {
   return false
 }
 
-// The member the list-union rewrite's `is` test `ix` tests, where its arms read alike (a length),
-// else -1: the builder answers such a test from the member's rep.
-export function luAlikeMemberTyOf(ix: i32): i32 {
-  return if luArmsReadAlike(ix) { luIsTyOf(ix) } else { -1 }
-}
-
 // The read-before-initializer sentence's texts for the binding declared at `declIx`, named `name`
 // where its declaration token names nothing: its quoted source name, and where it is declared.
 // A module global's guard row and a block-local function's late capture both read them.
@@ -2646,10 +2024,3 @@ export function initGuardDeclText(declIx: i32, name: string): string[] {
 export function initGuardReaderText(fname: string): string {
   return if fname == "" { ", via a closure" } else { ", via " + fname }
 }
-
-// phase-life:begin (generated by scripts/perf/phase-release.vl --write): each table here has no reader at or after
-// the phase it is released at, and no post-build query reads it.
-export function phaseRelease_emit_base(p: i32) {
-  if p == 6 { declStructNodeBySid = [] }
-}
-// phase-life:end
