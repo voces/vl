@@ -22,6 +22,13 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a failed plain `as` in a lambda without parameter types that is assigned, pushed to a list without a type, called in place or given to a parameter that says no types for it, hands back a value of a union where a call alone gives it that (E8.6, T9.5) | `let l = (_x): i32 \| string \| null => 0`, `l = (x): i32 \| string \| null => x as i32`: `l(u)` gives `"zz"`, not `null` | the type of `x` |
 | a failed plain `as` hands back `null` where the members of a written union are one type in a call, or one of them is `null`, after a test that the text can't follow (E8.6) | `if x is f64 { return 0 }`, `return x as i32` for `x: T \| E`, called with an `f64` and a `string` | `x as? i32` and a test for `null` |
 | one argument that says two types for `T`, which don't convert, through two members of a union is accepted with one of them, by an order that the program doesn't show, and no message (T9.6) | `get({ v: 1, a: 1, b: "s" })` for `function get<T>(x: A<T> \| B<T>): T \| null`, `type A<T> = { v: i32, a: T }`, `type B<T> = { v: i32, b: T }`: `T` is an `i32`. So at `P \| A<T> \| B<T>` | `get<string>(…)` or `get<i32>(…)` |
+| a calculation with a choice of literals whose other branch leaves has the choice's own type, and wraps, where its place needs an `i64` or an `f64` | `return 2147483647 + (if c { 1 } else { return 0 })` in a function that gives an `i64` is -2147483648. With `else { 0 }` it is 2147483648 | `if !c { return 0 }` before it |
+| a whole number for a type parameter that also types a lambda in the call stays an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `ap(2147483647, (v) => v)` for `function ap<T>(x: T, f: (t: T) => T): i64 { const y: i64 = x; return x * 2 }` gives -2 | `ap<i64>(…)` |
+| lists that differ in a `new` type, or in one and its base, are compared by what is stored, and so count as equal; two such values by themselves are refused ([E3.1a](../spec/expressions.md#e3-1a)) | `xs == ys` for `xs: A[]`, `ys: B[]`, `type A = new i32`, `type B = new i32` and a 1 in each is true. So inside a record or a union | compare the bases: `xs.map((x) => x as i32)` |
+| one record in lists of two types of a union is unequal to itself by `==`, though `has` finds it (E3.1a) | `w == q` for `w: A[] \| C[]` and `q: A[] \| B[]` that hold one `{ n: 1, z: "s" }`, `type A = { n: i32 }`, `type B = { n: i32, z: string }`, `type C = { q: i32 }`. With `w: A[] \| B[]` it is true. So with a `C[]` beside a `(C \| N)[]` | places of one type |
+| two records with a `readonly f64[]` of the same numbers are unequal where one stores an `i32[]` | `x == y` for `{ a: readonly f64[] }` over `const l: i32[] = [1]` and `const g: f64[] = [1]` is false, `x.a == y.a` is true | compare the lists |
+| a test for a `new` type whose list a call left without a type is false (N2.2) | `b is N<i32>` for `const b = mk()`, `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` that gives an empty one | `const b: N<i32> = mk()` |
+| a function without a written result that gives an `i32` passes a test for one that gives an `f64`, in a union bound | `t is { k: i32, val: () => f64 }` for `t: T`, `T: { k: i32, val: () => f64 } \| { k: i32, z: i32, val: () => i32 }` and `{ k: 1, z: 2, val: () => 2 }` is true | test `z` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -125,8 +132,6 @@ With "expected …, got …":
   and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
   `gb<T>(v: { p: T[], n: f32 })`. So is one of a parameter without a type, put in a list literal for one call and passed as
   it is to another.
-- A write of the first value to a field `T | null` of a new record, where no other use says `T`: `const c = mk()`, `c.v = "a"`
-  for `function mk<T>(): { v: T | null } { return { v: null } }`.
 - A `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`.
@@ -267,8 +272,8 @@ With another message:
   ([D2.7](../spec/diagnostics.md#d2-7)).
 - An error has no code: `--json` gives none (D4.4), and no quick fix reads `ufcs-not-method`, `range-never-runs`,
   `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`.
-- A hint on a redundant annotation is left out for a function's variable that one inside it shares and for a lambda without a
-  written result ([findings](../architecture/core/findings.md)).
+- A hint on a redundant annotation is left out for a function's variable that one inside it shares, and for a function or lambda
+  inside another whose result isn't written.
 
 ## Slow compiles
 

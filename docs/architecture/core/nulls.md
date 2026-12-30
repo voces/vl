@@ -240,25 +240,14 @@ what the function knows, but for the facts that a call can end, each of which is
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Shows that a list holds something: `sawLength` and `showLength` for a test of its length, and `knowFilled` past a `push`, read by `isFilled` alone (`knowFilled` only looks whether one stands). `CUT` ends it, which `taken` counts from `Builder.cuts` (`code.vl:stmt`, `values.vl:replaced`). A loop is walked again for it only where a turn read it (`Walk.used`), so every reader goes through `factOf`.
-- Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
 - Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part. The two also link the facts of one part, for `isNewest`.
   `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.
   Slot -1 is no name's own, and `writesOf` searches for it. `Known.whole` begins at a fact's own count, is moved
   on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.
-- Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
-  of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key of a list under the key's own name, and `storedKey` one of a map and a `delete` there, which says no value. A step of the walk over a map only reads, and
-  `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
-  (`storedSoFar`, `storedNone`).
+- Leaves the code of `==` and `!=`, which runs nothing of the program, out of the count of "[at]": `storedSoFar`,
+  `storedNone`.
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a write put
   (`puts`), read by `gaveWithin` for `stands`, by `passedSince` also for an operand (`stillKnown`, `restsOnWrites`), by `putSince` for `widened`, and by `lapsedAt` for the words of a refusal.
-- Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
-  `readKnown` and for a part (`asKnown`) and from `unions.vl:typedAmong` for a choice between such reads (`exprs.vl:chosen`), read by `casts.vl:castOf` for a cast to a number and by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
-  `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
-- Says which nominal type a tested value still has: `Value.named`, from `values.vl:nameLeft` for a read, a part and past
-  `??`, `?.` and `!`, and from `namesMeeting`. It is read by `asTyped`, by `namedAt` for a place, by `methodOf` for a
-  method and by `atBase` for an operator.
-- Names a refusal that is the core's: `Walk.lapsed` by `asKnown`, read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `leftOf` where arms meet and, through `takenInto`, where a loop or a call that runs a function
   again and again begins. Each asks the count of writes and `standing`, the one answer to what is left of a fact.
@@ -301,7 +290,8 @@ print, or their refusal.
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
   `{ a: { f: 4 } }`. A write of a record ends what is known at its name in each place that holds a record, of any type, and so does one of a
   list or a function.
-- A store at an index in the text of a loop, a push of a spread and a store in a function that is called end what a test showed of the elements, also where the value fits.
+- A store at an index in the text of a loop and one in a function that is called end what a test showed of the
+  elements, also where the value fits.
 - A refusal past a store that fits, at an index in a loop, of a record, or into a map beside a tested list, is said as the program's.
 - A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a set's method, or an unrelated delete or copy in a loop or a called function.
 - A store or a copy of records or lists ends what a test showed of the elements, also where they pass: the row names the member of the declared type that holds them.
@@ -309,20 +299,17 @@ print, or their refusal.
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A `let` that begins with a tested value of `new (i32 | null)` has that type, so `n = n + 1` is refused without `as`. With
   `let n: i32 = y` it runs.
-- A comparison with a number that is no type (`x == 2.5`) shows nothing. One of a `length` shows no number, only that a list is not empty.
+- A comparison of a `length` shows no number, only that a list is not empty.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. A store at a
   written key ends or widens what is known at that key in every list and map that can hold the value, at any depth
   (`xs[0][1]` ends at `ys[0] = zs`). A store that takes more than one
   statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
-- A `readonly` list or map that is another's view at a wider type has another type than the one a method
-  writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and
   ends at every write to a field of a name on its way.
 - No test after a loop's end or a `break` shows anything. A store has to call `values.vl:replaced` for `CUT` itself, and every call ends what is known of a length.
-- A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
-  what it tests, show nothing afterwards.
+- A short circuit inside a loop that writes what it tests shows nothing afterwards.
 - A `return` that nothing reaches counts toward a result that is not written, as one in an arm that
   what is known rules out does, unless a fact that the types of the call give, with no test, stands
   there (`typedOut`): a type test that decides without a fact is not seen that way.
@@ -337,14 +324,5 @@ print, or their refusal.
   a null that it begins with (`fills`), null beside a first store (`addsNull`) and another literal (`addsWord`). No one rule covers a store
   that is two of these, until one place joins a `let`'s type with each store's and the four give way to it.
 - A number stored after a null in a `let` with no type doesn't widen for a later one: null, 3, then 30000000000.
-- A `let` that begins as `null` takes the type of the first store only: a second store of another
-  type is refused, and so is a store through a list or a map that holds the `let`.
-- A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
-  null alone there.
-- `x!` on null stops by a test and a stop that the walk writes, the same with and without `-O`; the
-  stop does not say that it is a null assertion or where.
-- A boolean that may be null is in an object, as a number is, where the storage tables give it a
-  third value.
-- A set's elements and a map's keys may not be null, and a record that is not new does not
-  go to a place that may be null and names fewer fields.
+- The stop of `x!` on null names its line but not that it is a null assertion.
 - A list or a map that may be null does not go to a place of another list or map type that may be null.
