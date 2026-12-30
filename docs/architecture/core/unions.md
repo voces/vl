@@ -70,8 +70,8 @@ texts of that length differ.
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
 does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
 (`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
-or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
-whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
+or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write goes into each of
+the types ([containers](containers.md), "Writes").
 
 A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm
 of its own (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made
@@ -142,10 +142,10 @@ nulls goes to its place arm by arm, however deep it is, and says nothing to the 
 literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
 for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
 
-**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
-gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
-Where two of the members don't mix, the operator is refused and names them.
-A whole number that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
+**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and gives a value
+of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)). It is refused where two members
+don't mix. Constants, typed values and members ask `joins.vl:works` which operator works at which number type. A whole number
+that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
 **Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
 and only then makes the variable that they all write, of the type of its place or of what they are together. A
@@ -342,8 +342,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
-- Several types of list that storage does not tell apart are not written into. An entry of several types of
-  map is written where each takes it (`maps.vl:putEach`), and not where the assignment is a value.
+- An entry of several types of map is written where each takes it (`maps.vl:putEach`), and not where the
+  assignment is a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.

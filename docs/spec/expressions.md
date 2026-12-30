@@ -117,8 +117,9 @@ function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not
 
 ### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
-`+`, `-`, `*`, `/` and `%` take two numbers, and `~/` takes two integers. If both have the same type,
-so has the result. A number literal takes the type of the other side ([types.md §T2](types.md#t2)).
+`+`, `-`, `*` and `%` take two numbers. `/` takes two of which at least one is a float, and `~/` takes
+two integers ([E2.3](#e2-3)). If both have the same type, so has the result. A number literal takes the
+type of the other side ([types.md §T2](types.md#t2)). [E2.2](#e2-2) says which types can meet.
 
 ### <a id="e2-2"></a>**E2.2** Numbers of different types
 
@@ -150,14 +151,15 @@ print(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
 If a side is a union of number types, the result is computed at the type that the value has
-([types.md §T3.6](types.md#t3-6)). `==` and `!=` do not widen. They compare numbers of one type
-([E3.1](#e3-1)).
+([types.md §T3.6](types.md#t3-6)). The operator must accept every member: for `v: i32 | f64`, `v / 2` is
+refused, because `v` may be an integer, and `v / 2.0` is not. `==` and `!=` do not widen. They compare
+numbers of one type ([E3.1](#e3-1)).
 
 ### <a id="e2-3"></a>**E2.3** Integer arithmetic
 
-`+`, `-` and `*` wrap when the result does not fit. `~/` and `/` drop the fraction. They and `%` stop
-the program when you divide by zero. A division also stops it when you divide the smallest value of the
-type by -1, because the result does not fit. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
+`+`, `-` and `*` wrap when the result does not fit. `~/` and `%` stop the program when you divide by
+zero. `~/` also stops it when you divide the smallest value of the type by -1. `%` of the same two
+values is 0 ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a ~/ b }
@@ -167,21 +169,33 @@ print(rem(-2147483648, -1)) // prints 0
 print(div(-2147483648, -1)) // traps: integer overflow
 ```
 
-Write `~/`, which is refused with a float ([E2.1](#e2-1)):
+**`/` divides floats, and `~/` divides integers** and drops the fraction. An `i32` beside an
+`f64` is converted first, so `n / 2.0` is a float division ([E2.2](#e2-2)). `/` between two integers is
+refused, and so is `~/` with a float.
 
 ```vl
 const n = 7
+print(n / 2.0) // prints 3.5
 print(n ~/ 2) // prints 3
 print(-n ~/ 2) // prints -3
-print(n ~/ 2.0) // refused: operator '~/' is integer-only
+print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop the fraction, or `n as f64 / 2` to keep it
 ```
 
-**`/` between two integers is refused** **[planned]**.
+This also holds for two whole numbers written out, wherever they stand: `const half: f64 = 1 / 2` is
+refused, and `1.0 / 2` is 0.5.
 
-> Why: Wrapping is what the processor does and what systems languages do. Division has no such form,
-> and the smallest value divided by -1 is the one result that does not fit. Its remainder does.
+In a function without types, or a generic one, each call decides ([functions.md §T9.5](functions.md#t9-5)).
+A bound that lists types is checked for each of them ([functions.md §T9.13](functions.md#t9-13)).
 
-> Status: partial: `/` between two integers drops the fraction, as `~/` does.
+```vl
+function half(x) { return x / 2 }
+print(half(3.0)) // prints 1.5
+print(half(3)) // refused: argument 1: `/` does not divide two integers
+```
+
+> Why: One reader takes `7 / 2` for 3 and another for 3.5, and a wrong guess gives a wrong number
+> without an error. The smallest value divided by -1 stops the program because that result does not
+> fit.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
@@ -195,8 +209,8 @@ print(0.0 / z) // prints NaN
 
 ### <a id="e2-5"></a>**E2.5** The remainder `%`
 
-`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * trunc(a / b)`.
-It has the sign of `a`. This is so for floats too.
+`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * (a ~/ b)`
+for integers, and `a - b * trunc(a / b)` for floats, computed exactly. It has the sign of `a`.
 
 ```vl
 print(-7 % 2) // prints -1
@@ -238,7 +252,7 @@ because `0 - x` wraps to it.
 import { abs, max } from "std:math"
 
 const n: i32 = -5
-print(abs(n) / 2) // prints 2
+print(abs(n) ~/ 2) // prints 2
 const a: i64 = 5
 const b: i32 = 9
 print(max(a, b)) // prints 9
@@ -820,8 +834,8 @@ result is then wrapped:
 
 ```vl
 print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
-print((0xFFFFFFFF / 2) as% i32) // prints 2147483647
-print((0xFFFFFFFF / 256) as% u8) // prints 255
+print((0xFFFFFFFF ~/ 2) as% i32) // prints 2147483647
+print((0xFFFFFFFF ~/ 256) as% u8) // prints 255
 print((0x1FF >>> 1) as% u8) // prints 255
 ```
 
@@ -1144,7 +1158,7 @@ and shift operators. VL computes it when compiling, and its type is chosen where
 const K = 2147483647 + 1
 const big: i64 = K
 print(big) // prints 2147483648
-print(7 / 2) // prints 3
+print(7 ~/ 2) // prints 3
 print(1 + 0.5) // prints 1.5
 print(0.1 + 0.2) // prints 0.30000000000000004
 print(1.5 % 0.1) // prints 0.09999999999999992
@@ -1159,7 +1173,7 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
 - **An operation with a float on either side** rounds as IEEE 754 says, just as when the program
-  runs. An operation on two integers before it is still an integer one, so `7 / 2 + 0.5` is 3.5. The
+  runs. An operation on two integers before it is still an integer one, so `7 ~/ 2 + 0.5` is 3.5. The
   result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
 - **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
 - **A shift count** still has its limit ([E6.2](#e6-2)).
@@ -1189,7 +1203,7 @@ print(a) // prints -2999999989
 const b = (if c() { 2147483647 } else { 0 }) + 1
 print(b) // prints 2147483648
 const n = 2
-print((match n { 1 => 1, _ => 9223372036854775807 }) / 2) // prints 4611686018427387903
+print((match n { 1 => 1, _ => 9223372036854775807 }) ~/ 2) // prints 4611686018427387903
 print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
 ```
 

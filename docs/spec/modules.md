@@ -917,7 +917,7 @@ against that type and never changes it. No export needs an annotation.
 ```vl
 // file: lib.vl
 export let origin = { x: 1, y: 2 }
-export function half() { return origin.x / 2 } // () => i32, from lib.vl alone
+export function half() { return origin.x ~/ 2 } // () => i32, from lib.vl alone
 // file: main.vl
 import { half } from "./lib"
 

@@ -7,10 +7,10 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 | What | Example | What to write |
 |---|---|---|
-| a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is 0, not 0.5 | `ms: 1.0`, or a list with a type |
+| a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is refused, though `ms` is an `f64` | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
-| a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n / 2` of `w` is 1, not 1.5 | a field with a literal of its own in each, as `kind: "a"` |
+| a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n is i32` of `w` is true, though `w` is a `B` | a field with a literal of its own in each, as `kind: "a"` |
 | a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
 | a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
@@ -86,7 +86,7 @@ With "expected …, got …":
   (`generics/callback-return-only-type-var-keeps-order.vl`).
 - A list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]`.
 - A number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
-  base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` divides whole numbers.
+  base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` is refused.
 - Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
 
@@ -157,16 +157,14 @@ With another message:
 - Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 16 rows at 1.25 times their reading): a
   chain of `let`s that each take the last one's `i64`, a round for each; a call through a table of 800 functions; 6,000
   statements inside each other (`core/paths.vl:countsAt` reads each write once for every branch around it); 2,400 distinct
-  unions, which cost 4.39 times what 120 do; record types that hold one twice; and eleven that are just over it.
+  unions, which cost 2.56 times what 120 do; record types that hold one twice; and eleven that are just over it.
 - A chain of 16 or more `const` floats that each name the last one twice, where the build fills the cache: the record of such
   a value is written once for each path to it, so 16 take 1 s and 20 take 20 s. With `VL_NO_CACHE=compile` they take no time.
 - Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
   types, double per level: 5.8 s at 14.
-- A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
-  whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
-- In the build of the compiler three walks take the most that isn't needed to check or write a function, in G of fuel of 537:
-  the kinds of the types that hold themselves (`self_held.vl:tied`, 33), the types that places get from calls through
-  function types (`mend.vl:mend`, 29), and what a call ends of what is known (`through_writes.vl:throughWrites`, 19).
+- In the build of the compiler (397 G of fuel) three walks take more than is needed to check or write a function, in G: the
+  keys of kept code (`ir_unit_store.vl:keyText`, 23), a function that is walked again in its place (`mend.vl:mend`, 18), and
+  the names that calls end (`through_writes.vl:throughWrites` and `nulls.vl:endsOf`).
 
 ## Slow programs
 
