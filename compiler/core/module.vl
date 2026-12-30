@@ -90,6 +90,7 @@ import { judgeGetters } from "./contract"
 import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
 import { callAgain, callValue } from "./calls"
+import { reachesMore } from "./reach"
 import { missed, statement, stmts, walkInstance } from "./stmts"
 import { isMethod } from "./functions"
 import { loopValue } from "./loop_values"
@@ -531,6 +532,7 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
+  let tells = 0
   let own: Instance[] = []
   run.roundKnew = -1
   // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
@@ -560,17 +562,24 @@ function settleModule(
       }
     }
     // A function that captured a part which got a type is past, and the round after makes the one that takes its place.
-    if !run.stale && filledText(run) == filled { break }
+    const isFilled = filledText(run) == filled
+    const tellsMore = !run.stale
+      && isFilled
+      && tells < MOST_TELLS
+      && reachesMore(run, [start].concat(m.cells), before)
+    if !run.stale && isFilled && !tellsMore { break }
     if run.waited { waits += 1 } else { rounds += 1 }
-    if filledText(run) != filled {
-      // The start and the variables may know functions that filled a list of another type.
+    if !isFilled || tellsMore {
+      // The start and the variables may know functions that filled a list of another type, or what a call gave before
+      // its place said more.
       for i in [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length)) {
         i.raised = Map()
         i.opens = Map()
+        i.shorts = Set()
       }
-      fills += 1
+      if tellsMore { tells += 1 } else { fills += 1 }
       rounds = 0
     }
     if rounds > most()
@@ -586,6 +595,9 @@ function settleModule(
   lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
 }
+
+// How often a module is walked again for calls that take more of their places, one for each level of calls in calls.
+const MOST_TELLS = 100
 
 // In `Instance.stores` of a module's start, the types of the slots there that take functions of a module above.
 const LENT_SLOT = "(lent slot)"
@@ -622,13 +634,21 @@ function askStill<T>(run: Run, ask: () => T): T {
   const commons = run.commons.length
   let rounds = 0
   let waits = 0
+  let tells = 0
   run.roundKnew = -1
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
     const out = ask()
     walkAsked(run)
-    if !run.stale || rounds > most() {
+    const tellsMore = !run.stale
+      && tells < MOST_TELLS
+      && reachesMore(run, [], before)
+    if tellsMore {
+      tells += 1
+      rounds = 0
+    }
+    if !run.stale && !tellsMore || rounds > most() {
       run.mayWait = false
       closeCommons(run)
       return out

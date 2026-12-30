@@ -581,7 +581,7 @@ calls, too.
 - If a literal argument takes a type from the body, `T` is that type, and every other argument for
   `T` must convert to it. With `n: i32`, `f(1, n)` makes `T` an `i64` when the body assigns the first
   parameter to an `i64`.
-- Otherwise `T` comes from the arguments alone ([T9.6](#t9-6)). An existing `{ x: i32 }` never becomes
+- Otherwise `T` is found as [T9.6](#t9-6) says. An existing `{ x: i32 }` never becomes
   an `{ x: f64 }`.
 
 > Why: Deleting a `<T>` that only one parameter uses never changes a program. A `T` that several
@@ -751,10 +751,10 @@ A literal argument may first take a type from the body ([T9.5](#t9-5), [T9.5a](#
 that fits only the union as a whole gives each of them its type: `G(5)` above makes both `A` and `B` an
 `i32`.
 
-**When the place needs another type.** The call's result may have a type that its place refuses. Then the
-type parameters take their types from the place, if every argument converts to those. A call, a lambda
-or a list written as an argument is built for the type that it gets this way. A type parameter with a
-bound keeps the type that the arguments give.
+**When the place needs another type.** If the place of the call refuses the type that the arguments give,
+the type parameters take their types from the place instead. Every argument must go to its new type, and
+each bound must hold. A call, a lambda or a list written as an argument is built at that type. A number
+argument that isn't a literal keeps its own type.
 
 ```vl
 import { filled } from "std:array"
@@ -768,7 +768,7 @@ row[0] = null
 print(row[1]?.x ?? 0) // prints 1
 ```
 
-An existing list still never widens:
+An existing list never widens ([records.md §T6.2](records.md#t6-2)):
 
 ```vl
 import { filled } from "std:array"
@@ -858,7 +858,8 @@ same call through the value is refused too. It is never built at a guessed type.
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
 > at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two conflicting uses
-> does not name the use that decided the parameter.
+> does not name the use that decided the parameter. A call of a function with no declared result does not
+> take types from its place.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 

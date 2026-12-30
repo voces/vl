@@ -104,7 +104,8 @@ uses of the result give it a type. Where the types that the arguments give are b
 them, a parameter that has only new values takes its type from the place (`generics.vl:atPlace`): `const f: f64[] =
 one(2)` with `one<T>(x: T): T[]` binds `f64`, as long as the whole result goes there then. The invariant: a call's own
 types stand wherever the place takes them, and others only where the place takes the whole signature's result at those.
-The name of a number is no new value, and the name of a text is. The place decides nothing where it asks for two types
+The name of a number is no new value, and the name of a text is. In a call that is walked again for its place
+([reached-arguments](reached-arguments.md)), a value that goes to the place's type as it is follows it too. The place decides nothing where it asks for two types
 for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{ a: A[], b: (A | B)[] }`, or has a union inside
 where the result has none. `isBounded` asks of each type found what the bound names
 ([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for may be written, so it is one that a parameter of
