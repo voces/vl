@@ -274,11 +274,9 @@ print(rows[1].length) // prints 2
 - **`deep-record-compare` for values that can contain themselves** goes by their types. It is not reported if
   one side is `null` or is written out in place, as `{ … }` or `[ … ]`, or in a generic function for a value
   whose type comes from the caller.
-- **`filled-shares-value`** goes by the types of the value and of the slots. It is not reported if nothing
-  can be changed through them, as with a `readonly` list of numbers, if `n` is written as `0` or `1`, or
-  in a generic function for a value whose type comes from the caller. `filled(n, 0).map((_) => [])` makes
-  a new list for each slot. `filled(n, 0).map((_) => shared)` puts one into all of them on purpose, and is
-  not reported.
+- **`filled-shares-value`** is reported if the value can be changed through the slots, by their types. In a
+  generic function, a value whose type comes from the caller is not reported. `filled(n, 0).map((_) => [])`
+  makes a new list for each slot, and `filled(n, 0).map((_) => shared)` shares one on purpose.
 - **There may be new findings** in later versions. A new one is never an error, so it never makes a
   legal program illegal.
 - **Findings about VL's own sources** (`compiler/`, `std/`) are not listed. They report nothing on
@@ -591,7 +589,7 @@ keeps a change, and drops one that would stop a building file from building.
   is removed.
 - **Braces.** A body of an `if`, an `else` or a loop that begins on the same line gets its missing
   braces ([statements.md §S4.1](statements.md#s4-1)): `if (c) return x` becomes `if (c) { return x }`.
-  It stays if there is another syntax error in it.
+  It stays if there is another syntax error in it or right behind it.
 - **Values in strings.** A reported `${n}` becomes `\{n}`, so the string then holds the value. This
   is the only change that makes the program do something else, and is made only in a file without
   errors.
