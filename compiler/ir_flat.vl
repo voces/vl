@@ -4,15 +4,12 @@
 // says which fields each read of such a list needs.
 
 import { recHeapOf } from "./ir_reps"
-import { Member, nodeAt } from "./ast"
 import { repCount, repNodeAt } from "./rep_table"
 import { repMapAt, repStoreBack } from "./ir_rep_store"
 import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
-import { sHeapIdx } from "./gen_state"
 import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { bodyHolding, stepAt } from "./ir_hold"
 import { recHasKin, recTouched } from "./ir_rec_writes"
-import { sFieldIndex } from "./emit_struct_order"
 import { FlatRow, flatAny, flatDecided, flatRowOf } from "./ir_flat_rows"
 import {
   IrFn,
@@ -161,23 +158,11 @@ function factsOf(sc: Scan, r: i32): Facts | null {
   return factsAt(sc, if h >= 0 { h } else { -1 - s })
 }
 
-// The slots field `name` of a record at heap `h` may be in, as a mask. Record types that list the
-// same fields in different orders share a heap, so it asks every row of it.
-function slotsOf(h: i32, name: string): i32 {
-  let m = 0
-  for x in 0 until sHeapIdx.length {
-    const k = if sHeapIdx[x] == h { sFieldIndex(x, name) } else { -1 }
-    if k >= 0 { m = m | (1 << k) }
-  }
-  return m
-}
-
 // Whether each use of variable `v` reads what one statement put there. An unrolled loop sets a variable
 // of its body once a copy, so in a unit each use may have a definition of its own.
 function setOnce(u: Unit, v: i32): boolean {
   const defs = irDuDefs(u.fuDu, v)
   if defs.length == 1 { return true }
-  if !u.fuFn.irUnit { return false }
   for d in defs {
     if d < 0 { return false }
   }
@@ -216,7 +201,7 @@ function slotsRead(u: Unit, v: i32, seen: i32[]): i32 {
     const r = if n is SLet { n.lRhs } else { null }
     let s = -1
     if r is RGetField && r.gfV is OVar && r.gfV.ov == v {
-      s = fieldSlots(u, r)
+      s = fieldSlots(r)
     } else if r is RCopy && n is SLet {
       s = slotsRead(u, n.lDst, seen)
     } else if n is SAssign && setOnce(u, n.asDst) {
@@ -228,16 +213,9 @@ function slotsRead(u: Unit, v: i32, seen: i32[]): i32 {
   return m
 }
 
-function fieldSlots(u: Unit, r: RGetField): i32 {
+function fieldSlots(r: RGetField): i32 {
   // A unit's record type lists its fields once, so a field's position is its slot.
-  if u.fuFn.irUnit {
-    return if r.gfIx < 0 || r.gfIx >= MAX_LANES { -1 } else { 1 << r.gfIx }
-  }
-  const m = nodeAt(r.gfAt)
-  const h = recHeapOf(nonNull(irOpndRep(u.fuFn, r.gfV)))
-  // A shared template's node reads the field its instance's record has there.
-  const s = if m is Member && h >= 0 && !r.gfShared { slotsOf(h, m.memProp) } else { 0 }
-  return if s == 0 { -1 } else { s }
+  return if r.gfIx < 0 || r.gfIx >= MAX_LANES { -1 } else { 1 << r.gfIx }
 }
 
 function bits(m: i32): i32 {
@@ -409,7 +387,7 @@ export function flatDecideUnits(of: Map<i32, IrFn>) {
       && own.ffReads <= READS_PER_STORE * own.ffStores
       && !(boxed[back] ?? false)
     ) {
-      rows.push({ frBack: back, frRec: h, frNum: s / 16, frLanes: s % 16 })
+      rows.push({ frBack: back, frRec: h, frNum: s ~/ 16, frLanes: s % 16 })
     }
   }
   return flatDecided(rows)
@@ -464,7 +442,7 @@ function lateReads(f: IrFn) {
 // Notes on each read of a flat list in `f` the slots its element is read at.
 export function flatMarkReads(f: IrFn) {
   if !flatAny() { return 0 }
-  if f.irUnit { lateReads(f) }
+  lateReads(f)
   let u: Unit | null = null
   for n in f.irNodes {
     const v = if n is SLet { n.lDst } else { -1 }

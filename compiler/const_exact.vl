@@ -59,7 +59,7 @@ function cxmToDec(a: i32[]): string {
     let i = len - 1
     while i >= 0 {
       const cur = rem * 65536 + (x[i] as i64)
-      x[i] = (cur / d) as% i32
+      x[i] = (cur ~/ d) as% i32
       rem = cur % d
       i = i - 1
     }
@@ -83,7 +83,7 @@ function cxDigitsPush(cps: i32[], v: i32, pad: boolean) {
   let x = v
   while x > 0 {
     ds.push(48 + x % 10)
-    x = x / 10
+    x = x ~/ 10
   }
   if pad {
     while ds.length < 9 { ds.push(48) }
@@ -128,7 +128,7 @@ function cxI32Str(v: i32): string {
   if x == 0 { ds.push(48) }
   while x > 0 {
     ds.push(48 + x % 10)
-    x = x / 10
+    x = x ~/ 10
   }
   let i = ds.length - 1
   while i >= 0 {
@@ -139,75 +139,6 @@ function cxI32Str(v: i32): string {
 }
 
 // ── the shortest round-trip spelling ─────────────────────────────────────────
-
-// `v * 10^s` truncated, its remainder, and the divisor the remainder is against.
-function cxScaled10(v: Cex, s: i32): i32[][] {
-  if s >= 0 { return cxQr(cxmMul(v.cxNum, cxmPow10(s)), v.cxDen) }
-  return cxQr(v.cxNum, cxmMul(v.cxDen, cxmPow10(0 - s)))
-}
-
-function cxQr(n: i32[], d: i32[]): i32[][] {
-  const qr = cxmDivmod(n, d)
-  return [qr[0], qr[1], d]
-}
-
-// The fewest significant digits that read back as the double the float constant `v` holds
-// (E9.1), laid out as `print` lays a float out, with `.0` on a whole value.
-export function cexShortest(v: Cex): string {
-  let sign = ""
-  if v.cxNeg { sign = "-" }
-  if bigIsZero(v.cxNum) { return sign + "0.0" }
-  // `e`, the decimal exponent of the first digit: estimated from the bit lengths, then exact.
-  let e = ((bigBitLen(v.cxNum) - bigBitLen(v.cxDen) - 1) * 30103) / 100000
-  while !bigIsZero(cxScaled10(v, 0 - e - 1)[0]) { e = e + 1 }
-  while bigIsZero(cxScaled10(v, 0 - e)[0]) { e = e - 1 }
-  let n = 1
-  while n <= 17 {
-    const s = n - 1 - e
-    const qr = cxScaled10(v, s)
-    let q = qr[0]
-    const c = bigCmp(cxmShl(qr[1], 1), qr[2])
-    if c > 0 || (c == 0 && (q[0] & 1) == 1) { q = cxmAdd(q, cxmOne()) }
-    let back = cxRoundFloat(q, cxmPow10(s), 53, 1074, 1024)
-    if s < 0 {
-      back = cxRoundFloat(cxmMul(q, cxmPow10(0 - s)), cxmOne(), 53, 1074, 1024)
-    }
-    if back.q.length > 0 {
-      const b = cxRounded(false, back)
-      if bigCmp(b.cxNum, v.cxNum) == 0 && bigCmp(b.cxDen, v.cxDen) == 0 {
-        return sign + cxDecLayout(cxmToDec(q), s)
-      }
-    }
-    n = n + 1
-  }
-  return sign + cexLexeme(v)
-}
-
-// `digits * 10^-s` as JS prints a number: positional from 1e-6 below 1e21, else `d.ddde+X`.
-function cxDecLayout(digits: string, s: i32): string {
-  let d = digits
-  let sc = s
-  while d.length > 1 && d[d.length - 1] == '0' {
-    d = d.slice(0, d.length - 1)
-    sc = sc - 1
-  }
-  const pt = d.length - sc
-  if pt > 21 || pt <= 0 - 6 {
-    let m = d.slice(0, 1)
-    if d.length > 1 { m = m + "." + d.slice(1, d.length) }
-    if pt >= 1 { return m + "e+" + cxI32Str(pt - 1) }
-    return m + "e-" + cxI32Str(1 - pt)
-  }
-  if pt >= d.length { return d + cxZeros(pt - d.length) + ".0" }
-  if pt > 0 { return d.slice(0, pt) + "." + d.slice(pt, d.length) }
-  return "0." + cxZeros(0 - pt) + d
-}
-
-function cxZeros(n: i32): string {
-  let z = ""
-  while z.length < n { z = z + "0" }
-  return z
-}
 
 // ── values ──────────────────────────────────────────────────────────────────
 
@@ -257,17 +188,6 @@ export function cexNotConst(): Cex { return CEX_NOT_CONST }
 // Whether `v` is a value rather than a refusal or a decline.
 export function cexOk(v: Cex): boolean { return v.cxErr == "" && !v.cxNo }
 
-// Whether `a` and `b` are the same value, read the same way.
-export function cexSame(a: Cex, b: Cex): boolean {
-  return cexOk(a)
-    && cexOk(b)
-    && a.cxFloat == b.cxFloat
-    && a.cxPat == b.cxPat
-    && a.cxNeg == b.cxNeg
-    && bigCmp(a.cxNum, b.cxNum) == 0
-    && bigCmp(a.cxDen, b.cxDen) == 0
-}
-
 function cexInt(neg: boolean, mag: i32[], pat: boolean): Cex {
   if bigBitLen(mag) > CEX_INT_BITS {
     return cexError(
@@ -284,47 +204,6 @@ function cexInt(neg: boolean, mag: i32[], pat: boolean): Cex {
 // is `f32` folds where it stands (`cexAtF32`), so its arithmetic is `f32` arithmetic.
 let cexF32 = false
 export function cexAtF32(on: boolean) { return cexF32 = on }
-export function cexIsAtF32(): boolean { return cexF32 }
-
-// Whether a radix literal is the value its digits spell rather than a pattern: nonzero only while a
-// tree read in a value context (T2.3), a float, an `i32 | i64` union or an `i64`, is evaluated. The
-// width is the integer type a decimal operand takes there: 64 at an `i64`, else 32.
-let cexRadixVal = 0
-export function cexAtRadixValue(bits: i32) { return cexRadixVal = bits }
-
-// Whether a radix literal is read as its value (`cexAtRadixValue`).
-export function cexIsAtRadixValue(): boolean { return cexRadixVal != 0 }
-
-// The integer width a decimal operand takes in the value context being read (`cexAtRadixValue`).
-export function cexRadixValueBits(): i32 { return cexRadixVal }
-
-// `v` read under `cexAtRadixValue`: a pattern of 64 bits or fewer is its spelled value.
-export function cexRadixLeaf(v: Cex): Cex {
-  if cexRadixVal == 0 || !v.cxPat || bigBitLen(v.cxNum) > 64 { return v }
-  return cexInt(v.cxNeg, v.cxNum, false)
-}
-
-// The width every integer step of an evaluation wraps at, or 0 where it is exact, and whether a
-// join of one value is read: only to judge the tree, since its condition still runs.
-let cexWidth = 0
-let cexJoins = false
-export function cexAtWidth(bits: i32, joins: boolean) {
-  cexJoins = joins
-  return cexWidth = bits
-}
-export function cexReadsJoins(): boolean { return cexJoins }
-export function cexWidthNow(): i32 { return cexWidth }
-
-// The integer `v` spelled as a radix literal, or its negation, of the same value.
-export function cexAsPattern(v: Cex): Cex {
-  return cexInt(v.cxNeg, v.cxNum, true)
-}
-
-// The step's result `v` as the evaluation keeps it: wrapped at `cexAtWidth`'s width.
-export function cexStep(v: Cex): Cex {
-  return if cexWidth == 0 || !cexOk(v) || v.cxFloat { v } else { cexWrapSigned(v, cexWidth) }
-}
-
 // A float value: the double nearest `num / den`, ties to even, as IEEE-754 rounds every float
 // operation (spec E9.1: floats fold in IEEE). A result past the
 // largest double is no constant here; it is infinity at run time.
@@ -551,7 +430,7 @@ function cxTwos(v: Cex, n: i32): i32[] {
 // Integer `v` wrapped to a signed `bits`-bit integer, its low bits kept (E8.4); `bits` is a
 // multiple of 16.
 export function cexWrapSigned(v: Cex, bits: i32): Cex {
-  return cxFromTwos(cxTwos(v, bits / 16), false)
+  return cxFromTwos(cxTwos(v, bits ~/ 16), false)
 }
 
 // The integer whose two's-complement form is `limbs`, its top bit the sign.
@@ -650,7 +529,7 @@ export function cexShrUCarrier(a: Cex, b: Cex, bits: i32): Cex {
     return cexError("shift count -" + cxmToDec(b.cxNum) + " is negative")
   }
   const k = b.cxNum[0] & (bits - 1)
-  return cexInt(false, cxmShr(cxmTrim(cxTwos(a, bits / 16)), k), false)
+  return cexInt(false, cxmShr(cxmTrim(cxTwos(a, bits ~/ 16)), k), false)
 }
 
 // Whether `v` is a pattern wider than 32 bits, which an `i32` use does not hold at all: an
@@ -706,9 +585,6 @@ export function cexIntExactAt(v: Cex, sigBits: i32, maxWidth: i32): boolean {
 }
 // Whether the fraction `v` is a whole number.
 export function cexIsWhole(v: Cex): boolean { return cxmIsOne(v.cxDen) }
-
-// The decimal spelling of the whole number `v`'s magnitude.
-export function cexDecText(v: Cex): string { return cxmToDec(v.cxNum) }
 
 // The literal lexeme, without its sign, that denotes `v`'s magnitude: a pattern in hex, another
 // integer in decimal, and a float in decimal, exact when it terminates within `CEX_DEC_MAX`

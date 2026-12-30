@@ -356,7 +356,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
     g +
     "type V = { v: f32 }\nlet fv = 1.5\nconst r: V = { v: fv }\nprint(r.v)\n",
     g + "const e = 4\nconst xs: f32[] = [e]\nprint(xs[0])\n",
-    g + "const d = 7\nprint(mul(d, 1.0))\nprint(d / 2)\n",
+    g + "const d = 7\nprint(mul(d, 1.0))\nprint(d ~/ 2)\n",
     g + "const b = 3\nprint(mul(b, 1.0))\nprint(gi(b))\n",
     g + "const i = 1\nconst ys = [7, 8]\nprint(ys[i])\nprint(mul(i, 1.0))\n",
     g +

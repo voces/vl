@@ -122,7 +122,7 @@ extern function exit(code: i32): never
 
 export function half(x: i32 | null): i32 {
   if x == null { exit(2) }
-  return x / 2
+  return x ~/ 2
 }
 ```
 
