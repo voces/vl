@@ -28,7 +28,6 @@ import {
   Rhs,
   SAssign,
   SDrop,
-  SEffect,
   SGlobalSet,
   SIf,
   SLet,
@@ -39,6 +38,7 @@ import {
   irOpndRep,
   irOutVarOf,
   irPushBodies,
+  irRhsOf,
   irVarNew,
   oiOf,
   ovOf,
@@ -127,13 +127,8 @@ function slotsOf(r: i32): i32[] {
 
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
-// The right-hand side of `n`, a `let`'s or an effect's.
-function rhsOf(n: IrNode): Rhs | null {
-  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-}
-
 function callOf(n: IrNode): RCall | null {
-  const r = rhsOf(n)
+  const r = irRhsOf(n)
   return if r is RCall && r.caCallee >= 0 { r } else { null }
 }
 
@@ -193,7 +188,7 @@ function source(b: Body, n: IrNode, v: i32): i32 {
     if !(o is OVar) || irOpndRep(f, o) != rep { return FROM_NONE }
     return if splits(b, o) { FROM_FIELDS } else { FROM_WHOLE }
   }
-  const r = rhsOf(n)
+  const r = irRhsOf(n)
   const fields = if r is RMakeRec { r.mrFields.length == repNodeKids(rep).length
     && r.mrLayout.length == r.mrFields.length } else if r is RCall { recValueResult(r.caCallee) == rep } else { r is RGlobalGet && cellRep.has(r.ggSym) }
   return if fields { FROM_FIELDS } else { FROM_WHOLE }
@@ -202,7 +197,7 @@ function source(b: Body, n: IrNode, v: i32): i32 {
 // The operand node `n` moves to its variable unchanged, if it does.
 function movedFrom(n: IrNode): Opnd | null {
   if n is SAssign { return n.asSrc }
-  const r = rhsOf(n)
+  const r = irRhsOf(n)
   return if r is RCopy { r.cpV } else { null }
 }
 
@@ -227,7 +222,7 @@ function canSplit(b: Body, v: i32): boolean {
     const from = source(b, f.irNodes[d], v)
     if from == FROM_NONE || w && from != FROM_FIELDS { return false }
     if from == FROM_FIELDS { fields = true }
-    const r = rhsOf(f.irNodes[d])
+    const r = irRhsOf(f.irNodes[d])
     if from != FROM_FIELDS || !(r is RMakeRec || r is RCall) { made = false }
   }
   if !fields { return false }
@@ -264,7 +259,7 @@ function fieldUse(
     const to = if n is SAssign { n.asDst } else if n is SLet { n.lDst } else { -1 }
     return !w && (b.bdSplit[to] ?? false)
   }
-  const r = rhsOf(n)
+  const r = irRhsOf(n)
   if r is RGetField && n is SLet {
     return r.gfIx >= 0
       && r.gfIx < kids.length
@@ -317,7 +312,7 @@ function noteFn(pos: i32, f: IrFn) {
 function noteUses(b: Body, bad: Map<i32, boolean>) {
   const f = b.bdFn
   for n in liveNodes(b) {
-    const r = rhsOf(n)
+    const r = irRhsOf(n)
     if n is SGlobalSet {
       noteCell(n.gsSym, irOpndRep(f, n.gsSrc), n.gsSrc is OVar, bad)
     } else if r is RGlobalGet {
@@ -389,7 +384,7 @@ function ruleOut(b: Body): boolean {
       && !(n.rtHas && handsBack(b, n.rtV) && irOpndRep(b.bdFn, n.rtV) == rr) {
       resultRep.delete(b.bdPos)
     }
-    const r = rhsOf(n)
+    const r = irRhsOf(n)
     if r is RGlobalGet && n is SLet && !(b.bdSplit[n.lDst] ?? false) {
       cellRep.delete(r.ggSym)
     }
@@ -543,7 +538,7 @@ function readsAll(f: IrFn, v: i32, rep: i32): boolean {
     for at in bodies[i] {
       const n = f.irNodes[at]
       if !(n is SIf) { irPushBodies(f, at, bodies, []) }
-      const r = rhsOf(n)
+      const r = irRhsOf(n)
       if r is RGetField && isVar(r.gfV, v) { seen[r.gfIx] = true }
     }
     i = i + 1
@@ -884,7 +879,7 @@ function rewriteNode(b: Body, e: Edit, id: i32, n: IrNode): boolean {
     return true
   }
   if own != null { return splitDef(b, e, n, v, own) }
-  const r = rhsOf(n)
+  const r = irRhsOf(n)
   if r is RGetField && n is SLet && r.gfV is OVar {
     const from = e.edFields[r.gfV.ov]
     if from != null {
@@ -902,7 +897,7 @@ function splitDef(b: Body, e: Edit, n: IrNode, v: i32, own: i32[]): boolean {
     copyFields(e, o.ov, own)
     return false
   }
-  const r = rhsOf(n)
+  const r = irRhsOf(n)
   const fields = source(b, n, v) == FROM_FIELDS
   if fields && r is RMakeRec {
     // Last first, as the stack holds them.

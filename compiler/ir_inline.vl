@@ -12,7 +12,15 @@ import { repIsScalar, repSubWord } from "./rep_table"
 import { emitFail } from "./emit_bytes"
 import { RunCopy, copyRun } from "./ir_copy"
 import { immFold } from "./ir_fold"
-import { DWiden, RDeliver, ovOf } from "./ir"
+import {
+  DWiden,
+  RDeliver,
+  SFlat,
+  SIntSwitch,
+  SNested,
+  irRhsOf,
+  ovOf,
+} from "./ir"
 
 import {
   IrFn,
@@ -206,7 +214,7 @@ function leafRoot(f: IrFn): i32 {
     if !end.rtHas || !(end.rtV is OVar) || !leafTemp(f, end.rtV.ov) {
       return -1
     }
-  } else if !(stmtRhs(end) is RMemAccess) || end is SLet {
+  } else if !(irRhsOf(end) is RMemAccess) || end is SLet {
     return -1
   }
   leafReads(f, last, reads)
@@ -275,29 +283,7 @@ function leafRhs(f: IrFn, id: i32): Rhs {
     if d >= 0 { return leafRhs(f, d) }
   }
   const none: Rhs = { poOp: "add", poArgs: [] }
-  return stmtRhs(n) ?? none
-}
-
-// The right side statement `n` writes: a let's or an effect's; null for every other statement.
-function stmtRhs(n: IrNode): Rhs | null {
-  return match n {
-    SLet => n.lRhs
-    SEffect => n.efRhs
-    SAssign |
-      SBlock |
-      SBoundsCheck |
-      SBr |
-      SDrop |
-      SGlobalSet |
-      SIf |
-      SIntSwitch |
-      SListSet |
-      SLoop |
-      SRawOp |
-      SReturn |
-      SSetField |
-      STrap => null
-  }
+  return irRhsOf(n) ?? none
 }
 
 // The node holding leaf end `root`'s value: its effect, or its returned temp's let.
@@ -371,7 +357,7 @@ function stmtBodyOwner(n: IrNode): boolean {
 
 // The call a statement makes, when it is a let or effect of a direct call.
 function stmtCall(n: IrNode): RCall | null {
-  const r = stmtRhs(n)
+  const r = irRhsOf(n)
   return if r is RCall { r } else { null }
 }
 
@@ -1056,7 +1042,7 @@ function genFieldsOk(
       if !genFieldsOk(f, g, n.siThen, args, pidx, spill) { return false }
       if !genFieldsOk(f, g, n.siElse, args, pidx, spill) { return false }
     }
-    const r = stmtRhs(n)
+    const r = irRhsOf(n)
     if r is RGetField {
       const v = r.gfV
       if !(v is OVar) || irFieldRow(g, v.ov) < 0 { return false }
@@ -1084,20 +1070,7 @@ function genAssigned(g: IrFn, b: i32[], into: Map<i32, boolean>) {
         genAssigned(g, n.siThen, into)
         genAssigned(g, n.siElse, into)
       }
-      SBlock |
-        SBoundsCheck |
-        SBr |
-        SDrop |
-        SEffect |
-        SGlobalSet |
-        SIntSwitch |
-        SLet |
-        SListSet |
-        SLoop |
-        SRawOp |
-        SReturn |
-        SSetField |
-        STrap => 0
+      SFlat | SNested => 0
     }
   }
   return 0
