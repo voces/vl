@@ -84,7 +84,8 @@ or the same type as one beside it.
   that misses gives the value back only if the text gives it a union (E8.6). A parameter without a type, an `infer` and
   a part of a value of a type parameter without a bound have one mark, of a type that only the call says
   (`says.vl:callMark`). What a test leaves of that is said by the test's own text, for the types of the call may not
-  tell it: `x is f64` says `f64` of a `T | E`, and its other arm `T | E` (`says.vl:testSays`). It stands as long as the
+  tell it: `x is f64` says `f64` of a `T | E`, and its other arm `T | E` (`says.vl:testSays`), and
+  a test of a field leaves the members whose field may give that. It stands as long as the
   fact that the test showed (`Fact.named`). After a write the types say what is left (`says.vl:leftOf`). Where the text doesn't say it, a value of one type gives null, and one of several is refused as
   not built if a type argument may be why (Gaps).
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
@@ -168,7 +169,8 @@ or the same type as one beside it.
 - A plain `as` is refused where a type argument that is a union may have made the value one and the text doesn't say it:
   the arms of an `if` or a `match`, `x ?? y`, an element of a list without a written type, a call of a function without a
   written result that has several statements or is in another module, a call of a lambda without a written result, a field
-  that a pattern takes from what such a call gives, a variable that a function inside changes, and `typeof x`. So is one
+  that a pattern takes from what such a call gives, a variable that a function inside changes, and `typeof x`. So is one in a
+  lambda that an assignment gives to a place whose function types no written type says (`says.vl:isByText`), and one
   after a write of a value of a type which the call also gave the type parameter: `x = 1.5` for a `T | f64` where `T` is
   `f64`.
 

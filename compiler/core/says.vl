@@ -21,6 +21,7 @@ import {
   Index,
   IsExpr,
   LetDecl,
+  MatchExpr,
   Member,
   Node,
   NullLit,
@@ -60,7 +61,7 @@ import { baseIn, hasPart, membersOf, same, unionOf } from "./shapes"
 import { I32, NEVER, NULL, intText, setBody } from "./table"
 import { split } from "./joins"
 import { writtenType } from "./tests"
-import { asideIn, isBelow, partAt, sharedNamed } from "./tops"
+import { answerOf, asideIn, isBelow, partAt, sharedNamed } from "./tops"
 import {
   annTsOf,
   callHasTyArgs,
@@ -227,6 +228,12 @@ function addNames(to: TypeTexts, node: i32, around: i32[], names: Named[]) {
     if n is TypeRef || n is AsExpr || n is IsExpr {
       addTexts(to, annTsOf(node), inside)
     }
+    if n is MatchExpr {
+      // Its patterns are no children of it.
+      for p in n.matchPats {
+        if nodeAt(p) is IsExpr { addTexts(to, annTsOf(p), inside) }
+      }
+    }
     if n is FuncDecl {
       // The bounds are no children of it.
       for _p, k in n.fnTyParams {
@@ -346,7 +353,7 @@ function known(w: Walk, own: Walk, t: i32): i32 {
 function besideNull(w: Walk, t: i32): i32 {
   const all = membersOf(w.ts, t)
   const rest = all.filter((m) => m != NULL)
-  return if rest.length == 0 || rest.length == all.length { t } else { unionOf(w.ts, rest) }
+  return if rest.length == 0 || rest.length == all.length { t } else if isTold(w, t) { told(w, rest) } else { unionOf(w.ts, rest) }
 }
 
 // What the text says of a value that is one of `a` and `b`.
@@ -378,7 +385,7 @@ type Step = { from: i32, field: string, beside: i32[] }
 // The step that expression `node` takes, unless it is the function of a call, or null.
 function stepOf(node: i32): Step | null {
   const n = nodeAt(bare(node))
-  return if n is Member { { from: n.memObj, field: n.memProp, beside: [] } } else if n is OptMember && n.omDot { { from: n.omObj, field: n.omProp, beside: [] } } else if n is Index { { from: n.idxArr, field: "", beside: [n.idxIndex] } } else { null }
+  return if n is Member { { from: n.memObj, field: n.memProp, beside: [] } } else if n is OptMember { { from: n.omObj, field: n.omProp, beside: [] } } else if n is Index { { from: n.idxArr, field: "", beside: [n.idxIndex] } } else { null }
 }
 
 // What the text says of the part that `step` takes of a value of which it says `of`, or -1 where it isn't known to be one that
@@ -786,10 +793,10 @@ export function missGives(
 // `untoldMark` where `tested` and the types don't tell which are left, as with a `T | f64` where `T` is `f64`.
 function leftOf(w: Walk, says: i32, t: i32, tested: boolean): i32 {
   const all = membersOf(w.ts, says)
-  if all.length < 2
-    || !all.some((m) => hasMark(w, m))
-    || all.some((m) => same(w.ts, m, toldMark(w))) {
-    return says
+  if all.length < 2 || isTold(w, says) { return says }
+  // The types tell all that is left of a type that no call decides, and so a step from it needs no more than this.
+  if !all.some((m) => hasMark(w, m)) {
+    return if mayBeNull(w.ts, t) { says } else { besideNull(w, says) }
   }
   const own = membersOf(w.ts, t).filter((m) => m != NULL)
   const goes = (a: i32, b: i32) => deliver(w.ts, a, b, false).how != "refused"
@@ -843,15 +850,17 @@ function factSays(w: Walk, f: Fact, says: i32): i32 {
 }
 
 // What the text says of the value at `node` after a test for type `x`, which it names at one of `tests` or nowhere, that it
-// passed, as `yes` says, or failed. -1 where that doesn't matter.
+// passed, as `yes` says, or failed. With a `field` it says it of the value whose field that is. -1 where that doesn't matter.
 export function testSays(
   w: Walk,
   node: i32,
   tests: i32[],
   x: i32,
   yes: boolean,
+  field: string,
 ): i32 {
   if !isCasting(w) { return -1 }
+  if field != "" { return wholeSays(w, node, field, x, yes) }
   const says = saidOf(w, node)
   const none = unsaid(w)
   const all = tests.map(
@@ -861,31 +870,64 @@ export function testSays(
     return if yes { none } else { says }
   }
   const to = if all.length == 0 { x } else { unionOf(w.ts, all) }
-  // Of a type that no call decides, the value's own is what the tests left.
-  if !hasMark(w, says) && !hasMark(w, to) { return says }
-  if yes { return told(w, to) }
+  const isNamed = hasMark(w, says) || hasMark(w, to)
+  if yes && isNamed { return told(w, membersOf(w.ts, to)) }
   if same(w.ts, says, none) || same(w.ts, says, ownMark(w)) { return says }
   const rest: i32[] = []
   const goes = membersOf(w.ts, to)
   for m in membersOf(w.ts, says) {
-    if same(w.ts, m, toldMark(w)) || goes.some((g) => same(w.ts, g, m)) {
-      continue
-    }
-    let left = m
-    for g in goes {
-      if !hasMark(w, m) && !hasMark(w, g) && left != NEVER {
-        left = split(w.ts, left, g).no
+    if yes {
+      rest.push(split(w.ts, m, to).yes)
+    } else if !goes.some((g) => same(w.ts, g, m)) {
+      let left = m
+      for g in goes {
+        if !hasMark(w, m) && !hasMark(w, g) && left != NEVER {
+          left = split(w.ts, left, g).no
+        }
       }
+      rest.push(left)
     }
-    if left != NEVER { rest.push(left) }
   }
-  return if rest.length == 0 { says } else { told(w, unionOf(w.ts, rest)) }
+  const out = rest.filter((m) => m != NEVER)
+  // Of a type that no call decides, the value's own is what the tests left.
+  return if out.length == 0 { says } else if isNamed { told(w, out) } else { unionOf(w.ts, out) }
 }
 
-// `t`, with `toldMark` where the types of a call could seem to leave less of it.
-function told(w: Walk, t: i32): i32 {
-  const all = membersOf(w.ts, t)
-  return if all.length > 1 && all.some((m) => m != NULL && !hasMark(w, m)) { unionOf(w.ts, [t, toldMark(w)]) } else { t }
+// The same for the value whose field `name` was tested and is at `node`: the members of what the text says of it whose field may
+// have given that. A field whose type a call says may be any.
+function wholeSays(
+  w: Walk,
+  node: i32,
+  name: string,
+  x: i32,
+  yes: boolean,
+): i32 {
+  const says = saidOf(w, objectOf(bare(node)))
+  if !hasMark(w, says) { return says }
+  const all = membersOf(w.ts, says)
+  const rest = all.filter((m) => {
+    const f = fieldSays(w, m, name)
+    if hasMark(w, f) || same(w.ts, f, ownMark(w)) { return true }
+    const s = split(w.ts, f, x)
+    return (if yes { s.yes } else { s.no }) != NEVER
+  })
+  return if rest.length == 0 { says } else if isTold(w, says) { told(w, rest) } else { unionOf(w.ts, rest) }
+}
+
+// Whether a test said that `t` is all of these types.
+function isTold(w: Walk, t: i32): boolean {
+  const mark = toldMark(w)
+  return membersOf(w.ts, t).some((m) => same(w.ts, m, mark))
+}
+
+// The union of `all`, with `toldMark` where the types of a call could seem to leave less of it.
+function told(w: Walk, all: i32[]): i32 {
+  const mark = toldMark(w)
+  const own = all.filter((m) => !same(w.ts, m, mark))
+  const t = unionOf(w.ts, own)
+  const isMarked = own.length > 1
+    && own.some((m) => m != NULL && !hasMark(w, m))
+  return if isMarked { unionOf(w.ts, [t, mark]) } else { t }
 }
 
 // Whether a value of type `t` may be of a type that the call gave: one of the instance's type arguments, or of its
@@ -1281,31 +1323,61 @@ export function notePlaced(w: Walk, at: i32, node: i32) {
   }
 }
 
-// The declaration of the variable that `node` reads, or that has the part which it reads, or null.
-function placeOf(w: Walk, node: i32): Node | null {
-  let at = bare(node)
-  while objectOf(at) >= 0 { at = objectOf(at) }
-  const n = if at < 0 { null } else { nodeAt(at) }
+// Whether the text alone gives the functions in the value of `node` their types: it comes from places with written types, and
+// none is a lambda that each call gives its types.
+function isByText(w: Walk, node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(bare(node))
+  if n is AsExpr || n is NumLit || n is StrLit || n is BoolLit { return true }
+  if n is Unary { return n.unOp == "p!" && isByText(w, n.unArg) }
+  if n is Call {
+    const f = nodeAt(bare(n.callFn))
+    const a = if f is Ident { answerOf(w, w.m, f.identName) } else { null }
+    const d = if f is Ident
+      && bindingOf(w, f.identName) == null
+      && a != null
+      && a.means == "function"
+      && a.node >= 0 { nodeAt(a.node) } else { null }
+    return d is FuncDecl
+      && d.fnRet >= 0
+      && (d.fnTyParams.length == 0 || n.callArgs.every((x) => isByText(w, x)))
+  }
+  const step = stepOf(node)
+  if step != null { return isByText(w, step.from) }
   const b = if n is Ident { bindingOf(w, n.identName) ?? sharedNamed(w, n.identName) } else { null }
-  return if b == null || b.node < 0 { null } else { nodeAt(b.node) }
+  const d = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
+  if d is ForIn { return isByText(w, d.fiIter) }
+  return d is Param && d.parType >= 0
+    || d is LetDecl && (d.letType >= 0 || isByText(w, d.letInit))
+}
+
+// Whether a type in the function that `w` walks, or in one around it, is what a call says.
+function isCalled(w: Walk): boolean {
+  const all = textsOf(w)
+  return typeNames(w).list.length > 0
+    || all.bare.has(w.i.decl)
+    || all.inBare.has(w.i.decl)
 }
 
 // The same for lambda `node` that an assignment puts into the place `to`. A variable without a type that begins with a lambda
-// holds functions that each call gives its types.
+// holds functions that each call gives their types.
 export function noteAssigned(w: Walk, to: i32, node: i32) {
   const d = nodeAt(bare(node))
   if !(d is FuncDecl) || !isSaying(w) { return }
-  const n = kindOf(w.ts, besideNull(w, saidOf(w, to)))
-  const of = placeOf(w, to)
-  const isWritten = of is LetDecl && of.letType >= 0
-    || of is Param && of.parType >= 0
-  const isFree = of is LetDecl
-    && !isWritten
-    && nodeAt(bare(to)) is Ident
-    && isLambda(of.letInit)
-  const own = isWritten && same(w.ts, saidOf(w, to), ownMark(w))
-  const all = if own { ownMark(w) } else if isFree { callMark(w) } else { unsaid(w) }
-  w.takes[bare(node)] = if n.form == "func" { n.kids.slice(0, n.kids.length - 1) } else { d.fnParams.map((_p) => all) }
+  const says = saidOf(w, to)
+  const n = kindOf(w.ts, besideNull(w, says))
+  if n.form == "func" {
+    w.takes[bare(node)] = n.kids.slice(0, n.kids.length - 1)
+    return
+  }
+  const at = nodeAt(bare(to))
+  const b = if at is Ident { bindingOf(w, at.identName) ?? sharedNamed(w, at.identName) } else { null }
+  const v = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
+  const first = if v is LetDecl && v.letType < 0 && v.letInit >= 0 { nodeAt(bare(v.letInit)) } else { null }
+  const isOwn = isByText(w, to)
+    && (same(w.ts, says, ownMark(w)) || !isCalled(w))
+  const all = if isOwn { ownMark(w) } else if first is FuncDecl { callMark(w) } else { unsaid(w) }
+  w.takes[bare(node)] = d.fnParams.map((_p) => all)
 }
 
 // What the text says of the variable that `node` declares without a type, which begins with the value of `init`.
