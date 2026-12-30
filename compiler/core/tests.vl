@@ -42,7 +42,7 @@ import {
   readsOther,
   tests,
 } from "./fits"
-import { elementOf, split } from "./joins"
+import { elementOf, fieldOf, keyOf, split } from "./joins"
 import { Module } from "./record"
 import {
   armNumber,
@@ -102,6 +102,7 @@ import {
   constant,
   fault,
   isFunction,
+  isGone,
   isNum,
   lasting,
   mayBeNull,
@@ -312,16 +313,38 @@ export function mayBe(w: Walk, node: i32, t: i32, x: i32, s: Split): boolean {
 // The type that the place of `node`, a value of type `own`, has whatever is known of it, or `UNSAID`.
 export function placeAt(w: Walk, node: i32, own: i32): i32 {
   const said = declaredAt(w, node)
-  return if said == -1 { w.raw[bare(node)] ?? own } else { said }
+  return if said == -1 { wholeAt(w, node, own) } else { said }
 }
 
 // The same, but for a variable that no type is written for the one that its values give it.
 export function givenAt(w: Walk, node: i32, own: i32): i32 {
   const t = placeAt(w, node, own)
-  if t != UNSAID { return t }
+  return if t == UNSAID { wholeAt(w, node, own) } else { t }
+}
+
+// The type of the variable, or the part of one, that `node` reads by the variable's type alone, whatever tests showed of
+// either. Of anything else it is `own`, the type of its value.
+export function wholeAt(w: Walk, node: i32, own: i32): i32 {
+  const t = wholeIn(w, node)
+  return if t < 0 { w.raw[bare(node)] ?? own } else { t }
+}
+
+function wholeIn(w: Walk, node: i32): i32 {
   const n = nodeAt(bare(node))
-  const b = if n is Ident { variableAt(w, n.identName) } else { null }
-  return if b == null { w.raw[bare(node)] ?? own } else { wholeOf(b) }
+  if n is Ident {
+    const b = variableAt(w, n.identName)
+    return if b == null { -1 } else { wholeOf(b) }
+  }
+  const of = if n is Member { n.memObj } else if n is Index { n.idxArr } else { -1 }
+  const t = if of < 0 { -1 } else { wholeIn(w, of) }
+  if t < 0 || isGone(t) { return -1 }
+  const out: i32[] = []
+  for m in membersOf(w.ts, t) {
+    const part = if n is Member { fieldOf(w.ts, m, n.memProp) } else { elementOf(w.ts, m) }
+    if part >= 0 { out.push(part) }
+    if part >= 0 && n is Index && keyOf(w.ts, m) >= 0 { out.push(NULL) }
+  }
+  return if out.length == 0 { -1 } else { unionOf(w.ts, out) }
 }
 
 // The type that its values give variable `b`, also in a function that got it where a test had shown more.

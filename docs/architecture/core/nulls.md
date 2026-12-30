@@ -23,7 +23,7 @@ whether there is a value and the value. One that goes to a call, a field, a list
 variables or a result keeps its object, and so does every variable that takes its value.
 
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
-field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
+field also shows which types of a union the record that has it can be (`showSplit`), an element or an entry too (`typeOf`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
 (`knowBoth`), or as what the one arm that comes out knows; an `if` that gives a value joins its
 arms the same way (`exprs.vl:ifValue`). It names the variable
@@ -244,6 +244,9 @@ what the function knows, but for the facts that a call can end, each of which is
   `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.
   Slot -1 is no name's own, and `writesOf` searches for it. `Known.whole` begins at a fact's own count, is moved
   on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.
+- Says what a write into a container may end, as one row of the log: a `pop`, a `clear` or a map's `delete` puts any
+  value of the container's own element type, and null for a map (`tookOut`), so it ends what is known of the places
+  that such a container may be around (`landing`), and a set's writes end nothing (`addedOne`).
 - Leaves the code of `==` and `!=`, which runs nothing of the program, out of the count of "[at]": `storedSoFar`,
   `storedNone`.
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a write put
@@ -293,7 +296,7 @@ print, or their refusal.
 - A store at an index in the text of a loop and one in a function that is called end what a test showed of the
   elements, also where the value fits.
 - A refusal past a store that fits, at an index in a loop, of a record, or into a map beside a tested list, is said as the program's.
-- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a set's method, or an unrelated delete or copy in a loop or a called function.
+- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a `pop` from a list of lists beside a tested list, an unrelated `pop` or `delete` where the two types share a kind of element, or an unrelated copy in a loop or a called function. What takes its type from a tested read (`let z = xs[0]`, `[xs[0]]`, a type parameter) takes what the test left, for a part as for a variable; `let z: S = xs[0]` takes all of `S`.
 - A store or a copy of records or lists ends what a test showed of the elements, also where they pass: the row names the member of the declared type that holds them.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
@@ -305,7 +308,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. A store at a
   written key ends or widens what is known at that key in every list and map that can hold the value, at any depth
   (`xs[0][1]` ends at `ys[0] = zs`). A store that takes more than one
-  statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
+  statement ends what is known of every element, and so does a call of a function that takes one out of any list. A map's `set` starts no fact of what it stored.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and
   ends at every write to a field of a name on its way.
 - No test after a loop's end or a `break` shows anything. A store has to call `values.vl:replaced` for `CUT` itself, and every call ends what is known of a length.
