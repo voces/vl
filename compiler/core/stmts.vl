@@ -178,7 +178,6 @@ import {
   writtenBound,
 } from "./generics"
 import { AskedName, AskedPart, Fault, faultAt } from "./asked"
-import { asStatement, inTurns, tested } from "./nonempty"
 import { levelsOf, neverCloses, roundsIn, tied } from "./self_held"
 import { eachArm, isIdleTest, testArms } from "./idle"
 import { branchFor, typeTestAt, within } from "./kinds"
@@ -196,6 +195,7 @@ import {
   hearDead,
   know,
   knowAll,
+  knowFilled,
   knownOf,
   looksAt,
   notesAlone,
@@ -279,6 +279,7 @@ import {
   heard,
   heldAs,
   heldBy,
+  isApart,
   isFunction,
   isGone,
   isNum,
@@ -1056,6 +1057,21 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   if ty != VOID { i.result = ty }
 }
 
+// Runs `walk`, the walk of statement `node`. After a `push` of a value, the list holds something, unless an
+// argument put another list in the place that is named.
+function asStatement(w: Walk, node: i32, walk: () => Value): Value {
+  const n = nodeAt(node)
+  const f = if n is Call && n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { null }
+  const at = if f is Member { nodeAt(f.memObj) } else { null }
+  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
+  const writes = if b == null { 0 } else { b.writes }
+  const cuts = w.b.cuts
+  const v = walk()
+  const same_ = if b == null || isApart(b) { w.b.cuts == cuts } else { b.writes == writes }
+  if f is Member && w.pushed == node && same_ { knowFilled(w, f.memObj) }
+  return v
+}
+
 function either(a: Unset, b: Unset): Unset {
   return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
 }
@@ -1092,10 +1108,7 @@ function ifStatement(w: Walk, n: IfStmt, node: i32) {
     c,
     yes,
     no,
-    () => {
-      tested(w, n.ifCond)
-      scoped(w, () => { inBlock(w, n.ifThen) })
-    },
+    () => { scoped(w, () => { inBlock(w, n.ifThen) }) },
     () => {
       if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
     },
@@ -1114,7 +1127,6 @@ function statementArms(
 ) {
   const live = w.live
   const unset = w.unset
-  const full = w.full.length
   const mark = w.known.facts.length
   const fork = forked(w)
   know(w, yes)
@@ -1126,7 +1138,6 @@ function statementArms(
     armWhere(w, c, true, then)
   }
   const a = closeBody(w.b, outer)
-  while w.full.length > full { w.full.pop() }
   const thenKnown = knownSince(w, fork)
   forget(w, mark)
   const thenLive = w.live
@@ -1522,12 +1533,8 @@ function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
 
 // Runs `turn`, the walk of the innermost loop's body.
 function eachTurn(w: Walk, turn: () => void) {
-  inTurns(w, () => {
-    turn()
-    if w.loops[w.loops.length - 1].next >= 0 {
-      turnsAgain(w, w.loops.length - 1)
-    }
-  })
+  turn()
+  if w.loops[w.loops.length - 1].next >= 0 { turnsAgain(w, w.loops.length - 1) }
 }
 
 function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
@@ -1614,12 +1621,10 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   }
   const unset = w.unset
   w.loops.push(l)
-  const full = w.full.length
   let body: i32[] = []
   const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
   know(w, shown)
   eachTurn(w, () => {
-    tested(w, n.whileCond)
     if rulesOut(shown) {
       hearDead(w, n.whileBody, shown)
       ruledOut(w, shown, () => { bodyOf(w, n.whileBody) })
@@ -1627,7 +1632,6 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
       body = bodyOf(w, n.whileBody)
     }
   })
-  while w.full.length > full { w.full.pop() }
   w.loops.pop()
   for s in body { w.b.at.push(s) }
   if once {
