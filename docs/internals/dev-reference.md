@@ -74,5 +74,6 @@ version to version. Each version that needs a migration ships its own beside it,
 VL script that runs on `vl codemod`, the planned command for syntax-aware edits
 ([`ROADMAP.md`](../../ROADMAP.md)); then it needs no binary of its own.
 
-Nothing of this is built before VL has numbered versions. Open: a migration has to read the old syntax, so it may have
+Nothing of this is built before VL has numbered versions. A change of the language that needs a migration before that
+ships a script here, such as `scripts/migrate-division.vl`, which asks the compiler where to edit. Open: a migration has to read the old syntax, so it may have
 to run on the old version's compiler.
