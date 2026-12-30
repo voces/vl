@@ -442,3 +442,83 @@ it("variables of the module", () => {
     ["42", "true", ""],
   )
 })
+
+it(
+  "a reason that finds the print buffer nearly full stays out of the output",
+  () => {
+    // Each line has 10 bytes, so 65,530 of the 65,536 wait.
+    start(VOID)
+    const i = local(REP_I32)
+    count(i, 6553, () => {
+      stmt(
+        { efRhs: { pnV: { osRep: REP_STR, osText: "aaaaaaaaa" }, pnFlush: 3 } },
+      )
+    })
+    const zero = prim(REP_I32, "sub", ovOf(i), oiOf(REP_I32, 6553))
+    print_(REP_I32, prim(REP_I32, "div", oiOf(REP_I32, 7), zero))
+    const r = run("full", [done()], [])
+    expect(r.stdout.length).toEqual(65530)
+    expect(decodeUtf8Lossy(r.stderr).includes("trap: integer divide by zero")).toEqual(
+      true,
+    )
+  },
+)
+
+it("a loop whose first test starts its next turn", () => {
+  start(VOID)
+  const i = local(REP_I32)
+  set(i, oiOf(REP_I32, 0))
+  const turn = body(() => {
+    const go = prim(REP_BOOL, "ge", ovOf(i), oiOf(REP_I32, 0))
+    stmt(sIf(go, [], body(() => br(1)), -1, true))
+    set(i, prim(REP_I32, "add", ovOf(i), oiOf(REP_I32, 1)))
+    print_(REP_I32, ovOf(i))
+    const ends = prim(REP_BOOL, "gt", ovOf(i), oiOf(REP_I32, 2))
+    stmt(sIf(ends, body(() => br(0)), [], -1, false))
+    br(1)
+  })
+  const turns = body(() => stmt({ lpLabel: 1, lpBody: turn }))
+  stmt({ bkLabel: 0, bkBody: turns, bkOut: -1 })
+  expect(lines(run("turns", [done()], []))).toEqual(["1", "2", "3", ""])
+})
+
+it("comparisons of floats, with one that is no number", () => {
+  const tests: PrimOp[] = ["eq", "ne", "lt", "le", "gt", "ge"]
+  const xs: i64[] = [0, 1, 2]
+  start(VOID)
+  const zero = local(REP_F64)
+  set(
+    zero,
+    let_(REP_F64, { dvV: oiOf(REP_I64, 0), dvOp: { dwSrc: 3, dwDst: 4 } }),
+  )
+  // 0 / 0, 1 and 2.
+  const fs = xs.map((x) => {
+    const v = let_(
+      REP_F64,
+      { dvV: oiOf(REP_I64, x), dvOp: { dwSrc: 3, dwDst: 4 } },
+    )
+    return if x == 0 { prim(REP_F64, "div", v, ovOf(zero)) } else { v }
+  })
+  const want: string[] = []
+  for op in tests {
+    for x, i in fs {
+      for y, j in fs {
+        const isNan = i == 0 || j == 0
+        const says = if isNan { "\{op == "ne"}" } else { inI64(op, xs[i], xs[j]) }
+        const v = prim(REP_BOOL, op, x, y)
+        print_(REP_BOOL, v)
+        stmt(
+          sIf(
+            prim(REP_BOOL, op, x, y),
+            body(() => print_(REP_I32, oiOf(REP_I32, 1))),
+            body(() => print_(REP_I32, oiOf(REP_I32, 0))),
+            -1,
+            true,
+          ),
+        )
+        want.push(says, if says == "true" { "1" } else { "0" })
+      }
+    }
+  }
+  expect(lines(run("nan", [done()], []))).toEqual([...want, ""])
+})

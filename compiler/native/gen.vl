@@ -32,9 +32,9 @@ import {
 
 // The register that a value of a rep needs: a general one for four or eight bytes, or an SSE one for four or eight. A
 // value on the heap is `none`: no code here can hold one.
-export type Kind = "none" | "i32" | "i64" | "f32" | "f64"
+export type RegKind = "none" | "i32" | "i64" | "f32" | "f64"
 
-export function isFloat(k: Kind): boolean { return k == "f32" || k == "f64" }
+export function isFloat(k: RegKind): boolean { return k == "f32" || k == "f64" }
 
 export const XMM1 = XMM0 + 1
 export const XMM15 = XMM0 + 15
@@ -91,7 +91,7 @@ export type Runtime = {
 // The function being written. `frame` is the size of its slots and saved registers, and `below` what lies under them now.
 export type Fn = {
   f: IrFn,
-  kinds: Kind[],
+  varKinds: RegKind[],
   homes: i32[],
   // How often each variable is read, and the variable that a temp goes straight into.
   uses: i32[],
@@ -107,11 +107,11 @@ export type Fn = {
 // An open block or loop: the label that a branch to it goes to, the variable that the branch gives a value, or -1, and
 // the test that a loop starts with, if any: a branch back asks it at once, and goes to `inside` or to `leave`.
 export type Frame = { of: i32, to: i32, out: i32, turn: Turn | null }
-export type Turn = { test: Rhs, inside: i32, leave: i32 }
+export type Turn = { asks: Rhs, inside: i32, leave: i32 }
 
 export function refuse(g: Gen, what: string) { g.refused.add(what) }
 
-export function kindOf(f: IrFn, rep: i32): Kind {
+export function kindOf(f: IrFn, rep: i32): RegKind {
   const n = repNodeAt(f.reps, rep)
   if !(n is RPrim) { return "none" }
   return match n.rpK {
@@ -119,12 +119,12 @@ export function kindOf(f: IrFn, rep: i32): Kind {
     "i64" => "i64"
     "f32" => "f32"
     "f64" => "f64"
-    _ => "none"
+    "str" | "v128" => "none"
   }
 }
 
 // The kind of operand `o`, which `what` needs in a register.
-export function kindIn(g: Gen, fn: Fn, o: Opnd, what: string): Kind {
+export function kindIn(g: Gen, fn: Fn, o: Opnd, what: string): RegKind {
   const k = kindOf(fn.f, irOpndRep(fn.f, o))
   if k == "none" { refuse(g, what + " of a heap value") }
   return k
@@ -220,7 +220,7 @@ export function mov(a: Asm, to: Place, from: Place) {
 }
 
 // Puts the bits `v` of a value of kind `kind` at `to`.
-export function movBits(a: Asm, to: Place, kind: Kind, v: i64) {
+export function movBits(a: Asm, to: Place, kind: RegKind, v: i64) {
   const bits = if kind == "i32" || kind == "f32" { v & 0xffffffff } else { v }
   if !(to is i32) {
     if bits >= -2147483648 && bits <= 2147483647 {
@@ -236,22 +236,27 @@ export function movBits(a: Asm, to: Place, kind: Kind, v: i64) {
 }
 
 // A value on its way to `to`: the bits of a constant, or what `from` holds.
-export type Move = { to: Place, from: Place | null, bits: i64, kind: Kind }
+export type Move = {
+  mvTo: Place,
+  mvFrom: Place | null,
+  mvBits: i64,
+  mvKind: RegKind,
+}
 
 export function moveOf(g: Gen, fn: Fn, to: Place, o: Opnd): Move {
   const kind = kindIn(g, fn, o, "a copy")
   return match o {
-    OVar => ({ to, from: placeOf(g, fn, o.ov), bits: 0, kind })
-    OImm => ({ to, from: null, bits: o.oiBits, kind })
-    OStr => ({ to, from: null, bits: 0, kind })
+    OVar => ({ mvTo: to, mvFrom: placeOf(g, fn, o.ov), mvBits: 0, mvKind: kind })
+    OImm => ({ mvTo: to, mvFrom: null, mvBits: o.oiBits, mvKind: kind })
+    OStr => ({ mvTo: to, mvFrom: null, mvBits: 0, mvKind: kind })
   }
 }
 
 export function run(a: Asm, m: Move) {
-  if m.from == null {
-    movBits(a, m.to, m.kind, m.bits)
+  if m.mvFrom == null {
+    movBits(a, m.mvTo, m.mvKind, m.mvBits)
   } else {
-    mov(a, m.to, m.from)
+    mov(a, m.mvTo, m.mvFrom)
   }
 }
 
@@ -261,11 +266,11 @@ export function load(g: Gen, fn: Fn, to: Place, o: Opnd) {
 
 // Makes all of `ms`, whose targets differ, as if at once.
 export function moveAll(a: Asm, ms: Move[]) {
-  let left = ms.filter((m) => m.from == null || !isSame(m.to, m.from))
+  let left = ms.filter((m) => m.mvFrom == null || !isSame(m.mvTo, m.mvFrom))
   while left.length > 0 {
     // One whose target no other still reads.
     const at = left.findIndex(
-      (m) => !left.some((x) => x !== m && x.from != null && isSame(x.from, m.to)),
+      (m) => !left.some((x) => x !== m && x.mvFrom != null && isSame(x.mvFrom, m.mvTo)),
     )
     if at >= 0 {
       run(a, left[at])
@@ -275,11 +280,11 @@ export function moveAll(a: Asm, ms: Move[]) {
     }
     // Only rings are left: one value waits in a scratch register.
     const first = left[0]
-    const cut = first.from ?? RAX
-    const wait = if isFloat(first.kind) { XMM15 } else { R11 }
+    const cut = first.mvFrom ?? RAX
+    const wait = if isFloat(first.mvKind) { XMM15 } else { R11 }
     mov(a, wait, cut)
     left = left.map(
-      (x) => if x.from != null && isSame(x.from, cut) { { to: x.to, from: wait, bits: x.bits, kind: x.kind } } else { x },
+      (x) => if x.mvFrom != null && isSame(x.mvFrom, cut) { { mvTo: x.mvTo, mvFrom: wait, mvBits: x.mvBits, mvKind: x.mvKind } } else { x },
     )
   }
 }

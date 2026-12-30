@@ -108,7 +108,7 @@ export function writeRuntime(g: Gen) {
   const send = newLabel(a)
   writeSend(a, send)
   writeOutput(g, send)
-  writeText(g)
+  writeText(g, send)
   writeDigits(g)
   writePrints(g)
 }
@@ -163,10 +163,13 @@ function writeOutput(g: Gen, send: i32) {
   ret(a, 0)
 }
 
-function writeText(g: Gen) {
+// Where a text finds the buffer full, only what `line` ended goes to stdout, since the rest may be a trap's reason; the
+// rest moves to the front. A text longer than the buffer goes out as it is.
+function writeText(g: Gen, send: i32) {
   const a = g.a
   const room = newLabel(a)
   const done = newLabel(a)
+  const some = newLabel(a)
   bind(a, g.runtime.text)
   ins(a, TEST, true, RDX, RDX)
   jcc(a, CC_E, done)
@@ -175,7 +178,23 @@ function writeText(g: Gen) {
   jcc(a, CC_L, room)
   push(a, RSI)
   push(a, RDX)
-  call(a, g.runtime.flush)
+  mov(a, RDX, OUT_DONE)
+  ins(a, TEST, true, RDX, RDX)
+  jcc(a, CC_NE, some)
+  mov(a, RDX, OUT_LEN)
+  mov(a, OUT_DONE, RDX)
+  bind(a, some)
+  movImm(a, RDI, 1)
+  movImm(a, RSI, OUT_AT as i64)
+  call(a, send)
+  mov(a, RAX, OUT_DONE)
+  mov(a, RCX, OUT_LEN)
+  ins(a, SUB, true, RCX, RAX)
+  ins(a, LEA, true, RSI, memAt(RAX, OUT_AT))
+  movImm(a, RDI, OUT_AT as i64)
+  mov(a, OUT_LEN, RCX)
+  storeImm(a, true, OUT_DONE, 0)
+  repMovsb(a)
   pop(a, RDX)
   pop(a, RSI)
   jmp(a, g.runtime.text)
@@ -200,7 +219,7 @@ function writeDigits(g: Gen) {
   const plus = newLabel(a)
   const next = newLabel(a)
   const all = newLabel(a)
-  // Its digits go into 24 bytes of the stack from the end, which is room for the 19 of an i64 and its sign.
+  // Its digits go on the stack from the end of `size` bytes, which have room for the longest i64 and its sign.
   const size = 24
   bind(a, g.runtime.digits)
   insImm(a, SUB, true, RSP, size)

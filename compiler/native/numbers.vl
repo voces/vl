@@ -14,7 +14,7 @@ import { HELP_F64_REM } from "../gen_state"
 import {
   Fn,
   Gen,
-  Kind,
+  RegKind,
   XMM1,
   fnLabel,
   inPlace,
@@ -135,7 +135,7 @@ const MOST_BY = 1073741824
 const LEAST_I64: i64 = (1 as i64) << 63
 
 // The f64 or the f32 form of an instruction.
-function form(k: Kind, double: i32, single: i32): i32 {
+function form(k: RegKind, double: i32, single: i32): i32 {
   return if k == "f64" { double } else { single }
 }
 
@@ -158,7 +158,7 @@ function conditionOf(op: PrimOp): i32 | null {
     "gtu" => CC_A
     "ge" => CC_GE
     "geu" => CC_AE
-    _ => null
+    "add" | "sub" | "mul" | "div" | "divu" | "rem" | "remu" | "and" | "or" | "xor" | "shl" | "shr" | "shru" | "neg" | "not" => null
   }
 }
 
@@ -197,11 +197,13 @@ export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
   const x = r.poArgs[0]
   const y = r.poArgs[1]
   const kind = kindIn(g, fn, x, "a compare")
-  return if isFloat(kind) { floatTest(g, fn, r.poOp, x, y, kind) } else { intTest(g, fn, cc, x, y, kind == "i64") }
+  return if isFloat(kind) { floatTest(g, fn, cc, x, y, kind) } else { intTest(g, fn, cc, x, y, kind == "i64") }
 }
 
 export function testNonZero(g: Gen, fn: Fn, o: Opnd): Test {
-  if kindIn(g, fn, o, "a test") == "i32" {
+  if kindIn(g, fn, o, "a test") != "i32" {
+    refuse(g, "a test of no boolean")
+  } else {
     const at = inPlace(g, fn, o, RAX)
     if at is i32 {
       ins(g.a, TEST, false, at, at)
@@ -243,20 +245,20 @@ function intTest(
 function floatTest(
   g: Gen,
   fn: Fn,
-  op: PrimOp,
+  cc: i32,
   x: Opnd,
   y: Opnd,
-  kind: Kind,
+  kind: RegKind,
 ): Test {
   // With a NaN the flags say below and equal, so less is asked the other way around, as above.
-  const isLess = op == "lt" || op == "le"
+  const isLess = cc == CC_L || cc == CC_LE
   const l = inReg(g, fn, if isLess { y } else { x }, XMM0)
   const r = inReg(g, fn, if isLess { x } else { y }, XMM1)
   ins(g.a, form(kind, UCOMISD, UCOMISS), false, l, r)
-  return match op {
-    "lt" | "gt" => ({ cc: CC_A, nan: null })
-    "le" | "ge" => ({ cc: CC_AE, nan: null })
-    "eq" => ({ cc: CC_E, nan: false })
+  return match cc {
+    CC_L | CC_G => ({ cc: CC_A, nan: null })
+    CC_LE | CC_GE => ({ cc: CC_AE, nan: null })
+    CC_E => ({ cc: CC_E, nan: false })
     _ => ({ cc: CC_NE, nan: true })
   }
 }
@@ -529,7 +531,7 @@ function divideByConst(
 
 // ── floats ───────────────────────────────────────────────────────────────────
 
-function floatPrim(g: Gen, fn: Fn, r: RPrimOp, kind: Kind, to: Place) {
+function floatPrim(g: Gen, fn: Fn, r: RPrimOp, kind: RegKind, to: Place) {
   const a = g.a
   if r.poOp == "neg" {
     load(g, fn, XMM0, r.poArgs[0])
@@ -554,12 +556,12 @@ function floatPrim(g: Gen, fn: Fn, r: RPrimOp, kind: Kind, to: Place) {
 }
 
 // The sign bit of `kind` in xmm1.
-function signBit(g: Gen, kind: Kind) {
+function signBit(g: Gen, kind: RegKind) {
   movBits(g.a, XMM1, kind, if kind == "f64" { LEAST_I64 } else { 0x80000000 })
 }
 
 // `%` of floats is a call of the shared helper, which takes f64s (`homes.vl:calls`).
-function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: Kind, to: Place) {
+function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
   const a = g.a
   load(g, fn, XMM0, args[0])
   load(g, fn, XMM1, args[1])
@@ -577,17 +579,19 @@ function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: Kind, to: Place) {
 export function deliver(g: Gen, fn: Fn, r: RDeliver, to: Place) {
   const o = r.dvOp
   if o is "retag" { return load(g, fn, to, r.dvV) }
-  const kind = match o.dwDst {
+  const kind: RegKind = match o.dwDst {
+    1 => "i32"
     3 => "i64"
     4 => "f64"
     5 => "f32"
-    _ => "i32"
+    _ => "none"
   }
+  if kind == "none" { return refuse(g, "a conversion to a value on the heap") }
   convert(g, fn, r.dvV, kind, to)
 }
 
 // Number `v` as one of kind `dst`: its low bits, itself, the nearest float, or cut to a whole number.
-function convert(g: Gen, fn: Fn, v: Opnd, dst: Kind, to: Place) {
+function convert(g: Gen, fn: Fn, v: Opnd, dst: RegKind, to: Place) {
   const a = g.a
   const src = kindIn(g, fn, v, "a conversion")
   // Low bits are the same register.
@@ -614,7 +618,7 @@ function convert(g: Gen, fn: Fn, v: Opnd, dst: Kind, to: Place) {
 
 // Cuts float `from` to 64 bits in rax, and goes to `fits` where the result has room for it. What has no room for 64 bits
 // gives the least `i64`, which that number itself gives too.
-function cutOr(g: Gen, from: i32, src: Kind, wide: boolean, fits: i32) {
+function cutOr(g: Gen, from: i32, src: RegKind, wide: boolean, fits: i32) {
   const a = g.a
   ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, from)
   if wide {
@@ -629,7 +633,7 @@ function cutOr(g: Gen, from: i32, src: Kind, wide: boolean, fits: i32) {
 }
 
 // `from` cut to a whole number in rax; one that does not fit stops the program.
-function cut(g: Gen, from: i32, src: Kind, wide: boolean) {
+function cut(g: Gen, from: i32, src: RegKind, wide: boolean) {
   const a = g.a
   const compare = form(src, UCOMISD, UCOMISS)
   const fits = newLabel(a)
@@ -763,7 +767,7 @@ function single(g: Gen, fn: Fn, op: i32, x: Opnd, wide: boolean, to: Place) {
   mov(g.a, to, RAX)
 }
 
-function round(g: Gen, fn: Fn, x: Opnd, kind: Kind, how: i32, to: Place) {
+function round(g: Gen, fn: Fn, x: Opnd, kind: RegKind, how: i32, to: Place) {
   insRound(g.a, form(kind, ROUNDSD, ROUNDSS), XMM0, inReg(g, fn, x, XMM0), how)
   mov(g.a, to, XMM0)
 }
@@ -791,7 +795,7 @@ function extreme(
   g: Gen,
   fn: Fn,
   args: Opnd[],
-  kind: Kind,
+  kind: RegKind,
   least: boolean,
   to: Place,
 ) {
@@ -817,7 +821,7 @@ function extreme(
 }
 
 // The first float with the sign of the second.
-function withSign(g: Gen, fn: Fn, args: Opnd[], kind: Kind, to: Place) {
+function withSign(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
   const a = g.a
   const wide = kind == "f64"
   const rest = if wide { 63 } else { 31 }

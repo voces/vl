@@ -29,7 +29,7 @@ import {
   irNodeOpnds,
   irOpndRep,
 } from "../ir"
-import { Fn, Kind, NOWHERE, SLOTS, isFloat, kindOf } from "./gen"
+import { Fn, NOWHERE, RegKind, SLOTS, isFloat, kindOf } from "./gen"
 import { R10, R12, R13, R14, R15, R8, R9, RBP, RBX, RDI, RSI } from "./x64"
 
 // The registers of arguments, which a call may change, and those that a function gives back as it found them.
@@ -39,7 +39,7 @@ export const FLOAT_ARGS = [18, 19, 20, 21, 22, 23]
 const FLOAT_SAVED = [24, 25, 26, 27, 28, 29, 30]
 
 // The homes that arguments of `kinds` come in, in order: a register while one of its kind is left, then the stack.
-export function argHomes(kinds: Kind[]): i32[] {
+export function argHomes(kinds: RegKind[]): i32[] {
   let ints = 0
   let floats = 0
   let stack = 0
@@ -118,7 +118,8 @@ function scan(s: Scan, body: i32[], around: Loop[]) {
     s.at += 2
     const at = s.at
     for o in irNodeOpnds(n) {
-      if o is OVar { touch(s, o.ov, at, around) }
+      // A temp that goes straight into a variable has no place of its own.
+      if o is OVar && !s.fn.into.has(o.ov) { touch(s, o.ov, at, around) }
     }
     if calls(f, n) { s.calls.push(at) }
     const r = rhsOf(n)
@@ -172,7 +173,7 @@ function isPassedOn(fn: Fn, v: i32, next: SAssign): boolean {
   return src is OVar
     && src.ov == v
     && fn.uses[v] == 1
-    && fn.kinds[v] == fn.kinds[next.asDst]
+    && fn.varKinds[v] == fn.varKinds[next.asDst]
 }
 
 // Whether one of `calls` lies in `from` up to `to`; at `to` itself it reads the variable, and what it changes is dead.
@@ -199,7 +200,7 @@ export function giveHomes(fn: Fn): i32[] {
     calls: [],
     loops: [],
   }
-  for h, i in argHomes(f.irParams.map((v) => fn.kinds[v])) {
+  for h, i in argHomes(f.irParams.map((v) => fn.varKinds[v])) {
     const x = s.spans[f.irParams[i]]
     x.from = 0
     x.to = 0
@@ -257,7 +258,7 @@ function toFrame(fn: Fn, x: Span) {
 
 // Gives `x` a register that is free, or that of a variable used less, which goes to the frame for all its life.
 function giveOne(fn: Fn, holds: (Span | null)[], x: Span) {
-  const kind = fn.kinds[x.v]
+  const kind = fn.varKinds[x.v]
   if kind == "none" { return }
   for h, r in holds {
     if h != null && h.to <= x.from { holds[r] = null }

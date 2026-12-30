@@ -43,13 +43,14 @@ import { RNoValue } from "../rep_node"
 import { repNodeAt } from "../rep_table"
 import { HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
 import { AS_FAIL_RANGE } from "../srcmap"
+import { TRAP_FLUSH } from "../trap_flush"
 import {
   Fn,
   Frame,
   Gen,
-  Kind,
   Move,
   NOWHERE,
+  RegKind,
   STACK_LIMIT,
   Turn,
   fnLabel,
@@ -194,7 +195,7 @@ function call(
   fn: Fn,
   r: RCall,
   to: Place | null,
-  kind: Kind,
+  kind: RegKind,
   tail: boolean,
 ) {
   const a = g.a
@@ -265,8 +266,11 @@ function printText(g: Gen, r: RPrint) {
   if !(o is OStr) { return refuse(g, "a print of a string that is no literal") }
   if r.pnFlush < 0 { return sayText(g, o.osText) }
   sayText(g, o.osText + "\n")
-  const ends = g.p.imports[r.pnFlush] == "__print_str_flush__"
-  callTo(g.a, if ends { g.runtime.line } else { g.runtime.reason })
+  match g.p.imports[r.pnFlush] {
+    "__print_str_flush__" => callTo(g.a, g.runtime.line)
+    TRAP_FLUSH => callTo(g.a, g.runtime.reason)
+    _ => refuse(g, "a print to " + g.p.imports[r.pnFlush])
+  }
 }
 
 // Says why a cast fails; the trap follows.
@@ -295,7 +299,7 @@ function castFails(g: Gen, fn: Fn, n: SRawOp) {
 // ── values ───────────────────────────────────────────────────────────────────
 
 // Puts the value of `r` at `to`.
-function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: Kind) {
+function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind) {
   match r {
     RPrimOp => prim(g, fn, r, to)
     RCall => call(g, fn, r, to, kind, false)
@@ -310,7 +314,7 @@ function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: Kind) {
 }
 
 // The place of the module's variable `sym`, which the IR numbers from -2 down.
-function globalOf(g: Gen, sym: i32, kind: Kind): Place {
+function globalOf(g: Gen, sym: i32, kind: RegKind): Place {
   const i = -2 - sym
   if kind == "none" || i >= g.p.globals.length || g.p.globals[i] == null {
     refuse(g, "a module variable on the heap")
@@ -345,21 +349,21 @@ function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
 
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
-function frameOf(g: Gen, fn: Fn, label: i32): Frame {
+// The open frame of `label`, or null.
+function openAt(fn: Fn, label: i32): Frame | null {
   const n = fn.open.length
   for k in 1 to n {
     const x = fn.open[n - k]
     if x.of == label { return x }
   }
-  refuse(g, "a branch out of its frames")
-  return { of: label, to: 0, out: -1, turn: null }
+  return null
 }
 
 // The label that `body` only branches to, with no value, or null.
-function onlyBranch(g: Gen, fn: Fn, body: i32[]): i32 | null {
+function onlyBranch(fn: Fn, body: i32[]): i32 | null {
   if body.length != 1 { return null }
   const n = fn.f.irNodes[body[0]]
-  return if n is SBr && !n.brHas { frameOf(g, fn, n.brLabel).to } else { null }
+  return if n is SBr && !n.brHas { openAt(fn, n.brLabel)?.to } else { null }
 }
 
 // The test that loop `n` starts with, where it leaves unless that holds.
@@ -368,21 +372,21 @@ function turnOf(g: Gen, fn: Fn, n: SLoop): Turn | null {
   const x = fn.f.irNodes[n.lpBody[0]]
   const y = fn.f.irNodes[n.lpBody[1]]
   if !(x is SLet) || !(y is SIf) || !isVar(y.siCond, x.lDst) { return null }
-  const leave = onlyBranch(g, fn, y.siElse)
+  const leave = onlyBranch(fn, y.siElse)
   if leave == null || y.siThen.length > 0 || fn.uses[x.lDst] != 1 {
     return null
   }
-  return { test: x.lRhs, inside: newLabel(g.a), leave }
+  return { asks: x.lRhs, inside: newLabel(g.a), leave }
 }
 
 function ifElse(g: Gen, fn: Fn, n: SIf, t: Test, last: boolean) {
   const a = g.a
-  const onThen = onlyBranch(g, fn, n.siThen)
+  const onThen = onlyBranch(fn, n.siThen)
   if onThen != null {
     branch(g, t, true, onThen)
     return body(g, fn, n.siElse, last)
   }
-  const onElse = onlyBranch(g, fn, n.siElse)
+  const onElse = onlyBranch(fn, n.siElse)
   if onElse != null {
     branch(g, t, false, onElse)
     return body(g, fn, n.siThen, last)
@@ -487,7 +491,7 @@ function letAndNext(
   }
   const v = fn.into[n.lDst]
   if v == null { return false }
-  value(g, fn, r, placeOf(g, fn, v), fn.kinds[v])
+  value(g, fn, r, placeOf(g, fn, v), fn.varKinds[v])
   return true
 }
 
@@ -516,7 +520,7 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
   const a = g.a
   match n {
     SLet => {
-      const kind = fn.kinds[n.lDst]
+      const kind = fn.varKinds[n.lDst]
       const r = n.lRhs
       if kind == "none" {
         // What never returns gives nothing.
@@ -567,9 +571,10 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
       fn.open.pop()
     }
     SBr => {
-      const x = frameOf(g, fn, n.brLabel)
+      const x = openAt(fn, n.brLabel)
+      if x == null { return refuse(g, "a branch out of its frames") }
       if n.brHas { load(g, fn, placeOf(g, fn, x.out), n.brVal) }
-      const t = if x.turn == null { null } else { testOf(g, fn, x.turn.test) }
+      const t = if x.turn == null { null } else { testOf(g, fn, x.turn.asks) }
       if x.turn == null || t == null { return jmp(a, x.to) }
       branch(g, t, true, x.turn.inside)
       jmp(a, x.turn.leave)
@@ -599,7 +604,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   irDuHeld(f, d)
   const fn: Fn = {
     f,
-    kinds: f.irVars.map((v) => kindOf(f, v.vRep)),
+    varKinds: f.irVars.map((v) => kindOf(f, v.vRep)),
     homes: f.irVars.map((_) => NOWHERE),
     uses: f.irVars.mapIndexed((_, v) => irDuUses(d, v).length),
     into: Map(),
@@ -615,7 +620,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   fn.frame = 8 * (fn.slots + fn.saved.length)
   bind(a, fnLabel(g, at))
   openFrame(g, fn)
-  const kinds = f.irParams.map((v) => fn.kinds[v])
+  const kinds = f.irParams.map((v) => fn.varKinds[v])
   const ms: Move[] = []
   for h, i in argHomes(kinds) {
     const v = f.irParams[i]
@@ -623,13 +628,20 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
       refuse(g, "a parameter on the heap")
     } else if fn.homes[v] != NOWHERE {
       ms.push(
-        { to: placeOf(g, fn, v), from: placeAt(fn, h), bits: 0, kind: kinds[i] },
+        {
+          mvTo: placeOf(g, fn, v),
+          mvFrom: placeAt(fn, h),
+          mvBits: 0,
+          mvKind: kinds[i],
+        },
       )
     }
   }
   moveAll(a, ms)
   for v in zeros {
-    if fn.kinds[v] != "none" { movBits(a, placeOf(g, fn, v), fn.kinds[v], 0) }
+    if fn.varKinds[v] != "none" {
+      movBits(a, placeOf(g, fn, v), fn.varKinds[v], 0)
+    }
   }
   body(g, fn, f.irBody, true)
   if !irBodyLeaves(f, f.irBody) { giveBack(g, fn) }

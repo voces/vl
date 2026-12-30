@@ -8,9 +8,8 @@ it, never a replacement.
 ## Pipeline
 
 ```
-closed Logical IR ──► MachIR (SSA, virtual registers) ──► register allocation and frame layout
-                 └──► wasm (browser target)          ──► x86-64 / aarch64 encoder
-                                                     ──► ELF / Mach-O / PE writer
+closed Logical IR ──► register allocation and frame layout ──► x86-64 / aarch64 encoder
+                 └──► wasm (browser target)                ──► ELF / Mach-O / PE writer
 ```
 
 - **Input.** The native backend lowers closed Logical IR directly. WasmGC's physical choices
@@ -21,9 +20,11 @@ closed Logical IR ──► MachIR (SSA, virtual registers) ──► register a
   `fnrep`'s Direct and Tag classes need no table and no signature check; and layout freedom: a
   list as one object with an inline backing, inline aggregates, unboxed unions and interior
   pointers for zero-copy slices.
-- **MachIR.** A small typed SSA with virtual registers. Linear-scan register allocation across
-  blocks, a frame layout with a stack-limit compare in every prologue, and tail calls in the first
-  stage, because the compiler's own code depends on them.
+- **No IR between.** Registers are given to Logical IR's own variables, by a linear scan over its
+  statement tree, and each statement writes its instructions at once. An IR of machine operations
+  (SSA, virtual registers) comes only when a measured program needs what this can't do: splitting a
+  variable's life, or choosing instructions over several statements. Tail calls and a stack-limit
+  compare in every prologue are in the first stage, because the compiler's own code depends on them.
 - **Writers.** ELF for Linux; Mach-O with an ad-hoc code signature for macOS, calling the system
   through `libSystem` because Darwin system calls are not a stable ABI; PE/COFF with `kernel32`
   imports for Windows.
@@ -87,7 +88,7 @@ same program: identical stdout, exit code and trap reason.
 
 | stage | ships | gate |
 |---|---|---|
-| N1 | `vl build --target=x86_64-linux` for scalars, control flow, calls and tail calls, globals; ELF; `write`, `exit` and `mmap`; the print family | graded on the integer and control subset of `tests/cases`; anything else is a loud `cannot yet target` naming the IR op |
+| N1 | `scripts/native.vl` for scalars, control flow, calls and tail calls, globals; ELF; `write`, `exit` and `mmap`; the print family | graded on the integer and control subset of `tests/cases`; anything else is refused by name |
 | N2 | heap objects, function values, the collector, traps, stack limits; the compiler itself runs native on linux-x64 | the self-compile's output is byte-identical to the wasm seed's; all of `tests/cases` graded |
 | N3 | `vl` on linux-x64 without wasmtime: the host floor over system calls, `vl run` as compile and exec | everything in `scripts/gate.sh` on a native-built `vl`; fuel gates rebaselined once |
 | N4 | linux-aarch64 | as N3, on an arm64 runner |
@@ -95,8 +96,9 @@ same program: identical stdout, exit code and trap reason.
 | N6 | Windows x64; the release builds `vl` with `vl` | as N3; `Cargo.toml`, `build.rs` and the cargo steps leave CI |
 | N7 | optimizing tier: SIMD, atomics, a sampling profiler over the frame table | self-compile wall time against the wasmtime build |
 
-Stage H runs beside N1 to N6. N1 starts once Logical IR is closed and its
-mid-end passes are in place. The Rust host is gone at N6 plus H.
+Stage H runs beside N1 to N6. N1 has all but the prints of floats and of made
+strings: [`native-code`](../architecture/native-code.md) says how it works, and
+`vl run scripts/native.vl -- grade` compares it. `vl build` gets its `--target` with N2. The Rust host is gone at N6 plus H.
 
 ## Policies
 
@@ -123,4 +125,4 @@ mid-end passes are in place. The Rust host is gone at N6 plus H.
 | a miscompile looks like a compiler bug | every graded run diffs against wasmtime on the same program; a disagreement is filed against the native backend until the IR is shown wrong |
 | the fuel gates lose their instrument | wasmtime stays in CI until the counting mode exists |
 | GC pauses on large compiles | semispace first; generational only if measured |
-| an IR that is still changing | N1 waits for closed Logical IR; the IR verifier (`ir-verify`) runs before lowering |
+| an IR that is still changing | the backend reads only closed Logical IR (`compiler/core/closed.vl`); the IR verifier (`ir-verify`) runs before lowering |
