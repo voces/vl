@@ -5,8 +5,7 @@
 // tables hold every declared index and binary operator and the one the checker resolved at each
 // site, which the emitter's dispatch rewrite reads back. The checker fills the operator tables
 // and pushes `weRoots`; `calleeReset` clears every table per program.
-import { declTyOf, identTyOf } from "./check_nar_store"
-import { identFnDeclOf } from "./check_scopes"
+import { declTyOf } from "./check_nar_store"
 import {
   ArrayLit,
   AsExpr,
@@ -30,15 +29,12 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
-  MC_RUNG_FIELD,
-  MC_RUNG_SELF_FN,
   MatchExpr,
   Member,
   NullLit,
   NumLit,
   ObjLit,
   OptMember,
-  P,
   Param,
   Paren,
   Program,
@@ -52,47 +48,13 @@ import {
   UnionDecl,
   WhileStmt,
   declExported,
-  elseIfLink,
-  memberCallRungOf,
   nodeAt,
-  nodeSpineChildren,
-  ovSetRows,
-  ovSiteSetOf,
-  ufcsAliasAtSite,
   ufcsModOfNode,
   ufcsModsMerged,
   ufcsSiteRoot,
 } from "./ast"
-import { nodeTyOf } from "./check_node_tys"
-import { listMethodNames, strMethodNames } from "./check_suggest"
-import { nomErasedTyIx } from "./check_ty_rep"
-import { nonNullTy, tyHasTyVar } from "./tyquery"
-import {
-  T,
-  TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
-  TyObj,
-  TyPrim,
-  TyUnion,
-  TyVar,
-  tyAt,
-  tyHasHole,
-  tyIsHole,
-} from "./check_types"
-import {
-  cwBindingOf,
-  cwFramedNode,
-  cwKeyOfRoot,
-  cwLambdaDeclOf,
-  fnDeclIx,
-} from "./check_write_scan"
-import { strListHas, strListIndexOf } from "./listutil"
-import { idCanon, identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
+import { fnDeclIx } from "./check_write_scan"
+import { idCanon } from "./symbols"
 
 // Every `function "[]"(self: T, …)` / `function "[]="(self: T, …)` the program declares, as the
 // operator it implements and the possibly merge-mangled name it declared under, collected by the
@@ -101,319 +63,6 @@ import { idCanon, identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
 export let opIdxOps: string[] = []
 export let opIdxFns: string[] = []
 export let opIdxDecls: i32[] = []
-
-// The declared `self` type of each `self`-function, by its function node: read after the
-// checker's scopes close, by the emitter's per-instance member-call order (`memberRungAt`).
-export let selfDeclTy: Map<i32, i32> = Map()
-// `memberRungAt`'s answers by site and receiver type, the first asker's (the checker's), so a
-// later reader whose scopes have closed takes the rung the checker took.
-export let rungAtBank: Map<string, i32> = Map()
-
-// The checker's answer to which `self`-function takes a call at an open receiver
-// (`selfFnOpenAt`), installed at each pass because the checker imports this module; unknown before.
-const selfFnOpenFn: (site: i32, prop: string, recvTy: i32) => i32 = selfFnOpenNone
-function selfFnOpenNone(_site: i32, _prop: string, _recvTy: i32): i32 {
-  return -1
-}
-// The function bodies currently being summarised, innermost last. A call inside a callee body may
-// name a function declared in that body, or in a sibling frame of it, and a by-name lookup reads
-// the caller's scope chain, where neither is visible — answering "not a function" there makes the
-// whole nested-write route fail open.
-export let weRoots: i32[] = []
-
-// The `FuncDecl` named `name` declared inside any body currently being summarised,
-// innermost frame first, or -1.
-export function findFnDeclInRoots(name: string) {
-  let i = weRoots.length - 1
-  while i >= 0 {
-    const d = findFnDeclIn(weRoots[i], name)
-    if d >= 0 { return d }
-    i = i - 1
-  }
-  return -1
-}
-
-// The first `FuncDecl` named `name` in the subtree at `rootIx` in pre-order, the root itself
-// included, or -1. Every query inside one summary asks the same root under many names, so the
-// subtree is walked once per root into a table of every name it declares (`weFnDeclTabs`). Keying
-// on the root is load-bearing — a name-only table can answer a declaration this walk never reaches.
-export function findFnDeclIn(rootIx: i32, name: string) {
-  if rootIx < 0 || rootIx >= P.nodes.length { return -1 }
-  let slot = weFnDeclSlot[rootIx] ?? -1
-  if slot < 0 {
-    slot = weFnDeclTabs.length
-    const tab: Map<string, i32> = Map()
-    findFnDeclWalk(rootIx, tab)
-    weFnDeclTabs.push(tab)
-    weFnDeclSlot[rootIx] = slot
-  }
-  return weFnDeclTabs[slot][name] ?? -1
-}
-
-// Per subtree root, the slot in `weFnDeclTabs` of its name → first-declaration table.
-const weFnDeclSlot: Map<i32, i32> = Map()
-const weFnDeclTabs: Map<string, i32>[] = []
-
-// The pre-order walk behind `findFnDeclIn`: each `FuncDecl` at or below `rootIx` is entered in
-// `tab` under its name unless an earlier one already holds it.
-function findFnDeclWalk(rootIx: i32, tab: Map<string, i32>) {
-  if rootIx < 0 || rootIx >= P.nodes.length { return 0 }
-  const n = nodeAt(rootIx)
-  if n is FuncDecl {
-    if !tab.has(n.fnName) { tab[n.fnName] = rootIx }
-  }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = rootIx
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      findFnDeclWalk(kids[i], tab)
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return 0
-}
-
-// A call's argument places in callee-parameter order. A UFCS or method callee (`o.m(a)`) puts the
-// receiver at parameter 0, which is how `m(o, a)` declares it; every other shape is the written
-// argument list.
-export function callArgPlaces(cn: Call, callIx: i32) {
-  const out: i32[] = []
-  if cn.callFn >= 0 {
-    const cf = nodeAt(cn.callFn)
-    if cf is Member {
-      if callDeclFnIx(cn, callIx) >= 0
-        || memberOverloads(cn.callFn, callIx).length > 0 {
-        out.push(cf.memObj)
-      }
-    }
-  }
-  let i = 0
-  while i < cn.callArgs.length {
-    out.push(cn.callArgs[i])
-    i = i + 1
-  }
-  return out
-}
-
-// The parameters of a callback not yet checked whose type is already known, so a write check run
-// before its body (`cbElemNarrowFor`) resolves a method called on one (`cbPendCollect`).
-export let cbPendNames: string[] = []
-export let cbPendTys: i32[] = []
-
-// The type recorded for the method receiver `ix`, or for a not-yet-checked callback parameter
-// it names, the type `cbPendCollect` gave it; -1 when neither is known.
-export function recvTyOf(ix: i32): i32 {
-  const t = nodeTyOf(ix)
-  if t >= 0 || cbPendNames.length == 0 { return t }
-  let px = ix
-  while px >= 0 && px < P.nodes.length && nodeAt(px) is Paren {
-    const pn = nodeAt(px)
-    if pn is Paren { px = pn.parInner }
-  }
-  if px < 0 || px >= P.nodes.length { return -1 }
-  const n = nodeAt(px)
-  if n is Ident {
-    const j = strListIndexOf(cbPendNames, n.identName)
-    if j >= 0 { return cbPendTys[j] }
-  }
-  return -1
-}
-
-// The callee classification behind every invalidation decision: `>= 0` is the `FuncDecl` the call
-// resolves to statically, with a UFCS receiver at parameter 0; `-1` is opaque — a function value,
-// a struct field holding one, or an unresolved receiver — so assume it writes anything reachable;
-// `-2` is an intrinsic, which writes no field of an object handed to it.
-export function callDeclFnIx(cn: Call, callIx: i32) {
-  if cn.callFn < 0 { return -1 }
-  const cf = nodeAt(cn.callFn)
-  match cf {
-    Ident => {
-      const d = identFnDeclOf(cn.callFn)
-      if d >= 0 { return d }
-      const nd = findFnDeclInRoots(cf.identName)
-      if nd >= 0 { return nd }
-      // A binding by the binder's record, not the scope open now: a summary is asked of a
-      // function's calls after its body's scope closed.
-      if identDeclOf(cn.callFn) >= 0
-        || identTyOf(cn.callFn, cf.identName) >= 0 {
-        // A binding bound once to a lambda, never re-pointed, calls that lambda's body; the write
-        // shapes see a write through an alias of a captured object. Anything else stays
-        // opaque.
-        if cwFramedNode(cn.callFn) && cwKeyOfRoot(cn.callFn) >= 0 {
-          const ld = cwLambdaDeclOf(cwBindingOf(cn.callFn))
-          if ld >= 0 { return ld }
-        }
-        return -1 // a function VALUE: target unknown
-      }
-      return -2 // an intrinsic named by a bare identifier
-    }
-    Member => {
-      return memberCalleeFn(cn.callFn, callIx)
-    }
-    // any other callee is a value: target unknown
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return -1
-}
-
-// The overload set member call `callIx` of callee `cfIx` picks from per instance: its row while the
-// receiver's type is open (a hole's or a type parameter's), else -1, as for a call in a body not
-// checked yet.
-export function openOverloadRow(cfIx: i32, callIx: i32): i32 {
-  if callIx < 0 || memberPropOf(cfIx) == "" { return -1 }
-  const row = ovSiteSetOf(callIx)
-  if row < 0 || ovSetRows()[row].cands.length < 2 { return -1 }
-  const rt = recvTyOf(memberObjOf(cfIx))
-  return if rt >= 0 && (tyIsHole(rt) || tyAt(rt) is TyVar) { row } else { -1 }
-}
-
-// The overloads a call `openOverloadRow` answers for may run: every candidate. [] for any other
-// call, when a candidate has no declaration, and when an instance may take a built-in method instead.
-export function memberOverloads(cfIx: i32, callIx: i32): i32[] {
-  const row = openOverloadRow(cfIx, callIx)
-  if row < 0 || isBuiltinMethodName(memberPropOf(cfIx)) { return [] }
-  const out: i32[] = []
-  for c in ovSetRows()[row].cands {
-    const d = fnDeclIx[c] ?? -1
-    if d < 0 { return [] }
-    out.push(d)
-  }
-  return out
-}
-
-// Whether some built-in type has a method named `p`.
-export function isBuiltinMethodName(p: string): boolean {
-  if p == "length" { return false }
-  return strListHas(listMethodNames, p)
-    || strListHas(strMethodNames, p)
-    || strListHas(keyedMethodNames, p)
-    || strListHas(mapOnlyMethodNames, p)
-    || strListHas(setOnlyMethodNames, p)
-}
-
-// What member callee `cfIx` of call `callIx` runs, by the member the checker recorded for the
-// call (spec E11.6): the `self`-function's declaration; -1 for a value, which a field holds or an
-// unresolved receiver may hold; -2 for a built-in method.
-export function memberCalleeFn(cfIx: i32, callIx: i32): i32 {
-  const prop = memberPropOf(cfIx)
-  const rt = recvTyOf(memberObjOf(cfIx))
-  const rung = memberCallRungOf(callIx)
-  if openOverloadRow(cfIx, callIx) >= 0 { return -1 }
-  // A type variable's field is one instance's answer, recorded by that instance's check.
-  if rung == MC_RUNG_FIELD && (rt < 0 || !(tyAt(rt) is TyVar)) { return -1 }
-  // A built-in, unless a `self`-function took the call or its class admits an open receiver, and so
-  // each of its instances.
-  if builtinMethodOn(rt, prop) && rung != MC_RUNG_SELF_FN {
-    if !tyHasHole(rt) && !tyHasTyVar(rt) { return -2 }
-    return selfFnOpenFn(callIx, prop, nonNullTy(rt))
-  }
-  // The declaration the binder recorded for the spelling; a `self` lambda is a value.
-  const md = memberDeclOf(cfIx)
-  if md >= 0 {
-    const mf = methodFnOfDecl(md)
-    if mf == md { return md }
-    if mf >= 0 { return -1 }
-  } else {
-    // A `self`-function merged from another module, by the name this site resolved to.
-    const ad = if callIx >= 0 { fnDeclIx[ufcsAliasAtSite(callIx, prop)] ?? -1 } else { -1 }
-    if ad >= 0 && methodFnOfDecl(ad) == ad { return ad }
-    const nd = findFnDeclInRoots(prop)
-    if nd >= 0 { return nd }
-  }
-  if rt < 0 { return -1 }
-  // A record or a collection has no other built-in method, so one not resolved above is a
-  // `self`-function this reading cannot see: opaque.
-  const t = tyAt(rt)
-  return if t is TyObj || t is TyArray || t is TyMap { -1 } else { -2 }
-}
-
-// The property member node `ix` reads, through `.` or `?.`; "" for any other node.
-export function memberPropOf(ix: i32): string {
-  const n = nodeAt(ix)
-  if n is Member { return n.memProp }
-  return optMemberPropOf(ix)
-}
-
-// The property optional member access `ix` reads; "" for any other node.
-function optMemberPropOf(ix: i32): string {
-  const n = nodeAt(ix)
-  return if n is OptMember { n.omProp } else { "" }
-}
-
-// The object member node `ix` reads, through `.` or `?.`; -1 for any other node.
-export function memberObjOf(ix: i32): i32 {
-  const n = nodeAt(ix)
-  if n is Member { return n.memObj }
-  return optMemberObjOf(ix)
-}
-
-// The object optional member access `ix` reads; -1 for any other node.
-function optMemberObjOf(ix: i32): i32 {
-  const n = nodeAt(ix)
-  return if n is OptMember { n.omObj } else { -1 }
-}
-
-// Whether a receiver of type `rt`, or its non-null part for an optional call, has the built-in
-// method `p` (`builtinMethodClaims`). Any other method is a `self`-function or a field.
-export function builtinMethodOn(rt: i32, p: string): boolean {
-  if rt < 0 { return false }
-  return builtinMethodClaims(nonNullTy(rt), p)
-}
-
-// Map/set intrinsic names, gated exactly as `checkCallNode`'s own arms gate them: `set`/
-// `get` are a map surface a set must not leak, and `add` a set surface a map must not.
-export function mapMethodNames(recvTy: i32) {
-  const out = keyedMethodNames.slice(0)
-  const rt = tyAt(recvTy)
-  if rt is TyMap {
-    if rt.mSet == 0 {
-      for m in mapOnlyMethodNames { out.push(m) }
-    }
-    if rt.mSet == 1 {
-      for m in setOnlyMethodNames { out.push(m) }
-    }
-  }
-  return out
-}
-
-const noMethodNames: string[] = []
-
-// The methods a map and a `Set` share.
-const keyedMethodNames = ["has", "delete", "clear", "keys", "values", "length"]
-const mapOnlyMethodNames = ["set", "get"]
-const setOnlyMethodNames = ["add"]
-
-// The built-in method names of a receiver of `recvTy`'s representation, from the tables
-// above; a record, function, union, nullable, type parameter, literal or negation has none.
-export function builtinMethodNamesOf(recvTy: i32): string[] {
-  if recvTy < 0 { return noMethodNames }
-  const ix = nomErasedTyIx(recvTy)
-  if ix < 0 || ix >= T.tys.length { return noMethodNames }
-  const t = tyAt(ix)
-  match t {
-    TyArray => {
-      return listMethodNames
-    }
-    TyMap => {
-      return mapMethodNames(ix)
-    }
-    TyPrim => {
-      if t.primName == "string" { return strMethodNames }
-    }
-    TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => {}
-  }
-  return noMethodNames
-}
-
-// Whether a built-in method arm of `checkMemberCallNode` claims `recv.prop(…)`. `length` is a
-// member read, so its call spelling falls through to a `self`-function.
-export function builtinMethodClaims(recvTy: i32, prop: string): boolean {
-  if prop == "length" { return false }
-  return strListHas(builtinMethodNamesOf(recvTy), prop)
-}
 
 // Does the program declare ANY index operator? The single inertness gate: false
 // for every program that declares none, and then no index expression anywhere

@@ -1,13 +1,7 @@
 import { E, errorTokens } from "./type_errors"
 import { diagDataField } from "./diag_data"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import {
-  TEST_MAYBE,
-  elabCapLive,
-  elabPinsClosed,
-  elabPinsClosedSet,
-  ownTextChecked,
-} from "./check_elab_cap"
+import { TEST_MAYBE, elabCapLive, ownTextChecked } from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   copyTableEntry,
@@ -56,7 +50,6 @@ import {
   elabFnJoinMapTy,
   elabFnRetJoinNote,
   elabFnSetOf,
-  elabHoleDeclOf,
   elabHoleDerivedPinNote,
   elabHolePinNote,
   elabPinBindingIs,
@@ -795,12 +788,10 @@ import {
   nonNullTy,
   nulFoldMemberTy,
   numLitByValueAmong,
-  numLitByValueMember,
   numericRepsApart,
   primIsSubWord,
   primNameOf,
   tyAdmitsNull,
-  tyExcludesNull,
   tyHasTyVar,
   tyHoldsHole,
   tyHoldsNumericPrim,
@@ -1702,14 +1693,6 @@ function intLitCexOf(s: string): Cex {
 // Literal text `s` without its sign.
 function litLexDigits(s: string): string {
   return if s.length > 1 && s[0] == '-' { s.slice(1, s.length) } else { s }
-}
-
-// Whether a write of integer literal type `lt` into `dcl` lands on a member holding the literal
-// itself (spec T3.1), not on a number it widens to.
-export function writeLandsOnLitMember(dcl: i32, lt: i32): boolean {
-  if lt < 0 || !(tyAt(lt) is TyLit) { return false }
-  const m = writeMemberTy(dcl, lt)
-  return m != dcl && memberHoldsTy(m, lt, true)
 }
 
 // Whether member `m` is `t` or, as a nested union, holds it as one of its members; an integer
@@ -4624,19 +4607,6 @@ export function tyTestMemberFit(m: i32, chk: i32): i32 {
   return TT_PARTLY
 }
 
-// `tyTestMemberFit` of member `m` of `all`, save that a test naming another record of `all` tells it
-// from one it meets only in `null` contents by its tag.
-export function tyArmFit(m: i32, all: i32[], chk: i32): i32 {
-  const f = tyTestMemberFit(m, chk)
-  if f != TT_PARTLY || !(tyAt(m) is TyObj) || !tyNullAloneMeets(m, chk, []) {
-    return f
-  }
-  for x in all {
-    if x >= 0 && x != m && tySame(x, chk) { return TT_NONE }
-  }
-  return f
-}
-
 // `tyTestMemberFit` by the values alone, whatever stores them.
 function tyValueFit(m: i32, chk: i32): i32 {
   if m < 0 || chk < 0 || m >= T.tys.length || chk >= T.tys.length {
@@ -4726,43 +4696,6 @@ function tyValueFitGo(m: i32, chk: i32): i32 {
   return TT_NONE
 }
 
-// Whether types `m` and `chk` meet, at a list or map in them, only in `null` contents, which leave
-// two record arms told apart by their tag: a read of the field has one storage to be read at. Lists
-// holding numbers on both sides are told apart by no tag.
-function tyNullAloneMeets(m: i32, chk: i32, seen: i32[]): boolean {
-  if m < 0 || chk < 0 || i32ListHas(seen, m) { return false }
-  const a = tyAt(m)
-  const c = tyAt(chk)
-  if a is TyObj && c is TyObj {
-    seen.push(m)
-    for f, i in c.objFieldNames {
-      if tyNullAloneMeets(objFieldType(a, f), c.objFieldTypes[i], seen) {
-        return true
-      }
-    }
-    return false
-  }
-  const me = contentTyOf(m)
-  const ce = contentTyOf(chk)
-  if me < 0 || ce < 0 { return false }
-  if me != TY_NULL
-    && ce != TY_NULL
-    && !(tyHoldsNum(me) && tyHoldsNum(ce))
-    && tyTestPartFit(me, ce) == TT_PARTLY
-    && tyTestPartFit(nonNullTy(me), nonNullTy(ce)) == TT_NONE {
-    return true
-  }
-  return tyNullAloneMeets(nonNullTy(me), nonNullTy(ce), seen)
-}
-
-// Whether some member of `t` is a number type.
-function tyHoldsNum(t: i32): boolean {
-  for m in tyTestMembers(t) {
-    if isNumeric(m) { return true }
-  }
-  return false
-}
-
 // How the kinds of containers `m` and `chk` fit: two lists do, two maps or two sets as their keys do.
 function kindFit(m: i32, chk: i32): i32 {
   const a = tyAt(m)
@@ -4783,24 +4716,6 @@ export function tyReadViewOf(m: i32, chk: i32): boolean {
     && tySame(m, chk)
     && assignable(chk, m)
     && !assignable(m, chk)
-}
-
-// What a test of `chk` narrows `obj` to where some member is a read-only view of `chk`
-// (`tyReadViewOf`): the members that are such views or `chk` itself, so the marks are kept; -1
-// where none is a view.
-export function tyReadViewMeet(obj: i32, chk: i32): i32 {
-  const keep: i32[] = []
-  let view = false
-  for m in tyTestMembers(obj) {
-    if tyReadViewOf(m, chk) {
-      view = true
-      keep.push(m)
-    } else if m >= 0 && tySame(m, chk) {
-      keep.push(m)
-    }
-  }
-  if !view { return -1 }
-  return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
 // What a test of `dst` answers for a part of type `src` (a field, an element or a map value): each
@@ -4857,12 +4772,6 @@ export function isArmSetFit(chk: i32, m: i32): i32 {
   return if nomNameOfTy(m) == nomNameOfTy(chk) { TT_PARTLY } else { TT_NONE }
 }
 
-// `isArmSetFit` as the emitter's field-fit kind: 0 out, 1 covered, 2 by its fields' values.
-export function isArmSetKind(chk: i32, m: i32): i32 {
-  const f = isArmSetFit(chk, m)
-  return if f == TT_NONE { 0 } else if f == TT_COVERED { 1 } else { 2 }
-}
-
 // Whether `m` and `chk` are lists of records (`tyRecOrRecList`), each element of `m` covered by
 // `chk`'s element and storing its fields alike (`recStorageFieldOf`).
 function listElemCovered(m: i32, chk: i32): boolean {
@@ -4899,28 +4808,6 @@ export function tyTestMembers(t: i32): i32[] {
   const ms: i32[] = []
   if t >= 0 { flattenVariantsInto(t, ms) }
   return ms
-}
-
-// Whether a test of `chk` over `obj` can never be true: no member of `chk` may fit one of `obj`,
-// save a member testing integer literals by value (`numLitByValueMember`). A widening
-// assignment between them is no fit.
-export function tyTestApart(obj: i32, chk: i32): boolean {
-  return !tyTestMayFit(obj, chk) && numLitByValueMember(obj, chk) < 0
-}
-
-// Whether a test of `chk` over `obj` can be true (T3.4): some member of `chk` may fit some
-// member of `obj`, or `obj`, one type, is covered by `chk`.
-export function tyTestMayFit(obj: i32, chk: i32): boolean {
-  const ms = tyTestMembers(obj)
-  const cs = tyTestMembers(chk)
-  if cs.length == 0 || ms.length == 0 { return false }
-  if ms.length == 1 && tyValueFit(ms[0], chk) == TT_COVERED { return true }
-  for c in cs {
-    for m in ms {
-      if tyValueFit(m, c) != TT_NONE { return true }
-    }
-  }
-  return false
 }
 
 // —— the annotation union's member list, shared by both annotation routes ——
@@ -8994,8 +8881,6 @@ const bgWidenAsk = false
 const bgWidenLit = false
 // The argument node binding now, -1 outside one, and the `HD_LITJ` bindings it minted.
 const bgArgNode = -1
-// Whether the argument binding now, a literal aggregate, kept a variable at a body hole.
-let bgArgKept = false
 
 // Whether a type parameter bound at number `have` takes a later argument of number type `at` at
 // `at` (T9.6): a lossless widening, which a float literal beside an `f32` does not ask.
@@ -9191,10 +9076,7 @@ function bgKeyedHole(h: i32): boolean {
 // arm reads it (`t96Widens`). -1 otherwise.
 function bgKeyedHoleBind(have: i32, at: i32): i32 {
   if !bgKeyedHole(have) { return -1 }
-  if !bgWidenAsk {
-    bgArgKept = true
-    return have
-  }
+  if !bgWidenAsk { return have }
   if !isNumericPrimTy(at) { return -1 }
   const j = numArgJoinHole(have, bgArgNode, at, bgWidenLit)
   return j
@@ -9553,13 +9435,6 @@ function listLandsApart(m: i32, js: i32[]): boolean {
 // type. A container a body allocates is a new value per call, so each call's binding carries its
 // own solution under this name and substitution reads it as it reads a type variable's.
 export let instAllocName: Map<i32, string> = Map()
-// Whether template type `t` is open under instance `k` (-1: the root): it holds a type variable,
-// or, under a key, reaches a type `instAllocName` names, which the key binds by name however the
-// program's end defaulted the template's.
-export function tyOpenUnderKey(t: i32, k: i32): boolean {
-  return tyHasTyVar(t) || k >= 0 && tyHoldsAllocName(t)
-}
-
 // Whether type `t` is or holds a frame allocation's template type (`instAllocName`). Answers are
 // kept while no type is mutated in place (`tyMutEpoch`) and no allocation is named.
 export function tyHoldsAllocName(t: i32): boolean {
@@ -9574,12 +9449,6 @@ export function tyHoldsAllocName(t: i32): boolean {
   const r = tyAllocWalk(t, -1)
   traMemo[t] = r
   return r
-}
-
-// Whether a literal of own type `t` is built at the key's reading of it rather than at a type an
-// instance's check recorded: `t` is closed, or holds a frame allocation, which each key copies.
-export function instLitTyKeyAnswers(t: i32): boolean {
-  return t >= 0 && t < T.tys.length && (!tyHasTyVar(t) || tyHoldsAllocName(t))
 }
 
 let traMemo: Map<i32, boolean> = Map()
@@ -9608,59 +9477,6 @@ function tyAllocWalk(t: i32, fn: i32): boolean {
   }
   return false
 }
-// Whether type `t` holds a frame allocation's template type or one of its slot variables: a part
-// only a key's binding of the allocation answers.
-function tyHoldsAllocPart(t: i32): boolean {
-  if instAllocName.length == 0 || t < 0 { return false }
-  const seen: Map<i32, boolean> = Map()
-  const todo: i32[] = [t]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
-      seen[x] = true
-      if instAllocName.has(x) || instAllocSlotEntry.has(x) { return true }
-      tyChildrenOf(x, todo)
-    }
-  }
-  return false
-}
-
-// Whether instance `k`'s chain instances declaration `d` (or its recursion group); the elaboration
-// installs it.
-export let instKeyDeclaresHook: (k: i32, d: i32) => boolean = instKeyDeclaresNone
-function instKeyDeclaresNone(_k: i32, _d: i32): boolean { return false }
-
-// A node's type under key `k` where the elaboration closes none: `cr`, a credited read, else `t`,
-// its substituted type, where the key answered every allocation part and every variable left is a
-// function value's own hole, of a declaration off `k`'s chain; else -1.
-export function instKeyNodeAnswer(cr: i32, t: i32, k: i32): i32 {
-  if cr >= 0 { return cr }
-  if t < 0 || tyHoldsAllocPart(t) { return -1 }
-  const seen: Map<i32, boolean> = Map()
-  const todo: i32[] = [t]
-  const inFn: boolean[] = [false]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    const f = inFn.pop() ?? false
-    if x < 0 || x >= T.tys.length { return -1 }
-    if !(seen[x] ?? false) {
-      seen[x] = true
-      const xt = tyAt(x)
-      if xt is TyVar {
-        const d = elabHoleDeclOf(xt.tvName)
-        if !f || d < 0 || instKeyDeclaresHook(k, d) { return -1 }
-      }
-      const kids: i32[] = []
-      tyChildrenOf(x, kids)
-      for c in kids {
-        todo.push(c)
-        inFn.push(f || xt is TyFunc)
-      }
-    }
-  }
-  return t
-}
-
 // By copy a template check minted: the call or read it is the copy at, and the entry it copies.
 
 // By allocation type: the empty container node whose own type it is (`instAllocTyAt` reversed).
@@ -9815,23 +9631,6 @@ function instAllocSlotSubst(v: i32, bNames: string[], bTys: i32[]): i32 {
 // By empty-container node: the type the template's own latest check gave it, a pre-pass's too, so
 // a frame's allocations are seen before the real pass records its node types.
 export let instAllocTyAt: Map<i32, i32> = Map()
-// Whether substitution can move type `t`: it holds a type variable or a frame allocation's
-// template type, substitution's whole domain. The template's type answers every instance only
-// where this is false.
-export function tySubstOpen(t: i32): boolean {
-  return tyHasTyVar(t) || tyHoldsAllocName(t)
-}
-
-// `substTyDeep` of `tyIx` read back from a key's binding, which already holds it: it pins nothing
-// (`elabPinsClosed`).
-export function substTyRead(tyIx: i32, bNames: string[], bTys: i32[]): i32 {
-  const was = elabPinsClosed
-  elabPinsClosedSet(true)
-  const r = substTyDeep(tyIx, bNames, bTys)
-  elabPinsClosedSet(was)
-  return r
-}
-
 // Deep substitution of a call's bindings into a type: a bound `TyVar` becomes its binding; a
 // derived return hole collapses to the pinned function's return. Composites rebuild only when
 // a child actually changed, so a concrete type keeps its arena identity (and the in-place
@@ -10319,14 +10118,6 @@ export function opDeclFor(op: string, lt: i32, site: i32): string {
   const ht = ovPickIndexAmong(exp, lt)
   if ht >= 0 { return exp[ht] }
   return ""
-}
-
-// `ovPickFor` over the candidate list `cands` rather than a set's row.
-export function ovPickAmong(cands: string[], recvTy: i32): string {
-  const at = ovPickIndexAmong(cands, recvTy)
-  if at == OV_PICK_AMBIGUOUS { return "*" }
-  if at < 0 { return "" }
-  return cands[at]
 }
 
 // What `ovPickIndexAmong` answers when two candidates take the receiver; -1 is none.
@@ -11095,12 +10886,6 @@ function forceDeclFill(name: string) {
   unkTyPartSet(svPart)
   unkTyClashSet(svClash)
   return 0
-}
-
-// Whether a null test of a value typed `ty` is dead: no member admits `null`, one a recursive
-// alias hides included, which `assignable` sees and the member walk does not.
-export function tyProvesNonNull(ty: i32): boolean {
-  return tyExcludesNull(ty) && !assignable(TY_NULL, ty)
 }
 
 // `ty` with every widening literal inside it replaced by its base scalar: a union of them

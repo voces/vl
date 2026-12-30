@@ -21,7 +21,6 @@ import {
   MAP_OP_FIND,
   MAP_OP_KEYS,
   MAP_OP_VALS,
-  OStr,
   OVar,
   Opnd,
   RAtomic,
@@ -268,7 +267,7 @@ export function unitsOpen(m: UnitModule) {
   gMapSetFnBase = m.umFuncs.length // name: a helper's number
   gSynthBase = m.umGlobals.length // name: an asked global's number
   gOptimized = if m.umOptimized { 1 } else { 0 } // key
-  if m.umMapDeletes { mapDeleteNote(-1) }
+  if m.umMapDeletes { mapDeleteNote() }
   mapDeleteMerge() // name: a map type's, whose entry shows it
   gHelpsOnAsk = true // fixed: here
   fmtScratchLen = UNIT_HOLES * HOLE_BYTES // fixed: here, and `strNotBare` keeps to it
@@ -399,9 +398,7 @@ export function repStored(r: i32, seen: i32[]): boolean {
 
 // An empty function `name`: the producer adds its parameters, variables, nodes and body.
 export function unitNew(name: string, ret: i32): IrFn {
-  const f = irFnNew(-1, name)
-  f.irMod = 0
-  f.irHelper = true
+  const f = irFnNew(name)
   f.irUnit = true
   f.irUnitIn = unitSession
   f.irRetRep = ret
@@ -487,7 +484,7 @@ function rawCallNotBare(i: i32): string {
 // syntax tree and no checker types, or "".
 function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
   return match r {
-    RCall => if r.caEnv || r.caCaps.length + r.caWb.length > 0 || r.caVia != null { "hands over captures, which no unit can" } else { "" }
+    RCall => if r.caWb.length > 0 { "hands over captures, which no unit can" } else { "" }
     RAtomic |
       RGetField |
       RGlobalGet |
@@ -505,34 +502,29 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RMemOp => if ["size", "grow", "fill", "copy"].includes(r.moArm) { "" } else { "reads what the module lays its memory out from, which is the producer's own" }
     RPrint => printNotBare(f, r)
     RStrOp => strNotBare(r)
-    RMapNew => if r.mnAt >= 0 { "builds a map from a syntax node" } else if repMapSlot(dst) < 0 { "makes a map whose shape is not set" } else { "" }
+    RMapNew => if repMapSlot(dst) < 0 { "makes a map whose shape is not set" } else { "" }
     RMapOp => mapNotBare(f, r.mpShape, r.mpArgs, 0, [dst], "i32")
     RMapEntryRead => entryNotBare(f, r, dst)
     RMapHelperOp => mapHelpNotBare(f, r, dst)
-    RMapSet => if r.msPark { "keeps a stored value for its assignment" } else { mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32") }
+    RMapSet => mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32")
     RValEq => eqNotBare(f, r, dst)
-    RMakeList => if r.mlAt >= 0 { "builds a list from a syntax node" } else if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
+    RMakeList => if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
     RListCopy => if r.lcAt < 0 { "is a copy loop's own check" } else { "" }
-    RListCut => rowNotBare(r.lkRow)
+    RListCut => ""
     RListElem => elemNotBare(f, r, dst)
-    RListJoin => if r.jnSrcs.length == 0 || r.jnSrcs.some((x) => irOpndRep(f, x) != dst) { "joins lists of another rep than its result" } else { rowNotBare(r.jnRow) }
+    RListJoin => if r.jnSrcs.length == 0 || r.jnSrcs.some((x) => irOpndRep(f, x) != dst) { "joins lists of another rep than its result" } else { "" }
     RListNew => newNotBare(r, dst)
-    RListPushMany => if irOpndRep(f, r.pmL) != irOpndRep(f, r.pmV) { "pushes a list of another rep" } else { rowNotBare(r.pmRow) }
-    RListSlice => if dst < 0 { "makes a list no one takes" } else if r.scRecv >= 0 || r.scArgs.length == 0 || r.scArgs.length > 2 { "slices by a syntax node or by no one or two bounds" } else { rowNotBare(r.scRow) }
+    RListPushMany => if irOpndRep(f, r.pmL) != irOpndRep(f, r.pmV) { "pushes a list of another rep" } else { "" }
+    RListSlice => if dst < 0 { "makes a list no one takes" } else if r.scArgs.length == 0 || r.scArgs.length > 2 { "slices by a syntax node or by no one or two bounds" } else { "" }
     _ => "is an operation no unit can use"
   }
-}
-
-// `rhsNotBare` for a list named by ref-list row `row`.
-function rowNotBare(row: i32): string {
-  return if row < 0 { "" } else { "names a list by its row" }
 }
 
 // `rhsNotBare` for the element at an index, which reads as null where it may be out of bounds.
 function elemNotBare(f: IrFn, r: RListElem, dst: i32): string {
   const l = repNodeAt(irOpndRep(f, r.elV))
   if dst < 0 { return "reads an element no one takes" }
-  return if r.elNul && !(l is RList && holdsNull(dst, l.rlsElem)) { "reads null where its result holds none" } else { rowNotBare(r.elRow) }
+  return if r.elNul && !(l is RList && holdsNull(dst, l.rlsElem)) { "reads null where its result holds none" } else { "" }
 }
 
 // Whether rep `dst` is `rep`, or `rep` or null, kept as a reference to the same type, whose null says there is none.
@@ -557,7 +549,7 @@ function newNotBare(r: RListNew, dst: i32): string {
     && !holdsNull(l.rlsElem, l.rlsElem) {
     return "leaves the references of a list empty"
   }
-  return rowNotBare(r.lnRow)
+  return ""
 }
 
 // `rhsNotBare` for an operation on map `a[0]`, whose rep is the one of shape `shape`, with its key
@@ -696,7 +688,7 @@ const UNIT_HOLES = 32
 // How many operands string operation `op` takes; 0 for a join, which takes any number from one up.
 function strOperands(op: StrOp): i32 {
   return match op {
-    "concat" | "site" | "acc" => 0
+    "concat" | "site" => 0
     "len" | "cplen" | "hash" | "fromcp" | "fromcps" | "bytes" => 1
     "at" | "eq" | "lt" | "gt" | "le" | "ge" | "charcode" | "cpat" | "cpstep" | "charbound" => 2
     "slice" | "frombytes" | "indexof" => 3
@@ -836,7 +828,7 @@ export function unitReady(f: IrFn): string {
     return "it hands back captures, which no unit can"
   }
   for n, i in f.irNodes {
-    const tree = unitOpnds(n).some((o) => o is OStr && o.osAt >= 0)
+    const tree = unitOpnds(n).some((o) => false)
     const why = if tree { "has a text of a syntax tree" } else { nodeNotBare(f, n) }
     if why != "" { return "node " + i32ToStr(i) + " " + why }
   }

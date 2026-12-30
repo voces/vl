@@ -1,9 +1,7 @@
 // `emit_field_codes.vl` — the field code a type, value kind or match spelling
 // lowers to, and the shape fields it parses.
 
-import { VKind } from "./value_kinds"
 import { tySameSealed } from "./emit_ty_seal"
-import { fnTagTyIsTagged } from "./check_elab_cap"
 import {
   T,
   TyArray,
@@ -18,48 +16,15 @@ import {
   TyUnion,
   TyVar,
   litUnionAliasNameOfTy,
-  nhInnerOpen,
-  numLitUnionBaseTy,
   structNameOfTy,
   tyArrayElemIx,
   tyAt,
   tyElemOf,
-  tyIsLitUnion,
-  tyIsLitUnionAlias,
-  tyIsLitUnionArray,
   tyValOf,
 } from "./check_types"
-import {
-  MV_ARM_NOHINT,
-  fieldCodeOfListRep,
-  repOfTy,
-  repVariantShapeRowOf,
-  valueBoxOfTy,
-} from "./emit_rep"
-import {
-  FC_CLOSURE,
-  FC_F64,
-  FC_I32,
-  FC_I32_LIST,
-  FC_I64,
-  FC_NUL_CLOSURE,
-  FC_REF_LIST,
-  FC_STR,
-  FC_UNION,
-  FC_V128,
-  uVarTyIx,
-  uVariants,
-} from "./emit_state"
-import { FC_F32 } from "./gen_state"
-import { primIsSubWord, tyEmitPrimOf } from "./tyquery"
-
-// The arm whose own type renders as the record `ty` does — the arm recorded at that record
-// itself, else the first with its fields in its order, each spelled alike; -1 for none.
-export function variantRowOfOwnRenderTy(tyIn: i32): i32 {
-  const ty = jrOneRecordOf(tyIn)
-  if ty < 0 { return -1 }
-  return variantRowOwnRender(ty, -1)
-}
+import { MV_ARM_NOHINT, repVariantShapeRowOf } from "./emit_rep"
+import { uVarTyIx, uVariants } from "./emit_state"
+import { tyEmitPrimOf } from "./tyquery"
 
 // The inline arm an anonymous record `ty` is: an arm with no declared name whose type is the
 // same type, which an inline annotation of that arm reaches by shape. A declared record,
@@ -187,160 +152,4 @@ function jrSpelledAlike(a: i32, b: i32, depth: i32): boolean {
     }
   }
   return false
-}
-
-// ── the field-code classifier's arena rung ──
-// The one translation from `VKind` into the field-code vocabulary, so the fourteen constants
-// live here rather than at fourteen arms. `-2` is the vocabulary's decline — a kind it does
-// not name, never a code.
-function fieldCodeOfVKind(k: VKind): i32 {
-  // Exhaustive over `VKind` and `_`-less: `-2` is the vocabulary declining, a real answer the
-  // caller reads, so a new kind has to say whether it has a code rather than inherit one.
-  match k {
-    "i32" => {
-      return FC_I32
-    }
-    "str" => {
-      return FC_STR
-    }
-    "list" | "reflist" | "strlist" | "f64list" | "i64list" | "f32list" | "v128list" => {
-      // A non-null list's code is the list vocabulary's own; `u8list` and the nullable lists
-      // stay outside this one, below.
-      return fieldCodeOfListRep(k)
-    }
-    "closure" => {
-      return FC_CLOSURE
-    }
-    "union" => {
-      return FC_UNION
-    }
-    "f64" => {
-      return FC_F64
-    }
-    "nulclosure" => {
-      return FC_NUL_CLOSURE
-    }
-    "i64" => {
-      return FC_I64
-    }
-    "f32" => {
-      return FC_F32
-    }
-    "v128" => {
-      return FC_V128
-    }
-    "struct" | "map" | "variant" | "nulvariant" | "nulstruct" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" => {
-      // Outside this vocabulary: `-2` hands the question to the spelling ladder, which is
-      // what the caller's domain gate expects.
-      return -2
-    }
-  }
-}
-
-// The descriptor's field code for `ty`, or -2 where it declines or names a kind outside this
-// vocabulary. Asked only from inside a DOMAIN gate below, never as the opening rung: letting
-// it answer where the ladder declines widens the domain, which costs 8 modules (§6.4).
-function fieldCodeOfDesc(ty: i32): i32 {
-  const d = repOfTy(ty)
-  if d.rdKind == null { return -2 }
-  return fieldCodeOfVKind(d.rdKind)
-}
-
-// The field code for arena type `ty`, or `-2` meaning "the spelling ladder owns the rest".
-// Every arm below is a DOMAIN gate — which shapes this vocabulary speaks for — and the code
-// it hands back is the descriptor's, through the one translation above.
-export function fieldCodeOfTy(ty: i32): i32 {
-  if ty < 0 { return -2 }
-  // The registration split the two ladders beside this one make: a registered literal-union
-  // alias reps as the interned atom, an unregistered inline set as a string ref. Alias-ness
-  // is checker metadata rather than structure, so the descriptor declines all three.
-  if tyIsLitUnionAlias(ty) { return FC_I32 }
-  if tyIsLitUnion(ty) { return FC_STR }
-  if tyIsLitUnionArray(ty) { return FC_I32_LIST }
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and `_`-less. The two predicates outside it stay outside: the
-  // litunion trio above is checker metadata, and `isValueUnionTyOr` below is the box arm every
-  // falling-through kind still reaches, which is why `TyUnion` here is an empty arm.
-  match t {
-    TyPrim => {
-      // `void` is the one prim the descriptor reps (as the ladder fallthrough `i32`) and this
-      // vocabulary never has: a void field has no storage.
-      if t.primName == "void" { return -2 }
-      // A sub-word field is an `i32` operand and read, over packed storage.
-      if primIsSubWord(t.primName) { return FC_I32 }
-      return fieldCodeOfDesc(ty)
-    }
-    TyNullable => {
-      // Order matters, mirroring the text ladder: a nullable closure is the nullable fat-pointer
-      // 22, tested before the bare arrow (closure rep 14).
-      if !nhInnerOpen(t.nInner) {
-        const inner = tyAt(t.nInner)
-        if inner is TyFunc { return fieldCodeOfDesc(ty) }
-      }
-    }
-    // A tagged set's field holds its i32 id.
-    TyFunc => {
-      if fnTagTyIsTagged(ty) { return FC_I32 }
-      return fieldCodeOfDesc(ty)
-    }
-    TyArray => {
-      // The array arm mirrors `nameFieldCodeTy`'s scalar-list arm, deliberately
-      // narrower: an unrecognised element stays uncoded (-2) and falls through to the render,
-      // rather than a blanket 5. No `TyObj` arm for the array ITSELF: the spelling ladder's
-      // declaration scan lets a forward reference tie into the shared rec group.
-      const e = tyElemOf(t)
-      if e >= 0 {
-        const et = tyAt(e)
-        // Exhaustive over `Ty` and `_`-less: code 5 names struct/union/closure elements only. A
-        // nested list and a map-element list are ref lists too; a NULLABLE element stays out,
-        // since coding it 5 would mis-code the wrapper and trap on an out-of-bounds index (B171).
-        match et {
-          TyPrim => {
-            return fieldCodeOfDesc(ty)
-          }
-          TyObj => {
-            return FC_REF_LIST
-          }
-          TyUnion => {
-            // A numeric literal union's list stores its base scalar, as the union itself does.
-            const nb = numLitUnionBaseTy(e)
-            if nb >= 0 && nb != e { return fieldCodeOfDesc(ty) }
-            return FC_REF_LIST
-          }
-          // A tagged set's element is its i32 id.
-          TyFunc => {
-            if fnTagTyIsTagged(e) { return fieldCodeOfDesc(ty) }
-            return FC_REF_LIST
-          }
-          TyArray => {
-            return FC_REF_LIST
-          }
-          TyMap => {
-            return FC_REF_LIST
-          }
-          TyErr | TyNullable | TyVar | TyLit | TyNeg => {
-            // Not an element the code vocabulary names; falls to the render.
-          }
-        }
-      }
-    }
-    TyUnion => {
-      // A union carrying a closure member is a value union (the box), not a closure field, so
-      // this arm falls through to `isValueUnionTyOr` below, as it should.
-    }
-    TyErr | TyObj | TyMap | TyVar | TyLit | TyNeg => {
-      // No arena field code of its own; the box arm and the render answer.
-    }
-  }
-  // A numeric literal union stores its base scalar, as its type reps (`one-literal-union-rep`).
-  if tyAt(ty) is TyUnion {
-    const nb = numLitUnionBaseTy(ty)
-    if nb >= 0 && nb != ty { return fieldCodeOfTy(nb) }
-  }
-  // A value union is the box, code 16 — the arm the name ladder states as
-  // `isValueUnionName(t)`. Placed last so every arm the arena already claims still wins.
-  // `isValueUnionTyOr` declines rather than guess, so a literal union (`TyLit` members,
-  // answering 0) can never be claimed as a box.
-  if valueBoxOfTy(ty) { return FC_UNION }
-  return -2
 }

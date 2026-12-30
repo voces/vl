@@ -34,13 +34,8 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   the pair of its operand's rep and its destination's.
 - **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
   is its storage row's. This catches a builder reading a template's type at an instance.
-- **Definitions before uses**, by structured scoping. Every variable a read the lowering writes
-  again by syntax node names (`irReadVar`, and the operands in `irReadAgain`
-  and `irReadElem`: how a reader takes an operand twice) is a parameter or a
-  variable some statement of the unit writes (`compiler/ir_defuse.vl:irDuOf`, whose writes
-  include `compiler/ir.vl:irRhsWrites` and `irRawWrites`), so an in-place pass that removes a
-  variable cannot leave a re-read of one nothing writes. Whether that write reaches the re-read is
-  not checked.
+- **Definitions before uses**, by structured scoping. `compiler/ir_defuse.vl:irDuOf`
+  answers which statements write a variable.
 - **Control and joins.** A branch targets an enclosing label; every value reaching a label, and
   every arm of a valued `if` or switch, has the label's rep.
 - **Calls and globals.** Arguments match the callee's parameter reps and the destination its
@@ -61,8 +56,7 @@ declared at one valtype and written at another is a broken rule at the unit.
 ## Interface
 
 - **Producer** of the facts checked: `compiler/core/`, which hands over each function with a rep on every variable and
-  node. The side tables a pass re-points or drops (`compiler/ir_rec_sroa.vl:dropRereads`) are checked with it;
-  `compiler/ir_defuse.vl:irDuOf` answers which statements write a variable.
+  node.
 - **Reader** of the verdict: `compiler/ir_unit.vl`, which turns a broken rule into the unit's refusal.
 
 ## Entry points

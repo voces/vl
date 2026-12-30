@@ -41,15 +41,14 @@ and read everywhere a value is built, moved or declared.
    a heap at two identities. A record with no row of its own that is narrower than one union arm
    takes that arm's node (`compiler/emit_rep.vl:repNarrowArmOf`). So, outside the class the gaps
    name, two types with one rep share one heap. Two reps on one heap are allowed, and a delivery
-   between them is a retag that writes no bytes, admitted on that heap by one check
-   (`compiler/ir_reps.vl:recordRetag`): plain pairs whose fields lower alike by name, and variant pairs
-   with the same field names and nodes, a `null` unit standing over its nullable. A `null`-unit
+   between them is a retag that writes no bytes, admitted only on one
+   heap (`compiler/ir_verify.vl:retagFits`). A `null`-unit
    value carries no null of its own, so where it is asked at the unit and its destination has a null
    of its own (a box's tag, a string's, an atom's or a bool's sentinel), it is written at that
    destination's null. One exhaustive
    match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
    temporary from that one answer. A value pushed to a ref list is held as the list's backing stores
-   it (`compiler/ir_lower.vl:rowElemValtype`).
+   it.
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
@@ -58,8 +57,7 @@ and read everywhere a value is built, moved or declared.
    > not the whole canonical identity, because that identity also tells a function type from the
    > id a tagged set is stored as, which the field nodes already say alike.
 5. **The verifier.** `irVerify` checks closed reps, rep agreement on every definition, assignment
-   and declared slot against that one answer (reference valtypes by `valtypeFits`, heap subtyping
-   included), and types against reps. A unit that breaks a rule is an internal compiler error at
+   and declared slot against that one answer (heap subtyping included), and types against reps. A unit that breaks a rule is an internal compiler error at
    that unit, never a fallback.
 
 ## Interface
@@ -106,8 +104,6 @@ A cell's declared type, its null and its field storage naming different heaps fo
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
-One answer stands beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
-`compiler/emit_list_rep.vl:listRepOfFieldCode`.
 A type met again while its own parts are built is not split a second time, so two equal parts first
 built there can be two nodes.
 The open defects are the known cases that name this mechanism:

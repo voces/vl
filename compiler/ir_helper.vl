@@ -50,7 +50,6 @@ import {
 import { irLowerHelper, valtypeOf } from "./ir_lower"
 import { UA_READ_EITHER, unionArmOf } from "./ir_union"
 import { irVerify } from "./ir_verify"
-import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
   emitFail,
   mapKeysBackTyOfKey,
@@ -157,7 +156,7 @@ import { mValKeyBackOf, mapStrNullKey, valKeyRefHeap } from "./ir_val_key"
 import { mapKeyIsStr } from "./rep_table"
 import { MAP_KEY_VAL, mapValKeyTyOf } from "./rep_table"
 
-let hf: IrFn = irFnNew(-1, "")
+let hf: IrFn = irFnNew("")
 // The bodies being built, innermost last.
 let hb: i32[][] = []
 
@@ -169,10 +168,8 @@ function I64(): i32 { return repScalar("i64") }
 function F32(): i32 { return repScalar("f32") }
 
 function begin(ret: i32) {
-  hf = irFnNew(-1, "")
+  hf = irFnNew("")
   hb = [[]]
-  hf.irHelper = true
-  hf.irRetTy = -1
   hf.irRetRep = ret
   hKeyNum = null
   return 0
@@ -182,7 +179,6 @@ function begin(ret: i32) {
 // verifier or the lowering refuses it.
 function finish(name: string, out: u8[]): i32 {
   hf.irBody = close()
-  irNoteVerifyFacts(hf)
   const vd = irVerify(hf)
   if vd.vfRule != 0 {
     return emitFail("emitProgram: helper " + name + ": " + vd.vfMsg)
@@ -192,24 +188,24 @@ function finish(name: string, out: u8[]): i32 {
   return 0
 }
 
-function node(n: IrNode, rep: i32): i32 { return irNodeNew(hf, n, -1, rep, -1) }
+function node(n: IrNode, rep: i32): i32 { return irNodeNew(hf, n, rep) }
 
 function put(n: IrNode) { hb[hb.length - 1].push(node(n, I32())) }
 
 function param(rep: i32): OVar {
-  const v = irVarNew(hf, rep, -1, "param", hf.irParams.length)
+  const v = irVarNew(hf, rep, "param", hf.irParams.length)
   hf.irParams.push(v)
   return ovOf(v)
 }
 
 // A local at wasm slot `slot`; -1 for a valued block's out, which stays on the stack.
 function local(rep: i32, slot: i32): OVar {
-  return ovOf(irVarNew(hf, rep, -1, "local", slot))
+  return ovOf(irVarNew(hf, rep, "local", slot))
 }
 
 // A temp of rep `rep` defined by `r`, for one later use.
 function def(rep: i32, r: Rhs): Opnd {
-  const t = irVarNew(hf, rep, -1, "temp", -1)
+  const t = irVarNew(hf, rep, "temp", -1)
   hb[hb.length - 1].push(node({ lDst: t, lRhs: r }, rep))
   return ovOf(t)
 }
@@ -283,8 +279,8 @@ function br(label: i32): i32 {
 }
 
 // Leaves the block labelled `label` with value `v` when `c` holds.
-function yieldIf(c: Opnd, label: i32, v: Opnd) {
-  when(c, [node({ brLabel: label, brHas: true, brVal: v }, I32())])
+function yieldIf(c: Opnd, v: Opnd) {
+  when(c, [node({ brLabel: 0, brHas: true, brVal: v }, I32())])
 }
 
 // Leaves the frame labelled `label` when `c` holds.
@@ -400,7 +396,7 @@ export function irStrHashFnCode(out: u8[]): i32 {
   const bk = local(back(), 5)
   const o = local(I32(), -1)
   open()
-  yieldIf(raw(BOOL(), "test", -1, [tee(h, field(s, sTy(), 3, I32()))], 0), 0, h)
+  yieldIf(raw(BOOL(), "test", -1, [tee(h, field(s, sTy(), 3, I32()))], 0), h)
   set(h, i32(HASH_START))
   set(bk, strBack(s))
   set(i, strStart(s))
@@ -458,8 +454,8 @@ export function irStrEqFnCode(out: u8[]): i32 {
   const b = param(str())
   const l = eqLocals(2, null)
   open()
-  yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), 0, i32(1))
-  yieldIf(test("ne", strLen(a), strLen(b)), 0, i32(0))
+  yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), i32(1))
+  yieldIf(test("ne", strLen(a), strLen(b)), i32(0))
   set(l.ab, strBack(a))
   set(l.bb, strBack(b))
   set(l.i, strStart(a))
@@ -478,7 +474,7 @@ export function irStrEqViewFnCode(out: u8[]): i32 {
   const b = param(str())
   const l = eqLocals(4, ab)
   open()
-  yieldIf(test("ne", n, strLen(b)), 0, i32(0))
+  yieldIf(test("ne", n, strLen(b)), i32(0))
   set(l.bb, strBack(b))
   set(l.i, as)
   set(l.n, add(as, n))
@@ -538,7 +534,7 @@ function eqBytesTail(l: EqLocals, name: string, out: u8[]): i32 {
     acc = op(I32(), "or", acc, pair)
     k = k + 1
   }
-  yieldIf(raw(BOOL(), "test", -1, [acc], 0), 0, i32(0))
+  yieldIf(raw(BOOL(), "test", -1, [acc], 0), i32(0))
   set(i, add(i, i32(8)))
   hb[hb.length - 1].push(br(1))
   unless(done, close())
@@ -547,7 +543,7 @@ function eqBytesTail(l: EqLocals, name: string, out: u8[]): i32 {
   open()
   const end = test("ge", i, n)
   open()
-  yieldIf(test("ne", byteAt(ab, i), byteAt(bb, add(i, d))), 0, i32(0))
+  yieldIf(test("ne", byteAt(ab, i), byteAt(bb, add(i, d))), i32(0))
   set(i, add(i, i32(1)))
   hb[hb.length - 1].push(br(2))
   unless(end, close())
@@ -625,8 +621,8 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
   open()
   set(m, strLen(p))
   set(n, strLen(s))
-  yieldIf(test("gt", from, sub(n, m)), 0, i32(-1))
-  yieldIf(test("eq", m, i32(0)), 0, from)
+  yieldIf(test("gt", from, sub(n, m)), i32(-1))
+  yieldIf(test("eq", m, i32(0)), from)
   set(sb, strBack(s))
   set(pb, strBack(p))
   set(ss, strStart(s))
@@ -660,7 +656,7 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
   set(k, add(add(ss, from), sub(m, i32(1))))
   set(kEnd, add(ss, sub(n, i32(1))))
   open()
-  yieldIf(test("gt", sub(k, kEnd), i32(0)), 0, i32(-1))
+  yieldIf(test("gt", sub(k, kEnd), i32(0)), i32(-1))
   const hit = test("eq", byteAt(sb, k), lastc)
   open()
   set(d, sub(k, pe))
@@ -1197,12 +1193,12 @@ function ten(): Opnd { return oiOf(I64(), 10) }
 // The sign and the special values of the float `v` holds the bits of, for `printNumber`. NaN or
 // an infinity is printed and leaves the block labelled `end`; a whole value below 2^64 becomes the
 // integer `v`, its `kind` 0; `x` is the size of any other.
-function floatParts(v: OVar, kind: OVar, x: OVar, end: i32) {
+function floatParts(v: OVar, kind: OVar, x: OVar) {
   set(x, instr(F64(), 0xbf, [v]))
   const nan = test("ne", x, x)
   open()
   printText("NaN")
-  hb[hb.length - 1].push(br(end))
+  hb[hb.length - 1].push(br(10))
   when(nan, close())
   const neg = test("lt", x, f64(0.0))
   open()
@@ -1212,7 +1208,7 @@ function floatParts(v: OVar, kind: OVar, x: OVar, end: i32) {
   const inf = test("eq", x, f64(1.0 / 0.0))
   open()
   printText("Infinity")
-  hb[hb.length - 1].push(br(end))
+  hb[hb.length - 1].push(br(10))
   when(inf, close())
   const whole = instr(
     BOOL(),
@@ -1289,7 +1285,7 @@ function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
   if floats {
     const ints = close()
     open()
-    floatParts(v, kind, x, 10)
+    floatParts(v, kind, x)
     put(sIf(given, ints, close(), -1, true))
   } else {
     when(given, close())
@@ -1454,13 +1450,13 @@ function slotOf(tag: Opnd, mask: Opnd): Opnd {
   )
 }
 
-// A block labelled `label` around a loop labelled `label + 1` that runs `b` and does not loop
+// A block labelled 0 around a loop labelled 1 that runs `b` and does not loop
 // back on its own.
-function blockLoop(label: i32, b: i32[]) {
+function blockLoop(b: i32[]) {
   put(
     {
-      bkLabel: label,
-      bkBody: [node({ lpLabel: label + 1, lpBody: b }, I32())],
+      bkLabel: 0,
+      bkBody: [node({ lpLabel: 1, lpBody: b }, I32())],
       bkOut: -1,
     },
   )
@@ -1476,10 +1472,10 @@ function ifValue(c: Opnd, o: OVar, a: i32[], b: i32[]): Opnd {
 // The probe's back edge: the advanced slot, unless it wrapped to `start`, loops; a probe that
 // saw every slot traps, with a reason when the module reserves `__trap_flush__`. A unit's module has the
 // bare trap: the text would make the lookup too long for an engine to copy into its callers.
-function probeBackEdge(slot: OVar, mask: OVar, start: OVar, loopLabel: i32) {
+function probeBackEdge(slot: OVar, mask: OVar, start: OVar) {
   exitIf(
     test("ne", tee(slot, op(I32(), "and", add(slot, i32(1)), mask)), start),
-    loopLabel,
+    1,
   )
   if gTrapFlushIdx >= 0 && !gHelpsOnAsk {
     printText("map probe found no free slot (internal invariant)")
@@ -1568,16 +1564,16 @@ function strHit(ent: OVar, ev: OVar, setEnt: boolean, label: i32) {
 // Small mode (an empty `index`, at most `SMALL_MAP` entries) scans the `count` entries in order
 // for the key: `scanBegin` opens the step, the caller's match on entry `i` sets `ent` (position + 1)
 // and branches to `label`, and `scanEnd` closes it; a full scan leaves `ent` 0.
-function scanBegin(count: Opnd, ent: OVar, i: OVar, label: i32) {
+function scanBegin(count: Opnd, ent: OVar, i: OVar) {
   set(ent, i32(0))
   set(i, i32(0))
   open()
-  exitIf(test("ge", i, count), label)
+  exitIf(test("ge", i, count), 2)
 }
 
-function scanEnd(i: OVar, label: i32) {
+function scanEnd(i: OVar) {
   set(i, add(i, i32(1)))
-  loopIn(label, close())
+  loopIn(2, close())
 }
 
 // The most entries a map holds with no index; the append past it builds one.
@@ -1606,9 +1602,9 @@ function probeStr(
   kv: OVar,
 ) {
   open()
-  scanBegin(count, ent, ev, 2)
+  scanBegin(count, ent, ev)
   matchStr(h, lv, kb, key, ev, kv, ent, true, 2)
-  scanEnd(ev, 2)
+  scanEnd(ev)
   smallSlot(slot, ent)
   const small = close()
   open()
@@ -1618,8 +1614,8 @@ function probeStr(
   exitIf(eqz(tee(ent, aget(aTy(), ix, slot))), 0)
   set(ev, sub(ent, i32(1)))
   matchStr(h, lv, kb, key, ev, kv, ent, false, 0)
-  probeBackEdge(slot, mask, start, 1)
-  blockLoop(0, close())
+  probeBackEdge(slot, mask, start)
+  blockLoop(close())
   const big = close()
   const isSmall = eqz(alen(ix))
   put(sIf(isSmall, small, big, -1, true))
@@ -1634,14 +1630,13 @@ function matchInt(
   key: Opnd,
   ev: OVar,
   ent: OVar,
-  label: i32,
 ) {
   open()
   const c = if keyKind >= 3 { keyValSameAt(keyKind - 3, kb, ev, key) } else { test("eq", aget(aTy(), kb, ev), key) }
   open()
   set(ent, add(ev, i32(1)))
   const hit = close()
-  hit.push(br(label))
+  hit.push(br(2))
   when(c, hit)
   whenLive(lv, ev, close())
 }
@@ -1660,9 +1655,9 @@ function probeIntOr(
   big: i32[],
 ) {
   open()
-  scanBegin(count, ent, ev, 2)
-  matchInt(keyKind, lv, kb, key, ev, ent, 2)
-  scanEnd(ev, 2)
+  scanBegin(count, ent, ev)
+  matchInt(keyKind, lv, kb, key, ev, ent)
+  scanEnd(ev)
   smallSlot(slot, ent)
   const small = close()
   const isSmall = eqz(alen(ix))
@@ -1692,8 +1687,8 @@ function probeI32(
   let c = test("eq", aget(aTy(), ix, shl(slot, 1)), key)
   if gMapDeletes { c = test("and", c, test("gt", ent, i32(0))) }
   exitIf(c, 0)
-  probeBackEdge(slot, mask, start, 1)
-  blockLoop(0, close())
+  probeBackEdge(slot, mask, start)
+  blockLoop(close())
   probeIntOr(0, ix, key, kb, count, lv, slot, ent, ev, close())
 }
 
@@ -2770,10 +2765,10 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
   const xb = local(arr(bb, true), 5)
   const o = local(I32(), -1)
   open()
-  yieldIf(test("and", isNull(a), isNull(b)), 0, i32(1))
-  yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
+  yieldIf(test("and", isNull(a), isNull(b)), i32(1))
+  yieldIf(test("or", isNull(a), isNull(b)), i32(0))
   set(n, field(a, wa, 1, I32()))
-  yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
+  yieldIf(test("ne", n, field(b, wb, 1, I32())), i32(0))
   if eqModePlan(eqRepElem(la), eqRepElem(lb)) == 0 {
     // Elements that share no value: equal only when both are empty.
     set(o, instr(I32(), 0x45, [n]))
@@ -2824,12 +2819,12 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
           eqArmHolds(sb, b, tb, r, y),
         )
         if kx == 6 {
-          yieldIf(c, 0, i32(1))
+          yieldIf(c, i32(1))
         } else {
           open()
           const va = eqArmPayload(sa, a, l, x)
           const vb = eqArmPayload(sb, b, r, y)
-          yieldIf(eqArmSame(va, vb, x, y, sa, sb), 0, i32(1))
+          yieldIf(eqArmSame(va, vb, x, y, sa, sb), i32(1))
           when(c, close())
         }
       }
@@ -2847,7 +2842,7 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
 function eqArmHolds(s: i32, v: Opnd, t: OVar, r: i32, x: i32): Opnd | null {
   const k = eqArmKind(x)
   if s == 1 {
-    const tags = eqArmTags(r, x, -1)
+    const tags = eqArmTags(r, x)
     if tags.length == 0 {
       emitFail(
         "emitProgram: helper $eq: a box member its claim admitted has no arm",
@@ -3004,7 +2999,7 @@ function eqAtomStrFnCode(out: u8[], atomFirst: boolean): i32 {
   const at = local(I32(), 3)
   const o = local(I32(), -1)
   open()
-  yieldIf(isNull(b), 0, i32(0))
+  yieldIf(isNull(b), i32(0))
   const nb = raw(str(), "ref.as_non_null", -1, [b], 0)
   set(bk, strBack(nb))
   set(at, strStart(raw(str(), "ref.as_non_null", -1, [b], 0)))
@@ -3024,10 +3019,10 @@ function eqAtomStrFnCode(out: u8[], atomFirst: boolean): i32 {
     open()
     let j = 0
     while j < bytes.length {
-      yieldIf(test("ne", byteAt(bk, plus(at, j)), i32(bytes[j])), 0, i32(0))
+      yieldIf(test("ne", byteAt(bk, plus(at, j)), i32(bytes[j])), i32(0))
       j = j + 1
     }
-    yieldIf(test("eq", i32(0), i32(0)), 0, i32(1))
+    yieldIf(test("eq", i32(0), i32(0)), i32(1))
     when(c, close())
     id = id + 1
   }
@@ -3050,7 +3045,7 @@ function eqPairSame(
   sb: OVar,
 ) {
   if eqModePlan(ea, eb) == 0 {
-    yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
+    yieldIf(test("eq", i32(0), i32(0)), i32(0))
     return 0
   }
   const na = eqRepNumKind(ea)
@@ -3058,7 +3053,7 @@ function eqPairSame(
   if na >= 0 && nb >= 0 && na == nb {
     // Two `null`s are equal whatever each stored as its sentinel.
     if na == 6 { return 0 }
-    yieldIf(eqNumDiffer(eqReadAt(ra, ea), eqReadAt(rb, eb), na), 0, i32(0))
+    yieldIf(eqNumDiffer(eqReadAt(ra, ea), eqReadAt(rb, eb), na), i32(0))
     return 0
   }
   if eqRepIsStr(ea) && eqRepIsStr(eb) {
@@ -3067,10 +3062,10 @@ function eqPairSame(
     // The condition is built before the arm opens, so its temp is defined outside the arm.
     const same = raw(BOOL(), "ref.eq", -1, [sa, sb], 0)
     open()
-    yieldIf(test("or", isNull(sa), isNull(sb)), 0, i32(0))
+    yieldIf(test("or", isNull(sa), isNull(sb)), i32(0))
     const nna = raw(str(), "ref.as_non_null", -1, [sa], 0)
     const nnb = raw(str(), "ref.as_non_null", -1, [sb], 0)
-    yieldIf(eqz(raw(I32(), "call", -1, [nna, nnb], helpStrEqFn())), 0, i32(0))
+    yieldIf(eqz(raw(I32(), "call", -1, [nna, nnb], helpStrEqFn())), i32(0))
     unless(same, close())
     return 0
   }
@@ -3081,18 +3076,18 @@ function eqPairSame(
     const s = eqUnionSide(e)
     if s == 1 {
       const t = field(at, uBoxIdx, 0, I32())
-      yieldIf(test("ne", t, i32(nullBoxTag())), 0, i32(0))
+      yieldIf(test("ne", t, i32(nullBoxTag())), i32(0))
     } else if s == 2 {
-      yieldIf(eqz(isNull(at)), 0, i32(0))
+      yieldIf(eqz(isNull(at)), i32(0))
     } else {
-      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
+      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), i32(0))
     }
     return 0
   }
   const child = if eqRepList(ea) >= 0 && eqRepList(eb) >= 0 { eqChildFn(eqRepList(ea), eqRepList(eb)) } else { eqChildFn(ea, eb) }
   const va = eqReadAt(ra, ea)
   const vb = eqReadAt(rb, eb)
-  yieldIf(eqz(raw(I32(), "call", -1, [va, vb], child)), 0, i32(0))
+  yieldIf(eqz(raw(I32(), "call", -1, [va, vb], child)), i32(0))
   return 0
 }
 
@@ -3114,8 +3109,8 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   open()
   // No reference shortcut: a record's identity stays unobservable, and a NaN field is not equal
   // to itself (E3.2).
-  yieldIf(test("and", isNull(a), isNull(b)), 0, i32(1))
-  yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
+  yieldIf(test("and", isNull(a), isNull(b)), i32(1))
+  yieldIf(test("or", isNull(a), isNull(b)), i32(0))
   const ka = eqRecCands(ra)
   const kb = eqRecCands(rb)
   const declared = eqDeclaredMeet(ka, kb, !eqMemMode())
@@ -3125,8 +3120,8 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
     const cb = local(I32(), 5)
     set(ca, eqShapeIdx(a, ka, ka))
     set(cb, eqShapeIdx(b, kb, ka))
-    yieldIf(test("ne", ca, cb), 0, i32(0))
-    yieldIf(test("eq", ca, i32(ka.length)), 0, i32(0))
+    yieldIf(test("ne", ca, cb), i32(0))
+    yieldIf(test("eq", ca, i32(ka.length)), i32(0))
     const sv = local(I32(), 6)
     let i = 0
     while i < ka.length {
@@ -3136,7 +3131,7 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
         open()
         // A shape whose own pair `$eq` refuses (a function or map field) is never equal (T4.3).
         if eqPairPlan(ka[i].ecRep, ka[i].ecRep) != 1 {
-          yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
+          yieldIf(test("eq", i32(0), i32(0)), i32(0))
         } else {
           const casts = [
             raw(arr(h, false), "ref.cast", h, [a], 0),
@@ -3146,8 +3141,8 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
             sv,
             raw(I32(), "call", -1, casts, eqChildFn(ka[i].ecRep, ka[i].ecRep)),
           )
-          yieldIf(eqz(sv), 0, i32(0))
-          yieldIf(test("ne", sv, i32(0)), 0, i32(1))
+          yieldIf(eqz(sv), i32(0))
+          yieldIf(test("ne", sv, i32(0)), i32(1))
         }
         when(at, close())
       }
@@ -3155,7 +3150,7 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
     }
   }
   if !declared {
-    yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
+    yieldIf(test("eq", i32(0), i32(0)), i32(0))
   } else {
     for nm in repRecordFieldNames(ra) {
       const fa = eqRecField(ra, nm)
@@ -3644,8 +3639,8 @@ function probeVal(
   open()
   set(o, oiOf(BOOL(), 0))
   exitIf(ifValue(c, o, a, close()), 0)
-  probeBackEdge(slot, mask, start, 1)
-  blockLoop(0, close())
+  probeBackEdge(slot, mask, start)
+  blockLoop(close())
   probeIntOr(3 + i, ix, key, kb, count, lv, slot, ent, ev, close())
 }
 

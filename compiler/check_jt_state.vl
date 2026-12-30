@@ -2,7 +2,6 @@
 // the core can both read it: the links of each join's tail, the terms on each join, the fold a
 // reader runs first (`jtSettle`), and the adoption summaries. The fold and the link are installed
 // by `check_join_tail.vl`. Does not import the checker.
-import { arenaEpochNow } from "./ast"
 import {
   UM_JT_CANDS,
   UM_JT_JOIN_SEQ,
@@ -38,9 +37,6 @@ export let jtJoinSeq: Map<i32, i32> = Map()
 export let jtOwnSeq: Map<i32, i32> = Map()
 export let jtLinked: i32[] = []
 export let jtSeq = 0
-let jtEpoch = 0
-export let jtFoldFn: (ix: i32) => i32 = jtFoldNone
-function jtFoldNone(_ix: i32): i32 { return 0 }
 // Bumped by every link, term and reset, never reset itself: a memo of the links keyed by it.
 export let jtVer = 0
 export function jtVerBump(): i32 { return jtVer = jtVer + 1 }
@@ -84,87 +80,6 @@ export function jtUndo(
   return 0
 }
 
-// Forgets every link and term: at a round's start, and once each node folded its own. The parent
-// column is kept with each linked entry cleared, so a reset costs the links it drops.
-export function jtReset() {
-  jtEpoch = arenaEpochNow()
-  jtVerBump()
-  jtResets = jtResets + 1
-  if numAdoptSum.length > 0 { numAdoptSum = Map() }
-  if repAdoptSum.length > 0 { repAdoptSum = Map() }
-  if armAdoptSum.length > 0 { armAdoptSum = Map() }
-  if layoutNone.length > 0 { layoutNone = Map() }
-  if numWideNone.length > 0 { numWideNone = Map() }
-  if jtLinked.length == 0 && jtTermTy.length == 0 && jtCands.length == 0 {
-    return 0
-  }
-  // A program that stopped the compiler can leave a link past the column.
-  for x in jtLinked {
-    if x < jtParent.length { jtParent[x] = -1 }
-  }
-  jtTermHead = Map()
-  jtTermOne = Map()
-  jtTermTy = []
-  jtTermPrev = []
-  jtTermOdd = Map()
-  jtCands = Map()
-  jtReach = Map()
-  jtJoinSeq = Map()
-  jtOwnSeq = Map()
-  jtLinked = []
-  jtSeq = 0
-  return 0
-}
-
-// Folds each linked node's terms into its own facts and forgets the links: once the check is
-// done, and when the arena is rewritten, which may move a node out of its join's tail.
-export function jtSettleAll() {
-  jtEpoch = arenaEpochNow()
-  for x in jtLinked {
-    if (jtOwnSeq[x] ?? -1) < jtSeq { jtFoldFn(x) }
-  }
-  return jtReset()
-}
-
-// Drops the links made at an earlier arena epoch, their terms folded first. 1 where it did.
-export function jtSync(): i32 {
-  if jtEpoch == arenaEpochNow() { return 0 }
-  jtSettleAll()
-  return 1
-}
-
-export function jtSettle(ix: i32): i32 {
-  if ix < 0 { return 0 }
-  if ix < jtParent.length
-    && jtParent[ix] >= 0
-    && jtSync() == 0
-    && (jtOwnSeq[ix] ?? -1) < jtSeq {
-    return jtFoldFn(ix)
-  }
-  return if jtOwed.length > 0 && jtOwed.has(ix) { jtFoldFn(ix) } else { 0 }
-}
-
 // The term types at which a node's delivery steps are owed: a fold where they could not be taken
 // (`jtDeliverFn` declined) leaves them for the node's next settle, or `jtDeliveriesSettle`.
 export let jtOwed: Map<i32, i32[]> = Map()
-
-// The joins whose tail adoption left every value and inner join at a type, as [type, arena
-// epoch]: a column write to a node linked under one drops it (join-tail's type-write hook).
-export let numAdoptSum: Map<i32, i32[]> = Map()
-
-// The joins whose tail a record or list adoption (`adoptWalk`) delivered, as [value type,
-// destination, arena epoch, 1 where a value took a stamp]; dropped as `numAdoptSum` is.
-export let repAdoptSum: Map<i32, i32[]> = Map()
-
-// The joins under which every candidate leaf took a join arm's adoption (`adoptJoinArmIn`), keyed
-// by `armSumKey` (destination and the epochs its steps read); dropped as `numAdoptSum` is.
-export let armAdoptSum: Map<i32, i32[]> = Map()
-
-// The joins under which no leaf but a record literal is typed a record or a hole, at the arena
-// epoch: an arm's layout test (`ifArmDropsLayout`) has nothing there. Dropped as `numAdoptSum` is.
-export let layoutNone: Map<i32, i32> = Map()
-
-// The linked joins under which no inner join or `else if` link is typed a wide number, so a
-// union delivery's inner pairs (`numInnerJoinsStamp`) have nothing under them, each keyed by the
-// type fill epoch (`tyMutEpoch`); dropped as `numAdoptSum` is.
-export let numWideNone: Map<i32, i32> = Map()

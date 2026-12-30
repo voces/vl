@@ -5,7 +5,7 @@
 **Status:** built
 
 **Invariant.** A string is an immutable UTF-8 slice view (backing, start, len, cached hash), and
-building a string is a lowering (n-ary concat fusion, in-place accumulator, site-cached append),
+building a string is a lowering (n-ary concat fusion, site-cached append),
 never a spelling the user has to know; a string local held as its fields is built at most once
 per execution of its definition.
 
@@ -22,7 +22,7 @@ byte-indexed; code points come from iteration, as the strings design fixes.
 **Split views.** A view nobody holds as a value is not built. `irStrViewSplit` marks a string
 local defined once by a `.slice`, every use after that definition, at least one of them a read the
 view's fields answer: an index read, a code unit read, `.length`, a slice of it, a compare's
-first operand, an accumulator part, a part of a unit's join (`strJoinsViews`), a bounds fact. Its
+first operand, a part of a unit's join (`strJoinsViews`), a bounds fact. Its
 slice writes the backing, start and len into three locals (`strViewSlots`) instead of a header. Every such read
 goes through the one view reader, `irLViewOf`, which answers a split local's locals, or writes a
 slice temp read once by that consumer into fresh locals, and answers nothing for any other
@@ -49,30 +49,23 @@ occurrence in the needle; a following byte absent from the needle's 64-bit byte 
 window). It reads only bytes inside both views, allocates nothing, and answers the first byte
 index at or after a start (a negative start is 0), the start itself for an empty needle, and -1 for a
 start past the end. The literal pool
-(`collectStrPool`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
+(`compiler/core/text_data.vl:textData`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
 never has slack.
 
 **Building is chosen at emit, per site, from facts the source already proves:**
 
-1. *N-ary fusion.* `exprIsStrConcat` is the one predicate that both routes a `+` to string
-   lowering and flattens a maximal `+` chain, so the walk and the dispatch cannot disagree about
-   where a chain ends. A chain of three or more parts evaluates each part left to right exactly
+1. *N-ary fusion.* A chain of three or more parts evaluates each part left to right exactly
    once, sums the lengths, allocates one exact-fit backing and copies each part in
    (`compiler/emit_str_parts.vl:strCatN`). A parenthesised sub-chain is its own chain.
-2. *In-place accumulator.* `strAccScan` proves, per function, that a local `let s = "..."` is only
-   ever reassigned `s = s + parts` or a literal, that no part mentions `s`, and that no nested
-   function captures it. Then the append grows the binding's own backing by doubling and writes
-   past the old end. The backing is the string; there is no builder object to materialise.
-   `strAccScanStart` runs the same proof over the whole module for a top-level accumulator.
-3. *Site-cached append.* Every other `p = p + parts` or `p = parts + p` in a loop (a field, a
+2. *Site-cached append.* Every `p = p + parts` or `p = parts + p` in a loop (a field, a
    list cell, a map value, a parameter, a prepend) owns two locals: the buffer that site last
    allocated and its frontier. `strSiteCatTail` extends in place only when the value's backing
    is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
    exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value.
 
-All three take their parts through one pop prologue and read each part's backing, start and
+Both take their parts through one pop prologue and read each part's backing, start and
 length through one accessor (`compiler/emit_str_parts.vl:strPartsPop`, `strPartField`), so a part
-held as a view in locals, or an integer part rendered in place, is one rule for all three. A part
+held as a view in locals, or an integer part rendered in place, is one rule for both. A part
 that calls `std:fmt`'s `toString` on an `i32` or `i64`, a template hole (`"\{i}"`) or the call
 written out, is built as its `i64`, not as `toString`'s string: once every part has been evaluated,
 each such part is rendered left to right by `std:fmt`'s `toStringI64Into` into one module scratch
@@ -82,14 +75,13 @@ scratch never holds two chains' digits. The text is `toString`'s by `std:fmt`'s 
 is no second formatter. The renderer is the integer entry rather than `toStringInto`, whose union
 parameter boxes and dispatches per call and pulls the float formatters into every module.
 
-All three keep the copying lowering's evaluation order, so printed output does not depend on
+Both keep the copying lowering's evaluation order, so printed output does not depend on
 which one fired. Only the allocation differs.
 
 Fusion stays inline rather than calling a fixed-arity helper: the call costs up to about 10% at the
 small arities most chains have, and the helper family adds bytes to every string-using module. Ropes
 are not used because they would change the string representation for every program to fix a pattern
-static analysis can see. The accumulator appends into the binding's own backing rather than a
-separate builder, so no materialisation is needed at loop exits, `break` or `return`; a site-cache
+static analysis can see. A site-cache
 miss allocates exact-fit because slack on a miss is retained memory, not garbage.
 
 ## Interface
@@ -99,7 +91,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
   `compiler/core/text_data.vl:textData` places the literals; `compiler/ir_str_view.vl:irStrViewSplit` decides which
   views are held in locals, admitting a view any of whose reads `strViewReads` names.
 - **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
-  `compiler/emit_str_parts.vl:strSiteCatTail`, `compiler/ir_lower_ref.vl:accAppendTail` (each through `strPartsPop`)
+  `compiler/emit_str_parts.vl:strSiteCatTail` (each through `strPartsPop`)
   and the shared helpers in `compiler/ir_helper.vl` (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`,
   `irStrConcatFnCode`, `irStrIndexOfFnCode`, `irStrBytesFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
   a header in locals. Any other read of a split view takes its header cache

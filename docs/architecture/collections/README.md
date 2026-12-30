@@ -42,8 +42,7 @@ is narrowed to, where the destination holds a member under another tag; delivere
    element type; only the slots from the length to the capacity are default.
 2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
    `gen_state.vl`). A scalar or string list's read, `.length` and `get ?? d` take the wrapper and
-   backing from the receiver's list rep (`ir_eq.vl:listRepHeaps`, a narrowed nullable's inner rep);
-   its push, store and pop still take them from the per-storage tables (`scalarListWrap`). A list of
+   backing from the receiver's list rep (`ir_eq.vl:listRepHeaps`, a narrowed nullable's inner rep). A list of
    references takes a ref-list slot keyed by its element type (`rlSlotOfTyOrTwin`); slots whose
    element heaps share a layout share one backing and wrapper pair. Ref-list access stays on that
    storage slot, because a rep's slot can name a layout twin other than the one the list is stored
@@ -63,8 +62,7 @@ is narrowed to, where the destination holds a member under another tag; delivere
    two exported globals after the trap ([D6.5](../../spec/diagnostics.md#d6-5)).
 5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
-   an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit
-   through `unwrittenReadRowIn`) is a fresh empty
+   an unwritten list, set or map narrowed to another type is a fresh empty
    one of that type, and a walk of it runs no iteration: nothing writes the stored
    one, so no program can tell them apart. Every map type of one kind shares a rep, so a reader of
    map storage asks that fact, never a rep mismatch.

@@ -1,56 +1,8 @@
-import { tyEditDist } from "./check_suggest"
-import { listElemUnbound, unresolvedHole } from "./check_hole_links"
-import { isWideLitJoin } from "./check_wide_lits"
-import { nodeCtxTyIxOf } from "./check_core_state"
+import { listElemUnbound } from "./check_hole_links"
 // Steps the checker core calls that do not call back into it: refusal and note texts,
 // syntax and type-shape queries over one node, and the small tables a step owns.
 // The core writes a table here through its `<name>Set` setter. Does not import the checker.
-import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  hasSpreadItem,
-  i32ToStr,
-  nodeAt,
-} from "./ast"
+import { i32ToStr } from "./ast"
 
 import { hdMint } from "./check_coal"
 import {
@@ -64,28 +16,21 @@ import { unkTyClashSet } from "./check_messages"
 import { ESC_ATOM, ESC_UNKNOWN, elemStoreClassOf } from "./check_ty_rep"
 import {
   isNullTy,
-  isStringTy,
   nonNullTy,
-  primIsSubWord,
   primNameOf,
   unionDropSubsumedArms,
 } from "./tyquery"
 import {
   T,
-  TY_ERR,
   TY_I16,
-  TY_I32,
   TY_I8,
   TY_U16,
   TY_U8,
   TyArray,
-  TyErr,
   TyFunc,
   TyLit,
   TyMap,
-  TyNeg,
   TyNullable,
-  TyObj,
   TyPrim,
   TyUnion,
   TyVar,
@@ -97,11 +42,9 @@ import {
   tyElemOf,
   tyElemOpen,
   tyEq,
-  tyHasHole,
   tyKeyOf,
   tyKeyOpen,
   tySame,
-  tyToStr,
   tyValOf,
   tyValOpen,
 } from "./check_types"
@@ -160,45 +103,6 @@ export function acfIsHoleUse(c: i32): boolean {
     || c == ACF_HOLE_READ
 }
 
-// The `BND_MEM` spelling a call through a hole records: not a field name, so no member row shares it.
-export const OP_CALL_PIN = "()"
-
-// A call under a null test of its callee: a pin of the `null` type leaves the branch dead, so
-// the call is not refused there, though the direct spelling refuses it.
-export const OP_CALL_GUARDED_PIN = "?()"
-
-// A `?.` call through a hole, `a?.f(…)`: it runs only on a present receiver, so the pin judges the
-// callee's non-null face, and a pin of `null` reads `null`.
-export const OP_CALL_OPT_PIN = "?.()"
-
-// The member of `cur` (itself, a nullable's inner, or a union arm) whose shape fits `target`, or
-// one of its members, only through an unwritten collection, which fits every element; -1
-// for none.
-export function isOpenMemberOf(cur: i32, target: i32): i32 {
-  if cur < 0 || cur >= T.tys.length || target < 0 || target >= T.tys.length {
-    return -1
-  }
-  const g = tyAt(target)
-  if g is TyNullable { return isOpenMemberOf(cur, g.nInner) }
-  if g is TyUnion {
-    for m in g.uMembers {
-      const r = isOpenMemberOf(cur, m)
-      if r >= 0 { return r }
-    }
-    return -1
-  }
-  const c = tyAt(cur)
-  if c is TyNullable { return isOpenMemberOf(c.nInner, target) }
-  if c is TyUnion {
-    for m in c.uMembers {
-      const r = isOpenMemberOf(m, target)
-      if r >= 0 { return r }
-    }
-    return -1
-  }
-  return if openFit(cur, target, 8) == 1 { cur } else { -1 }
-}
-
 // The member of `dst` (itself, a nullable's inner, or a union arm) that `m` fits only through an
 // unwritten collection, which a delivery of `m` there pins to; -1 for none.
 export function openFitArmOf(m: i32, dst: i32): i32 {
@@ -249,33 +153,6 @@ function openFit(m: i32, g: i32, depth: i32): i32 {
     return if k == 1 || v == 1 { 1 } else { 0 }
   }
   return if tyEq(m, g) { 0 } else { -1 }
-}
-
-// Collects into `out` every unwritten collection row `ty` holds as itself, a nullable's inner,
-// a union arm, a list's element or a map's value: the rows settled at the program's end.
-export function openMemberRows(ty: i32, out: i32[]) {
-  return openRowsAt(ty, out, 8)
-}
-
-function openRowsAt(ty: i32, out: i32[], depth: i32) {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return 0 }
-  if unresolvedHole(ty) {
-    out.push(ty)
-    return 0
-  }
-  const t = tyAt(ty)
-  return match t {
-    // An unwritten `[]` or `Map()` beside `null` alone closes for its rep only, keeping its hole.
-    TyNullable => if unresolvedHole(t.nInner) { 0 } else { openRowsAt(t.nInner, out, depth - 1) }
-    TyUnion => {
-      for m in t.uMembers { openRowsAt(m, out, depth - 1) }
-      0
-    }
-    TyArray => openRowsAt(tyElemOf(t), out, depth - 1)
-    TyMap => openRowsAt(tyValOf(t), out, depth - 1)
-    // A record's fields, a function's result and a scalar are no union member's collection.
-    TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit | TyNeg => 0
-  }
 }
 
 // Depth counter for the literal-adoption window (`nomLitAdopts`): while positive, `assignableGo`'s
@@ -484,44 +361,6 @@ export function bindOf(bNames: string[], bTys: i32[], name: string) {
   return -1
 }
 
-// The redirect for another language's element-count member read on a list, map, set or
-// string. VL spells every collection's count `.length` (spec T7.4).
-export function lengthSpellNote(prop: string): string {
-  if prop == "size" || prop == "count" || tyEditDist(prop, "length") <= 2 {
-    return "; did you mean '.length'?"
-  }
-  return ""
-}
-
-// A call's own sentence at a pin: "" when the callee resolves to a function `site` (the call, or -1)
-// passes the right number of arguments, or defers. Otherwise the direct spelling's refusal, so a
-// `| null` field is not called and a function value keeps its exact arity.
-export function callFloorMsg(fnTy: i32, site: i32) {
-  if fnTy < 0 { return "" }
-  const t = tyAt(fnTy)
-  if t is TyFunc { return callPinArityMsg(t, site) }
-  if t is TyErr { return "" }
-  if tyHasHole(fnTy) { return "" }
-  return "called value is not a function (" + tyToStr(fnTy) + ")"
-}
-
-// The direct spelling's arity refusal when call `site` passes `f` a count other than its parameter
-// count, as a call through a function value does; "" otherwise, or for a spread argument.
-function callPinArityMsg(f: TyFunc, site: i32): string {
-  if site < 0 || site >= P.nodes.length { return "" }
-  const c = nodeAt(site)
-  if !(c is Call) { return "" }
-  const got = c.callArgs.length
-  if got == f.fnParamTypes.length || hasSpreadItem(c.callArgs) { return "" }
-  return "wrong number of arguments: expected "
-    + i32ToStr(f.fnParamTypes.length)
-    + ", got "
-    + i32ToStr(got)
-}
-
-// The `BND_MEM` spelling of a built-in method call on a gradual union, before the method's name.
-export const MC_METHOD_MARK = "()"
-
 // The pin half of a `min` / `max` / `abs` a generic body deferred (`numIntrHoleOperand`): the direct
 // spelling's two accepted forms — both operands integer, or both at most as wide as a float
 // the call can compute at (an `i64` never widens to a float).
@@ -590,80 +429,4 @@ export function callPinFnTy(ty: i32): i32 {
   if f < 0 || f >= T.tys.length { return -1 }
   if tyAt(f) is TyFunc { return f }
   return -1
-}
-
-// Whether node `ix` is an un-annotated `const` bound to a join of string literals: the set
-// `if c { A } else { B }` keeps over `const A = "x"`, recorded as its initializer's contextual
-// type. A `let` binds the widened `string`, and a lone literal binds no set.
-export function constBindsLitSet(ix: i32): boolean {
-  return constLitSetTy(ix) >= 0
-}
-
-// The set `constBindsLitSet` names for node `ix`, its initializer's contextual type; -1 for none.
-export function constLitSetTy(ix: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return -1 }
-  const d = nodeAt(ix)
-  if !(d is LetDecl) || d.letKw != "const" || d.letType >= 0 || d.letInit < 0 {
-    return -1
-  }
-  const t = nodeCtxTyIxOf(d.letInit)
-  if t < 0 || t >= T.tys.length { return -1 }
-  const u = tyAt(t)
-  return if u is TyUnion && u.uMembers.length > 1 && isWideLitJoin(t) { t } else { -1 }
-}
-
-// The map receiver node of a fused map read — `m[k]` and its method spelling `m.get(k)` are
-// the same fused get, so every rule keying a `??` on the receiver's value type must see both
-// or it is taught half a set. Returns the receiver node index, or -1 when `lhsIx` is not a
-// read shape — deliberately a pure shape query; the caller still asks the receiver's own type.
-export function fusedMapReadRecvIx(lhsIx: i32) {
-  if lhsIx < 0 { return -1 }
-  const l = nodeAt(lhsIx)
-  match l {
-    Index => {
-      return l.idxArr
-    }
-    Call => {
-      if l.callFn < 0 { return -1 }
-      const c = nodeAt(l.callFn)
-      if c is Member {
-        if c.memProp == "get" {
-          if l.callArgs.length == 1 { return c.memObj }
-        }
-      }
-    }
-    // Any other left-hand side is not a fused map read.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return -1
-}
-
-// `litSetMeetTy`'s answer when the two sets share no value.
-export const LIT_MEET_NONE = -2
-
-// The type a for-in loop binds to its first variable (`second` false) or its second, over an
-// iterable of type `iterTy`, or TY_ERR where it is not iterable. A sequence's second binding
-// is its index and a map's the value at the key; a set is a sequence here, since its `mVal`
-// is the internal membership boolean (`docs/architecture/collections/README.md`).
-export function forInBindTy(iterTy: i32, second: boolean): i32 {
-  if iterTy < 0 { return TY_ERR }
-  const it = tyAt(iterTy)
-  if it is TyArray {
-    if second { return TY_I32 }
-    // A `u8[]` or `i16[]` loop var binds an `i32`: one iteration is one element read, and a
-    // storage width in a value position is exactly what it may not be (as at an index read).
-    if primIsSubWord(primNameOf(tyElemOf(it))) { return TY_I32 }
-    return tyElemOf(it)
-  }
-  if it is TyMap {
-    // `for k in m` over a map / set iterates its keys (the key type) — like
-    // `for k in m.keys()`.
-    if !second { return tyKeyOf(it) }
-    if it.mSet == 1 { return TY_I32 }
-    return tyValOf(it)
-  }
-  // `for ch in s` iterates a string's code units, each an i32, exactly as `s[i]` reads
-  // one — a string is a `{backing, start, len}` view over an i32 array (Stage 2b).
-  if isStringTy(iterTy) { return TY_I32 }
-  return TY_ERR
 }

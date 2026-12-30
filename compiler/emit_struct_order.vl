@@ -1,36 +1,10 @@
 // `emit_struct_order.vl` — the order structs are emitted in, which local a read denotes,
 // and which `array.new` kind and fill a list's element kind takes.
 
-import { VKind } from "./value_kinds"
-import { LetDecl, nodeAt } from "./ast"
-import { nominalStructNameOfTy } from "./check_emit_queries"
-import { nodeTyIxOf } from "./check_node_tys"
 import { storedTyOf } from "./check_ty_rep"
-import { fnTagStoredTyOf } from "./check_elab_cap"
-import { tyClosedGivenTags } from "./check_fn_tag_facts"
-import {
-  PrimName,
-  T,
-  TyArray,
-  TyObj,
-  TyPrim,
-  tyAt,
-  tyElemOf,
-  tyElemOpen,
-} from "./check_types"
-import { tyHasTyVar } from "./tyquery"
-import { slotLetDecl } from "./emit_local_slots"
-import {
-  declTyIxOfName,
-  fieldElemTyIn,
-  fieldKeyKindIn,
-  repElemId,
-  repElemIdOfMembers,
-} from "./emit_rep"
+import { fieldElemTyIn, fieldKeyKindIn, repElemId } from "./emit_rep"
 import {
   armFieldStoreTy,
-  localDeclIx,
-  localSlotOfDecl,
   rlElemKey,
   rlElemTyIx,
   sFieldCount,
@@ -40,133 +14,6 @@ import {
   sFieldStoreTy,
   uFieldStart,
 } from "./emit_state"
-import { localIsRef } from "./gen_state"
-import { declOrigOf, identDeclOf } from "./symbols"
-
-// ── array-intrinsic detection ─────────────────────────────────────────────────
-// `__array_new__`, `__array_new_default__`, `__array_copy__` and `__trap__` lower inline at
-// the call site. These
-// walkers find them anywhere in a body — a pure name walk, so no narrowing bookkeeping.
-
-// The list rep an array intrinsic allocates, named by its `VKind`: the seven backings the
-// intrinsic builds. `"none"` is a call that is not an intrinsic allocation, or a fill no source
-// names.
-export type ArrNewKind = "none"
-  | "list"
-  | "f64list"
-  | "strlist"
-  | "reflist"
-  | "i64list"
-  | "u8list"
-  | "f32list"
-  | "v128list"
-
-// The `ArrNewKind` of a list `VKind`: the eight backings this intrinsic allocates, and `"none"`
-// for every other kind — each names a VALUE rather than a list of them, and the `T[] | null`
-// ones name a cell the allocation does not fill.
-export function arrNewKindOfListVKind(k: VKind): ArrNewKind {
-  match k {
-    "list" => {
-      return "list"
-    }
-    "f64list" => {
-      return "f64list"
-    }
-    "strlist" => {
-      return "strlist"
-    }
-    "reflist" => {
-      return "reflist"
-    }
-    "i64list" => {
-      return "i64list"
-    }
-    "u8list" => {
-      return "u8list"
-    }
-    "f32list" => {
-      return "f32list"
-    }
-    "v128list" => {
-      return "v128list"
-    }
-    "i32" | "i64" | "f64" | "f32" | "str" | "struct" | "variant" | "union" | "map" | "closure" | "nulstruct" | "nulvariant" | "nulstr" | "nulbool" | "nulclosure" | "nulmap" | "nulnone" | "nullist" | "nulstrlist" | "nulreflist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "v128" => {
-      return "none"
-    }
-  }
-}
-
-// The `__array_new_default__(n)` element kind, read off the checker's recorded type for the
-// call: `array.new_default` writes each slot's zero, so the kind is the destination's. An
-// unpinned hole answers `"list"`, matching the i32 default such a binding gets. Matched over
-// `PrimName`, the checker's own vocabulary, so the gate and the kind cannot drift.
-export function arrNewDefaultKind(callIx: i32): ArrNewKind {
-  const p = tyPrimLeafElemName(nodeTyIxOf(callIx))
-  if p == null { return "list" }
-  match p {
-    "f64" => {
-      return "f64list"
-    }
-    "i64" => {
-      return "i64list"
-    }
-    "u8" | "i8" | "u16" | "i16" => {
-      return "u8list"
-    }
-    "f32" => {
-      return "f32list"
-    }
-    "v128" => {
-      return "v128list"
-    }
-    "i32" | "boolean" | "string" | "void" | "null" | "never" => {
-      return "list"
-    }
-  }
-}
-
-// The `LetDecl` the `Ident` read at `ix` denotes in the frame being emitted, or -1. A parameter,
-// a global and a loop variable each reach their type by their own route, and this declines for
-// all three rather than guessing.
-export function bindingDeclInScope(ix: i32): i32 {
-  return slotLetDecl(declaredSlotOf(ix))
-}
-
-// The frame slot the `Ident` read at `ix` denotes, through the declaration the binder resolved it
-// to (or the one a minted copy stands for), or -1 when it denotes no local of the frame being
-// emitted: a parameter, a capture, a global. Exact in every pass, scope stack or none. A
-// binding's own initializer never denotes it: a parameter's seed reads the parameter.
-export function declaredSlotOf(ix: i32): i32 {
-  const d = identDeclOf(ix)
-  const s = declaredSlotOfDecl(d)
-  if s < 0 || (localDeclIx[s] ?? -1) == d { return s }
-  const l = slotLetDecl(s)
-  if l >= 0 {
-    const ln = nodeAt(l)
-    if ln is LetDecl && ln.letInit == ix { return -1 }
-  }
-  return s
-}
-
-// The slot this frame gave the declaration `d`, or else the one it gave `d`'s clone origin
-// (`declOrigOf`); -1 for none.
-export function declaredSlotOfDecl(d: i32): i32 {
-  if d < 0 { return -1 }
-  const s = localSlotOfDecl[d] ?? -1
-  if s >= 0 { return s }
-  const o = declOrigOf(d)
-  if o < 0 { return -1 }
-  return localSlotOfDecl[o] ?? -1
-}
-
-// The `VKind` of the local the `Ident` read at `ix` denotes, or `null` when it denotes none —
-// the single slot and `localIsRef` lookup the `declared*` type predicates share, each comparing
-// the result against its own kind atom.
-export function declaredKind(ix: i32): VKind | null {
-  const slot = declaredSlotOf(ix)
-  if slot < 0 { return null }
-  return localIsRef[slot]
-}
 
 // ── the canonical field order ─────────────────────────────────────────
 // `fieldNameOrder` below is it: a struct or variant row's emitted field sequence as a
@@ -203,25 +50,12 @@ export function uFieldElemTyIxRow(ix: i32): i32 {
   return fieldElemTyIn(sFieldElemTyIx, sFieldStoreTy, ix)
 }
 
-// The key half of struct `si`'s map field `fi`: the field's map key kind. The uncovered answer
-// is string-keyed — the same self-heal shape the arena sidecar's -1 has, and the conservative one.
-export function sFieldElemKeyKindAt(si: i32, fi: i32): i32 {
-  return sFieldRowKeyKind(sFieldStart[si] + fi)
-}
-
-// The flat-row form, for the passes that walk the whole field table by row index rather than
-// by struct and field. `collectA`'s field re-derivation must not lose the key, because an
-// inline `{m: Map<i32, V>}` shape is one `TypeRef` whose map never reaches the bare-map arm.
-export function sFieldRowKeyKind(row: i32): i32 {
-  return fieldKeyKindIn(sFieldStoreTy, row)
-}
-
-// The `sFieldElemKeyKindAt` twin for variant fields.
+// The key kind of field `fi`'s element in variant `vi`.
 export function uFieldElemKeyKindAt(vi: i32, fi: i32): i32 {
   return uFieldRowKeyKind(uFieldStart[vi] + fi)
 }
 
-// The `sFieldRowKeyKind` twin for the variant field table.
+// The key kind of row `row` of the variant field table.
 export function uFieldRowKeyKind(row: i32): i32 {
   return fieldKeyKindIn(armFieldStoreTy(), row)
 }
@@ -232,30 +66,6 @@ export function rlSlotOfTy(tyIn: i32): i32 {
   if tyIn < 0 { return -1 }
   const ty = storedTyOf(tyIn)
   return rlSlotOfKey(repElemId(ty))
-}
-
-// The closed type a mint interns for element type `ty`: a type open only in tagged sets
-// (`tyClosedGivenTags`) is the type its ids are stored at, which its `repElemId` key already
-// names; any other type itself.
-export function rlTagOpenKeyTy(ty: i32): i32 {
-  const st = if ty >= 0 && tyHasTyVar(ty) && tyClosedGivenTags(ty) { fnTagStoredTyOf(ty) } else { -1 }
-  return if st >= 0 && !tyHasTyVar(st) { st } else { ty }
-}
-
-// The declared struct type a record spelled by shape (`ty`) shares its ref-list slot with,
-// or -1 when `ty` is no record or is that declared type itself.
-export function rlDeclTwinTy(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyObj) { return -1 }
-  const nom = nominalStructNameOfTy(ty)
-  if nom == "" { return -1 }
-  const d = declTyIxOfName(nom)
-  if d == ty { return -1 }
-  return d
-}
-
-// The ref-list table slot of a union element with members `mems`, or -1 when none is interned.
-export function rlSlotOfUnionMembers(mems: i32[]): i32 {
-  return rlSlotOfKey(repElemIdOfMembers(mems))
 }
 
 function rlSlotOfKey(key: i32): i32 {
@@ -275,19 +85,4 @@ export function rlElemTyIxAt(slot: i32): i32 {
   if slot < 0 { return -1 }
   if slot >= rlElemTyIx.length { return -1 }
   return rlElemTyIx[slot]
-}
-
-// The bare `TyPrim` element name of an array type, or `null` for a non-array, an unpinned
-// hole, or any element that is not a bare primitive. The one home of that walk — the two
-// answers below and `arrNewDefaultKind` each need it, and the third wants to ladder over
-// `PrimName` rather than over the list `VKind` this folds to.
-export function tyPrimLeafElemName(ty: i32): PrimName | null {
-  if ty < 0 { return null }
-  const t = tyAt(ty)
-  if t is TyArray {
-    if tyElemOpen(t) { return null }
-    const el = tyAt(tyElemOf(t))
-    if el is TyPrim { return el.primName }
-  }
-  return null
 }

@@ -8,7 +8,6 @@ import {
   mapShapeIsMono,
 } from "./map_shapes"
 import { tyEqSealed } from "./emit_ty_seal"
-import { FuncDecl, Ident, LetDecl, P, nodeAt } from "./ast"
 import {
   T,
   TyArray,
@@ -21,19 +20,14 @@ import {
   tyValOf,
 } from "./check_types"
 import { mapValIsI32Cell } from "./check_union_arm_msgs"
-import { bodyLetOfRead, unwrapParen } from "./emit_base"
-import { emitFail } from "./emit_bytes"
 import { listLitMark, scalarTagOfKind } from "./emit_rep"
 import { mvCanonRepOf } from "./emit_shape_rows"
 import {
   atomListCodeOf,
-  emitPhaseReached,
   mIntMonoArmUsed,
   mIntMonoCode,
   mTwinCodeBase,
   mTwinCodes,
-  mTwinExtra,
-  mTwinSettled,
   mTwinShapes,
   mTwinTys,
   uVariants,
@@ -52,13 +46,11 @@ import {
   mapTwinOneStruct,
 } from "./emit_ty_canon"
 import {
-  boolTagElemKind,
   msMemberTysOfSet,
   msSetOfTyAny,
   unMemPeelAliasWrapper,
-  unionRowKeyAB,
 } from "./emit_union_registry"
-import { unRowOfTyKey } from "./emit_union_tykey"
+import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { primNameOf } from "./tyquery"
 
 // ── The shared-tag rule: the discriminant column's three queries ──
@@ -97,34 +89,6 @@ export function boolLeafListDepthOfTy(ty: i32): i32 {
   return -1
 }
 
-// The boolean-list atom code of the list type `ty`: 17, 18, or `18 + depth` for a nested
-// boolean leaf; -1 for any other type.
-export function tyBoolListCode(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return -1 }
-  const d = boolLeafListDepthOfTy(ty)
-  if d >= 1 { return 18 + d }
-  if d == 0 { return 17 }
-  const t = tyAt(ty)
-  if t is TyArray { return boolTagElemKind(tyElemOf(t)) }
-  return -1
-}
-
-// The initializer of the frame binding the name read `ix` names, or -1 when `ix` is no such
-// name (or is that initializer itself).
-export function frameLetInitOf(ix: i32, fnIx: i32): i32 {
-  const n = nodeAt(ix)
-  if !(n is Ident) { return -1 }
-  if fnIx < 0 || fnIx >= P.nodes.length { return -1 }
-  const fd = nodeAt(fnIx)
-  if !(fd is FuncDecl) { return -1 }
-  const li = bodyLetOfRead(fd.fnBody, ix)
-  if li < 0 { return -1 }
-  const d = nodeAt(li)
-  if !(d is LetDecl) { return -1 }
-  if d.letInit < 0 || unwrapParen(d.letInit) == ix { return -1 }
-  return d.letInit
-}
-
 // How many list layers sit above a literal-union leaf, less one: 0 for `K[]`, 1 for `K[][]`;
 // -1 for any other type. A nullable literal-union leaf counts; a nullable list layer does not.
 export function atomLeafListDepthOfTy(ty: i32): i32 {
@@ -142,37 +106,11 @@ export function atomLeafListDepthOfTy(ty: i32): i32 {
   return -1
 }
 
-// Whether union type `unTy` has the literal-union-leaf list arm of depth `d`.
-export function unionHasAtomLeafArm(unTy: i32, d: i32): boolean {
-  const tys: i32[] = []
-  if !unionTyMemberTys(unTy, tys) { return false }
-  for t in tys {
-    if atomLeafListDepthOfTy(t) == d { return true }
-  }
-  return false
-}
-
 // The box tag of the nested literal-union-leaf list arm of depth `d >= 1`, or -1 when no union
 // registered one that deep.
 export function atomLeafListArmTag(d: i32): i32 {
   if d < 1 || d > vbAtomListTop { return -1 }
   return scalarTagOfKind(atomListCode() + d)
-}
-
-// Whether union type `unTy` has the boolean-leaf list arm of depth `d`. A type whose arms do not
-// resolve is a compile failure, never a guess from a spelling.
-export function unionHasBoolLeafArm(unTy: i32, d: i32): boolean {
-  const tys: i32[] = []
-  if !unionTyMemberTys(unTy, tys) {
-    emitFail(
-      "emitProgram: a boolean-leaf list arm test met a union type whose arms do not resolve",
-    )
-    return false
-  }
-  for t in tys {
-    if boolLeafListDepthOfTy(t) == d { return true }
-  }
-  return false
 }
 
 // The box tag of the boolean-leaf list arm of depth `d` (code 17, or `18 + d` when nested), or
@@ -226,52 +164,6 @@ export function mapSlotTag(slot: i32) {
   return uVariants.length + uAtomBandTop() + 4 + s * 3
 }
 
-// Registers the union arm `ty`, a map of folded shape `sh`, in the same-struct family table:
-// the first type of a struct keeps the shape's tag, each further distinct type claims a code
-// above the value-atom band. Only a type the band has not yet been sized for is refused.
-export function mapTwinNote(tyIn: i32, sh: i32) {
-  const ty = unMemPeelAliasWrapper(tyIn)
-  if ty < 0 || !mapTwinShapeHolds(sh, ty) { return 0 }
-  if sh >= 0 && !mTwinSettled { return mapTwinNoteSlot(ty, sh) }
-  let first = true
-  let i = 0
-  while i < mTwinTys.length {
-    if mapTwinOneStruct(mTwinShapes[i], sh) {
-      if mapTwinSame(mTwinTys[i], ty) { return 0 }
-      first = false
-    }
-    i = i + 1
-  }
-  if first {
-    mTwinCodes.push(-1)
-  } else {
-    if emitPhaseReached("arenaFinal") {
-      return emitFail(
-        "emitProgram: a map union arm was not collected before emission",
-      )
-    }
-    mTwinCodes.push(mTwinExtra)
-    mTwinExtra = mTwinExtra + 1
-  }
-  mTwinTys.push(ty)
-  mTwinShapes.push(sh)
-  return 0
-}
-
-// Records the value-slot arm `ty` of shape `sh`, once per type, with no code yet: which slots
-// emit one struct is settled when collection ends (`mapTwinSettle`).
-function mapTwinNoteSlot(ty: i32, sh: i32) {
-  let i = 0
-  while i < mTwinTys.length {
-    if mTwinShapes[i] == sh && mapTwinSame(mTwinTys[i], ty) { return 0 }
-    i = i + 1
-  }
-  mTwinTys.push(ty)
-  mTwinShapes.push(sh)
-  mTwinCodes.push(-1)
-  return 0
-}
-
 // Whether the map `ty` stores one i32 cell per key — a Set, or a value the checker reps so —
 // the maps that share a mono struct; any other value takes its own slot and struct.
 function mapArmIsI32Cell(ty: i32): boolean {
@@ -279,13 +171,6 @@ function mapArmIsI32Cell(ty: i32): boolean {
   const t = tyAt(ty)
   if t is TyMap { return t.mSet == 1 || mapValIsI32Cell(tyValOf(t)) }
   return false
-}
-
-// Whether the map `ty` of folded shape `sh` can share its struct with another map type: any
-// map with a value slot, or a mono map whose value is one i32 cell.
-function mapTwinShapeHolds(sh: i32, ty: i32): boolean {
-  if sh >= 0 { return true }
-  return mapShapeIsMono(sh) && mapArmIsI32Cell(ty)
 }
 
 // Whether two map arm types are the one member: the checker's type equality, alias peeled. A
@@ -320,19 +205,6 @@ export function mapArmTagOfTy(ty: i32, sh: i32): i32 {
 // `mapArmTagOfTy` of the map member `ty` at its own shape; -1 for no member.
 export function mapTagOfArm(ty: i32): i32 {
   return if ty < 0 { -1 } else { mapArmTagOfTy(ty, mapShapeFoldSet(mapArmShapeOfTy(ty))) }
-}
-
-// The member types of union type `ty` (the union's own type, never a narrowing of it): the row
-// that type keys to where every member resolved, else the type's own members (`msSetOfTyAny`).
-// Neither covering it is a compile failure. A registered alias is not re-expanded to its arms.
-export function unionSetArmTysAB(site: i32, ty: i32, tys: i32[]): boolean {
-  const u = unionRowKeyAB(site, ty)
-  if u >= 0 && rowArmTysResolved(u, [], tys) { return true }
-  if msMemberTysOfSet(msSetOfTyAny(ty), tys) { return true }
-  emitFail(
-    "emitProgram: a union's arms resolve from neither its row nor its type",
-  )
-  return false
 }
 
 // The member types of union type `ty`: the row it keys to where every member resolved, else

@@ -2,200 +2,20 @@
 // argument at its delivery's record rather than at its own type, each type variable that
 // argument alone bound has that record as its rep, beside the type the row keeps, so the
 // instance is typed at the binding and stored at the build.
-import { recHoleIdentityArg } from "./check_hole_identity"
-import {
-  ArrayLit,
-  Call,
-  FieldInit,
-  FuncDecl,
-  Ident,
-  Index,
-  LetDecl,
-  Member,
-  ObjLit,
-  P,
-  Param,
-  RetStmt,
-  nodeAt,
-  nodeChildren,
-} from "./ast"
-import { identDeclOf } from "./symbols"
-import { isBlockBody } from "./block_body"
-import {
-  callBindIxAt,
-  callBindNamesAt,
-  callBindRepKeyedAt,
-  callBindRepMixedAt,
-  callBindRepTysAt,
-  callBindRowOf,
-  callBindTysAt,
-} from "./check_bind_rows"
-import { adoptedTyAt, nodeRepStamped } from "./check_core_state"
-import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
-import { elabCallDeclOf } from "./check_elab_cap"
-import { nodeTyIxOf } from "./check_node_tys"
-import { parenPeelIx } from "./check_places"
-import { recHeldDecl, recLitOnlyDeclOf } from "./check_rec_fresh"
-import {
-  recArgRepOf,
-  recBuildTable,
-  recBuildTyOf,
-  recKeptFnDstOf,
-} from "./check_rec_rows"
-import { recBuiltReadTyIn, recReachTvAt } from "./check_fit_rules"
-import { isNullTy, nonNullTy, tyHasTyVar } from "./tyquery"
-import { recSolePinArg } from "./check_record_origins"
-import { assignable, substTyDeep } from "./check_relate_core"
-import { identBoundFnDeclOf } from "./check_scopes"
-import { recFnValueLeaves } from "./check_type_shape"
+import { isNullTy, tyHasTyVar } from "./tyquery"
+import { assignable } from "./check_relate_core"
 import { strListHas } from "./listutil"
 import {
   T,
-  TyArray,
-  TyFunc,
   TyObj,
   TyUnion,
   cUserTypes,
   cUserTypesVer,
-  mkArrayTy,
   tyAt,
-  tyElemOf,
   tyFieldTyOf,
   tyHasHole,
   tySame,
 } from "./check_types"
-
-// How many sole-pin identities and argument-free calls a rebuilt literal is followed through.
-export const REC_REBUILT_DEPTH = 8
-
-// The types call bind row `r` keys its instance at: its rep row where the row keys there, or is
-// mixed and the callee returns no read of a parameter a literal-held binding is handed to (that
-// binding keeps its own row, so the result does too); else its own types.
-export function callBindKeyTysAt(r: i32): i32[] {
-  if callBindRepKeyedAt(r) { return callBindRepTysAt(r) }
-  if !callBindRepMixedAt(r) { return callBindTysAt(r) }
-  const ix = callBindIxAt(r)
-  if ix < 0 || ix >= P.nodes.length { return callBindTysAt(r) }
-  const cn = nodeAt(ix)
-  const decl = elabCallDeclOf(ix)
-  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(cn is Call) || !(f is FuncDecl) { return callBindTysAt(r) }
-  let i = 0
-  while i < cn.callArgs.length && i < f.fnParams.length {
-    if cbaArgHoldsHeld(ix, i)
-      && cbaRetReads(f.fnBody, f.fnParams[i], !isBlockBody(f.fnBody)) {
-      return callBindTysAt(r)
-    }
-    i = i + 1
-  }
-  return callBindRepTysAt(r)
-}
-
-// Whether a value a `return` under `x` hands back (all of `x` where `inRet`) reads parameter `pd`.
-function cbaRetReads(x: i32, pd: i32, inRet: boolean): boolean {
-  if x < 0 || x >= P.nodes.length { return false }
-  const n = nodeAt(x)
-  if n is FuncDecl { return false }
-  if inRet && n is Ident && identDeclOf(x) == pd { return true }
-  const ret = inRet || n is RetStmt
-  for k in nodeChildren(x) {
-    if cbaRetReads(k, pd, ret) { return true }
-  }
-  return false
-}
-
-// Whether argument `i` of call `ix` is a literal holding a held binding at some reach.
-export function cbaArgHoldsHeld(ix: i32, i: i32): boolean {
-  const cn = nodeAt(ix)
-  if !(cn is Call) || i < 0 || i >= cn.callArgs.length { return false }
-  const hN: string[] = []
-  const hT: i32[] = []
-  cbaHeldInLit(parenPeelIx(cn.callArgs[i]), ix, recBuildTable(), hN, hT, 8)
-  return hN.length > 0
-}
-
-// The type generic call `ix`'s result is built at: its result under the call's rep row, where the
-// instance is keyed there or that is a wider record than `own`, the call's type; else -1.
-export function callRetRepTy(ix: i32, own: i32): i32 {
-  const r = callBindRowOf(ix)
-  if r < 0 || callBindRepTysAt(r).length == 0 { return -1 }
-  const decl = elabCallDeclOf(ix)
-  if decl < 0 || decl >= P.nodes.length { return -1 }
-  const sig = nodeTyIxOf(decl)
-  if sig < 0 || sig >= T.tys.length { return -1 }
-  const f = tyAt(sig)
-  if !(f is TyFunc) { return -1 }
-  // Asked quietly, for `callArgRepTy`'s reason.
-  const q = quietEnterFlat()
-  const rt = substTyDeep(f.fnRet, callBindNamesAt(r), callBindRepTysAt(r))
-  quietLeaveFlat(q)
-  return if recRepWidens(own, rt) { rt } else { -1 }
-}
-
-// The result generic call `ix` is built at where its bind row keys its instance: its result
-// under the rep row, where that is not the call's own type `own`; else -1.
-export function callKeyedRetTy(ix: i32, own: i32): i32 {
-  const r = callBindRowOf(ix)
-  if r < 0 || !callBindRepKeyedAt(r) { return -1 }
-  const decl = elabCallDeclOf(ix)
-  const sig = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
-  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
-  if !(f is TyFunc) { return -1 }
-  const q = quietEnterFlat()
-  const rt = substTyDeep(f.fnRet, callBindNamesAt(r), callBindRepTysAt(r))
-  quietLeaveFlat(q)
-  return if rt >= 0 && !tySame(own, rt) { rt } else { -1 }
-}
-
-// `recArgBuiltTyOf` with containers' builds read from `tbl`; mono passes `recBuildTable()`.
-export function recArgBuiltTyIn(a: i32, own: i32, tbl: Map<i32, i32>): i32 {
-  const ar = recArgRepOf(parenPeelIx(a))
-  if ar >= 0 { return ar }
-  // A list literal whose elements are all built at one wider record is a list of it.
-  const ln = nodeAt(parenPeelIx(a))
-  if ln is ArrayLit { return recListLitBuiltTyOf(ln, own, tbl) }
-  let rt = adoptedTyAt(a, -1)
-  const stamped = nodeRepStamped(a)
-  if rt == own && !stamped { rt = recRebuiltLeafRow(a, REC_REBUILT_DEPTH) }
-  if rt < 0 || (rt == own && !stamped) { rt = cbaBuildTyOf(a, rt) }
-  // A read out of a container its stores build at another record is stored there.
-  if rt < 0 || (rt == own && !stamped) {
-    const br = recBuiltReadTyIn(parenPeelIx(a), tbl)
-    if br >= 0 { rt = nonNullTy(br) }
-  }
-  // A call handing its argument back is built where that argument is.
-  if rt < 0 || (rt == own && !stamped) {
-    const ia = cbaIdentityArg(parenPeelIx(a))
-    if ia >= 0 && ia != a {
-      const ib = recBuiltReadTyIn(parenPeelIx(ia), tbl)
-      if ib >= 0 { rt = nonNullTy(ib) }
-    }
-  }
-  return if rt >= 0 && rt != own && rt < T.tys.length && tyAt(rt) is TyObj { rt } else { -1 }
-}
-
-// The argument call `p` hands back: a hole function's identity, or a generic's sole-pin one; else -1.
-function cbaIdentityArg(p: i32): i32 {
-  const c = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
-  if !(c is Call) || c.callFn < 0 { return -1 }
-  const ha = recHoleIdentityArg(p, identBoundFnDeclOf(c.callFn))
-  if ha >= 0 { return ha }
-  return recSolePinArg(p)
-}
-
-// `recArgBuiltTyOf` for list literal `l` of type `own`: the list of the record every element is
-// built at, where that is one record wider than the element type; else -1.
-function recListLitBuiltTyOf(l: ArrayLit, own: i32, tbl: Map<i32, i32>): i32 {
-  const ot = if own >= 0 && own < T.tys.length { tyAt(own) } else { null }
-  if !(ot is TyArray) || l.arrElems.length == 0 { return -1 }
-  let r = -1
-  for e in l.arrElems {
-    const et = recArgBuiltTyIn(e, tyElemOf(ot), tbl)
-    if et < 0 || (r >= 0 && !tySame(r, et)) { return -1 }
-    r = et
-  }
-  return if recRepWidens(tyElemOf(ot), r) { mkArrayTy(r) } else { -1 }
-}
 
 // The one declared record that closed record `own` is narrower than and stores alike, or -1:
 // where `own` is a declared record itself, or two declared records of different types widen it.
@@ -230,7 +50,6 @@ export function recNarrowArmOf(own: i32): i32 {
 // `ralVer` read; `ralIsArm` marks the union members among them, `ralArmN` of them.
 let ralBySig: Map<string, i32[]> = Map()
 let ralIsArm: Map<i32, boolean> = Map()
-let ralArmN = 0
 let ralVer = -1
 
 function ralSync() {
@@ -238,17 +57,13 @@ function ralSync() {
   ralVer = cUserTypesVer
   ralBySig = Map()
   ralIsArm = Map()
-  ralArmN = 0
   for nm in cUserTypes.keys() {
     const t = cUserTypes[nm] ?? -1
     const u = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
     if u is TyUnion && u.uMembers.length > 1 && !tyHasTyVar(t) {
       for m in u.uMembers {
         const k = ralAdd(m)
-        if k >= 0 && !(ralIsArm[k] ?? false) {
-          ralIsArm[k] = true
-          ralArmN = ralArmN + 1
-        }
+        if k >= 0 && !(ralIsArm[k] ?? false) { ralIsArm[k] = true }
       }
     }
   }
@@ -320,146 +135,4 @@ export function recRepWidens(narrow: i32, wide: i32): boolean {
     if !strListHas(w.objFieldNames, f) { return false }
   }
   return assignable(narrow, wide)
-}
-
-// Adds to `heldN`/`heldT` the type variable of call `call` each held binding inside literal `x`,
-// at any field or element reach, binds at its own type (`recReachTvAt`), as a
-// held argument; a binding with a build is not held.
-function cbaHeldInLit(
-  x: i32,
-  call: i32,
-  bt: Map<i32, i32>,
-  heldN: string[],
-  heldT: i32[],
-  depth: i32,
-) {
-  if depth <= 0 || x < 0 || x >= P.nodes.length { return 0 }
-  const n = nodeAt(x)
-  const vs: i32[] = []
-  if n is ArrayLit {
-    for e in n.arrElems { vs.push(e) }
-  } else if n is ObjLit {
-    for fx in n.objFields {
-      const fi = nodeAt(fx)
-      if fi is FieldInit { vs.push(fi.fiValue) }
-    }
-  } else {
-    return 0
-  }
-  for v in vs {
-    const p = parenPeelIx(v)
-    if p >= 0 && p < P.nodes.length && cbaHeldArg(p) {
-      const own = nodeTyIxOf(p)
-      const tv = if recArgBuiltTyIn(p, own, bt) < 0 { recReachTvAt(p, call) } else { "" }
-      if tv != "" && own >= 0 && !strListHas(heldN, tv) {
-        heldN.push(tv)
-        heldT.push(own)
-      }
-    } else {
-      cbaHeldInLit(p, call, bt, heldN, heldT, depth - 1)
-    }
-  }
-  return 0
-}
-
-// Whether argument `a` is a held value, a name or a read of one, rather than a fresh literal or a
-// call's result.
-function cbaHeldArg(a: i32): boolean {
-  const p = parenPeelIx(a)
-  if p < 0 || p >= P.nodes.length { return false }
-  const n = nodeAt(p)
-  return n is Ident || n is Member || n is Index
-}
-
-// The record the literal binding argument `a` names is built at by the record solve
-// (`recBuildTyOf`), where it keeps its own type; else `rt`.
-function cbaBuildTyOf(a: i32, rt: i32): i32 {
-  const d = recLitOnlyDeclOf(a)
-  if d < 0 { return rt }
-  const bt = recBuildTyOf(d)
-  return if bt >= 0 { bt } else { rt }
-}
-
-// The record an inferred-result function's values are all built at, where each is a rebuilt
-// literal, a sole-pin identity over one, or an argument-free call of such a function; else -1.
-export function recRebuiltRetRow(fd: i32, depth: i32): i32 {
-  let row = -1
-  for lf in recFnValueLeaves(fd) {
-    const rt = recRebuiltLeafRow(lf, depth)
-    if rt < 0 || (row >= 0 && rt != row) { return -1 }
-    row = rt
-  }
-  return row
-}
-
-// Whether every parameter in `ps` is annotated, so a call's arguments cannot change the record
-// the callee's literals are built at.
-function recParamsAllAnnotated(ps: i32[]): boolean {
-  for px in ps {
-    const p = nodeAt(px)
-    if !(p is Param) || p.parType < 0 { return false }
-  }
-  return true
-}
-
-// The record value `lf` is built at when it is an object literal adopted at another record, an
-// identity over one, a binding of one, or a call of an inferred function whose results are; else -1.
-export function recRebuiltLeafRow(lf: i32, depth: i32): i32 {
-  const lp = parenPeelIx(lf)
-  if lp < 0 || lp >= P.nodes.length || depth <= 0 { return -1 }
-  const n = nodeAt(lp)
-  if n is ObjLit {
-    const rt = adoptedTyAt(lp, -1)
-    if rt < 0 || rt == nodeTyIxOf(lp) || !(tyAt(rt) is TyObj) { return -1 }
-    return rt
-  }
-  const sp = recSolePinArg(lp)
-  if sp >= 0 { return recRebuiltLeafRow(sp, depth - 1) }
-  // A binding that holds only its initializer is built where its build says (`recBuildTyOf`),
-  // else, before any pass recorded one, where the initializer is.
-  if n is Ident {
-    const hd = recHeldDecl(lp)
-    const hn = if hd >= 0 { nodeAt(hd) } else { null }
-    if !(hn is LetDecl) { return -1 }
-    const bt = recBuildTyOf(hd)
-    return if bt >= 0 { bt } else { recRebuiltLeafRow(hn.letInit, depth - 1) }
-  }
-  // A call the solve stamped at its own record is delivered there, whatever its function builds.
-  if (
-    n is Call
-    && nodeRepStamped(lp)
-    && tySame(adoptedTyAt(lp, -1), nodeTyIxOf(lp))
-  ) {
-    return -1
-  }
-  // The rest is the call ladder's, which answers -1 for every kind but a call.
-  return recRebuiltCallRow(lp, depth)
-}
-
-// The record call `lp` is built at: an identity's argument's, or the rebuilt row of an inferred
-// function, which for one with an un-annotated parameter must widen this call's own closed record;
-// -1 for any other node.
-function recRebuiltCallRow(lp: i32, depth: i32): i32 {
-  const n = nodeAt(lp)
-  if !(n is Call) || n.callFn < 0 || n.callFn >= P.nodes.length { return -1 }
-  const ha = recHoleIdentityArg(lp, identBoundFnDeclOf(n.callFn))
-  if ha >= 0 { return recRebuiltLeafRow(ha, depth - 1) }
-  const cn = nodeAt(n.callFn)
-  if !(cn is Ident) { return -1 }
-  const cd = identBoundFnDeclOf(n.callFn)
-  if cd < 0 || cd >= P.nodes.length { return -1 }
-  const f = nodeAt(cd)
-  if (!(f is FuncDecl) || f.fnRet >= 0 || f.fnTyParams.length > 0) { return -1 }
-  const own = nodeTyIxOf(lp)
-  const held = recParamsAllAnnotated(f.fnParams)
-  if (
-    !held
-    && (own < 0 || own >= T.tys.length || tyHasTyVar(own) || tyHasHole(own))
-  ) {
-    return -1
-  }
-  // A kept delivery builds the function's result at its own record.
-  const kd = recKeptFnDstOf(cd, own)
-  const row = if kd >= 0 && kd < T.tys.length && tyAt(kd) is TyObj { kd } else { recRebuiltRetRow(cd, depth - 1) }
-  return if held || row < 0 || recRepWidens(own, row) { row } else { -1 }
 }

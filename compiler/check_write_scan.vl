@@ -99,7 +99,6 @@ let cwFramesBuilt = false
 // The join sites (list literals, `if`s, `match`es, `??`, functions) and the `return`s the frame
 // walk reaches, for the record rule's end-of-check pass, which then needs no occurrence index.
 export let cwFrJoins: i32[] = []
-export let cwFrRets: i32[] = []
 // Each node's parent as the frame walk saw it — `cwIxParent`'s answer, filed by the walk that
 // already reads every edge — and the arena epoch of that walk, -1 before a build.
 let cwFrParent: i32[] = []
@@ -109,9 +108,7 @@ let cwFrParentEpoch = -1
 let cwIxWanted = false
 
 export function cwFrameReset() {
-  cwLexTailN = 0
   cwFrJoins = []
-  cwFrRets = []
   cwFrameOf = []
   cwFrParent = []
   cwFrParentEpoch = -1
@@ -177,11 +174,6 @@ export let cwIxUpAux: SparseTable = sparseNew(0)
 // The note pass's own cursor: how many nodes it has read, so the walk is a grow loop over
 // columns phase one has already sized to the arena.
 let cwIxNotedN = 0
-// The writes whose list roots at no name (`m["k"][0] = v`, `f().push(…)`,
-// `__array_copy__(f(), …)`): the write node and the list expression (`cwWriteSiteList`). Set-independent, so the write pass reads them rather than rescanning.
-// 1 where the program holds any list write at all — the gate that keeps the closure off a
-// program with nothing to separate.
-let cwIxAnyWrite = 0
 // The field names some `x.f = v` (or compound assignment) writes, anywhere in the program.
 let cwIxBuilt = false
 
@@ -194,21 +186,6 @@ export function cwIxCovers(x: i32): boolean {
   return false
 }
 function cwIxReadPastBuild(): boolean { return __trap__() }
-
-// Whether the per-node columns hold node `x`, for a reader after the build: a node minted since
-// (mono's clones and capture rewrites) is not in the index, and its reader answers as for a node
-// the index names nothing about.
-export function cwIxReadCovered(x: i32): boolean {
-  return x >= 0 && x < cwIxUpKind.length
-}
-
-// Node `x`'s parent in the index; -1 where it has none or the index does not hold `x`.
-export function cwIxParentOf(x: i32): i32 {
-  return if cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
-}
-
-// The number of nodes the built index describes; 0 while it is unbuilt.
-export function cwIxCoveredLen(): i32 { return cwIxUpKind.length }
 
 // Whether `cwIxParent` is the frame walk's column, so the note pass files no parent itself.
 let cwIxParentFiled = false
@@ -263,7 +240,6 @@ function cwIxReset() {
   cwIxUpKind = []
   cwIxUpAux = sparseNew(0)
   cwIxNotedN = 0
-  cwIxAnyWrite = 0
   cwIxBuilt = false
   cwIxBuilding = false
   cwIxParentFiled = false
@@ -479,7 +455,6 @@ function cwCallWrittenList(n: Call): i32 {
 function cwIxNoteWrite(at: i32) {
   const o = cwWriteSiteList(at)
   if o < 0 { return 0 }
-  cwIxAnyWrite = 1
   if covarRootName(o) == "" {}
   return 0
 }
@@ -741,22 +716,6 @@ function cwKeyAnyOf(sid: i32): i32 {
   return -2 - sid
 }
 
-// The interned name of the key `k`, or -1.
-export function cwKeySid(k: i32): i32 {
-  if k <= -2 { return -2 - k }
-  if k < 0 || k >= P.nodes.length { return -1 }
-  return sidOfNode(k)
-}
-
-// Whether two keys may name one binding: the same key, or a key standing for every binding of
-// the other's name.
-export function cwKeySame(a: i32, b: i32): boolean {
-  if a == b { return true }
-  if a >= -1 && b >= -1 { return false }
-  const s = cwKeySid(a)
-  return s >= 0 && s == cwKeySid(b)
-}
-
 function cwOccWalkOf(key: i32, sid: i32): CwOccWalk {
   cwIxBuild()
   cwIxDeclEnsure(sid)
@@ -823,9 +782,7 @@ function cwFrameWalk(ix: i32, fr: i32) {
     ArrayLit | MatchExpr => {
       cwFrJoins.push(ix)
     }
-    RetStmt => {
-      cwFrRets.push(ix)
-    }
+    RetStmt => {}
     LetDecl => {
       cwDeclare(ix, fr)
     }
@@ -1066,15 +1023,6 @@ function cwMethodCallPickOf(c: i32, sid: i32): i32 {
   if !(fd is FuncDecl) || cwDeclKeyOf(d) < 0 { return -1 }
   if sidLookup(demangleName(fd.fnName)) != sid { return -1 }
   return d
-}
-
-// The rows filed under the spelling `nm` that may stand for the declaration `d`: those resolving
-// to it and the name's unresolved rows; every row of the name when `d` has no frame.
-export function cwOccWalkSpelled(d: i32, nm: string): CwOccWalk {
-  const sid = sidLookup(nm)
-  if d < 0 || d >= P.nodes.length { return cwOccWalkAll(sid) }
-  if cwFrameOfDecl(d) == CW_FR_UNKNOWN { return cwOccWalkAll(sid) }
-  return cwOccWalkOf(cwIxKey(sid, d), sid)
 }
 
 // Every method call `recv.f(…)` that may reach the function `fnIx`, newest first: those the
@@ -1330,10 +1278,6 @@ export function cwEnclosingFnOf(x: i32): i32 {
   }
   return r
 }
-
-// By `let` node, the values its `x = v` writes store and the values its slot writes store; and
-// whether they have been filed.
-let cwLexTailN = 0
 
 // Every value stored into the binding `b` (`cwBindingOf`): its `let` initialiser and the value
 // of each `nm = v`; [] for a binding with no index rows. An instance's clone of a binding reads
@@ -1599,15 +1543,6 @@ function cwRecordedMethodOf(memIx: i32): i32 {
     if dn.letKw == "const" { return f }
   }
   return -1
-}
-
-// The field name a `FieldInit` node spells, or "" — the key the object-literal escape is
-// filed under.
-export function cwFieldNameOf(fiIx: i32): string {
-  if fiIx < 0 || fiIx >= P.nodes.length { return "" }
-  const f = nodeAt(fiIx)
-  if f is FieldInit { return f.fiName }
-  return ""
 }
 
 // How usable is the binding whose rows `ow` walks as a container identity? 0 = not bound

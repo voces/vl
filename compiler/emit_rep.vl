@@ -1,10 +1,8 @@
 import {
   repKindOf,
   repNulOf,
-  rtListVKind,
   rtNulDisc,
   rtNulInner,
-  rtNulListOf,
   rtNulNicheElemName,
 } from "./rep_table"
 import {
@@ -26,8 +24,6 @@ import {
 } from "./rep_table"
 import { VKind } from "./value_kinds"
 import { repStoreHeap } from "./ir_rep_store"
-
-import { numNearestOf } from "./check_ty_relate"
 
 // `emit_rep.vl` — `repOf`: the unified wasm-rep descriptor, derived structurally from
 // the checker's `Ty` arena (ROADMAP "repOf unification"), replacing five parallel
@@ -65,10 +61,6 @@ import {
   nominalStructNameOfTy,
   nominalStructSoleOfTy,
 } from "./check_emit_queries"
-import { nodeTyIxOf } from "./check_node_tys"
-import { nodeTyAt } from "./emit_capture_frames"
-import { readNarrowedStoreAt } from "./emit_elab"
-import { isArmSetKind } from "./check_relate_core"
 import { i32ToStr } from "./ast"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { emitFail, emitFailAt } from "./emit_bytes"
@@ -119,10 +111,8 @@ import {
   V128_LIST_KIND,
   emitCurStmtIx,
   emitPhaseReached,
-  msGen,
   mvKeyKind,
   mvValArmSig,
-  mvValName,
   mvValTyIx,
   pkKindOfRow,
   pkRowOfKind,
@@ -150,7 +140,6 @@ import {
   unMemTyCount,
   unMemTyStart,
   unMemTys,
-  unNames,
   unTyIx,
   v128ListCode,
   vbBoolIdx,
@@ -166,15 +155,13 @@ import {
   vbV128Idx,
   vbV128Used,
 } from "./emit_state"
-import { FC_F32, PK_U8, emitSoftFail, fc, rvSrcSlot, sTy } from "./gen_state"
+import { FC_F32, PK_U8, rvSrcSlot, sTy } from "./gen_state"
 import { resolveAnnot } from "./check_annot_resolve"
-import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
-import { nodeHoleElemOf } from "./check_side_rows"
-import { boxRowMembersInto } from "./check_program"
+import { primTyOfName } from "./check_decl_scan"
 import { fnTagHoldsTy } from "./check_elab_cap"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { recNarrowArmOf } from "./check_bind_adopt"
-import { fnTagRepReadNote, tyClosedGivenTags } from "./check_fn_tag_facts"
+import { fnTagRepReadNote } from "./check_fn_tag_facts"
 import {
   PrimName,
   T,
@@ -200,7 +187,6 @@ import {
   litUnionAliasNameOfTy,
   litUnionAliasOfLitTexts,
   litUnionInlineNameOfTy,
-  memberTyIn,
   mkArrayTy as repMkArrayTy,
   mkNullableTy as repMkNullableTy,
   mkObjTy as repMkObjTy,
@@ -214,15 +200,10 @@ import {
   tyElemOpen,
   tyEmitEpoch,
   tyEqSameHoles,
-  tyHasInferHole,
   tyIsLitUnion,
   tyIsNullableLitUnion,
-  tyIsRecord,
   tyIxIsVariantMember,
   tyKeyOf,
-  tyPathCycles,
-  tyPathWith,
-  tySame,
   tyToStrUser,
   tyValOf,
 } from "./check_types"
@@ -243,7 +224,6 @@ import {
   tyStepElem,
 } from "./tyquery"
 import {
-  memoGenAdvance,
   memoKeyClear,
   memoKeyNew,
   memoMoved,
@@ -271,18 +251,6 @@ export type RepDesc = {
   rdListElem: string,
   // 1 when the non-null value is a string-literal-union atom, which `rdKind` "i32" cannot tell.
   rdAtom: i32,
-}
-
-// The descriptor a TABLE-column producer answers with — today the return-kind trio
-// (`fRetKind`/`fRetStructIdx`/`fRetRArrElem`), which is a producer of its own until the
-// campaign's step 5 makes it a projection of `repOfTy`. `rdNul` is `REP_NUL_UNANSWERED`
-// rather than 0, because these columns carry no null discipline and a 0 would read as one.
-export const REP_NUL_UNANSWERED = -1
-
-export function repDescRet(kind: VKind, slot: i32, elem: string): RepDesc {
-  const d = repMk(kind, REP_NUL_UNANSWERED, elem)
-  d.rdSlot = slot
-  return d
 }
 
 // The canonical kind->`$fnsig` token character, read by both encode sites
@@ -423,99 +391,6 @@ export function repSigTokOfKind(kind: VKind | null): string {
   }
 }
 
-// True when a kind's `$fnsig` token carries a `;`-terminated decimal slot (an
-// interned struct/variant/ref-list/map-shape index) — read by both sides: encoders
-// mint the digits (`repSigSlotTokOfKind`), decoders skip/parse them through this one
-// predicate. A slot-carrying kind cannot be added without every parser agreeing on its shape.
-export function repSigTokHasSlot(kind: VKind | null): boolean {
-  return kind == "struct"
-    || kind == "nulstruct"
-    || kind == "variant"
-    || kind == "nulvariant"
-    || kind == "reflist"
-    || kind == "nulreflist"
-    || kind == "map"
-    || kind == "nulmap"
-    || kind == "u8list"
-    || kind == "nulu8list"
-}
-
-// Mint a slot-carrying `$fnsig` token: the kind's token char followed by the
-// `;`-terminated decimal slot — the one place token digits are assembled. A struct
-// slot renders its `sTwin`-canonical representative (`repStructSlotRep`), not the raw
-// row, so two spelling-twin rows key one `$fnsig`; computed from `slotCanonId`, never `sTwin[]`.
-export function repSigSlotTokOfKind(kind: VKind | null, slot: i32): string {
-  // A packed list at the `u8` row writes no slot, so a `u8[]` token reads as it always has.
-  if (kind == "u8list" || kind == "nulu8list") && slot == 0 {
-    return repSigTokOfKind(kind)
-  }
-  let s = slot
-  if kind == "struct" || kind == "nulstruct" { s = repStructSlotRep(slot) }
-  return repSigTokOfKind(kind) + i32ToStr(s) + ";"
-}
-
-// Whether the `$fnsig` token starting at `key[i]` carries a `;`-terminated slot. A packed
-// list's is optional: the bare token is the `u8` row (`repSigSlotTokOfKind`).
-export function sigTokSlotAt(key: string, i: i32): boolean {
-  if i < 0 || i >= key.length { return false }
-  const k = repKindOfSigTok(key[i])
-  if !repSigTokHasSlot(k) { return false }
-  if k == "u8list" || k == "nulu8list" {
-    return i + 1 < key.length && key[i + 1] >= '0' && key[i + 1] <= '9'
-  }
-  return true
-}
-
-// The slot a token starting at `key[i]` reads when it writes none: the `u8` row for a packed
-// list's bare token, -1 for every other kind.
-export function sigTokBareSlot(key: string, i: i32): i32 {
-  if i < 0 || i >= key.length { return -1 }
-  const k = repKindOfSigTok(key[i])
-  if k == "u8list" || k == "nulu8list" { return PK_U8 }
-  return -1
-}
-
-// The inverse projection: a `$fnsig` token character back to its `VKind`, or `null`
-// outside the vocabulary. `'v'` (void) is deliberately absent, since void is the
-// absence of a result kind and its decoder tests it first. Together with
-// `repSigTokOfKind` this pair IS the token scheme — an arm without its twin cannot exist.
-export function repKindOfSigTok(c: i32): VKind | null {
-  if c == 'i' { return "i32" }
-  if c == 'I' { return "i64" }
-  if c == 'd' { return "f64" }
-  if c == 'f' { return "f32" }
-  if c == 'S' { return "str" }
-  if c == 'a' { return "list" }
-  if c == 'A' { return "strlist" }
-  if c == 'D' { return "f64list" }
-  if c == 'L' { return "i64list" }
-  if c == 'F' { return "f32list" }
-  if c == 'Y' { return "v128list" }
-  if c == 'B' { return "u8list" }
-  if c == 'u' { return "union" }
-  if c == 'N' { return "nulstr" }
-  if c == 'c' { return "closure" }
-  if c == 'C' { return "nulclosure" }
-  if c == 's' { return "struct" }
-  if c == 'n' { return "nulstruct" }
-  if c == 'V' { return "variant" }
-  if c == 'W' { return "nulvariant" }
-  if c == 'r' { return "reflist" }
-  if c == 'R' { return "nulreflist" }
-  if c == 'm' { return "map" }
-  if c == 'M' { return "nulmap" }
-  if c == 'Z' { return "nulnone" }
-  if c == 'o' { return "nullist" }
-  if c == 'P' { return "nulstrlist" }
-  if c == 'E' { return "nulf64list" }
-  if c == 'J' { return "nuli64list" }
-  if c == 'G' { return "nulf32list" }
-  if c == 'K' { return "nulv128list" }
-  if c == 'H' { return "nulu8list" }
-  if c == 'X' { return "v128" }
-  return null
-}
-
 // The descriptor with no kind: the answer where there is no value to represent, and the one
 // a name-keyed producer gives for a name that resolves to nothing.
 export function repDescNone(): RepDesc {
@@ -542,14 +417,6 @@ function repMk(kind: VKind, nul: i32, elem: string): RepDesc {
   return d
 }
 
-// A string literal union's rep: the interned i32 atom, with `nul` 0 (bare) or 3 (the
-// `-1` null sentinel).
-export function repAtomMk(nul: i32): RepDesc {
-  const d = repMk("i32", nul, "")
-  d.rdAtom = 1
-  return d
-}
-
 // A plain stamp rather than a `MemoKey`, as are `repSlotRepEpoch` and `rtEpoch`: each sync runs
 // on every ask, where a key's array read is a measurable share of the compile.
 let repKeyMemoEpoch = -1
@@ -571,12 +438,6 @@ function repCanonFieldTy(ty: i32): i32 {
   const nb = numLitUnionBaseTy(ty)
   if nb >= 0 { return nb }
   return ty
-}
-
-// Whether `ty` is one bare string literal, which a record field keeps as its atom though a binding
-// of it holds the string (`repFieldLitAsSet`).
-export function repTyIsLoneStrLit(ty: i32): boolean {
-  return repFieldLitAsSet(ty).length > 0
 }
 
 // A bare string literal at a record field keys as its one-member set: both rep as the atom, so
@@ -936,34 +797,6 @@ export function tyIsStrLeafElem(e: i32): boolean {
   }
 }
 
-// The name bridge for the ref-list layer (name-keyed): resolve a ref-list element
-// name to its arena type (memoized by `resolveAnnot`), then compute its rep key —
-// asking `resolveAnnot` directly rather than `declTyIxOfName`, since a newtype's
-// declared-name entry and the annotation-resolved index differ here. Unresolvable spellings key on the name itself, nominally.
-export function repElemIdOfNameTy(name: string, ty: i32): i32 {
-  if name == "" { return -1 }
-  if ty >= 0 { return repElemId(ty) }
-  const di = repElemTyOfName(name)
-  if di < 0 { return hcNameId(name) }
-  return repElemId(di)
-}
-
-// The arena type `repElemIdOfNameTy` keys an unhinted element name by, or -1 for an empty,
-// runaway or unresolvable spelling, which that key names nominally instead.
-export function repElemTyOfName(name: string): i32 {
-  if name == "" { return -1 }
-  if name.length > 4096 { return -1 }
-  return resolveAnnot(name, repNoTyparams)
-}
-
-// Record `ty`, the arena type of the map value name just pushed onto `mvValName`, padded
-// with -1 so a site that skips this self-heals to uncovered.
-export function recordMvValTyIx(ty: i32) {
-  while mvValTyIx.length + 1 < mvValName.length { mvValTyIx.push(-1) }
-  mvValTyIx.push(ty)
-  return 0
-}
-
 // The key half of an mv slot's identity: the `typecheck.mapKeyKindOfTy` kind of the keys list
 // slot `slot`'s map struct carries, the string kind for a slot the column does not cover. The
 // one read of the `mvKeyKind` column; it lives here because `emit_classify` imports from here.
@@ -1033,42 +866,12 @@ export function tyMapKeyKind(ty: i32): i32 {
   return MAP_KEY_STR
 }
 
-// The (`| null`-peeled) `TyMap` arena index an annotation/expression node denotes,
-// or -1 — the node-side entry the sidecar legs read off their own columns. -1 is the
-// decline and is load-bearing: an interior `TypeRef` (a map inside a union member's
-// field, or an `is` pattern) carries no `nodeTyIx`, so every consumer keeps its name leg and reaches it on a decline.
-function nodeMapTyIx(nodeIx: i32): i32 {
-  const ty = nodeTyIxOf(nodeIx)
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  return match t {
-    TyNullable => {
-      if nhInnerOpen(t.nInner) { return -1 }
-      const it = tyAt(t.nInner)
-      if it is TyMap { return t.nInner }
-      -1
-    }
-    TyMap => ty
-    // Maps nothing can tell apart are their one map.
-    TyUnion => mapTwinUnionMember(ty)
-    // Not a map, nullable or bare.
-    TyPrim | TyFunc | TyObj | TyArray | TyNeg | TyVar | TyLit | TyErr => -1
-  }
-}
-
 // The key type of a map type `ty`, or -1 when `ty` is not a `TyMap` — `tyMapValOf`'s twin.
 export function tyMapKeyOf(ty: i32): i32 {
   if ty < 0 { return -1 }
   const t = tyAt(ty)
   if t is TyMap { return tyKeyOf(t) }
   return -1
-}
-
-// The map value type a node's recorded map type carries, or -1 — the structural
-// answer to `fieldElemTyIxOfName(mapValNameOf(<the node's spelling>))`, recovering a
-// type the checker had already resolved at that very node.
-export function nodeMapValTyIx(nodeIx: i32): i32 {
-  return tyMapValOf(nodeMapTyIx(nodeIx))
 }
 
 // The interned struct-table slot for an object type `ty`, derived from the arena
@@ -1281,12 +1084,6 @@ export function repRowIdSame(a: i32, b: i32): boolean {
 }
 
 export function repElemId(ty: i32): i32 { return repIdOf(ty, "elem") }
-
-// The ref-list element key of a union with members `mems`, as `repElemId` keys one the arena
-// holds; `mems` is taken as given, never deduped.
-export function repElemIdOfMembers(mems: i32[]): i32 {
-  return hcUnionId(mems, "elem")
-}
 
 function repMvValId(ty: i32): i32 { return repIdOf(ty, "mv") }
 
@@ -1756,19 +1553,6 @@ export function listLitMark(ty: i32): i32 {
 // spelling through the checker's grammar. Keys via `repCanonId`: identical slots have one id, distinct ones never collide, and anything else stays "" and unmerged.
 const repNoTyparams: string[] = []
 
-// The arena type index a struct/variant field's recorded element/target name
-// denotes, or -1 — the `sFieldElemTyIx`/`armFieldElemTyIx` sidecars' producer (phase
-// D5). Nominal first, then the annotation grammar (`declTyIxOfName`'s two rungs); a
-// synthetic `#anonN` name resolving through neither costs one failed lookup and records -1. Runs once per field at intern time.
-export function fieldElemTyIxOfName(nm: string): i32 {
-  if nm == "" { return -1 }
-  // The runaway cap, mirroring `repElemIdOfNameTy`: a spelling this
-  // long is never a legit slot key, and feeding it to `resolveAnnot` mints fresh arena
-  // types per probe. -1 is the documented safe degenerate (the name path is kept).
-  if nm.length > 4096 { return -1 }
-  return declTyIxOfName(nm)
-}
-
 // The emit side's name -> arena-type bridge, the one home for its three rungs: the
 // declared-name table answers a nominal spelling, the primitive leaf a bare keyword,
 // and only a spelling neither carries reaches the annotation grammar. Guard-free by
@@ -1783,42 +1567,6 @@ export function declTyIxOfName(nm: string): i32 {
   const pi = primTyOfName(nm)
   if pi >= 0 { return pi }
   return resolveAnnot(nm, repNoTyparams)
-}
-
-// What a union member is, recorded beside its arena type: 0 the `null` keyword, 1
-// nominal (a declared alias/struct/variant name, whose identity is the name), 2 a
-// scalar primitive, 3 a composite, -1 unresolved. `ty` is the member's already-
-// resolved arena index, so classification costs one map probe and one arena read, never re-deriving from the member's text beyond the `null` keyword test.
-function unMemKindOf(atom: string, ty: i32): i32 {
-  if atom == "null" { return 0 }
-  const di = cUserTypes[atom] ?? -1
-  if di >= 0 { return 1 }
-  if ty < 0 { return -1 }
-  if ty >= T.tys.length { return -1 }
-  const t = tyAt(ty)
-  if t is TyPrim { return 2 }
-  return 3
-}
-
-// The member's value-atom kind, banked at the recorder: `valueAtomKind(atom)` is
-// the union box ABI's 14-way code (i32/boolean/string/i64/f64/f32/null, six scalar
-// list flavours, closure, -1 for not-a-value-atom), banked once by `recordUnMemTys`
-// while it already holds each member's text. Exact, never a fold, since folding could hand a tag no producer interned — a runtime trap rather than a loud reject.
-export let unMemValKind: i32[] = []
-
-// Whether recorded member `m` is a literal arm softened to its base scalar (`boxRowMembersInto`'s
-// `lits`), index-parallel to `unMemValKind` and reset with it. Twin arms over one base share an
-// atom id; this column tells them apart from a repeated plain member.
-let unMemLitArm: boolean[] = []
-
-// The banked value-atom kind of recorded member `m`, or -2 when the bank does not
-// cover it (a member recorded before this column existed in this program, or a
-// column the external reset left behind — see the lock-step guard).
-function unMemValKindAt(m: i32): i32 {
-  if m < 0 { return -2 }
-  if unMemValKind.length != unMemAtoms.length { return -2 }
-  if m >= unMemValKind.length { return -2 }
-  return unMemValKind[m]
 }
 
 // The member slice of union row `u`, or -1 when the row is not covered by the member
@@ -1908,44 +1656,9 @@ export function msSliceTy(u: i32, i: i32): i32 {
   return msp.freeTys[msp.freeStart[-2 - u] + i]
 }
 
-// Whether members `i` and `j` of slice `u` are one member: a literal arm reads as its base, so
-// two literal arms on one base are alike; one shape under two declarations is two members.
-function msSliceMembersAlike(u: i32, i: i32, j: i32): boolean {
-  const a = litArmBaseTy(msSliceTy(u, i))
-  const b = litArmBaseTy(msSliceTy(u, j))
-  if a < 0 || b < 0 { return a == b }
-  return a == b || tySameSealed(a, b) && armDeclSame(a, b)
-}
-
-// Member type `t` with a literal read as its base; `t` itself otherwise, -1 for `null`.
-function litArmBaseTy(t: i32): i32 {
-  if t < 0 { return t }
-  const x = tyAt(t)
-  if x is TyLit { return litBaseTy(x) }
-  return t
-}
-
 export function msSliceKind(u: i32, i: i32): i32 {
   if u >= 0 { return unMemKinds[unMemRowStart(u) + i] }
   return msp.freeKinds[msp.freeStart[-2 - u] + i]
-}
-
-// 1 where member `i` of slice `u` is a literal arm at its base scalar, 0 where it is not, -1 where
-// the column does not cover the row.
-export function msSliceLitArm(u: i32, i: i32): i32 {
-  if u >= 0 {
-    const m = unMemRowStart(u) + i
-    if unMemLitArm.length != unMemAtoms.length || m >= unMemLitArm.length {
-      return -1
-    }
-    return if unMemLitArm[m] { 1 } else { 0 }
-  }
-  return if msp.freeLitArm[msp.freeStart[-2 - u] + i] { 1 } else { 0 }
-}
-
-export function msSliceValKind(u: i32, i: i32): i32 {
-  if u >= 0 { return unMemValKindAt(unMemRowStart(u) + i) }
-  return msp.freeValKind[msp.freeStart[-2 - u] + i]
 }
 
 // The member kind a row-less slice records for member type `t`: 0 for `null`, 2 a primitive, 3
@@ -1989,33 +1702,12 @@ export function msFreeSliceNote(ty: i32, tys: i32[], lits: boolean[]): i32 {
   return -2 - k
 }
 
-// The number of 32-bit words a member mask over `n` members takes.
-function msMaskWords(n: i32): i32 { return (n + 31) >>> 5 }
-
 // Is member `i` of its row in set `s`? The one reader of a stored mask; `s` is a set id the
 // caller bounded and `i` below its row's member count. False past the stored words.
 export function msSetHas(s: i32, i: i32): boolean {
   const ix = msp.wordAt[s] + (i >>> 5)
   if ix < 0 || ix >= msp.words.length { return false }
   return ((msp.words[ix] >>> (i & 31)) & 1) == 1
-}
-
-// A fresh copy of set `s`'s mask words, for a subtraction to clear bits in before it interns
-// the result (`msSetIntern`). `s` is a set id the caller bounded.
-export function msSetMaskCopy(s: i32): i32[] {
-  const n = msMaskWords(msSliceCount(msp.row[s]))
-  const at = msp.wordAt[s]
-  const out: i32[] = []
-  let k = 0
-  while k < n {
-    if at + k < msp.words.length {
-      out.push(msp.words[at + k])
-    } else {
-      out.push(0)
-    }
-    k = k + 1
-  }
-  return out
 }
 
 // Does set `s` hold exactly the mask `mask`?
@@ -2070,136 +1762,6 @@ export function msMaskFull(n: i32): i32[] {
   return out
 }
 
-// Is member `i` in mask `m`?
-export function msMaskHas(m: i32[], i: i32): boolean {
-  return ((m[i >>> 5] >>> (i & 31)) & 1) == 1
-}
-
-// Clears member `i` in mask `m`; a no-op when it is already clear.
-export function msMaskClear(m: i32[], i: i32) {
-  if msMaskHas(m, i) { m[i >>> 5] = m[i >>> 5] - (1 << (i & 31)) }
-  return 0
-}
-
-// Does mask `m` hold no member?
-export function msMaskIsEmpty(m: i32[]): boolean {
-  let k = 0
-  while k < m.length {
-    if m[k] != 0 { return false }
-    k = k + 1
-  }
-  return true
-}
-
-// Iteration over the banked kinds, the kind column's twin of `msMemberAtomsOfSet`:
-// appends the set's members' banked codes to `out` in the row's recorded (box-tag
-// ABI) order, so a consumer can carry the code alongside the spelling instead of
-// re-deriving it per member. False leaves `out` untouched.
-export function msMemberValKindsOf(s: i32, out: i32[]): boolean {
-  const u = msSetSlice(s)
-  const n = msSliceCount(u)
-  if n < 0 { return false }
-  if u >= 0 && unMemValKind.length != unMemAtoms.length { return false }
-  let i = 0
-  while i < n {
-    if msSetHas(s, i) { out.push(msSliceValKind(u, i)) }
-    i = i + 1
-  }
-  return true
-}
-
-// Whether member set `s` holds a member of value kind `k` that is that kind's own scalar: a
-// literal or literal union riding the same tag (a string literal union boxes as its member
-// string, kind 2) is not one. False where the pool does not cover `s`.
-export function msHasPlainValKind(s: i32, k: i32): boolean {
-  const u = msSetSlice(s)
-  const n = msSliceCount(u)
-  let i = 0
-  while i < n {
-    if msSetHas(s, i) && msSliceValKind(u, i) == k {
-      const ty = msSliceTy(u, i)
-      if !(ty >= 0 && (tyIsLitUnion(ty) || tyAt(ty) is TyLit)) { return true }
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// Membership of a scalar value atom, by its ABI kind — `msHasNull`'s generalization
-// to the whole scalar keyword row, answered from the banked kind column with no
-// spelling. 1 present, 0 absent, -1 uncovered. Restricted to kinds 0-6, since only
-// across those is the kind map a bijection (kind 7 folds several list shapes into one code, where an exact `TyPrim` test would disagree).
-export function msHasValKind(s: i32, k: i32): i32 {
-  if k < 0 || k > 6 { return -1 }
-  const u = msSetSlice(s)
-  const n = msSliceCount(u)
-  if n < 0 { return -1 }
-  if u >= 0 && unMemValKind.length != unMemAtoms.length { return -1 }
-  if u >= 0 && unMemTys.length != unMemAtoms.length { return -1 }
-  let hit = 0
-  let i = 0
-  while i < n {
-    if msSetHas(s, i) {
-      const mk = msSliceValKind(u, i)
-      if mk == k { hit = 1 }
-      if mk < 0 {
-        // An ALIAS spelling whose arena type IS a primitive would answer YES on the
-        // `TyPrim` path and NO here — decline the whole set rather than differ.
-        const ty = msSliceTy(u, i)
-        if ty >= 0 && ty < T.tys.length {
-          const t = tyAt(ty)
-          if t is TyPrim { return -1 }
-        }
-      }
-    }
-    i = i + 1
-  }
-  return hit
-}
-
-// Whether member set `s` is a value union carrying a literal-union arm (`K0 | i64`): every member
-// a value atom, `null` or a literal union, one literal union and 2+ distinct non-null members. A
-// literal union is 2+ literal arms on one base; a lone literal arm is its base. -1 where
-// the set is not in the pool or a plain member repeats.
-export function msSetCarriesLitUnionArm(s: i32): i32 {
-  const u = msSetSlice(s)
-  const n = msSliceCount(u)
-  if n < 0 { return -1 }
-  if u >= 0 && unMemValKind.length != unMemAtoms.length { return -1 }
-  let lit = false
-  let nonNull = 0
-  let i = 0
-  while i < n {
-    if msSetHas(s, i) {
-      const la = msSliceLitArm(u, i)
-      if la < 0 { return -1 }
-      let twin = false
-      let first = true
-      let j = 0
-      while j < n {
-        if (j != i && msSetHas(s, j) && msSliceMembersAlike(u, i, j)) {
-          if la != 1 || msSliceLitArm(u, j) != 1 { return -1 }
-          twin = true
-          if j < i { first = false }
-        }
-        j = j + 1
-      }
-      const ty = msSliceTy(u, i)
-      const k = msSliceValKind(u, i)
-      if twin || ty >= 0 && tyIsLitUnion(ty) {
-        lit = true
-        if first { nonNull = nonNull + 1 }
-      } else if k < 0 {
-        return 0
-      } else if k != nullValKind() {
-        nonNull = nonNull + 1
-      }
-    }
-    i = i + 1
-  }
-  return if lit && nonNull >= 2 { 1 } else { 0 }
-}
-
 // The globally-stable box TAG of a value atom, from its KIND — the one home of the
 // kind→tag table. Struct variants take the dense ranks `0 .. uVariants.length-1`; atom
 // kinds claim the fixed slots above them, stable across every union in the module. A packed
@@ -2225,43 +1787,10 @@ export function pkTwinNote(row: i32): i32 {
   return row
 }
 
-// The value-atom kind of the `null` member — a constant of the box ABI, not a
-// question about a spelling. `null` is a keyword, never a rendered type, and
-// `valueAtomKind` returns 6 for `"null"` and nothing else, so the map is a bijection
-// at this one point. Named here, beside the kind-tag table, so the ABI's null code has one home.
-export function nullValKind(): i32 { return 6 }
-
 // The globally-stable box tag of the `null` member — `scalarTagOfKind(nullValKind())`.
 // Every producer and consumer of a null-tagged box (the `null` literal's coerce, `??`
 // tag tests, a missing map entry's box, nullable-union stores) reads the tag from here instead of re-deriving it from the lexeme.
-export function nullBoxTag(): i32 { return scalarTagOfKind(nullValKind()) }
-
-// A type that denotes a function type, seeing through the degenerate one-member
-// union wrapper an arrow-bodied alias carries (`parser.vl` encodes every
-// non-`{...}`-bodied `type N = ...` as a one-member `UnionDecl`). A one-member union
-// denotes its member (#1122), so the wrapper is peeled iteratively — the alias-tolerant reading a consumer wants when asking whether the named type is a closure type.
-export function tyDenotesFunc(m: i32): boolean {
-  let cur = m
-  const seen: i32[] = []
-  while cur >= 0 && cur < T.tys.length && !i32ListHas(seen, cur) {
-    seen.push(cur)
-    const t = tyAt(cur)
-    match t {
-      TyFunc => {
-        return true
-      }
-      TyUnion => {
-        if t.uMembers.length != 1 { return false }
-        cur = t.uMembers[0]
-      }
-      // Any other member is not a function type.
-      TyPrim | TyObj | TyNullable | TyArray | TyMap | TyNeg | TyVar | TyLit | TyErr => {
-        return false
-      }
-    }
-  }
-  return false
-}
+export function nullBoxTag(): i32 { return scalarTagOfKind(6) }
 
 // The interned scalar value-box heap index for a value atom of kind `k`, or -1
 // when the kind rides the box's `anyref` payload directly, or is not a value atom.
@@ -2300,133 +1829,6 @@ export function vbHeapIdxOfKind(k: i32): i32 {
 export function atomArmHeap(k: i32): i32 {
   if k == 2 { return sTy() }
   return vbHeapIdxOfKind(k)
-}
-
-// A fresh member-set pool (`MsPool`) for a new program, and a moved `msGen`. A set id names a
-// slice and mask of one program, so no set outlives it.
-export function msPoolReset() {
-  msp = msPoolFresh()
-  memoGenAdvance(msGen)
-  return 0
-}
-
-// Record the arena member types of the union row just pushed onto `unNames`, whose
-// pipe-joined member set is `set` (see `unMemTys` in
-// `emit_state`). Pads with an empty slice so a skipped mint self-heals to uncovered,
-// order-preserving by construction — one index per `splitUnionAtoms` atom in atom order, since the box-tag ABI depends on it. The one place a member set is ever split.
-export function recordUnMemTys(set: string) {
-  // The member columns are reset in `collectU` and at the top of `emitProgram`, both
-  // of which clear `unMemTys` — the reference columns are cleared HERE when that is
-  // observed, so they can never answer with a slice of the previous program's rows
-  // (an over-long column is the signature: only this function appends, in lock-step).
-  if unMemAtoms.length > unMemTys.length {
-    unMemAtoms = []
-    unMemKinds = []
-    msPoolReset()
-  }
-  // The banked value-atom kinds are index-parallel to `unMemAtoms` but live in this
-  // module, so the external resets that clear the member columns above cannot see
-  // them; the disagreement is observed here, before this row's members append, and
-  // re-empties the column.
-  if unMemValKind.length != unMemAtoms.length { unMemValKind = [] }
-  if unMemLitArm.length != unMemAtoms.length { unMemLitArm = [] }
-  while unMemTyStart.length + 1 < unNames.length {
-    unMemTyStart.push(-1)
-    unMemTyCount.push(0)
-  }
-  const atoms: string[] = []
-  const tys: i32[] = []
-  const lits: boolean[] = []
-  const row = unNames.length - 1
-  let rowTy = -1
-  if row >= 0 && row < unTyIx.length { rowTy = unTyIx[row] }
-  if rowTy < 0 {
-    emitFail("emitProgram: union row has no arena type: " + set)
-  } else if boxRowMembersInto(rowTy, tys, atoms, lits) {
-    // A member is its arena type, never a re-parse of its spelling, which renders a numeric
-    // literal field as its base and would merge twin arms. The row's -1 is null.
-    let j = 0
-    while j < tys.length {
-      if tys[j] < 0 { tys[j] = TY_NULL }
-      j = j + 1
-    }
-    // A record held under its own tag is a member of the row.
-    for st in armOwnArmsOf(rowTy) {
-      if !boxRowMembersInto(st, tys, atoms, lits) {
-        emitFail("emitProgram: union row has a member with no render: " + set)
-      }
-    }
-  } else if tyHasTyVar(rowTy) {
-    // A generic body's row over an unsolved type parameter: each instance mints its own row,
-    // so this one has no members.
-  } else {
-    emitFail("emitProgram: union row has a member with no render: " + set)
-  }
-  unMemTyStart.push(unMemTys.length)
-  unMemTyCount.push(atoms.length)
-  let i = 0
-  while i < atoms.length {
-    const a = atoms[i]
-    const ty = tys[i]
-    unMemTys.push(ty)
-    unMemAtoms.push(a)
-    unMemKinds.push(unMemKindOf(a, ty))
-    unMemValKind.push(if ty < 0 { 6 } else { boxTagOfTy(ty) })
-    unMemLitArm.push(i < lits.length && lits[i])
-    i = i + 1
-  }
-  return 0
-}
-
-// Each union type a record shape with no lead arm is delivered at, index-parallel to the record
-// types it holds under their own tag.
-const armOwnU: i32[] = []
-const armOwnSts: i32[][] = []
-
-// The record types union `u` holds under their own tag.
-export function armOwnArmsOf(u0: i32): i32[] {
-  // Keyed by the box: `U` and `U | null`, an alias and its expansion, and member order are one.
-  const u = nonNullTy(u0)
-  let i = 0
-  while i < armOwnU.length {
-    if armOwnU[i] == u || tySame(armOwnU[i], u) { return armOwnSts[i] }
-    i = i + 1
-  }
-  return []
-}
-
-// The record types the union a read at `recvIx` is stored at holds under their own tag: a
-// narrowed read's is the union it is narrowed out of.
-export function armOwnAtRecv(recvIx: i32, fnIx: i32): i32[] {
-  if recvIx < 0 { return [] }
-  const st = readNarrowedStoreAt(recvIx, fnIx)
-  return armOwnArmsOf(if st >= 0 { st } else { nodeTyAt(recvIx, fnIx) })
-}
-
-// Whether a read at `recvIx` may hold, under its own tag, a record that record type `ty` takes by
-// width, so the read is no `ty` record.
-export function ownTagFitsAt(ty: i32, recvIx: i32, fnIx: i32): boolean {
-  if ty < 0 || !tyIsRecord(ty) { return false }
-  for o in armOwnAtRecv(recvIx, fnIx) {
-    if isArmSetKind(ty, o) == 1 { return true }
-  }
-  return false
-}
-
-// Appends to `tys`, the members a read at `recvIx` holds, each own-tag record one of them takes.
-export function ownTagHeldTys(recvIx: i32, fnIx: i32, tys: i32[]) {
-  const n = tys.length
-  for o in armOwnAtRecv(recvIx, fnIx) {
-    let i = 0
-    while i < n {
-      if tys[i] >= 0 && tyIsRecord(tys[i]) && isArmSetKind(tys[i], o) == 1 {
-        tys.push(o)
-        i = n
-      }
-      i = i + 1
-    }
-  }
-  return 0
 }
 
 // The record type struct row `si` stores, or -1 when neither the mint sidecar nor the row's
@@ -2852,7 +2254,6 @@ export function fieldCodeIn(tys: i32[], r: i32, _site: string): i32 {
 // it is; -1 where none is known.
 function fieldRowSiteAt(tys: i32[], r: i32): i32 {
   if emitCurStmtIx >= 0 { return emitCurStmtIx }
-  if fc.fnIx >= 0 { return fc.fnIx }
   if r < 0
     || r >= sFieldStoreTy.length
     || r >= tys.length
@@ -3270,57 +2671,6 @@ export function numStoreTy(t: i32): i32 {
   return if e == t { n } else if l is TyArray { repMkArrayTy(n) } else { repMkNullableTy(n) }
 }
 
-// The box kind of a union member of type `t`: `null` (-1) is 6, a literal or literal union -1
-// (it rides its base scalar's box under no tag of its own), any other member its box tag.
-export function boxAtomKindOfMemberTy(t: i32): i32 {
-  if t < 0 { return 6 }
-  if tyIsLitUnion(t) || tyAt(t) is TyLit { return -1 }
-  return boxTagOfTy(t)
-}
-
-// Whether a value of type `ty` is a value-union box: the rep tree boxes it (`unionRepClassOfTy`'s
-// box, or a boxed nullable) and every arm, nested unions flattened and `null` aside, has a value
-// box tag (`boxTagOfTy`). A literal arm rides at its tag; a struct, map or ref-list arm makes a
-// struct union.
-export function valueBoxOfTy(ty: i32): boolean {
-  if !repBoxesTy(ty) { return false }
-  const arms: i32[] = []
-  if !valueBoxArmsInto(ty, arms, []) || arms.length == 0 { return false }
-  for m in arms {
-    if boxTagOfTy(m) < 0 { return false }
-  }
-  return true
-}
-
-// Whether the rep tree lowers `ty` as a union box or a boxed nullable, read off the same
-// classifiers `rtOfUnion` and `rtOfNullable` build from.
-export function repBoxesTy(ty: i32): boolean {
-  const path: i32[] = []
-  return repBoxesTyIn(ty, path)
-}
-
-function repBoxesTyIn(ty: i32, path: i32[]): boolean {
-  if tyPathCycles(ty, path) { return false }
-  const sub = tyPathWith(ty, path)
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyUnion => {
-      const c = unionRepClassOfTy(ty)
-      if c == URC_SAME { return repBoxesTyIn(t.uMembers[0], sub) }
-      c == URC_BOX
-    }
-    TyNullable => {
-      const inner = t.nInner
-      if inner < 0 || nulInnerIsHole(inner) { return false }
-      if tyAt(inner) is TyNullable { return repBoxesTyIn(inner, sub) }
-      nulDisciplineOfTy(inner) == 4
-    }
-    // A scalar, record, list, map, function, literal or unnarrowable leaf is no union box.
-    TyPrim | TyObj | TyArray | TyMap | TyFunc | TyLit | TyNeg | TyVar | TyErr => false
-  }
-}
-
 // How the rep tree lowers union `ty` (`rtOfUnion`'s ladder, in its order): a string literal set
 // is the atom, its nullable the atom niche, one repeated arm that arm (a record arm the record
 // itself), lists spelling one list that list, a numeric literal set its base, then an open arm,
@@ -3375,44 +2725,6 @@ export function unionRepClassOfTy(ty: i32): i32 {
 function nulInnerIsHole(inner: i32): boolean {
   const it = tyAt(inner)
   return it is TyVar && it.tvName.length > 0 && it.tvName[0] == '?'
-}
-
-// Appends `ty`'s arms to `out`: a union or nullable contributes its members, nested unions
-// flattened, `null` dropped; a string-literal union is one arm. False on a cycle: `path` holds the
-// types being flattened.
-function valueBoxArmsInto(ty: i32, out: i32[], path: i32[]): boolean {
-  if ty < 0 || ty >= T.tys.length || i32ListHas(path, ty) { return false }
-  path.push(ty)
-  const r = valueBoxArmsGo(ty, out, path)
-  path.pop()
-  return r
-}
-
-function valueBoxArmsGo(ty: i32, out: i32[], path: i32[]): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyNullable => valueBoxArmsInto(t.nInner, out, path)
-    TyUnion => {
-      if path.length > 1 && tyIsLitUnion(ty) {
-        out.push(ty)
-        return true
-      }
-      for m in t.uMembers {
-        if !valueBoxArmsInto(m, out, path) { return false }
-      }
-      true
-    }
-    TyPrim => {
-      if t.primName != "null" { out.push(ty) }
-      true
-    }
-    // Every other shape is one arm, whose box tag decides.
-    TyObj | TyArray | TyMap | TyFunc | TyLit | TyNeg | TyVar | TyErr => {
-      out.push(ty)
-      true
-    }
-  }
 }
 
 // `boxTagOfTy` where `btOfTy` leaves the union undecided: the one tag of its members once each
@@ -3843,7 +3155,7 @@ function repNulObjKind(objTy: i32): VKind {
 // declared struct with its own row, match by index alone.
 export function repTyIsVariant(ty: i32): boolean {
   if tyIxIsVariantMember(ty) { return true }
-  return repVariantShapeHas(ty, 5)
+  return repVariantShapeHas(ty)
 }
 
 // Whether record type `ty` has the shape of an arm the variant table holds, and no declared
@@ -3855,12 +3167,12 @@ export function repTyHasArmShape(ty: i32): boolean {
 
 // Whether a canonical shape equal to `ty`'s is registered: bit 1 by the checker's member set,
 // bit 2 by the emit variant table; `bits` selects which sources count.
-function repVariantShapeHas(ty: i32, bits: i32): boolean {
+function repVariantShapeHas(ty: i32): boolean {
   if !rvsShapeMatches(ty) { return false }
   rvsSync()
   const c = repCanonId(ty)
   const b = rvsBits[c]
-  return b != null && (b & bits) != 0 && !repTyHasDeclRow(ty)
+  return b != null && (b & 5) != 0 && !repTyHasDeclRow(ty)
 }
 
 // The first variant row whose arm has `ty`'s canonical shape, or -1: the row behind
@@ -3874,7 +3186,7 @@ export function repVariantShapeRowOf(ty: i32): i32 {
   if ty < rvsAnsAt.length && rvsAnsAt[ty] == rvsAnsGen { return rvsAnsRow[ty] }
   let r = -1
   if rvsShapeMatches(ty) {
-    r = rvsRow[repCanonId(ty)] ?? (-1)
+    r = rvsRow[repCanonId(ty)] ?? -1
     if r >= 0 && repTyHasDeclRow(ty) { r = -1 }
     // A record with no row of its own narrower than one union arm is stored as that arm.
     const arm = if r < 0 { repNarrowArmOf(ty) } else { -1 }
@@ -3923,10 +3235,6 @@ function repTyHasDeclRow(ty: i32): boolean {
   const has = repSlotOfTyDecl(ty) >= 0 || (rvsDeclPending[ty] ?? false)
   return has
 }
-
-// The declared-row answers a build of the current tree consumed, by record type, so a change to
-// the pending set drops the tree only where one of them moved.
-let rtBuildDepth = 0
 
 // Arena types `collectS` will mint declared struct rows for, between the variant table's
 // completion and that mint; empty outside it.
@@ -4064,29 +3372,6 @@ function rvsAnswerNote(ty: i32, variant: boolean) {
   return 0
 }
 
-// Whether type `ty` is `T | null` over a `T` whose rep is a numeric scalar, which has no spare
-// value to niche into, so the nullable is the value-union `{tag, value}` box. The niche
-// nullables (string, boolean, a literal union, a ref) are not.
-export function tyIsNulScalarBox(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if !(t is TyNullable) { return false }
-  return nulScalarBoxAtomOf(t.nInner) >= 0
-}
-
-// The value-atom kind (0 i32, 3 i64, 4 f64, 5 f32) a value of type `inner` takes inside the box
-// `inner | null` is, when `inner` reps as a numeric scalar with no spare value; -1 for a value
-// with a niche of its own or no scalar rep.
-export function nulScalarBoxAtomOf(inner: i32): i32 {
-  if inner < 0 || inner >= T.tys.length { return -1 }
-  rtSync()
-  if nulDisciplineOfTy(inner) != 4 { return -1 }
-  // A v128 or a box boxes too, but neither is a scalar atom a miss can stand in for.
-  const a = boxTagOfTy(inner)
-  if a == 0 || a == 3 || a == 4 || a == 5 { return a }
-  return -1
-}
-
 // The first `unNames` row whose type shares `ty`'s canon id, or -1. Canon folds literals, so this
 // answers row membership with literals folded and may name another union's row: a caller that
 // takes the row reads `unRowOfTyKey`.
@@ -4094,7 +3379,7 @@ export function unRowOfCanonFolded(ty: i32): i32 {
   if ty < 0 { return -1 }
   const c = repCanonId(ty)
   ucIxSync()
-  return ucIxFirst[c] ?? (-1)
+  return ucIxFirst[c] ?? -1
 }
 
 // `unRowOfCanonFolded`'s index: canon id to the first `unTyIx` row carrying it, over rows below
@@ -4152,135 +3437,6 @@ function repAllMembersObj(ms: i32[]) {
     if !(mt is TyObj) { return false }
   }
   return true
-}
-
-// `repOf` for an AST node (an annotation/expression the checker recorded a type
-// for): the arena derivation, plus the one recovery only the node can make — a
-// same-shape union (`A | B` with structurally identical members) collapses to a
-// single `TyObj` in the arena, losing its union-ness, while the emitter still boxes it for tag discrimination. The node's top-level `|` spelling is the only witness.
-export function repOfNode(nodeIx: i32, fnIx: i32): RepDesc {
-  return repOfNodeAt(nodeIx, nodeTyAt(nodeIx, fnIx))
-}
-
-// `repOfNode` read at type `ty` instead of the node's recorded type: the type an instance gives
-// a node its generic body shares. The same-shape union recovery still reads the node.
-export function repOfNodeAt(nodeIx: i32, ty: i32): RepDesc {
-  const d = repOfTyAtNode(nodeIx, ty)
-  if d.rdKind != null {
-    // A template's node type is no instance's, so only a closed one can name the box, and only
-    // at that type: an instance reading the node at a narrower type reads its own slot.
-    if d.rdKind == "struct" || d.rdKind == "variant" {
-      const own = nodeTyIxOf(nodeIx)
-      const closed = own < 0 || !tyHasTyVar(own)
-      const atOwn = own < 0 || ty == own
-      if closed && atOwn && nodeTyIsUnionAlias(nodeIx) {
-        return repMk("union", 0, "")
-      }
-    }
-  }
-  return d
-}
-
-// `repOfTy(ty)`, except that the node's own recorded hole list reads at the element the checker
-// closed it to (`nodeHoleElemOf`); a hole pinned since, or asked at another type, reads as itself.
-function repOfTyAtNode(nodeIx: i32, ty: i32): RepDesc {
-  const h = nodeHoleElemOf(nodeIx)
-  if h < 0 || ty != nodeTyIxOf(nodeIx) { return repOfTy(ty) }
-  const t = tyAt(ty)
-  if t is TyArray {
-    if tyElemOpen(t) { return repOfListOf(h, false) }
-  }
-  if t is TyNullable && !nhInnerOpen(t.nInner) {
-    const it = tyAt(t.nInner)
-    if it is TyArray {
-      if tyElemOpen(it) { return repOfListOf(h, true) }
-    }
-  }
-  return repOfTy(ty)
-}
-
-// The rep of a list of element type `elem` (made nullable when `nul`), read off the element's
-// tree for a list the arena has no type for.
-function repOfListOf(elem: i32, nul: boolean): RepDesc {
-  if elem < 0 || elem >= T.tys.length { return repDescNone() }
-  rtSync()
-  const en = rtGo(elem)
-  const lk = if rtBoxRowless(en) { null } else { rtListVKind(en) }
-  if lk == null { return repDescNone() }
-  if !nul { return repMk(lk, 0, rtElemName(en)) }
-  const nk = rtNulListOf(lk)
-  if nk == null { return repDescNone() }
-  return repMk(nk, 1, rtElemName(en))
-}
-
-// The checked-rep column: node `ix`'s rep as the checker's type decided it, so a classifier
-// asks the descriptor instead of a ladder over spellings. A negative `ix` is uncovered.
-function nodeRep(ix: i32, fnIx: i32): RepDesc {
-  if ix < 0 { return repDescNone() }
-  return repOfNode(ix, fnIx)
-}
-
-// Whether node `ix` reps as the bare string-literal-union atom.
-export function nodeRepIsAtom(ix: i32, fnIx: i32): boolean {
-  const d = nodeRep(ix, fnIx)
-  return d.rdAtom == 1 && d.rdNul == 0
-}
-
-// Whether node `ix` reps as the nullable atom: the i32 atom with the `-1` null sentinel.
-export function nodeRepIsNulAtom(ix: i32, fnIx: i32): boolean {
-  const d = nodeRep(ix, fnIx)
-  return d.rdAtom == 1 && d.rdNul == 3
-}
-
-// Whether rep `d` is a reference whose null, when it has one, is the null ref. False for the
-// string kinds, whose null test needs the raw read, for `nulnone`, a read narrowed to `null`
-// whose storage is still its cell's, and for a box, which holds its null as a tag.
-function repIsNullRefKind(d: RepDesc): boolean {
-  if d.rdKind == null { return false }
-  match d.rdKind {
-    "nulstruct" | "nulvariant" | "nullist" | "nulreflist" | "nulclosure" | "nulmap" => {
-      return true
-    }
-    "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" => {
-      return true
-    }
-    "struct" | "variant" | "list" | "reflist" | "map" | "strlist" | "f64list" => {
-      return true
-    }
-    "closure" | "i64list" | "f32list" | "v128list" | "u8list" => {
-      return true
-    }
-    "str" | "nulstr" | "nulnone" | "nulbool" | "union" => {
-      return false
-    }
-    "i32" | "i64" | "f64" | "f32" | "v128" => {
-      return false
-    }
-  }
-}
-
-// Whether node `ix` reps as a nullable reference, so `ref.is_null` is its null test whichever
-// table holds it.
-export function nodeRepIsNullRef(ix: i32, fnIx: i32): boolean {
-  return repDescIsNullRef(nodeRep(ix, fnIx))
-}
-
-// Whether node `ix`, read at closed type `ty`, reps as a nullable reference (`A | null`); false
-// for an open type.
-export function nodeRepsNullRefAt(ix: i32, ty: i32): boolean {
-  return !tyHasTyVar(ty) && repDescIsNullRef(repOfNodeAt(ix, ty))
-}
-
-// Whether rep `d` is a nullable reference, whose null test is `ref.is_null`.
-export function repDescIsNullRef(d: RepDesc): boolean {
-  return d.rdNul == 1 && repIsNullRefKind(d)
-}
-
-// Whether node `ix` reps as kind `k`; the nullable niches (`nulstr`, `nulstruct`,
-// `nullist`, `nulclosure`) are the kinds the classifiers ask it for.
-export function nodeRepIs(ix: i32, k: VKind, fnIx: i32): boolean {
-  const d = nodeRep(ix, fnIx)
-  return d.rdKind == k
 }
 
 export let rtByTy: i32[] = [] // Ty index → node index (-1 unfilled); the cycle breaker
@@ -4382,8 +3538,6 @@ export function repRecordHeapCheck(r: i32) {
       // A type with no heap yet (a late row) is compared at a later ask.
       keep.push(t)
     } else if h >= 0 && ht != h {
-      // Hard, not an open claim's soft refusal, which a header switch would take for a fallback.
-      emitSoftFail = false
       return emitFail(
         "internal: two record types on two heaps share one rep node (the rep key missed a heap fact)",
       )
@@ -4436,9 +3590,7 @@ function rtComplete(ix: i32, ty: i32): i32 {
 // union:single-nonobj/unclassified, nul:hole/unclassified, list:hole, map:key/val-hole, neg, leaf:unnarrowable.
 function repTreeOfTy(ty: i32): i32 {
   rtSync()
-  rtBuildDepth = rtBuildDepth + 1
   const r = rtGo(ty)
-  rtBuildDepth = rtBuildDepth - 1
   return r
 }
 
@@ -5066,71 +4218,6 @@ function rlKindOfVKind(vk: VKind | null): i32 {
       return -1
     }
   }
-}
-
-// Type -> whether it reps as the `K | null` atom niche, for the program being emitted.
-const nulAtomTyMemo: Map<i32, boolean> = Map()
-
-// Whether type `t` reps as the `K | null` atom niche. Asked of every expression's delivered
-// and contextual types, so the answer is kept per type rather than rebuilt from the rep tree.
-export function tyRepsAsNulAtom(t: i32): boolean {
-  const m = nulAtomTyMemo.get(t)
-  if m != null { return m }
-  // A template's own type parameter has no rep, so it is no niche.
-  if t >= 0 && t < T.tys.length && tyAt(t) is TyVar { return false }
-  const d = repOfTy(t)
-  const r = d.rdNul == 3
-  nulAtomTyMemo[t] = r
-  return r
-}
-
-// Whether type `t` is open but closed by the tag decision (`tyClosedGivenTags`).
-export function tyClosedByTags(t: i32): boolean {
-  return t >= 0
-    && t < T.tys.length
-    && (tyHasTyVar(t) || tyHasInferHole(t))
-    && tyClosedGivenTags(t)
-}
-
-// Whether a box retag widens value atom `fk` to `tk`: `i32` to `i64` or `f64`, `f32` to `f64`.
-export function atomWidens(fk: i32, tk: i32): boolean {
-  return (fk == 0 && (tk == 3 || tk == 4)) || (fk == 5 && tk == 4)
-}
-
-// The kind member `pt` of `fromTys` is stored as in a union of members `toTys` lacking it, or -1:
-// the member of `toTys` that `fromTys` lacks and `pt` widens to, the nearest by types.md T3
-// (`numNearer`), as the checker lands a write. A read inverts exactly this rule
-// (`boxNarrowAtomFor`), so the two directions cannot disagree. Membership is `memberTyIn`'s.
-export function boxWidenAtomFor(pt: i32, toTys: i32[], fromTys: i32[]): i32 {
-  if memberTyIn(pt, toTys) { return -1 }
-  const cs: i32[] = []
-  for t in toTys {
-    if !memberTyIn(t, fromTys)
-      && atomWidens(boxAtomKindOfMemberTy(pt), boxAtomKindOfMemberTy(t)) {
-      cs.push(t)
-    }
-  }
-  const n = numNearestOf(cs)
-  return if n >= 0 { boxAtomKindOfMemberTy(n) } else { -1 }
-}
-
-// The kind of the one member of `ownTys` that `boxWidenAtomFor` stores as the stored member `pt`,
-// -1 when none is, or -2 when two are and a read cannot tell them apart.
-export function boxNarrowAtomFor(
-  pt: i32,
-  ownTys: i32[],
-  storedTys: i32[],
-): i32 {
-  const pk = boxAtomKindOfMemberTy(pt)
-  if pk < 0 || memberTyIn(pt, ownTys) { return -1 }
-  let found = -1
-  for t in ownTys {
-    if boxWidenAtomFor(t, storedTys, ownTys) == pk {
-      if found >= 0 { return -2 }
-      found = boxAtomKindOfMemberTy(t)
-    }
-  }
-  return found
 }
 
 // The kind of tree node `ix` where the registry has a say (`repKindOf`): a list of boxes no row

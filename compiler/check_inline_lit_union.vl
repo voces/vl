@@ -1,19 +1,8 @@
 // Hidden aliases for inline literal unions, the variant-member registration of inline
 // and inferred unions, and the recorded join types the emitter reads back.
 // Does not import the checker.
-import { UnionDecl, i32ToStr, nodeAt } from "./ast"
-import { canonUnionKeyAtomOfTy } from "./check_ty_rep"
+import { i32ToStr } from "./ast"
 import {
-  TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
-  TyObj,
-  TyPrim,
-  TyUnion,
   TyVar,
   addTy,
   cStructPush,
@@ -24,14 +13,12 @@ import {
   cUserTypes,
   cUserTypesVer,
   inlineLitUnionPrefix,
-  mixedLitRunAliasOf,
   nwBaseTyIxs,
   nwDeclNames,
   nwNames,
   nwTyIxs,
   structNameOfTy,
   tyAt,
-  tyIsLitUnion,
   unionAliasDeclNameOfTy,
 } from "./check_types"
 
@@ -78,7 +65,6 @@ export function annRegisterVariantMembers(ms: i32[]) {
 // which no identifier can, and `tyToStr` renders it back as its member set.
 export function registerInlineLitUnion(ix: i32) {
   if luSynthDone { return 0 }
-  luHiddenTyIxs.push(ix)
   const nm = inlineLitUnionPrefix + i32ToStr(cUnionNames.length)
   cTyIxSetAdd(cUnionTyIxs, cUnionTyIxSet, ix)
   cUnionNames.push(nm)
@@ -87,10 +73,6 @@ export function registerInlineLitUnion(ix: i32) {
   return 0
 }
 
-// The hidden aliases this program registered, and whether their declarations are written yet:
-// one minted after that (an emit-phase annotation) keeps the string rep, since no declaration
-// would carry it to the emitter's union tables.
-export let luHiddenTyIxs: i32[] = []
 export let luSynthDone = false
 
 // True if `name` is declared `type N = new …`, a generic `N<T>` by its head.
@@ -129,99 +111,6 @@ export function nwBrandRow(name: string, base: i32): i32 {
     cUnionNames.push(udn)
   }
   return ix
-}
-
-// The `|`-joined member spellings of the declared union alias at arena index `ty` when it is a
-// union OF string-litunion aliases (`type SU = SA | SB` → "SA|SB"), as the row records it; ""
-// otherwise. The flatten leaves no non-literal member for `mixedLitRunAliasOf` to anchor on.
-function declLitUnionAliasMembersOfTy(ty: i32): string {
-  const nm = unionAliasDeclNameOfTy(ty)
-  if nm == "" { return "" }
-  const sx = cFillStmtIx[nm] ?? (-1)
-  if sx < 0 { return "" }
-  const s = nodeAt(sx)
-  if s is UnionDecl {
-    const vs = s.udVariants
-    if vs.length < 2 { return "" }
-    let anyAlias = false
-    let out = ""
-    let i = 0
-    while i < vs.length {
-      const m = vs[i]
-      if m.length == 0 { return "" }
-      if m[0] != '"' {
-        const mi = cUserTypes[m] ?? (-1)
-        if !tyIsLitUnion(mi) { return "" }
-        anyAlias = true
-      }
-      if i > 0 { out = out + "|" }
-      out = out + m
-      i = i + 1
-    }
-    if anyAlias { return out }
-  }
-  return ""
-}
-
-// The member sequence of an arena type, in the registry's ABI order —
-// `canonUnionKeyText`'s arena-side twin. Not deduped or reordered, exactly as the text side.
-// The null-fold is unwrapped with `null` first, since pass 0b folds `type J = null | A | B`
-// into a one-member `TyUnion` holding a `TyNullable`, one level down from what the row records.
-export function canonUnionKeyTextOfTy(ty: i32): string {
-  if ty < 0 { return "" }
-  const t = tyAt(ty)
-  match t {
-    TyUnion => {
-      const ms = t.uMembers
-      if ms.length == 0 { return "" }
-      if ms.length == 1 {
-        const mt = tyAt(ms[0])
-        if mt is TyNullable {
-          let inr = canonUnionKeyTextOfTy(mt.nInner)
-          if inr == "" { inr = canonUnionKeyAtomOfTy(mt.nInner) }
-          if inr != "" { return "null|" + inr }
-        }
-      }
-      // A run of string literals spells as the alias it regroups to, once, at the run's first
-      // member — the render's own preserve, which the per-member atoms below cannot see.
-      const rgAlias = mixedLitRunAliasOf(ms)
-      if rgAlias == "" {
-        const dl = declLitUnionAliasMembersOfTy(ty)
-        if dl != "" { return dl }
-      }
-      let rgDone = false
-      let out = ""
-      let i = 0
-      while i < ms.length {
-        const mt = tyAt(ms[i])
-        if rgAlias != "" && mt is TyLit {
-          if !rgDone {
-            rgDone = true
-            if out != "" { out = out + "|" }
-            out = out + rgAlias
-          }
-        } else {
-          const a = canonUnionKeyAtomOfTy(ms[i])
-          if a == "" { return "" }
-          if out != "" { out = out + "|" }
-          out = out + a
-        }
-        i = i + 1
-      }
-      return out
-    }
-    TyNullable => {
-      // A nullable union contributes its own members before the `null` arm; a nullable scalar
-      // (`i32|null`) is one atom plus it, and reaching only the first leaves the whole
-      // nullable-scalar family of rows unrendered.
-      let inr = canonUnionKeyTextOfTy(t.nInner)
-      if inr == "" { inr = canonUnionKeyAtomOfTy(t.nInner) }
-      if inr == "" { return "" }
-      return inr + "|null"
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-  }
-  return ""
 }
 
 // Appends `v` to `xs` and marks it present in `xs`'s parallel dense flag array. A negative

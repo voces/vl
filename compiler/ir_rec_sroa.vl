@@ -45,9 +45,7 @@ import {
   irDuSetFirst,
   irDuUses,
 } from "./ir_defuse"
-import { irNodeKeyed } from "./ir_dce"
-import { testFault } from "./test_fault"
-import { repNodeAt, repNodeKids, repTyOf } from "./rep_table"
+import { repNodeAt, repNodeKids } from "./rep_table"
 import {
   RAtom,
   RBox,
@@ -67,7 +65,7 @@ import {
 // struct row, `split` or the first reason it stays built. `noValue` is the rep `f` gives a statement.
 export function irRecSroa(f: IrFn, noValue: i32): string[] {
   const rows: string[] = []
-  if !holdsRecord(f) || f.irPacked != null { return rows }
+  if !holdsRecord(f) { return rows }
   let d = irDuOf(f)
   const hidden = hiddenVars(f)
   // The webs first, all in one rewrite; the def-use is read again after them.
@@ -104,10 +102,7 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
     }
     v = v + 1
   }
-  if gone.length > 0 {
-    dropRereads(f, gone)
-    placeAfter(f, after)
-  }
+  if gone.length > 0 { placeAfter(f, after) }
   return rows
 }
 
@@ -118,13 +113,11 @@ type RecNode = { rnMk: i32, rnCls: i32[], rnChild: i32[] }
 // The temp that local `v` only hands on to its one use, or -1. A unit copies a literal so where its
 // field is stored in another order than it is written.
 function handedOn(f: IrFn, d: IrDu, v: i32): i32 {
-  if !f.irUnit || f.irVars[v].vKind != "local" || irDuUses(d, v).length != 1 {
-    return -1
-  }
+  if f.irVars[v].vKind != "local" || irDuUses(d, v).length != 1 { return -1 }
   const ds = irDuDefs(d, v)
   if ds.length != 1 || ds[0] < 0 || ds[0] >= f.irNodes.length { return -1 }
   const n = f.irNodes[ds[0]]
-  const o = if n is SAssign && !irNodeKeyed(f, ds[0]) { n.asSrc } else { null }
+  const o = if n is SAssign { n.asSrc } else { null }
   if !(o is OVar)
     || f.irVars[o.ov].vKind != "temp"
     || f.irVars[o.ov].vRep != f.irVars[v].vRep {
@@ -228,12 +221,6 @@ function holdsRecord(f: IrFn): boolean {
 // them (as `irDce` reads them), and every out-variable.
 export function hiddenVars(f: IrFn): Map<i32, boolean> {
   const h: Map<i32, boolean> = Map()
-  for k in f.irSkipBase.keys() {
-    h[k] = true
-    h[f.irSkipBase[k] ?? -1] = true
-  }
-  for k in f.irPushRecv.keys() { h[k] = true }
-  for t in f.irNoTail { h[t] = true }
   // A statement's out-variable is written once per arm, so no member may be one.
   for n in f.irNodes {
     const o = irOutVarOf(n)
@@ -254,15 +241,11 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   }
   const id = defs[0]
   const dn = f.irNodes[id]
-  if !(dn is SLet) || dn.lDst != v || irNodeKeyed(f, id) { return -1 }
+  if !(dn is SLet) || dn.lDst != v { return -1 }
   const r = dn.lRhs
   if !(r is RMakeRec) { return -1 }
-  if r.mrSrc.length > 0 {
-    why("a literal built through a stash")
-    return -1
-  }
   const rn = repNodeAt(f.irVars[v].vRep)
-  if r.mrVariant || !(rn is RRecord) || rn.rrVariant {
+  if !(rn is RRecord) || rn.rrVariant {
     why("a variant row")
     return -1
   }
@@ -323,12 +306,6 @@ function aliasClass(
         return []
       }
       const n = f.irNodes[u]
-      // A use rewritten in its own node keeps a lowering table's key on it naming where its
-      // writing begins; any other keyed use keeps the aggregate.
-      if irNodeKeyed(f, u) && !recInPlace(n) {
-        why("a keyed use")
-        return []
-      }
       if u == parent && (m == root || handedOn(f, d, m) == root) {
         // The outer literal of the same tree, which holds this one as its field.
       } else if n is SAssign && isVar(n.asSrc, m) {
@@ -371,24 +348,11 @@ function recLocalUse(
   return fieldUse(f, n, m, kids)
 }
 
-// The record uses the split rewrites in their own node: a field store and a field read.
-function recInPlace(n: IrNode): boolean {
-  return n is SSetField || n is SLet && n.lRhs is RGetField
-}
-
 // Whether `n` reads record kid of `m` into a temp at the kid's rep, a temp that joins the kid's class.
 function nestedRead(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
   if !(n is SLet) { return false }
   const r = n.lRhs
-  if (
-    !(r is RGetField)
-    || !isVar(r.gfV, m)
-    || r.gfShared
-    || r.gfStored
-    || r.gfStr
-  ) {
-    return false
-  }
+  if (!(r is RGetField) || !isVar(r.gfV, m)) { return false }
   if r.gfIx < 0 || r.gfIx >= kids.length || heldInLocal(kids[r.gfIx]) {
     return false
   }
@@ -413,7 +377,7 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
   if !(n is SLet) { return false }
   const r = n.lRhs
   if !(r is RGetField) { return false }
-  if !isVar(r.gfV, m) || r.gfShared || r.gfStored || r.gfStr { return false }
+  if !isVar(r.gfV, m) { return false }
   if r.gfIx < 0 || r.gfIx >= kids.length || !heldInLocal(kids[r.gfIx]) {
     return false
   }
@@ -494,7 +458,7 @@ function splitTree(
     let k = 0
     while k < kids.length {
       if t.rnChild[k] < 0 {
-        const l = irVarNew(f, kids[k], repTyOf(kids[k]), "local", -1)
+        const l = irVarNew(f, kids[k], "local", -1)
         ls.push(l)
         if any < 0 { any = l }
       } else {
@@ -524,8 +488,6 @@ function splitTree(
     }
     ti = ti + 1
   }
-  // A split record is never built, so no re-read (`irReadVar`) may name a member; one the field
-  // reads above did not re-point fails its own lowering instead of reading an unset local.
   for t in tree {
     for m in t.rnCls { gone[m] = true }
   }
@@ -534,17 +496,6 @@ function splitTree(
     defineBy(f, t.rnMk, sets, drop, noValue, after)
   }
   return true
-}
-
-// Drops every re-read (`irReadVar`) of a variable in `gone`. Test fault `sroa-reread` leaves the
-// entries, which verifier rule 4 must refuse.
-function dropRereads(f: IrFn, gone: Map<i32, boolean>) {
-  for k in f.irReadVar.keys() {
-    if (gone[f.irReadVar[k] ?? -1] ?? false) && testFault("sroa-reread") == 0 {
-      f.irReadVar.delete(k)
-    }
-  }
-  return 0
 }
 
 // Rewrites use `u` of a member of `t`, whose local-held kids `ls` holds: the outer literal reading a
@@ -572,15 +523,8 @@ function rewriteUse(
       if g is RGetField && t.rnChild[g.gfIx] < 0 {
         const cp: RCopy = { cpV: ovOf(ls[g.gfIx]) }
         f.irNodes[u] = { lDst: n.lDst, lRhs: cp }
-        // A re-read of this field (`irReadField`) reads its local from here on.
-        const at = f.irNodeAt[u]
-        if f.irReadField.has(at) && testFault("sroa-reread") == 0 {
-          f.irReadField.delete(at)
-          f.irReadVar[at] = ls[g.gfIx]
-        }
       } else if g is RGetField {
         f.irNodeRep[u] = noValue
-        f.irNodeTy[u] = -1
         f.irNodes[u] = drop
       }
       // The outer literal holding a nested one is rewritten as that literal, not as a use.
@@ -694,7 +638,7 @@ function splitWebs(
   while v < f.irVars.length {
     // A unit may read a local that nothing set, which a record traps at.
     if webVar(f, d, v, hidden)
-      && (!f.irUnit || f.irVars[v].vKind != "local" || irDuSetFirst(f, d, v)) {
+      && (f.irVars[v].vKind != "local" || irDuSetFirst(f, d, v)) {
       web[v] = []
     }
     v = v + 1
@@ -716,13 +660,12 @@ function splitWebs(
     const ls = web[o] ?? []
     if ls.length == 0 {
       for k in repNodeKids(f.irVars[m].vRep) {
-        ls.push(irVarNew(f, k, repTyOf(k), "local", -1))
+        ls.push(irVarNew(f, k, "local", -1))
       }
     }
     web[m] = ls
     rows.push("rec sroa: split")
   }
-  dropRereads(f, gone)
   for m in web.keys() {
     const ls = web[m] ?? []
     const drop: IrNode = { dpV: oiOf(f.irVars[ls[0]].vRep, 0) }
@@ -770,12 +713,11 @@ function defineBy(
   after: Map<i32, i32[]>,
 ) {
   f.irNodes[u] = if sets.length > 0 { sets[0] } else { drop }
-  f.irNodeTy[u] = -1
   f.irNodeRep[u] = noValue
   const ids: i32[] = []
   let k = 1
   while k < sets.length {
-    ids.push(irNodeNew(f, sets[k], -1, noValue, f.irNodeAt[u]))
+    ids.push(irNodeNew(f, sets[k], noValue))
     k = k + 1
   }
   if ids.length > 0 {
@@ -835,7 +777,7 @@ function literalSets(
     const set: IrNode = { asDst: ls[k], asSrc: o }
     if o is OVar && f.irVars[o.ov].vKind == "temp" {
       const at = irDuDefs(d, o.ov)[0]
-      after[at] = [irNodeNew(f, set, -1, noValue, f.irNodeAt[at])]
+      after[at] = [irNodeNew(f, set, noValue)]
     } else {
       out.push(set)
     }
@@ -863,14 +805,13 @@ function webVar(f: IrFn, d: IrDu, v: i32, hidden: Map<i32, boolean>): boolean {
   for u in irDuUses(d, v) {
     if u < 0 || u >= f.irNodes.length { return false }
     const n = f.irNodes[u]
-    if irNodeKeyed(f, u) && !recInPlace(n) { return false }
     if copiedVar(n) != v && (n is SSetField || !fieldUse(f, n, v, kids)) {
       return false
     }
   }
   const defs = irDuDefs(d, v)
   for u in defs {
-    if u < 0 || u >= f.irNodes.length || irNodeKeyed(f, u) { return false }
+    if u < 0 || u >= f.irNodes.length { return false }
     if copiedVar(f.irNodes[u]) < 0
       && (recordRoot(f, d, v) != u || !fieldsSettable(f, d, u, hidden)) {
       return false

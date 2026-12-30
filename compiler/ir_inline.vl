@@ -6,12 +6,12 @@
 // The copy keeps the callee's nodes, reps and source nodes, and each copied node lowers under the
 // callee's function index. The callee is still emitted. A callee claimed after its caller is
 // called, not copied.
-import { fnStmts, gOptimized } from "./gen_state"
+import { gOptimized } from "./gen_state"
 import { repNodeAt, repNodeKids } from "./rep_table"
 import { irFieldRow } from "./ir_reps"
 import { repIsScalar, repSubWord } from "./rep_table"
 import { emitFail } from "./emit_bytes"
-import { RunCopy, copyRun, irVarLike } from "./ir_copy"
+import { RunCopy, copyRun } from "./ir_copy"
 import { immFold } from "./ir_fold"
 import { DWiden, RDeliver, ovOf } from "./ir"
 
@@ -48,7 +48,6 @@ import {
   SSetField,
   STrap,
   StrOp,
-  irFnBuiltOnce,
   irNodeNew,
   irOpndRep,
   irOutVarOf,
@@ -68,9 +67,6 @@ import {
   irDuUses,
   irWritesIn,
 } from "./ir_defuse"
-
-import { bodyUnfolds } from "./unfold"
-import { memLowFoldFits } from "./gen_ops"
 
 // The most nodes a leaf may hold.
 const IL_MAX_NODES = 12
@@ -110,9 +106,7 @@ export function irInlineFnCacheReset() {
 
 // Whether `f` may be copied: in a build no `-O` follows, which has no binaryen pass to inline a leaf,
 // and under the low-memory promise, where it lets an accessor's address fold. No unit reads the promise.
-function inlineOn(f: IrFn): boolean {
-  return gOptimized == 0 || !f.irUnit && memLowFoldFits(0)
-}
+function inlineOn(f: IrFn): boolean { return gOptimized == 0 }
 
 // The function a caller of `pos` may hold a copy of, or null.
 export function irLeafAt(pos: i32): IrFn | null {
@@ -126,11 +120,10 @@ export function irLeafForget(pos: i32) { ilRoot[pos] = -1 }
 // a caller finished after it may hold a copy; answers whether.
 export function irLeafNote(pos: i32, f: IrFn): boolean {
   if pos < 0 || !inlineOn(f) { return false }
-  f.irPos = pos
   irLeafForget(pos)
   const r = leafRoot(f)
   // The checker refuses a source local that may be read before it is assigned.
-  if r < 0 && (genCost(f) < 0 || f.irUnit && !setFirst(f)) { return false }
+  if r < 0 && (genCost(f) < 0 || !setFirst(f)) { return false }
   ilLeaf[pos] = f
   ilRoot[pos] = if r < 0 { IL_GEN } else { r }
   if r >= 0 {
@@ -161,7 +154,7 @@ function strOpReads(op: StrOp): boolean {
     "indexof" | "cplen" | "hash" | "lt" | "gt" | "le" | "ge" => true
     "len" | "at" | "charcode" | "eq" | "slice" => false
     "cpat" | "cpstep" | "charbound" => false
-    "concat" | "site" | "acc" | "fromcp" | "fromcps" | "bytes" | "frombytes" => false
+    "concat" | "site" | "fromcp" | "fromcps" | "bytes" | "frombytes" => false
   }
 }
 
@@ -188,14 +181,7 @@ function leafOpnds(r: Rhs): Opnd[] | null {
 
 // Whether a copy of `f` may stand for a call of it: a unit, or a function built once, no helper,
 // thunk or fragment; and no handed-back captures or fold rows.
-function copyable(f: IrFn): boolean {
-  const own = f.irAt >= 0
-    && !f.irHelper
-    && !f.irThunk
-    && !f.irFragment
-    && irFnBuiltOnce(f)
-  return (own || f.irUnit) && f.irRetExtra.length == 0 && f.irMaDecl.length == 0
-}
+function copyable(f: IrFn): boolean { return f.irRetExtra.length == 0 }
 
 // The node of leaf `f`'s body that ends it (its return or its one effect), or -1 when `f` is no
 // leaf: `copyable`, every
@@ -353,7 +339,7 @@ type IlCopy = {
 
 // Replaces each direct call of a leaf in `f` by a copy of the leaf; answers how many.
 export function irInlineCalls(f: IrFn): i32 {
-  if ilCount == 0 || !(f.irCallsLeaf || f.irUnit) { return 0 }
+  if ilCount == 0 { return 0 }
   irInlineFnCacheReset()
   let n = 0
   const bodies: i32[][] = [f.irBody]
@@ -382,7 +368,7 @@ let ilDu: IrDu | null = null
 // Whether the bodies node `n` holds are statement bodies: a loop's, a block's, a walk's, or a
 // statement `if`'s arms, never an arm whose last value is the node's value.
 function stmtBodyOwner(n: IrNode): boolean {
-  if n is SIf { return n.siOut < 0 && !n.siAtDst }
+  if n is SIf { return n.siOut < 0 }
   return n is SLoop || n is SBlock
 }
 
@@ -552,11 +538,8 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   if c == null { return false }
   const g = ilLeaf[c.caCallee] ?? null
   if g == null { return false }
-  if c.caEnv || c.caNever || c.caCaps.length > 0 || c.caWb.length > 0 {
-    return false
-  }
+  if c.caNever || c.caWb.length > 0 { return false }
   if c.caArgs.length != g.irParams.length { return false }
-  if !memLowFoldFits(0) && !oneModule(f.irMod, c.caCallee, g) { return false }
   const root = ilRoot[c.caCallee] ?? -1
   if root < 0 { return false }
   const gEnd = g.irNodes[root]
@@ -639,17 +622,10 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
         cp.icImm[v] = folded
         continue
       }
-      const t = irVarNew(f, g.irVars[v].vRep, g.irVars[v].vTy, "temp", -1)
+      const t = irVarNew(f, g.irVars[v].vRep, "temp", -1)
       cp.icTemp[v] = t
       const nodeCopy: IrNode = { lDst: t, lRhs: copyRhs(cp, leafRhs(g, d)) }
-      const id = irNodeNew(
-        f,
-        nodeCopy,
-        g.irNodeTy[d],
-        g.irNodeRep[d],
-        g.irNodeAt[d],
-      )
-      f.irInlTemp[t] = genOrigin(g, d)
+      const id = irNodeNew(f, nodeCopy, g.irNodeRep[d])
       // A copy read before any argument temp goes just before the next one, or the call.
       const free = if cursor >= 0 { cursor + 1 } else { nextArgIndex(f, bd, cp, reads, v, i) }
       const at = lastWrite(f, bd, vars, free - 1, i) + 1
@@ -679,46 +655,16 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   const g = cp.icF
   const root = ilRoot[callee] ?? -1
   const cn = f.irNodes[callId]
-  f.irInlOwn = f.irAt
   // The end takes the call's own node, so its spans and tail marks keep pointing at it.
   const endRhs = copyRhs(cp, leafRhs(g, root))
   // A returned value's node is its temp's let.
   const endDef = endNode(g, root)
-  const at = genOrigin(g, endDef)
   if cn is SLet {
     f.irNodes[callId] = { lDst: cn.lDst, lRhs: endRhs }
-    f.irInlTemp[cn.lDst] = at
   } else {
     f.irNodes[callId] = { efRhs: endRhs }
-    f.irInlEff[callId] = at
   }
-  f.irNodeTy[callId] = g.irNodeTy[endDef]
   f.irNodeRep[callId] = g.irNodeRep[endDef]
-  return true
-}
-
-// Whether a call in module `from` may hold a copy of `g`, the function `callee` names: one
-// in its own module, or one whose body unfolds (`bodyUnfolds`) and whose IR holds no copy of a body
-// that does not, so reading 9 of the interface hash covers every body the copy carries. A build
-// with no merge is one file. The low-memory promise copies accessors across modules (PL-061).
-function oneModule(from: i32, callee: i32, g: IrFn): boolean {
-  if g.irMod < 0 { return false }
-  return from == g.irMod || bodyUnfolds(fnStmts[callee]) && copiesUnfold(g)
-}
-
-// Whether every copy `g` holds came from a function whose body unfolds; a copy's origin is its
-// callee's slot.
-function copiesUnfold(g: IrFn): boolean {
-  if g.irInlOwn < 0 { return true }
-  for k, d in g.irInlStmt {
-    if d < 0 || !bodyUnfolds(irInlFnOf(d)) { return false }
-  }
-  for k, d in g.irInlEff {
-    if d < 0 || !bodyUnfolds(irInlFnOf(d)) { return false }
-  }
-  for k, d in g.irInlTemp {
-    if d < 0 || !bodyUnfolds(irInlFnOf(d)) { return false }
-  }
   return true
 }
 
@@ -733,8 +679,6 @@ function copyUnordered(
   c: RCall,
 ): boolean {
   const g = cp.icF
-  // The inliner runs only where no `-O` follows or under the low-memory promise (`inlineOn`).
-  if !f.irUnit && memLowFoldFits(0) { return false }
   for a in c.caArgs {
     if !freeRead(f, a) { return false }
   }
@@ -748,13 +692,10 @@ function copyUnordered(
         cp.icImm[v] = folded
         continue
       }
-      const t = irVarNew(f, g.irVars[v].vRep, g.irVars[v].vTy, "temp", -1)
+      const t = irVarNew(f, g.irVars[v].vRep, "temp", -1)
       cp.icTemp[v] = t
       const nodeCopy: IrNode = { lDst: t, lRhs: r }
-      list.push(
-        irNodeNew(f, nodeCopy, g.irNodeTy[d], g.irNodeRep[d], g.irNodeAt[d]),
-      )
-      f.irInlTemp[t] = genOrigin(g, d)
+      list.push(irNodeNew(f, nodeCopy, g.irNodeRep[d]))
     }
   }
   bd.ibBefore[i] = list
@@ -830,12 +771,6 @@ function copyRhs(cp: IlCopy, r: Rhs): Rhs {
   return w ?? r
 }
 
-// The function index the leaf claimed at slot `pos` lowers under, or -1.
-export function irInlFnOf(pos: i32): i32 {
-  const g = ilLeaf[pos] ?? null
-  return if g == null { -1 } else { g.irAt }
-}
-
 // ── the general rule: a small body of the listed kinds, copied statement by statement ───────
 
 // The statements `f`'s body holds, nested ones counted, when the general rule may copy it, else
@@ -883,7 +818,7 @@ function genNodeCost(f: IrFn, id: i32, last: boolean): i32 {
 // The statements a statement `if` holds, itself included, or -1: a valued `if`, or one written
 // into a box, is not copied.
 function genIfCost(f: IrFn, n: SIf): i32 {
-  if n.siOut >= 0 || n.siAtDst { return -1 }
+  if n.siOut >= 0 { return -1 }
   let c = 1
   for id in n.siThen {
     const k = genNodeCost(f, id, false)
@@ -900,7 +835,7 @@ function genIfCost(f: IrFn, n: SIf): i32 {
 
 // Whether `r` is a plain record literal of numbers at rep `rep`, built by its fields.
 function numRecLit(r: Rhs, rep: i32): boolean {
-  if !(r is RMakeRec) || r.mrSrc.length > 0 || r.mrVariant { return false }
+  if !(r is RMakeRec) { return false }
   for k in repNodeKids(rep) {
     if !repIsScalar(k) || repSubWord(k) { return false }
   }
@@ -913,14 +848,14 @@ function numRecLit(r: Rhs, rep: i32): boolean {
 // call: its signature row is the callee's own (`irSigOf`).
 function genRhsOk(f: IrFn, r: Rhs): boolean {
   if r is RGetField {
-    if r.gfShared || r.gfStored { return false }
     const v = r.gfV
     return v is OVar && irFieldRow(f, v.ov, r) >= 0
   }
   // How a unit reads a part of a record that has one of several layouts.
-  if f.irUnit
-    && (r is RRawOp && (r.rwOp == "ref.test" || r.rwOp == "ref.cast")
-      || r is RDeliver && r.dvOp == "retag") {
+  if (
+    r is RRawOp && (r.rwOp == "ref.test" || r.rwOp == "ref.cast")
+    || r is RDeliver && r.dvOp == "retag"
+  ) {
     return true
   }
   return leafWhy(r) == "" || r is RCopy
@@ -937,11 +872,8 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   if c == null { return false }
   const g = if (ilRoot[c.caCallee] ?? -1) == IL_GEN { ilLeaf[c.caCallee] ?? null } else { null }
   if g == null { return false }
-  if c.caEnv || c.caNever || c.caCaps.length > 0 || c.caWb.length > 0 {
-    return false
-  }
+  if c.caNever || c.caWb.length > 0 { return false }
   if c.caArgs.length != g.irParams.length { return false }
-  if !oneModule(f.irMod, c.caCallee, g) { return false }
   const gb = g.irBody
   const endId = gb[gb.length - 1]
   const gEnd = g.irNodes[endId]
@@ -983,8 +915,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     if !(assigned[pv] ?? false) && freeRead(f, a) {
       cp.cpVar[pv] = a
     } else {
-      const l = irVarNew(f, g.irVars[pv].vRep, g.irVars[pv].vTy, "local", -1)
-      irVarLike(f, l, g, pv)
+      const l = irVarNew(f, g.irVars[pv].vRep, "local", -1)
       const lo: Opnd = ovOf(l)
       cp.cpVar[pv] = lo
       spills.push(p)
@@ -1001,7 +932,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     if lv is OVar {
       const asg: IrNode = { asDst: lv.ov, asSrc: c.caArgs[q] }
       const pr = g.irVars[pq]
-      list.push(irNodeNew(f, asg, pr.vTy, pr.vRep, f.irNodeAt[callId]))
+      list.push(irNodeNew(f, asg, pr.vRep))
     }
     s = s - 1
   }
@@ -1011,26 +942,15 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     if gEnd is SReturn { gb.slice(0, gb.length - 1) } else { gb },
     list,
   )
-  for k in cp.cpNode.keys() {
-    const to = cp.cpNode[k] ?? -1
-    const at = genOrigin(g, k)
-    const n = f.irNodes[to]
-    f.irInlStmt[to] = at
-    if n is SEffect { f.irInlEff[to] = at }
-    if n is SLet { f.irInlTemp[n.lDst] = at }
-  }
   bd.ibBefore[i] = list
-  f.irInlOwn = f.irAt
   // The call's own node takes the returned value, so its spans and tail marks keep pointing at it.
   if gEnd is SReturn && gEnd.rtHas {
     const end = gEnd.rtV
     const rv = if end is OVar { cp.cpVar[end.ov] ?? end } else { end }
     if cn is SLet {
       f.irNodes[callId] = { lDst: cn.lDst, lRhs: { cpV: rv } }
-      f.irInlTemp[cn.lDst] = genOrigin(g, endId)
     } else {
       f.irNodes[callId] = { dpV: rv }
-      f.irInlStmt[callId] = genOrigin(g, endId)
     }
     return true
   }
@@ -1188,37 +1108,4 @@ function genAssigned(g: IrFn, b: i32[], into: Map<i32, boolean>) {
     }
   }
   return 0
-}
-
-// The slot node `id` of `g` lowers under: the callee a copy in `g` came from, else `g`'s own.
-function genOrigin(g: IrFn, id: i32): i32 {
-  const st = g.irInlStmt[id] ?? -1
-  if st >= 0 { return st }
-  const ef = g.irInlEff[id] ?? -1
-  if ef >= 0 { return ef }
-  // A let or a return of a copied value carries its copy's index on the temp.
-  const n = g.irNodes[id]
-  const v = match n {
-    SLet => n.lDst
-    SReturn => {
-      const o = n.rtV
-      if o is OVar { o.ov } else { -1 }
-    }
-    SAssign |
-      SBlock |
-      SBoundsCheck |
-      SBr |
-      SDrop |
-      SEffect |
-      SGlobalSet |
-      SIf |
-      SIntSwitch |
-      SListSet |
-      SLoop |
-      SRawOp |
-      SSetField |
-      STrap => -1
-  }
-  const t = if v >= 0 { g.irInlTemp[v] ?? -1 } else { -1 }
-  return if t >= 0 { t } else { g.irPos }
 }

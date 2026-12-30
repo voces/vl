@@ -10,7 +10,6 @@
 // modules into one arena and renames colliding top-level names; a renamed name is a
 // different string, so it interns to a different id and the merge needs no remap.
 import {
-  Block,
   Call,
   ForRange,
   FuncDecl,
@@ -20,17 +19,11 @@ import {
   P,
   Param,
   Paren,
-  RetStmt,
   arenaEditBumpCount,
   arenaEditCount,
   arenaEditSlotAt,
-  binderNameAt,
   loopVarName,
   nodeAt,
-  nodeChildren,
-  ovSiteSetOf,
-  ufcsAliasInScope,
-  ufcsModOfNode,
   ufcsSiteRoot,
 } from "./ast"
 import { PagedTable, pagedGet, pagedNew } from "./sparse_table"
@@ -61,14 +54,6 @@ export function sidOf(text: string) {
 // to intern, and a form recovering its spelling with `sidText` gets "" instead.
 export function sidLookup(text: string) { return sidMap[text] ?? -1 }
 
-// The inverse: an array read, not a probe. -1 renders as "" so a caller that got its
-// id from a name-less node can print it without a guard.
-export function sidText(id: i32) {
-  if id < 0 { return "" }
-  if id >= sidTexts.length { return "" }
-  return sidTexts[id]
-}
-
 // R3 — `sidNode[ix]` is the interned id of node `ix`'s primary name (`identName`,
 // `fnName`, `letName`, `parName`, `frVar`, a loop variable's), -1 when it has none and
 // `SID_UNFILLED` when unasked; filled lazily and grown on demand. A side table, not a
@@ -91,9 +76,6 @@ const declOrig: Map<i32, i32> = Map()
 // binder's scoping rule; absent for none. `declMoved` maps a declaration a rewrite moved to its new node.
 const declShadowIx: Map<i32, i32> = Map()
 const declMoved: Map<i32, i32> = Map()
-// `declRootIx[d]`: the outermost declaration `d`'s chain of hidden ones reaches, or -2 before it
-// is asked; dropped whenever the chain is written.
-let declRootIx: PagedTable = pagedNew(-2)
 
 // The declaration `Ident` `ix` resolves to, `IDENT_BUILTIN`, or -1 when none is recorded.
 export function identDeclOf(ix: i32) {
@@ -114,15 +96,8 @@ export function nodePruneReset() {
   astPruned = pagedNew(0)
   astPrunedLen = 0
   astPrunedAny = false
-  liveFrozen = false
-  liveLateDemand = -1
   return 0
 }
-
-// The std functions whose bodies' references to functions the lazy check holds
-//, which the driver's starting set did not follow.
-let liveFrozen = false
-let liveLateDemand = -1
 
 // The demand the checker installs: site `site` refers to `decl`.
 function siteDemandNone(_site: i32, _decl: i32): i32 { return 0 }
@@ -157,7 +132,6 @@ export function identSet(ix: i32, declIx: i32) {
 export function declShadowSet(d: i32, o: i32) {
   if d < 0 || o < 0 && !declShadowIx.has(d) { return 0 }
   if o < 0 { declShadowIx.delete(d) } else { declShadowIx[d] = o }
-  declRootIx = pagedNew(-2)
   return 0
 }
 
@@ -177,32 +151,10 @@ export function declMovedOf(d: i32) {
 // The declaration minted declaration `d` stands for, or -1 when `d` stands for none.
 export function declOrigOf(d: i32) { return declOrig[d] ?? -1 }
 
-// The template declaration each mono instance's declaration copies. Not `nodeSrc`, which
-// elaboration's per-function tables read as the same function, and an instance is another one
-// (`tests/cases/generics/hole-call-generic-lambda-arg.vl` stops running under that reading).
-let instTemplate: Map<i32, i32> = Map()
-
-// The template declaration mono instance `d` copies (`instTemplateNote`), -1 for none.
-export function instTemplateOf(d: i32): i32 { return instTemplate[d] ?? -1 }
-
 // The source node each minted node copies, always recorded: what an elaborated instance table is
 // keyed by. Dense over the noted range: slot `i` is node `nodeSrcBase + i`'s source, or -1.
 let nodeSrcBase = 0
 let nodeSrcAt: i32[] = []
-
-// Each declaration an emit rewrite minted, to a node of the checked tree in the same scope.
-let mintDeclAnchor: Map<i32, i32> = Map()
-
-// The node standing in scope for the minted declaration `d`, or -1 for any other.
-export function mintDeclAnchorOf(d: i32): i32 { return mintDeclAnchor[d] ?? -1 }
-// Per node a field walk's unroll copied (functions.md T9.12), the copy's key; a later copy of the
-// node inherits it where `nodeSrcNote` records the copy, so no rebuild loses which copy a node is.
-let nodeCopyKeyAt: Map<i32, i32> = Map()
-
-// The key node `ix` is read at in a frame whose key is `k`: its walk copy's where it is one.
-export function nodeCopyKeyOr(ix: i32, k: i32): i32 {
-  return nodeCopyKeyAt[ix] ?? k
-}
 
 // The source node `ix` copies, or -1 when it copies none.
 export function nodeSrcOf(ix: i32): i32 {
@@ -224,27 +176,6 @@ export function idCanon(x: i32): i32 {
   return at
 }
 
-// The declaration `d` is a copy of, itself when it copies none: a read in an instance may name the
-// template's declaration or the instance's own copy, and both have one key.
-export function declKeyOf(d: i32): i32 {
-  const k = idCanon(d)
-  const o = declOrigOf(k)
-  return if o >= 0 { idCanon(o) } else { k }
-}
-
-// The source node `ix` copies, or `ix` itself when it copies none.
-export function nodeSrcOr(ix: i32): i32 {
-  const s = nodeSrcOf(ix)
-  return if s >= 0 { s } else { ix }
-}
-
-// The callees of a function set's dispatch arms, and every copy of one: each is bound to its
-// member's declaration whatever its name resolves to.
-const identArm: Map<i32, boolean> = Map()
-
-// Whether `Ident` `ix` is a dispatch arm's callee or a copy of one.
-export function identIsArm(ix: i32): boolean { return identArm[ix] ?? false }
-
 // `memberSlot[c]`: the row of member call `c`, or of its member callee, in the columns below.
 // Keyed sparsely, since few nodes are member calls; the rows are dense, so a redirect walks
 // recorded calls only.
@@ -254,10 +185,6 @@ const memberSlot: Map<i32, i32> = Map()
 // scope; `IDENT_BUILTIN` declared by no node. One producer for the checker and the emitter, so
 // the two cannot dispatch one call to different functions.
 const memberDecl: i32[] = []
-
-// `memberFn[r]`: the method `memberDecl[r]` declares when it is recorded, or -1. A lowering pass
-// may replace a binding's initialiser later, so the emitter reads the method from here.
-const memberFn: i32[] = []
 
 // Record that member call `callIx`'s property names declaration `declIx`, on the call and on its
 // member callee, which is the node the write scan holds.
@@ -279,29 +206,14 @@ function memberRecord(callIx: i32, declIx: i32, fnIx: i32) {
     r = memberDecl.length
     memberSlot[callIx] = r
     memberDecl.push(declIx)
-    memberFn.push(fnIx)
     memberMoves = memberMoves + 1
   } else {
     if memberDecl[r] != declIx { memberMoves = memberMoves + 1 }
     memberDecl[r] = declIx
-    memberFn[r] = fnIx
   }
   const c = nodeAt(callIx)
   if c is Call { memberRecord(c.callFn, declIx, fnIx) }
   return 0
-}
-
-// Whether member call `callIx` of `prop` is recorded at a `self`-function the type-bound rung
-// chose: one in another module that the call's module scope does not bind, outside an overload
-// set. That answer is one instance's receiver, so each instance asks again.
-export function memberIsTypeBound(callIx: i32, prop: string): boolean {
-  const d = memberDeclOf(callIx)
-  if d < 0 || methodFnOfDecl(d) < 0 { return false }
-  const at = ufcsSiteRoot(callIx)
-  if ovSiteSetOf(at) >= 0 { return false }
-  const m = ufcsModOfNode(at)
-  if m < 0 || ufcsModOfNode(d) == m { return false }
-  return binderNameAt(d) != ufcsAliasInScope(at, prop)
 }
 
 // The row member call `callIx` is recorded at with a declaration, else the row of the call it
@@ -325,13 +237,6 @@ export function memberDeclOf(callIx: i32) {
   const r = memberRowOf(callIx)
   if r < 0 { return -1 }
   return memberDecl[r]
-}
-
-// The method the declaration `memberDeclOf(callIx)` declared when the binder recorded it, or -1.
-export function memberMethodOf(callIx: i32) {
-  const r = memberRowOf(callIx)
-  if r < 0 { return -1 }
-  return memberFn[r]
 }
 
 // The function declaration `d` names: `d` itself, or the lambda a binding is initialised with
@@ -369,16 +274,6 @@ export function methodFnOfDecl(d: i32): i32 {
     }
   }
   return -1
-}
-
-// The parameter nodes of the function declaration `d` names, or the empty list.
-export function fnParamsOfDecl(d: i32): i32[] {
-  const none: i32[] = []
-  const f = fnNodeOfDecl(d)
-  if f < 0 { return none }
-  const fn = nodeAt(f)
-  if fn is FuncDecl { return fn.fnParams }
-  return none
 }
 
 // The interned id of the arena node `ix`'s primary name, or -1 if it has none.
@@ -432,18 +327,10 @@ export function sidReset() {
   sidNode = []
   nodeSrcBase = 0
   nodeSrcAt = []
-  nodeCopyKeyAt = Map()
-  instTemplate = Map()
-  mintDeclAnchor = Map()
   sidLogPos = arenaEditCount()
   sidLogBumps = arenaEditBumpCount()
-  sidEpoch = sidEpoch + 1
   return 0
 }
-
-// Advances at every `sidReset`, so a sid-indexed cache outside the driver's reset pairing can
-// stamp its rows and drop them once the ids are re-minted. Advance, never reset.
-export let sidEpoch = 0
 
 // R6 — a name→index map becomes a sid-indexed dense array (a bounds check and a load,
 // against a hash and a probe) over an id space dense from 0. Sized at its map's build
@@ -453,61 +340,4 @@ export function sidArrGet(a: i32[], sid: i32) {
   if sid < 0 { return -1 }
   if sid >= a.length { return -1 }
   return a[sid]
-}
-
-// Grow `a` with -1 up to `sid` and store `v`. `a` is a reference, so this writes
-// through to the caller's array.
-export function sidArrPut(a: i32[], sid: i32, v: i32) {
-  if sid < 0 { return 0 }
-  while a.length <= sid { a.push(-1) }
-  a[sid] = v
-  return 0
-}
-
-// Whether function `fd` has one parameter and hands back nothing but it: every `return` outside a
-// nested function returns the bare parameter, or an arrow's expression body is the parameter.
-export function fnOnlyReturnsParam(fd: i32): boolean {
-  const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
-  if !(f is FuncDecl) || f.fnParams.length != 1 || f.fnBody < 0 { return false }
-  const b = nodeAt(f.fnBody)
-  if !(b is Block) { return fnReadsParam(f.fnBody, f.fnParams[0]) }
-  const r = fnRetsOfParam(f.fnBody, f.fnParams[0], 0)
-  // An arrow's expression body is a block whose one statement is its value.
-  if r == 0 && b.blkStmts.length == 1 {
-    return fnReadsParam(b.blkStmts[0], f.fnParams[0])
-  }
-  return r == 1
-}
-
-// Whether `x`, parentheses peeled, names parameter `pi`.
-function fnReadsParam(x: i32, pi: i32): boolean {
-  let v = x
-  let g = 0
-  while v >= 0 && g < 64 {
-    const n = nodeAt(v)
-    if n is Paren {
-      v = n.parInner
-    } else {
-      return n is Ident && identDeclOf(v) == pi
-    }
-    g = g + 1
-  }
-  return false
-}
-
-// How the returns under `x` read parameter `pi`: 0 none, 1 each returns it, 2 one returns another.
-function fnRetsOfParam(x: i32, pi: i32, depth: i32): i32 {
-  if x < 0 || depth > 256 { return 0 }
-  const n = nodeAt(x)
-  if n is FuncDecl { return 0 }
-  if n is RetStmt {
-    return if n.retArg >= 0 && fnReadsParam(n.retArg, pi) { 1 } else { 2 }
-  }
-  let out = 0
-  for k in nodeChildren(x) {
-    const r = fnRetsOfParam(k, pi, depth + 1)
-    if r == 2 { return 2 }
-    if r == 1 { out = 1 }
-  }
-  return out
 }

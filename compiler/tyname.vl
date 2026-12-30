@@ -40,12 +40,6 @@ export function closedQuoteEnd(s: string, start: i32): i32 {
   return -1
 }
 
-// Is this type-name atom a string-literal member — `"a"` of `"a"|"b"`, the `is` right
-// side of `v is "a"`. `skipQuotedName` owns where a quoted segment ends; this owns where
-// one begins. No length guard by design: VL string indexing traps out of bounds where
-// `.slice` clamps, and the callers do not agree on which bound they want in front.
-export function nameIsQuotedLeaf(name: string) { return name[0] == '"' }
-
 // Is `name` exactly one quoted string literal, closing at its last character: `"a"`, but
 // not `"a"[]` or `"a"|"b"`, which only begin with one.
 export function nameIsQuotedWhole(name: string) {
@@ -72,27 +66,6 @@ export function nameIsBareIdent(name: string) {
     i = i + 1
   }
   return true
-}
-
-// `name` with every space dropped — the enforcement half of the space-free rule. It
-// returns `name` itself when there is nothing to drop, so the majority carrying no space
-// pay no allocation: the scan runs first and the rebuild starts from `name.slice(0, i)`
-// at the first space. It counts no brackets and asks nothing about structure.
-export function nameStripSpaces(name: string) {
-  let i = 0
-  while i < name.length {
-    if name[i] == ' ' {
-      let out = name.slice(0, i)
-      let j = i
-      while j < name.length {
-        if name[j] != ' ' { out = out + name.slice(j, j + 1) }
-        j = j + 1
-      }
-      return out
-    }
-    i = i + 1
-  }
-  return name
 }
 
 // `>` at index `i` closes a generic application exactly when an earlier `<` is still open
@@ -186,52 +159,6 @@ export function tyTopLevelSplit(
   return 0
 }
 
-// ── the union-atom split: the same walk with the arrow as a second stop ──────
-// An inline union annotation parses to a `TypeRef` whose synthetic name is the
-// pipe-joined member list (`"A|B"`). A top-level `=>` stops both bodies below, so
-// `(i32) => i32 | string` is one function type whose return absorbs the pipe.
-
-// Is the span `name[from .. to)` the same text as `want`? A length check and a
-// code-point loop with no slice — the allocation-free half of "does this union spelling
-// contain this atom", for callers that only ever compared the atom a split materialized.
-export function spanEqAt(
-  name: string,
-  from: i32,
-  to: i32,
-  want: string,
-): boolean {
-  if to - from != want.length { return false }
-  let i = 0
-  while i < want.length {
-    if name[from + i] != want[i] { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// Append the member atoms of the synthetic union name `name` to `out`, split on its
-// top-level `|` separators; a bare name with no `|` appends one atom. Atoms are verbatim
-// slices, never a per-code-point accumulation, whose copy-on-concat walks the whole atom
-// again per character. The flat `out` keeps this off the empty-ref-array return path.
-export function splitUnionAtoms(name: string, out: string[]) {
-  // Depth counts every grouper, so a paren-grouped arm stays whole: `(i32 | string)[] |
-  // {w: i32}` is two atoms, where a brace-and-bracket-only depth yields the garbage
-  // `(i32` + `string)[]` and the binding silently drops its union rep. `<…>` counts too.
-  let start = 0
-  let going = true
-  while going {
-    const at = tyTopIndexOf(name, '|', '=', start)
-    if at < 0 || name[at] == '=' {
-      out.push(name.slice(start, name.length))
-      going = false
-    } else {
-      out.push(name.slice(start, at))
-      start = at + 1
-    }
-  }
-  return 0
-}
-
 // The number of top-level `|`-separated members in the synthetic name `name` (1 for a
 // bare name). Counts separators without materializing the atom strings.
 export function unionMemberCount(name: string) {
@@ -294,18 +221,6 @@ export function groupInnerOf(name: string) {
   return inner
 }
 
-// True if the type-name `name` is a function type (`() => i64`, `(i32) => i32`) — a
-// top-level `=>` with parens, braces and brackets balanced. A union member that is a
-// closure rides the box's anyref `value` as the closure fat pointer, so it is a ref atom
-// (kind 11) with no per-rep scalar value box.
-export function nameIsFuncTypeAtom(nameIn: string) {
-  // A union member keeps its grouping parens (`(() => i64) | i64` splits to the atom
-  // `(() => i64)`), so peel every fully-enclosing balanced layer before the top-level
-  // `=>` scan — otherwise the arrow reads as nested and misses.
-  const name = peelGroupParens(nameIn)
-  return tyTopIndexOf(name, '=', 0, 0) >= 0
-}
-
 // True when the leading bracket of `name` closes only at the final char, i.e. the outer
 // group encloses the whole string (`(()=>i64)` yes; `(i32)=>(i32)` no). Both callers gate
 // on `name.length >= 2` and a leading `(` before calling, and must keep doing so: on the
@@ -330,18 +245,6 @@ export function nameIsParenSpanEnds(name: string) {
   if !nameIsParenOpen(name) { return false }
   return name[name.length - 1] == ')'
 }
-// Peel every fully-enclosing balanced grouping-paren layer from `name` (`(() => i64)` →
-// `() => i64`), returning a non-parenthesized name unchanged. `splitUnionAtoms` keeps a
-// closure member's grouping parens while the bare `is`-test spelling drops them, so an
-// atom-equality compare must peel first. Shared with `nameIsFuncTypeAtom`'s prelude.
-export function peelGroupParens(nameIn: string) {
-  let name = nameIn
-  while nameIsParenSpanEnds(name) && parenEnclosesWhole(name) {
-    name = groupInnerOf(name)
-  }
-  return name
-}
-
 // `(p1, p2) => ret` split into the param-list interior and the return, given the index
 // of the top-level `=>`. The index is passed in and never re-scanned: the arrow finders
 // stay in three places for import-direction reasons, and only the cut — pure, given the
@@ -408,24 +311,6 @@ export function arrElemNameRaw(name: string) {
   if !nameIsArray(name) { return "" }
   const elem = name.slice(0, name.length - 2)
   return elem
-}
-// The 1-D list-element peel: the trailing `[]` cut plus the one layer of disambiguating
-// grouping parens a composite element carries (`(boolean|null)[]` → `boolean|null`), and
-// "" when `name` is not an array name. The paren strip is deliberately the naive endpoint
-// test, not `peelGroupParens`: widening it would reclassify `(a)|(b)`-shaped elements.
-export function listElemNameOf(name: string) {
-  let elem = arrElemNameRaw(name)
-  if elem == "" { return "" }
-  if nameIsParenSpanEnds(elem) { elem = groupInnerOf(elem) }
-  return elem
-}
-// Does `name` start an inline struct shape (`{x:i32}`) rather than a map shape
-// (`{[string]:i32}`) — `length >= 2 && name[0] == '{' && name[1] != '['`. The other
-// `{`…`}` tests in the tree drop that second conjunct and so accept a map name; they
-// belong to the wide span below, and routing them here would blind map-valued shapes.
-export function nameIsShapeOpen(name: string) {
-  if name.length < 2 { return false }
-  return name[0] == '{' && name[1] != '['
 }
 // The wide brace endpoint span: `length >= 2`, a `{` at index 0 and a `}` as the final
 // character, without the `name[1] != '['` conjunct — so it accepts a map name as well as

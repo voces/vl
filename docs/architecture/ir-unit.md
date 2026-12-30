@@ -29,8 +29,7 @@ module, and none is kept.
 3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
    on and, for a list, its backing array type. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
-4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
-   and no syntax node (-1). A temp is read or dropped once, and the temps waiting to be read are read in
+4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes. A temp is read or dropped once, and the temps waiting to be read are read in
    the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit
    that breaks this is invalid, and `unitCode` refuses it. A unit that may read a local before setting it reads zero there. It is
    never copied, and neither is one whose first write of a local does not come before every read.
@@ -90,7 +89,7 @@ none for zeros and nulls. A store or a push reads the backing after its value ha
 objects are never compared, as a number's box is; nothing checks that. In a function of more than 2,000
 statements, such as one that fills a table, each is made where it is used.
 
-**Constant lists.** `RMakeList` with `mlIter` and `mlAt` -1 reads a list that the module holds once per type and the constants that build it.
+**Constant lists.** `RMakeList` with `mlIter` reads a list that the module holds once per type and the constants that build it.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
 dropped, or be assigned to a variable of which the same is true (`listLeak`). An empty list, one of over
@@ -105,7 +104,7 @@ the same lists are one shape in whatever order they are made. A map on `Sub[]`'s
 type that `Sub` extends, and `rhsNotBare` refuses a write its lists can't hold. Where the values hold
 the map itself, `unitMapType` notes the map's heap type before their entries are set, and `unitMap`
 comes after. The operations name the shape:
-`RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
+`RMapNew` (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
 clear, the keys and values as lists). A find answers the entry counted from 1, or 0;
 a walk counts from 0, and `meFrom` says which an entry read takes. Maps

@@ -30,11 +30,8 @@ import {
   irOutVarOf,
   irRhsOpnds,
   irRhsWith,
-  irRowRepOf,
   irSpanNoteKind,
-  irVarHeapNote,
   irVarNew,
-  irVarRowNote,
   oiOf,
   ovOf,
 } from "./ir"
@@ -96,11 +93,10 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
     // What a statement yields waits on the stack: each copy has its own, unless it is declared.
     const o = irOutVarOf(n)
     if o >= 0 && e.irVars[o].vSlot < 0 { varCopy(f, cp, o, true) }
-    if n is SIf && n.siOut < 0 && !n.siAtDst {
+    if n is SIf && n.siOut < 0 {
       // A test of a constant leaves the arm it takes.
       const q = g(n.siCond)
       if q is OImm {
-        f.irLeftOut = true
         copyRun(f, cp, if q.oiBits != 0 { n.siThen } else { n.siElse }, out)
         continue
       }
@@ -129,17 +125,15 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
       && cp.cpK != 0 {
       // A branch out of the copy leaves the variable at the trip's own value.
       const a: IrNode = { asDst: cp.cpV, asSrc: g(ovOf(cp.cpV)) }
-      out.push(irNodeNew(f, a, -1, e.irNodeRep[id], e.irNodeAt[id]))
+      out.push(irNodeNew(f, a, e.irNodeRep[id]))
     }
     // A label is the copy's only inside its own statement.
     const own = if n is SBlock { [n.bkLabel] } else if n is SLoop { [n.lpLabel] } else { [] }
     const was = own.map((l) => cp.cpLab[l] ?? -1)
     const c = nodeWith(f, cp, n, w, { omAt: g })
     for l, i in own { cp.cpLab[l] = was[i] }
-    const to = irNodeNew(f, c, e.irNodeTy[id], e.irNodeRep[id], e.irNodeAt[id])
+    const to = irNodeNew(f, c, e.irNodeRep[id])
     cp.cpNode[id] = to
-    const site = e.irSiteArmAt[id]
-    if site != null { f.irSiteArmAt[to] = site }
     out.push(to)
   }
 }
@@ -194,9 +188,6 @@ function nodeWith(
       siElse: run(n.siElse),
       siOut: dst(n.siOut),
       siElseKw: n.siElseKw,
-      siJoin: n.siJoin,
-      siJoinNul: n.siJoinNul,
-      siAtDst: n.siAtDst,
     }
     SBlock => { bkLabel: lab(n.bkLabel), bkBody: run(n.bkBody), bkOut: dst(n.bkOut) }
     SLoop => { lpLabel: lab(n.lpLabel), lpBody: run(n.lpBody) }
@@ -223,20 +214,9 @@ function varCopy(f: IrFn, cp: RunCopy, v: i32, own: boolean): i32 {
   const isOwn = own || cp.cpLocals || cp.cpOwn.has(v)
   if v < 0 || !isOwn && e.irVars[v].vKind != "temp" { return v }
   const x = e.irVars[v]
-  const t = irVarNew(f, x.vRep, x.vTy, x.vKind, -1)
+  const t = irVarNew(f, x.vRep, x.vKind, -1)
   cp.cpVar[v] = ovOf(t)
-  irVarLike(f, t, e, v)
   return t
-}
-
-// Lays variable `v` of `f` out as variable `w` of `g` is.
-export function irVarLike(f: IrFn, v: i32, g: IrFn, w: i32) {
-  const row = g.irVarRow[w] ?? -1
-  if row >= 0 { irVarRowNote(f, v, row, irRowRepOf(g, row)) }
-  irVarHeapNote(f, v, g.irVarHeap[w] ?? -1)
-  const lr = g.irListRow[w]
-  if lr != null { f.irListRow[v] = lr }
-  if g.irPushRecv.has(w) { f.irPushRecv[v] = true }
 }
 
 // Lets `v + k` of copy `cp` for the `nth` read of `v` by original node `id`, before what builds the
@@ -253,7 +233,7 @@ function sumNew(f: IrFn, cp: RunCopy, id: i32, nth: i32, out: i32[]): Opnd {
     else if seen >= nth { to = treeStart(f, cp.cpVar[o.ov] ?? o, out, to) }
   }
   const x = f.irVars[cp.cpV]
-  const t = ovOf(irVarNew(f, x.vRep, x.vTy, "temp", -1))
+  const t = ovOf(irVarNew(f, x.vRep, "temp", -1))
   const l: IrNode = {
     lDst: t.ov,
     lRhs: {
@@ -263,7 +243,7 @@ function sumNew(f: IrFn, cp: RunCopy, id: i32, nth: i32, out: i32[]): Opnd {
   }
   const after = out.slice(to, out.length)
   while out.length > to { out.pop() }
-  out.push(irNodeNew(f, l, x.vTy, x.vRep, f.irNodeAt[id]))
+  out.push(irNodeNew(f, l, x.vRep))
   for a in after { out.push(a) }
   return t
 }
@@ -305,29 +285,6 @@ export function copySpans(f: IrFn, cp: RunCopy, from: i32, to: i32) {
     const b = cp.cpNode[f.irSpanLast[i]] ?? -1
     if a >= 0 && b >= 0 {
       irSpanNoteKind(f, f.irSpanAst[i], a, b, f.irSpanKind[i])
-    }
-  }
-}
-
-// Points what `f` reads again by syntax node at the variables of copy `cp`, which replaces its run.
-export function copyRereads(f: IrFn, cp: RunCopy) {
-  const g = (o: Opnd): Opnd => if o is OVar { cp.cpVar[o.ov] ?? o } else { o }
-  for k in f.irReadVar.keys() {
-    const o = cp.cpVar[f.irReadVar[k] ?? -1]
-    if o is OVar { f.irReadVar[k] = o.ov }
-  }
-  for m in [f.irReadAgain, f.irReadElem] {
-    for k in m.keys() {
-      const x = m[k]
-      const w = if x == null { null } else { irRhsWith(x, { omAt: g }) }
-      if w != null { m[k] = w } else { f.irLeftOut = true }
-    }
-  }
-  for k in f.irIdxRowAt.keys() {
-    const to = cp.cpNode[f.irIdxRowAt[k] ?? -1]
-    if to != null {
-      f.irIdxRowAt[k] = to
-      f.irRowOpens[to] = true
     }
   }
 }

@@ -1,18 +1,10 @@
 // Type-shape queries with no state of their own: numeric coverage, zero-capable elements,
 // place-key steps, the type a write to a hole field lands at, null-narrowed parts and the
 // list fields an equality reaches. Does not import the checker.
-import {
-  FuncDecl,
-  P,
-  RetStmt,
-  nodeAt,
-  nodeChildren,
-  tailValueLeaves,
-} from "./ast"
 import { tyHasTyVar } from "./tyquery"
 import { shapeNullArmOf } from "./check_shape_record"
 import { tyOfMembers } from "./check_union_mint"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas } from "./listutil"
 import {
   T,
   TY_ERR,
@@ -29,21 +21,13 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  listArmFitAcrossReps,
-  litUnionBaseTy,
-  nwNames,
-  objFieldType,
-  oneListUnionRender,
-  tyArrayElemIx,
   tyAt,
   tyBearsNull,
   tyElemOf,
   tyFieldTyOf,
   tyIsHole,
   tyKeyOf,
-  tyLitMemberTexts,
   tyParamsDiffer,
-  tyPrimNameOf,
   tySame,
   tyValOf,
 } from "./check_types"
@@ -51,7 +35,6 @@ import {
   flattenVariantsInto,
   isNullTy,
   isNumericPrimTy,
-  litSetBaseTy,
   nonNullTy,
   nullableInnerOrNone,
   tyParamBesideConcrete,
@@ -65,7 +48,6 @@ import {
   tyParamBesideDerived,
   tyParamOfInnermostBody,
 } from "./check_tp_join"
-import { isStmtNode } from "./check_bind_rows"
 import { mkDerivedHole } from "./check_coal"
 
 // Whether `a` has a numeric primitive variant that no variant of `b` is.
@@ -305,222 +287,4 @@ export function fnTyHasHole(tyIx: i32) {
     return tyIsHole(t.fnRet)
   }
   return false
-}
-
-// Is record arm `y` laid out under a different box tag from `x` — same field names, and some
-// field whose base type differs, a literal set read as the scalar it softens to. The checker's
-// conservative reading of the emitter's `variantTagKey`.
-export function recArmsTagApart(x: i32, y: i32): boolean {
-  const tx = tyAt(x)
-  const ty = tyAt(y)
-  if !(tx is TyObj) || !(ty is TyObj) { return false }
-  let i = 0
-  while i < tx.objFieldNames.length {
-    const fy = objFieldType(ty, tx.objFieldNames[i])
-    if fy < 0 { return false }
-    if !tySame(recFieldBaseTy(tx.objFieldTypes[i]), recFieldBaseTy(fy)) {
-      return true
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// The type a record field is tagged by: a literal set's base scalar, else the field's own type.
-function recFieldBaseTy(f: i32): i32 {
-  const b = litSetBaseTy(f)
-  return if b >= 0 { b } else { f }
-}
-
-// Does some list arm of `cur` other than `chk` keep its elements in another rep and still hold
-// values that fit `chk`? Then the then arm keeps `cur`, as `recIsFitsAcrossTags`.
-export function listIsFitsAcrossReps(cur: i32, chk: i32): boolean {
-  if cur < 0 || chk < 0 || tyArrayElemIx(chk) < 0 { return false }
-  const ms: i32[] = []
-  flattenVariantsInto(cur, ms)
-  for m in ms {
-    if m >= 0 && m != chk && listArmFitAcrossReps(m, chk) != 0 { return true }
-  }
-  return false
-}
-
-// The branded arena index for newtype `name` over base `base` — minted once per (name, base)
-// pair and reused, so `assignable`'s `src == dst` fast path still fires. A second index over
-// the same `Ty` value, not a deep copy: a forward reference through the newtype name sees the
-// finished shape once pass 0b fills it. Nominal sidecars are mirrored onto it for the same reason.
-export function nameIsNewtypeBrand(nm: string): boolean {
-  if nm == "" { return false }
-  let i = 0
-  while i < nwNames.length {
-    if nwNames[i] == nm { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// True if any top-level member of a `|`-split union spelling is the bare `null` arm. The
-// string side's only way to ask what `TyNullable` answers structurally: canon splits
-// `A|B|null` into three flat siblings, so nullability must be read off a sibling. Feeds the
-// sticky `RC_NULLABLE` bit so members carry the same position the structural renderer gives them.
-export function partsHaveNull(parts: string[]) {
-  let i = 0
-  while i < parts.length {
-    if parts[i] == "null" { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// —— the record storage rule (spec T4.5) ——
-// A record is shared, never rebuilt, so only a fresh one (an object literal, or a binding or
-// function holding only one) may be delivered where a record of its field names stores a field
-// differently; it is built there. Any other record is refused at the delivery.
-
-// The value expressions function `fd` returns, by `return` or as a tail value, through the arms
-// of a returned `if`, `match` or block. A nested function's returns are its own.
-export function recFnValueLeaves(fd: i32): i32[] {
-  const out: i32[] = []
-  const f = nodeAt(fd)
-  if f is FuncDecl {
-    const leaves: i32[] = []
-    tailValueLeaves(f.fnBody, leaves)
-    const stack: i32[] = [f.fnBody]
-    while stack.length > 0 {
-      const ix = stack.pop() ?? -1
-      const rn = nodeAt(ix)
-      if rn is RetStmt {
-        if rn.retArg >= 0 { tailValueLeaves(rn.retArg, leaves) }
-      }
-      if !(rn is FuncDecl) {
-        for c in nodeChildren(ix) {
-          if c >= 0 && c < P.nodes.length { stack.push(c) }
-        }
-      }
-    }
-    for lf in leaves {
-      if !isStmtNode(lf) { out.push(lf) }
-    }
-  }
-  return out
-}
-
-// —— the rung predicates ——————————————————————————————————————————————————
-// One predicate per converted arm, exported so the rung numbering stays this file's business.
-// Safe against named rows only because `#` cannot open an identifier — `synthRetAnnots` keys
-// by node (`"#" + nodeIx`) while the named loop keys by function name, disjoint by construction.
-
-// The literal set `x is T` asks every element of a list `x` to fit: `T` is `L[]…[]`
-// over a set `L` of one literal kind, and `recvTy` is a list (or a `oneListUnionRender` union)
-// nested as deep, or -1 when unknown. Pushes the receiver's array at each depth, then its leaf
-// element (-1 each when unknown), and returns `L`; -1 for any other shape, pushing nothing.
-export function listFitLitLeafOf(testTy: i32, recvTy: i32, layers: i32[]): i32 {
-  const known = recvTy >= 0
-  let tt = testTy
-  let rt = recvTy
-  const got: i32[] = []
-  while tt >= 0 && tyAt(tt) is TyArray {
-    if known {
-      if rt >= 0 && oneListUnionRender(rt) != "" {
-        const ru = tyAt(rt)
-        if ru is TyUnion { rt = ru.uMembers[0] }
-      }
-      if rt < 0 { return -1 }
-      const ra = tyAt(rt)
-      if !(ra is TyArray) { return -1 }
-      got.push(rt)
-      rt = tyElemOf(ra)
-    } else {
-      got.push(-1)
-    }
-    const ta = tyAt(tt)
-    if ta is TyArray { tt = tyElemOf(ta) }
-  }
-  if got.length == 0 || tt < 0 || (known && rt < 0) { return -1 }
-  const members: i32[] = []
-  const lt = tyAt(tt)
-  if lt is TyUnion {
-    for m in lt.uMembers { members.push(m) }
-  } else {
-    members.push(tt)
-  }
-  let kind = ""
-  for m in members {
-    if m < 0 { return -1 }
-    const ml = tyAt(m)
-    if !(ml is TyLit) { return -1 }
-    const mk = if ml.litKind == "str" { "str" } else { "num" }
-    if kind != "" && kind != mk { return -1 }
-    kind = mk
-  }
-  for g in got { layers.push(g) }
-  layers.push(rt)
-  return tt
-}
-
-// Whether list leaf `t` is stored as a scalar: a primitive or a literal set over one.
-export function listLeafScalar(t: i32): boolean {
-  return t >= 0 && (tyPrimNameOf(t) != null || litUnionBaseTy(t) >= 0)
-}
-
-// The number of list layers `recvTy` and `testTy` share before their element types can never
-// meet: two distinct primitives, or a list against a primitive. -1 when they may meet,
-// or when either is not a list.
-export function listDisjointDepth(recvTy: i32, testTy: i32): i32 {
-  let r = recvTy
-  let t = testTy
-  let d = 0
-  while r >= 0 && t >= 0 {
-    const ra = tyAt(r)
-    const ta = tyAt(t)
-    if !(ra is TyArray) || !(ta is TyArray) { break }
-    r = tyElemOf(ra)
-    t = tyElemOf(ta)
-    d = d + 1
-  }
-  if d == 0 || r < 0 || t < 0 { return -1 }
-  if tyLeavesDisjoint(r, t) { return d }
-  return -1
-}
-
-// Whether no value of `r` can ever be a `t`: two distinct primitives, a list against a primitive,
-// a record against either, a map against any of those, or a record lacking a field the tested record `t` names.
-// False where they may meet.
-export function tyLeavesDisjoint(r: i32, t: i32): boolean {
-  if r < 0 || t < 0 || r >= T.tys.length || t >= T.tys.length { return false }
-  const rp = tyPrimNameOf(r)
-  const tp = tyPrimNameOf(t)
-  if rp != null && tp != null && rp != tp { return true }
-  if (
-    (rp != null && tyAt(t) is TyArray)
-    || (tp != null && tyAt(r) is TyArray)
-  ) {
-    return true
-  }
-  const ro = tyAt(r)
-  const to = tyAt(t)
-  if ro is TyObj && to is TyObj {
-    for f in to.objFieldNames {
-      if !strListHas(ro.objFieldNames, f) { return true }
-    }
-    return false
-  }
-  // A map against a primitive, a list or a record.
-  const rm = ro is TyMap
-  const tm = to is TyMap
-  if rm != tm {
-    return if rm { tp != null || to is TyArray || to is TyObj } else { rp != null || ro is TyArray || ro is TyObj }
-  }
-  // A record against a primitive or a list.
-  if ro is TyObj { return tp != null || to is TyArray }
-  if to is TyObj { return rp != null || ro is TyArray }
-  return false
-}
-
-// Whether narrowing a list `cur` to `chk` keeps its storage: a string list tested against a
-// string literal set holds strings where `chk` holds atoms, so it stays `cur`.
-export function listFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
-  const layers: i32[] = []
-  const lit = listFitLitLeafOf(chk, nonNullTy(cur), layers)
-  if lit < 0 || tyLitMemberTexts(lit).length == 0 { return true }
-  return tyLitMemberTexts(layers[layers.length - 1]).length > 0
 }

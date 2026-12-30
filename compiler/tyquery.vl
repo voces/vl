@@ -32,12 +32,10 @@ import {
   TyVar,
   cUserTypes,
   litBaseTy,
-  litRegularTy,
   litUnionAliasNameOfTy,
   litUnionAliasOfLitTexts,
   litUnionInlineNameOfTy,
   nhInnerOpen,
-  nomNameOfTy,
   nulFoldWrapperTyIxOf,
   numLitUnionBaseTy,
   primNameStr,
@@ -46,12 +44,9 @@ import {
   tyElemOf,
   tyElemOpen,
   tyEq,
-  tyHasInferHole,
   tyIsGenAppInstance,
   tyIsLitUnion,
-  tyIsNullableLitUnion,
   tyKeyOf,
-  tyLitMemberTexts,
   tyMutEpoch,
   tyPrimNameOf,
   tySame,
@@ -82,29 +77,6 @@ export function tyPeelNul(ty: i32): i32 {
   if ty < 0 { return -1 }
   const t = tyAt(ty)
   if t is TyNullable { return t.nInner }
-  return ty
-}
-
-// The value type of a map held as `ty`, through a one-member alias wrapper and a `| null`, else
-// -1. It names the type a map spelling's value has, for a caller that holds the map type.
-export function tyMapValOfHeld(ty: i32): i32 {
-  return tyMapValOf(tyMapHeld(ty))
-}
-
-// The map type held as `ty`, through a one-member alias wrapper and a `| null`, else -1.
-export function tyMapHeld(ty: i32): i32 {
-  const m = tyPeelAliasOne(tyPeelNul(tyPeelAliasOne(ty)))
-  if m < 0 { return -1 }
-  if tyAt(m) is TyMap { return m }
-  return -1
-}
-
-function tyPeelAliasOne(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  if t is TyUnion {
-    if t.uMembers.length == 1 { return t.uMembers[0] }
-  }
   return ty
 }
 
@@ -516,27 +488,6 @@ export function tyAdmitsNull(ty: i32) {
   }
 }
 
-// Whether `ty` is a union whose every member is a structural object (`Cat | Dog`) — the
-// variant-boxed struct-union rep the emitter lowers through its expression-based `exprUnion`
-// fallback. A mixed union, a struct together with a scalar or string, is not this: it has no
-// single rep, so it stays floored.
-export function isStructUnionTy(ty: i32) {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyUnion {
-    const members = t.uMembers
-    if members.length < 2 { return false }
-    let i = 0
-    while i < members.length {
-      const m = tyAt(members[i])
-      if !(m is TyObj) { return false }
-      i = i + 1
-    }
-    return true
-  }
-  return false
-}
-
 // Whether `ty` is exactly `boolean | null` — a `TyNullable` wrapping the `boolean` primitive, the
 // niche scalar nullable (an i32 0/1 with sentinel 2 for null). Cheap, with no `tyToStr`; it records
 // an inferred niche if-binding.
@@ -670,13 +621,6 @@ export function isStringTy(ix: i32): boolean {
   return t is TyPrim && t.primName == "string"
 }
 
-// Is type-arena index `ix` the `boolean` primitive itself?
-export function isBooleanTy(ix: i32): boolean {
-  if ix < 0 || ix >= T.tys.length { return false }
-  const t = tyAt(ix)
-  return t is TyPrim && t.primName == "boolean"
-}
-
 // Whether an index read off a receiver typed `t` reads a map cell, whose `null` is the miss.
 export function tyIsMapCellRecv(t: i32): boolean {
   const nt = nonNullTy(t)
@@ -772,18 +716,6 @@ export function intLitUnionBasesOf(t: i32): i32[] {
   return out
 }
 
-// Whether `t` is a box of numbers: two or more variants, each a numeric primitive or `null`.
-export function tyIsNumericBox(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const vs: i32[] = []
-  flattenVariantsInto(t, vs)
-  if vs.length < 2 { return false }
-  for v in vs {
-    if !isNumericPrimTy(v) && !isNullTy(v) { return false }
-  }
-  return true
-}
-
 // The numeric primitive type of value-atom kind `k` (0 i32, 3 i64, 4 f64, 5 f32), or -1.
 export function numPrimTyOfKind(k: i32): i32 {
   if k == 0 { return TY_I32 }
@@ -877,19 +809,6 @@ export function unionDropSubsumedArms(members: i32[], out: i32[]): boolean {
   }
   if out.length == 0 { return false }
   return dropped
-}
-
-// `nonNullTy` under the name fenced modules still import.
-export function nonNulTyOf(ty: i32): i32 { return nonNullTy(ty) }
-
-// The member of `obj` testing integer literal set `chk` by value, the literal converted to it, and
-// keeping its own type where it holds (T3.3): its integer of another type where no member
-// has `chk`'s base, else the float a delivery lands it in (`numLandMember`, T3.4); -1 for none.
-export function numLitByValueMember(obj: i32, chk: i32): i32 {
-  if obj < 0 || obj >= T.tys.length { return -1 }
-  const ms: i32[] = []
-  flattenVariantsInto(obj, ms)
-  return numLitByValueAmong(ms, chk)
 }
 
 // `numLitByValueMember` over member types `ms`.
@@ -1115,30 +1034,6 @@ function tyHoldsHoleIn(ty: i32, seen: Map<i32, boolean>): boolean {
   }
 }
 
-// Whether the declared type `ty` names the newtype `nom` itself or as a union or nullable
-// member — the shapes a `self` of that newtype can take. Names only: no structural comparison.
-export function tyNamesNominal(ty: i32, nom: string): boolean {
-  const seen: i32[] = []
-  return tyNamesNominalIn(ty, nom, seen)
-}
-
-function tyNamesNominalIn(ty: i32, nom: string, seen: i32[]): boolean {
-  if ty < 0 { return false }
-  if !tyUnionWalkEnter(ty, seen) { return false }
-  if nomNameOfTy(ty) == nom { return true }
-  const inner = nonNullTy(ty)
-  if inner != ty { return tyNamesNominalIn(inner, nom, seen) }
-  const t = tyAt(ty)
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      if tyNamesNominalIn(t.uMembers[i], nom, seen) { return true }
-      i = i + 1
-    }
-  }
-  return false
-}
-
 // Whether `ty` is a literal type or a union of them, nullable or not, or a list of one.
 export function tyIsLitUnionLike(ty: i32): boolean {
   const seen: i32[] = []
@@ -1192,29 +1087,6 @@ export function tyHasV128Member(t: i32): boolean {
     }
   }
   return false
-}
-
-// Whether `ty` is `| null` or a union with a `null` member.
-export function tyHasNullMember(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  match t {
-    TyNullable => {
-      return true
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        if isNullTy(t.uMembers[i]) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    // Any other type is one member, which a caller asks `isNullTy` of directly.
-    TyPrim | TyErr | TyObj | TyMap | TyFunc | TyArray | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
 }
 
 // Whether `ty` holds a numeric primitive other than `i32` (`i64`, `f32`, `f64`) through unions,
@@ -1338,114 +1210,11 @@ export function tyLitSetMemberLexes(ty: i32) {
   }
 }
 
-// `nodeNulLitUnionMemberTexts` asked of arena type `ty` itself, for a caller whose node records a
-// type parameter and whose type is the instance's pin instead.
-export function tyNulLitUnionMemberTexts(ty: i32) {
-  const lt = nulLitUnionPeelTy(ty)
-  if lt < 0 { return emptyTextList() }
-  return tyLitMemberTexts(lt)
-}
-
-// Peels every nullable wrapper off `ty` and answers the arena index of the litunion
-// underneath, or -1 when `ty` is not the nullable niche (a bare litunion included — it needs
-// no sentinel arm). Depth matters: a bare read over `Map<string, K | null>` types `K | null |
-// null`, so a one-wrapper peel would misread a value that IS the niche as "not a niche".
-export function nulLitUnionPeelTy(ty: i32): i32 {
-  if ty < 0 { return 0 - 1 }
-  const t = tyAt(ty)
-  if t is TyNullable {
-    if tyIsLitUnion(t.nInner) { return t.nInner }
-    return nulLitUnionPeelTy(t.nInner)
-  }
-  if tyIsNullableLitUnion(ty) { return ty }
-  return 0 - 1
-}
-
 // A fresh empty `string[]` — `nodeLitUnionMemberTexts`'s two decline arms, which must each hand back a
 // list the caller may keep (the emitter's widening loops read `.length` on it).
 export function emptyTextList() {
   const out: string[] = []
   return out
-}
-
-// The type-level half of `nodeTyExcludesNull` — shared so the CHECKER (which holds a
-// type, not a node) and the emit-time fold (which holds a node) cannot disagree about
-// which left operands make a `??` redundant.
-export function tyExcludesNull(ty: i32) {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  // The bare `null` literal is a `TyPrim` — `null ?? d` IS `d`, the one shape where a
-  // non-`TyNullable` type is entirely null.
-  if isNullTy(ty) { return false }
-  return match t {
-    TyNullable | TyErr | TyVar | TyNeg => false
-    TyUnion => {
-      const ms = t.uMembers
-      let i = 0
-      while i < ms.length {
-        // A member that may be null, an open one included (bound to a nullable at its pin),
-        // lets the union be null.
-        if !tyExcludesNull(ms[i]) { return false }
-        i = i + 1
-      }
-      true
-    }
-    TyPrim | TyFunc | TyObj | TyArray | TyMap | TyLit => true
-  }
-}
-
-// An integer `match` (VL-020): the scrutinee types whose arms are integer literals
-// rather than member types or member strings. `i32` and `i64` only — `u8` is a storage type
-// no local/parameter/return may hold, and a float is excluded since dispatching on `==` over
-// one is a trap rather than a feature.
-export function tyIsIntMatchScrut(st: i32) {
-  const p = primNameOf(st)
-  return p == "i32" || p == "i64"
-}
-
-// Whether `ty` is one of the union's members, by arena identity or by `tySame` — the same two
-// rungs `isStructOfTy` uses, and for the same reason: an arm reached through an alias is a
-// different index for one type. A widening literal is the member its declared twin is.
-function unionHasMemberTy(u: TyUnion, ty: i32): boolean {
-  if ty < 0 { return false }
-  const rt = litRegularTy(ty)
-  const ms = u.uMembers
-  let i = 0
-  while i < ms.length {
-    if ms[i] == ty || litRegularTy(ms[i]) == rt { return true }
-    if tySame(ms[i], ty) { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// Whether type `u` is a union that covers a non-union `ty` (`unionCoversTy`): a value of `ty`
-// fits `u`, so `is u` over it is always true; false for any other pair.
-export function tyUnionCovers(u: i32, ty: i32): boolean {
-  if u < 0 || u >= T.tys.length || ty < 0 || ty >= T.tys.length { return false }
-  if tyAt(ty) is TyUnion { return false }
-  const t = tyAt(u)
-  return if t is TyUnion { unionCoversTy(t, ty) } else { false }
-}
-
-// Whether the union covers `ty` — `ty` is one of its arms, or a sub-union of them. A program
-// often keeps a domain union and an error type apart and joins them at one boundary
-// (`parse(...): Circle | Rect | ParseError` wants `as Shape`), so requiring a single arm
-// rejected exactly that. A sub-union target is also cheaper: the same box at a narrower type, no unbox.
-export function unionCoversTy(u: TyUnion, ty: i32): boolean {
-  if ty < 0 { return false }
-  if unionHasMemberTy(u, ty) { return true }
-  const t = tyAt(ty)
-  if !(t is TyUnion) { return false }
-  const want: i32[] = []
-  flattenVariantsInto(ty, want)
-  if want.length < 1 { return false }
-  let i = 0
-  while i < want.length {
-    if !unionHasMemberTy(u, want[i]) { return false }
-    i = i + 1
-  }
-  return true
 }
 
 // Whether `p` is a declared type parameter and `c` a type holding none, nor a hole or error. A
@@ -1459,18 +1228,6 @@ export function tyParamBesideConcrete(p: i32, c: i32): boolean {
     return true
   }
   return false
-}
-
-// Whether `t` is a union, or a nullable over one.
-export function tyIsUnionShaped(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const tt = tyAt(t)
-  if tt is TyNullable {
-    return !nhInnerOpen(tt.nInner)
-      && tt.nInner < T.tys.length
-      && tyAt(tt.nInner) is TyUnion
-  }
-  return tt is TyUnion
 }
 
 // Whether `ty` still holds an unresolved `TyVar`: `substTyDeep` leaves an unbound parameter in
@@ -1487,14 +1244,6 @@ export function tyHasTyVar(ty: i32) {
   // With no variable anywhere under `ty`, no cut hid one.
   if !open { tyHasTyVarFreeEpoch[ty] = tyMutEpoch }
   return open
-}
-
-// Whether `ty` (a `| null` peeled) is a list type with a type variable or an inference hole in it:
-// the one test by which no list row is built for it (`emit_ref_list_kinds.vl:listBuildOfTy`).
-export function listTyOpen(ty: i32): boolean {
-  const at = nonNullTy(ty)
-  if at < 0 || at >= T.tys.length || !(tyAt(at) is TyArray) { return false }
-  return tyHasTyVar(at) || tyHasInferHole(at)
 }
 
 // The distinct parts the walk may still visit below the shallow depth, and the parts this walk
@@ -1607,11 +1356,6 @@ export function luAnyTyVar(ms: i32[]): boolean {
   return false
 }
 
-// Whether `t` is a list type itself (not a union of lists).
-export function tyIsListTy(t: i32): boolean {
-  return t >= 0 && t < T.tys.length && tyAt(t) is TyArray
-}
-
 // `m` with the one-member union wrapper an arrow-bodied alias carries peeled, else `m`.
 export function unMemPeelAliasWrapper(m: i32): i32 {
   if m < 0 { return m }
@@ -1620,9 +1364,4 @@ export function unMemPeelAliasWrapper(m: i32): i32 {
     if t.uMembers.length == 1 { return t.uMembers[0] }
   }
   return m
-}
-
-// `t` where it is a type with no type variable, else `other`.
-export function tyClosedOr(t: i32, other: i32): i32 {
-  return if t >= 0 && !tyHasTyVar(t) { t } else { other }
 }

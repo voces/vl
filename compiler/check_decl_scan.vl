@@ -2,7 +2,6 @@
 // write belongs to, module integer constants, union atoms of annotations, nominal names
 // scoped to a body, and the SIMD, atomic and saturating intrinsics' types.
 // Emptied by `declScanReset`. Does not import the checker.
-import { TS_NAME, TS_OBJ, annTsOf, tsKindAt, tsTextAt } from "./ast"
 import {
   TY_BOOL,
   TY_F32,
@@ -13,36 +12,13 @@ import {
   TY_STR,
   TY_V128,
   TY_VOID,
-  TyNullable,
-  TyPrim,
-  TyUnion,
-  tyAt,
 } from "./check_types"
-import { isValueUnionBox, nulNumLitUnionBaseName } from "./check_ty_rep"
-import { nodeTyIxOf } from "./check_node_tys"
 
 // `cBoundDecls` — every `type Showable = { toString(): string }` in the program, name → the
 // declaration's bound-body annotation node. Registered in pass 0a instead of `cUserTypes`:
 // a bound constrains a type parameter and has no values, so it is not a type, and
 // `declaredTyOfName` turns a value-position use into a sentence rather than into a struct.
 export let cBoundDecls: Map<string, i32> = Map()
-// The function a local `let`/`const` is declared in, and the binding a plain `x = e` write stores
-// into, keyed on `e`: what a pin asks to tell whether a call can reach the written value.
-export let letDeclFn: Map<i32, i32> = Map()
-// The function each function body is checked inside, -1 at module scope, -2 when two checks of
-// the body disagreed.
-export let fnDeclParent: Map<i32, i32> = Map()
-// ── exact constants (spec E9.1) ──────────────────────────────────────────────────────────────
-// A tree of numeric literals, literal `const`s and arithmetic, bitwise and shift operators is
-// computed exactly and rewritten into the literal of its value, which each use then types as it
-// would that literal written there.
-
-// The type a type variable or an open container element takes when nothing binds it.
-export const UNBOUND_TP_DEFAULT = "i32"
-
-export function unboundDefaultTy(): i32 {
-  return primTyOfName(UNBOUND_TP_DEFAULT)
-}
 
 // The primitive spellings. -1 means "not a primitive" — every hit is a fixed arena index, all >= 0,
 // so the sentinel cannot collide with an answer. Exported because the emit side's name bridge
@@ -72,91 +48,4 @@ export function primTyIxOfName(name: string): i32 {
   if name == "u16" { return -1 }
   if name == "i16" { return -1 }
   return -1
-}
-
-// ── `tsToTy` — the structural dual of `nameToTy` ─────────────────────────────
-
-// `nameToTy` below is the compiler's second recursive-descent type parser; the first is
-// `parseTypeName`, which returned a concatenated string. This consumes the flat spelling tree that
-// parser keeps — arm for arm, in `nameToTy`'s order, with the same constructors in the same
-// sequence, because the arena is not hash-consed and a dual that allocates differently is not one.
-
-// The spelling root of the bound `annIx` names: an inline object literal directly, or one hop
-// through a bound-alias name. -1 when the annotation is not a bound. One hop, not a chain — a
-// bound alias's body is always a `{ … }` with a method member, so there is nothing for a
-// second hop to reach; `type S2 = Showable` is not a bound alias (it parses as a union alias).
-export function boundObjRootOf(annIx: i32) {
-  if annIx < 0 { return -1 }
-  const root = annTsOf(annIx)
-  if root < 0 { return -1 }
-  if tsKindAt(root) == TS_OBJ { return root }
-  if tsKindAt(root) == TS_NAME {
-    const hit = cBoundDecls[tsTextAt(root)] ?? -1
-    if hit >= 0 { return annTsOf(hit) }
-  }
-  return -1
-}
-
-// A value/struct union box (the emitter's union registry) or a nullable-numeric-literal-union base
-// (`nulNumLitUnionBaseName`) — wider than "excludes a nullable niche and a literal union"
-// alone suggests. Keep this and `isUNameAnnAB(s, ix) && !nodeTyIsLitUnionAlias(ix)` in sync; they are
-// not interchangeable.
-export function nodeTyIsUnionAlias(ix: i32) {
-  const ty0 = nodeTyIxOf(ix)
-  if ty0 < 0 { return false }
-  // A one-member union wrapper is transparent here — a self-referential union with a `null`
-  // arm interns one level deeper than the non-recursive spelling, so unwrap to ask the same question.
-  let ty = ty0
-  const tw = tyAt(ty0)
-  if tw is TyUnion {
-    if tw.uMembers.length == 1 { ty = tw.uMembers[0] }
-  }
-  const t = tyAt(ty)
-  // A value/struct union box (inline or declared) — the emitter registers both in `unNames`
-  // (its union registry). Excludes a nullable niche and a literal union (an interned atom, not a box).
-  if isValueUnionBox(ty) { return true }
-  // A nullable over a union that already boxes is still that box: the niche exclusion
-  // above is wrong once the inner is a value-union box, since the composition IS the union.
-  if t is TyNullable {
-    // Peels to a fixpoint: `Json | null` interns as nested `TyNullable`/one-member-`TyUnion`
-    // wrappers, so one unwrap is not always enough to reach the underlying box.
-    let nin = t.nInner
-    let guard = 0
-    while nin >= 0 && guard < 8 {
-      const nw = tyAt(nin)
-      if nw is TyNullable {
-        nin = nw.nInner
-      } else if nw is TyUnion {
-        if nw.uMembers.length == 1 { nin = nw.uMembers[0] } else { guard = 8 }
-      } else {
-        guard = 8
-      }
-      guard = guard + 1
-    }
-    if nin >= 0 {
-      if isValueUnionBox(nin) { return true }
-    }
-  }
-  if t is TyNullable {
-    const inner = t.nInner
-    if inner >= 0 {
-      const it = tyAt(inner)
-      if it is TyPrim {
-        const pn = it.primName
-        if (
-          pn == "i32"
-          || pn == "f64"
-          || pn == "i64"
-          || pn == "f32"
-          || pn == "v128"
-        ) {
-          return true
-        }
-      }
-      if isValueUnionBox(inner) { return true }
-    }
-  }
-  // A nullable numeric literal union (`1 | 2 | null`) is the box too — its rep is `<base scalar>
-  // | null`, matched via `nulNumLitUnionBaseName` since inline/declared forms intern differently.
-  return nulNumLitUnionBaseName(ty) != ""
 }

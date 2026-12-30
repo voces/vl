@@ -136,10 +136,6 @@ export function substSeenLeave(hit0: i32): i32 {
   return h
 }
 
-// Type-variable rows minted since the arena's reset. Every other row is minted from
-// existing ones, so while this is 0 no arena type holds a type variable.
-export let tyVarRowsMinted = 0
-
 // A type-variable row named `name` whose slot its site did not pass: a hole when the name is a
 // hole's (`?`-prefixed), else a parameter.
 export function mkTyVar(name: string) {
@@ -152,7 +148,6 @@ export function mkTyVarSlot(kind: TvKind, binder: i32, idx: i32, name: string) {
   const key = if binder >= 0 { declKeyOf(binder) } else { binder }
   const t: Ty = { tvName: name, tvKind: kind, tvBinder: key, tvIdx: idx }
   const ix = addTy(t)
-  tyVarRowsMinted = tyVarRowsMinted + 1
   // The ambient body owns the row unless a site knows better (`mkTyVarOwned`).
   tyVarOwner[ix] = curFnOwner
   return ix
@@ -435,51 +430,6 @@ function sigSelfVars(ty: i32, d: i32, path: i32[]): i32 {
   return n
 }
 
-// Whether `ty` names a type variable `name` that is not another top-level generic's than `self`
-// declaring that name.
-export function tyMentionsOwnVarNamed(
-  ty: i32,
-  name: string,
-  self: string,
-  depth: i32,
-): boolean {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyVar => {
-      if t.tvName != name { return false }
-      const o = tyVarOwnerOf(ty)
-      o == "" || o == self || !topFnDeclaresTyParam(o, name)
-    }
-    TyArray => tyMentionsOwnVarNamed(tyElemOf(t), name, self, depth - 1)
-    TyNullable => tyMentionsOwnVarNamed(t.nInner, name, self, depth - 1)
-    TyNeg => tyMentionsOwnVarNamed(t.negTy, name, self, depth - 1)
-    TyMap => {
-      tyMentionsOwnVarNamed(tyKeyOf(t), name, self, depth - 1)
-        || tyMentionsOwnVarNamed(tyValOf(t), name, self, depth - 1)
-    }
-    TyObj => tysMentionOwnVarNamed(t.objFieldTypes, name, self, depth - 1)
-    TyFunc => {
-      tysMentionOwnVarNamed(t.fnParamTypes, name, self, depth - 1)
-        || tyMentionsOwnVarNamed(t.fnRet, name, self, depth - 1)
-    }
-    TyUnion => tysMentionOwnVarNamed(t.uMembers, name, self, depth - 1)
-    TyPrim | TyErr | TyLit => false
-  }
-}
-
-function tysMentionOwnVarNamed(
-  ts: i32[],
-  name: string,
-  self: string,
-  depth: i32,
-): boolean {
-  for x in ts {
-    if tyMentionsOwnVarNamed(x, name, self, depth) { return true }
-  }
-  return false
-}
-
 // Whether `owner` names a top-level function declaring type parameter `name`.
 function topFnDeclaresTyParam(owner: string, name: string): boolean {
   const d = fnDeclIx[owner] ?? -1
@@ -709,140 +659,6 @@ function tyFirstVarOwnerIn(ty: i32, seen: i32[]): string {
     TyUnion => if tyWalkEnter(ty, seen) { tysFirstVarOwner(t.uMembers, seen) } else { "" }
     TyPrim | TyErr | TyLit => ""
   }
-}
-
-// Whether every type variable in `ty` is the own scheme of a function type it sits in: that
-// function type's variables all belong to one function, a generic's parameters or holes of its
-// un-annotated parameters, and it is none of `encl`, the functions enclosing the site. Any other
-// variable is open in the enclosing instance. A too-deep type answers false.
-export function tyVarsOwnScheme(ty: i32, encl: i32[]): boolean {
-  return tyVarsOwnSchemeGo(ty, encl, 64)
-}
-
-// `tyVarsOwnScheme` with `depth` levels left to walk.
-function tyVarsOwnSchemeGo(ty: i32, encl: i32[], depth: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return true }
-  if depth <= 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyVar => false
-    TyArray => tyVarsOwnSchemeGo(tyElemOf(t), encl, depth - 1)
-    TyNullable => tyVarsOwnSchemeGo(t.nInner, encl, depth - 1)
-    TyNeg => tyVarsOwnSchemeGo(t.negTy, encl, depth - 1)
-    TyMap => {
-      tyVarsOwnSchemeGo(tyKeyOf(t), encl, depth - 1)
-        && tyVarsOwnSchemeGo(tyValOf(t), encl, depth - 1)
-    }
-    TyObj => {
-      for f in t.objFieldTypes {
-        if !tyVarsOwnSchemeGo(f, encl, depth - 1) { return false }
-      }
-      true
-    }
-    TyUnion => {
-      for m in t.uMembers {
-        if !tyVarsOwnSchemeGo(m, encl, depth - 1) { return false }
-      }
-      true
-    }
-    TyFunc => {
-      if !tyHasTyVarGo(ty, depth) { return true }
-      const d = tyFuncSchemeDecl(ty, -1, depth)
-      d >= 0 && !i32ListHas(encl, d)
-    }
-    TyPrim | TyLit | TyErr => true
-  }
-}
-
-// The function declaring every type variable of `ty` when `want` is -1 or that function, else -1:
-// a generic's own parameter, or a hole of one of its un-annotated parameters.
-function tyFuncSchemeDecl(ty: i32, want: i32, depth: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return want }
-  if depth <= 0 { return -1 }
-  const t = tyAt(ty)
-  let tys: i32[] = []
-  match t {
-    TyVar => {
-      const d = tyVarSchemeDecl(ty)
-      if d < 0 || (want >= 0 && d != want) { return -1 }
-      return d
-    }
-    TyArray => {
-      tys = [tyElemOf(t)]
-    }
-    TyNullable => {
-      tys = [t.nInner]
-    }
-    TyNeg => {
-      tys = [t.negTy]
-    }
-    TyMap => {
-      tys = [tyKeyOf(t), tyValOf(t)]
-    }
-    TyObj => {
-      tys = t.objFieldTypes
-    }
-    TyUnion => {
-      tys = t.uMembers
-    }
-    TyFunc => {
-      tys = t.fnParamTypes.slice(0, t.fnParamTypes.length)
-      tys.push(t.fnRet)
-    }
-    TyPrim | TyLit | TyErr => {}
-  }
-  let w = want
-  for c in tys {
-    w = tyFuncSchemeDecl(c, w, depth - 1)
-    if w == -1 && want >= 0 { return -1 }
-    if w == -1 && tyHasTyVarGo(c, depth) { return -1 }
-  }
-  return w
-}
-
-// The function declaration type variable `tv` is a parameter of, or -1: its recorded owner where
-// that names a generic declaring it, else the function a parameter hole's name (`?f.0`,
-// `?f@12.0`) names, its own or its owner's (an operator hole is owned by the parameter's).
-function tyVarSchemeDecl(tv: i32): i32 {
-  const t = tyAt(tv)
-  if !(t is TyVar) { return -1 }
-  const owner = tyVarOwnerOf(tv)
-  const d = if owner == "" { -1 } else { fnDeclIx[owner] ?? -1 }
-  if d >= 0 && d < P.nodes.length {
-    const fd = nodeAt(d)
-    if fd is FuncDecl && strListHas(fd.fnTyParams, t.tvName) { return d }
-  }
-  if !tyIsHole(tv) { return -1 }
-  const h = paramHoleDecl(t.tvName)
-  if h >= 0 { return h }
-  return paramHoleDecl(owner)
-}
-
-// The function declaration parameter hole name `nm` (`?f.0`, `?f@12.0`) names, or -1.
-function paramHoleDecl(nm: string): i32 {
-  if nm.length < 4 || nm.slice(0, 1) != "?" || nm.slice(1, 2) == "#" {
-    return -1
-  }
-  let dot = nm.length - 1
-  while dot >= 0 && nm.charCodeAt(dot) != 46 { dot = dot - 1 }
-  if dot < 2 { return -1 }
-  const head = nm.slice(1, dot)
-  const at = head.indexOf("@")
-  let h = -1
-  if at < 0 {
-    h = fnDeclIx[head] ?? -1
-  } else {
-    h = 0
-    let i = at + 1
-    while i < head.length {
-      const c = head.charCodeAt(i)
-      if c < 48 || c > 57 { return -1 }
-      h = h * 10 + c - 48
-      i = i + 1
-    }
-  }
-  if h < 0 || h >= P.nodes.length || !(nodeAt(h) is FuncDecl) { return -1 }
-  return h
 }
 
 // `tyFirstVarOwnerIn` over `tys`, in order.

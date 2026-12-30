@@ -190,6 +190,6 @@ compiler does better. None of these changes what a program prints.
 ## Code that nothing needs
 
 `compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
-scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The operations in
-`ir_lower.vl` and `ir_verify.vl` hold branches for a function built from a syntax tree, which no function is, and
-`ir_verify_facts.vl` finds facts that no plan gives.
+scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The old type
+rules (`check_relate_core.vl`, `emit_rep.vl`, `emit_shape_rows.vl`, `check_elab_cap.vl`, `check_write_scan.vl`) are
+held only by what `ir_eq.vl`, `ir_helper.vl` and `ir_union.vl` ask of them.

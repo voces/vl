@@ -1,40 +1,26 @@
 // Numeric join helpers: the function whose body is being checked, whether two types could part,
 // and the literal-only joins a literal adapts in. Emptied by `njJoinReset`.
 // Does not import the checker.
-import { isBlockBody } from "./block_body"
 import {
   ArrayLit,
   JT_LEAF,
   JT_LINK,
   NullLit,
   TypeDecl,
-  UnionDecl,
   arenaEpochNow,
   joinTailKnown,
   nodeAt,
   tailValueLeaves,
 } from "./ast"
 import { memoKeyNew, memoMoved } from "./memo"
-import { a20RetWalk } from "./check_nj_gate"
 import {
   T,
   TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
-  TyObj,
   TyPrim,
   TyUnion,
-  TyVar,
-  cUserTypes,
   primNameStr,
   tyAt,
   tyIsHole,
-  tyNameAtoms,
-  tyToEmitName,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
 import { cwPeel } from "./check_write_scan"
@@ -189,109 +175,6 @@ export function armLit(ty: i32, ix: i32): boolean {
   return valueIsLitOnly(ix)
 }
 
-// Rewrites one synthetic annotation name into the emitter's vocabulary — the emit-name
-// canonicalization pass. Structure-preserving: only literal members, `&` folds and
-// whole-name parens change; a name without those (`nameNeedsCanon`) returns unchanged. For a
-// declared union alias, its flattened member-set emit name; "" for anything else, which keeps its own name.
-export function unionAliasMembers(name: string) {
-  const ix = cUserTypes[name] ?? -1
-  if ix < 0 { return "" }
-  const t = tyAt(ix)
-  match t {
-    TyUnion => {
-      // The declared member spellings first (`declaredStructUnionMembers`). "" from it means
-      // "not a union of declared structs", which keeps every other alias on the structural render.
-      const dsm = declaredStructUnionMembers(name)
-      if dsm != "" { return dsm }
-      // Renders a self-reference as the alias name rather than letting the cycle guard answer
-      // "" — `Json`'s own members mention `Json`, so without this the flatten declined the
-      // alias entirely.
-      return tyToEmitName(ix)
-    }
-    // A nullable alias is a union alias too: `type P = null | f64` is stored as
-    // `TyNullable(f64)`, not `TyUnion`, so without expanding it to `<inner>|null` the outer
-    // union never sees the null it already contains — the emitter meets a return type with
-    // `null` twice. Declines exactly as the `TyUnion` arm when the inner has no emit name.
-    TyNullable => {
-      const inner = tyToEmitName(t.nInner)
-      if inner == "" { return "" }
-      return inner + "|null"
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-  }
-  return ""
-}
-
-// The `|`-joined declared member spellings of union alias `name` (`type Shape = Circle |
-// Rect` → "Circle|Rect"), when every member names a declared struct or is `null`; "" for
-// anything else. Needed since `tyToNameGo`'s `TyObj` arm has no nominal rung — it
-// renders a member as an anonymous shape, unrelated to the real declared structs.
-export function declaredStructUnionMembers(name: string) {
-  const si = rootUnionDeclAt(name)
-  if si < 0 { return "" }
-  const s = nodeAt(gRootStmts[si])
-  if s is UnionDecl {
-    const vs = s.udVariants
-    if vs.length < 2 { return "" }
-    let out = ""
-    let i = 0
-    while i < vs.length {
-      const m = vs[i]
-      if m != "null" {
-        const mi = cUserTypes[m] ?? (-1)
-        if mi < 0 { return "" }
-        const mt = tyAt(mi)
-        if mt is TyObj {} else { return "" }
-      }
-      if i > 0 { out = out + "|" }
-      out = out + m
-      i = i + 1
-    }
-    // The join's own atom width, for the caller that reads `tyNameAtoms` after a
-    // flatten: one atom per member, since each is a bare name.
-    tyNameAtoms = vs.length
-    return out
-  }
-  return ""
-}
-
-// The position in `gRootStmts` of the first `UnionDecl` named `name`, or -1. Indexed once per
-// statement list and arena generation; a stale entry is caught by re-reading its slot, and
-// then the list is scanned as before.
-function rootUnionDeclAt(name: string): i32 {
-  let moved = memoMoved(rudKey, 0, gRootStmtsGen)
-  moved = memoMoved(rudKey, 1, gRootStmts.length) || moved
-  moved = memoMoved(rudKey, 2, arenaEpochNow()) || moved
-  if moved {
-    rudAt = Map()
-    let i = gRootStmts.length - 1
-    while i >= 0 {
-      const s = nodeAt(gRootStmts[i])
-      if s is UnionDecl { rudAt[s.udName] = i }
-      i = i - 1
-    }
-  }
-  const at = rudAt[name] ?? (-1)
-  if at < 0 { return -1 }
-  const s = nodeAt(gRootStmts[at])
-  if s is UnionDecl {
-    if s.udName == name { return at }
-  }
-  let si = 0
-  while si < gRootStmts.length {
-    const t = nodeAt(gRootStmts[si])
-    if t is UnionDecl {
-      if t.udName == name { return si }
-    }
-    si = si + 1
-  }
-  return -1
-}
-
-let rudAt: Map<string, i32> = Map()
-
-const rudKey = memoKeyNew(3)
-
 // The positions in `gRootStmts` of its `TypeDecl` statements, ascending, indexed once per
 // statement list and arena generation as `rootUnionDeclAt` is.
 export function rootTypeDeclAts(): i32[] {
@@ -312,9 +195,3 @@ export function rootTypeDeclAts(): i32[] {
 let rtdAts: i32[] = []
 
 const rtdKey = memoKeyNew(3)
-
-// Every value a function body at `blockIx` hands back: each valued `return`, and its tail.
-export function collectRetValues(blockIx: i32, out: i32[]) {
-  // A block body's tail is no return value.
-  return a20RetWalk(blockIx, !isBlockBody(blockIx), out)
-}
