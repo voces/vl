@@ -200,6 +200,7 @@ import {
   sortOf,
 } from "./table"
 import {
+  allMembers,
   blind,
   hasPart,
   isBox,
@@ -791,7 +792,10 @@ function firstStore(
 // Whether a store of `v` makes `b`, a `let` with neither a type nor a value, one that may be null too, from the
 // next round on.
 function addsNull(w: Walk, b: Binding, v: Value): boolean {
-  if !b.bare || isGone(v.ty) || v.ty == VOID { return false }
+  // One of a record that no value can be yet takes null, and a value says what that record is.
+  if !b.bare || isGone(v.ty) || v.ty == VOID || leftOut(w.ts, b.ty).length > 0 {
+    return false
+  }
   const isNull = shapeOf(w.ts, b.ty) == NULL
   const getsNull = shapeOf(w.ts, v.ty) == NULL
   if isNull && getsNull && !addsLeft(w.ts, b.ty, v.ty)
@@ -805,7 +809,7 @@ function addsNull(w: Walk, b: Binding, v: Value): boolean {
   const now = h.raised[factIn(w, h, b.node)]
   if isNull && now != null && now != NULL { return true }
   const own = if !isNull { now ?? b.ty } else if v.tree == null { takenType(v) } else { aloneType(v.tree) }
-  raise(w, h, b.node, besideNull(w.ts, b.ty, own))
+  raise(w, h, b.node, nullable(w.ts, own))
   return true
 }
 
@@ -964,17 +968,11 @@ function addsLeft(ts: Types, to: i32, from: i32): boolean {
   return leftOut(ts, from).some((m) => !had.some((h) => same(ts, h, m)))
 }
 
-// `own` or null, for a `let` that began as `first`. A result that is null so far may come from a place, as its record will.
-function besideNull(ts: Types, first: i32, own: i32): i32 {
-  const t = nullable(ts, own)
-  return if leftOut(ts, first).length > 0 { heldAt(ts, t) } else { t }
-}
-
 // Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
 // no type written, the `let` is that value's type or null from the next round on. This round still
 // refuses the value, so a round that is not walked again leaves no store out. Gives whether `v` is that first one.
 function fills(w: Walk, b: Binding, v: Value): boolean {
-  if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return false }
+  if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return false }
   if isGone(v.ty)
     || v.ty == VOID
     || shapeOf(w.ts, v.ty) == NULL && !addsLeft(w.ts, b.ty, v.ty) {
@@ -983,7 +981,7 @@ function fills(w: Walk, b: Binding, v: Value): boolean {
   const h = keeperOf(w, b, b.node)
   if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return false }
   const own = if v.tree == null { takenType(v) } else { aloneType(v.tree) }
-  raise(w, h, b.node, besideNull(w.ts, b.ty, own))
+  raise(w, h, b.node, nullable(w.ts, own))
   return true
 }
 
@@ -3355,7 +3353,21 @@ export function armType(w: Walk, a: Value, b: Value, node: i32): i32 {
 // `armType`, where the caller asks `twinsMeet` of what it makes of the type.
 function metType(w: Walk, a: Value, b: Value): i32 {
   const t = metNow(w, a, b)
-  return if isGone(t) || isGone(a.ty) || isGone(b.ty) { t } else { withLeft(w.ts, t, [a.ty, b.ty]) }
+  if isGone(t) || isGone(a.ty) || isGone(b.ty) { return t }
+  return withLeft(w.ts, withoutAlike(w.ts, t, a.ty, b.ty), [a.ty, b.ty])
+}
+
+// `t`, the type of an `a` or a `b`, without each record of `b` that no value can be yet and that is like one of `a`. Two
+// calls leave them open, and what is one place's is said once.
+function withoutAlike(ts: Types, t: i32, a: i32, b: i32): i32 {
+  if leftOut(ts, t).length < 2 { return t }
+  const own = allMembers(ts, a)
+  const twice = leftOut(ts, t).filter(
+    (m) => !own.includes(m)
+      && allMembers(ts, b).includes(m)
+      && own.some((x) => same(ts, x, m)),
+  )
+  return if twice.length == 0 { t } else { unionOf(ts, allMembers(ts, t).filter((m) => !twice.includes(m))) }
 }
 
 // The same but for the records that no value can be yet.

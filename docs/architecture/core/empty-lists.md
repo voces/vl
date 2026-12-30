@@ -95,8 +95,11 @@ others. Where every member is such a record, the shape has them all.
 The one type of two values has the records that each is written with, in its parts too (`joins.vl:withLeft`): two types of
 one shape can differ in what they leave out, so none may simply stand for the other. An `if` with a plain `null` in one
 arm and such a null in the other is still an `Err<E> | null`, and so is the field of two records that meet. Of two types
-that hold themselves one stays as it is. Whether a value may be null is read off the shape: what a map or `.pop()` gives
-may be, and a `!` on a value that is only null so far stops there.
+that hold themselves one stays as it is. Open parts that meet are merged so too (`opens.vl:rise`). Two calls that leave a
+like record open say it once (`exprs.vl:withoutAlike`). A `let` that begins as such a null keeps its type, and each store
+says what `E` is by the table above, where a `let` that begins as a plain `null` takes the type of its first value
+(`exprs.vl:fills`). Whether a value may be null is read off the shape: what a map or `.pop()` gives may be, and a `!` on a
+value that is only null so far stops there.
 
 A test for that member rules its arm out, as one that no value gets to. Past an `if`, a `match` or an `&&`, the arm counts
 all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole type there, so `let all = r.ok` takes a
