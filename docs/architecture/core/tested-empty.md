@@ -83,10 +83,19 @@ in records, are compared with outputs worked out from the rule.
   for a `b` of type `N<T> | { z: string }`, it is an `N<boolean>`, since a value of the other record may have a `v` of its
   own and the read joins the two (`unions.vl:viewed`). The step that removes it: the open one of the two is read as
   another container, as empty (`lookedAt`).
-- A test of a union in a field that takes both a record with an open list and one without shows nothing: past
-  `if r is { w: { v: string[] } }` for `w: { v: T[], n: i32 } | { v: string[], z: string } | null`, `r.w` may be null.
-  Where two paths meet, a test that a member without an open part may pass still says a type, also of the open one
+- For a union in a field, `r.w` of type `{ v: T[], n: i32 } | { v: string[], z: string } | null`, a test that a record
+  with an open list and one without may both pass shows nothing. Past
+  `if r is { w: { v: i32[], n: i32 } } { } else if r is { w: { v: string[], z: string } } { } else { return }`, where
+  each arm names a field of its own record, `r.w` may be null, since an `{ v: T[], n: i32 }` may have a `z` too. Where
+  two paths meet, a test that a member without an open part may pass still says a type, also of the open one
   (`opens.vl:stillOpen`). The step that removes both: a test takes each member of the union by itself.
+- In a type that holds itself, what two different tests showed stays for the outermost record only: past `if r is A` on
+  one path and `if r is B` on the other, for `kids: A[]` and `kids: B[]`, `r.kids[0].n` may be null again. The step that
+  removes it: `opens.vl:stillOpen` gives a type that holds itself.
+- A later test of the list alone forgets what two arms before it both showed of its elements: past
+  `if r is { l: { v: i32[], n: i32 }[] } { } else if r is { l: { n: i32 }[] } { } else { return }` and then
+  `if r is { l: { v: string[] }[] } { }`, `r.l[0].n` may be null again. The step that removes it: `joins.vl:filledAs`
+  goes into the elements of a container.
 - A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
   for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
   step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
