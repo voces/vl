@@ -1444,9 +1444,8 @@ function twice<T>(_x: T): string {
 }
 ```
 
-> Why: `infer` shows which names are new. A name without it means what it means around the `match`. No type
-> in a signature is computed from a type parameter (OPEN-QUESTIONS.md Q25). A type has a limited
-> number of parts, so the number of versions is limited too.
+> Why: `infer` shows which names are new. Any other name means what it means around the `match`. No type
+> in a signature is computed from a type parameter (OPEN-QUESTIONS.md Q25).
 
 ### <a id="t9-11g"></a>**T9.11g** Checking and using shape functions
 
@@ -1502,21 +1501,21 @@ function depth<T>(x: T): i32 {
 print(depth([[1]])) // prints 2
 ```
 
-It can also be a larger type. Below, `size(5)` calls `size([5])`, and a list takes the other branch, so the
+It can also be a larger type. Below, `count(5)` calls `count([5])`, and a list takes the other branch, so the
 calls end there:
 
 ```vl
-function size<T>(x: T): i32 {
+function count<T>(x: T): i32 {
   return match T {
     (infer E)[] => x.length
-    _ => size([x])
+    _ => count([x])
   }
 }
-print(size(5)) // prints 1
+print(count(5)) // prints 1
 ```
 
 If the types would grow without end, the call is refused, as in any generic function ([T9.8](#t9-8)). Only
-the branches that the calls take count:
+the branches that the calls take count, so `grow("a", 2)` would be accepted below:
 
 ```vl
 function grow<T>(x: T, n: i32): i32 {
@@ -1525,7 +1524,6 @@ function grow<T>(x: T, n: i32): i32 {
     _ => if n == 0 { 0 } else { grow([x], n - 1) } // refused: this call to `grow` binds one of its types to a type built from itself
   }
 }
-print(grow("a", 2)) // prints 0
 print(grow(1, 2))
 ```
 
@@ -1552,8 +1550,8 @@ type, because that would take a branch no program asked for.
 > cannot satisfy a method bound, because the function that has the bound was already checked, and a
 > `refuse` would then appear inside it and not at the call that chose the type.
 
-> Status: partial: in rare cases, calls that reach larger and larger types several times are refused although a
-> branch would end them.
+> Status: partial: a call is also refused where the types grow several times before a branch ends them, such as a
+> function that calls itself with `T[]` and ends only at `i32[][][][]`.
 
 ### <a id="t9-12"></a>**T9.12** Walking a record's fields
 
@@ -1950,7 +1948,9 @@ m = inner // refused: cannot assign (_) => void to `m`: it returns nothing
 m(7)
 ```
 
-The assignment is refused only if the program calls the variable, anywhere. Otherwise it is allowed.
+The assignment is refused only if the program calls the variable, anywhere. Otherwise it is allowed. A call
+through another variable, a list or a field that got the function from `m` then gives nothing, so its result
+cannot be read.
 
 Where the variable is used at a written function type, that use is checked instead. A type that gives nothing
 accepts it, and a type that gives a value does not:

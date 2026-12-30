@@ -1022,7 +1022,7 @@ print(ys.length) // prints 3
 ```
 
 **Other unannotated variables, fields and elements can hold the same list.** They all get that type. The use
-can be of any variable that got the list by name, such as `b` below:
+can be of any variable in the same module that got the list by name, such as `b` below:
 
 ```vl
 const a = [1]
@@ -1034,11 +1034,18 @@ print(a[1]) // prints 5000000000
 print(r.list[1]) // prints 5000000000
 ```
 
-A field is not such a variable, so `const d: i64[] = r.list` is refused.
+A field is not such a variable:
 
-- **For a list of numbers, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
-  become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)). A list of records can
-  get wider fields, as a record can ([T4.5](#t4-5)).
+```vl
+const a = [1]
+const r = { list: a }
+const d: i64[] = r.list // refused: `d`: expected i64[], got i32[]
+```
+
+- **From one number type to another, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
+  become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)).
+- **The elements can become a union** that has their type, as in `(i32 | null)[]`.
+- **A list of records** can get wider fields, as a record can ([T4.5](#t4-5)).
 - **Used at two types**, the list takes one of them only if they differ in nothing but wider record
   fields. It is then built with the wider fields. Otherwise, as with `i32[]` and `i64[]`, it keeps the
   type of its elements, and each use that would need a copy is refused:
@@ -1069,7 +1076,7 @@ print(v is readonly i64[]) // prints true
 > that holds the list has one type for it, so nothing can store a value that another reader does not expect. If a
 > list could take another member than its elements, the two would disagree about which member they are.
 
-> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. An `i32[]` literal can become an `f64[]` where a lambda uses the variable.
+> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. An `i32[]` can become an `f64[]` if another function uses the variable. An element that holds the list, such as `m[0]` for `const m = [a]`, can give it the type too.
 
 ### <a id="t6-3"></a>**T6.3** No tuples
 
