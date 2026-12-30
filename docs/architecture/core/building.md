@@ -26,9 +26,11 @@ after an `if` with an arm that made it. There the variable `made` tells while th
 to the field's variable, and to the record too where it is made; a read asks `made`; and the store that
 leaves no field unset makes no second record.
 
-A `readonly` field may be written until the record may be made (`building.vl:putsReadonly`). `Building.full` in `Walk.unset` stands for
-that. Every place where paths meet, a loop's way out included, keeps it if one path that ends there has it
-(`values.vl:meetUnset`), and a write in a loop that goes on with such a record is refused.
+A `readonly` field may be written until the record may be made (`building.vl:putsReadonly`). `Building.full` in
+`Walk.unset` stands for that. Every place where paths meet keeps it if one path that ends there has it
+(`values.vl:meetUnset`). A way out of a loop may follow any number of its turns, so where the walk leaves the
+loop, `stmts.vl:afterLoop` gives what the turns add to each way out, also to those that go to a loop around it.
+Then `turnsDone` refuses a write in the loop that may follow such a turn.
 
 `finish p` gives the record where it is made. Else it makes one where each field's own `has` variable says that
 it got a value, and gives null where one did not. It puts `made` in `Walk.unset`, which stands for "finished"
@@ -40,7 +42,7 @@ field gets its value alone: a `p` that only gets whole records may be captured b
 
 ## Prevents by construction
 
-- A write to a `readonly` field of a record that may be complete, on any path.
+- A write to a `readonly` field of a record that may be made already, on any path.
 - A field read before it has a value, on any path: its variable is in `Walk.unset`.
 - Two records for one `p`: only one place makes it, under `made` wherever a path may have made it.
 

@@ -11,7 +11,7 @@
 import { Ident, Member } from "../ast"
 import { find, includes } from "std:array"
 import { Binding } from "./record"
-import { Walk, bindingOf, fault } from "./values"
+import { Loop, Walk, bindingOf, fault } from "./values"
 import { nodeAt, nodeChildren } from "./tree"
 
 // The variable that `node` names where its record may not be made yet, or null.
@@ -98,21 +98,22 @@ export function halfBuilt(w: Walk, b: Binding, node: i32, captured: boolean) {
   )
 }
 
-// Where the walk goes on to the next turn of the loop at place `k` of `Walk.loops`: a record from outside the
-// loop that `finish` took is used again there, and one with every field gets a `readonly` one again.
-export function turnsAgain(w: Walk, k: i32) {
-  if !w.live { return }
-  w.loops[k].turns.push(w.unset)
+// Refuses what a later turn of loop `l`, which the walk just left, does to a record from outside it: a use where
+// `finish` took it in an earlier one, and a write to a `readonly` field where every field may have a value.
+export function turnsDone(w: Walk, l: Loop) {
+  const among = (slot: i32) => l.turns.some((x) => x.includes(slot))
   for b in w.names {
     const p = b.parts
-    if p == null || p.loops > k { continue }
-    const began = w.loops[k].began
-    const use = if w.unset.includes(p.made) { p.uses.find((u) => u.at >= began) } else { null }
+    if p == null || p.loops > w.loops.length { continue }
+    const use = if among(p.made) { p.uses.find((u) => u.at >= l.began) } else { null }
     if use != null { fault(w, use.node, { q: "finished", name: b.name }) }
-    const put = if w.unset.includes(p.full) { p.puts.find((u) => u.at >= began) } else { null }
+    const put = if among(p.full) { p.puts.find((u) => u.at >= l.began) } else { null }
     if put != null {
-      const name = b.name + "." + put.name
-      fault(w, put.node, { q: "completed", on: b.ty, name })
+      fault(
+        w,
+        put.node,
+        { q: "completed", on: b.ty, name: b.name + "." + put.name },
+      )
     }
   }
 }
