@@ -4,8 +4,8 @@
 
 **Status:** partial. The gaps are below.
 
-**Invariant.** A calculation over written numbers gives the same number however many choices it has, or it is refused.
-A `let` that a number begins has the same width whether it goes to a place itself or as an arm of a choice.
+**Invariant.** A number has the same value and the same type however many choices it goes through, or the program is
+refused.
 
 ## How it works
 
@@ -32,8 +32,9 @@ decimal is no constant: it takes the count modulo the size of its place or cast
 goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it
 for each value that is stored and for an arm of a choice whose place is known. A choice says itself which variables its
 arms read (`Value.reads`, which `namesMeeting` notes), for a place that is known only later, as the element type of a
-generic call is. Any other value that is made from a variable, by a test, a cast or a store, says nothing of it.
-A copy of a value (`lists.vl:named`) still says which variable it was read from.
+generic call is. A value that a test, a cast or a store makes says nothing of it. A copy that the compiler makes of a
+value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
+variable of its own, whose uses say nothing of the first.
 
 ## Prevents by construction
 
@@ -56,9 +57,10 @@ once the call is.
 - A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
   to an `i64` (`const h = (): i64 => x`), and where a test showed which number it is: `if x == 5 { to64(x) }`. Neither
   read says which variable it is of.
-- A `let` that a generic call gives to an `i64[]` and another to an `i32[]` is refused (`l.fill(x)`, then `m.fill(x)`),
-  as is one that goes to an `i64` and, by a choice with a name, to an `i32`: `narrowed` takes an `i64` back to `i32` only
-  where the value itself is refused.
+- A `let` that one use makes an `i64` is refused where another needs an `i32` and `narrowed` can't take it back, which it
+  does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
+  of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
+- A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
