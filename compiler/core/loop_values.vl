@@ -26,13 +26,15 @@ import {
 import { Tree, aloneType, noConstant, pickTree } from "./consts"
 import { repeatable } from "./lists"
 import { isApart } from "./fits"
-import { deliver } from "./deliver"
+import { arrive, deliver } from "./deliver"
+import { split } from "./joins"
+import { shapeOf } from "./shapes"
 import { literalOf } from "./unions"
 import { armAt, nominalFor, notOne } from "./exprs"
-import { slotType } from "./types"
+import { heldAt, slotType } from "./types"
 import { armValue, readsApart, takesNumbers } from "./joints"
 import { nullValue } from "./nulls"
-import { BOOL, I32, NEVER, VOID } from "./table"
+import { BOOL, I32, NEVER, NULL, VOID } from "./table"
 import {
   Leaving,
   Loop,
@@ -44,6 +46,7 @@ import {
   deliverTo,
   fault,
   goneBy,
+  isAt,
   isGone,
   isNum,
   isWritten,
@@ -52,6 +55,7 @@ import {
   namesMeeting,
   noValue,
   plain,
+  remade,
   unbuilt,
 } from "./values"
 import { nodeAt } from "./tree"
@@ -85,8 +89,17 @@ export function loopValue(w: Walk, node: i32, want: i32): Value {
     stmt(w.b, { bkLabel: out, bkBody: body, bkOut: -1 })
     return plain(VOID, ovOf(-1))
   }
-  const none = g.ways.filter((x) => isGone(x.value.ty))
-  if none.length > 0 { return goneBy(none.map((x) => x.value.ty)) }
+  const none = g.ways.filter((x) => x.value.ty == NEVER)
+  g.ways = g.ways.filter((x) => x.value.ty != NEVER)
+  if g.ways.length == 0 || g.ways.some((x) => isGone(x.value.ty)) {
+    return goneBy(g.ways.concat(none).map((x) => x.value.ty))
+  }
+  // A call that gives nothing yet, as one of the function that the loop is in, says nothing of the others (`exprs.vl:chosen`).
+  for x in none {
+    const around = openBody(w.b)
+    stmt(w.b, { tpWhy: UNREACHED })
+    for s in closeBody(w.b, around) { x.body.push(s) }
+  }
   if areConstants(g) { return ofConstants(w, g, body, node) }
   const all = typeOf(w, g)
   const ty = all.ty
@@ -167,7 +180,10 @@ function typeOf(w: Walk, g: Leaving): Value {
     || isWritten(v) && nominalFor(w, v, slotType(w.ts, g.want)) >= 0 } else { deliver(w.ts, armAt(w, v, g.want).ty, g.want, v.made != null).how != "refused"
     || nameFor(w, v, g.want) >= 0 }
   if g.want >= 0 && !isGone(g.want) && g.ways.every((x) => fits(x.value)) {
-    return plain(g.want, ovOf(-1))
+    return plain(
+      if g.ways.some((x) => holdsMore(w, x.value, g.want)) { heldAt(w.ts, g.want) } else { g.want },
+      ovOf(-1),
+    )
   }
   let ty = NEVER
   let last: Value | null = null
@@ -188,6 +204,16 @@ function typeOf(w: Walk, g: Leaving): Value {
     last = now
   }
   return last ?? noValue()
+}
+
+// Whether `v` may have more fields than place `want` says, as what a slot gave may. A variable for it holds whatever a
+// slot of that type does, and one for others only that type: what is written to its fields is asked of no other value.
+function holdsMore(w: Walk, v: Value, want: i32): boolean {
+  if v.tree != null || shapeOf(w.ts, v.ty) == NULL { return false }
+  const own = split(w.ts, v.ty, NULL).no
+  const to = split(w.ts, want, NULL).no
+  const d = arrive(w.ts, own, to)
+  return d.how != "refused" && !isAt(w.ts, d.at, to) && !remade(w, v, want)
 }
 
 // Whether every value of `g` is a constant, or a choice of them, that goes in one tree.
