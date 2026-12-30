@@ -119,7 +119,8 @@ print(get()) // prints 2
 ```
 
 A function `f` fits a function type when all of these hold:
-- `f` takes every parameter the type has, in the same order.
+- `f` takes every parameter the type has, in the same order. A lambda written in place may leave out
+  the last ones it does not use.
 - Each argument the type accepts converts to `f`'s parameter. Above, an `i32` converts to
   `i32 | null`.
 - `f`'s result converts to the type's result.
@@ -131,6 +132,34 @@ A function `f` fits a function type when all of these hold:
 A call then behaves as if a small wrapper converted the arguments and the result, but the value is
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,
 as `get` does above.
+
+**A lambda may leave parameters out.** A lambda written in place may leave out parameters at the end, as
+if they were written `_`. After `??`, the left side gives the function type.
+
+```vl
+print(["a", "b"].map(() => 0).length) // prints 2
+type Done = (name: string, size: i32) => void
+function run(done: Done | null) {
+  const call = done ?? (() => print("no callback"))
+  call("a", 1)
+}
+run(null) // prints no callback
+run((name) => print(name)) // prints a
+```
+
+A named function, or a lambda already in a variable, must take every parameter:
+
+```vl
+function zero(): i32 { return 0 }
+const f: (a: i32) => i32 = zero // refused: `f`: expected (i32) => i32, got () => i32
+```
+
+Write `() => zero()` instead. A lambda passed for a type parameter must take every parameter too:
+
+```vl
+function id<T>(x: T): T { return x }
+const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
+```
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
@@ -188,6 +217,19 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
+A lambda leaves parameters out only if no member takes as many as it has. If the members with more
+don't all have the same number, it is refused:
+
+```vl
+const u: (() => i32) | ((a: i32) => i32) = () => 1
+print(u is () => i32) // prints true
+```
+
+```vl
+type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
+const f: F = () => 1 // refused: this function fits more than one member of the union
+```
+
 **Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
 function's returns, may give different functions where no type is written.
 - If the functions have the same parameter types, the value has one function type, and its result is
@@ -204,11 +246,12 @@ function pick(c: boolean) { return if c { inc } else { name } }
 print(pick(true)(1)) // prints 2
 ```
 
-> Why: The value holds one function, so choosing among several members it fits would be arbitrary.
-> If a lambda's body could choose, the choice would depend on which members the body happens to
-> check at.
+> Why: A lambda written in place shows which parameters it takes, and a name does not. A value in a
+> union holds one function, so choosing among several members it fits would be arbitrary. A lambda's
+> body does not choose, because the choice would then depend on where the body happens to check.
 
 > Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of a value".
+> For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 
@@ -1620,8 +1663,8 @@ If the list holds several functions:
 - If a parameter's type is written in one function and not in another, the written type counts for
   both. A type parameter such as `<T>` counts as not written.
 - If their written parameter types differ, the list holds a union of function types. A new function
-  has to fit one member. If it fits several, [types.md §T3.1a](types.md#t3-1a) picks the one of its
-  own type; a function with a parameter type not written is refused.
+  has to fit one member. If it fits several, [T8.3](#t8-3) picks the one of its own type; a
+  function with a parameter type not written is refused.
 
 An empty list takes its type from the exporting module's own uses ([records.md
 §T6.1a](records.md#t6-1a)). If there are none, nothing can be added from outside until its type is

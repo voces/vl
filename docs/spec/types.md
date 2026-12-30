@@ -687,9 +687,8 @@ const v: i32[] | string[] = [] // refused: `v`: expected i32[] | string[], got a
 
 Another branch can decide the element type, as in `if c { [] } else { [1] }`, which is an `i32[]`.
 
-**A function** follows [T8.3](functions.md#t8-3). If it fits several members only because its last
-parameters are optional, it takes the member that has all of its parameters. Otherwise, if it has an
-unannotated parameter and fits several members, it is refused.
+**A function** follows [T8.3](functions.md#t8-3), which says which member it takes and when it is
+refused.
 
 **An existing record** that fits several record members is all of them, and `is` is true for each. Below,
 `v is B` is true as well:
