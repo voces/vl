@@ -3,7 +3,6 @@
 // use. It reads/writes the shared `emit_state` and calls the pure lower modules, but
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
-import { emitErr, emitErrAt } from "./gen_refusal"
 import { repMapAt, repStoreBackOf } from "./ir_rep_store"
 import { f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ToStr } from "./ast"
@@ -15,28 +14,18 @@ import {
   flatRowNamed,
 } from "./ir_flat_rows"
 import { mapShapeRow } from "./map_shapes"
-import { W } from "./gen_state"
 import {
   ByteRope,
   MAP_OP_ROWS,
+  Module,
   PK_I16,
   PK_I8,
   STR_FRAME,
   SYNTH_EMPTY_BACKING,
+  Writer,
   aTy,
-  curBuf,
-  curBufGen,
-  emitFailed,
-  fbLastArg,
-  fbLastEnd,
-  fbLastGen,
-  fbLastOp,
-  fbPosEnd,
-  fbPosGen,
-  fc,
   gMapSetFn,
   gMapSetFnBase,
-  gOptimized,
   gTailFnRows,
   helpF64RemFn,
   helpMapOpFn,
@@ -146,84 +135,73 @@ export const RT_REF = 0x64 // (ref ht) — non-null ref
 export const GLOBAL_CONST = 0x00 // a global type's mutability: immutable
 export const GLOBAL_MUT = 0x01 // a global type's mutability: mutable
 // A functype's leading byte, for a type-section entry written by hand.
-export function wFuncTypeTag() { wU8(0x60) }
+export function wFuncTypeTag(wr: Writer) { wU8(wr, 0x60) }
 // The `i32` valtype, in a functype or a locals run.
-export function wValI32() { wU8(VT_I32) }
+export function wValI32(wr: Writer) { wU8(wr, VT_I32) }
 // Redirect the writer at `buf`; return the PREVIOUS current buffer so the caller
 // can restore it (closure-free save/restore — replaces threading `body`/`payload`
 // through every helper).
-export function wTarget(buf: u8[]) {
-  const prev = curBuf
-  curBuf = buf
-  curBufGen = curBufGen + 1
+export function wTarget(wr: Writer, buf: u8[]) {
+  const prev = wr.buf
+  wr.buf = buf
+  wr.turn = wr.turn + 1
   return prev
 }
 // Append one byte (low 8 bits) to the current buffer.
-export function wU8(b: i32) { curBuf.push(b & 0xff) }
+export function wU8(wr: Writer, b: i32) { wr.buf.push(b & 0xff) }
 // The current buffer's length as an offset the caller keeps, noted so that `fbTakeLocalGet`
 // never unwrites a byte a kept offset points past.
-export function wPos(): i32 {
-  const n = curBuf.length
-  if fbPosGen != curBufGen || fbPosEnd < n {
-    fbPosGen = curBufGen
-    fbPosEnd = n
+export function wPos(wr: Writer): i32 {
+  const n = wr.buf.length
+  if wr.posTurn != wr.turn || wr.posEnd < n {
+    wr.posTurn = wr.turn
+    wr.posEnd = n
   }
   return n
 }
 // Forgets the instruction just written, for a caller that keeps an offset over its bytes.
-export function fbLastForget() { fbLastEnd = -1 }
+export function fbLastForget(wr: Writer) { wr.lastEnd = -1 }
 // Drop the last `n` bytes of the current buffer. The ONLY unwriting primitive; a
 // peephole uses it to remove an instruction it has just matched, and must re-emit a
 // replacement leaving the wasm operand stack in the same state.
-export function wDropBack(n: i32) {
+export function wDropBack(wr: Writer, n: i32) {
   let k = n
-  while k > 0 && curBuf.length > 0 {
-    curBuf.pop()
+  while k > 0 && wr.buf.length > 0 {
+    wr.buf.pop()
     k = k - 1
   }
-  if curBuf.length < fbLastEnd { fbLastEnd = -1 }
+  if wr.buf.length < wr.lastEnd { wr.lastEnd = -1 }
 }
 // Append every byte of `bs` in order to the current buffer.
-export function wBytes(bs: u8[]) {
-  for x in bs { wU8(x) }
+export function wBytes(wr: Writer, bs: u8[]) {
+  for x in bs { wU8(wr, x) }
 }
 // Append the low 8 bits of each value of `vs`, for the encoders that return their bytes as
 // an `i32[]` (`f64Bytes`/`f32Bytes`, which the checker shares).
-function wI32Bytes(vs: i32[]) {
-  for x in vs { wU8(x) }
+function wI32Bytes(wr: Writer, vs: i32[]) {
+  for x in vs { wU8(wr, x) }
 }
 // `v` as an unsigned LEB128 (read as a u32) on the current buffer.
-export function wULEB(v: i32) { putUleb(curBuf, v) }
+export function wULEB(wr: Writer, v: i32) { putUleb(wr.buf, v) }
 // `v` as a signed LEB128 on the current buffer.
-export function wSLEB(v: i32) { putSleb(curBuf, v) }
+export function wSLEB(wr: Writer, v: i32) { putSleb(wr.buf, v) }
 // Writes a name: its byte length, then its bytes.
-export function wName(s: string) {
-  wULEB(s.length)
-  for i in 0 until s.length { wU8(s[i]) }
+export function wName(wr: Writer, s: string) {
+  wULEB(wr, s.length)
+  for i in 0 until s.length { wU8(wr, s[i]) }
 }
 // ── section framing ─────────────────────────────────────────────────────────
-// A section is: id byte, then ULEB(byte-length of payload), then payload. The payload
-// is built eagerly into a buffer of its own; framing appends the header and the payload
-// to the module rope `W` as two chunks, without copying the payload.
-export function wSection(id: i32, payload: u8[]) {
-  ropePush(W, sectionHead(id, payload.length))
-  ropePush(W, payload)
-}
-// A section's id byte and ULEB payload length, as a buffer of their own.
-function sectionHead(id: i32, n: i32): u8[] {
-  const head: u8[] = []
-  const prev = wTarget(head)
-  wU8(id)
-  wULEB(n)
-  wTarget(prev)
-  return head
+// Appends section `id` to `r`: its id byte, the ULEB length of its payload, then `payload`, uncopied.
+export function wSection(r: ByteRope, id: i32, payload: u8[]) {
+  const head: u8[] = [id as% u8]
+  putUleb(head, payload.length)
+  ropePush(r, head)
+  ropePush(r, payload)
 }
 // ── byte ropes ──────────────────────────────────────────────────────────────
 // Append `bs` to `r` as a chunk of its own, uncopied; the caller must not write to `bs`
-// afterwards. An empty buffer adds nothing, and nothing is added once the emit has failed,
-// so a partial module never reaches the host.
+// afterwards. An empty buffer adds nothing.
 export function ropePush(r: ByteRope, bs: u8[]) {
-  if emitFailed { return }
   if bs.length == 0 { return }
   r.chunks.push({ b: bs })
   r.len = r.len + bs.length
@@ -258,88 +236,86 @@ export function ropeAt(r: ByteRope, i: i32): i32 {
 }
 // ── control flow / locals / consts (the universal base — Phase B) ─────────────
 // local.get / local.set / local.tee: 0x20/0x21/0x22 <localidx-uleb>.
-export function fbLocalGet(i: i32) {
+export function fbLocalGet(wr: Writer, i: i32) {
   // A read of the local the last instruction set is that set's `local.tee`, rewritten in place:
   // the two encodings are the same length, so no recorded position moves.
   if (
-    fbLastIs(OP_LOCAL_SET, i)
-    && curBuf[fbLastEnd - ulebWidth(i) - 1] == OP_LOCAL_SET
+    fbLastIs(wr, OP_LOCAL_SET, i)
+    && wr.buf[wr.lastEnd - ulebWidth(i) - 1] == OP_LOCAL_SET
   ) {
-    curBuf[fbLastEnd - ulebWidth(i) - 1] = OP_LOCAL_TEE
-    fbLastEnd = -1
+    wr.buf[wr.lastEnd - ulebWidth(i) - 1] = OP_LOCAL_TEE
+    wr.lastEnd = -1
     return
   }
-  wU8(OP_LOCAL_GET) // 0x20 local.get
-  wULEB(i)
-  return fbLastNote(OP_LOCAL_GET, i)
+  wU8(wr, OP_LOCAL_GET) // 0x20 local.get
+  wULEB(wr, i)
+  return fbLastNote(wr, OP_LOCAL_GET, i)
 }
 // Unwrites the instruction just written when it is a plain `local.get`, returning its local, for
 // a stash that reads that local in place of a copy it would make; -1, unwriting nothing, else.
-export function fbTakeLocalGet(): i32 {
-  const i = fbLastArg
-  if !fbLastIs(OP_LOCAL_GET, i) { return -1 }
-  const at = fbLastEnd - ulebWidth(i) - 1
-  if curBuf[at] != OP_LOCAL_GET || fbPosGen == curBufGen && fbPosEnd > at {
+export function fbTakeLocalGet(wr: Writer): i32 {
+  const i = wr.lastArg
+  if !fbLastIs(wr, OP_LOCAL_GET, i) { return -1 }
+  const at = wr.lastEnd - ulebWidth(i) - 1
+  if wr.buf[at] != OP_LOCAL_GET || wr.posTurn == wr.turn && wr.posEnd > at {
     emitFail(
+      wr,
       "emitProgram: internal: a kept offset points into a `local.get` an index stash unwrites",
     )
     return -1
   }
-  wDropBack(ulebWidth(i) + 1)
+  wDropBack(wr, ulebWidth(i) + 1)
   return i
 }
-export function fbLocalSet(i: i32) {
-  wU8(OP_LOCAL_SET) // 0x21 local.set
-  wULEB(i)
-  return fbLastNote(OP_LOCAL_SET, i)
+export function fbLocalSet(wr: Writer, i: i32) {
+  wU8(wr, OP_LOCAL_SET) // 0x21 local.set
+  wULEB(wr, i)
+  return fbLastNote(wr, OP_LOCAL_SET, i)
 }
-// Whether the writer's peepholes run: not in a build `-O` optimises next, whose passes match the
-// shape they would rewrite (binaryen's loop hoisting) and do the rewrite too.
-function fbPeepholes(): boolean { return gOptimized == 0 }
 
 // Records the instruction just written, opcode `op` with argument `arg`, as the buffer's last.
-function fbLastNote(op: i32, arg: i32) {
-  fbLastGen = curBufGen
-  fbLastEnd = curBuf.length
-  fbLastOp = op
-  fbLastArg = arg
+function fbLastNote(wr: Writer, op: i32, arg: i32) {
+  wr.lastTurn = wr.turn
+  wr.lastEnd = wr.buf.length
+  wr.lastOp = op
+  wr.lastArg = arg
 }
 
 // Whether the current buffer still ends with the instruction `fbLastNote` recorded as `op` `arg`.
-function fbLastIs(op: i32, arg: i32): boolean {
-  return fbPeepholes()
-    && fbLastOp == op
-    && fbLastArg == arg
-    && fbLastEnd == curBuf.length
-    && fbLastGen == curBufGen
-    && fbLastEnd > 0
+function fbLastIs(wr: Writer, op: i32, arg: i32): boolean {
+  return wr.peepholes
+    && wr.lastOp == op
+    && wr.lastArg == arg
+    && wr.lastEnd == wr.buf.length
+    && wr.lastTurn == wr.turn
+    && wr.lastEnd > 0
 }
 // `local.tee i` — store the stack top into local `i` and LEAVE it on the stack, i.e.
 // `local.set` + `local.get` in one opcode. For a value that is both consumed here and
 // needed again later, this is the one-instruction spelling of the pair.
-export function fbLocalTee(i: i32) {
-  wU8(OP_LOCAL_TEE) // 0x22 local.tee
-  wULEB(i)
+export function fbLocalTee(wr: Writer, i: i32) {
+  wU8(wr, OP_LOCAL_TEE) // 0x22 local.tee
+  wULEB(wr, i)
 }
 // global.get / global.set: 0x23/0x24 <globalidx-uleb>.
-export function fbGlobalGet(i: i32) {
-  wU8(OP_GLOBAL_GET) // 0x23 global.get
-  wULEB(i)
+export function fbGlobalGet(wr: Writer, i: i32) {
+  wU8(wr, OP_GLOBAL_GET) // 0x23 global.get
+  wULEB(wr, i)
 }
-export function fbGlobalSet(i: i32) {
-  wU8(OP_GLOBAL_SET) // 0x24 global.set
-  wULEB(i)
+export function fbGlobalSet(wr: Writer, i: i32) {
+  wU8(wr, OP_GLOBAL_SET) // 0x24 global.set
+  wULEB(wr, i)
 }
 // i32.const: 0x41 <value-sleb>.
-export function fbI32Const(v: i32) {
-  wU8(OP_I32_CONST) // 0x41 i32.const
-  wSLEB(v)
+export function fbI32Const(wr: Writer, v: i32) {
+  wU8(wr, OP_I32_CONST) // 0x41 i32.const
+  wSLEB(wr, v)
 }
 // Signed-LEB128 over a 64-bit value carried as a `(hi, lo)` i32 pair, both read as
 // unsigned 32-bit lanes, shifted right 7 bits at a time across the lane boundary by
 // hand — `wSLEB`'s i32 form cannot be reused, since its `v >> 7` is a 32-bit arithmetic
 // shift. Stops once the remaining value is all-0 (sign bit clear) or all-1 (sign bit set).
-function wSLEB64(hi: i32, lo: i32) {
+function wSLEB64(wr: Writer, hi: i32, lo: i32) {
   let h = hi
   let l = lo
   let more = true
@@ -359,66 +335,66 @@ function wSLEB64(hi: i32, lo: i32) {
     // lanes are all-ones, i.e. -1 (negative tail) — matching SLEB's sign rule.
     if l == 0 && h == 0 {
       if signBit == 0 {
-        wU8(byte)
+        wU8(wr, byte)
         more = false
       } else {
-        wU8(byte | 0x80)
+        wU8(wr, byte | 0x80)
       }
     } else if l == -1 && h == -1 {
       if signBit == 1 {
-        wU8(byte)
+        wU8(wr, byte)
         more = false
       } else {
-        wU8(byte | 0x80)
+        wU8(wr, byte | 0x80)
       }
     } else {
-      wU8(byte | 0x80)
+      wU8(wr, byte | 0x80)
     }
   }
 }
 // i64.const: 0x42 <value-sleb64>. The 64-bit literal value is carried as a (hi,
 // lo) i32 pair (`parseI64Pair`) and signed-LEB-encoded over 64 bits (`wSLEB64`).
-export function fbI64Const(hi: i32, lo: i32) {
-  wU8(OP_I64_CONST) // 0x42 i64.const
-  wSLEB64(hi, lo)
+export function fbI64Const(wr: Writer, hi: i32, lo: i32) {
+  wU8(wr, OP_I64_CONST) // 0x42 i64.const
+  wSLEB64(wr, hi, lo)
 }
 // i64.extend_i32_s: 0xac. Sign-extends an i32 on the stack to i64 — the bridge
 // inserted when an i32-typed value (e.g. a bare integer literal) is used where i64
 // is expected. (Slice 1 prefers typing the literal directly as i64; this is the
 // fallback for a non-literal i32 source.)
-export function fbI64ExtendI32S() {
-  wU8(OP_I64_EXTEND_I32_S) // 0xac i64.extend_i32_s
+export function fbI64ExtendI32S(wr: Writer) {
+  wU8(wr, OP_I64_EXTEND_I32_S) // 0xac i64.extend_i32_s
 }
 // f64.const: 0x44 followed by the raw little-endian IEEE-754 double (`f64Bytes`). A
 // literal whose magnitude overflows f64 is a compile error — the checker rejects it
 // first (`f64LitOverflows`); this `gIeeeOverflow` read is the emitter's defensive
 // backstop on any unchecked path, using the same flag and encoder so the two agree.
-export function fbF64Const(text: string) {
-  wU8(OP_F64_CONST) // 0x44 f64.const
-  wI32Bytes(f64Bytes(text))
+export function fbF64Const(wr: Writer, text: string) {
+  wU8(wr, OP_F64_CONST) // 0x44 f64.const
+  wI32Bytes(wr, f64Bytes(text))
   if gIeeeOverflow {
-    return emitFail("emitProgram: float literal overflows f64: " + text)
+    return emitFail(wr, "emitProgram: float literal overflows f64: " + text)
   }
 }
 // f64.convert_i32_s: 0xb7 — widen a signed i32 on the stack to f64 (the bridge for a
 // mixed i32/f64 operand, mirroring i64.extend_i32_s). (Slice 3.)
-export function fbF64ConvertI32S() {
-  wU8(OP_F64_CONVERT_I32_S) // 0xb7 f64.convert_i32_s
+export function fbF64ConvertI32S(wr: Writer) {
+  wU8(wr, OP_F64_CONVERT_I32_S) // 0xb7 f64.convert_i32_s
 }
 // f64.const / f32.const of an IEEE image already computed, least significant byte first: the
 // IR's immediates hold bits, not lexemes.
-export function fbF64ConstBits(bits: i64) {
-  wU8(OP_F64_CONST) // 0x44 f64.const
-  wBitsLE(bits, 8)
+export function fbF64ConstBits(wr: Writer, bits: i64) {
+  wU8(wr, OP_F64_CONST) // 0x44 f64.const
+  wBitsLE(wr, bits, 8)
 }
-export function fbF32ConstBits(bits: i64) {
-  wU8(OP_F32_CONST) // 0x43 f32.const
-  wBitsLE(bits, 4)
+export function fbF32ConstBits(wr: Writer, bits: i64) {
+  wU8(wr, OP_F32_CONST) // 0x43 f32.const
+  wBitsLE(wr, bits, 4)
 }
-function wBitsLE(v0: i64, n: i32) {
+function wBitsLE(wr: Writer, v0: i64, n: i32) {
   let v = v0
   for i in 0 until n {
-    wU8((v & 255) as% i32)
+    wU8(wr, (v & 255) as% i32)
     v = v >>> 8
   }
 }
@@ -438,148 +414,150 @@ export function wIsOneScalarConst(b: u8[]): boolean {
   return (b[b.length - 1] & 0x80) == 0
 }
 // The vector instruction `0xFD <sub>`, before its immediates.
-export function fbVecOp(sub: i32) {
-  wU8(0xfd)
-  return wULEB(sub)
+export function fbVecOp(wr: Writer, sub: i32) {
+  wU8(wr, 0xfd)
+  return wULEB(wr, sub)
 }
 
 // The atomic instruction `0xFE <sub>`, before its immediates.
-export function fbAtomicOp(sub: i32) {
-  wU8(0xfe)
-  return wULEB(sub)
+export function fbAtomicOp(wr: Writer, sub: i32) {
+  wU8(wr, 0xfe)
+  return wULEB(wr, sub)
 }
 
 // f32.convert_i32_s: 0xb2 — widen a signed i32 on the stack to f32. (Slice 5.)
-export function fbF32ConvertI32S() {
-  wU8(OP_F32_CONVERT_I32_S) // 0xb2 f32.convert_i32_s
+export function fbF32ConvertI32S(wr: Writer) {
+  wU8(wr, OP_F32_CONVERT_I32_S) // 0xb2 f32.convert_i32_s
 }
 // f64.convert_i64_s: 0xb9 — convert a signed i64 to f64. (Slice 5.)
-export function fbF64ConvertI64S() {
-  wU8(OP_F64_CONVERT_I64_S) // 0xb9 f64.convert_i64_s
+export function fbF64ConvertI64S(wr: Writer) {
+  wU8(wr, OP_F64_CONVERT_I64_S) // 0xb9 f64.convert_i64_s
 }
 // f64.promote_f32: 0xbb — promote an f32 on the stack to f64 (lossless). (Slice 5.)
-export function fbF64PromoteF32() {
-  wU8(OP_F64_PROMOTE_F32) // 0xbb f64.promote_f32
+export function fbF64PromoteF32(wr: Writer) {
+  wU8(wr, OP_F64_PROMOTE_F32) // 0xbb f64.promote_f32
 }
 // ── explicit `x as T` cast conversions (B2) — the narrowing / reinterpreting
 // half of the numeric-conversion block the implicit-widening helpers never emit.
 // i32.wrap_i64: 0xa7 — drop the high 32 bits of an i64 (`i64 as i32`), wrapping.
-export function fbI32WrapI64() {
-  wU8(OP_I32_WRAP_I64) // 0xa7 i32.wrap_i64
+export function fbI32WrapI64(wr: Writer) {
+  wU8(wr, OP_I32_WRAP_I64) // 0xa7 i32.wrap_i64
 }
 // i64.reinterpret_f64: 0xbd — an f64's bits as an i64.
-export function fbI64ReinterpretF64() {
-  wU8(0xbd) // 0xbd i64.reinterpret_f64
+export function fbI64ReinterpretF64(wr: Writer) {
+  wU8(wr, 0xbd) // 0xbd i64.reinterpret_f64
 }
 // f32.demote_f64: 0xb6 — round an f64 to f32 (`f64 as f32`), nearest-even.
-export function fbF32DemoteF64() {
-  wU8(OP_F32_DEMOTE_F64) // 0xb6 f32.demote_f64
+export function fbF32DemoteF64(wr: Writer) {
+  wU8(wr, OP_F32_DEMOTE_F64) // 0xb6 f32.demote_f64
 }
 // f32.convert_i64_s: 0xb4 — convert a signed i64 to f32 (`i64 as f32`, may lose
 // precision — the point of an explicit cast).
-export function fbF32ConvertI64S() {
-  wU8(OP_F32_CONVERT_I64_S) // 0xb4 f32.convert_i64_s
+export function fbF32ConvertI64S(wr: Writer) {
+  wU8(wr, OP_F32_CONVERT_I64_S) // 0xb4 f32.convert_i64_s
 }
 // if: 0x04 <blocktype>. `blockType` is a single byte (0x40 void, or a valtype byte).
-export function fbIf(blockType: i32) {
-  fbOpenIf()
-  wU8(blockType)
+export function fbIf(wr: Writer, blockType: i32) {
+  fbOpenIf(wr)
+  wU8(wr, blockType)
 }
-// The frame openers and `fbEnd` keep `fc.ctrlDepth` equal to the open frames at the cursor, so a
+// The frame openers and `fbEnd` keep `Writer.fc.ctrlDepth` equal to the open frames at the cursor, so a
 // `br` computed from it is right inside any frame, value-typed or not. A caller that
 // writes its own blocktype opens with `fbOpenIf`/`fbOpenBlock` and follows with the type bytes.
-export function fbOpenIf() {
-  wU8(OP_IF) // 0x04 if
-  fc.ctrlDepth = fc.ctrlDepth + 1
+export function fbOpenIf(wr: Writer) {
+  wU8(wr, OP_IF) // 0x04 if
+  wr.fc.ctrlDepth = wr.fc.ctrlDepth + 1
 }
-export function fbOpenBlock() {
-  wU8(OP_BLOCK) // 0x02 block
-  fc.ctrlDepth = fc.ctrlDepth + 1
+export function fbOpenBlock(wr: Writer) {
+  wU8(wr, OP_BLOCK) // 0x02 block
+  wr.fc.ctrlDepth = wr.fc.ctrlDepth + 1
 }
-export function fbElse() {
-  wU8(OP_ELSE) // 0x05 else
+export function fbElse(wr: Writer) {
+  wU8(wr, OP_ELSE) // 0x05 else
 }
 // block: 0x02 <blocktype> with a non-null ref result.
-export function fbBlockRefNul(heapIdx: i32) {
-  fbOpenBlock()
-  wU8(RT_REF)
-  wSLEB(heapIdx)
+export function fbBlockRefNul(wr: Writer, heapIdx: i32) {
+  fbOpenBlock(wr)
+  wU8(wr, RT_REF)
+  wSLEB(wr, heapIdx)
 }
 // block / loop: 0x02/0x03 <blocktype> (single byte, as `fbIf`).
-export function fbBlock(blockType: i32) {
-  fbOpenBlock()
-  wU8(blockType)
+export function fbBlock(wr: Writer, blockType: i32) {
+  fbOpenBlock(wr)
+  wU8(wr, blockType)
 }
-export function fbLoop() {
-  wU8(OP_LOOP) // 0x03 loop
-  fc.ctrlDepth = fc.ctrlDepth + 1
-  wU8(64)
+export function fbLoop(wr: Writer) {
+  wU8(wr, OP_LOOP) // 0x03 loop
+  wr.fc.ctrlDepth = wr.fc.ctrlDepth + 1
+  wU8(wr, 64)
 }
 // br / br_if: 0x0c/0x0d <depth-uleb>.
-export function fbBr(depth: i32) {
-  wU8(OP_BR) // 0x0c br
-  wULEB(depth)
+export function fbBr(wr: Writer, depth: i32) {
+  wU8(wr, OP_BR) // 0x0c br
+  wULEB(wr, depth)
 }
-export function fbBrIf(depth: i32) {
-  wU8(OP_BR_IF) // 0x0d br_if
-  wULEB(depth)
+export function fbBrIf(wr: Writer, depth: i32) {
+  wU8(wr, OP_BR_IF) // 0x0d br_if
+  wULEB(wr, depth)
 }
 // A `br_table` over the depths `table`, taking `dflt` for an index past its end.
-export function fbBrTable(table: i32[], dflt: i32) {
-  wU8(OP_BR_TABLE) // 0x0e br_table
-  wULEB(table.length)
-  for t in table { wULEB(t) }
-  wULEB(dflt)
+export function fbBrTable(wr: Writer, table: i32[], dflt: i32) {
+  wU8(wr, OP_BR_TABLE) // 0x0e br_table
+  wULEB(wr, table.length)
+  for t in table { wULEB(wr, t) }
+  wULEB(wr, dflt)
 }
-export function fbBrOnNonNull() {
-  wU8(OP_BR_ON_NON_NULL)
-  wULEB(0)
+export function fbBrOnNonNull(wr: Writer) {
+  wU8(wr, OP_BR_ON_NON_NULL)
+  wULEB(wr, 0)
 }
 // end: 0x0b, closing the innermost frame (or a function body, whose depth resets per function).
-export function fbEnd() {
-  wU8(OP_END) // 0x0b end
-  fc.ctrlDepth = fc.ctrlDepth - 1
+export function fbEnd(wr: Writer) {
+  wU8(wr, OP_END) // 0x0b end
+  wr.fc.ctrlDepth = wr.fc.ctrlDepth - 1
 }
-export function fbDrop() {
-  wU8(OP_DROP) // 0x1a drop
+export function fbDrop(wr: Writer) {
+  wU8(wr, OP_DROP) // 0x1a drop
 }
 // The UNTYPED `select` — the operand type is inferred, so it is valid only where both
 // values have the same NUMERIC valtype (a ref-typed pick needs `select_t`, 0x1c, which
 // carries the valtype explicitly and is hand-written at its two sites).
-export function fbSelect() {
-  wU8(OP_SELECT) // 0x1b select
+export function fbSelect(wr: Writer) {
+  wU8(wr, OP_SELECT) // 0x1b select
 }
-export function fbUnreachable() {
-  wU8(OP_UNREACHABLE) // 0x00 unreachable
+export function fbUnreachable(wr: Writer) {
+  wU8(wr, OP_UNREACHABLE) // 0x00 unreachable
 }
 // The `return` opcode alone, after whatever results the exit hands back.
-export function fbReturnOp() {
-  wU8(OP_RETURN) // 0x0f return
+export function fbReturnOp(wr: Writer) {
+  wU8(wr, OP_RETURN) // 0x0f return
 }
 // call: 0x10 <funcidx-uleb>.
-export function fbCall(fnIdx: i32) {
-  wU8(OP_CALL) // 0x10 call
-  wULEB(fnIdx)
+export function fbCall(wr: Writer, fnIdx: i32) {
+  wU8(wr, OP_CALL) // 0x10 call
+  wULEB(wr, fnIdx)
 }
 // return_call: 0x12 <funcidx-uleb> — the tail form of `fbCall`, returning the callee's
 // result as the caller's own after discarding the caller's frame. Validates under the
 // same subtyping rule `return` already imposes, so `emitUnionRetSink`'s `call f;
 // return` → this rewrite needs no result-type comparison of its own.
-export function fbReturnCall(fnIdx: i32) {
-  wU8(OP_RETURN_CALL) // 0x12 return_call
-  wULEB(fnIdx)
+export function fbReturnCall(wr: Writer, fnIdx: i32) {
+  wU8(wr, OP_RETURN_CALL) // 0x12 return_call
+  wULEB(wr, fnIdx)
 }
 // i32.eqz: 0x45 (used for `!a` and the while-condition inversion).
-export function fbI32Eqz() {
+export function fbI32Eqz(wr: Writer) {
   // The test of an integer comparison the last instruction made is the inverse comparison,
   // rewritten in place. A float comparison keeps its `eqz`: NaN fails both it and its inverse.
-  const inv = intCmpInverse(fbLastOp)
-  if inv >= 0 && fbLastIs(fbLastOp, -1) && curBuf[fbLastEnd - 1] == fbLastOp {
-    curBuf[fbLastEnd - 1] = inv
-    fbLastEnd = -1
+  const inv = intCmpInverse(wr.lastOp)
+  if inv >= 0
+    && fbLastIs(wr, wr.lastOp, -1)
+    && wr.buf[wr.lastEnd - 1] == wr.lastOp {
+    wr.buf[wr.lastEnd - 1] = inv
+    wr.lastEnd = -1
     return
   }
-  wU8(OP_I32_EQZ) // 0x45 i32.eqz
+  wU8(wr, OP_I32_EQZ) // 0x45 i32.eqz
 }
 
 // The opcode of the integer comparison that is false exactly where `op` is true (`eq` and `ne`,
@@ -604,378 +582,359 @@ function cmpInverseFrom(op: i32, base: i32): i32 {
 }
 // One single-byte arithmetic or comparison opcode, at any scalar width. The byte is resolved
 // by `primOpcode` (`ir.vl`); this just writes it.
-export function fbI32Bin(op: i32) {
-  if op == OP_I32_EQZ { return fbI32Eqz() }
-  wU8(op)
-  return fbLastNote(op, -1)
+export function fbI32Bin(wr: Writer, op: i32) {
+  if op == OP_I32_EQZ { return fbI32Eqz(wr) }
+  wU8(wr, op)
+  return fbLastNote(wr, op, -1)
 }
 // An i64 key's pair tag: the top 32 bits of `key * 2^64/phi`. Two keys that differ only in their
 // high 32 bits always get different tags (the constant's low half is odd), and the tag is then
 // placed like an i32 key (`ir_helper.slotOf`). The probe, the append and the compaction all tag here.
-export function fbMapTagOfI64(keyLocal: i32) {
-  fbLocalGet(keyLocal)
-  fbI64Const(0x9e3779b9, 0x7f4a7c15)
-  fbI32Bin(126) // 0x7e i64.mul
-  fbI64Const(0, 32)
-  fbI32Bin(136) // 0x88 i64.shr_u
-  fbI32WrapI64()
+export function fbMapTagOfI64(wr: Writer, keyLocal: i32) {
+  fbLocalGet(wr, keyLocal)
+  fbI64Const(wr, 0x9e3779b9, 0x7f4a7c15)
+  fbI32Bin(wr, 126) // 0x7e i64.mul
+  fbI64Const(wr, 0, 32)
+  fbI32Bin(wr, 136) // 0x88 i64.shr_u
+  fbI32WrapI64(wr)
 }
 // ── opcode-method stubs for later families ────────────────────────────────────
 // Names declared now so the method set is coherent and self-documenting; their call
 // sites are not converted yet — they still push raw bytes. Each stub already emits
 // the exact bytes its family's sites emit, so converting a site later is a pure swap.
 
-export function fbStructNew(heapIdx: i32) {
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_STRUCT_NEW) // struct.new
-  wULEB(heapIdx)
+export function fbStructNew(wr: Writer, heapIdx: i32) {
+  wU8(wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(wr, GC_STRUCT_NEW) // struct.new
+  wULEB(wr, heapIdx)
 }
 // ── string header accessors ───────────────────────────────────────────────────
 // A `string` value is `(ref $sTypeIdx)`, the 4-field view header `{ backing, start,
 // len, hash }`. These accessors are the only place the field numbers live — a direct
 // `fbStructGet` elsewhere would be a second writing of the field order.
-export function fbStrBack() { fbStructGet(sTy(), 0) }
-export function fbStrStart() { fbStructGet(sTy(), 1) }
-export function fbStrLen() { fbStructGet(sTy(), 2) }
+export function fbStrBack(gen: Module) { fbStructGet(gen.wr, sTy(), 0) }
+export function fbStrStart(gen: Module) { fbStructGet(gen.wr, sTy(), 1) }
+export function fbStrLen(gen: Module) { fbStructGet(gen.wr, sTy(), 2) }
 // `[backing, start, len] -> [string]`. The hash sentinel is pushed here, not at the
 // call sites: every string in the program is born through this one function, so a `0`
 // written here is a `0` written by all of them — a fresh backing has no hash yet, and
 // a slice cannot inherit its parent's (different bytes → different hash).
-export function fbStrNew() {
-  fbI32Const(0) // field 3 hash: the "not computed yet" sentinel
-  fbStructNew(sTy())
+export function fbStrNew(gen: Module) {
+  fbI32Const(gen.wr, 0) // field 3 hash: the "not computed yet" sentinel
+  fbStructNew(gen.wr, sTy())
 }
 
-export function fbStructGet(heapIdx: i32, field: i32) {
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_STRUCT_GET) // struct.get
-  wULEB(heapIdx)
-  wULEB(field)
+export function fbStructGet(wr: Writer, heapIdx: i32, field: i32) {
+  wU8(wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(wr, GC_STRUCT_GET) // struct.get
+  wULEB(wr, heapIdx)
+  wULEB(wr, field)
 }
-export function fbStructSet(heapIdx: i32, field: i32) {
-  if flatIsRec(heapIdx) { return flatRefused("a field write") }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_STRUCT_SET) // struct.set
-  wULEB(heapIdx)
-  wULEB(field)
+export function fbStructSet(gen: Module, heapIdx: i32, field: i32) {
+  if flatIsRec(heapIdx) { return flatRefused(gen.wr, "a field write") }
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, GC_STRUCT_SET) // struct.set
+  wULEB(gen.wr, heapIdx)
+  wULEB(gen.wr, field)
 }
 // A list the decision (`ir_flat.vl`) stored flat, though the module does `what` to its records.
-export function flatRefused(what: string) {
+export function flatRefused(wr: Writer, what: string) {
   return emitFail(
+    wr,
     "emitProgram: internal: " + what + " reached a record stored flat",
   )
 }
 // Calls the helper that does `op` on backing `back`, if it is stored flat.
-function flatCall(back: i32, op: FlatOp, arg: i32): boolean {
+function flatCall(gen: Module, back: i32, op: FlatOp, arg: i32): boolean {
   const r = flatRowNamed(back)
   if r < 0 { return false }
-  fbCall(flatFn(op, r, arg))
-  if op == "get" { fbStructNew(flatRowAt(r).frRec) }
+  fbCall(gen.wr, flatFn(op, r, arg))
+  if op == "get" { fbStructNew(gen.wr, flatRowAt(r).frRec) }
   return true
 }
 // GC array ops (Phase D):
-export function fbArrayNew(heapIdx: i32) {
-  if flatRowNamed(heapIdx) >= 0 { return flatRefused("a filled list") }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_NEW) // array.new
-  wULEB(heapIdx)
+export function fbArrayNew(gen: Module, heapIdx: i32) {
+  if flatRowNamed(heapIdx) >= 0 { return flatRefused(gen.wr, "a filled list") }
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, GC_ARRAY_NEW) // array.new
+  wULEB(gen.wr, heapIdx)
 }
-export function fbArrayNewDefault(heapIdx: i32) {
-  if flatCall(heapIdx, "default", 0) { return }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_NEW_DEFAULT) // array.new_default
-  wULEB(heapIdx)
+export function fbArrayNewDefault(gen: Module, heapIdx: i32) {
+  if flatCall(gen, heapIdx, "default", 0) { return }
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, GC_ARRAY_NEW_DEFAULT) // array.new_default
+  wULEB(gen.wr, heapIdx)
 }
 // array.fill: (array, offset, value, count) -> () — 0xfb 0x10 <type>.
-export function fbArrayFill(heapIdx: i32) {
-  if flatRowNamed(heapIdx) >= 0 { return flatRefused("a filled list") }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(16)        // 0x10 array.fill
-  wULEB(heapIdx)
+export function fbArrayFill(gen: Module, heapIdx: i32) {
+  if flatRowNamed(heapIdx) >= 0 { return flatRefused(gen.wr, "a filled list") }
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, 16)        // 0x10 array.fill
+  wULEB(gen.wr, heapIdx)
 }
-export function fbArrayNewFixed(heapIdx: i32, n: i32) {
+export function fbArrayNewFixed(gen: Module, heapIdx: i32, n: i32) {
   // An empty array is the same instruction either way, which a constant initializer can hold.
-  if n > 0 && flatCall(heapIdx, "fixed", n) { return }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_NEW_FIXED) // array.new_fixed
-  wULEB(heapIdx)
-  wULEB(n)
+  if n > 0 && flatCall(gen, heapIdx, "fixed", n) { return }
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, GC_ARRAY_NEW_FIXED) // array.new_fixed
+  wULEB(gen.wr, heapIdx)
+  wULEB(gen.wr, n)
 }
 
 // `array.init_data`: copies [count] bytes of passive segment `seg` from [offset] into the
 // array of heap type `heapIdx`, consuming [array, dest, offset, count] off the stack.
-export function fbArrayInitData(heapIdx: i32, seg: i32) {
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_INIT_DATA)
-  wULEB(heapIdx)
-  wULEB(seg)
+export function fbArrayInitData(wr: Writer, heapIdx: i32, seg: i32) {
+  wU8(wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(wr, GC_ARRAY_INIT_DATA)
+  wULEB(wr, heapIdx)
+  wULEB(wr, seg)
 }
 // The packed-read dispatch, and the one place it lives: `array.get` is invalid on a
 // packed-storage element, since a read must say whether it sign- or zero-extends. `i8[]` and
 // `i16[]` sign-extend; `u8[]`, `u16[]` and the string backing zero-extend. Keyed on the heap
 // index, which every reader already passes.
-export function fbArrayGet(heapIdx: i32) {
-  if flatCall(heapIdx, "get", -1) { return }
-  return arrayGetRaw(heapIdx)
+export function fbArrayGet(gen: Module, heapIdx: i32) {
+  if flatCall(gen, heapIdx, "get", -1) { return }
+  return arrayGetRaw(gen, heapIdx)
 }
-export function arrayGetRaw(heapIdx: i32) {
+export function arrayGetRaw(gen: Module, heapIdx: i32) {
   const row = pkRowOfBack(heapIdx)
   if row >= 0 || isSBackTy(heapIdx) {
-    wU8(GC_PREFIX)
+    wU8(gen.wr, GC_PREFIX)
     wU8(
+      gen.wr,
       if row == PK_I8 || row == PK_I16 { GC_ARRAY_GET_S } else { GC_ARRAY_GET_U },
     )
-    wULEB(heapIdx)
+    wULEB(gen.wr, heapIdx)
     return
   }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_GET) // 0x0b array.get
-  wULEB(heapIdx)
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, GC_ARRAY_GET) // 0x0b array.get
+  wULEB(gen.wr, heapIdx)
 }
-export function fbArraySet(heapIdx: i32) {
-  if flatCall(heapIdx, "set", 0) { return }
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_SET) // 0x0e array.set
-  wULEB(heapIdx)
+export function fbArraySet(gen: Module, heapIdx: i32) {
+  if flatCall(gen, heapIdx, "set", 0) { return }
+  wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(gen.wr, GC_ARRAY_SET) // 0x0e array.set
+  wULEB(gen.wr, heapIdx)
 }
-export function fbArrayLen() {
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_ARRAY_LEN) // 0x0f array.len
+export function fbArrayLen(wr: Writer) {
+  wU8(wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(wr, GC_ARRAY_LEN) // 0x0f array.len
 }
-export function fbArrayCopy(destHeapIdx: i32, srcHeapIdx: i32) {
+export function fbArrayCopy(gen: Module, destHeapIdx: i32, srcHeapIdx: i32) {
   if flatRowNamed(srcHeapIdx) != flatRowNamed(destHeapIdx) {
-    return flatRefused("a copy between layouts")
+    return flatRefused(gen.wr, "a copy between layouts")
   }
-  if flatCall(destHeapIdx, "copy", 0) { return }
-  wU8(GC_PREFIX)     // 0xfb GC prefix
-  wU8(GC_ARRAY_COPY) // 0x11 array.copy
-  wULEB(destHeapIdx) // dest array type index
-  wULEB(srcHeapIdx)  // src array type index
+  if flatCall(gen, destHeapIdx, "copy", 0) { return }
+  wU8(gen.wr, GC_PREFIX)     // 0xfb GC prefix
+  wU8(gen.wr, GC_ARRAY_COPY) // 0x11 array.copy
+  wULEB(gen.wr, destHeapIdx) // dest array type index
+  wULEB(gen.wr, srcHeapIdx)  // src array type index
 }
 // `ref.cast null <ht>`: a null passes through.
-export function fbRefCastNull(heapIdx: i32) {
-  wU8(GC_PREFIX)
-  wU8(23) // 0x17 ref.cast null
-  wSLEB(heapIdx)
+export function fbRefCastNull(wr: Writer, heapIdx: i32) {
+  wU8(wr, GC_PREFIX)
+  wU8(wr, 23) // 0x17 ref.cast null
+  wSLEB(wr, heapIdx)
 }
-export function fbRefCast(heapIdx: i32) {
-  wU8(GC_PREFIX) // 0xfb GC prefix
-  wU8(GC_REF_CAST) // 0x16 ref.cast (non-null)
+export function fbRefCast(wr: Writer, heapIdx: i32) {
+  wU8(wr, GC_PREFIX) // 0xfb GC prefix
+  wU8(wr, GC_REF_CAST) // 0x16 ref.cast (non-null)
   // The `ref.cast` immediate is a heaptype (s33), not a plain `typeidx`: a non-negative
   // value is a concrete type index, a negative one an abstract heaptype. Must be
   // signed-LEB128 — an unsigned write would decode a concrete index >= 64 as a negative
   // abstract heaptype. `wSLEB` is neutral below 64 (the compiler's own max is 59).
-  wSLEB(heapIdx)
+  wSLEB(wr, heapIdx)
 }
 // `i32.const v` with `v` (not negative, under 2^27) in five bytes, one more than it can need, so a
 // reader of the bytes finds it (`wasm_refs.vl`).
-export function fbI32ConstWide(v: i32) {
-  wU8(0x41)
-  for k in 0 until 4 { wU8(v >>> (7 * k) & 0x7f | 0x80) }
-  wU8(0)
+export function fbI32ConstWide(wr: Writer, v: i32) {
+  wU8(wr, 0x41)
+  for k in 0 until 4 { wU8(wr, v >>> (7 * k) & 0x7f | 0x80) }
+  wU8(wr, 0)
 }
 // `ref.null <heaptype>` (0xd0 <s33>) — a typed null (a missing map value, etc.).
-export function fbRefNull(heapIdx: i32) {
-  wU8(OP_REF_NULL) // 0xd0 ref.null
-  wSLEB(heapIdx)
+export function fbRefNull(wr: Writer, heapIdx: i32) {
+  wU8(wr, OP_REF_NULL) // 0xd0 ref.null
+  wSLEB(wr, heapIdx)
 }
 // `ref.as_non_null` (0xd4) — recover the non-null ref a nullable slot holds.
-export function fbRefAsNonNull() {
-  wU8(OP_REF_AS_NON_NULL) // 0xd4 ref.as_non_null
+export function fbRefAsNonNull(wr: Writer) {
+  wU8(wr, OP_REF_AS_NON_NULL) // 0xd4 ref.as_non_null
 }
 // `ref.is_null` (0xd1): `[ref] -> [i32]`, 1 when the ref is null.
-export function fbRefIsNull() { wU8(OP_REF_IS_NULL) }
+export function fbRefIsNull(wr: Writer) { wU8(wr, OP_REF_IS_NULL) }
 // `ref.eq` (0xd3): `[eqref, eqref] -> [i32]`, identity; two nulls compare equal.
-export function fbRefEq() { wU8(OP_REF_EQ) }
+export function fbRefEq(wr: Writer) { wU8(wr, OP_REF_EQ) }
 // `ref.test <ht>` (0xfb 0x14): 1 when the non-null operand is a `<heapIdx>`. The immediate is a
 // heaptype, so it is signed-LEB, as `fbRefCast`'s is.
-export function fbRefTest(heapIdx: i32) {
-  wU8(GC_PREFIX)
-  wU8(GC_REF_TEST)
-  wSLEB(heapIdx)
+export function fbRefTest(wr: Writer, heapIdx: i32) {
+  wU8(wr, GC_PREFIX)
+  wU8(wr, GC_REF_TEST)
+  wSLEB(wr, heapIdx)
 }
 
 // Packed list row `row`'s wrapper, failing loudly when the row did not resolve from the type.
-export function pkWrapAt(row: i32): i32 {
+export function pkWrapAt(gen: Module, row: i32): i32 {
   const w = pkWrapTy(pkRowIn(row))
-  if w < 0 { emitFail(PK_ROW_MSG) }
+  if w < 0 { emitFail(gen.wr, PK_ROW_MSG) }
   return w
 }
 
 // Packed list row `row`'s backing, failing loudly when the row did not resolve from the type.
-export function pkBackAt(row: i32): i32 {
+export function pkBackAt(gen: Module, row: i32): i32 {
   const b = pkBackTy(pkRowIn(row))
-  if b < 0 { emitFail(PK_ROW_MSG) }
+  if b < 0 { emitFail(gen.wr, PK_ROW_MSG) }
   return b
 }
 
 const PK_ROW_MSG = "emitProgram: a packed list's storage width did not resolve from its checked type"
 
-// Records an unsupported shape: keeps the first message and drops the bytes emitted so far, so no
-// partial module can be instantiated.
-export function emitFail(msg: string) { return emitFailAt(msg, -1) }
-// The node-anchored form: `at` resolves through `nodeToks`, as a type diagnostic's node does.
-export function emitFailAt(msg: string, at: i32) {
-  if !emitFailed {
-    emitFailed = true
-    emitErr = msg
-    emitErrAt = at
-  }
-  ropeReset(W)
+// Notes that the module can't be written, for `msg`, where nothing before it did.
+export function emitFail(wr: Writer, msg: string) {
+  if wr.why == "" { wr.why = msg }
 }
 
 // The heap type of map storage `slot`.
-export function mapTypeIdxOf(slot: i32) {
+export function mapTypeIdxOf(gen: Module, slot: i32) {
   const own = repMapAt(slot)
   if own == null {
-    emitFail("emitProgram: a map of no storage")
+    emitFail(gen.wr, "emitProgram: a map of no storage")
     return -1
   }
   return own.mapTy
 }
 // The backing array of the values of map storage `slot`.
-export function mvValsBackOf(slot: i32) {
+export function mvValsBackOf(gen: Module, slot: i32) {
   const own = repMapAt(slot)
   if own == null {
-    emitFail("emitProgram: a map of no storage")
+    emitFail(gen.wr, "emitProgram: a map of no storage")
     return -1
   }
   return own.valsBack
 }
 // Opens the scratch frame after a function's `nLocals` fixed slots, whose first is the local an index is stashed in.
-export function fbBeginFunc(nLocals: i32) { fc.frame = scratchFrame(nLocals) }
+export function fbBeginFunc(wr: Writer, nLocals: i32) {
+  wr.fc.frame = scratchFrame(nLocals)
+}
 
 // The `irOnceSlotAt` row of valtype `vt` for holder `tag`, added on first use.
-export function onceRowFor(vt: u8[], tag: i32): i32 {
-  for x, k in fc.frame.once {
+export function onceRowFor(wr: Writer, vt: u8[], tag: i32): i32 {
+  for x, k in wr.fc.frame.once {
     if x.tag == tag && x.vt == vt { return k }
   }
-  fc.frame.once.push({ vt: vt, tag: tag })
-  return fc.frame.once.length - 1
+  wr.fc.frame.once.push({ vt: vt, tag: tag })
+  return wr.fc.frame.once.length - 1
 }
 
 // The local of the scratch frame's slot `k`.
-export function scratchLocal(k: i32): i32 { return fc.frame.base + 1 + k }
+export function scratchLocal(wr: Writer, k: i32): i32 {
+  return wr.fc.frame.base + 1 + k
+}
 
 // `fbBeginFunc`'s frame with no slot yet, for another try at the same function.
-export function fbResetLazyFrame() { fbBeginFunc(fc.frame.base) }
+export function fbResetLazyFrame(wr: Writer) {
+  fbBeginFunc(wr, wr.fc.frame.base)
+}
 
 // A new scratch slot of `code` for `slot`: its local.
-export function lazySlot(slot: i32, code: i32): i32 {
-  fc.frame.slots.push({ code: code, key: slot })
-  return scratchLocal(fc.frame.slots.length - 1)
+export function lazySlot(wr: Writer, slot: i32, code: i32): i32 {
+  wr.fc.frame.slots.push({ code: code, key: slot })
+  return scratchLocal(wr, wr.fc.frame.slots.length - 1)
 }
 
 // The value type `(ref null <heapIdx>)`.
-export function fbRefNullValtype(heapIdx: i32) {
-  wU8(RT_REF_NULL)
-  wSLEB(heapIdx)
+export function fbRefNullValtype(wr: Writer, heapIdx: i32) {
+  wU8(wr, RT_REF_NULL)
+  wSLEB(wr, heapIdx)
 }
 // The value type `(ref <heapIdx>)`.
-export function fbRefValtype(heapIdx: i32) {
-  wU8(RT_REF)
-  wSLEB(heapIdx)
+export function fbRefValtype(wr: Writer, heapIdx: i32) {
+  wU8(wr, RT_REF)
+  wSLEB(wr, heapIdx)
 }
-// One (1, i32) run — `0x7f`.
-function fbI32Run() {
-  fbRun()
-  wU8(VT_I32) // 0x7f i32
-}
-// One (1, i64) run — `0x7e`.
-function fbI64Run() {
-  fbRun()
-  wU8(VT_I64) // 0x7e i64
-}
-// One (1, f32) run — `0x7d`.
-function fbF32Run() {
-  fbRun()
-  wU8(VT_F32) // 0x7d f32
+// One run of one local of number type `vt`.
+function fbNumRun(wr: Writer, vt: i32) {
+  fbRun(wr)
+  wU8(wr, vt)
 }
 
-// One (1, (ref ht)) run — non-null `0x64 <uleb heapIdx>`.
-export function fbRefRun(heapIdx: i32) {
-  fbRun()
-  wU8(RT_REF) // 0x64 (ref ht) — non-null ref
-  wHeapRef(heapIdx)
+// One run of one local that is a reference to heap type `heapIdx`, or null with `nul`.
+function fbRefRun(gen: Module, heapIdx: i32, nul: boolean) {
+  fbRun(gen.wr)
+  wU8(gen.wr, if nul { RT_REF_NULL } else { RT_REF })
+  wHeapRef(gen, heapIdx)
 }
 // One run of the valtype `irOnceSlotAt` row `k` holds; an `i32` where the row is missing.
-function fbOnceRun(k: i32) {
-  fbRun()
-  if k < 0 || k >= fc.frame.once.length {
-    wU8(VT_I32)
-    return emitFail("emitProgram: a once-slot row with no valtype")
+function fbOnceRun(wr: Writer, k: i32) {
+  fbRun(wr)
+  if k < 0 || k >= wr.fc.frame.once.length {
+    wU8(wr, VT_I32)
+    return emitFail(wr, "emitProgram: a once-slot row with no valtype")
   }
-  for x in fc.frame.once[k].vt { wU8(x) }
+  for x in wr.fc.frame.once[k].vt { wU8(wr, x) }
 }
 // One (count=1) run header, which every `fb*Run` opens with.
-export function fbRun() { wU8(1) }
+export function fbRun(wr: Writer) { wU8(wr, 1) }
 // One string-op slot: the string header (or, with `back`, its backing), nullable with `nul`. A
 // body that touches no string has minted no string type, and the slot holds an i32 instead.
-function fbStrSlotRun(back: boolean, nul: boolean) {
-  let h = sTy()
-  if back { h = sBackTy() }
-  if nul { return fbRefNullRun(h) }
-  return fbRefRun(h)
+function fbStrSlotRun(gen: Module, back: boolean, nul: boolean) {
+  fbRefRun(gen, if back { sBackTy() } else { sTy() }, nul)
 }
 
 // Slot `j` of the string-op frame (`strScr`): a string header ref, another live only between a
 // literal equality's length test and its call, the backing under construction, four i32
 // temporaries and a hoisted operand backing.
-function fbStrFrameSlotRun(j: i32) {
-  if j == 0 || j == 1 { return fbStrSlotRun(false, false) }
-  if j == 2 { return fbStrSlotRun(true, false) }
-  if j == 7 { return fbStrSlotRun(true, true) }
-  return fbI32Run()
+function fbStrFrameSlotRun(gen: Module, j: i32) {
+  if j == 0 || j == 1 { return fbStrSlotRun(gen, false, false) }
+  if j == 2 { return fbStrSlotRun(gen, true, false) }
+  if j == 7 { return fbStrSlotRun(gen, true, true) }
+  return fbNumRun(gen.wr, VT_I32)
 }
 
 // The run of a scratch slot of `code` for `key`.
-function fbLazySlotRun(code: i32, key: i32) {
+function fbLazySlotRun(gen: Module, code: i32, key: i32) {
   if code >= STR_FRAME && code < STR_FRAME + 8 {
-    return fbStrFrameSlotRun(code - STR_FRAME)
+    return fbStrFrameSlotRun(gen, code - STR_FRAME)
   }
   match code {
     // An index, a length, an integer part's length and an edge.
-    4 | 25 | 59 => fbI32Run()
+    4 | 25 | 59 => fbNumRun(gen.wr, VT_I32)
     // An integer part.
-    60 => fbI64Run()
+    60 => fbNumRun(gen.wr, VT_I64)
     // A string's backing, and one a site grows.
-    5 | 24 => fbRefNullRun(sBackTy())
+    5 | 24 => fbRefRun(gen, sBackTy(), true)
     // A string: a receiver's header, a joined part, a view's cache.
-    6 | 18 | 58 => fbRefNullRun(sTy())
+    6 | 18 | 58 => fbRefRun(gen, sTy(), true)
     // A heap type's own.
-    22 => fbRefNullRun(key)
+    22 => fbRefRun(gen, key, true)
     // The two operands of an integer select, at `i32`, then at `i64`.
-    33 => if key < 2 { fbI32Run() } else { fbI64Run() }
+    33 => if key < 2 { fbNumRun(gen.wr, VT_I32) } else { fbNumRun(gen.wr, VT_I64) }
     // One declared at the bytes of its row.
-    56 => fbOnceRun(key)
-    61 => fbF32Run()
-    _ => emitFail("emitProgram: a scratch slot of no known code")
+    56 => fbOnceRun(gen.wr, key)
+    61 => fbNumRun(gen.wr, VT_F32)
+    _ => emitFail(gen.wr, "emitProgram: a scratch slot of no known code")
   }
 }
 
 // Emits the locals vector of the scratch frame onto `body`: the run count, then, where it has any slot, the
 // index stash and each slot in order.
-export function fbEmitLocalsVec(body: u8[]) {
-  const prev = wTarget(body)
-  const slots = fc.frame.slots
-  wULEB(if slots.length > 0 { 1 + slots.length } else { 0 })
-  if slots.length > 0 { fbI32Run() }
-  for x in slots { fbLazySlotRun(x.code, x.key) }
-  wTarget(prev)
+export function fbEmitLocalsVec(gen: Module, body: u8[]) {
+  const prev = wTarget(gen.wr, body)
+  const slots = gen.wr.fc.frame.slots
+  wULEB(gen.wr, if slots.length > 0 { 1 + slots.length } else { 0 })
+  if slots.length > 0 { fbNumRun(gen.wr, VT_I32) }
+  for x in slots { fbLazySlotRun(gen, x.code, x.key) }
+  wTarget(gen.wr, prev)
 }
-// One (1, (ref null ht)) run — nullable `0x63 <uleb heapIdx>`.
-export function fbRefNullRun(heapIdx: i32) {
-  fbRun()
-  wU8(RT_REF_NULL) // 0x63 (ref null ht) — nullable ref
-  wHeapRef(heapIdx)
-}
-
 // Writes heap type index `ix` a ref valtype names; fails the emit when no heap type sits at `ix`,
 // so a row or local whose type nothing minted is an internal error, not an invalid module.
-function wHeapRef(ix: i32) {
-  wSLEB(ix)
+function wHeapRef(gen: Module, ix: i32) {
+  wSLEB(gen.wr, ix)
   if ix < 0 || ix >= mNextType {
     return emitFail(
+      gen.wr,
       "emitProgram: a ref valtype names heap type "
         + i32ToStr(ix)
         + ", which no heap type was allocated at ("
@@ -988,17 +947,17 @@ function wHeapRef(ix: i32) {
 // The local an index guard reads the index from, taking it off the stack: the local an index
 // just read with `local.get` came from, since the guard writes no local but `writes` (-1 for
 // none), else the index stash.
-export function listIdxStash(writes: i32): i32 {
-  const x = fbTakeLocalGet()
+export function listIdxStash(wr: Writer, writes: i32): i32 {
+  const x = fbTakeLocalGet(wr)
   if x >= 0 && x != writes { return x }
-  if x >= 0 { fbLocalGet(x) }
-  fbLocalSet(fc.frame.base) // 0x21 local.set — stash the index
-  return fc.frame.base
+  if x >= 0 { fbLocalGet(wr, x) }
+  fbLocalSet(wr, wr.fc.frame.base) // 0x21 local.set — stash the index
+  return wr.fc.frame.base
 }
 
 // The backing array type of list wrapper `w`, or -1 when no list this module built has it.
-export function listBackOfWrap(w: i32): i32 {
-  if pkRowOfWrap(w) >= 0 { return pkBackAt(pkRowOfWrap(w)) }
+export function listBackOfWrap(gen: Module, w: i32): i32 {
+  if pkRowOfWrap(w) >= 0 { return pkBackAt(gen, pkRowOfWrap(w)) }
   if isMkListTy(w) { return mkArrTy() }
   if isLTy(w) { return aTy() }
   return repStoreBackOf(w)
@@ -1008,77 +967,83 @@ export function listBackOfWrap(w: i32): i32 {
 // (left below right), leaves the 0/1 result. Shared by `emitStrEq` and the
 // struct-equality field compare (which pushes field chains as operands) — one `call`
 // into the shared `__str_eq__` helper, emitted once per module.
-export function emitStrEqCore() { fbCall(helpStrEqFn()) }
+export function emitStrEqCore(gen: Module) { fbCall(gen.wr, helpStrEqFn()) }
 
 // Writes form `f`'s code after its literal.
-export function strEqLitTail(f: i32) {
+export function strEqLitTail(gen: Module, f: i32) {
   if f != 3 { return }
-  fbCall(helpStrEqFn())
-  fbElse()
-  fbI32Const(0)
-  return fbEnd()
+  fbCall(gen.wr, helpStrEqFn())
+  fbElse(gen.wr)
+  fbI32Const(gen.wr, 0)
+  return fbEnd(gen.wr)
 }
 
 // `__str_index_of__` over its string, needle and start on the stack, leaving an i32.
-export function strIndexOfTail() { fbCall(helpStrIndexOfFn()) }
+export function strIndexOfTail(gen: Module) {
+  fbCall(gen.wr, helpStrIndexOfFn())
+}
 
 // `s.cpLen()` over its receiver on the stack: the shared UTF-8 code point count helper.
-export function strCpLenTail() { fbCall(helpUtf8CpLenFn()) }
+export function strCpLenTail(gen: Module) { fbCall(gen.wr, helpUtf8CpLenFn()) }
 
 // `s.bytes()` over its receiver on the stack. Legacy and the IR share it.
-export function strBytesTail() { fbCall(helpStrBytesFn()) }
+export function strBytesTail(gen: Module) { fbCall(gen.wr, helpStrBytesFn()) }
 
 // After `__str_from_bytes__`'s three operands: the call into its helper, which bounds-checks the
 // range against the source's length and copies it into an exact-fit string. Legacy and the IR
 // both write it.
-export function strFromBytesTail() {
+export function strFromBytesTail(gen: Module) {
   const h = helpStrFromBytesFn()
   if h < 0 {
     return emitFail(
+      gen.wr,
       "emitProgram: __str_from_bytes__ but its helper was not reserved",
     )
   }
-  fbCall(h)
+  fbCall(gen.wr, h)
 }
 
 // After a code point: the one-element code-point array, encoded whole into its string.
-export function fromCpTail() {
-  fbArrayNewFixed(aTy(), 1)
-  fbI32Const(0)
-  fbI32Const(1)
-  fbCall(helpUtf8EncFn())
+export function fromCpTail(gen: Module) {
+  fbArrayNewFixed(gen, aTy(), 1)
+  fbI32Const(gen.wr, 0)
+  fbI32Const(gen.wr, 1)
+  fbCall(gen.wr, helpUtf8EncFn())
 }
 
 // `local.get L ; struct.get $lTy 1` — push the list's `len` field onto `body`.
-export function pushListLen(lIdx: i32, lTy: i32) {
-  fbLocalGet(lIdx)    // local.get
-  fbStructGet(lTy, 1) // 0xfb 0x02 <lTy> field 1: len
+export function pushListLen(wr: Writer, lIdx: i32, lTy: i32) {
+  fbLocalGet(wr, lIdx)    // local.get
+  fbStructGet(wr, lTy, 1) // 0xfb 0x02 <lTy> field 1: len
 }
 
 // `local.get L ; struct.get $lTy 2` — push the list's `cap` field onto `body`.
-export function pushListCap(lIdx: i32, lTy: i32) {
-  fbLocalGet(lIdx)    // local.get
-  fbStructGet(lTy, 2) // 0xfb 0x02 <lTy> field 2: cap
+export function pushListCap(wr: Writer, lIdx: i32, lTy: i32) {
+  fbLocalGet(wr, lIdx)    // local.get
+  fbStructGet(wr, lTy, 2) // 0xfb 0x02 <lTy> field 2: cap
 }
 
 // `local.get L ; struct.get $lTy 0` — push the list's `backing` ref onto `body`.
-export function pushListBacking(lIdx: i32, lTy: i32) {
-  fbLocalGet(lIdx)    // local.get
-  fbStructGet(lTy, 0) // 0xfb 0x02 <lTy> field 0: backing
+export function pushListBacking(wr: Writer, lIdx: i32, lTy: i32) {
+  fbLocalGet(wr, lIdx)    // local.get
+  fbStructGet(wr, lTy, 0) // 0xfb 0x02 <lTy> field 0: backing
 }
 
 // Map operation `op` (a `MAP_OP_*`) over map shape `shape`, after its operands: a call to its
 // row's helper.
-export function mapOpTail(op: i32, shape: i32) {
+export function mapOpTail(gen: Module, op: i32, shape: i32) {
   const row = mapShapeRow(shape)
   if row < 0 || row >= MAP_OP_ROWS {
-    return emitFail("internal: a map operation's shape has no helper row")
+    return emitFail(
+      gen.wr,
+      "internal: a map operation's shape has no helper row",
+    )
   }
-  fbCall(helpMapOpFn(op, row))
+  fbCall(gen.wr, helpMapOpFn(op, row))
 }
 
 // Mint a FRESH i32 lazy-frame slot (code 4, the same code a hoisted list `len` uses).
-export function strI32Slot() { return lazySlot(0, 4) }
+export function strI32Slot(wr: Writer) { return lazySlot(wr, 0, 4) }
 
 // The misc prefix (0xfc) and the two bulk-memory sub-opcodes behind it — every other
 // prefixed instruction here uses 0xfb, the GC prefix, instead. The sub-opcode is a u32
@@ -1087,27 +1052,28 @@ export function strI32Slot() { return lazySlot(0, 4) }
 export const OP_MISC_PREFIX = 0xfc
 
 // After the float operand: `0xFC <sub>`.
-export function truncSatTail(op: i32) {
-  wU8(OP_MISC_PREFIX)
-  wULEB(op)
+export function truncSatTail(wr: Writer, op: i32) {
+  wU8(wr, OP_MISC_PREFIX)
+  wULEB(wr, op)
 }
 
 // Float `%`'s writer halves, which legacy's two writers and the IR's lowering call around their
 // operands: an operand written at f32 is promoted, then the helper is called and demoted back.
-export function f64RemOperandTail(atF32: boolean) {
-  if atF32 { fbF64PromoteF32() }
+export function f64RemOperandTail(wr: Writer, atF32: boolean) {
+  if atF32 { fbF64PromoteF32(wr) }
 }
 
 // An unreserved helper would be a `call` to index -1, so a miss fails loudly here.
-export function f64RemCallTail(atF32: boolean) {
+export function f64RemCallTail(gen: Module, atF32: boolean) {
   const h = helpF64RemFn()
   if h < 0 {
     return emitFail(
+      gen.wr,
       "emitProgram: a float '%' reached the emitter with no __f64_rem__ helper reserved",
     )
   }
-  fbCall(h)
-  if atF32 { fbF32DemoteF64() }
+  fbCall(gen.wr, h)
+  if atF32 { fbF32DemoteF64(gen.wr) }
 }
 
 // The function a set over map shape `sh` calls: its row's store helper, given the next functype
@@ -1127,87 +1093,87 @@ export function mapSetFnOf(sh: i32) {
 // A fresh backing array of type `ty` from the `n` elements on the stack. An empty one reads the
 // module's one zero-length array of that type instead: every list and map holding it has
 // capacity 0 or the fixed mark, so its first store reallocates, and nothing compares backings.
-export function fbBacking(ty: i32, n: i32) {
+export function fbBacking(gen: Module, ty: i32, n: i32) {
   if n == 0 {
     const g = synthGlobalIdx(SYNTH_EMPTY_BACKING, ty)
-    if g >= 0 { return fbGlobalGet(g) }
+    if g >= 0 { return fbGlobalGet(gen.wr, g) }
   }
-  return fbArrayNewFixed(ty, n)
+  return fbArrayNewFixed(gen, ty, n)
 }
 
 // Wrap the `n`-element backing on the stack as a full list of wrapper type `wrapTy`.
-export function arrLitWrap(n: i32, wrapTy: i32) {
-  fbI32Const(n) // len
-  fbI32Const(n) // cap
-  fbStructNew(wrapTy)
+export function arrLitWrap(wr: Writer, n: i32, wrapTy: i32) {
+  fbI32Const(wr, n) // len
+  fbI32Const(wr, n) // cap
+  fbStructNew(wr, wrapTy)
 }
 
 // The string-header stash slot (code 6, `(ref null $sTypeIdx)`), deduped per
 // function since every `s[i]` / `s.charCodeAt(i)` shares it safely — the receiver
 // stashes only after both it and the index are fully evaluated, so a nested string
 // index has already passed through; it rides the lazy frame, so `emitStrCharCode` needs no `exprHasStrOp` arm.
-export function strHdrSlot() {
-  for x, k in fc.frame.slots {
-    if x.code == 6 { return scratchLocal(k) }
+export function strHdrSlot(wr: Writer) {
+  for x, k in wr.fc.frame.slots {
+    if x.code == 6 { return scratchLocal(wr, k) }
   }
-  return lazySlot(0, 6)
+  return lazySlot(wr, 0, 6)
 }
 
 // Stash [receiver, index] off the wasm stack into the shared header/index slots. On entry
 // BOTH are fully evaluated (a nested string index inside either has already come and gone
 // through these slots — the nested-op discipline `strHdrSlot`'s header states). Returns the
-// header slot; the index is at `fc.frame.base`.
-export function stashStrRecvIdx() {
-  const hs = strHdrSlot()
-  fbLocalSet(fc.frame.base) // the index
-  fbLocalSet(hs)            // the header
+// header slot; the index is at `Writer.fc.frame.base`.
+export function stashStrRecvIdx(wr: Writer) {
+  const hs = strHdrSlot(wr)
+  fbLocalSet(wr, wr.fc.frame.base) // the index
+  fbLocalSet(wr, hs)               // the header
   return hs
 }
 
 // Push the header's one-past-the-end BACKING offset, `start + len` — `__utf8_dec__`'s bound,
 // and the reason a sequence that runs off the end of a VIEW decodes to U+FFFD instead of
 // reading its sibling view's bytes.
-export function pushStrHdrEnd(hs: i32) {
-  fbLocalGet(hs)
-  fbStrStart()
-  fbLocalGet(hs)
-  fbStrLen()
-  fbI32Bin(106) // 0x6a i32.add
+export function pushStrHdrEnd(gen: Module, hs: i32) {
+  fbLocalGet(gen.wr, hs)
+  fbStrStart(gen)
+  fbLocalGet(gen.wr, hs)
+  fbStrLen(gen)
+  fbI32Bin(gen.wr, 106) // 0x6a i32.add
 }
 
 // After `s.isCharBoundary(i)`'s receiver and offset: true at the view's end, false outside it,
 // else whether byte `i` is not a continuation byte. Legacy and the IR share it.
-export function strIsCharBoundaryTail() {
-  const hs = stashStrRecvIdx()
+export function strIsCharBoundaryTail(gen: Module) {
+  const hs = stashStrRecvIdx(gen.wr)
   // i == len — the end of the VIEW, never of the backing.
-  fbLocalGet(fc.frame.base)
-  fbLocalGet(hs)
-  fbStrLen()
-  fbI32Bin(70) // 0x46 i32.eq
-  fbIf(127)    // if (result i32)
-  fbI32Const(1)
-  fbElse()
+  fbLocalGet(gen.wr, gen.wr.fc.frame.base)
+  fbLocalGet(gen.wr, hs)
+  fbStrLen(gen)
+  fbI32Bin(gen.wr, 70) // 0x46 i32.eq
+  fbIf(gen.wr, 127)    // if (result i32)
+  fbI32Const(gen.wr, 1)
+  fbElse(gen.wr)
   // In range? (one unsigned compare covers negative and past-len.)
-  fbLocalGet(fc.frame.base)
-  fbLocalGet(hs)
-  fbStrLen()
-  fbI32Bin(73)  // 0x49 i32.lt_u
-  fbIf(127)
-  fbLocalGet(hs)
-  fbStrBack()
-  fbLocalGet(hs)
-  fbStrStart()
-  fbLocalGet(fc.frame.base)
-  fbI32Bin(106) // i32.add
-  fbArrayGet(sBackTy())
-  fbI32Const(192)
-  fbI32Bin(113) // i32.and
-  fbI32Const(128)
-  fbI32Bin(71)  // 0x47 i32.ne
-  fbElse()
-  fbI32Const(0)
-  fbEnd()
-  fbEnd()
+  fbLocalGet(gen.wr, gen.wr.fc.frame.base)
+  fbLocalGet(gen.wr, hs)
+  fbStrLen(gen)
+  fbI32Bin(gen.wr, 73)  // 0x49 i32.lt_u
+  fbIf(gen.wr, 127)
+  fbLocalGet(gen.wr, hs)
+  fbStrBack(gen)
+  fbLocalGet(gen.wr, hs)
+  fbStrStart(gen)
+  fbLocalGet(gen.wr, gen.wr.fc.frame.base)
+  fbI32Bin(gen.wr, 106) // i32.add
+  fbArrayGet(gen, sBackTy())
+  fbI32Const(gen.wr, 192)
+  fbI32Bin(gen.wr, 113) // i32.and
+  fbI32Const(gen.wr, 128)
+  fbI32Bin(gen.wr, 71)  // 0x47 i32.ne
+  fbElse(gen.wr)
+  fbI32Const(gen.wr, 0)
+  fbEnd(gen.wr)
+  fbEnd(gen.wr)
 }
 
 const OP_MEMORY_SIZE = 0x3f
@@ -1222,117 +1188,118 @@ export const MISC_MEMORY_FILL = 11
 // per memory it names (`memory.fill` one, `memory.copy` two: destination then source) —
 // both 0, since VL emits a single memory. `n` is unsigned in both, so a negative VL
 // length is ~4 GiB and traps in the engine, not the checker.
-export function fbMemBulk(sub: i32, memIndexCount: i32) {
-  wU8(OP_MISC_PREFIX) // 0xfc misc prefix
-  wU8(sub)            // the sub-opcode (a u32 LEB; 10 and 11 are one byte each)
+export function fbMemBulk(wr: Writer, sub: i32, memIndexCount: i32) {
+  wU8(wr, OP_MISC_PREFIX) // 0xfc misc prefix
+  wU8(wr, sub)            // the sub-opcode (a u32 LEB; 10 and 11 are one byte each)
   for mi in 0 until memIndexCount {
-    wU8(0) // memory index 0
+    wU8(wr, 0) // memory index 0
   }
 }
 
 // `memory.size` → 0x3f 0x00 and `memory.grow` → 0x40 0x00. The trailing byte is the
 // memory INDEX immediate, not a flags byte: there is one memory, so it is 0.
-export function fbMemorySize() {
-  wU8(OP_MEMORY_SIZE)
-  wU8(0) // memory index 0
+export function fbMemorySize(wr: Writer) {
+  wU8(wr, OP_MEMORY_SIZE)
+  wU8(wr, 0) // memory index 0
 }
 
-export function fbMemoryGrow() {
-  wU8(OP_MEMORY_GROW)
-  wU8(0) // memory index 0
+export function fbMemoryGrow(wr: Writer) {
+  wU8(wr, OP_MEMORY_GROW)
+  wU8(wr, 0) // memory index 0
 }
 
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a
 // pair or a box read performs, the conversions an infallible `as` names, and `as%`'s wrap.
-export function njConvert(from: i32, to: i32) {
+export function njConvert(wr: Writer, from: i32, to: i32) {
   if from == to { return }
   if to == 4 {
-    if from == 0 { return fbF64ConvertI32S() }
-    if from == 3 { return fbF64ConvertI64S() }
-    if from == 5 { return fbF64PromoteF32() }
+    if from == 0 { return fbF64ConvertI32S(wr) }
+    if from == 3 { return fbF64ConvertI64S(wr) }
+    if from == 5 { return fbF64PromoteF32(wr) }
   }
   if to == 5 {
-    if from == 0 { return fbF32ConvertI32S() }
-    if from == 3 { return fbF32ConvertI64S() }
-    if from == 4 { return fbF32DemoteF64() }
+    if from == 0 { return fbF32ConvertI32S(wr) }
+    if from == 3 { return fbF32ConvertI64S(wr) }
+    if from == 4 { return fbF32DemoteF64(wr) }
   }
-  if to == 3 && from == 0 { return fbI64ExtendI32S() }
-  if to == 0 && from == 3 { return fbI32WrapI64() }
+  if to == 3 && from == 0 { return fbI64ExtendI32S(wr) }
+  if to == 0 && from == 3 { return fbI32WrapI64(wr) }
   return emitFail(
+    wr,
     "emitProgram: a numeric union member has no conversion to this type",
   )
 }
 
 // Stream the string header already parked in `sb + 0` through `__print_char__`, then call `flush`.
-export function emitPrintStrFromScratch(sb: i32, flush: i32) {
-  fbLocalGet(sb)
-  fbStrBack()
-  fbLocalSet(sb + 7)
-  fbLocalGet(sb)
-  fbStrStart()
-  fbLocalSet(sb + 5)
-  fbI32Const(0)
-  fbLocalSet(sb + 3)
-  fbLocalGet(sb)
-  fbStrLen()
-  fbLocalSet(sb + 4)
-  fbBlock(64)
-  fbLoop()
-  fbLocalGet(sb + 3)
-  fbLocalGet(sb + 4)
-  fbI32Bin(78)
-  fbBrIf(1)
-  fbLocalGet(sb + 7)
-  fbLocalGet(sb + 5)
-  fbLocalGet(sb + 3)
-  fbI32Bin(106)
-  fbArrayGet(sBackTy())
-  fbCall(2)
-  fbLocalGet(sb + 3)
-  fbI32Const(1)
-  fbI32Bin(106)
-  fbLocalSet(sb + 3)
-  fbBr(0)
-  fbEnd()
-  fbEnd()
-  if flush >= 0 { fbCall(flush) }
+export function emitPrintStrFromScratch(gen: Module, sb: i32, flush: i32) {
+  fbLocalGet(gen.wr, sb)
+  fbStrBack(gen)
+  fbLocalSet(gen.wr, sb + 7)
+  fbLocalGet(gen.wr, sb)
+  fbStrStart(gen)
+  fbLocalSet(gen.wr, sb + 5)
+  fbI32Const(gen.wr, 0)
+  fbLocalSet(gen.wr, sb + 3)
+  fbLocalGet(gen.wr, sb)
+  fbStrLen(gen)
+  fbLocalSet(gen.wr, sb + 4)
+  fbBlock(gen.wr, 64)
+  fbLoop(gen.wr)
+  fbLocalGet(gen.wr, sb + 3)
+  fbLocalGet(gen.wr, sb + 4)
+  fbI32Bin(gen.wr, 78)
+  fbBrIf(gen.wr, 1)
+  fbLocalGet(gen.wr, sb + 7)
+  fbLocalGet(gen.wr, sb + 5)
+  fbLocalGet(gen.wr, sb + 3)
+  fbI32Bin(gen.wr, 106)
+  fbArrayGet(gen, sBackTy())
+  fbCall(gen.wr, 2)
+  fbLocalGet(gen.wr, sb + 3)
+  fbI32Const(gen.wr, 1)
+  fbI32Bin(gen.wr, 106)
+  fbLocalSet(gen.wr, sb + 3)
+  fbBr(gen.wr, 0)
+  fbEnd(gen.wr)
+  fbEnd(gen.wr)
+  if flush >= 0 { fbCall(gen.wr, flush) }
 }
 
 // `v128.const` of sixteen zero bytes, a valid constant expression for a global's init.
-export function fbV128ConstZero() {
-  fbVecOp(0x0c)
-  for i in 0 until 16 { wU8(0) }
+export function fbV128ConstZero(wr: Writer) {
+  fbVecOp(wr, 0x0c)
+  for i in 0 until 16 { wU8(wr, 0) }
 }
 
 // The float→integer truncating conversions are the trapping family: a NaN or an
 // out-of-range operand aborts at runtime (`i32.trunc`/`i64.trunc`, not the saturating
 // `_sat` variants) — deliberate, since VL's principle is that a value which cannot
 // hold the cast is a program error, not something to clamp silently.
-export function fbI32TruncF32S() {
-  wU8(OP_I32_TRUNC_F32_S) // 0xa8 i32.trunc_f32_s
+export function fbI32TruncF32S(wr: Writer) {
+  wU8(wr, OP_I32_TRUNC_F32_S) // 0xa8 i32.trunc_f32_s
 }
 // i32.trunc_f64_s: 0xaa — `f64 as i32`, truncate toward zero (trapping).
-export function fbI32TruncF64S() {
-  wU8(OP_I32_TRUNC_F64_S) // 0xaa i32.trunc_f64_s
+export function fbI32TruncF64S(wr: Writer) {
+  wU8(wr, OP_I32_TRUNC_F64_S) // 0xaa i32.trunc_f64_s
 }
 // i64.trunc_f32_s: 0xae — `f32 as i64`, truncate toward zero (trapping).
-export function fbI64TruncF32S() {
-  wU8(OP_I64_TRUNC_F32_S) // 0xae i64.trunc_f32_s
+export function fbI64TruncF32S(wr: Writer) {
+  wU8(wr, OP_I64_TRUNC_F32_S) // 0xae i64.trunc_f32_s
 }
 // i64.trunc_f64_s: 0xb0 — `f64 as i64`, truncate toward zero (trapping).
-export function fbI64TruncF64S() {
-  wU8(OP_I64_TRUNC_F64_S) // 0xb0 i64.trunc_f64_s
+export function fbI64TruncF64S(wr: Writer) {
+  wU8(wr, OP_I64_TRUNC_F64_S) // 0xb0 i64.trunc_f64_s
 }
 
 // The number on the stack, of kind `src`, as one of the narrower kind `dst` (1 i32, 3 i64, 4 f64, 5 f32).
-export function numNarrowTail(src: i32, dst: i32) {
+export function numNarrowTail(wr: Writer, src: i32, dst: i32) {
   match src * 10 + dst {
-    31 => fbI32WrapI64()
-    41 => fbI32TruncF64S()
-    51 => fbI32TruncF32S()
-    43 => fbI64TruncF64S()
-    53 => fbI64TruncF32S()
-    45 => fbF32DemoteF64()
-    _ => emitFail("emitProgram: no narrowing between these number kinds")
+    31 => fbI32WrapI64(wr)
+    41 => fbI32TruncF64S(wr)
+    51 => fbI32TruncF32S(wr)
+    43 => fbI64TruncF64S(wr)
+    53 => fbI64TruncF32S(wr)
+    45 => fbF32DemoteF64(wr)
+    _ => emitFail(wr, "emitProgram: no narrowing between these number kinds")
   }
 }

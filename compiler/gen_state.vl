@@ -1,10 +1,10 @@
-// `gen_state.vl` — the state the code generator owns: the output buffer (`W`), the heap types and
+// `gen_state.vl` — the state the code generator owns: the writer (`Writer`), the heap types and
 // helpers the module holds so far, its shared globals, and the per-function `FnCtx`. The files that
 // write a module read it whichever checker is in front of them; what they ask about a type or a
 // syntax tree is in `emit_state.vl`.
 
-// The module is a rope of chunks, never one array, since the collector caps one object at
-// 64 MiB: only a chunk is bounded by that cap, `W.len` by the heap.
+// A file is a rope of chunks, never one array, since the collector caps one object at 64 MiB: only a
+// chunk is bounded by that cap, `len` by the heap.
 // `seekChunk`/`seekBase` are `ropeSeek`'s cursor, not content.
 export type ByteChunk = { b: u8[] }
 
@@ -14,29 +14,58 @@ export type ByteRope = {
   seekChunk: i32,
   seekBase: i32,
 }
+export function ropeNew(): ByteRope {
+  return { chunks: [], len: 0, seekChunk: 0, seekBase: 0 }
+}
+
 // The capacity of an empty list not fixed by its context: the first write replaces it, so one
 // nothing writes stays open and fits every `K[]` an `is` asks.
 export const LIST_OPEN_CAP = -2
 // Debug-only, 0 in every build that ships: 1 traps on any grow of an open-marked list.
 export const LIST_OPEN_DEBUG = 0
-// The buffer the streaming writer currently appends to; rebound by `wTarget`. Outside
-// any payload it is `wStray`, which the module never reads: a section reaches `W` only
-// through `wSection`, so `emitModule` fails loudly on any stray byte.
-export let wStray: u8[] = []
-export let curBuf = wStray
-// Moved each time `curBuf` is rebound, so a position recorded in one buffer is never read as
-// one in another.
-export let curBufGen = 0
-// The instruction that ended the current buffer, for the writer's peepholes (`fbPeepholes`): the
-// buffer's generation, the length it left, its opcode and its argument (a `local.set`'s local, else
-// -1); `fbLastEnd` is -1 when no peephole may read it.
-export let fbLastGen = -1
-export let fbLastEnd = -1
-export let fbLastOp = -1
-export let fbLastArg = -1
-// The furthest offset of the current buffer a caller kept (`wPos`), and that buffer's generation.
-export let fbPosGen = -1
-export let fbPosEnd = -1
+// What the code of a module is written through (`emit_bytes.vl`).
+export type Writer = {
+  // The buffer being written, and a number that moves each time another takes its place (`wTarget`), so a
+  // position in one buffer is never read as one in another.
+  buf: u8[],
+  turn: i32,
+  // The instruction that ended the buffer, for the peepholes: the buffer's `turn`, the length it left, its
+  // opcode and its argument (a `local.set`'s local, else -1); `lastEnd` is -1 when no peephole may read it.
+  lastTurn: i32,
+  lastEnd: i32,
+  lastOp: i32,
+  lastArg: i32,
+  // The furthest offset of the buffer a caller kept (`wPos`), and that buffer's `turn`.
+  posTurn: i32,
+  posEnd: i32,
+  // Whether an instruction may take the place of the ones before it. Not
+  // in a build that `-O` optimizes next, whose loop hoisting matches the shapes they would rewrite.
+  peepholes: boolean,
+  // The function being written.
+  fc: FnCtx,
+  // Why the module can't be written: the first refusal, "" for none (`emitFail`).
+  why: string,
+}
+
+export function writerNew(peepholes: boolean): Writer {
+  return {
+    buf: [],
+    turn: 0,
+    lastTurn: -1,
+    lastEnd: -1,
+    lastOp: -1,
+    lastArg: -1,
+    posTurn: -1,
+    posEnd: -1,
+    peepholes,
+    fc: fnCtxFresh(),
+    why: "",
+  }
+}
+
+// The module being built. `ir_unit.vl:unitsOpen` makes one, and what writes a part of it takes it.
+export type Module = { wr: Writer }
+
 // print imports: the count is 0, or 4 (the `print` family) plus one per wide
 // scalar the program also uses. Imports occupy wasm indices `0..gImports-1`, so a
 // local function's wasm index is `gImports + position` — decided up front in
@@ -44,14 +73,8 @@ export let fbPosEnd = -1
 export let gImports = 0
 // Whether the host runs the module through `-O` / `-O3` next, which keeps a map probe, a list's
 // growth and a pooled string's fill inline for binaryen. 0, the default, calls the shared helpers.
-// `compiler/emit_sections.vl:emitProgram` sets it.
+// `compiler/ir_unit.vl:unitsOpen` sets it.
 export let gOptimized = 0
-// The unsupported-shape state: `emitFailed` is the set flag, declared `boolean` (not
-// a bare `0`/`1` i32, which would pin to the literal type and refuse reassignment) and
-// `emitErr` carries the first message. Both are top-level mutable `let`s, so they
-// lower to wasm globals readable from any helper.
-export let emitFailed = false
-
 // The emitter's state for the one function body being laid out and lowered. Every frame builder
 // starts it with `fnCtxFresh`, so no cursor or flag outlives its function.
 export type FnCtx = {
@@ -83,8 +106,6 @@ export function scratchFrame(base: i32): ScratchFrame {
 export function fnCtxFresh(): FnCtx {
   return { ctrlDepth: 0, frame: scratchFrame(0) }
 }
-
-export let fc: FnCtx = fnCtxFresh()
 
 // Array-type table: a single element type (`i32`), so all raw i32 arrays share one
 // WasmGC array heap type — the backing store of a growable `i32[]` list and the map's
@@ -687,8 +708,6 @@ export let gEmitSrcMap = 1
 // n, and a global's constant initializer is such a function too, so it moves to the start function.
 export const ALLOC_LIT_CHUNK = 256
 
-export const W: ByteRope = { chunks: [], len: 0, seekChunk: 0, seekBase: 0 }
-
 export function mapDeleteReset() {
   mapDeleteAt = []
   gMapDeletes = false
@@ -728,12 +747,6 @@ export function genStateReset() {
   aTypeIdx = 0
   pkBackIdx = [-1, -1, -1, -1]
   pkWrapIdx = [-1, -1, -1, -1]
-  fbLastEnd = -1
-  fbPosGen = -1
-  fbPosEnd = -1
-  fbLastGen = -1
-  fbLastOp = -1
-  fbLastArg = -1
   ia64TypeIdx = -1
   il64TypeIdx = -1
   lTypeIdx = -1
@@ -742,10 +755,6 @@ export function genStateReset() {
   sBackIdx = 0
   sTypeIdx = 0
 }
-
-function noStateLeft(): i32 { return 0 }
-// Clears what a compile of a checked program left in this instance, once one has run.
-export let genStateLeft: () => i32 = noStateLeft
 
 // Host opt-in for the name section (see `gEmitNames`). The driver does NOT call
 // this, so every golden/fixpoint emit leaves names OFF; only the native tool
