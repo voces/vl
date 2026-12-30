@@ -38,11 +38,14 @@ is null, only the first `?.` is told of, and of `a!!` only the first `!` (`findi
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints. std's own code is left out.
 
-A type has the fields of a record by name. A finding or an error shows them in the order that its own file writes
-them, or else a file that this one imports (`field_orders.vl`, asked by `shapes.vl:showType`): the names are looked up as a set, so
-a type that the checker made has the order of the record that it came from. Two orders for one set of names give the sorted
-one. The files are searched only once a message shows such a record. What is no message, as a key or the file for a host, has the
-fields by name.
+A type has the fields of a record by name, and a message shows them in the order that the program writes them
+(`field_orders.vl`, asked by `shapes.vl:showType`). That order follows from the text of the module that the message is
+about (`Types.wordedAt`) and of those it imports: the names are looked up as a set, so a type that the checker made has
+the order of the record that it came from, and a module that writes one set in two orders has it sorted. Text made during a
+walk may be kept for the next build, so it goes by its own module alone and is sorted for a record that only an import
+writes. Each walk, answer, declared type and getter's sum sets `wordedAt`, and a check of a written type that waits runs under the
+one that it was asked in. Keys (`typeText`) and what a host reads have the fields by name. The modules are searched only
+once a message shows such a record.
 
 Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
 written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
