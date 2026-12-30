@@ -172,9 +172,11 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unCallees` | each called function's parameter and result storage, whether it never returns, and whether it is calm (`ulCalm`): it changes nothing that another function can see |
 | `unMapDeletes` | whether the program deletes from a map, for a unit that walks one: a map's own operations have the answer in its heap type's entry |
 
-For each listed rep the key holds its storage graph: every rep it reaches, once
-and then by number, with its heap types by name and each of the producer's heap types' entries (a name
-comes from a declaration, so it stays when the type's shape changes). Two graphs have one text where they
+For each listed rep the key holds its storage graph: all it reaches, with its heap types by name and each of the
+producer's heap types' entries (a name comes from a declaration, so it stays when the type's shape changes). Those that
+hold one another are written once, as one group, numbered from one that no other of the group is like by its own text, and
+what holds a part of the group names it by the group's digest and that number (`compiler/ir_unit_store.vl:graphIn`). So a
+graph costs what it has of its own. Two graphs have one text where they
 are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. The
 key holds a digest of each graph's text, and is itself a digest (`compiler/core/digest.vl`), so it means the
 same in every process. The price is that an edit to a
@@ -192,7 +194,7 @@ neither kept, made nor offered. The producer links a module through the store th
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
 states no signature. The
 prints the lowering calls by itself are not listed: `unitsOpen` stops a module that imports them anywhere
-but first and in order. Two reps with one graph are refused too. `unitLinkRest` stops the module where a rep's
+but first and in order. Two reps with one graph are refused too, also where only a listed one reaches them. `unitLinkRest` stops the module where a rep's
 notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
 type name: see the gap below.
 
