@@ -48,6 +48,7 @@ import {
   isBox,
   isLeftOf,
   isNew,
+  isVacant,
   layoutsIn,
   literalBase,
   membersOf,
@@ -409,11 +410,7 @@ export function inSlotOf(w: Walk, v: Value, at: i32): Value {
 export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
   if own == NEVER || shapeOf(ts, own) == shapeOf(ts, at) { return o }
-  if isLeftOf(ts, own, at) {
-    // What comes after is walked, since it may say more.
-    stmt(w.b, { tpWhy: 0 })
-    return if shapeOf(ts, at) == NULL { imm(NULL, 0) } else { ovOf(-1) }
-  }
+  if isLeftOf(ts, own, at) { return noneSuch(w) }
   const from = openedType(ts, own)
   const to = openedType(ts, at)
   if shapeOf(ts, from) == shapeOf(ts, to) {
@@ -453,7 +450,7 @@ export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
       restored(w, narrowedTo(w, x, from, both.yes), both.yes, to),
     )
     const then = closeBody(w.b, outer)
-    w.b.at = []
+    openBody(w.b)
     assign(w.b, out, restored(w, narrowedTo(w, x, from, both.no), both.no, to))
     stmt(w.b, sIf(cond, then, closeBody(w.b, outer), out, true))
     return ovOf(out)
@@ -491,7 +488,7 @@ function isThat(w: Walk, o: Opnd, from: i32, known: i32): Opnd {
   const outer = openBody(w.b)
   assign(w.b, out, imm(BOOL, 0))
   const absent = closeBody(w.b, outer)
-  w.b.at = []
+  openBody(w.b)
   assign(w.b, out, eq())
   stmt(w.b, sIf(none, absent, closeBody(w.b, outer), out, true))
   return ovOf(out)
@@ -539,10 +536,18 @@ function waysWithin(ts: Types, from: i32, to: i32): Way[] {
   return keep(ts, ts.ways, key, ways, around)
 }
 
+// Stands for a value of a type that no value has (`isLeftOf`). Code stops here and nothing after it in the body leaves
+// any, but it is walked, since it may say more.
+function noneSuch(w: Walk): Opnd {
+  stmt(w.b, { tpWhy: 0 })
+  return ovOf(-1)
+}
+
 // Value `o` of type `own`, which is known to be an `at`, some of the members of `own`.
 export function narrowedTo(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
   if at == NEVER || shapeOf(ts, own) == shapeOf(ts, at) { return o }
+  if isVacant(ts, at) { return noneSuch(w) }
   const from = openedType(ts, own)
   const to = openedType(ts, at)
   if to == NULL { return imm(NULL, 0) }
@@ -789,7 +794,7 @@ function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
   const outer = openBody(w.b)
   assign(w.b, out, first())
   const then = closeBody(w.b, outer)
-  w.b.at = []
+  openBody(w.b)
   assign(w.b, out, oneOfThese(w, x, ks.slice(1, ks.length), to))
   const rest = closeBody(w.b, outer)
   stmt(w.b, sIf(has, then, rest, out, true))
@@ -908,7 +913,7 @@ function oneOfWays(
   // A way that never ends leaves the others.
   const thenLive = w.live
   w.live = live
-  w.b.at = []
+  openBody(w.b)
   if ways.length > 1 {
     give(oneOfWays(w, o, from, ways.slice(1, ways.length), other, ty, build))
   } else if other != null {

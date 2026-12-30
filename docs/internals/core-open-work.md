@@ -74,9 +74,8 @@ the owner, who may change the rule instead.
 - Single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
-  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
-  in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
-  `m.get(k) ?? []`.
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), and an untyped map in an exported generic
+  function that returns `m.get(k) ?? []`.
 - A result written wider than its value, from a call that leaves a type parameter open, has its written type:
   `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test.
 - A second function put in a list of a record that a function made, after a call that gives one of two such records:
