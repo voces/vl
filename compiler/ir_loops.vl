@@ -35,7 +35,7 @@ import {
   ovOf,
   sIf,
 } from "./ir"
-import { RunCopy, copyRereads, copyRun, copySpans } from "./ir_copy"
+import { RunCopy, copyRun, copySpans } from "./ir_copy"
 import { irWritesOnly } from "./ir_bce"
 import { irDuOf, irDuSetFirst, irWritesIn, irWrittenIn } from "./ir_defuse"
 import { irSliceDef } from "./ir_str_view"
@@ -58,8 +58,6 @@ export type LoopSite = {
   lsF: IrFn,
   lsTop: i32,
   lsOut: i32,
-  lsAt: i32,
-  lsBodyAt: i32,
   lsSpans: i32,
   lsNone: i32,
   lsLabel: () => i32,
@@ -125,16 +123,14 @@ export function irWriteOut(
   if repPrim(f.irVars[v].vRep) != "i32" { return false }
   const cost = runCost(w, run, v, cap < 0)
   if cost < 0 || cap >= 0 && cost * vals.length > cap { return false }
-  if vals.length == 0 { f.irLeftOut = true }
   const spans = f.irSpanAst.length
-  for val, i in vals {
+  for val in vals {
     const c = oiOf(f.irVars[v].vRep, val as i64)
     put(w, out, { asDst: v, asSrc: c })
     const cp = copyNew(w, v, c, 0)
     cp.cpOwn = w.lsOwn
     copyRun(f, cp, run, out)
     copySpans(f, cp, w.lsSpans, spans)
-    if i == vals.length - 1 { copyRereads(f, cp) }
   }
   return true
 }
@@ -236,7 +232,7 @@ function constBound(
 ): OImm | null {
   const f = w.lsF
   if o is OImm { return o }
-  if !(o is OVar) || !f.irUnit { return null }
+  if !(o is OVar) { return null }
   for id in body {
     if irWritesIn(f, id, o.ov) { return null }
   }
@@ -283,7 +279,7 @@ function lastSet(f: IrFn, b: i32[], v: i32): Opnd | null {
 }
 
 function put(w: LoopSite, b: i32[], n: IrNode) {
-  b.push(irNodeNew(w.lsF, n, -1, w.lsNone, w.lsAt))
+  b.push(irNodeNew(w.lsF, n, w.lsNone))
 }
 
 function prim(op: PrimOp, a: Opnd, b: Opnd): Rhs {
@@ -294,15 +290,15 @@ function prim(op: PrimOp, a: Opnd, b: Opnd): Rhs {
 function putLet(w: LoopSite, b: i32[], rhs: Rhs, like: i32): Opnd {
   const f = w.lsF
   const x = f.irVars[like]
-  const t = irVarNew(f, x.vRep, x.vTy, "temp", -1)
-  b.push(irNodeNew(f, { lDst: t, lRhs: rhs }, x.vTy, x.vRep, w.lsAt))
+  const t = irVarNew(f, x.vRep, "temp", -1)
+  b.push(irNodeNew(f, { lDst: t, lRhs: rhs }, x.vRep))
   return ovOf(t)
 }
 
 // `rhs` in a local of its own, of variable `like`'s rep and type.
 function putLocal(w: LoopSite, b: i32[], rhs: Rhs, like: i32): Opnd {
   const f = w.lsF
-  const v = irVarNew(f, f.irVars[like].vRep, f.irVars[like].vTy, "local", -1)
+  const v = irVarNew(f, f.irVars[like].vRep, "local", -1)
   put(w, b, { asDst: v, asSrc: putLet(w, b, rhs, like) })
   return ovOf(v)
 }
@@ -393,7 +389,7 @@ function unrolledMain(
     // A length is never negative, so `len - d` cannot wrap.
     lim = putLocal(w, b, less, v)
   } else {
-    const lv = irVarNew(f, ri, f.irVars[v].vTy, "local", -1)
+    const lv = irVarNew(f, ri, "local", -1)
     put(w, b, { asDst: lv, asSrc: oiOf(ri, intMin as i64) })
     const edge = oiOf(ri, (intMin + d) as i64)
     const ok = putLet(w, b, prim("ge", bo, edge), test)
@@ -424,8 +420,6 @@ function unrolledMain(
   const lb: i32[] = []
   put(w, lb, { lpLabel: mTop, lpBody: mb })
   put(w, out, { bkLabel: mOut, bkBody: lb, bkOut: -1 })
-  f.irNodeAt[lb[0]] = w.lsBodyAt
-  f.irNodeAt[out[out.length - 1]] = w.lsBodyAt
 }
 
 // The list variable whose length, or that length less a constant in `[0, 2^30]`, `b`'s last
@@ -491,8 +485,6 @@ export function unitSite(
     lsF: f,
     lsTop: top,
     lsOut: out,
-    lsAt: -1,
-    lsBodyAt: -1,
     lsSpans: 0,
     lsNone: noValue,
     lsLabel: label.lbNew,

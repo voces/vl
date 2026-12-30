@@ -61,7 +61,14 @@ import {
   intText,
   typeAt,
 } from "./table"
-import { membersOf, same, shapeOf, showType, structure } from "./shapes"
+import {
+  isWhole,
+  membersOf,
+  same,
+  shapeOf,
+  showType,
+  structure,
+} from "./shapes"
 import { fieldOf, isIntegerOp, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
@@ -626,10 +633,20 @@ export function castNote(to: i32, from: i32): string {
 
 // Two number types that operator `a` does not mix: those of its operands, or a member of each.
 function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
+  if a.op == "/" && isWhole(ts, a.left) && isWhole(ts, a.right) {
+    return wholeQuotient("a as f64", "b as f64")
+  }
   const rs = membersOf(ts, a.right)
   for x in membersOf(ts, a.left) {
     const y = rs.find((t) => !mixes(ts, a.op, x, t))
     if y != null && (x != a.left || y != a.right) {
+      if a.op == "/" && isWhole(ts, x) && isWhole(ts, y) {
+        return "`/` does not divide two integers, which "
+          + left
+          + " and "
+          + right
+          + " may be: narrow with `is` or convert with `as` first"
+      }
       return "operator '"
         + a.op
         + "' over "
@@ -646,10 +663,19 @@ function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
   return "operator '" + a.op + "' mixes " + left + " and " + right
 }
 
+// What to write in place of `l / r` for two integers.
+export function wholeQuotient(l: string, r: string): string {
+  return "`/` does not divide two integers: write `~/` to drop the fraction, or `"
+    + l
+    + " / "
+    + r
+    + "` to keep it"
+}
+
 function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
   return match a.q {
     "mixed" => mixed(ts, a, left, right)
-    "operator" => if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
+    "operator" => if a.op == "/" && isWhole(ts, a.left) && isWhole(ts, a.right) { wholeQuotient("a as f64", "b as f64") } else if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
       + a.op
       + (if isIntegerOp(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
       + (if a.right == UNKNOWN { left } else if a.left == UNKNOWN { right } else { left + " and " + right })
@@ -797,10 +823,8 @@ function ofNoLabel(a: AskedUnnamed): string {
   const head = "no parameter named '" + a.name + "'"
   const meant = if near == "" { head } else { head + "; did you mean '" + near + "'?" }
   const all = a.takes.filter((n) => n != DISCARD).map((n) => "`" + n + "`")
-  const last = all.length - 1
-  if last < 0 || last == 0 && near != "" { return meant }
-  const list = if last == 0 { all[0] } else { all.slice(0, last).join(", ") + " and " + all[last] }
-  return meant + " — the call can still give " + list
+  if all.length == 0 || all.length == 1 && near != "" { return meant }
+  return meant + " — the call can still give " + listed(all)
 }
 
 function ofArms(a: AskedArms): string {
@@ -1084,6 +1108,27 @@ function ofEarly(e: AskedEarly): string {
     + how
     + what
     + why
+    + (if e.also.length == 0 { "" } else { "; the same run reaches "
+    + listed(
+    e.also.map(
+      (x) => "`"
+        + x.name
+        + "`"
+        + (if x.bare { " (not assigned yet)" } else { inBrackets(x.decl) }),
+    ),
+  )
+    + " too early" })
+}
+
+function inBrackets(decl: i32): string {
+  const line = lineOf(decl)
+  return if line == "" { "" } else { " (" + line.slice(" at ".length, line.length) + ")" }
+}
+
+// `a`, `a and b`, `a, b and c`.
+export function listed(all: string[]): string {
+  const last = all.length - 1
+  return if last < 1 { all.join("") } else { all.slice(0, last).join(", ") + " and " + all[last] }
 }
 
 function whyWords(w: Why): string {
@@ -1104,6 +1149,7 @@ function whyWords(w: Why): string {
       + " writes "
       + (if w.text == "" { "a variable" } else { name })
       + ", which its initializer reads"
+    "held" => place + " may change what " + name + " holds"
     "object" => place
       + " changes a list, map or object, which may be what its initializer reads"
     "memory" => place + " writes memory, which its initializer reads"
@@ -1202,6 +1248,7 @@ export function ofFinding(ts: Types, a: Finding): string {
     "comment-cuts-expression" => "`"
       + a.name
       + "` is a comment here and divides nothing: write `"
+      + (if isWhole(ts, a.on) { "~" } else { "" })
       + a.name.slice(1, a.name.length)
       + "` to divide, or put the comment in words"
     "filled-shares-value" => {

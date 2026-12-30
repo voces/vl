@@ -4,7 +4,7 @@
 // return of which hands over fields returns them, and a module variable holding numbers is one
 // global per field. Then it rewrites the bodies.
 import { recHeapOf } from "./ir_reps"
-import { repNodeAt, repNodeKids, repTyOf } from "./rep_table"
+import { repNodeAt, repNodeKids } from "./rep_table"
 import { RPrim } from "./rep_node"
 import {
   SYNTH_FIELD,
@@ -69,7 +69,7 @@ import {
   recvSlot,
   resultRep,
 } from "./ir_rec_sig"
-import { i32ListHas, strListHas } from "./listutil"
+import { strListHas } from "./listutil"
 
 // The most fields a record returns as results or holds in globals, and the most parameters a function
 // has before and after. Engines cap both a signature and a frame.
@@ -152,29 +152,16 @@ function bodyOf(pos: i32, key: i32, f: IrFn): Body {
   // The out of a valued `if` is hidden, but its arms' writes are plain assignments.
   for n in f.irNodes {
     const o = irOutVarOf(n)
-    if o >= 0 && n is SIf && !sideRead(f, o) { hidden.delete(o) }
+    if o >= 0 && n is SIf { hidden.delete(o) }
   }
   const split: Map<i32, boolean> = Map()
   const d = irDuOf(f)
   for x, v in f.irVars {
     if slotsOf(x.vRep).length == 0 || (hidden[v] ?? false) { continue }
     // A unit may read a local that nothing set, which a record traps at.
-    if !f.irUnit || x.vKind != "local" || irDuSetFirst(f, d, v) {
-      split[v] = true
-    }
+    if x.vKind != "local" || irDuSetFirst(f, d, v) { split[v] = true }
   }
   return { bdPos: pos, bdKey: key, bdFn: f, bdDu: d, bdSplit: split }
-}
-
-// Whether a table of `f`, no node, reads variable `v`.
-function sideRead(f: IrFn, v: i32): boolean {
-  if f.irPushRecv.has(v) || f.irSkipBase.has(v) || i32ListHas(f.irNoTail, v) {
-    return true
-  }
-  for x in f.irSkipBase.values() {
-    if x == v { return true }
-  }
-  return false
 }
 
 // The nodes of `b` some body still holds.
@@ -207,9 +194,7 @@ function source(b: Body, n: IrNode, v: i32): i32 {
     return if splits(b, o) { FROM_FIELDS } else { FROM_WHOLE }
   }
   const r = rhsOf(n)
-  const fields = if r is RMakeRec { r.mrSrc.length == 0
-    && !r.mrVariant
-    && r.mrFields.length == repNodeKids(rep).length
+  const fields = if r is RMakeRec { r.mrFields.length == repNodeKids(rep).length
     && r.mrLayout.length == r.mrFields.length } else if r is RCall { recValueResult(r.caCallee) == rep } else { r is RGlobalGet && cellRep.has(r.ggSym) }
   return if fields { FROM_FIELDS } else { FROM_WHOLE }
 }
@@ -281,10 +266,7 @@ function fieldUse(
   }
   const r = rhsOf(n)
   if r is RGetField && n is SLet {
-    return !r.gfShared
-      && !r.gfStored
-      && !r.gfStr
-      && r.gfIx >= 0
+    return r.gfIx >= 0
       && r.gfIx < kids.length
       && f.irVars[n.lDst].vRep == kids[r.gfIx]
   }
@@ -292,9 +274,6 @@ function fieldUse(
   if c == null { return false }
   for a, i in c.caArgs {
     if isVar(a, v) && recValueParam(c.caCallee, i) != rep { return false }
-  }
-  for a in c.caCaps {
-    if isVar(a, v) { return false }
   }
   return true
 }
@@ -310,9 +289,7 @@ function paramOf(b: Body, v: i32): i32 {
 // Whether every caller of function `pos` is a direct call the plan sees, and its signature is its
 // parameters and result alone.
 function isOpen(pos: i32, f: IrFn): boolean {
-  return (recFacts.rfOpen[pos] ?? false)
-    && f.irRetExtra.length == 0
-    && !f.irThunk
+  return (recFacts.rfOpen[pos] ?? false) && f.irRetExtra.length == 0
 }
 
 // Notes what function `pos` may pass and return as fields, before anything is ruled out.
@@ -331,9 +308,7 @@ function noteFn(pos: i32, f: IrFn) {
       paramRep[pos * RECV_PARAMS + i] = r
     }
   }
-  if isNumbers(f.irRetRep) && f.irEndPad != "null" {
-    resultRep[pos] = f.irRetRep
-  }
+  if isNumbers(f.irRetRep) { resultRep[pos] = f.irRetRep }
   return 0
 }
 
@@ -360,7 +335,7 @@ function noteUses(b: Body, bad: Map<i32, boolean>) {
         paramRep.delete(c.caCallee * RECV_PARAMS + i)
       }
     }
-    if c.caWb.length > 0 || c.caEnv { resultRep.delete(c.caCallee) }
+    if c.caWb.length > 0 { resultRep.delete(c.caCallee) }
   }
   return 0
 }
@@ -631,30 +606,26 @@ export function recValuePlan(
     }
   }
   for k, r in paramRep {
-    const pos = k / RECV_PARAMS
+    const pos = k ~/ RECV_PARAMS
     recvShift[pos] = (recvShift[pos] ?? 0) + repNodeKids(r).length - 1
   }
   for b in bs { rewrite(b) }
   return 0
 }
 
-// A body being rewritten: the locals of each split variable's fields, and the node being replaced's
-// source position and the body its replacement goes to.
-type Edit = { edFn: IrFn, edFields: Map<i32, i32[]>, edAt: i32, edOut: i32[] }
-
-const NO_VALUE: i32 = -1
+// A body being rewritten: the locals of each split variable's fields, and the body
+// that the replacement of a node goes to.
+type Edit = { edFn: IrFn, edFields: Map<i32, i32[]>, edOut: i32[] }
 
 function put(e: Edit, n: IrNode) {
-  e.edOut.push(irNodeNew(e.edFn, n, NO_VALUE, noRep, e.edAt))
+  e.edOut.push(irNodeNew(e.edFn, n, noRep))
   return 0
 }
 
 // The value of `r`, at rep `rep`, as an operand.
 function valueOf(e: Edit, r: Rhs, rep: i32): Opnd {
-  const t = irVarNew(e.edFn, rep, repTyOf(rep), "temp", -1)
-  e.edOut.push(
-    irNodeNew(e.edFn, { lDst: t, lRhs: r }, repTyOf(rep), rep, e.edAt),
-  )
+  const t = irVarNew(e.edFn, rep, "temp", -1)
+  e.edOut.push(irNodeNew(e.edFn, { lDst: t, lRhs: r }, rep))
   return ovOf(t)
 }
 
@@ -662,7 +633,7 @@ function valueOf(e: Edit, r: Rhs, rep: i32): Opnd {
 function fieldLocals(f: IrFn, rep: i32): i32[] {
   const out: i32[] = []
   for k in repNodeKids(rep) {
-    const l = irVarNew(f, k, repTyOf(k), "local", -1)
+    const l = irVarNew(f, k, "local", -1)
     if !isNumber(k) { f.irNullLocals[l] = true }
     out.push(l)
   }
@@ -684,10 +655,6 @@ function remade(rep: i32, ls: i32[]): RMakeRec {
   return {
     mrFields: ls.map((l): Opnd => ovOf(l)),
     mrLayout: layout,
-    mrSrc: [],
-    mrAt: -1,
-    mrRow: -1,
-    mrVariant: false,
     mrBuiltRow: recFacts.rfPlaces[rep]?.rpRow ?? -1,
   }
 }
@@ -701,7 +668,7 @@ function copyFields(e: Edit, v: i32, to: i32[]) {
   }
   // A whole record's value may be readable once, so its fields are read off a local.
   const x = e.edFn.irVars[v]
-  const from = irVarNew(e.edFn, x.vRep, x.vTy, "local", -1)
+  const from = irVarNew(e.edFn, x.vRep, "local", -1)
   put(e, { asDst: from, asSrc: ovOf(v) })
   const at = slotsOf(x.vRep)
   for k, i in repNodeKids(x.vRep) {
@@ -744,7 +711,6 @@ function rewriteParams(e: Edit, pos: i32) {
   for v in f.irVars {
     if v.vSlot >= 0 { v.vSlot = v.vSlot + more }
   }
-  for i in 0 until f.irMaSlot.length { f.irMaSlot[i] = f.irMaSlot[i] + more }
   const ps: i32[] = []
   for p, i in f.irParams {
     const x = f.irVars[p]
@@ -757,7 +723,7 @@ function rewriteParams(e: Edit, pos: i32) {
     }
     const own: i32[] = []
     for k in repNodeKids(x.vRep) {
-      own.push(irVarNew(f, k, repTyOf(k), "param", slot))
+      own.push(irVarNew(f, k, "param", slot))
       slot = slot + 1
     }
     for q in own { ps.push(q) }
@@ -806,7 +772,7 @@ function addsStatements(e: Edit): boolean {
 
 function rewrite(b: Body) {
   const f = b.bdFn
-  const e: Edit = { edFn: f, edFields: Map(), edAt: -1, edOut: [] }
+  const e: Edit = { edFn: f, edFields: Map(), edOut: [] }
   rewriteParams(e, b.bdPos)
   for v in b.bdSplit.keys() {
     if !e.edFields.has(v) { e.edFields[v] = fieldLocals(f, f.irVars[v].vRep) }
@@ -824,7 +790,6 @@ function rewrite(b: Body) {
     let tail = false
     for id, i in old {
       const n = f.irNodes[id]
-      e.edAt = f.irNodeAt[id]
       // The call before it left the fields where the return reads them.
       if tail {
         tail = false
@@ -850,10 +815,6 @@ function rewrite(b: Body) {
         body.push(id)
       }
     }
-  }
-  // A read noted as taking a split variable whole reads none.
-  for k in f.irReadVar.keys() {
-    if e.edFields.has(f.irReadVar[k] ?? -1) { f.irReadVar.delete(k) }
   }
   return rewriteSigs(f)
 }
@@ -890,11 +851,7 @@ function rewriteNode(b: Body, e: Edit, id: i32, n: IrNode): boolean {
   }
   if n is SDrop { return !(n.dpV is OVar && e.edFields.has(n.dpV.ov)) }
   if n is SIf {
-    if e.edFields.has(n.siOut) {
-      n.siOut = -1
-      n.siJoin = { rjKind: null, rjSlot: -1 }
-      n.siJoinNul = false
-    }
+    if e.edFields.has(n.siOut) { n.siOut = -1 }
     return true
   }
   if n is SSetField && n.sfV is OVar {
@@ -933,10 +890,6 @@ function rewriteNode(b: Body, e: Edit, id: i32, n: IrNode): boolean {
     if from != null {
       const field: RCopy = { cpV: ovOf(from[r.gfIx]) }
       n.lRhs = field
-      if f.irReadField.has(e.edAt) {
-        f.irReadField.delete(e.edAt)
-        f.irReadVar[e.edAt] = from[r.gfIx]
-      }
     }
   }
   return true

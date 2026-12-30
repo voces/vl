@@ -117,8 +117,9 @@ function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not
 
 ### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
-`+`, `-`, `*`, `/` and `%` take two numbers, and `~/` takes two integers. If both have the same type,
-so has the result. A number literal takes the type of the other side ([types.md §T2](types.md#t2)).
+`+`, `-`, `*` and `%` take two numbers. `/` takes two of which at least one is a float, and `~/` takes
+two integers ([E2.3](#e2-3)). If both have the same type, so has the result. A number literal takes the
+type of the other side ([types.md §T2](types.md#t2)). [E2.2](#e2-2) says which types can meet.
 
 ### <a id="e2-2"></a>**E2.2** Numbers of different types
 
@@ -150,14 +151,15 @@ print(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
 If a side is a union of number types, the result is computed at the type that the value has
-([types.md §T3.6](types.md#t3-6)). `==` and `!=` do not widen. They compare numbers of one type
-([E3.1](#e3-1)).
+([types.md §T3.6](types.md#t3-6)). The operator must accept every member: for `v: i32 | f64`, `v / 2` is
+refused, because `v` may be an integer, and `v / 2.0` is not. `==` and `!=` do not widen. They compare
+numbers of one type ([E3.1](#e3-1)).
 
 ### <a id="e2-3"></a>**E2.3** Integer arithmetic
 
-`+`, `-` and `*` wrap when the result does not fit. `~/` and `/` drop the fraction. They and `%` stop
-the program when you divide by zero. A division also stops it when you divide the smallest value of the
-type by -1, because the result does not fit. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
+`+`, `-` and `*` wrap when the result does not fit. `~/` and `%` stop the program when you divide by
+zero. `~/` also stops it when you divide the smallest value of the type by -1. `%` of the same two
+values is 0 ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a ~/ b }
@@ -167,21 +169,33 @@ print(rem(-2147483648, -1)) // prints 0
 print(div(-2147483648, -1)) // traps: integer overflow
 ```
 
-Write `~/`, which is refused with a float ([E2.1](#e2-1)):
+**`/` divides floats, and `~/` divides integers** and drops the fraction. An `i32` beside an
+`f64` is converted first, so `n / 2.0` is a float division ([E2.2](#e2-2)). `/` between two integers is
+refused, and so is `~/` with a float.
 
 ```vl
 const n = 7
+print(n / 2.0) // prints 3.5
 print(n ~/ 2) // prints 3
 print(-n ~/ 2) // prints -3
-print(n ~/ 2.0) // refused: operator '~/' is integer-only
+print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop the fraction, or `n as f64 / 2` to keep it
 ```
 
-**`/` between two integers is refused** **[planned]**.
+This also holds for two whole numbers written out, wherever they stand: `const half: f64 = 1 / 2` is
+refused, and `1.0 / 2` is 0.5.
 
-> Why: Wrapping is what the processor does and what systems languages do. Division has no such form,
-> and the smallest value divided by -1 is the one result that does not fit. Its remainder does.
+In a function without types, or a generic one, each call decides ([functions.md §T9.5](functions.md#t9-5)).
+A bound that lists types is checked for each of them ([functions.md §T9.13](functions.md#t9-13)).
 
-> Status: partial: `/` between two integers drops the fraction, as `~/` does.
+```vl
+function half(x) { return x / 2 }
+print(half(3.0)) // prints 1.5
+print(half(3)) // refused: argument 1: `/` does not divide two integers
+```
+
+> Why: One reader takes `7 / 2` for 3 and another for 3.5, and a wrong guess gives a wrong number
+> without an error. The smallest value divided by -1 stops the program because that result does not
+> fit.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
@@ -195,8 +209,8 @@ print(0.0 / z) // prints NaN
 
 ### <a id="e2-5"></a>**E2.5** The remainder `%`
 
-`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * trunc(a / b)`.
-It has the sign of `a`. This is so for floats too.
+`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * (a ~/ b)`
+for integers, and `a - b * trunc(a / b)` for floats, computed exactly. It has the sign of `a`.
 
 ```vl
 print(-7 % 2) // prints -1
@@ -238,7 +252,7 @@ because `0 - x` wraps to it.
 import { abs, max } from "std:math"
 
 const n: i32 = -5
-print(abs(n) / 2) // prints 2
+print(abs(n) ~/ 2) // prints 2
 const a: i64 = 5
 const b: i32 = 9
 print(max(a, b)) // prints 9
@@ -280,13 +294,19 @@ const b: f64 = 3.0
 print(a == b) // refused: `==` compares numbers of one type, and this compares i64 with f64
 ```
 
-This also goes for the elements and fields of two lists or records, at any depth, as their types are
-declared.
+The same goes for numbers inside lists and records, at any depth: an `i32[]` cannot be compared with an
+`i64[]`. The declared types decide. For unions, see [E3.1a](#e3-1a).
 
-A number literal takes the type of the other side ([types.md §T2](types.md#t2)), so `x == 0`
+**A number literal** takes the type of the other side ([types.md §T2](types.md#t2)), so `x == 0`
 compares at the type of `x`. If the other side is a union of numbers, the literal takes the member
 that it would be stored as ([types.md §T3.1a](types.md#t3-1a)), which is also the one that `is`
-finds ([types.md §T3.3](types.md#t3-3)).
+finds ([types.md §T3.3](types.md#t3-3)). In an `i32 | f64`, a `3` is the `i32`:
+
+```vl
+function f(u: i32 | f64): boolean { return u == 3 }
+print(f(3)) // prints true
+print(f(3.0)) // prints false
+```
 
 **Types that share no value cannot be compared** ([E3.1a](#e3-1a)):
 
@@ -306,10 +326,14 @@ function f(x: i32) {
 f(3)
 ```
 
-Comparing **values that contain themselves**, such as nodes in a ring, can stop the program with an error. Use
-`===` to ask whether two values are the same object, or `deepEqual` ([std.md §STD3.11](std.md#std3-11)) to
-compare their contents. An object equals itself, unless it holds a NaN. VL warns about most of these
-comparisons (`deep-record-compare`, [diagnostics.md §D3.1](diagnostics.md#d3-1)).
+**Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
+compare them. VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
+§D3.1](diagnostics.md#d3-1)). Write one of these instead:
+
+- `===` asks whether two values are the same object.
+- `deepEqual` compares their contents ([std.md §STD3.11](std.md#std3-11)).
+
+An object equals itself, unless it holds a NaN.
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
 > number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
@@ -330,8 +354,8 @@ narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagn
 
 - **Two different number types** share no value.
 - **Two list types** share the empty list, even if their elements share nothing. Such lists are
-  equal only when both are empty. (Two lists of different number types are still refused, by
-  [E3.1](#e3-1).)
+  equal only when both are empty. Two lists of different number types are still refused when you compare
+  them directly, by [E3.1](#e3-1).
 
 ```vl
 const a: i32[] = []
@@ -351,8 +375,10 @@ const q: Q = { x: 1, y: 2 }
 print(p == q) // refused: cannot compare P with Q
 ```
 
-- **With a union**, each member of one side is compared with each member of the other, and one pair that
-  shares a value is enough. Two values are equal when they are one value that belongs to both members.
+- **With a union**, each member of one side is compared with each member of the other. If one pair
+  shares a value, the comparison is allowed. The other pairs are then not refused, only not equal, even
+  where comparing the two types directly is refused. Two values are equal when they are one value that
+  belongs to both members.
 
 ```vl
 function u(k: i32): i32[] | string[] | string {
@@ -368,7 +394,10 @@ print(u(0) == u(2)) // prints false
 ```
 
 In this example, both lists in the first comparison are empty. A number never equals a string, and a
-list never equals a string. Numbers of two types are not equal inside a union either:
+list never equals a string.
+
+Numbers of two types are not equal inside a union either. Here the `i32[]` pair makes the comparison
+allowed, and an `i32[]` with an `f32[]` gives `false`, unless both are empty:
 
 ```vl
 function w(k: i32): i32[] | f32[] {
@@ -646,9 +675,49 @@ print(++i) // prints 3
 
 ### <a id="e8-1a"></a>**E8.1a** Casting a literal
 
-A cast does not give its literal a type. The literal gets the type that it has where no type is
+A cast does not give its literal a type. The literal first gets the type that it has where no type is
 asked for ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and then the cast converts it.
-So `a` below is rounded twice, first to `f64` and then to `f32`, and `b` only once ([E9.1](#e9-1)):
+
+**A calculation with decimal literals** is exact ([E9.1](#e9-1)), and has the type that it has where
+none is asked for. It is refused if it does not fit `i64`, as in `9223372036854775808 as f64`. Under `as`,
+`as?` and `as!` it is also refused if it does not fit the target ([E8.2](#e8-2)):
+
+```vl
+print((2147483647 + 1) as f64) // prints 2147483648
+print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
+```
+
+**A hex, binary or octal literal, alone or in a calculation,** has a fixed size under `as`, `as?`
+and `as!`, and a calculation with it wraps at that size. The size is:
+- 64 bits if the cast is to `i64` or `f64`, or if [T2.3b](types.md#t2-3b) makes the calculation an
+  `i64` one.
+- 32 bits otherwise.
+
+```vl
+print(0xFFFFFFFF as i64) // prints 4294967295
+print((0xFFFFFFFF + 1) as i64) // prints 4294967296
+print((0x7FFFFFFF + 1) as f64) // prints 2147483648
+print((0x7FFFFFFF + 1) as? i32) // prints -2147483648
+print((0x7FFFFFFF + 1) as f32) // prints -2147483600
+```
+
+A literal that is only the count of a shift does not make a calculation a hex one: `(1 << 0x4) as i32`
+is a decimal calculation ([types.md §T2.3b](types.md#t2-3b)).
+
+**One such literal alone**, cast to a float, is the number that its digits spell, rounded once
+([T2.3](types.md#t2-3)). So `0xFFFFFFFF as f32` is 4294967300.
+
+**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as i64`,
+every calculation with literals uses 64 bits. So the same `-1 >>> 10` has two results:
+
+```vl
+print((-1 >>> 10) as f64) // prints 4194303
+print((-1 >>> 10) as i64) // prints 18014398509481983
+print((-0x1 >>> 10) as f64) // prints 18014398509481984
+```
+
+**A decimal literal with a fraction, cast to `f32`, is rounded twice**, first to `f64` and then to `f32`.
+With an annotation it is rounded once ([E9.1](#e9-1)), and the results can differ:
 
 ```vl
 import { f32bits } from "std:math"
@@ -657,44 +726,13 @@ const a = 1.00000017881393432617187 as f32
 const b: f32 = 1.00000017881393432617187
 print(f32bits(a)) // prints 1065353218
 print(f32bits(b)) // prints 1065353217
-const w = (0x7FFFFFFF + 1) as f64
-print(w) // prints 2147483648
-print((-0x1 >>> 10) as f64) // prints 18014398509481984
-print((-1 >>> 10) as f64) // prints 4194303
-print(0xFFFFFFFF as f32) // prints 4294967300
 ```
-
-**A calculation with decimal literals** is exact ([E9.1](#e9-1)), and has the type that it has where
-none is asked for. If it does not fit `i64`, it is refused, as in `9223372036854775808 as f64`.
-
-```vl
-print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
-```
-
-**A hex, binary or octal literal, alone or in a calculation,** has a fixed size under `as`, `as?`
-and `as!`, and a calculation with it wraps at that size. This does not count a literal that is only
-the count of a shift ([types.md §T2.3b](types.md#t2-3b)). The size is:
-- 64 bits if the cast is to `i64` or `f64`, or if [T2.3b](types.md#t2-3b) makes the calculation an
-  `i64` one.
-- 32 bits otherwise.
-
-So `(0xFFFFFFFF + 1) as i64` is 4294967296, `0xFFFFFFFF as i64` is 4294967295, and
-`(0x7FFFFFFF + 0x1) as? i32` is -2147483648.
-
-**One such literal alone**, cast to a float, is the number that its digits spell, rounded once
-([T2.3](types.md#t2-3)).
-
-**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under
-`as i64`, every calculation with literals uses 64 bits, so `(-1 >>> 10) as i64` is
-18014398509481983.
 
 For `as%`, see [E8.4a](#e8-4a).
 
 > Why: A cast converts a value and does not annotate a literal. If it did, `300 as% u8` would be refused,
 > since 300 is no `u8`, but it should give 44. A hex literal stands for bits, so it wraps at the size that
 > the cast names. A decimal one stands for an amount, so it stays exact.
-
-> Status: partial: under `as f32` a calculation with a hex, binary or octal literal is not always done at 32 bits: `(0x7FFFFFFF + 1) as f32` prints 2147483600.
 
 ### <a id="e8-2"></a>**E8.2** What happens when a cast fails
 
@@ -820,8 +858,8 @@ result is then wrapped:
 
 ```vl
 print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
-print((0xFFFFFFFF / 2) as% i32) // prints 2147483647
-print((0xFFFFFFFF / 256) as% u8) // prints 255
+print((0xFFFFFFFF ~/ 2) as% i32) // prints 2147483647
+print((0xFFFFFFFF ~/ 256) as% u8) // prints 255
 print((0x1FF >>> 1) as% u8) // prints 255
 ```
 
@@ -909,10 +947,11 @@ function g(a: i32): i32 {
 }
 ```
 
-If the type of the value is only a type parameter, a failed cast returns `null`, as [E8.2](#e8-2) says.
+If the type of the value is only a type parameter, a failed plain `as` returns `null` from the function
+([E8.2](#e8-2)).
 
 **A cast to a record type** follows the rule of `is` ([narrowing.md §N2.2a](narrowing.md#n2-2a)):
-one record type that the value may have must have every field of the target. This goes for all three
+at least one record type that the value may have must have every field of the target. This goes for all three
 forms.
 
 ```vl
@@ -926,12 +965,15 @@ function g(a: A | null): C | null {
 > Why: Errors are ordinary values in VL, and there are no exceptions. A failed number cast returns `null`
 > from the same place, so one form covers both.
 
-> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`).
+> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If a call gives a
+> type parameter a union, a failed `as` in the function returns the value itself.
 
 ### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
 
-You can cast a list, map, set or record to a type that is narrower inside, and
-read it as that type. To keep it as that type, make a copy.
+You can cast a list, map, set or record to a type that is narrower inside. Below, `K` is `1 | 2`,
+and an `i32[]` or an `i32[] | K[]` can be cast to `K[]`. The cast checks what is inside and gives you
+the same object, never a copy. You can read the result as the new type. To keep it as that type, make a
+copy.
 
 ```vl
 type K = 1 | 2
@@ -951,26 +993,32 @@ function get(): A | B { return own }
 const b: B = get() as! B // refused: 'get() as! B' gives the same record, not a copy
 ```
 
-A cast never copies a list, map, set or record by itself. It checks what is inside and gives you the
-same object. Other names may still hold that object at its old type, and could later write a 7 into
-it.
+The reason is that other names may still hold the object at its old type, and could later write a 7
+into it.
 
-- If the value cannot have another type inside, you can keep it: `K[] | ParseError` cast to `K[]` is
-  simply the list.
-- If it can, you can read the result as the new type, but not assign, pass, return or store it as that
-  type. The same holds for every list, map, set or record you reach through it, such as an element or a
-  loop variable. A write through it must fit every type the value could have: `i32[] | K[]` cast to
+- **To keep** the result means to assign, pass, return or store it as the new type. You cannot do that
+  without a copy, except in the two cases below. The same holds for every list, map,
+  set or record that you reach through the result, such as an element or a loop variable.
+- **Reading is refused** too if a write could reach the object while you read it, as in a loop or a
+  callback.
+- **A write through the result** must fit every type the value could have. An `i32[] | K[]` cast to
   `i32[]` may be someone's `K[]`, so you cannot push a 7.
-- If you can only read the result, a name you give it without a type has the types the value could still
-  be: `i32[] | K[]` for a cast to `K[]` over `i32[] | K[] | ParseError`, and `| null` too for `as?`.
-  Otherwise the name has the cast's type.
-- If a write could reach the object while you read it, as in a loop or a callback, the read is refused.
-- If the function built the value and everything inside it, nothing else holds any of it, and none of it
-  is used again under the old type, you can keep it without a copy.
-- If a list, map or set that is not a union is cast to a wider type, the cast is refused. Copy it:
-  `[...ks]`.
-- If the elements are of another number type, as in `i32[]` to `f64[]`, the cast is refused. Convert
-  each element: `xs.map((n) => n as f64)`.
+- **A name without a type**, as in `const r = get() as! K[]`, is allowed. If you can only read the
+  result, `r` has the types the value could still be: here `i32[] | K[]`, also if `get()` could give a
+  `ParseError` too. With `as?` it has `| null` as well. If you can keep the result, `r` has the cast's
+  type.
+
+**You can keep the result without a copy** in two cases:
+
+- **The value cannot have another type inside.** `K[] | ParseError` cast to `K[]` is simply the list.
+- **The function built the value** and everything inside it, nothing else holds any of it, and none of
+  it is used again under the old type.
+
+**Two casts are refused:**
+
+- **To a wider type**, for a list, map or set that is not a union. Copy it: `[...ks]`.
+- **To another number type** for the elements, as in `i32[]` to `f64[]`. Convert each element:
+  `xs.map((n) => n as f64)`.
 
 The error shows a copy that is deep enough. For a list of records that is a `map` that makes new
 records, because `[...rs]` would share them:
@@ -988,6 +1036,9 @@ print(bs[0].n) // prints 1
 > Why: The compiler can work out how to copy, but not whether you wanted later writes to reach the
 > original. A number has no such question, since nobody can tell a copied number from the original. A test
 > with `is` follows the same rule ([narrowing.md §N1.2](narrowing.md#n1-2)).
+
+> Status: partial: a value that the function built itself cannot be kept without a copy, and a `push` on
+> a name for an `i32[] | K[]` is refused even if it fits both.
 
 ### <a id="e8-7"></a>**E8.7** Casts that are refused
 
@@ -1144,7 +1195,7 @@ and shift operators. VL computes it when compiling, and its type is chosen where
 const K = 2147483647 + 1
 const big: i64 = K
 print(big) // prints 2147483648
-print(7 / 2) // prints 3
+print(7 ~/ 2) // prints 3
 print(1 + 0.5) // prints 1.5
 print(0.1 + 0.2) // prints 0.30000000000000004
 print(1.5 % 0.1) // prints 0.09999999999999992
@@ -1159,7 +1210,7 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
 - **An operation with a float on either side** rounds as IEEE 754 says, just as when the program
-  runs. An operation on two integers before it is still an integer one, so `7 / 2 + 0.5` is 3.5. The
+  runs. An operation on two integers before it is still an integer one, so `7 ~/ 2 + 0.5` is 3.5. The
   result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
 - **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
 - **A shift count** still has its limit ([E6.2](#e6-2)).
@@ -1189,7 +1240,7 @@ print(a) // prints -2999999989
 const b = (if c() { 2147483647 } else { 0 }) + 1
 print(b) // prints 2147483648
 const n = 2
-print((match n { 1 => 1, _ => 9223372036854775807 }) / 2) // prints 4611686018427387903
+print((match n { 1 => 1, _ => 9223372036854775807 }) ~/ 2) // prints 4611686018427387903
 print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
 ```
 
@@ -1200,7 +1251,8 @@ function c(): boolean { return true }
 const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
 ```
 
-- The result of a path is the calculation with that path's value in place of the `if`.
+- The result of a path is the calculation with that path's value in place of the `if`. Only that result
+  must fit, so in an `i32` variable `(if c() { 2147483648 } else { 5 }) - 1` is allowed.
 - Before that, the branches get a common type ([types.md §T3.6](types.md#t3-6)): beside a float, an
   integer becomes a float.
 - Hex literals and sizes are decided for the whole calculation ([types.md §T2.3b](types.md#t2-3b)).
@@ -1500,8 +1552,7 @@ print(x.sin()) // refused: not a method: call it as `sin(…)`
 **A name in scope for another kind of value is passed over.** After
 `import { lastIndexOf } from "std:str"`, a call `xs.lastIndexOf(1)` on an `i32[]` still finds the
 one in `std:array`. The kinds are those of [modules.md §M5.1a](modules.md#m5-1a), such as number,
-string and list. If `self` has no annotation or a type that overlaps with every kind, such as a type
-parameter or a type that may be `null`, the function takes the call.
+string and list. [E11.6](#e11-6) says which functions take values of every kind.
 
 **A call without a dot** needs the name in scope:
 
@@ -1546,7 +1597,7 @@ The first of these that exists is called:
 
 1. **A field** `f` of `x`. The function it holds is called, and if it holds none, the call is refused.
 2. **A function with `self`** that is in scope or in the module of `x`'s named type
-   ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts `x`.
+   ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts the kind of `x`, as described below.
 3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)).
 4. **A function from a std module** ([E11.4](#e11-4), step 3).
 
@@ -1583,13 +1634,15 @@ function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
 print(f("hello"))    // prints 1
 ```
 
-**Only the kind of `x` decides whether a function takes the call.** The kinds are those of
-[modules.md §M5.1a](modules.md#m5-1a): number, string, list, map, set, `boolean`, function, and each
-record or `new` type. A union has the kinds of its members. If `self` and `x` share a kind, or
-`self` has no annotation or a type that overlaps with every kind, such as a type parameter or a type
-that may be `null` ([modules.md §M5.1a](modules.md#m5-1a)), the function takes the call. If its exact
-type or its number of parameters then does not fit, the call is refused. VL does not go on to the
-built-in method:
+**Only the kind of `x` decides whether a function takes the call.** The kinds are number, string, list,
+map, set, `boolean`, function, and each record or `new` type ([modules.md §M5.1a](modules.md#m5-1a)).
+
+- A function takes the call if `self` and `x` share a kind. A union has the kinds of its members.
+- A function takes values of every kind if its `self` has no annotation, or a type that overlaps with
+  every kind, such as a type parameter or a type that may be `null`.
+
+**The function must then fit.** If its exact type or its number of parameters does not, the call is
+refused. VL does not go on to the built-in method:
 
 ```vl
 function push(self: i32[]): i32 { return 1 }
@@ -1603,9 +1656,9 @@ const s: string[] = []
 s.push("a") // refused: expected i32[], got string[]
 ```
 
-**Two record types are different kinds**, unless `x` has every field of `self` ([records.md
-§T4.6](records.md#t4-6)). So if `x` has no field `f` and only one function `f` is in reach, `x.f(a)`
-works wherever `f(x, a)` does:
+**Records.** Two record types are different kinds. But a function for a record type also takes an `x` that
+has every field of that type ([records.md §T4.6](records.md#t4-6)). So if `x` has no field `f` and only
+one function `f` is in reach, `x.f(a)` works wherever `f(x, a)` does:
 
 ```vl
 type P = { x: i32 }
@@ -1644,7 +1697,9 @@ are that the first `pop()` of a list that is not empty gives an element ([narrow
 > decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
 > function is called ([functions.md §T9.5](functions.md#t9-5)).
 
-> Status: partial: a built-in method does not satisfy a bound.
+> Status: partial: a built-in method does not satisfy a bound. A function whose `self` may be `null` takes
+> only values of the kinds of its other members, and one whose `self` is a record type without a name takes
+> only records.
 
 ### <a id="e11-7"></a>**E11.7** Methods that can never be called
 
@@ -1742,7 +1797,8 @@ print(inc(1)) // prints 2
 ```
 
 **A value left at the end of a body** is refused if the function returns a value, by its return type
-or by a `return` elsewhere. This goes for a call too. The error offers to insert `return`:
+or by a `return` elsewhere. A call that gives a value, such as `xs.push(k)`, is refused there too. One
+that gives none, such as `print(k)`, is not a value. The error offers to insert `return`:
 
 ```vl
 function g(): i32 {
@@ -1802,6 +1858,9 @@ f(1)
 > Why: A last expression that is there by accident cannot change what a function returns. It does not
 > become the result, and it cannot be dropped in silence either, since the function would then return
 > `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
+
+> Status: partial: if a function has a written return type, such as `i32 | null`, a body that ends with a `print(k)`
+> or an assignment is refused, and needs a `return null` after it.
 
 ### <a id="e13-2"></a>**E13.2** `if` as a value
 

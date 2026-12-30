@@ -50,8 +50,7 @@ operand write order, or a check the lowering makes, and names the step that dele
 locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 
 - **A miss lowers the function again.** The marks do not model every write a reader makes above the
-  stack: a variable's read before a staged value, or the recovery
-  `compiler/ir_lower_ref.vl:lowerValEq` writes after each list operand. A reader that finds its
+  stack, such as a variable's read before a staged value. A reader that finds its
   value out of order lowers the function once more with no value left on the stack below a
   statement (`compiler/ir_lower.vl:irLRetry`); a miss after that is an internal compiler error,
   which under `-O` compiles the program again as a plain build.

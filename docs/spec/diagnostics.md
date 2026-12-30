@@ -70,7 +70,7 @@ program does not get to run:
 
 ```vl
 const a = 0
-print(10 / a) // refused: integer division by zero: the divisor of `/` is a constant equal to 0
+print(10 ~/ a) // refused: integer division by zero: the divisor of `~/` is a constant equal to 0
 ```
 
 ### <a id="d2-4"></a>**D2.4** What passes the check builds and runs
@@ -135,12 +135,12 @@ const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot init
 
 Some errors carry a note that shows how VL writes it. A note never changes what is refused.
 
-**A type used as a value.** The note says that the name is a type. For `T.m`, where `T` is not
-`flat`, it says so too, with one exception:
-- if `T` is a union of string literals, it also gives the literal that `m` spells, in capitals or
-  not, or else the first four;
-- the exception: if `m` is `size` or a field of the record `T`, it says instead that only a `flat`
-  type has a layout.
+**A type used as a value**, as `T` or as `T.m` where `T` is not `flat`. The note says that the name is
+a type.
+- If `T` is a union of string literals and `m` is not `size`, the note on `T.m` also gives the literal that `m` spells, in
+  capitals or not, or else the first four.
+- If `m` is `size` or a field of the record `T`, the note says instead that only a `flat` type has a
+  layout.
 
 ```vl
 type FileKind = "file" | "dir"
@@ -185,7 +185,7 @@ print(a.x) // prints 1
 
 > Why: You write what you know from another language first, and learn VL's way from the error.
 
-> Status: partial: a string method on a char literal gets the error of any number, and a cast of a record literal that leaves out a nullable field of the target gets no note.
+> Status: partial: the note on a union of string literals gives no literal, a string method on a char literal gets the error of any number, and a cast of a record literal that leaves out a nullable field of the target gets no note.
 
 ## <a id="d3"></a>D3. Findings
 
@@ -204,7 +204,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `duplicate-import` | warning | a name imported twice from one module |
 | `unreachable-code` | warning | a statement after a `return`, a `break` or a branch that never comes back |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that only what came before makes impossible: a test, an assignment, or an arm that covers it |
-| `constant-condition` | warning | an `if` or `while` whose condition is a literal `true` or `false`, where that makes a branch that never runs |
+| `constant-condition` | warning | an `if` or `while` whose condition is a literal `true` or `false`, if a branch or body then never runs; so `while true` is not reported |
 | `divide-by-zero` | warning | a float `/` or `%` by a literal zero ([D6.3](#d6-3)) |
 | `fraction-exact-cast` | warning | an `as!` to an integer type of a float that comes from a `/` or `%` ([D3.1c](#d3-1c)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, which goes one past the last index |
@@ -224,15 +224,15 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot be `null`, so the answer is always the same |
 | `same-type-members` | warning | a union of two record types with the same fields, which count as one member ([records.md §T4.1](records.md#t4-1)) |
 | `test-cannot-tell` | warning | `x is T` or an arm `T`, where another member of the union is the same type as `T`, so that the test cannot tell them apart ([records.md §T4.1](records.md#t4-1)) |
-| `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which compares every element; or between two values whose types allow both to contain themselves, which can stop the program ([expressions.md §E3.1](expressions.md#e3-1)) |
+| `deep-record-compare` | warning | `==` or `!=` that can take long or stop the program: between records that hold a list, or between values that can contain themselves. See below the table |
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
-| `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
+| `prefer-interpolation` | info | a string built with `+` that has three or more string literals among its pieces |
 | `map-has-guard-reread` | info | a `has` test that guards a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a `let` with a union type that is written on more than one path inside a loop |
-| `collapsed-arm-value-test` | hint | `x is L` for a literal `L`, where the union of `x` holds `L` only inside a wider member, so the test compares the value, as `==` does |
-| `contained-arm-is-test` | hint | `x is T` where another member of the union includes `T`, so the test looks at the value |
+| `collapsed-arm-value-test` | hint | `x is L` for a literal `L`, where the union of `x` also names the whole type of `L`, as `"a" \| string` does. The test then compares the value, as `==` does |
+| `contained-arm-is-test` | hint | `x is T` for a record type `T`, where every `T` also fits another record type of the union. So every `{ x: i32, y: i32 }` fits `{ x: i32 }`, and every `{ k: i32 }` fits `{ k: i32 \| string }`. The test then looks at the value |
 | `redundant-type` | hint | an annotation of a `let` or `const` that says what VL works out anyway ([D3.3](#d3-3)) |
 | `prefer-match` | hint | an `if` chain that a `match` could replace ([D3.1e](#d3-1e)) |
 | `prefer-filled` | hint | a variable without an annotation that starts as `[]` and is filled by `for _ in 0 until k`, where `k` is an integer literal and the body only pushes one literal value other than `null`; `filled(k, v)` from `std:array` builds the same list in one call |
@@ -271,9 +271,15 @@ rows[0].push(1)
 print(rows[1].length) // prints 2
 ```
 
-- **`deep-record-compare` for values that can contain themselves** goes by their types. It is not reported if
-  one side is `null` or is written out in place, as `{ … }` or `[ … ]`, or in a generic function for a value
-  whose type comes from the caller.
+- **`deep-record-compare`** goes by the types, and is reported in two cases:
+  - *Records that hold a list.* `==` compares every element, which can take long. This is reported even if
+    one side is written out in place, as in `a == { xs: [1] }`.
+  - *Two values whose types allow both to contain themselves.* `==` can then stop the program
+    ([expressions.md §E3.1](expressions.md#e3-1)). This is not reported if one side is written out in place,
+    because that value cannot contain itself.
+
+  Neither is reported if one side is `null`, or in a generic function for a value whose type comes from the
+  caller.
 - **`filled-shares-value`** goes by the types: it is reported if the value, or something inside it, can be
   changed through the list. In a generic function, a value whose type comes from the caller is not
   reported. `filled(n, 0).map(() => [])` makes a new list for each slot, and
@@ -368,19 +374,23 @@ print(maybe(40.0)) // prints null
 parentheses, after a `-`, in a `+`, `-` or `*`, or in a branch of an `if` or `match`. It is followed
 through variables too:
 - one that is never assigned again, if its first value comes from one;
-- one that is assigned, if every value assigned to it does. `x op= e` counts as `x = x op (e)`
-  ([expressions.md §E7.2](expressions.md#e7-2)).
+- one that is assigned later, if every value assigned to it does. Its first value then does not
+  matter, as in `shrink` above. `x op= e` counts as `x = x op (e)` ([expressions.md
+  §E7.2](expressions.md#e7-2)).
 
-A read that leads back to a variable that is already being followed does not count.
+A variable does not count through itself. With `q = q + 1.0` or `q = q - 1.0` among the assignments,
+`q` is not reported, because `q + 1.0` has no `/` or `%` of its own. With only `q = q + x / 4.0`, it is
+reported.
 
 **Not reported:**
 - a value that comes from a call, even if the function divides;
-- a constant, because VL knows its value ([expressions.md §E8.2](expressions.md#e8-2));
+- a constant, such as `const w = 10.0 / 2.0`, because VL knows its value ([expressions.md
+  §E8.2](expressions.md#e8-2));
 - inside a generic function, or one without annotations, a value whose type comes from the caller,
   as in [D3.1b](#d3-1b).
 
-> Why: In other languages such a cast drops the fraction. In VL it stops the program, and `/` and `%` are the
-> operators that make a fraction out of whole numbers. An assigned variable counts only if every value does,
+> Why: In other languages such a cast drops the fraction. In VL it stops the program, and the result
+> of a float `/` or `%` often has a fraction. An assigned variable counts only if every value does,
 > since VL does not track which one reaches the cast, and a warning about a value that was replaced would be
 > false.
 
@@ -397,12 +407,17 @@ print("${n} ${m}") // warns twice, once for each
 print("$5 is ${n}") // no finding: the first `$` opens no `${…}`
 ```
 
-**What looks like a value:** only names of values in scope (a function only where it is called),
-their members, numbers, and `+ - * / . , ( ) [ ]`.
+**What looks like a value** is an expression with at least one name, made only of:
+- names of values in scope, and their members. A function counts only where it is called: `${f()}`
+  does, and `${f}` does not;
+- numbers;
+- `+ - * / . , ( ) [ ]`. So `${n > 1}` does not look like a value.
 
-**Not reported** if the same text has another `$` that does not start such a `${…}`, as a shell
-script has. The text goes up to the ends of the string or the nearest `\{…}`. Several `$` directly
-before a `${` do not count.
+**If the text has any other `$`**, nothing in it is reported, because it may be a shell script. So
+there is no warning for `"${n} costs $5"`, nor for `"${n} ${m}"` if there is no `m`. Two things do not
+count as another `$`:
+- any that stand directly before a `${`, as in `"$${n}"` or `"$$${n}"`;
+- one on the other side of a `\{…}`, as in `"$5 \{n} ${n}"`.
 
 A variable or field in a reported `${…}` counts as used, so there is no second warning about it.
 
@@ -440,13 +455,34 @@ print(f(2) + g(2.0)) // prints 40
 
 ### <a id="d3-1f"></a>**D3.1f** `comment-cuts-expression`
 
-`//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning is reported
-where a number that is used ends its line and the comment after it reads as a divisor: a whole number
-from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
-what to write instead: `/ 2` to divide, or the comment in words. A comment that states what the value
-comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
-literals and of `const`s that hold such numbers, with or without a written type, unless parentheses surround
-all of it. There the comment often gives a size, as in this table of offsets:
+`//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning says what to
+write instead: `~/ 2` between two integers, `/ 2` where one side is a float, or the comment in words.
+
+```vl
+function mid(lo: i32, hi: i32): i32 {
+  return (lo + hi) // 2
+  // warns: `// 2` is a comment here and divides nothing
+}
+function area(w: i32, h: i32): i32 {
+  return w * h // 2 sides
+}
+print(mid(2, 4) + area(1, 3)) // prints 9
+```
+
+It is reported if the line ends in a number that is used, and the whole comment reads as a divisor:
+- a whole number from 2 up, as in `// 2`;
+- the name of a number, such as a parameter: `// size`;
+- a calculation in parentheses: `// (w + h)`.
+
+`n //= 2` is reported too.
+
+**Not reported:**
+- a comment that states what the value comes to, as in `W * H // 4800`;
+- a comment behind a number that is made only of number literals and of `const`s that hold such numbers. The
+  `const`s may have a written type or not. It is reported all the same if parentheses surround the whole
+  number, as in `(80 + 60) // 2`.
+
+Behind such constants the comment often gives a size, as in this table of offsets:
 
 ```vl
 const HEAD: i64 = 16
@@ -648,8 +684,15 @@ checked whole.
 **What your program reaches** starts from all the code of your project, and the top-level
 statements, types and variables of its dependencies. From there it goes on to:
 - every function that this code names;
-- every function that VL may choose by type: a method, an operator, a getter, the `toString` for a
-  value in a string, or a function that a generic bound asks for:
+- every function that VL may choose by type where this code calls a method, uses an operator, reads a
+  getter, puts a value into a string, or calls a function whose generic bound asks for one;
+- every function that writes to a top-level variable or hands it on (passes, returns or stores it),
+  if code that is reached names the variable and it gets its type that way ([statements.md
+  §S2.2](statements.md#s2-2)). So the type of a declaration never depends on what an importer uses
+  ([modules.md §M7.1](modules.md#m7-1)).
+
+Here the call `p.show()` reaches `show` of the dependency. Without that call the program would run,
+because having a value of a type is not enough to reach its methods:
 
 ```vl
 // file: lib/vl.json
@@ -663,11 +706,6 @@ import { P } from "../lib/lib"
 const p: P = { n: 1 }
 print(p.show())
 ```
-
-- every function that writes to a top-level variable or hands it on (passes, returns or stores it),
-  if code that is reached names the variable and it gets its type that way ([statements.md
-  §S2.2](statements.md#s2-2)). So the type of a declaration never depends on what an importer uses
-  ([modules.md §M7.1](modules.md#m7-1)).
 
 **An error in a function that is not reached** can be in its name, its parameters, its result type
 or its body. It can be a syntax error too, unless it hides where the function ends, as a missing
@@ -728,7 +766,7 @@ When a running program does something that has no result, such as dividing an in
 stops at that point. This is called a trap, and you cannot catch it.
 
 ```vl
-function f(a: i32, b: i32): i32 { return a / b }
+function f(a: i32, b: i32): i32 { return a ~/ b }
 print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
 ```
@@ -764,7 +802,7 @@ If it can fail for a reason, the result is a union with an error.
 
 | operation | rule |
 | --- | --- |
-| an integer `~/`, `/` or `%` by zero, and `~/` or `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
+| an integer `~/` or `%` by zero, and `~/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | `==` or `!=` on two values that contain themselves, unless it finds a difference first | [expressions.md §E3.1](expressions.md#e3-1) |
@@ -789,11 +827,11 @@ computed value. To get the values themselves, use `INFINITY` and `NAN` from `std
 
 ### <a id="d6-4"></a>**D6.4** Dividing an integer by a constant zero
 
-An integer `~/`, `/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
+An integer `~/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
 §T2.4](types.md#t2-4), [expressions.md §E9](expressions.md#e9)). A float `0.0` is not.
 
 ```vl
-function f(a: i32): i32 { return a / 0 } // refused: division by zero
+function f(a: i32): i32 { return a ~/ 0 } // refused: division by zero
 ```
 
 > Why: Such a division never has a result.
