@@ -51,14 +51,17 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 7. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
    which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
 8. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
-   nothing decided. It passes a test for an `N` with another argument there where what it is made of passes, as an alias
-   in place of `new` would, and none for another declaration or another decided argument (`fits.vl:isUndecidedOf`). In
-   the arm it is of the tested type, also as a field of a record (`joins.vl:filledAs`).
+   nothing decided. It passes a test for an `N` with another argument there if all that it is made of passes
+   (`fits.vl:isUndecidedOf`), and in the arm it is of the tested type, also as a field of a record
+   (`joins.vl:filledAs`). It passes none for another declaration or another decided argument. An argument that is in the
+   name alone, as in `type Id<T> = new i32`, is told by no use, so there `mk() is Id<string>` is false, as a place for
+   an `Id<string>` refuses it.
 
 ## Prevents by construction
 
 - An expression in an arm, but for the looks above, that carries an empty container out at a type other than the tested one.
 - A test of one field that is taken for one of another field.
+- A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
 
 ## How it is checked
 
@@ -71,7 +74,8 @@ in records, are compared with outputs worked out from the rule.
   `N<T> | null`, or of a plain `{ v: T[] } | null`, it is an `N<boolean>`. The step that removes it: the arms meet past
   the test with the open part, not with what the test showed.
 - A nominal type at `T | null`, as `mk<T>(): N<T | null>` gives, fails the test for `N<i32 | null>` in a list, a field or
-  a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`).
+  a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). The step that removes it: the shape of a nominal type
+  keeps the open members of its arguments.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
   a module's container in a lambda.
@@ -89,7 +93,9 @@ in records, are compared with outputs worked out from the rule.
   arm, or takes no more than a part or a method of the container (`xs.pop()`, `r.v`).
 - One open part that a single test shows at two types, `P<i32, string>` for a `P<A, A>`, takes that of the first use.
   With `new` types too.
-- A type parameter that a function in the record takes, `{ f: (x: T) => i32 }`, fits no test while nothing says it.
+- A type parameter that a function in the record takes, `{ f: (x: T) => i32 }`, fits no test while nothing says it. In a
+  `new` type that is so for a function that may be missing too, `f: ((x: T) => i32) | null`, though it is null. The step
+  that removes it: a look at a nominal type asks its functions as one at its base does (`looks.vl:functionsSay`).
 - Refused, though they are right: after `if u is { a: N<i32> }`, `u.a.v.push(3)` where `u` is one of two records and the
   list in it is open, and in a function whose parameter has no type, `b.g().push(3)` after `if b is N<i32>` for
   `type N<T> = new { g: () => T[] }`. The first is refused for a plain type too.

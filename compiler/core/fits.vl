@@ -971,37 +971,45 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
     "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "alias" | "knot" => NEVER_FITS
     "new" => if y.form == "new"
-      && mayBecome(ts, a, b, [])
+      && mayBecome(ts, a, b, Map())
       && testPart(ts, q, baseOf(ts, a), baseOf(ts, b)) == FITS { FITS } else { NEVER_FITS }
   }
 }
 
 // Whether `a` and `b` are one declared `new` type, at type arguments that differ only in parts of `a` that nothing gave a
-// type yet, and what `a` is made of fits what `b` is: a use may still make the value a `b` (T6.1a).
+// type yet, and all that `a` is made of fits: a use may still make the value a `b` (T6.1a).
 export function isUndecidedOf(ts: Types, a: i32, b: i32): boolean {
   return isNew(ts, a)
     && isNew(ts, b)
-    && mayBecome(ts, a, b, [])
+    && mayBecome(ts, a, b, Map())
     && tests(ts, baseOf(ts, a), baseOf(ts, b)) == FITS
 }
 
-// Whether type `a` is `b` once the parts of `a` that nothing gave a type yet have one. `open` holds the pairs around.
-function mayBecome(ts: Types, a: i32, b: i32, open: i64[]): boolean {
-  const p = shapeOf(ts, a)
-  const q = shapeOf(ts, b)
+// Whether type `a` is `b` once the parts of `a` that nothing gave a type yet have one. `known` holds the answers so far,
+// yes for a pair that is being asked.
+function mayBecome(
+  ts: Types,
+  a: i32,
+  b: i32,
+  known: Map<i64, boolean>,
+): boolean {
   // Not by their shapes: a `T | null` has that of its null.
   const pair = pairKey(a, b)
-  if p == NOTHING
-    || p == q && untyped(ts, a).length == 0
-    || open.includes(pair) {
-    return true
-  }
-  const around = open.concat([pair])
+  const had = known[pair]
+  if had != null { return had }
+  known[pair] = true
+  const is_ = becomes(ts, a, b, known)
+  known[pair] = is_
+  return is_
+}
+
+function becomes(ts: Types, a: i32, b: i32, known: Map<i64, boolean>): boolean {
+  if shapeOf(ts, a) == NOTHING || isAlready(ts, a, b) { return true }
   const ms = allMembers(ts, a)
   const xs = allMembers(ts, b)
   if ms.length > 1 || xs.length > 1 {
-    return ms.every((k) => xs.some((x) => mayBecome(ts, k, x, around)))
-      && xs.every((x) => ms.some((k) => mayBecome(ts, k, x, around)))
+    return ms.every((k) => xs.some((x) => mayBecome(ts, k, x, known)))
+      && xs.every((x) => ms.some((k) => mayBecome(ts, k, x, known)))
   }
   const n = kindOf(ts, a)
   const y = kindOf(ts, b)
@@ -1014,9 +1022,30 @@ function mayBecome(ts: Types, a: i32, b: i32, open: i64[]): boolean {
     if mark != y.marks[i] { return false }
   }
   for k, i in n.kids {
-    if !mayBecome(ts, k, y.kids[i], around) { return false }
+    if !mayBecome(ts, k, y.kids[i], known) { return false }
+    if n.form == "new"
+      && !isAlready(ts, k, y.kids[i])
+      && !isUsed(ts, a, i, y.kids[i]) {
+      return false
+    }
   }
   return true
+}
+
+function isAlready(ts: Types, a: i32, b: i32): boolean {
+  return shapeOf(ts, a) == shapeOf(ts, b) && untyped(ts, a).length == 0
+}
+
+// Whether what `new` type `a` is made of is another type with `arg` as its type argument `i`. No use tells one that is in
+// the name alone, so a value stays apart from one with another there.
+function isUsed(ts: Types, a: i32, i: i32, arg: i32): boolean {
+  const n = kindOf(ts, a)
+  if !n.name.includes("#") { return true }
+  const other = ts.namedWith(
+    n.name,
+    n.kids.mapIndexed((k, j) => if i == j { arg } else { k }),
+  )
+  return !same(ts, baseOf(ts, other), baseOf(ts, knownAs(ts, a)))
 }
 
 // `testPart` for a value of type `n.kids[0]` that is known as `n.kids[1]`, one of several types. A
@@ -1236,8 +1265,7 @@ function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
     return if lit == -1 { testPart(ts, q, heldAt(ts, m), x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
   }
   for own in shapeMembers(ts, a) {
-    if names.includes(own)
-      || names.some((x) => testPart(ts, q, own, x) == FITS) {
+    if names.some((x) => testPart(ts, q, own, x) == FITS) {
       any = FITS
       continue
     }
