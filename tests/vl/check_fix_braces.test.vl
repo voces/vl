@@ -1,0 +1,145 @@
+// `vl check --fix` writes the braces that an `if`, an `else` or a loop misses. What it leaves is what `vl fmt`
+// leaves alone, where the file was formatted but for the braces.
+
+import { expect, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, readOrFail, scratchDir, vl, writeIn } from "./support/harness"
+import { fmt } from "./support/fmtcli"
+
+// The text of a file with the lines `src` after `vl check --fix`, and what that said.
+function fixed(
+  name: string,
+  src: string[],
+): { file: string, text: string, said: string } {
+  const file = writeIn(
+    scratchDir("braces-" + name),
+    "main.vl",
+    src.join("\n") + "\n",
+  )
+  const r = vl(
+    [
+      "check",
+      file,
+      "--fix",
+      "--concise",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return { file, text: readOrFail(file), said: decodeUtf8Lossy(r.stderr) }
+}
+
+// `src` becomes `want`, which `vl fmt` leaves alone.
+function becomes(name: string, src: string[], want: string[]) {
+  const r = fixed(name, src)
+  expect(r.text).toEqual(want.join("\n") + "\n")
+  expect(fmt(["--check", r.file], null).code).toEqual(0)
+}
+
+it("writes the braces of an `if`, its `else` and each loop", () => {
+  becomes(
+    "forms",
+    [
+      "function f(c: boolean, x: i32): i32 {",
+      "  if (c) return x",
+      "  if x > 3 return 1",
+      "  else return 2",
+      "}",
+      "let n = f(true, 1)",
+      "while n > 0 n -= 1",
+      "for i in 0 until 2 print(i)",
+      "for c in \"ab\" print(c)",
+      "print(if n == 0 \"é\" else \"b\")",
+    ],
+    [
+      "function f(c: boolean, x: i32): i32 {",
+      "  if (c) { return x }",
+      "  if x > 3 { return 1 } else { return 2 }",
+      "}",
+      "let n = f(true, 1)",
+      "while n > 0 { n -= 1 }",
+      "for i in 0 until 2 { print(i) }",
+      "for c in \"ab\" { print(c) }",
+      "print(if n == 0 { \"é\" } else { \"b\" })",
+    ],
+  )
+})
+
+it("keeps comments and `else if`", () => {
+  becomes(
+    "comments",
+    [
+      "const n = 2",
+      "if n == 1 print(1) // one",
+      "// Two.",
+      "if n == 1 print(1) else if n == 2 print(2) else print(3) // more",
+      "if n == 1 {",
+      "  print(1)",
+      "  print(2)",
+      "} else print(3)",
+    ],
+    [
+      "const n = 2",
+      "if n == 1 { print(1) } // one",
+      "// Two.",
+      "if n == 1 { print(1) } else if n == 2 { print(2) } else { print(3) } // more",
+      "if n == 1 {",
+      "  print(1)",
+      "  print(2)",
+      "} else {",
+      "  print(3)",
+      "}",
+    ],
+  )
+})
+
+it("breaks the lines of one in another, and of a long one", () => {
+  becomes(
+    "nested",
+    [
+      "for i in 0 until 3 if i > 1 print(i) else print(0)",
+      "if true == false print(\"a text that is so long that braces don't fit on its line\")",
+      "for i in 0 until 1 print(",
+      "  i,",
+      ")",
+    ],
+    [
+      "for i in 0 until 3 {",
+      "  if i > 1 { print(i) } else { print(0) }",
+      "}",
+      "if true == false {",
+      "  print(\"a text that is so long that braces don't fit on its line\")",
+      "}",
+      "for i in 0 until 1 { print(i) }",
+    ],
+  )
+})
+
+it("leaves the layout of a file that wasn't formatted", () => {
+  const r = fixed(
+    "layout",
+    [
+      "const a=1", "const b = 2", "if (a==1) print( a )", "else print(2);",
+    ],
+  )
+  expect(r.text).toEqual(
+    "const a=1\nconst b = 2\nif (a==1) { print( a ) }\nelse { print(2) };\n",
+  )
+})
+
+it("goes on to the other fixes, and counts a pair of braces as one", () => {
+  const r = fixed(
+    "others",
+    ["let a = 1", "if a == 1 print(a)", "if a == 2 print(a)"],
+  )
+  expect(r.text).toEqual(
+    "const a = 1\nif a == 1 { print(a) }\nif a == 2 { print(a) }\n",
+  )
+  expect(r.said.includes("Applied 3 fix(es)")).toEqual(true)
+  expect(r.said.includes("2 missing braces")).toEqual(true)
+})
+
+it("changes nothing in a file with another syntax error", () => {
+  const src = ["if true print(1)", "const = 2"]
+  expect(fixed("broken", src).text).toEqual(src.join("\n") + "\n")
+})

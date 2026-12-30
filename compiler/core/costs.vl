@@ -1,5 +1,5 @@
 // Findings about one expression, whatever flow knows of its operands: a float division by a written zero, and an
-// equality that may have no end or that walks a list of a record.
+// equality that may have no end or that walks a list of a record. And the value that every slot of a list shares.
 
 import {
   ArrayLit,
@@ -15,8 +15,9 @@ import {
 } from "../ast"
 import { Finding, FindingQ } from "./asked"
 import { split } from "./joins"
-import { listNode } from "./lists"
+import { listNode, madeAs, slotOf } from "./lists"
 import { holdsItself, overlap } from "./overlaps"
+import { Answer } from "./record"
 import { recordNode } from "./records"
 import { membersOf, rootOf } from "./shapes"
 import { F32, F64, NULL } from "./table"
@@ -57,6 +58,44 @@ function isWritten(at: i32): boolean {
     || n is StrLit
     || n is CharLit
     || n is BoolLit
+}
+
+// Notes whether a call of `a` puts one value that can be changed into every slot of a list, as `filled` and `fill` of
+// `std:array` do with their second argument, and whether it can be changed through these slots. `nodes` and `vs` are the
+// arguments by parameter, and `got` is the result, for a place of type `want` where that isn't -1.
+export function findsShared(
+  w: Walk,
+  a: Answer,
+  nodes: i32[],
+  vs: Value[],
+  got: Value,
+  want: i32,
+) {
+  if a.home.key != "std:array" || !(a.name == "filled" || a.name == "fill") {
+    return
+  }
+  const v = vs[1].ty
+  const isAsked = want >= 0
+    && membersOf(w.ts, want).some((l) => listNode(w, l) != null)
+  const list = if a.name == "fill" { vs[0].ty } else if isAsked { want } else { got.ty }
+  if isGone(v) || isGone(list) { return }
+  finds(
+    w,
+    nodes[1],
+    isChangeable(w, v)
+      && membersOf(w.ts, list).some((l) => isChangeable(w, slotOf(w, l))),
+    plainly("filled-shares-value", v, nodes[1], a.name),
+  )
+}
+
+// Whether a value of type `t` can be changed itself: a list, map or set that is not `readonly`, or a record with a field
+// that is not.
+function isChangeable(w: Walk, t: i32): boolean {
+  return membersOf(w.ts, t).some((m) => {
+    const n = madeAs(w, m)
+    return ["list", "map", "set", "record"].includes(n.form)
+      && n.marks.some((isFixed) => !isFixed)
+  })
 }
 
 // Notes whether an equality at `node` of types `l` and `r` walks a list that a record holds.

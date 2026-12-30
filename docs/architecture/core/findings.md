@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Twenty findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Twenty-one findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
-`inferred-export-param`, `redundant-type`, `comment-cuts-expression` and, for calls,
+`inferred-export-param`, `redundant-type`, `comment-cuts-expression`, `filled-shares-value` and, for calls,
 `unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
@@ -45,6 +45,10 @@ no safer, but a caller's choice of type still tells nothing. It has the code of 
 - Two containers or records that share only values without such a part, as two empty lists, are told of too.
 - A side that is written out in place is not told of, though a part of it may contain itself. Nor is a ring through a
   field that the type of a place doesn't name, or a compare inside std, as of `xs.indexOf(x)`.
+
+`filled-shares-value` is asked of each call of `filled` and `fill` of `std:array` (`costs.vl:findsShared`), by the types
+of the value and of the slots: both have to be of one that can be changed, so an `i32[]` in the slots of a
+`(readonly i32[])[]` is not told. A record all of whose fields are `readonly` can't be changed, whatever they hold.
 
 `comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one

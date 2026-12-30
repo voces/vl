@@ -225,6 +225,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `same-type-members` | warning | a union of two record types with the same fields, which count as one member ([records.md §T4.1](records.md#t4-1)) |
 | `test-cannot-tell` | warning | `x is T` or an arm `T`, where another member of the union is the same type as `T`, so that the test cannot tell them apart ([records.md §T4.1](records.md#t4-1)) |
 | `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which compares every element; or between two values whose types allow both to contain themselves, which can stop the program ([expressions.md §E3.1](expressions.md#e3-1)) |
+| `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed through the slots: they all hold the same one, so a change through one slot shows in all. `filled(n, 0).map((_) => v)` is not reported, and neither is a `v` whose type the caller of a generic function chooses |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
@@ -575,6 +576,8 @@ keeps a change, and drops one that would stop a building file from building.
   from `std:array`, and on a string the one from `std:str`.
 - **Variables.** A `let` that is never assigned again becomes a `const`, and an unneeded annotation
   is removed.
+- **Braces.** The body of an `if`, an `else` or a loop that is written without braces gets them, so
+  `if (c) return x` becomes `if (c) { return x }`.
 - **Values in strings.** A reported `${n}` becomes `\{n}`, so the string then holds the value. This
   is the only change that makes the program do something else, and is made only in a file without
   errors.
