@@ -45,7 +45,8 @@ hold always. One value has to fit both types too: a list and a map never are the
 records whose parts differ in type.
 
 **A function value counts twice.** Handing one over at a written type is a run point, since it may be called from
-there on (`stands.vl:stood` notes the event), so what it uses must have a value there. A call through the type
+there on (`stands.vl:stood` notes the event), so what it uses must have a value there. One that stands in the literal that a
+variable begins with can be called once the variable has its value, so `stmts.vl:storedIn` puts its event after that. A call through the type
 (`stands.vl:callThrough`) does what any function that stands at the type does (`effects.vl:runBy`). Each of those has an
 instance by the time that a start is put in order, since a function of a module above can't be there yet.
 
@@ -72,6 +73,9 @@ program whose declaration moves.
 
 ## Gaps
 
+- What a function in a variable's own literal does to other variables counts as done by the declaration where a function type
+  is written: `const x: { n: i32, g: () => i32 } = { n: 5, g: () => { c += 1; return c + x.n } }` doesn't move up, as it
+  "writes `c`". Without the type it does.
 - What a variable or an object holds is not told apart by field, element, time or branch: where a late list is stored in
   one field of a record, a change of a list of that type in another field keeps the declaration where it is. So does a
   change of a list that a variable gets once it no longer has the late one.

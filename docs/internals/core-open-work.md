@@ -184,9 +184,8 @@ With another message:
 - A `readonly` field of a record that is built field by field (S2.3a) can't be assigned again once every field is assigned:
   `p.y = 2`, `p.x = 1`, `p.x = 3` for a `readonly x`. In a loop it can after the record was stored: `p.x = i`, `p.y = i`,
   `out.push(p)` writes the `readonly y` of the record in `out` in the second round.
-- Passing, returning or storing a function counts as running it only where its type is written or where it is called (S3.2a):
-  `const holder = [get]` is accepted above the variable that `get` reads. With a written type,
-  `const o: { n: i32, go: () => i32 } = { n: 3, go: f }` is refused for an `f` that reads `o.n`.
+- In a block or function, storing or passing a function counts as running it also where no function type is written (S3.2a):
+  `const c = { g: () => later }`, `const later = [1].length`, `print(c.g())` is refused there.
 - A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
   test of a `let` that an exported function writes, `run(g)` keeps the test if the program's `g` is harmless. So does a direct `g()` after an `is` test of a record. A `let` that only a
   function no other module can call writes loses its test, though it could keep it.
