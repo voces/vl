@@ -220,7 +220,7 @@ each module, or is fixed:
 | what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
 | what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
 | the rest of the emitter's state | fixed: `genOpen` and `genStateLeft`, which `unitsOpen` runs, give each its start value, and only a whole program's passes change it |
-| what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `fc`) | fixed: made anew for each function and helper |
+| what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
 | the byte writers' state (`fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
