@@ -344,15 +344,18 @@ export type End = {
 export type Join = { node: i32, args: Opnd[], reads: Value[], holes: boolean[] }
 
 // A loop around a statement: the labels that leave it and start its next turn (-1 for a labelled
-// block), what is unset at each `break`, and how many `continue`s go to it.
+// block), what is unset at each `break` and where each turn goes on to the next, and how many `continue`s go to it.
 export type Loop = {
   label: string,
   out: i32,
   next: i32,
   left: Unset[],
+  turns: Unset[],
   nexts: i32,
   // The number of statements before it.
   began: i32,
+  // How many of `left` and `turns` each loop around it had before it.
+  around: { left: i32, turns: i32 }[],
   // Where its value is asked for.
   gives: Leaving | null,
 }
@@ -374,6 +377,21 @@ export type Room = { most: i32, whole: boolean, cut: i32 }
 
 // The slots of the variables with no value yet on one path.
 export type Unset = i32[]
+
+// What is unset where a path ends, and whether control comes to that end.
+export type PathEnd = { unset: Unset, live: boolean }
+
+// What is unset where `paths` meet: all that one which comes to its end has. A part that may not run is one, beside the
+// path around it. What a path adds, that `finish` took a record or that one may be complete (building.vl), so holds
+// after it too.
+export function meetUnset(paths: PathEnd[]): Unset {
+  const live = paths.filter((p) => p.live)
+  let out: Unset = []
+  for p, k in if live.length > 0 { live } else { paths } {
+    out = if k == 0 { p.unset } else { out.concat(p.unset.filter((u) => !out.includes(u))) }
+  }
+  return out
+}
 
 // What a `return` gives, and the type it is written at. A `bare` one is written with no value.
 export type Given = { value: Value, ty: i32, node: i32, bare: boolean }
@@ -1671,10 +1689,11 @@ export function givenBy(b: Binding): i32 {
   return if b.from >= 0 { b.from } else { b.brought }
 }
 
-// Notes that `v` goes to a place written at type `to`.
+// Notes that `v` goes to a place written at type `at`, also as an arm of a choice that has another type.
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
   const r = v.read
+  widen(w, r, at)
   if r != null && r.written && isNum(unnamed(w.ts, r.ty)) {
     const all = shapeMembers(w.ts, to)
     if all.some(isNum) && !all.includes(unnamed(w.ts, r.ty)) {
@@ -2360,11 +2379,8 @@ function deliveredNow(
       return heldAs(w, numberAt(w, v, at, node), inner, to)
     }
   }
-  const from = widened(
-    w,
-    v,
-    if isNum(unnamed(w.ts, inner)) { inner } else { to },
-  )
+  const from = v.ty
+  widen(w, v.read, to)
   const d = arrive(w.ts, from, to)
   if d.how == "refused" {
     if maySuit(w.ts, from, to) { return v.op }
@@ -3111,14 +3127,6 @@ function isKnownAt(w: Walk, from: i32, to: i32): boolean {
     && w.run.staysKnown(w, from, to)
 }
 
-// The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
-// the type of its kind that its uses ask for.
-function widened(w: Walk, v: Value, to: i32): i32 {
-  const r = v.read
-  if r != null && r.width >= 0 { widen(w, r, to) }
-  return v.ty
-}
-
 // Whether `o` is a value that only the next reader sees.
 export function isTemp(w: Walk, o: Opnd): boolean {
   return o is OVar && o.ov >= 0 && w.b.code.vars[o.ov].role == "temp"
@@ -3178,19 +3186,19 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
 }
 
-// Gives binding `r` number type `to` of its own kind on the next round, where a literal began it
-// and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
-// has been tried and a store wants the `f64`.
-export function widen(w: Walk, r: Binding, at: i32) {
-  const to = unnamed(w.ts, at)
+// Gives the variable `r` that a use at type `at` reads, if any, another number type of its own kind on the next round,
+// where a literal began it and the use asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
+// has been tried and a store wants the `f64`. A place of several types asks for it where none of them is the type that
+// `r` has.
+export function widen(w: Walk, r: Binding | null, at: i32) {
+  if r == null || r.width < 0 { return }
+  const to = if r.ty == I32 { I64 } else { F32 }
   const h = keeperOf(w, r, r.width)
   const had = h.raised[r.width]
   if !canChange(w, h) || to == I64 && h.narrow[r.width] == true { return }
-  if !(r.ty == I32 && to == I64 || r.ty == F64 && to == F32 && had == null)
-    || had == to {
-    return
-  }
-  raiseNumber(w, h, r.width, to)
+  if !(r.ty == I32 || r.ty == F64 && had == null) || had == to { return }
+  const all = shapeMembers(w.ts, unnamed(w.ts, at))
+  if all.includes(to) && !all.includes(r.ty) { raiseNumber(w, h, r.width, to) }
 }
 
 export function isBool(w: Walk, t: i32): boolean {
