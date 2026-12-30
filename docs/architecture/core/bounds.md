@@ -72,23 +72,13 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result would be read a
   for it holds `T` and has other types than the function: `const h = t.g; t.g = h`, `const r = { n: 1, g: t.g }` given as a
   `T`. The type argument keeps the function, and the variable has the bound's type. A value of a named type is taken, and so
   is `t.g({ n: 1, g: t.g })`.
-- Refused: a value of which the text doesn't say that it is a `T` ([lent methods](lent.md), Gaps), unless a call of it does the
-  same by name: what a `match` gives, an element of `const l = []` after `l.push(t)`, a `T | string` that a test left
-  as `T`. A variable with `T` written is taken.
-- Refused: a method of that name on a value of the body's own whose type isn't written and goes to that of a type argument, or
-  the other way round: `mk().val(4)` where `mk` has no written result. A variable with its type written is taken.
-- Refused: a call of a method that a bound names at several types, where only one can take the argument once it is converted:
-  `t.val(1)` at `{ val(x: f64): f64, val(x: string): string }`.
-- Refused: a value handed on to a bound that names a method at another type, also where no number is involved: `string` for
-  `string | null`.
-- A new record anywhere in the call lets `asBounds` settle a function's type before `asSpelled`. So
-  `f((b) => b.h(1), { h: (x) => x })` is refused at `<C: (b: B) => f64, B: { h: (x: f64) => f64 }>`, and `r(k, { n: 1 })` takes
-  a function made already that `r(k, q)` refuses.
+- Refused: a method that a bound asks for, on a value of the body's own whose type isn't written and goes to that of
+  a type argument, or the other way round: `mk().val(4)` where `mk` has no written result, in another module than
+  the caller's. A variable with its type written is taken.
 - Refused: functions at bounds that name each other, as in `<A: (b: B) => f64, B: (a: A) => f64>`, unless their types have
   names. The message asks for the function in the call also where it is written there.
 - Refused: two functions at `<T: (x: i32) => i32, U: T>`, since `T` keeps the first one by name and the second is no such
   function. The message shows both by the same type.
-- `functionsAt` keeps no answers, so a chain of 13 type parameters takes seconds to check.
 - Refused: a function that is "asked" where the bound's type holds the type parameter: `(o, x) => x` at
   `{ g: (o: T, x: f64) => f64 }`, `() => "x"` at `{ at: () => T | string }`. A value of a named type is
   taken, and so is a type written on each parameter where only those are missing.
@@ -97,11 +87,6 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result would be read a
 - Refused: a value that is a member of a union without a function, where another member names one that the value has with
   another result: `{ id: 7, val: () => 2 }` at `({ val: () => f64 } | { id: i32 }) & { id: i32 }`. `() => 2.0`
   is taken.
-- Not refused: a value whose function has no written result and gives an `i32`, at a union of one record whose function of that name gives an `f64`
-  and another where it gives an `i32`: a test finds it to be the first too, and the call gives the `i32`.
-- Not refused: `(x) => x * 2` written in the call for a field that is `((x: f64) => f64) | null` in one record of a union and
-  `((x: i32) => i32) | null` in another. It becomes one of them.
-- Not refused: an argument in the body that `T` wouldn't take, as `t.g(7)` there.
 - Refused: a type parameter that only the bound of another names, as `B` in `<A, B, F: (x: A) => B>(a: A, g: F)`.
 
 ## How it is checked

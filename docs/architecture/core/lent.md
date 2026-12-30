@@ -125,8 +125,8 @@ its own, and a function value that does what another module than the one that na
   and in what a generic function gives whose type argument is still open.
 - A function that is named inside a generic function to which a caller lent a method is refused where a bound of it
   asks for one, unless that body calls it by name.
-- A union with a name brings no method where a list, a record or a map holds it, in a call by name (`f(x)` with an `x:
-  U[]`) as at a written function type: a slot knows the members alone.
+- At a written function type, a union with a name brings no method where a list, a record or a map holds it: a slot
+  knows the members alone.
 - `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than

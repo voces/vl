@@ -53,9 +53,8 @@ A variable or a field that holds a generic function has no one type, also with t
 
 ## Gaps
 
-- Refused as not built: `typeof` inside another declared type, in a type of a block or in one of another module; that
-  of a function inside another or of one with a bound; `typeof f` in the body of `f`, where `f` has no written result;
-  that of a later variable that only the start names, or that a function called above it asks for; that of a
+- Refused as not built: `typeof` inside another declared type, in a type of a block or in one of another module;
+  that of a function inside another; `typeof f` in the body of `f`, where `f` has no written result; that of a
   parameter with no written type in the same signature. A ring of a function inside another is one of these.
 - A ring is accepted where it goes through a function that nothing calls, and where a function gives only a part of what
   the `typeof` types, as `let a = () => { let z: typeof b = b` / `return z.l }` with `let b = { l: [a] }`.

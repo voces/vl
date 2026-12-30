@@ -306,42 +306,35 @@ program again and again in processes of their own, and harms the files between t
 ## Gaps
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
-- A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - `p({ f: 1 }, (t) => ({ q: t }))` is refused where `p` bounds the type of its first argument by `{ f: f64 }`.
-- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - An exported function that nothing calls is refused where its body takes more than one of seven types for a parameter:
   every number type, `boolean`, `string` and `i32[]`. One that takes one of them is accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault. So is a variable whose
   type a store widens, where a function that uses it is both put in a list and returned.
-- A list or a map that starts empty and is a part of a result that holds itself has its type from the function's own
-  body: what a caller puts in it later adds no type.
-- Some results that have a type are refused, as if they never ended or at a field: a field that takes a number of
-  another type in each function of a ring, functions that each hold the results of two others, a list or map that the
-  body fills with results of several kinds, a literal in one record that is any string in another, leaves that move to
-  another depth in each round, and an empty list or map in a first `return` beside a null link. A written result type
-  settles each.
+- Some results that have a type are refused, as if they never ended or at a field: functions that each hold the
+  results of two others, a list or map that the body fills with results of several kinds, a literal in one record
+  that is any string in another, leaves that move to another depth in each round, and an empty list or map in a
+  first `return` beside a null link. A written result type settles each.
 - Whether such a ring is accepted can depend on which of its functions is written first, where one of them fills a
   list or a map with what another gives.
-- A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return` gives
-  `null`: its elements have no type in the first round. A list that `push` fills is accepted.
-- New records of the same fields that a function returns meet first, and become one type whatever stands between them
-  (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether three of
-  them have a type can depend on it. One field that is an empty list in one and a record in the other is refused beside
-  a third record. Three also never settle, in any order, where one lacks a field and holds a record with only `null` in
-  another, and the two others have values of different kinds in both. A written result type settles it.
+- A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return`
+  gives `null`: its elements have no type in the first round.
+- New records of the same fields that a function returns meet first, and become one type whatever stands between
+  them (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether
+  three of them have a type can depend on it. Three also never settle, in any order, where one lacks a field and
+  holds a record with only `null` in another, and the two others have values of different kinds in both. A written
+  result type settles it.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A `let` with neither a type nor a value is not built where a function declared inside another uses it, or a lambda
-  there that may run before one of its stores. A module's function above it, and a module's lambda, may store in it
+- For a `let` with neither a type nor a value, a module's function above it, and a module's lambda, may store in it
   before the module does; a function declared between it and its first store is refused. An empty list as the first
-  store of a module's shared one takes no elements, and a number that is null first doesn't become an `i64`. The store
-  walked first alone types a module's: a later one of a wider number, or a use at an `f32`, is refused.
-- `std:test` and other modules whose functions have type parameters are refused with them.
+  store of a module's shared one takes no elements, and a number that is null first doesn't become an `i64`. The
+  store walked first alone types a module's: a later one of a wider number, or a use at an `f32`, is refused.
 - A program's last call leaves no frame for its caller in a trap's trace.
 - `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
 - In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
