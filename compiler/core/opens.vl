@@ -21,7 +21,6 @@ import {
   OpenBy,
   OpenOf,
   OpenType,
-  Put,
   givenKey,
 } from "./record"
 import { LetDecl } from "../ast"
@@ -111,8 +110,6 @@ export type Opens = {
   keeps: boolean,
   // What the calls in this walk gave of functions whose results may still rise.
   pending: i32[],
-  // The node that puts a value in a place whose parts are only told so (`putsIn`), or -1.
-  putsAt: i32,
   // Whether a value goes to a place, which tells the open parts of the value's type.
   goes: boolean,
   // Whether what is told is the type of a value, by the place that it goes to or is put in.
@@ -143,7 +140,6 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     apart: null,
     outside: false,
     isLeft: false,
-    put: null,
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -535,7 +531,6 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         apart: null,
         outside: false,
         isLeft: false,
-        put: null,
       }
     }
   }
@@ -792,7 +787,6 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     fed: x.fed,
     keeps: false,
     pending: [],
-    putsAt: -1,
     goes: false,
     isValue: false,
     isChoice: false,
@@ -822,7 +816,6 @@ export function toldBy(
   args: i32[],
   opens: Map<string, OpenType>,
   key: string,
-  node: i32,
 ): Carried {
   const c: Carried = { from: [], to: [] }
   for t, i in args {
@@ -857,7 +850,6 @@ export function toldBy(
       c.to.push(openAt(x, key + ":" + intText(k) + ":" + intText(j), "walk"))
     }
     const to = withOpens(x, t, c.from, c.to)
-    if o.by == "write" || o.by == "number" { putsIn(x, c.to[k], to, node) }
     rise(x, c.to[k], to, o.by)
   }
   return c
@@ -1135,33 +1127,6 @@ export function leaves(x: Opens, key: string, isLeft: boolean) {
   if o != null { o.isLeft = isLeft }
 }
 
-// Notes that `node` puts a value of type `t` in a place of type `place`: of each part there that is `never`, since a
-// call left it out, the first value that would go in it.
-export function putsIn(x: Opens, place: i32, t: i32, node: i32) {
-  if node < 0 || !isOpen(x, place) { return }
-  x.putsAt = node
-  tell(x, place, t, "write", false)
-  x.putsAt = -1
-  // Beside other members of a union, those are what the place takes.
-  for name in untyped(x.ts, place) {
-    const p = x.all[name]?.put
-    const rest = membersOf(x.ts, place)
-    if p != null && p.at == node && rest.length > 0 {
-      p.to = unionOf(x.ts, rest)
-    }
-  }
-}
-
-// The values that something puts in a part that is `never`, of the open parts that the walk of `i` decides.
-export function putsHere(i: Instance): Put[] {
-  const out: Put[] = []
-  for _key, o in i.opens {
-    const p = o.put
-    if o.isLeft && p != null && o.reader != "caller" { out.push(p) }
-  }
-  return out
-}
-
 // Whether `t` has an open part other than those that hold functions, which have a type from the start.
 export function awaitsType(x: Opens, t: i32): boolean {
   return openIn(x, t).some((p) => {
@@ -1277,7 +1242,7 @@ function tellIn(
   if x.isValue && x.all.has(open) && untyped(x.ts, by_).length > 0 { return }
   if x.all.has(open) {
     // What a list that is written somewhere holds is no write of its elements: the place sees the functions there.
-    const put = if inside_ && isWrite(by) && kindOf(x.ts, by_).form == "func" { "slot" } else { by }
+    const put = if inside_ && by == "write" && kindOf(x.ts, by_).form == "func" { "slot" } else { by }
     rise(x, open, by_, put)
     return
   }
@@ -1347,9 +1312,7 @@ function tellIn(
       }
       x.isValue = isValue
     } else if n.form == "func" && n.kids.length == y.kids.length {
-      // What is written is the function, and nothing that it takes or gives.
-      const inFunction = if by == "write" { "call" } else { by }
-      for kid, k in n.kids { tellIn(x, kid, y.kids[k], inFunction, true, seen) }
+      for kid, k in n.kids { tellIn(x, kid, y.kids[k], by, true, seen) }
     }
   }
 }
@@ -1369,11 +1332,6 @@ export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
     || o.owner != ownerOf(x.i)
     || from >= 0 && untyped(x.ts, from).includes(t))
     && x.all.has(given(x, t))
-}
-
-// Whether `by` says what a written value is.
-export function isWrite(by: OpenBy): boolean {
-  return by == "write" || by == "call"
 }
 
 // Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
@@ -1412,17 +1370,6 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
-  if x.putsAt >= 0 {
-    const to = given(x, slotType(x.ts, t))
-    if at.isLeft
-      && mayTell(x, at)
-      && at.put == null
-      && !isOpen(x, to)
-      && !NONE.includes(to) {
-      at.put = { at: x.putsAt, ty: to, to: NEVER }
-    }
-    return
-  }
   const o = rootOf(x, at)
   const goes = x.goes || by == "place" && x.i.stands != null
   if goes && isAround(x, o) { return }
@@ -1515,7 +1462,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
   // A write adds one of a written type too.
   const functions = hasKnown(x, to)
-    || isWrite(by) && kindOf(x.ts, to).form == "func"
+    || by == "write" && kindOf(x.ts, to).form == "func"
   if o.by == "functions" || functions && hasKnown(x, has) {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
@@ -1561,7 +1508,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
         return
       }
       if takes(to, has) {
-        if by == "write" || by == "call" && o.by != "write" { o.by = by }
+        if by == "write" { o.by = by }
         return
       }
       // Whole numbers written out may be floats, however large they are.
@@ -1569,9 +1516,9 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
         && by == "number"
         && given(x, o.ty) == I64
         && to == F64
-      const over = o.by == "number" && isWrite(by) && number(to)
+      const over = o.by == "number" && by == "write" && number(to)
       if !whole && !over && !takes(has, to) { return }
-      if isWrite(o.by) && by == "number" {
+      if o.by == "write" && by == "number" {
         // It raises the type of the numbers put there before it, as it would first.
         if number(has) && number(to) {
           gives(x, o, kept)
@@ -1669,12 +1616,7 @@ export function underOneName(x: Opens, t: i32): i32 {
 // has are parts of the module from then on.
 function outliving(x: Opens, name: i32, t: i32): i32 {
   const at = x.all[name]
-  if at == null
-    || x.putsAt >= 0
-    || !isOpen(x, t)
-    || x.all.has(slotType(x.ts, t)) {
-    return t
-  }
+  if at == null || !isOpen(x, t) || x.all.has(slotType(x.ts, t)) { return t }
   const o = rootOf(x, at)
   if o.reader != "module" || !mayTell(x, o) { return t }
   const from: i32[] = []
@@ -1737,7 +1679,6 @@ export function openText(
     fed: Set(),
     keeps: false,
     pending: [],
-    putsAt: -1,
     goes: false,
     isValue: false,
     isChoice: false,
