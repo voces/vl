@@ -1,0 +1,122 @@
+// Where a text that a program made goes to a place of literal texts: the call that gives the program's own object for it.
+
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irRhsWith,
+  irVarNew,
+  ovOf,
+} from "../ir"
+import { LookedUp, Lookup } from "./literal_flow"
+import { addAfter, addBefore, keptBefore, newSteps, placeSteps } from "./retag"
+
+// `n` with each operand read as `g` says, or null for one that hands nothing on.
+function readBy(n: IrNode, g: (o: Opnd) => Opnd): IrNode | null {
+  match n {
+    SLet => {
+      const r = irRhsWith(n.lRhs, { omAt: g })
+      return if r == null { null } else { { lDst: n.lDst, lRhs: r } }
+    }
+    SEffect => {
+      const r = irRhsWith(n.efRhs, { omAt: g })
+      return if r == null { null } else { { efRhs: r } }
+    }
+    SAssign => {
+      return { asDst: n.asDst, asSrc: g(n.asSrc) }
+    }
+    SReturn => {
+      return { rtHas: n.rtHas, rtV: g(n.rtV) }
+    }
+    SBr => {
+      return { brLabel: n.brLabel, brHas: n.brHas, brVal: g(n.brVal) }
+    }
+    SGlobalSet => {
+      return { gsSym: n.gsSym, gsSrc: g(n.gsSrc) }
+    }
+    SListSet => {
+      return {
+        lsV: n.lsV,
+        lsIx: n.lsIx,
+        lsSrc: g(n.lsSrc),
+        lsProven: n.lsProven,
+      }
+    }
+    SSetField => {
+      return { sfV: n.sfV, sfIx: n.sfIx, sfSrc: g(n.sfSrc) }
+    }
+    SBlock | SBoundsCheck | SDrop | SIf | SIntSwitch | SLoop | SRawOp | STrap => {
+      return null
+    }
+  }
+}
+
+// Writes the lookups `all` into `f`, whose nodes are those that they name. `find` gives the call that does one. Gives
+// false where a node takes none.
+export function addLookups(
+  f: IrFn,
+  all: LookedUp[],
+  find: (x: Lookup, o: Opnd) => Rhs,
+): boolean {
+  const s = newSteps(f)
+  const defs: Map<i32, i32> = Map()
+  for n, id in f.irNodes {
+    if n is SLet { defs[n.lDst] = id }
+  }
+  // What statement `id` gives is looked up right after it.
+  const after = (id: i32, by: Lookup): boolean => {
+    const n = f.irNodes[id]
+    if !(n is SLet) { return false }
+    const rep = f.irVars[n.lDst].vRep
+    const t = irVarNew(f, rep, "temp", -1)
+    f.irNodes[id] = { lDst: t, lRhs: n.lRhs }
+    addAfter(s, { lDst: n.lDst, lRhs: find(by, ovOf(t)) }, rep, id)
+    return true
+  }
+  for x in all {
+    const o = x.o
+    if o == null {
+      if !after(x.node, x.by) { return false }
+      continue
+    }
+    const d = defs[o.ov]
+    // A temp is read once, in the order that they are made.
+    if d != null {
+      if !after(d, x.by) { return false }
+      continue
+    }
+    const rep = f.irVars[o.ov].vRep
+    const v = keptBefore(
+      s,
+      addBefore(s, find(x.by, o), rep, x.node),
+      rep,
+      x.node,
+    )
+    const n = readBy(
+      f.irNodes[x.node],
+      (y) => if y is OVar && y.ov == o.ov { v } else { y },
+    )
+    if n == null { return false }
+    f.irNodes[x.node] = n
+  }
+  placeSteps(s)
+  return true
+}
