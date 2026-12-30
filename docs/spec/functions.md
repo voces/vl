@@ -900,17 +900,15 @@ get(a, b) // refused: argument 2: expected D<string>, got D<i32>
 ```
 
 Every member that the argument can pass the test for has a say, not only one. Of two number types, the wider
-one is used, as with two arguments:
+one is used, as with two arguments. Below, `T` is an `f64`:
 
 ```vl
 type P = { v: i32 }
 type A<T> = { v: i32, a: T }
 type B<T> = { v: i32, b: T }
-function get<T>(x: P | A<T> | B<T>): T | null {
-  return if x is B<T> { x.b } else { null }
-}
+function first<T>(n: T, _x: P | A<T> | B<T>): T { return n }
 const d = { v: 1, a: 1, b: 2.5 }
-print(get(d)) // prints 2.5
+print(first(7, d) / 2) // prints 3.5
 ```
 
 **When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if
