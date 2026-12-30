@@ -363,7 +363,7 @@ print(n) // prints 3
 
     +  -  *  /  %  ^  =  !  >  <  (  )  {  }  [  ]  ,  ;  .  :  |  &  ?  ~
     ++  --  +=  -=  *=  /=  %=  &=  |=  ^=  <<  >>  &&  ||  ?.  ??  ==  !=  >=  <=
-    <<=  >>=  >>>  ...  >>>=  ===  !==
+    ~/  ~/=  <<=  >>=  >>>  ...  >>>=  ===  !==
 
 [expressions.md](expressions.md) says what they mean. Where several could be read, VL takes the
 longest. A single `?` is only for an optional parameter (`b?: i32`).
