@@ -192,7 +192,7 @@ the key: who keeps units beyond one process names the compiler
 
 Copies need no row. For each listed callee offered by then, the key holds that callee's
 own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
-inliner would copy (`IrFn.irUnder`). A unit that calls a function another store offered is
+inliner would copy (`IrFn.irUnder`), and the storage under it is one part, however many ways lead to it. A unit that calls a function another store offered is
 neither kept, made nor offered. The producer links a module through the store that answered for its units:
 `unitLinkRest` looks for changed notes in that one alone.
 
