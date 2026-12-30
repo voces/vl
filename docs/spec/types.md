@@ -348,8 +348,8 @@ const h: i64 | f64 = 0x8000000000000000 + 0
 print(h) // prints 9223372036854776000
 ```
 
-**A number that no member can hold** is refused, whichever way it is read. `==` with it
-is false, or refused where it would be for the decimal number ([E3.1a](expressions.md#e3-1a)).
+**A number that no member can hold** is refused, whichever way it is read. `==` with it is false, or
+refused where it would be for the decimal number ([E3.1a](expressions.md#e3-1a)).
 
 **A number of more than 64 bits** is refused everywhere, also beside `==`, even if a float could hold it.
 
@@ -361,9 +361,9 @@ const f: i32 | f32 = 0xFFFFFFFF // refused: constant 0xFFFFFFFF fits no member o
 const k: i32 | null = 0x1FFFFFFFF // refused: 0x1FFFFFFFF does not fit a 32-bit destination
 ```
 
-**With `==`**, a number is read for the type that the other side has at that point. After `if x is i32`,
-that is `i32`. After `if x == -1`, it is the number type that `-1` has in the union: `i32` for an `i32 | f64`, `i64` for an
-`i64 | string`.
+**With `==`**, a number is read for the type that the other side has at that point. After `if x is
+i32`, that is `i32`. After `if x == -1`, it is the number type that `-1` has in the union: `i32` for
+an `i32 | f64`, `i64` for an `i64 | string`.
 
 ```vl
 function same(x: i32 | f64) { print(x == 0xFFFFFFFF) }
@@ -374,10 +374,10 @@ same(-1) // prints false
 Arithmetic ([E2.2](expressions.md#e2-2)) and `<` ([E3.3](expressions.md#e3-3)) work with the one number type that
 the value of a union has when they run. Beside an `i32` the number is therefore read as an `i32`.
 
-**In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), the union reads the number in the
-same way, whatever stands beside it, also in a branch inside
-another branch. There the inner branches get one type first, as with the decimal number, and the union must have
-a member for it ([T3.6](#t3-6)):
+**In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), the union reads the
+number in the same way, whatever stands beside it, also in a branch inside another branch. There the
+inner branches get one type first, as with the decimal number, and the union must have a member for
+it ([T3.6](#t3-6)):
 
 ```vl
 const n: i32 = 1
