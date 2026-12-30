@@ -87,9 +87,10 @@ asks which value is there reads the shape: `==`, a test, a place, the code that 
 a test for the rest leaves the other member, of which there is no value (`opens.vl:hasNoValue`), a `match` may have an arm
 for it (`matches.vl:hasPatterns`), a variable takes one, and a field that tells the members apart has the texts of all
 (`records.vl:readField`). A nominal type made of such a union stays one of several (`types.vl:isWide`). A record that no
-value can be comes to a place only in code that no value reaches, so any place with a type takes it (`deliver.vl:land`),
-and the read of one out of a list fails, as of any list that nothing is in (`lists.vl:elementAt`). An `Err<E>` with
-`errors: E[]` can be there, with an empty list. Once a use says `E`, the walk is made anew and the member is one like the
+value can be comes to a place only in code that no value reaches, so any place with a type takes it (`deliver.vl:land`).
+A list of such records is read as any other, by its `for`, `map` and `==`. Code stops at the one spot where one would go
+into a union that leaves it out (`shapes.vl:isLeftOf`, asked by `unions.vl:restored`), and what follows is still walked,
+since it may say the type. An `Err<E>` with `errors: E[]` can be there, with an empty list. Once a use says `E`, the walk is made anew and the member is one like the
 others. Where every member is such a record, the shape has them all.
 
 The one type of two values has the records that each is written with, in its parts too (`joins.vl:withLeft`): two types of
@@ -163,7 +164,12 @@ that type and becomes what gave it.
   finds its member in `allMembers`, as in a `return`.
 - Two results whose numbers have different types don't meet once one is in a variable, an `if` arm or another call:
   `q = p` for `let q = S([2.5])` and `const p = S([1])`. A call written at the place takes the place's type
-  (`generics.vl:askedOf`). The step that removes it: the arms are asked at the type that they meet at.
+  (`generics.vl:askedOf`), but only for numbers written out: `const w: Box<f64> = mk(n, [])` is refused for
+  `const n = 5` and `mk<A, B>(a: A, b: B[]): Box<A> | Box<B>`. The step that removes it: the arms are asked at the type
+  that they meet at, and `generics.vl:atPlace` counts an argument that the body converts.
+- `find` on a result of two list types, `one(1, []).find((x) => true)` for `one<T, E>(t: T, e: E[]): Ok<T>[] | Err<E>[]`,
+  is "not built yet", since its call is made for each of the two and gives an open part. The step that removes it: the
+  two results meet as two arms do.
 - A store under a test that works out a wider number from the field itself, `w.e = w.e + 0.5` after `{ e: 1 }`, is refused in
   a function called through another one and in a loop over the elements of a list, and so are some longer mixes of stores,
   tests and calls. The step that removes it: what an earlier round said stands while the skipped arms are walked.
