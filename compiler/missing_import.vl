@@ -3,46 +3,72 @@
 // diagnostic is raised (`mimpBegin`, `mimpAddExport`); the undeclared-name and the
 // not-exported diagnostics read it (`mimpSpecsFor`), so a lookup never rebuilds anything.
 
+import { some } from "std:array"
 import { i32ToStr } from "./ast"
 import { strListHas } from "./listutil"
 import { stdExpLoad, stdExpName, stdExpSpec } from "./std_receivers"
 
-// The program's exports: one row per (name, module index), chained per name from `mimpHead`.
-let mimpHead: Map<string, i32> = Map()
-let mimpNext: i32[] = []
-let mimpRowName: string[] = []
-let mimpRowMod: i32[] = []
-// Re-exports under the origin's own name: module `mod` hands on `name`, which module `of` declares.
-let mimpAgain: { name: string, mod: i32, of: i32 }[] = []
-// The driver's module keys and import rows, shared by reference for the spelling.
-export let mimpKeys: string[] = []
-let mimpImpMod: i32[] = []
-let mimpImpKey: string[] = []
-let mimpImpSpec: string[] = []
-// std's declared value exports, chained per name the same way; built on first use.
-const mimpStdHead: Map<string, i32> = Map()
-const mimpStdNext: i32[] = []
-let mimpStdBuilt = false
+// An export, `name` of module `mod`, or of `of` handed on by `mod` under the same name.
+type MimpRow = { name: string, mod: i32 }
+type MimpAgain = { name: string, mod: i32, of: i32 }
+
+// An import of the program: the importing module, the key it resolves to and the specifier.
+export type MimpImport = { mod: i32, key: string, spec: string }
 
 // One row per not-exported import whose name exactly one other module exports: the
 // importing module, the name, the specifier its import names and the one to use instead.
 export type MimpMoved = { mod: i32, name: string, from: string, to: string }
-export let mimpMoved: MimpMoved[] = []
 
-// Names an undeclared identifier asked for that no module answered, this compile.
-export let mimpMissed: string[] = []
+// What the modules of one program export and import, and the driver's module keys.
+type MimpProgram = {
+  keys: string[],
+  imports: MimpImport[],
+  rows: MimpRow[],
+  // By name, the modules of `rows` that export it.
+  homes: Map<string, i32[]>,
+  again: MimpAgain[],
+  // The names that no module answered an undeclared identifier with.
+  missed: string[],
+  moved: MimpMoved[],
+}
+
+function newProgram(keys: string[], imports: MimpImport[]): MimpProgram {
+  return {
+    keys,
+    imports,
+    rows: [],
+    homes: Map(),
+    again: [],
+    missed: [],
+    moved: [],
+  }
+}
+
+// The program that is compiled.
+let mimpProgram = newProgram([], [])
+
+export function mimpMissed(): string[] { return mimpProgram.missed }
+export function mimpMoved(): MimpMoved[] { return mimpProgram.moved }
+
+// The index of the program's module keyed `key`, or -1.
+export function mimpModule(key: string): i32 {
+  return mimpProgram.keys.indexOf(key)
+}
+
+// By name, the modules of std that export it; filled on first use.
+const mimpStdHomes: Map<string, string[]> = Map()
+
 // Exports of files outside the module graph, offered to the entry module only: the name
 // and the specifier the entry would write. Set by the CLI; `mimpClear` keeps them.
-let mimpExtraName: string[] = []
-let mimpExtraSpec: string[] = []
+let mimpExtra: { name: string, spec: string }[] = []
 // The names this compile looked for among those rows (`mimpSpecsFor`).
 let mimpExtraAsked: Map<string, boolean> = Map()
 
 // Replaces the outside-the-graph rows (`names[i]` exported by `specs[i]`). Answers whether this
 // compile looked for one of them, so that compiling again could say something else.
 export function mimpExtraSet(names: string[], specs: string[]): boolean {
-  mimpExtraName = names
-  mimpExtraSpec = specs
+  mimpExtra = []
+  for name, i in names { mimpExtra.push({ name, spec: specs[i] }) }
   for n in names {
     if mimpExtraAsked.has(n) { return true }
   }
@@ -67,17 +93,16 @@ export function mimpAnyProgramSpec(specs: string[]): boolean {
 
 // Records that no module of the program answered for `name`.
 export function mimpNoteMiss(name: string) {
-  if !strListHas(mimpMissed, name) { mimpMissed.push(name) }
+  const missed = mimpProgram.missed
+  if !strListHas(missed, name) { missed.push(name) }
   return 0
 }
 
 // Empties the program half, the misses and the moved rows; the checker calls it before
 // every compile.
 export function mimpClear() {
-  mimpMissed = []
-  mimpMoved = []
   mimpExtraAsked = Map()
-  return mimpBegin([], [], [], [])
+  return mimpBegin([], [])
 }
 
 // Records one moved row; the driver calls it from the not-exported refusal.
@@ -87,70 +112,60 @@ export function mimpNoteMoved(
   from: string,
   to: string,
 ) {
-  mimpMoved.push({ mod, name, from, to })
+  mimpProgram.moved.push({ mod, name, from, to })
   return 0
 }
 
-// Starts the program half for a module graph: `keys` by module index, and the import
-// rows as (importing module, resolved key, specifier as written).
-export function mimpBegin(
-  keys: string[],
-  impMod: i32[],
-  impKey: string[],
-  impSpec: string[],
-) {
-  mimpHead = Map()
-  mimpNext = []
-  mimpRowName = []
-  mimpRowMod = []
-  mimpAgain = []
-  mimpKeys = keys
-  mimpImpMod = impMod
-  mimpImpKey = impKey
-  mimpImpSpec = impSpec
+// Starts the program half for a module graph: `keys` by module index, and its imports.
+export function mimpBegin(keys: string[], imports: MimpImport[]) {
+  mimpProgram = newProgram(keys, imports)
   return 0
 }
 
 // Records that module `m` exports `name`; `of` is the module it re-exports it from under the name
 // that one declares, or -1.
 export function mimpAddExport(name: string, m: i32, of: i32) {
+  const p = mimpProgram
   if of >= 0 {
-    mimpAgain.push({ name, mod: m, of })
+    p.again.push({ name, mod: m, of })
     return 0
   }
-  mimpNext.push(mimpHead[name] ?? -1)
-  mimpHead[name] = mimpRowName.length
-  mimpRowName.push(name)
-  mimpRowMod.push(m)
+  p.rows.push({ name, mod: m })
+  const homes = p.homes[name]
+  if homes == null { p.homes[name] = [m] } else { homes.push(m) }
   return 0
 }
 
 // The module to import `name` from instead of `d`, which declares it: one that hands it on and
 // that `from` imports from already, unless `from` imports from `d` too. Else `d`.
 function mimpNearer(name: string, d: i32, from: i32): i32 {
-  if mimpImportsKey(from, mimpKeys[d]) { return d }
-  for r in mimpAgain {
+  const p = mimpProgram
+  if mimpImportsKey(from, p.keys[d]) { return d }
+  for r in p.again {
     if r.of == d
       && r.mod != from
       && r.name == name
-      && mimpImportsKey(from, mimpKeys[r.mod]) {
+      && mimpImportsKey(from, p.keys[r.mod]) {
       return r.mod
     }
   }
   return d
 }
 
-function mimpStdBuild() {
-  if mimpStdBuilt { return 0 }
-  mimpStdBuilt = true
-  stdExpLoad()
-  let i = 0
-  while i < stdExpName.length {
-    mimpStdNext.push(mimpStdHead[stdExpName[i]] ?? -1)
-    mimpStdHead[stdExpName[i]] = i
-    i = i + 1
+// The modules of std that export `name`.
+function mimpStdOf(name: string): string[] {
+  if mimpStdHomes.length == 0 {
+    stdExpLoad()
+    for n, i in stdExpName {
+      const homes = mimpStdHomes[n]
+      if homes == null {
+        mimpStdHomes[n] = [stdExpSpec[i]]
+      } else {
+        homes.push(stdExpSpec[i])
+      }
+    }
   }
-  return 0
+  return mimpStdHomes[name] ?? []
 }
 
 // Every value export another module than `from` or std offers, program ones first, each once:
@@ -158,16 +173,13 @@ function mimpStdBuild() {
 export function mimpExportNames(from: i32): string[] {
   const out: string[] = []
   const seen: Map<string, boolean> = Map()
-  let r = 0
-  while r < mimpRowName.length {
-    const n = mimpRowName[r]
-    if mimpRowMod[r] != from && !seen.has(n) {
-      seen[n] = true
-      out.push(n)
+  for r in mimpProgram.rows {
+    if r.mod != from && !seen.has(r.name) {
+      seen[r.name] = true
+      out.push(r.name)
     }
-    r = r + 1
   }
-  mimpStdBuild()
+  stdExpLoad()
   for n in stdExpName {
     if !seen.has(n) {
       seen[n] = true
@@ -183,54 +195,31 @@ export function mimpExportNames(from: i32): string[] {
 // from. Module `skip` is left out, and so is one `from` has no correct spelling for.
 export function mimpSpecsFor(name: string, from: i32, skip: i32): string[] {
   const out: string[] = []
-  const mods: i32[] = []
-  let r = mimpHead[name] ?? -1
-  while r >= 0 {
-    const d = mimpRowMod[r]
-    if d != from && d != skip { mods.push(d) }
-    r = mimpNext[r]
-  }
-  // The chain runs newest first; module order reads better in a sentence.
+  const p = mimpProgram
   const replaced: string[] = []
-  let k = mods.length - 1
-  while k >= 0 {
-    const d = mimpNearer(name, mods[k], from)
-    if d != mods[k] { replaced.push(mimpKeys[mods[k]]) }
+  for m in p.homes[name] ?? [] {
+    if m == from || m == skip { continue }
+    const d = mimpNearer(name, m, from)
+    if d != m { replaced.push(p.keys[m]) }
     const spec = mimpSpecFrom(from, d)
     if spec != "" && !strListHas(out, spec) { out.push(spec) }
-    k = k - 1
   }
   if from <= 0 {
     mimpExtraAsked[name] = true
     // A file beside the program can be the module that is left out.
     const left = if skip < 0 { "" } else { mimpSpecFrom(from, skip) }
-    let x = 0
-    while x < mimpExtraName.length {
-      if mimpExtraName[x] == name
-        && mimpExtraSpec[x] != left
-        && !strListHas(out, mimpExtraSpec[x]) {
-        out.push(mimpExtraSpec[x])
+    for x in mimpExtra {
+      if x.name == name && x.spec != left && !strListHas(out, x.spec) {
+        out.push(x.spec)
       }
-      x = x + 1
     }
   }
   let skipKey = ""
-  if skip >= 0 && skip < mimpKeys.length { skipKey = mimpKeys[skip] }
-  mimpStdBuild()
-  const std: string[] = []
-  let s = mimpStdHead[name] ?? -1
-  while s >= 0 {
-    std.push(stdExpSpec[s])
-    s = mimpStdNext[s]
-  }
-  let j = std.length - 1
-  while j >= 0 {
-    if std[j] != skipKey
-      && !strListHas(out, std[j])
-      && !strListHas(replaced, std[j]) {
-      out.push(std[j])
+  if skip >= 0 && skip < p.keys.length { skipKey = p.keys[skip] }
+  for s in mimpStdOf(name) {
+    if s != skipKey && !strListHas(out, s) && !strListHas(replaced, s) {
+      out.push(s)
     }
-    j = j - 1
   }
   return out
 }
@@ -242,14 +231,15 @@ const WIDTH_SUFFIXES = ["F64", "F32", "I64", "I32", "U16", "I16", "U8", "I8"]
 // partners (`mimpWidthPartners`: `store` → `storeF64`, `storeF32`; `sinF64` → `sin`): those of the
 // first exporting module and its import, ahead of an edit-distance guess. "" when there are none.
 export function mimpStemNote(name: string, from: i32): string {
-  mimpStdBuild()
   const names: string[] = []
   let spec = ""
   for c in mimpWidthPartners(name) {
-    const s = mimpStdHead[c] ?? -1
-    if s >= 0 && (spec == "" || stdExpSpec[s] == spec) {
+    const homes = mimpStdOf(c)
+    if homes.length == 0 { continue }
+    const last = homes[homes.length - 1]
+    if spec == "" || last == spec {
       names.push(c)
-      spec = stdExpSpec[s]
+      spec = last
     }
   }
   if names.length == 0 { return "" }
@@ -325,23 +315,13 @@ export function mimpExportedByNote(
 // Whether module `from` already imports something from `spec`.
 export function mimpImportsSpec(from: i32, spec: string): boolean {
   const m = mimpFromIx(from)
-  let i = 0
-  while i < mimpImpMod.length {
-    if mimpImpMod[i] == m && mimpImpSpec[i] == spec { return true }
-    i = i + 1
-  }
-  return false
+  return mimpProgram.imports.some((x) => x.mod == m && x.spec == spec)
 }
 
 // Whether module `from` imports something from the module keyed `key`.
 function mimpImportsKey(from: i32, key: string): boolean {
   const m = mimpFromIx(from)
-  let i = 0
-  while i < mimpImpMod.length {
-    if mimpImpMod[i] == m && mimpImpKey[i] == key { return true }
-    i = i + 1
-  }
-  return false
+  return mimpProgram.imports.some((x) => x.mod == m && x.key == key)
 }
 
 // The names module `d` exports that `name` is a near miss of: its width partners
@@ -351,24 +331,18 @@ function mimpImportsKey(from: i32, key: string): boolean {
 export function mimpNearMisses(name: string, d: i32): string[] {
   let out: string[] = []
   for c in mimpWidthPartners(name) {
-    let j = 0
-    while j < mimpRowName.length {
-      if mimpRowMod[j] == d
-        && mimpRowName[j] == c
-        && out.length < 3
-        && !strListHas(out, c) {
+    for r in mimpProgram.rows {
+      if r.mod == d && r.name == c && out.length < 3 && !strListHas(out, c) {
         out.push(c)
       }
-      j = j + 1
     }
   }
   if out.length > 0 { return out }
   if name.length >= 3 {
-    let k = 0
-    while k < mimpRowName.length {
-      const rn = mimpRowName[k]
+    for r in mimpProgram.rows {
+      const rn = r.name
       if (
-        mimpRowMod[k] == d
+        r.mod == d
         && rn != name
         && rn.length > name.length
         && rn.slice(0, name.length) == name
@@ -377,28 +351,21 @@ export function mimpNearMisses(name: string, d: i32): string[] {
       ) {
         out.push(rn)
       }
-      k = k + 1
     }
     if out.length > 0 { return out }
   }
   let best = 3
-  let i = 0
-  while i < mimpRowName.length {
-    if (
-      mimpRowMod[i] == d
-      && mimpRowName[i] != name
-      && !strListHas(out, mimpRowName[i])
-    ) {
-      const dist = mimpEditDist(name, mimpRowName[i])
+  for r in mimpProgram.rows {
+    if r.mod == d && r.name != name && !strListHas(out, r.name) {
+      const dist = mimpEditDist(name, r.name)
       if dist < best && dist < name.length {
         best = dist
         out = []
       }
       if dist == best && dist <= 2 && dist < name.length && out.length < 3 {
-        out.push(mimpRowName[i])
+        out.push(r.name)
       }
     }
-    i = i + 1
   }
   return out
 }
@@ -412,19 +379,16 @@ function mimpFromIx(from: i32) {
 // module, else a `std:` key verbatim, else a relative path between the two keys; "" when
 // neither key is a plain `.vl` path.
 function mimpSpecFrom(from: i32, d: i32): string {
-  if d < 0 || d >= mimpKeys.length { return "" }
-  const key = mimpKeys[d]
+  const p = mimpProgram
+  if d < 0 || d >= p.keys.length { return "" }
+  const key = p.keys[d]
   const m = mimpFromIx(from)
-  let i = 0
-  while i < mimpImpMod.length {
-    if mimpImpMod[i] == m && mimpImpKey[i] == key && mimpImpSpec[i] != "" {
-      return mimpImpSpec[i]
-    }
-    i = i + 1
+  for x in p.imports {
+    if x.mod == m && x.key == key && x.spec != "" { return x.spec }
   }
   if key.length > 4 && key.slice(0, 4) == "std:" { return key }
-  if m >= mimpKeys.length { return "" }
-  return mimpRelSpec(mimpKeys[m], key)
+  if m >= p.keys.length { return "" }
+  return mimpRelSpec(p.keys[m], key)
 }
 
 // The relative specifier that names key `to` from a module at key `from`, both normalised
