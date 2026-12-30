@@ -43,8 +43,9 @@ A type has the fields of a record by name, and a message shows them in the order
 about (`Types.wordedAt`) and of those it imports: the names are looked up as a set, so a type that the checker made has
 the order of the record that it came from, and a module that writes one set in two orders has it sorted. Text made during a
 walk may be kept for the next build, so it goes by its own module alone and is sorted for a record that only an import
-writes. Each walk, answer, declared type and getter's sum sets `wordedAt`, and a check of a written type that waits runs under the
-one that it was asked in. Keys (`typeText`) and what a host reads have the fields by name. The modules are searched only
+writes. Each walk, answer and getter's sum sets `wordedAt`, and a check of a written type that waits runs under the
+one that it was asked in. Keys (`typeText`), what a host reads and what is wrong inside a declared type, which each module that
+names it may keep, have the fields by name. The modules are searched only
 once a message shows such a record.
 
 Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
