@@ -219,7 +219,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
-  leaves of one is also of its member's type, and is compared with that.
+  leaves of one is also of its member's type, and is compared with that. Where tests alone keep two sides apart the answer is a constant with a warning, asked once a value written out has the type that it is compared at (`exprs.vl:areShownApart`).
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
