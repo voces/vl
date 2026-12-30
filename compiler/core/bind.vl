@@ -30,6 +30,7 @@ import { methodsAsked } from "./lent"
 import { listNode, madeElement, partExact, readOf } from "./lists"
 import { isOpen } from "./opens"
 import { foundIn, onlyOf, publicsOf } from "./overloads"
+import { isLiterals } from "./picks"
 import { Answer, Holes, Module, Signature } from "./record"
 import {
   baseOf,
@@ -52,7 +53,15 @@ import {
   typeAt,
 } from "./table"
 import { functionOf } from "./tops"
-import { Value, Walk, isFunction, isNum, meets, plain } from "./values"
+import {
+  Value,
+  Walk,
+  isFunction,
+  isNum,
+  isWritten,
+  meets,
+  plain,
+} from "./values"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { isByCalls } from "./types"
 import { literalOf } from "./unions"
@@ -400,12 +409,13 @@ function addWritten(
 
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
 // but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
-// goes before what a function takes, which takes a narrower value too.
-export function typeOf(w: Walk, met: Met[]): i32 {
+// goes before what a function takes, which takes a narrower value too. `isUnseen` says that the call gives nothing back
+// that has the type parameter in it.
+export function typeOf(w: Walk, met: Met[], isUnseen: boolean = false): i32 {
   // A function that gives any type goes where one that gives nothing does.
   if met.some((m) => m.v.ty == VOID) {
     if met.every((m) => m.told) { return VOID }
-    return typeOf(w, met.filter((m) => m.v.ty != VOID))
+    return typeOf(w, met.filter((m) => m.v.ty != VOID), isUnseen)
   }
   let all: Value | null = null
   const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
@@ -418,13 +428,30 @@ export function typeOf(w: Walk, met: Met[]): i32 {
       && x >= 0
       && own.some((o) => deliver(w.ts, x, o.v.ty, true).how != "refused")
   }
-  for constants in [false, true] {
+  // Beside a choice of literals that a list, map or record holds, a literal written for the parameter itself comes last
+  // where nobody sees the wider type, and doesn't widen one that takes them all.
+  const listed = met.filter(
+    (m) => isUnseen
+      && m.inner
+      && !m.told
+      && !isOpen(w.opens, m.v.ty)
+      && isLiterals(w.ts, m.v.ty),
+  )
+  const isLast = (m: Met) => listed.length > 0 && !m.inner && isWritten(m.v) && literalOf(w.ts, m.v) >= 0
+  for step in 0 until 3 {
     for m in met {
       if held && m.told { continue }
       const v = m.v
       if own.length > 0 && goes(m) { continue }
       const gives = v.tree != null || m.made >= 0 && !same(w.ts, m.made, v.ty)
-      if gives != constants || isOpen(w.opens, v.ty) { continue }
+      const at = if isLast(m) { 2 } else if gives { 1 } else { 0 }
+      if at != step || isOpen(w.opens, v.ty) { continue }
+      if step == 2 && all != null && isLiterals(w.ts, all.ty) {
+        const to = all.ty
+        if listed.every((o) => deliver(w.ts, o.v.ty, to, false).how != "refused") {
+          continue
+        }
+      }
       if all == null {
         all = plain(knownAs(w.ts, v.ty), ovOf(-1))
         all.tree = v.tree
@@ -591,11 +618,13 @@ function broughtBy(
   name: string,
 ): Brought {
   const shape = shapeOf(w.ts, t)
-  if fieldOf(w.ts, t, name) >= 0 || foundIn(w, m, shape, name) != null {
-    return "same"
-  }
-  const f = onlyOf(w, publicsOf(w, home.key, name), shape)
-  if f == null { return "other" }
-  const g = foundIn(w, m, t, name)
+  if fieldOf(w.ts, t, name) >= 0 { return "same" }
+  const own = foundIn(w, m, shape, name)
+  if own.f != null { return "same" }
+  const f = onlyOf(w, publicsOf(w, home.key, name), shape, name).f
+  if f == null || own.several { return "other" }
+  const met = foundIn(w, m, t, name)
+  if met.several { return "other" }
+  const g = met.f
   return if g == null { "none" } else if f.home.key == g.home.key && f.name == g.name { "same" } else { "other" }
 }
