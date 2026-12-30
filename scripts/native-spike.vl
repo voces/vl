@@ -1,0 +1,141 @@
+// Kind: tool
+// Builds programs through the native spike (docs/internals/native-spike.md) and compares each with wasmtime.
+//   vl run scripts/native-spike.vl -- build <file.vl> <out> [2 for no registers]
+//   vl run scripts/native-spike.vl -- grade <list> <shard> <shards> <out.txt>
+// A grade line is `<verdict> <file> [why]`: same, differs, refused, unbuilt.
+// Gaps in std met here: no way to mark a file executable, and none to run a program with a time limit.
+import { IoError, exit, runProgram } from "std:process"
+import { programArgs as args } from "std:args"
+import {
+  appendTextFile,
+  readFile,
+  readTextFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { decodeUtf8Unchecked } from "std:bytes"
+
+const COMPILER = "build/vl-compiler.wasm"
+
+// The custom section `native` of module `m`, without its name, or null.
+function section(m: u8[]): u8[] | null {
+  let at = 8
+  const number = (): i32 => {
+    let v = 0
+    let shift = 0
+    while true {
+      const b = m[at] as i32
+      at += 1
+      v = v | ((b & 127) << shift)
+      shift += 7
+      if b < 128 { return v }
+    }
+  }
+  while at < m.length {
+    const id = m[at]
+    at += 1
+    const size = number()
+    const end = at + size
+    if id == 0 {
+      const n = number()
+      if decodeUtf8Unchecked(m, at, n) == "native" {
+        return m.slice(at + n, end)
+      }
+    }
+    at = end
+  }
+  return null
+}
+
+function chmod(path: string) { runProgram("chmod", ["+x", path]) }
+
+// Builds `file`: its module at `<out>.wasm` and its program at `out`; answers why not, or "".
+function build(file: string, out: string, mode: string): string {
+  const r = runProgram(
+    "vl",
+    ["build", file, "-o", out + ".wasm", "--compiler", COMPILER],
+    env: [{ name: "VL_TEST_FAULT", value: "native=" + mode }],
+  )
+  if r is IoError { return "unbuilt " + r.msg }
+  if r.code != 0 { return "unbuilt" }
+  const m = readFile(out + ".wasm")
+  if !(m is u8[]) { return "unbuilt no module" }
+  const s = section(m)
+  if s == null { return "unbuilt no section" }
+  if s[0] == 33 {
+    return "refused "
+      + decodeUtf8Unchecked(s, 1, s.length - 1).split("\n").join("; ")
+  }
+  writeFile(out, s)
+  return ""
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// The engine's reason in `err`, or the program's own where it has none.
+function trapOf(err: string): string {
+  for l in err.split("\n") {
+    const t = l.trim()
+    if t.startsWith("wasm trap: ") { return t.slice(11, t.length) }
+    if t.startsWith("trap: ") { return t.slice(6, t.length) }
+  }
+  return ""
+}
+
+function grade(file: string, out: string): string {
+  const why = build(file, out, "1")
+  if why != "" { return why }
+  const mine = runProgram("timeout", ["10", out])
+  const theirs = runProgram(
+    "timeout",
+    ["20", "vl", "run", file, "--compiler", COMPILER],
+  )
+  if mine is IoError || theirs is IoError { return "differs it did not run" }
+  if text(mine.stdout) != text(theirs.stdout) { return "differs output" }
+  if mine.code != theirs.code {
+    return "differs exit \{mine.code} for \{theirs.code}"
+  }
+  const a = trapOf(text(mine.stderr))
+  const b = trapOf(text(theirs.stderr))
+  if a != b { return "differs trap `\{a}` for `\{b}`" }
+  return if b != "" { "same trap" } else { "same" }
+}
+
+const given = args()
+if !(given is string[]) { exit(2) }
+if given[0] == "build" {
+  writeFile(given[2], [])
+  chmod(given[2])
+  const why = build(
+    given[1],
+    given[2],
+    if given.length > 3 { given[3] } else { "1" },
+  )
+  if why != "" {
+    print(why)
+    exit(1)
+  }
+} else {
+  const list = readTextFile(given[1])
+  if !(list is string) { exit(2) }
+  const shard = given[2].charCodeAt(0) - 48
+  const of = given[3].charCodeAt(0) - 48
+  const exe = given[4] + ".exe"
+  writeFile(exe, [])
+  chmod(exe)
+  writeTextFile(given[4], "")
+  let said = ""
+  for f, i in list.split("\n") {
+    if f == "" || i % of != shard { continue }
+    const v = grade(f, exe)
+    const at = v.indexOf(" ")
+    said = said
+      + (if at < 0 { v + " " + f } else { v.slice(0, at) + " " + f + v.slice(at, v.length) })
+      + "\n"
+    if said.length > 2000 {
+      appendTextFile(given[4], said)
+      said = ""
+    }
+  }
+  appendTextFile(given[4], said)
+}

@@ -212,6 +212,10 @@ import {
   helpFn,
 } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
+import { testFault } from "../test_fault"
+import { HELP_F64_REM } from "../gen_state"
+import { tailHelpFnCode } from "../gen_helpers"
+import { NativeProgram, nativeCensus, nativeFile } from "../native_gen"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
 import {
@@ -362,6 +366,8 @@ type Build = {
   lookups: Map<string, Lookup> | null,
   // How each test that it makes is answered, which is the whole program's to say.
   asked: string[],
+  // The shared helpers and heap types that the file has, for the native spike's count.
+  helped: string,
 }
 
 // A map's rep, and those of the lists of its keys and of its values, -1 for a set's. `fns` are the numbers of its own
@@ -732,6 +738,7 @@ export function buildProgram(
     lookups,
     places: "",
     asked: [],
+    helped: "",
   }
   // `-O` neither takes code from the build before nor keeps any.
   const k = if optimized { newKeptCode() } else { run.kept }
@@ -892,7 +899,42 @@ export function buildProgram(
   const texts: Set<string> = Set()
   for f in p.fixed.values() { textsOf(f, texts) }
   const link = unitLinkOpen(gen, k.store, taken, [...texts.values()])
-  return fileOf(p, w, owns, x, link, units, sigs)
+  const file = fileOf(p, w, owns, x, link, units, sigs)
+  const native = testFault("native")
+  if native > 0 && file.why == "" {
+    const section_: u8[] = []
+    name(section_, "native")
+    const has: Set<i32> = Set()
+    for u in waiting { has.add(p.numbers[u.puFn.irName] ?? -1) }
+    const program: NativeProgram = {
+          fns: waiting.map((u) => u.puFn),
+          imports: names.slice(0, imports.length),
+          numbers,
+          starts: w.starts.map((i) => numberOf(p, i.key)),
+          globals: kept.map((g) => startBits(p, w, g)),
+          inRegisters: native != 2,
+          fails: [helpFn(gen, HELP_INT_FAIL), helpFn(gen, HELP_NUM_FAIL)],
+          rem: if native == 3 { null } else { tailHelpFnCode(gen, [], HELP_F64_REM) },
+          has,
+        }
+    pushAll(
+      section_,
+      if native == 3 { ("!" + nativeCensus(program) + "\nhelpers " + p.helped).bytes() } else { nativeFile(program) },
+    )
+    section(file.bytes, 0, section_)
+  }
+  return file
+}
+
+// What module variable `g` holds before any code runs (`ownEntry`), for the native spike.
+function startBits(p: Build, w: Walked, g: Global): i64 {
+  for e in w.exports {
+    const k = e.known
+    if k == null || cellOf(e) != g.key { continue }
+    const o = k.op
+    return if k.tree != null { constAt(k.tree, shapeOf(p.ts, g.ty)).bits } else if o is OImm { o.oiBits } else { 0 }
+  }
+  return 0
 }
 
 // Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
@@ -2640,6 +2682,7 @@ function fileOf(
     return { why: early, bytes: [], entries: [], units: [], side: null }
   }
   const heap = rest.urTypes.length
+  p.helped = intText(rest.urHelpers.length) + " types " + intText(heap) + " globals " + intText(x.globals.length) + " " + rest.urHelpers.map((h) => h.lhName).join(" ")
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const memory = x.memory
   const given = memory != null && memGiven()

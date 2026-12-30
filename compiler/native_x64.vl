@@ -1,0 +1,288 @@
+// x86-64 machine code and a static ELF file, for the native spike (docs/internals/native-spike.md).
+// A place is one number: 0-15 a general register, 16-31 an SSE one, from 32 on the frame's slot
+// `n - 32`, below 0 the stack argument `-1 - n`, and from `DATA_AT` on an address.
+
+export const RAX = 0
+export const RCX = 1
+export const RDX = 2
+export const RBX = 3
+export const RSP = 4
+export const RBP = 5
+export const RSI = 6
+export const RDI = 7
+export const R11 = 11
+export const XMM0 = 16
+export const XMM1 = 17
+export const SLOTS = 32
+export const CODE_AT = 0x400000
+export const DATA_AT = 0x20000000
+export const BSS_AT = 0x30000000
+const HEADER = 232
+
+// Condition codes, as `jcc` and `setcc` number them.
+export const CC_B = 2
+export const CC_AE = 3
+export const CC_E = 4
+export const CC_NE = 5
+export const CC_BE = 6
+export const CC_A = 7
+export const CC_P = 10
+export const CC_NP = 11
+export const CC_L = 12
+export const CC_GE = 13
+export const CC_LE = 14
+export const CC_G = 15
+
+// `labels[i]` is where label `i` stands in `code`, or -1; each use at `fixAt` of label `fixTo` is
+// written at the end: a distance in four bytes, or an address in eight where `fixWide`.
+export type Asm = {
+  code: u8[],
+  labels: i32[],
+  fixAt: i32[],
+  fixTo: i32[],
+  fixWide: boolean[],
+  // What lies between the stack pointer and the frame's first slot, and from there to the return address.
+  below: i32,
+  frame: i32,
+}
+
+export function asmNew(): Asm {
+  return {
+    code: [],
+    labels: [],
+    fixAt: [],
+    fixTo: [],
+    fixWide: [],
+    below: 0,
+    frame: 0,
+  }
+}
+
+export function label(a: Asm): i32 {
+  a.labels.push(-1)
+  return a.labels.length - 1
+}
+export function bind(a: Asm, l: i32) { a.labels[l] = a.code.length }
+
+function b(a: Asm, x: i32) { a.code.push(x as% u8) }
+export function bytes(a: Asm, xs: i32[]) {
+  for x in xs { b(a, x) }
+}
+export function dword(a: Asm, x: i32) {
+  b(a, x)
+  b(a, x >> 8)
+  b(a, x >> 16)
+  b(a, x >> 24)
+}
+function qword(a: Asm, x: i64) {
+  dword(a, x as% i32)
+  dword(a, (x >> 32) as% i32)
+}
+
+export function isReg(p: i32): boolean { return p >= 0 && p < 16 }
+export function isSse(p: i32): boolean { return p >= 16 && p < 32 }
+export function isMem(p: i32): boolean { return p < 0 || p >= 32 }
+
+// The ModRM byte, and what follows it, of register `r` and place `p`.
+function modrm(a: Asm, r: i32, p: i32) {
+  const top = (r & 7) << 3
+  if p >= 0 && p < 32 { return b(a, 0xc0 | top | (p & 7)) }
+  if p >= DATA_AT {
+    b(a, top | 4)
+    b(a, 0x25)
+    return dword(a, p)
+  }
+  const at = a.below
+    + (if p < 0 { a.frame + 8 + 8 * (0 - 1 - p) } else { 8 * (p - SLOTS) })
+  const small = at < 128
+  b(a, (if small { 0x44 } else { 0x84 }) | top)
+  b(a, 0x24)
+  if small { b(a, at) } else { dword(a, at) }
+}
+
+// Instruction `op` (its bytes, the last lowest) with prefix `pre` (0 for none) on register `r`, or an
+// opcode's digit, and place `p`; `wide` for 64 bits.
+export function ins(a: Asm, pre: i32, wide: boolean, op: i32, r: i32, p: i32) {
+  if pre != 0 { b(a, pre) }
+  const rex = (if wide { 8 } else { 0 })
+    | (if (r & 8) != 0 { 4 } else { 0 })
+    | (if p >= 0 && p < 32 && (p & 8) != 0 { 1 } else { 0 })
+  if rex != 0 { b(a, 0x40 | rex) }
+  if op > 0xffff { b(a, op >> 16) }
+  if op > 0xff { b(a, op >> 8) }
+  b(a, op)
+  modrm(a, r, p)
+}
+
+// `op` between register `r` and the memory at register `base` plus `disp`.
+export function insAt(
+  a: Asm,
+  pre: i32,
+  wide: boolean,
+  op: i32,
+  r: i32,
+  base: i32,
+  disp: i32,
+) {
+  if pre != 0 { b(a, pre) }
+  const rex = (if wide { 8 } else { 0 })
+    | (if (r & 8) != 0 { 4 } else { 0 })
+    | (if (base & 8) != 0 { 1 } else { 0 })
+  if rex != 0 { b(a, 0x40 | rex) }
+  if op > 0xff { b(a, op >> 8) }
+  b(a, op)
+  b(a, 0x80 | ((r & 7) << 3) | (base & 7))
+  if (base & 7) == 4 { b(a, 0x24) }
+  dword(a, disp)
+}
+
+// `lea r, [x + y]`.
+export function leaSum(a: Asm, wide: boolean, r: i32, x: i32, y: i32) {
+  b(
+    a,
+    0x40
+      | (if wide { 8 } else { 0 })
+      | ((r >> 3) << 2)
+      | ((y >> 3) << 1)
+      | (x >> 3),
+  )
+  b(a, 0x8d)
+  b(a, 0x44 | ((r & 7) << 3))
+  b(a, ((y & 7) << 3) | (x & 7))
+  b(a, 0)
+}
+
+export function movImm(a: Asm, r: i32, v: i64) {
+  if v == 0 { return ins(a, 0, false, 0x33, r, r) }
+  if v > 0 && v <= 0xffffffff {
+    if r >= 8 { b(a, 0x41) }
+    b(a, 0xb8 | (r & 7))
+    return dword(a, v as% i32)
+  }
+  if v >= -2147483648 && v < 0 {
+    ins(a, 0, true, 0xc7, 0, r)
+    return dword(a, v as% i32)
+  }
+  b(a, if r >= 8 { 0x49 } else { 0x48 })
+  b(a, 0xb8 | (r & 7))
+  qword(a, v)
+}
+
+// Copies place `from` to place `to`: eight bytes, or an i32 as four, whose upper half in a register is 0.
+export function mov(a: Asm, wide: boolean, to: i32, from: i32) {
+  if to == from { return }
+  if isSse(to) {
+    if isSse(from) { return ins(a, 0, false, 0x0f28, to, from) }
+    if isReg(from) { return ins(a, 0x66, true, 0x0f6e, to, from) }
+    return ins(a, 0xf3, false, 0x0f7e, to, from)
+  }
+  if isSse(from) {
+    if isReg(to) { return ins(a, 0x66, true, 0x0f7e, from, to) }
+    return ins(a, 0x66, false, 0x0fd6, from, to)
+  }
+  if isReg(to) { return ins(a, 0, wide, 0x8b, to, from) }
+  if isReg(from) { return ins(a, 0, true, 0x89, from, to) }
+  ins(a, 0, true, 0x8b, R11, from)
+  ins(a, 0, true, 0x89, R11, to)
+}
+
+// An arithmetic instruction with a constant: `digit` 0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp.
+export function arithImm(a: Asm, wide: boolean, digit: i32, p: i32, v: i32) {
+  const small = v >= -128 && v < 128
+  ins(a, 0, wide, if small { 0x83 } else { 0x81 }, digit, p)
+  if small { b(a, v) } else { dword(a, v) }
+}
+
+function useLabel(a: Asm, l: i32, wide: boolean) {
+  a.fixAt.push(a.code.length)
+  a.fixTo.push(l)
+  a.fixWide.push(wide)
+  if wide { qword(a, 0) } else { dword(a, 0) }
+}
+
+export function jmp(a: Asm, l: i32) {
+  b(a, 0xe9)
+  useLabel(a, l, false)
+}
+export function jcc(a: Asm, cc: i32, l: i32) {
+  b(a, 0x0f)
+  b(a, 0x80 | cc)
+  useLabel(a, l, false)
+}
+export function callTo(a: Asm, l: i32) {
+  b(a, 0xe8)
+  useLabel(a, l, false)
+}
+
+// `jmp [table + r * 8]`, and the table of `to` after it.
+export function jmpTable(a: Asm, r: i32, to: i32[]) {
+  if r >= 8 { b(a, 0x42) }
+  bytes(a, [0xff, 0x24, 0xc5 | ((r & 7) << 3)])
+  dword(a, CODE_AT + HEADER + a.code.length + 4)
+  for l in to { useLabel(a, l, true) }
+}
+
+export function push(a: Asm, r: i32) {
+  if r >= 8 { b(a, 0x41) }
+  b(a, 0x50 | (r & 7))
+}
+export function pop(a: Asm, r: i32) {
+  if r >= 8 { b(a, 0x41) }
+  b(a, 0x58 | (r & 7))
+}
+
+function patch(a: Asm, at: i32, x: i32) {
+  for k in 0 until 4 { a.code[at + k] = (x >> (8 * k)) as% u8 }
+}
+
+function word(out: u8[], x: i64, size: i32) {
+  for k in 0 until size { out.push((x >> (8 * k) as i64) as% u8) }
+}
+
+function segment(
+  out: u8[],
+  flags: i32,
+  off: i32,
+  at: i32,
+  file: i32,
+  size: i32,
+) {
+  word(out, 1, 4)
+  word(out, flags as i64, 4)
+  word(out, off as i64, 8)
+  word(out, at as i64, 8)
+  word(out, at as i64, 8)
+  word(out, file as i64, 8)
+  word(out, size as i64, 8)
+  word(out, 4096, 8)
+}
+
+// The program that starts at label `start`, with `data` at `DATA_AT` and `bss` zero bytes at `BSS_AT`.
+export function elfOf(a: Asm, start: i32, data: u8[], bss: i32): u8[] {
+  for at, i in a.fixAt {
+    const to = a.labels[a.fixTo[i]]
+    if a.fixWide[i] {
+      patch(a, at, CODE_AT + HEADER + to)
+    } else {
+      patch(a, at, to - at - 4)
+    }
+  }
+  const end = HEADER + a.code.length
+  const dataOff = (end + 4095) & -4096
+  const out: u8[] = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  word(out, 2, 2)
+  word(out, 62, 2)
+  word(out, 1, 4)
+  word(out, (CODE_AT + HEADER + a.labels[start]) as i64, 8)
+  word(out, 64, 8)
+  word(out, 0, 8)
+  word(out, 0, 4)
+  for n in [64, 56, 3, 64, 0, 0] { word(out, n as i64, 2) }
+  segment(out, 5, 0, CODE_AT, end, end)
+  segment(out, 6, dataOff, DATA_AT, data.length, data.length)
+  segment(out, 6, 0, BSS_AT, 0, bss)
+  for x in a.code { out.push(x) }
+  while out.length < dataOff { out.push(0) }
+  for x in data { out.push(x) }
+  return out
+}
