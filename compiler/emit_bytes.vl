@@ -854,26 +854,16 @@ export function fbRefValtype(wr: Writer, heapIdx: i32) {
   wU8(wr, RT_REF)
   wSLEB(wr, heapIdx)
 }
-// One (1, i32) run — `0x7f`.
-function fbI32Run(wr: Writer) {
+// One run of one local of number type `vt`.
+function fbNumRun(wr: Writer, vt: i32) {
   fbRun(wr)
-  wU8(wr, VT_I32) // 0x7f i32
-}
-// One (1, i64) run — `0x7e`.
-function fbI64Run(wr: Writer) {
-  fbRun(wr)
-  wU8(wr, VT_I64) // 0x7e i64
-}
-// One (1, f32) run — `0x7d`.
-function fbF32Run(wr: Writer) {
-  fbRun(wr)
-  wU8(wr, VT_F32) // 0x7d f32
+  wU8(wr, vt)
 }
 
-// One (1, (ref ht)) run — non-null `0x64 <uleb heapIdx>`.
-export function fbRefRun(gen: Module, heapIdx: i32) {
+// One run of one local that is a reference to heap type `heapIdx`, or null with `nul`.
+function fbRefRun(gen: Module, heapIdx: i32, nul: boolean) {
   fbRun(gen.wr)
-  wU8(gen.wr, RT_REF) // 0x64 (ref ht) — non-null ref
+  wU8(gen.wr, if nul { RT_REF_NULL } else { RT_REF })
   wHeapRef(gen, heapIdx)
 }
 // One run of the valtype `irOnceSlotAt` row `k` holds; an `i32` where the row is missing.
@@ -890,10 +880,7 @@ export function fbRun(wr: Writer) { wU8(wr, 1) }
 // One string-op slot: the string header (or, with `back`, its backing), nullable with `nul`. A
 // body that touches no string has minted no string type, and the slot holds an i32 instead.
 function fbStrSlotRun(gen: Module, back: boolean, nul: boolean) {
-  let h = sTy()
-  if back { h = sBackTy() }
-  if nul { return fbRefNullRun(gen, h) }
-  return fbRefRun(gen, h)
+  fbRefRun(gen, if back { sBackTy() } else { sTy() }, nul)
 }
 
 // Slot `j` of the string-op frame (`strScr`): a string header ref, another live only between a
@@ -903,7 +890,7 @@ function fbStrFrameSlotRun(gen: Module, j: i32) {
   if j == 0 || j == 1 { return fbStrSlotRun(gen, false, false) }
   if j == 2 { return fbStrSlotRun(gen, true, false) }
   if j == 7 { return fbStrSlotRun(gen, true, true) }
-  return fbI32Run(gen.wr)
+  return fbNumRun(gen.wr, VT_I32)
 }
 
 // The run of a scratch slot of `code` for `key`.
@@ -913,20 +900,20 @@ function fbLazySlotRun(gen: Module, code: i32, key: i32) {
   }
   match code {
     // An index, a length, an integer part's length and an edge.
-    4 | 25 | 59 => fbI32Run(gen.wr)
+    4 | 25 | 59 => fbNumRun(gen.wr, VT_I32)
     // An integer part.
-    60 => fbI64Run(gen.wr)
+    60 => fbNumRun(gen.wr, VT_I64)
     // A string's backing, and one a site grows.
-    5 | 24 => fbRefNullRun(gen, sBackTy())
+    5 | 24 => fbRefRun(gen, sBackTy(), true)
     // A string: a receiver's header, a joined part, a view's cache.
-    6 | 18 | 58 => fbRefNullRun(gen, sTy())
+    6 | 18 | 58 => fbRefRun(gen, sTy(), true)
     // A heap type's own.
-    22 => fbRefNullRun(gen, key)
+    22 => fbRefRun(gen, key, true)
     // The two operands of an integer select, at `i32`, then at `i64`.
-    33 => if key < 2 { fbI32Run(gen.wr) } else { fbI64Run(gen.wr) }
+    33 => if key < 2 { fbNumRun(gen.wr, VT_I32) } else { fbNumRun(gen.wr, VT_I64) }
     // One declared at the bytes of its row.
     56 => fbOnceRun(gen.wr, key)
-    61 => fbF32Run(gen.wr)
+    61 => fbNumRun(gen.wr, VT_F32)
     _ => emitFail(gen.wr, "emitProgram: a scratch slot of no known code")
   }
 }
@@ -937,17 +924,10 @@ export function fbEmitLocalsVec(gen: Module, body: u8[]) {
   const prev = wTarget(gen.wr, body)
   const slots = gen.wr.fc.frame.slots
   wULEB(gen.wr, if slots.length > 0 { 1 + slots.length } else { 0 })
-  if slots.length > 0 { fbI32Run(gen.wr) }
+  if slots.length > 0 { fbNumRun(gen.wr, VT_I32) }
   for x in slots { fbLazySlotRun(gen, x.code, x.key) }
   wTarget(gen.wr, prev)
 }
-// One (1, (ref null ht)) run — nullable `0x63 <uleb heapIdx>`.
-export function fbRefNullRun(gen: Module, heapIdx: i32) {
-  fbRun(gen.wr)
-  wU8(gen.wr, RT_REF_NULL) // 0x63 (ref null ht) — nullable ref
-  wHeapRef(gen, heapIdx)
-}
-
 // Writes heap type index `ix` a ref valtype names; fails the emit when no heap type sits at `ix`,
 // so a row or local whose type nothing minted is an internal error, not an invalid module.
 function wHeapRef(gen: Module, ix: i32) {
