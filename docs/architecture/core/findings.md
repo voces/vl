@@ -163,6 +163,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
   It is wrong, too, where a variable begins with a lambda that gives nothing and then gets a function without its
   `return` (`let g = (x: i32): void => { print(x) }`, then `g = f`), or where it gets a lambda that gives nothing and
   isn't written to: `lost.vl:oneOf` looks at functions with a name first.
+  Nor is it given for a call that ends a body whose result may be null: the call gives nothing, and the body `null`.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
 - The note is not given either where the variable gets a function whose type has its nothing from a type parameter:
