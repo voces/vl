@@ -161,8 +161,12 @@ With "expected …, got …":
 
 - A list of zeros out of an untyped `Map()`, given a decimal: `v[0] = 1.25` for a `const v = m["k"]!` that holds a
   `__array_new_default__(3)`. Out of a list it works.
-- A record with a null field beside what is read out of a list that heard only null, `m["x"] = xs[0] ?? { a: null }` for an
-  untyped `Map()`, where a `readonly ({ a: i32 } | null)[]` place types `xs`. The record decides before `xs` has its type.
+- A record with a null field beside what is read out of a list that heard only null, `m["x"] = xs[0] ?? { a: null }` for
+  an untyped `Map()`, where a `readonly ({ a: i32 } | null)[]` place types `xs`. The record decides before `xs` has its
+  type. So does an `i32` list, `ys.push(5)`, that then takes `xs[0]`, and a second list that heard only `xs[0]`, once a
+  place views `xs` as `(i32 | null)[]`.
+- Two lists in a third, `n.push(l1)` and `n.push(l2)`, where a push into `l2: ({ a: i32 | null } | null)[]` made the records
+  of the untyped `l1` again at that type: `l1` takes it without the null.
 - A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
   (T3.6). With the types written it works.
 - A list literal that a `let` got later, or that a function hands out, at a place of another number type (T6.2a): for
