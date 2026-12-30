@@ -723,7 +723,7 @@ fn compile_collector() -> Result<Collector> {
 
 /// The engine version compiled artifacts carry. wasmtime's own string does not name the patched
 /// crate (Cargo.toml), so without the suffix a cache would keep serving code the published one made.
-const CRANELIFT_PATCH: &str = "52.0.0-rc.1+vl3";
+const CRANELIFT_PATCH: &str = "52.0.1+vl1";
 
 fn gc_config(collector: Collector) -> Config {
     let mut cfg = Config::new();

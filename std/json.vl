@@ -1,4 +1,4 @@
-// `std:json` — RFC 8259 JSON as a VL value tree or as a type of yours, and the tree back to text.
+// `std:json` — RFC 8259 JSON as a VL value tree or as a type of yours, and either back to text.
 //
 //     import { Json, JsonError, at, fromJson, fromJsonValue, parseJson, toJson } from "std:json"
 //
@@ -6,7 +6,7 @@
 // characters, a leading byte-order mark and a number outside f64 range are refused. A number
 // in a `Json` IS an `f64`, so an integer past the interoperable range loses precision with no
 // error. Untrusted bytes want `std:utf8`'s decoder first: this module takes text. NOT here: a
-// pretty printer, a JSON Pointer in one string, your own type back to text.
+// pretty printer, a JSON Pointer in one string.
 // `strict` is a boolean to pass by name, `strict: true`; a later option gets a parameter of its own.
 
 import { parseF64, toString, toStringInto } from "std:fmt"
@@ -120,7 +120,7 @@ function cpStep(s: string, i: i32): i32 {
 
 // The render's output and its failure. `b[0, n)` is the text so far; `b` is
 // replaced, never resized, when `reserve` grows it. The failure rides here so
-// `renderInto` can answer a plain boolean and every level can prepend its own
+// `write` can answer a plain boolean and every level can prepend its own
 // pointer segment on the way out. Do not rebind `err` to read it.
 type Rend = { err: JsonError | null, b: u8[], n: i32 }
 
@@ -261,99 +261,176 @@ function putByte(r: Rend, c: i32) {
   r.n = r.n + 1
 }
 
-// Walk `v` into `r`, answering whether it was written; `r.err` carries WHY when
-// it was not. `depth` counts the containers already open, so the cap is checked
-// as a container is entered.
-function renderInto(v: Json, depth: i32, r: Rend): boolean {
-  if v is null {
-    putText(r, "null")
-    return true
+const TOO_DEEP = "nesting exceeds the depth cap"
+
+const NO_NUMBER = "no JSON spelling for this number"
+
+// Past the bracket that opens a container at `depth`, or an error where that is past the cap.
+function open(r: Rend, depth: i32, bracket: i32): boolean {
+  if depth >= MAX_DEPTH {
+    rendFail(r, "depth", TOO_DEEP)
+    return false
   }
-  if v is boolean {
-    if v { putText(r, "true") } else { putText(r, "false") }
-    return true
-  }
-  if v is f64 {
-    if !isFiniteF64(v) {
-      rendFail(r, "nonfinite", "no JSON spelling for this number")
-      return false
-    }
-    putNum(r, v)
-    return true
-  }
-  if v is string {
-    putQuoted(r, v)
-    return true
-  }
-  if v is Json[] {
-    if depth + 1 > MAX_DEPTH {
-      rendFail(r, "depth", "nesting exceeds the depth cap")
-      return false
-    }
-    putByte(r, 91)
-    let i = 0
-    while i < v.length {
-      if i > 0 { putByte(r, 44) }
-      if !renderInto(v[i], depth + 1, r) {
-        underSeg(r, toString(i))
-        return false
-      }
-      i = i + 1
-    }
-    putByte(r, 93)
-    return true
-  }
-  if v is Map<string, Json> {
-    // Do not inline: the map arm has to be re-bound at its own type here.
-    const o: Map<string, Json> = v
-    if depth + 1 > MAX_DEPTH {
-      rendFail(r, "depth", "nesting exceeds the depth cap")
-      return false
-    }
-    putByte(r, 123)
-    let first = true
-    let bad = ""
-    for k in o {
-      if r.err == null {
-        if !first { putByte(r, 44) }
-        first = false
-        putQuoted(r, k)
-        putByte(r, 58)
-        // A key reached by iteration is always present, so a `null` here is a STORED
-        // JSON null and renders as one.
-        const mv = o[k]
-        if mv == null {
-          putText(r, "null")
-        } else {
-          if !renderInto(mv, depth + 1, r) { bad = k }
-        }
-      }
-    }
-    if r.err != null {
-      underSeg(r, ptrSeg(bad))
-      return false
-    }
-    putByte(r, 125)
-    return true
-  }
-  // Unreachable while `Json` has six arms and all six are above. A seventh added
-  // without a branch here has to be LOUD: writing nothing would hand back a
-  // document with a value silently missing.
-  rendFail(
-    r,
-    "nonfinite",
-    "internal error in std:json: this value is none of the six JSON types; please report",
-  )
-  return false
+  putByte(r, bracket)
+  return true
 }
 
-// `self` as compact RFC 8259 text, or why it has none: a number with no JSON
-// spelling, or a tree deeper than the nesting cap — which is also how a cycle
-// arrives. No whitespace at all, objects in INSERTION order, `/` unescaped,
-// non-ASCII raw as UTF-8, and nothing partial is ever returned.
-export function toJson(self: Json): string | JsonError {
+function writeF64(r: Rend, x: f64): boolean {
+  if !isFiniteF64(x) {
+    rendFail(r, "nonfinite", NO_NUMBER)
+    return false
+  }
+  putNum(r, x)
+  return true
+}
+
+function writeText(r: Rend, x: string): boolean {
+  putQuoted(r, x)
+  return true
+}
+
+function writeBool(r: Rend, x: boolean): boolean {
+  putText(r, if x { "true" } else { "false" })
+  return true
+}
+
+// An `f32` in the fewest digits that tell it from every other `f32`.
+function writeF32(r: Rend, x: f32): boolean {
+  if !isFiniteF64(x) || x == 0.0 { return writeF64(r, x) }
+  reserve(r, 25)
+  r.n = toStringInto(x, r.b, r.n)
+  return true
+}
+
+function writeWhole(r: Rend, x: i64): boolean {
+  reserve(r, 20)
+  r.n = toStringInto(x, r.b, r.n)
+  return true
+}
+
+function writeList<E>(r: Rend, xs: readonly E[], depth: i32): boolean {
+  if !open(r, depth, 91) { return false }
+  for i in 0 until xs.length {
+    if i > 0 { putByte(r, 44) }
+    if !write<E>(r, xs[i], depth + 1) {
+      underSeg(r, toString(i))
+      return false
+    }
+  }
+  putByte(r, 93)
+  return true
+}
+
+function writeMap<V>(r: Rend, m: readonly Map<string, V>, depth: i32): boolean {
+  if !open(r, depth, 123) { return false }
+  let first = true
+  for k in m {
+    if !first { putByte(r, 44) }
+    first = false
+    putQuoted(r, k)
+    putByte(r, 58)
+    const v = m[k]
+    if v is V && !write<V>(r, v, depth + 1) {
+      underSeg(r, ptrSeg(k))
+      return false
+    }
+  }
+  putByte(r, 125)
+  return true
+}
+
+// The name of a record's field with its `:`, and the comma before all but the first. A field's name
+// is an identifier, which needs no escape.
+function putName(r: Rend, index: i32, name: string) {
+  const n = name.length
+  reserve(r, n + 4)
+  const b = r.b
+  let p = r.n
+  if index > 0 {
+    b[p] = 44
+    p = p + 1
+  }
+  b[p] = 34
+  p = p + 1
+  for i in 0 until n { b[p + i] = name[i] }
+  p = p + n
+  b[p] = 34
+  b[p + 1] = 58
+  r.n = p + 2
+}
+
+function writeRecord<T>(r: Rend, x: T, depth: i32): boolean {
+  if !open(r, depth, 123) { return false }
+  for field f: F in T {
+    putName(r, f.index, f.name)
+    if !write<F>(r, x.[f], depth + 1) {
+      underSeg(r, ptrSeg(f.name))
+      return false
+    }
+  }
+  putByte(r, 125)
+  return true
+}
+
+function writeNull(r: Rend): boolean {
+  putText(r, "null")
+  return true
+}
+
+// A union. The members that hold no others are tested first, which leaves the last one or `Json`'s two.
+function writeUnion<T>(r: Rend, x: T, depth: i32): boolean {
+  if x is null { return writeNull(r) }
+  if x is string { return writeText(r, x) }
+  if x is boolean { return writeBool(r, x) }
+  if x is i32 { return writeWhole(r, x) }
+  if x is i64 { return writeWhole(r, x) }
+  if x is f64 { return writeF64(r, x) }
+  if x is f32 { return writeF32(r, x) }
+  return writeHolder(r, x, depth, NO_TREES)
+}
+
+// No value, for the type: the two members of a `Json` that hold others.
+const NO_TREES: (Json[] | Map<string, Json>)[] = []
+
+// What is left of a union: one list, map or record, or the two that a `Json` has, which are `J`.
+function writeHolder<T, J>(r: Rend, x: T, depth: i32, _js: J[]): boolean {
+  return match T {
+    record => writeRecord<T>(r, x, depth)
+    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: copy the list into an `i32[]`"
+    (infer E)[] => writeList<E>(r, x, depth)
+    Map<string, infer V> => writeMap<V>(r, x, depth)
+    _ => match J {
+      T => if x is Map<string, Json> { writeMap<Json>(r, x, depth) } else { write(r, x, depth) }
+      _ => refuse "`toJson` writes strings, numbers, booleans, `null`, literals, lists, maps with string keys, records and `Json`, and a union with at most one list, map or record; for a literal of mixed lists, write `toJson<Json>(…)`, and give records one type"
+    }
+  }
+}
+
+// `x` as JSON, answering whether it was written; `r.err` carries why not. `depth` counts the
+// containers already open.
+function write<T>(r: Rend, x: T, depth: i32): boolean {
+  return match T {
+    string => writeText(r, x)
+    boolean => writeBool(r, x)
+    f64 => writeF64(r, x)
+    i32 | i64 => writeWhole(r, x)
+    f32 => writeF32(r, x)
+    (infer U) | null => if x is null { writeNull(r) } else { write<U>(r, x, depth) }
+    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: copy the list into an `i32[]`"
+    (infer E)[] => writeList<E>(r, x, depth)
+    Map<string, infer V> => writeMap<V>(r, x, depth)
+    record => writeRecord<T>(r, x, depth)
+    _ => writeUnion<T>(r, x, depth)
+  }
+}
+
+// `self` as compact RFC 8259 text with the fields its type names, in the order of their names (which may change),
+// or an error: a NaN, an infinity, or values nested past 128, as in a ring. It takes the types of `fromJson`, and
+// a union of simple types with one list, map or record. A mixed literal wants its type: `toJson<Json>([[1], ["a"]])`.
+// Test a `T | E` first: either is written.
+export function toJson<T>(self: T): string | JsonError {
   const r: Rend = { err: null, b: rendBuf, n: 0 }
-  if !renderInto(self, 0, r) {
+  if !write<T>(r, self, 0) {
     if r.err != null { return r.err }
     // Unreachable while every failure above raises first. It is an error rather
     // than a partial document, and a value rather than a trap, because neither

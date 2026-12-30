@@ -44,7 +44,7 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
 - **Raw operations.** A raw op keeps its reference operands at its heap type.
 
 **On failure.** The unit's refusal becomes "internal compiler error: the IR built for … breaks
-verifier rule N (…)". It is never a fallback to another lowering.
+verifier rule N (…)", and the command exits with 70. It is never a fallback to another lowering.
 
 **Declared slots.** Every local variable's declared slot is held to its rep's valtype, so a slot
 declared at one valtype and written at another is a broken rule at the unit.
