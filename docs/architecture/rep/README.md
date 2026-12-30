@@ -27,7 +27,7 @@ and read everywhere a value is built, moved or declared.
 4. **Rep to valtype.** A list, record or map rep has the one heap its storage note names. Two reps on one heap
    are allowed, and a delivery between them is a retag that writes no bytes, admitted only where the
    source's heap is the destination's or extends it (`compiler/ir_verify.vl:retagFits`). One
-   function (`compiler/ir_rep_store.vl:repValtype`) answers each rep's valtype from its node and its storage note,
+   function (`compiler/ir_rep_store.vl:repPart`) answers how each rep is stored from its node and its storage note,
    and every record field, local, parameter, result and block the IR has is declared from that answer. A
    helper's function type comes from the reps of its own IR (`compiler/ir_unit.vl:unitHelper`).
 5. **The verifier.** `irVerify` checks closed reps, rep agreement on every definition, assignment
@@ -39,8 +39,8 @@ and read everywhere a value is built, moved or declared.
 - **The closed set:** `compiler/rep_node.vl:RepNode`, each node made once by `compiler/rep_table.vl:repMint`.
 - **Producers** (write the fact): `compiler/core/storage.vl:storageOf` (how the core stores a type) and
   `compiler/core/unit.vl:minted` (its rep, with its heap type).
-- **Readers** (consume it): `compiler/ir_rep_store.vl:repValtype` (a value's valtype), its
-  `repSlotValtype` (that of a slot that may be null) and `compiler/ir_verify.vl:irVerify` (the checks).
+- **Readers** (consume it): `compiler/ir_rep_store.vl:repPart` (how a value is stored),
+  `compiler/gen_types.vl:repValtype` and `repSlotValtype` (that as a valtype, the second of a slot that may be null) and `compiler/ir_verify.vl:irVerify` (the checks).
 
 ## How it is checked
 
@@ -59,7 +59,5 @@ A cell's declared type, its null and its field storage naming different heaps fo
 ## Gaps
 
 Code written without IR spells its own types: the helpers of flat lists
-(`compiler/ir_flat_help.vl:flatHelpType`) and of a failed index (`compiler/ir_index_trap.vl:idxFailFuncType`), the
-types a host calls with (`compiler/core/unit.vl:helperSig`), and the headers of lists and maps
-(`compiler/core/unit.vl:mintedList`, `compiler/gen_helpers.vl:tsMapStructBody`). Each goes when its code is built as
-IR or its header has a rep.
+(`compiler/ir_flat_help.vl:flatHelpType`) and of a failed index (`compiler/ir_index_trap.vl:idxFailFuncType`), and the
+types a host calls with (`compiler/core/unit.vl:helperSig`). Each goes when its code is built as IR.
