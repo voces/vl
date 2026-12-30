@@ -130,12 +130,8 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
   `compiler/ir_unit_map.vl:unitMapType` (the map structs), `compiler/gen_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_helper.vl` (every runtime helper),
   `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
-<<<<<<< HEAD
-  `compiler/gen_state.vl:mapDeleteMerge` (the delete family switch), `compiler/ir_unit_map.vl:unitMap` (a map rep's
-=======
   `compiler/core/unit.vl:buildProgram` (`umMapDeletes`, the delete family switch),
   `compiler/ir_unit_map.vl:unitMap` (a map rep's
->>>>>>> origin/master
   shape).
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
   the runtime helpers in `compiler/ir_helper.vl` (`search`, which ends every probe and find and holds small mode's scan;
