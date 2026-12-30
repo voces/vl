@@ -141,8 +141,8 @@ is narrowed to, where the destination holds a member under another tag; delivere
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
-  the runtime helpers in `compiler/ir_helper.vl` (`search`, which ends every
-  probe and find and holds small mode's scan; the resize, store, operation, compaction, resync, grow and copy helpers).
+  the runtime helpers in `compiler/ir_helper.vl` (`search`, which ends every probe and find and holds small mode's scan;
+  the store, operation, resync, grow and copy helpers; resize and compaction, which place an entry where `search` looks).
 
 A list, map or set read as another type is [`core`](../core/README.md)'s: [containers](../core/containers.md) and
 [declared types](../core/declared.md) say which are read in place and which are refused.
@@ -186,7 +186,8 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A map or set tagged as a union member other than the one
+call site: one operation helper per shape answers each. A store or `delete` that takes a key for absent where
+a read finds it, or the reverse: one `search` ends every probe and find. A map or set tagged as a union member other than the one
 its type selects, or by the order the members are written. A helper called for another shape, or
 refused, because a map type was laid out after its row was numbered. An entry read as dead or without a
 sequence because its map has not made that array yet: the helpers answer for both. A map read's value that differs by
