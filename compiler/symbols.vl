@@ -24,7 +24,6 @@ import {
   arenaEditSlotAt,
   loopVarName,
   nodeAt,
-  ufcsSiteRoot,
 } from "./ast"
 import { PagedTable, pagedGet, pagedNew } from "./sparse_table"
 
@@ -48,12 +47,6 @@ export function sidOf(text: string) {
   return id
 }
 
-// The id of `text` if it has already been interned, else -1; never mints. Use it only
-// where the table it feeds is already fully built, and prefer `sidOf` in doubt: a
-// lazily built table (`parentLetOfSid`) resolves -1 for a name its own build is about
-// to intern, and a form recovering its spelling with `sidText` gets "" instead.
-export function sidLookup(text: string) { return sidMap[text] ?? -1 }
-
 // R3 — `sidNode[ix]` is the interned id of node `ix`'s primary name (`identName`,
 // `fnName`, `letName`, `parName`, `frVar`, a loop variable's), -1 when it has none and
 // `SID_UNFILLED` when unasked; filled lazily and grown on demand. A side table, not a
@@ -66,22 +59,13 @@ let sidLogBumps = 0
 
 // `identDeclIx[ix]`: the declaration the `Ident` at `ix` resolves to, written by the checker's
 // last full pass and carried through rewrites; -1 unresolved, `IDENT_BUILTIN` declared by no
-// node (a builtin, an extern, a type name). `declOrig[d]` is the declaration a minted
-// declaration `d` stands for.
+// node (a builtin, an extern, a type name).
 export const IDENT_BUILTIN = -2
 const identDeclIx: i32[] = []
-const declOrig: Map<i32, i32> = Map()
-
 // `declShadowIx[d]`: the declaration of the same name that `d` hides where it is declared, by the
 // binder's scoping rule; absent for none. `declMoved` maps a declaration a rewrite moved to its new node.
 const declShadowIx: Map<i32, i32> = Map()
 const declMoved: Map<i32, i32> = Map()
-
-// The declaration `Ident` `ix` resolves to, `IDENT_BUILTIN`, or -1 when none is recorded.
-export function identDeclOf(ix: i32) {
-  if ix < 0 || ix >= identDeclIx.length { return -1 }
-  return identDeclIx[ix]
-}
 
 let astPruned: PagedTable = pagedNew(0)
 let astPrunedLen = 0
@@ -142,15 +126,6 @@ export function declShadowOf(d: i32) {
   return declMoved[o] ?? o
 }
 
-// Declaration `d` at its node after any move.
-export function declMovedOf(d: i32) {
-  if d < 0 { return d }
-  return declMoved[d] ?? d
-}
-
-// The declaration minted declaration `d` stands for, or -1 when `d` stands for none.
-export function declOrigOf(d: i32) { return declOrig[d] ?? -1 }
-
 // The source node each minted node copies, always recorded: what an elaborated instance table is
 // keyed by. Dense over the noted range: slot `i` is node `nodeSrcBase + i`'s source, or -1.
 let nodeSrcBase = 0
@@ -161,19 +136,6 @@ export function nodeSrcOf(ix: i32): i32 {
   const k = ix - nodeSrcBase
   if ix < 0 || k < 0 || k >= nodeSrcAt.length { return -1 }
   return nodeSrcAt[k]
-}
-
-// The first source node of the copies `x` descends from; `x` itself when it is no copy.
-export function idCanon(x: i32): i32 {
-  let at = x
-  let n = 0
-  while n < 64 {
-    const s = nodeSrcOf(at)
-    if s < 0 || s == at { return at }
-    at = s
-    n = n + 1
-  }
-  return at
 }
 
 // `memberSlot[c]`: the row of member call `c`, or of its member callee, in the columns below.
@@ -191,8 +153,6 @@ const memberDecl: i32[] = []
 // How many times a member call's recorded declaration has been written or changed, so a table
 // built over the records can tell it is stale.
 let memberMoves = 0
-export function memberMovesNow(): i32 { return memberMoves }
-
 export function memberDeclSet(callIx: i32, declIx: i32) {
   return memberRecord(callIx, declIx, methodFnOfDecl(declIx))
 }
@@ -216,27 +176,12 @@ function memberRecord(callIx: i32, declIx: i32, fnIx: i32) {
   return 0
 }
 
-// The row member call `callIx` is recorded at with a declaration, else the row of the call it
-// copies, or -1.
-function memberRowOf(callIx: i32): i32 {
-  const r = memberSlotRow(callIx)
-  if r >= 0 && memberDecl[r] != -1 { return r }
-  return memberSlotRow(ufcsSiteRoot(callIx))
-}
-
 // The row recorded for node `ix` since the last reset, or -1.
 function memberSlotRow(ix: i32): i32 {
   if ix < 0 { return -1 }
   const r = memberSlot[ix] ?? -1
   if r < 0 || r >= memberDecl.length { return -1 }
   return r
-}
-
-// The declaration member call `callIx` (or the call it copies) names, `IDENT_BUILTIN`, or -1.
-export function memberDeclOf(callIx: i32) {
-  const r = memberRowOf(callIx)
-  if r < 0 { return -1 }
-  return memberDecl[r]
 }
 
 // The function declaration `d` names: `d` itself, or the lambda a binding is initialised with
@@ -297,7 +242,7 @@ export function sidOfNode(ix: i32) {
   return s
 }
 
-// Retire the slots `arenaSetNode` / `arenaReplaceNode` rewrote since the last read; when a
+// Retire the slots `arenaReplaceNode` rewrote since the last read; when a
 // log reset falls in between, the logged positions miss some bumps, so drop every slot.
 function sidSyncEdits() {
   const n = arenaEditCount()
@@ -330,14 +275,4 @@ export function sidReset() {
   sidLogPos = arenaEditCount()
   sidLogBumps = arenaEditBumpCount()
   return 0
-}
-
-// R6 — a name→index map becomes a sid-indexed dense array (a bounds check and a load,
-// against a hash and a probe) over an id space dense from 0. Sized at its map's build
-// point with every key interned, so a later symbol is a different string and
-// `sid >= a.length` is exactly "absent" — provided the array is extended on every write.
-export function sidArrGet(a: i32[], sid: i32) {
-  if sid < 0 { return -1 }
-  if sid >= a.length { return -1 }
-  return a[sid]
 }

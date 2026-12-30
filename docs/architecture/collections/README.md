@@ -43,10 +43,8 @@ is narrowed to, where the destination holds a member under another tag; delivere
 2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
    `gen_state.vl`). A scalar or string list's read, `.length` and `get ?? d` take the wrapper and
    backing from the receiver's list rep (`ir_eq.vl:listRepHeaps`, a narrowed nullable's inner rep). A list of
-   references takes a ref-list slot keyed by its element type (`rlSlotOfTyOrTwin`); slots whose
-   element heaps share a layout share one backing and wrapper pair. Ref-list access stays on that
-   storage slot, because a rep's slot can name a layout twin other than the one the list is stored
-   at.
+   references has the wrapper and backing that its producer noted for the rep
+   (`compiler/ir_rep_store.vl`).
 3. A `push` at capacity calls the row's grow helper (`irListGrowFnCode`), which replaces the
    backing behind the same header with a larger one and copies the live prefix. A list built by a
    counted run of unconditional pushes is allocated at its final count up front, yet each push still
@@ -69,29 +67,17 @@ is narrowed to, where the destination holds a member under another tag; delivere
 
 **Maps and sets.**
 
-1. The key type picks the struct (`mapKeyKindOfTy`): string and `i32` keys each have their own
-   map struct (`mapTy`, `mapI32Ty`), with one value row per value storage. A set is the map
-   layout with its values never written. A `boolean` key takes the `i32` struct, and a
-   `string | null` key the string-keyed one (`mapKeyIsStr`). Every other key
+1. The key type picks the struct, which `compiler/ir_unit_map.vl:unitMapType` names by the key's
+   kind, or its rep, and by the heap types of its two lists: maps that agree in these share one
+   struct. String keys, and `i32` and `boolean` keys, each have a layout of their own. A set is the
+   map layout with its values never written. Every other key
    type ([records.md §T7.3](../../spec/records.md#t7-3)), `i64`, `f64`, `f32` and nullable keys
-   included, takes the value-key kind (`MAP_KEY_VAL`): a struct whose keys backing
+   included, takes the value-key layout: a struct whose keys backing
    is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
-   `keys()` copies the backing with no conversion. Codes whose key lists store one element share one
-   struct (`compiler/ir_val_key.vl:mapValTy`), so `Set<R>` and `Set<R | null>` are one layout under
-   two codes, each with its own helpers. A `null` key marks nothing in either struct: an index slot
-   holds an entry number, and a dead entry is one whose `live` is 0, tested before its key. While
-   some map holds `string | null` keys (`mapStrNullKey`), the string layout's helpers test a key for
-   `null` before they read its hash; otherwise their code has no test. The key code names the key
-   type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
-   that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
-   equal key types share one code and every
-   identity keyed on the key code (the value slot, the struct, the list kind, the mono shape) is a
-   function of it. The helper rows
-   (`compiler/map_shapes.vl:mapShapeRow`) are each kind's mono map and Set, then the value slots in
-   mint order, so a map laid out later moves no row. Every switch on the key code is exhaustive and fails on a code it does not know,
-   never answering the string kind. `mapKeyRepTy` admits a value key only for the type classes
-   `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
-   `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
+   `keys()` copies the backing with no conversion. A `null` key marks nothing: an index slot
+   holds an entry number, and a dead entry is one whose `live` is 0, tested before its key.
+   `compiler/ir_eq.vl:keyCompares` says which reps can be keys without functions of their own:
+   any other one is an error, never a fallback. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. The map stores the key as
    delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted;
    a bare float key is stored in its canonical spelling.
@@ -143,11 +129,10 @@ is narrowed to, where the destination holds a member under another tag; delivere
 ## Interface
 
 - **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
-  `compiler/gen_state.vl:mapTy` and siblings (the map structs), `compiler/gen_state.vl:lTy` (a
+  `compiler/ir_unit_map.vl:unitMapType` (the map structs), `compiler/gen_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
   `compiler/gen_state.vl:mapDeleteMerge` (the delete family switch), `compiler/ir_unit_map.vl:unitMap` (a map rep's
-  shape) and
-  `compiler/ir_val_key.vl:mapValTy` (a value key's map struct).
+  shape).
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
@@ -159,7 +144,7 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
 
 ## Entry points
 
-- `compiler/gen_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
+- `compiler/ir_unit_map.vl:unitMapType`: a map's struct, one for each key and pair of lists.
 - `compiler/gen_helpers.vl:tsMapStructBody`: the map struct's one layout.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.

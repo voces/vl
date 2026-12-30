@@ -1,5 +1,4 @@
 import { ListHeld } from "./emit_lazy_plans"
-import { VKind } from "./value_kinds"
 import { repPrim } from "./rep_table"
 import { emitListIdxGuard } from "./ir_index_trap"
 import { flatRowOf } from "./ir_flat_rows"
@@ -19,7 +18,6 @@ import {
   fbI32Const,
   fbI32Eqz,
   fbIf,
-  fbIfForScalarListElem,
   fbLocalGet,
   fbLocalSet,
   fbLocalTee,
@@ -41,11 +39,10 @@ import {
   strEqLitTail,
   strFromBytesTail,
   strIndexOfTail,
-  svTestView,
 } from "./emit_bytes"
 import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import { RList, RNullable } from "./rep_node"
-import { irOnceSlotAt, listIdxKindOf, listIdxWrapSlot } from "./gen_slots"
+import { irOnceSlotAt } from "./gen_slots"
 import {
   strBytesOf,
   strCatTail,
@@ -73,12 +70,10 @@ import {
   RListPushMany,
   RListSlice,
   RStrOp,
-  RValEq,
   Rhs,
   SListSet,
-  irOpndRep,
 } from "./ir"
-import { eqRepSlot, helpEqRepFn, listRepHeaps } from "./ir_eq"
+import { listRepHeaps } from "./ir_eq"
 import {
   Hold,
   emitListIdxGuardHeld,
@@ -87,7 +82,6 @@ import {
   i32Hold,
   irLAt,
   irLCalm,
-  irLFn,
   irLHeldList,
   irLIndexParts,
   irLIndexRow,
@@ -109,17 +103,15 @@ import {
   strIsCharBoundaryTail,
   strSliceTail,
 } from "./ir_lower"
-import { strEqLitForm, svDstOfKind } from "./gen_ops"
+import { strEqLitForm } from "./gen_ops"
 import {
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
-  gHelpSvGet,
   gOptimized,
   helpListGrowFn,
   helpStrHashFn,
   helpStrOrderFn,
   helpUtf8EncFn,
-  listIdxScratchBase,
   sBackTy,
   synthNameKey,
 } from "./gen_state"
@@ -131,7 +123,6 @@ import { strJoinsViews } from "./ir_str_view"
 export function irLowerRefList(r: Rhs): i32 {
   if r is RListLen { return lowerLen(r) }
   if r is RStrOp { return lowerStr(r) }
-  if r is RValEq { return lowerValEq(r) }
   if r is RListPush { return lowerPush(r, true) }
   if r is RListPushMany { return lowerPushMany(r, true) }
   if r is RListSlice { return lowerListSlice(r) }
@@ -202,17 +193,6 @@ function listRepOf(o: Opnd): i32 {
   return if n is RNullable { n.rnInner } else { opRepOf(o) }
 }
 
-// The number kind list operand `o`'s elements are stored at, or null for another element.
-function listNumKind(o: Opnd): VKind | null {
-  const n = repNodeAt(listRepOf(o))
-  const p = if n is RList { repPrim(n.rlsElem) } else { null }
-  const ks: VKind[] = ["i32", "i64", "f32", "f64"]
-  for k in ks {
-    if k == p { return k }
-  }
-  return null
-}
-
 // `RListGet` of a unit with no syntax tree: a string's byte or a list's element, by the receiver's rep.
 function getFree(r: RListGet): i32 {
   if repPrim(opRepOf(r.lgV)) == "str" {
@@ -243,29 +223,23 @@ function getFree(r: RListGet): i32 {
   irLOpnd(r.lgIx)
   provenArm(r)
   if fr >= 0 {
-    const wL = if held != null { -1 } else { listWrapLocal(null, l) }
+    const wL = if held != null { -1 } else { listWrapLocal(l) }
     return flatGet(r, fr, repStoreHeap(l), wL, held)
   }
-  if repListGetTail(r.lgV, listNumKind(r.lgV), held) < 0 { return -1 }
+  if repListGetTail(r.lgV, held) < 0 { return -1 }
   // A backing holds a reference nullable, for its default; one never null is read as itself.
   if n is RList && repHeldNonNull(n.rlsElem) { fbRefAsNonNull() }
   return 0
 }
 
-// The scratch local a list of element `ek` (null for a string list) at list rep `l` is held in
-// across its guard.
-function listWrapLocal(ek: VKind | null, l: i32): i32 {
-  if repStoreHeap(l) != -1 { return irOnceSlotAt(repLocalValtype(l), 0) }
-  return listIdxWrapSlot(
-    if ek == null { "strlist" } else { listIdxKindOf(ek) },
-    eqRepSlot(l),
-  )
+// The scratch local a list of rep `l` is held in across its guard.
+function listWrapLocal(l: i32): i32 {
+  return irOnceSlotAt(repLocalValtype(l), 0)
 }
 
 // A scalar or string list read after its receiver and index: the guard, over header `held` or the
-// wrapper `o`'s rep is stored at, then the backing's `array.get`. A list of element `ek` that may be a
-// view reads through its source.
-function repListGetTail(o: Opnd, ek: VKind | null, held: ListHeld | null): i32 {
+// wrapper `o`'s rep is stored at, then the backing's `array.get`.
+function repListGetTail(o: Opnd, held: ListHeld | null): i32 {
   const h = listRepHeaps(listRepOf(o))
   if h.length != 2 {
     return emitFail(
@@ -277,26 +251,8 @@ function repListGetTail(o: Opnd, ek: VKind | null, held: ListHeld | null): i32 {
     fbArrayGet(h[1])
     return 0
   }
-  const wL = listWrapLocal(ek, listRepOf(o))
-  const d = svDstOfKind(ek)
-  if d < 0 {
-    emitListIdxGuard(wL, h[0])
-    fbArrayGet(h[1])
-    return 0
-  }
-  fbLocalSet(listIdxScratchBase)
-  fbLocalSet(wL)
-  svTestView(wL, d)
-  fbIfForScalarListElem(ek ?? "i32")
-  fbLocalGet(wL)
-  fbLocalGet(listIdxScratchBase)
-  fbCall(gHelpSvGet[d])
-  fbElse()
-  fbLocalGet(wL)
-  fbLocalGet(listIdxScratchBase)
-  emitListIdxGuard(wL, h[0])
+  emitListIdxGuard(listWrapLocal(listRepOf(o)), h[0])
   fbArrayGet(h[1])
-  fbEnd()
   return 0
 }
 
@@ -350,7 +306,7 @@ export function irLowerRefListSet(n: SListSet): i32 {
   if held != null {
     emitListIdxGuardHeld(held)
   } else {
-    emitListIdxGuard(listWrapLocal(listNumKind(n.lsV), l), h[0])
+    emitListIdxGuard(listWrapLocal(l), h[0])
   }
   idxGuardOffArm(false)
   if hd == null {
@@ -379,15 +335,6 @@ function lowerListSlice(r: RListSlice): i32 {
   irLOpnd(r.scV)
   for a in r.scArgs { irLOpnd(a) }
   return listSliceTail(h, r.scArgs.length == 2)
-}
-
-// `RValEq`: the `$eq` of the operands' rep pair.
-function lowerValEq(r: RValEq): i32 {
-  irLOpnd(r.veL)
-  irLOpnd(r.veR)
-  return fbCall(
-    helpEqRepFn(irOpndRep(irLFn(), r.veL), irOpndRep(irLFn(), r.veR)),
-  )
 }
 
 // An append site's tail, at the mode the builder read; a site the scan does not arm is a miss.

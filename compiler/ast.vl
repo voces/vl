@@ -484,12 +484,6 @@ export function tokCol(i: i32): i32 {
 // repeats at every read site.
 export function nodeAt(ix: i32): Node { return P.nodes[ix] }
 
-// Whether a function named `nm` is a lambda: unnamed in the source, or named `__lambda_N` by
-// `collectFns`, which every emit pass after it reads.
-export function fnNameIsLambda(nm: string): boolean {
-  return nm == "" || (nm.length >= 8 && nm.slice(0, 8) == "__lambda")
-}
-
 // Mark the `P.diags` index `i` as a lossless recovery's diagnostic. Callers pass
 // the index the push is about to occupy (`P.diags.length`).
 export function dgMarkLossless(i: i32) {
@@ -607,15 +601,6 @@ export function arenaEpochBump() {
 
 export function arenaEpochNow(): i32 { return ae.epoch }
 
-export function arenaRefWritesNow(): i32 { return ae.refWrites }
-
-// Stamp an in-place edit of slot `ix`: its node replaced, or a child list of it rewritten.
-export function arenaNoteEdit(ix: i32) {
-  ae.slots.push(ix)
-  ae.bumps = ae.bumps + 1
-  return arenaEpochBump()
-}
-
 export function arenaEditCount(): i32 { return ae.slots.length }
 // The slot of logged edit `i`, or -1 past the log.
 export function arenaEditSlotAt(i: i32): i32 {
@@ -623,14 +608,6 @@ export function arenaEditSlotAt(i: i32): i32 {
   return ae.slots[i]
 }
 export function arenaEditBumpCount(): i32 { return ae.bumps }
-
-// The same overwrite from a node the caller built rather than an arena index — the deep-`is`
-// rewrite's two sites.
-export function arenaSetNode(ix: i32, n: Node) {
-  P.nodes[ix] = n
-  arenaNoteEdit(ix)
-  return 0
-}
 
 // The token index of the last token consumed while building node `ix`, enough to render a
 // `line:col`; -1 for an index no node has.
@@ -818,8 +795,7 @@ export function declHasExportKw(ix: i32) {
 
 // What the passes around parameter defaults record, by node.
 type DefaultNotes = {
-  // The `__callsite__` `ObjLit` minted for a call in a pre-pass (a node minted after `nodeTyIx`
-  // is sized reads its type back as -1 forever).
+  // The `__callsite__` `ObjLit` minted for a call in a pre-pass.
   callSiteLoc: i32[],
   // A default that resolved to a module-scope `const`.
   defaultGlobalRef: Map<i32, boolean>,
@@ -2171,13 +2147,6 @@ export function mkTplRender(nodeIx: i32) {
   return 0
 }
 
-// True when `nodeIx` is a template renderer whose hole is not typed yet: only a hole that keeps
-// its call reads it (lexical.md L7.3a), so the reach and the lazy demand wait for the check.
-export function nodeIsTplRender(nodeIx: i32) {
-  if nodeIx < 0 || nodeIx >= pt.tplHole.length { return false }
-  return pt.tplHole[nodeIx] == 2
-}
-
 // Record that the field named at anchor `dupIx` repeats the one at anchor `firstIx`.
 export function mkRecDupField(dupIx: i32, firstIx: i32) {
   if dupIx < 0 || firstIx < 0 { return 0 }
@@ -2191,7 +2160,7 @@ export function recDupList(): i32[] { return pt.recDupField }
 
 // The shape constructs of functions.md T9.11, T9.12 and statements.md S2.3, one row each: a
 // `ShapeForm` (whose `shKind` is its row's kind), a type test's `IsExpr` and a type match's
-// `MatchExpr`. The rows enumerate them for `compiler/check_shape_decl.vl`.
+// `MatchExpr`.
 export const SHAPE_WALK = 1
 export const SHAPE_REC = 2
 export const SHAPE_FIELD = 3
@@ -2283,12 +2252,6 @@ export function shapeNullInferPat(pat: i32): boolean {
     i = i + 1
   }
   return nulls == 1 && infers == 1
-}
-
-// Whether node `ix` is a type match or type test (functions.md T9.11), the one test a pass that
-// meets a `MatchExpr` or `IsExpr` reads to treat its subject as a type rather than a value.
-export function shapeTyTestAt(ix: i32): boolean {
-  return shapeRowOf(ix, SHAPE_MATCH) >= 0 || shapeRowOf(ix, SHAPE_TEST) >= 0
 }
 
 // The calls that never return, and the path-exit answers read from them.
@@ -2462,17 +2425,6 @@ export function mkCallN(fn: i32, args: i32[], names: string[], pos: i32) {
   return addNode(n)
 }
 
-// True iff any per-argument name is present (a non-"" entry) — the cheap gate
-// every consumer checks before paying for `orderArgsByParamNames`.
-export function hasNamedArgs(names: string[]) {
-  let i = 0
-  while i < names.length {
-    if names[i] != "" { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // UFCS resolution across the module merge. A member call `recv.prop(args)` whose `prop`
 // names a free `self`-function keeps `prop` plain on its `Member`, so a struct callable
 // field of the same name keeps precedence. The merge mangles such functions, so the merged
@@ -2519,16 +2471,8 @@ function newUfcsTables(): UfcsTables {
 }
 // This compile's tables, replaced whole by `ufcsAliasReset`.
 let uf: UfcsTables = newUfcsTables()
-// The module table index of each std home module (`HOME_SPECS`, in its order) in this program,
-// -1 for one the merge left out (E11.4 step 3).
-let ufcsHomes: i32[] = []
-// The module table index of the `k`th home module (`HOME_SPECS`), or -1.
-export function ufcsHomeAt(k: i32): i32 {
-  return if k >= 0 && k < ufcsHomes.length { ufcsHomes[k] } else { -1 }
-}
 export function ufcsAliasReset() {
   nn.callRung = sparseNew(0)
-  ufcsHomes = []
   ufcsSiteTo = Map()
   uf = newUfcsTables()
   ovReset()
@@ -2552,28 +2496,6 @@ export function ufcsSiteRoot(callIx: i32) {
     from = uf.siteFrom[at] ?? -1
   }
   return at
-}
-// Whether a merge ran, so a node belongs to one module's scope (`ufcsModOfNode`).
-export function ufcsModsMerged(): boolean { return uf.mods.length > 0 }
-// The module owning arena node `ix`, or -1 when no merge ran (a single file) or the node
-// is minted after parsing (a desugar's fresh node, past every root). -1 means "no scope to
-// check", which the readers below spell as the plain name.
-export function ufcsModOfNode(ix: i32) {
-  if ix < 0 { return -1 }
-  const k = ufcsModSlot(ix)
-  return if k < uf.mods.length { uf.mods[k].mod } else { -1 }
-}
-
-// The slot of `uf.mods` whose module holds node `ix`; past the end for none.
-function ufcsModSlot(ix: i32): i32 {
-  const mods = uf.mods
-  let lo = 0
-  let hi = mods.length
-  while lo < hi {
-    const mid = (lo + hi) / 2
-    if ix <= mods[mid].last { hi = mid } else { lo = mid + 1 }
-  }
-  return lo
 }
 // Whether binary operator `op` compares.
 export function isCompareOp(op: string): boolean {
@@ -2664,51 +2586,6 @@ export function ovReset() {
   ovt = newOvTables()
   pickClosure = { covers: 0, fns: Map() }
   return 0
-}
-
-// The head class of merged function `fn`'s first parameter, "" when none is recorded.
-export function ovHeadOfFn(fn: string): string { return ovt.fnHead[fn] ?? "" }
-export function tplHomeFnOf(ty: string): i32 { return ovt.homeFn[ty] ?? -1 }
-// Whether head `head` takes a receiver of class `cls`: it is that class, or a union naming it.
-export function ovHeadCovers(head: string, cls: string) {
-  if head == cls { return true }
-  for x in ovHeadParts(head) {
-    if x == cls { return true }
-  }
-  return false
-}
-
-// The classes of head `h`: itself, or each member of a joined union head.
-export function ovHeadParts(h: string): string[] {
-  const out: string[] = []
-  let from = 0
-  let i = 0
-  while i < h.length {
-    if h[i] == '|' {
-      out.push(h.slice(from, i))
-      from = i + 1
-    }
-    i = i + 1
-  }
-  out.push(h.slice(from, h.length))
-  return out
-}
-
-// The head class of a primitive type name, "" for any other name. The one classifier both the
-// merge (first-parameter spellings) and the checker (receiver types) ask.
-const OV_PRIM_NAMES = [
-  "string", "boolean", "i32", "i64", "f32", "f64", "u8", "u32", "u64",
-]
-const OV_PRIM_CLASSES = [
-  "str", "bool", "num", "num", "num", "num", "num", "num", "num",
-]
-export function ovPrimClass(name: string) {
-  let i = 0
-  while i < OV_PRIM_NAMES.length {
-    if OV_PRIM_NAMES[i] == name { return OV_PRIM_CLASSES[i] }
-    i = i + 1
-  }
-  return ""
 }
 
 // Free index-operator declaration names. `function "[]"(self: T, i: I)` and `"[]="` are
@@ -3294,28 +3171,6 @@ function digitsOfI32(n: i32) {
     buf[at] = 45
   }
   return __str_from_bytes__(buf, at, buf.length - at)
-}
-
-// Appends `n`'s decimal digits, after a `-` when negative, to `out`: a key built in one buffer
-// copies each byte once, where concatenating `i32ToStr` pieces copies the key so far each time.
-export function pushI32Digits(out: u8[], n: i32) {
-  if n < 0 { out.push(45) }
-  const start = out.length
-  let m = if n > 0 { 0 - n } else { n }
-  while m < 0 || out.length == start {
-    out.push(48 - m % 10)
-    m = m / 10
-  }
-  let lo = start
-  let hi = out.length - 1
-  while lo < hi {
-    const c = out[lo]
-    out[lo] = out[hi]
-    out[hi] = c
-    lo = lo + 1
-    hi = hi - 1
-  }
-  return 0
 }
 
 // True if control never falls out of statement `ix`: the one rule narrowing, definite assignment,
@@ -4477,217 +4332,10 @@ export function letAnnAt(ix: i32): i32 {
   return -1
 }
 
-// The name of the identifier at `ix`, or "".
-export function identNameAt(ix: i32): string {
-  const n = nodeAt(ix)
-  if n is Ident { return n.identName }
-  return ""
-}
-
 // The operator an optional member access is spelled with: `.` or `?.`.
 export function omDotStr(n: OptMember) {
   if n.omDot { return "." }
   return "?."
-}
-
-// When `p` is an `if`, queues its then arm and its else arm or `else if` link.
-export function tailPushIfArms(p: i32, todo: i32[]): boolean {
-  const n = nodeAt(p)
-  if n is IfStmt {
-    todo.push(n.ifThen)
-    if n.ifElse >= 0 { todo.push(n.ifElse) }
-    return true
-  }
-  return false
-}
-
-// When `p` is a `match` not yet desugared, queues each arm's body.
-export function tailPushMatchArms(p: i32, todo: i32[]): boolean {
-  const n = nodeAt(p)
-  if n is MatchExpr {
-    let i = 0
-    while i < n.matchBodies.length {
-      todo.push(n.matchBodies[i])
-      i = i + 1
-    }
-    return true
-  }
-  return false
-}
-
-// When `p` is a block, queues its last statement unless the one before it exits.
-export function tailPushBlockTail(p: i32, todo: i32[]): boolean {
-  const n = nodeAt(p)
-  if n is Block {
-    const k = n.blkStmts.length
-    if k == 1 { todo.push(n.blkStmts[0]) }
-    if k > 1 {
-      if !stmtAlwaysExits(n.blkStmts[k - 2]) { todo.push(n.blkStmts[k - 1]) }
-    }
-    return true
-  }
-  return false
-}
-
-// The value expressions a tail at `ix` yields: each arm of an `if`/`else` or `match`, followed
-// down nested ones and an arm's block tail, else `ix` itself. A worklist, so a long `else if`
-// chain costs no stack. A block whose tail follows an exit yields nothing.
-export function tailValueLeaves(ix: i32, out: i32[]) {
-  return jtFlat(ix, false, null, out, null)
-}
-
-// The kinds of a tail's entry: a value the tail yields, an inner `if` or `match` with a tail
-// of its own, or an `else if` link, whose arms are entries of the same tail.
-export const JT_LEAF = 0
-export const JT_JOIN = 1
-export const JT_LINK = 2
-
-// The flat tail of `ix`: its tail with each inner join's tail in its place, its `if` and `match`
-// nodes, `ix` first, into `spine` and the values they yield into `leaves`.
-export function joinTailFlat(
-  ix: i32,
-  spine: i32[],
-  leaves: i32[],
-  stopAtCasts: boolean,
-) {
-  return jtFlat(ix, stopAtCasts, spine, leaves, null)
-}
-
-// Each parenthesis the flat tail of `ix` passes through, into `parens`.
-export function joinTailParens(ix: i32, parens: i32[]) {
-  const leaves: i32[] = []
-  return jtFlat(ix, false, null, leaves, parens)
-}
-
-// The tail with no casts as leaves, where an `else if` link that `known` holds a summary for is
-// an entry whose arms are not walked, so a chain's reader costs one step per link it lacks.
-export function joinTailKnown(
-  ix: i32,
-  ents: i32[],
-  kinds: i32[],
-  ends: i32[],
-  known: (at: i32) => boolean,
-) {
-  return jtWalk(ix, false, ents, kinds, ends, null, known)
-}
-
-// The flat walk: each inner join expanded in place, each `if` and `match`, `ix` first, into
-// `spine` where it is given, each value into `leaves`, and each parenthesis passed into `parens`.
-function jtFlat(
-  ix: i32,
-  stopAtCasts: boolean,
-  spine: i32[] | null,
-  leaves: i32[],
-  parens: i32[] | null,
-) {
-  const todo: i32[] = [ix]
-  while todo.length > 0 {
-    const at = jtPeel(todo.pop() ?? -1, parens)
-    const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
-    if n == null {
-      // A sentinel or an index past the arena yields nothing.
-    } else if stopAtCasts && (nn.castSites.get(at) ?? false) {
-      leaves.push(at)
-    } else if n is IfStmt {
-      if spine != null { spine.push(at) }
-      todo.push(n.ifThen)
-      if n.ifElse >= 0 { todo.push(n.ifElse) }
-    } else if n is MatchExpr {
-      if spine != null { spine.push(at) }
-      for m in n.matchBodies { todo.push(m) }
-    } else if n is Block {
-      const k = n.blkStmts.length
-      if k == 1 || k > 1 && !stmtAlwaysExits(n.blkStmts[k - 2]) {
-        todo.push(n.blkStmts[k - 1])
-      }
-    } else {
-      leaves.push(at)
-    }
-  }
-  return 0
-}
-
-// The direct walk of a tail: each entry into `a`, its kind into `b`, its range's end into
-// `ends`, and each parenthesis passed into `parens`. An `else if` link is queued as `-2 - node`;
-// one that `known` holds is not expanded.
-function jtWalk(
-  ix: i32,
-  stopAtCasts: boolean,
-  a: i32[],
-  b: i32[],
-  ends: i32[] | null,
-  parens: i32[] | null,
-  known: (at: i32) => boolean,
-) {
-  const root = jtPeel(ix, parens)
-  const todo: i32[] = [-2 - root]
-  let open: i32[] | null = null
-  let count = 0
-  while todo.length > 0 {
-    const q = todo.pop() ?? -1
-    const at = jtPeel(if q <= -2 { -2 - q } else { q }, parens)
-    const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
-    let kind = -1
-    if n == null {
-      // A sentinel or an index past the arena yields nothing, as the flat walk's.
-    } else if stopAtCasts && (nn.castSites.get(at) ?? false) {
-      kind = JT_LEAF
-    } else if n is IfStmt || n is MatchExpr {
-      if q > -2 {
-        kind = JT_JOIN
-      } else {
-        if at != root {
-          kind = JT_LINK
-          const op = open ?? []
-          op.push(count)
-          op.push(todo.length)
-          open = op
-        }
-        if at != root && known(at) {
-          // The link's summary stands for its arms.
-        } else if n is IfStmt {
-          todo.push(n.ifThen)
-          if n.ifElse >= 0 { todo.push(-2 - n.ifElse) }
-        } else if n is MatchExpr {
-          for m in n.matchBodies { todo.push(m) }
-        }
-      }
-    } else if n is Block {
-      const k = n.blkStmts.length
-      if k == 1 || k > 1 && !stmtAlwaysExits(n.blkStmts[k - 2]) {
-        todo.push(n.blkStmts[k - 1])
-      }
-    } else {
-      kind = JT_LEAF
-    }
-    if kind >= 0 {
-      count = count + 1
-      a.push(at)
-      b.push(kind)
-      if ends != null { ends.push(count) }
-    }
-    const op = open
-    if op != null && ends != null {
-      while op.length > 0 && todo.length <= op[op.length - 1] {
-        op.pop()
-        ends[op.pop() ?? 0] = count
-      }
-    }
-  }
-  return 0
-}
-
-// `unwrapParen`, each parenthesis peeled into `parens` where it is given.
-function jtPeel(ix: i32, parens: i32[] | null): i32 {
-  if parens == null { return unwrapParen(ix) }
-  let cur = ix
-  while cur >= 0 && cur < P.nodes.length {
-    const n = nodeAt(cur)
-    if !(n is Paren) { return cur }
-    parens.push(cur)
-    cur = n.parInner
-  }
-  return unwrapParen(cur)
 }
 
 // `ix` with every enclosing `Paren` peeled. A negative sentinel comes back unchanged; an index

@@ -1,13 +1,9 @@
 import {
   ByteChunk,
-  HELP_BOX_PAYLOAD,
   PK_I16,
-  PK_I8,
-  PK_U16,
   PK_U8,
   SYNTH_CONST_REF,
   gConstExprEmit,
-  gHelpBoxPayload,
   gMapDeletes,
   gSynthArg,
   gSynthBase,
@@ -19,16 +15,12 @@ import {
   mStructI32Idx,
   mvValKindAt,
   nullBoxSynth,
-  nvDsts,
   sHeapIdx,
-  tailHelpPush,
   uBoxPIdx,
 } from "./gen_state"
 import { VKind } from "./value_kinds"
 import { i32ListIndexOf, u8ListEq } from "./listutil"
-import { memoGenNew } from "./memo"
 import { mapIntKeyKinds } from "./map_shapes"
-import { PrimName, TyPrim, tyAt, tySame } from "./check_types"
 
 // `emit_state.vl` — the collection tables, scope stack and per-program rows the emitter's passes
 // share, a leaf of declarations they import and mutate in place. What the code generator owns is
@@ -70,24 +62,6 @@ export function emitPhaseReached(p: EmitPhase): boolean {
 // `emitPhase`'s rank, kept beside it by `emitPhaseSet`, its one writer.
 const emitPhaseNow = 0
 
-export let sNames: string[] = []
-
-// Whether struct row `i` came from a DECLARED type name. 1 = declared, 0 = not.
-export let sRowDecl: i32[] = []
-// Whether struct row `i` is an inline record shape's row; false past its end.
-export let sShapeRow: boolean[] = []
-
-// Whether struct row `si` is an inline record shape's row.
-export function sRowIsShape(si: i32): boolean {
-  return si >= 0 && si < sShapeRow.length && sShapeRow[si]
-}
-export let sFieldNames: string[] = []
-export let sFieldStart: i32[] = []
-export let sFieldCount: i32[] = []
-// The field codes: the storage kind a field's storage type (`sFieldStoreTy`,
-// `armFieldStoreTy`) derives, which `pushFieldStorage` turns into a valtype. Integers because they live in i32 tables and in
-// the object-literal order stash (`100 + code`).
-export const FC_I32 = 0            // `i32`, `boolean` and a literal-union atom
 export const FC_STR = 3            // `string`, and an inline literal-union set
 export const FC_I32_LIST = 4       // `i32[]`, `boolean[]` and a literal-union atom list
 export const FC_REF_LIST = 5       // a list of structs, unions, closures, lists or maps
@@ -99,7 +73,6 @@ export const FC_F64 = 17
 export const FC_NUL_I32_LIST = 18
 export const FC_MAP = 19
 export const FC_NUL_STR = 20
-export const FC_NUL_BOOL = 21
 export const FC_NUL_CLOSURE = 22
 export const FC_I64 = 23
 export const FC_F64_LIST = 25
@@ -107,7 +80,6 @@ export const FC_I64_LIST = 26
 export const FC_F32_LIST = 27
 export const FC_NUL_REF_LIST = 28
 export const FC_NUL_MAP = 29
-export const FC_NUL_LIT_UNION = 30 // the atom slot with `-1` as `null`
 export const FC_NUL_STR_LIST = 31
 export const FC_NUL_F64_LIST = 32
 export const FC_NUL_I64_LIST = 33
@@ -118,15 +90,6 @@ export const FC_NUL_NONE = 37      // the `null` unit type, a `nullref` slot
 export const FC_V128 = 38          // a 128-bit vector, a `v128` slot
 export const FC_V128_LIST = 39     // `F32x4[]`, the v128 list wrapper
 export const FC_NUL_V128_LIST = 40 // `F32x4[] | null`, the v128 list wrapper in a nullable slot
-// Parallel to `sFieldNames`: for a ref-list field (code 5) the element type-NAME (the
-// table key into `rlElemName`); "" for any non-ref-list field. Lets a field store/load /
-// empty-`[]` field-assign resolve the field's distinct ref-list slot.
-export let sFieldElemName: string[] = []
-// Arena-index sidecar parallel to `sFieldElemName`, recorded by `recordSFieldElemRowTy`
-// (destringify phase D5). `sFieldElemName` is the input to every slot resolver the
-// field layer consults, so the name column cannot retire while it is the only way to
-// ask which slot a field's element type uses — this is the arena answer.
-export let sFieldElemTyIx: i32[] = []
 // The declared supertype column, parallel to `sNames`: the struct slot whose
 // emitted field list is the longest proper prefix of this slot's, or -1, letting
 // `emitTypeSection` write a `(sub $Narrow ...)` row so `(ref $Wide)` accepts a
@@ -141,102 +104,6 @@ export function sSuperAt(si: i32): i32 {
   if si >= sSuper.length { return -1 }
   return sSuper[si]
 }
-// Arena-index sidecar parallel to `sNames`, recorded by `recordSTyIx` at the mint site
-// (destringify phase D0). `slotCanonId` would otherwise parse `sNames[si]` back into a
-// type before computing the structural key; recording the index at the mint removes
-// that round-trip and covers rows a name cannot resolve at all (synthetic `#anon` shapes).
-export let sTyIx: i32[] = []
-// True for a reference row: a union arm's record that no struct row held, given a row on the arm's
-// heap with no type-section entry. Every struct-table walk
-// skips one until the shape-to-row lookup answers the struct row only.
-export let sRefRow: boolean[] = []
-export function sIsRefRow(si: i32): boolean {
-  if si < 0 || si >= sRefRow.length { return false }
-  return sRefRow[si]
-}
-// An anonymous row whose recorded type is a hole's context to the minting literal's own record
-// type, so a code-0 field still says whether it holds `i32`, `boolean` or a literal set.
-export let sAnonOwnTy: Map<i32, i32> = Map()
-// The anonymous row each record literal is minted at, by literal node, and the instance that
-// mints it (-1 for the whole-program pass). Written only by `anonMintRowFor`.
-export let sLitMintRow: Map<i32, i32> = Map()
-// Ref-list rows: one `{ backing, len, cap }` wrapper per distinct element type, over a
-// backing of `(array (mut (ref null $elem)))` so grow's default can fill spare slots. A read
-// is `array.get` then `ref.as_non_null`, safe since `[0,len)` is always populated.
-export let rlElemName: string[] = []
-// Per ref-list slot: the element's rep identity (destringify D2), the hash-consed
-// structural id. Two slots share a wrapper heap type iff
-// their `rlElemKey` matches.
-// Parallel to `rlElemName`, which survives only for downstream diagnostic/nominal name resolvers.
-export let rlElemKey: i32[] = []
-// Arena-index sidecar per ref-list slot, recorded from the stored
-// spelling (destringify D5-final): the structural input `rlElemName` readers
-// (`rlElemStructRow` and the slot finds by type) use instead of re-deriving
-// structure by string surgery. -1 also covers a spelling neither the nominal nor the annotation path resolves.
-export let rlElemTyIx: i32[] = []
-// The twin column for the ref-list layer, keyed by the resolved element
-// heap: a slot's (backing, wrapper) pair is structurally uniform across every element
-// kind, so two slots with the same `rlElemHeap` must share one pair — otherwise `B[]`
-// and `A[]` sharing a struct heap still mismatch `(ref $S)` at the call boundary.
-export let rlTwin: i32[] = []
-// The ref-list row of element type `ty`, minted on a miss from collectA#2 on; -1 before it, or
-// for a type with no closed row.
-const rlRowMintFn: (ty: i32, arm: boolean) => i32 = rlRowMintNone
-function rlRowMintNone(_ty: i32, _arm: boolean): i32 { return -1 }
-export function rlRowMint(ty: i32): i32 { return rlRowMintFn(ty, false) }
-// The ref-list row of a union arm's element type `ty`, minted on a miss alongside `rlRowMint`,
-// including an element that holds a function, whose arm declares it; -1 before it.
-export function rlArmRowMint(ty: i32): i32 { return rlRowMintFn(ty, true) }
-// The struct row union-variant field row `ufn` (a nested record) stores, minted on a miss
-// alongside `rlRowMint`; -1 before it.
-const armStructRowMintFn: (ufn: i32) => i32 = arrLitMintNone
-export function armStructRowMint(ufn: i32): i32 {
-  return armStructRowMintFn(ufn)
-}
-// The map value slot of value type `ty` under key kind `keyK`, minted on a miss alongside
-// `rlRowMint`; -1 before it.
-function mvTyMintNone(_ty: i32, _keyK: i32): i32 { return -1 }
-const mvTyMintFn: (ty: i32, keyK: i32) => i32 = mvTyMintNone
-export function mvTyMint(ty: i32, keyK: i32): i32 {
-  return mvTyMintFn(ty, keyK)
-}
-function arrLitMintNone(_i: i32): i32 { return -1 }
-// The ref-list element kinds `rlElemKindAt` answers per slot: what one element of the list
-// is. The build kinds (`LBK_*`) share 1, 2 and
-// 5 with this set by value and nothing else.
-export const RLK_STRUCT = 1     // a struct or variant row, nullable or not
-export const RLK_UNION = 2      // the union box
-export const RLK_MAP = 3
-export const RLK_I32_LIST = 4   // an inner `i32[]`, `boolean[]` or literal-union atom list
-export const RLK_CLOSURE = 5
-export const RLK_STR_LIST = 6
-export const RLK_F64_LIST = 7
-export const RLK_I64_LIST = 8
-export const RLK_REF_LIST = 9   // an inner ref list, whose own row is `rlElemInnerSlot`
-export const RLK_F32_LIST = 10
-export const RLK_U8_LIST = 11
-export const RLK_V128_LIST = 12 // an inner `F32x4[]`, the flat vector list
-// Per ref-list slot: `1` if the element is a nullable niche (`(ref null $elem)`, e.g. a
-// `(P | null)[]`), so the caller narrows with `e != null`; `0` otherwise, including a
-// value-union box element whose null is a tag inside a non-null box. The kind decides
-// this, not the element name (both carry `| null`), so it is recorded explicitly at intern time.
-export let rlElemNullable: i32[] = []
-// Ref-valued map table (per-(key,value) parameterization): a `Map<string, V>` whose V is
-// a reference cannot ride the monomorphic i32 `vals` list, so each distinct ref value
-// type interns its own 7-field map struct. Slot `-1` is mono i32-valued, `-2` a Set, `-3`
-// unsupported, `-4`/`-5` i32-keyed, `-6`/`-7` i64-keyed, `-8`/`-9` f64-keyed; `mvKeyKind` is the second half of a slot's (key,value) identity.
-export let mvValName: string[] = [] // canonical value type-name per slot
-// The KEY half of the slot's identity, a `typecheck.mapKeyKindOfTy` kind: which keys list the
-// slot's map struct has (string-ref, i32 or i64). Parallel to `mvValName`; read through
-// `mvSlotKeyKind`.
-export let mvKeyKind: i32[] = []
-// Arena-index sidecar parallel to `mvValName`, the
-// structural input the slot resolvers key on instead of re-comparing the recorded name string.
-export let mvValTyIx: i32[] = []
-// The map value kinds `mvValKind` records per slot and `mvValKindOfTy` answers. Integers
-// because they live in that i32 table. `MVK_MONO` and `MVK_UNSUPPORTED` are answers, never
-// slot kinds: a mono i32 value rides the shared `$mapStruct`, and an unsupported one no map.
-export const MVK_MONO = -1
 export const MVK_UNSUPPORTED = -3
 export const MVK_STRUCT = 1           // a struct or variant row
 export const MVK_UNION = 2            // the union box
@@ -248,16 +115,6 @@ export const MVK_F32 = 13
 export const MVK_CLOSURE = 14         // a closure fat-pointer, nullable or not
 export const MVK_V128 = 15            // a bare 128-bit vector, stored on the flat `v128` list
 export let mvValStructIdx: i32[] = [] // struct TABLE index of a kind-1 value, else -1
-// The variant-table row of a kind-1 value that is a declared union arm, else -1,
-// pushed in lockstep with `mvValStructIdx` so the pair is one row. The two are
-// mutually exclusive by construction: a name in `uVariants` has no `sNames` row
-// (the gate stated once more).
-export let mvValVariantIdx: i32[] = []
-// The slot's arm signature, deliberately not the same question as
-// `mvValVariantIdx`: that asks whether the value IS a declared arm; this asks whether
-// it REACHES one, strictly wider. A second column rather than widening the first,
-// since the first's many readers all read `>= 0` as "is an arm".
-export let mvValArmSig: i32[] = []
 // The storage class (`MVK_*`) of a stored map-value kind: what the map struct's vals list is.
 // Exhaustive and `_`-less; the kinds a slot never stores answer `MVK_UNSUPPORTED`.
 export function mvClassOfKind(k: VKind | null): i32 {
@@ -298,11 +155,6 @@ export function mvClassOfKind(k: VKind | null): i32 {
   }
 }
 
-// Whether map value class `k` stores its value unboxed on a scalar list: f64, i64, f32 or v128.
-export function mvClassIsScalar(k: i32): boolean {
-  return k == MVK_I64 || k == MVK_F64 || k == MVK_F32 || k == MVK_V128
-}
-
 // `mvClassOfKind` of slot `s`.
 export function mvValClassOf(s: i32): i32 {
   return mvClassOfKind(mvValKindAt(s))
@@ -316,24 +168,6 @@ export function mvValIsRecord(s: i32): boolean {
 // Whether slot `s` stores a ref value: a nested map or a list.
 export function mvValIsRef(s: i32): boolean {
   return mvValClassOf(s) == MVK_REF
-}
-
-// Each shared helper's function index, minted on first ask.
-export function helpBoxPayloadFn(): i32 {
-  if gHelpBoxPayload < 0 { gHelpBoxPayload = tailHelpPush(HELP_BOX_PAYLOAD) }
-  return gHelpBoxPayload
-}
-export let svViewTy: i32[] = []
-// The destination index of ref-list row `slot` (any twin) as a nested view reads it, or -1.
-export function nvDstIdx(slot: i32): i32 {
-  if nvDsts.length == 0 || slot < 0 || slot >= rlTwin.length { return -1 }
-  let j = 0
-  while j < nvDsts.length {
-    const d = nvDsts[j].ndSlot
-    if d >= 0 && d < rlTwin.length && rlTwin[d] == rlTwin[slot] { return j }
-    j = j + 1
-  }
-  return -1
 }
 
 // String-literal pool: distinct string literals interned once as immutable module
@@ -376,46 +210,9 @@ export function synthConstRefIdx(ty: i32, init: u8[]): i32 {
   gSynthInit.push(init)
   return gSynthBase + gSynthKind.length - 1
 }
-export let unNames: string[] = []
-// The arena index the union row at the same position registers for, or -1 where the
-// registration entry point receives only a name (the union-registry twin of `sTyIx`,
-// destringify B-1 step 1). -1 is expected, not a bug: a row minted
-// from a bare string has no type to record.
-export let unTyIx: i32[] = []
-// The first row carrying each type key, indexed by key id (-1 for none).
-export let unTyKeyFirstRow: i32[] = []
-
-// The ARENA type a variant row names, resolved once at registration. The variant registry's twin
-// of `sTyIx` / `unTyIx` — `uVariants` holds arm NAMES, and a caller with a node had no way to ask
-// it anything without rendering first.
-export let uVarTyIx: i32[] = []
-// Bumped each time `uVarTyIx` is emptied, so an index over it (`rvsSync`'s) can tell a
-// refill from rows appended since it last looked.
-export let uVarTyIxResets = 0
 export let unVarStart: i32[] = []
 export let unVarCount: i32[] = []
-// The arena member types of each union row, parallel to `unNames`: row `u`'s member
-// type indices are the contiguous slice `unMemTys[unMemTyStart[u] .. + unMemTyCount[u]]`,
-// in the order the union's name spells its atoms — order is authoritative since
-// the box-tag scheme depends on it. -1 for an unresolved member or a row the recorder missed, both falling through to the legacy member-name path.
-export let unMemTyStart: i32[] = []
-export let unMemTyCount: i32[] = []
-export let unMemTys: i32[] = []
-// The union member set as a structure, not a pipe-joined string: columns parallel to
-// `unMemTys`, recorded in one pass. `unMemAtoms[m]` the verbatim
-// spelling; `unMemKinds[m]` what it is (0 null, 1 nominal, 2 scalar, 3 composite, -1 unresolved).
-export let unMemAtoms: string[] = []
-export let unMemKinds: i32[] = []
-// Moved by each `memoCompileReset`, for memos that read the member-set pool.
-export const msGen = memoGenNew(1)
 export let uVariants: string[] = []
-// The closure-signature tag table: the canonical structural renders of function types
-// that have claimed a union box tag, in intern order. A bare function-typed union arm
-// tags by the slot its signature interns at, rather than by the value-atom kind alone,
-// since one union may carry several function-typed arms that a single kind-11 tag cannot separate.
-export let cloSigTagNames: string[] = []
-// The canonical id of each slot's function type, parallel to `cloSigTagNames`: the slot's key.
-export let cloSigTagIds: i32[] = []
 export let uTags: i32[] = []
 // `uVarTwin` is the twin column for the variant layer, collapsing the same
 // variant name pushed by two unions and structural twins (`Cat`/`Kot`) onto one heap type —
@@ -465,26 +262,12 @@ export function vbV128ListArmUsed(): boolean { return (vbV128Arms & 2) != 0 }
 // Whether a value union has a packed byte-list arm, which lifts the slot-keyed tag bands.
 export let vbU8ArmUsed = false
 // An integer-keyed map whose value rides the shared i32 `vals` list is a union member: its
-// arm takes a tag of its own after the map twins' (`mIntMonoCode`), one per key rep.
+// arm takes a tag of its own after the map twins', one per key rep.
 export let mIntMonoArmUsed = false
 // A boolean-leaf list arm shares its storage with the `i32` twin but tags apart: `boolean[]`
 // at code 17, `(boolean | null)[]` at 18, a deeper `boolean[]..[]` at `18 + depth`. The deepest
 // such arm any union holds (a flat one is 0), or -1; the codes exist only up to it.
 export let vbBoolListTop = -1
-// A union holds a list of string-literal atoms beside another list on the i32 storage, so the
-// atom list tags apart, at the top of the value-atom band (`atomListArmTag`).
-export let vbAtomListUsed = false
-// A union holds a nested list of string-literal atoms beside another list on its reflist slot,
-// so a `K[]..[]` of depth `d >= 1` tags apart at `d` codes above the flat atom list's. The
-// deepest such arm, or -1; the codes exist only up to it.
-export let vbAtomListTop = -1
-// The map TYPES among the module's union arms that may share one struct with another (a mono
-// map of one key rep, or a map with a value slot), one row each: the arm's arena type, its
-// folded shape, and its tag code (-1 the shape's own tag, k >= 0 the code `17 + k` above the
-// value-atom band, `mTwinExtra` of them). Registered at collect, read by every box and test.
-export let mTwinTys: i32[] = []
-export let mTwinShapes: i32[] = []
-export let mTwinCodes: i32[] = []
 export let mTwinExtra = 0
 // The packed rows other than `u8[]`'s among the module's union arms, in the order collect met
 // them. A packed list arm's value-atom kind is `pkKindOfRow(row)`, and row `pkTwinRows[k]` tags
@@ -496,66 +279,6 @@ export let vbF32Idx = 0
 export let vbF64Idx = 0
 export let vbV128Idx = 0
 export let vbBoolIdx = 0
-// Union arm `i`'s fields are the `uFieldCount[i]` field-table entries from `uFieldStart[i]`: the
-// staging lists' while the arms are collected, then its struct row's (`uVarFieldRow`).
-export let uFieldStart: i32[] = []
-export let uFieldCount: i32[] = []
-// The collect-window staging of union-arm fields, parallel and indexed by `uFieldStart` until the
-// arms adopt their rows. Emptied at each adoption.
-export let armStageNames: string[] = []
-export let armStageElemName: string[] = []
-export let armStageElemTyIx: i32[] = []
-export let armStageLitTyIx: i32[] = []
-// Whether the arms have adopted rows; an arm created later adopts its row at creation.
-export let armsAdopted = false
-// The struct-row home of the arm-only literal-set fact (`armFieldLitTyIx`), padded to the
-// field table with -1 where no arm's field is.
-export let sFieldLitTyIx: i32[] = []
-// Each field row's storage type, -1 where none is recorded: the declared type, and at code 15
-// the declared type with `null`, since a record field is stored nullable whatever it declares.
-export let sFieldStoreTy: i32[] = []
-export let armStageStoreTy: i32[] = []
-// An arm field column: the staging list while the arms are collected, the struct rows' after.
-export function armFieldNames(): string[] {
-  return if armsAdopted { sFieldNames } else { armStageNames }
-}
-export function armFieldElemName(): string[] {
-  return if armsAdopted { sFieldElemName } else { armStageElemName }
-}
-export function armFieldElemTyIx(): i32[] {
-  return if armsAdopted { sFieldElemTyIx } else { armStageElemTyIx }
-}
-
-// Whether two field slots hold one element, by their element types `ta`, `tb` (-1 for none): the
-// same type, or two slots with no element row, where a scalar element type has none.
-function fieldElemSame(ta: i32, tb: i32): boolean {
-  if ta >= 0 && tb >= 0 { return ta == tb || tySame(ta, tb) }
-  return fieldElemNone(ta) && fieldElemNone(tb)
-}
-
-function fieldElemNone(t: i32): boolean { return t < 0 || tyAt(t) is TyPrim }
-
-// `fieldElemSame` of flat struct-field slots `a` and `b`.
-export function sFieldElemSame(a: i32, b: i32): boolean {
-  return fieldElemSameIn(sFieldElemTyIx, a, b)
-}
-
-// `fieldElemSame` of flat arm-field slots `a` and `b`.
-export function armFieldElemSame(a: i32, b: i32): boolean {
-  return fieldElemSameIn(armFieldElemTyIx(), a, b)
-}
-
-function fieldElemSameIn(tys: i32[], a: i32, b: i32): boolean {
-  const ta = if a >= 0 && a < tys.length { tys[a] } else { -1 }
-  const tb = if b >= 0 && b < tys.length { tys[b] } else { -1 }
-  return fieldElemSame(ta, tb)
-}
-export function armFieldLitTyIx(): i32[] {
-  return if armsAdopted { sFieldLitTyIx } else { armStageLitTyIx }
-}
-export function armFieldStoreTy(): i32[] {
-  return if armsAdopted { sFieldStoreTy } else { armStageStoreTy }
-}
 // The i32-keyed map struct, minting it after the types its fields name on first ask.
 export function mapI32Ty(): i32 {
   if mStructI32Idx < 0 {
@@ -572,14 +295,6 @@ export const PK_KIND_BASE = 64
 // The atom kind of a vector list (`F32x4[]`), just below the packed twins' kinds, as
 // `valueAtomKind` answers it: a kind, not a code; its code is `v128ListCode`.
 export const V128_LIST_KIND = 63
-
-// The value-atom kind of a list arm stored in packed row `row`: 13 for `u8[]`, else
-// `PK_KIND_BASE + row`; -1 for no row.
-export function pkKindOfRow(row: i32): i32 {
-  if row == PK_U8 { return 13 }
-  if row > PK_U8 && row <= PK_I16 { return PK_KIND_BASE + row }
-  return -1
-}
 
 // The packed row a value-atom kind stores its list in, or -1 for a kind that is no packed list.
 export function pkRowOfKind(k: i32): i32 {
@@ -598,11 +313,6 @@ export function mTwinCodeBase(): i32 {
 // until a union holds one (`mIntMonoArmUsed`).
 export function mIntMonoCodeCount(): i32 {
   return if mIntMonoArmUsed { mapIntKeyKinds() } else { 0 }
-}
-
-// The code of the integer-keyed mono map of key kind `k` (1 for `i32`, up to `mapIntKeyKinds()`).
-export function mIntMonoCode(k: i32): i32 {
-  return mTwinCodeBase() + mTwinExtra + k - 1
 }
 
 // The first packed-twin code: the first code above every value-atom and map-twin code. A union
@@ -624,11 +334,6 @@ export function v128ListCode(): i32 {
   return 13
 }
 
-// The code of the atom-leaf list arm: the first code above every packed-twin code.
-export function atomListCodeOf(): i32 {
-  return pkCodeBase() + pkTwinRows.length
-}
-
 // The tag code of packed row `row`'s twin, or -1 when no union arm registered it.
 export function pkTwinCodeOfRow(row: i32): i32 {
   const k = i32ListIndexOf(pkTwinRows, row)
@@ -636,38 +341,5 @@ export function pkTwinCodeOfRow(row: i32): i32 {
   return pkCodeBase() + k
 }
 
-// The packed row storing element primitive `p`, or -1 for a value primitive.
-export function pkRowOfPrim(p: PrimName | null): i32 {
-  return match p {
-    "u8" => PK_U8
-    "i8" => PK_I8
-    "u16" => PK_U16
-    "i16" => PK_I16
-    "i32" | "i64" | "f32" | "f64" | "boolean" | "string" | "void" | "null" | "never" | "v128" | null => -1
-  }
-}
-
 export const TSK_MAP_I32 = 13
 export const TSK_MAP_VAL = 35 // slot = value key index
-const fnrepTwinAt: Map<i32, boolean> = Map()
-const fnrepMintedAt: Map<i32, boolean> = Map()
-export function sIsTwinRow(si: i32): boolean { return fnrepTwinAt[si] ?? false }
-// The type each union FNREP mints is minted from: the same members under the same box tags,
-// only a function leaf's storage moved.
-const fnrepOriginAt: Map<i32, i32> = Map()
-// The twin unions registered before the decision.
-const fnrepTwinnedAt: Map<i32, boolean> = Map()
-export function fnrepIsTwinUnion(ty: i32): boolean {
-  return fnrepTwinnedAt[ty] ?? false
-}
-// The origin suffixes the twin unions key under (`utkOriginSuffix`).
-const fnrepTwinSfx: Map<string, boolean> = Map()
-export function fnrepTwinSfxNote(sfx: string) { fnrepTwinSfx[sfx] = true }
-export function fnrepTwinSfxHas(sfx: string): boolean {
-  return fnrepTwinSfx[sfx] ?? false
-}
-// Type `ty`'s origin (`fnrepOriginNote`), or `ty` itself.
-export function fnrepOriginOf(ty: i32): i32 { return fnrepOriginAt[ty] ?? ty }
-export function fnrepIsMinted(ty: i32): boolean {
-  return fnrepMintedAt[ty] ?? false
-}

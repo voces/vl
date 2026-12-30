@@ -490,9 +490,6 @@ function mapWalk(m: Shape, v: i32, step: (key: () => Opnd) => void) {
 function mapSize(m: Shape, v: i32): Opnd {
   return let_(R.i, { mpOp: "size", mpArgs: [ovOf(v)], mpShape: m.shape })
 }
-function same(x: Opnd, y: Opnd): Opnd {
-  return let_(R.b, { veL: x, veR: y, veAt: -1 })
-}
 // Adds `points` to `sum` where `x`.
 function score(sum: i32, points: i32, x: Opnd) {
   stmt(sIf(x, body(() => set(sum, add(ovOf(sum), k(points)))), [], -1, false))
@@ -892,8 +889,6 @@ function build(name: string): IrFn {
     stmt({ bcV: ovOf(c), bcIx: k(0) })
     stmt({ lsV: ovOf(c), lsIx: k(0), lsSrc: k(70000), lsProven: false })
     set(sum, add(elem(R.i, a, k(2)), elem(R.i, c, k(0))))
-    score(sum, 10000, same(ovOf(a), list(R.i8s, [N, k(-3), k(200)])))
-    score(sum, 100000, same(ovOf(c), list(R.u16s, [k(4464), k(10)])))
     ret(ovOf(sum))
   } else if name == "maps" {
     // `Map<string, i32>` of `"k" + i`, past the size a map keeps an index from, a set of `i / 2`, and
@@ -997,21 +992,6 @@ function build(name: string): IrFn {
       },
     )
     mapFind(R.mixed, mixed, k(1), sum, (_) => k(100000000))
-    const two = () => list(R.pairs, [rec(R.pair, N, k(1)), rec(R.pair, k(2), k(3))])
-    score(sum, 10000, same(two(), two()))
-    score(sum, 100000, same(two(), list(R.pairs, [rec(R.pair, N, k(1))])))
-    const may = () => retag(R.pairsN, two())
-    score(sum, 1000000, same(may(), may()))
-    const inner = () => list(R.own, [retag(R.ownN, list(R.own, []))])
-    score(sum, 2000000, same(inner(), inner()))
-    score(sum, 200000, same(rec(R.pair, N, k(1)), rec(R.pair, k(10), k(1))))
-    // On the heap type of `pair`, with another field.
-    const twin = repMint(
-      { rrFields: [R.i, R.b], rrVariant: false, rrHeapKey: 1 },
-    )
-    repStoreNote(twin, R.pairTy, -1)
-    const yes = () => rec(twin, N, oiOf(R.b, 1))
-    score(sum, 4000000, same(yes(), yes()))
     ret(ovOf(sum))
   } else if name == "cuts" {
     const a = local(R.ints)
@@ -1383,8 +1363,8 @@ it("runs functions built by hand", () => {
         + "joins -1 111\nnumbers 1005 1715\nfails 0 of 0 10 of 5\n"
         + "  0\n  false\n  hé \"x\"\n  0\n  0.5\n  null\n  hi\n  <deabc\n"
         + "  10\n  true\n  hé \"x\"\n  100000000000\n  10.5\n  null\n  hi\n  <deabc\n"
-        + "says 0 10\nsmall 14408 114408\n"
-        + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 147010150 147213658\n"
+        + "says 0 10\nsmall 4408 4408\n"
+        + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 140000150 140003658\n"
         + "cuts 1592004118 1592104138\nstrays 5 10 of 1\n"
         + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbounded 0 570\nmoving 703 783\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
     )
@@ -1618,11 +1598,10 @@ it("says why a function is broken", () => {
     () => mapOp(R.b, R.seen, MAP_OP_DELETE, [ovOf(mapNew(R.seen)), N]),
   )
   expect(gone).toEqual("node 2 deletes in a module that says it never does")
-  expect(why(() => same(ovOf(mapNew(R.seen)), ovOf(mapNew(R.seen))))).toEqual(
-    "node 4 compares values no unit can",
-  )
-  expect(why(() => same(ovOf(local(R.u16s)), ovOf(local(R.ints))))).toEqual(
-    "node 0 compares values no unit can",
+  expect(
+    why(() => let_(R.b, { veL: ovOf(mapNew(R.seen)), veR: ovOf(mapNew(R.seen)), veAt: -1 })),
+  ).toEqual(
+    "node 4 compares values, which its producer's own functions do",
   )
   expect(
     why(() => let_(R.b, { rmbV: ovOf(local(R.ints)), rmbHeap: 0, rmbField: 0 })),
@@ -1664,10 +1643,7 @@ it("says why a function is broken", () => {
   ).toEqual(
     "node 0 prints a value as a kind it is not",
   )
-  // `==` is for lists and records, and a map takes and gives what its lists hold.
-  const plain = "node 0 compares plain values, which `RPrimOp` and `RStrOp` do"
-  expect(why(() => same(N, k(1)))).toEqual(plain)
-  expect(why(() => same(text("a"), text("a")))).toEqual(plain)
+  // A map takes and gives what its lists hold.
   // Why operation `o` of the map `m()` gives, and `keys` numbers, is refused.
   const op = (m: () => Shape, o: i32, keys: i32, r: () => i32) => why(() => {
     const all: Opnd[] = [ovOf(mapNew(m()))]

@@ -21,13 +21,8 @@ import { GLOBAL_MUT } from "./emit_bytes"
 import { litSegOf } from "./wasmEmit"
 import { heapStashSlot } from "./gen_slots"
 import { emitClampIdx, emitNumOpOf } from "./gen_ops"
-import {
-  convSyncFn,
-  eqRepKind,
-  eqRepSlot,
-  listRepHeaps,
-  listStoreOf,
-} from "./ir_eq"
+import { repPackedRow } from "./rep_table"
+import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
 import {
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
@@ -275,9 +270,6 @@ import { i32ListHas, u8ListEq } from "./listutil"
 import { buildTimeValue, ioArmTail } from "./mem_layout"
 export { strIsCharBoundaryTail } from "./emit_bytes"
 export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
-
-// The function being lowered.
-export function irLFn(): IrFn { return lw }
 
 // The function being lowered, the definitions of its temps, and the state of one walk.
 let lw = irFnNew("")
@@ -1585,7 +1577,7 @@ function makeList(r: RMakeList) {
 function litElemWidth(l: i32): i32 {
   const k = eqRepKind(l)
   if k == LBK_U8_LIST {
-    const row = eqRepSlot(l)
+    const row = repPackedRow(eqRepElem(l))
     return if row == PK_U16 || row == PK_I16 { 2 } else { 1 }
   }
   if k == LBK_V128_LIST { return 16 }
@@ -1696,7 +1688,7 @@ function forIterElem(e: Opnd) {
   return globalGetRhs(r)
 }
 
-// `RListJoin`: every source, a view's snapshot refreshed, then held; a fresh backing of their
+// `RListJoin`: every source, held; a fresh backing of their
 // lengths' sum, each source copied in after the ones before it.
 function listJoin(r: RListJoin): i32 {
   const h = dstListHeaps()
@@ -1705,8 +1697,6 @@ function listJoin(r: RListJoin): i32 {
   let i = 0
   while i < r.jnSrcs.length {
     irLOpnd(r.jnSrcs[i])
-    const sync = convSyncFn(opRepOf(r.jnSrcs[i]))
-    if sync >= 0 { fbCall(sync) }
     i = i + 1
   }
   // A source read past its null may still be held with it.
@@ -1936,13 +1926,11 @@ export function listCut(v: Opnd, n: Opnd) {
   return fbStructSet(h[0], 1)
 }
 
-// The length of list `v` of row `row`; one that may be a view is brought up to date first.
 function listLength(v: Opnd) {
-  const st = listStoreOf(opRepOf(v))
-  if st == null { return irLMiss("list length storage") }
+  const h = listHeapsAt(opRepOf(v))
+  if h.length != 2 { return irLMiss("list length storage") }
   irLOpnd(v)
-  if st.lsSync >= 0 { fbCall(st.lsSync) }
-  return fbStructGet(st.lsWrap, 1)
+  return fbStructGet(h[0], 1)
 }
 
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
@@ -2000,25 +1988,24 @@ export function irLHeldList(o: Opnd): ListHeld | null {
   return if o is OVar && isView(o.ov) && o.ov < lwHeld.length { lwHeld[o.ov] } else { null }
 }
 
-// Held list `v`'s definition from `src`: a view refreshed, then its backing and length in locals.
+// Held list `v`'s definition from `src`: its backing and length in locals.
 function heldAssign(v: i32, src: Opnd, pending: i32[]): i32 {
-  const st = listStoreOf(lw.irVars[v].vRep)
-  if st == null { return irLMiss("held list storage") }
+  const at = listHeapsAt(lw.irVars[v].vRep)
+  if at.length != 2 { return irLMiss("held list storage") }
   const h: ListHeld = {
-    lhBackTy: st.lsBack,
-    lhBack: heapStashSlot(st.lsBack),
+    lhBackTy: at[1],
+    lhBack: heapStashSlot(at[1]),
     lhLen: strI32Slot(),
   }
   while lwHeld.length <= v { lwHeld.push(null) }
   lwHeld[v] = h
   cond(src, pending)
-  if st.lsSync >= 0 { fbCall(st.lsSync) }
-  const w = heapStashSlot(st.lsWrap)
+  const w = heapStashSlot(at[0])
   fbLocalTee(w)
-  fbStructGet(st.lsWrap, 0)
+  fbStructGet(at[0], 0)
   fbLocalSet(h.lhBack)
   fbLocalGet(w)
-  fbStructGet(st.lsWrap, 1)
+  fbStructGet(at[0], 1)
   return fbLocalSet(h.lhLen)
 }
 
@@ -3361,10 +3348,6 @@ export let irLowerListHook: (r: Rhs) => i32 = listUnset
 export let irLowerListSetHook: (n: SListSet) => i32 = listSetUnset
 // A list op in statement position, whose value is not wanted.
 export let irLowerEffectHook: (r: Rhs) => i32 = effectUnset
-// The box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom
-// except a bare closure. A closure arm's tag is keyed on its signature (`cloArmTagOfTy` through
-// `cloSigSlotTag`): the first signature a module interns keeps the flat kind-11 offset and each
-// further one claims the band above, so `scalarTagOfKind(11)` is right for only one of them.
 
 // One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
 // LEB. Loads and stores share this encoding exactly; they differ only in their stack effect,

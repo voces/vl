@@ -19,7 +19,7 @@ import {
   flatRowAt,
   flatRowNamed,
 } from "./ir_flat_rows"
-import { MAP_KEY_I32, MAP_KEY_STR, MAP_KEY_VAL } from "./rep_table"
+import { MAP_KEY_I32, MAP_KEY_STR } from "./rep_table"
 import {
   mapFixedShapeKeyKind,
   mapShapeFoldSet,
@@ -58,9 +58,7 @@ import {
   mvValIsRecord,
   mvValIsRef,
   mvValStructIdx,
-  nvDstIdx,
   sSuperAt,
-  svViewTy,
   synthNullBoxIdx,
   uTags,
   unVarCount,
@@ -76,23 +74,15 @@ import {
   fl128Ty,
   fl32Ty,
   fl64Ty,
-  gHelpRvSync,
   il64Ty,
   mapTy,
   mvValKindAt,
 } from "./gen_state"
-import { helpBoxNewFn, svPairOn } from "./gen_state"
+import { helpBoxNewFn } from "./gen_state"
 import {
   ATOMSTAGE_FRAME,
   ByteRope,
   FC_F32,
-  LBK_F32_LIST,
-  LBK_F64_LIST,
-  LBK_I64_LIST,
-  LBK_REF,
-  LBK_STR_LIST,
-  LBK_U8_LIST,
-  LBK_V128_LIST,
   ListKind,
   MAP_OP_ROWS,
   MFDST_FRAME,
@@ -157,7 +147,6 @@ import {
   mkListTy,
   mvMapTypeIdx,
   mvValRep,
-  nvDsts,
   pkBackTy,
   pkRowIn,
   pkRowOfBack,
@@ -174,7 +163,7 @@ import {
   uBoxIdx,
   uBoxPIdx,
 } from "./gen_state"
-import { mValKeyBackOf, mValKeyWrapOf, valKeyMapTy } from "./ir_val_key"
+import { valKeyMapTy } from "./ir_val_key"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
 // ── wasm opcode / type-byte constants ─────────────────────────────────────────
@@ -1001,42 +990,6 @@ function fbSupersOf(sup: i32) {
   }
   return 0
 }
-// The union payload reader's functype, `(ref null $root) -> anyref`.
-export function fbBoxPayloadFuncType(root: i32) {
-  wU8(0x60) // func
-  wULEB(1)
-  wU8(RT_REF_NULL)
-  wSLEB(root)
-  wULEB(1)
-  wU8(VT_ANYREF)
-  return 0
-}
-// The union payload reader's code entry into `out`: a value of payload box `pbox`'s type (below
-// root `root`) branches out to its field; any other value (a record that is its own box, or null)
-// is returned as it is.
-export function fbBoxPayloadCode(out: u8[], root: i32, pbox: i32) {
-  const code: u8[] = []
-  const prev = wTarget(code)
-  wULEB(0) // no locals
-  fbBlockRefNul(pbox)
-  fbLocalGet(0)
-  wU8(GC_PREFIX)
-  wU8(GC_BR_ON_CAST)
-  wU8(1) // cast flags: the operand nullable, the target not
-  wULEB(0) // to the block
-  wSLEB(root)
-  wSLEB(pbox)
-  fbReturnOp()
-  fbEnd()
-  fbStructGet(pbox, 1)
-  fbEnd()
-  wTarget(out)
-  wULEB(code.length)
-  wBytes(code)
-  wTarget(prev)
-  return 0
-}
-const GC_BR_ON_CAST = 0x18 // br_on_cast
 // The union box builder's functype, `(i32, anyref) -> (ref $root)`.
 export function fbBoxNewFuncType(root: i32) {
   wU8(0x60) // func
@@ -1424,7 +1377,7 @@ export function emitFailAt(msg: string, at: i32) {
   ropeReset(W)
   return -1
 }
-// The mono map struct of key kind `k` (`check_ty_rep`), minted on first ask.
+// The mono map struct of key kind `k`, minted on first ask.
 export function mapStructTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return mapI32Ty() }
   if k == MAP_KEY_STR { return mapTy() }
@@ -1432,26 +1385,9 @@ export function mapStructTyOfKey(k: i32): i32 {
   return emitFail("emitProgram: a map key kind has no map struct")
 }
 
-// The keys-list wrapper of key kind `k`'s map structs, minted on first ask.
-export function mapKeysWrapTyOfKey(k: i32): i32 {
-  if k == MAP_KEY_I32 { return lTy() }
-  if k == MAP_KEY_STR { return mkListTy() }
-  if valKeyMapTy(k) >= 0 { return mValKeyWrapOf(k - MAP_KEY_VAL) }
-  return emitFail("emitProgram: a map key kind has no keys list")
-}
-
-// The keys-list backing array of key kind `k`'s map structs, minted on first ask.
-export function mapKeysBackTyOfKey(k: i32): i32 {
-  if k == MAP_KEY_I32 { return aTy() }
-  if k == MAP_KEY_STR { return mkArrTy() }
-  if valKeyMapTy(k) >= 0 { return mValKeyBackOf(k - MAP_KEY_VAL) }
-  return emitFail("emitProgram: a map key kind has no keys array")
-}
-
 // Per-slot type accessors, each answering for the mono map on slot < 0 so callers
-// thread one code everywhere: `mapTypeIdxOf` the struct.get/set type immediate,
-// `mvValsWrapOf`/`mvValsBackOf` the vals list heap types, `mvValElemHeapOf` a ref value
-// slot's heap type. Each guards its table read: an unresolved slot fails loudly, never traps.
+// thread one code everywhere: `mapTypeIdxOf` the struct.get/set type immediate.
+// Each guards its table read: an unresolved slot fails loudly, never traps.
 export function mapTypeIdxOf(slot: i32) {
   // A fixed shape selects its key kind's struct, minted on first ask.
   if slot < 0 {
@@ -1466,23 +1402,6 @@ export function mapTypeIdxOf(slot: i32) {
   }
   return mvMapTypeIdx[slot]
 }
-// The value-column wrapper struct for map slot `slot`: a scalar mv kind (f64/i64/f32)
-// resolves to that scalar's distinct-backing list wrapper, a negative slot to the base
-// i32 wrapper, and anything else to its interned ref-list wrapper (`rlWrapIdx`).
-export function mvValsWrapOf(slot: i32) {
-  if slot < 0 { return lTy() }
-  if mvValKindAt(slot) == "str" { return mkListTy() }
-  if mvValKindAt(slot) == "f64" { return fl64Ty() }
-  if mvValKindAt(slot) == "f32" { return fl32Ty() }
-  if mvValKindAt(slot) == "v128" { return fl128Ty() }
-  if mvValKindAt(slot) == "i64" { return il64Ty() }
-  if mvValRep[slot].mrSlot < 0 || mvValRep[slot].mrSlot >= rlWrapIdx.length {
-    emitFail("emitProgram: map value slot has no resolved vals wrapper")
-    return 0
-  }
-  return rlWrapIdx[mvValRep[slot].mrSlot]
-}
-
 export function mvValsBackOf(slot: i32) {
   if slot < 0 { return aTy() }
   const own = repMapAt(slot)
@@ -1551,38 +1470,6 @@ export function mvValElemHeapOf(slot: i32) {
   }
   return sHeapIdx[mvValStructIdx[slot]]
 }
-// The WRAPPER heap-type index of a concat rep — the `{backing, len, cap}` struct both
-// operands and the result are. Reads the module's interned indices, so it is only
-// meaningful after `mAssignTypeIndices`; every caller runs inside a function body.
-export function catWrapIdxOf(kind: i32, slot: i32) {
-  if kind == LBK_REF {
-    if slot >= 0 && slot < rlWrapIdx.length { return rlWrapIdx[slot] }
-    return lTy()
-  }
-  if kind == LBK_STR_LIST { return mkListTy() }
-  if kind == LBK_F64_LIST { return fl64Ty() }
-  if kind == LBK_I64_LIST { return il64Ty() }
-  if kind == LBK_F32_LIST { return fl32Ty() }
-  if kind == LBK_V128_LIST { return fl128Ty() }
-  if kind == LBK_U8_LIST { return pkWrapAt(slot) }
-  return lTy()
-}
-
-// The BACKING heap-type index of a concat rep — the raw `(array (mut T))` the two
-// `array.copy`s move elements between. Paired with `catWrapIdxOf` arm for arm.
-export function catBackIdxOf(kind: i32, slot: i32) {
-  if kind == LBK_REF {
-    if slot >= 0 && slot < rlBackIdx.length { return rlBackIdx[slot] }
-    return aTy()
-  }
-  if kind == LBK_STR_LIST { return mkArrTy() }
-  if kind == LBK_F64_LIST { return fa64Ty() }
-  if kind == LBK_I64_LIST { return ia64Ty() }
-  if kind == LBK_F32_LIST { return fa32Ty() }
-  if kind == LBK_V128_LIST { return fa128Ty() }
-  if kind == LBK_U8_LIST { return pkBackAt(slot) }
-  return aTy()
-}
 // Opens the lazy frame of scratch locals after a function's `nLocals` fixed slots, and returns its
 // first local.
 export function fbBeginFunc(nLocals: i32) {
@@ -1644,8 +1531,8 @@ export function lazyFrameBaseKeyed(code: i32, n: i32): i32 {
 // grow during lowering emptied for this function.
 export function fbResetLazyFrame() {
   // List-index bounds-check frame: slot 0 the shared i32 index stash, then one nullable
-  // wrapper-ref slot per distinct indexed list kind, discovered lazily during lowering
-  // (`listIdxWrapSlot`). Nothing is reserved here — the frame sits after every eager
+  // wrapper-ref slot per distinct indexed list kind, discovered lazily during lowering.
+  // Nothing is reserved here — the frame sits after every eager
   // frame, fixing its base before its size is known.
   listIdxScratchBase = fbScratchCur
   liKinds = []
@@ -2325,33 +2212,6 @@ export function fromCpTail() {
   return 0
 }
 
-// Push whether the list in local `wL` is a view read as destination `d`: one `ref.test` per view
-// type of that destination, so a plain list pays a failed test and takes its own read.
-export function svTestView(wL: i32, d: i32) {
-  let n = 0
-  let p = 0
-  while p < svViewTy.length {
-    if svPairOn(p) && (p == 0) == (d == 0) {
-      fbLocalGet(wL)
-      fbRefTest(svViewTy[p])
-      if n > 0 {
-        fbI32Bin(114) // 0x72 i32.or
-      }
-      n = n + 1
-    }
-    p = p + 1
-  }
-  if n == 0 { fbI32Const(0) }
-  return 0
-}
-
-// The sync, element and length helpers of the views a list at ref-list row `slot` may be.
-export function refViewSyncFn(slot: i32): i32 {
-  const j = nvDstIdx(slot)
-  if j >= 0 { return nvDsts[j].ndSync }
-  return gHelpRvSync
-}
-
 // `local.get L ; struct.get $lTy 1` — push the list's `len` field onto `body`.
 export function pushListLen(lIdx: i32, lTy: i32) {
   fbLocalGet(lIdx)    // local.get
@@ -2766,13 +2626,6 @@ export function emitPrintScalarSink(k: i32) {
     return 0
   }
   return emitFail("emitProgram: print of a union arm with no scalar sink")
-}
-
-// Open a value-typed `if` at scalar list element kind `elemKind`.
-export function fbIfForScalarListElem(elemKind: VKind) {
-  if elemKind == "str" { return fbIfRef(sTy()) }
-  const bt = if elemKind == "f64" { 124 } else if elemKind == "i64" { 126 } else if elemKind == "f32" { 125 } else if elemKind == "v128" { 123 } else { 127 }
-  return fbIf(bt)
 }
 
 // Stream the string header already parked in `sb + 0` through `__print_char__`, then call `flush`.

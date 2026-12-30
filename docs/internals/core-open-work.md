@@ -188,6 +188,5 @@ compiler does better. None of these changes what a program prints.
 ## Code that nothing needs
 
 `compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
-scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The old type
-rules (`check_relate_core.vl`, `emit_rep.vl`, `emit_shape_rows.vl`, `check_elab_cap.vl`, `check_write_scan.vl`) are
-held only by what `ir_eq.vl`, `ir_helper.vl` and `ir_union.vl` ask of them.
+scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The tables of
+`emit_state.vl` and `gen_state.vl` for struct, variant and list rows and for value boxes are most of it.
