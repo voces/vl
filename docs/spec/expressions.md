@@ -1023,8 +1023,8 @@ print(bs[0].n) // prints 1
 > original. A number has no such question, since nobody can tell a copied number from the original. A test
 > with `is` follows the same rule ([narrowing.md §N1.2](narrowing.md#n1-2)).
 
-> Status: partial: a value that the function built itself cannot be kept without a copy, and a write through
-> an `i32[] | K[]` is refused even if it fits both.
+> Status: partial: a value that the function built itself cannot be kept without a copy, and a `push` on
+> a name for an `i32[] | K[]` is refused even if it fits both.
 
 ### <a id="e8-7"></a>**E8.7** Casts that are refused
 
