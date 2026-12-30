@@ -124,9 +124,9 @@ union as the member whose fields and literals are the only ones to take it, or t
 fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
 takes it (`made.vl:madeAt`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
-(`unions.vl:readFor`) before anything meets it; one of more than 32 bits gets the type of the member that it goes to alone
-(`readAt`). The left side of `??` has no place; a list in a spread has its place's type. A constant goes to a union with
-several nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
+(`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. A list in
+a spread has its place's type. A constant goes to a union with several nominal members that take it as the one made of its
+own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
@@ -207,8 +207,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A radix constant read by its neighbours in a join at a union: `joints.vl:readAt` reads it before they meet.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
-- A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
-  ask for the two in the type of the value.
+- A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the hash that the string keeps, but where an
   asked text shares its hash with another.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
@@ -256,9 +255,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- No `readFor` reads a radix constant in a record at a union of records, in `[x] == [0xFF]`, or left of a `??`. `asMet`
-  reads one beside a value known to be a literal, in two arms only; reading it before the arms meet replaces that
-  ([core-open-work.md](../../internals/core-open-work.md), T2.3a).
+- A radix constant in a record at a union of records, in `[x] == [0xFF]` or left of a `??` is read with no place, and `asMet`
+  serves two arms only; reading it before the arms meet replaces that ([rows of T2.3a](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an argument still open, as `[]`; and beside a list of a union type
   (`calls.vl:unseenAt`).
