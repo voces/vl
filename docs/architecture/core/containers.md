@@ -66,7 +66,7 @@ with the numbers in place (`compiler/ir_const_list.vl`).
 **A constant record.** `compiler/core/fixed_records.vl` finds each variable that one statement at a module's top level
 sets, to a record or a list written out of numbers, short ASCII texts and further records or lists. The file's
 global then holds the object from the start (`compiler/core/unit.vl:putFixed`), so a read of one tests for no
-null. The object is the same for the whole run, and its fields can change as any other's. A variable that is set
+null. Its texts are the globals of the program's [fixed texts](README.md#how-it-works), which stand before it in the file. The object is the same for the whole run, and its fields can change as any other's. A variable that is set
 twice, one that the host sees, and a list of records are set by the start.
 
 **Order.** A literal's fields are computed as written and stored in the type's order, so values that a later field
