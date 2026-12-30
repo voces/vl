@@ -69,7 +69,7 @@ import { i32ToStr } from "./ast"
 import { synthConstRefIdx } from "./emit_state"
 
 import { IrFn, MAP_OP_VALS, OImm, OStr, RCall, SEffect, SLet } from "./ir"
-import { UnitUnder } from "./ir"
+import { UnitHolds, UnitUnder } from "./ir"
 import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
 import { irLeafAt, irLeafForget, irLeafNote } from "./ir_inline"
 import { strViewEqFn } from "./ir_str_view_bytes"
@@ -122,8 +122,7 @@ import {
   wasmRefsOf,
   wasmTypeRefsOf,
 } from "./wasm_refs"
-import { digestOf, digestOfText } from "./core/digest"
-import { xxh64 } from "std:hash"
+import { digestOfText } from "./core/digest"
 import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
 import { i32ListHas, strListHas } from "./listutil"
 import { wTarget } from "./emit_bytes"
@@ -251,15 +250,19 @@ function partAt(s: string, from: i32): Part {
 
 // Rep `r` by its content: its heap types by name, and all it holds.
 export function repName(r: i32): string {
-  const g = graphNew(true, Map())
-  const s = repText(g, r)
-  return if g.grWhy == "" { s } else { "" }
+  return nameIfNamed(graphsNew(true), r)
+}
+
+function nameIfNamed(gs: Graphs, r: i32): string {
+  const g = graphIn(gs, r)
+  return if g.grWhy == "" { g.grSaid } else { "" }
 }
 
 // The module's reps by name. Two of one name are stored alike, so either will do.
 function repsNamed(): Map<string, i32> {
   const out: Map<string, i32> = Map()
-  for i in 0 until repCount() { out[repName(i)] = i }
+  const gs = graphsNew(true)
+  for i in 0 until repCount() { out[nameIfNamed(gs, i)] = i }
   return out
 }
 
@@ -633,114 +636,285 @@ export type UnitNeeds = {
   unCallees: UnitCallee[],
 }
 
-// A storage graph being written, from one rep or heap type: each rep it reaches, by number, each own heap
-// type, and why it can't be written, or "".
+// What rep or heap type `-2 - at` holds itself: its text, cut where it names another, and those.
+type Own = { owTexts: string[], owAsks: i32[], owWhy: string }
+
+// The storage graph of a rep or heap type: all it holds, to any depth. Each group of those that hold one another is
+// written once, and what holds it names it by its digest, so that a graph costs what it has of its own.
 type Graph = {
-  grReps: Map<i32, i32>,
-  grTypes: Map<string, boolean>,
-  grWhy: string,
-  // The digest of its text, and a sum of it that takes less to work out again. The text itself isn't kept:
-  // those of a large program take as much as its code.
+  grOwn: Own,
+  // The digest of the graph's text: one content has one, in every module.
   grSaid: string,
-  grSum: i64,
+  // Why it can't be written, or "".
+  grWhy: string,
+  // Its group, and the groups under that.
+  grHolds: UnitHolds,
+}
+// The graphs of a module, by what they are of.
+type Graphs = {
+  gsDone: Map<i32, Graph>,
   // Whether a heap type is only named.
-  grNamed: boolean,
-  // What the graphs of a module know of its heap types, by index.
-  grEntries: Map<i32, Entry>,
+  gsNamed: boolean,
+  // Those whose group isn't known yet, in the order they came up, each with its place there.
+  gsOpen: i32[],
+  gsAt: Map<i32, i32>,
+  gsOwn: Own[],
+  // The rep of each digest.
+  gsReps: Map<string, i32>,
+  gsGroups: i32,
 }
 
-// Heap type `ix` by name, and at its first mention its entry: a name comes from a declaration, and
+function graphsNew(gsNamed: boolean): Graphs {
+  return {
+    gsDone: Map(),
+    gsNamed,
+    gsOpen: [],
+    gsAt: Map(),
+    gsOwn: [],
+    gsReps: Map(),
+    gsGroups: 0,
+  }
+}
+
+function ownNew(): Own { return { owTexts: [""], owAsks: [], owWhy: "" } }
+
+function putText(o: Own, s: string) { o.owTexts[o.owTexts.length - 1] += s }
+
+function putHeap(o: Own, ix: i32) {
+  if ix < 0 { putText(o, i32ToStr(ix)) } else { putAsk(o, -2 - ix) }
+}
+
+function putRep(o: Own, r: i32) {
+  if r < 0 { putText(o, "?" + i32ToStr(r)) } else { putAsk(o, r) }
+}
+
+function putAsk(o: Own, at: i32) {
+  o.owAsks.push(at)
+  o.owTexts.push("")
+}
+
+// Heap type `ix` by name, then its entry where it is one of the module's own: a name comes from a declaration, and
 // stays when the type's shape changes.
-function heapText(g: Graph, ix: i32): string {
-  if ix < 0 { return i32ToStr(ix) }
-  const had = g.grEntries[ix]
-  const e = had ?? entryOf(ix)
-  if had == null { g.grEntries[ix] = e }
-  if e.enName == "" {
-    g.grWhy = "a listed storage is on a heap type with no name"
+function heapOwn(ix: i32, named: boolean): Own {
+  const o = ownNew()
+  const name = typeName(ix)
+  putText(o, part(name))
+  if name == "" { o.owWhy = "a listed storage is on a heap type with no name" }
+  if named || name == "" || name[0] != 't' { return o }
+  const p: Piece = { pcBytes: [], pcHoles: [] }
+  if !typePiece(unitTypeEntry(ix), p) {
+    o.owWhy = "heap type " + name + " has no readable entry"
+    return o
   }
-  if g.grNamed || !e.enOwn || g.grTypes.has(e.enName) { return e.enPart }
-  g.grTypes[e.enName] = true
-  if e.enSaid == null { e.enSaid = saidOf(ix) }
-  const said = e.enSaid
-  if said == null {
-    g.grWhy = "heap type " + e.enName + " has no readable entry"
-    return e.enPart
+  putText(o, p.pcBytes.map((b) => "." + i32ToStr(b as i32)).join(""))
+  for h in p.pcHoles {
+    putText(o, "," + i32ToStr(h.hoAt) + ",")
+    putHeap(o, typeAsk(h.hoName))
   }
-  const out: string[] = [e.enPart]
-  for s, k in said.edTexts {
+  putText(o, ";")
+  return o
+}
+
+// Rep `r`: its heap types and what it holds.
+function repOwn(r: i32): Own {
+  const o = ownNew()
+  const n = repNodeAt(r)
+  if n == null {
+    putText(o, "?")
+    return o
+  }
+  const all = (rs: i32[]) => {
+    putText(o, "(")
+    for x in rs { putRep(o, x) }
+    putText(o, ")")
+  }
+  putText(o, "@")
+  putHeap(o, repStoreHeap(r))
+  putText(o, "/")
+  putHeap(o, repStoreBack(r))
+  match n {
+    RPrim => {
+      putText(o, n.rpK + "." + i32ToStr(n.rpPacked))
+    }
+    RList => {
+      putText(o, "list")
+      all([n.rlsElem])
+    }
+    RRecord => {
+      putText(o, "record")
+      all(n.rrFields)
+    }
+    RMap => {
+      putText(o, "map")
+      all([n.rmVal, n.rmKey])
+    }
+    RBox => {
+      putText(o, "box")
+      all(n.rbArms)
+    }
+    RLayouts => {
+      putText(o, "layouts")
+      all(n.rlOf)
+    }
+    RNullable => {
+      putText(o, "null")
+      all([n.rnInner])
+    }
+    RUnsup => {
+      putText(o, "none" + part(n.ruReason))
+    }
+    RNoValue => {
+      putText(o, if n.nvNever { "never" } else { "void" })
+    }
+    RRaw => {
+      putText(o, "raw")
+      putHeap(o, n.rwHeap)
+      if n.rwNull { putText(o, "?") }
+    }
+  }
+  return o
+}
+
+function ownOf(gs: Graphs, at: i32): Own {
+  return if at < -1 { heapOwn(-2 - at, gs.gsNamed) } else { repOwn(at) }
+}
+
+// The graph of rep `at`, or of heap type `-2 - at`, once for each. Two are the same where their digests are.
+function graphIn(gs: Graphs, at: i32): Graph {
+  const had = gs.gsDone[at]
+  if had != null { return had }
+  reachFrom(gs, at)
+  return gs.gsDone[at]
+    ?? {
+    grOwn: ownNew(),
+    grSaid: "",
+    grWhy: "its storage can't be written",
+    grHolds: { uhAt: -1, uhParts: [] },
+  }
+}
+
+// Writes the graph of `at` and those under it. Answers the first place in `gsOpen` that these reach: where that is
+// `at`'s own, all from there on hold one another.
+function reachFrom(gs: Graphs, at: i32): i32 {
+  const place = gs.gsOpen.length
+  const own = ownOf(gs, at)
+  gs.gsOpen.push(at)
+  gs.gsOwn.push(own)
+  gs.gsAt[at] = place
+  let low = place
+  for x in own.owAsks {
+    if gs.gsDone.has(x) { continue }
+    const to = gs.gsAt[x] ?? reachFrom(gs, x)
+    if to < low { low = to }
+  }
+  if low == place { closeGroup(gs, place) }
+  return low
+}
+
+// Writes the group of those from place `from` on.
+function closeGroup(gs: Graphs, from: i32) {
+  const owns = gs.gsOwn.slice(from, gs.gsOwn.length)
+  const ats = gs.gsOpen.slice(from, gs.gsOpen.length)
+  const holds: UnitHolds = { uhAt: gs.gsGroups, uhParts: [] }
+  gs.gsGroups = gs.gsGroups + 1
+  let why = ""
+  // Each part is listed once, however many fields hold it: every unit goes through them.
+  const listed: Set<i32> = Set()
+  for o in owns {
+    if o.owWhy != "" { why = o.owWhy }
+    for x in o.owAsks {
+      const g = gs.gsDone[x]
+      if g == null { continue }
+      if g.grWhy != "" { why = g.grWhy }
+      if listed.has(g.grHolds.uhAt) { continue }
+      listed.add(g.grHolds.uhAt)
+      holds.uhParts.push(g.grHolds)
+    }
+  }
+  const said = saidOf(gs, from, owns)
+  for at, k in ats {
+    const g: Graph = {
+      grOwn: owns[k],
+      grSaid: said[k],
+      grWhy: why,
+      grHolds: holds,
+    }
+    if at >= 0 && !gs.gsNamed {
+      if gs.gsReps.has(said[k]) {
+        g.grWhy = "two storages have the same content"
+      }
+      gs.gsReps[said[k]] = at
+    }
+    gs.gsDone[at] = g
+    gs.gsAt.delete(at)
+    gs.gsOpen.pop()
+    gs.gsOwn.pop()
+  }
+}
+
+// The digest of each of `owns`, which stand from place `from` on and hold one another. The first is one that no other
+// is like by its own text, so the numbers of the rest follow from the content alone. Where each is like another, each
+// is written as the first.
+function saidOf(gs: Graphs, from: i32, owns: Own[]): string[] {
+  if owns.length == 1 { return [digestOfText(groupText(gs, from, owns, [0]))] }
+  const alone = owns.map((o) => ownText(gs, o, (_x) => "~"))
+  let first = -1
+  const count: Map<string, i32> = Map()
+  for s in alone { count[s] = (count[s] ?? 0) + 1 }
+  for s, k in alone {
+    if count[s] == 1 && (first < 0 || s < alone[first]) { first = k }
+  }
+  if first < 0 {
+    return owns.mapIndexed(
+      (_o, k) => digestOfText(groupText(gs, from, owns, [k])),
+    )
+  }
+  const order = [first]
+  const all = digestOfText(groupText(gs, from, owns, order))
+  const out = owns.map((_o) => "")
+  for k, n in order { out[k] = all + "." + i32ToStr(n) }
+  return out
+}
+
+// The text of a group from the first of `order` on, which gets the others as they are first named.
+function groupText(gs: Graphs, from: i32, owns: Own[], order: i32[]): string {
+  const number: Map<i32, i32> = Map()
+  number[order[0]] = 0
+  const out: string[] = []
+  let n = 0
+  while n < order.length {
+    out.push(
+      ownText(gs, owns[order[n]], (x) => {
+        const k = (gs.gsAt[x] ?? from) - from
+        const had = number[k]
+        if had != null { return "#" + i32ToStr(had) }
+        number[k] = order.length
+        order.push(k)
+        return "#" + i32ToStr(order.length - 1)
+      }),
+    )
+    n = n + 1
+  }
+  return out.join("|")
+}
+
+// `o` with each that it holds by its digest, or as `open` says one of its own group.
+function ownText(gs: Graphs, o: Own, open: (at: i32) => string): string {
+  const out: string[] = []
+  for s, k in o.owTexts {
     out.push(s)
-    if k < said.edAsks.length { out.push(heapText(g, said.edAsks[k])) }
+    if k == o.owAsks.length { continue }
+    const g = gs.gsDone[o.owAsks[k]]
+    out.push(if g == null { open(o.owAsks[k]) } else { "=" + g.grSaid }, ";")
   }
   return out.join("")
 }
 
-// Heap type `ix` as `heapText` says it: its name, that with its length, whether it is one of the module's own,
-// and then what its entry says, once something asks.
-type Entry = {
-  enName: string,
-  enPart: string,
-  enOwn: boolean,
-  enSaid: EntrySaid | null,
-}
-// The text of an entry, cut where it names another heap type, and those types.
-type EntrySaid = { edTexts: string[], edAsks: i32[] }
-
-function entryOf(ix: i32): Entry {
-  const name = typeName(ix)
-  return {
-    enName: name,
-    enPart: part(name),
-    enOwn: name != "" && name[0] == 't',
-    enSaid: null,
-  }
-}
-
-function saidOf(ix: i32): EntrySaid | null {
-  const p: Piece = { pcBytes: [], pcHoles: [] }
-  if !typePiece(unitTypeEntry(ix), p) { return null }
-  const said: EntrySaid = { edTexts: [], edAsks: [] }
-  const out: string[] = []
-  for b in p.pcBytes { out.push(".", i32ToStr(b as i32)) }
-  for h in p.pcHoles {
-    out.push(",", i32ToStr(h.hoAt), ",")
-    said.edTexts.push(out.join(""))
-    said.edAsks.push(typeAsk(h.hoName))
-    while out.length > 0 { out.pop() }
-  }
-  out.push(";")
-  said.edTexts.push(out.join(""))
-  return said
-}
-
-// Rep `r` in text: at its first mention its heap types and all it holds, then its number.
-function repText(g: Graph, r: i32): string {
-  const had = g.grReps[r]
-  if had != null { return "#" + i32ToStr(had) }
-  g.grReps[r] = g.grReps.length
-  const n = repNodeAt(r)
-  if n == null { return "?" }
-  const all = (rs: i32[]) => {
-    let s = "("
-    for x in rs { s = s + repText(g, x) }
-    return s + ")"
-  }
-  return "@"
-    + heapText(g, repStoreHeap(r))
-    + "/"
-    + heapText(g, repStoreBack(r))
-    + (match n {
-    RPrim => n.rpK + "." + i32ToStr(n.rpPacked)
-    RList => "list" + all([n.rlsElem])
-    RRecord => "record" + all(n.rrFields)
-    RMap => "map" + all([n.rmVal, n.rmKey])
-    RBox => "box" + all(n.rbArms)
-    RLayouts => "layouts" + all(n.rlOf)
-    RNullable => "null" + all([n.rnInner])
-    RUnsup => "none" + part(n.ruReason)
-    RNoValue => if n.nvNever { "never" } else { "void" }
-    RRaw => "raw" + heapText(g, n.rwHeap) + (if n.rwNull { "?" } else { "" })
-  })
+// Whether what `at` holds itself is still what its graph `g` says.
+function isStill(g: Graph, at: i32): boolean {
+  if at < 0 { return true }
+  const now = repOwn(at)
+  return now.owTexts == g.grOwn.owTexts && now.owAsks == g.grOwn.owAsks
 }
 
 // Makes `store` this module's, at the module's first use of it.
@@ -748,52 +922,10 @@ function storeHere(store: UnitStore) {
   if store.usIn == unitSession { return }
   store.usIn = unitSession
   store.usPlanned = Map()
-  store.usGraphs = Map()
-  store.usEntries = Map()
-  store.usReps = Map()
+  store.usGraphs = graphsNew(false)
   store.usNames = Map()
   store.usUnder = null
   store.usFuncs = byName(unitModule().umFuncs)
-}
-
-// The graph of rep `at`, or of heap type `-2 - at`, once for each in a module. Two are the same where their
-// digests are.
-function graphOf(store: UnitStore, at: i32): Graph {
-  const had = store.usGraphs[at]
-  if had != null { return had }
-  const g = graphNew(false, store.usEntries)
-  const text = graphText(g, at).bytes()
-  g.grReps = Map()
-  g.grSaid = digestOf(text)
-  g.grSum = xxh64(text)
-  if at >= 0 && store.usReps.has(g.grSaid) {
-    g.grWhy = "two storages have the same content"
-  }
-  if at >= 0 { store.usReps[g.grSaid] = at }
-  store.usGraphs[at] = g
-  return g
-}
-
-function graphNew(grNamed: boolean, grEntries: Map<i32, Entry>): Graph {
-  return {
-    grReps: Map(),
-    grTypes: Map(),
-    grWhy: "",
-    grSaid: "",
-    grSum: 0,
-    grNamed,
-    grEntries,
-  }
-}
-
-function graphText(g: Graph, at: i32): string {
-  return if at < -1 { heapText(g, -2 - at) } else { repText(g, at) }
-}
-
-// Whether graph `g` of `at` has the text that its key says.
-function isStill(g: Graph, at: i32): boolean {
-  const s = graphText(graphNew(false, g.grEntries), at)
-  return xxh64(s.bytes()) == g.grSum
 }
 
 // The key of needs `n`.
@@ -802,7 +934,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   const k: UnitUnder = {
     uuStore: store.usId,
     uuKey: "",
-    uuTypes: [],
+    uuHolds: { uhAt: -1, uhParts: [] },
     uuWhy: "",
   }
   const key: string[] = []
@@ -811,8 +943,8 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   const row = (of: string, ats: i32[]) => {
     name(of)
     for at in ats {
-      const g = graphOf(store, at)
-      k.uuTypes.push(g.grTypes)
+      const g = graphIn(store.usGraphs, at)
+      k.uuHolds.uhParts.push(g.grHolds)
       if g.grWhy != "" { k.uuWhy = g.grWhy }
       key.push("#" + g.grSaid + ";")
     }
@@ -839,7 +971,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
     const u = if g == null { null } else { g.irUnder }
     name(if u == null { "" } else { u.uuKey })
     if u != null {
-      k.uuTypes.push(...u.uuTypes)
+      k.uuHolds.uhParts.push(...u.uuHolds.uhParts)
       if u.uuStore != store.usId {
         k.uuWhy = "it calls " + c.ulName + ", which another store offered"
       }
@@ -959,10 +1091,7 @@ export type KeptUnit = {
 // passes a new one for each module.
 export type UnitStore = {
   usKept: Map<string, KeptUnit>,
-  usGraphs: Map<i32, Graph>,
-  usEntries: Map<i32, Entry>,
-  // The rep of each digest.
-  usReps: Map<string, i32>,
+  usGraphs: Graphs,
   usIn: i32,
   // The index of each of the module's functions.
   usFuncs: Map<string, i32>,
@@ -980,9 +1109,7 @@ export function unitStoreNew(): UnitStore {
   storesMade = storesMade + 1
   return {
     usKept: Map(),
-    usGraphs: Map(),
-    usEntries: Map(),
-    usReps: Map(),
+    usGraphs: graphsNew(false),
     usIn: -1,
     usFuncs: Map(),
     usPlanned: Map(),
@@ -1036,16 +1163,25 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   k.kuRows = rowsWithout(c)
   const callees: Map<string, boolean> = Map()
   for x in PRINTS { callees["f" + x] = true }
-  // The code names the types of its needs about in the order of those, so each is looked for from the last on.
-  let last = 0
+  // The groups that its storages are in or hold, found as far as its code asks.
+  const near: UnitHolds[] = [...t.uuHolds.uhParts]
+  const groups: Set<i32> = Set()
+  let looked = 0
+  const kept: Set<string> = Set()
   const isKept = (name: string): boolean => {
-    for k in 0 until t.uuTypes.length {
-      const at = (last + k) % t.uuTypes.length
-      if !t.uuTypes[at].has(name) { continue }
-      last = at
-      return true
+    if kept.has(name) { return true }
+    const g = store.usGraphs.gsDone[-2 - typeAsk(name)]
+    if g == null { return false }
+    while !groups.has(g.grHolds.uhAt) {
+      if looked == near.length { return false }
+      const h = near[looked]
+      looked = looked + 1
+      if groups.has(h.uhAt) { continue }
+      groups.add(h.uhAt)
+      for x in h.uhParts { near.push(x) }
     }
-    return false
+    kept.add(name)
+    return true
   }
   for x in n.unCallees { callees["f" + x.ulName] = true }
   for h in p.pcHoles {
@@ -1349,7 +1485,7 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   if l.ukWhy == "" { l.ukWhy = unitModuleWhy() }
   // A key is made from the notes its types have by then, which must be the last.
   const had = l.ukStore
-  for at, g in (if had.usIn == unitSession { had.usGraphs } else { Map() }) {
+  for at, g in (if had.usIn == unitSession { had.usGraphs.gsDone } else { Map() }) {
     if !isStill(g, at) {
       linkMiss(l, "one storage for a type: it changed after a key was made")
     }
