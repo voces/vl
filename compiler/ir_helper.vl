@@ -1604,30 +1604,40 @@ function strOf(self: Build, x: Opnd): Opnd {
   return self.raw(str(self.gen), "ref.as_non_null", sTy(self.gen), [x], 0)
 }
 
-// The hash of the string that `k` holds.
-function strKeyHash(self: Build, k: Opnd): Opnd {
-  return self.raw(I32, "call", -1, [k], helpFn(self.gen, HELP_STR_HASH))
+// Sets `h` to the hash of string `k`, which keeps it once it is known.
+function setStrHash(self: Build, h: OVar, k: OVar) {
+  self.set(h, self.field(k, sTy(self.gen), 3, I32))
+  self.whenDo(self.eqz(h), () => {
+    self.set(h, self.raw(I32, "call", -1, [k], helpFn(self.gen, HELP_STR_HASH)))
+  })
 }
 
 // The most entries a map holds with no index; the append past it builds one.
 const SMALL_MAP = 8
 
 // What a search of a map reads: its index, keys, count and live flags, the arrays' heap type of its keys, the kind and
-// rep of its keys, and a string key's hash.
+// rep of its keys, and a string key's hash. Few searches read them all, so all but the index are read where one does.
 type Search = {
   ix: Opnd,
-  kb: Opnd,
-  count: Opnd,
-  lv: Opnd,
+  kb: () => Opnd,
+  count: () => Opnd,
+  lv: () => Opnd,
   back: i32,
   kind: i32,
   key: Opnd,
   hash: Opnd,
 }
 
-// Does `hit` when live entry `ev` of `m` holds its key.
-function whenHit(self: Build, m: Search, ev: OVar, hit: () => void) {
-  self.whenDo(self.liveAt(m.lv, ev), () => {
+// Does `hit` when the entry that `ev` gives of `m`, whose keys are `kb`, is `live` and holds its key.
+function whenHit(
+  self: Build,
+  m: Search,
+  kb: Opnd,
+  live: Opnd | null,
+  ev: () => Opnd,
+  hit: () => void,
+) {
+  self.whenDo(live, () => {
     if m.kind == MAP_KEY_STR {
       // The stored key's memo gates the compare: the set that stores a key hashes it first.
       const k = self.keep(
@@ -1636,7 +1646,7 @@ function whenHit(self: Build, m: Search, ev: OVar, hit: () => void) {
             arr(self.gen, sTy(self.gen), true),
             "array.get",
             m.back,
-            [m.kb, ev],
+            [kb, ev()],
             0,
           ),
         ),
@@ -1644,19 +1654,24 @@ function whenHit(self: Build, m: Search, ev: OVar, hit: () => void) {
       self.whenDo(
         self.test("eq", self.field(k, sTy(self.gen), 3, I32), m.hash),
         () => {
-          self.whenDo(
-            self.truthy(
-              self.raw(I32, "call", -1, [k, m.key], helpFn(self.gen, HELP_STR_EQ)),
-            ),
-            hit,
-          )
+          const eq = self.fresh(BOOL)
+          self.set(eq, self.raw(BOOL, "ref.eq", -1, [k, m.key], 0))
+          self.whenDo(self.eqz(eq), () => {
+            self.set(
+              eq,
+              self.truthy(
+                self.raw(I32, "call", -1, [k, m.key], helpFn(self.gen, HELP_STR_EQ)),
+              ),
+            )
+          })
+          self.whenDo(eq, hit)
         },
       )
     } else if m.kind >= MAP_KEY_VAL {
-      self.whenDo(self.keyValSameAt(m.kind - MAP_KEY_VAL, m.kb, ev, m.key), hit)
+      self.whenDo(self.keyValSameAt(m.kind - MAP_KEY_VAL, kb, ev(), m.key), hit)
     } else {
       self.whenDo(
-        self.test("eq", self.aget(aTy(self.gen), m.kb, ev), m.key),
+        self.test("eq", self.aget(aTy(self.gen), kb, ev()), m.key),
         hit,
       )
     }
@@ -1670,12 +1685,17 @@ function whenHit(self: Build, m: Search, ev: OVar, hit: () => void) {
 function search(self: Build, m: Search, find: boolean) {
   const text = m.kind == MAP_KEY_STR
   self.whenDo(self.eqz(self.alen(m.ix)), () => {
+    const kb = m.kb()
+    const count = m.count()
+    const lv = if mapDeletes(self.gen) { m.lv() } else { kb }
     const i = self.keep(i32(0))
     self.loopDo(0, () => {
-      self.exitIf(self.test("ge", i, m.count), 0)
+      self.exitIf(self.test("ge", i, count), 0)
       self.whenHit(
         m,
-        i,
+        kb,
+        self.liveAt(lv, i),
+        () => i,
         () => self.ret(if find { self.add(i, i32(1)) } else { self.sub(i32(-2), i) }),
       )
       self.set(i, self.add(i, i32(1)))
@@ -1689,6 +1709,7 @@ function search(self: Build, m: Search, find: boolean) {
     if text { self.op(I32, "and", tag, mask) } else { self.slotOf(tag, mask) },
   )
   const slot = self.keep(start)
+  const kb = if m.kind == MAP_KEY_I32 { m.ix } else { m.kb() }
   const ent = self.fresh(I32)
   const found = () => self.jump(0)
   self.loopDo(0, () => {
@@ -1697,24 +1718,17 @@ function search(self: Build, m: Search, find: boolean) {
       self.aget(aTy(self.gen), m.ix, if text { slot } else { self.pairEnt(slot) }),
     )
     self.exitIf(self.eqz(ent), 0)
+    // A deleted entry's place in the index (-1) is never a hit.
+    const at = () => self.sub(ent, i32(1))
+    const live = () => if mapDeletes(self.gen) { self.test("gt", ent, i32(0)) } else { null }
     if text {
-      self.whenHit(m, self.keep(self.sub(ent, i32(1))), found)
+      self.whenHit(m, kb, live(), at, found)
     } else {
-      // A deleted pair (entry -1) is never a hit.
       self.whenDo(
         self.test("eq", self.aget(aTy(self.gen), m.ix, self.shl(slot, 1)), tag),
         () => {
-          self.whenDo(
-            if mapDeletes(self.gen) { self.test("gt", ent, i32(0)) } else { null },
-            () => {
-              if m.kind < MAP_KEY_VAL { return found() }
-              const at = self.sub(ent, i32(1))
-              self.whenDo(
-                self.keyValSameAt(m.kind - MAP_KEY_VAL, m.kb, at, m.key),
-                found,
-              )
-            },
-          )
+          if m.kind == MAP_KEY_I32 { return self.whenDo(live(), found) }
+          self.whenHit(m, kb, live(), at, found)
         },
       )
     }
@@ -1743,7 +1757,10 @@ export function mapProbeFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
     key = hb.param(str(gen))
   }
   if vi >= 0 { hb.keepKeyNums(repKeyAt(gen.reps, vi)) }
-  hb.search({ ix, kb, count, lv, back, kind, key, hash }, false)
+  hb.search(
+    { ix, kb: () => kb, count: () => count, lv: () => lv, back, kind, key, hash },
+    false,
+  )
   return hb.finish(
     if text { "__map_probe__" } else if vi >= 0 { "__map_probe_val__" } else { "__map_probe_i32__" },
     out,
@@ -1960,7 +1977,7 @@ export function irMapSetFnCode(gen: Module, out: u8[], row: i32): IrFn | null {
     next = next + 1
   }
   if kk >= MAP_KEY_VAL { hb.keyNumLocalsAt(repKeyAt(gen.reps, vi), next) }
-  if kk == MAP_KEY_STR { hb.set(h, hb.strKeyHash(key)) }
+  if kk == MAP_KEY_STR { hb.setStrHash(h, key) }
   hb.setProbe(t, m, key, h, slot)
   hb.setEntry(t, m, slot, ent)
   hb.open()
@@ -2090,13 +2107,15 @@ function mapFindFnCode(gen: Module, out: u8[], t: MapCompactTys): IrFn | null {
   if kind >= MAP_KEY_VAL {
     hb.keepKeyNums(repKeyAt(gen.reps, kind - MAP_KEY_VAL))
   }
+  const hash = hb.fresh(I32)
+  if kind == MAP_KEY_STR { hb.setStrHash(hash, key) }
   hb.search(
     {
-      hash: if kind == MAP_KEY_STR { hb.keep(hb.strKeyHash(key)) } else { i32(0) },
+      hash,
       ix: hb.keep(hb.mapArr(m, t.mapTy, MF_INDEX, aTy(gen))),
-      kb: hb.keep(hb.mapArr(m, t.mapTy, MF_KEYS, t.keysBack)),
-      count: hb.keep(hb.field(m, t.mapTy, MF_COUNT, I32)),
-      lv: hb.keep(hb.mapArr(m, t.mapTy, MF_LIVE, aTy(gen))),
+      kb: () => hb.keep(hb.mapArr(m, t.mapTy, MF_KEYS, t.keysBack)),
+      count: () => hb.keep(hb.field(m, t.mapTy, MF_COUNT, I32)),
+      lv: () => hb.keep(hb.mapArr(m, t.mapTy, MF_LIVE, aTy(gen))),
       back: t.keysBack,
       kind,
       key,
@@ -2171,18 +2190,17 @@ function mapDeleteFnCode(
   const slot = hb.local(I32, 2)
   const ent = hb.local(I32, 3)
   const h = hb.local(I32, 4)
-  if kk == MAP_KEY_STR { hb.set(h, hb.strKeyHash(key)) }
+  if kk == MAP_KEY_STR { hb.setStrHash(h, key) }
   hb.setProbe(t, m, key, h, slot)
   hb.setEntry(t, m, slot, ent)
   const o = hb.local(I32, -1)
   hb.open()
-  if kk != MAP_KEY_STR {
-    hb.open()
-    const ix = hb.mapArr(m, mapTy, MF_INDEX, aTy(gen))
-    hb.eff("array.set", aTy(gen), [ix, hb.pairEnt(slot), i32(-1)], 0)
-    const indexed = hb.close()
-    hb.when(hb.test("ge", slot, i32(0)), indexed)
-  }
+  hb.open()
+  const ix = hb.mapArr(m, mapTy, MF_INDEX, aTy(gen))
+  const pos = if kk == MAP_KEY_STR { slot } else { hb.pairEnt(slot) }
+  hb.eff("array.set", aTy(gen), [ix, pos, i32(-1)], 0)
+  const indexed = hb.close()
+  hb.when(hb.test("ge", slot, i32(0)), indexed)
   // The first delete makes the flags, each of them set.
   const flags = hb.local(arr(gen, aTy(gen), false), 5)
   hb.set(flags, hb.mapArr(m, mapTy, MF_LIVE, aTy(gen)))
@@ -2381,7 +2399,7 @@ export function irMapResizeFnCode(gen: Module, out: u8[]): IrFn | null {
       [kb, i],
       0,
     )
-    hb.set(rslot, hb.op(I32, "and", hb.strKeyHash(hb.strOf(k)), mask))
+    hb.set(rslot, hb.op(I32, "and", hb.field(hb.strOf(k), sTy(gen), 3, I32), mask))
     hb.placeEntry(nx, mask, null, entry, rslot)
   })
   hb.set(i, entry)
@@ -2697,7 +2715,7 @@ export function irMapCompactFnCode(
       [kb, i],
       0,
     )
-    hb.set(rslot, hb.op(I32, "and", hb.strKeyHash(hb.strOf(k)), mask))
+    hb.set(rslot, hb.op(I32, "and", hb.field(hb.strOf(k), sTy(gen), 3, I32), mask))
     hb.placeEntry(idx, mask, null, entry, rslot)
   } else {
     const kb = hb.field(m, mapTy, MF_KEYS, arr(gen, t.keysBack, true))
