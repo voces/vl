@@ -71,7 +71,7 @@ and read everywhere a value is built, moved or declared.
   checks).
 - **Heap of a storage kind**: `compiler/emit_bytes.vl:vkHeap` is the byte writer's one answer for
   the heap type a `VKind` refers to. The valtype, null, field-storage and list-slot writers
-  (`fbValtype`, `fbValtypeNullable`, `fbRefNullOfKind`, `pushFieldStorage`, `spreadWrapIdx`) read it.
+  (`fbValtype`, `fbValtypeNullable`, `pushFieldStorage`, `spreadWrapIdx`) read it.
 - **Row identity readers**: `compiler/record_rows.vl:recordRowClassOf` answers a record's class
   as its interned row id (`repRowId`, or `compiler/emit_rep.vl:repRowIdRelaid` for a record the
   union literal re-lay touches), never a spelling.
@@ -106,9 +106,8 @@ A cell's declared type, its null and its field storage naming different heaps fo
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
-Two answers stand beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
-`compiler/emit_list_rep.vl:listRepOfFieldCode`, and `compiler/wasmEmit.vl:optChainLeafRefHeap`
-names the list heaps of a `?.` leaf until it retires with that file.
+One answer stands beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
+`compiler/emit_list_rep.vl:listRepOfFieldCode`.
 A type met again while its own parts are built is not split a second time, so two equal parts first
 built there can be two nodes.
 The open defects are the known cases that name this mechanism:

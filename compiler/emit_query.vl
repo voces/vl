@@ -49,7 +49,6 @@ import {
   WhileStmt,
   externGlobalLinkOfNode,
   nodeAt,
-  nodeChildren,
 } from "./ast"
 import { numLexIs2Pow31, numLexIsFloat, parseI64Pair } from "./emit_bignum"
 import { cexLitPeel, intLitIsNegated } from "./check_num_lits"
@@ -161,60 +160,6 @@ export function ifArmValueExpr(blockIx: i32) {
   }
   return -1
 }
-// Whether the loop body at `blockIx` contains a `continue` binding to this loop
-// (labelled `label`, "" when unlabelled). An unlabelled `continue` binds to the
-// innermost loop, so it counts only when not `nested`; a labelled `continue @l` binds
-// to the loop labelled `l` from anywhere, including inside nested loops.
-export function blockHasContinueFor(
-  blockIx: i32,
-  label: string,
-  nested: boolean,
-) {
-  return subtreeHasContinueFor(blockIx, label, nested)
-}
-// The walk behind `blockHasContinueFor`, over every child, so a `continue` inside an
-// expression (a value `if` or `match` arm) is found as well as one in a statement.
-// A nested loop's body is `nested`; a function body is a boundary no `continue` crosses.
-// An `else if` chain is walked along its spine, so its depth costs no stack.
-function subtreeHasContinueFor(ix: i32, label: string, nested: boolean) {
-  let cur = ix
-  while cur >= 0 && cur < P.nodes.length {
-    const n = nodeAt(cur)
-    if n is IfStmt {
-      if subtreeHasContinueFor(n.ifCond, label, nested) { return true }
-      if subtreeHasContinueFor(n.ifThen, label, nested) { return true }
-      cur = n.ifElse
-    } else {
-      return nodeHasContinueFor(cur, label, nested)
-    }
-  }
-  return false
-}
-// One node of `subtreeHasContinueFor`'s walk other than an `if`: a `continue`, a boundary,
-// or a descent into every child.
-function nodeHasContinueFor(ix: i32, label: string, nested: boolean) {
-  const n = nodeAt(ix)
-  if n is ContinueStmt {
-    if n.contLabel == "" { return !nested }
-    return label != "" && n.contLabel == label
-  }
-  if n is FuncDecl { return false }
-  let inner = nested
-  // A labelled block is no loop: a bare `continue` inside it binds to the loop around it.
-  let isLoop = n is ForRange || n is ForIn
-  if n is WhileStmt { isLoop = n.whileBlk == 0 }
-  if isLoop {
-    if label == "" { return false }
-    inner = true
-  }
-  const kids = nodeChildren(ix)
-  let i = 0
-  while i < kids.length {
-    if subtreeHasContinueFor(kids[i], label, inner) { return true }
-    i = i + 1
-  }
-  return false
-}
 // Whether the module global declared by the `LetDecl` at `letIx` has no constant
 // initializer (a non-const one, or none), so its cell is nullable and zero-initialized and a
 // later write gives it its value. False for a non-`LetDecl` and an `extern let`, whose cell is the import.
@@ -228,7 +173,7 @@ export function globalIsNonConst(letIx: i32) {
   return false
 }
 // Whether a module binding's initializer lowers as a constant expression: `isConstInit`, or
-// a negated numeric literal, which folds to one constant (`wNegateConstFrom`) — but only into
+// a negated numeric literal, which folds to one constant — but only into
 // a bare numeric cell, since a union box widens an i64 operand with `i64.extend_i32_s`.
 function letInitIsConst(d: LetDecl): boolean {
   return letInitIsLiteral(d) || constFoldOfLet(d).cfOk

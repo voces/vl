@@ -173,6 +173,7 @@ test("extern global: a host WebAssembly.Global is the cell — reads see host wr
     assertEq(scale.value, 2, "scale read back");
     rax.value = 7n;
     assertEq((inst.exports.peek as () => bigint)(), 7n, "peek after a host write");
+    assertEq((inst.exports.seen as WebAssembly.Global).value, 4, "an exported global of its own");
   }));
 
 test("extern global: two separately built units share one global, and mutability is part of the link", { skip: SKIP }, () =>
