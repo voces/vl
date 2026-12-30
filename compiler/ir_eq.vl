@@ -1,37 +1,13 @@
-// `ir_eq.vl`: which interned rep pairs `RValEq` lowers through a minted `$eq` (`helpEqRepFn`), and
-// the storage each side is read at. The answer is a function of the two reps and their layout, one relation
-// (`eqPairPlan`) over operands, list elements, record fields and union members; a compare of a
-// pair it declines is refused.
-import { recHeapOf } from "./ir_reps"
-import { repPrim } from "./rep_table"
-import { repStoreBack, repStoreHeap } from "./ir_rep_store"
-import { sFieldIndex } from "./emit_struct_order"
-import { mapArmShapeMinted } from "./emit_ty_canon"
-import { listArmHeapOf, unionArmRowsOfTy } from "./emit_plan_union"
-import { i32ListEq, i32ListHas, strListIndexOf } from "./listutil"
-import { refViewMay } from "./emit_plan_union"
-import { svDstOfKind } from "./gen_ops"
-import { refViewSyncFn } from "./emit_bytes"
-import { tagOfTy, unionArmOf } from "./ir_union"
+// `ir_eq.vl`: the map keys that the runtime itself hashes and compares, the helper rows those take,
+// and where a list is stored. Every rep asked about here has its storage noted (`ir_rep_store.vl`).
 import {
-  listStoreTy,
-  numStoreTy,
-  repNodeOfNullUnit,
-  repRecordFieldNames,
-  repRecordKidOf,
-  repRowHoldsFn,
-  rtByTy,
-  tyPackedRow,
-} from "./emit_rep"
-import {
-  repAtomNode,
-  repKindOf,
+  MAP_KEY_I32,
+  MAP_KEY_VAL,
   repNodeAt,
-  repNulOf,
   repPackedRow,
-  repStrNode,
-  repTyOf,
+  repPrim,
 } from "./rep_table"
+import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import {
   RAtom,
   RBox,
@@ -48,61 +24,30 @@ import {
   RpPrim,
 } from "./rep_node"
 import {
-  sFieldCount,
-  sFieldNames,
-  sFieldStart,
-  sSuperAt,
-  uTags,
-  variantHeap,
-} from "./emit_state"
-import {
   LBK_F32_LIST,
   LBK_F64_LIST,
   LBK_I32_LIST,
   LBK_I64_LIST,
   LBK_REF,
-  LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
-  cloStructIdx,
-  gHelpSvSync,
   helpMapProbeI32Fn,
   helpMapResizeIntFn,
-  nvDsts,
   pkRowOfBack,
-  rlBackIdx,
-  rlElemHeap,
-  rlWrapIdx,
-  rvSrcSlot,
-  sHeapIdx,
-  sTy,
   tailHelpPush,
-  uBoxIdx,
 } from "./gen_state"
-import { eqListKindOfListRep } from "./emit_list_rep"
-import { listsReadAs } from "./check_lit_widen"
-import { MAP_KEY_I32, MAP_KEY_VAL } from "./rep_table"
-import { catBackIdxOf, catWrapIdxOf, mapTypeIdxOf } from "./emit_bytes"
-import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
-import { tyRefArrElemOf, unMemRefArrArmSlot } from "./emit_map_value_slots"
 
-// A rep pair compare's tail row, `EQ_REP_BASE + <row>`, above every legacy helper kind.
+// A key compare's tail row, `EQ_REP_BASE + <row>`, above every helper kind that has a number of its own.
 const EQ_REP_BASE = 1310720
 
-// The interned rep pairs compared out of line, one row each in first-asked order, and each row's
-// function index (`helpEqRepFn`). A key-mode row (`gEqRepKey`) compares float leaves as
-// SameValueZero (T7.3); a member-mode row (`gEqRepMem`) compares below a union member, where
-// records of two shapes are unequal (`eqMemberPlan`).
-export let gEqRepL: i32[] = []
-export let gEqRepR: i32[] = []
-export let gEqRepKey: boolean[] = []
-export let gEqRepMem: boolean[] = []
+// The list and record reps that map keys hold and compare out of line, one row each in first-asked
+// order, and each row's function index (`helpEqRepFn`).
+export let gEqRep: i32[] = []
 export let gEqRepFn: i32[] = []
 
 // A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
 // argument: a key rep's hash (`KEY_OP_HASH`) or key-mode compare (`KEY_OP_SAME`), a number kind's
-// hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize,
-// or, beside the keys, reference identity (`KEY_OP_IDENT`).
+// hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize.
 const KEY_HELP_BASE = 1441792
 // The first tail row past those of the map key helpers.
 export const KEY_HELP_END = 1572864
@@ -112,20 +57,16 @@ export const KEY_OP_RESIZE = 2
 export const KEY_OP_FEQ = 3
 export const KEY_OP_SAME = 4
 export const KEY_OP_HASH_NUM = 5
-export const KEY_OP_IDENT = 6
 // A hash and a compare that the program has functions for (`keyFnsAre`): their rows have no code.
-export const KEY_OP_OWN_HASH = 7
-export const KEY_OP_OWN_SAME = 8
+export const KEY_OP_OWN_HASH = 6
+export const KEY_OP_OWN_SAME = 7
 export let gKeyHelpOp: i32[] = []
 export let gKeyHelpArg: i32[] = []
 export let gKeyHelpFn: i32[] = []
 
-// Forgets the rep pair rows, with the tail rows they index into.
+// Forgets the key compare rows, with the tail rows they index into.
 export function eqRepRowsReset() {
-  gEqRepL = []
-  gEqRepR = []
-  gEqRepKey = []
-  gEqRepMem = []
+  gEqRep = []
   gEqRepFn = []
   gKeyHelpOp = []
   gKeyHelpArg = []
@@ -133,41 +74,13 @@ export function eqRepRowsReset() {
   return 0
 }
 
-// Forgets the answers held by rep, which names another type in the next program.
-export function eqPlanReset() {
-  eqPlanMemo = Map()
-  eqPlanSeenHits = 0
-  eqBoxRecsOf = Map()
-  return 0
-}
-
-// The function index of `$eq` for rep pair (`l`, `r`), minted on first ask and reserved before
-// its body is written, so a pair reached again while it is written calls itself.
-export function helpEqRepFn(l: i32, r: i32): i32 {
-  return helpEqRepFnMode(l, r, false, false)
-}
-
-// `helpEqRepFn` in key mode (`gEqRepKey`) when `key`, and member mode (`gEqRepMem`) when `mem`.
-export function helpEqRepFnMode(
-  l: i32,
-  r: i32,
-  key: boolean,
-  mem: boolean,
-): i32 {
-  let k = 0
-  while k < gEqRepFn.length {
-    if gEqRepL[k] == l
-      && gEqRepR[k] == r
-      && gEqRepKey[k] == key
-      && gEqRepMem[k] == mem {
-      return gEqRepFn[k]
-    }
-    k = k + 1
+// The function index of `$eq`, which says whether two values of list or record rep `r` are one key
+// (T7.3), minted on first ask and before its body is written.
+export function helpEqRepFn(r: i32): i32 {
+  for x, k in gEqRep {
+    if x == r { return gEqRepFn[k] }
   }
-  gEqRepL.push(l)
-  gEqRepR.push(r)
-  gEqRepKey.push(key)
-  gEqRepMem.push(mem)
+  gEqRep.push(r)
   const fi = tailHelpPush(EQ_REP_BASE + gEqRepFn.length)
   gEqRepFn.push(fi)
   return fi
@@ -220,30 +133,45 @@ export function keyRowOf(kind: i32): i32 {
   return if kind >= KEY_HELP_BASE && kind < KEY_HELP_END { kind - KEY_HELP_BASE } else { -1 }
 }
 
-// The function index of the atom-string `$eq`: an atom id beside a string, the atom first.
-export function helpEqAtomStrFn(): i32 {
-  return helpEqRepFn(repAtomNode(), repStrNode())
-}
-
-// Whether rep pair (`l`, `r`) is an atom beside a plain string, the atom-string `$eq`'s pair.
-export function eqAtomStrPair(l: i32, r: i32): boolean {
-  return repNodeAt(l) is RAtom && eqUnionSide(r) == 0 && eqRepIsStr(r)
-}
-
-// The rep pair row of tail helper kind `kind`, or -1 for a kind of another helper.
+// The key compare row of tail helper kind `kind`, or -1 for a kind of another helper.
 export function eqRepRowOfKind(kind: i32): i32 {
   return if kind >= EQ_REP_BASE && kind < KEY_HELP_BASE { kind - EQ_REP_BASE } else { -1 }
 }
 
-// The list rep `r` is, or the list a niche-nullable `r` holds; -1 for any other rep.
-export function eqRepList(r: i32): i32 {
+// Whether the runtime can hash and compare keys of rep `r`: a number, a string, a list or a record of
+// such, or a reference to one that may be null. `seen` holds the reps being asked about.
+export function keyCompares(r: i32, seen: i32[]): boolean {
+  if seen.includes(r) || eqRepIsStr(r) { return true }
   const n = repNodeAt(r)
-  if n == null { return -1 }
+  if n == null { return false }
+  seen.push(r)
   return match n {
-    RList => r
-    RNullable => if n.rnDisc == 1 && repNodeAt(n.rnInner) is RList { n.rnInner } else { -1 }
-    RPrim | RAtom | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => -1
+    RPrim => n.rpK != "v128"
+    RNullable => (eqRepList(r) >= 0 || eqRepRec(r) >= 0)
+      && repStoreHeap(r) != -1
+      && keyCompares(n.rnInner, seen)
+    RList => listRepHeaps(r).length == 2 && keyCompares(n.rlsElem, seen)
+    RRecord => repStoreHeap(r) >= 0 && n.rrFields.every((x) => keyCompares(x, seen))
+    RAtom | RMap | RBox | RClosure | RUnsup | RNoValue | RLayouts | RRaw => false
   }
+}
+
+// The list rep `r` is, or the list that a nullable `r` holds; -1 for any other rep.
+export function eqRepList(r: i32): i32 {
+  const at = eqRepHeld(r)
+  return if repNodeAt(at) is RList { at } else { -1 }
+}
+
+// The record rep `r` is, or the record that a nullable `r` holds; -1 for any other rep.
+export function eqRepRec(r: i32): i32 {
+  const at = eqRepHeld(r)
+  return if repNodeAt(at) is RRecord { at } else { -1 }
+}
+
+// What a rep whose null is the null reference holds, else `r`.
+function eqRepHeld(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RNullable && n.rnDisc == 1 { n.rnInner } else { r }
 }
 
 // The element rep of list rep `l`, or -1.
@@ -252,20 +180,11 @@ export function eqRepElem(l: i32): i32 {
   return if n is RList { n.rlsElem } else { -1 }
 }
 
-// The kind element rep `e` compares at as an i32-backed or number value (0 i32 or a packed width,
-// 1 boolean, 2 an atom's interned id, 3 i64, 4 f64, 5 f32, 6 `null`, which is never read), or -1.
-// A boolean, an atom and `null` ride the i32 list but meet only their own kind, as union members
-// do; a nullable boolean or atom is its inner kind.
+// The kind a number is compared and hashed at: 0 an `i32` or a small integer, 1 a boolean, 3 `i64`,
+// 4 `f64`, 5 `f32`, 6 `null`, which is never read; -1 for any other rep.
 export function eqRepNumKind(e: i32): i32 {
   const n = repNodeAt(e)
-  if n == null { return -1 }
-  return match n {
-    RAtom => 2
-    RPrim => eqPrimNumKind(n.rpK)
-    // A boolean's or atom's null is a sentinel outside its values (2, -1), so the i32 compares exactly.
-    RNullable => if n.rnDisc == 2 || n.rnDisc == 3 { eqRepNumKind(n.rnInner) } else { -1 }
-    RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => -1
-  }
+  return if n is RPrim { eqPrimNumKind(n.rpK) } else { -1 }
 }
 
 function eqPrimNumKind(k: RpPrim): i32 {
@@ -281,978 +200,35 @@ function eqPrimNumKind(k: RpPrim): i32 {
   }
 }
 
-// The list kind a list of element rep `e`, of number kind `k`, is stored at.
-function eqNumListKind(e: i32, k: i32) {
-  if repPackedRow(e) >= 0 { return LBK_U8_LIST }
-  if k == 3 { return LBK_I64_LIST }
-  if k == 4 { return LBK_F64_LIST }
-  if k == 5 { return LBK_F32_LIST }
-  return LBK_I32_LIST
-}
-
-// Whether element rep `e` is a string, plain or niche-nullable.
+// Whether rep `e` is a string, or one that may be null.
 export function eqRepIsStr(e: i32): boolean {
-  const n = repNodeAt(e)
-  if n == null { return false }
-  return match n {
-    RPrim => n.rpK == "str"
-    RNullable => n.rnDisc == 1 && eqRepIsStr(n.rnInner)
-    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => false
-  }
+  const n = repNodeAt(eqRepHeld(e))
+  return n is RPrim && n.rpK == "str"
 }
 
-// The legacy list kind (`LBK_*`) list rep `l` is stored at, or -1.
+// The kind (`LBK_*`) of list rep `l`, whose storage is noted: its element's number, or a reference where
+// the element names its heap; -1 for any other rep.
 export function eqRepKind(l: i32): i32 {
-  if repStoreBack(l) >= 0 { return storedListKind(l) }
-  const k = repKindOf(l)
-  if k == null || repNulOf(l) != 0 { return -1 }
-  return eqListKindOfListRep(k)
-}
-
-// `eqRepKind` of a list whose rep names its own storage: its element's number, or a reference where the
-// element names its heap.
-function storedListKind(l: i32): i32 {
   const n = repNodeAt(l)
-  const row = if n is RList { repPackedRow(n.rlsElem) } else { -1 }
+  if !(n is RList) || repStoreBack(l) < 0 { return -1 }
+  const row = repPackedRow(n.rlsElem)
   // Only the runtime's own list of the width reads as packed (`pkRowOfBack`).
   if row >= 0 {
     return if pkRowOfBack(repStoreBack(l)) == row { LBK_U8_LIST } else { -1 }
   }
-  return match if n is RList { repPrim(n.rlsElem) } else { null } {
+  return match repPrim(n.rlsElem) {
     "i32" | "bool" => LBK_I32_LIST
     "i64" => LBK_I64_LIST
     "f32" => LBK_F32_LIST
     "f64" => LBK_F64_LIST
     "v128" => LBK_V128_LIST
     "str" => LBK_REF
-    "u8" | "null" | null => if n is RList
-      && (repStoreHeap(n.rlsElem) != -1 || repNodeAt(n.rlsElem) is RLayouts) { LBK_REF } else { -1 }
+    "u8" | "null" | null => if repStoreHeap(n.rlsElem) != -1 || repNodeAt(n.rlsElem) is RLayouts { LBK_REF } else { -1 }
   }
 }
 
-// The slot list rep `l` is stored at: a ref list's wrapper row, a packed list's packed row, or 0
-// for a list of another kind.
-export function eqRepSlot(l: i32): i32 {
-  if eqRepKind(l) == LBK_U8_LIST { return repPackedRow(eqRepElem(l)) }
-  if eqRepKind(l) != LBK_REF || repStoreBack(l) >= 0 { return 0 }
-  const e = tyRefArrElemOf(repTyOf(l))
-  const s = rlSlotOfTyOrTwin(e)
-  const n = if s >= 0 { s } else { rlSlotOfTyOrTwin(numStoreTy(e)) }
-  return if n >= 0 { n } else { unMemRefArrArmSlot(repTyOf(l)) } // An arm no value is built at.
-}
-
-// Whether `==` on reps `a` and `b`, each a list or a niche-nullable list, lowers through the
-// list `$eq` (`eqPairPlan` 1).
-export function eqRepClaimed(a: i32, b: i32): boolean {
-  const la = eqRepList(a)
-  const lb = eqRepList(b)
-  return la >= 0 && lb >= 0 && eqPairPlan(la, lb) == 1
-}
-
-// How `==` on reps `a` and `b` compares ([E3.1]): 1 by `$eq`, 0 the two share no value (a list
-// pair whose elements share none is 1, equal only when both are empty), -1 not read, so
-// the compare is refused. One relation for operands, list elements, record fields and members.
-export function eqPairPlan(a: i32, b: i32): i32 {
-  const sl: i32[] = []
-  const sr: i32[] = []
-  return eqPlanAt(a, b, 0, sl, sr)
-}
-
-// Where a pair is judged (`eqPlanAt`'s `at`, bits): read at a list element's or record field's
-// storage.
-const EQ_AT_NESTED = 1
-// Judged as a pair of union members, where records of two shapes are unequal ([T4.3]).
-const EQ_AT_MEMBER = 2
-
-// `eqPairPlan` of union members `a` and `b`.
-export function eqMemberPlan(a: i32, b: i32): i32 {
-  const sl: i32[] = []
-  const sr: i32[] = []
-  return eqPlanAt(a, b, EQ_AT_MEMBER, sl, sr)
-}
-
-// `eqPairPlan` of `a` and `b` judged where `at` says (`EQ_AT_*`), `sl`/`sr` the pairs already
-// being judged (a recursive type meets where its own pair does).
-function eqPlanAt(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  // A pair that shares no value is never read, so only one that meets asks for its storage.
-  const held = !eqAtHas(at, EQ_AT_NESTED) || eqNestedSide(a) && eqNestedSide(b)
-  let k = 0
-  while k < sl.length {
-    if sl[k] == a && sr[k] == b {
-      eqPlanSeenHits = eqPlanSeenHits + 1
-      return if held { 1 } else { -1 }
-    }
-    k = k + 1
-  }
-  const key = (a as i64) * 4294967296 + (b as i64) * 4 + (at as i64)
-  const hit = eqPlanMemo.get(key)
-  if hit != null { return hit }
-  const hits = eqPlanSeenHits
-  sl.push(a)
-  sr.push(b)
-  const q = eqPlanCore(a, b, at, sl, sr)
-  const p = if q == 1 && !held { -1 } else { q }
-  sl.pop()
-  sr.pop()
-  // A pair judged without leaning on a pair still being judged is final for the compilation, but
-  // one that declines may be waiting for a layout row.
-  if p >= 0 && eqPlanSeenHits == hits { eqPlanMemo.set(key, p) }
-  return p
-}
-
-// `eqPlanAt`'s answers by (left, right, `at`), and how many times a pair met itself in the seen set.
-let eqPlanMemo: Map<i64, i32> = Map()
-let eqPlanSeenHits = 0
-
-// `eqPlanAt` of a pair not already being judged.
-function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  // One storage read alike: two numbers that meet, a nullable boolean or atom beside its own
-  // kind (its null a sentinel outside its values), or two strings, plain or niche-nullable.
-  const na = eqRepNumKind(a)
-  const nb = eqRepNumKind(b)
-  if na >= 0 && nb >= 0 && na == nb { return 1 }
-  if eqRepIsStr(a) && eqRepIsStr(b) { return 1 }
-  if eqRepList(a) >= 0 && eqRepList(b) >= 0 {
-    return eqListPlan(eqRepList(a), eqRepList(b), at, sl, sr)
-  }
-  if eqRepRec(a) >= 0 && eqRepRec(b) >= 0 {
-    // Of two nullable records, the null arm meets the null arm whatever the record arms share.
-    const p = eqRecPlan(eqRepRec(a), eqRepRec(b), at, sl, sr)
-    return if p == 0 && eqRepRec(a) != a && eqRepRec(b) != b { 1 } else { p }
-  }
-  const ma = eqUnionArms(a)
-  const mb = eqUnionArms(b)
-  // A box of one member is judged by it, below.
-  const boxed = eqUnionSide(a) == 1 || eqUnionSide(b) == 1
-  if ma.length == 1 && mb.length == 1 && !boxed { return eqLeafPlan(a, b) }
-  // Member pair by member pair: one that declines declines the pair, one that meets meets it.
-  let p = 0
-  for x in ma {
-    for y in mb {
-      const q = eqPlanAt(x, y, at | EQ_AT_MEMBER, sl, sr)
-      // Only a pair that meets is read, so a member no pair meets needs no arm.
-      if q < 0 || q == 1 && (!eqMemberHeld(a, x) || !eqMemberHeld(b, y)) {
-        return -1
-      }
-      if q == 1 { p = 1 }
-    }
-  }
-  // A side read at its storage: `null` beside a nullable is a null test, else a union `$eq`.
-  if (
-    p == 1
-    && eqAtHas(at, EQ_AT_NESTED)
-    && eqRepNumKind(a) != 6
-    && eqRepNumKind(b) != 6
-    && !eqUnionSides(a, b)
-  ) {
-    return -1
-  }
-  return p
-}
-
-function eqAtHas(at: i32, bit: i32): boolean { return (at & bit) != 0 }
-
-// Whether rep `r` is read at a list element's or record field's storage: a plain value, a box, a
-// nullable boolean or atom at its sentinel, or a reference at its null.
-function eqNestedSide(r: i32): boolean {
-  return !(repNodeAt(r) is RNullable) || eqUnionSide(r) >= 0
-}
-
-// Two single values that no storage reads alike: 1 for an atom beside a string (the atom read as
-// its member string, [E3.1]), 0 for two other classes or two numbers of different types ([E3.1]);
-// -1 for a value not read.
-function eqLeafPlan(a: i32, b: i32): i32 {
-  const ca = eqPlanClass(a)
-  const cb = eqPlanClass(b)
-  if ca < 0 || cb < 0 || ca == cb && ca != 0 { return -1 }
-  return if ca == 2 && cb == 3 || ca == 3 && cb == 2 { 1 } else { 0 }
-}
-
-// The class of single value rep `r`: 0 a number, 1 a boolean, 2 an atom, 3 a string, 4 a list,
-// 5 a record, 6 `null`, 7 a function, 8 a map, 9 a vector, -1 a value the relation does not read. A
-// function, map or vector meets no value of another class.
-function eqPlanClass(r: i32): i32 {
-  const k = eqRepNumKind(r)
-  if k == 1 || k == 2 || k == 6 { return k }
-  if k >= 0 { return 0 }
-  if eqRepIsStr(r) { return 3 }
-  if eqRepList(r) >= 0 { return 4 }
-  if eqRepRec(r) >= 0 { return 5 }
-  const n = repNodeAt(r)
-  if n is RClosure { return 7 }
-  return if n is RMap { 8 } else if repPrim(r) == "v128" { 9 } else { -1 }
-}
-
-// Two lists, each read at its own storage: 1 where their element pair is judged, -1 otherwise.
-function eqListPlan(la: i32, lb: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  const e = eqPlanAt(eqRepElem(la), eqRepElem(lb), at | EQ_AT_NESTED, sl, sr)
-  if e < 0 { return -1 }
-  // Elements that share no value are never read: the lists are equal when both are empty.
-  if e == 0 {
-    return if listRepHeaps(la).length == 2 && listRepHeaps(lb).length == 2 { 1 } else { -1 }
-  }
-  return if eqListHeld(la) && eqListHeld(lb) { 1 } else { -1 }
-}
-
-// Whether list rep `l` is stored at the list kind its element is read at: a number, boolean, atom
-// or `null` (a nullable one at its sentinel) at its number kind, a string at the string list, a
-// nullable function or map at a filed ref slot, a list, record or box at a ref slot whose backing
-// holds the reference its pair's `$eq` takes (`eqParamRep`).
-function eqListHeld(l: i32): boolean {
-  const k = eqRepKind(l)
-  if k < 0 || repStoreBack(l) >= 0 { return k >= 0 }
-  const e = eqRepElem(l)
-  const n = eqRepNumKind(e)
-  if n >= 0 { return k == eqNumListKind(e, n) }
-  if eqRepIsStr(e) { return k == LBK_STR_LIST }
-  const s = eqRepSlot(l)
-  if k != LBK_REF || s < 0 { return false }
-  if eqRepNullTested(e) { return true }
-  const h = if eqRepList(e) >= 0 { eqRepWrapIdx(eqRepList(e)) } else { eqParamHeap(e) }
-  return h >= 0 && s < rlElemHeap.length && rlElemHeap[s] == h
-}
-
-// The heap type a `$eq` parameter of rep `r` takes: a record's struct or the union box; -1 otherwise.
-export function eqParamHeap(r: i32): i32 {
-  if eqRepRec(r) >= 0 { return recHeapOf(eqRepRec(r)) }
-  if eqUnionSide(r) == 1 { return uBoxIdx }
-  return -1
-}
-
-// Two records ([T4.3]): each at a row read back at its rep. Two records are equal only at one
-// concrete shape (`eqShapeSame`), so each concrete record one side may be (`eqRecCands`) meets at
-// most the other side's record of its shape, judged field by field.
-function eqRecPlan(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  if !eqRecHeld(a) || !eqRecHeld(b) { return -1 }
-  const ca = eqRecCands(a)
-  const cb = eqRecCands(b)
-  let p = 0
-  if eqDeclaredMeet(ca, cb, !eqAtHas(at, EQ_AT_MEMBER)) {
-    p = eqFieldsPlan(a, b, at, sl, sr)
-    if p < 0 { return -1 }
-  }
-  // The declared pair, judged above when one shape, is not judged again as its own shape's pair.
-  const own = eqShapeSame(ca[0], cb[0])
-  let i = 0
-  while i < ca.length {
-    const c = ca[i]
-    if (i > 0 || !own)
-      && eqShapeIn(c, cb) < cb.length
-      && eqPlanAt(c.ecRep, c.ecRep, at, sl, sr) == 1 {
-      p = 1
-    }
-    i = i + 1
-  }
-  return p
-}
-
-// Whether the declared records of candidates `ca` and `cb` (`eqRecCands`) compare field by
-// field: one concrete shape, or, where `apart` (no pair of union members), one field-name set
-// stored apart where neither side has a sub heap.
-export function eqDeclaredMeet(
-  ca: EqRecCand[],
-  cb: EqRecCand[],
-  apart: boolean,
-): boolean {
-  if eqShapeSame(ca[0], cb[0]) { return true }
-  return apart
-    && ca.length == 1
-    && cb.length == 1
-    && ca[0].ecRep >= 0
-    && cb[0].ecRep >= 0
-    && eqNamesSame(ca[0].ecNames, cb[0].ecNames)
-}
-
-// Whether concrete records `pa` and `pb` are one concrete shape: one heap, each with a row, the
-// same field names, and each field at the same rep (its concrete type).
-export function eqShapeSame(pa: EqRecCand, pb: EqRecCand): boolean {
-  if pa.ecHeap != pb.ecHeap || pa.ecRep < 0 || pb.ecRep < 0 { return false }
-  return pa.ecRep == pb.ecRep || eqFieldsSame(pa.ecRep, pb.ecRep)
-}
-
-// The index into `cands` of the concrete record of `c`'s shape (`eqShapeSame`), or `cands.length`.
-export function eqShapeIn(c: EqRecCand, cands: EqRecCand[]): i32 {
-  let k = 0
-  while k < cands.length && !eqShapeSame(c, cands[k]) { k = k + 1 }
-  return k
-}
-
-// Record reps `a` and `b`, of one field-name set, field pair by field pair: 0 where one pair
-// shares no value, -1 where one declines, else 1.
-function eqFieldsPlan(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  let p = 1
-  for nm in repRecordFieldNames(a) {
-    const fa = eqRecField(a, nm)
-    const fb = eqRecField(b, nm)
-    const q = if fa < 0 || fb < 0 { -1 } else { eqPlanAt(fa, fb, at | EQ_AT_NESTED, sl, sr) }
-    if q == 0 { return 0 }
-    if q < 0 { p = -1 }
-  }
-  return p
-}
-
-// The record rep `r` is, or the record a niche-nullable `r` holds; -1 for any other rep.
-export function eqRepRec(r: i32): i32 {
-  const n = repNodeAt(r)
-  if n == null { return -1 }
-  return match n {
-    RRecord => r
-    RNullable => if n.rnDisc == 1 && eqRepRec(n.rnInner) == n.rnInner { n.rnInner } else { -1 }
-    RPrim | RAtom | RList | RMap | RBox | RClosure | RUnsup | RNoValue | RLayouts | RRaw => -1
-  }
-}
-
-// The record rep struct row `si` is stored and read at, or -1. Installed by
-// `emitProgram`, since the row's stored type is the IR build's answer.
-function eqRowRepUnset(_si: i32): i32 { return -1 }
-export let eqRowRepFn: (si: i32) => i32 = eqRowRepUnset
-
-// The struct row record rep `r` is stored at, where that row is on its heap and reads back at `r`
-// or at a twin of its fields; -1 otherwise. Rows that share one struct may name other fields, so
-// the row is never found by heap.
-export function eqRecRow(r: i32): i32 {
-  const row = repStructRowOfTy(repTyOf(r))
-  if row < 0 || row >= sHeapIdx.length || sHeapIdx[row] != recHeapOf(r) {
-    return -1
-  }
-  const back = eqRowRepFn(row)
-  return if back == r || back >= 0 && eqFieldsSame(back, r) { row } else { -1 }
-}
-
-// Whether record rep `r` has a storage its fields are read at: its row's, or its producer's own.
-function eqRecHeld(r: i32): boolean {
-  return repStoreHeap(r) >= 0 || eqRecRow(r) >= 0
-}
-
-// The struct field record rep `r` keeps field `nm` at: its producer's fields are in rep order.
-export function eqRecSlot(r: i32, nm: string): i32 {
-  if repStoreHeap(r) >= 0 { return strListIndexOf(repRecordFieldNames(r), nm) }
-  return sFieldIndex(eqRecRow(r), nm)
-}
-
-// Whether record reps `a` and `b` have the same field names, each at one rep.
-function eqFieldsSame(a: i32, b: i32): boolean {
-  if !eqNamesSame(repRecordFieldNames(a), repRecordFieldNames(b)) {
-    return false
-  }
-  for nm in repRecordFieldNames(a) {
-    if eqRecField(a, nm) != eqRecField(b, nm) { return false }
-  }
-  return true
-}
-
-// The heaps of the rows that subtype heap `h`, shallowest first: a record read as arm `h` may be
-// any of them, and the arm's own tag does not tell which.
-export function armSubHeaps(h: i32): i32[] {
-  const heaps: i32[] = []
-  const depths: i32[] = []
-  let maxD = 0
-  let r = 0
-  while r < sHeapIdx.length {
-    const d = rowDepthBelowHeap(r, h)
-    depths.push(d)
-    if d > maxD { maxD = d }
-    r = r + 1
-  }
-  let d = 1
-  while d <= maxD {
-    r = 0
-    while r < sHeapIdx.length {
-      if depths[r] == d && !i32ListHas(heaps, sHeapIdx[r]) {
-        heaps.push(sHeapIdx[r])
-      }
-      r = r + 1
-    }
-    d = d + 1
-  }
-  return heaps
-}
-// The hops from row `r` up its declared supertypes to a row on heap `h`, or 0 where it never
-// reaches one (or sits on `h` itself).
-export function rowDepthBelowHeap(r: i32, h: i32): i32 {
-  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return 0 }
-  let s = sSuperAt(r)
-  let hops = 1
-  while s >= 0 && s < sHeapIdx.length && hops <= sHeapIdx.length {
-    if sHeapIdx[s] == h { return hops }
-    s = sSuperAt(s)
-    hops = hops + 1
-  }
-  return 0
-}
-
-// Whether `==` on reps `a` and `b`, each a record or a niche-nullable record, lowers through the
-// record `$eq` (`eqPairPlan` 1).
-export function eqRepRecClaimed(a: i32, b: i32): boolean {
-  const ra = eqRepRec(a)
-  const rb = eqRepRec(b)
-  return ra >= 0 && rb >= 0 && eqPairPlan(a, b) == 1
-}
-
-// A concrete record a value of a record rep may be: its heap, the rep its row reads back at (-1
-// for a sub heap with none), and its field names.
-export type EqRecCand = { ecHeap: i32, ecRep: i32, ecNames: string[] }
-
-// The concrete records a value of record rep `r` may be: `r` itself, then one per sub heap of its
-// heap (`armSubHeaps`), shallowest first, each read at the first row on that heap.
-export function eqRecCands(r: i32): EqRecCand[] {
-  const own: EqRecCand = {
-    ecHeap: recHeapOf(r),
-    ecRep: r,
-    ecNames: repRecordFieldNames(r),
-  }
-  const out = [own]
-  for h in armSubHeaps(recHeapOf(r)) {
-    const row = eqRowOfHeap(h)
-    const names: string[] = []
-    let k = 0
-    while row >= 0 && k < sFieldCount[row] {
-      names.push(sFieldNames[sFieldStart[row] + k])
-      k = k + 1
-    }
-    const c: EqRecCand = {
-      ecHeap: h,
-      ecRep: if row >= 0 { eqRowRepFn(row) } else { -1 },
-      ecNames: names,
-    }
-    out.push(c)
-  }
-  return out
-}
-
-// Whether field-name lists `na` and `nb` name one set.
-export function eqNamesSame(na: string[], nb: string[]): boolean {
-  if na.length != nb.length { return false }
-  for nm in na {
-    let has = false
-    for m in nb {
-      if m == nm { has = true }
-    }
-    if !has { return false }
-  }
-  return true
-}
-
-// The rep record rep `r` keeps field `nm` at, or -1.
-export function eqRecField(r: i32, nm: string): i32 {
-  const n = repNodeAt(r)
-  if !(n is RRecord) { return -1 }
-  const k = repRecordKidOf(r, repTyOf(r), nm)
-  return if k >= 0 && k < n.rrFields.length { n.rrFields[k] } else { -1 }
-}
-
-// The i32 a nullable boolean or atom element rep `e` stores for its null (2, -1), or 0.
-export function eqRepNullSentinel(e: i32): i32 {
-  const n = repNodeAt(e)
-  if !(n is RNullable) { return 0 }
-  return if n.rnDisc == 2 { 2 } else if n.rnDisc == 3 { -1 } else { 0 }
-}
-
-// The wrapper heap type list rep `l` is stored at.
-export function eqRepWrapIdx(l: i32): i32 {
-  if repStoreBack(l) >= 0 { return repStoreHeap(l) }
-  return catWrapIdxOf(eqRepKind(l), eqRepSlot(l))
-}
-
-// The backing heap type list rep `l` is stored at.
-export function eqRepBackIdx(l: i32): i32 {
-  if repStoreBack(l) >= 0 { return repStoreBack(l) }
-  return catBackIdxOf(eqRepKind(l), eqRepSlot(l))
-}
-
-// The wrapper and backing heap types list rep `l` is stored at, as `[wrapper, backing]`, or empty
-// for a rep with no list storage the two tables name (a nullable list, or a ref list whose slot
-// is not filed). A `u8[]` is at its packed row.
+// The wrapper and backing heap types that list rep `l` is stored at, as `[wrapper, backing]`, or empty
+// for a rep that no list storage is noted for.
 export function listRepHeaps(l: i32): i32[] {
-  const k = eqRepKind(l)
-  if repStoreBack(l) >= 0 {
-    return if k < 0 { [] } else { [repStoreHeap(l), repStoreBack(l)] }
-  }
-  let slot = 0
-  if k == LBK_REF {
-    slot = eqRepSlot(l)
-    if slot < 0 { return [] }
-  } else if k == LBK_U8_LIST {
-    slot = tyPackedRow(repTyOf(l))
-  } else if (
-    k != LBK_I32_LIST
-    && k != LBK_I64_LIST
-    && k != LBK_F32_LIST
-    && k != LBK_F64_LIST
-    && k != LBK_STR_LIST
-    && k != LBK_V128_LIST
-  ) {
-    return []
-  }
-  const w = catWrapIdxOf(k, slot)
-  const b = catBackIdxOf(k, slot)
-  if w < 0 || b < 0 { return [] }
-  return [w, b]
-}
-
-// Where a list of rep `l` is stored: its wrapper's and backing's heap types, whether it may be a view of
-// another list, and the function that refreshes one, else -1; `lsKind` the number kind of a view kept at
-// its element's kind (`svDstOfKind`), else -1.
-export type ListStore = {
-  lsWrap: i32,
-  lsBack: i32,
-  lsView: boolean,
-  lsSync: i32,
-  lsKind: i32,
-}
-
-// `ListStore` of list rep `l` at ref-list row `row`, or at its own where `row` is -1; null for a rep
-// with no list storage.
-export function listStoreOf(l: i32, row: i32): ListStore | null {
-  const n = repNodeAt(l)
-  if !(n is RList) { return null }
-  const ref = row >= 0 || repStoreBack(l) < 0 && eqRepKind(l) == LBK_REF
-  if ref {
-    const r = if row >= 0 { row } else { eqRepSlot(l) }
-    if r < 0 || r >= rlWrapIdx.length { return null }
-    const v = refViewMay(r)
-    return {
-      lsWrap: rlWrapIdx[r],
-      lsBack: rlBackIdx[r],
-      lsView: v,
-      lsSync: if v { refViewSyncFn(r) } else { -1 },
-      lsKind: -1,
-    }
-  }
-  const h = listRepHeaps(l)
-  if h.length != 2 { return null }
-  const p = repPrim(n.rlsElem)
-  const d = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
-  return {
-    lsWrap: h[0],
-    lsBack: h[1],
-    lsView: d >= 0,
-    lsSync: if d >= 0 { gHelpSvSync[d] } else { -1 },
-    lsKind: d,
-  }
-}
-
-// How a union compare operand of rep `r` holds its value: 0 plainly, 1 in a box (a tag and a payload),
-// 2 as a reference whose null is the null reference, 3 a boolean or 4 an atom id at its null sentinel
-// (`eqRepNullSentinel`), 5 as an atom id, 6 as a record of one of several layouts, told by its heap;
-// -1 for a rep no union compare reads.
-export function eqUnionSide(r: i32): i32 {
-  const n = repNodeAt(r)
-  if n == null { return -1 }
-  return match n {
-    RPrim => if eqArmKind(r) >= 0 && n.rpK != "null" { 0 } else { -1 }
-    RBox => 1
-    RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1
-      && (eqRepIsStr(n.rnInner)
-      || eqArmKind(n.rnInner) == 7
-      || eqRepRec(r) >= 0
-      || eqRepNullTested(r)) { 2 } else if n.rnDisc == 2 { 3 } else if n.rnDisc == 3 { 4 } else { -1 }
-    RList => if eqArmKind(r) == 7 { 0 } else { -1 }
-    RRecord => if eqRepRec(r) == r { 0 } else { -1 }
-    RAtom => 5
-    RLayouts => 6
-    RMap | RClosure | RUnsup | RNoValue | RRaw => -1
-  }
-}
-
-// Whether rep `r` is a nullable function or map, compared only by its null: its value meets no
-// value of another class.
-export function eqRepNullTested(r: i32): boolean {
-  const n = repNodeAt(r)
-  if !(n is RNullable) || n.rnDisc != 1 { return false }
-  const i = repNodeAt(n.rnInner)
-  return i is RClosure || i is RMap
-}
-
-// Whether side `s` (`eqUnionSide`) holds an atom by its interned id.
-export function eqSideIsAtom(s: i32): boolean { return s == 4 || s == 5 }
-
-// The member reps a union compare operand of rep `r` may hold, `null` included, in member order,
-// one per scalar kind (`eqArmKind`; any other member per rep): members of one kind share one arm.
-export function eqUnionArms(r: i32): i32[] {
-  const out: i32[] = []
-  for x in eqUnionMembers(r) {
-    let seen = false
-    for y in out {
-      if x == y
-        || eqArmKind(x) >= 0 && eqArmKind(x) <= 6 && eqArmKind(x) == eqArmKind(y) {
-        seen = true
-      }
-    }
-    if !seen { out.push(x) }
-  }
-  return out
-}
-
-function eqUnionMembers(r: i32): i32[] {
-  const out: i32[] = []
-  for x in eqUnionMembersRaw(r) { out.push(eqBoxReadRep(r, eqReadRep(x))) }
-  if eqUnionSide(r) != 1 { return out }
-  // A record whose heap no member's heap is above rides its own arm, read at its own row.
-  const heaps: i32[] = []
-  for x in out {
-    if eqArmKind(x) == 8 {
-      pushNew(heaps, [recHeapOf(x)])
-      pushNew(heaps, armSubHeaps(recHeapOf(x)))
-    }
-  }
-  if heaps.length == 0 { return out }
-  const rows: i32[] = []
-  unionArmRowsOfTy(repTyOf(r), rows)
-  for vi in rows {
-    if vi < 0 || i32ListHas(heaps, variantHeap(vi)) { continue }
-    const row = eqRowOfHeap(variantHeap(vi))
-    if row >= 0 { pushNew(out, [eqRowRepFn(row)]) }
-  }
-  return out
-}
-
-// The first struct row on heap `h`, or -1.
-function eqRowOfHeap(h: i32): i32 {
-  let row = 0
-  while row < sHeapIdx.length && sHeapIdx[row] != h { row = row + 1 }
-  return if row < sHeapIdx.length { row } else { -1 }
-}
-
-// The rep member `x` of a box side `r` is read at: a list member's payload rep (`unionArmOf`),
-// else `x`.
-function eqBoxReadRep(r: i32, x: i32): i32 {
-  if eqUnionSide(r) != 1 || !(repNodeAt(x) is RList) { return x }
-  const a = unionArmOf(r, x)
-  return if a == null { x } else { a.uaPayloadRep }
-}
-
-export function eqUnionMembersRaw(r: i32): i32[] {
-  const n = repNodeAt(r)
-  if n == null { return [r] }
-  return match n {
-    RBox => {
-      const out: i32[] = []
-      for x in n.rbArms { pushNew(out, eqUnionMembersRaw(x)) }
-      out
-    }
-    RNullable => {
-      const out = eqUnionMembersRaw(n.rnInner)
-      pushNew(out, [repNodeOfNullUnit()])
-      out
-    }
-    RLayouts => n.rlOf
-    RPrim | RAtom | RList | RMap | RClosure | RRecord | RUnsup | RNoValue | RRaw => [r]
-  }
-}
-
-function pushNew(out: i32[], xs: i32[]) {
-  for x in xs {
-    if !i32ListHas(out, x) { out.push(x) }
-  }
-}
-
-// The rep a union compare reads a value of rep `r` at: an atom as its member string ([E3.1]: a
-// literal compares as its string; it mirrors the literal-union arm of `btGo`, emit_rep.vl), else `r`.
-export function eqReadRep(r: i32): i32 {
-  return if repNodeAt(r) is RAtom { repStrNode() } else { r }
-}
-
-// The atom kind of member rep `a` (0 i32 or a packed list element's width, 1 boolean, 2 string,
-// 3 i64, 4 f64, 5 f32, 6 null, 7 a list, 8 a record), or -1 for a member a union compare does not
-// read yet.
-export function eqArmKind(a: i32): i32 {
-  const n = repNodeAt(a)
-  if n == null { return -1 }
-  return match n {
-    // 7: a list stored at a legacy list kind, compared by its own rep pair's `$eq`.
-    RList => if eqRepKind(a) >= 0 { 7 } else { -1 }
-    // 8: a record, compared by its own rep pair's `$eq`.
-    RRecord => 8
-    RPrim => eqPrimArmKind(n.rpK)
-    RAtom | RMap | RBox | RClosure | RNullable | RUnsup | RNoValue | RLayouts | RRaw => -1
-  }
-}
-
-function eqPrimArmKind(k: RpPrim): i32 {
-  return match k {
-    "i32" => 0
-    "bool" => 1
-    "str" => 2
-    "i64" => 3
-    "f64" => 4
-    "f32" => 5
-    "null" => 6
-    "u8" => 0
-    "v128" => -1
-  }
-}
-
-// Whether `==` on operand reps `a` and `b`, neither an atom's id, lowers through the union `$eq`
-// (`eqUnionPairClaimed`); an atom beside a union is `eqRepValClaimed`'s.
-export function eqRepUnionClaimed(a: i32, b: i32): boolean {
-  return !eqSideIsAtom(eqUnionSide(a))
-    && !eqSideIsAtom(eqUnionSide(b))
-    && eqUnionPairClaimed(a, b)
-}
-
-// Whether `==` on operand reps `a` and `b` lowers through one `$eq`: a union pair, an atom side
-// included, or a record pair.
-export function eqRepValClaimed(a: i32, b: i32): boolean {
-  return eqRepUnionClaimed(a, b)
-    || (eqSideIsAtom(eqUnionSide(a)) || eqSideIsAtom(eqUnionSide(b)))
-    && eqUnionPairClaimed(a, b)
-    || eqRepRecClaimed(a, b)
-}
-
-// Whether reps `a` and `b`, one of them a union or an atom, compare by the union `$eq`: each side
-// read by `eqUnionSide`, each member read and held in the layout, and `eqPairPlan` not declining
-// (a pair no member pair meets compares as unequal).
-export function eqUnionPairClaimed(a: i32, b: i32): boolean {
-  return eqUnionSides(a, b) && eqPairPlan(a, b) >= 0
-}
-
-// Whether each side's storage is one a union `$eq` reads, and one side is no plain value.
-function eqUnionSides(a: i32, b: i32): boolean {
-  const sa = eqUnionSide(a)
-  const sb = eqUnionSide(b)
-  if sa < 0 || sb < 0 || sa == 0 && sb == 0 { return false }
-  // Two records, nullable or not, are the record `$eq`'s pair.
-  return eqRepRec(a) < 0 || eqRepRec(b) < 0
-}
-
-// Box rep `r`'s members and the box tags each record member's value rides: its own arm's
-// (`unionArmOf`), then each arm no member names (a shape that keeps its own tag) whose heap is the
-// member's or below it, where no earlier member takes it. The `$eq` of the two records tells their
-// shapes apart. `brAll` when every record arm is some member's; `brGen` as `eqLayoutGen`.
-type EqBoxRecs = { brOf: i32[], brTags: i32[][], brAll: boolean, brGen: i32 }
-
-let eqBoxRecsOf: Map<i32, EqBoxRecs> = Map()
-
-// How many heaps and arm tags the layout holds, which only grow while one program is emitted.
-function eqLayoutGen(): i32 { return sHeapIdx.length * 65536 + uTags.length }
-
-function eqBoxRecs(r: i32): EqBoxRecs {
-  const hit = eqBoxRecsOf.get(r)
-  if hit != null && hit.brGen == eqLayoutGen() { return hit }
-  const of: i32[] = []
-  const tags: i32[][] = []
-  const taken: i32[] = []
-  for m in eqUnionMembers(r) {
-    const a = if eqArmKind(m) == 8 { unionArmOf(r, m) } else { null }
-    if a == null { continue }
-    of.push(m)
-    tags.push([a.uaTag])
-    taken.push(a.uaTag)
-  }
-  const rows: i32[] = []
-  unionArmRowsOfTy(repTyOf(r), rows)
-  let all = true
-  for vi in rows {
-    if vi >= 0 && vi >= uTags.length { all = false }
-  }
-  let k = 0
-  while k < of.length {
-    const h = recHeapOf(of[k])
-    const below = armSubHeaps(h)
-    for vi in rows {
-      if vi >= 0
-        && vi < uTags.length
-        && !i32ListHas(taken, uTags[vi])
-        && (variantHeap(vi) == h || i32ListHas(below, variantHeap(vi))) {
-        tags[k].push(uTags[vi])
-        taken.push(uTags[vi])
-      }
-    }
-    k = k + 1
-  }
-  for vi in rows {
-    if vi >= 0 && vi < uTags.length && !i32ListHas(taken, uTags[vi]) {
-      all = false
-    }
-  }
-  const got: EqBoxRecs = {
-    brOf: of,
-    brTags: tags,
-    brAll: all,
-    brGen: eqLayoutGen(),
-  }
-  if all { eqBoxRecsOf.set(r, got) }
-  return got
-}
-
-// The box tags a value of record member `x` of box rep `r` rides (`EqBoxRecs`), or none.
-function eqRecTags(r: i32, x: i32): i32[] {
-  const t = eqBoxRecs(r)
-  let k = 0
-  while k < t.brOf.length {
-    if t.brOf[k] == x { return t.brTags[k] }
-    k = k + 1
-  }
-  return []
-}
-
-// The box tags a value of member `x` of box rep `r` rides: a record's, or, since a list widens in its
-// box, every list type's stored and read as `x`: a member's, and any `m` is but for its fields' order,
-// these alone where it holds a function.
-export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
-  if eqArmKind(x) == 8 { return eqRecTags(r, x) }
-  const own = unionArmOf(r, x)
-  if own == null { return [] }
-  const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
-  const alone = m >= 0 && repRowHoldsFn(m)
-  const base = if m >= 0 { m } else { repTyOf(x) }
-  const ms = eqUnionMembersRaw(r)
-  for n, ty in rtByTy {
-    if tyRefArrElemOf(ty) < 0 { continue }
-    const near = !alone && (n == x || i32ListHas(ms, n))
-    const as = m < 0 && n == x || listsReadAs(base, ty, near)
-    if as && (n == x || i32ListEq(listRepHeaps(n), listRepHeaps(x))) {
-      pushNew(out, [tagOfTy(ty)])
-    }
-  }
-  return out
-}
-
-// Whether member `x` of side `r`, which some pair meets, is of a kind a union `$eq` reads and, in a
-// box, has its arm in the layout; another member under its tag (`boolean[]` and `null[]` ride one)
-// is read alike.
-function eqMemberHeld(r: i32, x: i32): boolean {
-  const k = eqArmKind(x)
-  if k < 0 { return false }
-  if eqUnionSide(r) != 1 { return true }
-  if k == 8 { return eqRecTags(r, x).length > 0 && eqBoxRecs(r).brAll }
-  const ax = unionArmOf(r, x)
-  if ax == null { return false }
-  // A list member's payload is read at the wrapper its own `$eq` takes.
-  if k == 7 && listArmHeapOf(listStoreTy(repTyOf(x))) != eqRepWrapIdx(x) {
-    return false
-  }
-  for y in eqUnionMembers(r) {
-    if y == x || eqArmKind(y) != k { continue }
-    const ay = unionArmOf(r, y)
-    if k != 7 {
-      if ay == null || ay.uaTag != ax.uaTag { return false }
-    } else if (
-      ay != null
-      && ay.uaTag == ax.uaTag
-      && !eqElemsReadAlike(eqRepElem(x), eqRepElem(y))
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-// Whether element reps `a` and `b` are read alike from one storage: one number kind other than
-// `null`'s, two strings, or two boxes, whose tags say what they hold.
-function eqElemsReadAlike(a: i32, b: i32): boolean {
-  const k = eqRepNumKind(a)
-  if k >= 0 { return k != 6 && k == eqRepNumKind(b) }
-  return eqRepIsStr(a) && eqRepIsStr(b)
-    || eqUnionSide(a) == 1 && eqUnionSide(b) == 1
-}
-
-// Whether rep `r` is a union box, a `T | null` box included.
-export function isBoxed(r: i32): boolean { return eqUnionSide(r) == 1 }
-
-// Rep `r` past its null, or `r` where it is a union box or holds none.
-export function convNonNull(r: i32): i32 {
-  const n = repNodeAt(r)
-  return if n is RNullable && n.rnDisc != 4 { n.rnInner } else { r }
-}
-
-// The heap type a reference of rep `r` is stored at, or -1 for a number and for a rep with none.
-export function convHeap(r: i32): i32 {
-  const n = repNodeAt(r)
-  if n == null { return -1 }
-  return match n {
-    RPrim => if n.rpK == "str" { sTy() } else { -1 }
-    RList => if listRepHeaps(r).length == 2 { listRepHeaps(r)[0] } else { -1 }
-    RRecord => recHeapOf(r)
-    RBox => uBoxIdx
-    RClosure => cloStructIdx
-    RMap => mapTypeIdxOf(mapArmShapeMinted(repTyOf(r)))
-    RNullable => if n.rnDisc == 4 { uBoxIdx } else if n.rnDisc == 1 { convHeap(n.rnInner) } else { -1 }
-    RAtom | RUnsup | RNoValue | RLayouts | RRaw => -1
-  }
-}
-
-// Whether a value of rep `s` is a value of rep `d` as it stands: one number storage, or one heap
-// type whose elements, fields or box members are each alike. `sl`/`sr` are the pairs being judged.
-export function convAlike(s: i32, d: i32): boolean {
-  const sl: i32[] = []
-  const sr: i32[] = []
-  return convAlikeAt(s, d, sl, sr)
-}
-
-function convAlikeAt(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
-  if s == d || convSeen(s, d, sl, sr) { return true }
-  // A nullable's null is no value of a rep that holds none.
-  if convNonNull(s) != s && convNonNull(d) == d && !isBoxed(d) { return false }
-  // Every closure is one heap type, called at its own signature.
-  if repNodeAt(convNonNull(s)) is RClosure {
-    return convNonNull(s) == convNonNull(d)
-  }
-  if eqRepNumKind(s) >= 0 || eqRepNumKind(d) >= 0 {
-    return eqRepNumKind(s) == eqRepNumKind(d)
-      && repPackedRow(s) == repPackedRow(d)
-  }
-  const h = convHeap(s)
-  if h < 0 || h != convHeap(d) { return false }
-  const sm = repNodeAt(convNonNull(s))
-  const dm = repNodeAt(convNonNull(d))
-  sl.push(s)
-  sr.push(d)
-  let ok = true
-  if isBoxed(s) {
-    const ms = eqUnionMembersRaw(d)
-    for x in eqUnionMembersRaw(s) {
-      let held = i32ListHas(ms, x)
-      if !held && eqRepNumKind(x) < 0 {
-        for y in ms {
-          held = convAlikeAt(x, y, sl, sr)
-          if held { break }
-        }
-      }
-      ok = held
-      if !ok { break }
-    }
-  } else if eqRepList(s) >= 0 {
-    ok = convAlikeAt(eqRepElem(eqRepList(s)), eqRepElem(eqRepList(d)), sl, sr)
-  } else if sm is RMap && dm is RMap {
-    ok = convAlikeAt(sm.rmVal, dm.rmVal, sl, sr)
-  } else if eqRepRec(s) >= 0 {
-    ok = convFieldsAlike(s, d, sl, sr)
-  }
-  sl.pop()
-  sr.pop()
-  return ok
-}
-
-// Whether record rep `s` holds each field of record rep `d` as `d` does.
-function convFieldsAlike(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
-  for nm in repRecordFieldNames(eqRepRec(d)) {
-    const f = eqRecField(eqRepRec(s), nm)
-    if f < 0 || !convAlikeAt(f, eqRecField(eqRepRec(d), nm), sl, sr) {
-      return false
-    }
-  }
-  return true
-}
-
-function convSeen(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
-  let i = 0
-  while i < sl.length {
-    if sl[i] == s && sr[i] == d { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// The function that refreshes a list of rep `l` whose snapshot is a view's, before its backing is
-// read whole; -1 where no list of that rep is a view.
-export function convSyncFn(l: i32): i32 {
-  const k = eqRepKind(l)
-  if k == LBK_REF {
-    const s = eqRepSlot(l)
-    return if (rvSrcSlot.length > 0 || nvDsts.length > 0) && refViewMay(s) { refViewSyncFn(s) } else { -1 }
-  }
-  const d = if k == LBK_I64_LIST { svDstOfKind("i64") } else if k == LBK_F64_LIST { svDstOfKind("f64") } else { -1 }
-  return if d >= 0 { gHelpSvSync[d] } else { -1 }
+  return if eqRepKind(l) < 0 { [] } else { [repStoreHeap(l), repStoreBack(l)] }
 }

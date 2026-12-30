@@ -31,8 +31,7 @@ function isSpace(c: i32): boolean {
   return c == 32 || c == 9 || c == 10 || c == 13
 }
 
-// The module names `src` imports as `from "./<name>"` or `from "./<name>.vl"`, the TS's
-// `\bfrom\s+"\.\/([A-Za-z0-9_]+)(?:\.vl)?"`.
+// The paths `src` imports as `from "./<path>"` or `from "../<path>"`, without a last `.vl`.
 function relImports(src: string): string[] {
   const out: string[] = []
   let i = 0
@@ -41,15 +40,20 @@ function relImports(src: string): string[] {
       let j = i + 4
       const ws = j
       while j < src.length && isSpace(src[j]) { j = j + 1 }
-      if j > ws && startsWith(src.slice(j, src.length), "\"./") {
-        let k = j + 3
+      if j > ws && startsWith(src.slice(j, src.length), "\".") {
+        let k = j + 1
         const s = k
-        while k < src.length && isNameChar(src[k]) { k = k + 1 }
+        while k < src.length
+          && (isNameChar(src[k]) || src[k] == '.' || src[k] == '/') {
+          k = k + 1
+        }
         if k > s {
-          const name = src.slice(s, k)
-          let e = k
-          if startsWith(src.slice(e, src.length), ".vl") { e = e + 3 }
-          if e < src.length && src[e] == 34 { out.push(name) }
+          const path = src.slice(s, k)
+          if k < src.length && src[k] == 34 {
+            out.push(
+              if endsWith(path, ".vl") { path.slice(0, path.length - 3) } else { path },
+            )
+          }
         }
       }
     }
@@ -58,7 +62,17 @@ function relImports(src: string): string[] {
   return out
 }
 
-// Every compiler module reachable from `start` through relative `from "./x"` imports.
+// The module that `path` names in an import of module `from`, both from compiler/.
+function resolved(from: string, path: string): string {
+  const parts = split(from, "/")
+  parts.pop()
+  for p in split(path, "/") {
+    if p == ".." { parts.pop() } else if p != "." { parts.push(p) }
+  }
+  return join(parts, "/")
+}
+
+// Every compiler module reachable from `start` through relative imports.
 function closure(start: string): Map<string, boolean> {
   const seen: Map<string, boolean> = Map()
   const todo = [start]
@@ -68,7 +82,7 @@ function closure(start: string): Map<string, boolean> {
     if seen.has(name) { continue }
     seen.set(name, true)
     const src = readOrFail(root() + "/compiler/" + name)
-    for m in relImports(src) { todo.push(m + ".vl") }
+    for m in relImports(src) { todo.push(resolved(name, m) + ".vl") }
   }
   return seen
 }
