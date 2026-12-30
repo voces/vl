@@ -734,6 +734,14 @@ function givenIn(x: Opens, t: i32, done: Map<i32, i32>): i32 {
   return withLeavesIn(x, t, isLeaf, leaf, done)
 }
 
+// The same, but for the parts that hold functions of the program: each goes by its name, as a use may add more to it.
+export function givenAlone(x: Opens, t: i32): i32 {
+  return rebuilt(x, t, (p) => {
+    const o = x.all[p]
+    return if o == null || rootOf(x, o).by == "functions" { p } else { given(x, p) }
+  })
+}
+
 // The type that uses gave `t` where it is itself an open part, or `t`.
 export function givenSoFar(x: Opens, t: i32): i32 {
   const o = x.all[t]
@@ -1362,9 +1370,9 @@ function isOfArgument(x: Opens, name: i32): boolean {
 
 // Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk or is a
 // member of `from`, a type that a test takes apart. No value is one here: once a use gives it a type, the function is walked
-// anew. A record whose type an earlier use in this walk said may be there.
+// anew.
 export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
-  if !x.all.has(t) { return isVacant(x.ts, given(x, t)) && !walksArm(x, t) }
+  if !x.all.has(t) { return isVacant(x.ts, t) && !walksArm(x, t) }
   const o = x.all[t]
   return o != null
     && (o.reader == "caller"
@@ -1381,7 +1389,9 @@ export function walksArm(x: Opens, t: i32): boolean {
   for name in openIn(x, t) {
     const o = x.all[name]
     if o == null || o.reader == "walk" && o.owner != ownerOf(x.i) { continue }
-    if o.tested == "no" { o.tested = "skips" }
+    // One that still waits began this round with no type, so a use before the test said it.
+    if o.tested == "waits" && !isOpen(x, given(x, name)) { o.tested = "anew" }
+    else if ["no", "waits"].includes(o.tested) { o.tested = "skips" }
     walks = walks || o.tested == "anew"
   }
   return walks
@@ -1390,7 +1400,9 @@ export function walksArm(x: Opens, t: i32): boolean {
 // Notes that part `name` is one whose arms a function skipped, which it handed `o` from.
 function skipsToo(x: Opens, o: OpenType, name: i32) {
   const here = x.all[name]
-  if o.tested == "skips" && here != null && here.tested == "no" {
+  if o.tested == "skips"
+    && here != null
+    && ["no", "waits"].includes(here.tested) {
     here.tested = "skips"
   }
 }
@@ -1415,7 +1427,11 @@ export function walksSkipped(x: Opens): boolean {
       o.tested = "done"
       again = true
     }
-    if o.tested != "skips" || isOpen(x, given(x, o.name)) { continue }
+    if o.tested != "skips" { continue }
+    if isOpen(x, given(x, o.name)) {
+      o.tested = "waits"
+      continue
+    }
     o.tested = "anew"
     again = true
     finds = true
@@ -1476,8 +1492,8 @@ function mayMeet(x: Opens, m: i32, p: i32): boolean {
 // Whether a new value of type `t` may go to a place of type `at` once uses say what the open parts of that are.
 export function maySay(x: Opens, t: i32, at: i32): boolean {
   const any = rebuilt(x, at, (p) => {
-    const t = given(x, p)
-    return if x.all.has(t) { UNKNOWN } else { t }
+    const has = given(x, p)
+    return if x.all.has(has) { UNKNOWN } else { has }
   })
   return deliver(x.ts, t, any, true).how != "refused"
 }
