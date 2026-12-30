@@ -64,9 +64,11 @@ compiler in a worker losing another root's record.
 
 ## Gaps
 
-- `tools/vl/main.vl` writes the `CMD_*` numbers by hand, writes a module that no engine has judged (it refuses
-  `--codegen`), and takes a path's spelling for its real path. The first ends when `compiler/cli.vl` exports the
+- `tools/vl/main.vl` writes the `CMD_*` numbers by hand, builds a module that no engine has judged (it stops where a
+  check asks for a verdict), takes a path's spelling for its real path, and has a copy of the rule for a module's root. The first ends when `compiler/cli.vl` exports the
   numbers, the others with a validator in VL and a floor row.
+- `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
+  when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
   instance (`compiler/cli.vl:cliTestCompileNow`) with no pool. Both go when every test file is a `vl run` session.
 - `cli_pump` ignores `--compiler` for `vl std`, a help screen and an unknown command, by a list of its
