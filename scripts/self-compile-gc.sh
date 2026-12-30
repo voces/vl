@@ -9,3 +9,5 @@
 # that is mostly live (docs/internals/profiling-the-compiler.md).
 export VL_COMPILE_GC=copying
 export VL_COMPILE_GC_HEAP=2G
+# Both cores leave 1.4 GiB live, so a build near the default budget would collect twice as often.
+export VL_COMPILE_GC_BUDGET=3584M

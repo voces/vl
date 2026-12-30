@@ -317,7 +317,7 @@ function f(v: i32 | i32[]): string { return "\{v}" } // refused: an interpolatio
 > `toString` that counts for a type. One declared elsewhere works as a method in its file, but never changes
 > how a string is written.
 
-> Status: partial: a union is refused if it is not the value of a variable or parameter, as in `\{e ?? "null"}`, if one of its members is a declared union, and if it is `f32 | string`; a union of a `string` and a `new` number type with a `toString` fails to build; a `toString` for a `new string` or a union of strings is not used.
+> Status: partial: a union that holds a declared union with a `toString` of its own beside another type is refused.
 
 ### <a id="l7-3b"></a>**L7.3b** How a float is written
 

@@ -8,6 +8,7 @@ import { endsWith, split, startsWith, toUpperAscii, trim } from "std:str"
 import { JsonMap, die, envOr, exists } from "./common"
 import { Program } from "./core-grade"
 import { spawn, strField } from "./corpus"
+import { builtFromTree } from "./seed-identity"
 import { EXPECTED_DIVERGENCES, oracleCases } from "./corpus-oracle"
 import { parseCaseDirectives, rawText, tierOf, walkVl } from "./directives"
 
@@ -68,7 +69,7 @@ export function programs(only: string, whole: boolean): Program[] {
       out.push(program(f, f, "suite", ""))
     }
   }
-  for m in if whole { [...MODULES, "entry_tooling"] } else { MODULES } {
+  for m in if whole { [...MODULES, "entry"] } else { MODULES } {
     out.push(program("compiler/\{m}.vl", "compiler/\{m}.vl", "compiles", ""))
   }
   return if only == "" { out } else { out.filter((p) => startsWith(p.name, only)) }
@@ -87,28 +88,20 @@ export function coreName(core: string): string {
 
 const LIST_VL = "find compiler std -name '*.vl' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16"
 
-// The tooling compiler of this tree, as today's core builds it.
-export function tooling(today: string): string {
+// This tree's compiler: `today`, or one that today's core builds where it was built from other sources.
+export function compilerOfTree(today: string): string {
+  if builtFromTree(today, "core-programs") { return today }
   const key = shell(
     "{ \{LIST_VL}; sha256sum < \{today}; } | sha256sum | cut -c1-16",
   )
-  const w = "\{KEPT}/tooling-\{key}.wasm"
+  const w = "\{KEPT}/compiler-\{key}.wasm"
   if exists(w) { return w }
-  print("building the tooling compiler (four minutes or so, on one core)")
+  print("building this tree's compiler (four minutes or so, on one core)")
   // One shard builds it, the others wait: `flock`, where the machine has it.
-  const build = "[ -e \{w} ] || { rm -f \{KEPT}/tooling-*.wasm && VL_CORE=old VL_COMPILE_GC_BUDGET=3584M VL_GC_STATS=1 VL_CHECK_COST=1 \{VL} build compiler/entry_tooling.vl --compiler \{today} -o \{w}.part 2>&1 && mv \{w}.part \{w}; }"
-  const log = shell(
+  const build = "[ -e \{w} ] || { rm -f \{KEPT}/compiler-*.wasm && . scripts/self-compile-gc.sh && VL_CORE=old \{VL} build compiler/entry.vl --compiler \{today} -o \{w}.part && mv \{w}.part \{w}; }"
+  shell(
     "if command -v flock > /dev/null; then flock \{KEPT}/lock sh -c '\{build}'; else \{build}; fi",
   )
-  // For the log alone. Its memory: a half of the compile's heap is the most that can be live. What
-  // had the whole program checked again: each cause costs a sixth of the build or so.
-  for l in split(log, "\n") {
-    if startsWith(l, "vl: compile gc") { print("\{l} of 2097152 KiB") }
-    if startsWith(l, "[check-cost]")
-      && (l.includes(": pass pin:") || l.includes(": lamRet ")) {
-      print(l)
-    }
-  }
   return w
 }
 

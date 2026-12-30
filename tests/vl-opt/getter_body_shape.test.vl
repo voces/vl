@@ -4,12 +4,13 @@
 // two drifted three times in the first review. This suite builds every
 // run-fixture under `tests/cases/getters/` and a program reading std:simd's four lane getters,
 // disassembles each module, and holds each getter's function body, and every body it reaches
-// through direct calls, to the promise: no `loop`, no `struct.new`/`array.new*`, no
+// through direct calls, to the promise: no `loop` but one
+// over a constant range, no `struct.new`/`array.new*`, no
 // `array.copy`/`array.fill` or `memory.copy`/`memory.fill` (their work scales with the length), no
 // indirect call, no call of a host import, and no call back into a function already on the path. A
 // getter may call ordinary functions whose summary qualifies, so the helpers are held to
 // the same scan; a leaf the contract admits (`__str_eq__`, which the checker charges a literal's
-// length) is not entered. A control program's method is held to the same scan and must be flagged,
+// length) is not entered, and a helper of the compiler, which has no name, may loop. A control program's method is held to the same scan and must be flagged,
 // directly and through the helper it calls, so a scan that stopped seeing an opcode or a call edge
 // cannot pass quietly.
 //
@@ -20,7 +21,7 @@
 import { fail, it } from "std:test"
 import { IoError, listDir } from "std:fs"
 import { sorted } from "std:array"
-import { endsWith, indexOf, join, startsWith, trimEnd } from "std:str"
+import { endsWith, indexOf, join, split, startsWith, trimEnd } from "std:str"
 import {
   binaryen,
   build,
@@ -29,6 +30,7 @@ import {
   scratchDir,
   writeOrFail,
 } from "../vl/support/harness"
+import { flat } from "./support/dis"
 import { Fn, bodyOf, functionsOf, isSpace, nonSpaceEnd } from "./support/fns"
 
 const CASES = "tests/cases/getters"
@@ -165,20 +167,36 @@ function firstOf(s: string, needles: string[]): i32 {
   return best
 }
 
-function hasWord(s: string, head: string): boolean {
-  let at = indexOf(s, head)
-  while at >= 0 {
-    const e = at + head.length
-    if e >= s.length || !isWord(s[e]) { return true }
-    at = indexOf(s, head, from: at + 1)
+// Whether `body` has a loop that doesn't begin by leaving at a constant, as a loop over
+// a constant range does: `i >= 4`.
+function unboundedLoop(body: string): boolean {
+  for part in split(flat(body), "(loop ").slice(1) {
+    const words = split(part, " ")
+    const leaves = words.length > 7
+      && words[1] == "(br_if"
+      && (words[3] == "(i32.ge_s"
+      || words[3] == "(i32.gt_s"
+      || words[3] == "(i32.lt_s")
+      && words[4] == "(local.get"
+      && words[6] == "(i32.const"
+    if !leaves { return true }
   }
   return false
+}
+
+// A helper that the compiler makes has no name, only a number: the hash and the compare of strings,
+// which walk no more than the checker charged for them.
+function isHelper(fn: string): boolean {
+  for c in fn {
+    if c < 48 || c > 57 { return false }
+  }
+  return true
 }
 
 // What a body does that the contract forbids, one entry per fact.
 function violations(body: string): string[] {
   const bad: string[] = []
-  if hasWord(body, "(loop") { bad.push("a loop") }
+  if unboundedLoop(body) { bad.push("a loop") }
   const a = firstOf(body, ["(struct.new", "(array.new"])
   if a >= 0 {
     const head = if startsWith(body, "(struct.new", at: a) { "(struct.new" } else { "(array.new" }
@@ -283,7 +301,9 @@ function visit(
   if hasName(done, fn) { return }
   done.push(fn)
   const stripped = stripTrapArms(body)
-  for v in violations(stripped) { bad.push(where + ": " + v) }
+  for v in violations(stripped) {
+    if v != "a loop" || !isHelper(fn) { bad.push(where + ": " + v) }
+  }
   for callee in directCalls(stripped) {
     if isLeaf(callee) { continue }
     if callee == fn || hasName(path, "$" + callee) {

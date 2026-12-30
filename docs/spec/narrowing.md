@@ -70,7 +70,7 @@ its variable is assigned, and at a call that may write it.
 > Why: If a write could change the element and leave it narrowed, a program that checks could read a
 > value of the wrong type.
 
-> Status: planned.
+> Status: partial: only a literal index narrows: not a `const` that holds one, a constant expression, or the other indexes above.
 
 ### <a id="n1-2"></a>**N1.2** Narrowing changes what you read, not what you can write
 
@@ -205,7 +205,9 @@ call.
 > declared with. If no possible type declares a field, VL knows of no value that has it, so the test would
 > promise a field that `x`'s type does not.
 
-> Status: partial: an `is` that this rule refuses checks clean when the tested type does not contain all the fields of any one record type `x` may have, and a cast to a type that shares a member's field names but no value with it is refused as not a member.
+> Status: partial: in a function that has a type parameter or an unannotated parameter, a test that this
+> rule refuses is false instead where no type is written for the variable. A cast to a type that shares a
+> member's field names but no value with it is refused as not a member.
 
 ### <a id="n2-2b"></a>**N2.2b** `is` with a list or map type
 
@@ -255,7 +257,7 @@ type K = 1 | 2
 function f(xs: i32[]): i32 {
   if xs is K[] {
     xs.push(5)
-    const j: K = xs[0] // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
+    const j: K = xs[0] // refused: `j`: expected K (1 | 2), got i32
     return j
   }
   return 0
@@ -267,7 +269,7 @@ Reading a map by key still gives `V2 | null`, since the key may be missing.
 > Why: A list or map fits a type when its contents do, as a record does. An empty list has only its
 > element type to go by. If VL cannot tell whether a write reaches the list or map, the narrowing ends.
 
-> Status: partial: over a union of map types `is` reads the member the value was given as, over a member stored in another way than the tested type the block reads at the member's type, and a Json value's narrowing ends at every write that may reach it.
+> Status: partial: a test for `i32[]` of an `i32[] | readonly f64[]` is refused.
 
 ### <a id="n2-3"></a>**N2.3** Testing for a literal
 
@@ -326,8 +328,6 @@ print(f(0)) // prints 3
 ```
 
 > Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.
-
-> Status: partial: `==` and `!=` with a literal narrow only a type that names that literal; after `is`, a value made from `x` is limited to the literal; and comparing a float literal with a union of an integer type and `f32` is refused.
 
 ### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 
@@ -594,7 +594,7 @@ A set is known not to be empty in the same way, after the same tests or after `k
 > nothing after it, although types from several branches are combined ([N4.2](#n4-2)), because a `pop`
 > uses the knowledge up.
 
-> Status: partial: any call ends it, including one that cannot change `k`, and a push at a module's top level does not show it.
+> Status: partial: any call ends it, including one that cannot change `k`.
 
 ## <a id="n4"></a>N4. Assigning to a narrowed place
 
@@ -628,8 +628,6 @@ it is typed by every function assigned to it, not by the latest one
 
 > Why: An annotation limits what you may assign. It does not hide what VL knows about the value you
 > just assigned.
-
-> Status: partial: a write of `null` does not narrow the place to `null`, and a write of an integer literal that is a member of a union beside a number member narrows to the declared type past its null.
 
 ### <a id="n4-2"></a>**N4.2** After several possible paths
 
@@ -734,7 +732,7 @@ This is for a write to the tested field or element itself. The place has its dec
 > Why: VL does not track which variables hold the same record. Keeping only the tested type could read a
 > value of the wrong type, and going back to the declared type would forget what both values rule out.
 
-> Status: partial: after a write of another type, of a literal to a place narrowed to a literal, or of an integer literal to a place narrowed to a float, the place has its declared type; and a write of a value that fits may end what `is` showed of a whole record or list.
+> Status: partial: a write of a value that fits may end what `is` showed of a whole record or list.
 
 ## <a id="n5"></a>N5. What ends narrowing
 
@@ -749,7 +747,7 @@ const k = () => {
 }
 if v is f64 {
   k()
-  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
+  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — `v` is no longer known to be `f64` here
 }
 ```
 
@@ -778,7 +776,7 @@ function clr(o: O) { o.v = null }
 function f(o: O): i32 {
   if o.v != null {
     clr(o)
-    return o.v + 1 // refused: 'o.v' is no longer narrowed to i32: the call to 'clr' on line 5 may reassign it
+    return o.v + 1 // refused: operator '+' is not defined for i32 | null and i32 — `o.v` may be `null` again here
   }
   return 0
 }
@@ -791,7 +789,7 @@ function outer() { clr() }
 function f(): i32 {
   if v != null {
     outer()
-    return v + 1 // refused: 'v' is no longer narrowed to i32: the call to 'outer' on line 6 may reassign it
+    return v + 1 // refused: operator '+' is not defined for i32 | null and i32 — `v` may be `null` again here
   }
   return 0
 }
@@ -877,8 +875,6 @@ says what it changes and whether it runs functions it was handed.
 > Why: A module checks the same whoever imports it, and an error is in the module that has to change
 > ([modules.md §M7.1](modules.md#m7-1)).
 
-> Status: partial: such a call ends a test only where some module of the program hands in a function that writes the place.
-
 ### <a id="n5-2"></a>**N5.2** Writes inside a loop
 
 If a write in a loop may undo what a test before the loop showed, the test does not hold inside the
@@ -890,7 +886,7 @@ function f(x: i32 | null): i32 {
   if v != null {
     let t = 0
     for i in 0 until 2 {
-      t += v // refused: 'v' is no longer narrowed to i32: the assignment to 'v' on line 7 in the loop around this read may reassign it
+      t += v // refused: operator '+' is not defined for i32 and i32 | null — `v` may be `null` again here
       v = null
     }
     return t
@@ -928,7 +924,7 @@ longer rely on what was known about:
 type O = { v: i32 | null }
 function f(o: O): () => i32 {
   if o.v != null {
-    return (): i32 => o.v + 1 // refused: 'o.v' is not narrowed inside the function on line 4
+    return (): i32 => o.v + 1 // refused: operator '+' is not defined for i32 | null and i32 — `o.v` may be `null` again when this function runs
   }
   return (): i32 => 0
 }
@@ -954,7 +950,7 @@ type A = { n: i32 | string }
 type B = { n: string }
 function f(u: A): () => string {
   if u is B {
-    return (): string => u.n // refused: 'u' is not narrowed inside the function on line 5
+    return (): string => u.n // refused: expected string, got string | i32
   }
   return (): string => "no"
 }
@@ -962,5 +958,3 @@ function f(u: A): () => string {
 
 > Why: A function that gets out may run after others have written the field. `u is B` says something about
 > what `u`'s fields hold, so it is lost just as a test of `u.n` is.
-
-> Status: partial: without the `: i32` annotation, the escaping `o.v` lambda above is reported with two more errors, naming `<error>` and `''`.
