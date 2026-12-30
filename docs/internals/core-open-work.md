@@ -241,8 +241,9 @@ With another message:
   written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
 - A function that uses a function's `const b = []`, filled by a `push`, and goes into a record of the module (`a.f = () => b.length`)
   or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`.
-- `==` between a side that holds no record of the kind and a choice of two records written out, as `x == (if s { { a: 3 } } else { { a: "3" } })` for
-  `x: string`, is refused: the types "do not settle". Give the choice a name with a type first.
+- `==` beside a choice of two records written out, of which the other side holds one or none, as
+  `x == (if s { { a: 3 } } else { { a: "3" } })` for `x: { a: i32 } | string`: the types "do not settle". Give the choice a
+  name with a type first.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - `v as? C` is null and `v as! C` stops the program, not refused, for a record type `C` that no value of `v` can be. `v is C` is
