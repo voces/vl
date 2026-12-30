@@ -4,9 +4,9 @@
 
 **Status:** partial. What is refused though a rule allows it is listed under Gaps.
 
-**Invariant.** The type of a literal that a function hands on to others is that of the first place that they put it in
-([T9.5b](../../spec/functions.md#t9-5b)). A whole number that one of them puts in an `i64` is one where no code outside the
-call sees another type for it ([T9.5a](../../spec/functions.md#t9-5a)). Both rest on the text of the program alone.
+**Invariant.** The type of a literal that a function hands on follows from the text of the program alone: that of the
+first place it is put in ([T9.5b](../../spec/functions.md#t9-5b)), or for a whole number an `i64` that one of the
+functions needs, where nothing outside the call gets another type ([T9.5a](../../spec/functions.md#t9-5a)).
 
 **Class prevented.** A literal handed on at a type that depends on which call, module or build reached the function first,
 but for what Gaps says of variables that functions share and of calls through a function type.
@@ -30,9 +30,10 @@ entered.
 
 A whole number written in a call is an `i32` that the call may take, so the call also asks whether one of those
 functions puts it in an `i64`. It then tries the number as an `i64` (`calls.vl:nearest`), and keeps that where nothing
-is wrong in what runs, no other argument gets another type by a type parameter that they share, the result has the same
-type, or no reader, or a place that takes it (`calls.vl:givesOn`), and no walk below it would have told another walk of
-a type (`calls.vl:isLeaking`). So no use of the result has to be looked for, and none is refused for it.
+is wrong in what runs, no other argument, but for a number written in the call, gets another type by a type parameter
+that they share, the result has the same type, or no reader, or a place that takes it (`calls.vl:givesOn`), and no walk
+below it would have told another walk of a type (`calls.vl:isLeaking`). So no use of the result has to be looked for,
+and none is refused for it.
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which

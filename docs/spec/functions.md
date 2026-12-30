@@ -681,7 +681,7 @@ parameter. If that function asks for an `i64`, or passes it on to one that does,
   - the call is a statement by itself, so nothing reads its result;
   - the result goes straight to a place that takes the new type, such as an `i64` variable.
 - **The other arguments and what the functions store.** No variable, list, map or record from outside
-  these functions gets another type.
+  these functions gets another type. One that is declared `i32 | i64` can hold the number as an `i64`.
 
 Otherwise the literal stays an `i32`. A function written in the call, such as `(y) => print(y)`,
 counts as one of these functions.
