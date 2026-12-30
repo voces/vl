@@ -494,7 +494,6 @@ import {
   nodeTyIsLitUnionAlias,
   nodeTyIsMap,
   nodeTyIsNullable,
-  nodeTyIsObj,
   nodeTyIsUnion,
   nodeTyIxOf,
   nodeTyMapKeyKind,
@@ -918,7 +917,6 @@ import {
 import {
   asExprIsUnionCast,
   asExprOperandIsHole,
-  asTrapStructRow,
   memReadCheckerAtomKind,
   unionStoreAtomKind,
 } from "./emit_union_casts"
@@ -7184,19 +7182,6 @@ export function exactOperandTyOf(exprIx: i32, fnIx: i32): i32 {
   return elabClosedTyAt(ax, fnIx)
 }
 
-// The type of the read at `exprIx` in function `fnIx`: an exact instance's substitution of a
-// type parameter, else the type every call of a hole pinned, else that hole instance's
-// binding (which renders inline literal members as `string`), else the recorded type.
-export function instanceReadTyOf(exprIx: i32, fnIx: i32): i32 {
-  const st = exactOperandTyOf(exprIx, fnIx)
-  if st >= 0 { return st }
-  const pt = nodeTyInOf(unwrapParen(exprIx), fnIx)
-  if pt >= 0 && pt < T.tys.length && !(tyAt(pt) is TyVar) { return pt }
-  const ht = holeOperandTyOf(exprIx, fnIx)
-  if ht >= 0 { return ht }
-  return pt
-}
-
 // Whether `exprIx`, typed at a hole instance `fnIx` pins to a literal union, holds the atom: not
 // a join, whose string arm makes it a string ref, nor the instance's own parameter, which
 // its annotation already pins. A local answers by its un-annotated initializer.
@@ -7371,59 +7356,6 @@ function coalesceOfNulMapIsMap(e: BinExpr, ix: i32, fnIx: i32): boolean {
   // its own non-null map type is the result's.
   const dt = nodeTyIxOf(e.binRight)
   return mapTyPeel(dt) >= 0 && !tyBearsNull(dt)
-}
-
-// True if evaluating the expression at `exprIx` yields the struct (a `(ref $0)`):
-// an object literal (constructs it), a struct-returning call, a struct param/local
-// reference, or a parenthesized struct expression. Anything else is an i32 value.
-export function exprStruct(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return false }
-  const e = nodeAt(exprIx)
-  // An object literal builds its record whatever union its destination is.
-  if e is ObjLit { return true }
-  if e is Paren { return exprStruct(e.parInner, fnIx) }
-  if e is AsExpr { return asTrapStructRow(exprIx) >= 0 }
-  // A call recorded at a record builds it, though a record arm of a union reps as a variant.
-  if e is Call && nodeTyIsObj(exprIx) { return true }
-  // A local held at a record with its own struct row is one, though the record may be a union's arm.
-  if (
-    e is Ident
-    && readHeldTyOf(exprIx, fnIx) >= 0
-    && exprVariantIndex(exprIx, fnIx) < 0
-  ) {
-    if structIndexOfExpr(exprIx, fnIx) >= 0 { return true }
-  }
-  // An element of a ref list of records is the record its slot holds (`listElemRepIsRow`).
-  if e is Index && exprRefArray(e.idxArr, fnIx) {
-    const slot = refListSlotOfExpr(e.idxArr, fnIx)
-    if (
-      slot >= 0
-      && slot < rlElemTyIx.length
-      && listElemRepIsRow(e.idxArr, fnIx)
-    ) {
-      return true
-    }
-  }
-  // Only a value expression has a rep to ask: a declaration or statement node yields none.
-  if (
-    e is Ident
-    || e is Member
-    || e is Index
-    || e is Call
-    || e is IfStmt
-    || e is BinExpr
-    || e is Unary
-  ) {
-    const rd = repOfNode(exprIx, fnIx)
-    if rd.rdKind == "struct" {
-      // A name is a struct only once its record has a row: an uninterned shape builds nothing.
-      if !(e is Ident) || structIndexOfExpr(exprIx, fnIx) >= 0 { return true }
-    }
-  }
-  // A name is a struct only by its own storage, so the nullable fallback below is not a name's.
-  if e is Ident { return false }
-  // A nullable struct takes the struct's member layout; its field reads recover non-null.
-  return exprNullableStruct(exprIx, fnIx)
 }
 
 // The node standing for the value of the assignment at `ix` when its target is a name, whose
@@ -7755,8 +7687,8 @@ export function exprVariantIndex(exprIx: i32, fnIx: i32) {
         return exprVariantIndex(e.binRight, fnIx)
       }
     }
-    // An if-EXPRESSION whose every arm denotes ONE union row — the variant twin of
-    // `exprStruct`'s own `IfStmt` arm. Arms denoting DIFFERENT rows join to the union BOX,
+    // An if-EXPRESSION whose every arm denotes ONE union row — as a variant.
+    // Arms denoting DIFFERENT rows join to the union BOX,
     // which `emitUnionCoerce`'s if-value path builds, so answering a concrete row for those
     // would store a raw variant ref into a box cell.
     IfStmt => {
@@ -11625,7 +11557,7 @@ function compositionMapReadSlot(exprIx: i32, fnIx: i32): i32 {
 // The wasm-type code (`0` i32/bool, `3` string, `4` i32[], `5` ref list, `6` string list)
 // of the field a `Member` access reads, resolving the receiver through the three
 // field-bearing shapes — a narrowed union local, a variant-typed value, or a plain struct —
-// or -1 otherwise. The one place `exprString`/`exprStruct`/`exprArray`/`exprMap` consult.
+// or -1 otherwise. The one place `exprString`/`exprArray`/`exprMap` consult.
 export function memberFieldCode(memIx: i32, fnIx: i32) {
   const p = memberFieldPos(memIx, fnIx)
   if p != FPOS_SHARED { return fieldPosCode(p) }

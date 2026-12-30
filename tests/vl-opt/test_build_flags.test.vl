@@ -1,0 +1,124 @@
+// The build flags of `vl build` on the commands that run many programs: `vl test` and
+// `vl run --batch` run the module those flags write, and refuse what `vl run` refuses.
+
+import { fail, it } from "std:test"
+import { ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  binaryen,
+  env,
+  scratchDir,
+  vlEnv,
+  writeIn,
+} from "../vl/support/harness"
+
+const TESTS = "\
+import { it } from \"std:test\"
+import { Buffer } from \"std:buffer\"
+extern let fast: boolean
+let runs = 0
+it(\"sees its global\", () => {
+  runs += 1
+  print(fast)
+})
+it(\"traps\", () => {
+  const xs = [1]
+  print(xs[runs + 3])
+})
+it(\"takes 1 MiB\", () => { print(Buffer(1 << 20).length) })
+"
+
+// Runs `vl` with `args`, the suite's own binaryen behind `-O`.
+function vlOpt(args: string[]): ProcessOutput {
+  return vlEnv(args, [{ name: "VL_WASM_OPT", value: binaryen("wasm-opt") }])
+}
+
+function vlTest(path: string, flags: string[]): ProcessOutput {
+  const args = ["test", path, "--compiler", env("VL_COMPILER_WASM")]
+  for f in flags { args.push(f) }
+  return vlOpt(args)
+}
+
+// Fails unless `r` exited with `code` and printed each of `wants` on stdout or stderr.
+function expectRan(what: string, r: ProcessOutput, code: i32, wants: string[]) {
+  const text = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+  if r.code != code { fail("\{what}: want \{code}, got \{r.code}\n\{text}") }
+  for w in wants {
+    if !text.includes(w) { fail("\{what}: no `\{w}` in\n\{text}") }
+  }
+}
+
+it("vl test: each file runs as the module its build flags write", () => {
+  const dir = scratchDir("test-build-flags")
+  const path = writeIn(dir, "a.test.vl", TESTS)
+  // Binaryen's bounds check of a list read is a branch to `unreachable`, where the emitter's is
+  // the engine's own.
+  const opt = "wasm trap: wasm `unreachable` instruction executed"
+  const plain = "wasm trap: out of bounds array access"
+  const two = "1 file · 2 passed · 1 failed"
+  const runs = [
+    { flags: [], wants: [plain, two] },
+    { flags: ["-O"], wants: [opt, two] },
+    { flags: ["-O3", "--names", "--jobs", "1"], wants: [opt, two] },
+    { flags: ["--max-memory=2MiB"], wants: [plain, two] },
+    {
+      flags: ["--max-memory=128KiB"],
+      wants: ["cannot allocate 1048576 bytes", "1 passed · 2 failed"],
+    },
+  ]
+  for r in runs {
+    const flags = ["--extern", "fast=true"]
+    for f in r.flags { flags.push(f) }
+    expectRan(flags.join(" "), vlTest(path, flags), 1, r.wants)
+  }
+})
+
+it("vl test: a refused file reads the same under `-O`", () => {
+  const dir = scratchDir("test-build-refused")
+  const path = writeIn(dir, "a.test.vl", "const x: string = 4\n")
+  const plain = decodeUtf8Lossy(vlTest(path, []).stdout)
+  expectRan("-O", vlTest(path, ["-O"]), 1, [plain, "expected string"])
+  expectRan(
+    "a missing file",
+    vlTest(dir + "/none.test.vl", ["-O"]),
+    2,
+    ["test: cannot read"],
+  )
+})
+
+it("vl test: a build flag's bad value is refused", () => {
+  const dir = scratchDir("test-build-usage")
+  const path = writeIn(dir, "a.test.vl", TESTS)
+  expectRan(
+    "--max-memory=5",
+    vlTest(path, ["--max-memory=5"]),
+    2,
+    ["a whole number of 64 KiB pages"],
+  )
+  const sizes = ["--max-memory=64KiB", "--initial-memory=1MiB"]
+  expectRan(
+    "both sizes",
+    vlTest(path, sizes),
+    2,
+    ["a memory cannot start larger"],
+  )
+})
+
+it("vl run --batch: takes the build flags `vl run` takes", () => {
+  const dir = scratchDir("batch-build-flags")
+  const p = writeIn(dir, "p.vl", "print(6 * 7)\n")
+  const batch = (flags: string[]): ProcessOutput => {
+    const args = ["run", "--batch", "--out-dir", dir + "/out", p]
+    for f in flags { args.push(f) }
+    args.push("--compiler")
+    args.push(env("VL_COMPILER_WASM"))
+    return vlOpt(args)
+  }
+  expectRan("--names", batch(["-O", "--names", "--max-memory=1MiB"]), 0, [])
+  expectRan(
+    "node",
+    batch(["--shared-memory=2", "--engine=node"]),
+    2,
+    ["`--shared-memory` builds a module that runs on wasmtime only"],
+  )
+})

@@ -686,3 +686,185 @@ it("gives a variable that a sum of decimals is put in the type f64", () => {
     "0.30000000000000004",
   )
 })
+
+it("gives a parameter with a default and no type the type of each call", () => {
+  // Each pair has a call that leaves the default out, and the one that writes it.
+  const pairs = [
+    ["function f(a, b = 10) { return a + b }", "f(1.5)", "f(1.5, 10)"],
+    // A literal takes the type that the body needs, as one written in the call does (T9.5a, T9.5b).
+    [
+      "function f(a, b = 2147483647) { const c: i64 = b\n return b + 1 }",
+      "f(1)", "f(1, 2147483647)",
+    ],
+    [
+      "function f(a, b = 3) { const c: f64 = b\n return b / 2 }", "f(1)",
+      "f(1, 3)",
+    ],
+    // An index keeps it an `i32`, and another call's is its own.
+    [
+      "function f(a, b = 1) { const c: i64 = b\n return if a is i32 { [1, 2][b] } else { b + 2147483647 } }",
+      "\"\\{f(1)} \\{f(\"x\")}\"", "\"\\{f(1, 1)} \\{f(\"x\", 1)}\"",
+    ],
+    [
+      "type S = \"x\" | \"y\"\nfunction g(s: S): S { return s }\nfunction f(a, b = \"x\") { return g(b) }",
+      "f(1)", "f(1, \"x\")",
+    ],
+    ["function f(a, b = null) { return b ?? a }", "f(1.5)", "f(1.5, null)"],
+    [
+      "const g = (x) => x + 1\nfunction f(a, b = g) { return b(a) }", "f(1.5)",
+      "f(1.5, g)",
+    ],
+    [
+      "const L = [1, 2]\nfunction f(a, b = L) { b.push(a)\n return b.length }",
+      "f(1) + f(2)", "f(1, L) + f(2, L)",
+    ],
+    [
+      "const n = [1].length\nfunction f(a, b = n) { return a + b }", "f(1)",
+      "f(1, n)",
+    ],
+    ["function f(self, b = 1) { return self + b }", "3.f()", "3.f(1)"],
+    ["const f = (a, b = 1) => a + b\nconst h = f", "h(2.5)", "h(2.5, 1)"],
+    [
+      "function f(a, b = 1) { return a + b }\nfunction ap(g, x) { return g(x) }\nfunction by(g, x) { return g(x, 1) }",
+      "ap(f, 2.5)", "by(f, 2.5)",
+    ],
+  ]
+  for p in pairs {
+    const left = prints("declared-left-out", [p[0], "print(\{p[1]})"])
+    expect(left).toEqual(prints("declared-written", [p[0], "print(\{p[2]})"]))
+  }
+})
+
+it("knows where a call stands with no type written for it", () => {
+  expect(
+    prints(
+      "declared-callsite",
+      ["function f(at = __callsite__) { return at.line }", "print(f())"],
+    ),
+  ).toEqual(
+    "2",
+  )
+})
+
+it("gives a lambda's parameter with a default the type of its place", () => {
+  expect(
+    prints(
+      "declared-lambda-default",
+      [
+        "const g: (a: i32, b: string) => string = (a, b = 3) => \"\\{a}\\{b}\"",
+        "const h: (a: i32) => i32 = (a, b = 3) => a * b",
+        "print(g(5, \"x\") + \"\\{h(5)}\")",
+      ],
+    ),
+  ).toEqual(
+    "5x15",
+  )
+})
+
+it("names the default that a function can't take", () => {
+  expect(wrong("function f(a, b = 10) { return a + b.length }\nprint(f(1))")).toEqual(
+    "default of `b`: no field 'length' on i32 (in `f`, at 1:36)",
+  )
+  expect(wrong("function f(a, b = []) { return a }\nprint(f(1))")).toEqual(
+    "a default value must be a literal, a module-level `const`, or `__callsite__` — `b` takes a list or a record: write `b = null`, and put its value in the body with `??`",
+  )
+})
+
+it("keeps the default of each of several functions at its own type", () => {
+  expect(
+    prints(
+      "declared-default-each",
+      [
+        "function a1(x, b = 1) { const w: i64 = b\n return \"\\{[10, 20][b]}\" }",
+        "function a2(x, b = 2147483647) { const w: i64 = b\n return \"\\{b + 1}\" }",
+        "function p(c: boolean) { return if c { a1 } else { a2 } }",
+        "print(p(false)(0) + \" \" + p(true)(0))",
+        "for g in [a1, a2, a1] { print(g(0)) }",
+      ],
+    ),
+  ).toEqual(
+    "2147483648 20 20 2147483648 20",
+  )
+})
+
+it("says that a default doesn't fit where it goes", () => {
+  const f = "type D = 1 | 2\nfunction f(a, b = 3) { const c: D = b\n return a }\n"
+  for call in ["const u: string = f(\"s\")", "print(f(1))"] {
+    expect(wrong(f + call)).toEqual(
+      "default of `b`: expected D (1 | 2), got 3 (in `f`, at 2:19)",
+    )
+  }
+  expect(
+    wrong(
+      "const f = (a, b = 10) => b.length\nconst g = f\nprint(f(1))\nprint(g(1))",
+    ),
+  ).toEqual(
+    "default of `b`: no field 'length' on i32 (in the function, at 1:26); default of `b`: no field 'length' on i32 (in the function, at 1:26)",
+  )
+})
+
+it("binds a type parameter by a default as by the argument written out", () => {
+  const f = (d: string) => "const K = 3\nfunction f<T>(a: T, b: T = \{d}) { return b }\n"
+  for d in ["1", "K", "1.5", "null", "\"x\"", "true"] {
+    for a in ["2", "2.5", "\"a\"", "[1]"] {
+      const left = wrong(f(d) + "f(\{a})")
+      const full = wrong(f(d) + "f(\{a}, \{d})")
+      expect(left == "").toEqual(full == "")
+    }
+  }
+  // Nothing else says what `T` is.
+  expect(wrong("function n<T>(b: T = 7): T { return b }\nconst x: i32 = n()")).toEqual(
+    "",
+  )
+  // A nominal type takes a literal, and no name of a constant (T10.2).
+  for x in [["string", "\"q\"", "\"x\""], ["i32", "2", "1"], ["boolean", "true", "false"]] {
+    for d in [x[2], "(" + x[2] + ")", "K"] {
+      const src = "type M = new \{x[0]}\nconst K = \{x[2]}\nfunction f<T>(a: T, b: T = \{d}): T { return b }\nconst m = \{x[1]} as M\n"
+      const left = wrong(src + "f(m)")
+      expect(left == "").toEqual(d != "K")
+      expect(wrong(src + "f(m, \{d})") == "").toEqual(d != "K")
+    }
+  }
+  // A name in a default is of the module that declares the function, not of the caller's type parameter.
+  expect(
+    wrong(
+      f("K")
+        + "function m<S: i32 | f64>(K: S): S { return f(K) }\nprint(m(2))\nprint(m(2.5))",
+    ),
+  ).toEqual(
+    wrong(
+      f("K")
+        + "function m<S: i32 | f64>(k: S): S { return f(k, K) }\nprint(m(2))\nprint(m(2.5))",
+    ),
+  )
+})
+
+it("names the default that is left out, whichever function it fails in", () => {
+  const g = "function g(size, name = \"x\") { return size + name.length }\n"
+  expect(
+    wrong(g + "function f(a, count = 10) { return g(a, count) }\nprint(f(1))"),
+  ).toEqual(
+    "default of `count`: no field 'length' on i32 (in `g`, at 1:46)",
+  )
+  const h = "function h(p, q) { return p + q.length }\n"
+  expect(wrong(h + "function f(a, b = 10) { return a + h(1, b) }\nprint(f(1))")).toEqual(
+    "default of `b`: no field 'length' on i32 (in `h`, at 1:31)",
+  )
+})
+
+it(
+  "keeps a literal of a call at the type that each function it runs needs",
+  () => {
+    const src = [
+      "function mk(n) { return (x, b = 1) => { const w: i64 = b\n return if n is i32 { \"\\{[10, 20][b]}\" } else { \"\\{b + 2147483647}\" } } }",
+      "function a1(x, b = 1) { const w: i64 = b\n return \"\\{[10, 20][b]}\" }",
+      "function a2(x, b = 1) { const w: i64 = b\n return \"\\{b + 2147483647}\" }",
+      "for g in [mk(1), mk(\"s\")] { print(g(0)) }",
+      "for g in [a1, a2] { print(g(0)) }",
+      "for g in [a1, a2] { print(g(0, 1)) }",
+    ]
+    expect(prints("declared-short-each", src)).toEqual(
+      "20 2147483648 20 2147483648 20 2147483648",
+    )
+  },
+)

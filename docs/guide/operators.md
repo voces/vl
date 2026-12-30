@@ -9,7 +9,7 @@ Binary operators bind as follows, loosest first. Every level is left-associative
 ([spec E1.1](../spec/expressions.md#e1-1)):
 
 ```text
-??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
+??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  ~/  %
 ```
 
 `&`, `|` and `^` bind tighter than comparisons, so `a & mask == 0` is `(a & mask) == 0`. C and
@@ -18,11 +18,11 @@ JavaScript read it the other way.
 `??` next to `||`, `&&`, a comparison or `is` needs parentheses, since readers would disagree on what
 `n ?? 0 == 5` means: write `(n ?? 0) == 5` or `n ?? (0 == 5)`.
 
-Assignment (`=`, and the compound forms `+= -= *= /= %= &= |= ^= <<= >>= >>>=`) binds loosest
+Assignment (`=`, and the compound forms `+= -= *= /= ~/= %= &= |= ^= <<= >>= >>>=`) binds loosest
 of all and is right-associative. Above the binary operators, tighter each step:
 
 ```text
-…   <   *  /  %   <   as  as?  as!  as%   <   -x  !x  ~x  ++x  --x   <   x.f  x[i]  x(…)  x++
+…   <   *  /  ~/  %   <   as  as?  as!  as%   <   -x  !x  ~x  ++x  --x   <   x.f  x[i]  x(…)  x++
 ```
 
 So `a + b as! i32` is `a + (b as! i32)`, and `-x as T` is `(-x) as T`, as in Rust. Member
@@ -49,7 +49,7 @@ literal is one constant, so `-1 as u8` is refused (no byte holds -1) while `-1 a
 | --- | --- | --- | --- |
 | `+` | two numbers | the wider of the two | also `string + string` (concatenation) and `T[] + T[]` (a new list) |
 | `-` `*` | two numbers | the wider of the two | integer overflow wraps (below) |
-| `/` | two integers | that integer type | truncates toward zero: `-7 / 2` is `-3`; traps on a zero divisor and on `MIN / -1` |
+| `~/` `/` | two integers | that integer type | truncates toward zero: `-7 ~/ 2` is `-3`; traps on a zero divisor and on `MIN / -1` |
 | `/` | a float operand | the float type | IEEE division: `1.0 / 0.0` is `Infinity` |
 | `%` | two numbers | the wider of the two | the truncated remainder (below) |
 | unary `-` | a number | the same type | |
@@ -78,7 +78,7 @@ print(a + 1) // prints -9223372036854775808
 A sum of two `i32` values stays an `i32`; it does not become an `i64`. If a program needs to
 detect or clamp an overflow, it writes that check itself.
 
-`/` and `%` do not wrap. Both trap on a zero divisor. `/` also traps on the one quotient that does not
+Divisions and `%` do not wrap. They trap on a zero divisor. A division also traps on the one quotient that does not
 fit back in its width, `i32` minimum divided by `-1` (and the same for `i64`), while `%` of the same two
 is 0:
 
@@ -247,7 +247,7 @@ print(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
 
 ## Compound assignment
 
-Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= %=`,
+Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= ~/= %=`,
 `&= |= ^=` and `<<= >>= >>>=`. `x op= y` means `x = x op (y)`: the whole right-hand side is the
 operand, so `x <<= a | b` shifts by `a | b`. It takes the same operand types and is refused for
 the same reasons as the spelled-out form. For example, with `x: i32` and `w: i64`, `x += w` is
@@ -276,7 +276,7 @@ There is no `&&=`, `||=` or `??=`.
 
 `function "+"(self: T, other: U): R` declares `+` for the type `T`. The name goes in double
 quotes, the first parameter is `self` with its type written, and it is the left operand. The
-operators you can declare are `+ - * / % ^ < <= > >=`, and `"[]"` and `"[]="` for reading and
+operators you can declare are `+ - * / ~/ % ^ < <= > >=`, and `"[]"` and `"[]="` for reading and
 writing by index.
 
 ```vl

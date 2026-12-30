@@ -81,7 +81,6 @@ import {
   gPromoSlot,
   gStrPoolTexts,
   globalStmtOrd,
-  helpBoxArmFn,
   helpBoxPayloadFn,
   mapI32Ty,
   mvValIsRecord,
@@ -249,7 +248,6 @@ const OP_CALL = 0x10
 const OP_RETURN_CALL = 0x12
 const OP_DROP = 0x1a
 const OP_SELECT = 0x1b
-const OP_SELECT_T = 0x1c
 // Locals / globals.
 const OP_LOCAL_GET = 0x20
 const OP_LOCAL_SET = 0x21
@@ -935,14 +933,6 @@ export function fbDrop() {
 // carries the valtype explicitly and is hand-written at its two sites).
 export function fbSelect() {
   wU8(OP_SELECT) // 0x1b select
-  return 0
-}
-// The typed `select_t` (0x1c) over one non-null `(ref <heapIdx>)` result.
-export function fbSelectRef(heapIdx: i32) {
-  wU8(OP_SELECT_T)
-  wU8(1) // one result valtype
-  wU8(RT_REF) // 0x64 (ref ht)
-  wSLEB(heapIdx)
   return 0
 }
 export function fbUnreachable() {
@@ -1834,7 +1824,7 @@ function fbReserveStashSlots() {
 }
 let lzk: LazyKeyed = lazyKeyedFresh()
 
-// The `irOnceSlot` row of valtype `vt` for holder `tag`, added on first use.
+// The `irOnceSlotAt` row of valtype `vt` for holder `tag`, added on first use.
 export function onceRowFor(vt: u8[], tag: i32): i32 {
   let k = 0
   while k < lzk.onceVts.length
@@ -1987,7 +1977,7 @@ function fbStructNullRun() {
   wU8(HT_STRUCT) // structref abstract heaptype (0x6b)
   return 0
 }
-// One run of the valtype `irOnceSlot` row `k` holds; an `i32` where the row is missing.
+// One run of the valtype `irOnceSlotAt` row `k` holds; an `i32` where the row is missing.
 function fbOnceRun(k: i32) {
   fbRun()
   if k < 0 || k >= lzk.onceVts.length {
@@ -2192,7 +2182,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // `array.set`s the converted element into.
     fbRefNullRun(spreadBackIdx(lk, liSlots[lix]))
   } else if liBack[lix] == 10 {
-    // The converting copy's two i32 temporaries (`widenTmpSlot`): 0 the loop index,
+    // The converting copy's two i32 temporaries: 0 the loop index,
     // 1 the length. `liSlots` is the WHICH, not a ref-list row.
     fbI32Run()
   } else if liBack[lix] == 18 {
@@ -2202,7 +2192,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // slot type comes from the code, not from a list element kind.
     fbRefNullRun(sTy())
   } else if liBack[lix] == 19 {
-    // The nullable-niche box stash (`nulNicheBoxSlot`) — `anyref`, because the
+    // The nullable-niche box stash — `anyref`, because the
     // slot holds whichever niche rep the value has and hands it to the box's `anyref`
     // payload unchanged. Kind is "i32" for the reason codes 13, 15 and 17 are.
     fbAnyRun()
@@ -2242,7 +2232,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // A per-arm read's map arm payload; `liSlots` holds its struct's heap.
     fbRefRun(liSlots[lix])
   } else if liBack[lix] == 56 {
-    // A value the IR lowering reads again from a local (`irOnceSlot`); `liSlots` keys its valtype.
+    // A value the IR lowering reads again from a local (`irOnceSlotAt`); `liSlots` keys its valtype.
     fbOnceRun(liSlots[lix])
   } else if liBack[lix] == 59 {
     // A string chain's rendered integer part: its running offset, start or length (`holeI32Slot`).
@@ -2791,24 +2781,7 @@ export function variantStructNewTail(vi: i32): i32 {
   return 0
 }
 
-// After a box: its tag compared with `tag`.
-export function boxTagIsTail(tag: i32) {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(tag)
-  fbI32Bin(70)
-  return 1
-}
-
 export const BOX_ARM_ANY = -2
-
-// Before a record arm's payload: arm `vi`'s tag, unless the box is the record itself (`self`).
-export function boxHead(vi: i32, self: boolean): i32 {
-  if vi < 0 || vi >= uTags.length {
-    return emitFail("a record box arm whose kind names no union tag")
-  }
-  if self { return 0 }
-  return fbI32Const(uTags[vi])
-}
 
 // After a box's tag and payload: the union value, unless the box is the record itself (`self`).
 // `__box_new__` returns a record whose id is the tag as it is, so no route boxes an arm's own
@@ -3104,12 +3077,6 @@ function armSelfBoxed(vi: i32): boolean {
   return vidHeapIdIs(variantHeap(vi), uTags[vi])
 }
 
-// Whether a record built at heap `heap` is its own box as arm `vi`: the arm is (`armSelfBoxed`)
-// and the record is the arm's own, not a wider one, which keeps its own id.
-export function armSelfAtHeap(vi: i32, heap: i32): boolean {
-  return armSelfBoxed(vi) && heap >= 0 && heap == variantHeap(vi)
-}
-
 // The tags of the arms of record arm `vi`'s union whose rows declare `vi`'s heap a supertype and
 // that are their own boxes: a record that is one of them keeps its own arm under `vi`. An
 // arm whose heap reserves another's fields is no record of that arm, so it keeps none.
@@ -3152,16 +3119,6 @@ function rowReachesHeap(r: i32, h: i32): boolean {
     hops = hops + 1
   }
   return false
-}
-
-// After record arm `vi`'s tag and payload: the union value. A record of a subtype arm of the same
-// union keeps that arm (`boxArmSubTags`); any other goes to `boxNew`.
-export function recBoxNew(vi: i32, self: boolean): i32 {
-  if self { return 0 }
-  if boxArmSubTags(vi).length == 0 { return boxNew(false) }
-  fbCall(helpBoxArmFn(vi))
-  fc.uBoxNewCanon = true
-  return 0
 }
 
 // `boxPayloadAs`: the payload cast to heap `h`, read without a test where `h` is no record that

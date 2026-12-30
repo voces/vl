@@ -81,7 +81,7 @@ class Gen {
     const k = r.int(12);
     switch (k) {
       case 0: case 1: case 2: {
-        const ops = isInt ? ["+", "-", "*", "/", "%", "&", "|", "^"] : ["+", "-", "*", "/", "%"];
+        const ops = isInt ? ["+", "-", "*", "/", "~/", "%", "&", "|", "^"] : ["+", "-", "*", "/", "%"];
         return `(${this.expr(t, d - 1)} ${r.pick(ops)} ${this.expr(t, d - 1)})`;
       }
       case 3: {

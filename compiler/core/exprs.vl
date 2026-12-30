@@ -8,7 +8,7 @@ import { layoutPart } from "./flat"
 import { every, find, findIndex, mapIndexed } from "std:array"
 import { arrive, deliver } from "./deliver"
 import { startsWith } from "std:str"
-import { elementOf, join, settle, split } from "./joins"
+import { elementOf, isIntegerOp, join, settle, split } from "./joins"
 import { Made, becomes, isGiven, metMade, namedMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { eachValue, isIdleTest, testArms } from "./idle"
@@ -152,6 +152,7 @@ import {
   computedTree,
   constAt,
   countTree,
+  isDivision,
   isRun,
   isZeroAt,
   literalTree,
@@ -1419,7 +1420,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     }
     // No arithmetic takes a boolean, whatever its other operand is.
     if v.ty != NEVER
-      && ["-", "*", "/", "%"].includes(op)
+      && ["-", "*", "/", "~/", "%"].includes(op)
       && [left, r].some((x) => isBool(w, x.ty)) {
       return wrongOperands(w, op, left, r, node)
     }
@@ -1695,10 +1696,6 @@ function optional(w: Walk, guard: OptMember, node: i32, want: i32): Value {
   return choice(w, has, a, b, node, -1, outer)
 }
 
-function isBitwise(op: string): boolean {
-  return op == "&" || op == "|" || op == "^" || isShift(op)
-}
-
 function isShift(op: string): boolean {
   return op == "<<" || op == ">>" || op == ">>>"
 }
@@ -1708,6 +1705,9 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
     return wrongOperands(w, op, l, r, node)
   }
   if narrowed(w, l) || narrowed(w, r) { return noValue() }
+  if isIntegerOp(op) && isNum(l.ty) && isNum(r.ty) {
+    return wrongOperands(w, op, l, r, node)
+  }
   fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
   return noValue()
 }
@@ -1737,7 +1737,7 @@ function arithmetic(
     const a = if isMany { computedTree(l.tree) } else { l.tree }
     const b = if isMany { computedTree(r.tree) } else if a.op == "pick" { repeatable(w, r.tree) } else { r.tree }
     const t = opTree(op, [a, b])
-    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { computedOf(w, t, node) }
+    return if isIntegerOp(op) && t.float { wrongOperands(w, op, l, r, node) } else { computedOf(w, t, node) }
   }
   if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
   const p = binPrimOp(op, false)
@@ -1747,9 +1747,9 @@ function arithmetic(
     return noValue()
   }
   const whole = t == I32 || t == I64
-  if isBitwise(op) && !whole { return wrongOperands(w, op, l, r, node) }
+  if isIntegerOp(op) && !whole { return wrongOperands(w, op, l, r, node) }
   if r.tree != null && whole {
-    if (op == "/" || op == "%") && isZeroAt(r.tree, t) {
+    if isDivision(op) && isZeroAt(r.tree, t) {
       fault(w, rAt, { q: "zero", on: t, name: op })
       return noValue()
     }
