@@ -3,16 +3,22 @@
 import { RMap, RRaw, RpPrim } from "./rep_node"
 import { i32ToStr } from "./ast"
 import { mapKeyCodeOf } from "./map_shapes"
-import { mValKeyHand } from "./ir_val_key"
 import { tsMapStructBody } from "./gen_helpers"
 import { wTarget } from "./emit_bytes"
-import { repNodeAt, repPackedRow, repRawOf } from "./rep_table"
-import { repPrim } from "./rep_table"
+import {
+  REP_I32,
+  REP_NEVER,
+  Reps,
+  repMint,
+  repNodeAt,
+  repPackedRow,
+  repPrim,
+  repRawOf,
+} from "./rep_table"
 import { part, repName, typeName } from "./ir_unit_store"
 import {
   heapIsA,
   refHeapOf,
-  repMint,
   typeForm,
   unitType,
   unitTypeEntry,
@@ -32,7 +38,7 @@ import {
   repStoreHeap,
   repStoreNote,
 } from "./ir_rep_store"
-import { Module, aTy, gMapDeletes, ia64Ty, lTy, mkArrTy } from "./gen_state"
+import { Module, aTy, ia64Ty, lTy, mapDeletes, mkArrTy } from "./gen_state"
 
 // The heap type of rep `m`, a map as `unitMap` makes, for the entries of its values' types where they
 // hold the map itself: `unitMap` follows once those are set. -1 where `m` or the lists fit no map. `own`: the
@@ -44,40 +50,43 @@ export function unitMapType(
   vals: i32,
   own: boolean = false,
 ): i32 {
-  const on = heapsOf(keys, vals)
-  const k = eqRepElem(keys)
-  const v = if vals < 0 { repMint({ nvNever: false }) } else { eqRepElem(vals) }
-  const n = repNodeAt(m)
+  const on = heapsOf(gen, keys, vals)
+  const k = eqRepElem(gen.reps, keys)
+  const v = if vals < 0 { REP_NEVER } else { eqRepElem(gen.reps, vals) }
+  const n = repNodeAt(gen.reps, m)
   const p = repPrim(k)
   const fits = on.length == 4
     && (!plainKey(k)
-    || on[1] == (if p == "str" { mkArrTy() } else { aTy() }))
+    || on[1] == (if p == "str" { mkArrTy(gen) } else { aTy(gen) }))
   if !(n is RMap)
     || n.rmKey != k
     || n.rmVal != v
     || !fits
-    || !own && !keyCompares(k, []) {
+    || !own && !keyCompares(gen, k, []) {
     return -1
   }
   let name = (if vals < 0 { "mapset" } else { "map" })
     + part(
     if plainKey(k) { i32ToStr(mapKeyCodeOf(p, -1)) } else { repName(gen, k) },
   )
-  for h in on { name = name + part(typeName(h)) }
-  const had = unitTypeNamed(name)
+  for h in on { name = name + part(typeName(gen, h)) }
+  const had = unitTypeNamed(gen, name)
   // A rep has one storage.
-  if repStoreHeap(m) != -1 && (had < 0 || repStoreHeap(m) != had) { return -1 }
-  const at = if had >= 0 { had } else { unitType(name) }
-  repStoreNote(m, at, -1)
+  if repStoreHeap(gen.reps, m) != -1
+    && (had < 0 || repStoreHeap(gen.reps, m) != had) {
+    return -1
+  }
+  const at = if had >= 0 { had } else { unitType(gen, name) }
+  repStoreNote(gen.reps, m, at, -1)
   return at
 }
 
 // The noted wrapper and backing of list rep `keys` and of `vals`, or of the numbers a set has in its
 // place; none where one has no note.
-function heapsOf(keys: i32, vals: i32): i32[] {
-  const on = [repStoreHeap(keys), repStoreBack(keys)]
+function heapsOf(gen: Module, keys: i32, vals: i32): i32[] {
+  const on = [repStoreHeap(gen.reps, keys), repStoreBack(gen.reps, keys)]
   on.push(
-    ...(if vals < 0 { [lTy(), aTy()] } else { [repStoreHeap(vals), repStoreBack(vals)] }),
+    ...(if vals < 0 { [lTy(gen), aTy(gen)] } else { [repStoreHeap(gen.reps, vals), repStoreBack(gen.reps, vals)] }),
   )
   return if on.includes(-1) { [] } else { on }
 }
@@ -99,46 +108,44 @@ export function unitMap(
   vals: i32,
   own: i32[] | null = null,
 ): i32 {
-  const on = heapsOf(keys, vals)
+  const on = heapsOf(gen, keys, vals)
   if on.length != 4 { return -1 }
-  const i32s = repMint({ rpK: "i32", rpPacked: 0 })
-  const k = eqRepElem(keys)
-  const v = if vals < 0 { i32s } else { eqRepElem(vals) }
+  const i32s = REP_I32
+  const k = eqRepElem(gen.reps, keys)
+  const v = if vals < 0 { i32s } else { eqRepElem(gen.reps, vals) }
   const key = elemStored(gen, on[1], k)
   const val = elemStored(gen, on[3], v)
   const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(gen, m, keys, vals, own != null) }
   if mapTy < 0 { return -1 }
-  const count = repKeyCount()
   const kind = mapKeyCodeOf(
     repPrim(k),
-    if plainKey(k) { -1 } else { repKeyNote(keyLike(gen, k), on[1]) },
+    if plainKey(k) { -1 } else { repKeyNote(gen.reps, keyLike(gen, k), on[1]) },
   )
-  if repKeyCount() > count { mValKeyHand(on[1]) }
-  if own != null { keyFnsAre(keyLike(gen, k), own[0], own[1]) }
+  if own != null { keyFnsAre(gen, keyLike(gen, k), own[0], own[1]) }
   const isSet = vals < 0
-  let slot = repMapFind(kind, on.slice(0, 2), on.slice(2), isSet)
+  let slot = repMapFind(gen.reps, kind, on.slice(0, 2), on.slice(2), isSet)
   if slot < 0 {
     // Where entries can go, a map keeps the order they came in.
-    if gMapDeletes { ia64Ty() }
+    if mapDeletes(gen) { ia64Ty(gen) }
     const entry: u8[] = []
     const prev = wTarget(gen.wr, entry)
     tsMapStructBody(gen, on[1], on[3])
     wTarget(gen.wr, prev)
-    unitTypeSet(mapTy, entry)
+    unitTypeSet(gen, mapTy, entry)
     const t = {
       mapTy,
       keyKind: kind,
-      keyNull: rawHeap(key),
+      keyNull: rawHeap(gen.reps, key),
       keysBack: on[1],
       keysWrap: on[0],
       valsBack: on[3],
       valsWrap: on[2],
-      valNull: rawHeap(val),
+      valNull: rawHeap(gen.reps, val),
       isSet,
     }
-    slot = repMapNote(t, val)
+    slot = repMapNote(gen.reps, t, val)
   }
-  repMapSet(m, slot)
+  repMapSet(gen.reps, m, slot)
   return slot
 }
 
@@ -155,23 +162,23 @@ function elemStored(gen: Module, back: i32, r: i32): i32 {
   const num = numAt(b)
   if num != null {
     const fits = p == num || p == "bool" && num == "i32"
-    return if fits && repPackedRow(r) < 0 { repMint({ rpK: num, rpPacked: 0 }) } else { -1 }
+    return if fits && repPackedRow(r) < 0 { repMint(gen.reps, { rpK: num, rpPacked: 0 }) } else { -1 }
   }
   // An abstract heap type is a byte of its own, a negative number.
   const long = b == 0x63 && (entry[c.pos] & 0xc0) != 0x40
   const heap = if long { wcU32(c) } else { (if b == 0x63 { wcByte(c) } else { b }) - 0x80 }
-  const as = refHeapOf(r)
+  const as = refHeapOf(gen, r)
   const ref = b == 0x63 || b >= 0x69 && b <= 0x74
   if !ref || as == -1 || !heapIsA(gen, heap, as) { return -1 }
   // The heap type is noted at once: whoever has this rep from elsewhere notes it too, and a key may be made between.
-  const own = repRawOf(heap, true)
-  repStoreNote(own, heap, -1)
+  const own = repRawOf(gen.reps, heap, true)
+  repStoreNote(gen.reps, own, heap, -1)
   return own
 }
 
 // The heap type raw rep `r` is a reference to, or -1 for a number.
-function rawHeap(r: i32): i32 {
-  const n = repNodeAt(r)
+function rawHeap(reps: Reps, r: i32): i32 {
+  const n = repNodeAt(reps, r)
   return if n is RRaw { n.rwHeap } else { -1 }
 }
 
@@ -189,8 +196,10 @@ function numAt(b: i32): RpPrim | null {
 
 // The noted key rep stored as `k` is, or `k`.
 function keyLike(gen: Module, k: i32): i32 {
-  for i in 0 until repKeyCount() {
-    if repName(gen, repKeyAt(i)) == repName(gen, k) { return repKeyAt(i) }
+  for i in 0 until repKeyCount(gen.reps) {
+    if repName(gen, repKeyAt(gen.reps, i)) == repName(gen, k) {
+      return repKeyAt(gen.reps, i)
+    }
   }
   return k
 }

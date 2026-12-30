@@ -441,10 +441,6 @@ function cxLimb(m: i32[], k: i32): i32 {
 
 // ── IEEE-754 encoding ───────────────────────────────────────────────────────
 
-// Set by `f64Bytes`/`f32Bytes` when the literal rounds at or past the format's all-ones exponent,
-// a value it cannot hold finitely; `f64LitOverflows`/`f32LitOverflows` answer it.
-export let gIeeeOverflow = false
-
 // Decimal literal `text` (an optional sign, a radix prefix allowed) as little-endian IEEE-754
 // bytes of a format with `sigBits` significand bits, exponent `bias` and `nbytes` bytes: the exact
 // value rounded once, by `cxRoundFloat`.
@@ -457,7 +453,6 @@ function ieeeBytes(text: string, sigBits: i32, bias: i32, nbytes: i32): i32[] {
   // Past 10^400 every format overflows and below 10^-400 every format rounds to zero, decided
   // without building `10^|dexp|`; everything between is decided exactly.
   const bits = bigBitLen(p.mag)
-  gIeeeOverflow = false
   if nbytes == 8 && bits > 0 && bits <= 53 && dexp >= -22 && dexp <= 22 {
     return ieeeFastF64(p.mag, dexp, p.neg)
   }
@@ -483,7 +478,6 @@ function ieeeBytes(text: string, sigBits: i32, bias: i32, nbytes: i32): i32[] {
       biased = if bigBitLen(q) < sigBits { 0 } else { sigBits - 1 - s + bias }
     }
   }
-  gIeeeOverflow = biased == inf
   return ieeePack(q, sigBits, biased, p.neg, nbytes)
 }
 // Clinger's fast path: an f64 whose digits form an integer below 2^53 and whose decimal exponent
@@ -545,34 +539,29 @@ export function f32Bytes(text: string) {
 
 // `ieeeBytes` once per distinct lexeme and width: a program repeats its float literals, and
 // each encode builds and divides bignums. A pure function of its key, so the memo is never
-// reset; it replays `gIeeeOverflow` beside the bytes. Callers only read the returned array.
+// reset. Callers only read the returned array.
 const ieeeMemoBytes: Map<string, i32[]> = Map()
-const ieeeMemoOver: Map<string, boolean> = Map()
 
 function ieeeBytesMemo(text: string, sigBits: i32, bias: i32, nbytes: i32) {
   const key = if nbytes == 8 { "8:" + text } else { "4:" + text }
   const hit = ieeeMemoBytes[key]
-  if hit != null {
-    gIeeeOverflow = ieeeMemoOver[key] ?? false
-    return hit
-  }
+  if hit != null { return hit }
   const out = ieeeBytes(text, sigBits, bias, nbytes)
   ieeeMemoBytes[key] = out
-  ieeeMemoOver[key] = gIeeeOverflow
   return out
 }
 
 // Whether decimal literal `text` rounds to ±infinity as an f64 and must be rejected: the encoder's
-// own rounding decides. A radix lexeme is a bit pattern, never rejected here.
-export function f64LitOverflows(text: string) {
+// own rounding decides, by an exponent of all ones. A radix lexeme is a bit pattern, never rejected here.
+export function f64LitOverflows(text: string): boolean {
   if !numLexIsDecimal(text) { return false }
-  f64Bytes(text)
-  return gIeeeOverflow
+  const b = f64Bytes(text)
+  return (b[7] & 127) == 127 && b[6] >= 240
 }
 
 // The f32 flavour.
-export function f32LitOverflows(text: string) {
+export function f32LitOverflows(text: string): boolean {
   if !numLexIsDecimal(text) { return false }
-  f32Bytes(text)
-  return gIeeeOverflow
+  const b = f32Bytes(text)
+  return (b[3] & 127) == 127 && b[2] >= 128
 }
