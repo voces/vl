@@ -227,40 +227,52 @@ function absorbed(ts: Types, flat: i32[]): i32[] {
 export function isVacant(ts: Types, t: i32): boolean {
   if !ts.hasNothing || t < 0 { return false }
   const s = ts.shapes[t]
-  if s < 0 { return isVacantIn(ts, t, Map()) }
-  const had = ts.vacant[s]
+  if s == NOTHING { return true }
+  const had = if s < 0 { null } else { ts.vacant[s] }
   if had != null { return had }
-  const known: Map<i32, boolean> = Map()
-  const is_ = isVacantIn(ts, s, known)
+  const found: Set<i32> = Set()
+  let more = -1
+  let is_ = false
+  // A type that holds itself has a value until a part of it says otherwise, which its other parts then hear.
+  while !is_ && found.length > more {
+    more = found.length
+    is_ = isVacantIn(ts, t, Set(), found)
+  }
   // What a nominal type is made of may not be known yet.
-  if !known.has(-1) { ts.vacant[s] = is_ }
+  if s >= 0 && !found.has(-1) { ts.vacant[s] = is_ }
   return is_
 }
 
-// The same, with the answers `known`, where a type that holds itself has a value until a part of it says otherwise. One
-// whose shape is being made is asked by its parts.
-function isVacantIn(ts: Types, t: i32, known: Map<i32, boolean>): boolean {
-  if t < 0 {
-    known[-1] = false
+// The same past the types `seen`, where no value can be one of `found`. A type whose shape is being made is asked by its
+// parts.
+function isVacantIn(
+  ts: Types,
+  t: i32,
+  seen: Set<i32>,
+  found: Set<i32>,
+): boolean {
+  const s = if t < 0 { t } else { ts.shapes[t] }
+  const own = if s >= 0 { s } else { t }
+  // The shape of a knot's body is the knot.
+  const at = if own >= 0 && sortOf(ts, own) == "knot" { ts.bodies[own] } else { own }
+  if at < 0 {
+    found.add(-1)
     return false
   }
-  const s = ts.shapes[t]
-  const at = if s >= 0 { s } else { t }
-  if at == NOTHING { return true }
-  const had = known[at]
-  if had != null { return had }
-  known[at] = false
+  if at == NOTHING || found.has(at) { return true }
+  if seen.has(at) { return false }
+  seen.add(at)
   const n = typeAt(ts, at)
-  const of = (k: i32) => isVacantIn(ts, k, known)
+  const of = (k: i32) => isVacantIn(ts, k, seen, found)
   const is_ = match n.form {
     "record" => n.kids.some(of)
     "union" => n.kids.every(of)
     "held" => of(n.kids[0])
-    "alias" | "knot" => of(ts.bodies[at])
+    "alias" => of(ts.bodies[at])
     "new" => of(ts.bodies[ts.brands[at] ?? at])
     _ => false
   }
-  known[at] = is_
+  if is_ { found.add(at) }
   return is_
 }
 

@@ -87,15 +87,22 @@ asks which value is there reads the shape: `==`, a test, a place, the code that 
 which there is no value (`opens.vl:hasNoValue`), a `match` may have an arm for it (`matches.vl:hasPatterns`), a variable takes
 one, and a field that tells the members apart has the texts of all (`records.vl:readField`). A nominal type made of such a
 union stays one of several (`types.vl:isWide`). A record that no value can be comes to a place only in code that no value
-reaches, so any place takes it (`deliver.vl:land`), and the read of one out of a list fails, as of any list that nothing is
+reaches, so any place with a type takes it (`deliver.vl:land`), and the read of one out of a list fails, as of any list that nothing is
 in (`lists.vl:elementAt`). An `Err<E>` with `errors: E[]` can be there, with an empty list. Once a use says `E`, the walk
 is made anew and the member is one like the others. Where every member is such a record, the shape has them all.
+
+A test for that member rules its arm out, as one that no value gets to. Past an `if`, a `match` or an `&&`, the arm counts
+all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole type there, so `let all = r.ok` takes a
+`false` later. A record that holds itself, `{ e: E, causes: Err<E>[] }`, has no value either while its `E` is open.
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any (`deliver.vl:mayGo`). A
 value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing of `E` from its `T`. Where
 several are left, the use says nothing. A record that a test found to be of a type is stored as one of that type
 (`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
+
+The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`), which
+stays when an argument's part gets its type.
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
