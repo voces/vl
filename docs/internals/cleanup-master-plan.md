@@ -64,7 +64,7 @@ Each work order names its prerequisites. A work order, or one of its steps, star
 
 ### Module Interface Caching (`D19758`) & Logical IR Optimizer
 
-- **WO-4.1 (`mod-check` & `std` cache)** — prerequisites: WO-3.3's `ModuleInterface` / `CheckedModule`: Enforce frozen module exports (§2.2) and cache checked module interfaces + pre-built `std:*` IR across `--batch` and CLI runs (150-file `std:io` batch `14.22s -> <0.4s`, unblocking `print` -> `stdout.writeLine`).
+- **WO-4.1 (`mod-check` & `std` cache)**: every command keeps what checking a module gave, and its code, in the cache folder, so a new program takes `std` from there ([`core-reuse`](../architecture/core/reuse.md), "What a program pays for `std`"). Frozen module exports are [`modules.md`](../spec/modules.md) `§M7.1`. What is left is the machine code of `std`'s functions, which each program compiles again: keep it per function within one process when `print` becomes `stdout.writeLine`.
 - **WO-4.2 (Whole-IR optimization & `opt_*.vl` deletion)** — prerequisites: WO-2.3: Run dead-function elimination, bottom-up SCC inlining, LVN/CSE, LICM, and scalar-nullable unboxing on Logical IR *before* physical index assignment; **delete all 12,217 LOC of `compiler/opt_*.vl` Wasm bytecode re-decoders** and remove `RQ_VALIDATE` silent discards.
 
 ### Thin Host in VL & Direct Logical-IR -> Native Codegen

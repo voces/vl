@@ -242,6 +242,28 @@ files that are kept, and grows with the program:
 Reading only what an edit reaches needs a summary of each file for the checks of the whole program (its writes, puts,
 calls and growing steps), and one digest of everything a file rests on, compared before its record is opened.
 
+## What a program pays for `std`
+
+A new program takes the modules of `std` from the cache folder like any other, whichever program left them
+there: their types follow from their own text ([M7.1](../../spec/modules.md#m7-1)), so an importer changes none.
+What depends on it is which instances it asks for (`indexOf` in a list of its own record type, a function that takes
+its lambda). Those are walked, and left in the module's file for the next program if they can be told there.
+
+Per program, over 128 test programs that import `std`, new text each:
+
+| Cost | |
+|---|---|
+| compile with nothing kept | 171 M fuel |
+| compile with `std` kept | 111 M fuel, of which reading records and asking their questions again is 11%, and parsing 21% |
+| machine code, of a small program that uses `std:json` | 53 ms of 84 ms from its text to the end of its run |
+
+**`std` isn't kept as objects in one process.** That could save the 11% and the part of the parse and the link that is
+`std`'s, at most about 7 ms of processor time a program, and needs one compiler instance for many programs, where a case
+that traps or leaves something behind reaches the next.
+
+The machine code is the engine's work, which it keeps by module, so each new program pays for all of it.
+`vl run --batch` and `vl test` make it on their worker threads.
+
 ## Gaps
 
 - A module is walked by each build where its top level runs out of order beside a function inside another.

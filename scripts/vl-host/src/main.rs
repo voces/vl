@@ -5107,7 +5107,8 @@ fn case_module(
 }
 
 /// `vl run --batch`, as its session's `CMD_RUN_BATCH` asked: each case is a `vl run` session of
-/// its own on `seed`, compiled `BATCH_CHUNK` at a time on worker threads, then run here in order.
+/// its own on `seed`, compiled `BATCH_CHUNK` at a time on worker threads, to wasm and on to machine
+/// code, then run here in order.
 /// It writes `<name>.out`, its print output, always, and `<name>.err` on failure. Cases stay
 /// isolated: a fresh store per compile and per program. A failing case never stops the batch; only
 /// a batch that cannot run exits non-zero.
@@ -5154,7 +5155,11 @@ fn serve_batch(
         CASE_DEADLINE.with(|c| c.set(timeout.map(|t| start + std::time::Duration::from_secs(t))));
         let mut args = argv.clone();
         args.push(file.to_string());
-        let case = batch_case(&args, seed, compiler, fault);
+        // One the engine refuses is left for `run_compiled`, which says why.
+        let case = batch_case(&args, seed, compiler, fault).map(|bytes| {
+            let native = js.is_none().then(|| user_module(&run_engine, &bytes).ok()).flatten();
+            (bytes, native)
+        });
         CASE_DEADLINE.with(|c| c.set(None));
         (case, start.elapsed())
     };
@@ -5173,7 +5178,7 @@ fn serve_batch(
         });
         CASE_DEADLINE.with(|c| c.set(deadline));
         // `Palette::OFF`: a `.out` is a machine artifact the corpus compares byte for byte.
-        let result = case.and_then(|bytes| {
+        let result = case.and_then(|(bytes, native)| {
             let ran = match &js {
                 Some(js) => js_engine::launch(js, &bytes, true).and_then(|l| {
                     captured.lock().unwrap().extend_from_slice(&l.stdout);
@@ -5187,7 +5192,7 @@ fn serve_batch(
                         None => Ok(()),
                     }
                 }),
-                None => run_compiled(&run_engine, &bytes, None, sink.clone(), Palette::OFF),
+                None => run_compiled(&run_engine, &bytes, native, sink.clone(), Palette::OFF),
             };
             ran.map_err(|e| format!("{}\n", error_text(&e)))
         });
