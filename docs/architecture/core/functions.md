@@ -328,5 +328,8 @@ Each of these is refused by name.
   reads a list or record which the function writes or hands on.
 - A function that captures one made at its own place, eight deep, written in a loop to what it captures (`closures.vl:nestedIn`).
 - A function that reaches one function type by two ways that make different types of what a call hands over or
-  gets back, as `i32` for the one and `f64` for the other. So with a call of a
-  choice of three number types in a program that also calls a choice of two of them.
+  gets back, as `i32` for the one and `f64` for the other. A call of a choice of
+  three number types is refused for this in a program that also calls a choice of two of them.
+- A type parameter that two arguments give different unions of function types, where neither takes the other. Written type
+  arguments accept it.
+- A call of a choice between known functions and a value that is itself of a union of function types.
