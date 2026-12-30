@@ -695,8 +695,16 @@ export type Run = {
   // since its last round began.
   open: string,
   stale: boolean,
-  // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
+  // The instances that a function inside them gave more, as a type for an open part or a shared variable, by `ownerOf`.
+  // They are walked again.
   told: Set<string>,
+  // Since the module's round began: what read the type of each variable of common_vars.vl, by the key of what keeps it; the
+  // records of those that have another type by now; and how often each function was walked again as told, by `ownerOf`.
+  readers: Map<string, Instance[]>,
+  outdated: Set<i32>,
+  retold: Map<string, i32>,
+  // Whether an instance knows a shared variable by such a record (known_funcs.vl).
+  isOutdated: (w: Walk, i: Instance) => boolean,
   solve: Solve,
   // What the walks before found of the whole program, or null where a walk may rest on nothing that it can't see.
   given: Foreknown | null,
@@ -1840,8 +1848,32 @@ export function mayTell(w: Walk, h: Instance): boolean {
   return h === w.i || !w.i.near || h.near
 }
 
+// Has what read `h` walked again: this walk, those of `Run.readers` where none is over, or else the whole module.
 function changed(w: Walk, h: Instance) {
-  if h === w.i { w.again = true } else { w.run.stale = true }
+  if h === w.i {
+    w.again = true
+    return
+  }
+  const readers = w.run.readers[h.key] ?? []
+  const live = readers.filter((i) => !w.run.isOutdated(w, i))
+  const rec = w.run.commonNow[h.key]
+  if rec != null && !isByName(w.ts, rec) { w.run.outdated.add(rec) }
+  if readers.length == 0 || !live.every((i) => isTold(w.run, i)) {
+    w.run.stale = true
+    return
+  }
+  for i in live { w.run.told.add(ownerOf(i)) }
+}
+
+// How often one function is walked again for what is inside it before the whole module is.
+const MOST_RETOLD = 16
+
+// Whether the walk of function `i` goes on, so that it ends with a look at `Run.told`, and may be told once more.
+function isTold(run: Run, i: Instance): boolean {
+  return i.at >= 0
+    && i.decl >= 0
+    && nodeAt(i.decl) is FuncDecl
+    && (run.retold[ownerOf(i)] ?? 0) < MOST_RETOLD
 }
 
 // Where `h` keeps what uses say of `node`. A shared variable has an instance for each copy of a field walk.

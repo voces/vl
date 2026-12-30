@@ -83,8 +83,12 @@ after its own. `reachedBy` finds them, by itself or through a function that it c
 something writes, lives in a record of one field. Its maker and each function that shares it hold that record, so a
 write by one is seen by all, and each run of the declaration makes a new one. The record's type is named after the
 declaration and the types that the function around it is called at. What the functions write there is kept outside any
-one instance (`Run.commons`), and a walk that read it is repeated when it grows (`settleModule`, and `askStill` for a
-function that nothing calls). A call may write the variable, so a call that may write it ends what a test showed of it
+one instance (`Run.commons`), and a walk that read it (`Run.readers`) is repeated when it grows (`values.vl:changed`).
+Where none of those walks is over, each of them goes again. Otherwise the whole module does (`settleModule`, and
+`askStill` for a function that nothing calls). An instance that captured the record is known by the record's type, so the
+repeated walk asks for new ones, and one of the old type is never asked for again (`known_funcs.vl:isOutdated`). It may
+have read what isn't so any more, so a variable that gets a type back which it had in this round has the whole module
+walked again (`common_vars.vl:madeCommon`). A call may write the variable, so a call that may write it ends what a test showed of it
 (`nulls.vl`). One that is declared with no value holds null in that record until its first write, and every read is
 checked to come after one (`common_vars.vl:commonLate`, `values.vl:commonType`). A loop's variable is another one at
 each turn. It lives in such a record only where the body writes it once a function that uses it is made, and a range
