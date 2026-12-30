@@ -332,7 +332,10 @@ function pairWords(
   if asked.q == "disjoint" {
     return plain + characterNote(asked, ix) + comparedTextNote(ts, asked, ix, a)
   }
-  if asked.q == "mixed" { return plain + wholeSideNote(ts, asked, ix, a) }
+  if asked.q == "mixed" {
+    const whole = wholeSideNote(ts, asked, ix, a)
+    return plain + (if whole == "" { integerNote(asked, ix) } else { whole })
+  }
   if asked.q != "operator" { return plain }
   if asked.op == "in" { return plain + inNote(ts, asked, ix) }
   const n = nodeOr(ix)
@@ -363,15 +366,59 @@ function pairWords(
   return plain + none
 }
 
+// How the integer side of `ix` gets the type of the float beside it. A place that is an integer cannot take the result of
+// `+=`, so there the place has to change.
+function integerNote(asked: AskedPair, ix: i32): string {
+  const isInteger = (t: i32) => t == I32 || t == I64
+  const isFloat = (t: i32) => t == F32 || t == F64
+  const left = isInteger(asked.left)
+  if !(left && isFloat(asked.right))
+    && !(isFloat(asked.left) && isInteger(asked.right)) {
+    return ""
+  }
+  const to = if asked.left == F32 || asked.right == F32 { "f32" } else { "f64" }
+  const whole = nodeOr(ix)
+  // For `xs[0] += v`, `ix` is the store, and the sum is on its right.
+  const n = if whole is BinExpr && whole.binOp == "=" { nodeAt(whole.binRight) } else { whole }
+  if !(n is BinExpr) {
+    return " — convert the integer: write `x as " + to + "`"
+  }
+  const text = shortText(if left { n.binLeft } else { n.binRight })
+  if left && (n.binCompound != "" || signBefore(n.binRight) == asked.op + "=") {
+    return " — " + floatPlace(n.binLeft)
+  }
+  const side = nodeAt(if left { n.binLeft } else { n.binRight })
+  const e = if text == "" { "x" } else if side is Unary || side is BinExpr { "(" + text + ")" } else { text }
+  return " — convert the integer: write `" + e + " as " + to + "`"
+}
+
+// What to do with integer place `ix`, which cannot hold a fraction.
+function floatPlace(ix: i32): string {
+  const text = shortText(ix)
+  return "make "
+    + (if text == "" { "the left side" } else { "`" + text + "`" })
+    + " a float"
+}
+
+// The text of `ix`, or "" where it is too long for a message.
+function shortText(ix: i32): string {
+  const text = textOf(ix)
+  return if text.length > 40 || text.includes("\n") { "" } else { text }
+}
+
+// The operator in front of operand `ix`.
+function signBefore(ix: i32): string {
+  let sign = nodeStartTok(ix) - 1
+  while tokKind(sign) == "NEWLINE" { sign -= 1 }
+  return tokText(sign)
+}
+
 // What to write in place of `n`, a `/` or `/=` between two integers.
 function quotientText(n: BinExpr): string {
-  let sign = nodeStartTok(n.binRight) - 1
-  while tokKind(sign) == "NEWLINE" { sign -= 1 }
-  if n.binCompound == "/" || tokText(sign) == "/=" {
-    const place = textOf(n.binLeft)
-    return "`/=` does not divide two integers: write `~/=` to drop the fraction, or make "
-      + (if place.length > 40 || place.includes("\n") { "the left side" } else { "`" + place + "`" })
-      + " a float to keep it"
+  if n.binCompound == "/" || signBefore(n.binRight) == "/=" {
+    return "`/=` does not divide two integers: write `~/=` to drop the fraction, or "
+      + floatPlace(n.binLeft)
+      + " to keep it"
   }
   // Beside an `f64` an `i32` needs no cast, but an `i64` or a `new` type does.
   const cast = if nodeAt(n.binRight) is NumLit { "" } else { " as f64" }
