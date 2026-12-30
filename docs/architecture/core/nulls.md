@@ -195,10 +195,12 @@ value after a first null, makes it one that may be null too from the next round 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
-refuses the value, so a round that is not walked again leaves no store out. For the rest of that round, whose code is
-dropped, the `let` has the type of the next one already (`fullFrom`), and a shared variable its record. So whatever is
+refuses the value, so a round that is not walked again leaves no store out. For the rest of that round the `let` has the
+type of the next one already in the function that stores it (`fullFrom`), and a shared variable its record. So whatever is
 made from it there is what the next round makes: an empty list or map takes the right type, and a function that captures
-the `let` goes by the name that it keeps, in each place that holds it.
+the `let` goes by the name that it keeps, in each place that holds it. Functions around that one are walked again
+([calls](calls.md)). A near walk raises nothing and its code is not built. A value with unknown parts, which only a
+function that nothing calls stores, gives the `let` no type.
 
 A variable with no type written that begins with a new record, or is given a record literal later, may have the wider
 type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
@@ -274,6 +276,8 @@ what the function knows, but for the facts that a call can end, each of which is
   the type it says. A field of
   a record that its name alone reaches has a name that only writes through it are counted under, and is
   told that no call reaches it by `notesAlone` alone.
+- A function kept past the round of the first store in a `let` that begins as `null`, which captured the `let` at no
+  type: the rest of that round takes the type that `fills` raised.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
   the methods that write, less the stores that say what they put. A key of a list that its name alone reaches is counted under a name of its own.
