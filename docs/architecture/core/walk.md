@@ -310,6 +310,8 @@ program again and again in processes of their own, and harms the files between t
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - A record that holds functions and has more fields than its type says is refused in a variable declared with no value
   (`let g: F`, then `g = wide`), which takes only that type (`stmts.vl:declare`).
+- A loop that gives a parameter's record of functions is held as what a slot gave is, so a write of another function to
+  its field is refused where a wider record is in a slot of the type (`loop_values.vl:holdsMore`).
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - `p({ f: 1 }, (t) => ({ q: t }))` is refused where `p` bounds the type of its first argument by `{ f: f64 }`.
