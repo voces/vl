@@ -2003,13 +2003,29 @@ export function remade(w: Walk, v: Value, to: i32): boolean {
     && madeAgain(w, m, v.ty, to)
 }
 
-// Whether `v`, which is new and has no name, may be one member of `to` as well as another and nothing in it says which.
-function isTorn(w: Walk, v: Value, to: i32): boolean {
+// The refusal of `v`, a new value that may be one member of `to` as well as another and nothing in it says which, or null.
+function tornAt(w: Walk, v: Value, to: i32, node: i32): AskedFit | null {
   const m = v.made
-  return m != null
-    && v.read == null
-    && deliver(w.ts, m.ty, to, true).why == "several"
-    && rivals(w.ts, m.ty, to).length > 1
+  if m == null { return null }
+  const at = if isNew(w.ts, to) { rootOf(w.ts, to) } else { to }
+  const n = typeAt(
+    w.ts,
+    structure(
+      w.ts,
+      if isContainer(typeAt(w.ts, structure(w.ts, m.ty))) { inner(typeAt(w.ts, structure(w.ts, m.ty))) } else { m.ty },
+    ),
+  )
+  if n.form != "record"
+    || deliver(w.ts, m.ty, at, true).why != "several"
+    || rivals(w.ts, m.ty, at).length < 2 {
+    return null
+  }
+  return {
+    q: "torn",
+    to: at,
+    from: m.ty,
+    name: if v.read == null { "" } else { placeText(node) },
+  }
 }
 
 // What `v` is where something other than its name gives it, as a call that it goes to does. One with a name gets no more fields (T4.4).
@@ -2404,8 +2420,10 @@ function deliveredNow(
   }
   const from = v.ty
   widen(w, v.read, to)
-  const torn: Asked = { q: "torn", to, from: v.made?.ty ?? from, name: "" }
-  if kindOf(w.ts, from).form == "record" && isTorn(w, v, to) {
+  const torn = tornAt(w, v, to, node)
+  if torn != null
+    && v.read == null
+    && kindOf(w.ts, torn.from).form == "record" {
     fault(w, node, torn)
     return v.op
   }
@@ -2487,14 +2505,7 @@ function deliveredNow(
       return v.op
     }
     w.run.noteRefused(w, v, from, to, node)
-    const n = typeAt(w.ts, structure(w.ts, from))
-    const isRecords = isContainer(n)
-      && kindOf(w.ts, n.kids[n.kids.length - 1]).form == "record"
-    fault(
-      w,
-      node,
-      if isRecords && isTorn(w, v, to) { torn } else { { q: "expected", to: to, from: from, name: "" } },
-    )
+    fault(w, node, torn ?? { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
   if holdsFunc(w.ts, to)
