@@ -34,7 +34,6 @@ import {
   fbLastOp,
   fbPosEnd,
   fbPosGen,
-  fbScratchCur,
   fc,
   gMapSetFn,
   gMapSetFnBase,
@@ -51,9 +50,6 @@ import {
   isLTy,
   isMkListTy,
   isSBackTy,
-  liBack,
-  liSlots,
-  listIdxScratchBase,
   mNextType,
   mkArrTy,
   pkBackTy,
@@ -63,6 +59,7 @@ import {
   pkWrapTy,
   sBackTy,
   sTy,
+  scratchFrame,
   synthGlobalIdx,
 } from "./gen_state"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
@@ -910,80 +907,28 @@ export function mvValsBackOf(slot: i32) {
   const own = repMapAt(slot)
   return if own == null { emitFail("emitProgram: a map of no storage") } else { own.valsBack }
 }
-// Opens the lazy frame of scratch locals after a function's `nLocals` fixed slots, and returns its
-// first local.
-export function fbBeginFunc(nLocals: i32) {
-  fbScratchCur = nLocals
-  fbResetLazyFrame()
-  return fbScratchCur
-}
-// The scratch slots of the function being written: each eight-slot frame's first by its code, the bytes and tag of
-// every slot declared by them, and the slots that hold the parts of a joined string.
-let frameAt: Map<i32, i32> = Map()
-let onceVts: u8[][] = []
-let onceTags: i32[] = []
-export let strCatSlots: i32[] = []
+// Opens the scratch frame after a function's `nLocals` fixed slots, whose first is the local an index is stashed in.
+export function fbBeginFunc(nLocals: i32) { fc.frame = scratchFrame(nLocals) }
 
 // The `irOnceSlotAt` row of valtype `vt` for holder `tag`, added on first use.
 export function onceRowFor(vt: u8[], tag: i32): i32 {
-  let k = 0
-  while k < onceVts.length
-    && !(onceTags[k] == tag && u8ListEq(onceVts[k], vt)) {
-    k = k + 1
+  for x, k in fc.frame.once {
+    if x.tag == tag && u8ListEq(x.vt, vt) { return k }
   }
-  if k == onceVts.length {
-    onceVts.push(vt)
-    onceTags.push(tag)
-  }
-  return k
+  fc.frame.once.push({ vt: vt, tag: tag })
+  return fc.frame.once.length - 1
 }
 
-// The first slot of the frame of `n` slots at code `code`, made on first ask.
-export function lazyFrameBaseKeyed(code: i32, n: i32): i32 {
-  const ck = (code - 1000) ~/ 10
-  const seen = frameAt.get(ck)
-  if (
-    seen != null
-    && seen < liBack.length
-    && liBack[seen] == code
-    && liSlots[seen] == 0
-  ) {
-    return listIdxScratchBase + 1 + seen
-  }
-  for x, k in liBack {
-    if x == code && liSlots[k] == 0 {
-      frameAt.set(ck, k)
-      return listIdxScratchBase + 1 + k
-    }
-  }
-  frameAt.set(ck, liBack.length)
-  const base = listIdxScratchBase + 1 + liBack.length
-  for j in 0 until n {
-    liSlots.push(0)
-    liBack.push(code + j)
-  }
-  return base
-}
+// The local of the scratch frame's slot `k`.
+export function scratchLocal(k: i32): i32 { return fc.frame.base + 1 + k }
 
-// `fbBeginFunc`'s lazy frames: their base fixed at the cursor, and every row table they
-// grow during lowering emptied for this function.
-export function fbResetLazyFrame() {
-  // List-index bounds-check frame: slot 0 the shared i32 index stash, then the
-  // slots that lowering asks for.
-  // Nothing is reserved here — the frame sits after every eager
-  // frame, fixing its base before its size is known.
-  listIdxScratchBase = fbScratchCur
-  liSlots = []
-  liBack = []
-  frameAt = Map()
-  onceVts = []
-  onceTags = []
-  strCatSlots = []
-}
+// `fbBeginFunc`'s frame with no slot yet, for another try at the same function.
+export function fbResetLazyFrame() { fbBeginFunc(fc.frame.base) }
+
+// A new scratch slot of `code` for `slot`: its local.
 export function lazySlot(slot: i32, code: i32): i32 {
-  liSlots.push(slot)
-  liBack.push(code)
-  return listIdxScratchBase + liBack.length
+  fc.frame.slots.push({ code: code, key: slot })
+  return scratchLocal(fc.frame.slots.length - 1)
 }
 
 // The value type `(ref null <heapIdx>)`.
@@ -1025,22 +970,17 @@ export function fbRefRun(heapIdx: i32) {
 // One run of the valtype `irOnceSlotAt` row `k` holds; an `i32` where the row is missing.
 function fbOnceRun(k: i32) {
   fbRun()
-  if k < 0 || k >= onceVts.length {
+  if k < 0 || k >= fc.frame.once.length {
     wU8(VT_I32)
     return emitFail("emitProgram: a once-slot row with no valtype")
   }
-  for x in onceVts[k] { wU8(x) }
+  for x in fc.frame.once[k].vt { wU8(x) }
   return 0
 }
 // One (count=1) run header, which every `fb*Run` opens with.
 export function fbRun() {
   wU8(1)
   return 0
-}
-// The number of runs, each of one local, this function's locals vector holds: the lazy frame's rows
-// and its first slot, where it has any row.
-export function fbLocalsCount() {
-  return if liBack.length > 0 { 1 + liBack.length } else { 0 }
 }
 // One string-op slot: the string header (or, with `back`, its backing), nullable with `nul`. A
 // body that touches no string has minted no string type, and the slot holds an i32 instead.
@@ -1086,26 +1026,15 @@ function fbLazySlotRun(code: i32, key: i32) {
   }
 }
 
-function fbEmitLazyListFrame() {
-  // After the fixed slots: the shared i32 index stash, then one slot per code of `liBack` (`fbLazySlotRun`).
-  if liBack.length > 0 {
-    fbI32Run()
-    let lix = 0
-    while lix < liBack.length {
-      fbLazySlotRun(liBack[lix], liSlots[lix])
-      lix = lix + 1
-    }
-  }
-}
-// Emits the locals vector of the scratch frames onto `body`: the run count, then the frames in `fbBeginFunc`'s layout order. Every
-// frame that walk hands a named base out for is checked here against the runs written so
-// far (`fbFrameAt`), so the third walk cannot drift from the two it must agree with.
+// Emits the locals vector of the scratch frame onto `body`: the run count, then, where it has any slot, the
+// index stash and each slot in order.
 export function fbEmitLocalsVec(body: u8[]) {
   const prev = wTarget(body)
-  wULEB(fbLocalsCount())
-  fbEmitLazyListFrame()
+  const slots = fc.frame.slots
+  wULEB(if slots.length > 0 { 1 + slots.length } else { 0 })
+  if slots.length > 0 { fbI32Run() }
+  for x in slots { fbLazySlotRun(x.code, x.key) }
   wTarget(prev)
-  return 0
 }
 // One (1, (ref null ht)) run — nullable `0x63 <uleb heapIdx>`.
 export function fbRefNullRun(heapIdx: i32) {
@@ -1131,23 +1060,6 @@ function wHeapRef(ix: i32) {
   return 0
 }
 
-// Whether the IR proved the access about to lower in bounds (`irBceOff`): set by the lowering of
-// its check, and taken by the one guard the access writes, or cleared once the access is written.
-let idxGuardOff = false
-
-// Arms or disarms the next list guard's skip.
-export function idxGuardOffArm(on: boolean) {
-  idxGuardOff = on
-  return 0
-}
-
-// Whether the guard being written is the proven one, disarming it either way.
-export function idxGuardTake(): boolean {
-  if !idxGuardOff { return false }
-  idxGuardOff = false
-  return true
-}
-
 // The local an index guard reads the index from, taking it off the stack: the local an index
 // just read with `local.get` came from, since the guard writes no local but `writes` (-1 for
 // none), else the index stash.
@@ -1155,8 +1067,8 @@ export function listIdxStash(writes: i32): i32 {
   const x = fbTakeLocalGet()
   if x >= 0 && x != writes { return x }
   if x >= 0 { fbLocalGet(x) }
-  fbLocalSet(listIdxScratchBase) // 0x21 local.set — stash the index
-  return listIdxScratchBase
+  fbLocalSet(fc.frame.base) // 0x21 local.set — stash the index
+  return fc.frame.base
 }
 
 // The backing array type of list wrapper `w`, or -1 when no list this module built has it.
@@ -1255,7 +1167,7 @@ export function mapOpTail(op: i32, shape: i32): i32 {
   return 0
 }
 
-// Mint a FRESH i32 lazy-frame slot (`liBack` 4, the same code a hoisted list `len` uses).
+// Mint a FRESH i32 lazy-frame slot (code 4, the same code a hoisted list `len` uses).
 export function strI32Slot() { return lazySlot(0, 4) }
 
 // The misc prefix (0xfc) and the two bulk-memory sub-opcodes behind it — every other
@@ -1323,13 +1235,13 @@ export function arrLitWrap(n: i32, wrapTy: i32): i32 {
   return 0
 }
 
-// The string-header stash slot (`liBack == 6`, `(ref null $sTypeIdx)`), deduped per
+// The string-header stash slot (code 6, `(ref null $sTypeIdx)`), deduped per
 // function since every `s[i]` / `s.charCodeAt(i)` shares it safely — the receiver
 // stashes only after both it and the index are fully evaluated, so a nested string
 // index has already passed through; it rides the lazy frame, so `emitStrCharCode` needs no `exprHasStrOp` arm.
 export function strHdrSlot() {
-  for x, k in liBack {
-    if x == 6 { return listIdxScratchBase + 1 + k }
+  for x, k in fc.frame.slots {
+    if x.code == 6 { return scratchLocal(k) }
   }
   return lazySlot(0, 6)
 }
@@ -1337,11 +1249,11 @@ export function strHdrSlot() {
 // Stash [receiver, index] off the wasm stack into the shared header/index slots. On entry
 // BOTH are fully evaluated (a nested string index inside either has already come and gone
 // through these slots — the nested-op discipline `strHdrSlot`'s header states). Returns the
-// header slot; the index is at `listIdxScratchBase`.
+// header slot; the index is at `fc.frame.base`.
 export function stashStrRecvIdx() {
   const hs = strHdrSlot()
-  fbLocalSet(listIdxScratchBase) // the index
-  fbLocalSet(hs)                 // the header
+  fbLocalSet(fc.frame.base) // the index
+  fbLocalSet(hs)            // the header
   return hs
 }
 
@@ -1361,7 +1273,7 @@ export function pushStrHdrEnd(hs: i32) {
 export function strIsCharBoundaryTail(): i32 {
   const hs = stashStrRecvIdx()
   // i == len — the end of the VIEW, never of the backing.
-  fbLocalGet(listIdxScratchBase)
+  fbLocalGet(fc.frame.base)
   fbLocalGet(hs)
   fbStrLen()
   fbI32Bin(70) // 0x46 i32.eq
@@ -1369,7 +1281,7 @@ export function strIsCharBoundaryTail(): i32 {
   fbI32Const(1)
   fbElse()
   // In range? (one unsigned compare covers negative and past-len.)
-  fbLocalGet(listIdxScratchBase)
+  fbLocalGet(fc.frame.base)
   fbLocalGet(hs)
   fbStrLen()
   fbI32Bin(73)  // 0x49 i32.lt_u
@@ -1378,7 +1290,7 @@ export function strIsCharBoundaryTail(): i32 {
   fbStrBack()
   fbLocalGet(hs)
   fbStrStart()
-  fbLocalGet(listIdxScratchBase)
+  fbLocalGet(fc.frame.base)
   fbI32Bin(106) // i32.add
   fbArrayGet(sBackTy())
   fbI32Const(192)

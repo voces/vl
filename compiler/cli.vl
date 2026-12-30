@@ -1,17 +1,22 @@
+import { join, lastIndexOf, split } from "std:str"
 import { vcParseBlocked } from "./tok_load"
 import {
   cpAccLoad,
   cpAccNew,
   cpAccPush,
   cpAccTake,
+  decDigitsOf,
   pushCps,
   strContains,
 } from "./strutil"
+import { repeated } from "./fmt_util"
 import { findingSeverity } from "./finding_sev"
 import { engineFailOffset } from "./engine_msg"
 import { tokenize } from "./lexer"
 import { codeToks, mapTypeEdits } from "./map_respell"
 import {
+  i32ListIndexOf,
+  sortStable,
   strLess,
   strListHas,
   u8ListLoadStaged,
@@ -168,7 +173,6 @@ import {
   cliNeedsModules,
   cliPendingKey,
   cliPlural,
-  cliRepeat,
   cliSevCode,
   cliSevRank,
   cliSevValid,
@@ -936,9 +940,7 @@ function cliImportScope(opt: CliOptions, key: string): CliImportScope {
 }
 // The last `/`-separated segment of `path`, for an `--exclude` basename match.
 function cliBaseName(path: string) {
-  let i = path.length
-  while i > 0 && path[i - 1] != '/' { i = i - 1 }
-  return path.slice(i, path.length)
+  return path.slice(lastIndexOf(path, "/") + 1, path.length)
 }
 // The source lines of diagnostic `d`'s owning module (its caret-context line),
 // memoized by module index. Falls back to `srcLines` outside module mode.
@@ -1025,10 +1027,10 @@ function cliFmtPretty(cli: Cli, d: i32) {
       let span = end - start
       if span < 1 { span = 1 }
       if span > remaining { span = remaining }
-      const underline = "^" + cliRepeat("~", span - 1)
+      const underline = "^" + repeated('~', span - 1)
       out = out
         + "\n  "
-        + cliRepeat(" ", start)
+        + repeated(' ', start)
         + cliAnsi(cli.opt.color, cliSevCode(sev), underline)
     }
     out = out
@@ -1049,10 +1051,9 @@ function cliFmtPretty(cli: Cli, d: i32) {
   return out
 }
 
-// Stable insertion sort of a diagnostic-index array: in a text report findings before errors
-// (D4.6), then by module, line and col. Ties keep insertion order.
+// Whether diagnostic `a` is listed before `b`: in a text report findings before errors (D4.6),
+// then by module, line and col.
 function cliDiagLess(cli: Cli, a: i32, b: i32) {
-  // A text report lists findings before errors (D4.6); `--json` keeps position order.
   const ea = cli.diags[a].sev == "error"
   if cli.opt.json == 0 && ea != (cli.diags[b].sev == "error") { return !ea }
   if cli.diags[a].mod != cli.diags[b].mod {
@@ -1089,19 +1090,6 @@ function cliExplainers(cli: Cli, order: i32[]): Map<i32, i32> {
   }
   return out
 }
-function cliStableSort(cli: Cli, order: i32[]) {
-  let i = 1
-  while i < order.length {
-    const key = order[i]
-    let j = i - 1
-    while j >= 0 && cliDiagLess(cli, key, order[j]) {
-      order[j + 1] = order[j]
-      j = j - 1
-    }
-    order[j + 1] = key
-    i = i + 1
-  }
-}
 
 // ── the `check` policy ───────────────────────────────────────────────────────
 
@@ -1131,15 +1119,8 @@ function cliIsFlag(a: string) { return a.length > 0 && a[0] == '-' }
 // `--jobs` value → a positive worker count, or -1 for "not a positive count"
 // (the caller turns that into a usage error rather than silently running serially).
 function cliParseJobs(s: string) {
-  if s.length == 0 { return -1 }
-  let n = 0
-  for i in 0 until s.length {
-    const c = s[i]
-    if c < '0' || c > '9' { return -1 }
-    n = n * 10 + ((c as! i32) - ('0' as! i32))
-  }
-  if n < 1 { return -1 }
-  return n
+  const n = decDigitsOf(s)
+  return if n < 1 { -1 } else { n }
 }
 // Record a usage error (first one wins; printed at exit tier 2).
 function cliUsageErr(opt: CliOptions, msg: string) {
@@ -1338,63 +1319,19 @@ function cliStageEntry(cli: Cli) {
   srcSetStr(cli.entrySrc)
 }
 
-// Stable merge sort of the file paths collected from `base` on — one target's own
-// slice, so a batch's records stay in argv order while each directory sorts inside it
-// (stable output across runs). `fileFromDir` rides along, since it is read by index.
+// Sorts the file paths collected from `base` on, one target's own slice, so a batch's records
+// stay in argv order while each directory sorts inside it. `fileFromDir` rides along, since it
+// is read by index.
 function cliSortFilesFrom(cli: Cli, base: i32) {
-  const n = cli.files.length - base
-  if n < 2 { return 0 }
-  let src: i32[] = []
-  let dst: i32[] = []
-  let i = 0
-  while i < n {
-    src.push(base + i)
-    dst.push(0)
-    i = i + 1
+  const found: { path: string, fromDir: i32 }[] = []
+  for i in base until cli.files.length {
+    found.push({ path: cli.files[i], fromDir: cli.fileFromDir[i] })
   }
-  let width = 1
-  while width < n {
-    let lo = 0
-    while lo < n {
-      let mid = lo + width
-      if mid > n { mid = n }
-      let hi = lo + 2 * width
-      if hi > n { hi = n }
-      let a = lo
-      let b = mid
-      for k in lo until hi {
-        // The left run wins a tie, which is what keeps the sort stable.
-        if (
-          a < mid
-          && (b >= hi || !strLess(cli.files[src[b]], cli.files[src[a]]))
-        ) {
-          dst[k] = src[a]
-          a = a + 1
-        } else {
-          dst[k] = src[b]
-          b = b + 1
-        }
-      }
-      lo = hi
-    }
-    const t = src
-    src = dst
-    dst = t
-    width = width * 2
+  sortStable(found, (a, b) => strLess(a.path, b.path))
+  for f, i in found {
+    cli.files[base + i] = f.path
+    cli.fileFromDir[base + i] = f.fromDir
   }
-  const files: string[] = []
-  const fromDir: i32[] = []
-  for ix in src {
-    files.push(cli.files[ix])
-    fromDir.push(cli.fileFromDir[ix])
-  }
-  i = 0
-  while i < n {
-    cli.files[base + i] = files[i]
-    cli.fileFromDir[base + i] = fromDir[i]
-    i = i + 1
-  }
-  return 0
 }
 // Ingest one committed directory listing rooted at `base` (full path) / `relBase`
 // (relative to the check root): queue non-skipped, non-excluded subdirectories onto
@@ -1639,7 +1576,7 @@ function cliCheckCurFileRest(cli: Cli) {
       order.push(oj)
     }
   }
-  cliStableSort(cli, order)
+  sortStable(order, (a, b) => cliDiagLess(cli, a, b))
   for os in 0 until order.length {
     const d = order[os]
     const ri = repOf[d]
@@ -2153,7 +2090,7 @@ function cliCompileReport(cli: Cli, rc: i32): string {
     order.push(i)
     i = i + 1
   }
-  cliStableSort(cli, order)
+  sortStable(order, (a, b) => cliDiagLess(cli, a, b))
   let out = ""
   for d in order {
     if cli.opt.concise != 0 {
@@ -2388,6 +2325,9 @@ function cliPpStr(p: CliPayload): string {
   p.pos = p.pos + n
   return p.src.slice(p.pos - n, p.pos)
 }
+function cliPpList(p: CliPayload, into: string[]) {
+  for _ in 0 until cliPpInt(p) { into.push(cliPpStr(p)) }
+}
 
 // Fold root `f`'s pooled payload into the run, as checking it here would have. The
 // per-root `lastStage`/`dirMode` are not carried: the summary reads them only for
@@ -2403,23 +2343,10 @@ function cliPoolApply(cli: Cli, f: i32) {
   cli.tally.prefUnlinted = cli.tally.prefUnlinted + cliPpInt(p)
   cli.tally.invalidModule = cli.tally.invalidModule + cliPpInt(p)
   const lineBase = if cli.opt.json != 0 { cli.jsonItems.length } else { cli.out.length }
-  let n = cliPpInt(p)
-  while n > 0 {
-    cli.out.push(cliPpStr(p))
-    n = n - 1
-  }
-  n = cliPpInt(p)
-  while n > 0 {
-    cli.jsonItems.push(cliPpStr(p))
-    n = n - 1
-  }
-  n = cliPpInt(p)
-  while n > 0 {
-    cli.batchOut.push(cliPpStr(p))
-    n = n - 1
-  }
-  n = cliPpInt(p)
-  while n > 0 {
+  cliPpList(p, cli.out)
+  cliPpList(p, cli.jsonItems)
+  cliPpList(p, cli.batchOut)
+  for _ in 0 until cliPpInt(p) {
     const key = cliPpStr(p)
     const sev = cliPpStr(p)
     const at = cliPpStr(p)
@@ -2429,7 +2356,6 @@ function cliPoolApply(cli: Cli, f: i32) {
     cli.reps.push(
       { key, sev, at, gate, leads, ix: if ix < 0 { -1 } else { lineBase + ix } },
     )
-    n = n - 1
   }
 }
 
@@ -2477,22 +2403,9 @@ function cliTestBeginCompile(cli: Cli) {
   return cliTestFetchOrCompile(cli)
 }
 
-// Fetch the current file's remaining imports (from the per-run cache when we have
-// them), then compile.
+// Fetch the current file's remaining imports, then compile.
 function cliTestFetchOrCompile(cli: Cli) {
-  while modPendingCount() > 0 {
-    const key = cliPendingKey(0)
-    const ci = cli.sources[key] ?? null
-    if ci == null {
-      cli.fetchKey = key
-      cli.cmdPath = key
-      cli.state = ST_TEST_FETCH
-      return CMD_READ_FILE
-    }
-    cli.modKeys.push(key)
-    cli.modSrcs.push(ci.src)
-    cliModCommitOne(key, ci.src, ci.found)
-  }
+  if !cliImportsRead(cli, ST_TEST_FETCH) { return CMD_READ_FILE }
   return cliTestCompileNow(cli)
 }
 
@@ -2534,32 +2447,29 @@ function cliTestPlanRun(cli: Cli) {
   return CMD_TEST_RUN
 }
 
+// The report line `<word> <rest>` of a test or a file, `word` in the ANSI style `style`.
+function cliTestLine(cli: Cli, style: string, word: string, rest: string) {
+  cli.out.push("  " + cliAnsi(cli.opt.color, style, word) + " " + rest)
+}
+
 // One report line for a test, `<status> <name>`, with the failure message and any
 // captured output indented beneath it.
 function cliTestEmitResult(cli: Cli, k: i32) {
-  const e = cli.test.plan[k]
+  const name = cli.test.cases[cli.test.plan[k]].name
   const status = cli.test.results[k].status
   if status == 2 {
     cli.test.skipped = cli.test.skipped + 1
-    cli.out.push(
-      "  " + cliAnsi(cli.opt.color, "2", "skip") + " " + cli.test.cases[e].name,
-    )
+    cliTestLine(cli, "2", "skip", name)
     return
   }
   if status == 0 {
     cli.test.passed = cli.test.passed + 1
-    if !cli.opt.quiet {
-      cli.out.push(
-        "  " + cliAnsi(cli.opt.color, "32", "ok  ") + " " + cli.test.cases[e].name,
-      )
-    }
+    if !cli.opt.quiet { cliTestLine(cli, "32", "ok  ", name) }
     if cli.opt.showOutput { cliTestEmitCaptured(cli, k) }
     return
   }
   cli.test.failed = cli.test.failed + 1
-  cli.out.push(
-    "  " + cliAnsi(cli.opt.color, "31", "FAIL") + " " + cli.test.cases[e].name,
-  )
+  cliTestLine(cli, "31", "FAIL", name)
   cliTestEmitIndented(cli, cli.test.results[k].msg)
   cliTestEmitCaptured(cli, k)
 }
@@ -2600,7 +2510,7 @@ function cliTestReport(cli: Cli) {
     cli.out.push(cliAnsi(cli.opt.color, "1", cli.files[f]))
     if cli.test.errs[f].length > 0 {
       cli.test.failed = cli.test.failed + 1
-      cli.out.push("  " + cliAnsi(cli.opt.color, "31", "FAIL") + " <compile>")
+      cliTestLine(cli, "31", "FAIL", "<compile>")
       cliTestEmitIndented(cli, cli.test.errs[f])
     } else {
       cliTestEmitFileTests(cli, f)
@@ -2627,10 +2537,7 @@ function cliTestReport(cli: Cli) {
 // The per-test lines of file `f` (a files index): every plan entry that
 // belongs to it, plus the two file-level outcomes that produce no tests at all.
 function cliTestEmitFileTests(cli: Cli, f: i32) {
-  let stash = -1
-  for s in 0 until cli.test.stash.length {
-    if cli.test.stash[s] == f { stash = s }
-  }
+  const stash = i32ListIndexOf(cli.test.stash, f)
   if stash < 0 { return }
   const top = cliTestTopOut(cli.test, stash)
   if top.length > 0
@@ -2642,9 +2549,7 @@ function cliTestEmitFileTests(cli: Cli, f: i32) {
   }
   if cli.test.loads[stash].status != 0 {
     cli.test.failed = cli.test.failed + 1
-    cli.out.push(
-      "  " + cliAnsi(cli.opt.color, "31", "FAIL") + " <file top level>",
-    )
+    cliTestLine(cli, "31", "FAIL", "<file top level>")
     cliTestEmitIndented(cli, cli.test.loads[stash].msg)
     return
   }
@@ -2685,10 +2590,7 @@ function cliTestJsonStr(s: string) { return "\"" + cliJsonEsc(s) + "\"" }
 function cliTestReportJson(cli: Cli) {
   let files = ""
   for f in 0 until cli.files.length {
-    let stash = -1
-    for s in 0 until cli.test.stash.length {
-      if cli.test.stash[s] == f { stash = s }
-    }
+    const stash = i32ListIndexOf(cli.test.stash, f)
     let error = "null"
     let top = ""
     let tests = ""
@@ -3035,28 +2937,15 @@ function cliAddFile(cli: Cli, path: string, fromDir: i32) {
 function cliPathKey(path: string): string {
   const segs: string[] = []
   const abs = path.length > 0 && path[0] == '/'
-  let start = 0
-  let i = 0
-  while i <= path.length {
-    if i == path.length || path[i] == '/' {
-      const seg = path.slice(start, i)
-      if seg == ".." {
-        if segs.length > 0 && segs[segs.length - 1] != ".." { segs.pop() }
-        else if !abs { segs.push(seg) }
-      } else if seg != "" && seg != "." {
-        segs.push(seg)
-      }
-      start = i + 1
+  for seg in split(path, "/") {
+    if seg == ".." {
+      if segs.length > 0 && segs[segs.length - 1] != ".." { segs.pop() }
+      else if !abs { segs.push(seg) }
+    } else if seg != "" && seg != "." {
+      segs.push(seg)
     }
-    i = i + 1
   }
-  let out = ""
-  if abs { out = "/" }
-  for k in 0 until segs.length {
-    if k > 0 { out = out + "/" }
-    out = out + segs[k]
-  }
-  return out
+  return (if abs { "/" } else { "" }) + join(segs, "/")
 }
 
 // Expand the targets (the working directory when none is named) and walk the first.
@@ -3078,29 +2967,14 @@ function cliBeginTargets(cli: Cli) {
 // checked whole.
 function cliStdExportsBegin(cli: Cli) {
   let src = ""
-  for m in cliSplitComma(cli.opt.stdExports) {
-    src = src + "import {} from \"std:" + m + "\"\n"
+  for m in split(cli.opt.stdExports, ",") {
+    if m != "" { src = src + "import {} from \"std:" + m + "\"\n" }
   }
   cli.sources[CLI_STDX_ENTRY] = { src: src, found: 1 }
   cli.files = [CLI_STDX_ENTRY]
   cli.fileFromDir = [0]
   cli.fileIdx = 0
   return cliStartWork(cli)
-}
-
-// `s` split at each `,`, empty pieces dropped.
-function cliSplitComma(s: string): string[] {
-  const out: string[] = []
-  let start = 0
-  let i = 0
-  while i <= s.length {
-    if i == s.length || s[i] == ',' {
-      if i > start { out.push(s.slice(start, i)) }
-      start = i + 1
-    }
-    i = i + 1
-  }
-  return out
 }
 
 // Dispatch the per-file loop on the subcommand: `check` runs the checker, `fmt`
@@ -3173,23 +3047,28 @@ function cliModSyncDriver(cli: Cli) {
   return 0
 }
 
-// For the current file: fetch the next pending module — from the per-run source
-// cache when this run already read it, else from the host — or, graph closed,
-// check it and advance to the next file.
-function cliFetchOrCheckFile(cli: Cli) {
+// Commits the current file's pending modules from the per-run source cache. False at the first
+// one this run has not read, which the host reads next and state `st` awaits.
+function cliImportsRead(cli: Cli, st: i32): boolean {
   while modPendingCount() > 0 {
     const key = cliPendingKey(0)
     const ci = cli.sources[key] ?? null
     if ci == null {
       cli.fetchKey = key
       cli.cmdPath = key
-      cli.state = ST_CHECK_FETCH
-      return CMD_READ_FILE
+      cli.state = st
+      return false
     }
     cli.modKeys.push(key)
     cli.modSrcs.push(ci.src)
     cliModCommitOne(key, ci.src, ci.found)
   }
+  return true
+}
+
+// Fetch the current file's remaining imports, then check it and advance to the next file.
+function cliFetchOrCheckFile(cli: Cli) {
+  if !cliImportsRead(cli, ST_CHECK_FETCH) { return CMD_READ_FILE }
   // cliCheckCurFile reports + advances to the next file itself — or, for --fix,
   // returns CMD_WRITE_FILE mid-way to write the fixed source (then re-check).
   return cliCheckCurFile(cli)
@@ -3216,12 +3095,8 @@ function cliBeginCheck(cli: Cli) {
 
 // The directory part of `path`, "" when it has none.
 function cliDirOf(path: string): string {
-  let i = path.length - 1
-  while i >= 0 {
-    if path[i] == '/' { return path.slice(0, i) }
-    i = i - 1
-  }
-  return ""
+  const i = lastIndexOf(path, "/")
+  return if i < 0 { "" } else { path.slice(0, i) }
 }
 
 // Queue the current file's candidates outside the module graph: every file of a directory
@@ -3429,7 +3304,9 @@ function cliCollectFixes(cli: Cli, src: string) {
     }
     if free { cliPushFixRepl(cli.fix, m.pos, m.len, m.txt, "map type", starts) }
   }
-  cliSortFixEdits(cli.fix)
+  // By start offset, those at one offset in the order they came in, so that `cliApplyFixEdits`
+  // can splice in one forward pass and an edit's index stays stable across the verify trials.
+  sortStable(cli.fix.edits, (a, b) => a.pos < b.pos)
   return 0
 }
 
@@ -3441,7 +3318,7 @@ function cliBraceEdits(fix: CliFixes, starts: i32[]) {
     cliPushFixRepl(fix, from, 0, "{ ", FIX_BRACES, starts)
     cliPushFixRepl(fix, to, 0, " }", FIX_BRACES_END, starts)
   }
-  cliSortFixEdits(fix)
+  sortStable(fix.edits, (a, b) => a.pos < b.pos)
   return 0
 }
 
@@ -3490,22 +3367,6 @@ function cliMeeting(
     }
   }
   return null
-}
-
-// Orders the edits by start offset, those at one offset in the order they came in, so that `cliApplyFixEdits` can splice
-// in one forward pass and an edit's index stays stable across the verify trials.
-function cliSortFixEdits(fix: CliFixes) {
-  let a = 1
-  while a < fix.edits.length {
-    const x = fix.edits[a]
-    let b = a - 1
-    while b >= 0 && fix.edits[b].pos > x.pos {
-      fix.edits[b + 1] = fix.edits[b]
-      b = b - 1
-    }
-    fix.edits[b + 1] = x
-    a = a + 1
-  }
 }
 
 // Whether `src[i]` is a space or a tab.
@@ -3694,7 +3555,7 @@ function cliAskFix(cli: Cli, i: i32) {
     cliAskInserts(cli.fix, FIX_NAME_ARG, data, "", "name", ": ")
   } else if code == "redundant-cast" {
     const kv = cliDataVals(data, "keep")
-    if kv.length == 1 { cliAskSpan(cli.fix, i, FIX_CAST, cliDecOf(kv[0])) }
+    if kv.length == 1 { cliAskSpan(cli.fix, i, FIX_CAST, decDigitsOf(kv[0])) }
   } else if (
     code == STRICT_EQ_CODE
     && diagLine(i) == diagEndLine(i)
@@ -3750,7 +3611,7 @@ function cliAskInserts(
   if txts.length != lines.length || txts.length != cols.length { return }
   for k in 0 until txts.length {
     const txt = pre + txts[k] + post
-    cliAskInsert(fix, what, cliDecOf(lines[k]), cliDecOf(cols[k]), txt)
+    cliAskInsert(fix, what, decDigitsOf(lines[k]), decDigitsOf(cols[k]), txt)
   }
 }
 
@@ -3797,9 +3658,9 @@ function cliAskReturns(cli: Cli, data: string) {
   const cv = cliDataVals(data, "col")
   if mv.length != lv.length || mv.length != cv.length { return }
   for k in 0 until mv.length {
-    const m = cliDecOf(mv[k])
-    const ln = cliDecOf(lv[k])
-    const cl = cliDecOf(cv[k])
+    const m = decDigitsOf(mv[k])
+    const ln = decDigitsOf(lv[k])
+    const cl = decDigitsOf(cv[k])
     if m > 0 { cliOweReturn(cli, m, ln, cl) }
     else if m == 0 { cliAskInsert(cli.fix, FIX_RETURN, ln, cl, "return ") }
   }
@@ -3855,17 +3716,6 @@ function cliDistinctFiles(cli: Cli): i32 {
     if !strListHas(seen, k) { seen.push(k) }
   }
   return seen.length
-}
-
-// The decimal `s` spells, or -1 for an empty or non-digit spelling.
-function cliDecOf(s: string): i32 {
-  if s.length == 0 { return -1 }
-  let v = 0
-  for c in s {
-    if c < '0' || c > '9' { return -1 }
-    v = v * 10 + (c - '0')
-  }
-  return v
 }
 
 // The edit for the `filled(n, 0)` call spanning `[so, eo)`: it becomes `zeroBytes(n)`, and

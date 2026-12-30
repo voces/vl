@@ -3,14 +3,6 @@
 // one source give one image whatever modules parse ahead of it, which is what the bank needs to
 // replay one; like the bank, it takes no module with a parse diagnostic. Armed only by a test or a probe; the build never reads it.
 import {
-  piBeginFn,
-  piCloseFn,
-  piNoBegin,
-  piNoClose,
-  piNoOpen,
-  piOpenFn,
-} from "./parse_image_hook"
-import {
   i32ToStr,
   parseFlagsNow,
   pbSideOpen,
@@ -32,35 +24,37 @@ type Image = {
   flags: i32,
 }
 
-let piImages: Image[] = []
-// The first image taken of each module since the last arming.
-let piFirst: Map<string, Image> = Map()
+type Images = {
+  // Whether later compiles take images.
+  armed: boolean,
+  // The last compile's.
+  taken: Image[],
+  // The first one taken of each module since the last arming.
+  first: Map<string, Image>,
+}
+
+// The host arms it before a compile and reads it after.
+let images: Images = { armed: false, taken: [], first: Map() }
 
 // Takes the images of later compiles (`on` 1), or none (0).
 export function parseImageArm(on: i32): i32 {
-  piFirst = Map()
-  // Reset, then installed while armed. Assigned, not handed to a setter: a parameter of function
-  // type would make the default build hold a higher-order function, which turns on
-  // monomorphization for the whole program.
-  piBeginFn = piNoBegin
-  piOpenFn = piNoOpen
-  piCloseFn = piNoClose
-  if on != 0 {
-    piBeginFn = parseImageBegin
-    piOpenFn = pbSideOpen
-    piCloseFn = parseImageClose
-  }
-  return parseImageBegin()
-}
-
-// Drop the previous compile's images; the driver calls it before its parse loop.
-export function parseImageBegin(): i32 {
-  piImages = []
+  images = { armed: on != 0, taken: [], first: Map() }
   return 0
 }
 
+// Drop the previous compile's images; the driver calls it before its parse loop.
+export function parseImageBegin() {
+  if images.armed { images.taken = [] }
+}
+
+// The start of every arena one module's parse appends to; empty when no image is taken.
+export function parseImageOpen(): i32[] {
+  return if images.armed { pbSideOpen() } else { [] }
+}
+
 // Banks the image of module `key`, whose parse from `o` answered `root`.
-export function parseImageClose(o: i32[], key: string, root: i32): i32 {
+export function parseImageClose(o: i32[], key: string, root: i32) {
+  if o.length == 0 { return }
   const toks: string[] = []
   for t in o[1] until tokStreamLen() {
     const at = i32ToStr(tokStart(t))
@@ -77,32 +71,33 @@ export function parseImageClose(o: i32[], key: string, root: i32): i32 {
     rows: parseRowsOf(o, root),
     flags: parseFlagsNow(),
   }
-  piImages.push(im)
-  if !piFirst.has(key) { piFirst[key] = im }
-  return 0
+  images.taken.push(im)
+  if !images.first.has(key) { images.first[key] = im }
 }
 
-export function parseImageCount(): i32 { return piImages.length }
-export function parseImageKeyLen(i: i32): i32 { return piImages[i].key.length }
-export function parseImageKeyAt(i: i32, j: i32): i32 {
-  return piImages[i].key[j]
+export function parseImageCount(): i32 { return images.taken.length }
+export function parseImageKeyLen(i: i32): i32 {
+  return images.taken[i].key.length
 }
-export function parseImageFlags(i: i32): i32 { return piImages[i].flags }
+export function parseImageKeyAt(i: i32, j: i32): i32 {
+  return images.taken[i].key[j]
+}
+export function parseImageFlags(i: i32): i32 { return images.taken[i].flags }
 export function parseImageExterns(i: i32): i32 {
-  const s = piImages[i].rows.side
+  const s = images.taken[i].rows.side
   return if s.egs.length == 0 { 0 } else { s.exs.length }
 }
 // Where image `i`'s module began in the arena: its first node (`which` 0) or token (1).
 export function parseImageStart(i: i32, which: i32): i32 {
-  return piImages[i].at[which]
+  return images.taken[i].at[which]
 }
 
 // Where image `i` leaves the first one taken of its module: -1 nowhere, -2 not
 // comparable (a parse diagnostic, or an index outside the module), -3 the flags or root, -4 the tokens, -5 a side table, else the node.
 export function parseImageDiff(i: i32): i32 {
-  const im = piImages[i]
+  const im = images.taken[i]
   const a = im.rows
-  const w = piFirst[im.key] ?? im
+  const w = images.first[im.key] ?? im
   const b = w.rows
   if !a.ok || !b.ok { return -2 }
   if im.flags != w.flags || a.root != b.root { return -3 }
