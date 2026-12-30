@@ -21,12 +21,14 @@ import {
   knowAll,
   knowNow,
   leftOf,
+  rulesOut,
   writesOf,
 } from "./nulls"
 import { Block, BreakStmt, ContinueStmt, IfStmt, RetStmt } from "../ast"
 import { nodeAt } from "./tree"
 import { Walk } from "./values"
-import { pastTest, showsNothing } from "./joins"
+import { pastTest } from "./joins"
+import { unproved } from "./types"
 import { NEVER } from "./table"
 
 // A place where paths part: how many facts and writes of variables come before, and what is left there of each fact
@@ -179,14 +181,13 @@ export function knowBoth(w: Walk, fork: Fork, a: PartKnown[], b: PartKnown[]) {
   const ofA = byPart(a)
   const ofB = byPart(b)
   const meet = (f: Fact | null, g: Fact | null) => {
-    const both = if f == null || g == null { null } else { inEither(w, again(w, f, f.over), again(w, g, g.over)) }
-    if both != null {
-      // Where one test is behind both, it was passed before the paths parted for good.
-      knowNow(
-        w,
-        if f != null && f.by >= 0 && f.by == g?.by { pastFact(w, fork, both) } else { both },
-      )
-    }
+    if f == null || g == null { return }
+    // Two tests that both paths passed show what they say past them.
+    const isGuarded = f.ty == g.ty && (f.by < 0 || f.by != g.by)
+    const x = if isGuarded { f } else { pastFact(w, fork, f) }
+    const y = if isGuarded { g } else { pastFact(w, fork, g) }
+    const both = inEither(w, again(w, x, x.over), again(w, y, y.over))
+    if both != null { knowNow(w, both) }
   }
   for p in a {
     const q = partIn(ofB, b, p.slot, p.path)
@@ -234,15 +235,11 @@ function pastArm(w: Walk, fork: Fork, ran: PartKnown[]): PartKnown[] | null {
   return if changes { out } else { null }
 }
 
-// Fact `f` of an arm whose test every value passes, past it: what stood at `fork` holds again where that passes the test
-// by itself, as nothing ended it since, or else the type of the part.
+// Fact `f` of an arm, past it (`joins.vl:pastTest`): beside what stood at `fork`, where nothing ended that since.
 function pastFact(w: Walk, fork: Fork, f: Fact): Fact {
   const at = newestOf(w.known, f.slot, f.path, fork.mark)
   const had = if at < 0 { null } else { leftOf(w, w.known.facts[at]) }
-  if had != null {
-    return if had.ty != f.ty && showsNothing(w.ts, had.ty, f.ty) { asOfNow(w, had) } else { f }
-  }
-  const ty = pastTest(w.ts, f.ty)
+  const ty = pastTest(w.ts, had?.ty ?? unproved(w.ts, f.ty), f.ty)
   if ty == f.ty { return f }
   const out = again(w, f, f.over)
   out.ty = ty
@@ -310,5 +307,13 @@ export function knowPast(
     if !over { knowBeside(w, fork, ran, other, () => true) }
     return
   }
-  if over { knowOnly(w, fork, other) } else { knowBoth(w, fork, ran, other) }
+  if over {
+    knowOnly(
+      w,
+      fork,
+      if rulesOut(factsIn(ran)) { pastArm(w, fork, other) ?? other } else { other },
+    )
+  } else {
+    knowBoth(w, fork, ran, other)
+  }
 }
