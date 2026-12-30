@@ -57,7 +57,13 @@ type of the place's elements (`list_calls.vl:listCall`).
 ## Gaps
 
 - A module is walked again at most 100 times for refused calls (`module.vl:MOST_TELLS`), and 10 times for calls that only
-  run something wrong. A call inside more calls than that is refused as its arguments alone decide.
+  run something wrong. Each round tells those that run no other such call, so a call that runs more such calls, one in
+  the other, is refused as its arguments alone decide. With a mistake below them, correct calls may then be refused too.
+- Where the place takes the type that the arguments give, a variable or a literal that is an argument by itself keeps its
+  type, though the call is refused at it: `half(7)` at an `f64` for `function half<T>(x: T): T { return x / 2 }`, and
+  `two(k, (_) => null)` at an `i32 | null` for `function two<T>(a: T, f: (x: T) => T): T`.
+- A call that is an argument itself, and runs something wrong: `const x: f64 = id(half(fill(1, 7)))`, for a `half<T>(l: T[]): T`
+  that takes only an `f64[]`.
 - A call or an `if` that gives a literal number keeps the literal's own type: `filled(1, id(7))` is refused at an `f64[]`.
 - A number of a variable keeps its type, also a parameter of a lambda: `each(2, (i) => filled(1, i))` is refused at an
   `f64[][]`.

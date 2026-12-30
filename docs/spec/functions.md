@@ -841,7 +841,8 @@ print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 [T9.5a](#t9-5a), [T9.5b](#t9-5b)).
 
 **When the place needs another type.** If the place where the call's result goes refuses the type that
-the arguments give, the type parameters take their types from the place ([T9.6a](#t9-6a)).
+the arguments give, or the call is refused at it, the type parameters take their types from the place
+([T9.6a](#t9-6a)).
 
 **A union of type parameters.** An argument that fits only the union as a whole gives each of them its
 type. Below, `A` and `B` are both `i32`.
@@ -957,9 +958,9 @@ print(fs[0]("a")) // prints a
 ### <a id="t9-6a"></a>**T9.6a** When the place of a call needs another type
 
 If the place where a call's result goes refuses the type that the arguments give, the type parameters
-take their types from that place instead. The same holds where a call or a lambda in the arguments is
-refused at the types that the arguments give. Every argument must go to its new type, and each bound
-must hold.
+take their types from that place instead. The same holds where the call itself, or a call or a lambda in
+its arguments, is refused at the types that the arguments give. Every argument must go to its new type,
+and each bound must hold.
 
 ```vl
 import { filled } from "std:array"
@@ -977,8 +978,8 @@ print(row[1]?.x ?? 0) // prints 1
 - A call, a lambda, a list or a record written as an argument is built at the new type. A variable that
   is a list element, a field or the result of a lambda converts there, as in any assignment
   ([types.md §T2.6](types.md#t2-6)).
-- A number that isn't a literal can go to a wider union, such as `i32 | null`, but never becomes
-  another number type when it is itself passed for a type parameter, also in a nested call. Convert it
+- A number that isn't a literal can go to a wider union, such as `i32 | null`, but the place never makes
+  it another number type when it is itself passed for a type parameter, also in a nested call. Convert it
   in the call, as in `filled(2, k as f64)`.
 - An existing list or record never changes its type ([records.md §T6.2](records.md#t6-2)).
 
@@ -1003,8 +1004,10 @@ const g: f64[] = filled(2, k) // refused: `g`: expected f64[], got i32[]
 > Status: partial: the place is not used for the value a method is called on, as in
 > `filled(3, 0).concat(…)`, for a place that is a union of several list types, or for a call or lambda
 > passed to a function with no declared result. A call or an `if` that gives a literal number, as in
-> `filled(1, id(7))`, keeps the literal's own type. In `pair(k, null)` at an `(f64 | null)[]`, an `i32`
-> variable `k` becomes an `f64`.
+> `filled(1, id(7))`, keeps the literal's own type. Where the place takes the type that the arguments
+> give, a variable or a literal passed by itself keeps its type though the call is refused at it:
+> `half(7)` at an `f64`, for `function half<T>(x: T): T { return x / 2 }`. In `pair(k, null)` at an
+> `(f64 | null)[]`, an `i32` variable `k` becomes an `f64`.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 
