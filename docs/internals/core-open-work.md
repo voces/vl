@@ -55,8 +55,9 @@ the owner, who may change the rule instead.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
 - A method of the module that declares union `U`, on what a test leaves of a `U | null` or a `U | C`, or on a `U` in the
-  second record of a chain that a function gives (`type L<T> = { v: T, next: L<T> | null }`), or where `U<T>` is its own argument, `U<U<i32>>`,
-  and no member has it
+  second record of a chain that a function gives (`type L<T> = { v: T, next: L<T> | null }`), or that only a written
+  function type names (`const f: () => U = …`, `f().show()`), or where `U<T>` is its own argument, `U<U<i32>>`, and no
+  member has it
   ([E11.4](../spec/expressions.md#e11-4)): `if x != null { x.show() }` for `x: U | null` finds only a `show` in scope,
   since a union in another has no name there. With `const y: U = x` before it, or `import { show }`, it works.
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
