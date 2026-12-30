@@ -47,6 +47,9 @@ compiler in a worker losing another root's record.
   The seed's own instance checks a root a worker hands back (the missing-import scan, a module the
   engine refused), and every root under `--fix`, which writes files, `$VL_FUEL`, a guest profile or a
   variable that prints rows per compile (`printing_rows`). A trap there ends the batch.
+- **Braces under `--fix`.** The parser records a body without its braces only where it has no other syntax
+  error in it or right behind it (`parser.vl:parseBracedBody`), since such a file is written without a
+  build to compare it with.
 - **A test run.** With two workers or more, a thread with no file left to compile runs the files that
   have compiled (`compile_then_test`), so a file's tests may run before another file is compiled or its
   top level runs. With one worker, `-t` or `--no-capture`, every file is compiled, then every top level
