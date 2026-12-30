@@ -240,7 +240,7 @@ compiler does better. None of these changes what a program prints.
 
 ## Code that nothing needs
 
-Nothing fills `modImpRows` of `driver.vl`. What reads it (`modEntryImports`, for two fixes of `cli.vl`) can go. `vl run scripts/unreached.vl -- --holds 40` names the declarations that lead to the most code.
+`vl run scripts/unreached.vl -- --holds 40` names the declarations that lead to the most code.
 
 ## Where the core differs from the spec on types and records
 

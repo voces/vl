@@ -1,5 +1,5 @@
 // THE PER-MODULE STAGING CACHE — the seed's own scan/token cache, and the LSP's use
-// of it (`compiler/driver.vl`'s `modCache*` + `modCommitCached`,
+// of it (`compiler/driver.vl`'s `Driver.cache` + `modCommitCached`,
 // `lsp/src/wasmChecker.ts`'s `prepare`).
 //
 // Two properties, and neither implies the other:
