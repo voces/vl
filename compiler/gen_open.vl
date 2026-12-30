@@ -1,91 +1,45 @@
-// What a module's synthetic globals say; docs/architecture/ir-unit.md.
+// What a module's synthetic globals hold first; docs/architecture/ir-unit.md.
 
-import {
-  GLOBAL_CONST,
-  GLOBAL_MUT,
-  fbArrayNewDefault,
-  fbArrayNewFixed,
-  fbEnd,
-  fbI32Const,
-  fbRefNull,
-  fbRefNullValtype,
-  fbRefValtype,
-  fbStrNew,
-  fbStructNew,
-  wBytes,
-  wU8,
-  wValI32,
-} from "./emit_bytes"
-import { strBuildTail, strBytesOf } from "./emit_str_parts"
+import { Variable, firstNum, zeroVariable } from "./first_value"
 import {
   HOLE_BYTES,
   Module,
   NEW_FIXED_MAX,
   SYNTH_CONST_REF,
   SYNTH_EMPTY_BACKING,
-  SYNTH_FMT_SCRATCH,
+  SYNTH_IDX_FAIL,
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
   SYNTH_STR,
   UNIT_HOLES,
   ba8Ty,
   sBackTy,
-  sTy,
 } from "./gen_state"
-import { idxFailGlobalDecl } from "./ir_index_trap"
-import { fieldGlobalDecl } from "./ir_lower"
 
 // The bytes that one join's integers take at most (`ir_unit.vl:strNotBare` keeps to it).
 const FMT_SCRATCH = UNIT_HOLES * HOLE_BYTES
 
-// Writes synthetic global `i`'s entry of the global section; false, writing nothing, where the entry
-// names a function or a tag of a checked program.
-export function synthRuntimeDecl(gen: Module, i: i32): boolean {
-  if fieldGlobalDecl(gen, i) || idxFailGlobalDecl(gen, i) { return true }
-  const { syKind: kind, syArg: arg, syInit: init } = gen.synths[i]
-  // An append site's pair is mutable and starts empty; every other synthetic is a constant.
-  if kind == SYNTH_SITE_BUF {
-    fbRefNullValtype(gen.wr, sBackTy(gen))
-    wU8(gen.wr, GLOBAL_MUT)
-    fbRefNull(gen.wr, sBackTy(gen))
-  } else if kind == SYNTH_SITE_EDGE {
-    wValI32(gen.wr)
-    wU8(gen.wr, GLOBAL_MUT)
-    fbI32Const(gen.wr, 0)
-  } else if kind == SYNTH_EMPTY_BACKING {
-    fbRefValtype(gen.wr, arg)
-    wU8(gen.wr, GLOBAL_CONST)
-    fbArrayNewFixed(gen, arg, 0)
-  } else if kind == SYNTH_CONST_REF {
-    fbRefValtype(gen.wr, arg)
-    wU8(gen.wr, GLOBAL_CONST)
-    wBytes(gen.wr, init)
-  } else if kind == SYNTH_STR {
-    fbRefValtype(gen.wr, sTy(gen))
-    wU8(gen.wr, GLOBAL_CONST)
-    const text = gen.synthNames[arg]
-    if text.length > NEW_FIXED_MAX {
-      // Zeros: no constant lists that many, and the file fills in a long text (`core/text_data.vl`).
-      fbI32Const(gen.wr, text.length)
-      fbArrayNewDefault(gen, sBackTy(gen))
-      fbI32Const(gen.wr, 0)
-      fbI32Const(gen.wr, text.length)
-      fbStrNew(gen)
-    } else {
-      strBuildTail(gen, strBytesOf(text))
+// What synthetic global `i` holds first.
+export function synthVariable(gen: Module, i: i32): Variable {
+  const { syKind: kind, syArg: arg, syFirst: own } = gen.synths[i]
+  if own != null { return { vrFirst: own, vrFixed: kind == SYNTH_CONST_REF } }
+  return match kind {
+    // An append site's pair starts empty.
+    SYNTH_SITE_BUF => { vrFirst: { nuHeap: sBackTy(gen) }, vrFixed: false }
+    SYNTH_SITE_EDGE => zeroVariable("i32")
+    SYNTH_IDX_FAIL => { vrFirst: firstNum("i32", -1), vrFixed: false }
+    SYNTH_EMPTY_BACKING => { vrFirst: { zrHeap: arg, zrCount: 0 }, vrFixed: true }
+    SYNTH_STR => {
+      // No constant lists the bytes of a text this long.
+      const text = gen.synthNames[arg]
+      const ftFilled = text.length > NEW_FIXED_MAX
+      { vrFirst: { ftText: text, ftFilled }, vrFixed: true }
     }
-  } else if kind == SYNTH_FMT_SCRATCH {
     // `u8[]` of `FMT_SCRATCH` zero bytes: its backing, its length and its capacity.
-    fbRefValtype(gen.wr, arg)
-    wU8(gen.wr, GLOBAL_CONST)
-    fbI32Const(gen.wr, FMT_SCRATCH)
-    fbArrayNewDefault(gen, ba8Ty(gen))
-    fbI32Const(gen.wr, FMT_SCRATCH)
-    fbI32Const(gen.wr, FMT_SCRATCH)
-    fbStructNew(gen.wr, arg)
-  } else {
-    return false
+    _ => {
+      const n = firstNum("i32", FMT_SCRATCH as i64)
+      const back = { zrHeap: ba8Ty(gen), zrCount: FMT_SCRATCH }
+      { vrFirst: { rcHeap: arg, rcFields: [back, n, n] }, vrFixed: true }
+    }
   }
-  fbEnd(gen.wr)
-  return true
 }
