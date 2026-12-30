@@ -8,7 +8,7 @@ variable is, or a field, an element or an entry of one at any depth.
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
 at what a test showed is void as soon as the variable is written again. A read of a field, an
 element, an entry or a variable that functions share has a type that holds what the test showed and what
-every write since put there, and is void as soon as something has run that does not say what it put.
+every write since put there, and is void as soon as something has run that does not say what it put. A list is known to hold something only until a statement that may shorten a list or put another in a place.
 
 ## How it works
 
@@ -320,7 +320,7 @@ print, or their refusal.
   writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and
   ends at every write to a field of a name on its way.
-- No test after a loop's end or a `break` shows anything.
+- No test after a loop's end or a `break` shows anything. A store has to call `values.vl:replaced` for `CUT` itself, and every call ends what is known of a length.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
 - A `return` that nothing reaches counts toward a result that is not written, as one in an arm that

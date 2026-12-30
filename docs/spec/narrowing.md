@@ -576,8 +576,9 @@ print(f([4])) // prints 5
 
 **What shows that a list is not empty:**
 - A test of `k.length` against a whole number, or a constant that holds one, where an empty list would give
-  the other answer. `k.length > 0` shows it where it holds, `k.length == 0` and `k.length < 2` where they
-  fail, and `k.length != 1` never. It works like every other test ([N2.5](#n2-5), [N3](#n3)).
+  the other answer. `k.length > 0` shows it where the test holds. `k.length == 0`, `k.length < 2` and
+  `k.length != 1` show it where the test fails. `k.length >= 0` shows nothing, since an empty list passes it
+  too. It works like every other test ([N2.5](#n2-5), [N3](#n3)).
 
 ```vl
 function last(k: i32[]): i32 {
@@ -601,9 +602,9 @@ print(g([], 4)) // prints 5
 - the first `pop`, since it may empty the list. VL does not count, so two pushes still allow only one;
 - a write to `k`, or a call that may change `k`.
 
-If a loop does one of these, what was known before the loop does not hold in it ([N5.2](#n5-2)).
+What a loop body ends this way does not hold in the loop, even if it was known before it ([N5.2](#n5-2)).
 
-Where paths meet, the list is known not to be empty only if it is on every path ([N4.2](#n4-2)). So a `push` in
+Where paths meet, this is known only if every path shows it ([N4.2](#n4-2)). So a `push` in
 an `if` without an `else`, or in a loop body, shows nothing after it:
 
 ```vl
@@ -624,7 +625,7 @@ A set is known not to be empty in the same way, after the same tests or after `k
 > Why: Without this rule you would have to handle a `null` that can never happen.
 
 > Status: partial: a call may end it although it cannot change `k`, and so may an earlier arm of a `match` that gives a
-> value.
+> value. A constant that is made with `as`, or that is a float by its written type, shows nothing.
 
 ## <a id="n4"></a>N4. Assigning to a narrowed place
 
