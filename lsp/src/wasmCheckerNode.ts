@@ -18,7 +18,7 @@ import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 import { withStd } from "./moduleGraph.ts";
 import { projectRootFor, vlRootFor } from "./vlRoot.ts";
-import { createWasmChecker, type Exports, nameCore, type WasmChecker } from "./wasmChecker.ts";
+import { createWasmChecker, type Exports, type WasmChecker } from "./wasmChecker.ts";
 
 export * from "./wasmChecker.ts";
 
@@ -66,7 +66,7 @@ export const seedModule = (bytes: Uint8Array): WebAssembly.Module => {
 /**
  * Load the checker from the first rung of `sources` yielding a usable seed, or log every rung
  * tried and return undefined. `onOrigin` reports the winning rung. Rungs are re-read when
- * their mtime changes. `testUnsupported` passes to `createWasmChecker`.
+ * their mtime changes.
  */
 export const loadWasmChecker = (
   /** One path, or a ladder tried in order. */
@@ -74,7 +74,6 @@ export const loadWasmChecker = (
   log: (msg: string) => void,
   getStdDir?: () => string | undefined,
   onOrigin?: (origin: SeedOrigin | undefined) => void,
-  testUnsupported = false,
 ): WasmChecker | undefined => {
   const ladder: SeedSource[] = typeof sources === "string"
     ? [{ kind: "path", label: "seed", path: sources, explicit: true }]
@@ -84,12 +83,8 @@ export const loadWasmChecker = (
   let loadedFrom: SeedSource | undefined;
   let loadedMtime = -1;
 
-  let coreIsNew = false;
-  const instanceOf = (module: WebAssembly.Module): Exports => {
-    const made = new WebAssembly.Instance(module, {}).exports as unknown as Exports;
-    coreIsNew = nameCore(made, process.env.VL_CORE);
-    return made;
-  };
+  const instanceOf = (module: WebAssembly.Module): Exports =>
+    new WebAssembly.Instance(module, {}).exports as unknown as Exports;
   let core: WebAssembly.Module | undefined;
   let besideOf: Exports | undefined;
   const beside = (): Exports | undefined => {
@@ -149,8 +144,7 @@ export const loadWasmChecker = (
     (read: ModuleReader) => withStd(read, getStdDir),
     vlRootFor,
     projectRootFor,
-    testUnsupported,
-    coreIsNew ? beside : undefined,
+    beside,
     () => Object.keys(STD_SOURCES),
   );
 };

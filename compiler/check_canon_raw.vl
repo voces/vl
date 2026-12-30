@@ -1,18 +1,6 @@
 // Canon bookkeeping: which nodes the canonical type-name rewrite cleared or rewrote in place,
 // and the raw spelling banked for each so a diagnostic quotes what the author wrote.
 // Does not import the checker.
-import {
-  AsExpr,
-  IsExpr,
-  Node,
-  P,
-  TypeRef,
-  UnionDecl,
-  annTsShowHeld,
-  annTsShowWrittenAt,
-  nodeAt,
-  restoreAnnTsAll,
-} from "./ast"
 
 // Whether `name` contains a construct the emitter can't classify: a quoted string-literal
 // member, an `&` intersection, a `!` negation, a parenthesized group, or a numeric-literal
@@ -59,16 +47,10 @@ export function canonAtomsSet(v: i32) { return canonAtoms = v }
 // Asks directly whether a node's recorded type still describes its spelling, rather than
 // through `annTs`, since canon is not a rename and a surviving tree is not a reliable signal either way.
 export let canonCleared: i32[] = []
-export function canonClearedPush(v: i32) { return canonCleared.push(v) }
-export function canonClearedSet(v: i32[]) { return canonCleared = v }
-
 // The arena type each rewritten node's new spelling denotes, parallel to `canonCleared`.
 // `nodeTyIx` is untouched, so no existing consumer changes; the only reader is the
 // emitter's collect-site gate.
 export let canonTyIxCol: i32[] = []
-export function canonTyIxColPush(v: i32) { return canonTyIxCol.push(v) }
-export function canonTyIxColSet(v: i32[]) { return canonTyIxCol = v }
-
 // The slot of node `ix` in `canonCleared` (and so in `canonTyIxCol`), or -1 when canon left it alone.
 function canonClearedSlot(ix: i32): i32 {
   let lo = 0
@@ -91,165 +73,16 @@ export function canonTyIxOf(ix: i32): i32 {
 }
 
 function canonReadCol(_ix: i32, t: i32): i32 { return t }
-let canonReadFn: (ix: i32, t: i32) => i32 = canonReadCol
-export function canonReadOn(f: (ix: i32, t: i32) => i32) { canonReadFn = f }
-export function canonReadReset() { canonReadFn = canonReadCol }
-
+const canonReadFn: (ix: i32, t: i32) => i32 = canonReadCol
 // Did `canonEmitTypeNames` rewrite node `ix` in place (and drop its spelling tree)?
 export function canonRewroteNode(ix: i32): boolean {
   return canonClearedSlot(ix) >= 0
 }
 
-// The spelling each rewrite below replaced, as a node column, a member slot and the text
-// that stood there. `today_build.vl`'s parse bank writes them back, so the lint reads the names
-// the author wrote; nothing else consumes it and the next sweep clears it.
-export let canonRawNode: i32[] = []
-export function canonRawNodeSet(v: i32[]) { return canonRawNode = v }
-
-export let canonRawSlot: i32[] = []
-export function canonRawSlotSet(v: i32[]) { return canonRawSlot = v }
-
-export let canonRawText: string[] = []
-export function canonRawTextSet(v: string[]) { return canonRawText = v }
-
-// The three whole-node spelling fields, as `canonRawSlot` codes; a slot >= 0 is a
-// `UnionDecl` member index.
-export const CANON_SLOT_TY = -1
-
-export const CANON_SLOT_IS = -2
-
-export const CANON_SLOT_AS = -3
-
-export function canonBankRaw(nodeIx: i32, slot: i32, raw: string) {
-  canonRawNode.push(nodeIx)
-  canonRawSlot.push(slot)
-  canonRawText.push(raw)
-  return 0
-}
-
-// One setter per banked field. Each takes the node the row names and answers 0 when that node
-// does not carry the kind its slot claims — impossible by construction, since a slot is minted
-// beside the write it records.
-function canonPutTyName(n: Node, raw: string) {
-  if n is TypeRef { n.tyName = raw }
-  return 0
-}
-
-function canonPutIsVariant(n: Node, raw: string) {
-  if n is IsExpr { n.isVariant = raw }
-  return 0
-}
-
-function canonPutAsTy(n: Node, raw: string) {
-  if n is AsExpr { n.asTy = raw }
-  return 0
-}
-
-function canonPutUdVariant(n: Node, slot: i32, raw: string) {
-  if n is UnionDecl {
-    if slot >= 0 && slot < n.udVariants.length { n.udVariants[slot] = raw }
-  }
-  return 0
-}
-
-// Write `raw` back into the one spelling field `slot` names on node `ix`. `ix` is
-// bounds-tested because the sweep walks nodes a later pop may have removed.
-function canonRestoreOne(ix: i32, slot: i32, raw: string) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if slot == CANON_SLOT_TY { return canonPutTyName(n, raw) }
-  if slot == CANON_SLOT_IS { return canonPutIsVariant(n, raw) }
-  if slot == CANON_SLOT_AS { return canonPutAsTy(n, raw) }
-  return canonPutUdVariant(n, slot, raw)
-}
-
-function canonGetTyName(n: Node): string {
-  if n is TypeRef { return n.tyName }
-  return ""
-}
-
-function canonGetIsVariant(n: Node): string {
-  if n is IsExpr { return n.isVariant }
-  return ""
-}
-
-function canonGetAsTy(n: Node): string {
-  if n is AsExpr { return n.asTy }
-  return ""
-}
-
-function canonGetUdVariant(n: Node, slot: i32): string {
-  if n is UnionDecl {
-    if slot >= 0 && slot < n.udVariants.length { return n.udVariants[slot] }
-  }
-  return ""
-}
-
-// The text in the one spelling field `slot` names on node `ix`, or "" when it holds none.
-function canonGetOne(ix: i32, slot: i32): string {
-  if ix < 0 || ix >= P.nodes.length { return "" }
-  const n = nodeAt(ix)
-  if slot == CANON_SLOT_TY { return canonGetTyName(n) }
-  if slot == CANON_SLOT_IS { return canonGetIsVariant(n) }
-  if slot == CANON_SLOT_AS { return canonGetAsTy(n) }
-  return canonGetUdVariant(n, slot)
-}
-
-// Trade bank row `i`'s text with the field it names, so a second trade undoes the first.
-function canonTradeOne(i: i32) {
-  const cur = canonGetOne(canonRawNode[i], canonRawSlot[i])
-  canonRestoreOne(canonRawNode[i], canonRawSlot[i], canonRawText[i])
-  canonRawText[i] = cur
-  return 0
-}
-
-// Show the spellings the author wrote, and their trees, until `canonShowCanon`: a re-check
-// after canon reads the names the first check read. Newest first, as the restore below.
-export function canonShowWritten() {
-  let i = canonRawNode.length - 1
-  while i >= 0 {
-    canonTradeOne(i)
-    if canonRawSlot[i] == CANON_SLOT_TY {
-      annTsShowWrittenAt(canonRawNode[i], -1)
-    } else if canonRawSlot[i] >= 0 {
-      annTsShowWrittenAt(canonRawNode[i], canonRawSlot[i])
-    }
-    i = i - 1
-  }
-}
-
-// Put canon's spellings and its dropped trees back, oldest first.
-export function canonShowCanon() {
-  let i = 0
-  while i < canonRawNode.length {
-    canonTradeOne(i)
-    i = i + 1
-  }
-  return annTsShowHeld()
-}
-
-// Put every rewritten spelling back, newest first so a field written more than once ends at
-// the one the parser gave it. One-shot: the bank empties, so a second call is a no-op.
-export function canonRestoreSpellings(): i32 {
-  let i = canonRawNode.length - 1
-  while i >= 0 {
-    canonRestoreOne(canonRawNode[i], canonRawSlot[i], canonRawText[i])
-    i = i - 1
-  }
-  canonRawNode = []
-  canonRawSlot = []
-  canonRawText = []
-  // The trees canon dropped describe these restored names again, and a re-check reads them.
-  restoreAnnTsAll()
-  return 0
-}
-
 // The arena type the checker resolved each member of a declared union to, from the member's own
 // spelling tree, keyed by the declaration node and the member's position. Canon rewrites the
 // member spellings afterwards, so the emitter reads this rather than re-parsing a rewrite.
-let udMemberTys: Map<i32, i32[]> = Map()
-
-export function udMemberTysReset() { return udMemberTys = Map() }
+const udMemberTys: Map<i32, i32[]> = Map()
 
 // Records that member `vi` of the union declared at node `sx` resolved to `ty`.
 export function udMemberTySet(sx: i32, vi: i32, ty: i32) {
@@ -265,14 +98,4 @@ export function udMemberTyAt(sx: i32, vi: i32): i32 {
   const row = udMemberTys[sx] ?? []
   if vi < 0 || vi >= row.length { return -1 }
   return row[vi]
-}
-
-// Whether canon rewrote member `slot` of node `ix` in place.
-export function canonRewroteSlot(ix: i32, slot: i32): boolean {
-  let i = 0
-  while i < canonRawNode.length {
-    if canonRawNode[i] == ix && canonRawSlot[i] == slot { return true }
-    i = i + 1
-  }
-  return false
 }

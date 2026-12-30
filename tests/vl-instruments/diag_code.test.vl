@@ -19,7 +19,6 @@ import {
   freshSeed,
   loadGraph,
   modSrc,
-  newCore,
   push,
   str,
 } from "../vl/support/seed"
@@ -192,52 +191,17 @@ function one(c: Checked): Diag {
 
 function fresh(): WasmInstance { return freshSeed() }
 
-// Fails unless `d` has `code` with `data`, or on the new core neither: there an error says all in its message, and
-// only one that has a quick fix carries a code (docs/spec/diagnostics.md D4.4).
-function wantCoded(d: Diag, code: string, data: Field[], where: string) {
-  const plain = newCore()
-  if d.code != (if plain { "" } else { code }) {
-    fail(
-      where + ": expected the bare category " + quote(code) + ", got: " + show(d),
-    )
-  }
-  sameData(d.data, if plain { [] } else { data }, where)
+// Fails unless `d` has neither a code nor data: an error says all in its message, and only one that has a
+// quick fix carries a code (docs/spec/diagnostics.md D4.4).
+function wantPlain(d: Diag, where: string) {
+  if d.code != "" { fail(where + ": expected no code, got: " + show(d)) }
+  sameData(d.data, [], where)
 }
 
-// The payload of `ufcs-not-imported`. Today's core names the receiver too, which no reader takes.
-function importData(member: string, modules: string[], recv: string): Field[] {
-  const out: Field[] = [
-    { key: "member", vals: [member] },
-    { key: "modules", vals: modules },
-  ]
-  if !newCore() { out.push({ key: "recv", vals: [recv] }) }
-  return out
+// The payload of `ufcs-not-imported`.
+function importData(member: string, modules: string[]): Field[] {
+  return [{ key: "member", vals: [member] }, { key: "modules", vals: modules }]
 }
-
-it(
-  "diag-code: an emitter-capability rejection carries `unsupported-lowering`",
-  () => {
-    const i = fresh()
-    // A test-only capability refusal (`setTestUnsupported`, unreachable from a user program): what
-    // this pins is the channel, that a capability admission carries a stable code.
-    const _t = call(i, "setTestUnsupported", [1])
-    const d = one(
-      check(
-        i,
-        "function go() {\n  __vl_test_unsupported__()\n}\ngo()\n",
-      ),
-    )
-    i.dropWasm()
-    if newCore() {
-      // It has no such hook, and says what it doesn't build in words.
-      if d.code != "" || !startsWith(d.message, "not built yet: ") {
-        fail("expected a plain refusal, got: " + show(d))
-      }
-    } else if d.code != "unsupported-lowering" {
-      fail("expected code \"unsupported-lowering\", got: " + show(d))
-    }
-  },
-)
 
 it("diag-code: a type-soundness rejection carries no code", () => {
   const i = fresh()
@@ -288,35 +252,15 @@ it(
   },
 )
 
-// Map equality is the same split: a map's entries are insertion-ordered, so `==` is a
-// language decision, not a missing core, and stays off the capability channel.
-it("diag-code: `==` over a MAP is a domain error, carrying no code", () => {
+// Two maps compare by their entries (docs/spec/expressions.md).
+it("diag-code: `==` over two maps is accepted", () => {
   const i = fresh()
   const c = check(
     i,
     "const a: Map<string, i32> = Map()\nconst b: Map<string, i32> = Map()\nprint(a == b)\n",
   )
   i.dropWasm()
-  // The new core compares two maps (docs/spec/expressions.md).
-  if newCore() {
-    wantRc(c, 0, "accepted")
-    return
-  }
-  const d = one(c)
-  if d.code != "" {
-    fail(
-      "expected an empty code (a domain error, not a capability admission), got: "
-        + show(d),
-    )
-  }
-  if !d.message.includes("a map has no defined value equality") {
-    fail("expected the domain sentence, got: " + show(d))
-  }
-  if concedes(d.message) {
-    fail(
-      "a domain rejection must not concede the program is buildable: " + show(d),
-    )
-  }
+  wantRc(c, 0, "accepted")
 })
 
 // `ufcs-not-imported` carries an answer (which name, from which modules, on what
@@ -357,14 +301,9 @@ it(
     if d.code != "ufcs-not-imported" {
       fail("expected the bare category, got: " + show(d))
     }
-    sameData(
-      d.data,
-      importData("area", ["./ext"], "Box"),
-      "one candidate module",
-    )
+    sameData(d.data, importData("area", ["./ext"]), "one candidate module")
     // The wire bytes, exactly: a netstring per field, key then value.
     const wantRaw = "6:member,4:area,7:modules,5:./ext,"
-      + (if newCore() { "" } else { "4:recv,3:Box," })
     if d.raw != wantRaw {
       fail("expected payload bytes " + quote(wantRaw) + ", got " + quote(d.raw))
     }
@@ -411,7 +350,7 @@ it(
     }
     sameData(
       d.data,
-      importData("area", ["./ext", "./more"], "Box"),
+      importData("area", ["./ext", "./more"]),
       "two candidate modules",
     )
   },
@@ -469,37 +408,15 @@ it(
     i.dropWasm()
     sameData(
       d.data,
-      importData("toEqual", ["./n"], recv),
+      importData("toEqual", ["./n"]),
       "a receiver full of separators",
     )
-    // The length is a UTF-8 byte count: 31 characters, 33 bytes.
-    if !newCore() && !d.raw.includes("33:" + recv + ",") {
-      fail("expected a 33-byte netstring for the receiver, got " + quote(d.raw))
-    }
   },
 )
 
 // `ufcs-not-method`, the near miss: the name is in scope and the UFCS rule turned it down
 // (a first parameter not named `self`, an arity outside the range, a `self` of another type).
 // `reason` is what a quick-fix dispatches on; `declLine`/`declCol` are where a rename lands.
-
-function ufcsData(
-  member: string,
-  recv: string,
-  reason: string,
-  param: string,
-  line: string,
-  col: string,
-): Field[] {
-  return [
-    { key: "member", vals: [member] },
-    { key: "recv", vals: [recv] },
-    { key: "reason", vals: [reason] },
-    { key: "param", vals: [param] },
-    { key: "declLine", vals: [line] },
-    { key: "declCol", vals: [col] },
-  ]
-}
 
 it(
   "diag-code: a non-`self` first parameter carries `ufcs-not-method` + payload",
@@ -517,12 +434,7 @@ it(
     i.dropWasm()
     // `declLine` is 1-based and `declCol` 0-based, the front end's convention; it points at the
     // parameter, which is what a rename edits.
-    wantCoded(
-      d,
-      "ufcs-not-method",
-      ufcsData("skipTags", "Cursor", "self-name", "c", "2", "18"),
-      "the `self`-name gate",
-    )
+    wantPlain(d, "the `self`-name gate")
     if !d.message.includes("its first parameter is named `c`, not `self`") {
       fail("expected the rule in the sentence, got: " + show(d))
     }
@@ -557,12 +469,7 @@ it(
     i.dropWasm()
     // Counted in the entry: `function ` is 9 characters, `skipTags` 8 more, then `(`, so `c` is
     // column 18 of line 3.
-    wantCoded(
-      d,
-      "ufcs-not-method",
-      ufcsData("skipTags", "Cursor", "self-name", "c", "3", "18"),
-      "the `self`-name gate under a merge",
-    )
+    wantPlain(d, "the `self`-name gate under a merge")
   },
 )
 
@@ -589,12 +496,7 @@ it(
     if c.diags.length == 0 { fail("the merge lost the refusal") }
     // Counted in lib2.vl: `export ` 7 characters, `function ` 9, `skipTags` 8, then `(`, so `c` is
     // column 25 of line 2.
-    wantCoded(
-      c.diags[0],
-      "ufcs-not-method",
-      ufcsData("skipTags", "Cursor", "self-name", "c", "2", "25"),
-      "the `self`-name gate across a module boundary",
-    )
+    wantPlain(c.diags[0], "the `self`-name gate across a module boundary")
   },
 )
 
@@ -614,12 +516,7 @@ it(
     )
     i.dropWasm()
     // `param` is `self` here and the rename is not the fix; `reason` is what says so.
-    wantCoded(
-      d,
-      "ufcs-not-method",
-      ufcsData("widen", "Cursor", "receiver", "self", "3", "15"),
-      "the receiver gate",
-    )
+    wantPlain(d, "the receiver gate")
   },
 )
 
@@ -679,16 +576,7 @@ it(
       check(i, "let n = 0\nfor i in 3 to 0 { n = n + i }\nprint(n)\n"),
     )
     i.dropWasm()
-    wantCoded(
-      d,
-      "range-never-runs",
-      [
-        { key: "from", vals: ["3"] },
-        { key: "to", vals: ["0"] },
-        { key: "step", vals: ["1"] },
-      ],
-      "defaulted step",
-    )
+    wantPlain(d, "defaulted step")
     if !startsWith(
         d.message,
         "this range never runs: `3 to 0` counts up (step 1)",
@@ -708,12 +596,7 @@ it("diag-code: `step 0` carries the same category with `step` alone", () => {
     ),
   )
   i.dropWasm()
-  wantCoded(
-    d,
-    "range-never-runs",
-    [{ key: "step", vals: ["0"] }],
-    "non-constant bounds",
-  )
+  wantPlain(d, "non-constant bounds")
   if d.message != "a range with `step 0` never advances" {
     fail("unexpected sentence: " + show(d))
   }
@@ -810,8 +693,8 @@ it(
     ]
     for c in cases {
       const d = one(check(i, c.src))
-      wantCoded(d, "narrowing-ended-by-call", [], c.want)
-      const want = if newCore() { "a call or a write since the test may have changed it" } else { c.want }
+      wantPlain(d, c.want)
+      const want = "a call or a write since the test may have changed it"
       if !d.message.includes(want) {
         fail("want a message holding " + quote(want) + ", got: " + d.message)
       }
@@ -831,21 +714,12 @@ it(
     if !d.message.includes("would never call this function — rename it") {
       fail("unexpected message: " + d.message)
     }
-    wantCoded(
-      d,
-      "self-fn-shadowed",
-      [
-        { key: "member", vals: ["x"] },
-        { key: "recv", vals: ["P"] },
-        { key: "rung", vals: ["field"] },
-      ],
-      src,
-    )
+    wantPlain(d, src)
   },
 )
 
-// `says` ends today's message, and `now` the new core's.
-type Contradicted = { src: string, says: string, now: string, want: Field[] }
+// `says` ends the message.
+type Contradicted = { src: string, says: string, want: Field[] }
 
 function editData(col: string, endCol: string, text: string): Field[] {
   return [
@@ -866,21 +740,18 @@ it(
     const cases: Contradicted[] = [
       {
         src: "const m = Map()\nm[\"k\"] = 1\nm[\"j\"] = \"x\"\n",
-        says: "the map's value type was inferred as i32 from its first use, at 2:1; to hold both, write `Map<string, i32 | string>()`",
-        now: "at 2:1; to hold both, write `const m = Map<…, string | i32>()`, with the type of its keys",
-        want: if newCore() { [] } else { editData("10", "15", "Map<string, i32 | string>()") },
+        says: "at 2:1; to hold both, write `const m = Map<…, string | i32>()`, with the type of its keys",
+        want: [],
       },
       {
         src: "const xs = []\nxs.push(1)\nxs.push(null)\n",
-        says: "the list's element type was inferred as i32 from its first use, at 2:1; to hold both, annotate it: `const xs: (i32 | null)[] = []`",
-        now: "at 2:1; to hold both, write `const xs: (i32 | null)[] = []`",
+        says: "at 2:1; to hold both, write `const xs: (i32 | null)[] = []`",
         want: editData("8", "8", ": (i32 | null)[]"),
       },
       {
         // A key is never a union, so the sentence names the use and offers no edit.
         src: "const m = Map()\nm.set(\"k\", 1)\nm.set(2, 3)\n",
-        says: "the map's key type was inferred as string from its first use, at 2:1",
-        now: "at 2:1; to hold both, write its type out",
+        says: "at 2:1; to hold both, write its type out",
         want: [],
       },
     ]
@@ -889,9 +760,8 @@ it(
       if d.code != "empty-container-contradicted" {
         fail("want code \"empty-container-contradicted\", got: " + show(d))
       }
-      const says = if newCore() { c.now } else { c.says }
-      if !endsWith(d.message, says) {
-        fail("want a message ending " + quote(says) + ", got: " + d.message)
+      if !endsWith(d.message, c.says) {
+        fail("want a message ending " + quote(c.says) + ", got: " + d.message)
       }
       sameData(d.data, c.want, c.src)
     }
@@ -961,8 +831,8 @@ it(
     i.dropWasm()
     const left: string[] = []
     for h in no { left.push(hintName(h)) }
-    // The new core infers two of them from their uses.
-    const want = if newCore() { ["a", "rd"] } else { [] }
+    // The core infers two of them from their uses.
+    const want = ["a", "rd"]
     if join(left, " ") != join(want, " ") {
       fail("want hints for " + join(want, " ") + ", got " + join(no, " | "))
     }

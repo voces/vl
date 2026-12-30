@@ -47,7 +47,7 @@ const loadSeedChecker = () => {
   }
   const module = new WebAssembly.Module(bytes as BufferSource);
   const make = () => new WebAssembly.Instance(module, {}).exports as unknown as Exports;
-  return checkerOver(make, undefined, wrapStdReader, () => Object.keys(STD_SOURCES));
+  return checkerOver(make, wrapStdReader, () => Object.keys(STD_SOURCES));
 };
 
 // Bundle one DOM-free entry with the real build's settings and return its JS text.

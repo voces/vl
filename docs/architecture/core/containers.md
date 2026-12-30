@@ -241,8 +241,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 
 `tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and `tests/vl/core/linked/equals.vl` compile small
 programs, load what comes out and compare their output or their refusal, and `tests/vl/core/storage.test.vl` asks
-`brokenBy` directly. Random programs with lists and records are compared with today's compiler: programs with more
-fields than their slots name are compared with the same program without those fields. Random values of one type are
+`brokenBy` directly. Random values of one type are
 compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps

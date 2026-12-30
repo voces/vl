@@ -9,7 +9,6 @@ import process from "node:process";
 import { test } from "node:test";
 import { load } from "../../runtime/loader.js";
 import { assertEq, binaryen, COMPILER, exec, ROOT, SKIP, VL, withDir } from "./support/vl.ts";
-import { byCore } from "./support/lsp.ts";
 
 const WASM_OPT = binaryen("wasm-opt");
 const skip = SKIP || (WASM_OPT ? false : "no wasm-opt: run `npm ci`");
@@ -84,22 +83,18 @@ it("a 300-line function names the line deep inside it at -O3", async (dir) => {
   assertEq(lineOf(t), `${dir}/big.vl:251:11  in \`big\``, "the trap");
 });
 
-// In today's core a name in a module of several files carries its file's id, a hash of its key; `$m<id>` here.
-const ID = byCore("$m<id>", "");
-const ids = (s: string): string => s.replace(/\$m\d+/g, () => "$m<id>");
-
 it("a callee inlined at -O3 keeps the callee's line, in the caller's frame", async (dir) => {
   const t = await trap(dir, `${DIR}/inline/main.vl`, ["-O3", "--names", MAP], "outer", 9);
   assertEq(t.trace.includes("grab"), false, "CONTROL: `grab` is inlined");
-  assertEq(ids(lineOf(t)), `${DIR}/inline/helper.vl:6:10  in \`outer${ID}\``, "the trap");
+  assertEq(lineOf(t), `${DIR}/inline/helper.vl:6:10  in \`outer\``, "the trap");
 });
 
 it("`-` annotates a pasted stack trace frame by frame", async (dir) => {
   const t = await trap(dir, `${DIR}/inline/main.vl`, ["--names", MAP], "outer", 9);
   const marks = vl(["addr2line", t.wasm, "-"], {}, t.trace).split("\n").filter((l) => l.startsWith("    => "));
-  assertEq(marks.map(ids), [
-    `    => ${DIR}/inline/helper.vl:6:10  in \`grab${ID}\``,
-    `    => ${DIR}/inline/main.vl:5:${byCore(3, 9)}  in \`outer${ID}\``,
+  assertEq(marks, [
+    `    => ${DIR}/inline/helper.vl:6:10  in \`grab\``,
+    `    => ${DIR}/inline/main.vl:5:9  in \`outer\``,
   ], "the annotations");
 });
 

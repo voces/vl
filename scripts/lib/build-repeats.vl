@@ -1,0 +1,475 @@
+// Programs that a compiler which works nothing out twice compiles fast: each has one thing of size `m`, used in
+// `n` places. Within a run the text grows by m + n, so what the compiler's fuel grows by m * n was
+// worked out again at each place. Between runs an edit of one module walks that module alone.
+// Kind: lib
+// Siblings: build-records.vl checks what a build that takes from the last one says, not what it costs
+
+import { includes, some } from "std:array"
+import { parseI64 } from "std:fmt"
+import { trunc } from "std:math"
+import { join, split, startsWith, trim } from "std:str"
+import { die } from "./common"
+import { spawn, writeText } from "./corpus"
+import { rawText, spawnJobs } from "./directives"
+
+type Thing = {
+  name: string,
+  // What declares it, of size `m`. A use imports `names`, and is an i32 made of `x`, an i32, after `pre`.
+  decls: (m: i32) => string,
+  names: string,
+  pre: string,
+  use: string,
+}
+
+function list(m: i32, f: (i: i32) => string, sep: string): string {
+  const xs: string[] = []
+  for i in 0 until m { xs.push(f(i)) }
+  return join(xs, sep)
+}
+
+const FIELDS = (m: i32): string => list(m, (i) => "f\{i}: i32", ", ")
+const VALUES = (m: i32): string => list(m, (i) => "f\{i}: \{i}", ", ")
+// A function with a loop is called, where the code of a small one is written out at each call.
+const LOOP = "  for i in 0 until x { print(i) }\n"
+const RECORD = (m: i32): string => "export type R = { \{FIELDS(m)} }\nexport function mkR(x: i32): R {\n\{LOOP}  return { \{VALUES(m)} }\n}\n"
+const UNION = (m: i32): string => list(m, (i) => "export type A\{i} = { a\{i}: i32, s: string }", "\n")
+  + "\nexport type U = "
+  + list(m, (i) => "A\{i}", " | ")
+  + "\nexport function mkU(x: i32): U { return if x > 1 { { a0: 1, s: \"a\" } } else { { a1: 2, s: \"b\" } } }\n"
+const SUM = (m: i32): string => "  const xs = [v]\n  let s = xs.length\n"
+  + list(m, (i) => "  s = s + x * \{i}\n", "")
+  + "  return s\n}\n"
+
+function thing(
+  name: string,
+  names: string,
+  pre: string,
+  use: string,
+  decls: (m: i32) => string,
+): Thing {
+  return { name, names, pre, use, decls }
+}
+
+// A thing that `take` is handed, as its parameter `p`, and gives `gives` of.
+function taken(
+  name: string,
+  makes: string,
+  use: string,
+  before: (m: i32) => string,
+  p: string,
+  gives: string,
+): Thing {
+  return thing(
+    name,
+    "\{makes}, take",
+    "",
+    use,
+    (m) => before(m) + "export function take(p: \{p}): i32 { return \{gives} }\n",
+  )
+}
+
+const THINGS: Thing[] = [
+  taken("record passed", "mkR", "take(mkR(x))", RECORD, "R", "p.f0"),
+  // The list whose type is open has each argument asked for functions whose types are. One function's walk asks for
+  // each of its uses, so `line` is what shows the work.
+  thing(
+    "record with a function passed",
+    "mkR, take",
+    "const open = []\n  open.push(x)",
+    "take(mkR(x))",
+    (m) => "export type R = { \{FIELDS(m)}, go: (x: i32) => i32 }\nexport function mkR(x: i32): R {\n\{LOOP}  return { \{VALUES(m)}, go: (y) => x + y }\n}\n"
+      + "export function take(p: R): i32 { return p.f0 }\n",
+  ),
+  taken(
+    "record to its twin",
+    "mkR",
+    "take(mkR(x))",
+    (m) => RECORD(m) + "export type Q = { \{FIELDS(m)} }\n",
+    "Q",
+    "p.f0",
+  ),
+  taken(
+    "record in a list",
+    "mkR",
+    "take([mkR(x)])",
+    RECORD,
+    "readonly R[]",
+    "p.length",
+  ),
+  thing(
+    "record ==",
+    "mkR",
+    "",
+    "(if mkR(x) == mkR(1) { 1 } else { 0 })",
+    RECORD,
+  ),
+  taken("union passed", "mkU", "take(mkU(x))", UNION, "U", "p.s.length"),
+  taken(
+    "union or null passed",
+    "mkU",
+    "take(mkU(x))",
+    UNION,
+    "U | null",
+    "if p == null { 0 } else { p.s.length }",
+  ),
+  taken(
+    "union in a list",
+    "mkU",
+    "take([mkU(x)])",
+    UNION,
+    "readonly U[]",
+    "p.length",
+  ),
+  thing(
+    "union tested",
+    "mkU, A0",
+    "const u = mkU(x)",
+    "(if u is A0 { u.a0 } else { 0 })",
+    UNION,
+  ),
+  thing(
+    "union, the rest passed",
+    "mkU, A0, take",
+    "const u = mkU(x)",
+    "(if u is A0 { u.a0 } else { take(u) })",
+    (m) => UNION(m) + "export function take(u: U): i32 { return u.s.length }\n",
+  ),
+  thing("union, a field read", "mkU", "const u = mkU(x)", "u.s.length", UNION),
+  thing("union ==", "mkU", "", "(if mkU(x) == mkU(1) { 1 } else { 0 })", UNION),
+  thing(
+    "literal union",
+    "mkL, take",
+    "const l = mkL(x)",
+    "(if l == \"k1\" { 1 } else { take(l) })",
+    (m) => "export type L = "
+      + list(m, (i) => "\"k\{i}\"", " | ")
+      + "\nexport function mkL(x: i32): L { return if x > 1 { \"k0\" } else { \"k1\" } }\nexport function take(l: L): i32 { return l.length }\n",
+  ),
+  taken(
+    "types nested deep",
+    "mkT",
+    "take(mkT(x))",
+    (m) => "export type T0 = { v: i32 }\n"
+      + list(m, (i) => "export type T\{i + 1} = { a: T\{i} | null, b: i32 }\n", "")
+      + "export type T = T\{m}\nexport function mkT(x: i32): T { return { a: null, b: x } }\n",
+    "T",
+    "p.b",
+  ),
+  taken(
+    "types in a ring",
+    "mkT",
+    "take(mkT(x))",
+    (m) => list(
+      m,
+      (i) => "export type T\{i} = { a: T\{(i + 1) % m} | null, b\{i}: i32 }\n",
+      "",
+    )
+      + "export function mkT(x: i32): T0 { return { a: null, b0: x } }\n",
+    "T0",
+    "p.b0",
+  ),
+  thing(
+    "nullable field narrowed",
+    "mkN",
+    "const v = mkN(x)",
+    "(if v.n != null { v.n } else { 0 })",
+    (m) => "export type N = { n: i32 | null, \{FIELDS(m)} }\nexport function mkN(x: i32): N { return { n: x, \{VALUES(m)} } }\n",
+  ),
+  thing(
+    "generic at one type",
+    "g",
+    "",
+    "g(\"a\", x)",
+    (m) => "export function g<T>(v: T, x: i32): i32 {\n" + SUM(m),
+  ),
+  thing(
+    "parameter without a type",
+    "g",
+    "",
+    "g(\"a\", x)",
+    (m) => "export function g(v, x: i32): i32 {\n" + SUM(m),
+  ),
+  thing(
+    "result without a type",
+    "mk",
+    "",
+    "mk(x).f0",
+    (m) => "export function mk(x: i32) {\n\{LOOP}  return { \{VALUES(m)} }\n}\n",
+  ),
+  // The types of `a`, `b` and `c` change from call to call, and come round again.
+  thing(
+    "arguments in turn",
+    "go",
+    "",
+    "go(x)",
+    (m) => RECORD(m)
+      + "export type H = { r: R }\nexport function turn(h: H, a, b, c, k: i32): i32 {\n  if k == 0 { return a.f0 + b.f0 + c.f0 }\n  return turn(h, b, c, h.r, k - 1)\n}\nexport function go(x: i32): i32 {\n  const r = mkR(x)\n  return turn({ r }, r, r, r, 5)\n}\n",
+  ),
+  thing(
+    "constants in a chain",
+    "last",
+    "",
+    "(x + last)",
+    (m) => "export const c0 = 1\n"
+      + list(m, (i) => "export const c\{i + 1} = c\{i} + 1\n", "")
+      + "export const last = c\{m}\n",
+  ),
+  thing(
+    "calls in a chain",
+    "last",
+    "",
+    "last(x)",
+    (m) => "let seen = 0\nexport function h0(x: i32): i32 {\n  seen = seen + x\n  return seen\n}\n"
+      + list(
+      m,
+      (i) => "export function h\{i + 1}(x: i32): i32 { return h\{i}(x) + 1 }\n",
+      "",
+    )
+      + "export function last(x: i32): i32 { return h\{m}(x) }\n",
+  ),
+  thing(
+    "overloads",
+    "o, mkA",
+    "",
+    "mkA(x).o()",
+    (m) => list(
+      m,
+      (i) => "export type A\{i} = { a\{i}: i32 }\nexport function o(self: A\{i}): i32 { return self.a\{i} }\n",
+      "",
+    )
+      + "export function mkA(x: i32): A1 { return { a1: x } }\n",
+  ),
+  thing(
+    "callback to a list method",
+    "rs",
+    "",
+    "rs.map((r) => r.f0 + x).length",
+    (m) => RECORD(m) + "export const rs: R[] = [mkR(1)]\n",
+  ),
+  thing(
+    "exports, one of them used",
+    "e0",
+    "",
+    "e0(x)",
+    (m) => list(m, (i) => "export function e\{i}(x: i32): i32 { return x + \{i} }\n", ""),
+  ),
+]
+
+// Where the uses are: `line` has all in one function, and `module` each in a function and a module of its own.
+const PLACES = ["line", "module"]
+const AFTER = "after an edit, "
+
+function writeProgram(dir: string, t: Thing, place: string, m: i32, n: i32) {
+  spawn("mkdir", ["-p", dir])
+  const head = "import { \{t.names} } from \"./thing\"\n"
+  const pre = if t.pre == "" { "" } else { "  \{t.pre}\n" }
+  writeText("\{dir}/thing.vl", t.decls(m))
+  if place == "line" {
+    const uses = list(n, (_i) => "  s = s + \{t.use}\n", "")
+    writeText(
+      "\{dir}/main.vl",
+      "\{head}function u(x: i32): i32 {\n\{pre}  let s = 0\n\{uses}  return s\n}\nprint(u(1))\n",
+    )
+    return
+  }
+  for i in 0 until n {
+    writeText(
+      "\{dir}/m\{i}.vl",
+      "\{head}export function u\{i}(x: i32): i32 {\n\{pre}  return \{t.use}\n}\n",
+    )
+  }
+  writeText(
+    "\{dir}/main.vl",
+    list(n, (i) => "import { u\{i} } from \"./m\{i}\"\n", "")
+      + list(n, (i) => "print(u\{i}(1))\n", ""),
+  )
+}
+
+// Runs `one`, a shell script, with each line of `jobs` as its arguments, as many at once as there are cores.
+function runAll(dir: string, one: string, jobs: string[]) {
+  writeText("\{dir}/one.sh", one)
+  writeText("\{dir}/jobs", join(jobs, "\n") + "\n")
+  const r = spawn(
+    "sh",
+    ["-c", "xargs -P\{spawnJobs()} -L1 sh \{dir}/one.sh < \{dir}/jobs"],
+  )
+  if r.code != 0 { die("build-repeats: \{r.err}", 2) }
+}
+
+const FEW = 2
+const MANY = 24
+
+// The most fuel that a place may cost for each unit of the thing's size, where build-repeats.txt has no line.
+const MOST = 1000.0
+
+// A program that build-repeats.txt lets cost more: its name and place, its limit and why, tab-separated.
+export type Known = { name: string, most: f64 }
+
+export function knownRepeats(path: string): Known[] {
+  const out: Known[] = []
+  for l in split(rawText(path), "\n") {
+    if trim(l) == "" || startsWith(l, "#") { continue }
+    const cells = split(l, "\t")
+    const most = if cells.length == 3 { parseI64(cells[1]) } else { null }
+    if !(most is i64) {
+      die("build-repeats: \{path}: not a name, a number and a reason: \{l}", 2)
+    }
+    out.push({ name: cells[0], most: most as! f64 })
+  }
+  return out
+}
+
+function fuelIn(path: string): f64 {
+  const said = rawText(path)
+  for l in split(said, "\n") {
+    if startsWith(l, "[fuel] guest: ") {
+      const n = parseI64(l.slice(14, l.length))
+      if n is i64 && said.includes("\nexit 0") { return n as! f64 }
+    }
+  }
+  die("build-repeats: \{path}: \{said}", 2)
+}
+
+// What repeats work within one build, on compiler `wasm` run by `vl`, in the empty folder `dir`.
+export function repeatsWithin(
+  vl: string,
+  wasm: string,
+  dir: string,
+  known: Known[],
+): string[] {
+  const jobs: string[] = []
+  for t, k in THINGS {
+    for place in PLACES {
+      for m in [FEW, MANY] {
+        for n in [FEW, MANY] {
+          const d = "\{dir}/\{k}-\{place}-\{m}-\{n}"
+          writeProgram(d, t, place, m, n)
+          jobs.push(d)
+        }
+      }
+    }
+  }
+  // Built from its own folder, since the length of a path counts in the fuel.
+  runAll(
+    dir,
+    "cd $1 || exit 255\nVL_NO_CACHE=1 VL_FUEL=1 \{vl} build main.vl -o o.wasm --compiler \{wasm} > said 2>&1\necho \"exit $?\" >> said\n",
+    jobs,
+  )
+  const out: string[] = []
+  for t, k in THINGS {
+    for place in PLACES {
+      const fuel = (m: i32, n: i32): f64 => fuelIn("\{dir}/\{k}-\{place}-\{m}-\{n}/said")
+      // What neither the size nor the number of places explains by itself.
+      const both = fuel(MANY, MANY)
+        - fuel(MANY, FEW)
+        - fuel(FEW, MANY)
+        + fuel(FEW, FEW)
+      const each = both / ((MANY * MANY) as f64)
+      const name = "\{t.name}, \{place}"
+      const at = known.filter((x) => x.name == name)
+      const most = if at.length > 0 { at[0].most } else { MOST }
+      const now = trunc(each) as! i64
+      if each > most {
+        out.push(
+          "\{name}: \{now} fuel for each unit of size at each place, over \{most as! i64}: something is worked out again at each",
+        )
+      } else if at.length > 0 && each * 2.0 < most {
+        print(
+          "\{name}: \{now} fuel now, so its line in build-repeats.txt can say less or go",
+        )
+      }
+    }
+  }
+  return out
+}
+
+// Edits of a program of modules, one after another: the file, whether its text goes on top, and the text.
+type Edit = { what: string, file: string, top: boolean, text: string }
+const EDITS: Edit[] = [
+  { what: "nothing", file: "", top: false, text: "" },
+  {
+    what: "a function in one use's module",
+    file: "m0.vl",
+    top: false,
+    text: "export function more(x: i32): i32 { return x + 1 }\n",
+  },
+  {
+    what: "a function at the end",
+    file: "thing.vl",
+    top: false,
+    text: "export function more(x: i32): i32 { return x + 1 }\n",
+  },
+  {
+    what: "a line above",
+    file: "thing.vl",
+    top: true,
+    text: "// A remark\n",
+  },
+]
+
+// The lines of build-repeats.txt that name no program and no edit.
+export function strayRepeats(known: Known[]): string[] {
+  const names = EDITS.map((e) => AFTER + e.what)
+  for t in THINGS {
+    for place in PLACES { names.push("\{t.name}, \{place}") }
+  }
+  return known
+    .filter((x) => !includes(names, x.name))
+    .map((x) => "build-repeats.txt: no program is named \{x.name}")
+}
+
+// Which modules are walked again after an edit that changes nothing for them.
+export function repeatsBetween(
+  vl: string,
+  wasm: string,
+  dir: string,
+  known: Known[],
+): string[] {
+  const jobs: string[] = []
+  for t, k in THINGS {
+    writeProgram("\{dir}/\{k}", t, "module", 6, 6)
+    jobs.push("\{dir}/\{k}")
+  }
+  let steps = ""
+  for e, i in EDITS {
+    if e.file != "" {
+      writeText("\{dir}/edit\{i}", e.text)
+      const parts = if e.top { "\{dir}/edit\{i} \{e.file}" } else { "\{e.file} \{dir}/edit\{i}" }
+      steps = steps + "cat \{parts} > new && mv new \{e.file}\n"
+    }
+    steps = steps + "walk \{i}\n"
+  }
+  // One folder for the compiled compiler, which each program's own cache folder shares.
+  runAll(
+    dir,
+    "cd $1 && mkdir -p c \{dir}/seed && ln -s \{dir}/seed c/seed
+export VL_COMPILE_CACHE=1 VL_CACHE_DIR=$1/c; unset VL_NO_CACHE
+walk() { : > log; VL_WALK_LOG=log \{vl} check main.vl --compiler \{wasm} > said 2>&1 || { cat said >&2; exit 255; }; LC_ALL=C sort log > walked$1; }
+walk first
+\{steps}",
+    jobs,
+  )
+  const out: string[] = []
+  for e, i in EDITS {
+    const more: string[] = []
+    for t, k in THINGS {
+      const walked = split(trim(rawText("\{dir}/\{k}/walked\{i}")), "\n").filter(
+        (f) => f != "" && f != e.file,
+      )
+      if walked.length > 0 { more.push("\{t.name} (\{join(walked, " ")})") }
+    }
+    const name = AFTER + e.what
+    if some(known, (x) => x.name == name) {
+      if more.length == 0 {
+        print(
+          "\{name}: only the edited module is walked, so its line in build-repeats.txt can go",
+        )
+      }
+    } else if more.length > 0 {
+      out.push(
+        "\{name}: walks modules again that nothing changed for: \{join(more, ", ")}",
+      )
+    }
+  }
+  return out
+}

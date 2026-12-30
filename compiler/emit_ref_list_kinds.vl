@@ -1,66 +1,17 @@
 import { VKind } from "./value_kinds"
-import { methodWrites } from "./write_sites"
-import { reachFirstDeadAt } from "./emit_reach_first"
 
 // `emit_ref_list_kinds.vl` — the build kind of a ref list, and the destination
 // slots a lambda parameter or call writes.
 
 import { tyEqSealed } from "./emit_ty_seal"
-import { nodeTyAt } from "./emit_capture_frames"
-import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  nodeAt,
-} from "./ast"
+import { LetDecl, TypeRef, nodeAt } from "./ast"
 import { adoptedTyAt } from "./check_core_state"
-import { nodeTyIxOf } from "./check_node_tys"
-import { numLitUnionArrayBaseName, numUnionMembersOf } from "./check_num_lits"
+import { numLitUnionArrayBaseName } from "./check_num_lits"
 import {
   PrimName,
   T,
   TyArray,
-  TyFunc,
   TyLit,
-  TyMap,
   TyNullable,
   TyObj,
   TyPrim,
@@ -75,7 +26,6 @@ import {
   tyIsLitUnion,
   tyIsLitUnionArray,
 } from "./check_types"
-import { numUnionMinted, tyIsNumUnion } from "./check_union_mint"
 import { unwrapParen } from "./emit_base"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import {
@@ -86,7 +36,6 @@ import {
 } from "./emit_list_rep"
 import { annDeclVariantRow } from "./emit_local_slots"
 import { nulScalarListBuildKind, nulVariantIndexOf } from "./emit_nullable_rets"
-import { emptyArrHoleElemSlot } from "./emit_obj_lit_fits"
 import {
   boxTagOfTy,
   repOfTy,
@@ -120,8 +69,6 @@ import {
   rlElemNullable,
   rlElemTyIx,
   rlRowMint,
-  rlWrAns,
-  rlWrSlots,
   uTags,
   uVarRow,
   variantHeap,
@@ -240,17 +187,6 @@ function numBoxElemSlot(et: i32): i32 {
   return rlSlotOfUnionMembers(out)
 }
 
-// Whether element type `et` is a union of two or more records.
-export function tyIsRecordUnion(et: i32): boolean {
-  if et < 0 || et >= T.tys.length { return false }
-  const u = tyAt(et)
-  if !(u is TyUnion) || u.uMembers.length < 2 { return false }
-  for m in u.uMembers {
-    if m < 0 || !(tyAt(m) is TyObj) { return false }
-  }
-  return true
-}
-
 function listBuildAt(kind: i32, slot: i32): ListBuild {
   const b: ListBuild = { lbKind: kind, lbSlot: slot }
   return b
@@ -278,15 +214,6 @@ export function listBuildKindOfVKind(kind: VKind | null, slot: i32) {
   const c = eqListKindOfListRep(kind)
   // The i32-backed nullable lists and every kind that is no list seed the i32-list default.
   return if c < 0 { LBK_I32_LIST } else { c }
-}
-
-// The list build code an empty `[]` hole demands of `emitArr`.
-export function emptyArrHoleBuildKind(exprIx: i32, fnIx: i32) {
-  const ax = emptyArrLitIxOf(exprIx)
-  if ax < 0 { return listBuildKindOfVKind(null, -1) }
-  // The hole's list kind with its element slot, asked once.
-  const slot = emptyArrHoleElemSlot(exprIx, fnIx)
-  return listBuildKindOfVKind(tyListRepKind(nodeTyAt(ax, fnIx), slot), slot)
 }
 
 // An empty `[]` delivered to a union is recorded as the union's first list member
@@ -385,105 +312,6 @@ export function rlWidenTagOf(srcSlot: i32, dstSlot: i32): i32 {
   return -1
 }
 
-// Could a store through the receiver at `recvIx` reach a list whose element rep is ref-list
-// slot `slot`? An unclassified side must never be claimed: an unrecorded type or an
-// unresolved ref-ish element answers true (the widening then declines, unchanged behaviour),
-// while a scalar element or a non-array receiver answers false — neither can alias a ref list.
-function listWriteReaches(recvIx: i32, slot: i32): boolean {
-  if recvIx < 0 { return true }
-  if recvIx >= P.nodes.length { return true }
-  const rty = nodeTyIxOf(recvIx)
-  if rty < 0 || rty >= T.tys.length { return true }
-  const ety = tyRefArrElemOf(rty)
-  if ety < 0 || ety >= T.tys.length { return false }
-  const et = tyAt(ety)
-  let refish = false
-  if et is TyObj { refish = true }
-  if et is TyUnion { refish = true }
-  if et is TyArray { refish = true }
-  if et is TyMap { refish = true }
-  if et is TyFunc { refish = true }
-  if et is TyNullable { refish = true }
-  if !refish { return false }
-  const s = rlSlotOfTy(ety)
-  if s < 0 { return true }
-  return s == slot
-}
-
-// The un-memoised body of `rlSlotEverWritten` — one flat walk of the node arena, because the
-// licence the copy needs is a whole-program property (nothing writes through either handle),
-// and aliasing means a write anywhere can observe the copy. Looks for an `Index` assignment
-// target or a mutating list method call; `__array_copy__` blocks every slot, unclassified.
-function rlSlotWrittenScan(slot: i32): boolean {
-  let i = 0
-  while i < P.nodes.length {
-    if reachFirstDeadAt(i) {
-      i = i + 1
-      continue
-    }
-    const n = nodeAt(i)
-    match n {
-      BinExpr => {
-        if n.binOp == "=" {
-          const lhsIx = unwrapParen(n.binLeft)
-          if lhsIx >= 0 && lhsIx < P.nodes.length {
-            const lhs = nodeAt(lhsIx)
-            if lhs is Index {
-              if listWriteReaches(lhs.idxArr, slot) { return true }
-            }
-          }
-        }
-      }
-      Call => {
-        if n.callFn >= 0 && n.callFn < P.nodes.length {
-          const callee = nodeAt(n.callFn)
-          match callee {
-            Member => {
-              if methodWrites(callee.memProp) {
-                if listWriteReaches(callee.memObj, slot) { return true }
-              }
-            }
-            Ident => {
-              if callee.identName == "__array_copy__" { return true }
-            }
-            // any other callee is not a list method
-            NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-          }
-        }
-      }
-      // no other node writes a list
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// Does ANY list-element store or mutating list method in this program reach a list whose
-// element rep is ref-list slot `slot`? Memoised per slot (`rlWrSlots`/`rlWrAns`, cleared
-// with the ref-list tables in `collectA`) because the scan is O(arena) and the widening
-// sites ask the same two slots at every delivery.
-export function rlSlotEverWritten(slot: i32): boolean {
-  if slot < 0 { return true }
-  let m = 0
-  while m < rlWrSlots.length {
-    if rlWrSlots[m] == slot { return rlWrAns[m] == 1 }
-    m = m + 1
-  }
-  const ans = rlSlotWrittenScan(slot)
-  rlWrSlots.push(slot)
-  if ans { rlWrAns.push(1) } else { rlWrAns.push(0) }
-  return ans
-}
-
-// The whole licence in one predicate: may a value at ref-list slot `srcSlot` be delivered
-// into `dstSlot` by an element-converting copy? Widenable by rep, and write-free on both
-// sides, since a write through either handle after the copy is what would make it observable.
-export function rlWidenAllowed(srcSlot: i32, dstSlot: i32): boolean {
-  if rlWidenTagOf(srcSlot, dstSlot) < 0 { return false }
-  return !rlSlotEverWritten(srcSlot) && !rlSlotEverWritten(dstSlot)
-}
-
 // Whether the node at `li` is an un-annotated `let` whose initializer is `x`.
 export function rsLetInitIs(li: i32, x: i32): boolean {
   if li < 0 { return false }
@@ -541,22 +369,6 @@ export function letAnnVariantIdx(letIx: i32) {
 
 // Parallel to the i32/string-array families: decide whether an expression / param / local
 // produces an `f64[]` list. Drives the index-read dispatch and the f64-list cell kind (`12`).
-
-// How a `%` node votes on the `__f64_rem__` reservation, in the vocabulary `scanPrintUse`
-// needs: 1 = float (the helper must exist), 0 = definitely integer, -1 = the checker recorded
-// no scalar type for this node. -1 is not a defensive floor — a monomorphized instance body
-// carries its original's type, which is exactly this case.
-export function binRemFloatNeed(ix: i32): i32 {
-  const k = tyKindOf(nodeTyIxOf(ix))
-  if k == TK_F64 || k == TK_F32 { return 1 }
-  if k == TK_I32 || k == TK_I64 { return 0 }
-  if !numUnionMinted || !tyIsNumUnion(nodeTyIxOf(ix)) { return -1 }
-  for m in numUnionMembersOf(nodeTyIxOf(ix)) {
-    const mk = tyKindOf(m)
-    if mk == TK_F64 || mk == TK_F32 { return 1 }
-  }
-  return 0
-}
 
 // The codes `tyKindOf` answers: the scalars and scalar lists an arena type reps as, or -1.
 // Numbered like the map value kinds (`MVK_*`) at 3, 10, 11 and 13 and nowhere else, so

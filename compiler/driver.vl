@@ -10,7 +10,6 @@ import { trapSiteRender } from "./trap_site"
 import { E, errorTokens, errorsReset } from "./type_errors"
 import { TypeRow } from "./type_rows"
 import { binderReset } from "./bind"
-import { symScopeRows } from "./check_sym_occ"
 import { findingSeverity } from "./finding_sev"
 import {
   cpAccEmpty,
@@ -44,7 +43,7 @@ import {
   mendText,
   swallowed,
 } from "./mend"
-import { midSegs, modIdReset, modSuffixOf } from "./modid"
+import { midSegs, modIdReset } from "./modid"
 import { Boundary } from "./emit_dts"
 import { HOME_SPECS } from "./std_receivers"
 import { piBeginFn, piCloseFn, piOpenFn } from "./parse_image_hook"
@@ -65,7 +64,6 @@ import {
   PbTail,
   Program,
   Tok,
-  callNeverReset,
   declNameTokOf,
   dgAtEnd,
   dgDropped,
@@ -147,7 +145,12 @@ import {
   parseProgramFaithful,
   readModClause,
 } from "./parser"
-import { parseBankKeep, parseBankOpen, parseBankServe } from "./parse_bank"
+import {
+  parseBankKeep,
+  parseBankOpen,
+  parseBankServe,
+  parseReplayProbed,
+} from "./parse_bank"
 // The identifier-intern table. The
 // driver owns two obligations: the per-compile reset (the carrier is keyed by arena
 // index, so a reused index would read the previous program's answer), and three of
@@ -159,78 +162,6 @@ import {
   isBuiltinCallName,
   isNumIntrinsicName,
 } from "./check_builtin_names"
-import {
-  SymText,
-  symDefAt,
-  symInlayColAt,
-  symInlayKindAt,
-  symInlayLineAt,
-  symInlayOccAt,
-  symInlayScan,
-  symInlayTypeCharAt,
-  symInlayTypeLen,
-  symMemberCol,
-  symMemberCount,
-  symMemberIsGetter,
-  symMemberIsMethod,
-  symMemberLen,
-  symMemberLine,
-  symMemberScanAt,
-  symMemberScanDocCharAt,
-  symMemberScanDocLen,
-  symMemberScanIsFn,
-  symMemberScanIsGetter,
-  symMemberScanNameCharAt,
-  symMemberScanNameLen,
-  symMemberScanTypeCharAt,
-  symMemberScanTypeLen,
-  symOccBinding,
-  symOccCount,
-  symOccEndCol,
-  symOccEndLine,
-  symOccIsDeclAt,
-  symOccKindAt,
-  symOccStartCol,
-  symOccStartLine,
-  symOccTokAt,
-  symRefAt,
-  symRefsCountAt,
-  symScopeAt,
-  symScopeDocCharAt,
-  symScopeDocLen,
-  symScopeKeep,
-  symScopeKindAt,
-  symScopeNameCharAt,
-  symScopeNameLen,
-  symScopeTypeCharAt,
-  symScopeTypeLen,
-  symSigAt,
-  symSigParamDefaultCharAt,
-  symSigParamDefaultLen,
-  symSigParamNameCharAt,
-  symSigParamNameLen,
-  symSigParamTypeCharAt,
-  symSigParamTypeLen,
-  symSigRetCharAt,
-  symSigRetLen,
-  symTextAt,
-  symTypeScan,
-  symTypeScanDetailCharAt,
-  symTypeScanDetailLen,
-  symTypeScanDocCharAt,
-  symTypeScanDocLen,
-  symTypeScanNameCharAt,
-  symTypeScanNameLen,
-  symUfcsScanAt,
-  symUfcsScanDetailCharAt,
-  symUfcsScanDetailLen,
-  symUfcsScanDocCharAt,
-  symUfcsScanDocLen,
-  symUfcsScanExportedAt,
-  symUfcsScanNameCharAt,
-  symUfcsScanNameLen,
-  symUfcsScanTokAt,
-} from "./check_query"
 import {
   LintRow,
   lint,
@@ -256,7 +187,6 @@ import {
 } from "./format"
 import { fmtDrift } from "./format_drift"
 import { i32ListEq, i32ListHas, strListHas, strMapListPush } from "./listutil"
-import { phaseProbeIsArmed } from "./phase_life"
 
 const vcAcc = cpAccNew()
 // The in-module source channel, set when a VL caller already holds the source string
@@ -400,10 +330,6 @@ export let modLoadStart: i32[] = []
 export let modLoadMod: i32[] = []
 // The first syntax node of each.
 let modLoadNode: i32[] = []
-// Every module's receiver-overloaded declarations the parser minted (`ovMintLocalSets`), by
-// `module:plain` name: the minted spellings, before the merge suffix.
-export let modMintSets: Map<string, string[]> = Map()
-
 // ── per-instance module scan/token cache ──────────────────────────────────────
 // What one lex of a module's source gives: its import and export rows, and the tokens and `///`
 // rows a parse needs, kept so an unchanged module is not lexed again. `toks` is the lexer's own
@@ -666,13 +592,6 @@ export type Core = {
   build: (emit: boolean, optimized: boolean, asks: boolean) => i32,
   // What the file it compiled last has at its host's side.
   boundary: () => Boundary | null,
-  // A message as the user reads it, given one whose names are as declared (`demangleSpelling`).
-  said: (text: string) => string,
-  // The root of the last checked program's tree where its one file is `src` and no pass changed that
-  // tree after the parse, or -1.
-  treeAgain: (src: string) => i32,
-  // Decides the redundant annotations that wait to be asked for.
-  redundant: () => void,
   // What the linter found in module `key` where the types answered `sites`, if a build knows it.
   lintHad: (key: string, sites: string) => LintRow[] | null,
   // Notes it.
@@ -694,19 +613,12 @@ type AfterCore = {
   bodyKind: (i: i32) => i32,
   bodyTok: (i: i32) => i32,
   bodyName: (i: i32) => string,
-  // The source's type behind the file's heap type `idx`, or "".
-  typeLabel: (idx: i32) => string,
-  // Which module bindings each top-level function reads and writes, a line each (`VL_TOUCH_SET`).
-  touches: () => string,
-  // What the last compile notes of values it had no way to build, for `claimText`.
-  claims: () => string[],
 }
 let chosen: Core | null = null
 export function setCore(c: Core) { chosen = c }
 // The host's entry sets one before the first program.
 function core(): Core { return chosen ?? __trap__() }
 export function checkedTypeRows(): TypeRow[] { return core().typeRows() }
-export function claimRows(): string[] { return core().after.claims() }
 
 // What the file that the last compile wrote has at its host's side.
 export function builtBoundary(): Boundary {
@@ -762,7 +674,7 @@ export function setChecksOnce(on: boolean) { checksOnce = on }
 // a function body is still to be parsed (`readBodies`). For a build whose modules are all parsed.
 export function packParsed() {
   if modOneShot == 0 && !checksOnce
-    || phaseProbeIsArmed()
+    || parseReplayProbed()
     || modKeys.length == 0 {
     return
   }
@@ -1223,19 +1135,6 @@ export function lintSrc(): i32 {
 }
 
 function lintSrcRun(): i32 {
-  // The tree the check on this source already built, when it left it intact — the resets
-  // below are what a re-parse needs, and there is nothing to re-parse.
-  const banked = core().treeAgain(vcSource())
-  if banked >= 0 {
-    // The checker marked never-returning calls by type, per instance; the lint reads the
-    // declaration-only marks a re-parse would leave.
-    callNeverReset()
-    markNeverCallsByDecl()
-    lintSetSource(vcSource())
-    plusLinksFor(0, vcSource())
-    lint(banked)
-    return lintCount()
-  }
   parseStateReset()
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
@@ -1598,18 +1497,6 @@ export function checkSrcSym(): i32 {
   return rc
 }
 
-// The occurrence table (parallel to the host's `SymbolOccurrence[]`). After a
-// `checkSrcSym`, the host reads `symCount()` occurrences; for each, its source span,
-// `symIsDecl(i)` (1 = declaration, 0 = use), and `symBindingId(i)` — the declaring
-// node index, the stable identity two occurrences share iff they name the same binding.
-export function symCount(): i32 { return symOccCount() }
-export function symSpanStartLine(i: i32): i32 { return symOccStartLine(i) }
-export function symSpanStartCol(i: i32): i32 { return symOccStartCol(i) }
-export function symSpanEndLine(i: i32): i32 { return symOccEndLine(i) }
-export function symSpanEndCol(i: i32): i32 { return symOccEndCol(i) }
-export function symIsDecl(i: i32): i32 { return symOccIsDeclAt(i) }
-export function symBindingId(i: i32): i32 { return symOccBinding(i) }
-
 // Cross-file find-references: the module (table index) occurrence `i` belongs to.
 // A module's tokens occupy a contiguous range of the merged `P.toks`, recorded as
 // `modLoadStart`/`modLoadMod`; maps the occurrence's anchor token into that range.
@@ -1625,133 +1512,8 @@ export function entryIsStdModule(): boolean {
   return rel.length >= 4 && rel.slice(0, 4) == "std/"
 }
 
-export function symOccModuleAt(i: i32): i32 {
-  const tok = symOccTokAt(i)
-  if tok < 0 { return 0 }
-  return modOfTok(tok)
-}
-
-// Semantic tokens: after a `checkSrcSym`, the recorded occurrences are the
-// classified identifiers, so `tokStreamLen` is `symCount` and spans reuse `symSpan*`.
-// The one addition is `tokBindKindAt(i)` (0=local, 1=param, 2=function, -1
-// otherwise). Identifiers only; the host keeps its own pass for everything else.
-export function tokCount(): i32 { return symOccCount() }
-export function tokBindKindAt(i: i32): i32 { return symOccKindAt(i) }
-export function tokSpanStartLine(i: i32): i32 { return symOccStartLine(i) }
-export function tokSpanStartCol(i: i32): i32 { return symOccStartCol(i) }
-export function tokSpanEndCol(i: i32): i32 { return symOccEndCol(i) }
-
-// Go-to-definition: the occurrence index of the DECLARATION for the binding whose
-// occurrence covers (line, col), or -1 when the cursor is off any tracked name.
-// Read its span via the `symSpan*` accessors.
-export function defAt(line: i32, col: i32): i32 { return symDefAt(line, col) }
-
-// Find-references: the count of occurrences (declaration + uses) of the binding
-// at (line, col), and the k-th such occurrence INDEX (its span via `symSpan*`).
-export function refsCountAt(line: i32, col: i32): i32 {
-  return symRefsCountAt(line, col)
-}
-export function refAt(line: i32, col: i32, k: i32): i32 {
-  return symRefAt(line, col, k)
-}
-
-// Hover-types (`symTextAt`): the binding, member and type-name rungs in hover's order,
-// exposed per-codepoint (the `rbyte*` idiom): `hoverTypeStrAt` computes the string and returns
-// its length, `hoverTypeStrCharAt(j)` reads code point `j`. Zero length when no rung answers.
-let textBuf: string = ""
-function textAt(what: SymText, line: i32, col: i32, arg: i32): i32 {
-  textBuf = symTextAt(what, line, col, arg)
-  return textBuf.length
-}
-export function hoverTypeStrAt(line: i32, col: i32): i32 {
-  return textAt("type", line, col, -1)
-}
-export function hoverTypeStrCharAt(j: i32): i32 { return textBuf[j] }
-
-// Exact-constant hover: the `cqConstFields` lines for the name at (line, col), exposed
-// per-codepoint like `hoverTypeStrAt`; 0 length off an un-annotated literal `const`.
-export function constAt(line: i32, col: i32): i32 {
-  return textAt("const", line, col, -1)
-}
-export function constCharAt(j: i32): i32 { return textBuf[j] }
-
-// Doc hover: the `///` block above the declaration the name at (line, col) resolves to,
-// exposed per-codepoint like `hoverTypeStrAt`. "" when the declaration carries none, which is
-// also what a `//` comment and a block separated by a blank line produce.
-export function docAt(line: i32, col: i32): i32 {
-  return textAt("doc", line, col, -1)
-}
-export function docCharAt(j: i32): i32 { return textBuf[j] }
-
-// What a place expects (`symDueRowsAt`), exposed per-codepoint like `hoverTypeStrAt`.
-export function dueAt(line: i32, col: i32, arg: i32): i32 {
-  const mend = mendOf(0)
-  if mend != null && mend.text != mend.src {
-    textBuf = "u\t\t\n"
-    return textBuf.length
-  }
-  return textAt("due", line, col, arg)
-}
-export function dueCharAt(j: i32): i32 { return textBuf[j] }
-
-// The touch-set dump (`VL_TOUCH_SET=1`): `touchDumpBuild` computes it after a check and returns
-// its length; `touchDumpAt` reads code point `i`, 0 past its end.
-let touchDumpBuf: string = ""
-export function touchDumpBuild(): i32 {
-  touchDumpBuf = core().after.touches()
-  return touchDumpBuf.length
-}
-export function touchDumpAt(i: i32): i32 {
-  if i < 0 || i >= touchDumpBuf.length { return 0 }
-  return touchDumpBuf[i]
-}
-
-// Type-name completion: the `type` NAMES this file can complete to — its own top-level
-// declarations plus the ones it imports. `typeScan` records the set and takes no position,
-// since every name it answers is in scope for the whole file; the accessors read each one's
-// name, rendered body and `///` block.
-export function typeScan(): i32 { return symTypeScan() }
-export function typeScanNameLen(i: i32): i32 { return symTypeScanNameLen(i) }
-export function typeScanNameCharAt(i: i32, j: i32): i32 {
-  return symTypeScanNameCharAt(i, j)
-}
-export function typeScanDetailLen(i: i32): i32 {
-  return symTypeScanDetailLen(i)
-}
-export function typeScanDetailCharAt(i: i32, j: i32): i32 {
-  return symTypeScanDetailCharAt(i, j)
-}
-export function typeScanDocLen(i: i32): i32 { return symTypeScanDocLen(i) }
-export function typeScanDocCharAt(i: i32, j: i32): i32 {
-  return symTypeScanDocCharAt(i, j)
-}
-
-// Inlay hints: after a `checkSrcSym`, the inferred type at each unannotated
-// declaration. `inlayScan` records the set; accessors read each hint's kind (0 =
-// value binding's type, 1 = function's return type), the name-end position, and
-// the rendered type label (per-codepoint).
-export function inlayScan(): i32 { return symInlayScan() }
-export function inlayKindAt(i: i32): i32 { return symInlayKindAt(i) }
-export function inlayLineAt(i: i32): i32 { return symInlayLineAt(i) }
-export function inlayColAt(i: i32): i32 { return symInlayColAt(i) }
-export function inlayTypeLen(i: i32): i32 { return symInlayTypeLen(i) }
-export function inlayTypeCharAt(i: i32, j: i32): i32 {
-  return symInlayTypeCharAt(i, j)
-}
-// The module (table index) hint `i` belongs to (0 = the entry). A whole-program
-// compile records a hint for every module's unannotated decls, so the host keeps
-// only the entry's — else a dependency's hints render against the importer's own
-// lines. Mirrors `symOccModuleAt` for the semantic-token slice.
-export function inlayModuleAt(i: i32): i32 {
-  return symOccModuleAt(symInlayOccAt(i))
-}
-
-// How many redundant-annotation rows the last check or build found; those of an empty list or map are
-// decided on the first ask, which a build that nobody asks never pays for.
-export function redunCount(): i32 {
-  core().redundant()
-  return redunRows().length
-}
+// How many redundant-annotation rows the last check or build found.
+export function redunCount(): i32 { return redunRows().length }
 
 // The module a redundant-type finding belongs to (its name token's owner). Lets
 // the cli keep only the ENTRY module's (== 0) findings in a multi-module compile,
@@ -1798,150 +1560,6 @@ export function findingSevByte(i: i32, j: i32): i32 {
 // The module each collapsed-operand `is` finding and each inferred export parameter is in.
 export function isvalModuleAt(i: i32): i32 { return modOfTok(isvalTokAt(i)) }
 export function expInfModuleAt(i: i32): i32 { return modOfTok(expInfTokAt(i)) }
-
-// Signature help: after a `checkSrcSym`, the parameter table of the function whose
-// name sits at (line, col). `sigAt` returns the row count, or -1 when nothing there
-// is callable — a zero-parameter function is a real empty-table signature, so the
-// host tells the two apart by the sign. Accessors read each parameter's name and type.
-export function sigAt(line: i32, col: i32): i32 { return symSigAt(line, col) }
-export function sigParamNameLen(i: i32): i32 { return symSigParamNameLen(i) }
-export function sigParamNameCharAt(i: i32, j: i32): i32 {
-  return symSigParamNameCharAt(i, j)
-}
-export function sigParamTypeLen(i: i32): i32 { return symSigParamTypeLen(i) }
-export function sigParamTypeCharAt(i: i32, j: i32): i32 {
-  return symSigParamTypeCharAt(i, j)
-}
-// The parameter's default value as source text, zero length when it has none —
-// what makes a defaulted parameter render as `b: i32 = 10` in an editor that has
-// no other way to flag it optional.
-export function sigParamDefaultLen(i: i32): i32 {
-  return symSigParamDefaultLen(i)
-}
-export function sigParamDefaultCharAt(i: i32, j: i32): i32 {
-  return symSigParamDefaultCharAt(i, j)
-}
-export function sigRetLen(): i32 { return symSigRetLen() }
-export function sigRetCharAt(j: i32): i32 { return symSigRetCharAt(j) }
-
-// Member semantic tokens: after a `checkSrcSym`, every member-access property name
-// the checker resolved — `memberCount()` then per-index span and class. A member is
-// a `method` when its resolved type is a function, else a `property`. Lets the wasm
-// semantic-tokens path classify `o.x`/`xs.get` itself.
-export function memberCount(): i32 { return symMemberCount() }
-export function memberLineAt(i: i32): i32 { return symMemberLine(i) }
-export function memberColAt(i: i32): i32 { return symMemberCol(i) }
-export function memberLenAt(i: i32): i32 { return symMemberLen(i) }
-export function memberIsMethodAt(i: i32): i32 { return symMemberIsMethod(i) }
-// 1 when member `i` reads a getter: the editor keeps it a `property`, marked read-only.
-export function memberIsGetterAt(i: i32): i32 { return symMemberIsGetter(i) }
-
-// Scope-at-position (completion): after a `checkSrcSym`, the user bindings visible at
-// (line, col). `scopeAt` returns the set's count; accessors read each binding's name,
-// kind and rendered type. Multi-module: filtered to bindings declared in the entry
-// plus the dep declarations it imports, else a dep's whole span would leak in.
-export function scopeAt(line: i32, col: i32): i32 {
-  symScopeAt(line, col)
-  // The merged names the entry's imports denote — the only dep rows kept.
-  const okDep: Map<string, i32> = Map()
-  for r in imps {
-    if r.mod == 0 && r.local != "" && r.name != "" {
-      const dd = modIndexOfKey(r.key)
-      if dd >= 0 {
-        for tg in modImportTargets(dd, r.name) { okDep[tg] = 1 }
-      }
-    }
-  }
-  return symScopeKeep(okDep)
-}
-export function scopeNameLen(i: i32): i32 { return symScopeNameLen(i) }
-export function scopeNameCharAt(i: i32, j: i32): i32 {
-  return symScopeNameCharAt(i, j)
-}
-export function scopeKindAt(i: i32): i32 { return symScopeKindAt(i) }
-export function scopeTypeLen(i: i32): i32 { return symScopeTypeLen(i) }
-export function scopeTypeCharAt(i: i32, j: i32): i32 {
-  return symScopeTypeCharAt(i, j)
-}
-// The `///` block of scope result `i` — the completion panel's prose, the same text
-// `docAt` gives hover. 0 length when the binding carries none.
-export function scopeDocLen(i: i32): i32 { return symScopeDocLen(i) }
-export function scopeDocCharAt(i: i32, j: i32): i32 {
-  return symScopeDocCharAt(i, j)
-}
-// Scope result `i`'s exact-constant fields, the `cqConstFields` lines; 0 length for a binding
-// that is no un-annotated literal `const`.
-export function scopeConstLen(i: i32): i32 {
-  const rows = symScopeRows()
-  return if i < 0 || i >= rows.length { 0 } else { rows[i].exact.length }
-}
-export function scopeConstCharAt(i: i32, j: i32): i32 {
-  const rows = symScopeRows()
-  return if i < 0 || i >= rows.length { 0 } else { rows[i].exact[j] }
-}
-
-// Member completion: after a `checkSrcSym`, the members of the receiver type whose
-// binding is under (line, col). `memberScanAt` resolves and records the set;
-// accessors read each member's name, detail type, and method flag. The host strips
-// the trailing `.` so the receiver parses as a bare expression at its original position.
-export function memberScanAt(line: i32, col: i32): i32 {
-  return symMemberScanAt(line, col)
-}
-export function memberScanNameLen(i: i32): i32 {
-  return symMemberScanNameLen(i)
-}
-export function memberScanNameCharAt(i: i32, j: i32): i32 {
-  return symMemberScanNameCharAt(i, j)
-}
-export function memberScanTypeLen(i: i32): i32 {
-  return symMemberScanTypeLen(i)
-}
-export function memberScanTypeCharAt(i: i32, j: i32): i32 {
-  return symMemberScanTypeCharAt(i, j)
-}
-export function memberScanIsFn(i: i32): i32 { return symMemberScanIsFn(i) }
-// 1 when completion member `i` is a getter, which the editor offers as a property.
-export function memberScanIsGetter(i: i32): i32 {
-  return symMemberScanIsGetter(i)
-}
-// The `///` block of member `i` — the same text `docAt` gives hover for that field's
-// declaration. 0 length for a `string` builtin method, which has none.
-export function memberScanDocLen(i: i32): i32 { return symMemberScanDocLen(i) }
-export function memberScanDocCharAt(i: i32, j: i32): i32 {
-  return symMemberScanDocCharAt(i, j)
-}
-
-// UFCS candidates: after a `checkSrcSym`, the free `self`-functions the receiver
-// under (line, col) dispatches to — the half `memberScanAt` cannot see, since it
-// reads the receiver's field set while this reads the program's declarations.
-// Accessors read each candidate's demangled name, signature, and owning module.
-export function ufcsScanAt(line: i32, col: i32): i32 {
-  return symUfcsScanAt(line, col)
-}
-export function ufcsScanNameLen(i: i32): i32 { return symUfcsScanNameLen(i) }
-export function ufcsScanNameCharAt(i: i32, j: i32): i32 {
-  return symUfcsScanNameCharAt(i, j)
-}
-export function ufcsScanDetailLen(i: i32): i32 {
-  return symUfcsScanDetailLen(i)
-}
-export function ufcsScanDetailCharAt(i: i32, j: i32): i32 {
-  return symUfcsScanDetailCharAt(i, j)
-}
-export function ufcsScanModuleAt(i: i32): i32 {
-  const tk = symUfcsScanTokAt(i)
-  if tk < 0 { return 0 }
-  return modOfTok(tk)
-}
-export function ufcsScanExportedAt(i: i32): i32 {
-  return symUfcsScanExportedAt(i)
-}
-// The `///` block of UFCS candidate `i` — the same text `docAt` gives hover for that
-// declaration. 0 length when it carries none.
-export function ufcsScanDocLen(i: i32): i32 { return symUfcsScanDocLen(i) }
-export function ufcsScanDocCharAt(i: i32, j: i32): i32 {
-  return symUfcsScanDocCharAt(i, j)
-}
 
 // ── LSP tokens: every lexeme of the staged source with its class ──────────────
 // Needs no typecheck: `lexScan()` tokenizes the staged source and records each token's class
@@ -2065,14 +1683,12 @@ function diagNoteLine(data: string): string {
 // per-byte message and a position (`diagLine`, 0 = no position; `diagCol`, 0-based).
 export function vcDiagMsg(i: i32): string {
   // Demangle the module-merge `$mN` rename artifact so the user sees SOURCE names.
-  if i < P.diags.length { return core().said(demangleSpelling(P.diags[i].msg)) }
+  if i < P.diags.length { return demangleSpelling(P.diags[i].msg) }
   const j = i - P.diags.length
   if j < E.diags.length {
-    return core().said(
-      demangleSpelling(E.diags[j].tmsg + diagNoteLine(E.diags[j].tdata)),
-    )
+    return demangleSpelling(E.diags[j].tmsg + diagNoteLine(E.diags[j].tdata))
   }
-  return core().said(demangleSpelling(emitErr))
+  return demangleSpelling(emitErr)
 }
 export function diagCount(): i32 {
   let n = P.diags.length + E.diags.length
@@ -2356,15 +1972,6 @@ export function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
   // Appended to the finished module: legal for a custom section, and it leaves every other
   // section's bytes at the offsets the rows name.
   wSection(0, sec)
-}
-
-export function emitTypeLabelLen(idx: i32): i32 {
-  return core().after.typeLabel(idx).length
-}
-export function emitTypeLabelAt(idx: i32, j: i32): i32 {
-  const s = core().after.typeLabel(idx)
-  if j >= 0 && j < s.length { return s[j] }
-  return 0
 }
 
 // The clause a diagnostic puts after "the emitted module failed to validate", for
@@ -2957,17 +2564,6 @@ function modRelFrom(dir: string, abs: string): string {
 // The reserved module of the numeric intrinsics: it has no source, the compiler commits it, and
 // it exports each intrinsic as `__name__`, which binds an importer to the ambient intrinsic itself.
 export const INTR_KEY = "vl:intrinsics"
-
-// The plain names an import binds to `vl:intrinsics` this compile: a binding of one is renamed
-// apart (`modShadowBind`), as an ambient function's is, so the imported intrinsic is never captured.
-export let modIntrPlains: string[] = []
-
-// The merge target of `vl:intrinsics` export `name`: the ambient intrinsic it names, noted as bound.
-export function modIntrTarget(name: string): string {
-  const plain = intrOfExport(name)
-  if !strListHas(modIntrPlains, plain) { modIntrPlains.push(plain) }
-  return plain
-}
 
 // The ambient intrinsic `vl:intrinsics` exports as `name` (`sqrt` for `__sqrt__`), or "".
 export function intrOfExport(name: string): string {
@@ -3580,24 +3176,6 @@ function expReRowsOf(name: string): ReExportRow[] {
   }
   return expReRowsBy[name] ?? []
 }
-// The merged names module `m`'s public `name` binds an importer to: its one declaration, or
-// every member of the receiver-overload set it declares under that name.
-export function modImportTargets(m: i32, name: string): string[] {
-  const o = modExportOrigin(m, name)
-  const out: string[] = []
-  if modKeys[o.oMod] == INTR_KEY {
-    out.push(modIntrTarget(o.oName))
-    return out
-  }
-  const minted = modMintSets[i32ToStr(o.oMod) + ":" + o.oName] ?? []
-  if minted.length == 0 {
-    out.push(o.oName + modSuffixOf(o.oMod))
-    return out
-  }
-  for mn in minted { out.push(mn + modSuffixOf(o.oMod)) }
-  return out
-}
-
 // `vl check --std-exports`: after a check of a graph that loads std's modules, one line per
 // value std declares for export (`exp <spec> <name>`, source order, `__` names left out),
 // then one per receiver row (`recv <name> <spec> <self> <tparams> <min> <max>`, declared
@@ -3839,16 +3417,14 @@ function modMissingImportIndex() {
   const wMod: i32[] = []
   const wKey: string[] = []
   const wSpec: string[] = []
-  const wLocal: string[] = []
   for r in imps {
     if impWritten(r) {
       wMod.push(r.mod)
       wKey.push(r.key)
       wSpec.push(r.spec)
-      wLocal.push(r.local)
     }
   }
-  mimpBegin(modKeys, wMod, wKey, wSpec, wLocal)
+  mimpBegin(modKeys, wMod, wKey, wSpec)
   for x in exps { mimpAddExport(x.name, x.mod, -1) }
   for x in reExps {
     const from = modExportOrigin(x.mod, x.name)
@@ -4184,13 +3760,3 @@ export function modImpRowsOf(m: i32): ImportRow[] {
   if m < 0 || m >= modImpRows.length { return [] }
   return modImpRows[m]
 }
-
-// phase-life:begin (generated by scripts/perf/phase-release.vl --write): each table here has no reader at or after
-// the phase it is released at, and no post-build query reads it.
-export function phaseRelease_driver(p: i32) {
-  if p == 5 {
-    modLoadMod = []
-    modLoadStart = []
-  }
-}
-// phase-life:end

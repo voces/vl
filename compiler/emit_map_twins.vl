@@ -8,14 +8,12 @@ import {
   mapShapeIsMono,
 } from "./map_shapes"
 import { tyEqSealed } from "./emit_ty_seal"
-import { armRowsStoreAlike } from "./emit_atom_kinds"
 import { FuncDecl, Ident, LetDecl, P, nodeAt } from "./ast"
 import {
   T,
   TyArray,
   TyMap,
   TyNullable,
-  TyUnion,
   tyAt,
   tyElemOf,
   tyIsLitUnion,
@@ -25,18 +23,9 @@ import {
 import { mapValIsI32Cell } from "./check_union_arm_msgs"
 import { bodyLetOfRead, unwrapParen } from "./emit_base"
 import { emitFail } from "./emit_bytes"
+import { listLitMark, scalarTagOfKind } from "./emit_rep"
+import { mvCanonRepOf } from "./emit_shape_rows"
 import {
-  boxAtomKindOfMemberTy,
-  fieldLitTyIn,
-  listLitMark,
-  scalarTagOfKind,
-} from "./emit_rep"
-import { mvCanonRepOf, variantLitPairKind } from "./emit_shape_rows"
-import {
-  armFieldElemSame,
-  armFieldLitTyIx,
-  armFieldNames,
-  armFieldStoreTy,
   atomListCodeOf,
   emitPhaseReached,
   mIntMonoArmUsed,
@@ -47,10 +36,6 @@ import {
   mTwinSettled,
   mTwinShapes,
   mTwinTys,
-  sFieldLitTyIx,
-  sFieldStoreTy,
-  uFieldCount,
-  uFieldStart,
   uVariants,
   unMemAtoms,
   unMemTyCount,
@@ -69,156 +54,17 @@ import {
 import {
   boolTagElemKind,
   msMemberTysOfSet,
-  msSetOfRow,
   msSetOfTyAny,
-  unMemIsMap,
   unMemPeelAliasWrapper,
   unionRowKeyAB,
 } from "./emit_union_registry"
 import { unRowOfTyKey } from "./emit_union_tykey"
-import {
-  variantLaidOutAlike,
-  variantRowFieldTysSame,
-  variantTagKey,
-} from "./emit_variant_sig"
-import { strListHas } from "./listutil"
-import { flattenVariantsInto, primNameOf, tyLitSetMemberLexes } from "./tyquery"
+import { primNameOf } from "./tyquery"
 
 // ── The shared-tag rule: the discriminant column's three queries ──
 // `is A` over two struct arms that share a field-name set is a discriminant-value test: true
 // iff the tag names the shared shape and the value's literal-typed fields are members of
 // `A`'s sets. These three answer what `vi`'s members are at field `fi`, whether two arms' sets agree, and whether `fi` needs testing.
-
-// The literal-set member lexemes of variant `vi`'s field `fi` — empty when the field is not
-// a literal set. Reads the discriminant column, which keeps the set's members.
-export function variantFieldLitLexes(vi: i32, fi: i32) {
-  const none: string[] = []
-  if vi < 0 || vi >= uFieldStart.length { return none }
-  if fi < 0 || fi >= uFieldCount[vi] { return none }
-  const row = uFieldStart[vi] + fi
-  if row < 0 || row >= sFieldLitTyIx.length { return none }
-  return tyLitSetMemberLexes(
-    fieldLitTyIn(sFieldLitTyIx, sFieldStoreTy, row, "emit_map_twins:93"),
-  )
-}
-
-// Do variants `a` and `b` carry the SAME literal set at field `fi`? Set equality, not list
-// equality: `"x" | "y"` and `"y" | "x"` are one type, and a test that called them different
-// would emit a membership compare that is a tautology in both directions.
-function variantFieldLitSetSame(a: i32, b: i32, fi: i32): boolean {
-  const la = variantFieldLitLexes(a, fi)
-  const lb = variantFieldLitLexes(b, fi)
-  if la.length != lb.length { return false }
-  let i = 0
-  while i < la.length {
-    if !strListHas(lb, la[i]) { return false }
-    i = i + 1
-  }
-  let j = 0
-  while j < lb.length {
-    if !strListHas(la, lb[j]) { return false }
-    j = j + 1
-  }
-  return true
-}
-
-// Must `x is <vi>` test field `fi`'s value, or does the tag already settle it? The gate is
-// "another arm shares my tag and disagrees at this field": a variant whose tag is its own has
-// nothing to disambiguate, and a same-signature sibling with the same set at `fi` does not
-// disagree. Asked directly off the tag key, since this runs before `uTags` is filled too.
-export function variantDiscrimFieldNeeded(vi: i32, fi: i32): boolean {
-  if variantFieldLitLexes(vi, fi).length == 0 { return false }
-  const key = variantTagKey(vi)
-  let vj = 0
-  while vj < uVariants.length {
-    if vj != vi {
-      // A tag-mate laid out in another order cannot be compared at `fi`: the field is tested.
-      if variantTagKey(vj) == key {
-        if !variantLaidOutAlike(vi, vj) || !variantFieldLitSetSame(vi, vj, fi) {
-          return true
-        }
-      }
-    }
-    vj = vj + 1
-  }
-  return false
-}
-
-// Would the pair be discriminable if its mixed literal fields got re-laid? True
-// only for a pair not discriminable as laid out, so the two questions partition. One
-// derivation, three readers — `assignTags` admits on this, `unifyMixedLitRepArms` acts on
-// it, `buildVariantTwins` folds on it — so the three cannot drift the way copies would.
-export function variantLitRepUnifiable(a: i32, b: i32): boolean {
-  return variantLitPairKind(a, b) >= 2
-}
-
-// Do `a` and `b` differ at a field where a literal set meets a different storage? Every
-// such pair is re-laid onto one rep before this runs, so this is the floor's own
-// applicability test rather than a program anyone can write. Kept separate because the other
-// refusal beside it (arms nothing tells apart) is still live.
-export function variantLitRepMismatch(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 { return false }
-  if a >= uFieldCount.length || b >= uFieldCount.length { return false }
-  if uFieldCount[a] != uFieldCount[b] { return false }
-  let fi = 0
-  while fi < uFieldCount[a] {
-    const ra = uFieldStart[a] + fi
-    const rb = uFieldStart[b] + fi
-    if (
-      fieldLitTyIn(
-        armFieldLitTyIx(),
-        armFieldStoreTy(),
-        ra,
-        "emit_map_twins:156",
-      )
-        >= 0
-      || fieldLitTyIn(
-        armFieldLitTyIx(),
-        armFieldStoreTy(),
-        rb,
-        "emit_map_twins:156",
-      )
-        >= 0
-    ) {
-      if !armRowsStoreAlike(ra, rb) { return true }
-    }
-    fi = fi + 1
-  }
-  return false
-}
-
-// The name of the first field at which `a` and `b` disagree, for `assignTags`' floor, or ""
-// when nothing does. A floor that cannot say where sends its reader to re-derive the walk it
-// just ran.
-export function variantFirstLayoutDisagreeField(a: i32, b: i32): string {
-  if a < 0 || b < 0 { return "" }
-  if a >= uFieldCount.length || b >= uFieldCount.length { return "" }
-  if uFieldCount[a] != uFieldCount[b] { return "" }
-  let fi = 0
-  while fi < uFieldCount[a] {
-    const ra = uFieldStart[a] + fi
-    const rb = uFieldStart[b] + fi
-    if !armRowsStoreAlike(ra, rb) { return armFieldNames()[ra] }
-    if !armFieldElemSame(ra, rb) { return armFieldNames()[ra] }
-    if !variantRowFieldTysSame(ra, rb) { return armFieldNames()[ra] }
-    fi = fi + 1
-  }
-  return ""
-}
-
-// Does variant `vi` carry ANY field whose value `is` must test — i.e. is `vi` one of a set
-// of arms sharing a tag and parted by a discriminant? The whole-variant form of
-// `variantDiscrimFieldNeeded`, for the callers that ask about the arm rather than a field:
-// `emitIs`'s static fold, which is unsound exactly when this is true.
-export function variantHasDiscrimField(vi: i32): boolean {
-  if vi < 0 || vi >= uFieldCount.length { return false }
-  let fi = 0
-  while fi < uFieldCount[vi] {
-    if variantDiscrimFieldNeeded(vi, fi) { return true }
-    fi = fi + 1
-  }
-  return false
-}
 
 // The first tag above the value-atom band — the base the three slot-keyed bands below sit
 // on. Code 13 (the packed byte list) exists only in a module whose union has one (`vbU8ArmUsed`),
@@ -426,74 +272,6 @@ function mapTwinNoteSlot(ty: i32, sh: i32) {
   return 0
 }
 
-// Drops the value-slot rows: they name slots of the mv tables, which a collect pass is about to
-// clear and re-intern. Mono rows name no slot and keep their codes.
-export function mapTwinDropSlots() {
-  const tys: i32[] = []
-  const shapes: i32[] = []
-  const codes: i32[] = []
-  let i = 0
-  while i < mTwinTys.length {
-    if mTwinShapes[i] < 0 {
-      tys.push(mTwinTys[i])
-      shapes.push(mTwinShapes[i])
-      codes.push(mTwinCodes[i])
-    }
-    i = i + 1
-  }
-  mTwinTys = tys
-  mTwinShapes = shapes
-  mTwinCodes = codes
-  return 0
-}
-
-// Groups the value-slot rows by the struct each emits: the first type of a struct keeps its
-// slot's tag and every other claims a code of its own. Runs once, before any tag is read.
-export function mapTwinSettle() {
-  mTwinSettled = true
-  let i = 0
-  while i < mTwinTys.length {
-    const sh = mTwinShapes[i]
-    if sh >= 0 {
-      let first = true
-      let j = 0
-      while j < i {
-        if mTwinShapes[j] >= 0 && mapTwinOneStruct(mTwinShapes[j], sh) {
-          first = false
-        }
-        j = j + 1
-      }
-      if !first {
-        mTwinCodes[i] = mTwinExtra
-        mTwinExtra = mTwinExtra + 1
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// Registers each map a test pattern `ty` names (its union and nullable members flattened) in
-// the family table, as `mapTwinNote` does a union arm, unless `done` holds `ty`: a type noted
-// again adds nothing, so a whole-program scan notes each once.
-export function mapTwinNotePattern(ty: i32, done: Map<i32, boolean>) {
-  if ty < 0 || done.has(ty) { return 0 }
-  done[ty] = true
-  const flat: i32[] = []
-  flattenVariantsInto(ty, flat)
-  for f in flat {
-    const m = unMemPeelAliasWrapper(f)
-    if unMemIsMap(m) { mapTwinNote(m, mapShapeFoldSet(mapArmShapeOfTy(m))) }
-  }
-  return 0
-}
-
-// `mapTwinNotePattern` over `ty` when it is a union; any other type registers nothing.
-export function mapTwinNoteUnionTy(ty: i32, done: Map<i32, boolean>) {
-  const u = ty >= 0 && ty < T.tys.length && tyAt(ty) is TyUnion
-  return if u { mapTwinNotePattern(ty, done) } else { 0 }
-}
-
 // Whether the map `ty` stores one i32 cell per key — a Set, or a value the checker reps so —
 // the maps that share a mono struct; any other value takes its own slot and struct.
 function mapArmIsI32Cell(ty: i32): boolean {
@@ -566,17 +344,6 @@ export function unionTyMemberTys(ty: i32, tys: i32[]): boolean {
   return msMemberTysOfSet(msSetOfTyAny(ty), tys)
 }
 
-// Whether union type `ty` has a member of box kind `k` (`boxAtomKindOfMemberTy`), read off its
-// member types (`unionTyMemberTys`); false where uncovered.
-export function unionTyHasBoxKind(ty: i32, k: i32): boolean {
-  const tys: i32[] = []
-  if !unionTyMemberTys(ty, tys) { return false }
-  for t in tys {
-    if boxAtomKindOfMemberTy(t) == k { return true }
-  }
-  return false
-}
-
 // Appends row `u`'s recorded atoms and member types when every member resolved, and says
 // whether it did; both come from one slice of the row, so their lengths agree.
 function rowArmTysResolved(u: i32, atoms: string[], tys: i32[]): boolean {
@@ -598,20 +365,4 @@ function rowArmTysResolved(u: i32, atoms: string[], tys: i32[]): boolean {
     j = j + 1
   }
   return true
-}
-
-// `unionSetArmTysAB` for registered row `u` itself: its member types, true when every member
-// resolved, or its member set's where the row records no slice. A slice with unresolved members
-// answers false; a row with neither is a compile failure.
-export function unionRowArmTys(u: i32, tys: i32[]): boolean {
-  if rowArmTysResolved(u, [], tys) { return true }
-  if u < unMemTyStart.length {
-    const st = unMemTyStart[u]
-    if st >= 0 && st + unMemTyCount[u] <= unMemAtoms.length { return false }
-  }
-  if msMemberTysOfSet(msSetOfRow(u), tys) { return true }
-  emitFail(
-    "emitProgram: a union row records neither a member slice nor a member set",
-  )
-  return false
 }

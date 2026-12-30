@@ -28,10 +28,10 @@ const build = (cwd: string, entry: string, flags: string[] = []): Uint8Array => 
   return readFileSync(out);
 };
 
-/** The sorted names of the functions a build names from `lib.vl`, in today's core with the file's id (`name$m<id>`). */
+/** The sorted names of the functions a build names from `lib.vl`. */
 const libNames = (bytes: Uint8Array): string[] => {
-  const names = functionNames(bytes).flatMap((n) => /^(\w+(?:\$m\d+)?)@[^:]*lib\.vl:/.exec(n)?.[1] ?? []);
-  if (!names.some((n) => /^hello(\$m|$)/.test(n))) throw new Error(`no hello: ${names}`);
+  const names = functionNames(bytes).flatMap((n) => /^(\w+)@[^:]*lib\.vl:/.exec(n)?.[1] ?? []);
+  if (!names.some((n) => /^hello$/.test(n))) throw new Error(`no hello: ${names}`);
   return names.sort();
 };
 

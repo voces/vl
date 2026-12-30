@@ -44,11 +44,11 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 
 ## Relation to other pages
 
-- [`ir-closed`](ir-closed/README.md): the plan reads built IR once no unit is built again, and
+- The plan reads built IR once no unit is built again, and
   before any body is lowered.
 - [`flat-lists`](flat-lists.md) decides after this plan, over the rewritten bodies, and asks the
-  same scan of writes, which `compiler/ir_build.vl:irRecValuePlan` runs for both.
-- [`records`](records/README.md): `compiler/ir_rec_sroa.vl` splits a record that stays within one
+  same scan of writes.
+- `compiler/ir_rec_sroa.vl` splits a record that stays within one
   function; this plan splits those that cross one.
 - [`stackify`](stackify.md): `irFieldsHeld` moves the pending values to locals.
 
@@ -57,8 +57,7 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 - **Facts.** What the plan and the scan ask beside the IR is one record,
   `compiler/ir_rec_writes.vl:RecFacts`: which functions only direct calls reach, which heap extends
   which, where each record rep keeps its fields, and which module variables may be split.
-  `compiler/ir_rec_facts.vl:recFactsOf` fills it for a checked program,
-  `compiler/ir_unit_store.vl:unitFacts` for a module of units ([`ir-unit`](ir-unit.md)). A rep, function or
+  `compiler/ir_unit_store.vl:unitFacts` fills it ([`ir-unit`](ir-unit.md)). A rep, function or
   variable it does not name stays whole.
 - **What reaches a host.** The arguments and result of a host call, of a direct call of an import and, where
   the table holds an import, of any call of a function value; the parameters and result of an exported

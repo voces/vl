@@ -40,12 +40,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
-- **Builder:** emits only variable and immediate operands; a valued `if` (a boxed `??` is one) is
-  always the right-hand side of its own `let`. It defines every target (a call's receiver and
-  callee, an assignment's place) before the operands that follow it (spec E10.1). A list
-  operation reads its receiver more than once, so that is a variable: the one it names, or a local
-  of its own (`compiler/ir_build.vl:listRecv`), which a later operand assigning the name also
-  takes (`compiler/ir_build.vl:listRecvPast`).
+- **Builder** (`compiler/core/`): emits only variable and immediate operands, and defines every target (a call's
+  receiver and callee, an assignment's place) before the operands that follow it (spec E10.1).
 
 ## Status and gaps
 
@@ -59,7 +55,7 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
   `compiler/ir_lower_ref.vl:lowerValEq` writes after each list operand. A reader that finds its
   value out of order lowers the function once more with no value left on the stack below a
   statement (`compiler/ir_lower.vl:irLRetry`); a miss after that is an internal compiler error,
-  which under `-O` compiles the program again as a plain build ([`refusals`](refusals.md)).
+  which under `-O` compiles the program again as a plain build.
   Deleted by strict ANF.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
@@ -75,11 +71,6 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
   `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
-- **Builder staging.** The builder stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
-  `compiler/ir_build.vl:ifBelowLead`). `irBStageLeads` places a variable lead after the last statement
-  in its own operand's span that writes it (an assignment, or `compiler/ir.vl:irOutVarOf`), and
-  otherwise at the span's start: staging at the span's end would put the lead above values the span
-  leaves staged. Each caller's `starts` are its operands' boundaries. Deleted by strict ANF.
 
 ## Open questions
 

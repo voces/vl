@@ -140,41 +140,22 @@ import {
   holeTpJoinLog,
   holeTpJoinTruncate,
 } from "./check_tp_join"
+import { nodeTyJournalIsOn, nodeTyJournalN, nodeTyUndo } from "./check_node_tys"
+import { npCutFrom, npMarksInto } from "./check_nar_store"
 import {
-  nodeTyIx,
-  nodeTyJournalIsOn,
-  nodeTyJournalN,
-  nodeTyJournalSet,
-  nodeTySet,
-  nodeTyUndo,
-} from "./check_node_tys"
-import { npCutFrom, npFrames, npMarksInto } from "./check_nar_store"
-import {
-  loopExitLabels,
-  narIpAt,
   narPathsCutFrom,
   narPathsMarkCount,
   narPathsMarksInto,
 } from "./check_narrow_paths"
 import {
-  crRows,
   crRowsCutFrom,
   crRowsMarkCount,
   crRowsMarksInto,
 } from "./check_capture_rows"
 import {
-  jtCands,
-  jtCandsSet,
   jtJournalClose,
   jtJournalOpen,
   jtLinked,
-  jtOwed,
-  jtOwedSet,
-  jtOwnSeq,
-  jtOwnSeqSet,
-  jtParent,
-  jtParentGrow,
-  jtParentSet,
   jtResets,
   jtSeq,
   jtTermPrev,
@@ -183,7 +164,6 @@ import {
 } from "./check_jt_state"
 import { lpValTyUndo } from "./check_null_holes"
 import { writtenRows } from "./check_hole_links"
-import { phaseProbeArm } from "./phase_life"
 
 const RB_DIAGS = 1
 const RB_ARG = 2
@@ -219,54 +199,11 @@ const RB_TP_ENV = 1048576
 // `inferLet*`: the un-annotated bindings' value-union and niche rows.
 const RB_INFER_LET = 2097152
 
-// Every constraint family.
-const RB_CSTR = RB_ARG
-  | RB_NEST
-  | RB_RET
-  | RB_LET
-  | RB_BM
-  | RB_MEM
-  | RB_UFCS
-  | RB_IS
-  | RB_BIN
-  | RB_PRINT
-  | RB_DST
-
 // The per-site sets.
-
-// `inferReturnsPrePass` keeps the inferred returns, which are what it is for: diagnostics, lint
-// notes, every constraint family, holes, dJoin, coalHole and inferLet.
-export const RB_RETURNS = RB_DIAGS
-  | RB_LINT
-  | RB_CSTR
-  | RB_HOLES
-  | RB_DJOIN
-  | RB_COAL_HOLE
-  | RB_INFER_LET
-
-// `globalInitPrePass`: `RB_RETURNS` bar diagnostics, which it drops per initializer, and inferLet,
-// plus the held pins its calls register, which the module check registers again.
-export const RB_GLOBAL_INIT = (RB_RETURNS & ~(RB_DIAGS | RB_INFER_LET))
-  | RB_HELD
-
-// `monoRecheckBegin`/`End`: diagnostics, lint notes, every constraint family but nest, holes,
-// infer, inferLet, tpEnv and calleeWrite.
-export const RB_MONO = RB_DIAGS
-  | RB_LINT
-  | (RB_CSTR & ~RB_NEST)
-  | RB_HOLES
-  | RB_INFER
-  | RB_INFER_LET
-  | RB_TP_ENV
-  | RB_CALLEE_WRITE
 
 // The per-node banks a re-check overwrites and the emitter reads by node: `lpValTy`
 // and `holeTpJoinNames`. Only an elaboration puts them back.
 const RB_NODE_BANKS = 4194304
-
-// A call re-checked at its joined numeric binding (`checkCallOnFuncTy`): diagnostics, lint
-// notes and every constraint family, which its second pass records again.
-export const RB_CALL_REJOIN = RB_DIAGS | RB_LINT | RB_CSTR
 
 // Every family but the pin notes and the node types, which a site names beside the journal it
 // opens: an elaboration leaves no row behind (`elabOne`).
@@ -714,15 +651,6 @@ const RB_OPTIN: RbFamily[] = rbNamed(
 )
 const RB_OPTIN_BITS = RB_JOIN_TAIL | RB_NARROW
 
-// Every table name a family marks or drops: the lifetime lint (scripts/perf/phase-release.vl) joins on it.
-export function rbColumnNames(): string[] {
-  const out: string[] = []
-  for f in RB_FAMILIES {
-    for c in f.cols { out.push(c) }
-  }
-  return out
-}
-
 // Visits entry `f` in `w`'s mode.
 function rbVisit(f: RbFamily, w: RbWalk): i32 {
   if f.bnd < 0 {
@@ -814,102 +742,9 @@ function rbLens(): i32[] {
 // leaves which table behind.
 export let prbArmed = false
 
-// The must-fire control: 1 makes `inferReturnsPrePass` keep its quiet diagnostics.
-export let prbSkip = 0
-let prbMarks: i32[][] = []
-let prbRowKey: string[] = []
-let prbRowN: i32[] = []
-
-// Arm (1) or disarm (0) the assertion for the compiles that follow; arming clears the rows.
-export function probeRollbackArm(on: i32) {
-  phaseProbeArm()
-  prbArmed = on != 0
-  prbMarks = []
-  prbRowKey = []
-  prbRowN = []
-  return 0
-}
-
-// Test-only: 1 skips one rollback (`prbSkip`), so a control can prove the assertion fires.
-export function probeRollbackSkipSet(k: i32) {
-  prbSkip = k
-  return 0
-}
-
-// Test-only, after a check: writes node 0's type through `nodeTySet` under a mark and rolls back.
-// Returns 1 when the write is put back, 2 when it stayed. Needs the journal open: the rollback
-// traps on a closed one.
-export function probeNodeTyRollback(open: i32) {
-  if nodeTyIx.length == 0 { return -1 }
-  const was = nodeTyIx[0]
-  nodeTyJournalSet(open != 0)
-  const m = checkMark()
-  nodeTySet(0, was + 1)
-  nodeTyJournalSet(false)
-  checkRollback(m, RB_NODE_TYS)
-  const got = nodeTyIx[0]
-  nodeTySet(0, was)
-  if got == was { return 1 }
-  return 2
-}
-
-// Test-only, after a check: writes each kind of join-tail table under a mark and rolls back.
-// Returns 0 when every write is put back, else a bit per table left changed.
-export function probeJoinTailRollback() {
-  const seq0 = jtSeq
-  const linked0 = jtLinked.length
-  const m = checkMarkWith(RB_JOIN_TAIL)
-  jtParentGrow(3)
-  const parent0 = jtParent[3]
-  jtParentSet(3, 7)
-  jtOwnSeqSet(900001, 5)
-  jtOwedSet(900002, [1, 2])
-  jtCandsSet(900003, [4])
-  jtLinked.push(3)
-  jtTermTy.push(1)
-  jtTermPrev.push(-1)
-  checkRollback(m, RB_JOIN_TAIL)
-  let bad = 0
-  if jtParent[3] != parent0 { bad = bad | 1 }
-  if jtOwnSeq.has(900001) { bad = bad | 2 }
-  if jtOwed.has(900002) { bad = bad | 4 }
-  if jtCands.has(900003) { bad = bad | 8 }
-  if jtSeq != seq0 { bad = bad | 16 }
-  if jtLinked.length != linked0 { bad = bad | 32 }
-  return bad
-}
-
-// Test-only, after a check: pushes onto one stack of each narrowing module under a mark and rolls
-// back. Returns 0 when each is cut to its length, else a bit per stack left longer.
-export function probeNarrowRollback() {
-  const f0 = npFrames.length
-  const i0 = narIpAt.length
-  const l0 = loopExitLabels.length
-  const r0 = crRows.stmtIxs.length
-  const n0 = crRows.retNames.length
-  const m = checkMarkWith(RB_NARROW)
-  npFrames.push(0)
-  narIpAt.push(1)
-  loopExitLabels.push("x")
-  crRows.stmtIxs.push(5)
-  crRows.retNames.push("a")
-  checkRollback(m, RB_NARROW)
-  let bad = 0
-  if npFrames.length != f0 { bad = bad | 1 }
-  if narIpAt.length != i0 { bad = bad | 2 }
-  if loopExitLabels.length != l0 { bad = bad | 4 }
-  if crRows.stmtIxs.length != r0 { bad = bad | 8 }
-  if crRows.retNames.length != n0 { bad = bad | 16 }
-  return bad
-}
-
-export function probeRollbackRowCount() { return prbRowKey.length }
-
-export function probeRollbackRowLen(i: i32) { return prbRowKey[i].length }
-
-export function probeRollbackRowAt(i: i32, j: i32) { return prbRowKey[i][j] }
-
-export function probeRollbackRowN(i: i32) { return prbRowN[i] }
+const prbMarks: i32[][] = []
+const prbRowKey: string[] = []
+const prbRowN: i32[] = []
 
 function prbCount(key: string) {
   let i = 0

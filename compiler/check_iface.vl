@@ -95,57 +95,24 @@ export const BND_NARROW = 13
 export const BND_DST = 14
 
 // One flat log per kind: a nested list of records is far costlier for the compiler to compile.
-let printLog: Bound[] = []
-let arrDefLog: Bound[] = []
-let nestLog: Bound[] = []
-let isLog: Bound[] = []
-let retLog: Bound[] = []
-let letLog: Bound[] = []
-let bmLog: Bound[] = []
-let memLog: Bound[] = []
-let ufcsLog: Bound[] = []
-let binLog: Bound[] = []
-let argLog: Bound[] = []
-let ctnLog: Bound[] = []
-let adoptLog: Bound[] = []
-let narrowLog: Bound[] = []
-let dstLog: Bound[] = []
-let ifaces: Iface[] = []
-let ifaceSlot: Map<i32, i32> = Map()
+const printLog: Bound[] = []
+const arrDefLog: Bound[] = []
+const nestLog: Bound[] = []
+const isLog: Bound[] = []
+const retLog: Bound[] = []
+const letLog: Bound[] = []
+const bmLog: Bound[] = []
+const memLog: Bound[] = []
+const ufcsLog: Bound[] = []
+const binLog: Bound[] = []
+const argLog: Bound[] = []
+const ctnLog: Bound[] = []
+const adoptLog: Bound[] = []
+const narrowLog: Bound[] = []
+const dstLog: Bound[] = []
+const ifaces: Iface[] = []
+const ifaceSlot: Map<i32, i32> = Map()
 const bndNone: i32[] = []
-
-// The next body-order stamp: one counter over every kind, so the pin pass applies a body's writes
-// in check order wherever each is deferred, and a solver can walk bounds in body order.
-let bndSeq = 0
-
-// The `more` of a bound that stands for no other node; never pushed onto.
-export const bndNoMore: i32[] = []
-
-// Clears every log and record (called from `initChecker`).
-export function ifaceReset() {
-  bndArmStack = []
-  bndArmFns = []
-  bndArmFn = Map()
-  printLog = []
-  arrDefLog = []
-  nestLog = []
-  isLog = []
-  retLog = []
-  letLog = []
-  bmLog = []
-  memLog = []
-  ufcsLog = []
-  binLog = []
-  argLog = []
-  ctnLog = []
-  adoptLog = []
-  narrowLog = []
-  dstLog = []
-  ifaces = []
-  ifaceSlot = Map()
-  bndSeq = 0
-  return 0
-}
 
 // The record of owner `fn`, made on first use.
 function ifaceAt(fn: i32): Iface {
@@ -220,49 +187,12 @@ export function bndCount(k: i32): i32 { return bndLog(k).length }
 // Bound `i` of kind `k`; `i` is below `bndCount(k)`.
 export function bndAt(k: i32, i: i32): Bound { return bndLog(k)[i] }
 
-// The type-match arms and type-test branches being checked, innermost last, each beside the
-// declaration whose body holds it (functions.md T9.11). A row recorded in one is that arm's
-// obligation (`bndArmOwner`): no call of the function re-asks it, and the discharge asks it for
-// the arm an instance takes.
-let bndArmStack: i32[] = []
-let bndArmFns: i32[] = []
 // Each arm ever entered, to the declaration whose body holds it.
-let bndArmFn: Map<i32, i32> = Map()
-
-export function bndArmPush(arm: i32, fn: i32) {
-  bndArmStack.push(arm)
-  bndArmFns.push(fn)
-  bndArmFn[arm] = fn
-  return 0
-}
+const bndArmFn: Map<i32, i32> = Map()
 
 // The declaration whose body holds arm owner `arm`, or -1 when `arm` is no arm: a refusal that
 // names a row's owner names this function.
 export function bndArmFnOf(arm: i32): i32 { return bndArmFn[arm] ?? -1 }
-
-export function bndArmPop() {
-  bndArmStack.pop()
-  bndArmFns.pop()
-  return 0
-}
-
-// The owner of a row recorded now in declaration `fn`'s body: the innermost arm open in that
-// body, else `fn`. A body checked while another's arm is open owns its own rows.
-export function bndArmOwner(fn: i32): i32 {
-  const n = bndArmStack.length
-  return if n > 0 && bndArmFns[n - 1] == fn { bndArmStack[n - 1] } else { fn }
-}
-
-// Appends bound `b` of kind `k`, stamping its `seq`, and returns its index.
-export function bndPush(k: i32, b: Bound): i32 {
-  b.seq = bndSeq
-  bndSeq = bndSeq + 1
-  const log = bndLog(k)
-  const i = log.length
-  log.push(b)
-  ifaceRows(ifaceAt(b.fn), k).push(i)
-  return i
-}
 
 // Drops every bound of kind `k` from index `n` on, from the log and from each owner's list.
 export function bndTruncate(k: i32, n: i32) {
@@ -274,41 +204,9 @@ export function bndTruncate(k: i32, n: i32) {
   return 0
 }
 
-// Whether any bound of kind `k`, of any owner, sits at node `site`.
-export function bndSiteHas(k: i32, site: i32): boolean {
-  for b in bndLog(k) {
-    if b.site == site { return true }
-  }
-  return false
-}
-
 // Owner `fn`'s rows of kind `k`, ascending; a caller must not change the list.
 export function bndOwnRows(k: i32, fn: i32): i32[] {
   const s = ifaceSlot[fn] ?? -1
   if s < 0 { return bndNone }
   return ifaceRows(ifaces[s], k)
-}
-
-// The first row of kind `k` after `after` and below `n` that a call of `callee` may own, else `n`:
-// the next row for an undeclared callee (-1 or below), else the next of the callee's and module
-// scope's; an arm owner's own only, since its call asked module scope's already. The caller still
-// filters each by ownership; this only skips rows no filter could take.
-export function bndNextRow(k: i32, callee: i32, after: i32, n: i32): i32 {
-  if callee < 0 { return if after + 1 < n { after + 1 } else { n } }
-  const x = bndFirstAbove(bndOwnRows(k, callee), after, n)
-  if bndArmFnOf(callee) >= 0 { return x }
-  const y = bndFirstAbove(bndOwnRows(k, -1), after, n)
-  return if x < y { x } else { y }
-}
-
-// The least entry of ascending `rows` above `after`, if below `n`; else `n`.
-export function bndFirstAbove(rows: i32[], after: i32, n: i32): i32 {
-  let lo = 0
-  let hi = rows.length
-  while lo < hi {
-    const mid = (lo + hi) / 2
-    if rows[mid] <= after { lo = mid + 1 } else { hi = mid }
-  }
-  if lo < rows.length && rows[lo] < n { return rows[lo] }
-  return n
 }

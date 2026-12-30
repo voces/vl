@@ -8,35 +8,17 @@ import { IoError, readFile } from "std:fs"
 import { join, split } from "std:str"
 import {
   binaryen,
-  buildToday,
+  build,
   mustRun,
   runLogs,
   scratchDir,
   writeIn,
 } from "./support/harness"
 
-const MEMBERS = [
-  "function inc(a) { return a + 1 }", "function dbl(a) { return a * 2 }",
-]
-
-function sel(annotated: boolean): string[] {
-  let head = "function sel(c: boolean) {"
-  if annotated { head = "function sel(c: boolean): (a: i32) => i32 {" }
-  return [head, "  if c { return inc }", "  return dbl", "}"]
-}
-
-function cat(a: string[], b: string[], c: string[]): string[] {
-  const out: string[] = []
-  for x in a { out.push(x) }
-  for x in b { out.push(x) }
-  for x in c { out.push(x) }
-  return out
-}
-
 // Build `lines` as `<dir>/<name>.wasm`; its bytes.
 function buildLines(dir: string, name: string, lines: string[]): u8[] {
   const src = writeIn(dir, name + ".vl", join(lines, "\n") + "\n")
-  const out = buildToday(src, dir + "/" + name + ".wasm", [])
+  const out = build(src, dir + "/" + name + ".wasm", [])
   const b = readFile(out)
   if b is IoError { fail("could not read " + out) }
   return b
@@ -55,84 +37,7 @@ function indirectCalls(dir: string, name: string): i32 {
   return count(t, "call_indirect") + count(t, "call_ref")
 }
 
-function sameBytes(a: u8[], b: u8[]): boolean {
-  if a.length != b.length { return false }
-  let i = 0
-  while i < a.length {
-    if a[i] != b[i] { return false }
-    i = i + 1
-  }
-  return true
-}
-
 type Body = { name: string, lines: string[] }
-
-it(
-  "fn-set rep: a set with no dispatching call is the closure its annotation forces",
-  () => {
-    const dir = scratchDir("fn-set-rep-closure")
-    const bodies: Body[] = [
-      {
-        name: "deliveredToDeclared",
-        lines: [
-          "function ap(f: (x: i32) => i32, x: i32) { return f(x) }",
-          "print(ap(sel(false), 3))",
-        ],
-      },
-      {
-        name: "storedInListDelivered",
-        lines: [
-          "function ap(f: (x: i32) => i32, x: i32) { return f(x) }",
-          "const fs = [sel(true), sel(false)]",
-          "print(ap(fs[0], 3))",
-        ],
-      },
-    ]
-    for b in bodies {
-      const bare = buildLines(dir, b.name, cat(MEMBERS, sel(false), b.lines))
-      const ann = buildLines(
-        dir,
-        b.name + "Ann",
-        cat(MEMBERS, sel(true), b.lines),
-      )
-      if !sameBytes(bare, ann) {
-        fail(
-          b.name
-            + ": want byte-identical modules, got \{bare.length} bytes against the annotated spelling's \{ann.length}",
-        )
-      }
-      if indirectCalls(dir, b.name) == 0 {
-        fail(b.name + ": want a call through the closure, got no indirect call")
-      }
-    }
-    const controls: Body[] = [
-      {
-        name: "calledAtOneType",
-        lines: ["const g = sel(false)", "print(g(3))"],
-      },
-      {
-        name: "calledAtTwoTypes",
-        lines: [
-          "const g = sel(false)", "print(g(3))", "print(g(2.5))",
-        ],
-      },
-      {
-        name: "calledThroughListElement",
-        lines: [
-          "const fs = [sel(true), sel(false)]", "print(fs[0](3))",
-          "print(fs[1](3))",
-        ],
-      },
-    ]
-    for c in controls {
-      buildLines(dir, c.name, cat(MEMBERS, sel(false), c.lines))
-      const n = indirectCalls(dir, c.name)
-      if n != 0 {
-        fail(c.name + ": want a dispatch with no indirect call, got \{n}")
-      }
-    }
-  },
-)
 
 it("fn-set rep: a list of members that return nothing holds member ids", () => {
   const dir = scratchDir("fn-set-rep-void")

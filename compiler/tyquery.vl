@@ -9,8 +9,6 @@
 // rep decisions do not belong here (L8), though a twin that answers what a render would spell,
 // without building it, does (L2).
 
-import { rowParamIsSlot } from "./check_row_param"
-import { ArrayLit, FieldInit, FuncDecl, ObjLit, Paren, nodeAt } from "./ast"
 import {
   PrimName,
   T,
@@ -21,7 +19,6 @@ import {
   TY_I64,
   TY_NEVER,
   TY_NULL,
-  Ty,
   TyArray,
   TyErr,
   TyFunc,
@@ -43,10 +40,8 @@ import {
   nomNameOfTy,
   nulFoldWrapperTyIxOf,
   numLitUnionBaseTy,
-  objFieldType,
   primNameStr,
   softenLitTy,
-  tyArrayElemIx,
   tyAt,
   tyElemOf,
   tyElemOpen,
@@ -55,8 +50,6 @@ import {
   tyIsGenAppInstance,
   tyIsLitUnion,
   tyIsNullableLitUnion,
-  tyIsOneStrLit,
-  tyIxIsFunc,
   tyKeyOf,
   tyLitMemberTexts,
   tyMutEpoch,
@@ -64,9 +57,8 @@ import {
   tySame,
   tyUnionWalkEnter,
   tyValOf,
-  unionFnMembersOf,
 } from "./check_types"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas } from "./listutil"
 export { nullableInnerOrNone } from "./check_types"
 
 // The element type of array type `ty`, or -1 when `ty` is not a `TyArray`.
@@ -114,14 +106,6 @@ function tyPeelAliasOne(ty: i32): i32 {
     if t.uMembers.length == 1 { return t.uMembers[0] }
   }
   return ty
-}
-
-// The result type of function type `ty`, or -1 when `ty` is not a `TyFunc`.
-export function tyStepRet(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return -1 }
-  const t = tyAt(ty)
-  if t is TyFunc { return t.fnRet }
-  return -1
 }
 
 // A literal's base type (`5` is an `i32`), else `ty` itself, a hole included.
@@ -420,245 +404,6 @@ export function nhOpen(ty: i32): boolean {
   return false
 }
 
-// Whether `ty` holds an open null hole BELOW its top: a list element, a map value or a record
-// field no write has filled yet, through closures and unions. A binding that is itself an open
-// hole is not one.
-export function tyHoldsOpenNullHole(ty: i32, seen: i32[]): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  // Each type is walked once, which is what ends a recursive type; the walk has no depth cap.
-  if i32ListHas(seen, ty) { return false }
-  seen.push(ty)
-  const t = tyAt(ty)
-  return match t {
-    TyArray => nhOpen(tyElemOf(t)) || tyHoldsOpenNullHole(tyElemOf(t), seen)
-    TyMap => nhOpen(tyValOf(t)) || tyHoldsOpenNullHole(tyValOf(t), seen)
-    TyNullable => tyHoldsOpenNullHole(t.nInner, seen)
-    TyObj => {
-      let i = 0
-      let found = false
-      while i < t.objFieldTypes.length && !found {
-        const f = t.objFieldTypes[i]
-        found = nhOpen(f) || tyHoldsOpenNullHole(f, seen)
-        i = i + 1
-      }
-      found
-    }
-    // A closure holds what its parameters and result hold: a list it returns is the caller's.
-    TyFunc => {
-      let pi = 0
-      let found = tyHoldsOpenNullHole(t.fnRet, seen)
-      while pi < t.fnParamTypes.length && !found {
-        found = tyHoldsOpenNullHole(t.fnParamTypes[pi], seen)
-        pi = pi + 1
-      }
-      found
-    }
-    TyUnion => {
-      let ui = 0
-      let found = false
-      while ui < t.uMembers.length && !found {
-        found = tyHoldsOpenNullHole(t.uMembers[ui], seen)
-        ui = ui + 1
-      }
-      found
-    }
-    // A scalar, a literal, a negation or a hole holds no container slot of its own.
-    TyPrim | TyErr | TyVar | TyLit | TyNeg => false
-  }
-}
-
-// The union member index of `u`'s only function arm whose parameter arity is `arity` (`(() => i64)
-// | {w:i32}` with a 0-arg lambda → the `() => i64` member); -1 when none or two match, since a
-// union's member order may not pick one (spec T3.1). `seedExpected` adopts a bare lambda into it.
-export function unionFuncArmForArity(u: TyUnion, arity: i32) {
-  let hit = -1
-  for m in unionFnMembersOf(u) {
-    const mt = tyAt(m)
-    if mt is TyFunc && mt.fnParamTypes.length == arity {
-      if hit >= 0 { return -1 }
-      hit = m
-    }
-  }
-  return hit
-}
-// True if the union object arm `tyIx` can be seeded into: every field's type is resolved, so the
-// arm boxes into the union's `{tag, value}` rep and its narrowed fields read back at that type.
-// A field the arena has not resolved (a type variable, an error, a list of an unknown element)
-// declines the arm.
-function unionArmSeedSafe(tyIx: i32) {
-  const safe: Map<i32, boolean> = Map()
-  return unionArmSeedSafeGo(tyIx, safe)
-}
-
-// `unionArmSeedSafe`'s walk, given the records it already found safe, so a record two fields
-// share is read once.
-function unionArmSeedSafeGo(tyIx: i32, safe: Map<i32, boolean>): boolean {
-  if safe[tyIx] ?? false { return true }
-  const t = tyAt(tyIx)
-  if !(t is TyObj) { return false }
-  const ftys = t.objFieldTypes
-  let i = 0
-  while i < ftys.length {
-    const ft = tyAt(ftys[i])
-    match ft {
-      TyPrim | TyFunc | TyUnion | TyNullable | TyMap | TyNeg | TyLit => {}
-      TyObj => {
-        if !unionArmSeedSafeGo(ftys[i], safe) { return false }
-      }
-      TyArray => {
-        if tyElemOpen(ft) { return false }
-      }
-      TyVar | TyErr => {
-        return false
-      }
-    }
-    i = i + 1
-  }
-  safe[tyIx] = true
-  return true
-}
-// The union member index of `u`'s object arm whose shape covers the object literal `objIx` — every
-// literal field name is a field of the arm — and whose fields are seed-safe, or -1. The object dual
-// of `unionFuncArmForArity`, so a bare field lambda infers its params from the arm's field types;
-// the literal is still gated by the normal assignability check. First match wins.
-export function unionObjArmForLit(u: TyUnion, objIx: i32) {
-  const on = nodeAt(objIx)
-  if on is ObjLit {
-    const members = u.uMembers
-    let i = 0
-    while i < members.length {
-      const m = members[i]
-      const mt = tyAt(m)
-      if mt is TyObj && unionArmSeedSafe(m) {
-        let ok = true
-        let j = 0
-        while j < on.objFields.length {
-          const fnode = nodeAt(on.objFields[j])
-          if fnode is FieldInit {
-            if objFieldType(mt, fnode.fiName) < 0 { ok = false }
-          }
-          j = j + 1
-        }
-        if ok { return m }
-      }
-      i = i + 1
-    }
-  }
-  return -1
-}
-// The union member index of `u`'s array arm covering the array literal `arrIx`, or -1, so
-// `seedExpected` can descend an array literal flowing into a union into that arm. Two admitted
-// element shapes, both with a sound narrowed read: a closure element, and a struct element whose
-// fields are seed-safe and cover the literal's element field names. First match wins.
-export function unionArrayArmForLit(u: TyUnion, arrIx: i32) {
-  const an = nodeAt(arrIx)
-  if an is ArrayLit {
-    const members = u.uMembers
-    let i = 0
-    while i < members.length {
-      const m = members[i]
-      const mt = tyAt(m)
-      // The hole declines this arm and the scan moves to the next member (`tyArrayElemIx`): an
-      // array arm whose element the arena has not resolved carries `aElem == -1`, and reading it
-      // is an out-of-bounds `array.get` in the compiler. Declining is the same answer the seed
-      // already gives a scalar-element arm.
-      const aeIx = tyArrayElemIx(m)
-      if mt is TyArray && aeIx >= 0 {
-        const aet = tyAt(aeIx)
-        match aet {
-          TyFunc => {
-            return m
-          }
-          TyObj => {
-            if unionArmSeedSafe(aeIx) {
-              // Every literal element that is an ObjLit must field-check against the arm's struct
-              // element (mirrors `unionObjArmForLit`), so a wrong-shaped arm is not seeded.
-              let ok = true
-              let j = 0
-              while j < an.arrElems.length {
-                let ei = an.arrElems[j]
-                let peeled = false
-                while !peeled {
-                  const ep = nodeAt(ei)
-                  if ep is Paren { ei = ep.parInner } else { peeled = true }
-                }
-                const en = nodeAt(ei)
-                if en is ObjLit {
-                  let k = 0
-                  while k < en.objFields.length {
-                    const fnode = nodeAt(en.objFields[k])
-                    if fnode is FieldInit {
-                      if objFieldType(aet, fnode.fiName) < 0 { ok = false }
-                    }
-                    k = k + 1
-                  }
-                }
-                j = j + 1
-              }
-              if ok { return m }
-            }
-          }
-          // A list of lists whose innermost element is a closure or a seed-safe record, met by a
-          // literal of list literals, is seeded level by level as the outer list is.
-          TyArray => {
-            if unionNestedArmSeeds(aeIx) && unionLitElemsAreLists(an) {
-              return m
-            }
-          }
-          // No other element shape has a sound narrowed read; the scan moves to the next member.
-          TyPrim | TyUnion | TyNullable | TyMap | TyNeg | TyVar | TyLit | TyErr => {}
-        }
-      }
-      i = i + 1
-    }
-  }
-  return -1
-}
-
-// Whether the list type `t`'s innermost element, through every list level, is a closure or a
-// seed-safe record.
-function unionNestedArmSeeds(t: i32): boolean {
-  let cur = t
-  let depth = 0
-  while depth < 8 {
-    const e = tyArrayElemIx(cur)
-    if e < 0 { return false }
-    const et = tyAt(e)
-    match et {
-      TyFunc => {
-        return true
-      }
-      TyObj => {
-        return unionArmSeedSafe(e)
-      }
-      TyArray => {
-        cur = e
-      }
-      // No other innermost element has a sound narrowed read.
-      TyPrim | TyUnion | TyNullable | TyMap | TyNeg | TyVar | TyLit | TyErr => {
-        return false
-      }
-    }
-    depth = depth + 1
-  }
-  return false
-}
-
-// Whether every element of the list literal `an` is, through parentheses, a list literal.
-function unionLitElemsAreLists(an: ArrayLit): boolean {
-  if an.arrElems.length == 0 { return false }
-  for e in an.arrElems {
-    let ei = e
-    let peeled = false
-    while !peeled {
-      const ep = nodeAt(ei)
-      if ep is Paren { ei = ep.parInner } else { peeled = true }
-    }
-    if !(nodeAt(ei) is ArrayLit) { return false }
-  }
-  return true
-}
-
 // Whether `ty` is the `void` primitive, compared structurally — like `null`, `void` may be
 // interned at more than one arena index, so `== TY_VOID` is not reliable.
 export function isVoidTy(ty: i32) {
@@ -818,15 +563,6 @@ export function nulFoldMemberTy(ty: i32): i32 {
   const m = t.uMembers[0]
   if m < 0 || !(tyAt(m) is TyNullable) { return -1 }
   return m
-}
-
-// Whether function type `t` (a nullable one's function arm) takes the parameters of function literal
-// `lit`: as many as it declares. True where `lit` is no function literal or `t` no function type.
-export function fnTyTakesLit(t: i32, lit: i32): boolean {
-  const ln = if lit >= 0 { nodeAt(lit) } else { null }
-  const f = if t >= 0 && t < T.tys.length { tyAt(nonNullTy(t)) } else { null }
-  if !(ln is FuncDecl) || !(f is TyFunc) { return true }
-  return f.fnParamTypes.length == ln.fnParams.length
 }
 
 // The non-null part of `ty`: a nullable peels to its inner type, anything else is already non-null,
@@ -1056,18 +792,6 @@ export function tyIsNumericBox(t: i32): boolean {
     if !isNumericPrimTy(v) && !isNullTy(v) { return false }
   }
   return true
-}
-
-// Whether `t` is a numeric box with two numeric members or more, a `null` aside.
-export function tyHoldsNumbersApart(t: i32): boolean {
-  if !tyIsNumericBox(t) { return false }
-  const vs: i32[] = []
-  flattenVariantsInto(t, vs)
-  let n = 0
-  for v in vs {
-    if isNumericPrimTy(v) { n = n + 1 }
-  }
-  return n >= 2
 }
 
 // The numeric primitive type of value-atom kind `k` (0 i32, 3 i64, 4 f64, 5 f32), or -1.
@@ -1412,20 +1136,6 @@ export function tyEqNoneIsMap(ty: i32, depth: i32): boolean {
   }
 }
 
-// A `boolean`, or a union with a `boolean` member (a joined literal such as `[0, b]`).
-export function tyIsOrHasBoolean(ty: i32): boolean {
-  if primNameOf(softenLitTy(ty)) == "boolean" { return true }
-  const t = tyAt(ty)
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      if primNameOf(softenLitTy(t.uMembers[i])) == "boolean" { return true }
-      i = i + 1
-    }
-  }
-  return false
-}
-
 // Whether `ty` reaches an inference hole (a `TyVar`, or a demanded shape like `{bar: _}`) anywhere
 // in its tree. Each union, record or function row is walked once per query: a row met again, on a cycle or
 // beside a shared subtree, adds nothing its first visit did not.
@@ -1479,14 +1189,6 @@ function tyHoldsHoleIn(ty: i32, seen: Map<i32, boolean>): boolean {
       return false
     }
   }
-}
-
-// A nominal brand over the SIMD substrate (`type F32x4 = new v128`): the one non-object `self`
-// a binary operator dispatches on, because the language gives a v128 no operator of its own.
-export function tyIsV128Brand(ty: i32): boolean {
-  if ty < 0 { return false }
-  if nomNameOfTy(ty) == "" { return false }
-  return primNameOf(ty) == "v128"
 }
 
 // Whether the declared type `ty` names the newtype `nom` itself or as a union or nullable
@@ -1568,18 +1270,6 @@ export function tyHasV128Member(t: i32): boolean {
   return false
 }
 
-// Whether `t` is a record or a union with a record member.
-export function tyHasObjMember(t: i32): boolean {
-  const vs: i32[] = []
-  flattenVariantsInto(t, vs)
-  let i = 0
-  while i < vs.length {
-    if vs[i] >= 0 && tyAt(vs[i]) is TyObj { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // Whether `ty` is `| null` or a union with a `null` member.
 export function tyHasNullMember(ty: i32): boolean {
   if ty < 0 || ty >= T.tys.length { return false }
@@ -1639,39 +1329,6 @@ function tyHoldsNonI32NumIn(ty: i32, seen: i32[]): boolean {
   }
 }
 
-// Whether a member of `ty`, through unions and `| null` only, is `i64` or `f64`: the check
-// ahead of `unionLeavesInto`, which allocates.
-export function unionLeafIsWide(ty: i32): boolean {
-  const seen: i32[] = []
-  return unionLeafIsWideIn(ty, seen)
-}
-
-function unionLeafIsWideIn(ty: i32, seen: i32[]): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  if !tyUnionWalkEnter(ty, seen) { return false }
-  const t = tyAt(ty)
-  match t {
-    TyPrim => {
-      return t.primName == "i64" || t.primName == "f64"
-    }
-    TyNullable => {
-      return unionLeafIsWideIn(t.nInner, seen)
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        if unionLeafIsWideIn(t.uMembers[i], seen) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    // A list, record or any other type is one member that is not a scalar.
-    TyErr | TyObj | TyMap | TyFunc | TyArray | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
 // `tyHoldsNonI32Num` of any of `tys`.
 function tysHoldNonI32Num(tys: i32[], seen: i32[]): boolean {
   let i = 0
@@ -1699,14 +1356,6 @@ export function unionLeavesInto(ty: i32, out: i32[], depth: i32) {
   return 0
 }
 
-// Whether `ty` is exactly `f32[]`.
-export function tyIsF32ArrayTy(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if t is TyArray { return !tyElemOpen(t) && primNameOf(tyElemOf(t)) == "f32" }
-  return false
-}
-
 // The storage width of arena type `ty` when it is a packed list (`u8[]`, `i16[]`), else null.
 // No literal defaults to a packed list (a bare `[1, 2]` types `i32[]`), so the recorded type
 // says `i16[]` exactly when an annotation did.
@@ -1723,89 +1372,6 @@ export function tyPackedElem(ty: i32): PrimName | null {
 
 // The walk's stack below the shallow depth, where a revisit is a cycle and adds nothing.
 export const tyHasTyVarDeep: i32[] = []
-
-// Whether `ti` is a function type, bare or nullable, whose result is a literal union, bare
-// or nullable.
-export function tyFnRetIsLitUnion(ti: i32): boolean {
-  const f = nonNullTy(ti)
-  if f < 0 || f >= T.tys.length { return false }
-  const ft = tyAt(f)
-  if !(ft is TyFunc) { return false }
-  return tyIsLitUnion(ft.fnRet) || tyIsNullableLitUnion(ft.fnRet)
-}
-
-// Whether function type `ti` (or its `| null`) takes a literal union or its `| null` niche.
-export function tyFnParamIsLitUnion(ti: i32): boolean {
-  const f = nonNullTy(ti)
-  if f < 0 || f >= T.tys.length { return false }
-  const ft = tyAt(f)
-  if !(ft is TyFunc) { return false }
-  for p in ft.fnParamTypes {
-    if tyIsLitUnion(p) || tyIsNullableLitUnion(p) { return true }
-  }
-  return false
-}
-
-// `ti` with up to `depth` list element and map value layers peeled, `| null` on each.
-export function tyPeelElems(ti: i32, depth: i32): i32 {
-  const n = nonNullTy(ti)
-  if n < 0 || n >= T.tys.length || depth <= 0 { return n }
-  const ae = tyArrayElemIx(n)
-  if ae >= 0 { return tyPeelElems(ae, depth - 1) }
-  const t = tyAt(n)
-  if t is TyMap { return tyPeelElems(tyValOf(t), depth - 1) }
-  return n
-}
-
-// Whether `ti` is a union with an arm `tyObjFieldIsLitUnion` holds of: its arms are records read
-// through it, a shared field included.
-function tyUnionArmFieldIsLitUnion(ti: i32, seen: i32[]): boolean {
-  const t = tyAt(ti)
-  if t is TyUnion {
-    for m in t.uMembers {
-      if tyObjFieldIsLitUnionIn(m, seen) { return true }
-    }
-  }
-  return false
-}
-
-// Whether `ti` is a record, or a union with a record arm, with a literal-union field, bare or
-// nullable, at any record-nesting depth. The record-field usage arm of `anyLitUnionUsed`.
-export function tyObjFieldIsLitUnion(ti: i32): boolean {
-  const seen: i32[] = []
-  return tyObjFieldIsLitUnionIn(ti, seen)
-}
-
-// `tyObjFieldIsLitUnion` over the types not in `seen`: one already walked held no such field, or
-// is on a cycle.
-function tyObjFieldIsLitUnionIn(ti: i32, seen: i32[]): boolean {
-  if ti < 0 || i32ListHas(seen, ti) { return false }
-  seen.push(ti)
-  let o = ti
-  const nt = tyAt(o)
-  if nt is TyNullable { o = nt.nInner }
-  if o < 0 { return false }
-  if tyUnionArmFieldIsLitUnion(o, seen) { return true }
-  const t = tyAt(o)
-  if t is TyObj {
-    let i = 0
-    while i < t.objFieldTypes.length {
-      let f = t.objFieldTypes[i]
-      if f >= 0 {
-        const ft = tyAt(f)
-        if ft is TyNullable { f = ft.nInner }
-      }
-      if f >= 0 {
-        // A lone string literal field is its one-member set's atom.
-        if tyIsLitUnion(f) || tyIsOneStrLit(f) { return true }
-        if tyFnRetIsLitUnion(f) { return true }
-        if tyObjFieldIsLitUnionIn(f, seen) { return true }
-      }
-      i = i + 1
-    }
-  }
-  return false
-}
 
 // The member lexemes of a literal set — a bare `TyLit`, or a `TyUnion` whose members are all
 // `TyLit` — in declaration order, empty for every other type (the shared-tag discriminant query).
@@ -1846,12 +1412,6 @@ export function tyLitSetMemberLexes(ty: i32) {
     // Not a literal set.
     TyPrim | TyFunc | TyObj | TyNullable | TyArray | TyMap | TyNeg | TyVar | TyErr => out
   }
-}
-
-// True if `ty` denotes a literal SET — the predicate half of `tyLitSetMemberLexes`, for a
-// caller that only needs the yes/no (the variant field row's `-1` decision).
-export function tyIsLitSet(ty: i32): boolean {
-  return tyLitSetMemberLexes(ty).length > 0
 }
 
 // `nodeNulLitUnionMemberTexts` asked of arena type `ty` itself, for a caller whose node records a
@@ -1910,19 +1470,6 @@ export function tyExcludesNull(ty: i32) {
   }
 }
 
-// Whether any variant in `mems` is a literal type. An arm tests its member with `is`, and
-// `x is 0` over a value union does not lower, so such a union has no arm spelling that works —
-// the whole scrutinee is refused, with the shape that does work named.
-export function unionHasLitMember(mems: i32[]) {
-  let i = 0
-  while i < mems.length {
-    const t = tyAt(mems[i])
-    if t is TyLit { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // An integer `match` (VL-020): the scrutinee types whose arms are integer literals
 // rather than member types or member strings. `i32` and `i64` only — `u8` is a storage type
 // no local/parameter/return may hold, and a float is excluded since dispatching on `==` over
@@ -1931,9 +1478,6 @@ export function tyIsIntMatchScrut(st: i32) {
   const p = primNameOf(st)
   return p == "i32" || p == "i64"
 }
-
-// Whether `st` is `string`, the one other open scrutinee a `match` takes literal arms over.
-export function tyIsStrMatchScrut(st: i32) { return primNameOf(st) == "string" }
 
 // Whether `ty` is one of the union's members, by arena identity or by `tySame` — the same two
 // rungs `isStructOfTy` uses, and for the same reason: an arm reached through an alias is a
@@ -1980,69 +1524,6 @@ export function unionCoversTy(u: TyUnion, ty: i32): boolean {
   return true
 }
 
-export function crTyIsScalar(t0: i32): boolean {
-  if t0 < 0 || t0 >= T.tys.length { return false }
-  const t = nonNullTy(t0)
-  if t < 0 || t >= T.tys.length { return false }
-  const tt = tyAt(t)
-  if tt is TyUnion {
-    let i = 0
-    while i < tt.uMembers.length {
-      if !crTyIsScalar(tt.uMembers[i]) { return false }
-      i = i + 1
-    }
-    return true
-  }
-  return crTyIsLeafScalar(tt)
-}
-
-// A primitive or a literal type: nothing a renderer can dispatch on to user code.
-function crTyIsLeafScalar(tt: Ty): boolean {
-  return tt is TyPrim || tt is TyLit
-}
-
-export function crTyHasFn(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  if tyIxIsFunc(t) || tyIxIsFunc(nonNullTy(t)) { return true }
-  const tt = tyAt(t)
-  if tt is TyUnion {
-    let i = 0
-    while i < tt.uMembers.length {
-      if crTyHasFn(tt.uMembers[i]) { return true }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// Whether `ty` is a union with a function-type member, or a function type with `null`, with no
-// type parameter in it: an un-annotated return of this shape is pinned to its own spelling by
-// the emitter, and lowers as that annotation does.
-export function tyIsFnArmUnion(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || tyHasTyVar(ty) { return false }
-  const t = tyAt(ty)
-  match t {
-    TyNullable => {
-      if !nhInnerOpen(t.nInner) && tyAt(t.nInner) is TyFunc { return true }
-      return tyIsFnArmUnion(t.nInner)
-    }
-    TyUnion => {
-      if t.uMembers.length < 2 { return false }
-      let i = 0
-      while i < t.uMembers.length {
-        const m = t.uMembers[i]
-        if m >= 0 && m < T.tys.length && tyAt(m) is TyFunc { return true }
-        i = i + 1
-      }
-      return false
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      // Not a union, and a bare function type is no union with one.
-      return false
-    }
-  }
-}
-
 // Whether `p` is a declared type parameter and `c` a type holding none, nor a hole or error. A
 // null hole's inner (`mkNullableTy(-1)`) is no type at all, so no parameter.
 export function tyParamBesideConcrete(p: i32, c: i32): boolean {
@@ -2054,81 +1535,6 @@ export function tyParamBesideConcrete(p: i32, c: i32): boolean {
     return true
   }
   return false
-}
-
-// Whether one of `tys` still holds a type variable: a binding that leaves a demand undecided.
-export function tysHoldVar(tys: i32[]): boolean {
-  for t in tys {
-    if tyHasTyVar(t) { return true }
-  }
-  return false
-}
-
-// Whether every type variable `ty` names is one of `names`; a hole is.
-export function tyTvsAmong(ty: i32, names: string[]): boolean {
-  // A type naming no variable names none outside `names`, and `tyHasTyVar` answers from its memo.
-  if ty < 0 || ty >= T.tys.length || !tyHasTyVar(ty) { return true }
-  const seen: i32[] = []
-  return tyTvsAmongIn(ty, names, seen)
-}
-
-// `tyTvsAmong` over the types not in `seen`: one already walked named none outside `names`, or is
-// on a cycle.
-function tyTvsAmongIn(ty: i32, names: string[], seen: i32[]): boolean {
-  if ty < 0 || ty >= T.tys.length || i32ListHas(seen, ty) { return true }
-  seen.push(ty)
-  const t = tyAt(ty)
-  return match t {
-    TyVar => strListHas(names, t.tvName)
-    TyArray => tyTvsAmongIn(tyElemOf(t), names, seen)
-    TyNullable => tyTvsAmongIn(t.nInner, names, seen)
-    TyNeg => tyTvsAmongIn(t.negTy, names, seen)
-    TyMap => tyTvsAmongIn(tyKeyOf(t), names, seen) && tyTvsAmongIn(tyValOf(t), names, seen)
-    TyObj => tyTvsAllAmong(t.objFieldTypes, names, seen)
-    TyUnion => tyTvsAllAmong(t.uMembers, names, seen)
-    TyFunc => {
-      tyTvsAllAmong(t.fnParamTypes, names, seen)
-        && tyTvsAmongIn(t.fnRet, names, seen)
-    }
-    TyPrim | TyErr | TyLit => true
-  }
-}
-
-function tyTvsAllAmong(tys: i32[], names: string[], seen: i32[]): boolean {
-  for x in tys {
-    if !tyTvsAmongIn(x, names, seen) { return false }
-  }
-  return true
-}
-
-// Whether `ty` is unknown or mentions a type parameter: a value a generic body may compute on.
-export function tyOpenOrTyVar(ty: i32): boolean {
-  return ty < 0 || tyHasTyVar(ty)
-}
-
-// Whether `ty` is a union of two or more list types, or that union with `null`, with no type
-// parameter left in it: returns joining lists of different storage, boxed per list.
-export function tyIsListUnion(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || tyHasTyVar(ty) { return false }
-  const t = tyAt(ty)
-  match t {
-    TyNullable => {
-      return tyIsListUnion(t.nInner)
-    }
-    TyUnion => {
-      if t.uMembers.length < 2 { return false }
-      let i = 0
-      while i < t.uMembers.length {
-        if tyArrayElemIx(t.uMembers[i]) < 0 { return false }
-        i = i + 1
-      }
-      return true
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      // Not a union: a bare list, or no list at all.
-      return false
-    }
-  }
 }
 
 // Whether `t` is a union, or a nullable over one.
@@ -2275,27 +1681,6 @@ export function luAnyTyVar(ms: i32[]): boolean {
     i = i + 1
   }
   return false
-}
-
-// Whether `t` is the type parameter a rewrite gave a parameter.
-export function wsVarTy(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const v = tyAt(t)
-  if v is TyVar { return rowParamIsSlot(v.tvName) }
-  return false
-}
-
-// The refusal of a packed list (`u8[]`, `i16[]`) meeting a generic parameter: a type parameter
-// ranges over value types and never binds a storage width, so the list is no `T[]`.
-export function packedGenericMsg(w: PrimName | null): string {
-  const n = primNameStr(w)
-  return "`"
-    + n
-    + "[]` cannot be passed to a generic parameter — `"
-    + n
-    + "` is a storage type, so a type parameter never binds it and a `"
-    + n
-    + "[]` is not a `T[]`"
 }
 
 // Whether `t` is a list type itself (not a union of lists).

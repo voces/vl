@@ -4,8 +4,7 @@
 //! `(id N)`), so `expected (ref $type), found (ref null $type)` names nothing a reader can
 //! act on. `explain` re-validates the module, stops at the failing operator, reads the two
 //! types off the validator's own operand stack and the operator's signature, and rewrites the
-//! sentence with module type indices, adding each index's VL type name (asked of the compiler
-//! that emitted the module) and its struct or array shape.
+//! sentence with module type indices, adding each index's struct or array shape.
 //!
 //! It never guesses: a sentence it cannot match exactly is left as the engine wrote it.
 
@@ -20,13 +19,8 @@ use wasmparser::{
 };
 
 /// `sentence` with its elided heap types named, or `None` when there is nothing to name or
-/// the module's own failure does not match it. `vl_name` answers a module type index's VL
-/// type name, or "" when it has none.
-pub fn explain(
-    bytes: &[u8],
-    sentence: &str,
-    vl_name: &mut dyn FnMut(u32) -> String,
-) -> Option<String> {
+/// the module's own failure does not match it.
+pub fn explain(bytes: &[u8], sentence: &str) -> Option<String> {
     if !sentence.contains("$type") && !sentence.contains("(id ") {
         return None;
     }
@@ -50,13 +44,7 @@ pub fn explain(
     }
     let mut notes = String::new();
     for idx in &legend {
-        let shape = fail.shape(*idx);
-        let name = vl_name(*idx);
-        let _ = write!(notes, "; ${idx} is ");
-        if !name.is_empty() {
-            let _ = write!(notes, "`{name}`, ");
-        }
-        notes.push_str(&shape);
+        let _ = write!(notes, "; ${idx} is {}", fail.shape(*idx));
     }
     Some(sentence.replacen(&fail.message, &format!("{msg}{notes}"), 1))
 }
