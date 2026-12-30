@@ -71,6 +71,8 @@ A trust that a walk notes though it was told of the doubt is refused by name and
 **A call of a function that the module can't see** (`Walk.guest`, `endHere`,
 [N5.1a](../../spec/narrowing.md#n5-1a)) and one of a host function that may call back count as a write of anything, in
 every walk. The first is a call of a parameter of an exported function (`calls.vl:isHanded`).
+So does a call that is refused before it chose what it runs, in the function that has it (`calls.vl:callEnded`): its callers aren't told
+of it, so one mistake has nothing walked again.
 
 ## Functions made under a test
 
@@ -105,7 +107,7 @@ What a call hands over for a function further inside has no name in the function
 ## Interface
 
 - Counts a call: `bumpCall` with the names of its function, `bumpThrough` with a function type, `endHere` for one that
-  came in from anywhere.
+  came in from anywhere or that is refused before it chose what it runs.
 - Says what the calls through each type write: `Run.given` for what a walk is given and `Run.found` for what it finds,
   made by `throughWrites`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
   walk took to hold, and `restedOn` has the last word on whether it does (`Run.broke`).

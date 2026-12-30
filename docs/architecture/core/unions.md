@@ -70,8 +70,8 @@ texts of that length differ.
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
 does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
 (`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
-or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
-whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
+or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write goes into each of
+the types ([containers](containers.md), "Writes").
 
 A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm
 of its own (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made
@@ -342,8 +342,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
-- Several types of list that storage does not tell apart are not written into. An entry of several types of
-  map is written where each takes it (`maps.vl:putEach`), and not where the assignment is a value.
+- An entry of several types of map is written where each takes it (`maps.vl:putEach`), and not where the
+  assignment is a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.
