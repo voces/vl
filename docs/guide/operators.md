@@ -50,7 +50,7 @@ literal is one constant, so `-1 as u8` is refused (no byte holds -1) while `-1 a
 | `+` | two numbers | the wider of the two | also `string + string` (concatenation) and `T[] + T[]` (a new list) |
 | `-` `*` | two numbers | the wider of the two | integer overflow wraps (below) |
 | `~/` | two integers | that integer type | truncates toward zero: `-7 ~/ 2` is `-3`; traps on a zero divisor and on `MIN ~/ -1` |
-| `/` | two numbers, at least one a float | the float type | IEEE division: `1.0 / 0.0` is `Infinity`; refused between two integers |
+| `/` | two numbers, at least one a float | the float type | IEEE division: `1.0 / 0.0` is `Infinity`; between two integers it is refused: write `~/`, or `a as f64 / b` to keep the fraction |
 | `%` | two numbers | the wider of the two | the truncated remainder (below) |
 | unary `-` | a number | the same type | |
 
