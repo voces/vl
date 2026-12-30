@@ -428,6 +428,27 @@ export function stat(path: string): FileStat | IoError {
   }
 }
 
+// The absolute path of what `path` names, with every link, `.` and `..` resolved, or why not: two
+// paths name the same file when their real paths are equal. A missing path or a dangling link is
+// `ENOENT`, and one that is not UTF-8 `EILSEQ`. To join or shorten a path as text, use `std:path`.
+export function realPath(path: string): string | IoError {
+  if path.length == 0 { return { code: EINVAL, msg: emptyPathMsg("realPath") } }
+  return foundPath("realPath", path, __fs_real__(path.bytes()))
+}
+
+// The path the floor found for `op` of `path`, or why there is none: an empty block is a failure.
+function foundPath(op: string, path: string, found: u8[]): string | IoError {
+  if found.length == 0 {
+    const e = lastErrno()
+    return { code: e, msg: failed(op, path, e) }
+  }
+  const text = decodeUtf8(found)
+  if text is Utf8Error {
+    return { code: EILSEQ, msg: "fs.\{op} \{path}: the path is not UTF-8" }
+  }
+  return text
+}
+
 // Whether `path` names anything, or why that is unanswerable. Only `ENOENT`
 // and `ENOTDIR` become `false`; everything else — a permission error above
 // all — propagates with its reason intact, rather than reading as absence.
@@ -449,6 +470,26 @@ export function ensureDir(path: string): IoResult {
     return { code: EINVAL, msg: emptyPathMsg("ensureDir") }
   }
   return writeResult("ensureDir", path, __fs_mkdirs__(path.bytes()))
+}
+
+// Make a new, empty directory for temporary files and give its path: `prefix`, then random
+// characters, in `$TMPDIR` or else `/tmp` (on Windows, in the user's temporary directory). On unix
+// only this user may enter it. Nothing removes it by itself: call `removeTree` when done. A `/` or
+// a NUL byte in `prefix` is `EINVAL`.
+export function makeTempDir(prefix: string): string | IoError {
+  for c in prefix {
+    if c == '/' || c == 0 {
+      return {
+        code: EINVAL,
+        msg: "fs.makeTempDir \{prefix}: the prefix contains `/` or a NUL byte",
+      }
+    }
+  }
+  return foundPath(
+    "makeTempDir",
+    "in the temporary directory",
+    __fs_temp_dir__(prefix.bytes()),
+  )
 }
 
 // Remove the directory `path` and all under it; a link is removed, never followed. A missing

@@ -3462,6 +3462,9 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_unlink__", floor_fs_unlink),
     ("__fs_rename__", floor_fs_rename),
     ("__proc_id__", floor_proc_id),
+    ("__proc_cwd__", floor_proc_cwd),
+    ("__fs_real__", floor_fs_real),
+    ("__fs_temp_dir__", floor_fs_temp_dir),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
@@ -4251,6 +4254,56 @@ fn floor_fs_rename(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans>
 /// `__proc_id__()` — this process's id.
 fn floor_proc_id(_f: &Floor, _c: &mut Caller<'_, ()>, _a: &[Val]) -> Result<Ans> {
     Ok(Ans::Quiet(Val::I32(std::process::id() as i32)))
+}
+
+/// A path the host found, as a floor row answers it: on Windows `/`-separated and without the
+/// `\\?\` prefix.
+fn found_path(p: std::path::PathBuf) -> Result<Vec<u8>, i32> {
+    let b = os_str_bytes(p.as_os_str())?;
+    if !cfg!(windows) {
+        return Ok(b);
+    }
+    let s = String::from_utf8_lossy(&b);
+    Ok(forward_slashes(s.strip_prefix(r"\\?\").unwrap_or(&s)).into_bytes())
+}
+
+/// `__proc_cwd__()` — the working directory, its links followed.
+fn floor_proc_cwd(_f: &Floor, _c: &mut Caller<'_, ()>, _a: &[Val]) -> Result<Ans> {
+    Ok(Ans::Bytes(io_code(std::env::current_dir()).and_then(found_path)))
+}
+
+/// `__fs_real__(path)` — the absolute path of what `path` names, `.`, `..` and links resolved.
+fn floor_fs_real(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
+    let path = read_u8_list(c, &a[0])?;
+    let real = |p: std::path::PathBuf| io_code(std::fs::canonicalize(p)).and_then(found_path);
+    Ok(Ans::Bytes(os_path(&path).and_then(real)))
+}
+
+/// `__fs_temp_dir__(prefix)` — a new directory named `prefix` and 16 random hex digits, with mode
+/// 0700, in the system's directory for temporary files (`/tmp` for an empty `$TMPDIR`): its path.
+fn floor_fs_temp_dir(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
+    let prefix = read_u8_list(c, &a[0])?;
+    Ok(Ans::Bytes(new_temp_dir(&prefix).and_then(found_path)))
+}
+
+fn new_temp_dir(prefix: &[u8]) -> Result<std::path::PathBuf, i32> {
+    let mut dir = std::env::temp_dir();
+    if dir.as_os_str().is_empty() {
+        dir = "/tmp".into();
+    }
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    loop {
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).map_err(|_| wasi::EIO)?;
+        let path = dir.join(os_path(&[prefix, hex(&random).as_bytes()].concat())?);
+        match make.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(wasi_errno(&e)),
+        }
+    }
 }
 
 /// The directory `__fs_rmtree__` may remove for `path`, or the errno it answers instead:
