@@ -94,11 +94,9 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   caught.
 - The bounds rule checks only the fused shape; a check a pass separates from its access is unchecked.
 - A `retag` between two union boxes is admitted at any pair: a box's rep does not say whose tags it
-  holds, so a box delivered at a union that reads one of its tags as another arm passes where the
-  builder writes no `DRebox`.
+  holds, so a box delivered at a union that reads one of its tags as another arm passes.
 - A number narrowed by a delivery is checked to be exact only from `f64` to `f32`, on the builder's
   word that it was widened (`DWiden.dwBack`).
-- A heap an unbox casts to (`DUnbox.duHeap`) is not compared with its destination's.
 - Rep agreement at open types is permissive: a destination of open type takes any value whose
   stored valtype matches, so a heap-type mismatch at the same valtype passes.
 - Types against reps admits any type whose rep is the variable's, so a value typed as another type

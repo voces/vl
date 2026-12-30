@@ -4,15 +4,8 @@
 
 import { VKind } from "./value_kinds"
 import { IfStmt, nodeAt } from "./ast"
-import {
-  fnCloCoerceTyOf,
-  listCopyTyOf,
-  mapUnboxTyOf,
-  recCopyFromOf,
-  recCopyTyOf,
-} from "./check_core_state"
+import { listCopyTyOf } from "./check_core_state"
 import { primTyIxOfName } from "./check_decl_scan"
-import { nodeTyIxOf } from "./check_node_tys"
 import { listArmAt } from "./check_fit_rules"
 import {
   T,
@@ -23,20 +16,13 @@ import {
   nhInnerOpen,
   tyAt,
 } from "./check_types"
-import { structIndexOfTy } from "./emit_atom_kinds"
 import { unwrapParen } from "./emit_base"
 import { ifRefJoinOf } from "./emit_plan_if_join"
 import { boxDstTyAt, nodeTyAt } from "./emit_capture_frames"
-import {
-  exprStruct,
-  structIndexOfExpr,
-  unionBoxStoreTyOf,
-} from "./emit_classify"
+import { unionBoxStoreTyOf } from "./emit_classify"
 import { elabInstTyAt } from "./emit_elab"
-import { repOfTy, repVariantShapeRowOf, valueBoxOfTy } from "./emit_rep"
-import { structRowOfAnnTy } from "./emit_shape_rows"
-import { uVarRow, unNames, variantHeap, variantRowOf } from "./emit_state"
-import { sHeapIdx } from "./gen_state"
+import { repOfTy, valueBoxOfTy } from "./emit_rep"
+import { unNames } from "./emit_state"
 import { nodeTyInOf } from "./emit_ty_canon"
 import {
   UNION_SPELLING_DECLINE,
@@ -47,48 +33,6 @@ import {
 import { unRowOfTyKey } from "./emit_union_tykey"
 import { nodeSrcOf } from "./symbols"
 import { tyHasTyVar } from "./tyquery"
-
-// The row a delivery of `exprIx` copies its record into (`recCopyTyOf`): a struct row, `-2 - vi`
-// for the variant row `vi` of an arm type, or -1 when the record is already built there or no
-// copy is recorded.
-export function recCopyRowAt(exprIx: i32, fnIx: i32): i32 {
-  const dst = recCopyTyOf(exprIx)
-  if dst < 0 { return -1 }
-  // A call copied back to its own record lands in that record's row, read off its function's
-  // build at `recCopyFromOf`.
-  if recCopyFromOf(exprIx) >= 0 {
-    let dsi = structIndexOfTy(dst)
-    if dsi < 0 { dsi = structRowOfAnnTy(dst, dst) }
-    if dsi < 0 || dsi >= sHeapIdx.length { return -1 }
-    return dsi
-  }
-  if !exprStruct(exprIx, fnIx) { return -1 }
-  let ssi = structIndexOfExpr(exprIx, fnIx)
-  // A record that is also a union's arm answers no struct row by expression; its type names one.
-  if ssi < 0 { ssi = copyArmRowOf(exprIx) }
-  if ssi < 0 || ssi >= sHeapIdx.length { return -1 }
-  const vi = repVariantShapeRowOf(dst)
-  if vi >= 0 && vi < uVarRow.length {
-    if variantHeap(vi) == sHeapIdx[ssi] { return -1 }
-    return -2 - vi
-  }
-  let dsi = structIndexOfTy(dst)
-  if dsi < 0 { dsi = structRowOfAnnTy(dst, dst) }
-  if dsi < 0 || dsi >= sHeapIdx.length || sHeapIdx[dsi] == sHeapIdx[ssi] {
-    return -1
-  }
-  return dsi
-}
-
-// The struct row of a copied call's own record when that record is also a union's arm, or -1.
-export function copyArmRowOf(exprIx: i32): i32 {
-  const own = nodeTyIxOf(exprIx)
-  const vi = if own >= 0 { repVariantShapeRowOf(own) } else { -1 }
-  if vi < 0 { return -1 }
-  const r = structRowOfAnnTy(own, own)
-  // An arm with no annotated row is laid out at its variant's own row.
-  return if r >= 0 { r } else { variantRowOf(vi) }
-}
 
 // The union the checker records value `ix` delivered into inside `fnIx`, closed at that instance
 // where the record still names its type parameters; -1 for none.
@@ -165,39 +109,10 @@ export function listCopyArmAt(ix: i32, fnIx: i32): i32 {
   return listArmAt(nodeTyAt(ix, fnIx), t)
 }
 
-// The coercion a delivery's checker record owes at its node: a list copy into another
-// element's list, a tagged one-member set's closure at a declared function type, a union of maps
-// read as its one map, or a record copied into another row.
-export type CoerceKind = "none"
-  | "listCopy"
-  | "fnClo"
-  | "mapUnbox"
-  | "recCopy"
-
-// The coercion recorded at `ix` in instance `fnIx`. Each record is of one value type (a list, a
-// function, a union box, a record), so at most one holds; a union of maps is read before a record.
-export function coerceKindAt(ix: i32, fnIx: i32): CoerceKind {
-  if listCopyAtNode(ix) >= 0 { return "listCopy" }
-  if fnCloCoerceAtNode(ix) >= 0 { return "fnClo" }
-  if mapUnboxTyOf(ix) >= 0 { return "mapUnbox" }
-  if recCopyRowAt(ix, fnIx) != -1 { return "recCopy" }
-  return "none"
-}
-
 // Whether the checker records `ix` delivered into a union box a registry row names.
 export function boxOwedAt(ix: i32, fnIx: i32): boolean {
   // A literal set or a nullable niche is no box, whatever row its union keys.
   return boxRecordOwed(boxRecordTyAt(ix, fnIx))
-}
-
-// The closed function type the tag decision recorded at `ix`, or at the node `ix` stands in for
-// (`nodeSrc`), or -1.
-export function fnCloCoerceAtNode(ix: i32): i32 {
-  const t = fnCloCoerceTyOf(ix)
-  if t >= 0 { return t }
-  const o = nodeSrcOf(ix)
-  if o < 0 { return -1 }
-  return fnCloCoerceTyOf(o)
 }
 
 // Type `t` at the instance `fnIx` emits, or `t` itself where that instance binds none of it.

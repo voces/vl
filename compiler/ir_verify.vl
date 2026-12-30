@@ -21,13 +21,11 @@ import {
   repSubWord,
   repWhat,
 } from "./rep_table"
-import { convAlike, convOpTakes, convSpine, listRepHeaps } from "./ir_eq"
+import { convAlike, listRepHeaps } from "./ir_eq"
 import { ovOf, rhsOwn } from "./ir"
-import { i32ListEq, u8ListEq } from "./listutil"
+import { u8ListEq } from "./listutil"
 import { irRereadsLost } from "./ir_defuse"
 import { repStoreHeap, repStoreOverOf } from "./ir_rep_store"
-import { retagSrcTy, unionBankRetagOf } from "./ir_union"
-import { boxRecordTyAt } from "./emit_plan_coerce"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
 // 1-7: closed reps, rep agreement, types against reps, definitions before uses, control, calls
 // and switch coverage. Rule 10 keeps raw reps and ops (`RRaw`, `RRawOp`, `SRawOp`) and valued
@@ -37,14 +35,6 @@ import { boxRecordTyAt } from "./emit_plan_coerce"
 // emitter's failure channel. Bounds (rule 8) arrive with the list nodes'
 // builder, and trap order (rule 9) with the first pass that moves a check.
 import {
-  DAtomStr,
-  DBox,
-  DConv,
-  DNiche,
-  DNumUnion,
-  DRebox,
-  DStrAtom,
-  DUnbox,
   DWiden,
   DeliverOp,
   IrFn,
@@ -62,7 +52,6 @@ import {
   RListCopy,
   RListCut,
   RListElem,
-  RListFitIs,
   RListGet,
   RListJoin,
   RListLen,
@@ -127,7 +116,6 @@ import {
 } from "./rep_table"
 import {
   RAtom,
-  RBox,
   RClosure,
   RList,
   RMap,
@@ -148,7 +136,6 @@ import {
   memOpIsVoid,
 } from "./ir"
 import { tyHasTyVar } from "./tyquery"
-import { NICHE_NUL_LIT, NICHE_NUL_MAP } from "./emit_start_block"
 import { tyScalarBasePrim } from "./check_types"
 import { AsExpr, BinExpr, Call, P, i32ToStr, nodeAt } from "./ast"
 import { unwrapParen } from "./ast"
@@ -219,19 +206,6 @@ function opRep(o: Opnd): i32 {
     OImm => o.oiRep
     OStr => o.osRep
   }
-}
-
-// Whether a reference niche read of kind `k` lands at `A | null` of its own shape: the map niche
-// at a nullable map, a closure's box tag (11) at a nullable closure, a list's at a nullable list.
-function nicheRefFits(k: i32, dst: i32): boolean {
-  const dn = repNodeAt(dst)
-  if !(dn is RNullable) { return false }
-  // A literal union's niche is its atom id, `-1` for null.
-  if k == NICHE_NUL_LIT { return dn.rnDisc == 3 }
-  const inner = repNodeAt(dn.rnInner)
-  if k == NICHE_NUL_MAP { return inner is RMap }
-  if k == 11 { return inner is RClosure }
-  return inner is RList
 }
 
 // A map operation's receiver: global `sym` of a map rep, or, where `sym` is -1, a variable `loc`
@@ -620,7 +594,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         return fail(2, at, "a list join names a row beside its rep's")
       }
       for s in r.jnSrcs {
-        if opRep(s) != dst && !convSpine(opRep(s), dst) {
+        if opRep(s) != dst {
           return fail(2, at, "a joined source's elements are not the list's")
         }
       }
@@ -816,11 +790,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
           return fail(2, at, "a map size is an i32")
         }
       }
-      0
-    }
-    RListFitIs => {
-      use(r.lsV, at)
-      if dst != vfBool { return fail(2, at, "a list fit test is a bool") }
       0
     }
     RNumIntr => {
@@ -1300,12 +1269,6 @@ function stmt(id: i32, prev: i32) {
         return fail(4, id, "defines no variable")
       }
       rhsCheck(n.lRhs, vf.irVars[d].vRep, id)
-      const lr = n.lRhs
-      const op: DeliverOp = if lr is RDeliver { lr.dvOp } else { "retag" }
-      if op is DRebox && lr is RDeliver {
-        const bw = retagBankWhy(lr.dvV, op, vf.irVars[d].vTy, id)
-        if bw != "" { return fail(2, id, bw) }
-      }
       const rr = rhsResultRep(n.lRhs)
       if rr >= 0 && !moveFits(rr, vf.irVars[d].vRep) {
         return fail(2, id, "a result rep is not its destination's")
@@ -1601,74 +1564,13 @@ function deliverWhy(
   dst: i32,
   at: i32,
 ): string {
-  const s = repNodeAt(src)
-  const d = repNodeAt(dst)
-  const boxed = repIsBoxShaped(src)
-  const nulStr = d is RNullable && d.rnDisc == 1 && d.rnInner == vfStr
   return match o {
     "retag" => if retagFits(v, src, dst, at) { "" } else { "a retag is not of an atom or a string into its own nullable niche, an i32 niche past its null, the bottom ref into a nullable reference, a box or box map as another, a ref list as itself or into its hole, a variant record as its struct twin, or a record as one whose fields, or leading fields, lower alike or widen to its nullable fields" }
     // A boolean widens as the i32 0 or 1 it holds.
     DWiden => if (if repPrim(src) == "bool" { 1 } else { numKindOf(src) }) == o.dwSrc
       && numKindOf(dst) == o.dwDst
       && (o.dwBack || o.dwSrc != 4 || o.dwDst != 5) { "" } else { "a widening's reps are not its kinds, or it rounds" }
-    DUnbox => {
-      // A record is re-read past its null, and its cast is non-null.
-      const rec = s is RRecord
-        || s is RNullable && repNodeAt(s.rnInner) is RRecord
-      const recDst = d is RRecord
-        || d is RNullable && repNodeAt(d.rnInner) is RRecord
-      if !boxed && !(rec && o.duKind < 0) {
-        "an unbox reads no box or record"
-      } else if o.duKind < 0
-        && (o.duHeap < 0 || repIsScalar(dst) || rec && !recDst) {
-        "an unbox to a heap lands at no reference"
-      } else if o.duKind >= 0 && repIsScalar(dst) != scalarAtomKind(o.duKind) {
-        "an unbox lands at no value of its atom kind"
-      } else {
-        ""
-      }
-    }
-    DNiche => {
-      const fits = if o.dnKind == 1 { repBoolNiche(dst) } else if o.dnKind == 2 { nulStr } else { nicheRefFits(o.dnKind, dst) }
-      if boxed && fits {
-        ""
-      } else {
-        "a niche read is of a box at its niche's rep"
-      }
-    }
-    DNumUnion => if s is RBox && o.dmTys.length > 0 && numKindOf(dst) == o.dmTo { "" } else { "a numeric union conversion reads a box of numbers at its kind" }
-    DAtomStr => {
-      // Only a `K | null` carries the null its destination must hold; one narrowed past its null
-      // decodes to a plain string where the op writes none.
-      const nul = s is RNullable
-        && s.rnDisc == 3
-        && repNodeAt(s.rnInner) is RAtom
-      if (s is RAtom || nul) && (dst == vfStr && !o.dsNul || nulStr) {
-        ""
-      } else {
-        "an atom decode is not of an atom into a string"
-      }
-    }
-    DStrAtom => if d is RAtom
-      && (o.daTexts.length == 1 || o.daTexts.length > 1 && repPrim(src) == "str") { "" } else { "an atom narrowing is of a string at an atom" }
-    DBox => {
-      // An immediate stands only for a node with no effect.
-      if !repIsBoxShaped(dst) {
-        "a box lands at no box"
-      } else if (v is OImm || v is OStr) && !o.dxFree {
-        "a box's immediate stands for a node with an effect"
-      } else {
-        ""
-      }
-    }
-    DRebox => if repBoxHeld(src) && repBoxHeld(dst) { "" } else { "a union retag reads a box and is a box" }
-    DConv => if convOpTakes(o, src, dst) { "" } else { "a conversion has no arm for its reps" }
   }
-}
-
-// Whether atom kind `k` is held as a wasm number: `i32`, `boolean`, `i64`, `f64`, `f32`.
-function scalarAtomKind(k: i32): boolean {
-  return k == 0 || k == 1 || k >= 3 && k <= 5
 }
 
 // Whether heap `a` is `b` or below it. A rep's own concrete heap is a struct's.
@@ -1878,26 +1780,6 @@ function varRowsWhy(f: IrFn): string {
   return ""
 }
 
-// Why union retag `o` of `src`, defining a variable of type `vt` at node `id`, is not the delivery
-// the checker's box stamp at its source node decides (`unionBankRetagOf`); "" where it is.
-function retagBankWhy(src: Opnd, o: DRebox, vt: i32, id: i32): string {
-  const ast = if id >= 0 && id < vf.irNodeAt.length { vf.irNodeAt[id] } else { -1 }
-  const u = unwrapParen(ast)
-  if u < 0 || u >= P.nodes.length || !(src is OVar) {
-    return "a union retag names no source node or variable"
-  }
-  const f: i32[] = []
-  const t: i32[] = []
-  const st = retagSrcTy(vf, src.ov, ast, vf.irAt)
-  if unionBankRetagOf(st, boxRecordTyAt(ast, vf.irAt), vt, f, t) < 0 {
-    return "a union retag's destination is not the checker's box stamp at its node"
-  }
-  if !i32ListEq(f, o.drFrom) || !i32ListEq(t, o.drTo) {
-    return "a union retag's tag pairs are not the ones its node's box stamp decides"
-  }
-  return ""
-}
-
 // Verifies `f`: rule 0 when it holds, else the first rule broken, its node and why.
 export function irVerify(f: IrFn): IrVerdict {
   vf = f
@@ -2055,12 +1937,6 @@ function thunkForwardWhy(f: IrFn): string {
     return "a rep-typed thunk's result is not its callee's"
   }
   return ""
-}
-
-// Whether rep `r` is held as a union box: a box, or a boxed nullable (discipline 4).
-function repBoxHeld(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RBox || n is RNullable && n.rnDisc == 4
 }
 
 // Whether a nullable of discipline `disc` over rep `inner` is a niche that holds its inner value
