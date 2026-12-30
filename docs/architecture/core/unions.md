@@ -322,8 +322,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   f: { id: 3 } }` in an `{ f: NB }`, is refused.
 - Numbers of two types are refused as the elements of two lists, also where one type is nominal and beside null, and not
   beside another member: a `(M | string)[]` with `M` over an `i64` is compared with an `(i32 | string)[]`.
-- A record in a variable that holds a list, compared with a union of which a member has a list of a `new` type over an `i64`
-  there, is not built.
+- A record variable that holds a list, compared with a union where a member has a list of a `new` over an `i64`, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
   variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
 - A literal with a field that its member does not declare is not equal to itself put there.
@@ -345,6 +344,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
 - A list that nothing is put in goes to no place of another list type. In a new record at a union an empty container picks
   a member by itself. So does a lambda that gives a new record, and a new record with a field that no member has.
+- The records of a new list join first: `[{ n: 1, a: 2 }, { n: 1 }]` is refused at a union of lists that only `a` tells apart.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
 - Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>
   n, () => n + 1]`.

@@ -303,12 +303,23 @@ function landRecord(
     (x) => !hides(ts, plain, x) && stands(ts, plain, x, "value") != YES,
   )
   if fresh && (guarded || why != "none" || qs.length > 1) {
-    const built = qs.filter((x) => stands(ts, own, x, "fresh") != NO)
-    const best = contenders(ts, own, built, under)
-    if qs.length > 1 && isTorn(ts, own, best, qs) { return refused("several") }
-    const adds = qs.length > 1 && !best.fit.some((x) => namesAll(ts, own, x))
-    if built.length > 0 && (guarded || why != "none" || adds) {
-      return buildRecord(ts, own, best, to, under)
+    const best = contenders(ts, own, takers(ts, own, qs), under)
+    if qs.length > 1 && isTorn(ts, own, best) { return refused("several") }
+    // A nominal one is taken where it is the only one left.
+    const plain = best.fit.filter((x) => !isNew(ts, x))
+    if plain.length == 0 && best.fit.length > 0 {
+      return if best.fit.length == 1 { done("build", best.fit[0]) } else { refused("several") }
+    }
+    const all = best.all.filter((x) => !isNew(ts, x))
+    const adds = qs.length > 1 && !plain.some((x) => namesAll(ts, own, x))
+    if all.length > 0 && (guarded || why != "none" || adds) {
+      return buildRecord(
+        ts,
+        own,
+        { all, fit: plain, lands: best.lands },
+        to,
+        under,
+      )
     }
     if why != "none" { return landNew(ts, own, qs, why) }
   }
@@ -391,13 +402,25 @@ export function isBetween(ts: Types, from: i32, to: i32): boolean {
 export function tornBetween(ts: Types, from: i32, to: i32): i32[] {
   if deliver(ts, from, to, true).why != "several" { return [] }
   const qs = membersOf(ts, slotType(ts, to))
+  const isOne = isRecord(ts, from)
+  const best = if isOne { contenders(ts, from, takers(ts, from, qs), []) } else { null }
+  if best != null && isBeside(ts, from, best.all) { return [] }
   const built = qs.filter((x) => stands(ts, from, x, "fresh") != NO)
-  if !isRecord(ts, from) { return if built.length > 1 { built } else { [] } }
-  const fit = contenders(ts, from, built, []).fit
-  const all = (if fit.length == 0 { built } else { fit }).concat(
-    newBeside(ts, from, fit, qs),
-  )
+  const all = if best == null { built } else if best.fit.length == 0 { best.all } else { best.fit }
   return if all.length > 1 { all } else { [] }
+}
+
+// The members of `qs` that a new record of type `own` can be built at, also as a nominal type that is one record.
+function takers(ts: Types, own: i32, qs: i32[]): i32[] {
+  const named = if sortOf(ts, structure(ts, own)) == "new" { [] } else { newOf(ts, own, qs).filter((x) => isRecord(ts, rootOf(ts, x))) }
+  return qs.filter(
+    (x) => stands(ts, own, x, "fresh") != NO || named.includes(x),
+  )
+}
+
+// Whether a new record of type `own` has a field that none of `all` has, so that it is no member of a union.
+function isBeside(ts: Types, own: i32, all: i32[]): boolean {
+  return namesOf(ts, own).some((f) => !all.some((x) => typeIn(ts, x, f) >= 0))
 }
 
 // What a new record can be: `fit` are the types that nothing in it rules out, of those that take it, `all`. `lands` has
@@ -438,7 +461,7 @@ function contenders(
 
 // The type of field `f` in record `x`, or -1.
 function typeIn(ts: Types, x: i32, f: string): i32 {
-  const y = asWritten(ts, x)
+  const y = asWritten(ts, if isNew(ts, x) { rootOf(ts, x) } else { x })
   const at = y.names.indexOf(f)
   return if at < 0 { -1 } else { y.kids[at] }
 }
@@ -460,32 +483,25 @@ function takesAs(ts: Types, t: i32, at: i32, k: i32): boolean {
     && stands(ts, t, k, "value") != NO
 }
 
-// Whether a new record of type `own` would be one type of `best`, or a nominal one of `qs`, and not another only by a
-// field that it leaves out, or nothing says of which type a field is. One that has every field of one of them leaves out
-// nothing, and one with a field that none has is no member of a union.
-function isTorn(ts: Types, own: i32, best: Contenders, qs: i32[]): boolean {
-  if best.all.length == 0 || asWritten(ts, best.all[0]).name != "" {
+// Whether a new record of type `own` would be one of `best` and not another only by a field that it leaves out, or
+// nothing says of which type a field is. One that has every field of one of them leaves out nothing.
+function isTorn(ts: Types, own: i32, best: Contenders): boolean {
+  const { all, fit } = best
+  if all.length == 0
+    || !isNew(ts, all[0]) && asWritten(ts, all[0]).name != ""
+    || isBeside(ts, own, all) {
     return false
   }
-  if namesOf(ts, own).some((f) => !best.all.some((x) => typeIn(ts, x, f) >= 0)) {
-    return false
-  }
-  if best.fit.length == 0 { return true }
-  const all = best.fit.concat(newBeside(ts, own, best.fit, qs))
-  if all.length < 2 || all.some((x) => namesAll(ts, own, x)) { return false }
-  const made = namesOf(ts, own).concat(namesOf(ts, mostFields(ts, all)))
-  return all.some((x) => namesOf(ts, x).some((f) => !made.includes(f)))
+  if fit.length == 0 { return true }
+  if fit.length < 2 || fit.some((x) => namesAll(ts, own, x)) { return false }
+  const made = namesOf(ts, own).concat(namesOf(ts, mostFields(ts, fit)))
+  return fit.some((x) => namesOf(ts, x).some((f) => !made.includes(f)))
 }
 
 // Whether record `x` has each field that `own` has.
 function namesAll(ts: Types, x: i32, own: i32): boolean {
   const names = namesOf(ts, x)
   return namesOf(ts, own).every((f) => names.includes(f))
-}
-
-// The nominal ones of `qs` that a new record of type `own` may be as well as one of `fit`, none of which has just its fields.
-function newBeside(ts: Types, own: i32, fit: i32[], qs: i32[]): i32[] {
-  return if fit.some((x) => namesAll(ts, x, own) && namesAll(ts, own, x)) { [] } else { newOf(ts, own, qs) }
 }
 
 // The names of the fields of record `t`, or of the one that a nominal `t` is made of.
@@ -686,7 +702,7 @@ function pickContainer(
 
 // The member that names most fields, the first by content among equals.
 function mostFields(ts: Types, ms: i32[]): i32 {
-  const count = (x: i32) => typeAt(ts, structure(ts, x)).names.length
+  const count = (x: i32) => namesOf(ts, x).length
   let best = ms[0]
   for x in ms {
     const more = count(x) - count(best)
