@@ -7,8 +7,6 @@ native `vl` CLI, and an in-browser playground.
 
 ## Primary plans & architecture
 
-- **Active cleanup & consolidation plan:** [`docs/internals/cleanup-master-plan.md`](docs/internals/cleanup-master-plan.md)
-  and [#11060](https://github.com/voces/vl/issues/11060).
 - **Compiler architecture & mechanism invariants:** [`docs/architecture/README.md`](docs/architecture/README.md).
 - **Language specification:** [`docs/spec/README.md`](docs/spec/README.md) (open questions in
   [`docs/spec/OPEN-QUESTIONS.md`](docs/spec/OPEN-QUESTIONS.md)).
@@ -17,9 +15,8 @@ native `vl` CLI, and an in-browser playground.
 
 ## Current priorities
 
-1. **Architecture cleanup & soundness (#11060 / cleanup master plan):**
-   - Finish legacy emitter/checker deletions (`emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`,
-     `check_fn_tag.vl`, `check_write_scan.vl`) and enforce single-producer invariants in
+1. **Architecture cleanup & soundness:**
+   - Enforce single-producer invariants in
      [`docs/architecture/README.md`](docs/architecture/README.md).
    - Complete L2 inferred module interfaces
      and incremental module checking (`std` check reuse across programs).
