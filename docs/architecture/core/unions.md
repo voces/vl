@@ -149,6 +149,7 @@ loop that can end by itself, or by a `break` with no value, adds null, and a lab
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so a
 union of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and
 a value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
+A search of a value's type that finds none is kept for every type it went through (`Types.apart`).
 A `new` type made of several types is each of them there, and one made of a literal is of the literal's type
 (`alike.vl:sharesPastName`): `N | string` is refused where `N` is `new (i32 | string)`, and so is `N[] | string[]`.
 Two types share a value where each of their parts does, and two functions where their signatures are the same without
