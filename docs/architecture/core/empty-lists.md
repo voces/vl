@@ -133,7 +133,7 @@ empty list in it, a read alone too.
 Some records say a part only by the member that is nearest: `r = { ok: false, error: "x", ms: 1 }` has to be made for an
 `f64` first, and `{ e: "x" }` may be of `{ v: T | null }` too, whose field may be left out. A guess there could fix a
 part before a use that says it better, so a module is walked without it first. Only one that is refused then, and has a
-part left that nothing gave a type, is walked again with it (`module.vl:tellsIn`, `Run.takes`): a new record finds the
+record that such a guess would place, is walked again with it (`module.vl:tellsIn`, `Run.takes`): a new record finds the
 member that would take it (`records.vl:onlyOne`) and is of the type that its fields say, and a member pairs with one of
 the same fields before any other (`opens.vl:pairedWith`). So no module that is right without it changes.
 
