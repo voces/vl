@@ -1305,10 +1305,10 @@ The parts of this rule are:
 does above.
 
 - `T` is a type parameter of the function, a name bound by `infer` ([T9.11f](#t9-11f)), or the type
-  name of a field walk ([T9.12](#t9-12)).
+  name of a walk ([T9.12](#t9-12), [T9.12a](#t9-12a)).
 - The patterns are types ([statements.md §S7.4](statements.md#s7-4)). The word `record` as a pattern
-  accepts any one record type, even if the program has a type of that name. `{}` is refused as a
-  pattern, with "use `record`".
+  accepts any one record type, and `union` any union, even if the program has a type of that name.
+  `{}` is refused as a pattern, with "use `record`".
 - The match ends with a `_` arm, unless `T` has a union bound ([T9.13](#t9-13)).
 - An arm whose body is `refuse "message"` refuses any call that takes it, and shows the message.
 
@@ -1347,6 +1347,8 @@ These cases differ:
 - **`record`** fits one record type, **`function`** one function type, and a **list, map or set**
   pattern one list, map or set type, `readonly` or not ([records.md §T4.9](records.md#t4-9)). A union
   of such types does not fit.
+- **`union`** fits every type with two or more members, `T | null` included. The first arm that fits is
+  taken, so an arm for `(infer U) | null` stands before it.
 - **`never`** fits nothing, not even `_`, so the call is refused: "no arm of `f`'s match accepts
   `never`".
 - **`_`** fits every other type.
@@ -1408,8 +1410,8 @@ function wrap<U>(x: U): string { return "[" + tag(x) + "]" }
 print(wrap("a")) // prints [s]
 ```
 
-A function **looks at** a type parameter with a type `match`, a type test, or a field walk
-([T9.12](#t9-12)).
+A function **looks at** a type parameter with a type `match`, a type test, or a walk
+([T9.12](#t9-12), [T9.12a](#t9-12a)).
 
 A function **passes it on** when it calls or names a shape function with a type argument that may
 involve the type parameter. The type argument can be written, worked out from the arguments
@@ -1499,8 +1501,9 @@ print(double(k)) // refused: argument 1: return: expected 1 | 2, got i32
 a map entry, or calling a method that writes, such as `push`. A record that is still being built is not
 yet a value, so its fields can be assigned ([statements.md §S2.3a](statements.md#s2-3a)).
 
-**The type of a field in a field walk** is different. Nothing is known about `F` in
-`for field f: F in T` ([T9.12](#t9-12)) until a `match` or a test on `F` says what it fits. Until then you
+**The type name of a walk** is different. Nothing is known about `F` in
+`for field f: F in T` ([T9.12](#t9-12)) until a `match` or a test on `F` says what it fits, nor about `M` in
+`for member M in T` ([T9.12a](#t9-12a)). Until then you
 can pass such a value to a function, assign it, or compare it with `null`, and each call decides whether
 that is right. An operator or a field on it is refused, with "match `F` first".
 
@@ -1512,7 +1515,7 @@ to a shape function, or looks at another type parameter. The body can use operat
 and each call is checked against them.
 
 **Tests on values.** `x is P`, where `P` is a type parameter, an `infer` name or the type name of a
-field walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowing.md#n2-7)).
+walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowing.md#n2-7)).
 - Where the test holds, `x` is a `P`. Where it fails, `x` keeps its type.
 - A value does not fit a `new` type unless it already has that type ([T10.2](#t10-2)).
 - If every value of `x` fits in that call, or none does, the answer is a constant.
@@ -1878,6 +1881,79 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > ([records.md §T4.9](records.md#t4-9)).
 
 > Status: partial: a walk body that uses `F` with no match is checked at each call, not at the declaration.
+
+### <a id="t9-12a"></a>**T9.12a** Walking a union's members
+
+`for member M in T { … }` repeats its block once for each member of the union `T`. `M` is the member's
+type.
+
+```vl
+type Circle = { r: i32 }
+type Label = { text: string }
+
+function show<T>(x: T): string {
+  return match T {
+    string => x
+    i32 => "\{x}"
+    record => {
+      let out = ""
+      for field f: F in T { out = out + f.name + "=" + show<F>(x.[f]) }
+      out
+    }
+    union => {
+      for member M in T {
+        if x is M { return show<M>(x) }
+      }
+    }
+    _ => "?"
+  }
+}
+const shapes: (Circle | Label)[] = [{ r: 2 }, { text: "hi" }]
+print(show(shapes[0])) // prints r=2
+print(show(shapes[1])) // prints text=hi
+```
+
+`T` is a type parameter or an `infer` name. Nothing is known about `M` until a `match` or a test on `M`,
+or a test `x is M` ([T9.11e](#t9-11e)). When every member returns, as in `show`, the function needs no
+`return` after the walk.
+
+The walk needs no value of the type:
+
+```vl
+function count<T>(): i32 {
+  let n = 0
+  for member M in T { n = n + 1 }
+  return n
+}
+print(count<i32 | string | null>()) // prints 3
+```
+
+**Which members come.** `null` is a member, and `boolean` is one member. A union inside the union gives
+its own members. A literal beside its own type is not a member ([types.md §T3.1](types.md#t3-1)), so
+`string | "a"` is no union. A record type is a member even if another one has all its fields, so a value
+can fit several members ([types.md §T3.1a](types.md#t3-1a)).
+
+**Order.** The order does not depend on how the union is written. Which order it is may change.
+
+**What is refused:**
+- a call where `T` is not a union, or is a `new` type;
+- a walk over the type name of another walk;
+- a walk whose body holds a lambda or a nested function;
+- a label on the walk, and a `break` or `continue` for it.
+
+```vl
+function count<T>(): i32 {
+  let n = 0
+  for member M in T { n = n + 1 }
+  return n
+}
+print(count<string>()) // refused: `for member` walks a union, and `string` is not one
+```
+
+> Why: `A | B` and `B | A` are one type ([types.md §T3.1](types.md#t3-1)), so the order cannot depend on
+> how the type is written. No order is promised, because a union has no names to sort by, as fields do.
+
+> Status: partial: a walk body that uses `M` with no match is checked at each call, not at the declaration.
 
 ### <a id="t9-13"></a>**T9.13** Bounds that list the accepted types
 

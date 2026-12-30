@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-kinds`
 
-**Status:** partial. `match T`, `if T is X`, `refuse`, `infer` and walks over the fields of a type parameter are
-built (T9.11, T9.12), and so are bounds that list types (T9.13). What is not is under Gaps.
+**Status:** partial. `match T`, `if T is X`, `refuse`, `infer` and walks over the fields or the members of a type
+parameter are built (T9.11, T9.12, T9.12a), and so are bounds that list types (T9.13). What is not is under Gaps.
 
 **Invariant.** In an instance each type parameter is one type, exactly one of those that its bound lists where it
 lists any, and only the arm for that type is walked; a variable or a result keeps a function that chooses by a type
@@ -22,12 +22,12 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
-| a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
+| a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
 ## How it works
 
-**What fits.** A pattern fits a type by `joins.vl:split`: every value of the type passes the test. `record` and
-`function` ask for the kind of value, and a pattern with `infer` binds the parts of the one list, set, map or
+**What fits.** A pattern fits a type by `joins.vl:split`: every value of the type passes the test. `record`,
+`union` and `function` ask for the kind of value, and a pattern with `infer` binds the parts of the one list, set, map or
 nullable type that it fits. A nominal type fits only a pattern that names it.
 
 **A type that only the result names** has to be known before the callee is walked. A call of a function that
@@ -79,8 +79,11 @@ kind(v) }` leaves nothing open.
 
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
-**A walk over fields.** The body is walked once for each field of the type, in the order of their names, with the
-field's name and type for the walk's variable and its type name. What an instance keeps about a syntax node
+**A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
+of their names, with the field's name and type for the walk's variable and its type name. Over a union, it is walked
+once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
+that every path leaves is the last. Where nothing calls the function, a walk that holds a `return` leaves open whether
+the code after it is reached (`Walk.doubt`). What an instance keeps about a syntax node
 (what a literal was raised to, what a choice met) would be shared by those copies. `values.vl:factAt` therefore
 gives a node in a copy a number of its own, and every such table is read and written through it.
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
@@ -100,7 +103,7 @@ write through a value of a type parameter that its function looks at is refused 
 - A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
   alone reads one list of the type names in force: parameters, `infer` names and walk names (`kind_forms.vl:Binder`).
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
-- One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
+- One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
 
@@ -131,4 +134,4 @@ refusal.
 - Whether a function looks at its type parameter is asked without the `infer` and walk names that hide it
   (`kind_forms.vl:looks`), so a write, or a result with no annotation, can be refused for a choice by the hiding name.
 - An instance walks at most 500 copies.
-- A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
+- A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).
