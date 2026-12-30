@@ -202,7 +202,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## Prevents by construction
 
-- A radix constant read by some arms alone at such a place: a typed number not heard before makes the next round read them all again.
+- A radix constant read by some arms alone, at a place of several number types: one not heard before starts a new round.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
