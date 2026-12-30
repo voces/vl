@@ -61,6 +61,12 @@ the owner, who may change the rule instead.
   some of its values, as `{ v: i32, t: i32[] | null }` for `t: T[]`, or `{ v: i32, f: (() => void) | null }` for `f: (()
   => T) | null`. At `P | A<T> | B<T>`, with `a: T` in one and `b: T` in the other, a `{ v: i32, a: i32, b: string }`
   says the `T` of `A`, so another argument can't be a `string`. `f<i32>(x)` takes each that the types allow.
+- A generic function whose own type parameter would be `void`, in a record beside a smaller one: for `f: (g: () => void)
+  => T` in `F<T>` and `function run<A>(g: () => A): i32`, `get({ v: 1, f: run })` at `P | F<T>` takes the record for a
+  `P`. `get<i32>(…)` works.
+- A function with a parameter that the call leaves out and no written result, for `(n: i32) => T`: `g(add)` with
+  `function add(n: i32, by = 3) { return n + by }`, or `add` in a field of a record. With `: i32` for its result it
+  works.
 - `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
   functions take or give different types: "not built yet: a test between two function types".
 - A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`

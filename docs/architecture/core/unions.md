@@ -187,10 +187,9 @@ of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one
 takes what it can, and the rest binds the parameter (`bind.vl:addIn`). A value that may pass the test for a narrower
-member at some type binds it there (`closest`). Its type then has to pass the test for one of those at the types bound
-(`goesNear`), so none goes to a wider one by its type; a choice of `{ v }` and `{ v, t }` has the type `{ v }`. None
-stands for a function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides
-`T`.
+member at some type binds it there (`closest`). At the types bound, its type has to pass the test for one of those
+(`goesNear`), so none goes to a wider one; a choice of `{ v }` and `{ v, t }` has the type `{ v }`. None stands for a
+function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides `T`.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
