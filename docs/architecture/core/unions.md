@@ -70,8 +70,8 @@ texts of that length differ.
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
 does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
 (`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
-or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
-whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
+or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write goes into each of
+the types ([containers](containers.md), "Writes").
 
 A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm
 of its own (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made
@@ -86,21 +86,20 @@ A value of one type that is no whole number, string or `boolean`, with no union 
 two (`joins.vl:split`), so a `match` with both is full, and a record's `true` or `false` field tells its member of
 a union (`nulls.vl:tellsByTruth`).
 
-**What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
-that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
-place lacks is read at that type, or, where it may be several, by the fields that each is known to have
-(`unions.vl:viewOf`). A container keeps its own type beside what the test showed
-(`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again: a record is stored as
-itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A tested record goes to a place of the type the test
-found where its own type takes no more in the fields both name; else it is only read there, since who holds it
-by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call
-and at a write to an element, or to a field of that name whose value does not pass the test there (`looked.vl:leaves`), whatever object the write went to; which member of its own type the value
-is stays known (`nulls.vl:standing`). A field that the value's own type doesn't
-name is one no write there is seen to reach, so a write that would put another type in such a field of any
-record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
-Where a record of one type fails a test by one field alone, that field is known to have none of what the test
-asked for there (`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md)
-field can fail by what the field stores, and says nothing of any field then.
+**What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts that a test against
+`null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its place lacks is read at that type, or,
+where it may be several, by the fields that each is known to have (`unions.vl:viewOf`). A container keeps its own type
+beside what the test showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again: a record
+is stored as itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A tested record goes
+to a place of the type the test found where its own type takes no more in the fields both name; else it is only read there,
+since who holds it by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends
+at a call and at a write to an element, or to a field of that name whose value does not pass the test there
+(`looked.vl:leaves`), whatever object the write went to; which member of its own type the value is stays known
+(`nulls.vl:standing`). A field that the value's own type doesn't name is one no write there is seen to reach, so a write
+that would put another type in such a field of any record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
+Where a record of one type fails a test by one field alone, that field is known to have none of what the test asked for
+there (`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what the field stores,
+and says nothing of any field then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
@@ -206,6 +205,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## Prevents by construction
 
+- A mistyped literal that widens the literal types in a list beside it: `typeOf` binds it last, and only to those types.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` wherever two of them
   get one type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
@@ -343,8 +343,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
-- Several types of list that storage does not tell apart are not written into. An entry of several types of
-  map is written where each takes it (`maps.vl:putEach`), and not where the assignment is a value.
+- An entry of several types of map is written where each takes it (`maps.vl:putEach`), and not where the
+  assignment is a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.

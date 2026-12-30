@@ -49,6 +49,10 @@ it only ever holds that record, and "what a slot of `K` gives" once two meet (`c
   (`Instance.writes`), and `compiler/core/writes.vl:brokenWrites` asks `brokenBy` about each once all logs are closed.
   Each module is judged by its own logs and those of its imports, so an unrelated module changes nothing. The fault is
   at the write, or at the put where an import writes, or at the import where one import writes what another puts.
+- Where the receiver may be of several types that are stored as one, as `string[] | K[]`, a test for `string[]` shows what
+  it holds and not which it is, since a `K[]` passes too. A value, an entry or a key that is stored there has to go into every
+  one of the types (`lists.vl:intoEach`), and the fault names one that doesn't take it. A `readonly` one among them
+  refuses every write.
 
 **Several layouts.** A slot that is given records of several types is one plain reference. After the walk,
 `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and turns it into a call of a
@@ -233,6 +237,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A value that is put in a slot and that the program's layouts don't know of.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
+- A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
 - A number read from a map as another type than the one that it is stored as.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
@@ -249,6 +254,8 @@ compared, and used as keys, where the answer is known from how they were made.
 ## Gaps
 
 - A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
+- A new list, map or set written out where one of several types stored as one takes it, as `xs.push(["a"])` or
+  `xs.push(...["a"])` past a test of `string[][] | K[][]` or `string[] | K[]`, is made at one of the types and refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
