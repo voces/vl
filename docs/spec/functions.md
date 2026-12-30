@@ -182,8 +182,9 @@ print(run(() => 3)) // refused: argument 1: wrong number of arguments: expected 
 ```
 
 > Status: partial: a lambda must still take every parameter in a list literal whose type is not written, beside
-> a function with an optional, default or rest parameter, where the list, map or record came through a parameter
-> or from a call, and, inside a function, in a field, list or map of the function around it.
+> a function with an optional, default or rest parameter, in a variable that may still be `null`, where the list,
+> map or record came through a parameter or from a call, and, inside a function, in a field, list or map of the
+> function around it.
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
