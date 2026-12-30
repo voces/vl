@@ -20,7 +20,13 @@ import {
 } from "../ir"
 import { refHeapOf, unitNew } from "../ir_unit"
 import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
-import { putSleb, putUleb } from "../wasm_names"
+import {
+  HEAP_STRUCT,
+  HeapType,
+  heapNum,
+  heapRecord,
+  heapRef,
+} from "../heap_types"
 import {
   BOX_IS,
   BOX_LOOK,
@@ -62,36 +68,18 @@ import { Reps, repMint } from "../rep_table"
 
 // ── heap types ──────────────────────────────────────────────────────────────
 
-// WebAssembly's type of every struct.
-export const STRUCT = -21
-
 // What every box of a list, a map, a set or a function extends: a reader that takes any of them reads it here.
 export const REF_BOX = "box reference"
 
-// The entry of the heap type of a box: what it holds, and the box type `over` that it extends, or -1.
-export function boxEntry(holds: BoxKind, over: i32): u8[] {
-  const entry: u8[] = []
-  const code = match holds {
-    "none" => 0
-    "ref" => 0x63
-    "i64" => 0x7e
-    "f32" => 0x7d
-    "f64" => 0x7c
-    "i32" => 0x7f
-    "vector" => 0x7b
+// The heap type of a box: what it holds, and the box type `over` that it extends, or -1.
+export function boxType(holds: BoxKind, over: i32): HeapType {
+  const parts = match holds {
+    "none" => []
+    "ref" => [heapRef(HEAP_STRUCT, true, false)]
+    "vector" => [heapNum("v128", false)]
+    "i32" | "i64" | "f32" | "f64" => [heapNum(holds, false)]
   }
-  if over >= 0 {
-    entry.push(0x4f, 1)
-    putUleb(entry, over)
-  } else if code == 0x63 {
-    entry.push(0x50, 0)
-  }
-  entry.push(0x5f, if code == 0 { 0 } else { 1 })
-  if code == 0 { return entry }
-  entry.push(code as% u8)
-  if code == 0x63 { putSleb(entry, STRUCT) }
-  entry.push(0)
-  return entry
+  return heapRecord(parts, over, holds == "ref" && over < 0)
 }
 
 // ── steps ───────────────────────────────────────────────────────────────────
@@ -332,7 +320,7 @@ function takenOut(
   )
   const get: Rhs = { rwOp: "struct.get", rwHeap: heap, rwArgs: [box], rwImm: 0 }
   if h != "ref" { return get }
-  const x = w.let_(rawRef(gen.reps, STRUCT, true), get)
+  const x = w.let_(rawRef(gen.reps, HEAP_STRUCT, true), get)
   return asHeap(x, refHeapOf(gen, to))
 }
 
@@ -358,7 +346,7 @@ function layoutsOf(b: Boxing, r: i32): i32[] {
 // Reference `o` as one on heap type `heap`.
 function asHeap(o: Opnd, heap: i32): Rhs {
   return {
-    rwOp: if heap == STRUCT { "ref.as_non_null" } else { "ref.cast" },
+    rwOp: if heap == HEAP_STRUCT { "ref.as_non_null" } else { "ref.cast" },
     rwHeap: heap,
     rwArgs: [o],
     rwImm: 0,

@@ -280,27 +280,37 @@ type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
 const f: F = () => 1 // refused: this function fits more than one member of the union
 ```
 
-**Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
-function's returns, may give different functions where no type is written.
-- If the functions have the same parameter types, the value has one function type, and its result is
-  the union of their results. An `is` test for one branch's own type is then never true, and warns.
-- If their parameter types differ, the value is a union of function types. [T9.14](#t9-14) gives the
-  type of a call through it. The call is refused when one of the functions cannot take its arguments.
-
-This part is provisional: the answer of the `is` test may change.
+**Branches that give different functions.** If no type is written, the branches of an `if`, a `match` or
+a block, or a function's returns, may give different functions. The value is the function that was chosen,
+and an `is` test answers for that function ([narrowing.md §N2.2](narrowing.md#n2-2)). Every function that
+the value may hold must accept a call, even one that was not chosen ([T9.14](#t9-14)).
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
 function name(x: i32): string { return "n" }
 function pick(c: boolean) { return if c { inc } else { name } }
 print(pick(true)(1)) // prints 2
+print(pick(true) is (x: i32) => i32) // prints true
+print(pick(false) is (x: i32) => i32) // prints false
+```
+
+```vl
+function inc(x: i32): i32 { return x + 1 }
+function up(s: string): string { return s + "!" }
+function pick(c: boolean) { return if c { inc } else { up } }
+print(pick(true)(1)) // refused: argument 1: expected string, got 1
 ```
 
 > Why: A lambda written in place shows which parameters it takes, and a name does not. A value in a
 > union holds one function, so choosing among several members it fits would be arbitrary. A lambda's
 > body does not choose, because the choice would then depend on where the body happens to check.
 
-> Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of a value".
+> Status: partial: a call through a union of annotated function types whose parameters differ is refused as
+> "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
+> A function from a place annotated with a wider type, such as one that gives a `string` in a variable of type
+> `(x: i32) => string | null`, may be tested as that wider type in an annotated union or a list:
+> `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
+> test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
@@ -559,7 +569,26 @@ print(w()(3)) // prints 3
 print(w()("s")) // prints s
 ```
 
-Inside a function that receives a generic function and calls it, the received function has one type.
+A function can also receive a generic function and call it at several types. This works if the parameter
+has no written type, or if its type is a type parameter with no bound, such as `F` ([T9.5](#t9-5)). The
+body is checked for each function that is passed. If the body calls it with an argument that it cannot
+take, passing it is refused ([T9.7](#t9-7)).
+
+```vl
+function report(log) {
+  log("done")
+  log(3)
+}
+report((v) => print("got \{v}")) // prints got done, got 3
+```
+
+```vl
+function report(log) {
+  log("done")
+  log(3)
+}
+report((v: string) => print(v)) // refused: argument 1: expected string, got 3 (in `report`, at 3:7)
+```
 
 > Why: A call through the variable may use any type, so the variable cannot hold a function that
 > accepts only one.

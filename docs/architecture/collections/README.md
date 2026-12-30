@@ -90,7 +90,7 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    ([`ir-loops`](../ir-loops.md)); otherwise it stays one out-of-line function.
 2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
    length and the keys backing's array length their capacity; a Set's values backing is the shared
-   empty one. One writer lays the struct out (`compiler/gen_helpers.vl:tsMapStructBody`, its
+   empty one. One function lays the struct out (`compiler/ir_unit_map.vl:mapType`, its
    fields named `MF_*`). Its hash index is either empty or placed. An empty index (small mode, the shared empty array) means every probe
    scans entries `[0, count)`; a placed one holds every live entry at under 1/2 occupancy. The one
    transition, empty to placed, is the append's resize once `count` passes `SMALL_MAP` (8):

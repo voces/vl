@@ -1,6 +1,7 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
+import { repValtype } from "../gen_types"
 import { ovDeclPlain } from "../ast"
 import { workAt } from "../trap_site"
 import { dispatchFunction } from "./dispatch"
@@ -116,13 +117,12 @@ import {
 } from "../rep_table"
 import {
   repMapSlot,
-  repSlotValtype,
+  repPart,
   repStoreBack,
   repStoreHeap,
   repStoreNote,
-  repStoreOver,
-  repValtype,
 } from "../ir_rep_store"
+import { HEAP_STRUCT, HeapPart, heapList } from "../heap_types"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
 import {
@@ -166,9 +166,8 @@ import {
   BoxKind,
   Boxing,
   REF_BOX,
-  STRUCT,
   addBoxes,
-  boxEntry,
+  boxType,
   crossed,
   hasSlots,
   lookFunction,
@@ -959,35 +958,30 @@ function minted(p: Build, r: i32): i32 {
   const own = made(p, r, repAt(p.layouts, r))
   if !inner {
     p.minting = false
-    writeTypes(p)
+    setTypes(p)
   }
   return own
 }
 
-// Writes the types that `minted` made: a type may hold itself, so its parts are all made before. A type
-// that no other extends is final: an engine tests a value for one by a single compare.
-function writeTypes(p: Build) {
+// Sets the types that `minted` made: a type may hold itself, so its parts are all made before.
+function setTypes(p: Build) {
   for m in p.maps {
     const heap = unitMapType(p.gen, m.own, m.keys, m.vals, m.fns != null)
     if heap < 0 { p.missing = "a map with keys or values of this type" }
   }
   for x in p.later {
-    const entry: u8[] = []
-    if x.open { entry.push(0x50, 0) }
-    if x.over >= 0 {
-      entry.push(0x4f, 1)
-      putUleb(entry, x.over)
-    }
-    entry.push(if x.isArray { 0x5e } else { 0x5f })
-    if !x.isArray { putUleb(entry, x.parts.length) }
+    const parts: HeapPart[] = []
     for r in x.parts {
-      pushAll(
-        entry,
-        if x.isArray { repSlotValtype(p.gen.reps, r) } else { repValtype(p.gen.reps, r) },
-      )
-      entry.push(1)
+      const part = repPart(p.gen.reps, r, x.isArray)
+      if part != null { parts.push(part) }
     }
-    unitTypeSet(p.gen, x.heap, entry)
+    // One with a part that has no storage stays unset, which stops a module that uses it.
+    if parts.length < x.parts.length { continue }
+    unitTypeSet(
+      p.gen,
+      x.heap,
+      { htArray: x.isArray, htParts: parts, htOver: x.over, htOpen: x.open },
+    )
   }
   for m in p.maps {
     if unitMap(p.gen, m.own, m.keys, m.vals, m.fns) < 0 {
@@ -1091,10 +1085,7 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   p.later.push(
     { heap: back, parts: [elem], isArray: true, over: -1, open: false },
   )
-  const parts: u8[] = [0x5f, 3, 0x64]
-  putSleb(parts, back)
-  for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
-  unitTypeSet(p.gen, list, parts)
+  unitTypeSet(p.gen, list, heapList(back))
   return filled(p, r, own, { rlsElem: elem })
 }
 
@@ -1117,7 +1108,6 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   ) } else { -1 }
   const heap = unitType(p.gen, key)
   const own = opened(p, r, heap, -1)
-  if over >= 0 { repStoreOver(p.gen.reps, heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
   const open = same(p.ts, t, functionObject(p.ts))
@@ -1179,7 +1169,7 @@ function mintedMap(p: Build, r: i32): i32 {
 // A value of several types is a reference to any struct, which is on the heap type of one of them.
 function mintedBox(p: Build, r: i32, n: RBox): i32 {
   p.unions = true
-  const own = opened(p, r, STRUCT, -1)
+  const own = opened(p, r, HEAP_STRUCT, -1)
   return filled(p, r, own, { rbArms: n.rbArms.map((a) => minted(p, a)) })
 }
 
@@ -1192,8 +1182,7 @@ function boxOf(p: Build, key: string, holds: BoxKind): i32 {
   const over = if holds == "ref" && key != REF_BOX { boxOf(p, REF_BOX, "ref") } else { -1 }
   const heap = unitType(p.gen, name)
   p.boxes[name] = heap
-  unitTypeSet(p.gen, heap, boxEntry(holds, over))
-  if over >= 0 { repStoreOver(p.gen.reps, heap, over) }
+  unitTypeSet(p.gen, heap, boxType(holds, over))
   return heap
 }
 
@@ -1403,7 +1392,7 @@ function castTo(p: Build, x: Opnd, a: i32, b: i32): RRawOp | null {
 }
 
 function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
-  const own = opened(p, r, STRUCT, -1)
+  const own = opened(p, r, HEAP_STRUCT, -1)
   p.several[own] = true
   return filled(p, r, own, { rlOf: n.rlOf.map((l) => minted(p, l)) })
 }

@@ -92,13 +92,14 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
   (`scripts/vl-host/src/main.rs:dev_tree` finds a development checkout).
 - `scripts/vl-host/src/main.rs:read_module_key`: the host's one reply to every module read;
   `scripts/vl-host/src/main.rs:read_std_module` turns a `std:` key into source.
+- `tools/vl/main.vl:stdDir`: the std of the host in VL, `$VL_STD` or else `std` in the working directory.
 - `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor`: a file's root.
 - `compiler/driver.vl:modResolve`: a specifier's key or refusal, read by the import scan, the import
   diagnostic and the LSP's `WasmChecker.resolveSpecifier`. `compiler/driver.vl:modResolveSpecifier`
   finds the key.
 - `compiler/driver.vl:modAbsKey`: a file's identity. `compiler/driver.vl:modPathKey`: its key.
 - `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds.
-- `scripts/gen-std.vl:collectStdSources`: the walk that every embedded copy is written from, with
+- `tools/vl/std_tree.vl:stdTree`: the walk that every embedded copy is written from, with
   `compiler/driver.vl:stdExportsText` for the export table.
 
 ## How it is checked
