@@ -101,14 +101,19 @@ says what `E` is by the table above, where a `let` that begins as a plain `null`
 (`exprs.vl:fills`). Whether a value may be null is read off the shape: what a map or `.pop()` gives may be, and a `!` on a
 value that is only null so far stops there.
 
-A test for that member rules its arm out, as one that no value gets to. Past an `if`, a `match` or an `&&`, the arm counts
+A test for that member rules its arm out, as one that no value gets to. After `let q = S([])`, a store `q = { e: 1 }` that
+the walk comes to later may say `E`, and the arm may say more of it, `if q != null { q.e = 2.5 }`. So the part notes that an
+arm was skipped (`OpenType.tested`), and once a use gives it a type, one round begins with none again and walks those
+arms too (`opens.vl:walksSkipped`). A function that skipped one tells its caller so (`opens.vl:toldBy`) and is walked for
+that round by a key of its own (`opens.vl:walksArms`). Past an `if`, a `match` or an `&&`, the arm counts
 all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole type there, so `let all = r.ok` takes a
 `false` later. A record that holds itself, `{ e: E, causes: Err<E>[] }`, has no value either while its `E` is open.
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
 (`deliver.vl:mayGo`). A value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing
-of `E` from its `T`. Where several are left, the use says nothing. A record that a test found to be of a type is stored as
+of `E` from its `T`. Where several are left, a value that a place takes tells the first that can hold it, and any other
+use of that one decides instead (`opens.vl:tellsFirst`). A record that a test found to be of a type is stored as
 one of that type (`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
 
 The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`),
