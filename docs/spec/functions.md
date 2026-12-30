@@ -280,10 +280,10 @@ type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
 const f: F = () => 1 // refused: this function fits more than one member of the union
 ```
 
-**Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
-function's returns, may give different functions where no type is written. The value is the function that
-was chosen, and an `is` test answers for that function ([narrowing.md §N2.2](narrowing.md#n2-2)). A call must
-suit every function that the value may hold ([T9.14](#t9-14)).
+**Branches that give different functions.** If no type is written, the branches of an `if`, a `match` or
+a block, or a function's returns, may give different functions. The value is the function that was chosen,
+and an `is` test answers for that function ([narrowing.md §N2.2](narrowing.md#n2-2)). Every function that
+the value may hold must accept a call, even one that was not chosen ([T9.14](#t9-14)).
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
@@ -305,10 +305,12 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > union holds one function, so choosing among several members it fits would be arbitrary. A lambda's
 > body does not choose, because the choice would then depend on where the body happens to check.
 
-> Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of
-> a value" if their parameters differ and none of them takes the others. A function in a union is tested as the
-> annotated type that it was put there with: one that gives a `string`, from a variable of type
-> `(x: i32) => string | null`, is not a `(x: i32) => string` there, though it is in the variable.
+> Status: partial: a call through a union of annotated function types whose parameters differ is refused as
+> "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
+> A function from a place annotated with a wider type, such as one that gives a `string` in a variable of type
+> `(x: i32) => string | null`, may be tested as that wider type in an annotated union or a list:
+> `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
+> test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
@@ -567,9 +569,10 @@ print(w()(3)) // prints 3
 print(w()("s")) // prints s
 ```
 
-A function can also receive a generic function and call it at several types. The parameter has no written
-type, or a type parameter such as `F`. Each call checks the body with the function that is passed
-([T9.5](#t9-5)). It is refused if the body calls that function with an argument it cannot take.
+A function can also receive a generic function and call it at several types. This works if the parameter
+has no written type, or if its type is a type parameter with no bound, such as `F` ([T9.5](#t9-5)). The
+body is checked for each function that is passed. If the body calls it with an argument that it cannot
+take, passing it is refused ([T9.7](#t9-7)).
 
 ```vl
 function report(log) {
