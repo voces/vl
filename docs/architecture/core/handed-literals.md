@@ -28,11 +28,11 @@ hands it to counts, in the order of its calls (`calls.vl:useOf`). That is looked
 otherwise, and never in the walks that the answer goes into, or it would rest on itself and on where a ring of calls was
 entered.
 
-A whole number written in a call is an `i32` that the call may take, so the call also asks whether one of those functions
-puts it in an `i64`. It then tries the number as an `i64` (`calls.vl:nearest`), and keeps that where nothing is wrong in
-what runs, the result has the same type, or no reader, or a place that takes it (`calls.vl:givesOn`), and no walk below it
-would have told another walk of a type (`calls.vl:isLeaking`). So no use of the result has to be looked for, and none is
-refused for it.
+A whole number written in a call is an `i32` that the call may take, so the call also asks whether one of those
+functions puts it in an `i64`. It then tries the number as an `i64` (`calls.vl:nearest`), and keeps that where nothing
+is wrong in what runs, no other argument gets another type by a type parameter that they share, the result has the same
+type, or no reader, or a place that takes it (`calls.vl:givesOn`), and no walk below it would have told another walk of
+a type (`calls.vl:isLeaking`). So no use of the result has to be looked for, and none is refused for it.
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which
@@ -72,6 +72,10 @@ once the program's instances are filled.
   by itself.
 - `Instance.leaks` also counts what would have told another walk nothing new, so a whole number may stay an `i32` where the
   rule makes it an `i64`.
+- `l.push(k)` before `l.push(outer(1))`, for an `i64` `k` and an `l` that began empty, leaves that `1` an `i32`. In the other
+  order it is an `i64`.
+- A whole number that shares a type parameter with another argument stays an `i32` where that one could take an `i64`
+  unseen, as in `two(a, 1)` for `const a = 0`.
 - Where a type parameter also types a lambda in the call, as in `ap(1, (v) => v)` for `ap<T>(x: T, f: (t: T) => T)`, a
   whole number stays an `i32`, also for a function that itself puts it in an `i64`.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
