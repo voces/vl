@@ -186,18 +186,18 @@ is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes 
 
 **A union of function types.** Members that only their function types tell apart have the one storage, so each has a numbered
 arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read which box
-it is. An arm belongs to one union: a value that goes to another is put in the box it has there. The function that goes to `F
-| G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose parameters
-it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the first
-counts ([T8.3](../../spec/functions.md#t8-3)). A choice there keeps the type that each of its functions goes as
-(`exprs.vl:choiceOfFunctions`). Out of a variable of no written type the number says which it is (`unions.vl:byFunction`), and
-one that fits two of the types there is refused. A test asks whether the member fits the tested type, so a function put at `F` is a
-`G` too where `F` fits `G`. A function in a place of one function type has no such box: a test for another type compares its
-number with those of the program's functions that come to such places, also through a place of a third function type, and fit
-the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the call is refused, since it stands
-for the type that function is written with. Where the types say that no function is of both and the program has one, the test
-is refused. A read of such a field out of one of several records that are stored alike tests the record first
-(`records.vl:storedApart`).
+it is. An arm belongs to one union: a value that goes to another gets the box it has there. The function that goes to `F | G`
+is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose parameters it is
+written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the first counts
+([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came as
+(`joins.vl:meets`), and a call goes through the one type that all with the same parameters make (`calls.vl:asOneFunction`).
+Out of a variable of no written type the number says which it is (`unions.vl:byFunction`), and one that fits two types there
+is refused. A test asks whether the member fits the tested type, so a function put at `F` is a `G` too where `F` fits `G`. A
+function in a place of one function type has no such box: a test for another type compares its number with those of the
+program's functions that come to such places, also through a place of a third function type, and fit the tested type
+(`looks.vl:byNumber`). A tested type parameter that is one function in the call is refused, since it stands for the type that
+function is written with. Where the types rule that out and the program has such a function, the test is refused. A read of
+such a field out of one of several records stored alike tests the record first (`records.vl:storedApart`).
 
 **Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the
@@ -320,7 +320,7 @@ Each of these is refused by name.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
   stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
   writes (`own_records.vl`).
-- A call of a value of type `F | G` that no test has narrowed.
+- A call of a value of type `F | G` that no test has narrowed, where their parameters differ.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
 - A function that captures one made at its own place, eight deep, written in a loop to what it captures (`closures.vl:nestedIn`).

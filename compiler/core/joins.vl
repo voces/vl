@@ -92,6 +92,7 @@ import {
   asMet,
   boolLit,
   heldAt,
+  isByCalls,
   isView,
   numeralOf,
   openedType,
@@ -332,7 +333,8 @@ function armNode(ts: Types, m: i32): TypeNode {
 }
 
 // Whether two arms make one type of their parts' joins: records of the same fields with no literal
-// field to tell them apart, functions of the same parameters, containers that are both open.
+// field to tell them apart, a function type that comes from calls and one with the same parameters, containers that are
+// both open. Two written function types stay two, since a test asks which one a value came as (T8.3).
 function meets(ts: Types, a: i32, b: i32): boolean {
   const x = armNode(ts, a)
   const y = armNode(ts, b)
@@ -343,12 +345,28 @@ function meets(ts: Types, a: i32, b: i32): boolean {
       && (isOpen(ts, a, []) || isOpen(ts, b, []))
       && x.names.every((f) => y.names.includes(f))
       && !x.kids.mapIndexed((k, i) => isTag(ts, k) && isTag(ts, y.kids[i])).includes(true)
-    "func" => !x.marks
-      .mapIndexed((m, i) => m == y.marks[i] && same(ts, x.kids[i], y.kids[i]))
-      .includes(false)
+    "func" => (isByCalls(x) || isByCalls(y)) && takesAlike(ts, x, y)
     "list" | "map" | "set" => isOpen(ts, a, []) && isOpen(ts, b, [])
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "known" | "new" | "alias" | "knot" | "seen" | "proved" | "held" => false
   }
+}
+
+// Whether function types `x` and `y` have the same parameters.
+function takesAlike(ts: Types, x: TypeNode, y: TypeNode): boolean {
+  return x.kids.length == y.kids.length
+    && !x.marks
+    .mapIndexed((m, i) => m == y.marks[i] && same(ts, x.kids[i], y.kids[i]))
+    .includes(false)
+}
+
+// The one type that a call through any of the function types `all` has, whose result is any of theirs, or NEVER where
+// their parameters differ (T9.14).
+export function calledAs(ts: Types, all: i32[]): i32 {
+  const ns = all.map((m) => armNode(ts, m))
+  if !ns.every((n) => n.form == "func" && takesAlike(ts, ns[0], n)) {
+    return NEVER
+  }
+  return joinGroup(ts, { todo: [], names: Map() }, all)
 }
 
 // Whether `t` is made of literal types, so that a field of it tells records apart.

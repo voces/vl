@@ -281,26 +281,25 @@ const f: F = () => 1 // refused: this function fits more than one member of the 
 ```
 
 **Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
-function's returns, may give different functions where no type is written.
-- If the functions have the same parameter types, the value has one function type, and its result is
-  the union of their results. An `is` test for one branch's own type is then never true, and warns.
-- If their parameter types differ, the value is a union of function types. [T9.14](#t9-14) gives the
-  type of a call through it. The call is refused when one of the functions cannot take its arguments.
-
-This part is provisional: the answer of the `is` test may change.
+function's returns, may give different functions where no type is written. The value is then a union of
+their function types, and an `is` test answers for the function that was chosen. [T9.14](#t9-14) gives the
+type of a call through it. The call is refused when one of the functions cannot take its arguments.
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
 function name(x: i32): string { return "n" }
 function pick(c: boolean) { return if c { inc } else { name } }
 print(pick(true)(1)) // prints 2
+print(pick(true) is (x: i32) => i32) // prints true
+print(pick(false) is (x: i32) => i32) // prints false
 ```
 
 > Why: A lambda written in place shows which parameters it takes, and a name does not. A value in a
 > union holds one function, so choosing among several members it fits would be arbitrary. A lambda's
 > body does not choose, because the choice would then depend on where the body happens to check.
 
-> Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of a value".
+> Status: partial: a call through a union of annotated function types whose parameters differ is refused as
+> "not built yet: a call of a value".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
