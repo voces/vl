@@ -2385,7 +2385,7 @@ export class Interp {
     // over one computes exactly, as a decimal tree does: the result is that value, a decimal.
     if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && r.k === "union") {
       let names: string[] = [];
-      try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
+      try { names = this.unionArms(r, env).flatMap((a) => this.unionArms(this.resolve(a, env), env)).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
       if (new Set(names.filter((n) => ["i32", "i64", "f32", "f64"].includes(n))).size > 1) {
         const d = radixDecimal(v, names.includes("i64")), x = d.i!;
         if (names.includes("i64") && isWideLeaf(v)) return toKind(d, "i64");
