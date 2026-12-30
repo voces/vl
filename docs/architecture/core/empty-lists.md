@@ -47,10 +47,10 @@ Null alone says nothing of what else is there. The first other value `T` in the 
 from the next walk on the name is null beside an open part of its own (`opens.vl:typeNow`, `OpenType.isRest`), which a
 later use gives its type. Each part is split so before a walk begins (`opens.vl:besideNulls`), so a list of such lists
 has the open part too, whichever comes first. That part never hears null. Where no use says it, no value has its type: a
-test for the rest leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so it says nothing of
-the list, wherever it goes (`lists.vl:elementAt`, `opens.vl:isNullSoFar`). A choice of a new list and null, as `if c {
-[] } else { null }`, says both to the list that it goes into (`lists.vl:intoSlot`). Of the elements of two lists, `T`
-and `U | null`, the first take the whole of the other type, and `U` hears nothing.
+test for the rest leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so
+it says nothing of the list, wherever it goes (`lists.vl:elementAt`, `opens.vl:isNullSoFar`). A choice of a new list and
+null, as `if c { [] } else { null }`, says both to the list that it goes into (`lists.vl:intoSlot`). Of the elements of
+two lists, `T` and `U | null`, the first take the whole of the other type, and `U` hears nothing.
 
 What a name took out of a new record or list that a place then makes again at another type is found anew. That happens
 before the next walk, since later uses in this one still read the type that is no more (`Opens.remakes`). An open part
