@@ -630,8 +630,8 @@ calls, too.
 ### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`
 
 A whole-number literal passed to an unannotated parameter is normally an `i32`. It is an `i64`
-instead when the body puts the parameter somewhere that needs an `i64`, and nothing needs it to be an
-`i32`.
+instead when the body, or a function that it passes the parameter to, puts it somewhere that needs an
+`i64`, and nothing needs it to be an `i32`.
 
 ```vl
 function next(x) {
