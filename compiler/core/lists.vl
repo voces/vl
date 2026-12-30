@@ -240,7 +240,8 @@ export function intoField(w: Walk, v: Value, slot: i32, node: i32): Opnd {
 
 // Puts `got` in part `name` ("" for an element) of a value of type `to`, whose place knows that part at
 // type `slot`: the operand to store, or null for a fault. Where the value is known to store the part
-// at another type, `own`, it takes only what is of that very type.
+// at another type, `own`, it takes only what is of that very type. A list or a map that may be of several types stored
+// as one takes what each of them does.
 export function intoPart(
   w: Walk,
   got: Value,
@@ -250,6 +251,20 @@ export function intoPart(
   name: string,
   node: i32,
 ): Opnd | null {
+  const ms = membersOf(w.ts, to)
+  if name == "" && ms.length > 1 && !isBox(w.ts, to) {
+    const last = (t: i32): i32 => {
+      const kids = madeAs(w, t).kids
+      return kids[kids.length - 1]
+    }
+    return intoEach(
+      w,
+      got,
+      ms,
+      node,
+      (m) => intoPart(w, got, m, last(m), last(ownOf(w.ts, m)), "", node),
+    )
+  }
   const v = namedAt(w, got, slot)
   const wrong = w.faults.length
   const into = if name == "" { intoSlot } else { intoField }
@@ -283,6 +298,47 @@ export function intoPart(
     }
   }
   return if w.faults.length > wrong { null } else { o }
+}
+
+// `v` as `put` puts it into a container of each of the types `ms`, which are stored as one, or null after a fault: which
+// of them the container has is not known where it runs.
+export function intoEach(
+  w: Walk,
+  v: Value,
+  ms: i32[],
+  node: i32,
+  put: (m: i32) => Opnd | null,
+): Opnd | null {
+  const wrong = w.faults.length
+  let o: Opnd | null = null
+  let past = -1
+  for m in ms {
+    const told = w.faults.length
+    const x = put(m)
+    if x != null && w.faults.length == told {
+      o = x
+    } else if past < 0 {
+      past = m
+    } else {
+      while w.faults.length > told { w.faults.pop() }
+    }
+  }
+  if past < 0 { return o }
+  if o != null {
+    while w.faults.length > wrong { w.faults.pop() }
+    const one = literalOf(w.ts, v)
+    fault(
+      w,
+      node,
+      {
+        q: "not each",
+        to: unproved(w.ts, past),
+        from: if one < 0 { v.ty } else { one },
+        name: "",
+      },
+    )
+  }
+  return null
 }
 
 // Has each set of functions in `own` that a new list, map or record of the module began with take the functions that
@@ -391,8 +447,6 @@ function outside(t: Tree, least: i64, most: i64): i64 | null {
 
 // ── parts of a new value ────────────────────────────────────────────────────
 
-const ALIKE_WRITE = "a write into several types of list that are stored as one"
-
 // Writes `v` to element `p` of one of several lists.
 function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
   const x = inVariable(w, v)
@@ -400,10 +454,6 @@ function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
   const os = operandsOf(w, p)
   const i = lasting(w, os[1])
   eachWay(w, plain(p.list.ty, os[0]), VOID, (l): Opnd => {
-    if isAlikeLists(w, l.ty) {
-      unbuilt(w, at, ALIKE_WRITE)
-      return ovOf(-1)
-    }
     const o = intoPart(w, x, l.ty, slotOf(w, l.ty), ownSlot(w, l.ty), "", at)
     if o == null { return ovOf(-1) }
     w.b.node = node
@@ -745,7 +795,7 @@ export function asRead(w: Walk, v: Value): Value {
 }
 
 // Whether `t` is several types of list that are stored as one.
-function isAlikeLists(w: Walk, t: i32): boolean {
+export function isAlikeLists(w: Walk, t: i32): boolean {
   const ms = membersOf(w.ts, t)
   return ms.length > 1
     && !isBox(w.ts, t)
@@ -888,9 +938,9 @@ export function sizeAt(w: Walk, ty: i32, list: Opnd): Opnd {
 
 // Whether list type `t` may be written, after a fault at `node` where it may not.
 export function writable(w: Walk, t: i32, node: i32, what: string): boolean {
-  const n = listNode(w, t)
-  if n == null || !n.marks[0] { return true }
-  fault(w, node, { q: "view", on: t, name: what })
+  const view = if t < 0 { null } else { membersOf(w.ts, t).find((m) => listNode(w, m)?.marks[0] ?? false) }
+  if view == null { return true }
+  fault(w, node, { q: "view", on: view, name: what })
   return false
 }
 
@@ -933,7 +983,12 @@ export function writeElement(
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
   growsPart(w, n, v)
-  if isAlikeLists(w, p.list.ty) { return unbuilt(w, n.binLeft, ALIKE_WRITE) }
+  if isAlikeLists(w, p.list.ty) {
+    const given = putAs(w.ts, v, t)
+    put(t, given)
+    bumpElement(w, p.list.ty, given)
+    return writeInto(w, p, v, n.binRight, node)
+  }
   if isLists(w, p.list.ty) {
     bumpElement(w, -1)
     return writeInto(w, p, v, n.binRight, node)

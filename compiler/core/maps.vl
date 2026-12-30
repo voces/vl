@@ -28,6 +28,7 @@ import {
   assignedValue,
   builtAt,
   elementAt,
+  intoEach,
   intoPart,
   intoSlot,
   isSet,
@@ -307,7 +308,7 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
       marks: [from, from],
       node: p.node,
     }
-    const key = keyIn(w, one, true)
+    const key = keyIn(w, one, true, false)
     if key == null { return imm(BOOL, 0) }
     w.b.node = node
     return let_(
@@ -320,8 +321,13 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
 }
 
 // Key `p.at` of map `p.list`, as an operand, or null after a fault. `now` says that nothing is computed between
-// this and its use.
-export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
+// this and its use, and `stores` that the map may keep the key.
+export function keyIn(
+  w: Walk,
+  p: Place,
+  now: boolean,
+  stores: boolean,
+): Opnd | null {
   if holdsAnyValue(w.ts, p.at.ty) {
     unbuilt(w, p.node, ANY_TEST)
     return null
@@ -335,8 +341,16 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     return null
   }
   const wrong = w.faults.length
-  const k = keyOperand(w, p.at, p.list.ty, p.node)
-  if w.faults.length > wrong { return null }
+  const ty = p.list.ty
+  // Types of map that are stored as one each take a key that is stored, and are asked for one that any of them may hold.
+  const k = if !isMaps(w, ty) { keyOperand(w, p.at, ty, p.node) } else if stores { intoEach(
+    w,
+    p.at,
+    membersOf(w.ts, ty),
+    p.node,
+    (m) => keyOperand(w, p.at, m, p.node),
+  ) } else { intoSlot(w, p.at, keysOf(w, ty), p.node) }
+  if k == null || w.faults.length > wrong { return null }
   return if now { k } else { lasting(w, k) }
 }
 
@@ -359,7 +373,7 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     plainly("reads present", p.list.ty, node, ""),
   )
   const asked = isAsked(w, node)
-  const key = keyIn(w, p, true) ?? keyMeanwhile(w, p)
+  const key = keyIn(w, p, true, false) ?? keyMeanwhile(w, p)
   if key == null { return noValue() }
   const m = mapIn(w, p)
   w.b.node = node
@@ -470,7 +484,8 @@ export function writeEntry(
   if given.ty == NEVER || given.ty == VOID { return noValue() }
   const t = elementOf(w.ts, ty)
   const puts = putAs(w.ts, given, t)
-  const v = rightSide(w, given, t, at, used)
+  // Each of several types that are stored as one takes the value as it is written.
+  const v = if isMaps(w, ty) { given } else { rightSide(w, given, t, at, used) }
   const o = entryValue(w, p, v, at)
   if o == null { return noValue() }
   replaced(w, v)
@@ -505,7 +520,7 @@ export function putEntry(
     const v = w.run.expr(w, n.binRight, -1)
     return if isGone(v.ty) { noValue() } else { unbuilt(w, node, "null") }
   }
-  const key = keyIn(w, p, false)
+  const key = keyIn(w, p, false, true)
   fills(w, p.list, n.binLeft)
   const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
   growsPart(w, n, v)
@@ -524,32 +539,34 @@ export function putEach(w: Walk, p: Place, n: BinExpr, node: i32): Value {
     fault(w, node, { q: "set index" })
     return noValue()
   }
+  // What a test showed of the map is for reading it alone (N1.2).
+  asDeclared(w, p.list)
   const i = named(w, p.at)
   const types = membersOf(w.ts, p.list.ty).map((m) => elementOf(w.ts, m))
-  const alike = types.every((t) => same(w.ts, t, types[0]))
+  // Types that are stored as one have a slot for all of them.
+  const alike = !isBox(w.ts, p.list.ty)
+    || types.every((t) => same(w.ts, t, types[0]))
   const v = named(
     w,
-    w.run.expr(w, n.binRight, if alike { types[0] } else { -1 }),
+    w.run.expr(
+      w,
+      n.binRight,
+      if alike { elementOf(w.ts, p.list.ty) } else { -1 },
+    ),
   )
   if isGone(v.ty) { return noValue() }
   eachWay(w, p.list, VOID, (x): Opnd => {
     const o = lasting(w, x.op)
-    const outer = w.b.at
-    // Types of map that are stored alike each say what goes in, and one write serves them all.
-    for m, k in membersOf(w.ts, x.ty) {
-      if k > 0 { w.b.at = [] }
-      const one: Place = {
-        list: plain(m, o),
-        at: i,
-        marks: p.marks,
-        node: p.node,
-      }
-      if mapWritable(w, one.list, n.binLeft, "index assignment") {
-        const key = keyIn(w, one, false)
-        if key != null { writeEntry(w, one, key, v, node, n.binRight, false) }
-      }
+    const one: Place = {
+      list: plain(x.ty, o),
+      at: i,
+      marks: p.marks,
+      node: p.node,
     }
-    w.b.at = outer
+    if mapWritable(w, one.list, n.binLeft, "index assignment") {
+      const key = keyIn(w, one, false, true)
+      if key != null { writeEntry(w, one, key, v, node, n.binRight, false) }
+    }
     return ovOf(-1)
   })
   return plain(VOID, ovOf(-1))
@@ -589,9 +606,9 @@ export function mapWritable(
   node: i32,
   what: string,
 ): boolean {
-  const n = mapNode(w, v.ty)
-  if n == null || !n.marks[0] { return true }
-  fault(w, node, { q: "view", on: v.ty, name: what })
+  const view = if v.ty < 0 { null } else { membersOf(w.ts, v.ty).find((m) => mapNode(w, m)?.marks[0] ?? false) }
+  if view == null { return true }
+  fault(w, node, { q: "view", on: view, name: what })
   return false
 }
 
@@ -616,12 +633,10 @@ export function mapMethod(
     || name == "add"
     || name == "delete"
     || name == "clear"
-  if writes && !mapWritable(w, v, node, "`." + name + "()`") {
-    return noValue()
-  }
   if writes {
     goesOn(w, v, node)
     asDeclared(w, v)
+    if !mapWritable(w, v, node, "`." + name + "()`") { return noValue() }
   }
   const m = named(w, v)
   if name == "clear" {
@@ -634,7 +649,7 @@ export function mapMethod(
   }
   if many == 0 { return partsOf(w, m, name == "keys" || set, node) }
   const from = w.b.at.length
-  const k = w.run.expr(w, n.callArgs[0], keyRead(w, v.ty))
+  const k = w.run.expr(w, n.callArgs[0], keysOf(w, v.ty))
   if k.ty == VOID { fault(w, n.callArgs[0], { q: "novalue" }) }
   if k.ty == NEVER || k.ty == VOID { return noValue() }
   stillKnown(w, m, v.tick)
@@ -646,7 +661,7 @@ export function mapMethod(
   }
   if name == "get" { return readEntry(w, p, node) }
   if name == "has" && isPastKeys(w, p) { return hasEach(w, p, node) }
-  const key = keyIn(w, p, many == 1)
+  const key = keyIn(w, p, many == 1, name == "set" || name == "add")
   if name == "set" {
     fills(w, m, node)
     const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))
@@ -778,6 +793,7 @@ export function severalMethod(
       marks: [from, w.b.at.length],
       node: n.callArgs[0],
     },
+    false,
     false,
   )
   if key == null { return noValue() }
