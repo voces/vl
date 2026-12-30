@@ -189,13 +189,15 @@ arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a reco
 it is. An arm belongs to one union: a value that goes to another is put in the box it has there. The function that goes to `F
 | G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose parameters
 it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the first
-counts ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the tested type, so a function put at `F`
-is a `G` too where `F` fits `G`. A function in a place of one function type has no such box: a test for another type
-compares its number with those of the program's functions that come to such places, also through a place of a third function
-type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the call is refused,
-since it stands for the type that function is written with. Where the two types say that no function is of both and the
-program has one that is, the test is refused. A read of such a field out of one of several records that are stored alike
-tests the record first (`records.vl:storedApart`), since the field doesn't say which arm it goes to.
+counts ([T8.3](../../spec/functions.md#t8-3)). A choice there keeps the type that each of its functions goes as
+(`exprs.vl:choiceOfFunctions`). Out of a variable of no written type the number says which it is (`unions.vl:byFunction`), and
+one that fits two of the types there is refused. A test asks whether the member fits the tested type, so a function put at `F` is a
+`G` too where `F` fits `G`. A function in a place of one function type has no such box: a test for another type compares its
+number with those of the program's functions that come to such places, also through a place of a third function type, and fit
+the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the call is refused, since it stands
+for the type that function is written with. Where the types say that no function is of both and the program has one, the test
+is refused. A read of such a field out of one of several records that are stored alike tests the record first
+(`records.vl:storedApart`).
 
 **Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the
@@ -272,6 +274,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 - A function stored one way and called another: every function value has the one storage.
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances that the check walked.
+- A function that a choice puts in a union as another type than it goes as (but see Gaps).
 - A function of the machine that takes or gives one type by its name and another as a value.
 - A lambda in an argument that is one function in one round and another in the next.
 - A function written through one name of a list, map or record, and called through another that doesn't know of it.
@@ -281,8 +284,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 ## How it is checked
 
-`tests/vl/core/linked/function_instances.vl` compiles programs and compares what they print, or their refusal.
-The corpus oracle (`tests/vl-oracle/`) runs every program of `tests/cases/`.
+`linked/function_instances.vl` and `linked/functions.vl` compare what programs print, or their refusal, as the corpus does.
 
 ## Gaps
 
@@ -296,15 +298,15 @@ Each of these is refused by name.
   callback, with a rest, type or untyped parameter, or through a variable of a third module.
 - A variable of a module that is only given such a list, a `let` or where anything writes some `F[]`, has it take `F`. A call
   then gives what `F` says: `a[0](1) + 1` is refused for `i32 | null`, and `a[0](7) / 2` is 3.5 for `f64`.
-- A function put into an export's list whose own functions are written with several types.
-- The same where they have a parameter with no written type and read a field of it, compute with it, or give `[q]`.
-- A function put into such a list that tests what it is given or keeps it.
-- A function that captured what a call was given, put where the type is `F` or into something around the function, though
-  it never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
+- A function put into an export's list whose own functions are written with several types, or read a field of a parameter with
+  no written type, compute with it, or give `[q]`; or one put there that tests what it is given or keeps it.
+- A function that captured what a call was given, put where the type is `F` or into something around the function, also where it
+  never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
 - A lambda from such a slot for `(a: A) => A`, where only a later use says what `A` is: `ap(pages[0])(3)`.
-- Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
-  the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
-  the storage of a `G`, it is yes, and a read of the field can trap.
+- Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for it, as
+  `all[0] is { n: i32, v: i32 }`: no, whatever was given. For `v: v128 | v128[]`, stored as a `G`, yes, and a read can trap.
+- `let g = w; g = s` at `W | S`, where `s` fits `W` too. To remove it, ask which functions come to `W` (`looks.vl:functionsAt`).
+- Accepted, not refused: a return, a `let` or a field that joins functions to one type before such a union has them go as that.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.
