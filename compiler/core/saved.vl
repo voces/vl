@@ -24,11 +24,11 @@ import {
   AskedTakers,
   AskedType,
   AskedUnnamed,
-  Fault,
+  Cause,
   Finding,
-  FindingQ,
   Lack,
   Said,
+  Spot,
 } from "./asked"
 import {
   In,
@@ -40,7 +40,6 @@ import {
   getNumber,
   getText,
   getType,
-  getTypes,
   isInner,
   isInnerName,
   newOut,
@@ -52,7 +51,6 @@ import {
   putNumber,
   putText,
   putType,
-  putTypes,
   skipBytes,
   textNo,
 } from "./bytes_io"
@@ -60,23 +58,35 @@ import { digestOf, digestOfText } from "./digest"
 import { nodesOf, putBody } from "./saved_code"
 import {
   About,
+  Apart,
   Ask,
-  CALLED,
+  Asking,
   COPY,
+  Called,
   Deed,
+  Drop,
+  Event,
+  Head,
   Instance,
   Instances,
+  Kept,
   Module,
-  OpenBy,
-  OpenOf,
   OpenType,
   Owed,
   Place,
   Standing,
+  Step,
+  Store,
+  Use,
+  Walked,
+  Write,
   addInstance,
   newInstance,
   newModule,
+  takeWalked,
 } from "./record"
+import { Code, newCode } from "./code"
+import { Puts } from "./storage"
 import { NEVER, Types, pairKey } from "./table"
 import { Run, besideFact } from "./values"
 import { decodeUtf8Unchecked } from "std:bytes"
@@ -122,45 +132,249 @@ function getPlace(r: In, run: Run, m: Module, tok: boolean): i32 {
   return at + (if tok { x.span.tok } else { x.span.node })
 }
 
-// ── what is wrong ───────────────────────────────────────────────────────────
+// ── records, field by field ────────────────────────────────────────────────
 
-// The facts of a question by name: these are types, and these numbers.
-const TYPES = ["on", "to", "from", "left", "right", "ty"]
-const NUMBERS = ["least", "most", "got"]
+// What the numbers of a record mean, a letter for each field in the order of the names: `t` a type, `n` a node, `k`
+// a token, `e` a node or -2, `c` a node in one of `Instance.copies`, `b` the same or what stands beside it below -1,
+// `#` a number, and `.` for a field that holds none itself.
+function sortsOf<T>(): string {
+  return match T {
+    Place => "tt....t."
+    Said => ".n."
+    Finding => "#..nnt."
+    OpenType => ".et...t....t"
+    Apart => "nntt.n"
+    Write => ".ntt"
+    Store => ".t"
+    Called => "n#..n"
+    Drop => "#n##"
+    Kept => "tn"
+    Step => "##n#"
+    Use => "t."
+    Asking => "n..t"
+    Head => "tn"
+    Owed => "n.."
+    Standing => "tt"
+    Spot => "nk"
+    AskedType => "t."
+    AskedPart => ".t."
+    AskedFit => "t..t"
+    AskedPair => "t..t"
+    AskedCount => "###.."
+    Lack => "..t"
+    AskedBound => "..t."
+    AskedRange => ".#"
+    AskedLabel => "##..."
+    AskedNoMethod => "n.."
+    AskedArms => "n..n"
+    AskedTakers => ".t.t"
+    _ => "...."
+  }
+}
 
-function putFact<T>(o: Out, name: string, x: T) {
+const NONE = 46
+const TYPE = 116
+const NODE = 110
+const TOKEN = 107
+const ENDED = 101
+const COPIED = 99
+const BESIDE = 98
+const NUMBER = 35
+
+// The same for `Walked`.
+const WALKED = lettersOf<Walked>()
+
+function lettersOf<T>(): string {
+  let s = ""
+  for field f: F in T { s = s + letterOf(f.name) }
+  return s
+}
+
+function letterOf(name: string): string {
+  return match name {
+    "args" | "asked" | "bound" | "exact" | "gives" | "params" | "result" | "trusts" | "values" | "words" => "t"
+    "order" | "typed" => "n"
+    "narrow" | "reaches" => "c"
+    "joins" | "raised" => "b"
+    "decl" => "e"
+    "at" | "hands" => "#"
+    _ => "."
+  }
+}
+
+// What an instance of module `m` is written with, its body to `bodies`. `stands` says whether it has `Walked.stands`.
+type Writer = { o: Out, bodies: Out, run: Run, m: Module, stands: boolean }
+
+function putWhole(w: Writer, x: i32, sort: i32) {
+  const o = w.o
+  match sort {
+    TYPE => putType(o, x)
+    NODE => putPlace(o, w.run, w.m, x, false)
+    TOKEN => putPlace(o, w.run, w.m, x, true)
+    ENDED => {
+      putBool(o.b, x == -2)
+      putPlace(o, w.run, w.m, x, false)
+    }
+    COPIED => {
+      putCount(o.b, if x < 0 { 0 } else { x ~/ COPY })
+      putPlace(o, w.run, w.m, if x < 0 { x } else { x % COPY }, false)
+    }
+    BESIDE => {
+      putBool(o.b, x < -1)
+      putWhole(w, if x < -1 { besideFact(x) } else { x }, COPIED)
+    }
+    NUMBER => putNumber(o.b, x)
+    _ => {
+      o.why = "a number of no known kind"
+    }
+  }
+}
+
+function put<T>(w: Writer, x: T, sort: i32) {
+  const o = w.o
   match T {
     i32 => {
-      if TYPES.includes(name) {
-        putType(o, x)
-      } else {
-        if !NUMBERS.includes(name) { o.why = "a fact of no known kind" }
-        putNumber(o.b, x)
-      }
+      putWhole(w, x, sort)
     }
     boolean => {
       putBool(o.b, x)
     }
+    Asked => {
+      putAsked(w, x)
+    }
+    Cause => {
+      // Whose types cause it is asked of the whole program.
+      o.why = "a mistake with a cause"
+    }
+    Code => {
+      putCalled(w, x)
+    }
+    Puts => {
+      putPuts(w, x)
+    }
+    Event[] => {
+      putEvents(w, x)
+    }
+    Map<string, Ask> => {
+      putAsks(w, x)
+    }
+    // Its nodes by type, where the others have types by node.
+    Map<i32, (infer V)> => {
+      putCount(o.b, x.length)
+      for key, v in x {
+        putWhole(w, key, sort)
+        put<V>(w, v, if sort == TYPE { NODE } else { TYPE })
+      }
+    }
+    Map<string, (infer V)> => {
+      putCount(o.b, x.length)
+      for key, v in x {
+        putText(o, key)
+        put<V>(w, v, NONE)
+      }
+    }
+    Set<(infer E)> => {
+      putCount(o.b, x.length)
+      for e in x { put<E>(w, e, sort) }
+    }
+    (infer U) | null => {
+      putBool(o.b, x != null)
+      if x != null { put<U>(w, x, sort) }
+    }
+    (infer E)[] => {
+      putCount(o.b, x.length)
+      for e in x { put<E>(w, e, sort) }
+    }
     record => {
-      for field f: F in T { putFact<F>(o, f.name, x.[f]) }
+      putParts<T>(w, x, sortsOf<T>())
     }
     _ => {
       if x is string {
         putText(o, x)
       } else {
-        o.why = "a fact of no known kind"
+        o.why = "a part of no known kind"
       }
     }
   }
 }
 
-function getFact<T>(r: In, name: string): T {
+function putParts<T>(w: Writer, x: T, sorts: string) {
+  for field f: F in T { put<F>(w, x.[f], sorts[f.index]) }
+}
+
+// What an instance of `home` is read with, whose nodes are those of `m`. `met` has the questions of the file read so
+// far.
+type Reader = { r: In, met: Ask[], run: Run, m: Module, home: Module }
+
+function getWhole(d: Reader, sort: i32): i32 {
+  const r = d.r
+  return match sort {
+    TYPE => getType(r)
+    NODE => getPlace(r, d.run, d.m, false)
+    TOKEN => getPlace(r, d.run, d.m, true)
+    ENDED => {
+      const ended = getBool(r)
+      const at = getPlace(r, d.run, d.m, false)
+      if ended { -2 } else { at }
+    }
+    COPIED => {
+      const of = getCount(r) * COPY
+      of + getPlace(r, d.run, d.m, false)
+    }
+    BESIDE => {
+      const beside = getBool(r)
+      const at = getWhole(d, COPIED)
+      if beside { besideFact(at) } else { at }
+    }
+    _ => getNumber(r)
+  }
+}
+
+function get<T>(d: Reader, sort: i32): T {
+  const r = d.r
   return match T {
-    i32 => if TYPES.includes(name) { getType(r) } else { getNumber(r) }
+    i32 => getWhole(d, sort)
     boolean => getBool(r)
-    record => { for field f: F in T: getFact<F>(r, f.name) }
+    Asked => getAsked(d)
+    Code => getCalled(d)
+    Puts => getPuts(d)
+    Event[] => getEvents(d)
+    Map<string, Ask> => getAsks(d)
+    Cause => __trap__()
+    Map<i32, (infer V)> => {
+      const out: Map<i32, V> = Map()
+      for _k in 0 until getCount(r) {
+        const key = getWhole(d, sort)
+        out[key] = get<V>(d, if sort == TYPE { NODE } else { TYPE })
+      }
+      out
+    }
+    Map<string, (infer V)> => {
+      const out: Map<string, V> = Map()
+      for _k in 0 until getCount(r) {
+        const key = getText(r)
+        out[key] = get<V>(d, NONE)
+      }
+      out
+    }
+    Set<(infer E)> => {
+      const out: Set<E> = Set()
+      for _k in 0 until getCount(r) { out.add(get<E>(d, sort)) }
+      out
+    }
+    (infer U) | null => if getBool(r) { get<U>(d, sort) } else { null }
+    (infer E)[] => {
+      const out: E[] = []
+      for _k in 0 until getCount(r) { out.push(get<E>(d, sort)) }
+      out
+    }
+    record => getKind<T>(d)
     _ => getWord<T>(r)
   }
+}
+
+function getParts<T>(d: Reader, sorts: string): T {
+  return { for field f: F in T: get<F>(d, sorts[f.index]) }
 }
 
 // A text that is one of the literals of `T`. No other is ever written.
@@ -170,204 +384,63 @@ function getWord<T>(r: In): T {
   __trap__()
 }
 
-function putAsked(o: Out, a: Asked, node: (at: i32) => void) {
-  const as = (kind: i32) => { putCount(o.b, kind) }
+// ── what is wrong ───────────────────────────────────────────────────────────
+
+// Every one of these fits `Asked`, which `put` and `get` take apart here.
+function putKind<T>(w: Writer, kind: i32, a: T) {
+  putCount(w.o.b, kind)
+  putParts<T>(w, a, sortsOf<T>())
+}
+
+function getKind<T>(d: Reader): T { return getParts<T>(d, sortsOf<T>()) }
+
+function putAsked(w: Writer, a: Asked) {
   match a {
-    AskedName => {
-      as(0)
-      putFact<AskedName>(o, "", a)
-    }
-    AskedPlace => {
-      as(1)
-      putFact<AskedPlace>(o, "", a)
-    }
-    AskedType => {
-      as(2)
-      putFact<AskedType>(o, "", a)
-    }
-    AskedPart => {
-      as(3)
-      putFact<AskedPart>(o, "", a)
-    }
-    AskedFit => {
-      as(4)
-      putFact<AskedFit>(o, "", a)
-    }
-    AskedPair => {
-      as(5)
-      putFact<AskedPair>(o, "", a)
-    }
-    AskedCount => {
-      as(6)
-      putFact<AskedCount>(o, "", a)
-    }
-    AskedBound => {
-      as(7)
-      putFact<AskedBound>(o, "", a)
-    }
-    AskedGrant => {
-      as(8)
-      putBool(o.b, a.q == "not granted")
-      putText(o, a.name)
-      putText(o, a.param)
-      putCount(o.b, a.grants.length)
-      for g in a.grants {
-        putText(o, g.name)
-        putBool(o.b, g.method)
-      }
-    }
-    AskedRange => {
-      as(9)
-      putNumber(o.b, a.step)
-    }
-    AskedLabel => {
-      as(10)
-      putText(o, a.name)
-      putNumber(o.b, a.its)
-      putNumber(o.b, a.at)
-      putText(o, a.there)
-    }
-    AskedUnnamed => {
-      as(16)
-      putText(o, a.name)
-      putCount(o.b, a.takes.length)
-      for t in a.takes { putText(o, t) }
-    }
-    AskedNoMethod => {
-      as(11)
-      putText(o, a.name)
-      node(a.by)
-    }
-    AskedArms => {
-      as(15)
-      putText(o, a.name)
-      node(a.first)
-      node(a.second)
-    }
-    AskedTakers => {
-      as(13)
-      putText(o, a.name)
-      putText(o, a.q)
-      putType(o, a.on)
-      putTypes(o, a.takes)
-    }
-    AskedReaches => {
-      as(12)
-      putText(o, a.name)
-      putText(o, a.param)
-    }
+    AskedName => putKind<AskedName>(w, 0, a)
+    AskedPlace => putKind<AskedPlace>(w, 1, a)
+    AskedType => putKind<AskedType>(w, 2, a)
+    AskedPart => putKind<AskedPart>(w, 3, a)
+    AskedFit => putKind<AskedFit>(w, 4, a)
+    AskedPair => putKind<AskedPair>(w, 5, a)
+    AskedCount => putKind<AskedCount>(w, 6, a)
+    AskedBound => putKind<AskedBound>(w, 7, a)
+    AskedGrant => putKind<AskedGrant>(w, 8, a)
+    AskedRange => putKind<AskedRange>(w, 9, a)
+    AskedLabel => putKind<AskedLabel>(w, 10, a)
+    AskedNoMethod => putKind<AskedNoMethod>(w, 11, a)
+    AskedReaches => putKind<AskedReaches>(w, 12, a)
+    AskedTakers => putKind<AskedTakers>(w, 13, a)
+    AskedArms => putKind<AskedArms>(w, 14, a)
+    AskedUnnamed => putKind<AskedUnnamed>(w, 15, a)
     // These are asked once the module is walked, and no walk leaves one.
     AskedBreak | AskedEarly | AskedExport => {
-      o.why = "a question of a whole module"
+      w.o.why = "a question of a whole module"
     }
   }
 }
 
-// Fields are written in the order of their names.
-function getBound(r: In): AskedBound {
-  const bound = getText(r)
-  const lacks = getFact<Lack>(r, "")
-  const on = getType(r)
-  getText(r) // `q` has one value
-  return { q: "bound", on, bound, lacks }
-}
-
-function getTakers(r: In): AskedTakers {
-  const name = getText(r)
-  const said = getText(r)
-  const q: "no method" | "several take" | "field too" = if said == "no method" { "no method" } else if said == "field too" { "field too" } else { "several take" }
-  return { q, name, on: getType(r), takes: getTypes(r) }
-}
-
-function getUnnamed(r: In): AskedUnnamed {
-  const name = getText(r)
-  const takes: string[] = []
-  for _k in 0 until getCount(r) { takes.push(getText(r)) }
-  return { q: "label", name, takes }
-}
-
-function getGrant(r: In): AskedGrant {
-  const q: "not granted" | "not written" = if getBool(r) { "not granted" } else { "not written" }
-  const name = getText(r)
-  const param = getText(r)
-  const grants: { name: string, method: boolean }[] = []
-  for _k in 0 until getCount(r) {
-    grants.push({ name: getText(r), method: getBool(r) })
-  }
-  return { q, name, param, grants }
-}
-
-function getAsked(r: In, node: () => i32): Asked {
-  return match getCount(r) {
-    0 => getFact<AskedName>(r, "")
-    1 => getFact<AskedPlace>(r, "")
-    2 => getFact<AskedType>(r, "")
-    3 => getFact<AskedPart>(r, "")
-    4 => getFact<AskedFit>(r, "")
-    5 => getFact<AskedPair>(r, "")
-    6 => getFact<AskedCount>(r, "")
-    7 => getBound(r)
-    8 => getGrant(r)
-    9 => { q: "never runs", step: getNumber(r) }
-    10 => {
-      q: "label order",
-      name: getText(r),
-      its: getNumber(r),
-      at: getNumber(r),
-      there: getText(r),
-    }
-    11 => { q: "not a method", name: getText(r), by: node() }
-    13 => getTakers(r)
-    15 => { q: "apart in", name: getText(r), first: node(), second: node() }
-    16 => getUnnamed(r)
-    _ => { q: "reaches", name: getText(r), param: getText(r) }
+function getAsked(d: Reader): Asked {
+  return match getCount(d.r) {
+    0 => getKind<AskedName>(d)
+    1 => getKind<AskedPlace>(d)
+    2 => getKind<AskedType>(d)
+    3 => getKind<AskedPart>(d)
+    4 => getKind<AskedFit>(d)
+    5 => getKind<AskedPair>(d)
+    6 => getKind<AskedCount>(d)
+    7 => getKind<AskedBound>(d)
+    8 => getKind<AskedGrant>(d)
+    9 => getKind<AskedRange>(d)
+    10 => getKind<AskedLabel>(d)
+    11 => getKind<AskedNoMethod>(d)
+    12 => getKind<AskedReaches>(d)
+    13 => getKind<AskedTakers>(d)
+    14 => getKind<AskedArms>(d)
+    _ => getKind<AskedUnnamed>(d)
   }
 }
 
 // ── instances ───────────────────────────────────────────────────────────────
-
-function putWhom(o: Out, p: Place) {
-  putText(o, p.key)
-  putText(o, p.home)
-  putText(o, p.name)
-  putTypes(o, p.params)
-  putTypes(o, p.args)
-  putType(o, p.asked)
-  putBool(o.b, p.small)
-  putBool(o.b, p.near)
-}
-
-function getWhom(r: In): Place {
-  return {
-    key: getText(r),
-    home: getText(r),
-    name: getText(r),
-    params: getTypes(r),
-    args: getTypes(r),
-    asked: getType(r),
-    small: getBool(r),
-    near: getBool(r),
-  }
-}
-
-// Variables as `Event.unset` names them: a slot, or below -1 the declaration of a shared one.
-function putUnset(o: Out, run: Run, m: Module, vs: i32[]) {
-  putCount(o.b, vs.length)
-  for v in vs {
-    putBool(o.b, v < -1)
-    if v < -1 { putPlace(o, run, m, -2 - v, false) } else { putNumber(o.b, v) }
-  }
-}
-
-function getUnset(r: In, run: Run, m: Module): i32[] {
-  const out: i32[] = []
-  for _k in 0 until getCount(r) {
-    out.push(
-      if getBool(r) { -2 - getPlace(r, run, m, false) } else { getNumber(r) },
-    )
-  }
-  return out
-}
 
 // Whether `i` can be told to another build: it is no function inside another nor a call through a function
 // type, and rests on none. Only the walk around such a function knows what it reaches. Nor is it one of
@@ -402,7 +475,8 @@ function holdsNoInner(ts: Types, all: i32[]): boolean {
 
 // The functions of a module ask much the same, so each question is written once: where its place is that of the next
 // new one, it follows.
-function putAsks(o: Out, asks: Map<string, Ask>) {
+function putAsks(w: Writer, asks: Map<string, Ask>) {
+  const o = w.o
   putCount(o.b, asks.length)
   for key, q in asks {
     const id = pairKey(textNo(o, key), textNo(o, q.says))
@@ -415,31 +489,32 @@ function putAsks(o: Out, asks: Map<string, Ask>) {
     putText(o, q.module)
     putText(o, q.name)
     putText(o, q.says)
-    putBool(o.b, q.whom != null)
-    if q.whom != null { putWhom(o, q.whom) }
+    put<Place | null>(w, q.whom, NONE)
   }
 }
 
-// `met` has the questions of the file read so far.
-function getAsks(r: In, met: Ask[], to: Map<string, Ask>) {
+function getAsks(d: Reader): Map<string, Ask> {
+  const r = d.r
+  const out: Map<string, Ask> = Map()
   for _k in 0 until getCount(r) {
     const at = getCount(r)
-    if at == met.length {
-      met.push(
+    if at == d.met.length {
+      d.met.push(
         {
           key: getText(r),
           about: getWord<About>(r),
           module: getText(r),
           name: getText(r),
           says: getText(r),
-          whom: if getBool(r) { getWhom(r) } else { null },
+          whom: get<Place | null>(d, NONE),
           holds: -1,
         },
       )
     }
-    const q = met[at]
-    to[q.key] = q
+    const q = d.met[at]
+    out[q.key] = q
   }
+  return out
 }
 
 // Whether type `t` has a part that module `key` declares, or a function inside another.
@@ -494,21 +569,120 @@ function makersOf(run: Run, name: string): string[] {
   return run.makers[name] ?? [""]
 }
 
-// Writes what the types show of the places in `all`, with the place of each by `node`.
-function putSaid(o: Out, all: Said[], node: (at: i32) => void) {
-  putCount(o.b, all.length)
-  for s in all {
-    const f = s.what
-    node(s.node)
-    putBool(o.b, s.holds)
-    putText(o, f.q)
-    putType(o, f.on)
-    node(f.of)
-    putText(o, f.name)
-    putBool(o.b, f.narrowed)
-    node(f.nul)
-    putCount(o.b, f.count)
+// Variables as `Event.unset` names them: a slot, or below -1 the declaration of a shared one. One list stands for all
+// events until it changes.
+function putEvents(w: Writer, events: Event[]) {
+  const o = w.o
+  putCount(o.b, events.length)
+  let unset: i32[] | null = null
+  for e in events {
+    putText(o, e.does)
+    putText(o, e.key)
+    putWhole(w, e.node, NODE)
+    putBool(o.b, e.unset === unset)
+    if e.unset !== unset {
+      putCount(o.b, e.unset.length)
+      for v in e.unset {
+        putBool(o.b, v < -1)
+        putWhole(
+          w,
+          if v < -1 { -2 - v } else { v },
+          if v < -1 { NODE } else { NUMBER },
+        )
+      }
+    }
+    unset = e.unset
   }
+}
+
+function getEvents(d: Reader): Event[] {
+  const r = d.r
+  const out: Event[] = []
+  let unset: i32[] = []
+  for _k in 0 until getCount(r) {
+    const does = getWord<Deed>(r)
+    const key = getText(r)
+    const node = getWhole(d, NODE)
+    if !getBool(r) {
+      unset = []
+      for _j in 0 until getCount(r) {
+        unset.push(
+          if getBool(r) { -2 - getWhole(d, NODE) } else { getNumber(r) },
+        )
+      }
+    }
+    out.push({ does, key, node, unset })
+  }
+  return out
+}
+
+function putPuts(w: Writer, p: Puts) {
+  const o = w.o
+  putText(o, p.module)
+  const home = w.run.modules[p.module]
+  if home == null { o.why = "a place of no module" }
+  const rows = p.rows
+  putCount(o.b, rows.length ~/ 3)
+  for k in 0 until rows.length step 3 {
+    putCount(o.b, rows[k] & 3)
+    putType(o, rows[k] >> 2)
+    putType(o, rows[k + 1])
+    putPlace(o, w.run, home ?? w.m, rows[k + 2], false)
+  }
+}
+
+function getPuts(d: Reader): Puts {
+  const r = d.r
+  const module = getText(r)
+  const own = d.run.modules[module]
+  if own == null { r.bad = true }
+  const rows: i32[] = []
+  for _k in 0 until getCount(r) {
+    const how = getCount(r)
+    rows.push(getType(r) * 4 + how)
+    rows.push(getType(r))
+    rows.push(getPlace(r, d.run, own ?? d.m, false))
+  }
+  return { module, rows, seen: null }
+}
+
+// What a walk that calls the function reads of its code, and where its body is.
+function putCalled(w: Writer, c: Code) {
+  const o = w.o
+  putCount(o.b, c.calls.length)
+  for x in c.calls {
+    putText(o, x.key)
+    putBool(o.b, x.host)
+    putBool(o.b, x.back)
+    // Whether a function goes where a type is written rests on what this call of it gives (`stands.vl:resultAt`).
+    putType(o, if w.stands { x.result } else { NEVER })
+  }
+  put<string[]>(w, c.checks, NONE)
+  putCount(o.b, w.bodies.b.length)
+  putBody(w.bodies, c)
+  putText(o, c.digest)
+  put<i32[]>(w, nodesOf(c), NODE)
+}
+
+function getCalled(d: Reader): Code {
+  const r = d.r
+  const c = newCode(NEVER)
+  for _k in 0 until getCount(r) {
+    c.calls.push(
+      {
+        key: getText(r),
+        host: getBool(r),
+        back: getBool(r),
+        params: [],
+        result: getType(r),
+      },
+    )
+  }
+  c.checks = get<string[]>(d, NONE)
+  c.rest = { b: [], at: getCount(r), of: r.bodies }
+  c.digest = getText(r)
+  c.ats = get<i32[]>(d, NODE)
+  return c
 }
 
 // Writes `i`, one of `group` or one that can be told alone.
@@ -519,459 +693,28 @@ function putInstance(
   i: Instance,
   group: Map<string, Instance>,
 ) {
-  const m = i.home
-  const b = o.b
-  const node = (at: i32) => { putPlace(o, run, m, at, false) }
-  const inCopy = (at: i32) => {
-    putCount(b, if at < 0 { 0 } else { at ~/ COPY })
-    node(if at < 0 { at } else { at % COPY })
-  }
-  if isLone(run, run.modules[o.home] ?? m, i.asks, group) {
+  if isLone(run, run.modules[o.home] ?? i.home, i.asks, group) {
     o.why = "a function inside another"
   }
-  putText(o, i.key)
-  putText(o, i.name)
-  const stands = i.stands
-  putBool(b, stands != null)
-  if stands != null { putTypes(o, [stands.known, stands.func]) }
-  putBool(b, i.decl == -2)
-  node(i.decl)
-  putTypes(o, i.params)
-  putTypes(o, i.args)
-  putType(o, i.result)
-  putType(o, i.bound)
-  putType(o, i.asked)
-  putType(o, i.gives)
-  putType(o, i.exact)
-  putType(o, i.words)
-  putNumber(b, i.hands)
-  putNumber(b, i.at)
-  for x in [
-    i.open,
-    i.born,
-    i.generic,
-    i.small,
-    i.bent,
-    i.alone,
-    i.wide,
-    i.stuck,
-    i.isMaker,
-  ] {
-    putBool(b, x)
-  }
-  putText(o, i.ring)
-  putText(o, i.by)
-  putCount(b, i.uses.length)
-  for u in i.uses {
-    putType(o, u.first)
-    putBool(b, u.wide)
-  }
-  putCount(b, i.copies.length)
-  for name in i.copies { putText(o, name) }
-  putCount(b, i.raised.length)
-  for at, t in i.raised {
-    putBool(b, at < -1)
-    inCopy(if at < -1 { besideFact(at) } else { at })
-    putType(o, t)
-  }
-  putCount(b, i.ends.length)
-  for name in i.ends { putText(o, name) }
-  putCount(b, i.joins.length)
-  for at, all in i.joins {
-    putBool(b, at < -1)
-    inCopy(if at < -1 { -2 - at } else { at })
-    putCount(b, all.length)
-    for t in all { putType(o, t) }
-  }
-  putCount(b, i.narrow.length)
-  for at, x in i.narrow {
-    inCopy(at)
-    putBool(b, x)
-  }
-  putCount(b, i.shorts.length)
-  for key in i.shorts { putText(o, key) }
-  putCount(b, i.reaches.length)
-  for at in i.reaches { inCopy(at) }
-  putCount(b, i.opens.length)
-  for key, x in i.opens {
-    putText(o, key)
-    putType(o, x.name)
-    putType(o, x.ty)
-    putText(o, x.by)
-    putText(o, x.reader)
-    putText(o, x.home)
-    putText(o, x.owner)
-    putBool(b, x.arm == CALLED)
-    if x.arm != CALLED { node(x.arm) }
-    putType(o, x.armTy)
-    putBool(b, x.outside)
-    putBool(b, x.isLeft)
-    const a = x.apart
-    putBool(b, a != null)
-    if a != null {
-      node(a.first)
-      node(a.second)
-      node(a.at)
-      putType(o, a.has)
-      putType(o, a.needs)
-      putText(o, a.param)
-    }
-  }
-  putAsks(o, i.asks)
-  putCount(b, i.events.length)
-  let unset: i32[] | null = null
-  for e in i.events {
-    putText(o, e.does)
-    putText(o, e.key)
-    node(e.node)
-    // One list stands for all events until it changes.
-    putBool(b, e.unset === unset)
-    if e.unset !== unset { putUnset(o, run, m, e.unset) }
-    unset = e.unset
-  }
-  putText(o, i.puts.module)
-  const home = run.modules[i.puts.module]
-  if home == null { o.why = "a place of no module" }
-  const rows = i.puts.rows
-  putCount(b, rows.length ~/ 3)
-  for k in 0 until rows.length step 3 {
-    putCount(b, rows[k] & 3)
-    putType(o, rows[k] >> 2)
-    putType(o, rows[k + 1])
-    putPlace(o, run, home ?? m, rows[k + 2], false)
-  }
-  putCount(b, i.writes.length)
-  for w in i.writes {
-    putType(o, w.to)
-    putText(o, w.name)
-    putType(o, w.value)
-    node(w.node)
-  }
-  putCount(b, i.stores.length)
-  for s in i.stores {
-    putText(o, s.name)
-    putType(o, s.value)
-  }
-  putCount(b, i.trusts.length)
-  for ty, at in i.trusts {
-    putType(o, ty)
-    node(at)
-  }
-  putCount(b, i.relies.length)
-  for name, steps in i.relies {
-    putText(o, name)
-    putCount(b, steps.length)
-    for s in steps { putText(o, s) }
-  }
-  putCount(b, i.calls.length)
-  for x in i.calls {
-    node(x.node)
-    putText(o, x.key)
-    putCount(b, x.args.length)
-    for at in x.args { node(at) }
-    putCount(b, x.left.length)
-    for name in x.left { putText(o, name) }
-    putCount(b, x.hands.length)
-    for p in x.hands { putNumber(b, p) }
-  }
-  putBool(b, i.wrong)
-  putCount(b, i.faults.length)
-  for f in i.faults {
-    putAsked(o, f.asked, node)
-    // Whose types cause it is asked of the whole program.
-    if f.by != null { o.why = "a mistake with a cause" }
-    node(f.at.node)
-    putPlace(o, run, m, f.at.tok, true)
-  }
-  putSaid(o, i.said, node)
-  const c = i.code
-  putCount(b, c.calls.length)
-  for x in c.calls {
-    putText(o, x.key)
-    putBool(b, x.host)
-    putBool(b, x.back)
-    // Whether a function goes where a type is written rests on what this call of it gives (`stands.vl:resultAt`).
-    if stands != null { putType(o, x.result) }
-  }
-  putCount(b, c.checks.length)
-  for x in c.checks { putText(o, x) }
-  putCount(b, bodies.b.length)
-  putBody(bodies, c)
-  putText(o, c.digest)
-  const nodes = nodesOf(c)
-  putCount(b, nodes.length)
-  for x in nodes { node(x) }
-  putBool(b, i.moved)
-  putCount(b, i.order.length)
-  for x in i.order { node(x) }
-  putCount(b, i.steps.length)
-  for x in i.steps {
-    node(x.node)
-    putCount(b, x.events)
-    putCount(b, x.code)
-    putCount(b, x.vars)
-  }
-  putCount(b, i.typed.length)
-  for x in i.typed { node(x) }
-  putCount(b, i.drops.length)
-  for x in i.drops {
-    node(x.node)
-    putCount(b, x.from)
-    putCount(b, x.to)
-    putCount(b, x.vars)
-  }
-  putCount(b, i.keeps.length)
-  for x in i.keeps {
-    node(x.node)
-    putType(o, x.func)
-  }
-  putCount(b, i.askings.length)
-  for key, x in i.askings {
-    putText(o, key)
-    node(x.at)
-    putText(o, x.name)
-    putType(o, x.ty)
-    putBool(b, x.head != null)
-    if x.head != null {
-      node(x.head.decl)
-      putTypes(o, x.head.args)
-    }
-  }
-  putCount(b, i.makes.length)
-  for name in i.makes { putText(o, name) }
-  putBool(b, i.owes != null)
-  if i.owes != null {
-    putBool(b, i.owes.tail)
-    putBool(b, i.owes.gives)
-    putCount(b, i.owes.calls.length)
-    for x in i.owes.calls { node(x) }
-  }
-  putCount(b, i.values.length)
-  for t in i.values { putType(o, t) }
+  const w: Writer = { o, bodies, run, m: i.home, stands: i.stands != null }
+  putParts<Walked>(w, i, WALKED)
 }
 
-function standingOf(two: i32[]): Standing {
-  return { known: two[0], func: two[1] }
-}
-
-// Adds to `to` what `putSaid` wrote.
-function getSaid(r: In, to: Said[], node: () => i32) {
-  for _k in 0 until getCount(r) {
-    const told = node()
-    const holds = getBool(r)
-    const what: Finding = {
-      q: getWord<FindingQ>(r),
-      on: getType(r),
-      of: node(),
-      name: getText(r),
-      narrowed: getBool(r),
-      nul: node(),
-      count: getCount(r),
-    }
-    to.push({ node: told, what, holds })
-  }
-}
-
-// The instance that `putInstance` wrote, of module `m` of this build and as part of `home`.
-function getInstance(
-  r: In,
-  met: Ask[],
-  run: Run,
-  m: Module,
-  home: Module,
-): Instance {
-  const node = () => getPlace(r, run, m, false)
-  const inCopy = () => {
-    const of = getCount(r) * COPY
-    return of + node()
-  }
-  const key = getText(r)
-  const name = getText(r)
-  const stands: Standing | null = if getBool(r) { standingOf(getTypes(r)) } else { null }
-  const aside = getBool(r)
-  const at = node()
-  const params = getTypes(r)
-  const i = newInstance(key, home, if aside { -2 } else { at }, params, 0)
-  i.name = name
-  i.stands = stands
-  i.args = getTypes(r)
-  i.result = getType(r)
-  i.bound = getType(r)
-  i.asked = getType(r)
-  i.gives = getType(r)
-  i.exact = getType(r)
-  i.words = getType(r)
-  i.hands = getNumber(r)
-  i.at = getNumber(r)
-  i.open = getBool(r)
-  i.born = getBool(r)
-  i.generic = getBool(r)
-  i.small = getBool(r)
-  i.bent = getBool(r)
-  i.alone = getBool(r)
-  i.wide = getBool(r)
-  i.stuck = getBool(r)
-  i.isMaker = getBool(r)
-  i.ring = getText(r)
-  i.by = getText(r)
-  i.uses = []
-  for _k in 0 until getCount(r) {
-    i.uses.push({ first: getType(r), wide: getBool(r) })
-  }
-  for _k in 0 until getCount(r) { i.copies.push(getText(r)) }
-  for _k in 0 until getCount(r) {
-    const beside = getBool(r)
-    const x = inCopy()
-    i.raised[if beside { besideFact(x) } else { x }] = getType(r)
-  }
-  for _k in 0 until getCount(r) { i.ends.push(getText(r)) }
-  for _k in 0 until getCount(r) {
-    const beside = getBool(r)
-    const x = inCopy()
-    const all: i32[] = []
-    for _j in 0 until getCount(r) { all.push(getType(r)) }
-    i.joins[if beside { -2 - x } else { x }] = all
-  }
-  for _k in 0 until getCount(r) {
-    const x = inCopy()
-    i.narrow[x] = getBool(r)
-  }
-  for _k in 0 until getCount(r) { i.shorts.add(getText(r)) }
-  const reaches: Set<i32> = Set()
-  for _k in 0 until getCount(r) { reaches.add(inCopy()) }
-  i.reaches = reaches
-  for _k in 0 until getCount(r) {
-    const k = getText(r)
-    const x: OpenType = {
-      name: getType(r),
-      ty: getType(r),
-      by: getWord<OpenBy>(r),
-      reader: getWord<OpenOf>(r),
-      home: getText(r),
-      owner: getText(r),
-      near: false,
-      arm: if getBool(r) { CALLED } else { node() },
-      armTy: getType(r),
-      outside: getBool(r),
-      isLeft: getBool(r),
-      apart: if getBool(r) { {
-        first: node(),
-        second: node(),
-        at: node(),
-        has: getType(r),
-        needs: getType(r),
-        param: getText(r),
-      } } else { null },
-    }
-    i.opens[k] = x
-  }
-  getAsks(r, met, i.asks)
-  let unset: i32[] = []
-  for _k in 0 until getCount(r) {
-    const does = getWord<Deed>(r)
-    const k = getText(r)
-    const x = node()
-    if !getBool(r) { unset = getUnset(r, run, m) }
-    i.events.push({ does, key: k, node: x, unset })
-  }
-  const module = getText(r)
-  const own = run.modules[module]
-  if own == null { r.bad = true }
-  const rows: i32[] = []
-  for _k in 0 until getCount(r) {
-    const how = getCount(r)
-    rows.push(getType(r) * 4 + how)
-    rows.push(getType(r))
-    rows.push(getPlace(r, run, own ?? m, false))
-  }
-  i.puts = { module, rows, seen: null }
-  for _k in 0 until getCount(r) {
-    i.writes.push(
-      { to: getType(r), name: getText(r), value: getType(r), node: node() },
-    )
-  }
-  for _k in 0 until getCount(r) {
-    i.stores.push({ name: getText(r), value: getType(r) })
-  }
-  for _k in 0 until getCount(r) {
-    const ty = getType(r)
-    i.trusts[ty] = node()
-  }
-  for _k in 0 until getCount(r) {
-    const call = getText(r)
-    const steps: Set<string> = Set()
-    for _j in 0 until getCount(r) { steps.add(getText(r)) }
-    i.relies[call] = steps
-  }
-  for _k in 0 until getCount(r) {
-    const call = node()
-    const k = getText(r)
-    const args: i32[] = []
-    for _j in 0 until getCount(r) { args.push(node()) }
-    const left: string[] = []
-    for _j in 0 until getCount(r) { left.push(getText(r)) }
-    const hands: i32[] = []
-    for _j in 0 until getCount(r) { hands.push(getNumber(r)) }
-    i.calls.push({ node: call, key: k, args, left, hands })
-  }
-  i.wrong = getBool(r)
-  for _k in 0 until getCount(r) {
-    const asked = getAsked(r, node)
-    const f: Fault = {
-      asked,
-      at: { node: node(), tok: getPlace(r, run, m, true) },
-      by: null,
-    }
-    i.faults.push(f)
-  }
-  getSaid(r, i.said, node)
-  for _k in 0 until getCount(r) {
-    i.code.calls.push(
-      {
-        key: getText(r),
-        host: getBool(r),
-        back: getBool(r),
-        params: [],
-        result: if stands == null { NEVER } else { getType(r) },
-      },
-    )
-  }
-  for _k in 0 until getCount(r) { i.code.checks.push(getText(r)) }
-  i.code.rest = { b: [], at: getCount(r), of: r.bodies }
-  i.code.digest = getText(r)
-  for _k in 0 until getCount(r) { i.code.ats.push(node()) }
-  i.moved = getBool(r)
-  for _k in 0 until getCount(r) { i.order.push(node()) }
-  for _k in 0 until getCount(r) {
-    i.steps.push(
-      { node: node(), events: getCount(r), code: getCount(r), vars: getCount(r) },
-    )
-  }
-  for _k in 0 until getCount(r) { i.typed.push(node()) }
-  for _k in 0 until getCount(r) {
-    i.drops.push(
-      { node: node(), from: getCount(r), to: getCount(r), vars: getCount(r) },
-    )
-  }
-  for _k in 0 until getCount(r) {
-    i.keeps.push({ node: node(), func: getType(r) })
-  }
-  for _k in 0 until getCount(r) {
-    const k = getText(r)
-    i.askings[k] = {
-      at: node(),
-      name: getText(r),
-      ty: getType(r),
-      head: if getBool(r) { { decl: node(), args: getTypes(r) } } else { null },
-    }
-  }
-  for _k in 0 until getCount(r) { i.makes.push(getText(r)) }
-  if getBool(r) {
-    const owes: Owed = { tail: getBool(r), gives: getBool(r), calls: [] }
-    for _k in 0 until getCount(r) { owes.calls.push(node()) }
-    i.owes = owes
-  }
-  for _k in 0 until getCount(r) { i.values.push(getType(r)) }
+// The instance that `putInstance` wrote.
+function getInstance(d: Reader): Instance {
+  const o = getParts<Walked>(d, WALKED)
+  const i = newInstance(o.key, d.home, o.decl, o.params, NEVER)
+  takeWalked(i, o)
+  i.name = o.name
+  i.stands = o.stands
+  i.args = o.args
+  i.open = o.open
+  i.bound = o.bound
+  i.asked = o.asked
+  i.small = o.small
+  i.alone = o.alone
+  i.at = o.at
+  i.by = o.by
   return i
 }
 
@@ -1027,7 +770,8 @@ export function savedModule(
     putText(o, markOf(run.modules[key]))
   }
   putBool(o.b, m.calm)
-  putSaid(o, m.twins, (at: i32) => { putPlace(o, run, m, at, false) })
+  const w: Writer = { o, bodies, run, m, stands: false }
+  put<Said[]>(w, m.twins, NONE)
   // One of std's that only declares has no start.
   putBool(o.b, m.start != null)
   if m.start != null { putInstance(o, bodies, run, m.start, group) }
@@ -1053,7 +797,7 @@ export function savedModule(
   }
   const thrown = thrownOf(m, group)
   if isLone(run, m, thrown, Map()) { o.why = "a function handed down" }
-  putAsks(o, thrown)
+  putAsks(w, thrown)
   putCount(o.b, m.asked.length)
   for a in m.asked { putText(o, a.key) }
   const rest = closed(o)
@@ -1159,9 +903,10 @@ export function readModule(
     home.below[key] = true
   }
   const met: Ask[] = []
-  const one = () => getInstance(r, met, run, m, home)
+  const d: Reader = { r, met, run, m, home }
+  const one = () => getInstance(d)
   home.calm = getBool(r)
-  getSaid(r, home.twins, () => getPlace(r, run, m, false))
+  home.twins = get<Said[]>(d, NONE)
   if getBool(r) { home.start = one() }
   // Each list is filled where it stands.
   for _k in 0 until getCount(r) { home.cells.push(one()) }
@@ -1169,16 +914,16 @@ export function readModule(
   for _k in 0 until getCount(r) {
     const x = run.modules[getText(r)]
     if x == null { return null }
-    home.guests.push(getInstance(r, met, run, x, x))
+    home.guests.push(getInstance({ r, met, run, m: x, home: x }))
   }
   const others: Instance[] = []
   for _k in 0 until getCount(r) { others.push(one()) }
   for _k in 0 until getCount(r) {
     const x = run.modules[getText(r)]
     if x == null { return null }
-    home.commons.push(getInstance(r, met, run, x, x))
+    home.commons.push(getInstance({ r, met, run, m: x, home: x }))
   }
-  getAsks(r, met, home.thrown)
+  home.thrown = getAsks(d)
   const asked: Map<string, boolean> = Map()
   for _k in 0 until getCount(r) { asked[getText(r)] = true }
   home.asked = home.made.filter((i) => asked.has(i.key))
