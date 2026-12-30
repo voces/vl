@@ -109,56 +109,14 @@ function bodyOf(src: string, name: string): string {
   fail("compiler/ast.vl: `" + name + "` never closes")
 }
 
-// `n.<word>` exactly, or "" when `s` is not one.
-function slotRef(s: string): string {
-  if startsWith(s, "n.") && allWord(s.slice(2, s.length)) { return s }
-  return ""
-}
-
-// The child slots one arm body names, in order, in the four spellings the ladders use: an
-// array literal, a whole arena list returned, a push of one slot, and a push of a list element.
-function slotsIn(body: string): string[] {
-  const out: string[] = []
-  for raw in split(body, "\n") {
-    let line = trim(raw)
-    while line.length > 0 && line[line.length - 1] == 125 {
-      line = line.slice(0, line.length - 1)
-    }
-    line = trim(line)
-    const lit = "const out: i32[] = ["
-    if (
-      startsWith(line, lit)
-      && line.length > lit.length
-      && line[line.length - 1] == 93
-    ) {
-      for s in split(line.slice(lit.length, line.length - 1), ",") {
-        const t = trim(s)
-        if t.length > 0 { out.push(t) }
-      }
-      continue
-    }
-    if startsWith(line, "return ") {
-      const r = slotRef(line.slice(7, line.length))
-      if r != "" {
-        out.push("*" + r)
-        continue
-      }
-    }
-    if startsWith(line, "out.push(") && line[line.length - 1] == 41 {
-      const inner = line.slice(9, line.length - 1)
-      const ix = "[i]"
-      if inner.length > 3 && inner.slice(inner.length - 3, inner.length) == ix {
-        const r = slotRef(inner.slice(0, inner.length - 3))
-        if r != "" {
-          out.push("*" + r)
-          continue
-        }
-      }
-      const r = slotRef(inner)
-      if r != "" { out.push(r) }
-    }
-  }
-  return out
+// The child slots one arm's answer names, in order: a list written out, a `...` in it or a whole
+// arena list with `*` before it.
+function slotsIn(answer: string): string[] {
+  if answer == "nodeNoKids" { return [] }
+  if !startsWith(answer, "[") { return ["*" + answer] }
+  return split(answer.slice(1, answer.length - 1), ", ").map(
+    (s) => if startsWith(s, "...") { "*" + s.slice(3, s.length) } else { s },
+  )
 }
 
 type Ladder = {
@@ -168,78 +126,30 @@ type Ladder = {
   tail: string,
 }
 
-type Head = { kinds: string[], rest: string }
-
-// An arm head: `if n is <Kind> {…` or `<Kind> | <Kind> => {…`; empty kinds when `line` is not.
-function headOf(line: string): Head {
-  const none: Head = { kinds: [], rest: "" }
-  const t = trim(line)
-  if startsWith(t, "if n is ") {
-    const k = indexOf(t, " {", from: 8)
-    if k < 0 || !allWord(t.slice(8, k)) { return none }
-    return { kinds: [t.slice(8, k)], rest: t.slice(k + 2, t.length) }
-  }
-  const arrow = indexOf(t, " => {")
-  if arrow < 0 { return none }
-  const kinds: string[] = []
-  const parts = split(t.slice(0, arrow), " | ")
-  for p in parts {
-    if !allWord(p) { return none }
-    kinds.push(p)
-  }
-  return { kinds: kinds, rest: t.slice(arrow + 5, t.length) }
-}
-
-function depthDelta(s: string): i32 {
-  let d = 0
-  let i = 0
-  while i < s.length {
-    if s[i] == 123 { d = d + 1 }
-    if s[i] == 125 { d = d - 1 }
-    i = i + 1
-  }
-  return d
-}
-
-// Every arm of a ladder body, plus the tail after the last one.
+// Every arm `<Kind> | <Kind> => <answer>` of a function that is one `match`, and its `_` arm.
 function ladder(body: string): Ladder {
-  const lines = split(body, "\n")
   const kinds: string[] = []
   const all: Map<string, string[]> = Map()
   const slots: Map<string, string> = Map()
-  let i = 0
-  let lastArmEnd = 0
-  while i < lines.length {
-    const h = headOf(lines[i])
-    if h.kinds.length == 0 {
-      i = i + 1
+  let tail = ""
+  for line in split(body, "\n") {
+    const t = trim(line)
+    const arrow = indexOf(t, " => ")
+    if arrow < 0 { continue }
+    const answer = t.slice(arrow + 4, t.length)
+    if startsWith(t, "_ ") {
+      tail = answer
       continue
     }
-    let depth = 1 + depthDelta(h.rest)
-    const collected = [h.rest]
-    let j = i + 1
-    while depth > 0 && j < lines.length {
-      collected.push(lines[j])
-      depth = depth + depthDelta(lines[j])
-      j = j + 1
-    }
-    const ss = slotsIn(join(collected, "\n"))
-    for k in h.kinds {
-      if all.get(k) == null { kinds.push(k) }
+    const ss = slotsIn(answer)
+    for k in split(t.slice(0, arrow), " | ") {
+      if !allWord(k) { fail("compiler/ast.vl: unread arm `" + t + "`") }
+      kinds.push(k)
       all.set(k, ss)
       slots.set(k, "[" + join(ss, ", ") + "]")
     }
-    lastArmEnd = j
-    i = j
   }
-  const tail: string[] = []
-  let t = lastArmEnd
-  while t < lines.length {
-    const l = trim(lines[t])
-    if l.length > 0 { tail.push(l) }
-    t = t + 1
-  }
-  return { kinds: kinds, slots: slots, all: all, tail: join(tail, " ") }
+  return { kinds, slots, all, tail }
 }
 
 type Ast = { kinds: string[], children: Ladder, values: Ladder }
@@ -255,9 +165,7 @@ function ast(): Ast {
 
 it("ast: `nodeValueChildren` delegates its default to `nodeChildren`", () => {
   const a = ast()
-  let tail = a.values.tail
-  if startsWith(tail, "return ") { tail = tail.slice(7, tail.length) }
-  if tail != "nodeKidsOf(n)" {
+  if a.values.tail != "nodeKidsOf(n)" {
     fail(
       "nodeValueChildren's default must be `nodeKidsOf(n)`, nodeChildren's arm table; the delegation is what makes the other kinds inherit one arm table; got `"
         + a.values.tail
