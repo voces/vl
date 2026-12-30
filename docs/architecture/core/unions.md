@@ -118,13 +118,14 @@ radix constant beside an `i64`, a float or several number types is the number it
 [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a
 union of both already (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record
 of their fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a union
-(`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to
-a union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
+(`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to a
+union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
 fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
 takes it (`made.vl:madeAt`). At a place, `joints.vl:armValue` reads each radix constant of a join by all typed numbers in
-it and in the joins around it (`Instance.typedIn`), but for the left side of `??`, which has no place. A constant goes to
-a union with several nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
+it and in the joins around it (`Instance.typedIn`), or with none by the place (`readAlone`). The left side of `??` has no
+place, and a list in a spread counts as its place's type. A constant goes to a union with several nominal members that
+take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
@@ -224,8 +225,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 ## How it is checked
 
 `tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their
-refusal.
-The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` with its recorded output.
+refusal. The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` with its recorded output.
 
 ## Casts
 

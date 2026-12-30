@@ -3,7 +3,15 @@
 
 import { concat, every, includes, some } from "std:array"
 import { max, min } from "std:math"
-import { BinExpr, ForIn, ForRange, IfStmt, MatchExpr, WhileStmt } from "../ast"
+import {
+  ArrayLit,
+  BinExpr,
+  ForIn,
+  ForRange,
+  IfStmt,
+  MatchExpr,
+  WhileStmt,
+} from "../ast"
 import {
   Tree,
   aloneType,
@@ -12,6 +20,7 @@ import {
   isPastI64,
   isRun,
   narrowTree,
+  patternTree,
   spelledTree,
   valueTree,
 } from "./consts"
@@ -359,17 +368,17 @@ export function armValue(w: Walk, node: i32, want: i32, of: i32): Value {
   const isNear = isChoice(at) || isLoop(at)
   if !isNear || !takesNumbers(w.ts, want) {
     const v = w.run.expr(w, node, want)
-    if isNear || !isSeveral(w.ts, want) { return v }
+    if isNear || want < 0 { return v }
     hearTyped(w, of, v, want)
+    // An element that is written there goes to its place by itself.
     if of < 0 || v.tree == null || !v.tree.bits { return v }
     const typed = typedAround(w, of, want)
-    if typed.length > 0 {
-      const x = besideNumbers(w, v, typed, want, node)
-      // The place may have no member for its type there.
-      return if x.tree == null || typed.length == 1 && typed[0] != F32 { x } else { spelledFor(w.ts, x, want) }
-    }
-    // A list or a loop leaves it to the place.
-    return if isChoice(bare(of)) { spelledFor(w.ts, v, want) } else { v }
+    const x = if typed.length > 0 { besideNumbers(w, v, typed, want, node) } else { v }
+    // The place may have no member for its type beside those.
+    const isOwn = x.tree == null
+      || typed.length == 1 && typed[0] != F32
+      || typed.length == 0 && nodeAt(bare(of)) is ArrayLit
+    return if isOwn { x } else { readAlone(w.ts, x, want) }
   }
   w.nested.push(at)
   w.around[at] = if of < 0 { -1 } else { bare(of) }
@@ -439,19 +448,26 @@ export function asSpelled(v: Value, others: i32[]): Value {
   return if isOwn { v } else { spelled(v, others) }
 }
 
-// Radix constant `v` as the number that its digits spell, of a type that a place of type `to` has.
-function spelledFor(ts: Types, v: Value, to: i32): Value {
-  const x = spelled(v, numberTypes(ts, to))
-  const t = x.tree
-  const all = numbersOf(ts, to)
-  if t != null
-    && !isRun(t)
-    && !t.float
-    && aloneType(t) == I64
-    && !all.includes(I64)
-    && all.includes(F64) {
-    x.tree = floated(t)
+// Radix constant `v`, or a choice of them, with no typed number beside it, as union `to` reads it (T2.3a).
+function readAlone(ts: Types, v: Value, to: i32): Value {
+  const all = numberTypes(ts, to)
+  const t = v.tree
+  if t == null
+    || membersOf(ts, to).length < 2
+    || all.length == 1 && all[0] == I32 {
+    return v
   }
+  const own = if all.length == 1 && all[0] == I64 { patternTree(t, I64) } else { spelledTree(t, all.includes(I64)) }
+  const has = numbersOf(ts, to)
+  // One past an `i32` is of the float there, as the constant alone would be.
+  const isFloat = !isRun(own)
+    && !own.float
+    && aloneType(own) == I64
+    && !has.includes(I64)
+    && has.includes(F64)
+  const x = constant(if isFloat { floated(own) } else { own }, v.called)
+  x.end = v.end
+  x.joint = v.joint
   return x
 }
 
