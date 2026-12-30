@@ -83,26 +83,27 @@ union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 open. No value has a type that nothing says, so none is an `Err<E>` with a field `error: E` (`shapes.vl:isVacant`). The
 type of the result is the whole union by name, and its shape is that of `Ok<string>` alone (`shapes.vl:absorbed`). What
 asks which value is there reads the shape: `==`, a test, a place, the code that is built. What asks what is written reads
-`allMembers`, or `isNullAlone` for a null that is all there is: a new record finds its member there (`records.vl:oneFor`), a test for the rest leaves the other member, of
-which there is no value (`opens.vl:hasNoValue`), a `match` may have an arm for it (`matches.vl:hasPatterns`), a variable takes
-one, and a field that tells the members apart has the texts of all (`records.vl:readField`). A nominal type made of such a
-union stays one of several (`types.vl:isWide`). A record that no value can be comes to a place only in code that no value
-reaches, so any place with a type takes it (`deliver.vl:land`), and the read of one out of a list fails, as of any list that nothing is
-in (`lists.vl:elementAt`). An `Err<E>` with `errors: E[]` can be there, with an empty list. Once a use says `E`, the walk
-is made anew and the member is one like the others. Where every member is such a record, the shape has them all.
+`allMembers`, or `isNullAlone` for a null that is all there is: a new record finds its member there (`records.vl:oneFor`),
+a test for the rest leaves the other member, of which there is no value (`opens.vl:hasNoValue`), a `match` may have an arm
+for it (`matches.vl:hasPatterns`), a variable takes one, and a field that tells the members apart has the texts of all
+(`records.vl:readField`). A nominal type made of such a union stays one of several (`types.vl:isWide`). A record that no
+value can be comes to a place only in code that no value reaches, so any place with a type takes it (`deliver.vl:land`),
+and the read of one out of a list fails, as of any list that nothing is in (`lists.vl:elementAt`). An `Err<E>` with
+`errors: E[]` can be there, with an empty list. Once a use says `E`, the walk is made anew and the member is one like the
+others. Where every member is such a record, the shape has them all.
 
 A test for that member rules its arm out, as one that no value gets to. Past an `if`, a `match` or an `&&`, the arm counts
 all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole type there, so `let all = r.ok` takes a
 `false` later. A record that holds itself, `{ e: E, causes: Err<E>[] }`, has no value either while its `E` is open.
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
-(`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any (`deliver.vl:mayGo`). A
-value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing of `E` from its `T`. Where
-several are left, the use says nothing. A record that a test found to be of a type is stored as one of that type
-(`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
+(`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
+(`deliver.vl:mayGo`). A value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing
+of `E` from its `T`. Where several are left, the use says nothing. A record that a test found to be of a type is stored as
+one of that type (`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
 
-The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`), which
-stays when an argument's part gets its type.
+The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`),
+which stays when an argument's part gets its type.
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -140,12 +141,12 @@ that type and becomes what gave it.
   `return if k == 0 { x ?? { n: 1, next: null } } else { t({ n: 1, next: x }, k - 1, e) }` for a parameter
   `x: M<E> | null`: each call has a longer type. The step that removes it: such an argument is given the written type of the
   parameter before the call is looked up.
-- An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one that comes to
-  its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused, as `r.ok` is a
-  `boolean`. The step that removes it: the walk of a ruled-out arm says whether it leaves.
-- A literal put in a variable or a field where a value with a member that no value can be yet is held, `r = { ok: false, error: "x", ms: 1 }` after
-  `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that removes it: it finds its member in
-  `allMembers`, as in a `return`.
+- An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one that
+  comes to its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused, as `r.ok`
+  is a `boolean`. The step that removes it: the walk of a ruled-out arm says whether it leaves.
+- A literal put in a variable or a field where a value with a member that no value can be yet is held, `r = { ok: false,
+  error: "x", ms: 1 }` after `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that removes it: it
+  finds its member in `allMembers`, as in a `return`.
 - A record made by an `if` in the variable's own text, `const r = if b { { e: "s" } } else { { v: [] } }`, refuses
   `r.v.push("a")` under `if r is { v: string[] }`: the list there is of two types, before the test and after it.
 - A field of a nominal type made of several records can be read where a call left all but one of them open.
@@ -158,9 +159,9 @@ that type and becomes what gave it.
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.
 - Numbers of two types that go through a function without types to one with an open type parameter, held in a record, are
-  refused: `use(r, 1)` and then `use(r, 2.5)` for `function use(r, x) { return r.f(x) }` and `r = { f: id() }`. The step that
-  removes it: the second call raises what the first said, as for `r.f(1)` and `r.f(2.5)`. So are `e(1)` and then `e(2.5)`
-  where `T` is told through a `T | null` that a variable of the function holds.
+  refused: `use(r, 1)` and then `use(r, 2.5)` for `function use(r, x) { return r.f(x) }` and `r = { f: id() }`. The step
+  that removes it: the second call raises what the first said, as for `r.f(1)` and `r.f(2.5)`. So are `e(1)` and then
+  `e(2.5)` where `T` is told through a `T | null` that a variable of the function holds.
 - A `const` of the module that holds a function which captured one with an open type parameter is refused where another
   function calls it: `const w = wrap(id())` for `function wrap(f) { return (x) => f(x) }`, with `w(2)` in a function. The
   variable has the function by two types, one from before the call told the part. The step that removes it: both are
