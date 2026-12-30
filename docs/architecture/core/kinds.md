@@ -82,8 +82,8 @@ kind(v) }` leaves nothing open.
 **A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
 of their names, with the field's name and type for the walk's variable and its type name. Over a union, it is walked
 once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
-that every path leaves is the last. Where nothing calls the function, a walk that holds a `return` leaves open whether
-the code after it is reached (`Walk.doubt`). What an instance keeps about a syntax node
+that every path leaves is the last. Where nothing calls the function and a path of the one turn walked leaves it
+(`code.vl:leftSince`), whether the code after the walk is reached is open, and its value is of no known type. What an instance keeps about a syntax node
 (what a literal was raised to, what a choice met) would be shared by those copies. `values.vl:factAt` therefore
 gives a node in a copy a number of its own, and every such table is read and written through it.
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
@@ -108,7 +108,7 @@ write through a value of a type parameter that its function looks at is refused 
 ## How it is checked
 
 `tests/vl/core/linked/kinds.vl` and `linked/walks.vl` compile programs and compare what they print, or their
-refusal.
+refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl`.
 
 ## Gaps
 
@@ -133,5 +133,7 @@ refusal.
 - A literal given to a rest parameter, `...xs: T[]`, has the type that it has alone.
 - Whether a function looks at its type parameter is asked without the `infer` and walk names that hide it
   (`kind_forms.vl:looks`), so a write, or a result with no annotation, can be refused for a choice by the hiding name.
+- In a function that nothing calls, a walk that a path leaves hides a missing `return` anywhere in the function
+  (`Walk.doubt`), until a call tells it.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).

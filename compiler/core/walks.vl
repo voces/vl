@@ -6,7 +6,6 @@
 import { Ident, Member, SHAPE_MEMBERS, ShapeForm } from "../ast"
 import { indexOf } from "std:array"
 import { isFinished } from "./building"
-import { returnsIn } from "./guards"
 import { eachArm, isIdle } from "./idle"
 import { forgetWritten } from "./nulls"
 import { literalTree } from "./consts"
@@ -17,7 +16,7 @@ import { lookedAt, within } from "./kinds"
 import { newRecord, readField, recordNode } from "./records"
 import { inOrder, intoField } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
-import { joinVar, let_ } from "./code"
+import { joinVar, leftSince, let_ } from "./code"
 import { COPY } from "./record"
 import { I32, NEVER, STR, UNKNOWN, VOID, intText } from "./table"
 import {
@@ -29,6 +28,7 @@ import {
   bringIn,
   constant,
   fault,
+  goneBy,
   isGone,
   noValue,
   placeName,
@@ -83,6 +83,7 @@ function eachPart(
     }
     if c.add < 0 {
       unbuilt(w, node, "a function whose walks have so many turns")
+      w.live = false
       return false
     }
     const types: Map<string, i32> = Map()
@@ -128,12 +129,13 @@ function anyPart(w: Walk, n: ShapeForm, node: i32, body: (c: Copy) => void) {
   const names: Map<string, i32> = Map()
   names[n.shTy] = UNKNOWN
   w.copies.push(c)
+  const before = w.b.code.stmts.length
   eachArm(w, [{ body: n.shB, names }, { body: -1, names: Map() }], (_b) => {
     turn(w, n, node, c, body)
   })
   w.copies.pop()
-  // It may be that every turn that comes leaves, or that none does.
-  if returnsIn(n.shB) { w.doubt = true }
+  // Where a path of a turn leaves, it may be that each does in every turn that comes, or that none does.
+  if leftSince(w.b, before) { w.doubt = true }
 }
 
 // The place of copy `name` among those of the instance, which it keeps from round to round; -2 for one too many.
@@ -176,8 +178,13 @@ export function inCopy(
 
 // `for field f: F in T { … }` or `for member M in T { … }`, at `node`.
 export function partWalk(w: Walk, n: ShapeForm, node: i32): Value {
+  const doubt = w.doubt
+  w.doubt = false
   eachPart(w, n, node, (_c) => { w.run.statement(w, n.shB) })
-  return if w.live { plain(VOID, ovOf(-1)) } else { noValue() }
+  const mayLeave = w.doubt
+  w.doubt = doubt || mayLeave
+  // A place that asks for a value has none to refuse where the code may not get there.
+  return if !w.live { noValue() } else if mayLeave { goneBy([UNKNOWN]) } else { plain(VOID, ovOf(-1)) }
 }
 
 // `{ for field f: F in T: e }`, at `node`: each `e` goes to its own field.
