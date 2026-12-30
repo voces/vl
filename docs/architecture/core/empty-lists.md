@@ -192,6 +192,12 @@ that type and becomes what gave it.
 - A function that is given another one whose parameter has an open part is refused, `mk([], (f) => f(["q"]))` for
   `mk<T>(v: T, up: (f: (x: T) => void) => void)`. The step that removes it: a place keeps the names of its open parts, so
   that `asItTakes` has nothing to find again.
+- Compiling takes time in the square of the program in two shapes, which matters from hundreds of them in one function.
+  Tests that open one another, `if !a.ok { take(b) }`, `if !b.ok { take(c) }` and so on, take a walk of the function each,
+  since an arm is walked again only once the one before it has said its type: 160 links take 5 s. The step that removes
+  it: walk only the arms that wait for the part. A written list of calls that each leave a part open,
+  `[good(0), good(1), ..]`, asks every part of the list so far at each element: 3,200 take 3 s. The step that removes it:
+  one open part for all members of one shape.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.
