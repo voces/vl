@@ -229,9 +229,8 @@ compiler does better. None of these changes what a program prints.
 ## Code that nothing needs
 
 `compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
-scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The operations in
-`ir_lower.vl` and `ir_verify.vl` hold branches for a function built from a syntax tree, which no function is, and
-`ir_verify_facts.vl` finds facts that no plan gives.
+scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The tables of
+`emit_state.vl` and `gen_state.vl` for struct, variant and list rows and for value boxes are most of it.
 
 ## Where the core differs from the spec on types and records
 
