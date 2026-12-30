@@ -279,8 +279,10 @@ compared, and used as keys, where the answer is known from how they were made.
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
-- An index into a map of a nominal type stops the compiler. A write to or `delete` on `Map<string, C> | Map<string, C |
-  null>` out of a slot is refused as not built where `C` has a nominal type.
+- A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
+  that it can't hold, where `C` or one of the maps has a nominal type.
+- An empty `Map()` or `Set()`, or a variable that holds an empty list, takes the one member that isn't nominal where a
+  nominal one fits too, as in `N | Map<string, boolean>`. An `[]` written there is refused, as one of several.
 - A record that holds one of two containers, as `({ b: i32[] } | { b: (i32 | null)[] })[]` or a list of either, is given the layouts of both
   in its field. A read of `b` stops the compiler, and a write to such a container that only one type takes is refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
