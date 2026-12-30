@@ -786,11 +786,11 @@ A call works out each type parameter from its arguments.
 function last<T>(_a: T, b: T): T { return b }
 print(last("a", "b")) // prints b
 const n: i32 = 7
-print(last(0.5, n) / 2) // prints 3.5
+print(last(0.5, n)) // prints 7
 ```
 
 **Arguments with different number types.** If one type converts to the other without loss, the wider
-one is used, whatever the order of the arguments. Above, `T` is `f64`. An `i32` converts to an `i64` or
+one is used, whatever the order of the arguments. In `last(0.5, n)`, `T` is `f64`. An `i32` converts to an `i64` or
 an `f64`, and an `f32` to an `f64`. The result of a function argument counts too:
 
 ```vl
