@@ -99,6 +99,10 @@ Where one would go into a union that leaves it out (`shapes.vl:isLeftOf`), or a 
 empty list. Once a use says `E`, the walk is made anew and the member is one like the others. Where every member is such
 a record, the shape has them all.
 
+A place that is asked by its shape has lost the names of open parts. Where a function goes to one, as the setter of
+`cell(succeed("a", []))` for `cell<T>(v: T): { set: (x: T) => void }`, each parameter of one shape goes by the name that
+the function has it by (`stands.vl:asItTakes`), so what the setter takes later still says `E`.
+
 The one type of two values has the records that each is written with, in its parts too (`joins.vl:withLeft`): two types
 of one shape can differ in what they leave out, so none may simply stand for the other. An `if` with a plain `null` in
 one arm and such a null in the other is still an `Err<E> | null`, and so is the field of two records that meet. Of two
@@ -185,9 +189,6 @@ that type and becomes what gave it.
 - A field of a nominal type made of several records can be read where a call left all but one of them open.
 - An empty list in a `return` is refused where the result is one of two lists, `{ v: T }[] | { e: E }[]`, as in a
   function without type parameters.
-- A result with an open part inside a record is refused in a cell, `cell(succeed("a", []))` for `cell<T>(v: T)` that
-  gives `{ set: (x: T) => void }` by a function written `(y: T)`: the two types of the function are compared by the
-  names of the part. The step that removes it: they are compared as `openIn` has them.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.
