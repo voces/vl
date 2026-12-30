@@ -2,7 +2,7 @@
 
 VL is a scripting-feel language with types **hidden by aggressive inference**, structural typing, and full type safety. It compiles to **WebAssembly (WasmGC)** through a target-agnostic mid-end IR meant to lower directly to native machine code. These rules apply to every agent and model. Claude Code reads this file directly; other tools read it as their repository instructions.
 
-The cleanup roadmap, owner-approved spec refinements, and ordered work orders are in [`docs/internals/cleanup-master-plan.md`](docs/internals/cleanup-master-plan.md).
+The priorities are in [`ROADMAP.md`](ROADMAP.md), and the work orders in the `integrator-log` issue.
 
 ## Roles
 
@@ -29,9 +29,9 @@ On Claude Code, the integrator is a project's main chat, each worker is a thread
 ## Owner-locked surfaces (`.github/CODEOWNERS`)
 
 No agent changes these without explicit owner approval on the PR:
-1. **Language specification**: `docs/spec/`. The refinements pre-approved in the master plan §2 still need `spec-reviewer`.
+1. **Language specification**: `docs/spec/`.
 2. **CI workflows and the gate ladder**: `.github/` and `scripts/gate.sh`, except under an owner-approved CI work order.
-3. **Process and rubrics**: `AGENTS.md`, `docs/internals/integrator.md`, `docs/internals/worker.md`, `docs/internals/cleanup-master-plan.md`, and `.claude/agents/`.
+3. **Process and rubrics**: `AGENTS.md`, `docs/internals/integrator.md`, `docs/internals/worker.md`, and `.claude/agents/`.
 4. **Raising a health cap**: `scripts/health-caps.json` and `scripts/check-health-caps.vl`. Lowering a cap after a deletion lands is always welcome.
 
 ## The Deletion Gate and physical ceilings
