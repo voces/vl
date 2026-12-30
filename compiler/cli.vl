@@ -401,6 +401,8 @@ let cliGating = 0
 // did not lint; the summary says so, since nothing is left out in silence.
 let cliStdUnlinted = 0
 let cliPrefUnlinted = 0
+// The files with an error that `--fix` was not asked to write (`cliNoteUnfixed`).
+let cliUnfixed: string[] = []
 // fmt mode (A-impl 3): the walk + file collection are shared with `check`; only
 // the per-file action and the finish differ.
 let cliCmd = 0         // subcommand: 0 = check, 1 = fmt, 2 = test, 3 = type, 4 = build
@@ -732,6 +734,7 @@ export function cliArgReset() {
   cliGating = 0
   cliStdUnlinted = 0
   cliPrefUnlinted = 0
+  cliUnfixed = []
   cliCmd = 0
   cliFmtWrite = 0
   cliFmtCheck = 0
@@ -1810,7 +1813,10 @@ function cliCheckCurFileRest() {
       "shown" => {
         const gates = cliSevRank(dgSev[gi]) >= thr
         if gates { cliGating = cliGating + 1 }
-        if dgSev[gi] == "error" { cliErrors = cliErrors + 1 }
+        if dgSev[gi] == "error" {
+          cliErrors = cliErrors + 1
+          if cliFix != 0 { cliNoteUnfixed(cliDiagFile(gi)) }
+        }
         if dgSev[gi] == "warning" { cliWarnings = cliWarnings + 1 }
         repOf[gi] = cliRepNote(gi, gates)
       }
@@ -2101,6 +2107,19 @@ function cliHiddenNote(text: string) {
   return 0
 }
 
+// Notes that `file` has an error that this `--fix` run can't repair, since the file is the
+// caller's own but not one the run checks.
+function cliNoteUnfixed(file: string) {
+  const key = cliPathKey(file)
+  if (
+    modKeyScheme(file) == ""
+    && !cliFiles.some((f) => cliPathKey(f) == key)
+    && !strListHas(cliUnfixed, file)
+  ) {
+    cliUnfixed.push(file)
+  }
+}
+
 // Records shown diagnostic `d` (gating when `gates`) for `cliRepDedupe`; its index there.
 function cliRepNote(d: i32, gates: boolean): i32 {
   const at = cliPathKey(cliDiagFile(d))
@@ -2238,6 +2257,15 @@ function cliFinishSummary() {
         + " file(s); run `--fix` again."
     }
     cliOut.push(cliAnsi(cliColor, "2", note))
+  }
+  if cliUnfixed.length > 0 {
+    const one = cliUnfixed.length == 1
+    cliHiddenNote(
+      "`--fix` writes only the files you name. "
+        + cliUnfixed.join(", ")
+        + (if one { " has errors too: name it" } else { " have errors too: name them" })
+        + " or the folder to fix what `--fix` can.",
+    )
   }
   // `--json`: the diagnostics are the report — one JSON array on a single stdout line,
   // no human summary, with the exit code carrying the gate. Built in a code-point
@@ -4066,9 +4094,9 @@ function cliDataVals(data: string, key: string): string[] {
   return out
 }
 
-// Where a new import goes: past the line of the last top-level import statement of any form, or
-// before that import when more code shares its line; with none, past the leading run of blank and
-// `//` lines, so a header comment stays first.
+// Where a new import goes: past the line of the last import statement of any form above the first
+// other statement, or before that import when more code shares its line; with none, past the
+// leading run of blank and `//` lines, so a header comment stays first.
 function cliImportsEnd(src: string) {
   let from = -1
   let end = -1
@@ -4082,7 +4110,12 @@ function cliImportsEnd(src: string) {
       step = 2
     } else if step == 2 && t.kind != "SEMI" {
       step = 0
-      if t.kind != "NEWLINE" && t.kind != "EOF" { end = from }
+      if t.kind != "NEWLINE" && t.kind != "EOF" {
+        end = from
+        break
+      }
+    } else if step == 0 && t.kind != "NEWLINE" && t.kind != "SEMI" {
+      break
     }
   }
   if end < 0 { return cliHeaderEnd(src) }

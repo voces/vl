@@ -28,8 +28,8 @@ report by default, one line each under `--concise`.
 
 `vl run`, `vl run --batch` and `vl test` take these flags of `vl build`: `-O`, `-O3`, `--names`,
 `--no-validate`, `--shared-memory=<pages>`, `--initial-memory=<size>` and `--max-memory=<size>`. The
-program that runs is then the module that `vl build` writes with the same flags, so `vl test -O`
-tests the optimized code. Each file is optimized on its own, which takes several times as long as a
+program is then compiled as `vl build` compiles it with the same flags, so `vl test -O` tests the
+optimized code. `-O` and `-O3` need binaryen (below). Each file is optimized on its own, which takes several times as long as a
 run without `-O`. Under `-O` and `-O3` a trap names its function only with `--names`, and no source
 line.
 

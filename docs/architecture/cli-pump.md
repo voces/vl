@@ -14,14 +14,15 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 ## Prevents by construction
 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
-other ignores; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
+other ignores; a build flag that one command that runs a program takes and another drops; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
 compiler in a worker losing another root's record.
 
 ## Interface
 
 - **Parsing.** `compiler/cli_args.vl:argsRun`, `argsBatch`, `argsBuild`, `argsSeed` and `argsStd`.
   The first two read a `--` as the end of the command's own arguments, so the host's reading of it
-  is theirs.
+  is theirs. `argsProgramFlag` reads `--extern` and the build flags (`SHARED_FLAGS`, `argsMemFlag`)
+  for `argsRun`, `argsBatch` and `argsTest`, and `argsBuild` records from the same lists.
 - **Lines the host answers.** `vl --version`, and `vl seed` with `--precompile`, `--cache-files` or
   `--cache-dir` (`scripts/vl-host/src/main.rs:seed_forms`), which are about the compiled forms the
   host keeps of a seed. A line naming one of those three is the host's whole, `--help` included.
@@ -38,7 +39,7 @@ compiler in a worker losing another root's record.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
-  The host (`serve_batch`) drives each as a `vl run` session of its own (`batch_case`), so a batch
+  The host (`serve_batch`) drives each as a `vl run` session of its own (`case_module`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
   so a case does not see a file an earlier case's program writes.
 - **A checked batch.** `vl check --batch` checks each root in a worker instance
@@ -47,7 +48,9 @@ compiler in a worker losing another root's record.
   The seed's own instance checks a root a worker hands back (the missing-import scan, a module the
   engine refused), and every root under `--fix`, which writes files, `$VL_FUEL`, a guest profile or a
   variable that prints rows per compile (`printing_rows`). A trap there ends the batch.
-- **A test run.** With two workers or more, a thread with no file left to compile runs the files that
+- **A test run.** Under a build flag each file's module comes from a `vl run` session too
+  (`build_test_file`, `case_module`), told by a host fact that the source is a test file
+  (`compiler/cli_build.vl:buildOfTests`). With two workers or more, a thread with no file left to compile runs the files that
   have compiled (`compile_then_test`), so a file's tests may run before another file is compiled or its
   top level runs. With one worker, `-t` or `--no-capture`, every file is compiled, then every top level
   runs, then the tests. With under 4 GB free no test starts beside a compile. The seed plans and reports in file order either way.
@@ -56,6 +59,8 @@ compiler in a worker losing another root's record.
 
 ## Gaps
 
+- `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
+  instance (`compiler/cli.vl:cliTestCompileNow`) with no pool. Both go when every test file is a `vl run` session.
 - `inlay_probe` parses its own arguments and stages its compile from the host (`stage_program`);
   both go when that probe is a pump command.
 - `pump_session` finds a check's `--codegen` by spelling and arms its compile; it goes when the seed

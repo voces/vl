@@ -4918,16 +4918,16 @@ fn opt_pipe_options() -> Result<i32> {
 
 /// The argv the seed is given for `args`, with what only the host knows ahead of the caller's own:
 /// the colour and terminal facts, then in `--build-host=`, one per line, the `-O` chain's variables
-/// for a build or run (a run's `--root` and whether stdin is a terminal too), the resolved seed's
+/// for a build or run (a run's `--root`, whether stdin is a terminal and `tests` too), the resolved seed's
 /// path for `seed` ("" when it is embedded), or [`std_facts`]. A bare `vl`, a help screen and an
 /// unknown command go to the seed's `args` entry, with no such facts. The commands that ask the
 /// host as they go (`fmt`, `check`, `test`, `type`, `addr2line`) take their argv as it is.
-fn host_argv(args: &[String], compiler: Option<String>) -> Result<Vec<String>> {
+fn host_argv(args: &[String], compiler: Option<String>, tests: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
     let cmd = args.first().map_or("", String::as_str);
     let facts = match cmd {
         "fmt" | "check" | "test" | "type" | "addr2line" => return Ok(args.to_vec()),
-        "build" | "run" => Some(build_facts(cmd == "run")?),
+        "build" | "run" => Some(build_facts(cmd == "run", tests)?),
         // Not the native form a compile may take: these bytes go to V8, which its inlining would
         // overflow (`native_seed_for`).
         "seed" => Some(vec![match resolve_compiler_with_origin(compiler).0 {
@@ -4954,7 +4954,8 @@ fn host_argv(args: &[String], compiler: Option<String>) -> Result<Vec<String>> {
     Ok(v)
 }
 
-fn build_facts(run: bool) -> Result<Vec<String>> {
+/// The facts `buildBegin` reads by position; `tests` when the run's source is a test file.
+fn build_facts(run: bool, tests: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
     let mut host = vec![
         opt_pipe_options()?.to_string(),
@@ -4970,6 +4971,7 @@ fn build_facts(run: bool) -> Result<Vec<String>> {
     if run {
         host.push(root_flag().to_string());
         host.push(u8::from(std::io::stdin().is_terminal()).to_string());
+        host.push(u8::from(tests).to_string());
     }
     Ok(host)
 }
@@ -5124,7 +5126,7 @@ fn serve_batch(
         bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
     }
     let flags: Vec<String> = flags.split('\n').map(str::to_string).collect();
-    let mut argv = host_argv(&[&["run".to_string()][..], &flags].concat(), None)?;
+    let mut argv = host_argv(&[&["run".to_string()][..], &flags].concat(), None, false)?;
     argv[1] = "--color-stderr=never".to_string();
     let cases: Vec<(&str, &str)> = cases.chunks_exact(2).map(|c| (c[0], c[1])).collect();
     // `--case-timeout` is wall time, so a timed case compiles alone.
@@ -5754,9 +5756,8 @@ fn build_test_file(
 ) -> Result<std::result::Result<Vec<u8>, String>> {
     let (flags, color) = flags.rsplit_once("--color=").unwrap_or((flags, "never"));
     let argv = ["run"].into_iter().chain(flags.lines()).chain([path]).map(str::to_string);
-    let mut argv = host_argv(&argv.collect::<Vec<_>>(), None)?;
+    let mut argv = host_argv(&argv.collect::<Vec<_>>(), None, true)?;
     argv[1] = format!("--color-stderr={color}");
-    argv[3].push_str("\n1");
     let (code, module) = case_module(&argv, seed, source, fault)?;
     let bug = if code == EXIT_COMPILER_BUG { "\0" } else { "" };
     Ok(module.map_err(|text| format!("{bug}{}", text.trim_end())))
@@ -6149,7 +6150,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     let compiler = compiler_flag(&args[..dash]);
     // As the bytes given: a program is told of one that is not UTF-8 (`programArgs`).
     let after_dash = std::env::args_os().skip(dash + 2).map(|a| a.into_encoded_bytes()).collect();
-    let args = &host_argv(args, compiler.clone())?[..];
+    let args = &host_argv(args, compiler.clone(), false)?[..];
     let cmd = args[0].as_str();
     // `vl std`, help and an unknown command take no `--compiler`, and the seed refuses it there.
     let compiler = resolve_compiler(compiler.filter(|_| !matches!(cmd, "std" | "args")));
