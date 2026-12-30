@@ -123,7 +123,8 @@ nothing in the file is called so, and a variable's type where what it begins wit
 `unused-pure-expression` is the linter's for a value without a call in it. The core adds a call whose result
 nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such call made
 (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has settled, the
-functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for one that
+functions that they run included. What a walk drops is asked once, with its body read once for all of it
+(`unused.vl:unusedIn`), since no settled walk changes while findings are joined. So `xs.map(f)` is found for an `f` that only computes, and not for one that
 prints. A call is passed over where it changes something that it didn't make, writes a variable of a module, calls
 the host, calls a function through a value of a written function type, or may stop at a `!`, an `as!` or a call
 that never returns, which it may be written for. Where a caller chooses a type, the code that runs for another one
