@@ -1,57 +1,61 @@
 // The command line of `vl run`, `vl build`, `vl seed` and `vl std`, and the `--help` scan every
 // command shares. The pump (`cli.vl`) drives it: `argsBegin` and each `argsResume` return the
 // next request (`ARGS_*`) for the host to serve, until `ARGS_DONE` leaves a help topic
-// (`argsHelpTopic`), the parsed command (`argsGet`), or a usage error (`argsStderr`,
-// `argsExitCode`). `argsRecord` is one `key value` line per field, the value with `\` and newline
-// escaped; the host arms a build's compile with it. Every refusal names its token and
-// the command's flags; a flag's value is checked here, a file's contents only for the two
-// refusals that depend on whether it is already a wasm module.
+// (`help`), the parsed command (`argsGet`), or a usage error (`err`). Every refusal names its
+// token and the command's flags; a flag's value is checked here, a file's contents only for the
+// two refusals that depend on whether it is already a wasm module.
 
 import { i32ToStr } from "./ast"
 import { strListHas } from "./listutil"
 
-// The requests: resolve `argsReqPath()` to a real path (does it exist?), or read its bytes.
+// The requests: resolve `path` to a real path (does it exist?), or read its bytes.
 export const ARGS_DONE = 0
 export const ARGS_REALPATH = 1
 export const ARGS_READ_BYTES = 2
 
-// The exit codes a refusal takes, as `cli.vl` names them.
-const EXIT_USAGE = 2
-
 // What the last request awaits.
 const AW_NONE = 0
-const AW_RUN_FLAG_PATH = 1
-const AW_RUN_BUILT = 2
-const AW_RUN_PREBUILT = 3
+const AW_FLAG_PATH = 1 // whether an unknown flag of `vl run` names a path
+const AW_SOURCE = 2    // whether the source of `vl run` is a built module, which its flags refuse
 
-let gArgs: string[] = []
 type ArgField = { key: string, val: string }
-let gRec: ArgField[] = []
-let gErr: string[] = []
-let gExit = 0
-let gHelp = ""
-let gPath = ""
-let gWait = 0
-let gColorErr = false
-let gStdoutTty = false
-// The run being parsed, kept across a request: the token and message of a pending refusal, the
-// first build flag, and the memory-shaping flag a prebuilt module refuses.
-let gToken = ""
-let gMsg = ""
-let gBuildFlag = ""
-let gShapeFlag = ""
+// One command line: its arguments after the command, and what parsing them leaves.
+export type CmdLine = {
+  args: string[],
+  rec: ArgField[], // the parsed command
+  err: string[],   // the stderr lines of a refusal, `[]` when there is none
+  help: string,    // the help topic to print to stdout, or `""`
+  path: string,    // the path the current request names
+  wait: i32,       // what its answer resumes (`AW_*`)
+  colorErr: boolean,
+  stdoutTty: boolean,
+  msg: string,     // a refusal that waits for that answer, or that a flag's reader found
+}
 
-// The path the current request names.
-export function argsReqPath(): string { return gPath }
-
-// The help topic to print to stdout, or `""`.
-export function argsHelpTopic(): string { return gHelp }
+// The command line of `args`, not parsed yet.
+export function argsLine(
+  args: string[],
+  colorErr: boolean = false,
+  stdoutTty: boolean = false,
+): CmdLine {
+  return {
+    args,
+    rec: [],
+    err: [],
+    help: "",
+    path: "",
+    wait: AW_NONE,
+    colorErr,
+    stdoutTty,
+    msg: "",
+  }
+}
 
 // The parsed command, one `key value` line per field, or `""` after a refusal or help. A value's
-// newlines and `\` are escaped, so none can split its line.
-export function argsRecord(): string {
+// newlines and `\` are escaped, so none can split its line. The host arms a build's compile with it.
+export function argsRecord(cl: CmdLine): string {
   let out = ""
-  for f in gRec {
+  for f in cl.rec {
     out = out + f.key + " "
     let from = 0
     let i = 0
@@ -71,87 +75,43 @@ export function argsRecord(): string {
 }
 
 // Field `key` of the parsed command, or `""` when the record has none.
-export function argsGet(key: string): string {
-  const all = argsAll(key)
+export function argsGet(cl: CmdLine, key: string): string {
+  const all = argsAll(cl, key)
   return if all.length > 0 { all[0] } else { "" }
 }
 
 // Every field `key` of the parsed command, in order.
-export function argsAll(key: string): string[] {
+export function argsAll(cl: CmdLine, key: string): string[] {
   const found: string[] = []
-  for f in gRec {
+  for f in cl.rec {
     if f.key == key { found.push(f.val) }
   }
   return found
 }
 
-// The stderr lines of a refusal, and its exit code (0 when there is none).
-export function argsStderr(): string[] { return gErr }
-export function argsExitCode(): i32 { return gExit }
-
-// Parses `args`: `["args", <stderr colour>, <stdout tty>, <command>, <its arguments>...]`, the
-// pump's trailing `--color=` already removed. The two host facts are `--color-stderr=always|never`
-// and `--stdout-tty=yes|no`. Returns the first request.
-export function argsBegin(args: string[]): i32 {
-  gArgs = []
-  gRec = []
-  gErr = []
-  gExit = 0
-  gHelp = ""
-  gPath = ""
-  gWait = AW_NONE
-  gToken = ""
-  gMsg = ""
-  gBuildFlag = ""
-  gShapeFlag = ""
-  gColorErr = args.length > 1 && args[1] == "--color-stderr=always"
-  gStdoutTty = args.length > 2 && args[2] == "--stdout-tty=yes"
-  let i = 4
-  while i < args.length {
-    gArgs.push(args[i])
-    i = i + 1
-  }
-  const cmd = if args.length > 3 { args[3] } else { "" }
-  if argsWantsHelp(cmd, gArgs) {
-    gHelp = cmd
+// Parses `cl` as the arguments of `cmd`. Returns the first request.
+export function argsBegin(cl: CmdLine, cmd: string): i32 {
+  if argsWantsHelp(cmd, cl.args) {
+    cl.help = cmd
     return ARGS_DONE
   }
-  argsPut("cmd", cmd)
-  if cmd == "run" { return argsRun() }
-  if cmd == "build" { return argsBuild() }
-  if cmd == "seed" { return argsSeed() }
-  return argsStd()
+  argsPut(cl, "cmd", cmd)
+  if cmd == "run" { return argsRun(cl) }
+  if cmd == "build" { return argsBuild(cl) }
+  if cmd == "seed" { return argsSeed(cl) }
+  return argsStd(cl)
 }
 
 // Resumes with the host's answer to the last request: `found` 0 for a miss, and the bytes read.
-export function argsResume(found: i32, bytes: u8[]): i32 {
-  const w = gWait
-  if w == AW_RUN_FLAG_PATH { return argsRunErr(gMsg, gToken, found != 0) }
-  if w == AW_RUN_BUILT {
-    if found != 0 && argsIsWasm(bytes) {
-      return argsRunErr(
-        "`"
-          + gBuildFlag
-          + "` applies to the module `vl run` builds, and `"
-          + gPath
-          + "` is already built",
-      )
-    }
+export function argsResume(cl: CmdLine, found: i32, bytes: u8[]): i32 {
+  if cl.wait == AW_FLAG_PATH {
+    return argsRunErr(cl, cl.msg, cl.path, found != 0)
+  }
+  if cl.wait == AW_SOURCE {
+    if found != 0 && argsIsWasm(bytes) { return argsRunErr(cl, cl.msg) }
     return ARGS_DONE
   }
-  if w == AW_RUN_PREBUILT {
-    if found != 0 && argsIsWasm(bytes) {
-      return argsRunErr(
-        "`"
-          + gShapeFlag
-          + "` shapes the module `vl run` compiles, and `"
-          + gPath
-          + "` is already built — its memory is whatever `vl build` declared",
-      )
-    }
-    return ARGS_DONE
-  }
-  return argsFail("vl: the pump resumed an argument request it never made")
+  return argsFail(cl, "vl: the pump resumed an argument request it never made")
 }
 
 // Whether `rest`, the arguments after `cmd`, ask for `cmd`'s help: a `-h` or `--help` that is
@@ -247,24 +207,24 @@ function argsProgram(): ArgsProgram {
 }
 
 // Reads argument `i` of the `n` before `--` into `p` when it is a build flag or `--extern`. Returns
-// how many arguments it took, 0 for any other flag, with the refusal or `""` in `gMsg`.
-function argsProgramFlag(i: i32, n: i32, p: ArgsProgram): i32 {
-  const a = gArgs[i]
-  gMsg = ""
+// how many arguments it took, 0 for any other flag, with the refusal or `""` in `msg`.
+function argsProgramFlag(cl: CmdLine, i: i32, n: i32, p: ArgsProgram): i32 {
+  const a = cl.args[i]
+  cl.msg = ""
   if strListHas(SHARED_FLAGS, a) {
     p.builds.push(a)
     return 1
   }
-  if argsMemFlag(a, p.mem) { return 1 }
+  if argsMemFlag(cl, a, p.mem) { return 1 }
   const bare = a == "--extern"
   if !bare && !argsStarts(a, "--extern=") { return 0 }
   if bare && i + 1 >= n {
-    gMsg = "`--extern` requires a value"
+    cl.msg = "`--extern` requires a value"
     return 1
   }
-  const spec = if bare { gArgs[i + 1] } else { a.slice(9, a.length) }
-  gMsg = argsExternErr(spec, p.names)
-  if gMsg == "" {
+  const spec = if bare { cl.args[i + 1] } else { a.slice(9, a.length) }
+  cl.msg = argsExternErr(spec, p.names)
+  if cl.msg == "" {
     p.names.push(argsExternName(spec))
     p.externs.push(spec)
   }
@@ -272,26 +232,25 @@ function argsProgramFlag(i: i32, n: i32, p: ArgsProgram): i32 {
 }
 
 // Records what `p` holds.
-function argsPutProgram(p: ArgsProgram) {
-  for b in p.builds { argsPut("build", b) }
-  for x in p.externs { argsPut("extern", x) }
-  argsPutMem(p.mem)
+function argsPutProgram(cl: CmdLine, p: ArgsProgram) {
+  for b in p.builds { argsPut(cl, "build", b) }
+  for x in p.externs { argsPut(cl, "extern", x) }
+  argsPutMem(cl, p.mem)
 }
 
-// `vl test`'s command line without its `--extern` and build flags, which are recorded, or the
-// refusal `err`. `args` is the command, its arguments and the pump's trailing `--color=`.
-export function argsTest(args: string[]): { kept: string[], err: string } {
-  gArgs = args
-  gRec = []
+// Takes the `--extern` and build flags of a `vl test` out of `cl.args` and records them. Returns
+// the refusal or `""`. `cl.args` starts with the command and ends with the pump's `--color=`.
+export function argsTest(cl: CmdLine): string {
+  const args = cl.args
   const p = argsProgram()
   const values = argsValueFlags("test")
   const n = args.length - 1
   const kept: string[] = [args[0]]
   let i = 1
   while i < args.length {
-    const took = if i < n { argsProgramFlag(i, n, p) } else { 0 }
+    const took = if i < n { argsProgramFlag(cl, i, n, p) } else { 0 }
     if took > 0 {
-      if gMsg != "" { return { kept, err: gMsg } }
+      if cl.msg != "" { return cl.msg }
       i = i + took
     } else {
       kept.push(args[i])
@@ -302,8 +261,9 @@ export function argsTest(args: string[]): { kept: string[], err: string } {
       i = i + 1
     }
   }
-  argsPutProgram(p)
-  return { kept, err: argsSizesErr(p.mem, -1) }
+  cl.args = kept
+  argsPutProgram(cl, p)
+  return argsSizesErr(p.mem, -1)
 }
 
 // What `vl run` reads the same way with and without `--batch`.
@@ -311,26 +271,26 @@ type ArgsRunFlags = { engine: string, color: string, program: ArgsProgram }
 
 // Reads argument `i` of the `n` before `--` into `f` when it is `--engine=`, `--color=`, `--root=`
 // or one every command that runs a program takes, as `argsProgramFlag` does.
-function argsRunFlag(i: i32, n: i32, f: ArgsRunFlags): i32 {
-  const a = gArgs[i]
-  gMsg = ""
+function argsRunFlag(cl: CmdLine, i: i32, n: i32, f: ArgsRunFlags): i32 {
+  const a = cl.args[i]
+  cl.msg = ""
   if argsStarts(a, "--root=") {
-    if a == "--root=" { gMsg = ROOT_EMPTY }
+    if a == "--root=" { cl.msg = ROOT_EMPTY }
     return 1
   }
   if argsStarts(a, "--engine=") {
     f.engine = a.slice(9, a.length)
     if !strListHas(["wasmtime", "node", "bun", "deno", "js"], f.engine) {
-      gMsg = "`" + a + "` — --engine takes wasmtime, node, bun, deno or js"
+      cl.msg = "`" + a + "` — --engine takes wasmtime, node, bun, deno or js"
     }
     return 1
   }
   if argsStarts(a, "--color=") {
     f.color = a.slice(8, a.length)
-    gMsg = argsColorErr(a)
+    cl.msg = argsColorErr(a)
     return 1
   }
-  return argsProgramFlag(i, n, f.program)
+  return argsProgramFlag(cl, i, n, f.program)
 }
 
 // The refusal of flags that `f` can't hold together, or `""`.
@@ -343,10 +303,10 @@ function argsRunFlagsErr(f: ArgsRunFlags): string {
 
 // ── vl run ─────────────────────────────────────────────────────────────────────────────────
 
-function argsRun(): i32 {
-  const n = argsIndex(gArgs, "--")
-  for a in gArgs.slice(0, n) {
-    if a == "--batch" { return argsBatch() }
+function argsRun(cl: CmdLine): i32 {
+  const n = argsIndex(cl.args, "--")
+  for a in cl.args.slice(0, n) {
+    if a == "--batch" { return argsBatch(cl) }
   }
   let compiler = ""
   let keepInvalid = ""
@@ -363,26 +323,27 @@ function argsRun(): i32 {
   const positional: string[] = []
   let i = 0
   while i < n {
-    const a = gArgs[i]
-    const took = argsRunFlag(i, n, f)
+    const a = cl.args[i]
+    const took = argsRunFlag(cl, i, n, f)
     if took > 0 {
-      if gMsg != "" {
-        return argsRunErr(gMsg, if a == "--root=" { a } else { "" })
+      if cl.msg != "" {
+        return argsRunErr(cl, cl.msg, if a == "--root=" { a } else { "" })
       }
       i = i + took - 1
     } else if a == "--compiler" || a == "-e" || a == "--keep-invalid" {
-      if i + 1 >= n { return argsRunErr("`" + a + "` requires a value") }
+      if i + 1 >= n { return argsRunErr(cl, "`" + a + "` requires a value") }
       if a == "-e" {
-        inline = gArgs[i + 1]
+        inline = cl.args[i + 1]
         hasInline = true
       } else if a == "--keep-invalid" {
-        keepInvalid = gArgs[i + 1]
+        keepInvalid = cl.args[i + 1]
       } else {
-        compiler = gArgs[i + 1]
+        compiler = cl.args[i + 1]
       }
       i = i + 1
     } else if a == "--wat" {
       return argsRunErr(
+        cl,
         "`--wat` writes a .wat beside a built module, and `vl run` writes no module — use `vl build <file.vl> --wat`",
       )
     } else if a == "--profile" {
@@ -391,21 +352,25 @@ function argsRun(): i32 {
       profile = a.slice(10, a.length)
       if profile == "" {
         return argsRunErr(
+          cl,
           "`--profile=` takes an output path, `perf` or `jitdump`; a bare `--profile` writes vl-profile.json",
         )
       }
     } else if a == "--concise" {
-      argsPut("concise", "1")
+      argsPut(cl, "concise", "1")
     } else if a == "--import-memory" {
       return argsRunErr(
+        cl,
         "`--import-memory` builds a module whose memory the HOST supplies, and `vl run` supplies none — build it with `vl build --import-memory` and instantiate it from a host that provides `env.memory`",
       )
     } else if a == "--engine" {
       return argsRunErr(
+        cl,
         "`--engine` takes its value after `=`: `--engine=node` (wasmtime, node, bun, deno or js)",
       )
     } else if argsStarts(a, "--heap-base=") || argsStarts(a, "--heap-limit=") {
       return argsRunErr(
+        cl,
         "`"
           + a
           + "` lays out a module for a host that shares its memory — it is a `vl build` flag, and `vl run` owns the whole memory it creates",
@@ -414,16 +379,15 @@ function argsRun(): i32 {
       positional.push(a)
     } else {
       // A file argument spelled with a leading `-` gets the `./` remedy as well.
-      gMsg = "unknown flag `" + a + "`"
-      gToken = a
-      gPath = a
-      gWait = AW_RUN_FLAG_PATH
+      cl.msg = "unknown flag `" + a + "`"
+      cl.path = a
+      cl.wait = AW_FLAG_PATH
       return ARGS_REALPATH
     }
     i = i + 1
   }
   const err = argsRunFlagsErr(f)
-  if err != "" { return argsRunErr(err) }
+  if err != "" { return argsRunErr(cl, err) }
   // With `-e` no positional is the source file; the rest are the program's, then everything
   // after `--` verbatim.
   let file = ""
@@ -434,66 +398,73 @@ function argsRun(): i32 {
   }
   if f.engine != "wasmtime" && profile != "" {
     return argsRunErr(
+      cl,
       "`--profile` samples the program on wasmtime; drop `--engine`, or use that engine's own profiler",
     )
   }
   // `perf` and `jitdump` name a map for Linux `perf`; any other value is the JSON's path
   // (`./perf` for a file of that name).
   if profile == "perf" {
-    argsPut("profile-kind", "perfmap")
+    argsPut(cl, "profile-kind", "perfmap")
   } else if profile == "jitdump" {
-    argsPut("profile-kind", "jitdump")
+    argsPut(cl, "profile-kind", "jitdump")
   } else if profile != "" {
-    argsPut("profile-kind", "json")
-    argsPut("profile", profile)
+    argsPut(cl, "profile-kind", "json")
+    argsPut(cl, "profile", profile)
   }
-  argsPut("engine", f.engine)
-  argsPut("color", f.color)
-  argsPutIf(compiler != "", "compiler", compiler)
-  argsPutIf(keepInvalid != "", "keep-invalid", keepInvalid)
-  if hasInline { argsPut("inline", inline) }
-  argsPutIf(file != "", "file", file)
+  argsPut(cl, "engine", f.engine)
+  argsPut(cl, "color", f.color)
+  argsPutIf(cl, compiler != "", "compiler", compiler)
+  argsPutIf(cl, keepInvalid != "", "keep-invalid", keepInvalid)
+  if hasInline { argsPut(cl, "inline", inline) }
+  argsPutIf(cl, file != "", "file", file)
   while p < positional.length {
-    argsPut("arg", positional[p])
+    argsPut(cl, "arg", positional[p])
     p = p + 1
   }
   let t = n + 1
-  while t < gArgs.length {
-    argsPut("arg", gArgs[t])
+  while t < cl.args.length {
+    argsPut(cl, "arg", cl.args[t])
     t = t + 1
   }
-  argsPutProgram(f.program)
+  argsPutProgram(cl, f.program)
   if builds.length > 0 {
-    gBuildFlag = builds[0]
+    const flag = builds[0]
     if hasInline || file == "" {
       return argsRunErr(
+        cl,
         "`"
-          + gBuildFlag
+          + flag
           + "` builds the module through `vl build`, which reads a source file — write the source to a file and run `vl run <file.vl> "
-          + gBuildFlag
+          + flag
           + "`",
       )
     }
-    gPath = file
-    gWait = AW_RUN_BUILT
-    return ARGS_READ_BYTES
+    cl.msg = "`"
+      + flag
+      + "` applies to the module `vl run` builds, and `"
+      + file
+      + "` is already built"
+  } else if !hasInline && file != "" {
+    const flag = if m.shared >= 0 { "--shared-memory" } else if m.initial >= 0 { "--initial-memory" } else { "--max-memory" }
+    if m.shared < 0 && m.initial < 0 && m.max < 0 { return ARGS_DONE }
+    cl.msg = "`"
+      + flag
+      + "` shapes the module `vl run` compiles, and `"
+      + file
+      + "` is already built — its memory is whatever `vl build` declared"
+  } else {
+    return ARGS_DONE
   }
-  if !hasInline && file != "" {
-    if m.shared >= 0 { gShapeFlag = "--shared-memory" }
-    else if m.initial >= 0 { gShapeFlag = "--initial-memory" }
-    else if m.max >= 0 { gShapeFlag = "--max-memory" }
-    if gShapeFlag != "" {
-      gPath = file
-      gWait = AW_RUN_PREBUILT
-      return ARGS_READ_BYTES
-    }
-  }
-  return ARGS_DONE
+  cl.path = file
+  cl.wait = AW_SOURCE
+  return ARGS_READ_BYTES
 }
 
 // A `vl run` refusal, exit 2: the message, then for a dash-led `token` the remedies (`./` when
 // it names an existing path, `--` to pass it to the program), then the flags `vl run` takes.
 function argsRunErr(
+  cl: CmdLine,
   msg: string,
   token: string = "",
   exists: boolean = false,
@@ -521,19 +492,19 @@ function argsRunErr(
       + ", --keep-invalid <path>, --profile[=<out>], --root=<dir>.",
   )
   lines.push("note: `vl help run` shows the full flag list.")
-  return argsEnd(lines, EXIT_USAGE)
+  return argsEnd(cl, lines)
 }
 
 // `vl run --batch`: no program argument reaches a case, so a `--` is refused. A refusal is an
 // `Error:` line and exit 1.
-function argsBatch(): i32 {
-  argsPut("batch", "1")
+function argsBatch(cl: CmdLine): i32 {
+  argsPut(cl, "batch", "1")
   const f: ArgsRunFlags = {
     engine: "wasmtime",
     color: "auto",
     program: argsProgram(),
   }
-  const n = argsIndex(gArgs, "--")
+  const n = argsIndex(cl.args, "--")
   // `--compiler` and `--out-dir` take the next argument, or none at the end; the last one wins.
   let compiler = ""
   let hasCompiler = false
@@ -541,14 +512,14 @@ function argsBatch(): i32 {
   let hasOutDir = false
   let i = 0
   while i < n {
-    const a = gArgs[i]
-    const took = argsRunFlag(i, n, f)
+    const a = cl.args[i]
+    const took = argsRunFlag(cl, i, n, f)
     if took > 0 {
-      if gMsg != "" { return argsBatchErr(gMsg) }
+      if cl.msg != "" { return argsBatchErr(cl, cl.msg) }
       i = i + took - 1
     } else if a == "--compiler" || a == "--out-dir" {
       const has = i + 1 < n
-      const v = if has { gArgs[i + 1] } else { "" }
+      const v = if has { cl.args[i + 1] } else { "" }
       if a == "--out-dir" {
         outDir = v
         hasOutDir = has
@@ -560,43 +531,47 @@ function argsBatch(): i32 {
     } else if a == "--batch" {
       // the mode itself
     } else if a == "--key-by-path" || a == "--concise" {
-      argsPut(a.slice(2, a.length), "1")
+      argsPut(cl, a.slice(2, a.length), "1")
     } else if a == "--case-timeout" {
       if i + 1 >= n {
-        return argsBatchErr("`--case-timeout` requires a number of seconds")
+        return argsBatchErr(cl, "`--case-timeout` requires a number of seconds")
       }
-      const v = gArgs[i + 1]
+      const v = cl.args[i + 1]
       if !argsPositiveU64(v) {
         return argsBatchErr(
+          cl,
           "`--case-timeout "
             + v
             + "` — a whole number of seconds, at least 1",
         )
       }
-      argsPut("case-timeout", v)
+      argsPut(cl, "case-timeout", v)
       i = i + 1
     } else if !argsDashed(a) {
-      argsPut("file", a)
+      argsPut(cl, "file", a)
     } else {
-      return argsBatchErr("unknown flag `" + a + "`")
+      return argsBatchErr(cl, "unknown flag `" + a + "`")
     }
     i = i + 1
   }
-  if n < gArgs.length { return argsBatchErr("unknown flag `--`") }
+  if n < cl.args.length { return argsBatchErr(cl, "unknown flag `--`") }
   const err = argsRunFlagsErr(f)
-  if err != "" { return argsBatchErr(err) }
+  if err != "" { return argsBatchErr(cl, err) }
   if !hasOutDir {
-    return argsFail("Error: usage: vl run --batch --out-dir <dir> <file.vl>...")
+    return argsFail(
+      cl,
+      "Error: usage: vl run --batch --out-dir <dir> <file.vl>...",
+    )
   }
-  argsPut("out-dir", outDir)
-  argsPut("engine", f.engine)
-  argsPutProgram(f.program)
-  if hasCompiler { argsPut("compiler", compiler) }
+  argsPut(cl, "out-dir", outDir)
+  argsPut(cl, "engine", f.engine)
+  argsPutProgram(cl, f.program)
+  if hasCompiler { argsPut(cl, "compiler", compiler) }
   return ARGS_DONE
 }
 
-function argsBatchErr(msg: string): i32 {
-  return argsFail("Error: vl run --batch: " + msg)
+function argsBatchErr(cl: CmdLine, msg: string): i32 {
+  return argsFail(cl, "Error: vl run --batch: " + msg)
 }
 
 // `--case-timeout`'s value: a whole number of seconds, at least 1 and under 10^19 (an optional
@@ -648,29 +623,32 @@ const HEAP_BASE_DEFAULT: i64 = 1024
 const HEAP_LIMIT_DEFAULT: i64 = 2147483640
 const LOW_MEMORY_BINARYEN: i64 = 1024
 
-function argsBuild(): i32 {
+function argsBuild(cl: CmdLine): i32 {
   // The input: the first argument that is neither a flag nor `-o`, `--compiler`, `--dts` or
   // `--keep-invalid`'s value; a path that begins with `-` is given after `--`.
   let input = ""
   let hasInput = false
   let i = 0
-  while i < gArgs.length {
-    const a = gArgs[i]
+  while i < cl.args.length {
+    const a = cl.args[i]
     if a == "--" {
-      if hasInput || i + 2 < gArgs.length || i + 1 >= gArgs.length {
-        return argsBuildErr("`--` is followed by exactly the one input file")
+      if hasInput || i + 2 < cl.args.length || i + 1 >= cl.args.length {
+        return argsBuildErr(
+          cl,
+          "`--` is followed by exactly the one input file",
+        )
       }
-      input = gArgs[i + 1]
+      input = cl.args[i + 1]
       hasInput = true
-      i = gArgs.length
+      i = cl.args.length
     } else if (
       a == "-o"
       || a == "--compiler"
       || a == "--dts"
       || a == "--keep-invalid"
     ) {
-      if i + 1 >= gArgs.length {
-        return argsBuildErr("`" + a + "` needs a value after it")
+      if i + 1 >= cl.args.length {
+        return argsBuildErr(cl, "`" + a + "` needs a value after it")
       }
       i = i + 2
     } else {
@@ -682,10 +660,11 @@ function argsBuild(): i32 {
         for p in LAYOUT_PREFIXES {
           if argsStarts(a, p) { known = true }
         }
-        if !known { return argsBuildErr("unknown flag `" + a + "`", a) }
-        if a == "--root=" { return argsBuildErr(ROOT_EMPTY, a) }
+        if !known { return argsBuildErr(cl, "unknown flag `" + a + "`", a) }
+        if a == "--root=" { return argsBuildErr(cl, ROOT_EMPTY, a) }
       } else if hasInput {
         return argsBuildErr(
+          cl,
           "a second input `" + a + "` — `vl build` takes one file",
           a,
         )
@@ -697,9 +676,10 @@ function argsBuild(): i32 {
     }
   }
   if !hasInput {
-    const c = if gColorErr { "\x1b[36m" } else { "" }
-    const r = if gColorErr { "\x1b[0m" } else { "" }
+    const c = if cl.colorErr { "\x1b[36m" } else { "" }
+    const r = if cl.colorErr { "\x1b[0m" } else { "" }
     return argsFail2(
+      cl,
       "vl build: missing the <file.vl> input",
       "    usage: vl build <file.vl> [-o out.wasm]  —  see "
         + c
@@ -707,91 +687,102 @@ function argsBuild(): i32 {
         + r,
     )
   }
-  argsPut("input", input)
+  argsPut(cl, "input", input)
   // A value-taking flag reads the argument after its first occurrence, and every other flag
   // is read wherever it is written, a value position included. The output defaults to the
   // input with `.wasm` for `.vl`; `-` is stdout.
   let out = input
   if argsEnds(out, ".vl") { out = out.slice(0, out.length - 3) }
   out = out + ".wasm"
-  const o = argsIndex(gArgs, "-o")
-  if o + 1 < gArgs.length { out = gArgs[o + 1] }
-  argsPut("out", out)
-  argsPutAfter("compiler", "--compiler")
-  argsPutAfter("dts", "--dts")
-  argsPutAfter("keep-invalid", "--keep-invalid")
-  if o + 1 < gArgs.length && out == "-" {
-    if gStdoutTty {
+  const o = argsIndex(cl.args, "-o")
+  if o + 1 < cl.args.length { out = cl.args[o + 1] }
+  argsPut(cl, "out", out)
+  argsPutAfter(cl, "compiler", "--compiler")
+  argsPutAfter(cl, "dts", "--dts")
+  argsPutAfter(cl, "keep-invalid", "--keep-invalid")
+  if o + 1 < cl.args.length && out == "-" {
+    if cl.stdoutTty {
       return argsFail2(
+        cl,
         "vl build: `-o -` writes a binary module to stdout, but stdout is a terminal",
         "    redirect it (`-o - > out.wasm`) or pipe it (`-o - | …`)",
       )
     }
-    if strListHas(gArgs, "--wat") {
+    if strListHas(cl.args, "--wat") {
       return argsFail2(
+        cl,
         "vl build: `--wat` writes a .wat beside the module and needs a path",
         "    it cannot combine with `-o -` — give `-o <file.wasm>` instead",
       )
     }
-    if strListHas(gArgs, "--source-map") {
+    if strListHas(cl.args, "--source-map") {
       return argsFail2(
+        cl,
         "vl build: `--source-map` writes a .map beside the module and needs a path",
         "    it cannot combine with `-o -` — give `-o <file.wasm>` instead",
       )
     }
   }
   for f in SHARED_FLAGS.concat(["--wat", "--source-map", "--concise"]) {
-    if !strListHas(gArgs, f) { continue }
-    if argsStarts(f, "--") { argsPut(f.slice(2, f.length), "1") }
-    else if argsGet("opt") == "" { argsPut("opt", f.slice(1, f.length)) }
+    if !strListHas(cl.args, f) { continue }
+    if argsStarts(f, "--") {
+      argsPut(cl, f.slice(2, f.length), "1")
+    } else if argsGet(cl, "opt") == "" {
+      argsPut(cl, "opt", f.slice(1, f.length))
+    }
   }
-  const optimizing = argsGet("opt") != ""
+  const optimizing = argsGet(cl, "opt") != ""
   // `--low-memory-unused[=<bytes>]`, which only an optimizing rung reads.
   let low: i64 = -1
-  for a in gArgs {
+  for a in cl.args {
     let value: i64 = -1
     if a == "--low-memory-unused" {
       value = LOW_MEMORY_BINARYEN
     } else if argsStarts(a, "--low-memory-unused=") {
-      value = argsLowMemory(a.slice(20, a.length))
-      if value < 0 { return argsUsage(gMsg) }
+      value = argsLowMemory(cl, a.slice(20, a.length))
+      if value < 0 { return argsUsage(cl, cl.msg) }
     }
     if value >= 0 {
       if low >= 0 {
-        return argsUsage("`--low-memory-unused` is given twice — give it once")
+        return argsUsage(
+          cl,
+          "`--low-memory-unused` is given twice — give it once",
+        )
       }
       low = value
     }
   }
   if low >= 0 && !optimizing {
     return argsUsage(
+      cl,
       "`--low-memory-unused` changes what `-O` / `-O3` may assume, and neither is given — add one, or drop the flag",
     )
   }
-  if low >= 0 { argsPut("low-memory", argsI64Str(low)) }
-  return argsLayout(low)
+  if low >= 0 { argsPut(cl, "low-memory", argsI64Str(low)) }
+  return argsLayout(cl, low)
 }
 
 // The layout flags, parsed strictly: a misspelled, space-separated, valued or repeated one is
 // refused rather than falling back to the default layout, whose base 1024 may lie inside memory
 // the host owns. `low` is the `--low-memory-unused` promise, or -1.
-function argsLayout(low: i64): i32 {
+function argsLayout(cl: CmdLine, low: i64): i32 {
   let importMemory = false
   const m: ArgsMem = { shared: -1, initial: -1, max: -1 }
   let base: i64 = 0
   let hasBase = false
   let limit: i64 = 0
   let hasLimit = false
-  for a in gArgs {
-    if argsMemFlag(a, m) {
-      if gMsg != "" { return argsUsage(gMsg) }
+  for a in cl.args {
+    if argsMemFlag(cl, a, m) {
+      if cl.msg != "" { return argsUsage(cl, cl.msg) }
     } else if a == "--import-memory" {
       if importMemory {
-        return argsUsage("`--import-memory` is given twice — give it once")
+        return argsUsage(cl, "`--import-memory` is given twice — give it once")
       }
       importMemory = true
     } else if argsStarts(a, "--import-memory=") {
       return argsUsage(
+        cl,
         "`"
           + a
           + "` — the flag takes no value; the import is always `env.memory`",
@@ -801,11 +792,13 @@ function argsLayout(low: i64): i32 {
       const flag = a.slice(0, eq)
       const isBase = flag == "--heap-base"
       if (isBase && hasBase) || (!isBase && hasLimit) {
-        return argsUsage("`" + flag + "=` is given twice — give it once")
+        return argsUsage(cl, "`" + flag + "=` is given twice — give it once")
       }
       const raw = a.slice(eq + 1, a.length)
-      if !argsParseAddr(raw) {
+      const at = argsParseAddr(raw)
+      if at == null {
         return argsUsage(
+          cl,
           "`"
             + flag
             + "="
@@ -814,20 +807,22 @@ function argsLayout(low: i64): i32 {
         )
       }
       if isBase {
-        base = gAddr
+        base = at
         hasBase = true
       } else {
-        limit = gAddr
+        limit = at
         hasLimit = true
       }
     } else if a == "--heap-base" || a == "--heap-limit" {
       return argsUsage(
+        cl,
         "`" + a + "` takes its value after `=`: `" + a + "=<addr>`",
       )
     } else {
       for p in LAYOUT_PREFIXES {
         if argsStarts(a, p) {
           return argsUsage(
+            cl,
             "unknown layout flag `"
               + a
               + "` — the layout flags are `--import-memory`, `--shared-memory=<pages>`, `--initial-memory=<size>`, `--max-memory=<size>`, `--heap-base=<addr>` and `--heap-limit=<addr>`",
@@ -844,6 +839,7 @@ function argsLayout(low: i64): i32 {
     if !hasLimit { limit = HEAP_LIMIT_DEFAULT }
     if base <= 0 || base % 8 != 0 || base > HEAP_LIMIT_DEFAULT {
       return argsUsage(
+        cl,
         "--heap-base="
           + argsHex(base)
           + " — the base must be a nonzero multiple of 8 below 2 GiB",
@@ -851,6 +847,7 @@ function argsLayout(low: i64): i32 {
     }
     if limit < base || limit % 8 != 0 || limit > HEAP_LIMIT_DEFAULT {
       return argsUsage(
+        cl,
         "--heap-limit="
           + argsHex(limit)
           + " — the limit must be a multiple of 8, at least the base ("
@@ -860,12 +857,13 @@ function argsLayout(low: i64): i32 {
     }
   }
   const sizes = argsSizesErr(m, if hasHeap { base } else { -1 })
-  if sizes != "" { return argsUsage(sizes) }
+  if sizes != "" { return argsUsage(cl, sizes) }
   // A heap window inside the promised-unused region breaks the promise with its first allocation.
   if low >= 0 && hasHeap && base < low {
     const atLeast = argsHex((low + 7) & -8)
     if hasBase {
       return argsUsage(
+        cl,
         "`--heap-base="
           + argsHex(base)
           + "` lies inside `--low-memory-unused="
@@ -876,6 +874,7 @@ function argsLayout(low: i64): i32 {
       )
     }
     return argsUsage(
+      cl,
       "`--heap-limit=` without `--heap-base=` keeps the default heap base "
         + argsHex(base)
         + ", inside `--low-memory-unused="
@@ -885,17 +884,17 @@ function argsLayout(low: i64): i32 {
         + ", or shrink the promise",
     )
   }
-  argsPutIf(importMemory, "import-memory", "1")
-  argsPutMem(m)
+  argsPutIf(cl, importMemory, "import-memory", "1")
+  argsPutMem(cl, m)
   if hasHeap {
-    argsPut("heap-base", argsI64Str(base))
-    argsPut("heap-limit", argsI64Str(limit))
+    argsPut(cl, "heap-base", argsI64Str(base))
+    argsPut(cl, "heap-limit", argsI64Str(limit))
   }
   return ARGS_DONE
 }
 
 // A `vl build` refusal of the argument line, exit 2, naming the flags it takes.
-function argsBuildErr(msg: string, token: string = ""): i32 {
+function argsBuildErr(cl: CmdLine, msg: string, token: string = ""): i32 {
   const lines = ["vl build: " + msg]
   if argsIndexOf(token, ' ') >= 0 {
     lines.push(
@@ -907,18 +906,19 @@ function argsBuildErr(msg: string, token: string = ""): i32 {
       + argsSharedUsage()
       + ", --wat, --keep-invalid <path>, --source-map, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
   )
-  return argsEnd(lines, EXIT_USAGE)
+  return argsEnd(cl, lines)
 }
 
 // A `vl build` refusal of one flag, exit 2.
-function argsUsage(msg: string): i32 {
-  return argsFail2("vl build: " + msg, "    see `vl help build`")
+function argsUsage(cl: CmdLine, msg: string): i32 {
+  return argsFail2(cl, "vl build: " + msg, "    see `vl help build`")
 }
 
-// `--low-memory-unused=<bytes>`'s value, 1 to 2^31 - 1, or -1 with the refusal in `gMsg`.
-function argsLowMemory(raw: string): i64 {
-  if argsParseAddr(raw) && gAddr >= 1 && gAddr <= 2147483647 { return gAddr }
-  gMsg = "`--low-memory-unused="
+// `--low-memory-unused=<bytes>`'s value, 1 to 2^31 - 1, or -1 with the refusal in `msg`.
+function argsLowMemory(cl: CmdLine, raw: string): i64 {
+  const n = argsParseAddr(raw) ?? 0
+  if n >= 1 && n <= 2147483647 { return n }
+  cl.msg = "`--low-memory-unused="
     + raw
     + "` — expected the size of the unused low region in bytes, decimal or 0x hex, from 1 to 2147483647"
   return -1
@@ -929,16 +929,16 @@ function argsLowMemory(raw: string): i64 {
 // The memory flags' values, in pages, -1 for one not given.
 type ArgsMem = { shared: i32, initial: i32, max: i32 }
 
-// Reads `a` into `m` when it is a memory flag: whether it is one, with the refusal or `""` in `gMsg`.
-function argsMemFlag(a: string, m: ArgsMem): boolean {
+// Reads `a` into `m` when it is a memory flag: whether it is one, with the refusal or `""` in `msg`.
+function argsMemFlag(cl: CmdLine, a: string, m: ArgsMem): boolean {
   const eq = argsIndexOf(a, '=')
   const flag = if eq < 0 { a } else { a.slice(0, eq) }
   const shared = flag == "--shared-memory"
   const initial = flag == "--initial-memory"
   if !shared && !initial && flag != "--max-memory" { return false }
-  gMsg = ""
+  cl.msg = ""
   if eq < 0 {
-    gMsg = if shared { "`--shared-memory` takes the memory's maximum after `=`: `--shared-memory=<pages>` (a shared memory must declare one)" } else { "`"
+    cl.msg = if shared { "`--shared-memory` takes the memory's maximum after `=`: `--shared-memory=<pages>` (a shared memory must declare one)" } else { "`"
       + flag
       + "` takes its size after `=`: `"
       + flag
@@ -947,25 +947,25 @@ function argsMemFlag(a: string, m: ArgsMem): boolean {
   }
   const was = if shared { m.shared } else if initial { m.initial } else { m.max }
   if was >= 0 {
-    gMsg = "`" + flag + "=` is given twice — give it once"
+    cl.msg = "`" + flag + "=` is given twice — give it once"
     return true
   }
   const raw = a.slice(eq + 1, a.length)
-  if shared { m.shared = argsSharedPages(raw) }
-  else if initial { m.initial = argsMemorySize(flag, raw) }
-  else { m.max = argsMemorySize(flag, raw) }
+  if shared { m.shared = argsSharedPages(cl, raw) }
+  else if initial { m.initial = argsMemorySize(cl, flag, raw) }
+  else { m.max = argsMemorySize(cl, flag, raw) }
   return true
 }
 
 // `--shared-memory=<pages>`'s value: decimal digits naming 1 to 65536 pages, or -1 with the
-// refusal in `gMsg`.
-function argsSharedPages(raw: string): i32 {
+// refusal in `msg`.
+function argsSharedPages(cl: CmdLine, raw: string): i32 {
   const t = argsStripLeadingZeros(raw)
   if raw.length > 0 && argsAllDigits(raw) && t.length <= 5 {
     const n = argsDigits(t)
     if n >= 1 && n <= 65536 { return n as% i32 }
   }
-  gMsg = "`--shared-memory="
+  cl.msg = "`--shared-memory="
     + raw
     + "` — expected the memory's maximum in 64 KiB pages, a decimal count from 1 to 65536"
   return -1
@@ -973,8 +973,8 @@ function argsSharedPages(raw: string): i32 {
 
 // `--initial-memory=<size>` / `--max-memory=<size>`'s value: bytes, or with a `KiB`, `MiB` or
 // `GiB` suffix, naming a whole number of 64 KiB pages from 1 to 65536; the page count, or -1
-// with the refusal in `gMsg`.
-function argsMemorySize(flag: string, raw: string): i32 {
+// with the refusal in `msg`.
+function argsMemorySize(cl: CmdLine, flag: string, raw: string): i32 {
   let digits = raw
   let unit: i64 = 1
   if argsEnds(raw, "KiB") { unit = 1024 }
@@ -990,7 +990,7 @@ function argsMemorySize(flag: string, raw: string): i32 {
     ) {
       note = "; the suffix is case-sensitive"
     }
-    gMsg = "`"
+    cl.msg = "`"
       + flag
       + "="
       + raw
@@ -1003,7 +1003,7 @@ function argsMemorySize(flag: string, raw: string): i32 {
   const t = argsStripLeadingZeros(digits)
   const n = if t.length > 10 { 4294967297 as i64 } else { argsDigits(t) }
   if n > 4294967296 ~/ unit {
-    gMsg = "`"
+    cl.msg = "`"
       + flag
       + "="
       + raw
@@ -1013,7 +1013,7 @@ function argsMemorySize(flag: string, raw: string): i32 {
   const bytes = n * unit
   if bytes == 0 || bytes % 65536 != 0 {
     const up = (bytes ~/ 65536 + 1) * 65536
-    gMsg = "`"
+    cl.msg = "`"
       + flag
       + "="
       + raw
@@ -1028,10 +1028,10 @@ function argsMemorySize(flag: string, raw: string): i32 {
 }
 
 // Records the memory flags `m` holds.
-function argsPutMem(m: ArgsMem) {
-  argsPutIf(m.shared >= 0, "shared", i32ToStr(m.shared))
-  argsPutIf(m.initial >= 0, "initial", i32ToStr(m.initial))
-  argsPutIf(m.max >= 0, "max", i32ToStr(m.max))
+function argsPutMem(cl: CmdLine, m: ArgsMem) {
+  argsPutIf(cl, m.shared >= 0, "shared", i32ToStr(m.shared))
+  argsPutIf(cl, m.initial >= 0, "initial", i32ToStr(m.initial))
+  argsPutIf(cl, m.max >= 0, "max", i32ToStr(m.max))
 }
 
 // The memory sizes taken together: `--max-memory` and `--shared-memory` both declare the
@@ -1070,11 +1070,9 @@ function argsSizesErr(m: ArgsMem, base: i64): string {
   return ""
 }
 
-// A byte address: decimal or `0x` hex, `_` anywhere ignored, an optional sign, within i64. Sets
-// `gAddr` and returns whether it parsed.
-let gAddr: i64 = 0
-function argsParseAddr(raw: string): boolean {
-  gAddr = 0
+// A byte address: decimal or `0x` hex, `_` anywhere ignored, an optional sign, within i64; `null`
+// when it is none.
+function argsParseAddr(raw: string): i64 | null {
   let radix: i64 = 10
   let body = raw
   if argsStarts(raw, "0x") || argsStarts(raw, "0X") {
@@ -1098,24 +1096,23 @@ function argsParseAddr(raw: string): boolean {
     neg = s[0] == '-'
     i = 1
   }
-  if i >= s.length { return false }
+  if i >= s.length { return null }
   const lo: i64 = -9223372036854775807 - 1
   const hi: i64 = 9223372036854775807
   let acc: i64 = 0
   while i < s.length {
     const d = argsDigitOf(s[i], radix)
-    if d < 0 { return false }
+    if d < 0 { return null }
     if neg {
-      if acc < (lo + d) ~/ radix { return false }
+      if acc < (lo + d) ~/ radix { return null }
       acc = acc * radix - d
     } else {
-      if acc > (hi - d) ~/ radix { return false }
+      if acc > (hi - d) ~/ radix { return null }
       acc = acc * radix + d
     }
     i = i + 1
   }
-  gAddr = acc
-  return true
+  return acc
 }
 
 function argsDigitOf(c: i32, radix: i64): i64 {
@@ -1136,45 +1133,49 @@ const SEED_FLAGS = [
 
 // `vl seed`: `--path`, else the bytes to `--out` or stdout. The modes about the host's compiled
 // forms are the host's own (`main.rs:seed_forms`).
-function argsSeed(): i32 {
-  for a in gArgs {
+function argsSeed(cl: CmdLine): i32 {
+  for a in cl.args {
     if argsDashed(a) && a != "-" && !strListHas(SEED_FLAGS, a) {
-      return argsFail("vl seed: unknown flag `" + a + "` — see `vl help seed`")
+      return argsFail(
+        cl,
+        "vl seed: unknown flag `" + a + "` — see `vl help seed`",
+      )
     }
   }
-  if strListHas(gArgs, "--path") {
-    argsPut("mode", "path")
-  } else if strListHas(gArgs, "--out") {
-    if argsIndex(gArgs, "--out") + 1 >= gArgs.length {
-      return argsFail("Error: usage: vl seed --out <path>")
+  if strListHas(cl.args, "--path") {
+    argsPut(cl, "mode", "path")
+  } else if strListHas(cl.args, "--out") {
+    if argsIndex(cl.args, "--out") + 1 >= cl.args.length {
+      return argsFail(cl, "Error: usage: vl seed --out <path>")
     }
-    argsPut("mode", "out")
-    argsPutAfter("out", "--out")
+    argsPut(cl, "mode", "out")
+    argsPutAfter(cl, "out", "--out")
   }
   return ARGS_DONE
 }
 
 // `vl std`: `--dump <dir>`, `--hash`, `--list`, or the report.
-function argsStd(): i32 {
-  for a in gArgs {
+function argsStd(cl: CmdLine): i32 {
+  for a in cl.args {
     if argsDashed(a) && a != "--dump" && a != "--list" && a != "--hash" {
       return argsFail2(
+        cl,
         "vl std: unknown flag `" + a + "`",
         "    usage: vl std [--list | --hash | --dump <dir>]  —  see `vl help std`",
       )
     }
   }
-  if strListHas(gArgs, "--dump") {
-    const i = argsIndex(gArgs, "--dump")
-    if i + 1 >= gArgs.length || gArgs[i + 1] == "" {
-      return argsFail("Error: usage: vl std --dump <dir>")
+  if strListHas(cl.args, "--dump") {
+    const i = argsIndex(cl.args, "--dump")
+    if i + 1 >= cl.args.length || cl.args[i + 1] == "" {
+      return argsFail(cl, "Error: usage: vl std --dump <dir>")
     }
-    argsPut("mode", "dump")
-    argsPut("dir", gArgs[i + 1])
-  } else if strListHas(gArgs, "--hash") {
-    argsPut("mode", "hash")
-  } else if strListHas(gArgs, "--list") {
-    argsPut("mode", "list")
+    argsPut(cl, "mode", "dump")
+    argsPut(cl, "dir", cl.args[i + 1])
+  } else if strListHas(cl.args, "--hash") {
+    argsPut(cl, "mode", "hash")
+  } else if strListHas(cl.args, "--list") {
+    argsPut(cl, "mode", "list")
   }
   return ARGS_DONE
 }
@@ -1182,31 +1183,32 @@ function argsStd(): i32 {
 // ── helpers ────────────────────────────────────────────────────────────────────────────────
 
 // Records field `key` of the parsed command.
-function argsPut(key: string, val: string) { gRec.push({ key, val }) }
+function argsPut(cl: CmdLine, key: string, val: string) {
+  cl.rec.push({ key, val })
+}
 
 // Records field `key` when `on`.
-function argsPutIf(on: boolean, key: string, val: string) {
-  if on { argsPut(key, val) }
+function argsPutIf(cl: CmdLine, on: boolean, key: string, val: string) {
+  if on { argsPut(cl, key, val) }
 }
 
 // Records `flag`'s value, the argument after its first occurrence, when there is one.
-function argsPutAfter(key: string, flag: string) {
-  const i = argsIndex(gArgs, flag)
-  if i + 1 < gArgs.length { argsPut(key, gArgs[i + 1]) }
+function argsPutAfter(cl: CmdLine, key: string, flag: string) {
+  const i = argsIndex(cl.args, flag)
+  if i + 1 < cl.args.length { argsPut(cl, key, cl.args[i + 1]) }
 }
 
-// Ends with the stderr lines `lines` and exit code `code`.
-function argsEnd(lines: string[], code: i32): i32 {
-  gRec = []
-  gErr = lines
-  gExit = code
+// Ends with the stderr lines `lines`.
+function argsEnd(cl: CmdLine, lines: string[]): i32 {
+  cl.rec = []
+  cl.err = lines
   return ARGS_DONE
 }
 
-function argsFail(line: string): i32 { return argsEnd([line], EXIT_USAGE) }
+function argsFail(cl: CmdLine, line: string): i32 { return argsEnd(cl, [line]) }
 
-function argsFail2(a: string, b: string): i32 {
-  return argsEnd([a, b], EXIT_USAGE)
+function argsFail2(cl: CmdLine, a: string, b: string): i32 {
+  return argsEnd(cl, [a, b])
 }
 
 function argsDashed(a: string): boolean { return a.length > 0 && a[0] == '-' }
