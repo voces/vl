@@ -11,7 +11,7 @@ import { emitFail } from "./emit_bytes"
 import { tsEmitted, tsRuntimeEntry } from "./gen_types"
 import { trapFlushReset } from "./trap_flush"
 import { repPrim } from "./rep_table"
-import { irHelperMade, irMapSetFnCode } from "./ir_helper"
+import { irMapSetFnCode } from "./ir_helper"
 import {
   IrFn,
   IrNode,
@@ -85,7 +85,8 @@ import { labelsPast, unitSite } from "./ir_loops"
 import { irConstLists } from "./ir_const_list"
 import { irInlineCalls } from "./ir_inline"
 import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
-import { EntryRow, irLowerThunk, irThunkRows } from "./ir_lower"
+import { EntryRow } from "./ir_lower"
+import { irLowerThunk } from "./ir_lower_ref"
 import { i32ToStr } from "./ast"
 import { wBytes, wFuncTypeTag, wTarget, wULEB } from "./emit_bytes"
 import { eqRepIsStr, listRepHeaps } from "./ir_eq"
@@ -98,7 +99,6 @@ import { flatMarkReads } from "./ir_flat"
 import { tailHelpFnCode, tailHelpFuncType } from "./gen_helpers"
 import { repNodeAt, repPackedRow } from "./rep_table"
 export { repMint, repReserve, repSet } from "./rep_table"
-import { irRefInstall } from "./ir_build_ref"
 import { hostHelperCode } from "./emit_abi_kind"
 import {
   PK_I16,
@@ -219,7 +219,6 @@ export function unitsOpen(m: UnitModule) {
   genStateLeft() // fixed: a checked program's state is gone
   genOpen() // fixed: as at the start of any compile
   rtClear() // fixed: no rep is minted
-  irRefInstall() // fixed: it always sets the same hooks
   trapFlushReset() // fixed: a unit has no import for a trap's reason
   uModule = m // name, but for `umOptimized`: key
   unitSession = unitSession + 1 // fixed: no code reads it
@@ -384,13 +383,14 @@ export type UnitHelper = { uhSig: u8[], uhCode: u8[] }
 export function unitHelper(row: i32): UnitHelper | null {
   const h: UnitHelper = { uhSig: [], uhCode: [] }
   const done = if row < TAIL_HELP { irMapSetFnCode(h.uhCode, row) } else { tailHelpFnCode(h.uhCode, row - TAIL_HELP) }
-  const failed = done < 0 || emitFailed
-  emitFailed = false
-  emitErr = ""
-  if failed { return null }
+  if emitFailed {
+    emitFailed = false
+    emitErr = ""
+    return null
+  }
   const prev = wTarget(h.uhSig)
   if row < TAIL_HELP || !tailHelpFuncType(row - TAIL_HELP) {
-    putSig(unitSig(irHelperMade()))
+    if done != null { putSig(unitSig(done)) }
   }
   wTarget(prev)
   return h
@@ -400,11 +400,11 @@ export function unitHelper(row: i32): UnitHelper | null {
 // none where it can't be written.
 export function unitHostCode(name: string): u8[] {
   const out: u8[] = []
-  const done = hostHelperCode(name, out)
-  const failed = done < 0 || emitFailed
+  hostHelperCode(name, out)
+  if !emitFailed { return out }
   emitFailed = false
   emitErr = ""
-  return if failed { [] } else { out }
+  return []
 }
 
 // The function index of the step a walk takes after an entry it may have deleted (`irMapResyncFnCode`),
@@ -801,7 +801,7 @@ export function unitCode(f: IrFn): UnitCode {
   const wrong = testFault("verify-move")
   if wrong > 0 { irVerifyFault(f, wrong) }
   const v = irVerify(f)
-  out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
+  out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode, out.ucRows) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
   if was != null { irUnshare(f, was) }
   // A writer that misses something only a whole program reserves says so here.
   if emitFailed && out.ucWhy == "" { out.ucWhy = emitErr }
@@ -809,6 +809,5 @@ export function unitCode(f: IrFn): UnitCode {
   emitErr = ""
   if out.ucWhy != "" { return out }
   if !wasmRefsOf(out.ucCode, out.ucRefs) { out.ucWhy = "unreadable code" }
-  out.ucRows = irThunkRows()
   return out
 }

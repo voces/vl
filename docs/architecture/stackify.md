@@ -21,9 +21,9 @@ Operands evaluated in a different order from the source, or a lowering that cann
   stages, because the temps pending before it are written later.
 - **Producer inputs:** whether every staged value takes a local (`forced`), and, per variable, which
   locals the lowering cannot give (`noLocal`, from
-  `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
+  `compiler/ir_lower.vl:noteMarks`): a temp a legacy tail re-reads or a `return` writes as a tail
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
-  does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
+  does a temp of a runtime helper `compiler/ir_lower.vl:irLower` lowers or of a constant
   expression.
   No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
   producer's input so that the lowering never overrides a mark as a second decider.
@@ -36,6 +36,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
+  The writer joins two instructions only when they are adjacent in one buffer; a reader that finds a waiting
+  value by its byte position forgets the last instruction first (`compiler/ir_lower.vl:aboveLive`).
 - **Builder** (`compiler/core/`): emits only variable and immediate operands, and defines every target (a call's
   receiver and callee, an assignment's place) before the operands that follow it (spec E10.1).
 

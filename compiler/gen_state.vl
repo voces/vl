@@ -59,9 +59,32 @@ export let emitFailed = false
 export type FnCtx = {
   // Open control frames at the emit cursor.
   ctrlDepth: i32,
+  frame: ScratchFrame,
 }
 
-export function fnCtxFresh(): FnCtx { return { ctrlDepth: 0 } }
+// The scratch locals of a function. They sit after its `base` fixed slots: the shared i32 index stash first, then
+// `slots`, in the order lowering asks for them, so nothing is reserved before its size is known.
+export type ScratchFrame = {
+  base: i32,
+  slots: ScratchSlot[],
+  // The first local of the string-op frame (`strScr`), -1 before its first use.
+  ops: i32,
+  // The bytes and tag of every slot declared by them (`onceRowFor`).
+  once: { vt: u8[], tag: i32 }[],
+  // The slots that hold the parts of a joined string.
+  cats: i32[],
+}
+
+// A scratch local: what it holds, by code (`fbLazySlotRun`), and whose it is.
+export type ScratchSlot = { code: i32, key: i32 }
+
+export function scratchFrame(base: i32): ScratchFrame {
+  return { base: base, slots: [], ops: -1, once: [], cats: [] }
+}
+
+export function fnCtxFresh(): FnCtx {
+  return { ctrlDepth: 0, frame: scratchFrame(0) }
+}
 
 export let fc: FnCtx = fnCtxFresh()
 
@@ -439,21 +462,9 @@ export const LBK_F32_LIST = 7
 export const LBK_U8_LIST = 10
 export const LBK_V128_LIST = 14
 
-// Lazy list scratch frame (index bounds checks + chunked string literals): `xs[i]` guards
-// `i u< len` (the backing's physical length is `cap`, so a raw `array.get` alone could
-// read the slack). Slot 0 is the shared i32 index stash, one ref slot per distinct
-// indexed list kind following. Two other users ride the frame: a string literal past `array.new_fixed`'s cap, and an indexed store's element-value stash.
-export let listIdxScratchBase = 0
 // The lazy-row code of the string-op frame's first slot; its slot j is code `STR_FRAME + j`.
 export const STR_FRAME = 1000
-export let liSlots: i32[] = []
-export let liBack: i32[] = []
 
-// FuncBuilder: per-function local + scratch-frame allocation (Phase H). The running
-// wasm-local cursor, set to (params + declared locals) by `fbBeginFunc`, then advanced
-// by each frame a base is handed out for: every `*ScratchBase` in this file
-// comes from this one cursor, so the bases cannot desync (`fbBeginFunc` owns the frame order).
-export let fbScratchCur = 0
 // Type interning (Phase G, replacing `emitModule`'s offset arithmetic): the heap-type
 // index allocator. Every type the module emits occupies one slot in the single rec
 // group, in emit order; `mNextType` is the running counter, `mAllocType` hands out the
@@ -711,11 +722,9 @@ export function genStateReset() {
   fbLastGen = -1
   fbLastOp = -1
   fbLastArg = -1
-  fbScratchCur = 0
   ia64TypeIdx = -1
   il64TypeIdx = -1
   lTypeIdx = -1
-  listIdxScratchBase = 0
   mkArrIdx = -1
   mkListIdx = -1
   sBackIdx = 0
