@@ -167,7 +167,11 @@ With "expected …, got …":
 - A record with a null field beside what is read out of a list that heard only null, `m["x"] = xs[0] ?? { a: null }` for
   an untyped `Map()`, where a `readonly ({ a: i32 } | null)[]` place types `xs`. The record decides before `xs` has its
   type. So does an `i32` list, `ys.push(5)`, that then takes `xs[0]`, and a second list that heard only `xs[0]`, once a
-  place views `xs` as `(i32 | null)[]`.
+  place views `xs` as `(i32 | null)[]`. The view may come before the read too, and the value may go inside a new list or
+  record, as `if v != null { c.push([v]) }` for a `const v = xs[0]`.
+- A wrong program that gets "compiler bug: the types of '' do not settle" and not a refusal: of three lists that each began
+  with a null, `b` takes both `{ q: s[0] }` and `a[0]`, where they are not null, `a` takes `s[0]`, and then
+  `s.push({ a: [] })`.
 - Two lists in a third, `n.push(l1)` and `n.push(l2)`, where a push into `l2: ({ a: i32 | null } | null)[]` made the records
   of the untyped `l1` again at that type: `l1` takes it without the null.
 - A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
