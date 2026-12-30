@@ -43,8 +43,9 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { every, find, findIndex, mapIndexed, some } from "std:array"
+import { every, find, findIndex, mapIndexed, reduce, some } from "std:array"
 import { deliver } from "./deliver"
+import { funcsIn, isSaid } from "./functions"
 import { isAssigned, objectOf } from "./free_names"
 import { Fact } from "./known"
 import { asideFor } from "./grants"
@@ -56,11 +57,11 @@ import { given, isOpen } from "./opens"
 import { meaningsOf } from "./overloads"
 import { testedOf, testedTo } from "./nulls"
 import { Answer, Holes, takenAt } from "./record"
-import { baseIn, hasPart, membersOf, same, unionOf } from "./shapes"
-import { I32, NEVER, NULL, intText, setBody } from "./table"
+import { baseIn, hasPart, membersOf, same, structure, unionOf } from "./shapes"
+import { I32, NEVER, NULL, intText, setBody, typeAt } from "./table"
 import { split } from "./joins"
 import { writtenType } from "./tests"
-import { asideIn, isBelow, partAt } from "./tops"
+import { asideIn, functionOf, isBelow, partAt } from "./tops"
 import {
   annTsOf,
   callHasTyArgs,
@@ -1338,7 +1339,7 @@ function isCalled(w: Walk): boolean {
 }
 
 // The same for lambda `node` that an assignment puts into the place `to`. The type of the place is known only in the walk of
-// the lambda: a parameter for which that says none gets `Walk.unplaced` (`functions.vl:lambdaHere`).
+// the lambda: a parameter for which that says none gets `Walk.unplaced` (`placeSays`).
 export function noteAssigned(w: Walk, to: i32, node: i32) {
   const d = nodeAt(bare(node))
   if !(d is FuncDecl) || !isSaying(w) { return }
@@ -1353,6 +1354,42 @@ export function noteAssigned(w: Walk, to: i32, node: i32) {
     (_p) => if isOwn { ownMark(w) } else { unsaid(w) },
   )
   w.unplaced[bare(node)] = callMark(w)
+}
+
+// What the text says of the parameters of a lambda that an assignment puts into a place whose type has the members `ms`.
+// `own` is said of one whose type is written in the type of the place, and `open` of one without a type there. A function
+// that the program knows says its own, where each type parameter of it is what only a call says.
+export function placeSays(w: Walk, ms: i32[], own: i32[], open: i32): i32[] {
+  const all: i32[][] = own.map((_t) => [])
+  for m in ms {
+    const a = functionOf(w, m)
+    const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
+    if a != null && d is FuncDecl {
+      const said = paramsSay(w, a, d.fnTyParams.map((_p) => callMark(w)))
+      for p, k in d.fnParams {
+        const q = nodeAt(p)
+        if k < all.length && q is Param && q.parType >= 0 {
+          all[k].push(said[k])
+        }
+      }
+    } else if funcsIn(w, m).length == 1 {
+      const kids = typeAt(w.ts, structure(w.ts, m)).kids
+      for k in 0 until own.length.min(kids.length - 1) {
+        const isBare = kids[k] < 0 || w.opens.all.has(kids[k])
+        all[k].push(
+          if isSaid(w, kids[k]) || membersOf(w.ts, kids[k]).length > 1 { own[k] } else if isBare { open } else { unsaid(w) },
+        )
+      }
+    }
+  }
+  return all.map((ts) => {
+    // Beside a type that is written, one that only a call says can be no other.
+    const typed = ts.filter((t) => !same(w.ts, t, open))
+    if typed.length == 0 { return open }
+    const says = typed.reduce((a, b) => eitherSays(w, a, b), typed[0])
+    // The call gives it a type of its own, which may lack members of a union that is written.
+    return if membersOf(w.ts, says).length > 1 { unionOf(w.ts, [says, toldMark(w)]) } else { says }
+  })
 }
 
 // What the text says of the variable that `node` declares without a type, which begins with the value of `init`.

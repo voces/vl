@@ -31,7 +31,7 @@ or the same type as one beside it.
 | the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
 | whether a failed plain `as` hands back its value or null | `compiler/core/says.vl:missGives` | `picks.vl:giveBack` |
 | what a test or a write left of what the text says | `compiler/core/says.vl:testSays`, kept in `known.vl:Fact.named` and read by `nulls.vl:testedTo` | `says.vl:shownSays`, and `handedSays` for a function inside |
-| what the text says of the parameters of a lambda that is assigned | `compiler/core/says.vl:noteAssigned`, and `Walk.unplaced` where the place has no type for one (`functions.vl:isTyped`) | `compiler/core/functions.vl:lambdaHere` |
+| what the text says of the parameters of a lambda that is assigned | `compiler/core/says.vl:noteAssigned`, and `Walk.unplaced`, and `placeSays` by the type of the place | `compiler/core/functions.vl:lambdaHere` |
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
@@ -89,8 +89,8 @@ or the same type as one beside it.
   fact that the test showed (`Fact.named`). After a write the types say what is left (`says.vl:leftOf`). Where the text doesn't say it, a value of one type gives null, and one of several is refused as
   not built if a type argument may be why (Gaps).
 - A lambda that is assigned takes what is said of each parameter from the type of its place, by the type written there or
-  by a function in it that is written with one (`functions.vl:isTyped`). Where the place has none for it, only the call
-  says it.
+  by the functions in it that are written with one, in which each type parameter of that function is what only the call
+  says (`says.vl:placeSays`). Where the place has none for it, only the call says it.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
   callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
   operator gives, a variable of the module and a value whose written type names no type parameter are of none.
@@ -178,8 +178,9 @@ or the same type as one beside it.
   type parameter: `x = 1.5` for a `T | f64` where `T` is `f64`.
 - A lambda without parameter types that comes to a place without a type in an `if`, a record, a list or a `push` counts
   as one with the types that it is then called with: its failed `as` gives a value of a union, where `null` is due.
-- A plain `as` is refused in a lambda that is assigned to a part of a parameter without a type, and, inside a function
-  with a type parameter or such a parameter, to a place whose type is only that of its first function.
+- A plain `as` is refused in a lambda that is assigned to a parameter without a type, to a part of one, or to a variable
+  without a type that begins with any parameter. It is refused too of a part of what a variable in such a lambda holds (`const x = r[0]`,
+  `x.v as i32`), where the place has its type from a function with type parameters.
 
 ## How it is checked
 
