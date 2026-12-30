@@ -45,8 +45,9 @@ A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]
 
 Null alone says nothing of what else is there. The first other value `T` in the same walk gives the name `T | null`, and
 from the next walk on the name is null beside an open part of its own (`opens.vl:typeNow`, `OpenType.isRest`), which a
-later use gives its type. That part never hears null. Where no use says it, no value has its type: a test for the rest
-leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so it says nothing of
+later use gives its type. Each part is split so before a walk begins (`opens.vl:besideNulls`), so a list of such lists
+has the open part too, whichever comes first. That part never hears null. Where no use says it, no value has its type: a
+test for the rest leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so it says nothing of
 the list, wherever it goes (`lists.vl:elementAt`, `opens.vl:isNullSoFar`). A choice of a new list and null, as `if c {
 [] } else { null }`, says both to the list that it goes into (`lists.vl:intoSlot`). Of the elements of two lists, `T`
 and `U | null`, the first take the whole of the other type, and `U` hears nothing.
@@ -54,7 +55,8 @@ and `U | null`, the first take the whole of the other type, and `U` hears nothin
 What a name took out of a new record or list that a place then makes again at another type is found anew. That happens
 before the next walk, since later uses in this one still read the type that is no more (`Opens.remakes`). An open part
 of a result that a caller asks for keeps its key from the first walk on (`opens.vl:adopted`): counted anew, it would
-take that of another part which has a type since.
+take that of another part which has a type since. A value that takes the type which it just gave a place of no type is
+not made again (`values.vl:remade`): two lists that fill each other would be made at each other's part in turn.
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
