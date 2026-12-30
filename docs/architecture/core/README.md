@@ -304,7 +304,6 @@ append skips that check (`code.vl:ownBuffers`).
 
 Programs that are refused, faults and slow code are listed in [core-open-work.md](../../internals/core-open-work.md).
 
-- The [walk](walk.md) takes one module, so `brokenBy` is asked of the whole program's logs at once.
 - What has only a name (`bytes_io.vl:isInnerName`), and the saved files, take an operator with a `/` in its
   name for a function inside another, so it is worked out again. A mark on the instance removes that.
 - `storedApart` refuses the shared records that a program stores in two ways, which
@@ -320,13 +319,11 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
 - Two records that differ only in the type of a function field have one layout, so the look that
   `checked` asks for can't tell a hidden `f: F` from a hidden `f: G`. The code for it has to ask
   whether the function's number stands at the type, or the closed logs have to refuse the delivery.
-- `tests` and `split` don't ask `inPlace`, so a test of a container can pass where the delivery is
-  refused. The part that builds `is` closes it.
+- `tests` and `split` don't ask `inPlace`, so a test of a container can pass where the delivery is refused.
 - Two members of a union that differ only by a `readonly` mark share one arm, and so do a nominal
   type and a type stored as its base is: a `{f: G, x: i32}[]` is read as a
   `readonly ({x: i32} | N)[]` where `N` is a nominal type over that record.
-- No law on random types covers reading in place yet, only the examples in `storage.test.vl`. The
-  part that builds `is` adds it, with a `knownFits` that is not always true.
+- No law on random types covers reading in place yet, only the examples in `storage.test.vl`.
 - `inPlace` walks a group for each pair of members: a union of 800 function types takes seconds to
   deliver in place.
 - Reading in place is refused by types alone where the closed logs could show that no value of the
@@ -334,8 +331,7 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
   nullable reference that is stored another way.
 - `Types.knownFits` says whether a declared function fits a function type. Its answer has to be final at the first
   question, also for a function that asks about itself, since every answer is kept.
-- To compile, a callback given to std's `some` or `every` costs about five times a `for` loop with a
-  test, one given to `map` or `filter` about three times, and `includes` about twice.
+- To compile, a callback given to std's `some` or `every` costs several times what a `for` loop with a test does.
 - `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`.
 - The types can't tell a literal from a value that existed before. In a literal for a union of
   records, a field that no choice takes as a value counts as a literal. A field can also land at a
