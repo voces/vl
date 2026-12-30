@@ -71,6 +71,8 @@ A trust that a walk notes though it was told of the doubt is refused by name and
 **A call of a function that the module can't see** (`Walk.guest`, `endHere`,
 [N5.1a](../../spec/narrowing.md#n5-1a)) and one of a host function that may call back count as a write of anything, in
 every walk. The first is a call of a parameter of an exported function (`calls.vl:isHanded`).
+So does a call that is refused before it chose what it runs, in the function that has it (`callTo`): its callers aren't told
+of it, so one mistake has nothing walked again.
 
 ## Functions made under a test
 
