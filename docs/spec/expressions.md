@@ -117,9 +117,9 @@ function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not
 
 ### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
-`+`, `-`, `*` and `%` take two numbers. `/` takes two of which at least one is a float, and `~/` takes
-two integers ([E2.3](#e2-3)). If both have the same type, so has the result. A number literal takes the
-type of the other side ([types.md §T2](types.md#t2)). [E2.2](#e2-2) says which types can meet.
+`+`, `-`, `*` and `%` take two numbers. `/` needs a float on at least one side, and `~/` needs
+integers on both ([E2.3](#e2-3)). If both sides have the same type, so has the result. A number literal
+takes the type of the other side ([types.md §T2](types.md#t2)). [E2.2](#e2-2) says which types can meet.
 
 ### <a id="e2-2"></a>**E2.2** Numbers of different types
 
@@ -147,6 +147,7 @@ The last two are refused because the conversion could lose digits. Write the cas
 ```vl
 const a: i64 = 3
 const b: f64 = 0.5
+print(a as f64 + b) // prints 3.5
 print(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
@@ -155,37 +156,38 @@ If a side is a union of number types, the result is computed at the type that th
 refused, because `v` may be an integer, and `v / 2.0` is not. `==` and `!=` do not widen. They compare
 numbers of one type ([E3.1](#e3-1)).
 
-### <a id="e2-3"></a>**E2.3** Integer arithmetic
+### <a id="e2-3"></a>**E2.3** Division, and integers that do not fit
 
-`+`, `-` and `*` wrap when the result does not fit. `~/` and `%` stop the program when you divide by
-zero. `~/` also stops it when you divide the smallest value of the type by -1. `%` of the same two
-values is 0 ([types.md §T1.2](types.md#t1-2)).
+**`/` needs a float on at least one side** and keeps the fraction. **`~/` needs two integers** and drops
+the fraction. Everything else is refused: `/` between two integers, and `~/` with a float.
 
-```vl
-function div(a: i32, b: i32): i32 { return a ~/ b }
-print(div(-7, 2)) // prints -3
-function rem(a: i32, b: i32): i32 { return a % b }
-print(rem(-2147483648, -1)) // prints 0
-print(div(-2147483648, -1)) // traps: integer overflow
-```
+| you have | you want | write |
+| --- | --- | --- |
+| two integers | a whole number | `a ~/ b` |
+| two integers | the fraction too | `a as f64 / b` |
+| a float on either side | the fraction too | `a / b` |
+| a float on either side | a whole number | `trunc(a / b)`, with `trunc` from `std:math`; the result is still a float |
 
-**`/` divides floats, and `~/` divides integers** and drops the fraction. An `i32` beside an
-`f64` is converted first, so `n / 2.0` is a float division ([E2.2](#e2-2)). `/` between two integers is
-refused, and so is `~/` with a float.
+An `i32` beside an `f64` becomes an `f64` by itself. An `i64` beside a float does not, and neither does an
+`i32` beside an `f32` ([E2.2](#e2-2)). There, write `as f64` after the integer, on either side of `/`.
 
 ```vl
 const n = 7
-print(n / 2.0) // prints 3.5
+const x = 7.0
 print(n ~/ 2) // prints 3
 print(-n ~/ 2) // prints -3
+print(n as f64 / 2) // prints 3.5
+print(n / 2.0) // prints 3.5
+print(x / 2) // prints 3.5
 print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop the fraction, or `n as f64 / 2` to keep it
 ```
 
-This also holds for two whole numbers written out, wherever they stand: `const half: f64 = 1 / 2` is
-refused, and `1.0 / 2` is 0.5.
-
-In a function without types, or a generic one, each call decides ([functions.md §T9.5](functions.md#t9-5)).
-A bound that lists types is checked for each of them ([functions.md §T9.13](functions.md#t9-13)).
+- **Only the two sides count**, not the place that the result goes to. `const half: f64 = 1 / 2` is
+  refused, though a float is asked for. Write `1.0 / 2`.
+- **`/=` and `~/=`** put the result back into the left side. An integer `n` cannot hold a fraction, so
+  `n /= 2` and `n /= 2.0` are both refused, and `n ~/= 2` works. To keep the fraction, make `n` a float,
+  as in `let n = 7.0`.
+- **In a function without types, or with a plain `<T>`**, each call decides ([functions.md §T9.5](functions.md#t9-5)):
 
 ```vl
 function half(x) { return x / 2 }
@@ -193,9 +195,29 @@ print(half(3.0)) // prints 1.5
 print(half(3)) // refused: argument 1: `/` does not divide two integers
 ```
 
+- **For a type parameter with a list of types**, such as `<T: i32 | f64>`, the division must be allowed for
+  each type in the list, whatever the calls pass ([functions.md §T9.13](functions.md#t9-13)). For an `x: T`,
+  `x / 2` is refused and `x / 2.0` works.
+
+**When the result of an integer operation does not fit** ([types.md §T1.2](types.md#t1-2)):
+
+- `+`, `-` and `*` wrap around.
+- `~/` stops the program if you divide the smallest value of the type by -1. That is the only division
+  whose result does not fit. `%` of the same two values is 0.
+
+**Dividing an integer by zero** with `~/` or `%` stops the program. If the divisor is a literal `0`, or a
+`const` without an annotation that is 0, the program is refused ([diagnostics.md
+§D6.4](diagnostics.md#d6-4)).
+
+```vl
+function rem(a: i32, b: i32): i32 { return a % b }
+print(rem(-2147483648, -1)) // prints 0
+function div(a: i32, b: i32): i32 { return a ~/ b }
+print(div(-2147483648, -1)) // traps: integer overflow
+```
+
 > Why: One reader takes `7 / 2` for 3 and another for 3.5, and a wrong guess gives a wrong number
-> without an error. The smallest value divided by -1 stops the program because that result does not
-> fit.
+> without an error.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
@@ -636,7 +658,8 @@ print(b) // prints 5
 ### <a id="e7-2"></a>**E7.2** `+=` and the others
 
 `x op= e` means `x = x op (e)`. The forms are `+=`, `-=`, `*=`, `/=`, `~/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
-`>>=` and `>>>=`, and each accepts what its operator accepts. There is no `&&=`, `||=` or `??=`.
+`>>=` and `>>>=`, and each accepts what its operator accepts. An integer on the left of `/=` is
+refused, because it cannot hold the result ([E2.3](#e2-3)). There is no `&&=`, `||=` or `??=`.
 
 The left side is evaluated only once, before `e`:
 
