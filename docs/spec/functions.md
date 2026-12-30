@@ -649,7 +649,7 @@ calls, too.
 
 A whole-number literal passed to an unannotated parameter is normally an `i32`. It is an `i64`
 instead when the body puts the parameter somewhere that needs an `i64`, and nothing needs it to be an
-`i32`.
+`i32`. A function further on can need the `i64` too, with the limits below.
 
 ```vl
 function next(x) {
@@ -670,11 +670,16 @@ When a hexadecimal, octal or binary literal becomes an `i64` it is read as one, 
 4294967295.
 
 **What asks for an `i64`.** The function assigns, passes or returns the parameter where `i64` or
-`i64 | null` is declared. It may do so directly or through an unannotated variable. Two things do not
-ask for one:
-- Arithmetic on the parameter, as in `const b: i64 = x + 1` or `t += x`.
-- Passing the parameter to another unannotated parameter, whatever that function does with it. Below,
-  `next` alone would make its literal an `i64`, but `outer` does not:
+`i64 | null` is declared. It may do so directly or through an unannotated variable. Arithmetic on the
+parameter, as in `const b: i64 = x + 1` or `t += x`, does not ask for one.
+
+**Through several functions.** The function may only pass the parameter on to another unannotated
+parameter, whose function asks for an `i64` or passes it on to one that does. The literal is then an
+`i64` in all of them if the code around the call sees no other type for it:
+- The call gives the same type either way, or is a statement by itself, so that nothing reads its
+  result, or its result goes straight to a place whose declared type takes it, such as an `i64`.
+- Nothing that these functions store would change the type of a variable, list, map or record that has
+  no annotation and is declared outside them.
 
 ```vl
 function next(x) {
@@ -682,9 +687,14 @@ function next(x) {
   return x + 1
 }
 function outer(x) { return next(x) }
-print(next(2147483647)) // prints 2147483648
+const r: i64 = outer(2147483647) // r takes the i64
+print(r) // prints 2147483648
 print(outer(2147483647)) // prints -2147483648
+function show(x) { print(outer(x)) }
+show(2147483647) // prints 2147483648
 ```
+
+In `print(outer(2147483647))`, no declared type takes the result, so the literal stays an `i32`.
 
 **What keeps it an `i32`.** One use that would refuse an `i64` is enough, even if another use asks for
 an `i64`:
@@ -718,7 +728,8 @@ A type test does not keep it an `i32`, so `x is i32` is false for a literal that
 
 > Why: A literal has no width of its own, so it takes the one the body asks for, and arithmetic on it
 > does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. An
-> `i32` use wins, so no call is refused for a width that its literal does not show.
+> `i32` use wins, so no call is refused for a width that its literal does not show. When the `i64` is
+> needed further on, a reader of the call does not see it, so it never changes the type of anything else.
 
 > Status: partial: literals whose types must agree with each other may all stay `i32`s. In a call of a
 > function that is itself a parameter, the literal becomes an `i64` if the function passed asks for one.
