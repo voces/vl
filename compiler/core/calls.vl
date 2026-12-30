@@ -1559,13 +1559,14 @@ function run(
     (p) => h != null && args.length == 0 && p >= 0 && hasPart(w.ts, p, h.types),
   )
   let bare = s.params.map((_p) => false)
-  let isUnseen = false
+  // The type parameters that a result which isn't written has none of.
+  let hidden: boolean[] | null = null
   if h != null {
     const wide = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
     if wide == null { return noValue() }
     const less = if s.result >= 0 || !vs.some((v) => isWritten(v) && literalOf(w.ts, v) >= 0) { null } else { unseenAt(w, a, h, s, vs, node, want, textsAt(nodes, left_), wide) }
-    isUnseen = less != null
-    const met = less ?? wide
+    if less != null { hidden = less.hidden }
+    const met = less?.args ?? wide
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
@@ -1656,7 +1657,7 @@ function run(
   }
   // The type parameters are bound anew where the body gives an argument another type than its own.
   const ask = (types: i32[]) => {
-    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart, isUnseen) }
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart, hidden) }
     now = next ?? first_
     if h == null { return askAt(types, -1) }
     return askAt(
@@ -1918,8 +1919,8 @@ function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
   return if s.result < 0 { askBody(w, a).makes } else { holdsFunc(w.ts, s.result) }
 }
 
-// `wide`, the types that the arguments `vs` give the type parameters of `a`, without what a literal widens where the
-// function, whose result isn't written, gives the same type at both. Else null, also while one of the two is still open.
+// The types that the arguments `vs` give the type parameters of `a`, whose result isn't written, where a literal widens
+// none that the result has nothing of; and which those are. Null where that is `wide`, or the result is still open.
 function unseenAt(
   w: Walk,
   a: Answer,
@@ -1930,21 +1931,49 @@ function unseenAt(
   want: i32,
   nodes: i32[],
   wide: i32[],
-): i32[] | null {
+): { args: i32[], hidden: boolean[] } | null {
   const said = w.faults.length
-  const less = boundBy(w, a, h, s, vs, node, want, nodes, true)
-  while w.faults.length > said { w.faults.pop() }
+  const at = (hidden: boolean[]) => {
+    const args = boundBy(w, a, h, s, vs, node, want, nodes, hidden)
+    while w.faults.length > said { w.faults.pop() }
+    return args
+  }
+  const less = at(wide.map((_t) => true))
   if less == null || less.mapIndexed((t, k) => t == wide[k]).every((x) => x) {
     return null
   }
   const { leaned } = w.run.ts
   const was = askAmong(w.run, true)
-  const gives = [wide, less].map(
-    (args) => resultFor(w, a, h, args, vs, nodes, node),
-  )
+  const gives = resultFor(w, a, h, wide, vs, nodes, node)
   askAmong(w.run, was)
   w.run.ts.leaned = leaned
-  return if gives[0] >= 0 && gives[1] >= 0 && same(w.ts, gives[0], gives[1]) { less } else { null }
+  if gives < 0 { return null }
+  const hidden = wide.mapIndexed(
+    (t, k) => t != less[k] && !mayHold(w, gives, t, less[k], Set()),
+  )
+  if !hidden.some((x) => x) { return null }
+  const args = at(hidden)
+  return if args == null { null } else { { args, hidden } }
+}
+
+// Whether a part of `t` takes a member of `wide` that `less` does not, or is a function made there, whose type says none.
+function mayHold(
+  w: Walk,
+  t: i32,
+  wide: i32,
+  less: i32,
+  seen: Set<i32>,
+): boolean {
+  if t < 0 || isKnown(w.ts, t) { return true }
+  if seen.has(t) { return false }
+  seen.add(t)
+  const goes = (m: i32, to: i32) => deliver(w.ts, m, to, false).how != "refused"
+  if t != VOID
+    && t != NEVER
+    && membersOf(w.ts, wide).some((m) => !goes(m, less) && goes(m, t)) {
+    return true
+  }
+  return kindOf(w.ts, t).kids.some((k) => mayHold(w, k, wide, less, seen))
 }
 
 // The type that `a` gives at the type arguments `args`, or -1 where nothing says it yet.
@@ -2072,7 +2101,7 @@ function boundAt(
   node: i32,
   want: i32,
   keeps: boolean,
-  isUnseen: boolean,
+  hidden: boolean[] | null,
 ): Bound | null {
   const own = vs.mapIndexed((v, k) => {
     const p = first.s.params[k]
@@ -2083,7 +2112,7 @@ function boundAt(
   })
   if own.mapIndexed((v, k) => v === vs[k]).every((x) => x) { return null }
   const said = w.faults.length
-  const met = boundBy(w, a, h, sig, own, node, want, [], isUnseen)
+  const met = boundBy(w, a, h, sig, own, node, want, [], hidden)
   const s = if met == null { null } else { signatureAt(w, a, met.map((t) => settledName(w.ts, t)), node) }
   const fits = s != null
     && w.faults.length == said

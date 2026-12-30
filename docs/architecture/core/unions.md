@@ -204,7 +204,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## Prevents by construction
 
-- A mistyped literal that widens the literal types in a list beside it: `typeOf` binds it last, and only to those types.
+- A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` wherever two of them
   get one type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`

@@ -140,6 +140,10 @@ between a test and a read, or call functions inside others through others, and `
 
 ## Gaps
 
+- A mistyped literal beside literal types is taken where the function has no written result type and gives a type that could
+  hold the literal without having the type parameter in it, as the index of a `(1 | 2)[]`; gives a function that it makes;
+  or takes another argument whose type is still open, as `[]` (`calls.vl:unseenAt`).
+- So is one beside a list of a union type, as `readonly K[] | readonly P[]` for two choices of literals `K` and `P`.
 - A place that a test looked at is doubted for every record that has it: tests that look at it end at each call that
   writes such a name, also where what that call writes fits.
 - A function that an importer hands to an exported function, which stores it, counts as one of the program's own. So
