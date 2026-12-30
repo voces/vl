@@ -21,7 +21,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
 | the types that numbers meet at, and how a radix constant beside them is read | `compiler/core/joints.vl` | choices, `match` and new lists |
-| how a union reads a radix constant ([T2.3a](../../spec/types.md#t2-3a)) | `compiler/core/unions.vl:readFor` | deliveries, `==` and `joints.vl` |
+| how a union reads a radix constant ([T2.3a](../../spec/types.md#t2-3a)) | `compiler/core/unions.vl:readFor` | deliveries, `==`, `match` and `joints.vl:readAlone` |
 
 ## How it works
 
@@ -122,10 +122,10 @@ of their fields' joins. A record that exists keeps its type, so beside one that 
 union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
 fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
-takes it (`made.vl:madeAt`). At a place, `joints.vl:armValue` reads each radix constant of a join by all typed numbers in
-it and in the joins around it (`Instance.typedIn`), or with none by the place (`readAlone`). The left side of `??` has no
-place, and a list in a spread counts as its place's type. A constant goes to a union with several nominal members that
-take it as the one made of its own type, else by `deliver.vl:landNew`.
+takes it (`made.vl:madeAt`). At a place of several number types, `joints.vl:armValue` reads each radix constant of a join
+by all typed numbers in it and in the joins around it (`Instance.typedIn`). At one, or with no typed number, the place
+reads it. The left side of `??` has no place, and a list in a spread counts as its place's type. A constant goes to a
+union with several nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
@@ -202,7 +202,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## Prevents by construction
 
-- A radix constant read by some arms alone: a typed number not heard before makes the next round read them all again.
+- A radix constant read by some arms alone at such a place: a typed number not heard before makes the next round read them all again.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`

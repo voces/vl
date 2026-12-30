@@ -42,7 +42,7 @@ import {
   VOID,
   typeAt,
 } from "./table"
-import { literalOf, numberTypes } from "./unions"
+import { literalOf, numberTypes, readFor } from "./unions"
 import {
   Value,
   Walk,
@@ -370,15 +370,13 @@ export function armValue(w: Walk, node: i32, want: i32, of: i32): Value {
     const v = w.run.expr(w, node, want)
     if isNear || want < 0 { return v }
     hearTyped(w, of, v, want)
-    // An element that is written there goes to its place by itself.
     if of < 0 || v.tree == null || !v.tree.bits { return v }
     const typed = typedAround(w, of, want)
     const x = if typed.length > 0 { besideNumbers(w, v, typed, want, node) } else { v }
     // The place may have no member for its type beside those.
-    const isOwn = x.tree == null
-      || typed.length == 1 && typed[0] != F32
-      || typed.length == 0 && nodeAt(bare(of)) is ArrayLit
-    return if isOwn { x } else { readAlone(w.ts, x, want) }
+    if x.tree == null || typed.length == 1 && typed[0] != F32 { return x }
+    // Of several number types an element goes to its own by itself.
+    return if typed.length == 0 && isSeveral(w.ts, want) && nodeAt(bare(of)) is ArrayLit { x } else { readAlone(w.ts, x, want) }
   }
   w.nested.push(at)
   w.around[at] = if of < 0 { -1 } else { bare(of) }
@@ -450,17 +448,15 @@ export function asSpelled(v: Value, others: i32[]): Value {
 
 // Radix constant `v`, or a choice of them, with no typed number beside it, as union `to` reads it (T2.3a).
 function readAlone(ts: Types, v: Value, to: i32): Value {
-  const all = numberTypes(ts, to)
   const t = v.tree
-  if t == null
-    || membersOf(ts, to).length < 2
-    || all.length == 1 && all[0] == I32 {
-    return v
-  }
-  const own = if all.length == 1 && all[0] == I64 { patternTree(t, I64) } else { spelledTree(t, all.includes(I64)) }
+  if t == null || membersOf(ts, to).length < 2 { return v }
+  const all = numberTypes(ts, to)
+  const read = readFor(ts, v, to)
+  const own = if read != null && read.tree != null { read.tree } else if all.length == 1 && all[0] == I64 { patternTree(t, I64) } else { t }
   const has = numbersOf(ts, to)
   // One past an `i32` is of the float there, as the constant alone would be.
-  const isFloat = !isRun(own)
+  const isFloat = !own.bits
+    && !isRun(own)
     && !own.float
     && aloneType(own) == I64
     && !has.includes(I64)

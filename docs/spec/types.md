@@ -372,7 +372,7 @@ Arithmetic ([E2.2](expressions.md#e2-2)) and `<` ([E3.3](expressions.md#e3-3)) w
 the value of a union has when they run. Beside an `i32` the number is therefore read as an `i32`.
 
 **In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), a value with a type beside the
-number decides first, also from a branch further out or in:
+number decides first if the union has several number types, also from a branch further out or in:
 
 ```vl
 const n: i32 = 1
