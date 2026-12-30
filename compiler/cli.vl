@@ -24,12 +24,14 @@ import {
   buildBegin,
   buildData,
   buildExit,
+  buildOfTests,
   buildPath,
   buildResume,
   buildRunArgv,
   buildRunData,
   buildRunRoot,
   buildSeed,
+  buildSharedArgv,
   buildStd,
   buildStdinTty,
 } from "./cli_build"
@@ -62,32 +64,17 @@ import {
   argsBegin,
   argsColorErr,
   argsExitCode,
-  argsExternErr,
-  argsExternName,
   argsGet,
   argsHelpTopic,
   argsRecord,
   argsReqPath,
   argsResume,
   argsStderr,
+  argsTest,
   argsWantsHelp,
 } from "./cli_args"
 import { STRICT_EQ_CODE, i32ToStr } from "./ast"
 import {
-  expInfColAt,
-  expInfCount,
-  expInfEndAt,
-  expInfLineAt,
-  expInfMsgAt,
-  expInfTypeAt,
-} from "./check_pin_hints"
-import {
-  isvalCodeAt,
-  isvalColAt,
-  isvalCount,
-  isvalEndAt,
-  isvalLineAt,
-  isvalMsgAt,
   rcoalCodeAt,
   rcoalColAt,
   rcoalCount,
@@ -132,8 +119,6 @@ import {
   emitFnSpanNameLen,
   emitFnSpanWhere,
   entryPathText,
-  expInfModuleAt,
-  isvalModuleAt,
   lintGraphCodeAt,
   lintGraphCol,
   lintGraphCount,
@@ -402,6 +387,8 @@ let cliGating = 0
 // did not lint; the summary says so, since nothing is left out in silence.
 let cliStdUnlinted = 0
 let cliPrefUnlinted = 0
+// The files with an error that are outside this `--fix` run (`cliNoteUnfixed`).
+let cliUnfixed: string[] = []
 // fmt mode (A-impl 3): the walk + file collection are shared with `check`; only
 // the per-file action and the finish differ.
 let cliCmd = 0         // subcommand: 0 = check, 1 = fmt, 2 = test, 3 = type, 4 = build
@@ -740,6 +727,7 @@ export function cliArgReset() {
   cliGating = 0
   cliStdUnlinted = 0
   cliPrefUnlinted = 0
+  cliUnfixed = []
   cliCmd = 0
   cliFmtWrite = 0
   cliFmtCheck = 0
@@ -1818,7 +1806,10 @@ function cliCheckCurFileRest() {
       "shown" => {
         const gates = cliSevRank(dgSev[gi]) >= thr
         if gates { cliGating = cliGating + 1 }
-        if dgSev[gi] == "error" { cliErrors = cliErrors + 1 }
+        if dgSev[gi] == "error" {
+          cliErrors = cliErrors + 1
+          if cliFix != 0 { cliNoteUnfixed(cliDiagFile(gi)) }
+        }
         if dgSev[gi] == "warning" { cliWarnings = cliWarnings + 1 }
         repOf[gi] = cliRepNote(gi, gates)
       }
@@ -1995,39 +1986,6 @@ function cliAddRows() {
       )
     }
   }
-  // An uncalled entry export's parameter the checker inferred from its body (a `hint`):
-  // the program runs, and the advice is to freeze the host-facing signature.
-  for ei in 0 until expInfCount() {
-    if expInfModuleAt(ei) == 0 {
-      cliAddDiag(
-        "hint",
-        "type",
-        "inferred-export-param",
-        expInfLineAt(ei),
-        expInfColAt(ei),
-        expInfEndAt(ei),
-        expInfMsgAt(ei),
-        0,
-      )
-    }
-  }
-  // `is <literal>` over an operand whose union collapsed (a `hint`): a subsumed arm collapses,
-  // so `string | "err"` is the type `string` and the test is a value compare. A `hint`, since
-  // the program is correct and the advice is about the author's error channel.
-  for vi in 0 until isvalCount() {
-    if isvalModuleAt(vi) == 0 {
-      cliAddDiag(
-        "hint",
-        "type",
-        isvalCodeAt(vi),
-        isvalLineAt(vi),
-        isvalColAt(vi),
-        isvalEndAt(vi),
-        isvalMsgAt(vi),
-        0,
-      )
-    }
-  }
 }
 
 // A `--batch` entry the host could not read. It gets its OWN record — exit 2, the code
@@ -2108,6 +2066,20 @@ function cliHiddenNotes() {
 function cliHiddenNote(text: string) {
   cliOut.push(cliAnsi(cliColor, "2", text))
   return 0
+}
+
+// Notes that `file` has an error that this `--fix` run can't repair, since the file is the
+// caller's own but not one the run checks.
+function cliNoteUnfixed(file: string) {
+  const key = cliPathKey(file)
+  if (
+    modKeyScheme(file) == ""
+    && !cliExcluded(file, cliBaseName(file))
+    && !cliFiles.some((f) => cliPathKey(f) == key)
+    && !strListHas(cliUnfixed, file)
+  ) {
+    cliUnfixed.push(file)
+  }
 }
 
 // Records shown diagnostic `d` (gating when `gates`) for `cliRepDedupe`; its index there.
@@ -2247,6 +2219,15 @@ function cliFinishSummary() {
         + " file(s); run `--fix` again."
     }
     cliOut.push(cliAnsi(cliColor, "2", note))
+  }
+  if cliUnfixed.length > 0 {
+    const one = cliUnfixed.length == 1
+    cliHiddenNote(
+      "`--fix` writes only the files you name. "
+        + cliUnfixed.join(", ")
+        + (if one { " has errors too: name it" } else { " have errors too: name them" })
+        + " or the folder to fix what `--fix` can.",
+    )
   }
   // `--json`: the diagnostics are the report — one JSON array on a single stdout line,
   // no human summary, with the exit code carrying the gate. Built in a code-point
@@ -2398,8 +2379,10 @@ function cliTestProtocol() {
 // Compile in the host's pool when it has one, every file in a fresh instance of its own, so
 // each is a compile-cache action; `--jobs 1` is a pool of one worker. Without a pool (an older
 // host, or `$VL_FUEL` and a guest profile, which read one store) this instance compiles them.
+// With build flags each file is a `vl run` session of its own, up to the run.
 function cliTestStart() {
-  if cliTestPoolMode == 1 && cliFiles.length >= 1 {
+  if (cliTestPoolMode == 1 || buildSharedArgv().length > 0)
+    && cliFiles.length >= 1 {
     cliTestEnqIdx = 0
     return cliTestEnqueueNext()
   }
@@ -2415,6 +2398,12 @@ function cliTestEnqueueNext() {
     cliCmdData = "--color=never"
     if cliColor != 0 { cliCmdData = "--color=always" }
     if cliConcise != 0 { cliCmdData = "--concise\n" + cliCmdData }
+    const builds = buildSharedArgv()
+    if builds.length > 0 {
+      let head = "run\n"
+      for b in builds { head = head + b + "\n" }
+      cliCmdData = head + cliCmdData
+    }
     // "all": every test is planned, so the host may run a file's once it has compiled.
     cliCmdPath = if cliTestFilter == "" && !cliTestNoCapture { "all" } else { "" }
     cliState = ST_TEST_POOLED
@@ -3604,21 +3593,6 @@ function cliCollectFixes(src: string) {
     }
     rk = rk + 1
   }
-  // An inferred export parameter: insert its annotation after the name.
-  let ek = 0
-  while ek < expInfCount() {
-    const eo = cliOffOf(starts, expInfLineAt(ek), expInfEndAt(ek))
-    if expInfModuleAt(ek) == 0 && eo >= 0 && eo <= src.length {
-      cliPushFixRepl(
-        eo,
-        0,
-        ": " + expInfTypeAt(ek),
-        "inferred export parameter",
-        starts,
-      )
-    }
-    ek = ek + 1
-  }
   // An edit already asked for over a map type goes first; the next round respells the type. An error
   // may stand on what an annotation says, so annotations move only where there is none.
   const maps = if vcParseBlocked() { [] } else { mapTypeEdits(src, cliFixPassRc == 0) }
@@ -4132,23 +4106,47 @@ function cliDataVals(data: string, key: string): string[] {
   return out
 }
 
-// Where a new import goes: past the line of the last top-level import statement of any form, or
-// before that import when more code shares its line; with none, past the leading run of blank and
-// `//` lines, so a header comment stays first.
+// Where a new import goes: past the line of the last import or re-export above the first other
+// statement, or before that import when more code shares its line; with none, past the
+// leading run of blank and `//` lines, so a header comment stays first.
 function cliImportsEnd(src: string) {
   let from = -1
   let end = -1
+  let clause = -1
   let step = 0
   for t in tokenize(src).tokens {
     if t.kind == "IMPORT" {
       from = t.start
       step = 1
+    } else if step == 0 && t.kind == "EXPORT" {
+      clause = t.start
+      step = 3
+    } else if step == 3 {
+      // Only `export { … }` can be a re-export; any other `export` is a statement.
+      if t.kind != "LBRACE" { break }
+      step = 4
+    } else if step == 4 {
+      if t.kind == "RBRACE" { step = 5 }
+    } else if step == 5 {
+      if t.text == "from" {
+        from = clause
+        step = 1
+      } else if t.kind == "NEWLINE" || t.kind == "SEMI" {
+        step = 0
+      } else {
+        break
+      }
     } else if step == 1 && t.kind == "STRING" {
       end = t.start
       step = 2
     } else if step == 2 && t.kind != "SEMI" {
       step = 0
-      if t.kind != "NEWLINE" && t.kind != "EOF" { end = from }
+      if t.kind != "NEWLINE" && t.kind != "EOF" {
+        end = from
+        break
+      }
+    } else if step == 0 && t.kind != "NEWLINE" && t.kind != "SEMI" {
+      break
     }
   }
   if end < 0 { return cliHeaderEnd(src) }
@@ -4449,8 +4447,10 @@ function cliStepInit() {
     return cliBeginPrint()
   }
   if n > 0 && cliArgs[0] == "test" {
-    const err = cliTakeExterns(n)
-    if err != "" { return cliUsageStop("vl test: " + err) }
+    const test = argsTest(cliArgs)
+    if test.err != "" { return cliUsageStop("vl test: " + test.err) }
+    cliArgs = test.kept
+    cliDefines = argsAll("extern")
   }
   let k = 1
   while k < cliArgs.length - 1 {
@@ -4462,39 +4462,6 @@ function cliStepInit() {
   }
   if cliDefines.length > 0 { return cliStepDefine() }
   return cliStepStart()
-}
-
-// `vl test`'s `--extern NAME=VALUE` flags, taken out of `cliArgs` (whose last `n` - 1 are the
-// caller's) for the host to stage; the usage error, or `""`.
-function cliTakeExterns(n: i32): string {
-  const kept: string[] = [cliArgs[0]]
-  const names: string[] = []
-  let i = 1
-  while i < cliArgs.length {
-    const a = cliArgs[i]
-    let spec = ""
-    let isSpec = false
-    if i < n && a == "--extern" {
-      if i + 1 >= n { return "`--extern` requires a value" }
-      spec = cliArgs[i + 1]
-      isSpec = true
-      i = i + 1
-    } else if i < n && a.length >= 9 && a.slice(0, 9) == "--extern=" {
-      spec = a.slice(9, a.length)
-      isSpec = true
-    } else {
-      kept.push(a)
-    }
-    if isSpec {
-      const err = argsExternErr(spec, names)
-      if err != "" { return err }
-      names.push(argsExternName(spec))
-      cliDefines.push(spec)
-    }
-    i = i + 1
-  }
-  cliArgs = kept
-  return ""
 }
 
 // Hands the host the next `--extern`, then starts the command.
@@ -5004,7 +4971,7 @@ function cliRunBatch() {
   cliCmdData = buildRunData(0)
   let flags = "--engine=" + argsGet("engine")
   if argsGet("concise") != "" { flags = flags + "\n--concise" }
-  if argsGet("opt") != "" { flags = flags + "\n" + argsGet("opt") }
+  for b in buildSharedArgv() { flags = flags + "\n" + b }
   const tail = [argsGet("out-dir"), argsGet("case-timeout"), flags]
   for i in 0 until files.length {
     tail.push(names[i])
@@ -5111,6 +5078,11 @@ export function cliNext() {
       // that vanished mid-walk → skip it. Under `--batch` neither: the entry gets a
       // record of its own, so the caller's file list and the records line up.
       if cliBatch != 0 { return cliBatchUnreadable() }
+      if cliRun != 0 && buildOfTests() {
+        cliOut = [cliCannotRead(cliCurFile)]
+        cliExit = EXIT_FAILED
+        return cliBeginPrint()
+      }
       if cliRun != 0 { return cliRunFile() }
       if cliCmd == 4 {
         cliOut = [
@@ -5139,7 +5111,8 @@ export function cliNext() {
       && cliFileSrc.slice(0, 4) == "\0asm" {
       return cliRunFile()
     }
-    cliEntrySrc = cliFileSrc
+    const isTests = cliRun != 0 && buildOfTests()
+    cliEntrySrc = cliFileSrc + (if isTests { cliTestProtocol() } else { "" })
     cliSrcCachePut(cliCurFile, cliFileSrc, 1)
     return cliBeginCheck()
   }

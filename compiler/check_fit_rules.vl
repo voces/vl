@@ -51,7 +51,6 @@ import {
   tsTextAt,
 } from "./ast"
 import { adoptedTyAt, optReadPartOf } from "./check_core_state"
-import { elabFnSetTyMint } from "./check_elab_cap"
 import { boundObjRootOf } from "./check_decl_scan"
 import { boundText } from "./check_diag_text"
 import { LIT_MEET_NONE } from "./check_leaf_steps"
@@ -59,7 +58,6 @@ import { isVarTyIxOf } from "./check_list_union"
 import {
   allLitMembers,
   flattenLits,
-  flattenStrLits,
   litSetHasEscape,
 } from "./check_lit_never_msgs"
 import { litTyOfExpr } from "./check_match_desugar"
@@ -92,17 +90,12 @@ import {
   writeLandsOnLitMember,
 } from "./check_relate_core"
 import { irAtoms } from "./check_ret_names"
-import {
-  identBoundFnDeclOf,
-  identFnDeclOf,
-  moduleNameTyOf,
-} from "./check_scopes"
+import { identBoundFnDeclOf, identFnDeclOf } from "./check_scopes"
 import {
   T,
   TY_I32,
   TyArray,
   TyFunc,
-  TyLit,
   TyMap,
   TyNullable,
   TyObj,
@@ -111,11 +104,9 @@ import {
   TyVar,
   cUserTypes,
   cUserTypesVer,
-  litBaseTy,
   litUnionAliasNameOfTy,
   mapKeyRepTy,
   mkFuncTy,
-  newBrandName,
   nomNameOfTy,
   objFieldType,
   tyAmong,
@@ -135,7 +126,6 @@ import {
   tySame,
   tyToEmitName,
   tyValOf,
-  unionFnMembers,
   unionMembersInto,
 } from "./check_types"
 import { tpBoundOfName } from "./check_tp_bound"
@@ -1321,30 +1311,6 @@ export function tyIsUnionDst(t: i32): boolean {
   return d is TyUnion || d is TyNullable
 }
 
-// Whether string-literal sets `a` and `b` provably share no value. Membership compares lexemes,
-// so a set holding an escape (`"\n"` beside a raw newline) is never called disjoint.
-export function strLitSetsDisjoint(a: i32, b: i32): boolean {
-  const both: i32[] = []
-  flattenStrLits(a, both)
-  flattenStrLits(b, both)
-  let i = 0
-  while i < both.length {
-    const t = tyAt(both[i])
-    if t is TyLit {
-      if t.litText.indexOf("\\") >= 0 { return false }
-    }
-    i = i + 1
-  }
-  const bs: i32[] = []
-  flattenStrLits(a, bs)
-  let k = 0
-  while k < bs.length {
-    if assignable(bs[k], b) { return false }
-    k = k + 1
-  }
-  return true
-}
-
 // The members of literal set `chk` that a value of `obj` can hold, when `chk` is not already
 // inside `obj`: the type `x is chk` tests and narrows to. -1 when `chk` is not a literal set,
 // `obj` holds no literal, or `chk` fits `obj` as written; `LIT_MEET_NONE` when none of `chk`
@@ -1374,60 +1340,6 @@ export function litSetMeetTy(obj: i32, chk: i32): i32 {
   if keep.length == 0 { return LIT_MEET_NONE }
   // The whole set survives: the operand keeps its own type, and with it its rep.
   if keep.length == own.length && allLitMembers(base) { return base }
-  if keep.length == 1 { return keep[0] }
-  return mkUnionTy(keep)
-}
-
-// The members of the literal-bearing union `obj` (or its nullable) whose base scalar is the
-// primitive `chk`, as one type: what `x is string` narrows `1 | "s"` to. -1 when `chk` is
-// no primitive or a brand (no literal's base, T10.2), when it is already a variant, or when no
-// literal member has it as its base.
-export function litBaseMeetTy(obj: i32, chk: i32): i32 {
-  if obj < 0
-    || chk < 0
-    || !(tyAt(chk) is TyPrim)
-    || newBrandName(nomNameOfTy(chk)) {
-    return -1
-  }
-  let base = obj
-  const ot = tyAt(obj)
-  if ot is TyNullable { base = ot.nInner }
-  if base < 0 || !(tyAt(base) is TyUnion || tyAt(base) is TyLit) { return -1 }
-  const vs: i32[] = []
-  flattenVariantsInto(base, vs)
-  const keep: i32[] = []
-  for v in vs {
-    if v >= 0 {
-      const vt = tyAt(v)
-      if vt is TyLit {
-        if tySame(litBaseTy(vt), chk) { keep.push(v) }
-      }
-    }
-  }
-  if keep.length == 0 || assignable(chk, base) { return -1 }
-  if keep.length == 1 { return keep[0] }
-  return mkUnionTy(keep)
-}
-
-// The members of integer literal set `chk` an integer `obj` can hold, where some but not all
-// fit: `d is C` with `d: i32` and `C = 1 | 3000000000` tests the `1`. -1 otherwise,
-// and for a float receiver, whose answer against an integer literal is open.
-export function litPrimMeetTy(obj: i32, chk: i32): i32 {
-  if obj < 0 || chk < 0 || !(tyAt(obj) is TyPrim) { return -1 }
-  const pn = primNameOf(obj)
-  if pn != "i32" && pn != "i64" { return -1 }
-  if !allLitMembers(chk) || assignable(chk, obj) { return -1 }
-  const cands: i32[] = []
-  flattenLits(chk, cands)
-  const keep: i32[] = []
-  for c in cands {
-    const ct = tyAt(c)
-    if ct is TyLit {
-      if ct.litKind != "int" { return -1 }
-    }
-    if assignable(c, obj) { keep.push(c) }
-  }
-  if keep.length == 0 { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
@@ -1542,45 +1454,4 @@ export function recFitNarrowedFields(
   }
   if names.length == 0 { return 0 }
   return shape
-}
-
-// Module function `d`'s own type, carrying `d` alone as its set; -1 for any other node.
-function fnDeclOwnTy(d: i32): i32 {
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(f is FuncDecl) || f.fnName == "" { return -1 }
-  const t = moduleNameTyOf(f.fnName)
-  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return -1 }
-  return elabFnSetTyMint(t, [d])
-}
-
-// Whether function `d` passes an `is` test against `t` by its own type: 1 when it fits `t` (a
-// function type, or one arm of a union of them, by `fnArmsFitting`'s fit), 0 when it fits none,
-// -1 when `t` is no function test or `d` has no own type.
-function fnMemberIsAnswer(d: i32, t: i32): i32 {
-  const own = fnDeclOwnTy(d)
-  if own < 0 || t < 0 || t >= T.tys.length { return -1 }
-  const tt = tyAt(t)
-  if tt is TyFunc { return if assignable(own, t) { 1 } else { 0 } }
-  if !(tt is TyUnion) { return -1 }
-  for m in tt.uMembers {
-    if m < 0 || !(tyAt(m) is TyFunc || tyAt(m) is TyUnion) { return -1 }
-  }
-  return if fnArmsFitting(t, own).length > 0 { 1 } else { 0 }
-}
-
-// An `is` test against `t` over a value carrying function set `ms`: each member's
-// `fnMemberIsAnswer`, in member order.
-export function fnSetIsAnswers(ms: i32[], t: i32): i32[] {
-  const out: i32[] = []
-  for d in ms { out.push(fnMemberIsAnswer(d, t)) }
-  return out
-}
-
-// The function arms of union `t` a value of type `src` is assignable to, in member order.
-function fnArmsFitting(t: i32, src: i32): i32[] {
-  const out: i32[] = []
-  for m in unionFnMembers(t) {
-    if assignable(src, m) { out.push(m) }
-  }
-  return out
 }

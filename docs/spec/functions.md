@@ -70,15 +70,38 @@ print(sum(...[4, 5])) // prints 2
 ```
 
 - **Optional**, `b?: T`: the same as `b: T | null = null`.
-- **Default**, `b: T = e`: `e` is evaluated at each call that leaves `b` out. Names in `e` mean what
-  they mean where the function is declared.
+- **Default**, `b: T = e`: `e` is evaluated at each call that leaves `b` out, as if you had written it there.
+  Names in `e` mean what they mean where the function is declared.
+- **Default with no type**, `b = e`: each call gives `b` its type, as for any unannotated parameter
+  ([T9.5](#t9-5)).
 - **Rest**, `...xs: T[]`: collects the remaining arguments in a new list that nothing else holds. Only
   the last parameter can be one.
 - **Spread**, `f(...list)`: passes a list's elements as separate arguments. A list can be spread only
-  into a rest parameter, and only into one.
+  into a rest parameter, and only into one. VL does not know a list's length when it checks a program, so
+  it could not tell whether the list has the right number of elements for ordinary parameters.
 
-> Why: VL does not know a list's length when it checks a program, so it could not tell whether a
-> list spread into ordinary parameters has the right number of elements.
+```vl
+function scale(x, by = 10) { return x * by }
+print(scale(2)) // prints 20
+print(scale(3, 0.5)) // prints 1.5
+function label(name, suffix = null) {
+  if suffix == null { return name }
+  return name + suffix
+}
+print(label("a")) // prints a
+print(label("a", "!")) // prints a!
+function add<T: i32 | f64>(a: T, b: T = 1): T { return a + b }
+print(add(2.5)) // prints 3.5
+```
+
+To limit what a call may pass, write a type:
+
+```vl
+function scale(x, by: i32 = 10) { return x * by }
+print(scale(3, 0.5)) // refused: constant 0.5 is a float, so i32 cannot hold it
+```
+
+> Why: A default says what a call gets when it leaves the argument out, not what a call may pass.
 
 ### <a id="t8-3"></a>**T8.3** Using a function where another function type is expected
 

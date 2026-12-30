@@ -27,7 +27,6 @@ import {
   sameNumeric,
   tyAdmitsNull,
   tyEqNoneIsMap,
-  tyHasNullMember,
   tyHasTyVar,
   tyHasV128Member,
   tyHoldsHole,
@@ -35,7 +34,6 @@ import {
   tyIsIntPrim,
   tyStepElem,
   tyUnionIsOneLitCell,
-  unionLeavesInto,
   unionSoleNonNullMember,
 } from "./tyquery"
 import {
@@ -56,11 +54,8 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  litBaseTy,
   nhInnerOpen,
-  objFieldIndexOf,
   objFieldType,
-  tyAmong,
   tyArrayElemIx,
   tyAt,
   tyElemOf,
@@ -1141,21 +1136,6 @@ export function fieldStorageEq(a: i32, b: i32): boolean {
   return fieldStorageEqOn(a, b, pairs)
 }
 
-// Whether record type `w` holds every field of record type `a`, each stored alike.
-export function recFieldsHeldAlike(w: i32, a: i32): boolean {
-  const x = if w >= 0 { tyAt(w) } else { null }
-  const y = if a >= 0 { tyAt(a) } else { null }
-  if !(x is TyObj) || !(y is TyObj) { return false }
-  let i = 0
-  while i < y.objFieldNames.length && i < y.objFieldTypes.length {
-    const j = objFieldIndexOf(x, y.objFieldNames[i])
-    if j < 0 || j >= x.objFieldTypes.length { return false }
-    if !fieldStorageEq(x.objFieldTypes[j], y.objFieldTypes[i]) { return false }
-    i = i + 1
-  }
-  return true
-}
-
 // `fieldStorageEq` inside the record pairs `pairs` (flattened, source then destination).
 function fieldStorageEqOn(a: i32, b: i32, pairs: i32[]): boolean {
   if a == b { return true }
@@ -1267,93 +1247,6 @@ function recIsIntLit(ty: i32): boolean {
   return false
 }
 
-// Whether `t` is a number whose `| null` is a box: `i32`, `i64` or `f32`, the ones a wider
-// number holds only widened.
-function boxedNullNumber(t: i32): boolean {
-  return tyPrimNameIs(t, "i32")
-    || tyPrimNameIs(t, "i64")
-    || tyPrimNameIs(t, "f32")
-}
-
-// The scalar members of union box `srcTy` that the non-null members `dm` hold only widened,
-// pushed onto `from` beside the member each widens to on `to`; nothing when `srcTy` is no box.
-export function widenMemberPairs(
-  srcTy: i32,
-  dm: i32[],
-  from: i32[],
-  to: i32[],
-) {
-  if srcTy < 0 || srcTy >= T.tys.length { return 0 }
-  const leaves: i32[] = []
-  unionLeavesInto(srcTy, leaves, 8)
-  // A box holds a literal member under its base's tag, so the base is what widens.
-  const sm: i32[] = []
-  for l in leaves {
-    let b = l
-    const lt = tyAt(l)
-    if lt is TyLit { b = litBaseTy(lt) }
-    if !tyAmong(b, sm) { sm.push(b) }
-  }
-  // A box is a union of two non-null members, or a nullable number; a nullable `boolean` or
-  // `string` is a niche.
-  if sm.length == 0 { return 0 }
-  if sm.length == 1 && !(boxedNullNumber(sm[0]) && tyHasNullMember(srcTy)) {
-    return 0
-  }
-  let i = 0
-  while i < sm.length {
-    const a = sm[i]
-    if !tyAmong(a, dm) {
-      let w = widenTargetOf(a, dm)
-      if w < 0 && tyPrimNameIs(a, "i64") { w = litI64HeldTargetOf(leaves, dm) }
-      if w >= 0 {
-        from.push(a)
-        to.push(w)
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// The member of `dm` scalar `a` widens to without loss: `i64` then `f64` for an `i32`, `f64` for
-// an `f32`; -1 for any other `a`, or when `dm` holds neither.
-function widenTargetOf(a: i32, dm: i32[]): i32 {
-  if tyPrimNameIs(a, "i32") {
-    const w = primAmong("i64", dm)
-    if w >= 0 { return w }
-    return primAmong("f64", dm)
-  }
-  if tyPrimNameIs(a, "f32") { return primAmong("f64", dm) }
-  return -1
-}
-
-// The float member of `dm` an `i64` box member widens to exactly: every `i64`-based leaf of
-// the box is an integer literal that float holds; -1 when one is a variable `i64`.
-function litI64HeldTargetOf(leaves: i32[], dm: i32[]): i32 {
-  for f in ["f64", "f32"] {
-    const w = primAmong(f, dm)
-    if w >= 0 {
-      let held = true
-      for l in leaves {
-        const lt = tyAt(l)
-        if lt is TyLit {
-          if (
-            tyPrimNameIs(litBaseTy(lt), "i64")
-            && !intLexHeldBy(lt.litText, w)
-          ) {
-            held = false
-          }
-        } else if tyPrimNameIs(l, "i64") {
-          held = false
-        }
-      }
-      if held { return w }
-    }
-  }
-  return -1
-}
-
 // The first of `tys` that is the primitive `name`, or -1.
 // The number a union stores a scalar of number `src` ("i32", "i64", "f32", "f64") in, among its
 // member numbers `has`: its own, else the first of i32 → i64, f64, f32; i64 → f64, f32;
@@ -1376,15 +1269,6 @@ function strAmong(n: string, ns: string[]): boolean {
     if m == n { return true }
   }
   return false
-}
-
-export function primAmong(name: string, tys: i32[]): i32 {
-  let i = 0
-  while i < tys.length {
-    if tyPrimNameIs(tys[i], name) { return tys[i] }
-    i = i + 1
-  }
-  return -1
 }
 
 // A numeric widening (`assignable`'s lattice) is a conversion, not a variant: codegen

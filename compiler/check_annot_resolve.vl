@@ -7,7 +7,6 @@ import { E } from "./type_errors"
 import { objSigSame } from "./check_union_arm_msgs"
 import { rowParamIsSlot, rowParamRecordOf } from "./check_row_param"
 import { wsSlotSpelling } from "./check_width"
-import { strListIndexOf } from "./listutil"
 import {
   annotCollapsed,
   annotCollapsedSetAt,
@@ -37,7 +36,6 @@ import {
   annotResolve,
   assignable,
   isArmSetFit,
-  tsToTy,
   tyArmFit,
   tyTestMemberFit,
   tyTestMembers,
@@ -63,15 +61,9 @@ import {
   tvSlotSet,
   tyArrayElemIx,
   tyAt,
-  tyEq,
   tyIsNicheNulScalarElem,
-  tyKeyOf,
-  tyKeyOpen,
-  tySame,
   tyToStr,
-  tyToTs,
   tyValOf,
-  tyValOpen,
   tyVarOwner,
 } from "./check_types"
 import { jsonUnionRootIn } from "./check_json_shape"
@@ -206,38 +198,6 @@ function resolveAnnotTs(
   return r
 }
 
-// The spelling tree the rewrite names `ty` by in an `is` test or an annotation, or -1 when the
-// tree does not resolve back to `ty`. A union naming a type parameter whose members each have a
-// tree keeps its own, since its written form resolves to one member where its lists meet.
-export function luTs(ty: i32): i32 {
-  const root = tyToTs(ty)
-  if root < 0 { return -1 }
-  if luTsSpellsAs(root, ty) || luUnionTsByMember(ty) { return root }
-  return -1
-}
-
-// Whether tree `root` resolves to `ty`. A failed resolution's diagnostics are dropped, since the
-// answer is the whole point of asking.
-function luTsSpellsAs(root: i32, ty: i32): boolean {
-  const mark = E.diags.length
-  const back = tsToTy(root)
-  while E.diags.length > mark { E.diags.pop() }
-  return back >= 0 && (tySame(back, ty) || tyEq(back, ty))
-}
-
-// Whether `ty` is a union naming a type parameter each of whose members has a tree.
-function luUnionTsByMember(ty: i32): boolean {
-  if ty < 0 || !tyHasTyVar(ty) { return false }
-  const t = tyAt(ty)
-  if t is TyUnion {
-    for m in t.uMembers {
-      if luTs(m) < 0 { return false }
-    }
-    return true
-  }
-  return false
-}
-
 // Whether records `a` and `b` declare one set of field names.
 export function recSameNames(a: i32, b: i32): boolean {
   const at = tyAt(a)
@@ -346,37 +306,6 @@ export function partArmThenOf(cur: i32, chk: i32): i32 {
   return if jsonUnionRootIn(cur) >= 0 { -1 } else { a }
 }
 
-// The fields of `chk`, by index, whose values `recFieldFitBuild` tests over a record `objTy`; empty
-// where it mints no check.
-function recFieldFitNeeds(objTy: i32, chkTy: i32): i32[] {
-  const none: i32[] = []
-  if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
-    return none
-  }
-  const ot = tyAt(objTy)
-  const ct = tyAt(chkTy)
-  if !(ot is TyObj) || !(ct is TyObj) || luTs(objTy) < 0 { return none }
-  if isArmSetFit(chkTy, objTy) != TT_PARTLY { return none }
-  const need: i32[] = []
-  let i = 0
-  while i < ct.objFieldNames.length {
-    const at = strListIndexOf(ot.objFieldNames, ct.objFieldNames[i])
-    if at < 0 { return none }
-    const fb = ct.objFieldTypes[i]
-    if !recFieldCovered(ot.objFieldTypes[at], fb) {
-      if luTs(fb) < 0 { return none }
-      need.push(i)
-    }
-    i = i + 1
-  }
-  return need
-}
-
-// Whether every value of field type `fa` fits `fb`: each member covered.
-function recFieldCovered(fa: i32, fb: i32): boolean {
-  return tyTestPartFit(fa, fb) == TT_COVERED
-}
-
 // ── member `o.field` ───────────────────────────────────────────────────────
 
 // Whether list `recv` tested against literal-set list `chk` holds boxed elements (a nullable or a
@@ -404,88 +333,4 @@ function nullNicheAlike(a: i32, c: i32): boolean {
     || it is TyObj
     || it is TyArray
     || it is TyMap
-}
-
-// The content fit of `x is C` over operand type `objTy`: `[list, elementOrValue, testedOne,
-// nullable, unionArm, covered]`, where `list` is 1 for a list read by its elements and 0 for a map
-// read by its values; empty where the test is not decided by the contents (N2.2).
-function contentFitPlanOf(objTy: i32, chkTy: i32): i32[] {
-  if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
-    return []
-  }
-  // A null operand fits no container test, so the loop runs only on a value. A union holding
-  // another non-null kind is read through its one container member, the rest fitting nothing.
-  let inner = nonNullTy(objTy)
-  if inner < 0 || inner >= T.tys.length { return [] }
-  // Where every other member fits whole, the loop reads the partly-fitting map, stored like `chkTy`
-  // or apart only by a null in the same slot, so the then arm reads it at the pattern.
-  let arm = -1
-  let covered = 0
-  if tyAt(inner) is TyUnion {
-    arm = partFitArmOf(objTy, chkTy, false)
-    if arm < 0 {
-      arm = partFitArmOf(objTy, chkTy, true)
-      if arm < 0
-        || !(tyAt(arm) is TyMap)
-        || !(fieldStorageEq(arm, chkTy) || nullNicheAlike(arm, chkTy)) {
-        return []
-      }
-      covered = 1
-    }
-    inner = arm
-  }
-  const oe = tyArrayElemIx(inner)
-  const ce = tyArrayElemIx(chkTy)
-  // A list whose elements partly fit is read element by element, unless its leaf is a literal
-  // set over scalars, which the list-fit lowering compares in place.
-  const isList = oe >= 0
-    && ce >= 0
-    && (listFitLitLeafOf(chkTy, inner, []) < 0
-    || listBoxedLeafFit(inner, chkTy))
-  let ov = oe
-  let cv = ce
-  if !isList {
-    const o = tyAt(inner)
-    const c = tyAt(chkTy)
-    if !(o is TyMap) || !(c is TyMap) { return [] }
-    if (
-      o.mSet == 1
-      || c.mSet == 1
-      || tyKeyOpen(o)
-      || tyValOpen(o)
-      || tyValOpen(c)
-      || tyTestPartFit(tyKeyOf(o), tyKeyOf(c)) != TT_COVERED
-    ) {
-      return []
-    }
-    ov = tyValOf(o)
-    cv = tyValOf(c)
-  }
-  // A list every element of which fits is tested by its storage, a map by its values.
-  const fit = tyTestPartFit(ov, cv)
-  if fit == TT_NONE
-    || fit == TT_COVERED && (isList || tyTestMemberFit(inner, chkTy) == fit) {
-    return []
-  }
-  return [
-    if isList { 1 } else { 0 },
-    ov,
-    cv,
-    if arm < 0 && inner != objTy { 1 } else { 0 },
-    arm,
-    covered,
-  ]
-}
-
-// Whether `x is C` over `objTy` is decided by the contents, which `contentFitBuild` reads.
-export function contentFitDecides(objTy: i32, chkTy: i32): boolean {
-  return contentFitPlanOf(objTy, chkTy).length > 0
-}
-
-// Whether `x is C` over `objTy` is decided by what the value holds, which a check the builder
-// chain mints reads: a container's contents, or the fields of a record or of a union's record arm.
-export function isFitDecides(objTy: i32, chkTy: i32): boolean {
-  return contentFitDecides(objTy, chkTy)
-    || recPartFitArm(objTy, chkTy) >= 0
-    || recFieldFitNeeds(objTy, chkTy).length > 0
 }

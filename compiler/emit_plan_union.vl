@@ -239,7 +239,6 @@ import {
   sFieldNames,
   sFieldStart,
   sSuperAt,
-  sTyIx,
   startStmts,
   uFieldStart,
   uTags,
@@ -310,13 +309,10 @@ import {
 import { declOrigOf, identDeclOf, sidOfNode } from "./symbols"
 import { litTyOfExpr } from "./check_match_desugar"
 import { tyFitsAsStored, writeMemberTy } from "./check_relate_core"
-import { typeHeldAtField } from "./check_type_test"
-import { instIsTestAt } from "./inst_is"
 import { mapShapeAt } from "./emit_plan_map"
-import { recArmMisarmedText, recArmOf } from "./check_union_arm"
+import { recArmOf } from "./check_union_arm"
 import { recordHeapOfTy } from "./emit_shape_intern"
 import { joinNumTaken, recFitNarrowedFields } from "./check_fit_rules"
-import { isObjTyAtClosedOf, isVarTyIxOf } from "./check_list_union"
 import { instHeaderOn } from "./inst_ty"
 import { litNumUnionBasesOf } from "./check_literals"
 import {
@@ -357,7 +353,6 @@ import {
   tyScalarBasePrim,
   tyToStr,
 } from "./check_types"
-import { recFieldsHeldAlike } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
 import { nodeUnwidenedTyOf } from "./check_wide_lits"
 import { quoteLex, unionEqOperandOk, unwrapParen } from "./emit_base"
@@ -368,7 +363,7 @@ import {
   numLitWidth,
   readNarrowedToNull,
 } from "./emit_capture_frames"
-import { elabKeyAt, readNarrowedStoreAt } from "./emit_elab"
+import { readNarrowedStoreAt } from "./emit_elab"
 import { globalIndexOfSid, twoListUseMsg } from "./emit_fn_ret_kinds"
 import { memNarrowVariantIndex } from "./emit_local_scope"
 import { exactArmRowOfTy } from "./emit_local_slots"
@@ -425,18 +420,6 @@ import {
   tyIsNumericBox,
   tyMapValOf,
 } from "./tyquery"
-
-// The box tag of list type `ty` for a list test: `isArmTagOfTy`'s, or for a list of
-// `i32` literals the `i32[]` tag it shares, which a tag test alone does not decide.
-export function listIsArmTag(ty: i32): i32 {
-  const t = isArmTagOfTy(ty)
-  if t >= 0 { return t }
-  const e = tyArrayElemIx(ty)
-  if e < 0 || numLitUnionBaseName(e) != "i32" || boxTagOfTy(ty) != 7 {
-    return -1
-  }
-  return scalarTagOfKind(7)
-}
 
 // Whether record-list arm `a` holds records that may each fit record list `chk`'s by their
 // fields, every `chk` record an `a` record: the shape a list test reads by its elements.
@@ -1472,7 +1455,7 @@ function holePrimKind(pn: PrimName): i32 {
 }
 
 // `pass` for a box `exprIx` delivered into a union as it stands, its retag already applied by the
-// delivery (`unionRetagOf`), else `ladder` for a nullable map.
+// delivery, else `ladder` for a nullable map.
 function holePassPlanOf(exprIx: i32, fnIx: i32): HoleBox {
   if exprNullableMap(exprIx, fnIx) { return holeBox("ladder", -1, -1) }
   return holeBox("pass", -1, -1)
@@ -1503,39 +1486,6 @@ function memberBoxPasses(exprIx: i32, unionTy: i32, fnIx: i32): boolean {
     }
   }
   return true
-}
-
-// The tags of a box of union `sty` whose arm is wider than an arm of `unionTy` into `fromTags`,
-// and the arm of `unionTy` the rule assigns each into `toTags`. -1 where an arm holds its ruled
-// arm's fields alike but its row does not begin with them (proposal `arm-lead` step 5), else 0.
-export function wideRetagPairsOfTy(
-  sty: i32,
-  unionTy: i32,
-  fromTags: i32[],
-  toTags: i32[],
-) {
-  const fa: i32[] = []
-  if sty >= 0 && armRowsOfUnionTy(sty, fa) {
-    if tySame(sty, unionTy) { return 0 }
-  } else {
-    // A union whose arms do not resolve by type is a row-less value union: no record arm to retag.
-    return 0
-  }
-  const ta: i32[] = []
-  unionArmRowsOfTy(unionTy, ta)
-  let refused = 0
-  for vi in fa {
-    if vi >= 0 && vi < uTags.length && !armsHoldHeap(ta, variantHeap(vi)) {
-      const w = ruledRetagArmOf(vi, ta, unionTy)
-      if w >= 0 && w < uTags.length {
-        fromTags.push(uTags[vi])
-        toTags.push(uTags[w])
-      } else if w == -4 {
-        refused = -1
-      }
-    }
-  }
-  return refused
 }
 
 // `armRowsOfUnionTy` of union type `unionTy`, else the rows its arms' spellings name, read off
@@ -1600,13 +1550,6 @@ export function boxAtomRetagKind(pt: i32, toTys: i32[], fromTys: i32[]): i32 {
   const n = boxNarrowAtomFor(pt, toTys, fromTys)
   if n >= 0 { return n }
   return -1
-}
-
-// Whether read `ix` can be the `null` unit: only a read checked `null`, or one whose type is
-// open in a type variable, has that store, so any other skips `exprIsNulNone`'s read rep.
-export function readMayBeNulUnit(ix: i32): boolean {
-  const t = nodeTyIxOf(unwrapParen(ix))
-  return t < 0 || isNullTy(t) || tyHasTyVar(t)
 }
 
 // The expression whose rep the `emitExprAs*` widenings must classify: an assignment in
@@ -1772,14 +1715,6 @@ export function eqAtomOperandOk(ix: i32, fnIx: i32) {
   if e is StrLit { return true }
   if exprUnion(ix, fnIx) { return false }
   return nodeTyIsLitUnion(av)
-}
-
-// The value-atom kind of numeric primitive type `t` (0 i32, 3 i64, 4 f64, 5 f32), or -1.
-export function njKindOfTy(t: i32): i32 {
-  if tyPrimNameOf(t) == null { return -1 }
-  const k = boxTagOfTy(t)
-  if k == 0 || k == 3 || k == 4 || k == 5 { return k }
-  return -1
 }
 
 // Whether the value at `ix` is a union of numeric primitives (`njMembersOf`).
@@ -2250,25 +2185,6 @@ function rowStoresArmRead(row: i32, t: i32, memIx: i32, fnIx: i32): boolean {
   return sHeapIdx[t] == variantHeap(vi)
 }
 
-// The type `is` test `isIx` tests in function `fnIx`: an instance's own check of the shared test
-// (`instIsTestAt`), else the checker's column, which holds whichever check ran last.
-export function isTestedTyAt(isIx: i32, fnIx: i32): i32 {
-  const kt = instIsTestAt(isIx, elabKeyAt(fnIx))
-  return if kt >= 0 && !tyHasTyVar(kt) { kt } else { isVarTyIxOf(isIx) }
-}
-
-// The type of `is` test `isIx`'s operand in function `fnIx`: an instance holds a number at its
-// argument's type, yet tests it at the declared one (T3.3). `but` as `typeHeldAtField` takes it.
-export function isOperandTyAt(isIx: i32, fnIx: i32, but: i32): i32 {
-  const n = nodeAt(isIx)
-  const d = isObjTyAtClosedOf(isIx)
-  if d >= 0 && tyIsNumericBox(d) || !(n is IsExpr) { return d }
-  const o = unwrapParen(n.isObj)
-  const on = if o >= 0 { nodeAt(o) } else { null }
-  const t = nodeTyAt(o, fnIx)
-  return if on is Member { typeHeldAtField(t, nodeTyAt(unwrapParen(on.memObj), fnIx), on.memProp, but) } else { t }
-}
-
 // The scalar width an operator with one `never` operand works at: the other operand's prim, or ""
 // where neither or both are `never`.
 export function neverBinWidth(e: BinExpr, fnIx: i32): string {
@@ -2277,19 +2193,6 @@ export function neverBinWidth(e: BinExpr, fnIx: i32): string {
   const one = if lt == TY_NEVER { rt } else if rt == TY_NEVER { lt } else { -1 }
   if one < 0 || one == TY_NEVER { return "" }
   return tyScalarBasePrim(one) ?? ""
-}
-
-// The arm of `unionTy` among `ta` a box arm `vi` of another union is retagged at: the arm the
-// union's rule assigns its record (`recArmOf`, tier 3), refused where `vi`'s row does not extend
-// that arm's row, so its payload could not be read there; -1 where the rule assigns none.
-function ruledRetagArmOf(vi: i32, ta: i32[], unionTy: i32): i32 {
-  const row = variantRowOf(vi)
-  const st = if row >= 0 && row < sTyIx.length { sTyIx[row] } else { -1 }
-  const w = ruledArmOfRow(row, st, ta, unionTy)
-  if w == -2 { emitFail("emitProgram: " + misarmedText(st, row, unionTy)) }
-  // The ruled arm's fields all held alike but not as a row prefix: the delivery refuses it.
-  if w == -3 && recFieldsHeldAlike(st, recArmOf(st, unionTy)) { return -4 }
-  return w
 }
 
 // The arm among `arms` of `unionTy` a record of static type `st`, held at struct row `row`, is
@@ -2326,14 +2229,6 @@ function rowExtendsVariant(si: i32, vi: i32): boolean {
     guard = guard + 1
   }
   return false
-}
-
-// The sentence of that refusal, naming the record row `row` holds: one also held as another arm
-// of `unionTy` that no chain serves.
-function misarmedText(st: i32, row: i32, unionTy: i32): string {
-  const arm = recArmOf(st, unionTy)
-  const held = if row >= 0 && row < sTyIx.length && sTyIx[row] >= 0 { sTyIx[row] } else { st }
-  return recArmMisarmedText(arm, held, unionTy)
 }
 
 // The arm among `arms` struct row `row` extends that extends every other one it extends: the
@@ -3706,16 +3601,6 @@ function njSlot(code: i32, kind: ListKind, key: i32): i32 {
 // The slot `numUnionStashTail` sets a side into: its box, or its scalar at kind `k`.
 export function numUnionStashSlot(isUnion: boolean, k: i32, key: i32): i32 {
   return if isUnion { njSlot(26, "list", key) } else { njSlot(27, listIdxKindOf(repOfTy(numPrimTyOfKind(k)).rdKind ?? "i32"), key) }
-}
-
-// True if a value-union atom of kind `k` is a ref that rides the box's anyref `value` directly
-// with no per-rep scalar value box: a string (kind 2 — `valueAtomKind` answers 2 for the
-// spelling `string` and nothing else), any list type, or a closure (kind 11 — the fat-pointer
-// struct is a `structref` subtype, so it stores into the box's anyref slot as-is).
-export function atomIsRefKind(k: i32) {
-  if k == 2 { return true }
-  if k == 11 { return true }
-  return listWrapHeapOfKind(k) >= 0
 }
 
 // How `emitSharedFieldAssign` writes a shared field with plan `code` over members `vis`/`fis`: 0

@@ -22,7 +22,7 @@ declaration and of the types that it reaches (`identity.vl`).
 
 | Question | Its answer |
 |---|---|
-| `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
+| `name`, `public` | what a name of a module is: its kind, signature, constant value and defaults, with whether each is written as a literal |
 | `below` | whether a module that the module rests on has a public name (`tops.vl:hasBelow`) |
 | `call` | what an instance gives. Where that is written, `name` has it already |
 | `guard` | what a test that calls a function says of an argument, with whether null passes the type it tests (`nulls.vl:guardOf`) |
@@ -104,7 +104,8 @@ through the same bytes (`record.vl:Saved`).
   beside a digest of the face of each module below that the guests are of (`Module.below`).
   An instance that calls a function of a module below as one of a written type (`stands.vl`) is a guest of each
   module that hands the function to such a place, whichever made it.
-- **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). Nor is
+- **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). An
+  operator with a `/` in its name counts as one, and is worked out again. Nor is
   anything taken that rests on what is still being walked, and what is taken asks its questions in the order
   that a walk comes to them (`stillSays`).
   Such a one is taken when the walk of its module may already stand, so its file has the answers to its questions
