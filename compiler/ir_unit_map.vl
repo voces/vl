@@ -32,12 +32,13 @@ import {
   repStoreHeap,
   repStoreNote,
 } from "./ir_rep_store"
-import { aTy, gMapDeletes, ia64Ty, lTy, mkArrTy } from "./gen_state"
+import { Module, aTy, gMapDeletes, ia64Ty, lTy, mkArrTy } from "./gen_state"
 
 // The heap type of rep `m`, a map as `unitMap` makes, for the entries of its values' types where they
 // hold the map itself: `unitMap` follows once those are set. -1 where `m` or the lists fit no map. `own`: the
 // program has functions for the keys.
 export function unitMapType(
+  gen: Module,
   m: i32,
   keys: i32,
   vals: i32,
@@ -60,7 +61,7 @@ export function unitMapType(
   }
   let name = (if vals < 0 { "mapset" } else { "map" })
     + part(
-    if plainKey(k) { i32ToStr(mapKeyCodeOf(p, -1)) } else { repName(k) },
+    if plainKey(k) { i32ToStr(mapKeyCodeOf(p, -1)) } else { repName(gen, k) },
   )
   for h in on { name = name + part(typeName(h)) }
   const had = unitTypeNamed(name)
@@ -92,6 +93,7 @@ function plainKey(k: i32): boolean {
 // boolean keys are on the runtime's own lists, and no list is of small integers but one of booleans. Functions `own`
 // hash a key and say whether two are one, or it is null for the runtime's own.
 export function unitMap(
+  gen: Module,
   m: i32,
   keys: i32,
   vals: i32,
@@ -102,26 +104,26 @@ export function unitMap(
   const i32s = repMint({ rpK: "i32", rpPacked: 0 })
   const k = eqRepElem(keys)
   const v = if vals < 0 { i32s } else { eqRepElem(vals) }
-  const key = elemStored(on[1], k)
-  const val = elemStored(on[3], v)
-  const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(m, keys, vals, own != null) }
+  const key = elemStored(gen, on[1], k)
+  const val = elemStored(gen, on[3], v)
+  const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(gen, m, keys, vals, own != null) }
   if mapTy < 0 { return -1 }
   const count = repKeyCount()
   const kind = mapKeyCodeOf(
     repPrim(k),
-    if plainKey(k) { -1 } else { repKeyNote(keyLike(k), on[1]) },
+    if plainKey(k) { -1 } else { repKeyNote(keyLike(gen, k), on[1]) },
   )
   if repKeyCount() > count { mValKeyHand(on[1]) }
-  if own != null { keyFnsAre(keyLike(k), own[0], own[1]) }
+  if own != null { keyFnsAre(keyLike(gen, k), own[0], own[1]) }
   const isSet = vals < 0
   let slot = repMapFind(kind, on.slice(0, 2), on.slice(2), isSet)
   if slot < 0 {
     // Where entries can go, a map keeps the order they came in.
     if gMapDeletes { ia64Ty() }
     const entry: u8[] = []
-    const prev = wTarget(entry)
-    tsMapStructBody(on[1], on[3])
-    wTarget(prev)
+    const prev = wTarget(gen.wr, entry)
+    tsMapStructBody(gen, on[1], on[3])
+    wTarget(gen.wr, prev)
     unitTypeSet(mapTy, entry)
     const t = {
       mapTy,
@@ -142,8 +144,8 @@ export function unitMap(
 
 // The rep that array type `back` stores its elements at, by the type's entry, or -1 where rep `r` can't
 // read them, a spare place can't be null, or the entry is not set.
-function elemStored(back: i32, r: i32): i32 {
-  const entry = unitTypeEntry(back)
+function elemStored(gen: Module, back: i32, r: i32): i32 {
+  const entry = unitTypeEntry(gen, back)
   // Written to, its last byte says.
   if entry.length < 3 || entry[entry.length - 1] != 1 { return -1 }
   const c = wcNew(entry, 0, entry.length)
@@ -160,7 +162,7 @@ function elemStored(back: i32, r: i32): i32 {
   const heap = if long { wcU32(c) } else { (if b == 0x63 { wcByte(c) } else { b }) - 0x80 }
   const as = refHeapOf(r)
   const ref = b == 0x63 || b >= 0x69 && b <= 0x74
-  if !ref || as == -1 || !heapIsA(heap, as) { return -1 }
+  if !ref || as == -1 || !heapIsA(gen, heap, as) { return -1 }
   // The heap type is noted at once: whoever has this rep from elsewhere notes it too, and a key may be made between.
   const own = repRawOf(heap, true)
   repStoreNote(own, heap, -1)
@@ -186,9 +188,9 @@ function numAt(b: i32): RpPrim | null {
 }
 
 // The noted key rep stored as `k` is, or `k`.
-function keyLike(k: i32): i32 {
+function keyLike(gen: Module, k: i32): i32 {
   for i in 0 until repKeyCount() {
-    if repName(repKeyAt(i)) == repName(k) { return repKeyAt(i) }
+    if repName(gen, repKeyAt(i)) == repName(gen, k) { return repKeyAt(i) }
   }
   return k
 }
