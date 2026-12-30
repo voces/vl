@@ -72,7 +72,7 @@ asked about walks it again. The first kind stays for the whole build, and answer
 question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads a function's name
 after its module's key (`bytes_io.vl:isInnerName`): a function declared inside another
 (`functions.vl:localFunction`) or made at type arguments (`closures.vl:nameOf`) has a `/` there, so one
-without it (`ast.vl:opDeclName` keeps it out of a declared operator's) captured nothing and has no type argument for a use to decide.
+without it captured nothing and has no type argument for a use to decide.
 No answer rests on what a slot holds: a slot whose type is still open has another handle once it is
 settled. `deliver` also keeps the answer for each record of a union, because each arm of a long `match`
 leaves another union of the same records. It doesn't for a record a test showed, whose answer rests on
