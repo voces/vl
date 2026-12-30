@@ -224,6 +224,7 @@ print(pick(true)(1)) // prints 2
 > body does not choose, because the choice would then depend on where the body happens to check.
 
 > Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of a value".
+> For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 

@@ -133,9 +133,9 @@ function keeps that function known beside `F` (`seenAs`). Anywhere else a value 
 to one function per type (`callThrough`), which branches on the number (`dispatch.vl`). That function is laid out before
 its callers and after those it calls (`unit.vl:calleesFirst`), so both can be inlined. Each function that goes to a
 place of type `F` is delivered there once (`stood`): an instance of its own (`Instance.stands`) takes the arguments at
-`F`'s types, calls the function, and gives the result at `F`'s type. That walk checks that the function fits, so a fault
-in it is told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if that
-were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
+`F`'s types, calls the function, and gives the result at `F`'s type. That walk checks that the function fits, so its
+faults are told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if
+that were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
 (`functions.vl:lambdaHere`). `countAt` alone decides that: not where its own number fits a type there, or a `T` may. One
 known at `F` may go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
@@ -312,7 +312,7 @@ Each of these is refused by name.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, or one
-  given by another lambda there that leaves out parameters, as in `map((x) => () => x)`.
+  that leaves out parameters and is given by a lambda for `f: (x: T) => (y: i32) => R`, as `(x) => () => x`.
 - `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
 - The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
   all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
