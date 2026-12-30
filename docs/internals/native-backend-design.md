@@ -15,7 +15,10 @@ closed Logical IR ──► MachIR (SSA, virtual registers) ──► register a
 
 - **Input.** The native backend lowers closed Logical IR directly. WasmGC's physical choices
   (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, in
-  the wasm backend only, so nothing the native backend reads was shaped by wasm.
+  the wasm backend only, so no operation the native backend reads was shaped by wasm. What each kind of
+  object holds is data (`compiler/heap_types.vl`), from which the wasm backend writes its type
+  section. Those layouts are wasm's; the first native backend uses them as they are, and a layout of
+  its own replaces them type by type.
 - **What the IR gives that wasm hides.** The checker's proved types, so no cast where wasm needs a
   `ref.cast`; the proved bounds `ir_bce.vl` keeps; a typed code pointer for a function value, so
   `fnrep`'s Direct and Tag classes need no table and no signature check; and layout freedom: a
@@ -45,18 +48,39 @@ closed Logical IR ──► MachIR (SSA, virtual registers) ──► register a
 
 ## Host tool logic in VL (stage H)
 
-The Rust host's logic that is not tied to wasmtime moves into VL under every backend choice, and it
-needs no native code:
+The compiler in VL parses every command line and owns help, messages, the build steps, the `-O` chain, source maps,
+`vl addr2line` and `vl test`'s plan and report ([`cli-pump`](../architecture/cli-pump.md)). The native host is
+`scripts/vl-host`, about 10,000 lines of Rust with its tests. By what each part waits for:
 
-| part | needs | portable |
+| part | about | waits for |
 |---|---|---|
-| help, flags, version, source maps, `vl-src` rows, `vl addr2line`, fault injection | the existing floor | now |
-| the `vl test` runner and check pool, std and seed resolution, the `-O` pipe, caches | `remove`, `rename`, `mkdir -p`, `canonicalize`, a clock, a SIGINT hook, and a non-blocking `__proc_spawn__` with a wait for parallel work | after those floor rows, each an `FS_FLOOR` row, a Rust handler and a `std:fs` or `std:process` export |
-| fuel and profiler knobs, the `.cwasm` caches | the runtime | rewritten with the native runtime |
+| the engine: configuration, the compiler's own calls, collectors, stacks, fuel, profilers, traps, the instance and value plumbing, `std:wasm`'s guests, the names in a validator's message | 3,300 lines | native code, which has no engine; `std:wasm` and the validator's message need an answer of their own there |
+| the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
+| the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
+| the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/main.vl` is its replacement |
+| `vl test`, `vl check` and `--batch` on several workers | 900 | a way to run several processes at once, or threads |
+| the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
+| JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
+| finding `std` and a module's root | 500 | a carried copy of `std` as VL source |
 
-The compiler seed imports nothing, and the LSP and playground load it in a browser. Tool logic in
-VL therefore builds as a second artifact from the same source: an import-free compiler for editors,
-and a driver that imports the floor for `vl`.
+**The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
+`compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
+Rust host. The driver builds itself, byte for byte, on any engine that serves the floor, and is the program the native
+backend compiles at N2:
+
+```sh
+vl build tools/vl/main.vl -o vlc.wasm
+VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
+```
+
+**Order.** Each step is a PR of its own.
+
+1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
+2. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child that
+   runs beside others. Each is a row of `FS_FLOOR` and a name of `std` that the owner approves.
+3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
+4. The compile cache in the driver, once it starts as fast as a hit answers.
+5. At N3 the driver is `vl` on linux-x64, and the Rust host leaves with the last target at N6.
 
 ## Stages
 

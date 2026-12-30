@@ -90,14 +90,17 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    ([`ir-loops`](../ir-loops.md)); otherwise it stays one out-of-line function.
 2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
    length and the keys backing's array length their capacity; a Set's values backing is the shared
-   empty one. One writer lays the struct out (`compiler/gen_helpers.vl:tsMapStructBody`, its
+   empty one. One function lays the struct out (`compiler/ir_unit_map.vl:mapType`, its
    fields named `MF_*`). Its hash index is either empty or placed. An empty index (small mode, the shared empty array) means every probe
    scans entries `[0, count)`; a placed one holds every live entry at under 1/2 occupancy. The one
    transition, empty to placed, is the append's resize once `count` passes `SMALL_MAP` (8):
    allocation dominates a small map's cost (on JSC it is priced per byte), and an 8-entry scan
-   costs no more than a probe. A string-keyed placed index holds entry numbers, and a string
-   entry's hash is its key header's memo (`strings.md`, `irStrHashFnCode`), which every stored key has, never a second copy;
-   an `i32`-keyed one holds `(key, entry)` pairs. Iteration walks the entry lists, so order is insertion order whatever the
+   costs no more than a probe. A string entry's hash is its key header's
+   memo (`strings.md`, `irStrHashFnCode`), which every stored key has. A string-keyed placed index holds one
+   number a slot (`compiler/ir_helper.vl:textSlot`): the entry number in the bits that the slot count spans, and above
+   them the hash's own bits, so a slot of another key is passed without reading that key. The
+   entry fits, because an index has at least twice as many slots as entries, and a deleted slot's -1 matches no key,
+   because a hash is never negative; an `i32`-keyed one holds `(key, entry)` pairs. Iteration walks the entry lists, so order is insertion order whatever the
    index does. An integer key is hashed with an integer mix, not formatted as a string (formatting
    is the cost an integer-keyed table exists to avoid) and not by identity (keys that share their
    high bytes, such as fourCCs, would cluster an open-addressing table). An `i64` key is placed
@@ -129,7 +132,7 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
 
 - **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
   `compiler/ir_unit_map.vl:unitMapType` (the map structs), `compiler/gen_state.vl:lTy` (a
-  scalar list wrapper), `compiler/ir_helper.vl` (every runtime helper),
+  scalar list wrapper), `compiler/ir_helper.vl` (every runtime helper; `textSlot` a string index slot, `textEntry` its reader),
   `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
   `compiler/core/unit.vl:buildProgram` (`umMapDeletes`, the delete family switch),
   `compiler/ir_unit_map.vl:unitMap` (a map rep's

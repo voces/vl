@@ -1,0 +1,215 @@
+// `tools/vl/main.vl`, the compiler and its host as one vl program, builds what the native host builds: a small
+// program, and itself, and answers a command line as the native host does. Each build of the compiler takes
+// about a minute.
+
+import { expect, it, toEqual } from "std:test"
+import { readFile, readTextFile } from "std:fs"
+import { IoError, runProgram } from "std:process"
+import { includes, join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+const SRC = "import { join } from \"std:str\"\nimport { part } from \"root:part\"\nprint(join([\"a\", part], \"-\"))\n"
+
+function ran(root: string, argv: string[]) {
+  const all = ["env", "PWD=" + root, "VL_STD=" + root + "/std", env("VL_BIN")]
+  return runIn(root, [...all, ...argv])
+}
+
+function built(root: string, argv: string[], out: string): u8[] {
+  expect(ran(root, [...argv, "-o", out]).code).toEqual(0)
+  const bytes = readFile(out)
+  return if bytes is u8[] { bytes } else { [] }
+}
+
+function sources(module: string): string {
+  const text = readTextFile(module + ".map")
+  return if text is string { text } else { text.msg }
+}
+
+const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
+
+// The vl host as the native host builds it, once for the file.
+let first = ""
+function vlHost(): string {
+  if first == "" {
+    first = scratchDir("vl-host-first") + "/first.wasm"
+    built(root, ["build", "tools/vl/main.vl"], first)
+  }
+  return first
+}
+
+it("the vl host builds a program, and itself, as the native host does", () => {
+  const dir = scratchDir("vl-host-in-vl")
+  writeIn(dir, "vl.json", "")
+  writeIn(dir, "part.vl", "export const part = \"b\"\n")
+  const small = writeIn(dir, "small.vl", SRC)
+  const main = "tools/vl/main.vl"
+  const first = vlHost()
+  const own = readFile(first)
+  const inVl = ["run", first, "--"]
+  const a = dir + "/a.wasm"
+  const b = dir + "/b.wasm"
+  const want = built(root, ["build", small, "--source-map"], a)
+  expect(want.length > 0).toEqual(true)
+  built(root, [...inVl, "build", small, "--source-map"], b)
+  expect(sources(b)).toEqual(sources(a))
+  const plain = built(root, ["build", small], a)
+  expect(built(root, [...inVl, "build", small], b) == plain).toEqual(true)
+  for cmd in ["fmt", "type"] {
+    const said = ran(root, [...inVl, cmd, small]).stdout
+    expect(said).toEqual(ran(root, [cmd, small]).stdout)
+  }
+  for flags in [["--codegen"], ["--compiler", first]] {
+    expect(ran(root, [...inVl, "check", small, ...flags]).code == 0).toEqual(
+      false,
+    )
+  }
+  // A fix rests on the engine's verdict, so none is written.
+  const once = "let x = 1\nprint(x)\n"
+  const fixed = writeIn(dir, "fix.vl", once)
+  ran(root, [...inVl, "check", "--fix", fixed])
+  expect(readTextFile(fixed) == once).toEqual(true)
+  // `root:` is found through `..`, and a `vl.json` that says anything is refused.
+  const sub = scratchDir("vl-host-in-vl/sub")
+  const up = sub + "/../small.vl"
+  expect(built(root, [...inVl, "build", up], b).length > 0).toEqual(true)
+  const bad = scratchDir("vl-host-in-vl-bad")
+  writeIn(bad, "vl.json", "{}")
+  const said = ran(root, [...inVl, "check", writeIn(bad, "a.vl", "print(1)\n")])
+  expect(decodeUtf8Lossy(said.stderr).includes("must be empty")).toEqual(true)
+  const second = dir + "/second.wasm"
+  expect(built(root, [...inVl, "build", main], second) == own).toEqual(true)
+})
+
+// What `argv` answers from the checkout's root: exit code, stdout and stderr in one
+// text. `tty` runs it on a terminal, whose two streams are one.
+function said(argv: string[], env: string[], tty: boolean): string {
+  const all = [
+    "env",
+    "-u",
+    "NO_COLOR",
+    "TERM=xterm",
+    "PWD=" + root,
+    "VL_STD=" + root + "/std",
+    ...env,
+    ...argv,
+  ]
+  const r = if tty { runIn(root, ["script", "-qec", join(all, " "), "/dev/null"]) } else { runIn(root, all) }
+  return "\{r.code}\n\{decodeUtf8Lossy(r.stdout)}\n\{decodeUtf8Lossy(r.stderr)}"
+}
+
+it("the vl host answers a command line as the native host does", () => {
+  const vl = env("VL_BIN")
+  const inVl = [vl, "run", vlHost(), "--"]
+  const wasm = scratchDir("vl-host-answers") + "/pick.wasm"
+  built(
+    root,
+    ["build", "tests/fixtures/source-map/pick.vl", "--source-map"],
+    wasm,
+  )
+  const script = runProgram("script", ["--version"])
+  const hasTty = !(script is IoError) && script.code == 0
+  const lines = [
+    "",
+    "--help",
+    "help",
+    "help build",
+    "help nope",
+    "help --color=always",
+    "help --color=bad",
+    "chekc",
+    "run --help",
+    "test -h",
+    "check --help",
+    "seed --help",
+    "std --help",
+    "seed --nope",
+    "seed --out",
+    "std --nope",
+    "std --compiler x",
+    "std --dump",
+    "addr2line",
+    "addr2line \{wasm}",
+    "addr2line none.wasm 1",
+    "addr2line \{wasm} 0x60 200 300",
+    "addr2line \{wasm} zz",
+  ]
+  for line in lines {
+    const argv = split(line, " ").filter((a) => a != "")
+    for tty in [false, true] {
+      if tty && !hasTty { continue }
+      expect(said([...inVl, ...argv], [], tty)).toEqual(
+        said([vl, ...argv], [], tty),
+      )
+    }
+  }
+  if hasTty {
+    expect(said([...inVl, "help"], [], true).includes("\x1b[")).toEqual(true)
+    for off in ["NO_COLOR=", "TERM=dumb"] {
+      expect(said([...inVl, "help"], [off], true)).toEqual(
+        said([vl, "help"], [off], true),
+      )
+    }
+  }
+  const trace = "at wasm-function[0]:0x60\nno offset\n"
+  const piped = (argv: string[]) => {
+    const r = runProgram(
+      argv[0],
+      [...argv.slice(1, argv.length), "addr2line", wasm, "-"],
+      stdin: trace.bytes(),
+    )
+    return if r is IoError { r.msg } else { decodeUtf8Lossy(r.stdout) }
+  }
+  expect(piped(inVl)).toEqual(piped([vl]))
+  // `vl fmt` refuses stdin that is not UTF-8.
+  const bad = (argv: string[]) => {
+    const r = runProgram(
+      argv[0],
+      [...argv.slice(1, argv.length), "fmt"],
+      stdin: [0x78, 0xff],
+    )
+    return if r is IoError { r.msg } else { "\{r.code} \{decodeUtf8Lossy(r.stderr)}" }
+  }
+  expect(bad(inVl)).toEqual(bad([vl]))
+  expect(bad(inVl).startsWith("2 ")).toEqual(true)
+})
+
+it("the vl host names no seed, and the std it reads", () => {
+  const inVl = [env("VL_BIN"), "run", vlHost(), "--"]
+  expect(said([...inVl, "seed", "--path"], [], false)).toEqual(
+    "0\nembedded\n\n",
+  )
+  expect(said([...inVl, "seed"], [], false).includes("this vl writes no seed")).toEqual(
+    true,
+  )
+  // The native host's report, less the line on the copy it carries.
+  const native = split(said([env("VL_BIN"), "std"], [], false), "\n")
+  const want = native.filter((l) => !l.includes("embedded: "))
+  expect(split(said([...inVl, "std"], [], false), "\n")).toEqual(want)
+  // An entry of a std that cannot be read is left out, as the native host leaves it out.
+  const std = scratchDir("vl-host-std")
+  writeIn(std, "a.vl", "export const a = 1\n")
+  runIn(std, ["ln", "-s", "nowhere.vl", "b.vl"])
+  const partly = ["VL_STD=" + std]
+  const all = said([env("VL_BIN"), "std"], partly, false)
+  expect(split(said([...inVl, "std"], partly, false), "\n")).toEqual(
+    split(all, "\n").filter((l) => !l.includes("embedded: ")),
+  )
+  expect(all.includes("1 modules")).toEqual(true)
+  for mode in [["--list"], ["--hash"], ["--dump", "x"]] {
+    const got = said([...inVl, "std", ...mode], [], false)
+    expect(got.startsWith("1\n") && got.includes("carries no std")).toEqual(
+      true,
+    )
+  }
+  for argv in [
+    ["run", "a.vl"],
+    ["test"],
+    ["--version"],
+    ["seed", "--cache-dir"],
+    ["seed", "--compiler", "x"],
+  ] {
+    expect(said([...inVl, ...argv], [], false).startsWith("2\n")).toEqual(true)
+  }
+})

@@ -13,6 +13,12 @@ import { helpStyled } from "./cli_help"
 import { i32ToStr } from "./ast"
 import { cliSplitLines } from "./cli_util"
 import { builtBoundary, builtChunks } from "./driver"
+import {
+  setHeapWindow,
+  setImportMemory,
+  setMemoryPages,
+  setSharedMemory,
+} from "./host_memory"
 import { dtsAt, dtsBuild, dtsLen } from "./emit_dts"
 import { hostArgPush, hostArgReset } from "./host_arg"
 import { invalidOutAt, invalidOutLen, invalidReportOut } from "./invalid_report"
@@ -181,6 +187,22 @@ export function buildBegin(
     stageAt: 0,
     stageThen: K_NONE,
   }
+}
+
+// Sets the memory `bld` asks for. The parse of the command line has refused every size and address a
+// setter would refuse.
+export function buildArmMemory(bld: Build) {
+  const num = (key: string, none: i32) => bNum(argsGet(bld.args, key), none)
+  const shared = num("shared", 0)
+  const initial = num("initial", 0)
+  const max = num("max", 0)
+  const base = num("heap-base", 0)
+  if argsGet(bld.args, "import-memory") != "" { setImportMemory(1) }
+  if shared > 0 { setSharedMemory(shared) }
+  if initial > 0 || max > 0 {
+    setMemoryPages(if initial > 0 { initial } else { 1 }, max)
+  }
+  if base > 0 { setHeapWindow(base, num("heap-limit", 0)) }
 }
 
 // After a clean compile: `faulted` the emitted module's `$VL_FAULT_INJECT` corruption (empty
@@ -814,14 +836,22 @@ function bSeedRead(bld: Build, found: i32, bytes: u8[]): i32 {
   return bEnd(bld, 0)
 }
 
-// The parsed `vl std`. `facts`: the resolved std's origin, its module count and hash, the embedded
-// copy's hash and count, `<name>\t<bytes>` per embedded module, then the resolved directory ("" for
-// the embedded copy), which may span lines. `--list`, `--hash` and `--dump` speak for the embedded
-// copy whatever std this run would use; the report names that one.
+// The parsed `vl std`. `facts`: the resolved std's origin, count and hash, the embedded copy's hash and
+// count (0: none), `<name>\t<bytes>` per embedded module, then the resolved directory ("" for the embedded
+// copy), which may span lines. `--list`, `--hash` and `--dump` speak for the embedded copy whatever std
+// this run would use, and fail where there is none; the report names that std.
 export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
   const end = 5 + bNum(facts[4], 0)
   bld.facts = facts.slice(0, end)
+  const dir = join(facts.slice(end, facts.length), "\n")
   const mode = argsGet(bld.args, "mode")
+  if mode != "" && end == 5 {
+    return bFail(
+      bld,
+      "Error: this vl carries no std of its own; it reads " + dir,
+      EXIT_FAILED,
+    )
+  }
   if mode == "hash" { return bSay(bld, facts[3] + "\n") }
   if mode == "list" {
     let out = ""
@@ -832,11 +862,10 @@ export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
     bld.stageAt = 4
     return bStdNext(bld)
   }
-  const dir = join(facts.slice(end, facts.length), "\n")
   let out = "std: embedded in this binary\n"
   if dir != "" { out = "std: " + dir + " (" + facts[0] + ")\n" }
   out = out + "     " + facts[1] + " modules, " + facts[2] + "\n"
-  if dir != "" {
+  if dir != "" && end > 5 {
     const same = if facts[2] == facts[3] { " (identical)" } else { " (DIFFERENT)" }
     out = out
       + "     embedded: "

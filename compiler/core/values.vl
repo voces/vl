@@ -162,8 +162,9 @@ import {
   Opens,
   fill,
   fillNext,
-  findAnew,
   given,
+  hasRest,
+  isNullSoFar,
   isOpen,
   isShown,
   meetOpens,
@@ -192,7 +193,7 @@ import {
   unionOf,
   unnamed,
 } from "./shapes"
-import { split } from "./joins"
+import { givingAny, split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import {
   heldAt,
@@ -309,6 +310,8 @@ export type Value = {
   named: i32,
   // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
   ways: Way[] | null,
+  // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
+  reads: Binding[] | null,
 }
 
 // One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
@@ -492,6 +495,9 @@ export type Walk = {
   live: boolean,
   // Whether it may not after all: a call before it gives nothing because something is wrong in it.
   doubt: boolean,
+  // How far out the code left since a walk over parts that nothing says began: the place in `loops` of the outermost loop
+  // that it went on at, -1 for the end of the function or none at all, and `STAYED` where it did not leave.
+  left: i32,
   unset: Unset,
   again: boolean,
   faults: Fault[],
@@ -939,6 +945,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     leaving: Map(),
     live: true,
     doubt: false,
+    left: STAYED,
     unset: [],
     again: false,
     faults: [],
@@ -1026,6 +1033,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       open: run.open,
       shared: false,
       itself: false,
+      remakes: false,
       endless: false,
       others: [],
       filled: run.filled,
@@ -1096,6 +1104,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     typed: -1,
     named: -1,
     ways: null,
+    reads: null,
   }
 }
 
@@ -1342,6 +1351,7 @@ export function plain(ty: i32, op: Opnd): Value {
     typed: -1,
     named: -1,
     ways: null,
+    reads: null,
   }
 }
 
@@ -1378,6 +1388,7 @@ export function constant(t: Tree, called: boolean): Value {
     typed: -1,
     named: -1,
     ways: null,
+    reads: null,
   }
 }
 
@@ -1637,6 +1648,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     annotated: v.annotated,
     room: v.room,
     ways: v.ways,
+    reads: v.reads,
   }
 }
 
@@ -1705,7 +1717,7 @@ export function givenBy(b: Binding): i32 {
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
   const r = v.read
-  widen(w, r, at)
+  goesTo(w, v, at)
   if r != null && r.written && isNum(unnamed(w.ts, r.ty)) {
     const all = shapeMembers(w.ts, to)
     if all.some(isNum) && !all.includes(unnamed(w.ts, r.ty)) {
@@ -1990,12 +2002,14 @@ export function raisedTo(w: Walk, node: i32): i32 | null {
 export function remade(w: Walk, v: Value, to: i32): boolean {
   const m = v.made
   if m == null { return false }
-  // What a use in this round gave its open parts, the next round reads. The place may have open parts too, which have a
-  // type then: one of any caller says nothing of how this is made.
+  // What this round gave its open parts, or those of the place by this value, the next round reads. The place's own
+  // have a type then: one of any caller says nothing of how this is made.
   const now = given(w.opens, v.ty)
+  const place = given(w.opens, to)
   if (w.again || w.run.stale)
-    && now != v.ty
-    && (isOpen(w.opens, to) || deliver(w.ts, now, to, false).how == "asIs") {
+    && (now != v.ty
+      && (isOpen(w.opens, to) || deliver(w.ts, now, to, false).how == "asIs")
+      || hasRest(w.opens, to) && deliver(w.ts, now, place, false).how == "asIs") {
     return true
   }
   // Only a literal where it is written may leave a field out (T4.4).
@@ -2078,10 +2092,7 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
     h.raised[x.at] = x.ty
     changed(w, h)
   }
-  if all.some((x) => holderOf(w, x.at) === w.i) {
-    // What open lists took from the type it had is found anew.
-    findAnew(w.opens)
-  }
+  if all.some((x) => holderOf(w, x.at) === w.i) { w.opens.remakes = true }
   return true
 }
 
@@ -2225,7 +2236,14 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
     if isOpen(w.opens, have) { used(w, have, want, node) }
     if isOpen(w.opens, want) { used(w, want, have, node) }
   }
-  meetOpens(w.opens, have, want, by)
+  // A value that is only null so far tells its place that alone, and hears nothing from it.
+  const of = (t: i32) => if isNullSoFar(w.opens, t) { NULL } else { t }
+  meetOpens(
+    w.opens,
+    if by == "place" { of(have) } else { have },
+    if by == "place" { want } else { of(want) },
+    by,
+  )
   noteRises(w)
   if w.opens.itself {
     if w.i.open && w.i.low <= w.i.at {
@@ -2394,7 +2412,7 @@ function deliveredNow(
     }
   }
   const from = v.ty
-  widen(w, v.read, to)
+  goesTo(w, v, to)
   const d = arrive(w.ts, from, to)
   if d.how == "refused" {
     if maySuit(w.ts, from, to) { return v.op }
@@ -2591,6 +2609,7 @@ function functionsInside(
 ): boolean {
   const key = pairKey(from, to)
   if seen.has(key) { return true }
+  const isWhole = seen.length == 0
   seen[key] = true
   // One value keeps the function that is known beside its type.
   const one = if mayBeNull(w.ts, from) { split(w.ts, from, NULL).no } else { from }
@@ -2605,9 +2624,10 @@ function functionsInside(
     const beside = membersOf(w.ts, to)
     if typeAt(w.ts, structure(w.ts, own)).form == "func"
       && beside.some((t) => same(w.ts, t, own)) {
-      // The functions that the place names go where the value's own names know this type alone.
+      // The functions that the place names go where the value's own names know this type alone. No name shares a function
+      // that is the whole value.
       for t in beside {
-        if isKnown(w.ts, t) { w.run.stood(w, t, own, node, false) }
+        if !isWhole && isKnown(w.ts, t) { w.run.stood(w, t, own, node, false) }
       }
       continue
     }
@@ -2878,9 +2898,16 @@ export function namedAmong(w: Walk, a: Value, b: Value): i32 {
   return if mayBeNull(ts, other.ty) { nullable(ts, name) } else { name }
 }
 
-// Gives `v`, the meeting of `arms` at `node`, the type that it has by its name.
+// Gives `v`, the meeting of `arms` at `node`, the type that it has by its name, and what the arms read.
 export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
   if arms.length == 0 || isGone(v.ty) || v.ty == VOID { return }
+  const reads: Binding[] = []
+  for x in arms {
+    const r = x.read
+    if r != null && r.width >= 0 { reads.push(r) }
+    for b in x.reads ?? [] { reads.push(b) }
+  }
+  if reads.length > 0 { v.reads = reads }
   let all = arms[0]
   for x in arms {
     const next = plain(x.ty, x.op)
@@ -3050,9 +3077,11 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
       .concat(membersOf(ts, b))
       .map((m) => if isKnown(ts, m) { m } else { slotType(ts, m) })
     const written = all.filter((m) => !isKnown(ts, m))
-    if written.every((m) => same(ts, m, written[0])) { return unionOf(ts, all) }
-    const one = oneFunc(ts, written)
-    return if one < 0 { NEVER } else { unionOf(ts, all.filter((m) => isKnown(ts, m)).concat([one])) }
+    const one = if written.length == 0 { -1 } else { oneFunc(ts, written) }
+    // Several written types stay several, each with the function that its variable is known to hold, since a test asks which
+    // one it is (T8.3).
+    if one < 0 { return unionOf(ts, membersOf(ts, a).concat(membersOf(ts, b))) }
+    return unionOf(ts, all.filter((m) => isKnown(ts, m)).concat([one]))
   }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
@@ -3063,6 +3092,35 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if goes(a, b) { return b }
   if goes(b, a) { return a }
   return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
+}
+
+// The function types `all` without those that another of them takes.
+export function widestOf(ts: Types, all: i32[]): i32[] {
+  const takes = (to: i32, m: i32) => deliver(ts, m, to, false).how != "refused"
+  let out: i32[] = []
+  for m in all {
+    if !out.some((o) => takes(o, m)) {
+      out = [...out.filter((o) => !takes(m, o)), m]
+    }
+  }
+  return out
+}
+
+// The type through which a value of type `t` is called, where that is several written function types: the one that takes the
+// others, or one that gives what any of them does (T9.14). The functions known beside them, also by a variable of a written
+// type, stay and are told by number. -1 for another type, or where the parameters differ.
+export function calledAs(ts: Types, t: i32): i32 {
+  if !isFunction(ts, t) { return -1 }
+  const all = membersOf(ts, t)
+  const written = all.filter((m) => !isKnown(ts, ownOf(ts, m)))
+  if written.length < 2 { return -1 }
+  const wide = widestOf(ts, written)
+  const one = if wide.length == 1 { wide[0] } else { givingAny(ts, wide) }
+  if one == NEVER { return -1 }
+  return heldAt(
+    ts,
+    unionOf(ts, all.filter((m) => isKnown(ts, ownOf(ts, m))).concat([one])),
+  )
 }
 
 // Whether each value of type `t` is a function.
@@ -3183,6 +3241,7 @@ export function inVariable(w: Walk, v: Value): Value {
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))
   r.read = v.read
+  r.reads = v.reads
   r.wide = v.wide
   r.words = v.words
   r.typed = v.typed
@@ -3198,6 +3257,12 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   const now = h.raised[node]
   const isNullable = now != null && now != to && mayBeNull(w.ts, now)
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
+}
+
+// Tells each variable whose number `v` may be that it goes to a place of type `at`.
+function goesTo(w: Walk, v: Value, at: i32) {
+  widen(w, v.read, at)
+  for r in v.reads ?? [] { widen(w, r, at) }
 }
 
 // Gives the variable `r` that a use at type `at` reads, if any, another number type of its own kind on the next round,
@@ -3259,6 +3324,19 @@ export function unseat(w: Walk, b: Binding, at: i32) {
   }
   if k != at { return }
   if over == null { w.bySlot[b.slot] = b.under } else { over.under = b.under }
+}
+
+// `Walk.left` where no path left.
+export const STAYED = 2147483647
+
+// Ends the path at hand, which goes on at loop `to`, or never comes to the next statement of the function.
+export function endsPath(w: Walk, to: Loop | null = null) {
+  if w.live {
+    let k = if to == null { -1 } else { w.loops.length - 1 }
+    while k >= 0 && w.loops[k] !== to { k -= 1 }
+    if k < w.left { w.left = k }
+  }
+  w.live = false
 }
 
 // Makes its name mean `b` until the innermost scope ends. `_` is no name (S2.7).

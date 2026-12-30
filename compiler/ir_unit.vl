@@ -11,7 +11,6 @@ import {
   PK_I8,
   PK_U16,
   TAIL_HELP,
-  TSK_HANDED,
   UNIT_HOLES,
   UnitModule,
   aTy,
@@ -34,7 +33,8 @@ import { testFault } from "./test_fault"
 import { irVerifyFault } from "./ir_verify_fault"
 import { REP_NEVER, Reps, repNodeAt, repPackedRow, repPrim } from "./rep_table"
 import { emitFail, wBytes, wFuncTypeTag, wTarget, wULEB } from "./emit_bytes"
-import { tsRuntimeEntry } from "./gen_types"
+import { heapTypeEntry, repValtype } from "./gen_types"
+import { HeapType } from "./heap_types"
 import { irMapSetFnCode } from "./ir_helper"
 import {
   IrFn,
@@ -100,7 +100,7 @@ import {
   irOpndRep,
   irPushBodies,
 } from "./ir"
-import { heapUnder, irVerify } from "./ir_verify"
+import { heapIsA, irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
 import { irShareLocals, irUnshare } from "./ir_share"
 import {
@@ -118,7 +118,6 @@ import { EntryRow } from "./ir_lower"
 import { irLowerThunk } from "./ir_lower_ref"
 import { i32ToStr } from "./ast"
 import { eqRepIsStr, listRepHeaps } from "./ir_eq"
-import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { flatMarkReads } from "./ir_flat"
 import { tailHelpFnCode, tailHelpFuncType } from "./gen_helpers"
@@ -137,13 +136,11 @@ import {
   RpPrim,
 } from "./rep_node"
 import {
+  repHeapType,
   repMapAt,
   repMapSlot,
   repStoreBack,
   repStoreHeap,
-  repStoreType,
-  repStoreTypeSet,
-  repValtype,
 } from "./ir_rep_store"
 export { repMint, repReserve, repSet } from "./rep_table"
 
@@ -193,12 +190,11 @@ export function unitsOpen(m: UnitModule): Module {
   return gen
 }
 
-// The index of a new heap type called `name`, its entry still to come (`unitTypeSet`). Two types of one
+// The index of a new heap type called `name`, what it is still to come (`unitTypeSet`). Two types of one
 // name stop the module.
 export function unitType(gen: Module, name: string): i32 {
-  const ix = mAllocType(gen, TSK_HANDED, repStoreType(gen.reps))
+  const ix = mAllocType(gen, name, null)
   if gen.typeAt.has(name) { gen.why = "two heap types are named " + name }
-  gen.typeNames.push(name)
   gen.typeAt[name] = ix
   return ix
 }
@@ -210,7 +206,7 @@ export function unitTypeNamed(gen: Module, name: string): i32 {
 
 // The name of heap type `ix` where it is an own one, or "".
 export function unitTypeName(gen: Module, ix: i32): string {
-  return if ix >= 0 && ix < gen.allocKind.length && gen.allocKind[ix] == TSK_HANDED { gen.typeNames[gen.allocSlot[ix]] } else { "" }
+  return if ix >= 0 && ix < gen.typeNames.length { gen.typeNames[ix] } else { "" }
 }
 
 // What `f` takes and hands back, for its function type: at `-O`, as `unitsPlan` left it.
@@ -238,8 +234,8 @@ function putSig(gen: Module, s: UnitSig) {
   }
 }
 
-export function unitTypeSet(gen: Module, ix: i32, entry: u8[]) {
-  repStoreTypeSet(gen.reps, gen.allocSlot[ix], entry)
+export function unitTypeSet(gen: Module, ix: i32, t: HeapType) {
+  gen.reps.types[ix] = t
 }
 
 // The heap types the shared helpers and the string operations read a value at.
@@ -276,25 +272,6 @@ export function runtimeType(gen: Module, k: RuntimeType): i32 {
     "string[]" => mkListTy(gen)
     "string[] strings" => mkArrTy(gen)
   }
-}
-
-// The form byte of the type entry at `c`, which moves past it, with the types it extends added to `over`.
-export function typeForm(c: WasmCursor, over: i32[]): i32 {
-  const b = wcByte(c)
-  if b != 0x50 && b != 0x4f { return b }
-  for _s in 0 until wcU32(c) { over.push(wcU32(c)) }
-  return wcByte(c)
-}
-
-// Whether a reference to heap type `a` is one to `b`: the same, one that `a` extends, or an abstract one.
-export function heapIsA(gen: Module, a: i32, b: i32): boolean {
-  if a < 0 || a == b { return heapUnder(a, b) }
-  const entry = unitTypeEntry(gen, a)
-  const over: i32[] = []
-  const form = typeForm(wcNew(entry, 0, entry.length), over)
-  // `struct` (-21), `array` (-22) or `func` (-16).
-  const top = if form == 0x5f { -21 } else if form == 0x5e { -22 } else { -16 }
-  return heapUnder(top, b) || over.some((x) => heapIsA(gen, x, b))
 }
 
 // The heap type a value of rep `r` is a reference to, or -1.
@@ -352,15 +329,10 @@ export function unitMapSeq(gen: Module): i32 {
   return if mapDeletes(gen) { helpFn(gen, HELP_MAP_SEQ) } else { -1 }
 }
 
-// The type section entry of heap type `ix`.
+// The type section entry of heap type `ix`, empty where it is not set.
 export function unitTypeEntry(gen: Module, ix: i32): u8[] {
-  const out: u8[] = []
-  const prev = wTarget(gen.wr, out)
-  if !tsRuntimeEntry(gen, gen.allocKind[ix], gen.allocSlot[ix]) {
-    emitFail(gen.wr, "emitProgram: a unit has no heap type of this kind")
-  }
-  wTarget(gen.wr, prev)
-  return out
+  const t = repHeapType(gen.reps, ix)
+  return if t == null { [] } else { heapTypeEntry(t) }
 }
 
 // A function's code entry, every index in it and the bytes of each statement span (`irSpanNoteKind`),
@@ -473,7 +445,7 @@ function mapNotBare(
     return "has a value of another rep than its map's"
   }
   const t = repMapAt(f.reps, shape)
-  const held = (r: i32, at: i32) => at == -1 || heapIsA(gen, refHeapOf(gen, r), at)
+  const held = (r: i32, at: i32) => at == -1 || heapIsA(gen.reps, refHeapOf(gen, r), at)
   if more > 1
     && t != null
     && !(held(n.rmKey, t.keyNull) && held(n.rmVal, t.valNull)) {

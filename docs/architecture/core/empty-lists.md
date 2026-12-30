@@ -9,6 +9,8 @@
 ## Interface
 
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
+- `compiler/core/opens.vl:typeNow` alone puts an open part beside null, and `besideNulls` does so before each walk.
+  `opens.vl:isNullSoFar` and `hasRest` say it to `lists.vl:elementAt`, `values.vl:meets` and `values.vl:remade`.
 - `compiler/core/opens.vl:partsOf` says where the open parts of a type are, and `withParts` puts others in their place.
 - `compiler/core/opens.vl:toldMembers` says which members of a union a use tells whole, and `opens.vl:pairedWith` which
   member of the other type tells one of several records.
@@ -43,7 +45,21 @@ where the place lacks a field of its records, and a later number may still widen
 
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
-After null alone, the first other value `T` gives the name `T | null`.
+Null alone says nothing of what else is there. The first other value `T` in the same walk gives the name `T | null`, and
+from the next walk on the name is null beside an open part of its own (`opens.vl:typeNow`, `OpenType.isRest`), which a
+later use gives its type. Each part is split so before a walk begins (`opens.vl:besideNulls`), so a list of such lists
+has the open part too, whichever comes first. That part never hears null. Where no use says it, no value has its type: a
+test for the rest leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so
+it says nothing of the list, wherever it goes (`lists.vl:elementAt`, `opens.vl:isNullSoFar`). A choice of a new list and
+null, as `if c { [] } else { null }`, says both to the list that it goes into (`lists.vl:intoSlot`). Of the elements of
+two lists, `T` and `U | null`, the first take the whole of the other type, and `U` hears nothing.
+
+What a name took out of a new record or list that a place then makes again at another type is found anew. That happens
+before the next walk, since later uses in this one still read the type that is no more (`Opens.remakes`). An open part
+of a result that a caller asks for keeps its key from the first walk on (`opens.vl:adopted`): counted anew, it would
+take that of another part which has a type since. A new value that goes as it
+is to a place with a part beside null is not made again while another walk is due (`values.vl:remade`): two lists that
+fill each other would be made at each other's part in turn.
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
@@ -157,6 +173,8 @@ that type and becomes what gave it.
 
 - An empty list that no use can fill once the new value around it is made again: that type names the
   open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
+- A first null taken as the whole type of a list: `opens.vl:openAt` gives a walk no part of its own that is null and
+  closed. For a part that came in with an argument see Gaps.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says which open parts a type
   has. Whether a type without their names has a part of no type yet is asked of its shape, see Gaps.
 - A new record, list, map or function in a result that is made at another type than its function is written with:
@@ -168,6 +186,8 @@ that type and becomes what gave it.
 
 ## Gaps
 
+- A record made from a guarded read of a list that heard only null can have a field that may be null: `opens.vl:rise`
+  takes null out of what the part beside it hears at the top alone.
 - An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one
   that comes to its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused
   for `const r = succeed(1, [])`, as `r.ok` is a `boolean`. The step that removes it: the walk of a ruled-out arm
@@ -230,6 +250,9 @@ that type and becomes what gave it.
 - Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
+- Null alone in a part that came in with an argument stays the whole type past the walk that heard it, since `typeNow`
+  leaves those as they are, so `rise` says beside null in that walk too. The step that removes it: a caller is told of
+  the part beside null as of any other (`opens.vl:toldBy`).
 - Some places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask
