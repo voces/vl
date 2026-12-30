@@ -23,7 +23,13 @@ import {
   optPipeResumeOf,
   optPipeStartOf,
 } from "./opt_pipe"
-import { srcInSet, srcMapText, srcRowsMove, srcRowsRead } from "./src_rows"
+import {
+  SrcRows,
+  srcMapText,
+  srcNoRows,
+  srcRowsMove,
+  srcRowsRead,
+} from "./src_rows"
 import { spFileName, spParent, spRelative } from "./src_paths"
 import { putText } from "./wasm_names"
 
@@ -116,7 +122,9 @@ export type Build = {
   // The module and what is made from it.
   emitted: u8[],
   module: u8[],
+  // The source map, and the rows it is written from.
   mapText: string,
+  src: SrcRows,
   dtsText: string,
   realOut: string,
   realIn: string,
@@ -161,6 +169,7 @@ export function buildBegin(
     emitted: [],
     module: [],
     mapText: "",
+    src: srcNoRows(),
     dtsText: "",
     realOut: "",
     realIn: "",
@@ -356,7 +365,7 @@ export function buildResume(
 function bSections(bld: Build): i32 {
   bld.module = bld.emitted
   if bld.map {
-    srcRowsRead(bld.emitted)
+    bld.src = srcRowsRead(bld.emitted) ?? srcNoRows()
     bld.mapText = bMapJson(bld)
     // `vl-src`'s rows describe the emitter's bytes, which binaryen rewrites, so `-O` drops it;
     // the name section goes unless `--names` asks for it. Both follow the code, so dropping them
@@ -392,14 +401,15 @@ function bServe(bld: Build, rq: i32): i32 {
     return bAsk(bld, BUILD_VALIDATE, "", "parser", data, K_VALIDATED)
   }
   if rq == 4 {
-    srcInSet(data)
-    if srcRowsMove() != 1 {
+    const src = srcRowsMove(bld.src, data)
+    if src == null {
       bErr(
         bld,
         "Error: the compiler's -O pipeline wrote a moves stream it cannot read",
       )
       return bEnd(bld, EXIT_FAILED)
     }
+    bld.src = src
     return bAsk(
       bld,
       BUILD_WRITE_FILE,
@@ -586,7 +596,7 @@ function bMapJson(bld: Build): string {
   }
   let entry = spFileName(bld.input)
   if entry == "" { entry = bld.input }
-  return srcMapText(root, entry)
+  return srcMapText(bld.src, root, entry)
 }
 
 // The rung's argv, split into its `--then`-separated stages.
