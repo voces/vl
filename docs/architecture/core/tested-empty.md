@@ -87,6 +87,9 @@ in records, are compared with outputs worked out from the rule.
   `if r is { w: { v: string[] } }` for `w: { v: T[], n: i32 } | { v: string[], z: string } | null`, `r.w` may be null.
   Where two paths meet, a test that a member without an open part may pass still says a type, also of the open one
   (`opens.vl:stillOpen`). The step that removes both: a test takes each member of the union by itself.
+- A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
+  for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
+  step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
 - The bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing. The step that removes it: what
   `saidByText` gives for a bounded parameter is its bound.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
