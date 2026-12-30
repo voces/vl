@@ -44,7 +44,6 @@ the owner, who may change the rule instead.
 | [T9.11g](../spec/functions.md#t9-11g), types that grow several times before a branch ends them | `f<i32>(1)` for `function f<T>(n: i32): i32 { return match T { i32[][][][] => 4, _ => f<T[]>(n) } }` | takes it | refused as growing without end, with a message that says so. With `i32[][][]` it works |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
 | [T9.15](../spec/functions.md#t9-15), a `let` passed to an unannotated parameter that is called | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f) { f(1) }` | prints a | refused: cannot assign to `f` |
-| [T11.3](../spec/functions.md#t11-3), `typeof` of a record or list with a generic function inside | `const o = { f: (x) => x }`, `const p: typeof o = o` | refused | takes it. As a parameter's or a result's type: "not built yet: a value of this type" |
 
 ## Valid programs that are not built
 
@@ -184,6 +183,9 @@ With another message:
 - A `readonly` field of a record that is built field by field (S2.3a) can't be assigned again once every field is assigned:
   `p.y = 2`, `p.x = 1`, `p.x = 3` for a `readonly x`. In a loop it can after the record was stored: `p.x = i`, `p.y = i`,
   `out.push(p)` writes the `readonly y` of the record in `out` in the second round.
+- `typeof` of a record, list or map that holds a function, and whose own type isn't written (T11.3), as the type of a parameter or a result:
+  `function k(o: typeof o1)` for `const o1 = { f: (a: i32) => a }` is "not built yet: a value of this type". Elsewhere such a
+  type takes a function of another type: `const l = [(a: i32) => a]`, `const k: typeof l = [(a: boolean) => a]`.
 - In a block or function, storing or passing a function counts as running it also where no function type is written (S3.2a):
   `const c = { g: () => later }`, `const later = [1].length`, `print(c.g())` is refused there.
 - A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
