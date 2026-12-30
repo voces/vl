@@ -18,14 +18,9 @@ import {
   Param,
   Paren,
   StrLit,
-  TS_NAME,
   Unary,
   getDeclExported,
   paramDefaultIsCallsite,
-  tsKidAt,
-  tsKidN,
-  tsKindAt,
-  tsTextAt,
 } from "../ast"
 import { includes, some } from "std:array"
 import { join, lastIndexOf, replaceAll, startsWith } from "std:str"
@@ -127,7 +122,6 @@ import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
 import {
-  annTsOf,
   callHasTyArgs,
   callTyArgsOf,
   fnTpBoundOf,
@@ -341,19 +335,28 @@ function knownIn(own: Walk, node: i32, ty: i32): Known | null {
 }
 
 // The value of the default of parameter `p` of function `a` in the call at `node`, or null after a
-// fault. It is looked up in the scope it is declared in.
-export function defaultOf(w: Walk, a: Answer, p: i32, node: i32): Value | null {
+// fault. It is looked up in the scope it is declared in. `at` is what the call says the parameter's type is, where that
+// has a type parameter in it.
+export function defaultOf(
+  w: Walk,
+  a: Answer,
+  p: i32,
+  node: i32,
+  at: i32,
+): Value | null {
   const s = a.sig
   if s == null { return null }
   const c = constantCell(w, a.home, s.defaults[p])
   const cell = if c == null { null } else { c.cell }
   if c != null && cell != null {
     const b = cellBinding(w, c, cell)
-    // What declares the function reports one that does not fit (`wrongDefaults`).
-    if !takes(w, cell, s.params[p]) { return null }
+    // What declares the function reports one that does not fit (`wrongDefaults`), and the call one of a type parameter's.
+    if !hasHole(w.ts, s, s.params[p]) && !takes(w, cell, s.params[p]) {
+      return null
+    }
     return readOf(w, b, node)
   }
-  const k = knownDefault(w, a, p)
+  const k = knownDefault(w, a, p, at) ?? knownDefault(w, a, p, -1)
   if k == null { return null }
   const v = valueOf(k)
   // It counts as written out at the call (T10.2).
@@ -370,7 +373,7 @@ export function wrongDefaults(
 ): { node: i32, asked: AskedFit }[] {
   const out: { node: i32, asked: AskedFit }[] = []
   for d, p in s.defaults {
-    // A parameter with no type takes any, and `signatureOf` refuses one of a type parameter's.
+    // A parameter with no type takes any, and each call says what a type parameter is.
     if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { continue }
     const c = if d < 0 { null } else { constantCell(w, m, d) }
     const cell = if c == null { null } else { c.cell }
@@ -413,9 +416,21 @@ export function constantLambda(w: Walk, m: Module, node: i32): Answer | null {
   return if d is FuncDecl && d.fnName == "" { a } else { null }
 }
 
-export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
+// What the default of parameter `p` of function `a` is, at the parameter's type, or at `at` where that has a type
+// parameter in it: -1 for the default's own.
+export function knownDefault(
+  w: Walk,
+  a: Answer,
+  p: i32,
+  at: i32,
+): Known | null {
   const s = a.sig
-  return if s == null { null } else { defaultIn(newWalk(w.run, asideBy(w.i, a.home)), s.defaults[p], s.params[p]) }
+  if s == null { return null }
+  return defaultIn(
+    newWalk(w.run, asideBy(w.i, a.home)),
+    s.defaults[p],
+    if hasHole(w.ts, s, s.params[p]) { at } else { s.params[p] },
+  )
 }
 
 // The value of default `node` of a parameter of type `ty`, or of none written for -1. Null for one that code would have
@@ -452,16 +467,6 @@ export function valueOf(k: Known): Value {
   const v = plain(k.ty, k.op)
   v.annotated = k.annotated
   return v
-}
-
-// Whether the written type at `ts` names one of `names`.
-function spells(ts: i32, names: string[]): boolean {
-  if ts < 0 || names.length == 0 { return false }
-  if tsKindAt(ts) == TS_NAME && names.includes(tsTextAt(ts)) { return true }
-  for k in 0 until tsKidN(ts) {
-    if spells(tsKidAt(ts, k), names) { return true }
-  }
-  return false
 }
 
 // The value of name `name`, which no block around it declares.
@@ -841,7 +846,7 @@ function typeOfFunction(w: Walk, a: Answer, args: i32[]): i32 {
     if fnTpBoundOf(a.node, k) >= 0 { return -1 }
     own.i.types[name] = args[k]
   }
-  const s = signatureOf(own, a.node, d)
+  const s = signatureOf(own, a.node, d, true)
   if s == null
     || s.params.some((p) => p < 0 || p == NEVER)
     || s.result == NEVER {
@@ -902,8 +907,14 @@ function written(w: Walk, node: i32, result: boolean): i32 {
   return t
 }
 
-// The types that the function declared at `at` is written with, or null for one that is not built.
-export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
+// The types that the function declared at `at` is written with, or null for one that is not built. `atTypes` is whether
+// its type parameters are what a call says they are: what is wrong with a default is told where they stand for any type.
+export function signatureOf(
+  w: Walk,
+  at: i32,
+  d: FuncDecl,
+  atTypes = false,
+): Signature | null {
   const params: i32[] = []
   const names: string[] = []
   const defaults: i32[] = []
@@ -922,19 +933,20 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       if !rest && defaults.length > 0 && defaults[defaults.length - 1] >= 0 {
         fault(w, p, { q: "default last" })
       }
+    } else if atTypes {
+      // Told at the declaration.
     } else if paramDefaultIsCallsite(q.parDefault) {
       if ty >= 0 && !isPlace(w.ts, ty) {
         fault(w, q.parDefault, { q: "callsite type", on: ty, name: q.parName })
       }
-    } else if ty >= 0
-      && (spells(annTsOf(q.parType), d.fnTyParams) || hasPart(w.ts, ty, holes)) {
-      fault(w, p, { q: "generic default", name: d.fnName, param: q.parName })
     } else {
       const own = newWalk(w.run, asideBy(w.i, w.m))
+      // Each call says what a type parameter is, and so whether the default is one.
+      const to = if ty >= 0 && hasPart(w.ts, ty, holes) { -1 } else { ty }
       if ty != NEVER
         && constantCell(w, w.m, q.parDefault) == null
         && constantLambda(w, w.m, q.parDefault) == null
-        && (defaultIn(own, q.parDefault, ty) == null && own.faults.length == 0
+        && (defaultIn(own, q.parDefault, to) == null && own.faults.length == 0
           || own.faults.some((f) => f.asked.q == "unbuilt")) {
         fault(w, q.parDefault, { q: "default value" })
       } else {

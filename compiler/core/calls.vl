@@ -50,6 +50,7 @@ import {
   FuncDecl,
   Ident,
   Member,
+  NullLit,
   ObjLit,
   OptMember,
   P,
@@ -130,10 +131,12 @@ import {
 } from "./generics"
 import {
   handElements,
+  isSaying,
   noteBuilt,
   noteCall,
   noteLambdas,
   noteMember,
+  ownMark,
   parameterOf,
   parametersOf,
 } from "./says"
@@ -1048,14 +1051,7 @@ function ran(
     ended.names = []
     return wholeText(w, vs[0], nodes[0])
   }
-  // The text of a default names no type parameter.
-  noteCall(
-    w,
-    a,
-    nodes.mapIndexed((x, p) => if left[p] == null { x } else { -1 }),
-    vs,
-    node,
-  )
+  noteCall(w, a, textsAt(nodes, left), vs, node)
   return run(
     w,
     a,
@@ -1082,7 +1078,8 @@ function isFilled(d: i32): boolean {
 }
 
 // What parameter `p` of function `a`, of signature `s`, has in the call at `node` that leaves it out, or null after a
-// fault. One with no type written takes the type of its default, as it would an argument's (E11.3).
+// fault. One with no type written takes the type of its default, as it would an argument's (E11.3), and so does what binds
+// a type parameter.
 function filledBy(
   w: Walk,
   a: Answer,
@@ -1090,9 +1087,13 @@ function filledBy(
   p: i32,
   node: i32,
 ): Value | null {
-  const made = constantLambda(w, a.home, s.defaults[p])
-  const v = if made != null { functionValue(w, made, node, null) } else { defaultOf(w, a, p, node) }
-  if v != null && s.params[p] < 0 { asTyped(w, v, node) }
+  const d = s.defaults[p]
+  const made = constantLambda(w, a.home, d)
+  const at = if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] }
+  const v = if made != null { functionValue(w, made, node, null) } else { defaultOf(w, a, p, node, at) }
+  if v != null && at < 0 { asTyped(w, v, node) }
+  // A name in it is of the module that declares the function, and so of no type parameter here.
+  if !(nodeAt(d) is NullLit) && isSaying(w) { w.handed[d] = ownMark(w) }
   return v
 }
 
@@ -1112,6 +1113,11 @@ function textAt(nodes: i32[], left: (LeftOut | null)[], k: i32): i32 {
   return left[k]?.node ?? nodes[k]
 }
 
+// The same for each argument.
+function textsAt(nodes: i32[], left: (LeftOut | null)[]): i32[] {
+  return nodes.mapIndexed((_x, k) => textAt(nodes, left, k))
+}
+
 // How many arguments a call of a value of signature `s` has to give: each up to the last that it does not fill in.
 function neededOf(s: Signature): i32 {
   let least = 0
@@ -1122,8 +1128,7 @@ function neededOf(s: Signature): i32 {
 }
 
 // Adds to `vs` and `nodes` what function `a`, of signature `s`, fills in by itself for the arguments that the call at
-// `node` leaves out (E11.3a), and to `left` which default each is, or null for a rest list. It stops at the first parameter that has to
-// be given.
+// `node` leaves out (E11.3a), and to `left` which default each is. It stops at the first parameter that has to be given.
 function fillsIn(
   w: Walk,
   a: Answer,
@@ -1283,7 +1288,8 @@ export function callAgain(
 }
 
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
-// `left` has the default that stands for one that the call leaves out, whose node is the call, or null. `rest` has the nodes of those that the last parameter takes as a list.
+// `left` has the default of each that the call leaves out, whose node is the call. `rest` has the nodes of those that the
+// last parameter takes as a list.
 type Given = {
   nodes: i32[],
   vs: Value[],
@@ -1535,7 +1541,7 @@ function run(
   let bare = s.params.map((_p) => false)
   const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
   if h != null {
-    const met = boundBy(w, a, h, s, vs, node, want, nodes)
+    const met = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
     if met == null { return noValue() }
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
@@ -1574,7 +1580,7 @@ function run(
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
   const holes = if within == null { a.sig?.holes } else { null }
-  const parameters = if holes == null { [] } else { parametersOf(w, a, holes, nodes, vs, node) }
+  const parameters = if holes == null { [] } else { parametersOf(w, a, holes, textsAt(nodes, left_), vs, node) }
   // The argument types that the call asked an instance with last, by the names that it has for their parts.
   let askedAs: i32[] = []
   // A type that the call gives has no name in the instance, which other calls share. Null where the types
