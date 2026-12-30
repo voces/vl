@@ -1,7 +1,8 @@
-// `gen_state.vl` — the state the code generator owns: the writer (`Writer`), the heap types and
-// helpers the module holds so far, its shared globals, and the per-function `FnCtx`. The files that
-// write a module read it whichever checker is in front of them; what they ask about a type or a
-// syntax tree is in `emit_state.vl`.
+// `gen_state.vl` — the state the code generator owns, all of it in the module being built (`Module`): the
+// writer (`Writer`) with the function it is in (`FnCtx`), and the reps, heap types, helpers and shared
+// globals the module holds so far.
+import { IrFn } from "./ir"
+import { Reps, repsNew } from "./rep_table"
 
 // A file is a rope of chunks, never one array, since the collector caps one object at 64 MiB: only a
 // chunk is bounded by that cap, `len` by the heap.
@@ -63,18 +64,121 @@ export function writerNew(peepholes: boolean): Writer {
   }
 }
 
-// The module being built. `ir_unit.vl:unitsOpen` makes one, and what writes a part of it takes it.
-export type Module = { wr: Writer }
+// What the producer numbers itself, each by a name made from its content (its module and its
+// declaration), which an edit elsewhere leaves alone: functions, the first `umImports` of them imports;
+// globals; and the function in each table slot. `umIntText` is the index of `std:fmt`'s
+// `toStringI64Into`, or -1, under one name in every module; `umOptimized` shapes the code for `-O`.
+export type UnitModule = {
+  // Beside each: how a function's kept code answers for it (`ir_unit_store.vl`), by a name that `unitLink`
+  // looks up in each module, or not at all: only the plan of an `-O` module reads it, or no code is kept.
+  umImports: i32,      // name: only which functions are imports
+  umFuncs: string[],   // name
+  umGlobals: string[], // name
+  umSlots: string[],   // name
+  // The functions the host can call, by index, and the globals it can read or write: each one the module
+  // exports, and each global it imports. The table is not exported.
+  umExports: i32[],     // plan
+  umHostGlobals: i32[], // plan
+  // The globals, none of them the host's, that code sets before any code reads them: their entries say
+  // nothing, and `-O` may hold a record in one as its fields.
+  umCells: i32[], // plan
+  umIntText: i32, // name: `i`
+  // Whether the program deletes from a map, which gives every map two more fields.
+  umMapDeletes: boolean, // name: a map type's, whose entry shows it
+  umOptimized: boolean, // none: an `-O` module neither takes nor keeps code
+}
 
-// print imports: the count is 0, or 4 (the `print` family) plus one per wide
-// scalar the program also uses. Imports occupy wasm indices `0..gImports-1`, so a
-// local function's wasm index is `gImports + position` — decided up front in
-// `emitProgram`, since an extra import would shift every local function's index.
-export let gImports = 0
-// Whether the host runs the module through `-O` / `-O3` next, which keeps a map probe, a list's
-// growth and a pooled string's fill inline for binaryen. 0, the default, calls the shared helpers.
-// `compiler/ir_unit.vl:unitsOpen` sets it.
-export let gOptimized = 0
+// Which module a kept unit or a store's graphs belong to, compared by `===`: each module has its own.
+export type ModuleMark = { mmModule: boolean }
+
+// The module being built. `ir_unit.vl:unitsOpen` makes one, and what writes a part of it takes it.
+export type Module = {
+  // Which module this is, for code kept from others.
+  mark: ModuleMark,
+  wr: Writer,
+  unit: UnitModule,
+  // Why the module can't be built whatever its functions hold, or "".
+  why: string,
+  reps: Reps,
+  // What each heap type is, in order of its index: a `TSK_*` family and the row within it (0 when
+  // the family has one). `heaps` holds the index of each shared type (`heapAt`), -1 until one asks for it.
+  allocKind: i32[],
+  allocSlot: i32[],
+  heaps: i32[],
+  // The own heap types' names, by row, and each name's index.
+  typeNames: string[],
+  typeAt: Map<string, i32>,
+  // The helpers numbered after the module's functions, in the order a site first called them: a map store
+  // helper as its row, a shared helper as `TAIL_HELP + <kind>` (`HELP_*`); and each row's function index.
+  helpRows: i32[],
+  helps: Map<i32, i32>,
+  // The list shapes that grow and copy helpers serve, in the order a site first asked.
+  lists: ListShape[],
+  // The list and record reps that map keys hold and compare out of line, and the map key helpers (`ir_eq.vl`).
+  eqReps: i32[],
+  keyHelps: KeyHelp[],
+  // Which list backings hold their records' fields side by side, and their helpers (`ir_flat_rows.vl`).
+  flat: FlatRow[],
+  flatHelps: FlatHelp[],
+  // The globals that code asked for, which trail the module's own; the place of each by its key; and the
+  // texts that name some, each with its number.
+  synths: Synth[],
+  synthAt: Map<i32, i32>,
+  synthNames: string[],
+  synthNameAt: Map<string, i32>,
+  // The functions whose calls may become copies of them, by index (`ir_inline.vl`).
+  leaves: Map<i32, Leaf>,
+  // Whether `unitsPlan` has run.
+  planned: boolean,
+}
+
+// A module with description `unit` and nothing in it.
+export function moduleNew(unit: UnitModule): Module {
+  const heaps: i32[] = []
+  for _ in 0 until HEAPS { heaps.push(-1) }
+  return {
+    mark: { mmModule: true },
+    wr: writerNew(!unit.umOptimized),
+    unit,
+    why: "",
+    reps: repsNew(),
+    allocKind: [],
+    allocSlot: [],
+    heaps,
+    typeNames: [],
+    typeAt: Map(),
+    helpRows: [],
+    helps: Map(),
+    lists: [],
+    eqReps: [],
+    keyHelps: [],
+    flat: [],
+    flatHelps: [],
+    synths: [],
+    synthAt: Map(),
+    synthNames: [],
+    synthNameAt: Map(),
+    leaves: Map(),
+    planned: false,
+  }
+}
+
+// A list's wrapper and backing heap types.
+export type ListShape = { lsWrap: i32, lsBack: i32 }
+// Map key helper `khFn`: op `khOp` (`KEY_OP_*`) over `khArg`.
+export type KeyHelp = { khOp: i32, khArg: i32, khFn: i32 }
+// A flat backing `frBack` of records at heap `frRec`, each stored as `frLanes` numbers of wasm type
+// `frNum`, in the record's slot order.
+export type FlatRow = { frBack: i32, frRec: i32, frNum: i32, frLanes: i32 }
+export type FlatOp = "get" | "set" | "default" | "copy" | "fixed"
+// Function `fhFn`, which does `fhOp` on row `fhRow`. `fhArg`: how many records a literal takes.
+export type FlatHelp = { fhOp: FlatOp, fhRow: i32, fhArg: i32, fhFn: i32 }
+// A global that code asked for: its `SYNTH_*` kind, what it is over, and a constant's initializer.
+export type Synth = { syKind: i32, syArg: i32, syInit: u8[] }
+// A function whose calls may become copies of it: the node ending it, and for one with such a node
+// what it reads, each once.
+export type Leaf = { lfFn: IrFn, lfRoot: i32, lfReads: i32[] }
+
 // The emitter's state for the one function body being laid out and lowered. Every frame builder
 // starts it with `fnCtxFresh`, so no cursor or flag outlives its function.
 export type FnCtx = {
@@ -107,89 +211,12 @@ export function fnCtxFresh(): FnCtx {
   return { ctrlDepth: 0, frame: scratchFrame(0) }
 }
 
-// Array-type table: a single element type (`i32`), so all raw i32 arrays share one
-// WasmGC array heap type — the backing store of a growable `i32[]` list and the map's
-// raw `live`/`index`/`hashes`/mono-`vals` arrays. Minted with the string backing and header on
-// first ask (`aTy`), and -1 until then.
-export let aTypeIdx = -1
-// String-type table: a `string` value is `(ref $sTypeIdx)`, a slice header `(struct (ref
-// $sBackIdx) i32 i32 (mut i32))` — backing, start, len (bytes of this view), a memoised
-// hash. `.length` is `struct.get $s 2`, not `array.len` (the backing's physical length,
-// which reads a sibling view's bytes); `.slice` allocates a header only, retaining its whole backing.
-export let sTypeIdx = -1
-// The string's backing array heap type, `(array (mut i8))` holding UTF-8 byte data, minted with
-// the i32 array and the header. Deliberately a separate index from `ba8Ty()` even though
-// structurally identical: iso-recursive identity is (rec group, position), so naming the wrong
-// one is invalid wasm.
-export let sBackIdx = -1
-// The i32 list wrapper `{ backing: (ref $aTypeIdx), len, cap }`, minted on first ask by `lTy`
-// and -1 until then. At `len == cap`, `.push` allocates a doubled backing, `array.copy`s the
-// live elements in, swaps it in, then writes and bumps `len`. Field order (0/1/2) is fixed.
-export let lTypeIdx = -1
-// The string-list pair (backing, wrapper), shared by the map's keys and every `string[]`.
-// Minted on first ask by `mkArrTy`/`mkListTy`; -1 until then.
-export let mkArrIdx = -1
-export let mkListIdx = -1
-
-// The i64-list pair, minted on first ask by `ia64Ty`/`il64Ty`; -1 while the module has none.
-export let ia64TypeIdx = -1
-export let il64TypeIdx = -1
-// The packed lists, one row per storage width (`PK_U8` .. `PK_I16`): an `(array (mut i8))` or
-// `(mut i16)` backing under the scalar list wrapper, which `fbArrayGet` reads with the row's
-// sign. Minted on first ask by `pkBackTy`/`pkWrapTy`; -1 while the module has none.
-export let pkBackIdx: i32[] = [-1, -1, -1, -1]
-export let pkWrapIdx: i32[] = [-1, -1, -1, -1]
 export const PK_U8 = 0
 export const PK_I8 = 1
 export const PK_U16 = 2
 export const PK_I16 = 3
-// Shared runtime helpers: module functions synthesized once per module and `call`ed from every
-// lowering site that would otherwise inline them. `-1` = not emitted. The string, UTF-8, `s.bytes`
-// and string-keyed map helpers are tail rows: each takes its index when a site first calls it.
-export let gHelpStrHash = -1   // (str) -> i32: masked non-negative FNV-1a hash
-export let gHelpStrEq = -1     // (a, b) -> i32: element-wise string equality (0/1)
-export let gHelpStrEqView = -1 // (back, start, len, b) -> i32: `__str_eq__` of a view's fields
-export let gHelpStrConcat = -1 // (a, b) -> (ref str): fresh a+b string
-export let gHelpUtf8Dec = -1   // (back, i, end) -> i32: (width << 24) | code point
-export let gHelpUtf8Enc = -1   // (back, start, len) -> (ref str): UTF-8-encode code points
-export let gHelpUtf8CpLen = -1 // (str) -> i32: the code-point count of a view, O(n)
-export let gHelpStrBytes = -1  // (str) -> (ref u8[]): the view's bytes as a packed list
-export let gHelpMapProbe = -1  // (keyHash, index, count, live, keysBack, key) -> probe slot
-// The i32-KEYED probe and resize: a linear scan over the (key, entry) pair index, which compares
-// with `i32.eq`, or over the entries in small mode. A tail row, minted on first call.
-export let gHelpMapProbeI32 = -1 // (index, key, keysBack, count, live) -> probe slot
-export let gHelpMapResize = -1 // (index, keysBack, live, count, size) -> index'
-// The i32-keyed resize: (index, keysBack, live, count) -> index'
-export let gHelpMapResizeInt = -1
-export let gHelpStrOrder = -1 // (a, b) -> i32: the sign of a against b in order
-export let gHelpStrIndexOf = -1 // (s, sub, from) -> i32: the first index of sub in s from `from` on, or -1
-// The float remainder intrinsic: wasm has no `f64.rem` instruction, so `a % b`
-// over floats calls this once-per-module `fmod`, gated on `gNeedsF64Rem` (`scanPrintUse`
-// sets it; the f32 slice promotes in and demotes out, so one helper serves both widths).
-export let gHelpF64Rem = -1 // (f64, f64) -> f64: the truncated remainder, exactly
-// The map delete family: `gMapDeletes` is true when any module calls `.delete`; it gates
-// entry sequences, insert-time compaction and the walk resync. Each module's own `.delete` calls
-// are its fact (`mapDeleteNote`); the program's is their merge, which the link re-derives.
-export let gMapDeletes = false
-export let mapDeleteAt: i32[] = []
-
-// Notes `.delete` call node `n`; `mapDeleteMerge` folds the notes into `gMapDeletes`.
-export function mapDeleteNote() { mapDeleteAt.push(-1) }
-
-// The program's fact from every module's: true when any module deletes from a map.
-export function mapDeleteMerge() { gMapDeletes = mapDeleteAt.length > 0 }
-export let gHelpMapResync = -1 // (seqs, count, seq) -> cursor: a walk's step after compaction
-export let gHelpMapLive = -1 // (flags, at) -> whether entry `at` is live
-export let gHelpMapSeq = -1 // (seqs, count, at, next) -> the sequence of entry `at`
-// One compaction helper per map shape, `(ref <mapTy>) -> ()`, by `mapShapeRow`: -1 or past the
-// end where none is called yet.
-export let gHelpMapCompact: i32[] = []
-export let gMapSetFn: i32[] = []
-export let gMapSetFnBase = 0
-// The helpers numbered after the fixed functions, in the order a site first called them: a map
-// store helper as its row, a shared helper as
-// `TAIL_HELP + <kind>` (`HELP_*`, a compaction helper `HELP_MAP_COMPACT + <map row>`).
-export let gTailFnRows: i32[] = []
+// The shared runtime helpers: functions of the module that every site calls instead of writing their code
+// out. A row of `Module.helpRows` below `TAIL_HELP` is a map store helper's.
 export const TAIL_HELP = 1048576
 export const HELP_STR_HASH = 0
 export const HELP_STR_EQ = 1
@@ -216,7 +243,7 @@ export const HELP_STR_ORDER = 524282
 export const HELP_STR_EQ_VIEW = 524280
 // The i32-keyed resize.
 export const HELP_MAP_RESIZE_INT = 524277
-// The helpers only `gHelpsOnAsk` gives here; map compaction rows stay below them.
+// Map compaction rows stay below these.
 export const HELP_F64_REM = 524276
 export const HELP_STR_FROM_BYTES = 524275
 export const HELP_IDX_FAIL = 524274
@@ -228,203 +255,59 @@ export const HELP_LIST_GROW = 524288
 // A checked block copy helper `HELP_LIST_COPY + <list shape row>`; grow rows stay below it.
 export const HELP_LIST_COPY = 655360
 
-// The list shapes a helper serves, one row per (wrapper, backing) pair in the order a site first
-// asked, and each row's grow (`helpListGrowFn`) and block copy (`helpListCopyFn`) function index,
-// -1 until asked.
-export let gGrowLTy: i32[] = []
-export let gGrowATy: i32[] = []
-export let gGrowFn: i32[] = []
-export let gCopyFn: i32[] = []
-
-// The map operation helpers a site asked for, by kind, each with its function index.
-export let gMapOpKinds: i32[] = []
-export let gMapOpFn: i32[] = []
-
-// The function index of map row `row`'s helper for operation `op` (a `MAP_OP_*`), minted on
-// first ask.
-export function helpMapOpFn(op: i32, row: i32): i32 {
-  const kind = HELP_MAP_OP + op * MAP_OP_ROWS + row
-  for gMapOpKind, r in gMapOpKinds {
-    if gMapOpKind == kind { return gMapOpFn[r] }
-  }
-  gMapOpKinds.push(kind)
-  const fi = tailHelpPush(kind)
-  gMapOpFn.push(fi)
+// The function index of the helper of row `row` (`Module.helpRows`), made on first ask.
+export function helpRowFn(gen: Module, row: i32): i32 {
+  const have = gen.helps[row] ?? -1
+  if have >= 0 { return have }
+  const fi = gen.unit.umFuncs.length + gen.helpRows.length
+  gen.helpRows.push(row)
+  gen.helps[row] = fi
   return fi
 }
 
-// The function index of the grow helper for list wrapper `lTy` over backing `aTy`, minted on
-// first ask: `__grow_<row>__(L)` doubles `L`'s backing (4 when under 2) and copies it over.
-export function helpListGrowFn(lTy: i32, aTy: i32): i32 {
-  const r = listShapeRow(lTy, aTy)
-  if r < 0 || r >= gGrowFn.length { return -1 }
-  if gGrowFn[r] < 0 { gGrowFn[r] = tailHelpPush(HELP_LIST_GROW + r) }
-  return gGrowFn[r]
+// The function index of shared helper `kind`, made on first ask.
+export function helpFn(gen: Module, kind: i32): i32 {
+  return helpRowFn(gen, TAIL_HELP + kind)
 }
 
-// The function index of the block copy helper for list wrapper `lTy` over backing `aTy`, minted
-// on first ask: `__list_copy_<row>__(dst, d, src, s, n, down) -> i32` (`irListCopyFnCode`).
-export function helpListCopyFn(lTy: i32, aTy: i32): i32 {
-  const r = listShapeRow(lTy, aTy)
-  if r < 0 || r >= gCopyFn.length { return -1 }
-  if gCopyFn[r] < 0 { gCopyFn[r] = tailHelpPush(HELP_LIST_COPY + r) }
-  return gCopyFn[r]
+// The function index of map row `row`'s helper for operation `op` (a `MAP_OP_*`).
+export function helpMapOpFn(gen: Module, op: i32, row: i32): i32 {
+  return helpFn(gen, HELP_MAP_OP + op * MAP_OP_ROWS + row)
 }
 
-// The row of list shape (`lTy`, `aTy`), added with no helper minted when new.
-function listShapeRow(lTy: i32, aTy: i32): i32 {
-  let r = 0
-  while r < gGrowLTy.length {
-    if gGrowLTy[r] == lTy && gGrowATy[r] == aTy { return r }
-    r = r + 1
+// The function index of the grow helper for list wrapper `lTy` over backing `aTy`:
+// `__grow_<row>__(L)` doubles `L`'s backing (4 when under 2) and copies it over.
+export function helpListGrowFn(gen: Module, lTy: i32, aTy: i32): i32 {
+  return helpFn(gen, HELP_LIST_GROW + listShapeRow(gen, lTy, aTy))
+}
+
+// The function index of the block copy helper for list wrapper `lTy` over backing `aTy`:
+// `__list_copy_<row>__(dst, d, src, s, n, down) -> i32` (`irListCopyFnCode`).
+export function helpListCopyFn(gen: Module, lTy: i32, aTy: i32): i32 {
+  return helpFn(gen, HELP_LIST_COPY + listShapeRow(gen, lTy, aTy))
+}
+
+// The row of list shape (`lTy`, `aTy`), added when new.
+function listShapeRow(gen: Module, lTy: i32, aTy: i32): i32 {
+  for l, i in gen.lists {
+    if l.lsWrap == lTy && l.lsBack == aTy { return i }
   }
-  gGrowLTy.push(lTy)
-  gGrowATy.push(aTy)
-  gGrowFn.push(-1)
-  gCopyFn.push(-1)
-  return r
+  gen.lists.push({ lsWrap: lTy, lsBack: aTy })
+  return gen.lists.length - 1
 }
 
-// The function index of shared helper `kind`'s tail row, appended now if it has none.
-export function tailHelpPush(kind: i32): i32 {
-  const fi = gMapSetFnBase + gTailFnRows.length
-  gTailFnRows.push(TAIL_HELP + kind)
-  return fi
+// Whether the program deletes from a map: a map nothing deletes from never has a dead entry, so it never
+// compacts and no walk looks for its place again.
+export function mapDeletes(gen: Module): boolean {
+  return gen.unit.umMapDeletes
 }
 
-export function helpStrHashFn(): i32 {
-  if gHelpStrHash < 0 { gHelpStrHash = tailHelpPush(HELP_STR_HASH) }
-  return gHelpStrHash
-}
+// Whether the host runs the module through `-O` / `-O3` next, which keeps a map probe, a list's
+// growth and a pooled string's fill inline for binaryen.
+export function isOpt(gen: Module): boolean { return gen.unit.umOptimized }
 
-export function helpStrEqFn(): i32 {
-  if gHelpStrEq < 0 { gHelpStrEq = tailHelpPush(HELP_STR_EQ) }
-  return gHelpStrEq
-}
-
-export function helpStrOrderFn(): i32 {
-  if gHelpStrOrder < 0 { gHelpStrOrder = tailHelpPush(HELP_STR_ORDER) }
-  return gHelpStrOrder
-}
-
-export function helpStrIndexOfFn(): i32 {
-  if gHelpStrIndexOf < 0 { gHelpStrIndexOf = tailHelpPush(HELP_STR_INDEX_OF) }
-  return gHelpStrIndexOf
-}
-
-export function helpStrConcatFn(): i32 {
-  if gHelpStrConcat < 0 { gHelpStrConcat = tailHelpPush(HELP_STR_CONCAT) }
-  return gHelpStrConcat
-}
-
-export function helpUtf8DecFn(): i32 {
-  if gHelpUtf8Dec < 0 { gHelpUtf8Dec = tailHelpPush(HELP_UTF8_DEC) }
-  return gHelpUtf8Dec
-}
-
-export function helpUtf8EncFn(): i32 {
-  if gHelpUtf8Enc < 0 { gHelpUtf8Enc = tailHelpPush(HELP_UTF8_ENC) }
-  return gHelpUtf8Enc
-}
-
-export function helpUtf8CpLenFn(): i32 {
-  if gHelpUtf8CpLen < 0 { gHelpUtf8CpLen = tailHelpPush(HELP_UTF8_CPLEN) }
-  return gHelpUtf8CpLen
-}
-
-export function helpStrBytesFn(): i32 {
-  if gHelpStrBytes < 0 { gHelpStrBytes = tailHelpPush(HELP_STR_BYTES) }
-  return gHelpStrBytes
-}
-
-export function helpMapProbeFn(): i32 {
-  if gHelpMapProbe < 0 { gHelpMapProbe = tailHelpPush(HELP_MAP_PROBE) }
-  return gHelpMapProbe
-}
-
-export function helpMapResizeFn(): i32 {
-  if gHelpMapResize < 0 { gHelpMapResize = tailHelpPush(HELP_MAP_RESIZE) }
-  return gHelpMapResize
-}
-
-export function helpMapProbeI32Fn(): i32 {
-  if gHelpMapProbeI32 < 0 {
-    gHelpMapProbeI32 = tailHelpPush(HELP_MAP_PROBE_I32)
-  }
-  return gHelpMapProbeI32
-}
-
-export function helpMapResizeIntFn(): i32 {
-  if gHelpMapResizeInt < 0 {
-    gHelpMapResizeInt = tailHelpPush(HELP_MAP_RESIZE_INT)
-  }
-  return gHelpMapResizeInt
-}
-
-// Map row `row`'s compaction helper, minted on first ask.
-export function helpMapCompactFn(row: i32): i32 {
-  while gHelpMapCompact.length <= row { gHelpMapCompact.push(-1) }
-  if gHelpMapCompact[row] < 0 {
-    gHelpMapCompact[row] = tailHelpPush(HELP_MAP_COMPACT + row)
-  }
-  return gHelpMapCompact[row]
-}
-
-export function helpMapResyncFn(): i32 {
-  if gHelpMapResync < 0 { gHelpMapResync = tailHelpPush(HELP_MAP_RESYNC) }
-  return gHelpMapResync
-}
-
-export function helpMapLiveFn(): i32 {
-  if gHelpMapLive < 0 { gHelpMapLive = tailHelpPush(HELP_MAP_LIVE) }
-  return gHelpMapLive
-}
-
-export function helpMapSeqFn(): i32 {
-  if gHelpMapSeq < 0 { gHelpMapSeq = tailHelpPush(HELP_MAP_SEQ) }
-  return gHelpMapSeq
-}
-// `__str_from_bytes__(src, at, count)`: a fresh exact-fit string holding the bytes
-// `src[at .. at + count]`, one bounds check and one `array.copy`. Reserved when
-// `gNeedsStrFromBytes` (`scanPrintUse`), so a module that never calls it is unchanged.
-export let gHelpStrFromBytes = -1
-// Whether the helpers a scan of the whole program reserves are given where they are first asked for,
-// in a module built outside `emitProgram` (`ir_unit.vl`).
-export let gHelpsOnAsk = false
-
-// The helper that ends a failed cast's reason with its number and why, then flushes it: `(v)` for an
-// integer, and with `floats` `(v, kind)` for a number held as `printNumber` says.
-let gHelpIntFail = -1
-let gHelpNumFail = -1
-export function helpNumFailFn(floats: boolean): i32 {
-  if floats {
-    if gHelpNumFail < 0 { gHelpNumFail = tailHelpPush(HELP_NUM_FAIL) }
-    return gHelpNumFail
-  }
-  if gHelpIntFail < 0 { gHelpIntFail = tailHelpPush(HELP_INT_FAIL) }
-  return gHelpIntFail
-}
-export function helpNumFailReset() {
-  gHelpIntFail = -1
-  gHelpNumFail = -1
-}
-
-export function helpF64RemFn(): i32 {
-  if gHelpF64Rem < 0 && gHelpsOnAsk { gHelpF64Rem = tailHelpPush(HELP_F64_REM) }
-  return gHelpF64Rem
-}
-
-export function helpStrFromBytesFn(): i32 {
-  if gHelpStrFromBytes < 0 && gHelpsOnAsk {
-    gHelpStrFromBytes = tailHelpPush(HELP_STR_FROM_BYTES)
-  }
-  return gHelpStrFromBytes
-}
-
-// Module constants a body reads instead of allocating: an empty backing or
-// a constant initializer (`gSynthInit`).
-// They trail every other global from `gSynthBase` (-1 until `emitGlobalSection` places them),
-// framed after the bodies, so a body may add one.
+// The kinds of the globals that code asks for (`Module.synths`): an empty backing or a constant
+// initializer (`syInit`), which a body reads instead of allocating, and what follows.
 export const SYNTH_EMPTY_BACKING = 0
 export const SYNTH_CONST_REF = 2
 // A string append site outside any loop: the buffer it allocated last (`(mut (ref null $back))`)
@@ -433,56 +316,87 @@ export const SYNTH_SITE_BUF = 3
 export const SYNTH_SITE_EDGE = 4
 // The byte list template holes are rendered into (`synthFmtScratchIdx`).
 export const SYNTH_FMT_SCRATCH = 6
-// A field of a module variable held as its fields; its `gSynthArg` is the number's valtype.
+// A field of a module variable held as its fields; its `syArg` is the number's valtype.
 export const SYNTH_FIELD = 7
-// A unit's string literal; its `gSynthArg` is its text's place in `synthNames`.
+// A unit's string literal; its `syArg` is its text's place in `synthNames`.
 export const SYNTH_STR = 9
-export let gSynthBase = -1
-export let gSynthKind: i32[] = []
-export let gSynthArg: i32[] = []
-export let gSynthInit: u8[][] = []
-export let gSynthAt: Map<i32, i32> = Map()
+// The two globals a failing index leaves its index and length in (`ir_index_trap.vl`).
+export const SYNTH_IDX_FAIL = 8
 
-// The global holding synthetic constant (`kind`, `arg`), minted on first use, or -1 where none
-// can be read: before the global section is placed, or inside a constant initializer.
-export function synthGlobalIdx(kind: i32, arg: i32): i32 {
-  if gSynthBase < 0 || arg < 0 { return -1 }
-  const key = arg * 2 + kind
-  const have = gSynthAt[key] ?? -1
-  if have >= 0 { return gSynthBase + have }
-  gSynthAt[key] = gSynthKind.length
-  gSynthKind.push(kind)
-  gSynthArg.push(arg)
-  gSynthInit.push([])
-  return gSynthBase + gSynthKind.length - 1
+// Adds a global: its index.
+export function synthAdd(
+  gen: Module,
+  kind: i32,
+  arg: i32,
+  init: u8[] | null = null,
+): i32 {
+  gen.synths.push({ syKind: kind, syArg: arg, syInit: init ?? [] })
+  return gen.unit.umGlobals.length + gen.synths.length - 1
 }
 
-// What a unit names a global by: a literal's text, or its producer's name for an append site; and each
-// one's number.
-export let synthNames: string[] = []
-export let synthNameAt: Map<string, i32> = Map()
-
-export function synthNameKey(name: string): i32 {
-  const have = synthNameAt[name] ?? -1
+// The index of the global with key `key`, made by `add` on first ask.
+function synthKeyed(gen: Module, key: i32, add: () => i32): i32 {
+  const have = gen.synthAt[key] ?? -1
   if have >= 0 { return have }
-  synthNameAt[name] = synthNames.length
-  synthNames.push(name)
-  return synthNames.length - 1
+  const ix = add()
+  gen.synthAt[key] = ix
+  return ix
 }
 
-// The global holding string `text`, minted on first ask; past every key `synthGlobalIdx` gives.
-export function synthStrIdx(text: string): i32 {
-  const arg = synthNameKey(text)
-  const key = 1073741824 + arg
-  if !gSynthAt.has(key) {
-    gSynthAt[key] = gSynthKind.length
-    gSynthKind.push(SYNTH_STR)
-    gSynthArg.push(arg)
-    gSynthInit.push([])
-  }
-  return gSynthBase + (gSynthAt[key] ?? 0)
+// The global holding synthetic constant (`kind`, `arg`), made on first use, or -1 for no `arg`.
+export function synthGlobalIdx(gen: Module, kind: i32, arg: i32): i32 {
+  if arg < 0 { return -1 }
+  return synthKeyed(gen, arg * 2 + kind, () => synthAdd(gen, kind, arg))
 }
-export let fmtScratchLen = 0
+
+// The number of `name`, a literal's text or its producer's name for an append site.
+export function synthNameKey(gen: Module, name: string): i32 {
+  const have = gen.synthNameAt[name] ?? -1
+  if have >= 0 { return have }
+  gen.synthNameAt[name] = gen.synthNames.length
+  gen.synthNames.push(name)
+  return gen.synthNames.length - 1
+}
+
+// The global holding string `text`; its key is past every one `synthGlobalIdx` gives.
+export function synthStrIdx(gen: Module, text: string): i32 {
+  const arg = synthNameKey(gen, text)
+  return synthKeyed(gen, 1073741824 + arg, () => synthAdd(gen, SYNTH_STR, arg))
+}
+
+// The most integers one join renders, and the bytes that each takes at most.
+export const UNIT_HOLES = 32
+export const HOLE_BYTES = 32
+
+// The byte list that an integer template hole is rendered into before its chain copies it. One serves
+// every chain: a chain renders its holes only once every part is evaluated, and copies them before any other.
+export function synthFmtScratchIdx(gen: Module): i32 {
+  return synthKeyed(
+    gen,
+    2147483647,
+    () => synthAdd(gen, SYNTH_FMT_SCRATCH, bl8Ty(gen)),
+  )
+}
+
+// The first of the two globals append site `binIx` keeps its buffer and frontier in, or -1 for no site.
+export function synthSitePairIdx(gen: Module, binIx: i32): i32 {
+  return if binIx < 0 { -1 } else { synthPairIdx(gen, SYNTH_SITE_BUF, binIx) }
+}
+
+// The first of a pair of globals: an append site's `arg`, or the two of `SYNTH_IDX_FAIL`.
+export function synthPairIdx(gen: Module, kind: i32, arg: i32): i32 {
+  const site = kind == SYNTH_SITE_BUF
+  return synthKeyed(gen, if site { -1 - arg } else { 2147483646 }, () => {
+    const at = synthAdd(gen, kind, arg)
+    synthAdd(
+      gen,
+      if site { SYNTH_SITE_EDGE } else { kind },
+      if site { arg } else { 1 },
+    )
+    return at
+  })
+}
+
 // The list build kinds: which (backing, wrapper) pair `emitArr` builds a literal at, as
 // the concat and compare reps carry it. Not the
 // ref-list element kinds (`RLK_*`), which agree with these only at 1 and 2.
@@ -498,144 +412,14 @@ export const LBK_V128_LIST = 14
 // The lazy-row code of the string-op frame's first slot; its slot j is code `STR_FRAME + j`.
 export const STR_FRAME = 1000
 
-// Type interning (Phase G, replacing `emitModule`'s offset arithmetic): the heap-type
-// index allocator. Every type the module emits occupies one slot in the single rec
-// group, in emit order; `mNextType` is the running counter, `mAllocType` hands out the
-// next index. Reset per program by `mResetTypeIntern`, driven by `emitProgramReset`.
-export let mNextType = 0
-// What each allocated index is, in allocation order: `mAllocKind[k]` is a `TSK_*` family and
-// `mAllocSlot[k]` the row within it (0 when the family has one). `emitTypeSection` writes
-// the entries by walking these two columns, so the section follows the allocation by construction.
-export let mAllocKind: i32[] = []
-export let mAllocSlot: i32[] = []
-
-// Allocate the next heap-type index (interning in emit order): return the current
-// counter, then advance it by one, recording which family and row it is for
-// `emitTypeSection`. This is the single place a type index is minted.
-export function mAllocType(kind: i32, slot: i32) {
-  const idx = mNextType
-  mNextType = mNextType + 1
-  mAllocKind.push(kind)
-  mAllocSlot.push(slot)
-  return idx
+// Makes the next heap type, row `slot` of family `kind`: its index. Every type of the module has one slot in
+// the single rec group, in the order they are made.
+export function mAllocType(gen: Module, kind: i32, slot: i32): i32 {
+  gen.allocKind.push(kind)
+  gen.allocSlot.push(slot)
+  return gen.allocKind.length - 1
 }
 
-// The i64 list's backing array type, minting the backing and wrapper pair on first ask.
-export function ia64Ty(): i32 {
-  if ia64TypeIdx < 0 {
-    ia64TypeIdx = mAllocType(TSK_I64_ARRAY, 0)
-    il64TypeIdx = mAllocType(TSK_I64_LIST, 0)
-  }
-  return ia64TypeIdx
-}
-
-// The i32 array, the string backing and the string header, minted together on first ask.
-function strTrioMint() {
-  if aTypeIdx < 0 {
-    aTypeIdx = mAllocType(TSK_I32_ARRAY, 0)
-    sBackIdx = mAllocType(TSK_STR_BACK, 0)
-    sTypeIdx = mAllocType(TSK_STR_HEADER, 0)
-  }
-}
-
-// The raw `(array (mut i32))` type, minting the string trio on first ask.
-export function aTy(): i32 {
-  strTrioMint()
-  return aTypeIdx
-}
-
-// The string backing `(array (mut i8))`, minting the string trio on first ask.
-export function sBackTy(): i32 {
-  strTrioMint()
-  return sBackIdx
-}
-
-// The string header struct, minting the string trio on first ask.
-export function sTy(): i32 {
-  strTrioMint()
-  return sTypeIdx
-}
-
-// Whether heap type `h` is the string backing; false while the trio is unminted.
-export function isSBackTy(h: i32): boolean {
-  return sBackIdx >= 0 && h == sBackIdx
-}
-
-// The i32 list's wrapper struct type, minting it (and the i32 array it holds) on first ask.
-export function lTy(): i32 {
-  if lTypeIdx < 0 {
-    strTrioMint()
-    lTypeIdx = mAllocType(TSK_I32_LIST, 0)
-  }
-  return lTypeIdx
-}
-
-// Whether heap type `w` is the i32 list's wrapper; false while it is unminted.
-export function isLTy(w: i32): boolean { return lTypeIdx >= 0 && w == lTypeIdx }
-
-// The string list's backing array type, minting the backing and wrapper pair on first ask.
-export function mkArrTy(): i32 {
-  if mkArrIdx < 0 {
-    strTrioMint()
-    mkArrIdx = mAllocType(TSK_STRLIST_BACK, 0)
-    mkListIdx = mAllocType(TSK_STRLIST_WRAP, 0)
-  }
-  return mkArrIdx
-}
-
-// The string list's wrapper struct type, minting the pair on first ask.
-export function mkListTy(): i32 {
-  mkArrTy()
-  return mkListIdx
-}
-
-// Whether heap type `w` is the string list's wrapper; false while the pair is unminted.
-export function isMkListTy(w: i32): boolean {
-  return mkListIdx >= 0 && w == mkListIdx
-}
-
-// Packed list row `row`'s backing array type, minting the row's pair on first ask; -1 for a
-// row that names no width, which a caller reports (`pkRowOfTy` fails before it gets here).
-export function pkBackTy(row: i32): i32 {
-  if row < 0 || row >= pkBackIdx.length { return -1 }
-  if pkBackIdx[row] < 0 {
-    pkBackIdx[row] = mAllocType(TSK_U8_ARRAY, row)
-    pkWrapIdx[row] = mAllocType(TSK_U8_LIST, row)
-  }
-  return pkBackIdx[row]
-}
-
-// Packed list row `row`'s wrapper struct type, minting the row's pair on first ask.
-export function pkWrapTy(row: i32): i32 {
-  const b = pkBackTy(row)
-  if b < 0 { return b }
-  return pkWrapIdx[row]
-}
-
-// The packed row whose backing is heap type `h`, or -1 when `h` is no packed backing.
-export function pkRowOfBack(h: i32): i32 {
-  if h < 0 { return -1 }
-  return pkBackIdx.indexOf(h)
-}
-
-// The packed row whose wrapper is heap type `w`, or -1 when `w` is no packed wrapper.
-export function pkRowOfWrap(w: i32): i32 {
-  if w < 0 { return -1 }
-  return pkWrapIdx.indexOf(w)
-}
-
-// Slot `si` as a packed row, or -1 when it names none. There is no default width: a caller
-// with no row fails loudly (`pkWrapAt`), and each row is its own rec-group type besides.
-export function pkRowIn(si: i32): i32 {
-  if si >= 0 && si < pkBackIdx.length { return si }
-  return -1
-}
-
-// The `u8[]` row's backing, the one `string.bytes()` and the byte intrinsics share.
-export function ba8Ty(): i32 { return pkBackTy(PK_U8) }
-
-// The `u8[]` row's wrapper.
-export function bl8Ty(): i32 { return pkWrapTy(PK_U8) }
 export const TSK_I32_ARRAY = 4
 export const TSK_STR_BACK = 5
 export const TSK_STR_HEADER = 6
@@ -648,44 +432,85 @@ export const TSK_U8_ARRAY = 21
 export const TSK_U8_LIST = 22
 export const TSK_HANDED = 36 // slot = a unit producer's own type (`repStoreType`)
 
-// The byte list an integer template hole is rendered into before its chain copies it, at least
-// `n` bytes long, minted on first ask; -1 where no global can be read. One list serves every chain:
-// a chain renders its holes only once every part is evaluated, and copies them before any other.
-export let fmtScratchSynth = -1
+// The places of `Module.heaps`: a shared type's family, plus two for each packed row past the first.
+const HEAPS = TSK_U8_LIST + 7
 
-export function synthFmtScratchIdx(n: i32): i32 {
-  if gSynthBase < 0 { return -1 }
-  if fmtScratchSynth < 0 {
-    fmtScratchSynth = gSynthKind.length
-    gSynthKind.push(SYNTH_FMT_SCRATCH)
-    gSynthArg.push(bl8Ty())
-    gSynthInit.push([])
+// The index of shared type `at` (a place of `Module.heaps`). The first ask makes the `n` types from place
+// `from` on, which are made together.
+function heapAt(gen: Module, at: i32, from: i32, n: i32): i32 {
+  if gen.heaps[at] < 0 {
+    for t in from until from + n {
+      const row = if t < TSK_U8_ARRAY { 0 } else { (t - TSK_U8_ARRAY) ~/ 2 }
+      gen.heaps[t] = mAllocType(gen, t - row * 2, row)
+    }
   }
-  if n > fmtScratchLen { fmtScratchLen = n }
-  return gSynthBase + fmtScratchSynth
+  return gen.heaps[at]
 }
 
-// Whether append site `binIx` can have its global pair (`synthSitePairIdx`), without minting it.
-export function synthSitePairAvailable(binIx: i32): boolean {
-  return gSynthBase >= 0 && binIx >= 0
+// The raw `(array (mut i32))`, which is the backing of an `i32[]` and of a map's flags, index and hashes,
+// and the string's two types, made with it: the backing, `(array (mut i8))` in UTF-8, and the header,
+// `(struct (ref $back) i32 i32 (mut i32))`: the backing, where the view starts, how long it is (never read
+// as `array.len`, which spans a sibling view too) and its kept hash. A slice makes a header only.
+export function aTy(gen: Module): i32 {
+  return heapAt(gen, TSK_I32_ARRAY, TSK_I32_ARRAY, 3)
+}
+export function sBackTy(gen: Module): i32 {
+  return heapAt(gen, TSK_STR_BACK, TSK_I32_ARRAY, 3)
+}
+export function sTy(gen: Module): i32 {
+  return heapAt(gen, TSK_STR_HEADER, TSK_I32_ARRAY, 3)
 }
 
-// The first of the two globals append site `binIx` keeps its buffer and frontier in, minted on
-// first use; -1 where `synthGlobalIdx` would give none.
-export function synthSitePairIdx(binIx: i32): i32 {
-  if !synthSitePairAvailable(binIx) { return -1 }
-  const key = 0 - 1 - binIx
-  const have = gSynthAt[key] ?? -1
-  if have >= 0 { return gSynthBase + have }
-  gSynthAt[key] = gSynthKind.length
-  gSynthKind.push(SYNTH_SITE_BUF)
-  gSynthArg.push(binIx)
-  gSynthInit.push([])
-  gSynthKind.push(SYNTH_SITE_EDGE)
-  gSynthArg.push(binIx)
-  gSynthInit.push([])
-  return gSynthBase + gSynthKind.length - 2
+// The i32 list wrapper `{ backing: (ref $aTy), len, cap }`. At `len == cap`, `.push` allocates a doubled
+// backing, `array.copy`s the live elements in, swaps it in, then writes and bumps `len`.
+export function lTy(gen: Module): i32 {
+  aTy(gen)
+  return heapAt(gen, TSK_I32_LIST, TSK_I32_LIST, 1)
 }
+
+// The string list's backing and wrapper, shared by the map's keys and every `string[]`.
+export function mkArrTy(gen: Module): i32 {
+  aTy(gen)
+  return heapAt(gen, TSK_STRLIST_BACK, TSK_STRLIST_BACK, 2)
+}
+export function mkListTy(gen: Module): i32 {
+  mkArrTy(gen)
+  return gen.heaps[TSK_STRLIST_WRAP]
+}
+
+// The i64 list's backing.
+export function ia64Ty(gen: Module): i32 {
+  return heapAt(gen, TSK_I64_ARRAY, TSK_I64_ARRAY, 2)
+}
+
+// The backing and the wrapper of packed list row `row` (`PK_U8` .. `PK_I16`): an `(array (mut i8))` or
+// `(mut i16)`, which `fbArrayGet` reads with the row's sign, under the scalar list wrapper. -1 for a row that
+// names no width: there is no default, so a caller with none fails loudly (`pkBackAt`).
+export function pkBackTy(gen: Module, row: i32): i32 {
+  if row < PK_U8 || row > PK_I16 { return -1 }
+  const at = TSK_U8_ARRAY + row * 2
+  return heapAt(gen, at, at, 2)
+}
+export function pkWrapTy(gen: Module, row: i32): i32 {
+  return if pkBackTy(gen, row) < 0 { -1 } else { gen.heaps[TSK_U8_LIST + row * 2] }
+}
+
+// The packed row whose backing (`at` is `TSK_U8_ARRAY`) or wrapper (`TSK_U8_LIST`) is heap type `h`, or -1.
+export function pkRowOf(gen: Module, at: i32, h: i32): i32 {
+  for row in PK_U8 to PK_I16 {
+    if isHeap(gen, at + row * 2, h) { return row }
+  }
+  return -1
+}
+
+// Whether heap type `h` is shared type `at`; false while there is none.
+export function isHeap(gen: Module, at: i32, h: i32): boolean {
+  return h >= 0 && gen.heaps[at] == h
+}
+
+// The `u8[]` row's backing, the one `string.bytes()` and the byte intrinsics share, and its wrapper.
+export function ba8Ty(gen: Module): i32 { return pkBackTy(gen, PK_U8) }
+export function bl8Ty(gen: Module): i32 { return pkWrapTy(gen, PK_U8) }
 
 // The `array.new_fixed` operand cap engines enforce (V8/binaryen/wasmtime reject more than
 // 10,000 operands). A literal longer than this cannot lower as one `array.new_fixed`: it
@@ -693,87 +518,7 @@ export function synthSitePairIdx(binIx: i32): i32 {
 // start function, a constant expression having no locals to fill through.
 export const NEW_FIXED_MAX = 10000
 
-// Name-section opt-in, off by default so goldens keep their bytes. When `1`,
-// `emitModule` appends the wasm name custom section so a trap backtrace shows real
-// function names instead of `<wasm function N>` — semantically inert but it changes
-// emitted bytes, so only the host opts in (`setEmitNames`, `vl run`/`vl build --names`).
-export let gEmitNames = 0
-
-// The `vl-src` half of `--names`, on unless the host opts out. `vl build -O` does, since
-// binaryen rewrites every body the section's offsets describe and the host strips it anyway.
-export let gEmitSrcMap = 1
-
 // A string or ref literal longer than this fills its backing one store at a time: an engine
 // compiles one `array.new_fixed` over n operands that allocate in time and memory super-linear in
 // n, and a global's constant initializer is such a function too, so it moves to the start function.
 export const ALLOC_LIT_CHUNK = 256
-
-export function mapDeleteReset() {
-  mapDeleteAt = []
-  gMapDeletes = false
-}
-
-// Forgets the grow and map op rows with the tail rows they index into.
-export function growRowsReset() {
-  gGrowLTy = []
-  gGrowATy = []
-  gGrowFn = []
-  gCopyFn = []
-  gMapOpKinds = []
-  gMapOpFn = []
-}
-
-// No constant minted, and none can be until `emitGlobalSection` places them.
-export function synthReset() {
-  gSynthBase = -1
-  gSynthKind = []
-  gSynthArg = []
-  gSynthInit = []
-  gSynthAt = Map()
-  synthNames = []
-  synthNameAt = Map()
-  fmtScratchSynth = -1
-  fmtScratchLen = 0
-}
-
-// Forget the string trio, as `mResetTypeIntern` forgets every minted pair.
-export function strTrioReset() {
-  aTypeIdx = -1
-  sBackIdx = -1
-  sTypeIdx = -1
-}
-
-export function genStateReset() {
-  aTypeIdx = 0
-  pkBackIdx = [-1, -1, -1, -1]
-  pkWrapIdx = [-1, -1, -1, -1]
-  ia64TypeIdx = -1
-  il64TypeIdx = -1
-  lTypeIdx = -1
-  mkArrIdx = -1
-  mkListIdx = -1
-  sBackIdx = 0
-  sTypeIdx = 0
-}
-
-// Host opt-in for the name section (see `gEmitNames`). The driver does NOT call
-// this, so every golden/fixpoint emit leaves names OFF; only the native tool
-// turns it on. Idempotent — any nonzero `on` enables, `0` disables.
-export function setEmitNames(on: i32) {
-  if on != 0 { gEmitNames = 1 } else { gEmitNames = 0 }
-  return 0
-}
-
-// Host opt-out for the `vl-src` section (see `gEmitSrcMap`); the name section is unaffected.
-// Any nonzero `on` keeps it, `0` drops it.
-export function setEmitSrcMap(on: i32) {
-  if on != 0 { gEmitSrcMap = 1 } else { gEmitSrcMap = 0 }
-  return 0
-}
-
-// Host opt-in for the low-memory promise; the driver never calls it.
-// Refuses (-1, unchanged) a negative size; 0 withdraws the promise.
-export function setLowMemoryUnused(bytes: i32) {
-  if bytes < 0 { return -1 }
-  return 0
-}
