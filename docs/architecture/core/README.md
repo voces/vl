@@ -246,7 +246,7 @@ fits, or hands on a text by itself that the program may have made, as `return s`
 the program's own object (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the program
 *loose*: it compares by content. So does a container of texts that goes on as another type's, or that an export takes. A
 record that goes to a type without one of its fields hides it (`Hidden`), and a type with it may find it again, unless
-both name literals in one field and none in common. What goes where any value may hides all. Writes that a slot doesn't
+both name literals in one field and none in common (`literal_flow.vl:nearIn` skips most of these unseen). What goes where any value may hides all. Writes that a slot doesn't
 take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls takes any text (`asStored`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer

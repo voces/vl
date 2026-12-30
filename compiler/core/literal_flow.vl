@@ -276,17 +276,13 @@ type Told = { field: string, by: Map<i32, i32[]>, rest: i32[] }
 // Below this many members, all are looked at.
 const MANY = 8
 
-// `goal`, the members of type `to`, by the first field of one that is a set of literals.
+// `goal`, the members of type `to`, by the field that has the most literals in all of them.
 function toldIn(ts: Types, h: Hidden, to: i32, goal: i32[]): Told {
   const had = h.told[to]
   if had != null { return had }
-  const out: Told = { field: "", by: Map(), rest: [] }
+  const out: Told = { field: tellingField(ts, goal), by: Map(), rest: [] }
   for x, i in goal {
     const z = typeAt(ts, structure(ts, x))
-    if out.field == "" && z.form == "record" {
-      const at = z.kids.findIndex((k) => literalsOf(ts, k).length > 0)
-      if at >= 0 { out.field = z.names[at] }
-    }
     const own = literalsIn(ts, z, out.field)
     if own.length == 0 { out.rest.push(i) }
     for l in own {
@@ -299,6 +295,31 @@ function toldIn(ts: Types, h: Hidden, to: i32, goal: i32[]): Told {
   return out
 }
 
+// The name of the field that has the most literals in the records among `goal`, or "" where none has any.
+function tellingField(ts: Types, goal: i32[]): string {
+  const met: Map<string, Set<i32>> = Map()
+  for x in goal {
+    const z = typeAt(ts, structure(ts, x))
+    if z.form != "record" { continue }
+    for name, i in z.names {
+      const own = literalsOf(ts, z.kids[i])
+      if own.length == 0 { continue }
+      const all = met[name] ?? Set()
+      for l in own { all.add(l) }
+      met[name] = all
+    }
+  }
+  let best = ""
+  let most = 0
+  for name, all in met {
+    if all.length > most {
+      best = name
+      most = all.length
+    }
+  }
+  return best
+}
+
 // The literals that field `name` of record `n` is one of, or none where it may be more or `n` has no such field.
 function literalsIn(ts: Types, n: TypeNode, name: string): i32[] {
   const at = if n.form == "record" { n.names.indexOf(name) } else { -1 }
@@ -306,7 +327,7 @@ function literalsIn(ts: Types, n: TypeNode, name: string): i32[] {
 }
 
 // Those of `goal`, the members of type `to`, that a value of container `n` may be: a record with another literal in
-// one field is none of them, whatever is hidden.
+// one field is none of them, whatever is hidden (`mayBeRecord`).
 function nearIn(
   ts: Types,
   h: Hidden,
@@ -318,12 +339,15 @@ function nearIn(
   const told = toldIn(ts, h, to, goal)
   const own = literalsIn(ts, n, told.field)
   if own.length == 0 { return goal }
-  const at = told.rest.slice(0, told.rest.length)
+  let most = told.rest.length
+  for l in own { most += (told.by[l] ?? []).length }
+  if most >= goal.length { return goal }
+  const near: Set<i32> = Set()
+  for i in told.rest { near.add(i) }
   for l in own {
-    for i in told.by[l] ?? [] {
-      if !at.includes(i) { at.push(i) }
-    }
+    for i in told.by[l] ?? [] { near.add(i) }
   }
+  const at = near.values()
   at.orderBy((a, b) => a < b)
   return at.map((i) => goal[i])
 }
@@ -364,7 +388,7 @@ function fitOf(
 }
 
 // Whether a value of record `n` may be one of record `z` too. Only literals rule it out: a field of any other type may
-// have a value of the other's, as an `i32` where a `readonly f64` is.
+// have a value of the other's, as an `i32` where a `readonly f64` is. `nearIn` leaves out some that they rule out.
 function mayBeRecord(ts: Types, h: Hidden, n: TypeNode, z: TypeNode): boolean {
   for name, i in z.names {
     const at = n.names.indexOf(name)
