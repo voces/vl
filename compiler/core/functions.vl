@@ -114,14 +114,12 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const func = placeFor(w, count, want)
   const place = if func < 0 { [] } else { typeAt(w.ts, structure(w.ts, func)).kids }
   const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
-  // Where an assignment puts it into a place that says no type for a parameter, each call says it.
+  // What the text says of its parameters: where an assignment puts it into a place that says no type for a parameter, each call says it.
   const open = w.unplaced[decl] ?? -1
-  if open >= 0 {
-    w.takes[decl] = (w.takes[decl] ?? []).mapIndexed(
-      (t, k) => if k < said.length - 1 && said[k] >= 0 { t } else { open },
-    )
-  }
-  const b = localFunction(w, "", decl)
+  const noted = (w.takes[decl] ?? []).mapIndexed(
+    (t, k) => if open < 0 || isTyped(w, want, k) { t } else { open },
+  )
+  const b = localFunction(w, "", decl, noted)
   const f = b.func
   if d != null && count < 0 { return null }
   if d == null || f == null { return calledLocal(w, b, decl) }
@@ -317,6 +315,29 @@ function knownCount(w: Walk, want: i32): i32 {
   return if isWritten { count } else { -1 }
 }
 
+// Whether each function that a place of type `want` begins with has a type for its parameter `k`: by the type written there, or by
+// its own text where the program knows it.
+function isTyped(w: Walk, want: i32, k: i32): boolean {
+  if want < 0 { return false }
+  const all: i32[] = []
+  for m in membersOf(w.ts, given(w.opens, want)) {
+    if isKnown(w.ts, ownOf(w.ts, m)) {
+      const a = functionOf(w, m)
+      const params = a?.sig?.params ?? []
+      const t = if k < params.length { params[k] } else { -1 }
+      // What an assignment put there takes its types from the place. The text of another module isn't read here.
+      const isPut = a != null
+        && (if a.home === w.m { w.run.isPutLater(w, a.node) } else { t < 0 })
+      if !isPut { all.push(t) }
+    } else if funcsIn(w, m).length == 1 {
+      all.push(
+        if k < countOf(w, m) { typeAt(w.ts, structure(w.ts, m)).kids[k] } else { -1 },
+      )
+    }
+  }
+  return all.length > 0 && all.every((t) => t >= 0 && isSaid(w, t))
+}
+
 // Whether a call has to give parameter `p`.
 function isAsked(p: i32): boolean {
   const n = nodeAt(p)
@@ -345,12 +366,17 @@ function lacksPart(ts: Types, t: i32, seen: Map<i32, boolean>): boolean {
 }
 
 // Makes `name` mean function `decl` in the block being walked.
-export function localFunction(w: Walk, name: string, decl: i32): Binding {
+export function localFunction(
+  w: Walk,
+  name: string,
+  decl: i32,
+  noted: i32[] | null = null,
+): Binding {
   const b = binding(name, decl, NEVER, -1, true, -1)
   // What a variable of the module begins with is walked for its type too, and is the same function there.
   // The constants that a call passed on to the function around it are no part of what this one is.
   const around = if funcAt(w.i.decl) == null { "" } else { w.i.name.slice(0, w.i.name.length - constantsIn(w.i.around).length) }
-  const says = w.takes[decl] ?? []
+  const says = noted ?? w.takes[decl] ?? []
   b.func = {
     key: around
       + "/"
