@@ -1,6 +1,6 @@
 // `emit_bytes.vl` — the wasm byte-emission layer: the streaming writers (`wU8`/`wULEB`/
 // `wSLEB`/`wName`/`wSection`) and the `fb*` instruction/type encoders (`fbValtype`,
-// `fbStructNew`, `fbCallIndirect`, …), plus `emitFail` and the map-type-index helpers they
+// `fbStructNew`, …), plus `emitFail` and the map-type-index helpers they
 // use. It reads/writes the shared `emit_state` and calls the pure lower modules, but
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
@@ -8,7 +8,7 @@ import { emitErr, emitErrAt, emitErrCursorAt } from "./gen_refusal"
 import { lazyPlansFresh, lzp } from "./emit_lazy_plans"
 import { LazyKeyed, lazyKeyedFresh } from "./ir_lazy_keyed"
 import { VKind } from "./value_kinds"
-import { MF_COUNT, MF_SEQS, repMapAt, repStoreBackOf } from "./ir_rep_store"
+import { repMapAt, repStoreBackOf } from "./ir_rep_store"
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas, u8ListEq } from "./listutil"
 import {
@@ -140,7 +140,6 @@ import {
   aTy,
   callRefDepth,
   cloStructIdx,
-  cmSlot,
   curBuf,
   curBufGen,
   dfeCallee,
@@ -181,7 +180,6 @@ import {
   globalStmts,
   helpF64RemFn,
   helpMapOpFn,
-  helpMapResyncFn,
   helpStrBytesFn,
   helpStrEqFn,
   helpStrFromBytesFn,
@@ -248,9 +246,7 @@ const OP_BR_IF = 0x0d
 const OP_BR_TABLE = 0x0e
 const OP_RETURN = 0x0f
 const OP_CALL = 0x10
-const OP_CALL_INDIRECT = 0x11
 const OP_RETURN_CALL = 0x12
-const OP_RETURN_CALL_INDIRECT = 0x13
 const OP_DROP = 0x1a
 const OP_SELECT = 0x1b
 const OP_SELECT_T = 0x1c
@@ -283,15 +279,6 @@ const OP_F32_DEMOTE_F64 = 0xb6
 const OP_F64_CONVERT_I32_S = 0xb7
 const OP_F64_CONVERT_I64_S = 0xb9
 const OP_F64_PROMOTE_F32 = 0xbb
-// The exactness-test opcodes the numeric `as` trio needs: a cast to an integer
-// target succeeds iff the value is exactly representable there, so the lowering asks "is
-// it integral" and "is it in range" before converting. Grouped here as a block since
-// nothing else in the emitter compares two floats or truncates one toward an integral float.
-const OP_I32_AND = 0x71
-const OP_I64_LE_S = 0x57
-const OP_I64_GE_S = 0x59
-const OP_F32_NEG = 0x8c
-const OP_F64_NEG = 0x9a
 // Reference instructions.
 const OP_REF_NULL = 0xd0
 const OP_REF_IS_NULL = 0xd1
@@ -764,57 +751,6 @@ export function wIsOneScalarConst(b: u8[]): boolean {
   }
   return (b[b.length - 1] & 0x80) == 0
 }
-// Rewrite the bytes from `mark` to the end of the current buffer as their negation when they
-// are exactly one numeric `*.const`: an integer becomes `0 - v` (wrapping), a float has its
-// sign bit flipped, which is what `f32.neg`/`f64.neg` compute. Answers whether it rewrote; a
-// negated literal folded this way stays a constant expression.
-export function wNegateConstFrom(mark: i32): boolean {
-  const n = curBuf.length - mark
-  if mark < 0 || n < 2 { return false }
-  const op = curBuf[mark]
-  if op == OP_F64_CONST || op == OP_F32_CONST {
-    let w = 5
-    if op == OP_F64_CONST { w = 9 }
-    if n != w { return false }
-    curBuf[mark + w - 1] = curBuf[mark + w - 1] ^ 0x80
-    return true
-  }
-  if op != OP_I32_CONST && op != OP_I64_CONST { return false }
-  // Decode the signed LEB into (hi, lo) lanes, one 7-bit group at a time.
-  let lo = 0
-  let hi = 0
-  let sh = 0
-  let k = mark + 1
-  let last = -1
-  while k < curBuf.length && last < 0 {
-    const b = curBuf[k]
-    const p = b & 0x7f
-    if sh < 32 {
-      lo = lo | (p << sh)
-      if sh > 25 { hi = hi | (p >>> (32 - sh)) }
-    } else if sh < 64 {
-      hi = hi | (p << (sh - 32))
-    }
-    sh = sh + 7
-    if (b & 0x80) == 0 { last = b }
-    k = k + 1
-  }
-  if last < 0 || k != curBuf.length { return false }
-  if (last & 0x40) != 0 {
-    if sh < 32 {
-      lo = lo | (-1 << sh)
-      hi = -1
-    } else if sh < 64 {
-      hi = hi | (-1 << (sh - 32))
-    }
-  }
-  wDropBack(n)
-  if op == OP_I32_CONST { return fbI32Const(0 - lo) == 0 }
-  const nlo = ~lo + 1
-  let nhi = ~hi
-  if nlo == 0 { nhi = nhi + 1 }
-  return fbI64Const(nhi, nlo) == 0
-}
 // The vector instruction `0xFD <sub>`, before its immediates.
 export function fbVecOp(sub: i32) {
   wU8(0xfd)
@@ -897,23 +833,6 @@ export function fbI64TruncF32S() {
 // i64.trunc_f64_s: 0xb0 — `f64 as i64`, truncate toward zero (trapping).
 export function fbI64TruncF64S() {
   wU8(OP_I64_TRUNC_F64_S) // 0xb0 i64.trunc_f64_s
-  return 0
-}
-// ── the numeric exact-or-fail test ─────────────────────────────────────────
-// One writer per opcode, so the cast lowering in `wasmEmit.vl` reads as the instruction
-// sequence it is. `f64.trunc`/`f32.trunc` round toward zero and stay in the float type,
-// answering "is this value integral"; a NaN answers false for free (`NaN == trunc(NaN)`).
-export function fbI32And() {
-  wU8(OP_I32_AND)
-  return 0
-}
-// i64.le_s / i64.ge_s: 0x57 / 0x59.
-export function fbI64LeS() {
-  wU8(OP_I64_LE_S)
-  return 0
-}
-export function fbI64GeS() {
-  wU8(OP_I64_GE_S)
   return 0
 }
 // if: 0x04 <blocktype>. `blockType` is a single byte (0x40 void, or a valtype byte).
@@ -1030,21 +949,9 @@ export function fbUnreachable() {
   wU8(OP_UNREACHABLE) // 0x00 unreachable
   return 0
 }
-export function fbReturn() {
-  fbPushRetExtra()
-  return fbReturnOp()
-}
 // The `return` opcode alone, after whatever results the exit hands back.
 export function fbReturnOp() {
   wU8(OP_RETURN) // 0x0f return
-  return 0
-}
-export function fbPushRetExtra() {
-  let i = 0
-  while i < fc.fbRetExtra.length {
-    fbLocalGet(fc.fbRetExtra[i])
-    i = i + 1
-  }
   return 0
 }
 // call: 0x10 <funcidx-uleb>.
@@ -1099,7 +1006,7 @@ function cmpInverseFrom(op: i32, base: i32): i32 {
   return op - 2
 }
 // One single-byte arithmetic or comparison opcode, at any scalar width. The byte is resolved
-// by `primOpcode` or `lexOpcode` (`ir.vl`); this just writes it.
+// by `primOpcode` (`ir.vl`); this just writes it.
 export function fbI32Bin(op: i32) {
   if op == OP_I32_EQZ { return fbI32Eqz() }
   wU8(op)
@@ -1608,30 +1515,12 @@ export function fbRefCast(heapIdx: i32) {
   wSLEB(heapIdx)
   return 0
 }
-// `call_indirect <typeidx> <tableidx>` (0x11): calls through the function-index i32
-// popped off the stack, after the env and args. `typeidx` is the `$fnsig` functype,
-// checked against the callee at runtime; `tableidx` is the funcref table, whose entry
-// `i` holds wasm function `i`. A funcref field is not used: reading one back is a libcall.
-export function fbCallIndirect(typeIdx: i32, tableIdx: i32) {
-  wU8(OP_CALL_INDIRECT) // 0x11 call_indirect
-  wULEB(typeIdx)
-  wULEB(tableIdx)
-  return 0
-}
 // `i32.const v` with `v` (not negative, under 2^27) in five bytes, one more than it can need, so a
 // reader of the bytes finds it (`wasm_refs.vl`).
 export function fbI32ConstWide(v: i32) {
   wU8(0x41)
   for k in 0 until 4 { wU8(v >>> (7 * k) & 0x7f | 0x80) }
   wU8(0)
-}
-// `return_call_indirect <typeidx> <tableidx>` (0x13): the tail form of `fbCallIndirect`, as
-// `fbReturnCall` is of `fbCall`.
-export function fbReturnCallIndirect(typeIdx: i32, tableIdx: i32) {
-  wU8(OP_RETURN_CALL_INDIRECT) // 0x13 return_call_indirect
-  wULEB(typeIdx)
-  wULEB(tableIdx)
-  return 0
 }
 // `ref.null struct` (0xd0 0x6b) — the null env for a non-capturing function value.
 export function fbRefNullStruct() {
@@ -1944,38 +1833,6 @@ function fbReserveStashSlots() {
   if envCacheFes.length > 0 { fbReserve(envCacheFes.length) }
 }
 let lzk: LazyKeyed = lazyKeyedFresh()
-
-// The row of the (kind, ref-list slot) pair in the parallel frame tables `kinds`/`slots`, or
-// -1 when no frame requirement records it.
-function mfFrameIndex(
-  kinds: ListKind[],
-  slots: i32[],
-  kind: ListKind,
-  slot: i32,
-) {
-  let i = 0
-  while i < kinds.length {
-    if kinds[i] == kind && slots[i] == slot { return i }
-    i = i + 1
-  }
-  return -1
-}
-
-// The `.map`/`.filter` source (`src`) or destination row of (kind, ref-list slot), added on first use.
-export function mfRowFor(src: boolean, kind: ListKind, slot: i32): i32 {
-  if src {
-    const i = mfFrameIndex(lzk.mfSrcKinds, lzk.mfSrcSlots, kind, slot)
-    if i >= 0 { return i }
-    lzk.mfSrcKinds.push(kind)
-    lzk.mfSrcSlots.push(slot)
-    return lzk.mfSrcKinds.length - 1
-  }
-  const i = mfFrameIndex(lzk.mfDstKinds, lzk.mfDstSlots, kind, slot)
-  if i >= 0 { return i }
-  lzk.mfDstKinds.push(kind)
-  lzk.mfDstSlots.push(slot)
-  return lzk.mfDstKinds.length - 1
-}
 
 // The `irOnceSlot` row of valtype `vt` for holder `tag`, added on first use.
 export function onceRowFor(vt: u8[], tag: i32): i32 {
@@ -2307,7 +2164,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // split view's header cache (`strViewCacheSlot`), live across reads, so no stash reuses it.
     fbRefNullRun(sTy())
   } else if liBack[lix] == 7 {
-    // The shared-union-field receiver stash (`sharedFieldRecvSlot`) — the
+    // The shared-union-field receiver stash — the
     // `(ref null $uBoxIdx)` box of a per-tag dispatch whose receiver cannot be
     // re-emitted per arm. Its own code, like 5 and 6, rather than a kind match.
     fbRefNullRun(uBoxIdx)
@@ -2353,7 +2210,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // The union-`as` box stash (`unionAsBoxSlot`), non-null: set before every read.
     if uDeclared { fbRefRun(uBoxIdx) } else { fbI32Run() }
   } else if liBack[lix] == 31 {
-    // A numeric exact-or-fail operand (`numCastStashSlot`), typed by its source rep.
+    // A numeric exact-or-fail operand, typed by its source rep.
     if liSlots[lix] == 0 { fbF64Run() }
     else if liSlots[lix] == 1 { fbF32Run() }
     else { fbI64Run() }
@@ -2373,16 +2230,16 @@ export function fbLazyListSlotRun(lix: i32) {
     else if mvValKindAt(mvr) == "v128" { fbV128Run() }
     else { fbRefNullRun(mvValElemHeapOf(mvr)) }
   } else if liBack[lix] == 40 {
-    // The `.map`/`.filter` callback closure (`mfCallbackLocal`).
+    // The `.map`/`.filter` callback closure.
     fbRefRun(cloStructIdx)
   } else if liBack[lix] == 28 {
     // A narrowed list read's payload (`listPayloadStashSlot`), any wrapper.
     fbAnyRun()
   } else if liBack[lix] == 23 {
-    // A nested function-value call's closure stash (`callRefNestSlot`).
+    // A nested function-value call's closure stash.
     fbRefNullRun(cloStructIdx)
   } else if liBack[lix] == 47 {
-    // A per-arm read's map arm payload (`armWrapLocal`); `liSlots` holds its struct's heap.
+    // A per-arm read's map arm payload; `liSlots` holds its struct's heap.
     fbRefRun(liSlots[lix])
   } else if liBack[lix] == 56 {
     // A value the IR lowering reads again from a local (`irOnceSlot`); `liSlots` keys its valtype.
@@ -2407,12 +2264,12 @@ export function fbLazyListSlotRun(lix: i32) {
     // A numeric-union dispatch operand's box (`njSlot`), keyed by nesting depth and side.
     fbRefNullRun(uBoxIdx)
   } else if liBack[lix] == 42 {
-    // A staged `is` receiver (`isRecvStashSlot`), typed by the rep its key names.
+    // A staged `is` receiver, typed by the rep its key names.
     if liSlots[lix] == 0 { fbRefNullRun(uBoxIdx) }
     else if liSlots[lix] == 1 { fbI32Run() }
     else { fbRefNullRun(sTy()) }
   } else if liBack[lix] == 43 {
-    // The member id a call through a tagged function set dispatches on (`fnTagIdSlot`).
+    // The member id a call through a tagged function set dispatches on.
     fbI32Run()
   } else if liBack[lix] == 27 {
     // A numeric-union dispatch's scalar operand, typed by its kind column.
@@ -2478,25 +2335,6 @@ function armStructSlot(kind: VKind, structIdx: i32): i32 {
   return structIdx
 }
 
-// Emits `ref.null <heaptype>` for a global cell of ref `kind`: the zero initializer
-// that lets the cell be declared nullable before the start function `global.set`s the
-// real value. A scalar kind holds no ref to null, so its operand is a placeholder.
-export function fbRefNullForKind(kind: VKind, structIdx: i32) {
-  wU8(OP_REF_NULL) // 0xd0 ref.null
-  const h = vkHeap(kind, structIdx)
-  if h == KH_UNRESOLVED {
-    // A placeholder keeps the buffer well-formed while `emitFail` unwinds.
-    wSLEB(aTy())
-    return emitFail("emitProgram: ref.null with no interned shape")
-  }
-  if h == KH_NONE {
-    // The abstract `none` heap type is a byte, not an index.
-    wU8(HT_NONE)
-  } else {
-    wSLEB(if h == KH_SCALAR { aTy() } else { h })
-  }
-  return 0
-}
 // The wrapper heap type a nullable-scalar-list kind's value stores and reads through (the SAME
 // wrapper the non-null leaf list uses), or -1 if `kind` is not a nullable scalar list.
 export function nulScalarListWrapHeap(kind: VKind, row: i32): i32 {
@@ -2611,25 +2449,6 @@ export function fbValtypeNullable(kind: VKind, structIdx: i32) {
   return kindValtype(kind, structIdx, true)
 }
 
-// The null value of the cell `fbValtypeNullable` declares: `ref.null $ht` for a ref kind, the
-// niche sentinel for a kind riding a scalar, and a loud refusal for a bare scalar (its nullable
-// rep is the union box, whose null its own sink builds).
-export function fbRefNullOfKind(kind: VKind, structIdx: i32) {
-  if kind == "nulbool" {
-    fbI32Const(2)
-    return 0
-  }
-  const h = vkHeap(kind, structIdx)
-  if h == KH_UNRESOLVED {
-    return emitFail("emitProgram: ref null with no interned shape")
-  }
-  if h == KH_SCALAR {
-    const a = if kind == "v128" { "a " } else { "an " }
-    return emitFail("emitProgram: " + a + kind + " has no null of its own")
-  }
-  if h == KH_NONE { fbRefNullNone() } else { fbRefNull(h) }
-  return 0
-}
 // Whether `kind` reads its heap from a table by slot: a struct, variant or ref-list kind.
 export function fbTableKind(kind: VKind): boolean {
   return kind == "struct"
@@ -2718,17 +2537,6 @@ function kindValtype(kind: VKind, structIdx: i32, nul: boolean) {
 // The value type of a `kind` value, its ref nullable only for a `| null` kind.
 export function fbValtype(kind: VKind, structIdx: i32) {
   return kindValtype(kind, structIdx, !vkIsNonNullRef(kind))
-}
-
-// f64.neg / f32.neg: 0x9a / 0x8c — flip the sign bit.
-export function fbF64Neg() {
-  wU8(OP_F64_NEG)
-  return 0
-}
-
-export function fbF32Neg() {
-  wU8(OP_F32_NEG)
-  return 0
 }
 
 // Before the receiver's own length: an `if` on grow row `g`'s local still being null.
@@ -2977,73 +2785,10 @@ export function listBuildRegionOf(callIx: i32): i32 {
   return -1
 }
 
-// The frame slot caching nested function `fe`'s environment, or -1 when this frame caches none.
-export function envCacheSlotOfFe(fe: i32): i32 {
-  return if envCacheFes.length > 0 { envCacheSlotOf(fe) } else { -1 }
-}
-
-// Drops the environment of `fe` this frame caches, if any, where its declaration runs.
-export function emitEnvCacheDrop(fe: i32) {
-  const ck = envCacheSlotOfFe(fe)
-  if ck >= 0 {
-    fbRefNull(envCacheTys[ck - envCacheBase])
-    fbLocalSet(ck)
-  }
-  return 0
-}
-
-// Opens the build of a cached environment in slot `ck`: only when the slot is still empty.
-export function emitEnvCacheOpen(ck: i32) {
-  fbLocalGet(ck)
-  fbRefIsNull()
-  fbIf(64) // 0x40 void
-  return 0
-}
-
-// Closes it: the new environment into the slot, then the slot's environment.
-export function emitEnvCacheClose(ck: i32) {
-  fbLocalSet(ck)
-  fbEnd()
-  fbLocalGet(ck)
-  return 0
-}
-
-export function envCacheSlotOf(fe: i32): i32 {
-  let k = 0
-  while k < envCacheFes.length {
-    if envCacheFes[k] == fe { return envCacheBase + k }
-    k = k + 1
-  }
-  return -1
-}
-
 // After a variant literal's fields in layout order: `struct.new` of row `vi`'s heap type.
 export function variantStructNewTail(vi: i32): i32 {
   fbStructNew(variantHeap(vi))
   return 0
-}
-
-// After a `boolean | null`'s i32: its null is the sentinel 2. Returns 1, the ladder's "claimed".
-export function nulTestBoolTail(invert: boolean): i32 {
-  fbI32Const(2)
-  if invert { fbI32Bin(71) } else { fbI32Bin(70) }
-  return 1
-}
-
-// After a `K | null` value: its compare with the sentinel below every atom id, `i32.ne` for
-// `invert`. Returns 1, the ladder's "claimed".
-export function nulTestAtomTail(invert: boolean): i32 {
-  fbI32Const(-1)
-  if invert { fbI32Bin(71) } else { fbI32Bin(70) }
-  return 1
-}
-
-// After a nullable ref's raw value: `ref.is_null`, then `i32.eqz` for `invert`. Returns 1, the
-// ladder's "claimed".
-export function nulTestRefTail(invert: boolean): i32 {
-  fbRefIsNull()
-  if invert { fbI32Eqz() }
-  return 1
 }
 
 // After a box: its tag compared with `tag`.
@@ -3052,12 +2797,6 @@ export function boxTagIsTail(tag: i32) {
   fbI32Const(tag)
   fbI32Bin(70)
   return 1
-}
-
-// The tail of a `null`-typed value's box, once its payload is written: the box itself.
-export function nulNoneBoxTail() {
-  boxNewDirect()
-  return 0
 }
 
 export const BOX_ARM_ANY = -2
@@ -3112,21 +2851,10 @@ export function boxPayload(arm: i32): i32 {
   return fbCall(helpBoxPayloadFn())
 }
 
-// The stashed receiver box out of `slot`. The lazy frame's ref slots are nullable (they must be
-// defaultable) and `struct.get` takes a non-null ref; the value stored is the receiver's own box,
-// and the checker refuses a shared read through a nullable receiver, so the recover cannot trap.
-export function sharedRecvSlotGet(slot: i32) {
-  fbLocalGet(slot)
-  return fbRefAsNonNull() // 0xd4
-}
-
 // The one home for "a code-16 value-union-box field read whose member path is narrowed to a
 // single scalar atom unboxes to that atom's rep". The receiver's own shape decides which
 // `struct.get` produced the box — the plain struct table, the arm's `variantHeap` row, or the
 // nullable form of the same — but the unbox after it is one sequence.
-
-// The current op's map struct heap type / vals backing.
-export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 
 // Map operation `op` (a `MAP_OP_*`) over map shape `shape`, after its operands: a call to its
 // flavor-blind row's helper.
@@ -3140,7 +2868,6 @@ export function mapOpTail(op: i32, shape: i32): i32 {
 }
 
 // Mint a FRESH i32 lazy-frame slot (`liBack` 4, the same code a hoisted list `len` uses).
-// Fresh for the same reason `strBackSlot` is.
 export function strI32Slot() { return lazySlot("list", 0, 4) }
 
 // The result blocktype of a ref join's `if`, after its opcode: `(ref null $ht)` when the join
@@ -3208,15 +2935,6 @@ export function truncSatTail(op: i32): i32 {
   return 0
 }
 
-// The stashed closure's env, the call's first operand; its arguments are written one nesting
-// depth below `depth`.
-export function callRefEnvOpen(crSlot: i32, depth: i32) {
-  fbLocalGet(crSlot)
-  fbStructGet(cloStructIdx, 0)
-  callRefDepth = depth + 1
-  return 0
-}
-
 // The exact bytes `boxNew(false)` writes, produced BY that encoder into a scratch
 // buffer rather than re-derived — so the peephole's pattern cannot drift from the
 // instruction it matches if the encoding (or `uBoxIdx`'s ULEB width) ever changes.
@@ -3255,10 +2973,6 @@ export function uBoxSinkToPair() {
   fbLocalSet(unionSinkBase) // the i32 tag — beneath it
   return 0
 }
-
-// The copies per trip of a partially unrolled range loop, and the most nodes its body may hold;
-// both are chosen in docs/architecture/ir-loops.md.
-export const PARTIAL_UNROLL_COPIES = 4
 
 // Writes the immediate `captureFoldedConsts` banked for folded const `gi`. A read before the
 // capture ran has no cell to fall back on, so it fails loudly.
@@ -3380,46 +3094,6 @@ export function f64RemCallTail(atF32: boolean) {
 // bit i of both is m[i-j] & x[i-j+k] for i >= j and 0 below, since a logical shift fills zeros.
 // Binaryen 130 folds neither this nor the i64 narrowing below at any level, so the emitter does.
 
-// The scalar element kind (`"f64"`/`"i64"`/`"f32"`/`"v128"`) of an mv map-value slot whose value
-// is a non-i32 scalar, else null (a ref value rides the nullable valStash instead). The
-// chokepoint the map get/set/push consult to branch scalar-store vs ref-store.
-export function mvScalarValKind(slot: i32): VKind | null {
-  if slot < 0 || slot >= mvValRep.length { return null }
-  const k = mvValRep[slot].mrKind
-  if k == "f64" || k == "i64" || k == "f32" || k == "v128" { return k }
-  return null
-}
-
-// One list arm of `emptyFitArmsPlanOf`: its type and disjoint depth, whether a narrowed region
-// reads it (`listNarrowReadDisjoint`), the box tag a boxed receiver tests, the payload's heap,
-// and the walk `emitListEmptyLoop` takes; `erBad` for a rep the walk cannot take.
-export type EmptyFitArmRow = {
-  erBad: boolean,
-  erTy: i32,
-  erDepth: i32,
-  erShadow: boolean,
-  erTag: i32,
-  erHeap: i32,
-  erSlots: i32[],
-  erKind: ListKind,
-  erSlot: i32,
-}
-
-// `emitListEmptyFitArms`'s decisions for `is` test `isIx`, in the order it writes them: `eaWhy`
-// first (`decline`, `noMembership`, or a refusal), then each row's shadow set, then `eaRepWhy`.
-export type EmptyFitArmsPlan = {
-  eaWhy: string,
-  eaBoxed: boolean,
-  eaRows: EmptyFitArmRow[],
-  eaRepWhy: string,
-}
-
-// After a box: its payload cast to variant `vi`'s struct.
-export function narrowedVariantTail(vi: i32) {
-  boxPayloadAs(variantHeap(vi))
-  return 0
-}
-
 // A box site's arm: a variant index, or one of these for a payload that is no union record arm.
 const BOX_ARM_NONREC = -1
 
@@ -3509,30 +3183,6 @@ export function emitArmUnboxCast(heapIdx: i32, nullable: boolean) {
   return fbRefCastNull(heapIdx)
 }
 
-// Emit the `if` whose result is the shared field's rep. Only called for a code
-// `sharedFieldCodeDispatchable` admitted, so it has no failure arm of its own.
-export function fbIfForSharedField(code: i32) {
-  if code == FC_F64 {
-    return fbIf(124) // f64
-  }
-  if code == FC_I64 {
-    return fbIf(126) // i64
-  }
-  if code == FC_F32 {
-    return fbIf(125) // f32
-  }
-  if code == FC_STR {
-    return fbIfRef(sTy()) // string header ref
-  }
-  return fbIf(127) // i32 / boolean
-}
-
-// After a shared field write's receiver box: its payload cast to arm `i`'s variant.
-export function sharedFieldArmCast(vis: i32[], i: i32) {
-  boxPayloadAs(variantHeap(vis[i])) // field 1: value (anyref)
-  return 0
-}
-
 // What is left: a struct that is a member of a declared union, living in the variant table where
 // the mv slot has no variant half; a nullable list whose element rep the layer does not name; and
 // a value name resolving to none of these. The tail clause is a second producer, for a lowerable
@@ -3589,12 +3239,6 @@ export function strHdrSlot() {
   }
   return lazySlot("list", 0, 6)
 }
-
-// Mint a FRESH `(ref null $sBackIdx)` lazy-frame slot — the same `liBack` 5 typing a chunked
-// string literal's destination gets, without emitting anything. Fresh and never deduped: the
-// caller holds the backing live across a whole loop, so two nested `for cp in s` loops
-// sharing one slot would clobber the outer one's backing with the inner one's.
-export function strBackSlot() { return lazySlot("list", 0, 5) }
 
 // Stash [receiver, index] off the wasm stack into the shared header/index slots. On entry
 // BOTH are fully evaluated (a nested string index inside either has already come and gone
@@ -3689,40 +3333,6 @@ export function fbMemorySize() {
 export function fbMemoryGrow() {
   wU8(OP_MEMORY_GROW)
   wU8(0) // memory index 0
-  return 0
-}
-
-// The member a call `callIx` through a bundle parameter, or else a named holder
-// (`holderPickOf`), reads in frame `fnIx`: the record's heap, field `c<k>`, that closure's type and
-// its `$fnsig` key; `bpField` -1 for none.
-export type BundlePick = { bpHeap: i32, bpField: i32, bpTy: i32, bpKey: string }
-
-// A map walk's step after its body: when an insert in the body compacted the map, the entry at
-// the cursor lacks the sequence `seqL` saved, and `__map_resync__` moves the cursor to just
-// before the first entry with a later sequence, where JS `Map` iteration would go next.
-export function emitForInMapResync(
-  mapL: i32,
-  curL: i32,
-  seqL: i32,
-  shape: i32,
-) {
-  cmSlot = shape
-  // if M.seqs[cursor] != seq { cursor = __map_resync__(M.seqs, M.count, seq) }
-  fbLocalGet(mapL)
-  fbStructGet(cmMapTy(), MF_SEQS)
-  fbLocalGet(curL)
-  fbArrayGet(ia64Ty())
-  fbLocalGet(seqL)
-  fbI32Bin(82) // 0x52 i64.ne
-  fbIf(64)     // if, void
-  fbLocalGet(mapL)
-  fbStructGet(cmMapTy(), MF_SEQS)
-  fbLocalGet(mapL)
-  fbStructGet(cmMapTy(), MF_COUNT)
-  fbLocalGet(seqL)
-  fbCall(helpMapResyncFn())
-  fbLocalSet(curL)
-  fbEnd()      // end (if)
   return 0
 }
 
@@ -3824,23 +3434,6 @@ export function initGuardNeeded(
   if c.gcFnPos < 0 || gi >= gInitAt.length { return false }
   const r = initFnReachOf(c.gcFnPos)
   return r == INIT_REACH_NEVER || r <= gInitAt[gi]
-}
-
-// Pushes `emitArmSite`'s receiver box: its stash `slot`, or the name re-read when -1.
-export function armRecvPush(_recv: i32, slot: i32, _fnIx: i32): i32 {
-  if slot < 0 {
-    return emitFail(
-      "emitProgram: internal: armRecvPush reached emitExpr, which the IR never takes",
-    )
-  }
-  fbLocalGet(slot)
-  return 0
-}
-
-export function armIndexWriteNoWrapper() {
-  return emitFail(
-    "emitProgram: a union-of-lists arm has no wrapper to store through",
-  )
 }
 
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a

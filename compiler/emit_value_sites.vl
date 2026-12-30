@@ -1,6 +1,5 @@
 import { lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
-import { instHeaderCalleeSlot } from "./inst_ty"
 import { tySameSealed } from "./emit_ty_seal"
 import { constBindsLitSet } from "./check_leaf_steps"
 import { nodeCtxTyIxOf } from "./check_core_state"
@@ -11,7 +10,6 @@ import { nodeCtxTyIxOf } from "./check_core_state"
 
 import {
   ArrayLit,
-  AsExpr,
   BinExpr,
   Call,
   Ident,
@@ -23,17 +21,13 @@ import {
 import { asgStoreTyOf } from "./check_asg_rows"
 import { narListReadsDecl } from "./check_core_state"
 import { fusedMapReadRecvIx } from "./check_leaf_steps"
-import { assignable, isArmSetKind } from "./check_relate_core"
 import { nodeLitUnionMemberTexts, nodeTyIxOf } from "./check_node_tys"
 import { valueTailLeaves } from "./check_num_adopt"
-import { numCastCanFail } from "./check_num_lits"
 import { mapTyValLitUnionTexts, tyIsNulLitUnionNiche } from "./check_ty_rep"
 import {
   T,
   TyFunc,
   TyNullable,
-  TyObj,
-  primNameStr,
   tyArrayElemIx,
   tyAt,
   tyIsLitUnion,
@@ -49,7 +43,6 @@ import {
   coalMapReadForeignDefault,
   coalesceDefaultNullable,
   coalesceLitUnionFits,
-  exactOperandTyOf,
   exprIsLitAtom,
   exprListRep,
   exprMap,
@@ -59,14 +52,11 @@ import {
   exprNullableVariant,
   exprUnion,
   fnIndexOfNode,
-  fnIndexOfSid,
   fnRetExprOf,
   globalLetOfRead,
   holeLitReadIsAtom,
   holeOrCapturedTyOf,
   identCellVKind,
-  identNameIsBoundAt,
-  instanceOperandTyOf,
   instanceReadTyOf,
   litAtomMemberTy,
   localIndexOf,
@@ -77,10 +67,9 @@ import {
   readOwesNonNullRecover,
 } from "./emit_classify"
 import { globalIndexOf } from "./emit_fn_ret_kinds"
-import { lfFlatAt, lfResolveAt, nestedFnOnChain } from "./emit_local_scope"
-import { elabArmFeOf, isStorageRead, readNarrowedStoreAt } from "./emit_elab"
+import { isStorageRead, readNarrowedStoreAt } from "./emit_elab"
 import { vkNulNicheOf } from "./emit_sig_tokens"
-import { fRetLitAtom, nestedNameBySid } from "./emit_state"
+import { fRetLitAtom } from "./emit_state"
 import { fnStmts } from "./gen_state"
 import { bindingDeclInScope } from "./emit_struct_order"
 import {
@@ -88,16 +77,9 @@ import {
   holeOperandTyOf,
   mapRecvScalarBoxKindIn,
   mapRecvTyIn,
-  mapTwinExact,
-  mapTyPeel,
   nodeTyInOf,
-  tySameAnonRow,
-  tySameSet,
-  tySameSpelled,
 } from "./emit_ty_canon"
-import { asExprHoleNumSad, asExprNumCastDomain } from "./emit_union_casts"
-import { identDeclOf, sidArrGet, sidOfNode } from "./symbols"
-import { flattenVariantsInto, primNameOf, tyHasTyVar } from "./tyquery"
+import { identDeclOf } from "./symbols"
 
 // The wide primitive (`i64`, `f64` or `f32`) the right side of assignment `asgIx` is built at
 // when its delivery re-types a radix literal to the target's width while the checker typed the
@@ -123,32 +105,6 @@ export function asgRadixWidePrim(asgIx: i32, fnIx: i32): string {
   const sn: string = tyPrimNameOf(st) ?? ""
   if sn != rn { return "" }
   return rn
-}
-
-// The function a callee read of `sid` at node `atIx` in frame `fnIx` names: the innermost frame
-// on the chain first, as the flat map (first wins) cannot. A block-local function answers only
-// where its scope covers the read; an unplaced read takes the name-only answer.
-export function fnIndexOfInScopeChainAt(
-  sid: i32,
-  name: string,
-  fnIx: i32,
-  atIx: i32,
-): i32 {
-  // Under INST's header, a call the elaboration keyed reaches that instance.
-  const hs = instHeaderCalleeSlot(atIx)
-  if hs >= 0 { return hs }
-  const armFe = elabArmFeOf(atIx, name)
-  if armFe >= 0 { return armFe }
-  if sidArrGet(nestedNameBySid, sid) == 1 {
-    const hit = lfResolveAt(sid, name, fnIx, atIx)
-    if hit >= 0 { return hit }
-    if hit == -1 { return lfFlatAt(sid) }
-    if fnIx >= 0 {
-      const chain = nestedFnOnChain(name, fnIx)
-      if chain >= 0 { return chain }
-    }
-  }
-  return fnIndexOfSid(sid, atIx)
 }
 
 // ── scalar-list descriptor (the i32, f64 and i64 list unification) ─────────────
@@ -193,46 +149,6 @@ export function scalarListElemOfListKind(k: VKind): VKind | null {
   return null
 }
 
-// Is `exprIx` an f64/f32 value integral by construction: a call of the `trunc` / `floor` /
-// `ceil` / `nearest` intrinsic, or a `const` initialised by one? A cast of it to an integer
-// then owes only the range test. A binding, global or function of the callee's name
-// declines, since the call then lowers to that and not to the intrinsic.
-export function exprIsIntegralFloat(exprIx: i32, fnIx: i32): boolean {
-  if exprIx < 0 { return false }
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Ident {
-    const di = bindingDeclInScope(unwrapParen(exprIx))
-    if di < 0 { return false }
-    const d = nodeAt(di)
-    if d is LetDecl {
-      if d.letKw == "const" { return callIsIntegralFloatIntr(d.letInit, fnIx) }
-    }
-    return false
-  }
-  return callIsIntegralFloatIntr(exprIx, fnIx)
-}
-
-// The call half of `exprIsIntegralFloat`. A `const` is followed one step only: a name in its
-// initialiser would resolve here at the cast's scope, which can differ from the declaration's.
-function callIsIntegralFloatIntr(exprIx: i32, fnIx: i32): boolean {
-  if exprIx < 0 { return false }
-  const e = nodeAt(unwrapParen(exprIx))
-  if !(e is Call) { return false }
-  if e.callArgs.length != 1 { return false }
-  if e.callFn < 0 { return false }
-  const callee = nodeAt(e.callFn)
-  if !(callee is Ident) { return false }
-  const nm = callee.identName
-  if !(nm == "trunc" || nm == "floor" || nm == "ceil" || nm == "nearest") {
-    return false
-  }
-  if fnIndexOfInScopeChainAt(sidOfNode(e.callFn), nm, fnIx, e.callFn) >= 0 {
-    return false
-  }
-  if globalIndexOf(nm) >= 0 { return false }
-  return !identNameIsBoundAt(nm, fnIx, e.callFn)
-}
-
 // Whether `ix` is a list of string-literal-union atoms: typed `K[]` or `(K | null)[]`, or a
 // literal whose first element is an atom. Its i32 elements are ids, never numbers to widen.
 export function exprIsAtomList(ix: i32, fnIx: i32): boolean {
@@ -250,23 +166,6 @@ export function exprIsAtomList(ix: i32, fnIx: i32): boolean {
   }
   // Any other node typed as no atom list is not one.
   return false
-}
-
-// The number instance `fnIx` pins the operand of `asExprHoleNumSad` cast `ix` at, when the
-// cast can fail there; "-" when the pin is no number, which is never the target; "" when the
-// plain conversion is exact (a `boolean` pin included) or the instance has no exact pin.
-export function asExprHolePinSrc(ix: i32, fnIx: i32): string {
-  if !asExprHoleNumSad(ix) { return "" }
-  const n = nodeAt(ix)
-  if n is AsExpr {
-    const hx = instanceOperandTyOf(n.asObj, fnIx)
-    if hx < 0 { return "" }
-    const hs = primNameStr(primNameOf(hx))
-    if hs == "boolean" { return "" }
-    if hs != "i32" && hs != "i64" && hs != "f32" && hs != "f64" { return "-" }
-    if numCastCanFail(hs, asExprNumCastDomain(ix)) { return hs }
-  }
-  return ""
 }
 
 // The value-atom kind (`valueAtomKind`'s code) of a bare map read `m[k]` / `m.get(k)` whose value
@@ -411,74 +310,6 @@ export function holeBindsFunc(ix: i32, fnIx: i32): boolean {
   return t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
 }
 
-// The exact map a nullable niche `exprIx` holds inside an exact instance, or -1.
-export function mapExactHeldTyOf(exprIx: i32, fnIx: i32): i32 {
-  const st = exactOperandTyOf(exprIx, fnIx)
-  if st < 0 { return -1 }
-  return mapTyPeel(st)
-}
-
-// The exact type `is` reads of operand `exprIx` in instance `fnIx`: an exact instance's
-// substitution of a type parameter, else the operand's recorded type when it names none, as a
-// body cloned at a bound type argument records it; -1 outside an instance.
-function isOperandExactTyOf(exprIx: i32, fnIx: i32): i32 {
-  const st = exactOperandTyOf(exprIx, fnIx)
-  if st >= 0 { return st }
-  if !fnInPinnedInstance(fnIx) { return -1 }
-  const ty = nodeTyAt(unwrapParen(exprIx), fnIx)
-  if ty < 0 || ty >= T.tys.length || tyHasTyVar(ty) { return -1 }
-  return ty
-}
-
-// Whether the exact type of union operand `exprIx` has no member that is the map `patTy`
-// exactly, so `is patTy` is false though a box tag may be shared with its twin.
-export function exactUnionLacksMap(
-  exprIx: i32,
-  patTy: i32,
-  fnIx: i32,
-): boolean {
-  const st = isOperandExactTyOf(exprIx, fnIx)
-  if st < 0 || patTy < 0 { return false }
-  const flat: i32[] = []
-  flattenVariantsInto(st, flat)
-  let i = 0
-  while i < flat.length {
-    if flat[i] >= 0 && mapTwinExact(flat[i], patTy) { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// Whether the exact type of union operand `exprIx` holds a twin of `patTy` but not `patTy`
-// itself, so a shared box tag cannot answer and `is patTy` is false. A twin is spelled alike once
-// a nested Set reads as its boolean map, or is a same-named-field record sharing the pattern's
-// variant row; a member whose values fit `patTy` is not one, `is` tests fit.
-export function exactUnionLacksTwin(
-  exprIx: i32,
-  patTy: i32,
-  fnIx: i32,
-): boolean {
-  const st = isOperandExactTyOf(exprIx, fnIx)
-  if st < 0 || patTy < 0 { return false }
-  const flat: i32[] = []
-  flattenVariantsInto(st, flat)
-  let twin = false
-  let i = 0
-  while i < flat.length {
-    if flat[i] >= 0 {
-      if tySameSet(flat[i], patTy) { return false }
-      if assignable(flat[i], patTy) { return false }
-      if tyAt(patTy) is TyObj && isArmSetKind(patTy, flat[i]) != 0 {
-        return false
-      }
-      if tySameSpelled(flat[i], patTy) { twin = true }
-      if tySameAnonRow(flat[i], patTy) { twin = true }
-    }
-    i = i + 1
-  }
-  return twin
-}
-
 // Does the value at `exprIx` lower to the nullable ref niche `niche`? The read's recorded rep
 // answers. A caller that accepts either record niche (`nulstruct`/`nulvariant`) asks for both.
 function exprIsNulNicheOf(niche: VKind, exprIx: i32, fnIx: i32) {
@@ -566,7 +397,7 @@ export function listFitShadowRecvOf(fnIx: i32, ix: i32): i32 {
   return if g >= 0 { -2 - g } else { -1 }
 }
 
-// The `FitShape` row `listFitShadowSet` stored for a read of `name` at node `exprIx` typed as that
+// The `FitShape` row stored for a read of `name` at node `exprIx` typed as that
 // row's list and resolving to the same binding, or -1 when the read takes the binding itself.
 export function listFitShadowRow(name: string, exprIx: i32, fnIx: i32): i32 {
   if lzp.fits.length == 0 { return -1 }

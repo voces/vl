@@ -43,11 +43,10 @@ loop sets it, and a path from its global is not held.
 - **Input:** `IrFn.irCalm`, the functions a unit calls that are calm, from the unit's producer.
 - **Producer:** `irHoldHeaders` copies each held receiver to a new local, assigned right before the loop
   and marked in `irStrViews`, and makes each index read, store and length in the loop name it. A list
-  that may be a view of another is not held where the loop stores into any list. For a walk
-  over a list it sets `xfHeld`, which nothing else sets.
+  that may be a view of another is not held where the loop stores into any list.
 - **Readers:** `compiler/ir_lower.vl:heldAssign` brings a view up to date and keeps the backing and
   length in locals; `irLHeldList` hands them to the reads and stores of
-  `compiler/ir_lower_ref.vl`; `walkOpen` does the same for a walk. Where a list is stored is
+  `compiler/ir_lower_ref.vl`. Where a list is stored is
   `compiler/ir_eq.vl:listStoreOf`'s answer in each.
 
 ## How it is checked

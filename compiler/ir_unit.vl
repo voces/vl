@@ -27,12 +27,10 @@ import {
   Opnd,
   RAtomic,
   RCall,
-  RCallRef,
   RDeliver,
   RGetField,
   RGlobalGet,
   RListCopy,
-  RListCount,
   RListCut,
   RListElem,
   RListGet,
@@ -60,15 +58,12 @@ import {
   RStrOp,
   RValEq,
   Rhs,
-  SArmSite,
-  SArmWrite,
   SAssign,
   SBlock,
   SBoundsCheck,
   SBr,
   SDrop,
   SEffect,
-  SForIn,
   SGlobalSet,
   SIf,
   SIntSwitch,
@@ -494,7 +489,18 @@ function rawCallNotBare(i: i32): string {
 function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
   return match r {
     RCall => if r.caEnv || r.caCaps.length + r.caWb.length > 0 || r.caVia != null { "hands over captures, which no unit can" } else { "" }
-    RAtomic | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRel | RSimd => ""
+    RAtomic |
+      RGetField |
+      RGlobalGet |
+      RListGet |
+      RListLen |
+      RListPush |
+      RMakeRec |
+      RMemAccess |
+      RNumIntr |
+      RPrimOp |
+      RRel |
+      RSimd => ""
     RDeliver => if r.dvOp == "retag" || r.dvOp is DWiden { "" } else { "is a conversion no unit can use" }
     RRawOp => if r.rwOp == "call" { rawCallNotBare(r.rwImm) } else { "" }
     RMemOp => if ["size", "grow", "fill", "copy"].includes(r.moArm) { "" } else { "reads what the module lays its memory out from, which is the producer's own" }
@@ -508,7 +514,6 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RValEq => eqNotBare(f, r, dst)
     RMakeList => if r.mlAt >= 0 { "builds a list from a syntax node" } else if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
     RListCopy => if r.lcAt < 0 { "is a copy loop's own check" } else { "" }
-    RListCount => rowNotBare(r.ltRow)
     RListCut => rowNotBare(r.lkRow)
     RListElem => elemNotBare(f, r, dst)
     RListJoin => if r.jnSrcs.length == 0 || r.jnSrcs.some((x) => irOpndRep(f, x) != dst) { "joins lists of another rep than its result" } else { rowNotBare(r.jnRow) }
@@ -737,7 +742,7 @@ function nodeNotBare(f: IrFn, n: IrNode): string {
     SLet => rhsNotBare(f, n.lRhs, irOpndRep(f, { ov: n.lDst }))
     SEffect => rhsNotBare(f, n.efRhs, -1)
     SRawOp => if n.srOp == "call" { rawCallNotBare(n.srImm) } else { "" }
-    SArmSite | SArmWrite | SForIn | SIntSwitch => "is an operation no unit can use"
+    SIntSwitch => "is an operation no unit can use"
     SAssign | SBlock | SBoundsCheck | SBr | SDrop | SGlobalSet | SIf | SListSet | SLoop | SReturn | SSetField | STrap => ""
   }
 }
@@ -749,8 +754,7 @@ function listLeak(f: IrFn, d: IrDu, v: i32, seen: i32[]): i32 {
   for at in irDuUses(d, v) {
     const n = f.irNodes[at]
     const r = if n is SLet { n.lRhs } else { null }
-    const read = r is RListGet | RListLen | RListCount
-      || r is RListElem && !r.elTake
+    const read = r is RListGet | RListLen || r is RListElem && !r.elTake
     const leak = if n is SAssign { listLeak(f, d, n.asDst, seen) } else if read || n is SBoundsCheck | SDrop { -1 } else { at }
     if leak >= 0 { return leak }
   }
@@ -772,7 +776,7 @@ export function unitOpnds(n: IrNode): Opnd[] {
     SRawOp => n.srArgs
     SReturn => if n.rtHas { [n.rtV] } else { [] }
     SSetField => [n.sfV, n.sfSrc]
-    SArmSite | SArmWrite | SBlock | SForIn | SIntSwitch | SLoop | STrap => []
+    SBlock | SIntSwitch | SLoop | STrap => []
   }
 }
 
