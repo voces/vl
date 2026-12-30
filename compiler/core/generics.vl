@@ -64,6 +64,7 @@ import {
   leaves,
   openAt,
   toldMembers,
+  withPart,
 } from "./opens"
 import { Found, foundIn, getterOf, isOne, onlyOf, publicsOf } from "./overloads"
 import {
@@ -164,25 +165,54 @@ export function signatureAt(
   return at
 }
 
-// The type of `self` in a call of method `a` on a `t`, or -1 where it takes anything. A type parameter that `t` says
-// nothing of is unknown there.
-export function selfAt(w: Walk, a: Answer | null, t: i32): i32 {
+// The members that method `a` writes in the type of its `self`, as a call on a `t` has them, or null where no type is
+// written. A type parameter that is a member itself names none. The others stand for what the call bound, `args`, and
+// where that is open or not known yet, for what `t` alone says.
+export function selfAt(
+  w: Walk,
+  a: Answer | null,
+  t: i32,
+  args: i32[],
+): i32[] | null {
   const s = if a == null { null } else { a.sig }
-  if a == null || s == null || s.params.length == 0 { return -1 }
-  const self = s.params[0]
+  if s == null || s.params.length == 0 || s.params[0] < 0 { return null }
+  const all = membersOf(w.ts, s.params[0])
   const h = s.holes
-  if h == null || self < 0 || !hasHole(w.ts, s, self) { return self }
-  if h.types.includes(self) { return -1 }
-  const vs = s.params.mapIndexed(
-    (_p, i) => plain(if i == 0 { t } else { NEVER }, ovOf(-1)),
-  )
-  const args = metBySaid(w, h, s, vs, []).map((met) => {
-    const x = typeOf(w, met)
-    return if x < 0 || x == NEVER { UNKNOWN } else { x }
+  if h == null { return all }
+  const named = all.filter((m) => !h.types.some((x) => same(w.ts, m, x)))
+  return named.map((m) => {
+    let out = m
+    for hole, k in h.types {
+      if !hasPart(w.ts, out, [hole]) { continue }
+      const isBound = k < args.length
+        && args[k] >= 0
+        && !isOpen(w.opens, args[k])
+      const x = if isBound { args[k] } else { saidOf(w, m, t, hole) }
+      out = withPart(w.opens, out, hole, x)
+    }
+    return out
   })
-  // The call itself tells what is wrong at these types.
-  const at = signatureAt(asideFor(w, a), a, args, a.node)
-  return if at == null { -1 } else { at.params[0] }
+}
+
+// What a `t` says of type parameter `hole` of a parameter of type `p`, or NEVER.
+function saidOf(w: Walk, p: i32, t: i32, hole: i32): i32 {
+  const met: Met[] = []
+  addMet(
+    w,
+    p,
+    {
+      v: plain(t, ovOf(-1)),
+      made: -1,
+      inner: false,
+      fixed: false,
+      told: false,
+      said: false,
+    },
+    hole,
+    met,
+  )
+  const x = typeOf(w, met)
+  return if x < 0 { NEVER } else { x }
 }
 
 // Whether `t` and `u` each name one function, not the same, and the two have one signature with every type

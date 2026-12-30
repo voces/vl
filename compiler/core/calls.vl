@@ -530,17 +530,18 @@ function methodOf(
   }
   if keeper != null && holdsMethod(keeper) {
     const f = asKnown(w, readOf(w, keeper, n.callFn), n.callFn)
-    const selves: i32[] = []
-    for one in functionsIn(w.ts, f.ty) {
+    const selfIn = (one: i32, m: i32) => {
       const takes = funcAt(w.ts, one)
-      selves.push(
-        if takes == null { selfAt(w, functionOf(w, one), x.ty) } else if takes.kids.length > 1 { takes.kids[0] } else { -1 },
-      )
+      if takes == null { return selfAt(w, functionOf(w, one), m, []) }
+      return if takes.kids.length > 1 { membersOf(w.ts, takes.kids[0]) } else { null }
     }
     // A lambda without a type takes what the variable's others say.
-    const written = selves.filter((t) => t >= 0)
-    for self in if written.length > 0 { written } else { selves } {
-      if missesField(w, () => self, x.ty, name, n.callFn) { return noValue() }
+    const each = functionsIn(w.ts, f.ty)
+    const written = each.filter((one) => selfIn(one, x.ty) != null)
+    for one in if written.length > 0 { written } else { each } {
+      if missesField(w, (m) => selfIn(one, m), x.ty, name, n.callFn) {
+        return noValue()
+      }
     }
     twinsMeet(w, x.ty, of)
     w.ready[of] = x
@@ -583,7 +584,7 @@ function methodOf(
         fault(w, n.callFn, takers("several take", name, x.ty, [fit[0], beside]))
         return noValue()
       }
-      if missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
+      if missesField(w, (m) => selfAt(w, fit[0], m, []), x.ty, name, n.callFn) {
         return noValue()
       }
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
@@ -661,7 +662,7 @@ function methodOf(
 // says whether they do.
 function missesField(
   w: Walk,
-  self: () => i32,
+  self: (m: i32) => i32[] | null,
   t: i32,
   name: string,
   node: i32,
@@ -1589,6 +1590,7 @@ function run(
     (p) => h != null && args.length == 0 && p >= 0 && hasPart(w.ts, p, h.types),
   )
   let bare = s.params.map((_p) => false)
+  let known = args
   const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
   if h != null {
     const met = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
@@ -1610,7 +1612,17 @@ function run(
     }
     bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
     types_ = bound
+    known = bound
     if within != null { types_ = within.args.concat(bound) }
+  }
+  // What `methodOf` asked of the receiver alone, at the types that the whole call binds.
+  const dot = if callee < 0 { null } else { nodeAt(callee) }
+  if known.length > 0
+    && dot is Member
+    && nodes.length > 0
+    && nodes[0] == dot.memObj
+    && missesField(w, (m) => selfAt(w, a, m, known), vs[0].ty, dot.memProp, callee) {
+    return noValue()
   }
   const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
   // A function in the result has a type parameter that is still open in its own type, and the uses of this call
