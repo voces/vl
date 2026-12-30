@@ -15,8 +15,9 @@ parts one after another, in a stack that doesn't depend on the value.
 - `compiler/core/lists.vl`: `intoSlot` and `intoPart` put a value in a slot. `slotOf`, `readOf`, `elementAt` and
   `inside` answer what is stored and what a read gives. `builtAt` names the type that a literal is built at.
 - `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
-  `compiler/core/list_methods.vl:listMethod` is a method call on one.
-- `compiler/core/records.vl:recordLiteral` makes a record.
+  `compiler/core/list_methods.vl:listMethod` is a method call on one, or on one of several stored as one.
+- `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
+  `build_records.vl:newOf` one built field by field.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
@@ -79,7 +80,8 @@ e` computes the place once.
 
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
 stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
-so what goes into it is cut first (`compiler/core/lists.vl:intoField`). A list literal at a union of such lists is
+so what goes into it is cut first (`compiler/core/lists.vl:intoField`), or as it goes into the variable that keeps it
+until the record is made (`build_records.vl:asKept`). A list literal at a union of such lists is
 the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
 **Lists that start empty** have [a page of their own](empty-lists.md).
@@ -239,8 +241,9 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 ## Prevents by construction
 
 - A value that is put in a slot and that the program's layouts don't know of.
+- A small integer field that holds more than its low bits, whichever way the record was built or written.
 - A record type that one module's code tests for and another module's edit makes incomplete.
-- An error that comes or goes with how a type is stored.
+- An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
 - A number read from a map as another type than the one that it is stored as.
@@ -260,8 +263,11 @@ compared, and used as keys, where the answer is known from how they were made.
 - A list that began empty takes no type from the place of a result that a second argument has a say in, as in
   `pick(e, 1)` for `pick<T>(xs: readonly T[], d: T): T[]`, or of one that is a `T[] | null`, though it does where the parameter is a `T[]`.
 - A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
-- A new list, map or set written out where one of several types stored as one takes it, as `xs.push(["a"])` or
-  `xs.push(...["a"])` past a test of `string[][] | K[][]` or `string[] | K[]`, is made at one of the types and refused.
+- A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
+  though `xs[0] = 2` is taken.
+- A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
+  stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
+  made at one of the types and refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
