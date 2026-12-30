@@ -90,16 +90,17 @@ both is full, and a record's `true` or `false` field tells its member of a union
 where it may be several, by the fields that each is known to have (`unions.vl:viewOf`). A container keeps its own type
 beside what the test showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again: a record
 is stored as itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A part of a nominal
-type that passed as its base stays of its own type (`joins.vl:passesAsBase`), but beside a field that only the test names in
-another member it is of the base (`unions.vl:sharedBy`). A tested record goes to a place of the type the test found where
-its own type takes no more in the fields both name; else it is only read there, since who holds it by its own type may write
-to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call and at a write to an element, or to
-a field of that name whose value does not pass the test there (`looked.vl:leaves`), whatever object the write went to; which
-member of its own type the value is stays known (`nulls.vl:standing`). A field that the value's own type doesn't name is one
-no write there is seen to reach, so a write that would put another type in such a field of any record that comes there is
-refused (`storage.vl:testedAs`, `brokenBy`). Where a record of one type fails a test by one field alone, that field is known
-to have none of what the test asked for there (`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md)
-field can fail by what the field stores, and says nothing of any field then.
+type that passed as its base stays of the nominal type, and of one over several types it is those that passed
+(`joins.vl:passesAsBase`). Beside a member where only the test names that field, it is of the base
+(`unions.vl:besideHidden`). A tested record goes to a place of the type the test found where its own type takes no more in
+the fields both name; else it is only read there, since who holds it by its own type may write to it (`deliver.vl:agrees`).
+What a test found in its fields or elements ends at a call and at a write to an element, or to a field of that name whose
+value does not pass the test there (`looked.vl:leaves`), whatever object the write went to; which member of its own type the
+value is stays known (`nulls.vl:standing`). A field that the value's own type doesn't name is one no write there is seen to
+reach, so a write that would put another type in such a field of any record that comes there is refused
+(`storage.vl:testedAs`, `brokenBy`). Where a record of one type fails a test by one field alone, that field is known to have
+none of what the test asked for there (`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field
+can fail by what the field stores, and says nothing of any field then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
@@ -259,9 +260,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 - A radix constant in a record at a union of records, in `[x] == [0xFF]` or left of a `??` is read with no place, and `asMet`
   serves two arms only; reading it before the arms meet replaces that ([rows of T2.3a](../../internals/core-open-work.md)).
-- A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
-  2)[]`, or gives a function made there; beside an argument still open, as `[]`; and beside a list of a union type
-  (`calls.vl:unseenAt`).
 - A choice with `null` in an arm, a chain of `??`, and a loop with many `break`s of numbers keep variables for each link.
 - A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
   says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)`
@@ -280,6 +278,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   name: string }[]` have a test of `User | { name: string }` for `User` refused.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or the
   test is refused. As a part of a value it passes as each type that it has the fields of.
+- A record or a list of a `new` type that passed a test as a part keeps its declared fields and elements: for `p: P` and `P`
+  as `new { x: i32 | string }`, `o.p.x` after `o is { p: { x: string } }` is an `i32 | string`.
 - `let s = "a"` is a `string`, and so is a `let` with no first value whose stores are literals, so neither goes to a place
   of those literals. Nor does a record or a list with a call's literal in it.
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so `if a { m } else if b {
@@ -325,7 +325,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   there, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
   variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
-- A literal with a field that its member does not declare is not equal to itself put there.
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So `{
   x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a literal
   beside it or to an `{ x: i64, y: i64 }`.
@@ -342,8 +341,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`tests.vl:tellsViews`).
 - A cast to `f32` or `f64` is refused where its operand is a choice that holds a radix constant's bits in an `i64`
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
-- An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
-  ([S7.7](../../spec/statements.md#s7-7)).
 - An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.

@@ -2,7 +2,7 @@
 // one type is where not, as one of `{ k: "a" } | { k: "b" }` is. Where a value goes from one type to
 // another, `restored` writes what that takes.
 
-import { every, find, includes, some } from "std:array"
+import { every, find, includes, mapIndexed, some } from "std:array"
 import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
@@ -96,7 +96,7 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { join, mixes, split, works } from "./joins"
+import { fieldOf, join, mixes, split, works } from "./joins"
 import { wholeOf } from "./number_ops"
 import { nodeAt } from "./tree"
 import { given } from "./opens"
@@ -752,6 +752,48 @@ function isHidden(ts: Types, m: i32): boolean {
     && ks.some((k) => !hasAll(ts, ownOf(ts, m), k))
 }
 
+// Record `m`, one of `ms` that a test left, without the names of nominal types where a member that `isHidden` has what
+// they are made of in the same field: only the test names that one, so nothing says whether it is of the nominal type.
+function besideHidden(ts: Types, m: i32, ms: i32[]): i32 {
+  if same(ts, nameless(ts, m), m) || isHidden(ts, m) { return m }
+  const hidden: i32[] = []
+  for k in ms {
+    if isHidden(ts, k) { hidden.push(...readAt(ts, k)) }
+  }
+  const known = readAt(ts, m)
+  if hidden.length == 0 || known.length != 1 { return m }
+  const to = withoutNames(ts, known[0], hidden)
+  if to == known[0] { return m }
+  return if sortOf(ts, m) == "proved" { provedAs(ts, withoutNames(ts, slotType(ts, ownOf(ts, m)), hidden), to) } else { to }
+}
+
+// Record type `t` with what each nominal type is made of in a field that one of `others` has as that.
+function withoutNames(ts: Types, t: i32, others: i32[]): i32 {
+  const n = typeAt(ts, structure(ts, t))
+  if n.form != "record" { return t }
+  let isBare = false
+  const fields = n.names.mapIndexed((name, i) => {
+    const has: i32[] = []
+    for o in others {
+      const f = fieldOf(ts, o, name)
+      if f >= 0 {
+        has.push(...membersOf(ts, f).map((x) => nameless(ts, slotType(ts, x))))
+      }
+    }
+    const tys = membersOf(ts, n.kids[i]).map((k) => {
+      const base = nameless(ts, slotType(ts, k))
+      const isBoth = !same(ts, base, slotType(ts, k))
+        && membersOf(ts, base).some(
+        (b) => has.some((x) => same(ts, x, b)),
+      )
+      if isBoth { isBare = true }
+      return if isBoth { base } else { k }
+    })
+    return { name, ty: unionOf(ts, tys), readonly_: n.marks[i] }
+  })
+  return if isBare { recordOf(ts, fields) } else { t }
+}
+
 // `v` with each member that `isHidden` as the one of its types that a test finds it to be.
 function viewedApart(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
@@ -761,7 +803,7 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   const all: i32[] = []
   for m in ms {
     if !isHidden(ts, m) {
-      all.push(m)
+      all.push(besideHidden(ts, m, ms))
       continue
     }
     for k in readAt(ts, m) {
@@ -781,7 +823,15 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   const each = (x: Value) => {
     const xs = membersOf(ts, x.ty)
     const found = xs.filter((m) => isHidden(ts, m))
-    if found.length == 0 { return w.run.restored(w, x.op, x.ty, to) }
+    if found.length == 0 {
+      const at = unionOf(ts, xs.map((m) => besideHidden(ts, m, ms)))
+      return w.run.restored(
+        w,
+        if at == x.ty { x.op } else { step(w, at, BOX_VIEW, x.op, at) },
+        at,
+        to,
+      )
+    }
     const ks: i32[] = []
     for m in found.concat(xs.filter((m) => !isHidden(ts, m))) {
       ks.push(...readAt(ts, m))
@@ -818,7 +868,7 @@ function viewOf(ts: Types, t: i32): i32 {
 function freshView(ts: Types, t: i32): i32 {
   const ms = membersOf(ts, t)
   const all: i32[] = []
-  for m in ms { all.push(...readAt(ts, m)) }
+  for m in ms { all.push(...readAt(ts, besideHidden(ts, m, ms))) }
   if all.length == 0
     || all.some((one) => typeAt(ts, structure(ts, one)).form != "record") {
     return NEVER
@@ -830,8 +880,7 @@ function freshView(ts: Types, t: i32): i32 {
 }
 
 // The fields that all of `records` have, or `NEVER` where there are none. One whose types differ and are stored alike
-// is a value of any of them, and is only read. One of a nominal type beside what that is made of, which only the test says
-// of another record, is of that too.
+// is a value of any of them, and is only read.
 function sharedBy(ts: Types, records: i32[]): i32 {
   const ns = records.map((t) => typeAt(ts, structure(ts, t)))
   const out: { name: string, ty: i32, readonly_: boolean }[] = []
@@ -839,18 +888,13 @@ function sharedBy(ts: Types, records: i32[]): i32 {
     const own = ns[0].kids[i]
     const tys: i32[] = []
     let isOne = true
-    let isNamed = false
     let readonly_ = false
     for n in ns {
       const at = n.names.indexOf(name)
       if at < 0 { break }
       const ty = n.kids[at]
       if !same(ts, own, ty) {
-        if !same(ts, nameless(ts, own), nameless(ts, ty)) {
-          if !areAlike(ts, own, ty) { break }
-        } else {
-          isNamed = true
-        }
+        if !areAlike(ts, own, ty) { break }
         isOne = false
       }
       if n.marks[at] { readonly_ = true }
@@ -860,7 +904,7 @@ function sharedBy(ts: Types, records: i32[]): i32 {
     out.push(
       {
         name,
-        ty: if isOne { own } else { unionOf(ts, if isNamed { tys.map((t) => nameless(ts, t)) } else { tys }) },
+        ty: if isOne { own } else { unionOf(ts, tys) },
         readonly_: readonly_ || !isOne,
       },
     )
