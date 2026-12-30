@@ -1,4 +1,4 @@
-# Master push fast proof, self-compile fuel ledger, GitHub Pages playground deploy, and Release/Nightly cadence.
+# Master push: the seed, the compiler's own cost, GitHub Pages playground deploy, and Release/Nightly cadence.
 name: Master
 
 on:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: full 40-character master commit to prove (default head)
+        description: full 40-character master commit to build and measure (default head)
         required: false
         default: ""
       deploy_pages:
@@ -30,11 +30,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fast:
+  # The checks ran before the merge (scripts/land-batch.vl, scripts/land-check.vl), so master only builds
+  # the seed that later jobs and pull requests restore.
+  seed:
     uses: ./.github/workflows/ci.yml
     with:
       sha: ${{ inputs.sha || '' }}
-      fast: true
+      seed_only: true
 
   early-base:
     if: github.event_name == 'push'
@@ -51,27 +53,9 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
 
-  status:
-    needs: fast
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      - name: Post master-fast status
-        run: |
-          case "$RESULT" in success) state=success ;; failure) state=failure ;; *) state=error ;; esac
-          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$state" -f context=master-fast \
-            -f description="ci.yml fast: $RESULT" -f target_url="$URL" >/dev/null
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ inputs.sha || github.sha }}
-          RESULT: ${{ needs.fast.result }}
-          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
   fuel-record:
-    needs: fast
-    if: ${{ !cancelled() && needs.fast.outputs.seed_key != '' && needs.fast.outputs.bin_key != '' }}
+    needs: seed
+    if: ${{ !cancelled() && needs.seed.outputs.seed_key != '' && needs.seed.outputs.bin_key != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -81,14 +65,9 @@ jobs:
           fetch-depth: 50
       - uses: ./.github/actions/setup-vl
         with:
-          bin_key: ${{ needs.fast.outputs.bin_key }}
-          seed_key: ${{ needs.fast.outputs.seed_key }}
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
           warm: none
-      - name: Record self-compile fuel
-        run: scripts/vl-host/target/release/vl run scripts/fuel-record.vl --compiler build/vl-compiler.wasm
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
       - run: bash scripts/warm-seed.sh --fuel
       - name: Measure L2 base readings
         continue-on-error: true
@@ -101,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ inputs.sha || github.sha }}
-          BIN_KEY: ${{ needs.fast.outputs.bin_key }}
+          BIN_KEY: ${{ needs.seed.outputs.bin_key }}
         run: |
           set -- ~/.cache/vl/base-fuel-seed/*/fuel
           [ "$#" = 1 ] && [ -s "$1" ] || exit 0
@@ -111,7 +90,7 @@ jobs:
       - uses: actions/cache/save@v5
         with:
           path: ~/.cache/vl/base-fuel-seed
-          key: vl-base-fuel-m-${{ inputs.sha || github.sha }}-${{ needs.fast.outputs.bin_key }}
+          key: vl-base-fuel-m-${{ inputs.sha || github.sha }}-${{ needs.seed.outputs.bin_key }}
 
   cadence:
     if: github.event_name == 'push'
@@ -126,7 +105,7 @@ jobs:
           SHA: ${{ github.sha }}
 
   pages-build:
-    needs: fast
+    needs: seed
     runs-on: ubuntu-latest
     outputs:
       deploy: ${{ steps.check.outputs.deploy }}
@@ -154,8 +133,8 @@ jobs:
       - if: steps.check.outputs.deploy == 'true'
         uses: ./.github/actions/setup-vl
         with:
-          bin_key: ${{ needs.fast.outputs.bin_key }}
-          seed_key: ${{ needs.fast.outputs.seed_key }}
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
           warm: none
       - if: steps.check.outputs.deploy == 'true'
         run: |

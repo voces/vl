@@ -1,16 +1,12 @@
 #!/usr/bin/env bash
 # Nightly fuzz sweep: the same frozen seeds every run, so a red Nightly is a regression, not a new
 # find. The compiler still has many unfixed shapes, and random seeds would report those every night;
-# `--fresh` draws random seeds to hunt for them by hand. scripts/rep-fuzz-check.vl gates 16 other
-# frozen seeds on every full PR; this runs a wider set, driven by scripts/fuzz-sweep.vl
+# `--fresh` draws random seeds to hunt for them by hand. Driven by scripts/fuzz-sweep.vl
 # (.github/workflows/nightly.yml).
 # Kind: fuzzer
 #
-# Same baseline contract as scripts/fuzz-vl.vl / rep-fuzz-check.vl: a `CLASS<TAB>SHAPE` line
-# present in the baseline is a committed known issue, suppressed. What's DIFFERENT from
-# rep-fuzz-check.vl's exact bidirectional check: this script never asks for the baseline to be
-# reconciled (STALE lines are not this script's concern — that's the pinned-seed job's invariant).
-# Instead it classifies non-baselined findings by SOUNDNESS:
+# The baseline is scripts/fuzz-vl.vl's: a `CLASS<TAB>SHAPE` line in it is a known issue, suppressed.
+# Other findings are classified by SOUNDNESS:
 #   - any non-baselined INVALID-WASM / TRAP / MISMATCH -> exit 1 (an unfiled soundness hole: never OK)
 #   - non-baselined REJECT only                        -> exit 0 (report-only: the fail-loud tail)
 #
@@ -143,7 +139,7 @@ else
 fi
 
 # Aggregate: the complete non-baselined failure set across all seeds this run, class-tagged
-# `CLASS<TAB>SHAPE` — same exact-line suppression logic as rep-fuzz-check.vl (a baseline line only
+# `CLASS<TAB>SHAPE` — suppressed by exact line (a baseline line only
 # suppresses the IDENTICAL class+shape; a shape that got WORSE, e.g. REJECT -> INVALID-WASM, is a
 # new line and surfaces).
 cat "$OUT_DIR"/seed_*.tsv 2>/dev/null | sort -u > "$OUT_DIR/cur.txt" || : > "$OUT_DIR/cur.txt"

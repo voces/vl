@@ -1,4 +1,4 @@
-# Nightly fuzzing, full 8-shard capability matrix, Cachegrind trend, and weekly branch sweep.
+# Nightly fuzzing, full 8-shard capability matrix, seed cache and recovery tests, Cachegrind trend, and weekly branch sweep.
 name: Nightly
 
 on:
@@ -75,6 +75,8 @@ jobs:
       - run: ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint --no-fuel-sidecars
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: The plain seed builds itself
+        run: scripts/vl-host/target/release/vl run scripts/native-fixpoint.vl --compiler build/vl-compiler.wasm
       - run: ./scripts/seed-cache-trim.sh
       - name: Pack toolchain artifact
         run: |
@@ -192,6 +194,27 @@ jobs:
           [ "$total" = "$want" ] && [ "$graded" = "$total" ] && [ "$SHARDS" = success ]
         env:
           SHARDS: ${{ needs.matrix.result }}
+
+  seed-tests:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: nightly-side
+      - name: Seed cache and recovery tests
+        run: |
+          mkdir -p side scripts/vl-host/target/release build "$VL_SEED_CACHE_DIR"
+          tar -I zstd -xf side.tar.zst -C side --strip-components=1
+          cp side/vl scripts/vl-host/target/release/vl && cp side/vl-compiler.wasm build/
+          cp side/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
+          scripts/gate.sh --row "vl seed tests"
+        env:
+          VL_IR_STRICT: "1"
+          VL_WASM_TOOLS: ""
 
   cache-trend:
     needs: seed

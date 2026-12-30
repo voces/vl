@@ -128,10 +128,12 @@ value (`exprs.vl:fills`). Whether a value may be null is read off the shape: wha
 A test for that member rules its arm out, as one that no value gets to. After `let q = S([])`, a store `q = { e: 1 }`
 that the walk comes to later may say `E`, and the arm may say more of it, `if q != null { q.e = 2.5 }`. So the part
 notes that an arm was skipped (`OpenType.tested`), and once a use gives it a type, one round begins with none again and
-walks those arms too (`opens.vl:walksSkipped`). A function that skipped one tells its caller so (`opens.vl:toldBy`) and
-is walked for that round by a key of its own (`opens.vl:walksArms`). Past an `if`, a `match` or an `&&`, the arm counts
-all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole type there, so `let all = r.ok` takes a
-`false` later. A record that holds itself, `{ e: E, causes: Err<E>[] }`, has no value either while its `E` is open.
+walks those arms too (`opens.vl:walksSkipped`). Where such an arm says the type of a part whose own arm waits further
+on, that one is walked in the same round too (`opens.vl:walksArm`), so a chain of tests takes one. A function that skipped
+one tells its caller so (`opens.vl:toldBy`) and is walked for that round by a key of its own (`opens.vl:walksArms`).
+Past an `if`, a `match` or an `&&`, the arm counts all the same unless it leaves (`paths.vl:knowBeside`): `r` is again
+of the whole type there, so `let all = r.ok` takes a `false` later. A record that holds itself, `{ e: E, causes:
+Err<E>[] }`, has no value either while its `E` is open.
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
@@ -140,6 +142,13 @@ of `E` from its `T`. Where several are left, a value that a place takes tells th
 use of that one decides instead (`opens.vl:tellsFirst`). So does a call at such a place (`generics.vl:askedOf`). A
 record that a test found to be of a type is stored as one of that type (`unions.vl:viewed`), so that is a use of an
 empty list in it, a read alone too.
+
+Some records say a part only by the member that is nearest: `r = { ok: false, error: "x", ms: 1 }` has to be made for an
+`f64` first, and `{ e: "x" }` may be of `{ v: T | null }` too, whose field may be left out. A guess there could fix a
+part before a use that says it better, so a module is walked without it first. Only one that is refused then, and has a
+record that such a guess would place, is walked again with it (`module.vl:tellsIn`, `Run.takes`): a new record finds the
+member that would take it (`records.vl:onlyOne`) and is of the type that its fields say, and a member pairs with one of
+the same fields before any other (`opens.vl:pairedWith`). So no module that is right without it changes.
 
 The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`),
 which stays when an argument's part gets its type.
@@ -202,12 +211,25 @@ that type and becomes what gave it.
 - A function that is given another one whose parameter has an open part is refused, `mk([], (f) => f(["q"]))` for
   `mk<T>(v: T, up: (f: (x: T) => void) => void)`. The step that removes it: a place keeps the names of its open parts, so
   that `asItTakes` has nothing to find again.
-- Compiling takes time in the square of the program in two shapes, which matters from hundreds of them in one function.
-  Tests that open one another, `if !a.ok { take(b) }`, `if !b.ok { take(c) }` and so on, take a walk of the function each,
-  since an arm is walked again only once the one before it has said its type: 160 links take 5 s. The step that removes
-  it: walk only the arms that wait for the part. A written list of calls that each leave a part open,
-  `[good(0), good(1), ..]`, asks every part of the list so far at each element: 3,200 take 3 s. The step that removes it:
-  one open part for all members of one shape.
+- Tests whose arms each say the type of a result tested before them, `if !b.ok { take(a) }` and then `if !c.ok { take(b)
+  }`, take a walk of the function each: 160 links take 4 s. The step that removes it: walk only the arms that wait for
+  the part.
+- A new record that goes through a call, `r = id({ ok: false, error: "x", ms: 3 })` after `let r = succeed("a", [])`, is
+  refused where a field has to be made at a wider number. The step that removes it: the argument is asked at the type
+  that the call's place gives the type parameter, also where a part of that is open.
+- A store of `error: "x"` after one of `error: null` is refused, "expected null". The step that removes it: a part that
+  a new record gives a null takes the type of the next value beside it, as a list's does.
+- A written list of calls that each leave a part open, `[good(0), good(1), ..]`, takes time in the square of its length:
+  every part of the list so far is asked at each element, and 3,200 take 3 s, more than half of it as for any list this
+  long. The step that removes it: one open part for all members of one shape.
+- A lambda in a `return` is refused where the written result has two records of one form with another between them,
+  `() => A<T> | B<E> | A<E>`, and a call leaves `E` open. The step that removes it: a union has its open members in one
+  order, wherever it was made.
+- The number in a new record that is stored first fixes an open part, `r = { ok: false, error: 1 }`, and `r = { ok:
+  false, error: 2.5 }` after it is refused where a list would widen. The step that removes it: a record says the part by
+  a numeral, as an element does.
+- `==` of two results whose like fields hold numbers of two types, `S(2.5) == F(4)` for `{ v: T } | { v: E }`, is refused
+  where a call left one open. The step that removes it: the comparison pairs the members as a store does.
 - Numbers of two types that go through a function without types to one with an open type parameter, held in a
   record, are refused: `use(r, 1)` and then `use(r, 2.5)` for `function use(r, x) { return r.f(x) }` and
   `r = { f: id() }`. The step that removes it: the second call raises what the first said, as for `r.f(1)` and
@@ -230,5 +252,7 @@ that type and becomes what gave it.
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask
   `partsOf` before the names are taken off.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
+- A write to a field whose type is in one of two members of one form is refused where no other use says that part: `c.v
+  = "a"` after `const c = mk(1, [])` for `{ v: T } | { v: E }`.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.

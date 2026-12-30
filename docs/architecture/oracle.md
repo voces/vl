@@ -64,12 +64,12 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
 - `scripts/oracle/oracle.ts:judge`: one verdict from the oracle's outcome and the compiled run.
 - `scripts/oracle/typed-check.sh`: the typed generator over its pinned set.
 - `scripts/oracle/minimise_typed.ts`: reduces a failing cell, and gates the nightly run by family.
-- `scripts/rep-fuzz-check.vl`: the rep-composition gate over pinned seeds.
+- `scripts/fuzz-nightly.sh`: the nightly rep-composition fuzz over pinned seeds.
 - `scripts/oracle/fuzz.sh`: generate, compile, interpret and report for any generator.
 
 ## Where it runs
 
-- The full tier runs the rows `typed generator`, `rep-fuzz` and `oracle cases` of
+- The full tier runs the rows `typed generator` and `oracle cases` of
   `scripts/gate-rows.txt`. The last holds the interpreter to each `@run` case's own pin, and fails on a
   divergence that `scripts/oracle/cases-known.txt` doesn't list, or a listed one that is gone.
 - The nightly run adds `scripts/fuzz-sweep.vl` over every leg, the arithmetic and data generators
