@@ -2182,6 +2182,21 @@ export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
   return delivered(w, v, to, node, false)
 }
 
+// `deliverTo` for a value that is written at `text`, elsewhere than at `node`, where a mistake is told.
+function deliverFrom(
+  w: Walk,
+  v: Value,
+  to: i32,
+  node: i32,
+  text: i32,
+): Opnd {
+  return atEnd(
+    w,
+    v,
+    () => deliveredNow(w, v, unnamed(w.ts, to), node, false, text),
+  )
+}
+
 // Whether each of `all`, of which there is one, is a value of type `t`, which names whole numbers.
 function isEachOf(ts: Types, all: i32[], t: i32): boolean {
   const ms = shapeMembers(ts, shapeOf(ts, t))
@@ -2201,7 +2216,7 @@ export function delivered(
   node: i32,
   slot: boolean,
 ): Opnd {
-  return atEnd(w, v, () => deliveredNow(w, v, unnamed(w.ts, to), node, slot))
+  return atEnd(w, v, () => deliveredNow(w, v, unnamed(w.ts, to), node, slot, node))
 }
 
 // Whether `from` holds a type that nothing says and one of several types `to` is of its kind: which of them it
@@ -2219,28 +2234,30 @@ function deliveredNow(
   to: i32,
   node: i32,
   slot: boolean,
+  text: i32,
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   // Whichever arm runs, its value goes there.
   for x in v.ways ?? [] {
     const at = beginAside(w.b)
-    deliveredNow(w, x.v, to, x.node, slot)
+    deliveredNow(w, x.v, to, x.node, slot, x.node)
     endAside(w.b, at)
   }
   if isGone(v.ty) || isGone(to) { return v.op }
   if v.words >= 0
     && deliver(w.ts, v.ty, to, slot).how == "refused"
     && deliver(w.ts, v.words, to, slot).how != "refused" {
-    return deliveredNow(w, plain(v.words, v.op), to, node, slot)
+    return deliveredNow(w, plain(v.words, v.op), to, node, slot, text)
   }
   const one = namedAt(w, v, to)
-  if one.ty != v.ty { return deliveredNow(w, one, to, node, slot) }
+  if one.ty != v.ty { return deliveredNow(w, one, to, node, slot, text) }
   const root = rootOf(w.ts, to)
   const named = isNew(w.ts, to) && v.tree != null && !isWritten(v)
   if v.tree != null && isNum(root) && !named {
     return numberAt(w, v, root, node)
   }
-  const literal = isLiteralAt(v, node) && !named
+  // The default of a parameter with a nominal type is one already.
+  const literal = isLiteralAt(v, text) && !named && !isNew(w.ts, v.ty)
   if v.tree == null && literal && root == shapeOf(w.ts, v.ty) { return v.op }
   const written = v.tree != null && !named || v.op is OStr || v.op is OImm
   // Two nominal types that are stored alike are several, though no literal is one of them.
@@ -2252,7 +2269,7 @@ function deliveredNow(
   const lit = if written && (isNamed() || alone || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
   if lit != null { return lit }
   if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
-    return deliveredNow(w, v, root, node, slot)
+    return deliveredNow(w, v, root, node, slot, text)
   }
   if shapeOf(w.ts, v.ty) == NULL
     && !mayBeNull(w.ts, to)
@@ -2644,7 +2661,7 @@ function eachOrNull(
     const n = convert(w, x, shapeOf(w.ts, own), wide)
     assign(w.b, out, heldAs(w, n, wide, to))
   } else {
-    assign(w.b, out, deliveredNow(w, plain(own, x), to, node, slot))
+    assign(w.b, out, deliveredNow(w, plain(own, x), to, node, slot, node))
   }
   const some_ = closeBody(w.b, outer)
   stmt(w.b, sIf(none, null_, some_, out, true))
@@ -3360,13 +3377,14 @@ export function argumentsAt(
   while i >= 0 {
     const v = held(w, vs[i], marks[i])
     const own = if left == null { null } else { left[i] }
+    const text = own?.node ?? nodes[i]
     const had = w.faults.length
     if params[i] != -1 {
       if params[i] != OWN { asked(w, vs[i], types[i]) }
-      out[i] = deliverTo(w, v, types[i], nodes[i])
+      out[i] = deliverFrom(w, v, types[i], nodes[i], text)
     } else {
-      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, own?.node ?? nodes[i]))
-        && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, text))
+        && !same(w.ts, v.ty, types[i]) { deliverFrom(w, v, types[i], nodes[i], text) } else { operand(w, v, nodes[i]) }
     }
     // The call has no text for it: what doesn't fit is the default.
     if own != null {
