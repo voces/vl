@@ -113,7 +113,7 @@ A use tells the parts of one of several records by the member of the other type 
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
 (`deliver.vl:mayGo`). A value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing
 of `E` from its `T`. Where several are left, a value that a place takes tells the first that can hold it, and any other
-use of that one decides instead (`opens.vl:tellsFirst`). A record that a test found to be of a type is stored as
+use of that one decides instead (`opens.vl:tellsFirst`). So does a call at such a place (`generics.vl:askedOf`). A record that a test found to be of a type is stored as
 one of that type (`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
 
 The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`),
@@ -161,6 +161,14 @@ that type and becomes what gave it.
 - A literal put in a variable or a field where a value with a member that no value can be yet is held, `r = { ok: false,
   error: "x", ms: 1 }` after `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that removes it: it
   finds its member in `allMembers`, as in a `return`.
+- Two results whose numbers have different types don't meet once one is in a variable, an `if` arm or another call:
+  `q = p` for `let q = S([2.5])` and `const p = S([1])`. A call written at the place takes the place's type
+  (`generics.vl:askedOf`). The step that removes it: the arms are asked at the type that they meet at.
+- A store under a test that works out a wider number from the field itself, `w.e = w.e + 0.5` after `{ e: 1 }`, is refused in
+  a function called through another one and in a loop over the elements of a list, and so are some longer mixes of stores,
+  tests and calls. The step that removes it: what an earlier round said stands while the skipped arms are walked.
+- Of two like records, the first store decides one: `{ e: 1 }` and then `{ e: 2.5 }` is refused where the other record has
+  a text. The step that removes it: a weak answer widens like a number.
 - Two arguments for one type parameter, `pick(S([]), null)`, and `a.concat(b)` have the type of the first alone, so what the
   other leaves open is not kept. The step that removes it: the type parameter is told `withLeft` of the two.
 - A record made by an `if` in the variable's own text, `const r = if b { { e: "s" } } else { { v: [] } }`, refuses

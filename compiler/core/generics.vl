@@ -495,11 +495,19 @@ function givenIn(
 // What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
 // arguments `met` and says no type: a type that all of them go to, or NEVER.
 function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
-  return if want < 0 || !met.some((m) => shapeOf(w.ts, m.v.ty) == NULL) { NEVER } else { askedOf(w, s, met, hole, want) }
+  return if want < 0 || !met.some((m) => shapeOf(w.ts, m.v.ty) == NULL) { NEVER } else { askedOf(w, s, met, hole, want, true) }
 }
 
-// The type that a place of type `want` has where the result of `s` has `hole`, if all of `met` go to it, or NEVER.
-function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
+// The first type that a place of type `want` has where the result of `s` has `hole` and that all of `met` go to, or NEVER:
+// of several records that are alike the place may say several. `alone`: only where it says no other.
+function askedOf(
+  w: Walk,
+  s: Signature,
+  met: Met[],
+  hole: i32,
+  want: i32,
+  alone: boolean,
+): i32 {
   const asked: Met[] = []
   // A result that is not written says nothing.
   if s.result < 0 { return NEVER }
@@ -521,10 +529,10 @@ function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
       asked,
     )
   }
-  if asked.length == 0 { return NEVER }
-  const t = asked[0].v.ty
-  if asked.some((m) => !same(w.ts, m.v.ty, t)) { return NEVER }
-  const fits = met.every((m) => {
+  const isMixed = asked.some((m) => !same(w.ts, m.v.ty, asked[0].v.ty))
+  if alone && isMixed { return NEVER }
+  const fits = (t: i32) => shapeOf(w.ts, t) != NOTHING
+    && met.every((m) => {
     const one = literalOf(w.ts, m.v)
     return deliver(
       w.ts,
@@ -534,7 +542,7 @@ function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
     ).how
       != "refused"
   })
-  return if fits { t } else { NEVER }
+  return asked.map((m) => m.v.ty).find(fits) ?? NEVER
 }
 
 // `own`, the types that the arguments of a call give the type parameters of `s`, or others where the call makes
@@ -556,7 +564,9 @@ function atPlace(
     const at = signatureAt(
       w,
       a,
-      args.map((t) => if t < 0 { UNKNOWN } else { t }),
+      args.map(
+        (t) => if t < 0 || isOpen(w.opens, t) { UNKNOWN } else { t },
+      ),
       node,
     )
     return at == null
@@ -571,7 +581,7 @@ function atPlace(
       || !met[k].every((m) => isWrittenOut(w, m)) {
       return t
     }
-    const asked = askedOf(w, s, met[k], holes[k], want)
+    const asked = askedOf(w, s, met[k], holes[k], want, false)
     return if asked == NEVER { t } else { asked }
   })
   return if goes(at) { at } else { own }
