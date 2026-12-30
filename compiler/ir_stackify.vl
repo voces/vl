@@ -1,8 +1,8 @@
 // STACK's stackify pass (review §4.4): one walk over a function that decides, per temp and per
 // valued statement's out, where its value waits between its definition and its one use. Lowering
 // reads the marks and has no order to prove. A temp is written at its use; or, when a statement
-// that reads other operands first opens between the two (a valued `if`, a `??` box, an arm site,
-// an integer switch, a stash, a store), before that statement, left on the stack beneath it; or,
+// that reads other operands first opens between the two (a valued `if`, a `??` box,
+// an integer switch, a store), before that statement, left on the stack beneath it; or,
 // where its reader cannot take it from the stack in order, at its `let`, into a local. A local's
 // value is written at its `let`, so every temp pending there is written by then too.
 
@@ -12,24 +12,13 @@ import {
   OStr,
   OVar,
   Opnd,
-  RAfterEffects,
-  RFieldNull,
-  RJoinNull,
-  RNullOf,
   RRawOp,
-  RRetNull,
-  RStashSet,
-  RTagStash,
-  Rhs,
-  SArmSite,
-  SArmWrite,
   SAssign,
   SBlock,
   SBoundsCheck,
   SBr,
   SDrop,
   SEffect,
-  SForIn,
   SGlobalSet,
   SIf,
   SIntSwitch,
@@ -63,18 +52,6 @@ export type StackMarks = { skMark: i32[], skRoots: Map<i32, i32[]> }
 // Shared empty lists the walk reads and never writes: no allocation where a node has none.
 const SK_NONE: i32[] = []
 const SK_NO_OPS: Opnd[] = []
-
-// Whether a temp of `f` that `r` defines is written at its use in no order with the others: a bare
-// `null`, which can hold no local to wait in, where records are held as their fields or `forced`.
-export function skUnordered(f: IrFn, forced: boolean, r: Rhs): boolean {
-  return (forced || f.irFieldsHeld) && isTypedNull(r)
-}
-
-// Whether `r` is a typed `null` that runs nothing, which fits every reader's reference and so takes no local at one.
-export function isTypedNull(r: Rhs): boolean {
-  if r is RNullOf { return r.nuRead.length == 0 }
-  return r is RRetNull || r is RJoinNull || r is RFieldNull
-}
 
 // The marks of `f`. `forced`: the lowering could not read a staged value in order (`irLRetry`), so
 // each takes a local. `noLocal` says, by variable, which locals the lowering cannot give
@@ -317,7 +294,6 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         w.kwMark[v] = STK_PUSH
         return 0
       }
-      skFloorReads(w, r)
       // Written at its `let`, it needs every temp pending there written already: each takes a
       // local too.
       if w.kwMark[v] == STK_LOCAL {
@@ -327,7 +303,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         return 0
       }
       if w.kwMark[v] == STK_NONE { w.kwMark[v] = STK_AT_USE }
-      if !skUnordered(f, w.kwForced, r) { pending.push(v) }
+      pending.push(v)
     }
     SIf => {
       const exitBr = n.siOut < 0
@@ -350,12 +326,6 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       skAfter(st, pending, roots, n.siOut)
       skBodies(w, st, id, n.siOut)
     }
-    SArmSite => {
-      const roots = skStage(w, id, n.saOps, pending)
-      skConsume(w, n.saOps, pending)
-      skAfter(st, pending, roots, n.saOut)
-      for a in n.saArms { skPushBody(st, a, n.saOut) }
-    }
     SIntSwitch => {
       const on = [n.isOn]
       const roots = skStage(w, id, on, pending)
@@ -366,11 +336,9 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     }
     SEffect => {
       const r = n.efRhs
-      skFloorReads(w, r)
       const reads = irRhsOpnds(r)
       skTakeOrder(w, reads, pending)
-      const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else { SK_NO_OPS }
-      skStore(w, id, cs, reads, pending)
+      skStore(w, id, SK_NO_OPS, reads, pending)
     }
     SAssign => {
       const src = [n.asSrc]
@@ -414,35 +382,9 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       skTakeOrder(w, ops, pending)
       skConsume(w, ops, pending)
     }
-    SArmWrite => {
-      skConsume(w, [n.awV], pending)
-      skBodies(w, st, id, -1)
-    }
-    SForIn => {
-      skConsume(w, [n.xfList], pending)
-      skBodies(w, st, id, -1)
-    }
     SBlock | SLoop | STrap => {
       skConsume(w, [], pending)
       skBodies(w, st, id, -1)
-    }
-  }
-  return 0
-}
-
-// An after-effects value writes each effect not staged itself above a floor of its own, so
-// a value staged below it cannot be read there: each one an effect reads through the temps it
-// writes at their use waits in a local instead.
-function skFloorReads(w: SkWalk, r: Rhs) {
-  if !(r is RAfterEffects) { return 0 }
-  for e in r.aeEff {
-    if (
-      e is OVar
-      && e.ov >= 0
-      && e.ov < w.kwMark.length
-      && w.kwMark[e.ov] == STK_AT_USE
-    ) {
-      for x in w.kwOps[e.ov] { skSpillIn(w, x) }
     }
   }
   return 0
@@ -492,21 +434,6 @@ function skTakeIn(w: SkWalk, o: Opnd, pending: i32[], t: SkTake) {
 // Whether operand `o` is a constant leaf, written where the reader reads it: a variable's read
 // may be taken from its local elsewhere (a held receiver), so it is none, but in a unit.
 function skLeaf(o: Opnd): boolean { return o is OImm || o is OStr }
-
-// Moves to a local each value left on the stack that operand `o` reads, through the temps it
-// writes at their use.
-function skSpillIn(w: SkWalk, o: Opnd) {
-  if !(o is OVar) || o.ov < 0 || o.ov >= w.kwMark.length { return 0 }
-  const m = w.kwMark[o.ov]
-  if m == STK_STACK {
-    skSpill(w, o.ov)
-    return 0
-  }
-  if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
-    for x in w.kwOps[o.ov] { skSpillIn(w, x) }
-  }
-  return 0
-}
 
 // A valued statement's out `t` waits on the stack for its reader, unless it takes a local.
 function skOut(w: SkWalk, t: i32, pending: i32[]) {

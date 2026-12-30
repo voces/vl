@@ -65,7 +65,7 @@ is narrowed to, where the destination holds a member under another tag; delivere
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit
    through `unwrittenReadRowIn`) is a fresh empty
-   one of that type (`RFreshEmpty`), and a walk of it runs no iteration: nothing writes the stored
+   one of that type, and a walk of it runs no iteration: nothing writes the stored
    one, so no program can tell them apart. Every map type of one kind shares a rep, so a reader of
    map storage asks that fact, never a rep mismatch.
 
@@ -140,10 +140,7 @@ is narrowed to, where the destination holds a member under another tag; delivere
    if a compaction moved the entry, `__map_resync__` (`irMapResyncFnCode`) moves the cursor to just
    before the first entry with a later sequence, where JS `Map` iteration goes next.
 5. A `keys()` or `values()` head walks a copy of the entries taken at the call: the list the
-   shape's keys or values helper (`compiler/ir_helper.vl:irMapOpFnCode`) materialises, or, for a map whose value slot stores another type, a clone of its entry arrays
-   (`compiler/ir_lower.vl:mapWalkClone`). The clone is read at the slot's rep through its own
-   variable rather than typed at that rep, which would put a type the checker never gave into
-   every consumer.
+   shape's keys or values helper (`compiler/ir_helper.vl:irMapOpFnCode`) materialises.
 
 ## Interface
 
@@ -151,14 +148,13 @@ is narrowed to, where the destination holds a member under another tag; delivere
   `compiler/gen_state.vl:mapTy` and siblings (the map structs), `compiler/gen_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
   `compiler/gen_state.vl:mapDeleteMerge` (the delete family switch), `compiler/ir_unit_map.vl:unitMap` (a map rep's
-  shape), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep) and
+  shape) and
   `compiler/ir_val_key.vl:mapValTy` (a value key's map struct).
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
   the runtime helpers in `compiler/ir_helper.vl` (the probes `probeStr`, `probeI32` and `probeVal`, the small-mode scan
-  `scanBegin`, the resize, store, operation, compaction, resync, grow and copy helpers) and the IR walk
-  (`compiler/ir_lower.vl:forIn`).
+  `scanBegin`, the resize, store, operation, compaction, resync, grow and copy helpers).
 
 A list, map or set read as another type is [`core`](../core/README.md)'s: [containers](../core/containers.md) and
 [declared types](../core/declared.md) say which are read in place and which are refused.
@@ -209,6 +205,5 @@ without its index because its lowering has a check of its own.
 
 ## Status
 
-Partial. The layouts hold for every collection. `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync
-outside the IR, until the walk's cursor is an IR variable. What the core refuses of lists and maps read as other types is
+Partial. The layouts hold for every collection. What the core refuses of lists and maps read as other types is
 in [containers](../core/containers.md#gaps).

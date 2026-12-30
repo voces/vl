@@ -189,7 +189,6 @@ compiler does better. None of these changes what a program prints.
 ## Code that nothing needs
 
 `compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
-scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. `ir_lower.vl:rhs` leads
-to branches for right-hand sides that no producer makes, and `ir_verify_facts.vl` to facts that no plan gives. An `Rhs`
-or `IrNode` member that nothing constructs goes with its branch in `ir_lower.vl`, `ir_verify.vl` and the passes, and then the
-script finds the next part.
+scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The operations in
+`ir_lower.vl` and `ir_verify.vl` hold branches for a function built from a syntax tree, which no function is, and
+`ir_verify_facts.vl` finds facts that no plan gives.

@@ -20,8 +20,6 @@ import {
   OVar,
   Opnd,
   RCall,
-  RCallRef,
-  RCallRefHead,
   RCopy,
   RGetField,
   RGlobalGet,
@@ -209,8 +207,7 @@ function source(b: Body, n: IrNode, v: i32): i32 {
     return if splits(b, o) { FROM_FIELDS } else { FROM_WHOLE }
   }
   const r = rhsOf(n)
-  const fields = if r is RMakeRec { !r.mrSet
-    && r.mrSrc.length == 0
+  const fields = if r is RMakeRec { r.mrSrc.length == 0
     && !r.mrVariant
     && r.mrFields.length == repNodeKids(rep).length
     && r.mrLayout.length == r.mrFields.length } else if r is RCall { recValueResult(r.caCallee) == rep } else { r is RGlobalGet && cellRep.has(r.ggSym) }
@@ -276,7 +273,6 @@ function fieldUse(
   if n is SSetField {
     return isVar(n.sfV, v)
       && !isVar(n.sfSrc, v)
-      && !n.sfPark
       && irOpndRep(f, n.sfSrc) == kids[n.sfIx]
   }
   if movedFrom(n) != null {
@@ -693,7 +689,6 @@ function remade(rep: i32, ls: i32[]): RMakeRec {
     mrRow: -1,
     mrVariant: false,
     mrBuiltRow: recFacts.rfPlaces[rep]?.rpRow ?? -1,
-    mrSet: false,
   }
 }
 
@@ -809,28 +804,6 @@ function addsStatements(e: Edit): boolean {
   return false
 }
 
-// A closure call's head has no local to wait in below an added statement: its closure waits instead,
-// and the call writes the head.
-function headsAtCall(f: IrFn) {
-  const heads: Map<i32, boolean> = Map()
-  for n in f.irNodes {
-    const h = rhsOf(n)
-    if !(n is SLet) || !(h is RCallRefHead) { continue }
-    const c: RCopy = { cpV: h.chFn }
-    n.lRhs = c
-    f.irVars[n.lDst].vRep = irOpndRep(f, h.chFn)
-    if h.chFn is OVar { f.irVars[n.lDst].vTy = f.irVars[h.chFn.ov].vTy }
-    heads[n.lDst] = true
-  }
-  for n in f.irNodes {
-    const r = rhsOf(n)
-    if r is RCallRef && r.crFn is OVar && heads.has(r.crFn.ov) {
-      r.crHead = false
-    }
-  }
-  return 0
-}
-
 function rewrite(b: Body) {
   const f = b.bdFn
   const e: Edit = { edFn: f, edFields: Map(), edAt: -1, edOut: [] }
@@ -843,10 +816,7 @@ function rewrite(b: Body) {
     f.irRetExtra = fieldLocals(f, rr)
     f.irRetRep = noRep
   }
-  if addsStatements(e) {
-    f.irFieldsHeld = true
-    headsAtCall(f)
-  }
+  if addsStatements(e) { f.irFieldsHeld = true }
   for body in bodiesOf(f) {
     const old = [...body]
     while body.length > 0 { body.pop() }

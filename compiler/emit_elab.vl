@@ -712,9 +712,6 @@ const elabRetRecMemo: Map<i32, i32[]> = Map()
 // Per plain function, the record it returns; per call to one, that function.
 const elabPlainRecMemo: Map<i32, i32[]> = Map()
 const elabAnyRetRecord = false
-// Per call, the member of the record its callee returns that the call's value is used as (-1
-// for a value dropped); per holder binding, that member's function type.
-const elabResMembers: Map<i32, i32[]> = Map()
 const elabResHolderTys: Map<i32, i32[]> = Map()
 const elabResTys: Map<i32, i32[]> = Map()
 
@@ -748,9 +745,6 @@ export function elabLetAssigned(d: i32): boolean {
 const elabSlotRecDecl: i32[] = []
 const elabSlotRecField: string[] = []
 const elabSlotRecAt: i32[] = []
-// Each call through such a field's place, with the record it calls a member of.
-const elabPlaceRecs: Map<i32, i32[]> = Map()
-
 // The record signatures slot `d.f` of the `let` `d` holds whole; none where it holds none.
 export function elabSlotFieldRecord(d: i32, f: string): i32[] {
   let i = 0
@@ -762,13 +756,6 @@ export function elabSlotFieldRecord(d: i32, f: string): i32[] {
     i = i + 1
   }
   return []
-}
-
-// The record signatures call `c` through a field's place calls a member of, under instance `k`;
-// none where it is no such call.
-export function elabPlaceRecordAt(c: i32, k: i32): i32[] {
-  const at = elabPairUnder(elabPlaceRecs, c, k)
-  return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
 }
 
 // The function declaration whose body holds node `x`; -1 at the top level, -2 where the parent
@@ -793,7 +780,6 @@ const elabAnyHolderRec = false
 
 // Whether this build's elaboration found any binding holding a returned record whole.
 export function elabHasHolderRecords(): boolean { return elabAnyHolderRec }
-const elabResKeeps: Map<i32, i32[]> = Map()
 const elabThroughMembers: Map<i32, i32[]> = Map()
 const elabRecTable: i32[][] = []
 
@@ -829,11 +815,6 @@ export function elabHolderRecordAt(d: i32, k: i32): i32[] {
   return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
 }
 
-// Whether call `c`'s value, under instance `k`, is a record a holder keeps whole.
-export function elabCallKeepsRecordAt(c: i32, k: i32): boolean {
-  return elabPairUnder(elabResKeeps, c, k) == 1
-}
-
 export function elabThroughMemberAt(c: i32, k: i32): i32 {
   return elabPairUnder(elabThroughMembers, c, k)
 }
@@ -854,19 +835,6 @@ export function elabPlainReturnsRecord(d: i32): i32[] {
   return elabPlainRecMemo.get(d) ?? []
 }
 
-// The member call `c`, under instance `k`, uses of the record its callee returns: its index, -1
-// for a value dropped, -2 where the elaboration noted none.
-export function elabCallResultMember(c: i32, k: i32): i32 {
-  if !elabResMembers.has(c) { return -2 }
-  const v = elabPairUnder(elabResMembers, c, k)
-  return if v < 0 { -2 } else { v - 2 }
-}
-
-// Whether call `c` has a member fact under some instance, asked before resolving one.
-export function elabHasResultFact(c: i32): boolean {
-  return elabResMembers.has(c)
-}
-
 // The function type call `c`'s value is, as the member of a returned record it is used as; -1.
 export function elabCallResultTy(c: i32, k: i32): i32 {
   return if elabResTys.has(c) { elabPairUnder(elabResTys, c, k) } else { -1 }
@@ -883,20 +851,6 @@ export function elabHolderMemberTy(d: i32, k: i32): i32 {
 // Whether `const` binding `d` holds one member's type under some instance.
 export function elabHasHolderMemberTy(d: i32): boolean {
   return elabResHolderTys.has(d)
-}
-
-// Per call, triples of the instance, the argument and the member `elabHandMembersNote` chose.
-const elabHandMembers: Map<i32, i32[]> = Map()
-
-// `elabCallHandMember` for call `ix`'s argument `i` under instance `from`.
-export function elabCallHandMemberAt(ix: i32, i: i32, from: i32): i32 {
-  const row = elabHandMembers.get(ix) ?? []
-  let j = 0
-  while j + 2 < row.length {
-    if row[j] == from && row[j + 1] == i { return row[j + 2] }
-    j = j + 3
-  }
-  return -2
 }
 
 // The callee of call node `r`, parens peeled, or -1 where `r` is no call.
@@ -1490,27 +1444,6 @@ const luOvTys: i32[] = []
 export let luOvOn = 0
 // Moves at every push and drop of an override: a memo of reads names it in its key.
 export let luOvGen = 0
-
-// Pushes an override of node `ix` to type `ty`; returns the mark `luOvLeave` restores to.
-export function luOvEnter(ix: i32, ty: i32): i32 {
-  const mark = luOvNodes.length
-  luOvNodes.push(ix)
-  luOvTys.push(ty)
-  luOvOn = 1
-  luOvGen = luOvGen + 1
-  return mark
-}
-
-// Drops every override pushed since `mark`.
-export function luOvLeave(mark: i32) {
-  while luOvNodes.length > mark {
-    luOvNodes.pop()
-    luOvTys.pop()
-  }
-  luOvOn = if luOvNodes.length > 0 { 1 } else { 0 }
-  luOvGen = luOvGen + 1
-  return 0
-}
 
 // The type an active override gives node `ix`, or -1.
 export function luOvTyOf(ix: i32): i32 {
@@ -2700,11 +2633,6 @@ function elabPairIn(bank: Map<i32, i32[]>, ix: i32, k: i32): i32 {
 
 // The empty member list a closed type keys by.
 const elabFnNone: i32[] = []
-
-// Whether a value of type `opTy` carries a function set of two or more members.
-export function elabFnSetIsSet(opTy: i32): boolean {
-  return opTy >= 0 && elabFnSetOf(opTy).length >= 2
-}
 
 // The members of the tagged set `opTy` carries that pass an `is` test against `t`, where some do
 // and some do not and every member answers; [] otherwise, the test then no member-id test.
