@@ -7,6 +7,7 @@ import {
   OStr,
   OVar,
   Opnd,
+  PrimOp,
   RCall,
   RListCut,
   RListElem,
@@ -29,7 +30,7 @@ import {
   VarKind,
   irNodeWrites,
 } from "../ir"
-import { irNodeEndsPath, oiOf, ovOf, sIf } from "../ir"
+import { irNodeEndsPath, irRhsOf, oiOf, ovOf, sIf } from "../ir"
 import { irRhsEffect } from "../ir_effect"
 import { Packed } from "./bytes_io"
 import { BOOL, I32, Types, typeAt } from "./table"
@@ -151,8 +152,9 @@ export function stmt(b: Builder, n: IrNode): i32 {
   b.code.ats.push(b.node)
   const id = b.code.stmts.length - 1
   b.at.push(id)
-  if resizing(b, n) == "shortens" { b.cuts += 1 }
-  if changing(n) { b.changes += 1 }
+  const r = irRhsOf(n)
+  if shortens(b, r) { b.cuts += 1 }
+  if changing(n, r) { b.changes += 1 }
   if n is SIf && n.siOut >= 0 { b.outs[n.siOut] = true }
   return id
 }
@@ -238,11 +240,52 @@ export function neverRuns(b: Builder, make: () => void) {
   }
 }
 
+// Operation `op` of `x` and `y`, which gives a `ty`.
+export function binary(
+  b: Builder,
+  ty: i32,
+  op: PrimOp,
+  x: Opnd,
+  y: Opnd,
+): Opnd {
+  return let_(b, ty, { poOp: op, poArgs: [x, y] })
+}
+
+// Does `then` where `test` holds.
+export function when(b: Builder, test: Opnd, then: () => void) {
+  const outer = openBody(b)
+  then()
+  stmt(b, sIf(test, closeBody(b, outer), [], -1, false))
+}
+
+// Does `then`, which leaves, unless `test` holds.
+export function unless(b: Builder, test: Opnd, then: () => void) {
+  const outer = openBody(b)
+  then()
+  stmt(b, sIf(test, [], closeBody(b, outer), -1, true))
+}
+
 // Leaves for `out` unless `go` holds: a loop's test.
 export function leaveUnless(b: Builder, go: Opnd, out: i32) {
   const outer = openBody(b)
   branch(b, out)
   stmt(b, sIf(go, [], closeBody(b, outer), -1, true))
+}
+
+// Does `turn` as long as the test that `go` writes holds. It is given the labels that start one more turn and that are
+// past the loop.
+export function loop(
+  b: Builder,
+  go: () => Opnd,
+  turn: (again: i32, out: i32) => void,
+) {
+  const out = newLabel(b)
+  const again = newLabel(b)
+  const outer = openBody(b)
+  leaveUnless(b, go(), out)
+  turn(again, out)
+  branch(b, again)
+  closeLoop(b, outer, again, out)
 }
 
 // Ends the loop whose turn is the open body, which is in `outer`: `again` starts one more, `out` is past it.
@@ -255,7 +298,7 @@ export function closeLoop(b: Builder, outer: i32[], again: i32, out: i32) {
 
 // `k = k + by` over an `i32` variable.
 export function stepOn(b: Builder, k: i32, by: Opnd) {
-  assign(b, k, let_(b, I32, { poOp: "add", poArgs: [ovOf(k), by] }))
+  assign(b, k, binary(b, I32, "add", ovOf(k), by))
 }
 
 export function newLabel(b: Builder): i32 {
@@ -330,11 +373,10 @@ export function pushOnly(b: Builder, o: Opnd): boolean {
 
 function runsCode(f: Callee): boolean { return !f.host || f.back }
 
-// Whether `n` may write into a list or a map that exists already: a statement that stores, or a
+// Whether `n`, whose operation is `r`, may write into a list or a map that exists already: a statement that stores, or a
 // right-hand side that writes anything, as its effect says. A call is none: it counts as what its
 // function writes.
-function changing(n: IrNode): boolean {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+function changing(n: IrNode, r: Rhs | null): boolean {
   // A push writes no place that the list has already, a new list is no list that exists, and a print writes out.
   if r is RListPush || r is RListPushMany { return false }
   if r is RMakeList || r is RPrint { return false }
@@ -354,20 +396,18 @@ export function storedLast(b: Builder): boolean {
   return n is SListSet || n is SEffect && n.efRhs is RMapSet
 }
 
-// What `n` may do to the length of a list. A function that is called may do anything.
-function resizing(b: Builder, n: IrNode): "grows" | "shortens" | "keeps" {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  const less = r is RListCut
+// Whether operation `r` may make a list shorter. A function that is called may do anything.
+function shortens(b: Builder, r: Rhs | null): boolean {
+  return r is RListCut
     || r is RListElem && r.elTake
     || r is RCall && runsCode(b.code.calls[r.caCallee])
-  const more = r is RListPush || r is RListPushMany
-  return if less { "shortens" } else if more { "grows" } else { "keeps" }
 }
 
 // Whether a statement after the first `from` may change the length of a list.
 export function mayResize(b: Builder, from: i32): boolean {
   for k in from until b.code.stmts.length {
-    if resizing(b, b.code.stmts[k]) != "keeps" { return true }
+    const r = irRhsOf(b.code.stmts[k])
+    if r is RListPush || r is RListPushMany || shortens(b, r) { return true }
   }
   return false
 }
@@ -522,10 +562,11 @@ export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
 // another place may start with the text of a variable, which keeps its own.
 function appendsTo(c: Code, i: i32): i32 {
   const n = c.stmts[i]
-  const next = if i + 1 < c.stmts.length { c.stmts[i + 1] } else { null }
-  if !(n is SLet) || !(next is SAssign) { return -1 }
+  if !(n is SLet) { return -1 }
   const r = n.lRhs
   if !(r is RStrOp) || r.soGrow == null || r.soGrow.sgMode == 2 { return -1 }
+  const next = if i + 1 < c.stmts.length { c.stmts[i + 1] } else { null }
+  if !(next is SAssign) { return -1 }
   const s = r.soArgs[0]
   const to = next.asSrc
   return if s is OVar && s.ov == next.asDst && to is OVar && to.ov == n.lDst { s.ov } else { -1 }
@@ -535,8 +576,7 @@ function appendsTo(c: Code, i: i32): i32 {
 // the variable is a literal, which leaves no room behind it, or an append to it just before. What it
 // holds is then the last string that goes on in its buffer.
 export function ownBuffers(c: Code) {
-  const at: i32[] = []
-  for i in 0 until c.stmts.length { at.push(appendsTo(c, i)) }
+  const at = c.stmts.mapIndexed((_n, i) => appendsTo(c, i))
   if !at.some((v) => v >= 0) { return }
   const shared = c.vars.map((v) => v.role == "param")
   for n, i in c.stmts {
