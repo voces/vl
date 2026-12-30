@@ -85,10 +85,12 @@ import {
   Module,
   OpenBy,
   OpenType,
+  Places,
   SETTLED,
   Store,
   Write,
   newInstance,
+  noPlaces,
   tokOf,
 } from "./record"
 import { Solve, nameOf } from "./solve"
@@ -475,6 +477,8 @@ export type Walk = {
   // lambdas at a place whose function type gives nothing as they are walked. One that has its type parameter from the
   // lambda itself is no such place.
   typed: i32[],
+  // `Instance.places` of this round.
+  places: Places,
   held: Held[],
   mute: Set<i32>,
   idle: Set<i32>,
@@ -525,8 +529,6 @@ export type Walk = {
   says: Map<i32, i32>,
   takes: Map<i32, i32[]>,
   handed: Map<i32, i32>,
-  // The lists known to hold something, each with what `Builder.cuts` is where that holds.
-  full: { at: string, cuts: i32 }[],
   // What is known of variables where the walk stands, the newest last.
   known: Known,
   // By function inside this one, as its declaration: what is known of the variables there, for each object of it.
@@ -548,6 +550,8 @@ export type Walk = {
   behind: boolean,
   // The value of `Builder.changes` that the count has taken in, as a write to "[at]".
   changed: i32,
+  // The value of `Builder.cuts` taken in as ends of `CUT`, or -1 before the walk knows a list to hold something.
+  shorter: i32,
   // The field names that this walk wrote, "()" for all that a call of something unknown may write.
   wrote: Map<string, boolean>,
   // For each part that a test read, the count then and the type it read.
@@ -699,6 +703,22 @@ export type Run = {
   stale: boolean,
   // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
   told: Set<string>,
+  // Whether a shared variable that changes has its whole module walked again (`program.vl:compileCore`).
+  byModule: boolean,
+  // Whether functions may be begun again alone: only until `module.vl:dropLeft` lets go of what such walks leave.
+  begins: boolean,
+  // Those that read the type of a shared variable which has another by now. They are walked again from nothing.
+  anew: Set<string>,
+  // Those that gave a call a value with an open part, or had one of theirs typed by another function, since the module's
+  // round began.
+  fed: Set<string>,
+  // Since the module's round began: what read the type of each variable of common_vars.vl, by the key of what keeps it; the
+  // records of those that have another type by now; and how often each function began again from nothing, by `ownerOf`.
+  readers: Map<string, Instance[]>,
+  outdated: Set<i32>,
+  retold: Map<string, i32>,
+  // Whether an instance knows a shared variable by such a record (known_funcs.vl).
+  isOutdated: (w: Walk, i: Instance) => boolean,
   solve: Solve,
   // What the walks before found of the whole program, or null where a walk may rest on nothing that it can't see.
   given: Foreknown | null,
@@ -745,8 +765,8 @@ export type Run = {
   // The types of the slots that a module above may put functions into.
   lent: i32[],
   // The functions, or those of one written type, that something wrote in a slot which holds functions by name and not
-  // these. They count where nothing else has the module walked again.
-  wants: { slot: i32, func: i32 }[],
+  // these, and the key of the instance that did. They count where nothing else has the module walked again.
+  wants: { slot: i32, func: i32, by: string }[],
   // Such slots whose functions have no one type (self_made.vl).
   endless: Set<i32>,
   // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
@@ -896,6 +916,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     said: [],
     drops: [],
     typed: [],
+    places: noPlaces(),
     held: [],
     mute: Set(),
     idle: Set(),
@@ -925,7 +946,6 @@ export function newWalk(run: Run, i: Instance): Walk {
     says: Map(),
     takes: Map(),
     handed: Map(),
-    full: [],
     known: newKnown(),
     declared: Map(),
     copies: [],
@@ -939,6 +959,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     wroteBy: Map(),
     behind: false,
     changed: 0,
+    shorter: -1,
     wrote: Map(),
     testedAt: Map(),
     testedTy: Map(),
@@ -981,6 +1002,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       filled: run.filled,
       bases: run.bases,
       remade: run.remade,
+      fed: run.fed,
       keeps: false,
       pending: [],
       goes: false,
@@ -1833,8 +1855,41 @@ export function mayTell(w: Walk, h: Instance): boolean {
   return h === w.i || !w.i.near || h.near
 }
 
+// Has what read `h` walked again: this walk, those of `Run.readers` where none is over, or else the whole module.
 function changed(w: Walk, h: Instance) {
-  if h === w.i { w.again = true } else { w.run.stale = true }
+  if h === w.i {
+    w.again = true
+    return
+  }
+  const m = w.run.modules[w.run.open]
+  if !w.run.begins || m == null {
+    w.run.stale = true
+    return
+  }
+  const readers = w.run.readers[h.key] ?? []
+  const live = readers.filter((i) => !w.run.isOutdated(w, i))
+  // Of one known by its name alone there is no record here. Functions then know a list or record of functions by the name,
+  // whatever parts it has.
+  const rec = w.run.commonNow[h.key]
+  if rec != null { w.run.outdated.add(rec) }
+  const isOwn = rec != null || h.raised.values().every((t) => isKnown(w.ts, t))
+  if readers.length == 0 || !isOwn || !live.every((i) => mayGoAgain(w.run, i)) {
+    w.run.stale = true
+    return
+  }
+  m.begun = true
+  for i in live { w.run.anew.add(ownerOf(i)) }
+}
+
+// How often one function is walked again for what is inside it before the whole module is.
+const MOST_RETOLD = 16
+
+// Whether the walk of function `i` goes on, so that it ends with a look at `Run.anew`, and may go again once more.
+function mayGoAgain(run: Run, i: Instance): boolean {
+  return i.at >= 0
+    && i.decl >= 0
+    && nodeAt(i.decl) is FuncDecl
+    && (run.retold[ownerOf(i)] ?? 0) < MOST_RETOLD
 }
 
 // Where `h` keeps what uses say of `node`. A shared variable has an instance for each copy of a field walk.
@@ -2100,6 +2155,7 @@ export function fills(w: Walk, v: Value, node: i32) {
 export function noteRises(w: Walk) {
   if w.opens.rose { w.again = true }
   for o in w.opens.others {
+    w.run.fed.add(o.owner)
     const maker = w.run.all.list.find((i) => ownerOf(i) == o.owner)
     // Its captured list or map has the type from the next round of the module on.
     const isNews = fill(w.opens, o.name, o.ty, maker)
@@ -2308,7 +2364,9 @@ function deliveredNow(
       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
       // The functions of a new list or record take these too, from the next round on.
       w.run.lacks(w, from, to)
-      if f != null && !w.i.near { w.run.wants.push({ slot: to, func: f }) }
+      if f != null && !w.i.near {
+        w.run.wants.push({ slot: to, func: f, by: w.i.key })
+      }
       unbuilt(
         w,
         node,
@@ -3332,12 +3390,10 @@ export function isAsked(w: Walk, node: i32): boolean { return w.asks == node }
 export function scoped(w: Walk, build: () => void) {
   const names = w.names.length
   const block = w.block
-  const full = w.full.length
   w.block = names
   w.depth += 1
   build()
   w.depth -= 1
-  while w.full.length > full { w.full.pop() }
   while w.names.length > names {
     const b = w.names[w.names.length - 1]
     if b.depth >= 0 { w.latest[b.name] = b.hides }
