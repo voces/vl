@@ -1,0 +1,152 @@
+// Compiles programs to x86-64 Linux files by `compiler/native/`, and compares them with what wasmtime makes of them.
+// Kind: tool
+//
+//     vl run scripts/native.vl -- build <file.vl> <out>
+//     vl run scripts/native.vl -- grade [<k>/<n>] [<dir>]
+//
+// `grade` takes the `k`-th of every `n` files under `<dir>` (tests/cases), runs each program that both compile, and
+// compares output, exit code and the reason of a trap. It prints each that differs, then how many there are of a kind
+// and what the others need most often; it exits 1 where one differs. A program is stopped after 10 seconds.
+
+import { IoError, exit, runProgram } from "std:process"
+import { programArgs } from "std:args"
+import { readTextFile, writeFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { parseI32 } from "std:fmt"
+import { getEnv } from "std:env"
+import { sorted } from "std:array"
+import {
+  compileSrc,
+  modCommitStr,
+  modPendingCount,
+  modPendingKeyAt,
+  modReset,
+  setOptimized,
+  srcReset,
+} from "../compiler/driver"
+import { closedProgram, keepClosed } from "../compiler/core_build"
+import { Native, nativeFile } from "../compiler/native/program"
+import { die, vlFilesIn } from "./lib/common"
+import { makeTempDir } from "./lib/corpus"
+
+const VL = "scripts/vl-host/target/release/vl"
+
+// The program in `file` for Linux, or null where the compiler refuses it.
+function compiled(file: string): Native | null {
+  srcReset()
+  modReset()
+  const commit = (key: string, path: string) => {
+    const src = readTextFile(path)
+    if src is string {
+      modCommitStr(key, src, 1)
+    } else {
+      modCommitStr(key, "", 0)
+    }
+  }
+  commit(file, file)
+  while modPendingCount() > 0 {
+    const key = modPendingKeyAt(0)
+    commit(
+      key,
+      if key.startsWith("std:") { "std/" + key.slice(4, key.length) + ".vl" } else { key },
+    )
+  }
+  if compileSrc() != 0 { return null }
+  const p = closedProgram()
+  return if p == null { null } else { nativeFile(p) }
+}
+
+type Ran = { out: string, code: i32, trap: string }
+
+// `argv` with 10 seconds to run in.
+function ran(argv: string[]): Ran {
+  const r = runProgram("timeout", ["10", ...argv])
+  if r is IoError { die("native: could not start \{argv[0]}: \{r.msg}", 2) }
+  let trap = ""
+  for l in decodeUtf8Lossy(r.stderr).split("\n") {
+    for head in ["wasm trap: ", "trap: "] {
+      const t = l.trim()
+      if trap == "" && t.startsWith(head) {
+        trap = t.slice(head.length, t.length)
+      }
+    }
+  }
+  return { out: decodeUtf8Lossy(r.stdout), code: r.code, trap }
+}
+
+function makeRunnable(path: string, file: u8[]) {
+  if writeFile(path, file) != null { die("native: could not write " + path, 2) }
+  runProgram("chmod", ["+x", path])
+}
+
+function grade(files: string[]) {
+  const exe = makeTempDir() + "/program"
+  const named = getEnv("VL_COMPILER_WASM")
+  const seed = if named is string { named } else { "build/vl-compiler.wasm" }
+  const needs: Map<string, i32> = Map()
+  let same = 0
+  let traps = 0
+  let refused = 0
+  let unbuilt = 0
+  let differ = 0
+  makeRunnable(exe, [])
+  for f in files {
+    const n = compiled(f)
+    if n == null {
+      unbuilt += 1
+      continue
+    }
+    if n.file.length == 0 {
+      refused += 1
+      for x in n.refused { needs[x] = (needs[x] ?? 0) + 1 }
+      continue
+    }
+    writeFile(exe, n.file)
+    const own = ran([exe])
+    const theirs = ran([VL, "run", f, "--compiler", seed])
+    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else { "" }
+    if what != "" {
+      print("differs: \{f}: \{what}")
+      differ += 1
+    } else if own.trap != "" {
+      traps += 1
+    } else {
+      same += 1
+    }
+  }
+  print(
+    "native: \{same} the same, \{traps} the same with a trap, \{differ} differ, \{refused} refused, \{unbuilt} not built",
+  )
+  const names = needs.keys().sorted((x, y) => (needs[x] ?? 0) > (needs[y] ?? 0))
+  for x in names.slice(0, 12) { print("  \{needs[x] ?? 0} need \{x}") }
+  if differ > 0 || same == 0 { exit(1) }
+}
+
+const args = programArgs()
+if !(args is string[]) { die("native: no arguments", 2) }
+setOptimized(1)
+keepClosed()
+if args.length == 3 && args[0] == "build" {
+  const n = compiled(args[1])
+  if n == null {
+    die("native: \{args[1]} does not compile; `vl check` says why", 2)
+  }
+  if n.file.length == 0 {
+    die("native: no code yet for " + n.refused.join(", "), 2)
+  }
+  makeRunnable(args[2], n.file)
+} else if args.length > 0 && args[0] == "grade" {
+  const part = (if args.length > 1 { args[1] } else { "1/1" }).split("/")
+  const k = parseI32(part[0]) ?? 1
+  const n = parseI32(part[1]) ?? 1
+  const dir = if args.length > 2 { args[2] } else { "tests/cases" }
+  const all = vlFilesIn(dir)
+  if all is IoError { die("native: " + all.msg, 2) }
+  const own: string[] = []
+  for f, i in all {
+    if i % n == k - 1 { own.push(dir + "/" + f) }
+  }
+  grade(own)
+} else {
+  die("usage: native.vl build <file.vl> <out> | grade [<k>/<n>] [<dir>]", 2)
+}

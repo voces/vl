@@ -1,0 +1,636 @@
+// The functions of a program as x86-64 code: their frames, statements and calls.
+//
+// Arguments come in registers and on the stack (`homes.vl:argHomes`), a result in rax or xmm0. A function takes its stack
+// arguments off as it returns, so that one can end by jumping to another with any number of them.
+import { mapIndexed, some } from "std:array"
+import {
+  IrFn,
+  IrNode,
+  OStr,
+  OVar,
+  Opnd,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGlobalGet,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRel,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irBodyLeaves,
+  irSigOf,
+} from "../ir"
+import { irDuHeld, irDuOf, irDuUses } from "../ir_defuse"
+import { RNoValue } from "../rep_node"
+import { repNodeAt } from "../rep_table"
+import { HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
+import { AS_FAIL_RANGE } from "../srcmap"
+import {
+  Fn,
+  Frame,
+  Gen,
+  Kind,
+  Move,
+  NOWHERE,
+  STACK_LIMIT,
+  Turn,
+  fnLabel,
+  globalAt,
+  isFloat,
+  isSse,
+  kindIn,
+  kindOf,
+  load,
+  mov,
+  movBits,
+  moveAll,
+  moveOf,
+  placeAt,
+  placeOf,
+  refuse,
+  textAt,
+  trapTo,
+} from "./gen"
+import { argHomes, giveHomes } from "./homes"
+import {
+  Test,
+  branch,
+  deliver,
+  intrinsic,
+  prim,
+  setTest,
+  testNonZero,
+  testOf,
+} from "./numbers"
+import {
+  ADD,
+  CC_AE,
+  CC_B,
+  CMP,
+  LEA,
+  MOV,
+  MOVSD,
+  MOVSD_TO,
+  MOV_TO,
+  Place,
+  R11,
+  RAX,
+  RDI,
+  RDX,
+  RSI,
+  RSP,
+  SUB,
+  XMM0,
+  alignLoop,
+  bind,
+  call as callTo,
+  ins,
+  insImm,
+  jcc,
+  jmp,
+  jmpTable,
+  memAt,
+  movImm,
+  newLabel,
+  pop,
+  push,
+  ret,
+  ud2,
+} from "./x64"
+
+const UNREACHABLE = "wasm `unreachable` instruction executed"
+const STACK = "call stack exhausted"
+// A frame up to this size fits below the stack's limit, so only a larger one is counted in (`start.vl:STACK_SPARE`).
+const SMALL_FRAME = 16384
+
+// ── frames ───────────────────────────────────────────────────────────────────
+
+// Whether the frame is saved registers alone, which are pushed and popped.
+function isPushed(fn: Fn): boolean {
+  return fn.slots == 0 && !fn.saved.some((r) => isSse(r))
+}
+
+function savedAt(fn: Fn, i: i32, room: i32): Place {
+  return memAt(RSP, room + 8 * (fn.slots + i))
+}
+
+// Gives the saved registers back, with `room` bytes below the frame.
+function restore(g: Gen, fn: Fn, room: i32) {
+  for r, i in fn.saved {
+    ins(
+      g.a,
+      if isSse(r) { MOVSD } else { MOV },
+      !isSse(r),
+      r,
+      savedAt(fn, i, room),
+    )
+  }
+}
+
+function openFrame(g: Gen, fn: Fn) {
+  const a = g.a
+  if fn.frame <= SMALL_FRAME {
+    ins(a, CMP, true, RSP, STACK_LIMIT)
+  } else {
+    ins(a, LEA, true, RAX, memAt(RSP, -fn.frame))
+    ins(a, CMP, true, RAX, STACK_LIMIT)
+  }
+  jcc(a, CC_B, trapTo(g, STACK))
+  if isPushed(fn) {
+    const n = fn.saved.length
+    for k in 1 to n { push(a, fn.saved[n - k]) }
+    return
+  }
+  insImm(a, SUB, true, RSP, fn.frame)
+  for r, i in fn.saved {
+    ins(
+      a,
+      if isSse(r) { MOVSD_TO } else { MOV_TO },
+      !isSse(r),
+      r,
+      savedAt(fn, i, 0),
+    )
+  }
+}
+
+// Takes the frame down, to the return address.
+function closeFrame(g: Gen, fn: Fn) {
+  if isPushed(fn) {
+    for r in fn.saved { pop(g.a, r) }
+    return
+  }
+  restore(g, fn, 0)
+  insImm(g.a, ADD, true, RSP, fn.frame)
+}
+
+function giveBack(g: Gen, fn: Fn) {
+  closeFrame(g, fn)
+  ret(g.a, 8 * fn.stackArgs)
+}
+
+// ── calls ────────────────────────────────────────────────────────────────────
+
+// Calls `r` and puts what it gives, a value of `kind`, at `to`. As a `tail` it takes the place of this function's own frame.
+function call(
+  g: Gen,
+  fn: Fn,
+  r: RCall,
+  to: Place | null,
+  kind: Kind,
+  tail: boolean,
+) {
+  const a = g.a
+  if r.caCallee < g.p.imports.length { return hostCall(g, fn, r) }
+  if !g.fns.has(r.caCallee) { return refuse(g, "a call of a shared helper") }
+  if r.caWb.length > 0 { return refuse(g, "a record given as its fields") }
+  const kinds = r.caArgs.map((o) => kindIn(g, fn, o, "an argument"))
+  const homes = argHomes(kinds)
+  const room = 8 * homes.filter((h) => h < 0).length
+  if room > 0 {
+    insImm(a, SUB, true, RSP, room)
+    fn.below += room
+    for h, i in homes {
+      if h < 0 { load(g, fn, memAt(RSP, 8 * (-1 - h)), r.caArgs[i]) }
+    }
+  }
+  const ms: Move[] = []
+  for h, i in homes {
+    if h >= 0 { ms.push(moveOf(g, fn, h, r.caArgs[i])) }
+  }
+  moveAll(a, ms)
+  fn.below -= room
+  if tail { return jumpTo(g, fn, r.caCallee, room) }
+  callTo(a, fnLabel(g, r.caCallee))
+  if r.caNever { return ud2(a) }
+  if to != null { mov(a, to, if isFloat(kind) { XMM0 } else { RAX }) }
+}
+
+// Leaves this function for function `at`, whose arguments are in their registers and in the `room` bytes on the stack.
+function jumpTo(g: Gen, fn: Fn, at: i32, room: i32) {
+  const a = g.a
+  if room == 0 && fn.stackArgs == 0 {
+    closeFrame(g, fn)
+    return jmp(a, fnLabel(g, at))
+  }
+  // The new arguments end where this function's own do, with the return address below them. They move up, so the highest
+  // goes first, after all that they may cover is read.
+  const back = room + fn.frame
+  const top = back + 8 + 8 * fn.stackArgs
+  ins(a, MOV, true, R11, memAt(RSP, back))
+  restore(g, fn, room)
+  for k in 1 to room ~/ 8 {
+    ins(a, MOV, true, RAX, memAt(RSP, room - 8 * k))
+    ins(a, MOV_TO, true, RAX, memAt(RSP, top - 8 * k))
+  }
+  ins(a, MOV_TO, true, R11, memAt(RSP, top - room - 8))
+  ins(a, LEA, true, RSP, memAt(RSP, top - room - 8))
+  jmp(a, fnLabel(g, at))
+}
+
+function hostCall(g: Gen, fn: Fn, r: RCall) {
+  const name = g.p.imports[r.caCallee]
+  const l = g.runtime.prints[name]
+  if l == null { return refuse(g, "the host's " + name) }
+  load(g, fn, RDI, r.caArgs[0])
+  callTo(g.a, l)
+}
+
+// Adds `text` to what waits to be printed.
+function sayText(g: Gen, text: string) {
+  movImm(g.a, RSI, textAt(g, text) as i64)
+  movImm(g.a, RDX, text.bytes().length as i64)
+  callTo(g.a, g.runtime.text)
+}
+
+function printText(g: Gen, r: RPrint) {
+  const o = r.pnV
+  if !(o is OStr) { return refuse(g, "a print of a string that is no literal") }
+  if r.pnFlush < 0 { return sayText(g, o.osText) }
+  sayText(g, o.osText + "\n")
+  const ends = g.p.imports[r.pnFlush] == "__print_str_flush__"
+  callTo(g.a, if ends { g.runtime.line } else { g.runtime.reason })
+}
+
+// Says why a cast fails; the trap follows.
+function castFails(g: Gen, fn: Fn, n: SRawOp) {
+  const text = n.srArgs[0]
+  const isInt = n.srImm == g.p.helperAt(HELP_INT_FAIL)
+  if n.srOp != "call"
+    || !isInt && n.srImm != g.p.helperAt(HELP_NUM_FAIL)
+    || !(text is OStr) {
+    return refuse(g, "SRawOp " + n.srOp)
+  }
+  if isInt {
+    // The number first, since the text may take its register.
+    load(g, fn, RDI, n.srArgs[1])
+    push(g.a, RDI)
+    sayText(g, text.osText)
+    pop(g.a, RDI)
+    callTo(g.a, g.runtime.digits)
+    sayText(g, " is " + AS_FAIL_RANGE + "\n")
+  } else {
+    sayText(g, text.osText + "a float does not fit\n")
+  }
+  callTo(g.a, g.runtime.reason)
+}
+
+// ── values ───────────────────────────────────────────────────────────────────
+
+// Puts the value of `r` at `to`.
+function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: Kind) {
+  match r {
+    RPrimOp => prim(g, fn, r, to)
+    RCall => call(g, fn, r, to, kind, false)
+    RCopy => load(g, fn, to, r.cpV)
+    RDeliver => deliver(g, fn, r, to)
+    RNumIntr => intrinsic(g, fn, r, to)
+    RRel => movBits(g.a, to, "i32", r.rlVal as i64)
+    RGlobalGet => mov(g.a, to, globalOf(g, r.ggSym, kind))
+    RRawOp => raw(g, fn, r, to)
+    _ => refuse(g, "a value on the heap or in memory")
+  }
+}
+
+// The place of the module's variable `sym`, which the IR numbers from -2 down.
+function globalOf(g: Gen, sym: i32, kind: Kind): Place {
+  const i = -2 - sym
+  if kind == "none" || i >= g.p.globals.length || g.p.globals[i] == null {
+    refuse(g, "a module variable on the heap")
+  }
+  return globalAt(i)
+}
+
+function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
+  match r.rwOp {
+    "select" => {
+      const other = newLabel(g.a)
+      const done = newLabel(g.a)
+      branch(g, testNonZero(g, fn, r.rwArgs[2]), false, other)
+      load(g, fn, to, r.rwArgs[0])
+      jmp(g.a, done)
+      bind(g.a, other)
+      load(g, fn, to, r.rwArgs[1])
+      bind(g.a, done)
+    }
+    "test" => setTest(g, testNonZero(g, fn, r.rwArgs[0]), to)
+    "tee" => {
+      const v = placeOf(g, fn, r.rwImm)
+      load(g, fn, v, r.rwArgs[0])
+      mov(g.a, to, v)
+    }
+    "bits64" => load(g, fn, to, r.rwArgs[0])
+    _ => refuse(g, "RRawOp " + r.rwOp)
+  }
+}
+
+// ── statements ───────────────────────────────────────────────────────────────
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+function frameOf(g: Gen, fn: Fn, label: i32): Frame {
+  const n = fn.open.length
+  for k in 1 to n {
+    const x = fn.open[n - k]
+    if x.of == label { return x }
+  }
+  refuse(g, "a branch out of its frames")
+  return { of: label, to: 0, out: -1, turn: null }
+}
+
+// The label that `body` only branches to, with no value, or null.
+function onlyBranch(g: Gen, fn: Fn, body: i32[]): i32 | null {
+  if body.length != 1 { return null }
+  const n = fn.f.irNodes[body[0]]
+  return if n is SBr && !n.brHas { frameOf(g, fn, n.brLabel).to } else { null }
+}
+
+// The test that loop `n` starts with, where it leaves unless that holds.
+function turnOf(g: Gen, fn: Fn, n: SLoop): Turn | null {
+  if n.lpBody.length < 2 { return null }
+  const x = fn.f.irNodes[n.lpBody[0]]
+  const y = fn.f.irNodes[n.lpBody[1]]
+  if !(x is SLet) || !(y is SIf) || !isVar(y.siCond, x.lDst) { return null }
+  const leave = onlyBranch(g, fn, y.siElse)
+  if leave == null || y.siThen.length > 0 || fn.uses[x.lDst] != 1 {
+    return null
+  }
+  return { test: x.lRhs, inside: newLabel(g.a), leave }
+}
+
+function ifElse(g: Gen, fn: Fn, n: SIf, t: Test, last: boolean) {
+  const a = g.a
+  const onThen = onlyBranch(g, fn, n.siThen)
+  if onThen != null {
+    branch(g, t, true, onThen)
+    return body(g, fn, n.siElse, last)
+  }
+  const onElse = onlyBranch(g, fn, n.siElse)
+  if onElse != null {
+    branch(g, t, false, onElse)
+    return body(g, fn, n.siThen, last)
+  }
+  const past = newLabel(a)
+  if n.siThen.length == 0 {
+    branch(g, t, true, past)
+  } else if n.siElse.length == 0 {
+    branch(g, t, false, past)
+    body(g, fn, n.siThen, last)
+  } else {
+    const other = newLabel(a)
+    branch(g, t, false, other)
+    body(g, fn, n.siThen, last)
+    if !irBodyLeaves(fn.f, n.siThen) { jmp(a, past) }
+    bind(a, other)
+  }
+  body(g, fn, n.siElse, last)
+  bind(a, past)
+}
+
+function switchOn(g: Gen, fn: Fn, n: SIntSwitch, last: boolean) {
+  const a = g.a
+  load(g, fn, RAX, n.isOn)
+  // An i32 fills the register by this, whose upper half is then 0.
+  insImm(a, SUB, n.isWide, RAX, n.isLo)
+  insImm(a, CMP, n.isWide, RAX, n.isTable.length)
+  const other = newLabel(a)
+  const past = newLabel(a)
+  const arms = n.isArms.map((_) => newLabel(a))
+  jcc(a, CC_AE, other)
+  jmpTable(
+    a,
+    RAX,
+    n.isTable.map((k) => if k < arms.length { arms[k] } else { other }),
+  )
+  for b, k in n.isArms {
+    bind(a, arms[k])
+    body(g, fn, b, last)
+    if !irBodyLeaves(fn.f, b) { jmp(a, past) }
+  }
+  bind(a, other)
+  body(g, fn, n.isElse, last)
+  bind(a, past)
+}
+
+function isVoid(f: IrFn): boolean {
+  return repNodeAt(f.reps, f.irRetRep) is RNoValue
+}
+
+// Whether function `at` gives nothing, as `f` knows it.
+function givesNothing(f: IrFn, at: i32): boolean {
+  const s = irSigOf(f, at)
+  return s >= 0 && repNodeAt(f.reps, f.irSigRet[s]) is RNoValue
+}
+
+// Whether call `r` can take the place of this function's own frame.
+function canJump(g: Gen, r: RCall): boolean {
+  return !r.caNever && r.caCallee >= g.p.imports.length
+}
+
+// The statements `ids`; `last`: with nothing of the function behind them.
+function body(g: Gen, fn: Fn, ids: i32[], last: boolean) {
+  let i = 0
+  while i < ids.length {
+    const next = if i + 1 < ids.length { fn.f.irNodes[ids[i + 1]] } else { null }
+    const n = fn.f.irNodes[ids[i]]
+    const both = n is SLet
+      && letAndNext(g, fn, n, next, last && i + 2 == ids.length)
+      || n is SEffect
+      && effectAndNext(g, fn, n, next, last && next == null)
+    if both {
+      i += 2
+      continue
+    }
+    statement(g, fn, n, last && next == null)
+    i += 1
+  }
+}
+
+// `n` and the statement behind it as one, where they go together: a test and its `if`, a call and the return of what it
+// gives, or a temp and the variable that it is for. False, with nothing written, where they don't.
+function letAndNext(
+  g: Gen,
+  fn: Fn,
+  n: SLet,
+  next: IrNode | null,
+  last: boolean,
+): boolean {
+  if next == null || fn.uses[n.lDst] != 1 { return false }
+  const r = n.lRhs
+  if next is SIf && isVar(next.siCond, n.lDst) {
+    const t = testOf(g, fn, r)
+    if t == null { return false }
+    ifElse(g, fn, next, t, last)
+    return true
+  }
+  if next is SReturn && next.rtHas && isVar(next.rtV, n.lDst) && r is RCall {
+    if !canJump(g, r) { return false }
+    call(g, fn, r, null, "none", true)
+    return true
+  }
+  const v = fn.into[n.lDst]
+  if v == null { return false }
+  value(g, fn, r, placeOf(g, fn, v), fn.kinds[v])
+  return true
+}
+
+// The same for a call that gives nothing, at the end of a function that gives nothing.
+function effectAndNext(
+  g: Gen,
+  fn: Fn,
+  n: SEffect,
+  next: IrNode | null,
+  last: boolean,
+): boolean {
+  const r = n.efRhs
+  const ends = last || next is SReturn && !next.rtHas
+  if !(r is RCall)
+    || !ends
+    || !canJump(g, r)
+    || !isVoid(fn.f)
+    || !givesNothing(fn.f, r.caCallee) {
+    return false
+  }
+  call(g, fn, r, null, "none", true)
+  return true
+}
+
+function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
+  const a = g.a
+  match n {
+    SLet => {
+      const kind = fn.kinds[n.lDst]
+      const r = n.lRhs
+      if kind == "none" {
+        // What never returns gives nothing.
+        if r is RCall && r.caNever {
+          return call(g, fn, r, null, "none", false)
+        }
+        return refuse(g, "a value on the heap")
+      }
+      value(g, fn, r, placeOf(g, fn, n.lDst), kind)
+    }
+    SAssign => load(g, fn, placeOf(g, fn, n.asDst), n.asSrc)
+    SGlobalSet => {
+      const kind = kindIn(g, fn, n.gsSrc, "a module variable")
+      load(g, fn, globalOf(g, n.gsSym, kind), n.gsSrc)
+    }
+    SEffect => {
+      const r = n.efRhs
+      match r {
+        RCall => call(g, fn, r, null, "none", false)
+        RPrint => printText(g, r)
+        _ => refuse(g, "an effect on the heap or in memory")
+      }
+    }
+    // Its operand is a variable or a constant, which does nothing.
+    SDrop => {}
+    SIf => ifElse(g, fn, n, testNonZero(g, fn, n.siCond), last)
+    SBlock => {
+      const past = newLabel(a)
+      fn.open.push({ of: n.bkLabel, to: past, out: n.bkOut, turn: null })
+      body(g, fn, n.bkBody, false)
+      fn.open.pop()
+      bind(a, past)
+    }
+    SLoop => {
+      const top = newLabel(a)
+      const turn = turnOf(g, fn, n)
+      if turn == null { alignLoop(a) }
+      bind(a, top)
+      fn.open.push({ of: n.lpLabel, to: top, out: -1, turn })
+      if turn == null {
+        body(g, fn, n.lpBody, false)
+      } else {
+        body(g, fn, n.lpBody.slice(0, 2), false)
+        alignLoop(a)
+        bind(a, turn.inside)
+        body(g, fn, n.lpBody.slice(2, n.lpBody.length), false)
+      }
+      fn.open.pop()
+    }
+    SBr => {
+      const x = frameOf(g, fn, n.brLabel)
+      if n.brHas { load(g, fn, placeOf(g, fn, x.out), n.brVal) }
+      const t = if x.turn == null { null } else { testOf(g, fn, x.turn.test) }
+      if x.turn == null || t == null { return jmp(a, x.to) }
+      branch(g, t, true, x.turn.inside)
+      jmp(a, x.turn.leave)
+    }
+    SReturn => {
+      if n.rtHas {
+        const kind = kindIn(g, fn, n.rtV, "a result")
+        load(g, fn, if isFloat(kind) { XMM0 } else { RAX }, n.rtV)
+      }
+      giveBack(g, fn)
+    }
+    STrap => jmp(a, trapTo(g, UNREACHABLE))
+    SIntSwitch => switchOn(g, fn, n, last)
+    SRawOp => castFails(g, fn, n)
+    // An index is of a list, which is refused where it is made.
+    SBoundsCheck => {}
+    SListSet | SSetField => refuse(g, "a write on the heap")
+  }
+}
+
+// ── functions ────────────────────────────────────────────────────────────────
+
+// Writes function `f` of number `at`.
+export function writeFn(g: Gen, at: i32, f: IrFn) {
+  const a = g.a
+  const d = irDuOf(f)
+  irDuHeld(f, d)
+  const fn: Fn = {
+    f,
+    kinds: f.irVars.map((v) => kindOf(f, v.vRep)),
+    homes: f.irVars.map((_) => NOWHERE),
+    uses: f.irVars.mapIndexed((_, v) => irDuUses(d, v).length),
+    into: Map(),
+    open: [],
+    saved: [],
+    slots: 0,
+    stackArgs: 0,
+    frame: 0,
+    below: 0,
+  }
+  if f.irRetExtra.length > 0 { refuse(g, "a record given as its fields") }
+  const zeros = giveHomes(fn)
+  fn.frame = 8 * (fn.slots + fn.saved.length)
+  bind(a, fnLabel(g, at))
+  openFrame(g, fn)
+  const kinds = f.irParams.map((v) => fn.kinds[v])
+  const ms: Move[] = []
+  for h, i in argHomes(kinds) {
+    const v = f.irParams[i]
+    if kinds[i] == "none" {
+      refuse(g, "a parameter on the heap")
+    } else if fn.homes[v] != NOWHERE {
+      ms.push(
+        { to: placeOf(g, fn, v), from: placeAt(fn, h), bits: 0, kind: kinds[i] },
+      )
+    }
+  }
+  moveAll(a, ms)
+  for v in zeros {
+    if fn.kinds[v] != "none" { movBits(a, placeOf(g, fn, v), fn.kinds[v], 0) }
+  }
+  body(g, fn, f.irBody, true)
+  if !irBodyLeaves(f, f.irBody) { giveBack(g, fn) }
+}

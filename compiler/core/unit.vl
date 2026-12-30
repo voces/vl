@@ -208,10 +208,14 @@ import {
   HELP_INT_FAIL,
   HELP_NUM_FAIL,
   Module,
+  SYNTH_FIELD,
+  SYNTH_IDX_FAIL,
   UnitModule,
   helpFn,
 } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
+import { tailHelpFnCode } from "../gen_helpers"
+import { Closed } from "./closed"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
 import {
@@ -295,6 +299,8 @@ export type Built = {
   entries: CodeEntry[],
   units: KeptUnit[],
   side: HostSide | null,
+  // The program itself, of a build for `-O`.
+  closed: Closed | null,
 }
 
 // One build: the rep of each core type and of each storage that `layouts` numbers, what the function
@@ -892,7 +898,27 @@ export function buildProgram(
   const texts: Set<string> = Set()
   for f in p.fixed.values() { textsOf(f, texts) }
   const link = unitLinkOpen(gen, k.store, taken, [...texts.values()])
-  return fileOf(p, w, owns, x, link, units, sigs)
+  const file = fileOf(p, w, owns, x, link, units, sigs)
+  if optimized {
+    file.closed = {
+      fns: waiting.map((u) => u.puFn),
+      numbers,
+      imports: names.slice(0, imports.length),
+      externs: w.hosts.map((h) => h.name),
+      starts: w.starts.map((i) => numberOf(p, i.key)),
+      globals: [
+        ...kept.map(
+          (v) => firstBits(p, w, v) ?? (if p.fixed.has(v.key) { null } else { 0 }),
+        ),
+        ...gen.synths.map(
+          (x): i64 | null => if [SYNTH_FIELD, SYNTH_IDX_FAIL].includes(x.syKind) { 0 } else { null },
+        ),
+      ],
+      helperAt: (kind) => helpFn(gen, kind),
+      helper: (kind) => tailHelpFnCode(gen, [], kind),
+    }
+  }
+  return file
 }
 
 // Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
@@ -2531,22 +2557,26 @@ function declaredName(f: Instance): string {
   return if rest == "" { "__start__" } else { rest }
 }
 
-// The entry of the file's own variable `g`.
-function ownEntry(p: Build, l: UnitLink, w: Walked, g: Global): u8[] {
-  if g.key == WINDOW {
-    const out = constantEntry(I32, p.facts[FACTS.window] ?? 0)
-    out[1] = 1
-    return out
-  }
+// The bits that `g` holds before any code runs, where the host sees it as a constant, or null.
+function firstBits(p: Build, w: Walked, g: Global): i64 | null {
+  if g.key == WINDOW { return p.facts[FACTS.window] ?? 0 }
   for e in w.exports {
     const k = e.known
     if k == null || cellOf(e) != g.key { continue }
-    const ty = shapeOf(p.ts, g.ty)
     const o = k.op
-    const bits = if k.tree != null { constAt(k.tree, ty).bits } else if o is OImm { o.oiBits } else { 0 }
-    return constantEntry(ty, bits)
+    return if k.tree != null { constAt(k.tree, shapeOf(p.ts, g.ty)).bits } else if o is OImm { o.oiBits } else { 0 }
   }
-  return globalEntry(p, l, g)
+  return null
+}
+
+// The entry of the file's own variable `g`.
+function ownEntry(p: Build, l: UnitLink, w: Walked, g: Global): u8[] {
+  const bits = firstBits(p, w, g)
+  if bits == null { return globalEntry(p, l, g) }
+  if g.key != WINDOW { return constantEntry(shapeOf(p.ts, g.ty), bits) }
+  const out = constantEntry(I32, bits)
+  out[1] = 1
+  return out
 }
 
 // What a file has beside its code: its imports, its module variables, the first `taken` of them the

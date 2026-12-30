@@ -5,6 +5,7 @@ import { P, dgDropped, i32ToStr, tokStreamLen } from "./ast"
 import { digestOfText } from "./core/digest"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
+import { Closed } from "./core/closed"
 import { stdTable } from "./core/std_table"
 import { intrinsicRecvRow } from "./check_builtin_names"
 import { Boundary } from "./emit_dts"
@@ -68,6 +69,8 @@ type State = {
   digests: Map<string, Digest>,
   // Whether a build only looks for the longest chain of over 500 links.
   onlyChains: boolean,
+  // Whether a build leaves its closed IR in `done`. It is large, so only a backend asks.
+  keepsClosed: boolean,
 }
 const core: State = {
   records: {
@@ -82,6 +85,7 @@ const core: State = {
   done: doneNew(),
   digests: Map(),
   onlyChains: false,
+  keepsClosed: false,
 }
 
 // The records on their way between the host and a build.
@@ -115,10 +119,19 @@ type Done = {
   asked: Built | null,
   // The program, for the table of std's exports.
   last: Run | null,
+  // The program for another backend, where `keepClosed` asked for it.
+  closed: Closed | null,
 }
 
 function doneNew(): Done {
-  return { built: [], refused: -1, boundary: null, asked: null, last: null }
+  return {
+    built: [],
+    refused: -1,
+    boundary: null,
+    asked: null,
+    last: null,
+    closed: null,
+  }
 }
 
 // Puts each of `now` that `was` has otherwise in it, and leaves it for the host, which knows a program's
@@ -506,6 +519,7 @@ function build(
   }
   ropePush(drv.built, r.bytes)
   state.done.built = r.entries
+  if state.keepsClosed { state.done.closed = r.closed }
   const side = r.side
   if side != null { state.done.boundary = boundaryOf(r.run.ts, side) }
   if drv.names {
@@ -539,6 +553,11 @@ function setNewCore() {
     },
   )
 }
+
+// Has each build for `-O` keep its program for `closedProgram`.
+export function keepClosed() { core.keepsClosed = true }
+// The program that the last build compiled, or null.
+export function closedProgram(): Closed | null { return core.done.closed }
 
 // 1: a host asks it of a compiler that may be older than itself.
 export function coreIsNew(): i32 { return 1 }

@@ -1,0 +1,302 @@
+// What the parts of the native code generator share: the program and the function being written, where a value is, and
+// the moves between such places.
+//
+// rax, rcx, rdx, r11, xmm0, xmm1 and xmm15 are scratch: an operation may use them, and none holds a variable. The code of
+// an operation reads its operands before it writes its target, which may be the place of one of them.
+import { findIndex, some } from "std:array"
+import { Closed } from "../core/closed"
+import { IrFn, OImm, OStr, OVar, Opnd, Rhs, irOpndRep } from "../ir"
+import { RPrim } from "../rep_node"
+import { repNodeAt } from "../rep_table"
+import {
+  Asm,
+  MOV,
+  MOVAPS,
+  MOVD,
+  MOVD_TO,
+  MOVSD,
+  MOVSD_TO,
+  MOV_TO,
+  Place,
+  R11,
+  RAX,
+  RSP,
+  XMM0,
+  XORPS,
+  ins,
+  memAt,
+  movImm,
+  newLabel,
+  storeImm,
+} from "./x64"
+
+// The register that a value of a rep needs: a general one for four or eight bytes, or an SSE one for four or eight. A
+// value on the heap is `none`: no code here can hold one.
+export type Kind = "none" | "i32" | "i64" | "f32" | "f64"
+
+export function isFloat(k: Kind): boolean { return k == "f32" || k == "f64" }
+
+export const XMM1 = XMM0 + 1
+export const XMM15 = XMM0 + 15
+
+// A variable's home: a register's number, `SLOTS + n` for slot `n` of the frame, or `-1 - n` for argument `n` of those
+// that come on the stack. `NOWHERE` is that of one that the code never names.
+export const SLOTS = 32
+export const NOWHERE = -2147483648
+
+// Where memory holds the program: its code, its variables and texts, and the space for what it prints.
+export const CODE_AT = 0x400000
+export const DATA_AT = 0x20000000
+export const OUT_AT = 0x30000000
+export const OUT_BYTES = 65536
+// The first words of the data: how many bytes wait to be printed, how many of them belong to prints that have ended, and
+// the lowest address of the stack pointer. The module's variables follow, eight bytes each.
+export const OUT_LEN = memAt(-1, DATA_AT)
+export const OUT_DONE = memAt(-1, DATA_AT + 8)
+export const STACK_LIMIT = memAt(-1, DATA_AT + 16)
+export const WORDS = 3
+export function globalAt(i: i32): Place {
+  return memAt(-1, DATA_AT + 8 * (WORDS + i))
+}
+
+export type Trap = { text: string, label: i32 }
+
+export type Gen = {
+  a: Asm,
+  p: Closed,
+  // By number, each function that has code here, and the label of each one called. `todo` are still to be written.
+  fns: Map<i32, IrFn>,
+  labels: Map<i32, i32>,
+  todo: i32[],
+  data: u8[],
+  texts: Map<string, i32>,
+  traps: Trap[],
+  // What the program needs and nothing here writes.
+  refused: Set<string>,
+  runtime: Runtime,
+}
+
+// The labels of the code in `start.vl`, which any call may be of. `prints`: what the host does with the number or the
+// boolean in rdi, by import. `text` adds the rdx bytes at rsi to what waits, and `digits` the whole number in rdi.
+// `line` ends a print, `reason` writes what no `line` ended to stderr, and `flush` sends what waits.
+export type Runtime = {
+  prints: Map<string, i32>,
+  text: i32,
+  digits: i32,
+  line: i32,
+  reason: i32,
+  flush: i32,
+}
+
+// The function being written. `frame` is the size of its slots and saved registers, and `below` what lies under them now.
+export type Fn = {
+  f: IrFn,
+  kinds: Kind[],
+  homes: i32[],
+  // How often each variable is read, and the variable that a temp goes straight into.
+  uses: i32[],
+  into: Map<i32, i32>,
+  open: Frame[],
+  saved: i32[],
+  slots: i32,
+  stackArgs: i32,
+  frame: i32,
+  below: i32,
+}
+
+// An open block or loop: the label that a branch to it goes to, the variable that the branch gives a value, or -1, and
+// the test that a loop starts with, if any: a branch back asks it at once, and goes to `inside` or to `leave`.
+export type Frame = { of: i32, to: i32, out: i32, turn: Turn | null }
+export type Turn = { test: Rhs, inside: i32, leave: i32 }
+
+export function refuse(g: Gen, what: string) { g.refused.add(what) }
+
+export function kindOf(f: IrFn, rep: i32): Kind {
+  const n = repNodeAt(f.reps, rep)
+  if !(n is RPrim) { return "none" }
+  return match n.rpK {
+    "i32" | "bool" | "u8" | "null" => "i32"
+    "i64" => "i64"
+    "f32" => "f32"
+    "f64" => "f64"
+    _ => "none"
+  }
+}
+
+// The kind of operand `o`, which `what` needs in a register.
+export function kindIn(g: Gen, fn: Fn, o: Opnd, what: string): Kind {
+  const k = kindOf(fn.f, irOpndRep(fn.f, o))
+  if k == "none" { refuse(g, what + " of a heap value") }
+  return k
+}
+
+export function fnLabel(g: Gen, at: i32): i32 {
+  const had = g.labels[at]
+  if had != null { return had }
+  const l = newLabel(g.a)
+  g.labels[at] = l
+  g.todo.push(at)
+  return l
+}
+
+// The label of the code that stops the program for `text`.
+export function trapTo(g: Gen, text: string): i32 {
+  for t in g.traps {
+    if t.text == text { return t.label }
+  }
+  const l = newLabel(g.a)
+  g.traps.push({ text, label: l })
+  return l
+}
+
+// The address of `text`'s bytes.
+export function textAt(g: Gen, text: string): i32 {
+  const had = g.texts[text]
+  if had != null { return had }
+  const at = DATA_AT + g.data.length
+  for x in text.bytes() { g.data.push(x) }
+  g.texts[text] = at
+  return at
+}
+
+export function isReg(p: Place): boolean { return p is i32 && p < XMM0 }
+export function isSse(p: Place): boolean { return p is i32 && p >= XMM0 }
+
+export function isSame(p: Place, q: Place): boolean {
+  if p is i32 || q is i32 { return p is i32 && q is i32 && p == q }
+  return p.base == q.base
+    && p.index == q.index
+    && p.scale == q.scale
+    && p.disp == q.disp
+}
+
+// The place that home `h` is now.
+export function placeAt(fn: Fn, h: i32): Place {
+  if h >= 0 && h < SLOTS { return h }
+  return memAt(
+    RSP,
+    fn.below
+      + (if h < 0 { fn.frame + 8 + 8 * (-1 - h) } else { 8 * (h - SLOTS) }),
+  )
+}
+
+export function placeOf(g: Gen, fn: Fn, v: i32): Place {
+  const h = fn.homes[fn.into[v] ?? v]
+  if h != NOWHERE { return placeAt(fn, h) }
+  refuse(g, "a variable of no register")
+  return RAX
+}
+
+// Copies all of a value, whose upper bytes mean nothing where it has four.
+export function mov(a: Asm, to: Place, from: Place) {
+  if isSame(to, from) { return }
+  if to is i32 {
+    if to < XMM0 {
+      if from is i32 && from >= XMM0 { return ins(a, MOVD_TO, true, from, to) }
+      return ins(a, MOV, true, to, from)
+    }
+    if from is i32 {
+      return ins(
+        a,
+        if from < XMM0 { MOVD } else { MOVAPS },
+        from < XMM0,
+        to,
+        from,
+      )
+    }
+    return ins(a, MOVSD, false, to, from)
+  }
+  if from is i32 {
+    return ins(
+      a,
+      if from < XMM0 { MOV_TO } else { MOVSD_TO },
+      from < XMM0,
+      from,
+      to,
+    )
+  }
+  ins(a, MOV, true, R11, from)
+  ins(a, MOV_TO, true, R11, to)
+}
+
+// Puts the bits `v` of a value of kind `kind` at `to`.
+export function movBits(a: Asm, to: Place, kind: Kind, v: i64) {
+  const bits = if kind == "i32" || kind == "f32" { v & 0xffffffff } else { v }
+  if !(to is i32) {
+    if bits >= -2147483648 && bits <= 2147483647 {
+      return storeImm(a, true, to, bits as% i32)
+    }
+    movImm(a, RAX, bits)
+    return mov(a, to, RAX)
+  }
+  if to < XMM0 { return movImm(a, to, bits) }
+  if bits == 0 { return ins(a, XORPS, false, to, to) }
+  movImm(a, RAX, bits)
+  mov(a, to, RAX)
+}
+
+// A value on its way to `to`: the bits of a constant, or what `from` holds.
+export type Move = { to: Place, from: Place | null, bits: i64, kind: Kind }
+
+export function moveOf(g: Gen, fn: Fn, to: Place, o: Opnd): Move {
+  const kind = kindIn(g, fn, o, "a copy")
+  return match o {
+    OVar => ({ to, from: placeOf(g, fn, o.ov), bits: 0, kind })
+    OImm => ({ to, from: null, bits: o.oiBits, kind })
+    OStr => ({ to, from: null, bits: 0, kind })
+  }
+}
+
+export function run(a: Asm, m: Move) {
+  if m.from == null {
+    movBits(a, m.to, m.kind, m.bits)
+  } else {
+    mov(a, m.to, m.from)
+  }
+}
+
+export function load(g: Gen, fn: Fn, to: Place, o: Opnd) {
+  run(g.a, moveOf(g, fn, to, o))
+}
+
+// Makes all of `ms`, whose targets differ, as if at once.
+export function moveAll(a: Asm, ms: Move[]) {
+  let left = ms.filter((m) => m.from == null || !isSame(m.to, m.from))
+  while left.length > 0 {
+    // One whose target no other still reads.
+    const at = left.findIndex(
+      (m) => !left.some((x) => x !== m && x.from != null && isSame(x.from, m.to)),
+    )
+    if at >= 0 {
+      run(a, left[at])
+      const done = left[at]
+      left = left.filter((m) => m !== done)
+      continue
+    }
+    // Only rings are left: one value waits in a scratch register.
+    const first = left[0]
+    const cut = first.from ?? RAX
+    const wait = if isFloat(first.kind) { XMM15 } else { R11 }
+    mov(a, wait, cut)
+    left = left.map(
+      (x) => if x.from != null && isSame(x.from, cut) { { to: x.to, from: wait, bits: x.bits, kind: x.kind } } else { x },
+    )
+  }
+}
+
+// Operand `o` in a register: its own, or scratch register `t`.
+export function inReg(g: Gen, fn: Fn, o: Opnd, t: i32): i32 {
+  if o is OVar {
+    const p = placeOf(g, fn, o.ov)
+    if p is i32 { return p }
+  }
+  load(g, fn, t, o)
+  return t
+}
+
+// Operand `o` as a place to read, with a constant in scratch register `t`.
+export function inPlace(g: Gen, fn: Fn, o: Opnd, t: i32): Place {
+  if o is OVar { return placeOf(g, fn, o.ov) }
+  load(g, fn, t, o)
+  return t
+}
