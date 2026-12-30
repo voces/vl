@@ -303,7 +303,7 @@ print, or their refusal.
   list or a function.
 - A store at an index in the text of a loop, a push of a spread and a store in a function that is called end what a test showed of the elements, also where the value fits.
 - A refusal past a store that fits, at an index in a loop, of a record, or into a map beside a tested list, is said as the program's.
-- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a `pop` from a list of lists beside a tested list, or an unrelated delete or copy in a loop or a called function.
+- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a `pop` from a list of lists beside a tested list, an unrelated `pop` or `delete` where the two types share a kind of element, or an unrelated copy in a loop or a called function. What takes its type from a tested read (`let z = xs[0]`, `[xs[0]]`, a type parameter) takes what the test left, for a part as for a variable; `let z: S = xs[0]` takes all of `S`.
 - A store or a copy of records or lists ends what a test showed of the elements, also where they pass: the row names the member of the declared type that holds them.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
