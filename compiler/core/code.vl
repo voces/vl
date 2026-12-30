@@ -9,7 +9,6 @@ import {
   Opnd,
   PrimOp,
   RCall,
-  RDeliver,
   RListCut,
   RListElem,
   RListPush,
@@ -121,9 +120,6 @@ export type Builder = {
   changes: i32,
   // The variables that an `if` leaves its value in, which is read once and right after.
   outs: Map<i32, boolean>,
-  // For a variable of the code: the numbers it may hold whose width their uses decide, as `Walk.begun` names them.
-  // Every copy into another variable is noted (`copied`), so that a use of the copy counts for them.
-  begun: Map<i32, i32[]>,
   // Where `Code.globals` and `Code.numbers` have each key and name.
   globalAt: Map<string, i32>,
   numberAt: Map<string, i32>,
@@ -141,7 +137,6 @@ export function newBuilder(result: i32): Builder {
     cuts: 0,
     changes: 0,
     outs: Map(),
-    begun: Map(),
     globalAt: Map(),
     numberAt: Map(),
   }
@@ -337,11 +332,6 @@ export function joinVar(b: Builder, ty: i32): i32 {
 
 export function let_(b: Builder, ty: i32, r: Rhs): Opnd {
   const t = newVar(b, ty, "temp", -1)
-  // A value put in a box, or taken as one that may be null, is still that value.
-  if r is RDeliver && r.dvOp == "retag" { copied(b, t, r.dvV) }
-  if r is RRawOp && isTypedStep(r.rwOp, r.rwHeap) {
-    for x in r.rwArgs { copied(b, t, x) }
-  }
   stmt(b, { lDst: t, lRhs: r })
   return ovOf(t)
 }
@@ -350,7 +340,6 @@ export function let_(b: Builder, ty: i32, r: Rhs): Opnd {
 export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   const t = joinVar(b, ty)
   if isOver(b) { return ovOf(t) }
-  copied(b, t, o)
   b.code.stmts.push({ asDst: t, asSrc: o })
   b.code.ats.push(b.node)
   const id = b.code.stmts.length - 1
@@ -362,15 +351,6 @@ export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   }
   b.at[k] = id
   return ovOf(t)
-}
-
-// Notes that variable `v` gets `o`: until a name means it, a use of it is one of each number that `o` may be.
-function copied(b: Builder, v: i32, o: Opnd) {
-  if b.begun.length == 0 || !(o is OVar) { return }
-  const from = b.begun[o.ov]
-  if from == null { return }
-  const had = b.begun[v] ?? []
-  b.begun[v] = had.concat(from.filter((x) => !had.includes(x)))
 }
 
 // The last statement of the open body, or null.
@@ -435,7 +415,6 @@ export function mayResize(b: Builder, from: i32): boolean {
 export function assign(b: Builder, v: i32, o: Opnd) {
   // A value that never comes to be has no operand.
   if o is OVar && o.ov < 0 { return }
-  copied(b, v, o)
   stmt(b, { asDst: v, asSrc: o })
 }
 

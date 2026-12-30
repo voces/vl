@@ -5,6 +5,7 @@
 **Status:** partial. The gaps are below.
 
 **Invariant.** A calculation over written numbers gives the same number however many choices it has, or it is refused.
+A `let` that a number begins has the same width whether it goes to a place itself or as an arm of a choice.
 
 ## How it works
 
@@ -27,19 +28,17 @@ decimal is no constant: it takes the count modulo the size of its place or cast
 ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 
 **A `let` that a number begins.** Its type can change to the other one of its kind
-([T2.5](../../spec/types.md#t2-5)). `values.vl:widen` alone asks for that, from the type of the place that the variable
-goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes.
-
-Which variables a place gets a number from is read from the code and not from the text. `Builder.begun` says of each
-variable of the code which numbers it may hold: `values.vl:readOf` notes the read, and `code.vl:copied` every copy of
-it into the variable of a choice, a box or a stored operand. So `values.vl:goesTo`, which `deliveredNow` asks of each
-value that goes to a place, hears of each branch, whatever joins them. A read of a copy that has a name ends there: the
-uses of the copy are its own.
+([T2.5](../../spec/types.md#t2-5)). A use asks for that by `values.vl:widen`, from the type of the place that the variable
+goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it
+for each value that is stored and for an arm of a choice whose place is known. A choice says itself which variables its
+arms read (`Value.reads`, which `namesMeeting` notes), for a place that is known only later, as the element type of a
+generic call is. Any other value that is made from a variable, by a test, a cast or a store, says nothing of it.
+A copy of a value (`lists.vl:named`) still says which variable it was read from.
 
 ## Prevents by construction
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
-- A `let` that keeps its width because a branch or a box stands between it and the place.
+- A `let` that keeps its width because the type of the place of a choice is known only after the choice.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
 - A `>>>` whose width depends on whether there are few enough choices to be worked out here.
 
@@ -54,9 +53,12 @@ once the call is.
 
 ## Gaps
 
-- A `let` that nothing writes later and that only a function inside its own one gives to an `i64` stays an `i32`: `x * 2`
-  is -2 for `let x = 2147483647` and `const h = (): i64 => x`. The one inside gets the value and tells nobody where it
-  goes. It would have to say so where it is made, and also that it needs an `i32`, as `l[x]` does.
+- A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
+  to an `i64` (`const h = (): i64 => x`), and where a test showed which number it is: `if x == 5 { to64(x) }`. Neither
+  read says which variable it is of.
+- A `let` that a generic call gives to an `i64[]` and another to an `i32[]` is refused (`l.fill(x)`, then `m.fill(x)`),
+  as is one that goes to an `i64` and, by a choice with a name, to an `i32`: `narrowed` takes an `i64` back to `i32` only
+  where the value itself is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
