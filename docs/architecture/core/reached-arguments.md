@@ -6,7 +6,7 @@
 
 **Invariant.** Where the place of a call refuses what the call gives in the finished program, or something in it is wrong,
 the arguments are walked at the types that the place gives the type parameters
-([T9.6a](../../spec/functions.md#t9-6a)). Every other call is as its arguments alone decide.
+([T9.6b](../../spec/functions.md#t9-6b)). Every other call is as its arguments alone decide.
 
 **Class prevented.** A nested call, lambda or list that is refused at a place which the same text, written there without the
 call around it, goes to.
