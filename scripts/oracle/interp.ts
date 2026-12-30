@@ -3164,7 +3164,9 @@ export class Interp {
         env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
-      if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
+      // T8.3: a lambda written in place may leave out parameters at the end.
+      const mayLeaveOut = d.name === "<lambda>" && !d.held;
+      if (pi < pos.length && !mayLeaveOut) throw new TypeFault(`too many arguments to ${d.name}`);
       // A literal handed to a hole parameter is built at the one parameter type it
       // reaches in the body, through the functions this call binds.
       for (const [name, lit] of holeLits) {
