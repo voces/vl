@@ -224,10 +224,10 @@ With another message:
 
 ## Slow compiles
 
-- Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 16 rows at 1.25 times their reading): a
+- Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 17 rows at 1.25 times their reading): a
   chain of `let`s that each take the last one's `i64`, a round for each; a call through a table of 800 functions; 6,000
   statements inside each other (`core/paths.vl:countsAt` reads each write once for every branch around it); 2,400 distinct
-  unions, which cost 2.2 times what 120 do; record types that hold one twice; and eleven that are just over it.
+  unions, which cost 2.2 times what 120 do; record types that hold one twice; and twelve that are just over it.
 - Records that hold one another in a ring: each one's name writes the whole ring (`shapes.vl:knotGroup`), so a ring of 400
   costs 22 times what one of 100 does.
 - Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
