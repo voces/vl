@@ -96,8 +96,8 @@ print(get()) // prints 2
 ```
 
 A function `f` fits a function type when all of these hold:
-- `f` takes every parameter the type has, in the same order. A lambda written in place may leave out
-  the last ones it does not use.
+- `f` takes every parameter the type has, in the same order. A lambda may leave some out, as
+  described below.
 - Each argument the type accepts converts to `f`'s parameter. Above, an `i32` converts to
   `i32 | null`.
 - `f`'s result converts to the type's result.
@@ -110,8 +110,8 @@ A call then behaves as if a small wrapper converted the arguments and the result
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,
 as `get` does above.
 
-**A lambda may leave parameters out.** A lambda written in place may leave out parameters at the end, as
-if they were written `_`. After `??`, the left side gives the function type.
+**A lambda may leave parameters out.** Where a function type is written, a lambda written in place may
+leave out parameters at the end, as if they were written `_`. After `??`, the left side gives the function type.
 
 ```vl
 print(["a", "b"].map(() => 0).length) // prints 2
@@ -136,6 +136,13 @@ Write `() => zero()` instead. A lambda passed for a type parameter must take eve
 ```vl
 function id<T>(x: T): T { return x }
 const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
+```
+
+So must a lambda that goes where no function type is written:
+
+```vl
+function run(f) { return f(1) }
+print(run(() => 3)) // refused: argument 1: wrong number of arguments: expected 0, got 1
 ```
 
 **A union of function types.** A function used where such a union is expected takes one of its
@@ -1621,6 +1628,7 @@ only what the program passes:
 - `(q) => q.name + "!"` does not fit `(q) => q.name`, because a `name` that is a number cannot be
   added to a string.
 - `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
+- `() => "x"` does not fit `(q: string) => q` unless the list's type is written. `(_) => "x"` does.
 
 ```vl
 // file: lib.vl
@@ -1640,8 +1648,7 @@ If the list holds several functions:
 - If a parameter's type is written in one function and not in another, the written type counts for
   both. A type parameter such as `<T>` counts as not written.
 - If their written parameter types differ, the list holds a union of function types. A new function
-  has to fit one member. If it fits several, [T8.3](#t8-3) picks the one of its own type; a
-  function with a parameter type not written is refused.
+  has to fit one member, and [T8.3](#t8-3) says which one it takes.
 
 An empty list takes its type from the exporting module's own uses ([records.md
 §T6.1a](records.md#t6-1a)). If there are none, nothing can be added from outside until its type is
@@ -1652,6 +1659,9 @@ is in [narrowing.md §N5.1a](narrowing.md#n5-1a).
 
 > Why: An export has one type, whoever imports it ([modules.md §M7.1](modules.md#m7-1)). A list of functions is
 > no exception: a function added to it is checked as a string added to an exported `string[]` is.
+
+> Status: partial: adding from another module to a list whose functions have different written
+> parameter types is refused as "not built yet: a variable that holds one of several functions".
 
 ### <a id="t9-15"></a>**T9.15** A `let` that holds functions: do its calls give a value?
 
