@@ -92,7 +92,7 @@ and the read of one out of a list fails, as of any list that nothing is in (`lis
 `errors: E[]` can be there, with an empty list. Once a use says `E`, the walk is made anew and the member is one like the
 others. Where every member is such a record, the shape has them all.
 
-The one type of two values has the records that each is written with, in its parts too (`types.vl:withLeft`): two types of
+The one type of two values has the records that each is written with, in its parts too (`joins.vl:withLeft`): two types of
 one shape can differ in what they leave out, so none may simply stand for the other. An `if` with a plain `null` in one
 arm and such a null in the other is still an `Err<E> | null`, and so is the field of two records that meet. Of two types
 that hold themselves one stays as it is. Whether a value may be null is read off the shape: what a map or `.pop()` gives
@@ -153,6 +153,8 @@ that type and becomes what gave it.
 - A literal put in a variable or a field where a value with a member that no value can be yet is held, `r = { ok: false,
   error: "x", ms: 1 }` after `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that removes it: it
   finds its member in `allMembers`, as in a `return`.
+- Two arguments for one type parameter, `pick(S([]), null)`, and `a.concat(b)` have the type of the first alone, so what the
+  other leaves open is not kept. The step that removes it: the type parameter is told `withLeft` of the two.
 - A record made by an `if` in the variable's own text, `const r = if b { { e: "s" } } else { { v: [] } }`, refuses
   `r.v.push("a")` under `if r is { v: string[] }`: the list there is of two types, before the test and after it.
 - A field of a nominal type made of several records can be read where a call left all but one of them open.
