@@ -94,7 +94,6 @@ import {
   UnitCode,
   runtimeType,
   unitCode,
-  unitGlobalEntry,
   unitHelper,
   unitHostCode,
   unitReady,
@@ -115,16 +114,23 @@ import {
   RRecord,
   RUnsup,
 } from "./rep_node"
-import {
-  WasmRef,
-  WasmRefKind,
-  instrRefs,
-  wasmGlobalRefsOf,
-  wasmRefsOf,
-  wasmTypeRefsOf,
-} from "./wasm_refs"
+import { WasmRef, WasmRefKind, wasmRefsOf, wasmTypeRefsOf } from "./wasm_refs"
 import { digestOfText } from "./core/digest"
-import { wcNew } from "./wasm_read"
+import { intText } from "./core/table"
+import {
+  First,
+  FirstList,
+  FirstNum,
+  FirstRecord,
+  FirstText,
+  NumKind,
+  Variable,
+  firstNum,
+} from "./first_value"
+import { variableEntry } from "./first_wasm"
+import { synthVariable } from "./gen_open"
+import { parseI64 } from "std:fmt"
+import { startsWith } from "std:str"
 import { heapArray } from "./heap_types"
 import { flatDecideUnits } from "./ir_flat"
 import { FLAT_HELP_BASE, flatFn, flatRowOf } from "./ir_flat_rows"
@@ -402,7 +408,7 @@ function partNumber(s: string): i32 {
 const INDEX_FAIL = ["__vl_trap_index__", "__vl_trap_length__"]
 
 // The name of the global that code asked for as the module's `i`th: `s` a text, `b` and `e` an append's
-// buffer and frontier, `d` the digits' scratch, `n` a type's empty block, `l` a constant list, `v` a field
+// buffer and frontier, `d` the digits' scratch, `n` a type's empty block, `l` a constant list or box, `v` a field
 // of a variable that an `-O` module holds as its fields.
 function globalName(gen: Module, i: i32): string {
   const arg = gen.synths[i].syArg
@@ -413,33 +419,30 @@ function globalName(gen: Module, i: i32): string {
     SYNTH_FMT_SCRATCH => "d"
     SYNTH_EMPTY_BACKING => if typeName(gen, arg) == "" { "" } else { "n" + typeName(gen, arg) }
     SYNTH_IDX_FAIL => INDEX_FAIL[arg]
-    SYNTH_CONST_REF => constName(gen, gen.synths[i].syInit)
+    SYNTH_CONST_REF => constName(gen, gen.synths[i].syFirst)
     SYNTH_FIELD => "v" + i32ToStr(i)
     _ => ""
   }
 }
 
-// The name of the constant that instructions `init` build: a part for each byte, as a number, and for what
-// each index names, the last its own type.
-function constName(gen: Module, init: u8[]): string {
-  const refs: WasmRef[] = []
-  const p: Piece = { pcBytes: [], pcHoles: [] }
-  const read = instrRefs(init, wcNew(init, 0, init.length), refs)
-  if !read
-    || !pieceOf(init, 0, refs, p, (k: WasmRefKind, ix: i32) => nameOf(gen, k, ix)) {
-    return ""
-  }
-  let out = "l"
-  let from = 0
-  for h in p.pcHoles {
-    while from < h.hoAt {
-      out = out + part(i32ToStr(p.pcBytes[from]))
-      from = from + 1
-    }
-    out = out + part(h.hoName)
+// The name of constant object `x`: its heap type, its array's or "" for a record, and its numbers and texts. "" for
+// one that holds anything else.
+function constName(gen: Module, x: First | null): string {
+  const r = if x is FirstRecord { x } else { null }
+  const l = if x is FirstList { x } else { null }
+  const heap = typeName(gen, r?.rcHeap ?? l?.flHeap ?? -1)
+  const back = if l == null { "" } else { typeName(gen, l.flBack) }
+  if heap == "" || l != null && back == "" { return "" }
+  let out = "l" + part(heap) + part(back)
+  for e in r?.rcFields ?? l?.flElems ?? [] {
+    if e is FirstText { out = out + part("s" + e.ftText) }
+    else if e is FirstNum { out = out + part(e.fnKind + intText(e.fnBits)) }
+    else { return "" }
   }
   return out
 }
+
+const NUM_KINDS: NumKind[] = ["i32", "i64", "f32", "f64"]
 
 function constParts(name: string): string[] {
   const out: string[] = []
@@ -454,18 +457,26 @@ function constParts(name: string): string[] {
 
 // The global of the constant of name `name`.
 function constAsk(gen: Module, name: string): i32 {
-  const init: u8[] = []
-  let ix = -1
-  for s in constParts(name) {
-    if s[0] >= '0' && s[0] <= '9' {
-      init.push(partNumber(s) as% u8)
-    } else {
-      ix = if s[0] == 's' { synthStrIdx(gen, s.slice(1, s.length)) } else { typeAsk(gen, s) }
-      if ix < 0 { return -1 }
-      putNumber(init, ix, indexLen("type", ix))
+  const said = constParts(name)
+  const heap = typeAsk(gen, said[0])
+  const back = typeAsk(gen, said[1])
+  if heap < 0 || said[1] != "" && back < 0 { return -1 }
+  const parts: First[] = []
+  for s in said.slice(2, said.length) {
+    if s[0] == 's' {
+      parts.push({ ftText: s.slice(1, s.length), ftFilled: false })
+      continue
+    }
+    for k in NUM_KINDS {
+      if startsWith(s, k) {
+        parts.push(firstNum(k, parseI64(s.slice(3, s.length)) ?? 0))
+      }
     }
   }
-  return synthConstRefIdx(gen, ix, init)
+  return synthConstRefIdx(
+    gen,
+    if back < 0 { { rcHeap: heap, rcFields: parts } } else { { flHeap: heap, flBack: back, flElems: parts } },
+  )
 }
 
 // Where the global of name `name` stands among them, asked for, or -1.
@@ -1376,9 +1387,17 @@ export function unitLinkGlobal(l: UnitLink, at: i32): i32 {
   return if at < l.ukAfter { at } else { at + l.ukTexts.akOrder.length }
 }
 
-// The file's number of the global of `text`, one that `unitLinkOpen` got.
-export function unitLinkText(l: UnitLink, text: string): i32 {
-  return l.ukTexts.akAt["s" + text] ?? linkMiss(l, "text " + text)
+// The file's global section entry of `x`, whose heap types are numbered as they are while units are made. It
+// holds no text but those of `unitLinkOpen` and of constant lists that code asked for.
+export function unitLinkVariable(l: UnitLink, x: Variable): u8[] {
+  return variableEntry(
+    x,
+    {
+      heap: (at) => if at < 0 { at } else { unitLinkAt(l, at) },
+      runtime: (k) => unitLinkRuntime(l, k),
+      text: (t) => linkAsked(l, "s" + t),
+    },
+  )
 }
 
 function linkOwn(l: UnitLink, own: string): i32 {
@@ -1403,7 +1422,7 @@ function linkIndex(l: UnitLink, h: Hole): i32 {
 function linkAsked(l: UnitLink, name: string): i32 {
   if name[0] == 'l' {
     for s in constParts(name) {
-      if s[0] == 's' { linkAsked(l, s) }
+      if startsWith(s, "s") { linkAsked(l, s) }
     }
   }
   return l.ukTexts.akAt[name] ?? askedAt(l.ukAsked, name)
@@ -1497,7 +1516,12 @@ export type UnitRest = {
   urTypes: u8[][],
 }
 // `lgAt` is its number in the file.
-export type LinkedGlobal = { lgName: string, lgAt: i32, lgEntry: u8[] }
+export type LinkedGlobal = {
+  lgName: string,
+  lgAt: i32,
+  lgFirst: First,
+  lgEntry: u8[],
+}
 export type LinkedHelper = { lhName: string, lhSig: u8[], lhCode: u8[] }
 
 // Asked last: a helper's code may call another, and a type may name another. `ukWhy` then says why the
@@ -1567,25 +1591,17 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   }
   for name in l.ukTexts.akOrder.concat(l.ukAsked.akOrder) {
     const at = globalAsk(l.ukGen, name)
-    const entry = if at < 0 { [] } else { unitGlobalEntry(l.ukGen, at) }
-    const refs: WasmRef[] = []
-    const p: Piece = { pcBytes: [], pcHoles: [] }
-    if !wasmGlobalRefsOf(entry, refs)
-      || !pieceOf(
-        entry,
-        0,
-        refs,
-        p,
-        (k: WasmRefKind, ix: i32) => nameOf(l.ukGen, k, ix),
-      ) {
+    if at < 0 {
       linkMiss(l, "global " + name)
       return out
     }
+    const holds = synthVariable(l.ukGen, at)
     (if l.ukTexts.akAt.has(name) { out.urTexts } else { out.urGlobals }).push(
       {
         lgName: name,
         lgAt: linkAsked(l, name),
-        lgEntry: linkPiece(l, p.pcBytes, p.pcHoles, false),
+        lgFirst: holds.vrFirst,
+        lgEntry: unitLinkVariable(l, holds),
       },
     )
   }
