@@ -906,9 +906,11 @@ one is used, as with two arguments. Below, `T` is an `f64`:
 type P = { v: i32 }
 type A<T> = { v: i32, a: T }
 type B<T> = { v: i32, b: T }
-function first<T>(n: T, _x: P | A<T> | B<T>): T { return n }
+function list<T>(_x: P | A<T> | B<T>): T[] { return [] }
 const d = { v: 1, a: 1, b: 2.5 }
-print(first(7, d) / 2) // prints 3.5
+const fs = list(d) // an f64[]
+fs.push(0.5)
+print(fs[0]) // prints 0.5
 ```
 
 **When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if
