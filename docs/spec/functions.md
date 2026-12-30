@@ -847,6 +847,7 @@ types from the place instead. Every argument must go to its new type, and each b
 
 ```vl
 import { filled } from "std:array"
+
 type P = { x: i32 }
 const board: (P | null)[][] = filled(3, 0).map((_) => filled(3, null)) // each row is a `(P | null)[]`
 board[0][1] = { x: 5 }
@@ -865,12 +866,14 @@ print(row[1]?.x ?? 0) // prints 1
 
 ```vl
 import { filled } from "std:array"
+
 const row: i32[] = [0, 0]
 const grid: f64[][] = filled(3, row) // refused: `grid`: expected f64[][], got i32[][]
 ```
 
 ```vl
 import { filled } from "std:array"
+
 const k: i32 = 3
 const g: f64[] = filled(2, k) // refused: `g`: expected f64[], got i32[]
 ```
