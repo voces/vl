@@ -46,6 +46,10 @@ the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
+- A `u8`, `i8`, `u16` or `i16` field of a record built field by field, set where the record may be made already, as in a
+  loop: `for i in 0 until 2 { r.b = i }` on a `let r: V` for `flat type V = { b: u8 }`
+  (`compiler/core/build_records.vl:isWider` takes the `i32` of its variable for a second type). `std:json`'s `fromJson`
+  relies on it to refuse such a field: taken, a 300 in the text would be read as 44, so it needs a check of its own first.
 - A method whose `self` has the field at a type parameter, on a union with such a member, where the type comes from
   outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])` and `function f(v: P | M)
   { const xs = []; v.name(xs); return xs }`, a use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T`

@@ -16,7 +16,8 @@ parts one after another, in a stack that doesn't depend on the value.
   `inside` answer what is stored and what a read gives. `builtAt` names the type that a literal is built at.
 - `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
   `compiler/core/list_methods.vl:listMethod` is a method call on one.
-- `compiler/core/records.vl:recordLiteral` makes a record.
+- `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
+  `build_records.vl:newOf` one built field by field.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
@@ -79,7 +80,8 @@ e` computes the place once.
 
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
 stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
-so what goes into it is cut first (`compiler/core/lists.vl:intoField`). A list literal at a union of such lists is
+so what goes into it is cut first (`compiler/core/lists.vl:intoField`), or as it goes into the variable that keeps it
+until the record is made (`build_records.vl:asKept`). A list literal at a union of such lists is
 the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
 **Lists that start empty** have [a page of their own](empty-lists.md).
@@ -239,6 +241,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 ## Prevents by construction
 
 - A value that is put in a slot and that the program's layouts don't know of.
+- A small integer field that holds more than its low bits, whichever way the record was built or written.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
