@@ -27,8 +27,9 @@ its path is `compiler/ir_effect.vl:irReadTotal`: a global or a record field read
 itself has. A field narrowed past `null`, or to one member of a union, is read at another rep than its
 cell's, so it is read where the source reads it, under the test. A local that the loop sets once,
 before each read of it, and to such a path, stands for the path (`compiler/ir_bce.vl:irNamedIn`): the loop writes nothing
-that the path reads, so both are one list in every turn. A unit may read a local or a
-global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
+that the path reads, so both are one list in every turn. In the bounds
+proofs a local set to a list shares its facts until either is written (`compiler/ir_bce.vl:noteName`). A unit may read
+a local or a global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
 loop sets it, and a path from its global is not held.
 
 ## Relation to other pages

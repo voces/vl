@@ -8,12 +8,21 @@ import {
   Opnd,
   RPrimOp,
   SAssign,
+  SBlock,
   SIf,
   SIntSwitch,
   SLet,
   irPushBodies,
 } from "./ir"
-import { IrDu, irDuDefKinds, irDuDefs, irDuUses, irDuVars } from "./ir_defuse"
+import {
+  IrDu,
+  irDuDefKinds,
+  irDuDefs,
+  irDuParent,
+  irDuSetAt,
+  irDuUses,
+  irDuVars,
+} from "./ir_defuse"
 import { repPrim } from "./rep_table"
 
 // The fewest values that a table is made for. Below it the comparisons run faster: most take a branch that
@@ -47,7 +56,8 @@ export function irPicks(f: IrFn, d: IrDu) {
       const tests = if n is SIf && n.siOut >= 0 && !past.has(id) { testsAt(f, d, out, n.siCond) } else { null }
       const c = if n is SIf && tests != null { chainOf(f, d, id, n, tests) } else { null }
       if n is SIf && tests != null && c != null {
-        if isReadBy(d, n.siOut, b, i + 1) && isPicked(f, d, c, n.siOut, moved) {
+        if isReadBy(d, n.siOut, b, i + 1)
+          && isPicked(f, d, c, id, n.siOut, moved) {
           for _t in tests { out.pop() }
           continue
         }
@@ -61,12 +71,14 @@ export function irPicks(f: IrFn, d: IrDu) {
   }
 }
 
-// Whether chain `c` only picks a constant for `to` by a local that nothing else reads, whose writes then write that
-// constant to `to` instead. `d` has no true writes of the variables in `moved`, which another chain gave others.
+// Whether chain `c`, whose first `if` is node `head`, only picks a constant for `to` by a local that nothing else
+// reads, whose writes then write that constant to `to` instead. `d` has no true writes of the variables in `moved`, which
+// another chain gave others.
 function isPicked(
   f: IrFn,
   d: IrDu,
   c: Chain,
+  head: i32,
   to: i32,
   moved: Map<i32, boolean>,
 ): boolean {
@@ -74,7 +86,9 @@ function isPicked(
   if !(on is OVar) || on.ov >= irDuVars(d) || f.irVars[on.ov].vKind != "local" {
     return false
   }
-  if irDuUses(d, on.ov).length != c.tests { return false }
+  if irDuUses(d, on.ov).length != c.tests || !irDuSetAt(f, d, on.ov, head) {
+    return false
+  }
   const picked: OImm[] = []
   for a in c.arms.concat([c.rest]) {
     const n = if a.length == 1 { f.irNodes[a[0]] } else { null }
@@ -92,7 +106,6 @@ function isPicked(
     const kinds = irDuDefKinds(d, v)
     for id, i in irDuDefs(d, v) {
       const n = if id < 0 { null } else { f.irNodes[id] }
-      if n is SIf && n.siOut == v { continue }
       const from = if n is SAssign && kinds[i] == "assign" { n.asSrc } else { null }
       if from is OImm {
         writes.push(id)
@@ -106,9 +119,11 @@ function isPicked(
     at += 1
   }
   const isWide = repPrim(f.irVars[on.ov].vRep) == "i64"
+  const seen: Map<i32, boolean> = Map()
   for id in writes {
     const n = f.irNodes[id]
     if !(n is SAssign) { continue }
+    if n.asDst == on.ov { giveTo(f, d, id, on.ov, to, seen) }
     const k = n.asSrc
     f.irNodes[id] = {
       asDst: if n.asDst == on.ov { to } else { n.asDst },
@@ -120,6 +135,26 @@ function isPicked(
   moved[to] = true
   for v in vars { moved[v] = true }
   return true
+}
+
+// Makes `to` the value of each statement around `id` whose value `v` is. `seen` has those that are done.
+function giveTo(
+  f: IrFn,
+  d: IrDu,
+  id: i32,
+  v: i32,
+  to: i32,
+  seen: Map<i32, boolean>,
+) {
+  let at = irDuParent(d, id)
+  while at >= 0 && !seen.has(at) {
+    seen[at] = true
+    const n = f.irNodes[at]
+    if n is SIf && n.siOut == v { n.siOut = to }
+    if n is SBlock && n.bkOut == v { n.bkOut = to }
+    if n is SIntSwitch && n.isOut == v { n.isOut = to }
+    at = irDuParent(d, at)
+  }
 }
 
 // Which arm of `c` takes `k`, an `i64` where it `isWide`; the one past the last where none does.
