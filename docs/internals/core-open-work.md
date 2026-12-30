@@ -234,9 +234,9 @@ compiler does better. None of these changes what a program prints.
 
 ## Code that nothing needs
 
-`compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
-scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The tables of
-`emit_state.vl` and `gen_state.vl` for struct, variant and list rows and for value boxes are most of it.
+Nothing fills `depWhole`, `depSkip` and `modImpRows` of `driver.vl`, the pruned bodies, moved declarations and
+copied nodes of `symbols.vl` (`astPruned`, `declMoved`, `nodeSrcAt`), and `jwGenTokStart` of `check_findings.vl`. What
+reads them can go. `vl run scripts/unreached.vl -- --holds 40` names the declarations that lead to the most code.
 
 ## Where the core differs from the spec on types and records
 

@@ -40,8 +40,7 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   excludes.
 - **Bounds** (`compiler/ir_verify_bounds.vl:irBoundsRule`): every element read or write follows a
   bounds check of the same list and index, fused into it.
-- **Raw operations.** A raw op keeps its reference operands at its heap type, and pushes are
-  consumed in order.
+- **Raw operations.** A raw op keeps its reference operands at its heap type.
 
 **On failure.** The unit's refusal becomes "internal compiler error: the IR built for … breaks
 verifier rule N (…)". It is never a fallback to another lowering.

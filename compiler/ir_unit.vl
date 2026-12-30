@@ -6,7 +6,7 @@ import { emitErr } from "./gen_refusal"
 import { genStateLeft } from "./gen_state"
 import { testFault } from "./test_fault"
 import { irVerifyFault } from "./ir_verify_fault"
-import { mapValKeyReset, repNever, rtClear } from "./rep_table"
+import { repNever, rtClear } from "./rep_table"
 import { emitFail } from "./emit_bytes"
 import { tsEmitted, tsRuntimeEntry } from "./gen_types"
 import { trapFlushReset } from "./trap_flush"
@@ -93,7 +93,6 @@ import { wTarget } from "./emit_bytes"
 import { eqRepIsStr, listRepHeaps } from "./ir_eq"
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
-import { cloStructTy } from "./gen_state"
 import { TRAP_FLUSH, trapFlushGive } from "./trap_flush"
 import { HOLE_BYTES, tplIntoFn, tplIntoGive } from "./emit_str_parts"
 import { genOpen, synthRuntimeDecl } from "./gen_open"
@@ -114,15 +113,10 @@ import {
   bl8Ty,
   emitFailed,
   fmtScratchLen,
-  gF32PrintIdx,
-  gF64PrintIdx,
   gHelpsOnAsk,
   gImports,
   gMapDeletes,
   gMapSetFnBase,
-  gNeedsF32Print,
-  gNeedsF64Print,
-  gNeedsI64Print,
   gOptimized,
   gSynthBase,
   helpMapResyncFn,
@@ -141,9 +135,7 @@ import {
   sTy,
 } from "./gen_state"
 import {
-  RAtom,
   RBox,
-  RClosure,
   RLayouts,
   RList,
   RMap,
@@ -229,7 +221,6 @@ export function unitsOpen(m: UnitModule) {
   genStateLeft() // fixed: a checked program's state is gone
   genOpen() // fixed: as at the start of any compile
   rtClear() // fixed: no rep is minted
-  mapValKeyReset() // fixed: no key type is coded
   irRefInstall() // fixed: it always sets the same hooks
   trapFlushReset() // fixed: a unit has no import for a trap's reason
   uModule = m // name, but for `umOptimized`: key
@@ -269,11 +260,6 @@ export function unitsOpen(m: UnitModule) {
   tplIntoGive(m.umIntText) // name: `i`
   trapFlushGive(m.umFuncs.indexOf(TRAP_FLUSH)) // name: a shared helper's alone
   gImports = if prints > 0 { 4 } else { 0 } // name: a print's, which the module must import
-  gNeedsI64Print = m.umFuncs.indexOf(PRINTS[4]) >= 0 // name: the same
-  gF64PrintIdx = m.umFuncs.indexOf(PRINTS[5]) // name: the same
-  gNeedsF64Print = gF64PrintIdx >= 0 // name: the same
-  gF32PrintIdx = m.umFuncs.indexOf(PRINTS[6]) // name: the same
-  gNeedsF32Print = gF32PrintIdx >= 0 // name: the same
 }
 
 // The index of a new heap type called `name`, its entry still to come (`unitTypeSet`). Two types of one
@@ -313,7 +299,6 @@ export function unitTypeSet(ix: i32, entry: u8[]) {
 // The heap types the shared helpers and the string operations read a value at.
 export type RuntimeType = "string"
   | "string bytes"
-  | "closure"
   | "u8[]"
   | "u8[] bytes"
   | "i8[]"
@@ -331,7 +316,6 @@ export function runtimeType(k: RuntimeType): i32 {
   return match k {
     "string" => sTy()
     "string bytes" => sBackTy()
-    "closure" => cloStructTy()
     "u8[]" => bl8Ty()
     "u8[] bytes" => ba8Ty()
     "i8[]" => pkWrapTy(PK_I8)
@@ -470,12 +454,12 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
       RMakeRec |
       RDeliver |
       RMemAccess |
+      RMemOp |
       RNumIntr |
       RPrimOp |
       RRel |
       RSimd => ""
     RRawOp => if r.rwOp == "call" { rawCallNotBare(r.rwImm) } else { "" }
-    RMemOp => if ["size", "grow", "fill", "copy"].includes(r.moArm) { "" } else { "reads what the module lays its memory out from, which is the producer's own" }
     RPrint => printNotBare(f, r)
     RStrOp => strNotBare(r)
     RMapNew => if repMapSlot(dst) < 0 { "makes a map whose shape is not set" } else { "" }
@@ -487,7 +471,7 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RMakeList => if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
     RListCopy => if r.lcAt < 0 { "is a copy loop's own check" } else { "" }
     RListCut => ""
-    RListElem => elemNotBare(f, r, dst)
+    RListElem => elemNotBare(dst)
     RListJoin => if r.jnSrcs.length == 0 || r.jnSrcs.some((x) => irOpndRep(f, x) != dst) { "joins lists of another rep than its result" } else { "" }
     RListNew => newNotBare(r, dst)
     RListPushMany => if irOpndRep(f, r.pmL) != irOpndRep(f, r.pmV) { "pushes a list of another rep" } else { "" }
@@ -496,18 +480,15 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
   }
 }
 
-// `rhsNotBare` for the element at an index, which reads as null where it may be out of bounds.
-function elemNotBare(f: IrFn, r: RListElem, dst: i32): string {
-  const l = repNodeAt(irOpndRep(f, r.elV))
-  if dst < 0 { return "reads an element no one takes" }
-  return if r.elNul && !(l is RList && holdsNull(dst, l.rlsElem)) { "reads null where its result holds none" } else { "" }
+// `rhsNotBare` for the element at an index.
+function elemNotBare(dst: i32): string {
+  return if dst < 0 { "reads an element no one takes" } else { "" }
 }
 
 // Whether rep `dst` is `rep`, or `rep` or null, kept as a reference to the same type, whose null says there is none.
 function holdsNull(dst: i32, rep: i32): boolean {
   const n = repNodeAt(dst)
   return n is RNullable
-    && n.rnDisc == 1
     && (dst == rep || n.rnInner == rep)
     && repStoreHeap(dst) != -1
     && repStoreHeap(dst) == refHeapOf(rep)
@@ -577,8 +558,7 @@ function entryNotBare(f: IrFn, r: RMapEntryRead, dst: i32): string {
   const n = repNodeAt(irOpndRep(f, r.meLoc))
   const t = repMapAt(r.meShape)
   if !(n is RMap) || t == null || t.isSet { return "reads the value of a set" }
-  // An entry that may be missing is read at a reference whose null says so.
-  return if (if r.meNul { holdsNull(dst, n.rmVal) } else { dst == n.rmVal }) { "" } else { "reads a value of another rep than its map's" }
+  return if dst == n.rmVal { "" } else { "reads a value of another rep than its map's" }
 }
 
 // `rhsNotBare` for an operation of the map's helpers.
@@ -625,21 +605,10 @@ function mapHelpNotBare(f: IrFn, r: RMapHelperOp, dst: i32): string {
 
 // `rhsNotBare` for a print.
 function printNotBare(f: IrFn, r: RPrint): string {
-  const k = r.pnKind
   if gImports < 4 {
     return "prints in a module that does not import the print family"
   }
-  if k == 3 && !gNeedsI64Print
-    || k == 4 && !gNeedsF64Print
-    || k == 5 && !gNeedsF32Print {
-    return "prints a number whose print the module does not import"
-  }
-  if k == 6 { return "" }
-  const kinds: RpPrim[] = ["i32", "bool", "str", "i64", "f64", "f32"]
-  const fits = k >= 0
-    && k < kinds.length
-    && repPrim(irOpndRep(f, r.pnV)) == kinds[k]
-  return if fits { "" } else { "prints a value as a kind it is not" }
+  return if repPrim(irOpndRep(f, r.pnV)) == "str" { "" } else { "prints a value as a kind it is not" }
 }
 
 // The integers one join may hold: the scratch their digits go to has one size, so that what a unit
@@ -740,7 +709,7 @@ function repNotHeld(r: i32): string {
   return match n {
     RList => if listRepHeaps(r).length == 2 { "" } else { "is a list no unit can use" }
     RRecord => if repStoreHeap(r) != -1 { "" } else { "is a record with no heap type" }
-    RPrim | RAtom | RMap | RBox | RLayouts | RClosure | RNullable | RUnsup | RNoValue | RRaw => ""
+    RPrim | RMap | RBox | RLayouts | RNullable | RUnsup | RNoValue | RRaw => ""
   }
 }
 
