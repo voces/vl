@@ -103,7 +103,7 @@ the std module of the type does not ([expressions.md §E11.6](expressions.md#e11
 > Why: Only what cannot be written in VL is built in. The rest is ordinary code that anyone can read, review
 > and change.
 
-> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
+> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `bytes`, `slice`, `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
 
 ### <a id="std1-4"></a>**STD1.4** What `print` takes
 
@@ -325,7 +325,7 @@ program's exports, on every host, also on one that you write.
 | `std:test` | writing tests in VL, run by `vl test` |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:utf16` | strings as UTF-16 code units, and back |
-| `std:utf8` | UTF-8 bytes as strings |
+| `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
@@ -356,8 +356,8 @@ print(split("a b", " ").length) // prints 2
 
 std does not keep a second name for one of its operations. A re-export under the same name stays.
 
-What a string does itself is not in std a second time. The bytes of a string `s` are `s.bytes()`,
-and `s.length` is how many there are. Importing the older `encodeUtf8` or `utf8Length` is refused,
+std has no function for what a string can do without an import. The bytes of a string `s` are
+`s.bytes()`, and `s.length` is how many there are. Importing the older `encodeUtf8` or `utf8Length` is refused,
 and the error says what to use instead ([STD2.3](#std2-3)):
 
 ```vl
