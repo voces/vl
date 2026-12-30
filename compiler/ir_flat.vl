@@ -4,12 +4,12 @@
 // says which fields each read of such a list needs.
 
 import { recHeapOf } from "./ir_reps"
-import { repCount, repNodeAt } from "./rep_table"
+import { Reps, repCount, repNodeAt } from "./rep_table"
 import { repMapAt, repStoreBack } from "./ir_rep_store"
 import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
 import { bodyHolding, stepAt } from "./ir_hold"
-import { recHasKin, recTouched } from "./ir_rec_writes"
-import { FlatRow, flatAny, flatDecided, flatRowOf } from "./ir_flat_rows"
+import { Recs, recHasKin, recTouched } from "./ir_rec_writes"
+import { flatDecided, flatRowOf } from "./ir_flat_rows"
 import {
   IrFn,
   OVar,
@@ -69,6 +69,7 @@ import {
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { irLateRead } from "./ir_flat_late"
 import { hiddenVars } from "./ir_rec_sroa"
+import { FlatRow, Module } from "./gen_state"
 
 // The most fields a record stored flat has: a whole-record copy moves them all.
 const MAX_LANES = 8
@@ -102,8 +103,8 @@ function unitOf(f: IrFn): Unit {
 }
 
 // The wasm type of number rep `r`, or -1.
-function numByte(r: i32): i32 {
-  const n = repNodeAt(r)
+function numByte(reps: Reps, r: i32): i32 {
+  const n = repNodeAt(reps, r)
   if !(n is RPrim) || n.rpPacked != 0 { return -1 }
   return match n.rpK {
     "i32" => 127
@@ -116,30 +117,30 @@ function numByte(r: i32): i32 {
 
 // A record rep's number type and field count as `type * 16 + count`, or -1 where its fields are
 // not one to `MAX_LANES` numbers of one type or it is a union's arm.
-function shapeOf(r: i32): i32 {
-  const n = repNodeAt(r)
+function shapeOf(reps: Reps, r: i32): i32 {
+  const n = repNodeAt(reps, r)
   if !(n is RRecord) { return -1 }
   const lanes = n.rrFields.length
   if lanes == 0 || lanes > MAX_LANES { return -1 }
-  const t = numByte(n.rrFields[0])
+  const t = numByte(reps, n.rrFields[0])
   for k in n.rrFields {
-    if t < 0 || numByte(k) != t { return -1 }
+    if t < 0 || numByte(reps, k) != t { return -1 }
   }
   return t * 16 + lanes
 }
 
-function nonNull(r: i32): i32 {
-  const n = repNodeAt(r)
+function nonNull(reps: Reps, r: i32): i32 {
+  const n = repNodeAt(reps, r)
   return if n is RNullable { n.rnInner } else { r }
 }
 
 // The element rep of list rep `l`, or -1.
-function elemOf(l: i32): i32 {
-  const n = repNodeAt(nonNull(l))
-  return if n is RList { nonNull(n.rlsElem) } else { -1 }
+function elemOf(reps: Reps, l: i32): i32 {
+  const n = repNodeAt(reps, nonNull(reps, l))
+  return if n is RList { nonNull(reps, n.rlsElem) } else { -1 }
 }
 
-function lanesOf(r: i32): i32 { return shapeOf(r) % 16 }
+function lanesOf(reps: Reps, r: i32): i32 { return shapeOf(reps, r) % 16 }
 
 function factsAt(sc: Scan, key: i32): Facts {
   const had = sc.scFacts[key]
@@ -150,10 +151,10 @@ function factsAt(sc: Scan, key: i32): Facts {
 }
 
 // The facts of a record at rep `r`, or null for one never stored flat.
-function factsOf(sc: Scan, r: i32): Facts | null {
-  const s = shapeOf(r)
+function factsOf(reps: Reps, sc: Scan, r: i32): Facts | null {
+  const s = shapeOf(reps, r)
   if s < 0 { return null }
-  const h = recHeapOf(r)
+  const h = recHeapOf(reps, r)
   return factsAt(sc, if h >= 0 { h } else { -1 - s })
 }
 
@@ -257,19 +258,19 @@ function byField(sc: Scan, u: Unit, v: i32, seen: i32[]): boolean {
 
 // An element of a list at rep `l` read into variable `v`, by a node `flatMarkReads` marks where
 // `masked`; any other read loads every lane.
-function reads(sc: Scan, u: Unit, l: i32, v: i32, masked: boolean) {
-  const e = elemOf(l)
-  const f = factsOf(sc, e)
+function reads(reps: Reps, sc: Scan, u: Unit, l: i32, v: i32, masked: boolean) {
+  const e = elemOf(reps, l)
+  const f = factsOf(reps, sc, e)
   if f == null || v < 0 { return }
   if !byField(sc, u, v, []) { f.ffWhole = true }
   const m = if masked { slotsRead(u, v, []) } else { -1 }
-  f.ffReads = f.ffReads + (if m >= 0 { bits(m) } else { lanesOf(e) })
+  f.ffReads = f.ffReads + (if m >= 0 { bits(m) } else { lanesOf(reps, e) })
 }
 
 // A record at rep `r` stored in a list.
-function stores(sc: Scan, r: i32) {
-  const f = factsOf(sc, r)
-  if f != null { f.ffStores = f.ffStores + lanesOf(r) }
+function stores(reps: Reps, sc: Scan, r: i32) {
+  const f = factsOf(reps, sc, r)
+  if f != null { f.ffStores = f.ffStores + lanesOf(reps, r) }
 }
 
 function scan(sc: Scan, f: IrFn) {
@@ -277,9 +278,9 @@ function scan(sc: Scan, f: IrFn) {
   for n, id in f.irNodes {
     if u.fuDu.duParent[id] == -2 { continue } // in no body
     match n {
-      SLet => scanRhs(sc, u, n.lRhs, n.lDst)
-      SEffect => scanRhs(sc, u, n.efRhs, -1)
-      SListSet => stores(sc, elemOf(irOpndRep(f, n.lsV)))
+      SLet => scanRhs(f.reps, sc, u, n.lRhs, n.lDst)
+      SEffect => scanRhs(f.reps, sc, u, n.efRhs, -1)
+      SListSet => stores(f.reps, sc, elemOf(f.reps, irOpndRep(f, n.lsV)))
       // these hold no write, compare or read of a record: an arm's are nodes of its body
       SAssign |
         SBlock |
@@ -298,16 +299,16 @@ function scan(sc: Scan, f: IrFn) {
   }
 }
 
-function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
+function scanRhs(reps: Reps, sc: Scan, u: Unit, r: Rhs, dst: i32) {
   const f = u.fuFn
   const rep = if dst >= 0 { f.irVars[dst].vRep } else { -1 }
   match r {
-    RListGet => reads(sc, u, irOpndRep(f, r.lgV), dst, true)
-    RListElem => reads(sc, u, irOpndRep(f, r.elV), dst, false)
-    RListPush => stores(sc, nonNull(irOpndRep(f, r.lpX)))
-    RMakeList => if r.mlElems.length > 0 { stores(sc, elemOf(rep)) }
+    RListGet => reads(reps, sc, u, irOpndRep(f, r.lgV), dst, true)
+    RListElem => reads(reps, sc, u, irOpndRep(f, r.elV), dst, false)
+    RListPush => stores(reps, sc, nonNull(reps, irOpndRep(f, r.lpX)))
+    RMakeList => if r.mlElems.length > 0 { stores(reps, sc, elemOf(reps, rep)) }
     RListNew => {
-      const e = if r.lnFill.length > 0 { factsOf(sc, elemOf(rep)) } else { null }
+      const e = if r.lnFill.length > 0 { factsOf(reps, sc, elemOf(reps, rep)) } else { null }
       if e != null { e.ffFilled = true }
     }
     // these write and compare no record and take none out of a list alone
@@ -346,7 +347,7 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
 function noteParams(sc: Scan, pos: i32, f: IrFn) {
   let u: Unit | null = null
   for p, i in f.irParams {
-    if i >= 256 || shapeOf(f.irVars[p].vRep) < 0 { continue }
+    if i >= 256 || shapeOf(f.reps, f.irVars[p].vRep) < 0 { continue }
     const w = u ?? unitOf(f)
     u = w
     sc.scByField[pos * 256 + i] = slotsRead(w, p, []) >= 0
@@ -362,26 +363,26 @@ function hasBack(rows: FlatRow[], back: i32): boolean {
   return false
 }
 
-// Decides the flat lists of a module of units, whose functions are `of` by index, after `recWritesNote`
-// has seen them. A list and its record are found by their reps here, since a unit has no list row;
+// Decides the flat lists of a module of units, whose functions are `of` by index, whose record writes
+// `rs` holds. A list and its record are found by their reps here, since a unit has no list row;
 // `unitLinkRest` gives each flat backing its type.
-export function flatDecideUnits(of: Map<i32, IrFn>) {
+export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
   const rows: FlatRow[] = []
   const sc: Scan = { scFacts: Map(), scByField: Map() }
   for pos, f in of { noteParams(sc, pos, f) }
   for _pos, f in of { scan(sc, f) }
-  const boxed = boxedBacks(of)
-  for l in 0 until repCount() {
-    const n = repNodeAt(l)
-    const back = repStoreBack(l)
-    const s = if n is RList && back >= 0 { shapeOf(n.rlsElem) } else { -1 }
+  const boxed = boxedBacks(rs.gen.reps, of)
+  for l in 0 until repCount(rs.gen.reps) {
+    const n = repNodeAt(rs.gen.reps, l)
+    const back = repStoreBack(rs.gen.reps, l)
+    const s = if n is RList && back >= 0 { shapeOf(rs.gen.reps, n.rlsElem) } else { -1 }
     if s < 0 || !(n is RList) || hasBack(rows, back) { continue }
-    const h = recHeapOf(n.rlsElem)
+    const h = recHeapOf(rs.gen.reps, n.rlsElem)
     const own = factsAt(sc, h)
     if (
       h >= 0
-      && !recTouched(h)
-      && !recHasKin(h)
+      && !recTouched(rs, h)
+      && !recHasKin(rs, h)
       && !staysBoxed(own)
       && own.ffReads <= READS_PER_STORE * own.ffStores
       && !(boxed[back] ?? false)
@@ -389,26 +390,26 @@ export function flatDecideUnits(of: Map<i32, IrFn>) {
       rows.push({ frBack: back, frRec: h, frNum: s ~/ 16, frLanes: s % 16 })
     }
   }
-  return flatDecided(rows)
+  return flatDecided(rs.gen, rows)
 }
 
 // The backings that a module of units names some other way than as a list of one record type: in a map,
 // by a raw reference or operation, or as the backing of a list of anything else.
-function boxedBacks(of: Map<i32, IrFn>): Map<i32, boolean> {
+function boxedBacks(reps: Reps, of: Map<i32, IrFn>): Map<i32, boolean> {
   const out: Map<i32, boolean> = Map()
-  for slot in 0 until repCount() {
-    const t = repMapAt(slot)
+  for slot in 0 until repCount(reps) {
+    const t = repMapAt(reps, slot)
     if t == null { break }
     out[t.keysBack] = true
     out[t.valsBack] = true
   }
   const first: Map<i32, i32> = Map()
-  for r in 0 until repCount() {
-    const n = repNodeAt(r)
+  for r in 0 until repCount(reps) {
+    const n = repNodeAt(reps, r)
     if n is RRaw { out[n.rwHeap] = true }
-    const back = repStoreBack(r)
+    const back = repStoreBack(reps, r)
     if back < 0 { continue }
-    const e = if n is RList && shapeOf(n.rlsElem) >= 0 { recHeapOf(n.rlsElem) } else { -1 }
+    const e = if n is RList && shapeOf(reps, n.rlsElem) >= 0 { recHeapOf(reps, n.rlsElem) } else { -1 }
     if e < 0 || (first[back] ?? e) != e { out[back] = true }
     first[back] = e
   }
@@ -423,14 +424,17 @@ function boxedBacks(of: Map<i32, IrFn>): Map<i32, boolean> {
 }
 
 // Moves the reads of unit `f`'s flat lists to where their fields are used.
-function lateReads(f: IrFn) {
+function lateReads(gen: Module, f: IrFn) {
   let d: IrDu | null = null
   const count = f.irNodes.length
   for id in 0 until count {
     const n = f.irNodes[id]
     const r = if n is SLet { n.lRhs } else { null }
     if !(r is RListGet) { continue }
-    if flatRowOf(repStoreBack(nonNull(irOpndRep(f, r.lgV)))) < 0 { continue }
+    if flatRowOf(gen, repStoreBack(f.reps, nonNull(f.reps, irOpndRep(f, r.lgV))))
+      < 0 {
+      continue
+    }
     const w = d ?? irDuOf(f)
     d = w
     // One that no body holds is not there.
@@ -439,13 +443,13 @@ function lateReads(f: IrFn) {
 }
 
 // Notes on each read of a flat list in `f` the slots its element is read at.
-export function flatMarkReads(f: IrFn) {
-  if !flatAny() { return }
-  lateReads(f)
+export function flatMarkReads(gen: Module, f: IrFn) {
+  if gen.flat.length == 0 { return }
+  lateReads(gen, f)
   let u: Unit | null = null
   for n in f.irNodes {
     const v = if n is SLet { n.lDst } else { -1 }
-    if v < 0 || shapeOf(f.irVars[v].vRep) < 0 { continue }
+    if v < 0 || shapeOf(f.reps, f.irVars[v].vRep) < 0 { continue }
     const r = if n is SLet { n.lRhs } else { null }
     if !(r is RListGet) { continue }
     const w = u ?? unitOf(f)

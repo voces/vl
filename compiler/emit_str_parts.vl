@@ -32,9 +32,18 @@ import {
   lazySlot,
   scratchLocal,
 } from "./emit_bytes"
-import { Module, NEW_FIXED_MAX, Writer } from "./gen_state"
-import { synthFmtScratchIdx, synthSitePairIdx } from "./gen_state"
-import { ba8Ty, bl8Ty, helpStrConcatFn, sBackTy } from "./gen_state"
+import {
+  HELP_STR_CONCAT,
+  Module,
+  NEW_FIXED_MAX,
+  Writer,
+  ba8Ty,
+  bl8Ty,
+  helpFn,
+  sBackTy,
+  synthFmtScratchIdx,
+  synthSitePairIdx,
+} from "./gen_state"
 import { scratchSlot, strScr } from "./gen_slots"
 
 function strCatSlot(wr: Writer, i: i32) {
@@ -73,7 +82,7 @@ export function strPartsPop(
     if isHole(holes, k) { count = count + 1 }
   }
   if count == 0 { return views }
-  const g = synthFmtScratchIdx(HOLE_BYTES * count)
+  const g = synthFmtScratchIdx(gen)
   const off = holeI32Slot(gen.wr, HOLE_OFF)
   fbI32Const(gen.wr, 0)
   fbLocalSet(gen.wr, off)
@@ -87,7 +96,7 @@ export function strPartsPop(
       fbLocalGet(gen.wr, holeValSlot(gen.wr, i))
       fbGlobalGet(gen.wr, g)
       fbLocalGet(gen.wr, off)
-      fbCall(gen.wr, tplIntoFn())
+      fbCall(gen.wr, gen.unit.umIntText)
       fbLocalTee(gen.wr, off)
       fbLocalGet(gen.wr, start)
       fbI32Bin(gen.wr, 107) // i32.sub
@@ -99,13 +108,6 @@ export function strPartsPop(
   }
   return out
 }
-
-// `toStringI64Into`'s function index, as `tplIntoGive` took it once the module's functions have
-// their numbers; -1 without one.
-export function tplIntoFn(): i32 { return tplIntoGiven }
-
-let tplIntoGiven = -1
-export function tplIntoGive(fn: i32) { tplIntoGiven = fn }
 
 // A view's backing that is the format scratch's bytes, not a local.
 const HOLE_BACK = -1
@@ -120,17 +122,14 @@ function holeI32Slot(wr: Writer, key: i32): i32 {
 // Integer part `i`'s `i64` local, held until it is rendered (code 60).
 function holeValSlot(wr: Writer, i: i32): i32 { return scratchSlot(wr, 60, i) }
 
-// The bytes one integer part renders to at most: `toStringI64Into`'s text is at most 20.
-export const HOLE_BYTES = 32
-
 function isHole(holes: boolean[], i: i32): boolean {
   return i < holes.length && holes[i]
 }
 
 // The array type part `i`'s backing is: the format scratch's byte array for a hole, else a
 // string's.
-export function strPartSrcTy(views: i32[][], i: i32): i32 {
-  return if partIsView(views, i) && views[i][0] == HOLE_BACK { ba8Ty() } else { sBackTy() }
+export function strPartSrcTy(gen: Module, views: i32[][], i: i32): i32 {
+  return if partIsView(views, i) && views[i][0] == HOLE_BACK { ba8Ty(gen) } else { sBackTy(gen) }
 }
 
 // Whether part `i` is held in three view locals rather than a slot.
@@ -142,8 +141,8 @@ function partIsView(views: i32[][], i: i32): boolean {
 export function strPartField(gen: Module, views: i32[][], i: i32, f: i32) {
   if partIsView(views, i) {
     if f == 0 && views[i][0] == HOLE_BACK {
-      fbGlobalGet(gen.wr, synthFmtScratchIdx(0))
-      fbStructGet(gen.wr, bl8Ty(), 0)
+      fbGlobalGet(gen.wr, synthFmtScratchIdx(gen))
+      fbStructGet(gen.wr, bl8Ty(gen), 0)
       return
     }
     fbLocalGet(gen.wr, views[i][f])
@@ -168,7 +167,7 @@ export function strPartCopy(
   strPartField(gen, views, i, 0)
   strPartField(gen, views, i, 1)
   strPartField(gen, views, i, 2)
-  fbArrayCopy(gen, sBackTy(), strPartSrcTy(views, i))
+  fbArrayCopy(gen, sBackTy(gen), strPartSrcTy(gen, views, i))
 }
 
 // Joins the `n` string parts on the stack: one is the value, two go through the shared
@@ -182,7 +181,7 @@ export function strCatTail(
   if holes.length > 0 || n > 2 {
     return strCatN(gen, n, strPartsPop(gen, n, parts, holes))
   }
-  if n == 2 { fbCall(gen.wr, helpStrConcatFn()) }
+  if n == 2 { fbCall(gen.wr, helpFn(gen, HELP_STR_CONCAT)) }
 }
 
 // An n-part (n >= 3) string chain, its parts evaluated left to right (each exactly once, in source
@@ -195,7 +194,7 @@ function strCatN(gen: Module, n: i32, views: i32[][]) {
     fbI32Bin(gen.wr, 106) // i32.add
   }
   fbLocalTee(gen.wr, strScr(gen.wr) + 3) // strScrI0 = the total length
-  fbArrayNewDefault(gen, sBackTy())
+  fbArrayNewDefault(gen, sBackTy(gen))
   fbLocalSet(gen.wr, strScr(gen.wr) + 2) // strScrOut = the one exact-fit backing
   fbI32Const(gen.wr, 0)
   fbLocalSet(gen.wr, strScr(gen.wr) + 4) // strScrI1 = the running destination offset
@@ -235,7 +234,7 @@ export function strSiteCatTail(
 ) {
   const views = strPartsPop(gen, n, parts, holes)
   const own = mode == 3
-  const sb = if own { -1 } else if glob { synthSitePairIdx(binIx) } else { strSiteSlot(gen.wr, binIx) }
+  const sb = if own { -1 } else if glob { synthSitePairIdx(gen, binIx) } else { strSiteSlot(gen.wr, binIx) }
   const se = sb + 1
   let acc = 0
   if mode == 2 { acc = n - 1 }
@@ -298,7 +297,7 @@ export function strSiteCatTail(
   fbI32Const(gen.wr, 16)
   fbI32Bin(gen.wr, 106) // 2 * (len + added) + 16: a full hit doubles
   if own {
-    fbArrayNewDefault(gen, sBackTy())
+    fbArrayNewDefault(gen, sBackTy(gen))
     fbLocalSet(gen.wr, strScr(gen.wr) + 2)
   } else {
     fbLocalGet(gen.wr, strScr(gen.wr) + 4)
@@ -306,7 +305,7 @@ export function strSiteCatTail(
     fbI32Bin(gen.wr, 106) // len + added: a miss is exact-fit
     fbLocalGet(gen.wr, strScr(gen.wr) + 5)
     fbSelect(gen.wr)
-    fbArrayNewDefault(gen, sBackTy())
+    fbArrayNewDefault(gen, sBackTy(gen))
     fbLocalTee(gen.wr, strScr(gen.wr) + 2)
     siteSet(gen.wr, sb, glob)
   }
@@ -326,7 +325,7 @@ export function strSiteCatTail(
   fbLocalGet(gen.wr, strScr(gen.wr) + 7)
   fbLocalGet(gen.wr, strScr(gen.wr) + 6)
   fbLocalGet(gen.wr, strScr(gen.wr) + 4)
-  fbArrayCopy(gen, sBackTy(), sBackTy())
+  fbArrayCopy(gen, sBackTy(gen), sBackTy(gen))
   fbLocalGet(gen.wr, strScr(gen.wr) + 5)
   fbLocalSet(gen.wr, strScr(gen.wr) + 6)
   fbEnd(gen.wr)
@@ -378,7 +377,7 @@ export function strSiteCatTail(
 function emitStrBackingChunked(gen: Module, cps: i32[]) {
   const dst = lazySlot(gen.wr, 0, 5)
   fbI32Const(gen.wr, cps.length)
-  fbArrayNewDefault(gen, sBackTy())
+  fbArrayNewDefault(gen, sBackTy(gen))
   fbLocalSet(gen.wr, dst)
   let at = 0
   while at < cps.length {
@@ -386,10 +385,10 @@ function emitStrBackingChunked(gen: Module, cps: i32[]) {
     fbLocalGet(gen.wr, dst)
     fbI32Const(gen.wr, at)
     for i in at until end { fbI32Const(gen.wr, cps[i]) }
-    fbArrayNewFixed(gen, sBackTy(), end - at)
+    fbArrayNewFixed(gen, sBackTy(gen), end - at)
     fbI32Const(gen.wr, 0)
     fbI32Const(gen.wr, end - at)
-    fbArrayCopy(gen, sBackTy(), sBackTy())
+    fbArrayCopy(gen, sBackTy(gen), sBackTy(gen))
     at = end
   }
   fbLocalGet(gen.wr, dst)
@@ -409,7 +408,7 @@ export function strBuildTail(gen: Module, bytes: i32[]) {
     emitStrBackingChunked(gen, bytes)
   } else {
     for b in bytes { fbI32Const(gen.wr, b) }
-    fbArrayNewFixed(gen, sBackTy(), bytes.length)
+    fbArrayNewFixed(gen, sBackTy(gen), bytes.length)
   }
   fbI32Const(gen.wr, 0)            // start
   fbI32Const(gen.wr, bytes.length) // len
@@ -430,7 +429,7 @@ function emitStrBytesEq(gen: Module, bytes: i32[], tells: i32[] | null) {
       fbI32Const(gen.wr, k)
       fbI32Bin(gen.wr, 106) // 0x6a i32.add
     }
-    fbArrayGet(gen, sBackTy())
+    fbArrayGet(gen, sBackTy(gen))
     fbI32Const(gen.wr, bytes[k])
     fbI32Bin(gen.wr, 70) // 0x46 i32.eq
     if i > 0 {

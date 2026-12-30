@@ -18,13 +18,23 @@ import {
   ovOf,
   sIf,
 } from "../ir"
-import { refHeapOf, repMint, unitNew } from "../ir_unit"
+import { refHeapOf, unitNew } from "../ir_unit"
 import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { putSleb, putUleb } from "../wasm_names"
-import { Code } from "./code"
+import {
+  BOX_IS,
+  BOX_LOOK,
+  BOX_PUT,
+  BOX_SLOT,
+  BOX_TAKE,
+  BOX_VIEW,
+  Code,
+  WALK_COUNT,
+  WALK_KEY,
+  WALK_LIVE,
+} from "./code"
 import { Tree, constAt, literalTree, opTree } from "./consts"
 import { Ask, Look, PartAsk, byReference, isPlainLook } from "./looks"
-import { WALK_COUNT, WALK_KEY, WALK_LIVE } from "./code"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, idsBefore, keptBefore } from "./retag"
 import { armName, isBox, structure } from "./shapes"
@@ -47,7 +57,8 @@ import { numKind } from "./values"
 import { strHashOf } from "../ir_helper"
 import { operation } from "./strings"
 import { TextTest, isApart, needsMore, textKeys } from "./text_keys"
-import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_SLOT, BOX_TAKE, BOX_VIEW } from "./code"
+import { Module } from "../gen_state"
+import { Reps, repMint } from "../rep_table"
 
 // ── heap types ──────────────────────────────────────────────────────────────
 
@@ -125,7 +136,7 @@ export function hasSlots(c: Code): boolean {
 }
 
 // Writes out the steps on boxes in the function of `s`, which the walk leaves as `c`.
-export function addBoxes(b: Boxing, s: Steps, c: Code) {
+export function addBoxes(gen: Module, b: Boxing, s: Steps, c: Code) {
   const f = s.f
   const keys = textKeys(s, textTests(b, s, c), b.repOf(I32))
   for id in 0 until c.stmts.length {
@@ -146,18 +157,18 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
     f.irNodes[id] = {
       lDst: n.lDst,
       lRhs: match r.rwHeap {
-        BOX_PUT => putIn(b, w, o, r.rwImm)
-        BOX_TAKE => takenOut(b, w, o, b.storage(typeOf(c, o)), b.storage(r.rwImm), to)
+        BOX_PUT => putIn(gen, b, w, o, r.rwImm)
+        BOX_TAKE => takenOut(gen, b, w, o, b.storage(typeOf(c, o)), b.storage(r.rwImm), to)
         BOX_IS => isOneOf(
           b,
           w,
           o,
           b.storage(typeOf(c, o)),
-          heapsAt(b, b.storage(typeOf(c, o)), r.rwImm),
+          heapsAt(gen, b, b.storage(typeOf(c, o)), r.rwImm),
         )
-        BOX_VIEW => asHeap(o, refHeapOf(to))
-        BOX_SLOT => slotted(b, s, o, typeOf(c, o), r.rwImm, id)
-        _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm }, keys[id])
+        BOX_VIEW => asHeap(o, refHeapOf(gen, to))
+        BOX_SLOT => slotted(gen, b, s, o, typeOf(c, o), r.rwImm, id)
+        _ => looked(gen, b, f, w, o, { t: typeOf(c, o), x: r.rwImm }, keys[id])
       },
     }
   }
@@ -166,6 +177,7 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
 // `x`, a value of type `own`, the type of a storage, as a slot of type `at` holds it, written right before node `node`.
 // Where that holds no such value, no program puts one in what is read here, so it stops.
 function slotted(
+  gen: Module,
   b: Boxing,
   s: Steps,
   x: Opnd,
@@ -187,15 +199,15 @@ function slotted(
   if from == to { return { dvV: x, dvOp: "retag" } }
   const plain = { none: b.repOf(VOID), int: b.repOf(I32), bool: b.repOf(BOOL) }
   const m: Making = { f: s.f, at: [], plain }
-  const o = crossed(b, m, x, from, to)
+  const o = crossed(gen, b, m, x, from, to)
   idsBefore(s, m.at, node)
   if o != null { return { dvV: o, dvOp: "retag" } }
-  const heap = refHeapOf(b.rep(to))
+  const heap = refHeapOf(gen, b.rep(to))
   if heap == -1 { b.missing("a value read from a map of another type") }
   const none = addBefore(
     s,
     { rwOp: "ref.null", rwHeap: heap, rwArgs: [], rwImm: 0 },
-    rawRef(heap, true),
+    rawRef(gen.reps, heap, true),
     node,
   )
   return { rwOp: "ref.as_non_null", rwHeap: heap, rwArgs: [none], rwImm: 0 }
@@ -228,12 +240,12 @@ export function typeOf(c: Code, o: Opnd): i32 {
   return if o is OVar { c.vars[o.ov].ty } else { NEVER }
 }
 
-function asRef(heap: i32): i32 { return rawRef(heap, false) }
+function asRef(reps: Reps, heap: i32): i32 { return rawRef(reps, heap, false) }
 
 // The rep of a reference on heap type `heap`, which code may keep in a variable.
-function rawRef(heap: i32, orNull: boolean): i32 {
-  const r = repMint({ rwHeap: heap, rwNull: orNull })
-  repStoreNote(r, heap, -1)
+function rawRef(reps: Reps, heap: i32, orNull: boolean): i32 {
+  const r = repMint(reps, { rwHeap: heap, rwNull: orNull })
+  repStoreNote(reps, r, heap, -1)
   return r
 }
 
@@ -274,21 +286,21 @@ function isRef(b: Boxing, r: i32): boolean {
 }
 
 // The heap type that says that a value is the member written at layout `at`.
-function heapOf(b: Boxing, at: i32): i32 {
+function heapOf(gen: Module, b: Boxing, at: i32): i32 {
   const h = heldAt(b, at)
   return match h {
-    "own" => refHeapOf(b.rep(b.storage(at)))
+    "own" => refHeapOf(gen, b.rep(b.storage(at)))
     "i32" | "i64" | "f32" | "f64" | "ref" | "none" | "vector" => b.box(b.key(at), h)
   }
 }
 
 // `o` as the member written at layout `at` of a value of several types.
-function putIn(b: Boxing, w: Writer, o: Opnd, at: i32): Rhs {
+function putIn(gen: Module, b: Boxing, w: Writer, o: Opnd, at: i32): Rhs {
   const h = heldAt(b, at)
   if h == "own" { return { dvV: o, dvOp: "retag" } }
-  const heap = heapOf(b, at)
+  const heap = heapOf(gen, b, at)
   const box = w.let_(
-    asRef(heap),
+    asRef(gen.reps, heap),
     {
       rwOp: "struct.new",
       rwHeap: heap,
@@ -301,6 +313,7 @@ function putIn(b: Boxing, w: Writer, o: Opnd, at: i32): Rhs {
 
 // What `o`, stored at `from`, is where it is stored at `r`, for a place of rep `to`.
 function takenOut(
+  gen: Module,
   b: Boxing,
   w: Writer,
   o: Opnd,
@@ -310,17 +323,17 @@ function takenOut(
 ): Rhs {
   const own = heldIn(b, r)
   const h = if own == "own" && isTold(b, from, r) { "ref" } else { own }
-  if h == "own" { return asHeap(o, refHeapOf(to)) }
-  const heaps = heapsOf(b, from, r)
-  const heap = if heaps.length == 1 { heaps[0] } else if h == "ref" { b.box(REF_BOX, "ref") } else { heapOf(b, repType(b.ls, r)) }
+  if h == "own" { return asHeap(o, refHeapOf(gen, to)) }
+  const heaps = heapsOf(gen, b, from, r)
+  const heap = if heaps.length == 1 { heaps[0] } else if h == "ref" { b.box(REF_BOX, "ref") } else { heapOf(gen, b, repType(b.ls, r)) }
   const box = w.let_(
-    asRef(heap),
+    asRef(gen.reps, heap),
     { rwOp: "ref.cast", rwHeap: heap, rwArgs: [o], rwImm: 0 },
   )
   const get: Rhs = { rwOp: "struct.get", rwHeap: heap, rwArgs: [box], rwImm: 0 }
   if h != "ref" { return get }
-  const x = w.let_(rawRef(STRUCT, true), get)
-  return asHeap(x, refHeapOf(to))
+  const x = w.let_(rawRef(gen.reps, STRUCT, true), get)
+  return asHeap(x, refHeapOf(gen, to))
 }
 
 // Whether a value stored at `from` holds one stored at `r` as a member that only function types tell from another.
@@ -354,9 +367,9 @@ function asHeap(o: Opnd, heap: i32): Rhs {
 
 // The heap types that a value stored at `r` may be on where it is the member written at layout `at`. One in
 // a narrower slot, read through a `readonly` view of that, is on the type of its own layout.
-function heapsAt(b: Boxing, r: i32, at: i32): i32[] {
+function heapsAt(gen: Module, b: Boxing, r: i32, at: i32): i32[] {
   const own = b.key(at)
-  const out = [heapOf(b, at)]
+  const out = [heapOf(gen, b, at)]
   const n = repAt(b.ls, r)
   if !(n is RBox) { return out }
   const arms = b.ls.arms[r]
@@ -374,7 +387,7 @@ function heapsAt(b: Boxing, r: i32, at: i32): i32[] {
     }
     for l in layouts {
       if others.includes(b.key(l)) { continue }
-      const heap = heapOf(b, l)
+      const heap = heapOf(gen, b, l)
       if !out.includes(heap) { out.push(heap) }
     }
   }
@@ -405,6 +418,7 @@ function anyOf(b: Boxing, w: Writer, ways: Rhs[]): Rhs {
 }
 
 function looked(
+  gen: Module,
   b: Boxing,
   f: IrFn,
   w: Writer,
@@ -421,11 +435,19 @@ function looked(
     })
     return anyOf(b, w, l.literals.map(has))
   }
-  return askedOf(b, f, w, l, a, o)
+  return askedOf(gen, b, f, w, l, a, o)
 }
 
 // The answer of `l`, which `a` asks of `o`.
-function askedOf(b: Boxing, f: IrFn, w: Writer, l: Look, a: Ask, o: Opnd): Rhs {
+function askedOf(
+  gen: Module,
+  b: Boxing,
+  f: IrFn,
+  w: Writer,
+  l: Look,
+  a: Ask,
+  o: Opnd,
+): Rhs {
   const r = b.storage(a.t)
   if b.shared(a.t) {
     const one = byReference(b.ts, l)
@@ -434,13 +456,14 @@ function askedOf(b: Boxing, f: IrFn, w: Writer, l: Look, a: Ask, o: Opnd): Rhs {
       return anyOf(b, w, one.map((t) => isText(b, x, typeAt(b.ts, t).name)))
     }
   }
-  return if isPlainLook(l) { plainLook(b, w, l, o, r) } else { b.ask(f, a, o) }
+  return if isPlainLook(l) { plainLook(gen, b, w, l, o, r) } else { b.ask(f, a, o) }
 }
 
 // ── parts ───────────────────────────────────────────────────────────────────
 
 // `x`, stored at `from`, as a place stored at `to` holds it, or null where that holds no such value.
 export function crossed(
+  gen: Module,
   b: Boxing,
   m: Making,
   x: Opnd,
@@ -450,33 +473,31 @@ export function crossed(
   const a = repAt(b.ls, from)
   const z = repAt(b.ls, to)
   const rep = b.rep(to)
-  if a is RBox && z is RBox { return reboxed(b, m, x, from, to) }
+  if a is RBox && z is RBox { return reboxed(gen, b, m, x, from, to) }
   const v = inVar(m, b.rep(from), x)
   const w = writerOf(m)
   const onlyNull = (n: RepNode) => n is RPrim && n.rpK == "null"
   const nothing = (): Rhs | null => {
-    if z is RBox { return putIn(b, w, v, NULL) }
+    if z is RBox { return putIn(gen, b, w, v, NULL) }
     if z is RNullable {
       return {
         rwOp: "ref.null",
-        rwHeap: repStoreHeap(rep),
+        rwHeap: repStoreHeap(gen.reps, rep),
         rwArgs: [],
         rwImm: 0,
       }
     }
-    if onlyNull(z) { return { dvV: oiOf(rep, 0), dvOp: "retag" } }
-    if !isRef(b, to) { return null }
-    return { rwOp: "ref.null", rwHeap: repStoreHeap(rep), rwArgs: [], rwImm: 0 }
+    return if onlyNull(z) { { dvV: oiOf(rep, 0), dvOp: "retag" } } else { null }
   }
   if onlyNull(a) {
     const r = nothing()
     return if r == null { null } else { let_(m, rep, r) }
   }
-  if !holdsNull(b, from) { return present(b, m, v, from, to) }
+  if !holdsNull(b, from) { return present(gen, b, m, v, from, to) }
   const isNull = let_(
     m,
     m.plain.bool,
-    if a is RBox { isOneOf(b, w, v, from, heapsAt(b, from, NULL)) } else { { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [v], rwImm: 0 } },
+    if a is RBox { isOneOf(b, w, v, from, heapsAt(gen, b, from, NULL)) } else { { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [v], rwImm: 0 } },
   )
   const out = irVarNew(m.f, rep, "local", -1)
   const outer = m.at
@@ -488,7 +509,7 @@ export function crossed(
   )
   const then = m.at
   m.at = []
-  const y = if onlyNull(z) { null } else { present(b, m, v, from, to) }
+  const y = if onlyNull(z) { null } else { present(gen, b, m, v, from, to) }
   // Only a null crosses between two that have nothing else in common.
   if y == null { m.at = [] }
   stmt(m, if y == null { { tpWhy: 0 } } else { { asDst: out, asSrc: y } })
@@ -500,7 +521,14 @@ export function crossed(
 }
 
 // `x` from the box of one union in that of another: as it is, but for a number that the other holds as a wider one.
-function reboxed(b: Boxing, m: Making, x: Opnd, from: i32, to: i32): Opnd {
+function reboxed(
+  gen: Module,
+  b: Boxing,
+  m: Making,
+  x: Opnd,
+  from: i32,
+  to: i32,
+): Opnd {
   const rep = b.rep(to)
   const at = numberOf(b, from)
   const wide = numberOf(b, to)
@@ -514,13 +542,13 @@ function reboxed(b: Boxing, m: Making, x: Opnd, from: i32, to: i32): Opnd {
   const isNumber = let_(
     m,
     m.plain.bool,
-    isOneOf(b, w, v, from, heapsOf(b, from, at)),
+    isOneOf(b, w, v, from, heapsOf(gen, b, from, at)),
   )
   const out = irVarNew(m.f, rep, "local", -1)
   const outer = m.at
   m.at = []
-  const n = let_(m, b.rep(at), takenOut(b, w, v, from, at, b.rep(at)))
-  const y = widened(b, m, n, at, to)
+  const n = let_(m, b.rep(at), takenOut(gen, b, w, v, from, at, b.rep(at)))
+  const y = widened(gen, b, m, n, at, to)
   stmt(m, if y == null { { tpWhy: 0 } } else { { asDst: out, asSrc: y } })
   const then = m.at
   m.at = []
@@ -538,7 +566,14 @@ function numberOf(b: Boxing, r: i32): i32 {
 }
 
 // Number `x`, stored at `at`, in the box `to` as the one that it holds, or null where that takes none.
-function widened(b: Boxing, m: Making, x: Opnd, at: i32, to: i32): Opnd | null {
+function widened(
+  gen: Module,
+  b: Boxing,
+  m: Making,
+  x: Opnd,
+  at: i32,
+  to: i32,
+): Opnd | null {
   const n = repAt(b.ls, to)
   const wide = numberOf(b, to)
   if !(n is RBox) || wide < 0 { return null }
@@ -550,11 +585,12 @@ function widened(b: Boxing, m: Making, x: Opnd, at: i32, to: i32): Opnd | null {
     { dvV: x, dvOp: { dwSrc: by[0], dwDst: by[1] } },
   )
   const arm = b.ls.arms[to][n.rbArms.indexOf(wide)].at
-  return let_(m, b.rep(to), putIn(b, writerOf(m), y, arm))
+  return let_(m, b.rep(to), putIn(gen, b, writerOf(m), y, arm))
 }
 
 // The same for `v`, a variable that is known not to be null.
 function present(
+  gen: Module,
   b: Boxing,
   m: Making,
   v: Opnd,
@@ -569,7 +605,11 @@ function present(
   if a is RBox {
     at = if isRef(b, inner) || a.rbArms.includes(inner) { inner } else { theNumber(b, a.rbArms) }
     if at < 0 { return null }
-    x = let_(m, b.rep(at), takenOut(b, writerOf(m), v, from, at, b.rep(at)))
+    x = let_(
+      m,
+      b.rep(at),
+      takenOut(gen, b, writerOf(m), v, from, at, b.rep(at)),
+    )
   } else if a is RNullable {
     at = a.rnInner
     x = let_(m, b.rep(at), b.slid(v, b.rep(from), b.rep(at)))
@@ -581,9 +621,9 @@ function present(
         || n is RLayouts && layoutsOf(b, at).every((l) => n.rlOf.includes(l))
     })
     if i < 0 && numberIn(repAt(b.ls, at)) >= 0 {
-      return widened(b, m, x, at, to)
+      return widened(gen, b, m, x, at, to)
     }
-    return if i < 0 { null } else { let_(m, b.rep(to), putIn(b, writerOf(m), x, b.ls.arms[to][i].at)) }
+    return if i < 0 { null } else { let_(m, b.rep(to), putIn(gen, b, writerOf(m), x, b.ls.arms[to][i].at)) }
   }
   const kinds = widening(repAt(b.ls, at), repAt(b.ls, inner))
   if kinds.length == 2 {
@@ -594,19 +634,19 @@ function present(
     )
   } else if at != inner {
     if !isRef(b, at) || !isRef(b, inner) { return null }
-    x = let_(m, b.rep(inner), asHeap(x, refHeapOf(b.rep(inner))))
+    x = let_(m, b.rep(inner), asHeap(x, refHeapOf(gen, b.rep(inner))))
   }
   return if inner == to { x } else { let_(m, b.rep(to), b.slid(x, b.rep(inner), b.rep(to))) }
 }
 
 // The heap types that a value stored at `from` may be on where it is one stored at `at`.
-function heapsOf(b: Boxing, from: i32, at: i32): i32[] {
+function heapsOf(gen: Module, b: Boxing, from: i32, at: i32): i32[] {
   const n = repAt(b.ls, from)
   const out: i32[] = []
   if !(n is RBox) { return out }
   for r, i in n.rbArms {
     if r != at { continue }
-    for h in heapsAt(b, from, b.ls.arms[from][i].at) {
+    for h in heapsAt(gen, b, from, b.ls.arms[from][i].at) {
       if !out.includes(h) { out.push(h) }
     }
   }
@@ -639,12 +679,19 @@ function numberIn(n: RepNode): i32 {
 // ── tests ───────────────────────────────────────────────────────────────────
 
 // The answer of `l`, a plain look, about `o`, which is stored at `r`.
-function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
+function plainLook(
+  gen: Module,
+  b: Boxing,
+  w: Writer,
+  l: Look,
+  o: Opnd,
+  r: i32,
+): Rhs {
   const ways: Rhs[] = []
   if l.how == "arms" {
     const heaps: i32[] = []
     for a in l.arms {
-      for h in heapsAt(b, r, a.at) {
+      for h in heapsAt(gen, b, r, a.at) {
         if !heaps.includes(h) { heaps.push(h) }
       }
     }
@@ -756,6 +803,7 @@ function wholeTree(text: string): Tree {
 // The function `name` that takes a value stored as type `at` says and gives it with the program's own object in place of
 // a text, one of `texts`. Only a host can hand it another text, and it stops there.
 export function textFunction(
+  gen: Module,
   b: Boxing,
   name: string,
   at: i32,
@@ -764,7 +812,7 @@ export function textFunction(
   const rep = b.repOf(at)
   const str = b.repOf(STR)
   const bool = b.repOf(BOOL)
-  const f = unitNew(name, rep)
+  const f = unitNew(gen.reps, name, rep)
   const m: Making = {
     f,
     at: [],
@@ -777,13 +825,13 @@ export function textFunction(
   const give = (x: Opnd) => { stmt(m, { rtHas: true, rtV: x }) }
   let x = v
   if n is RBox {
-    const isIt = let_(m, bool, isOneOf(b, q.w, v, r, heapsAt(b, r, STR)))
+    const isIt = let_(m, bool, isOneOf(b, q.w, v, r, heapsAt(gen, b, r, STR)))
     const outer = startIf(q)
     give(v)
     const other = m.at
     m.at = outer
     stmt(m, sIf(isIt, [], other, -1, true))
-    x = inVar(m, str, let_(m, str, asHeap(v, refHeapOf(str))))
+    x = inVar(m, str, let_(m, str, asHeap(v, refHeapOf(gen, str))))
   } else if n is RNullable {
     const none = let_(
       m,
@@ -810,9 +858,15 @@ export function textFunction(
 }
 
 // The function `name` that answers `l` about a value of type `t`.
-export function lookFunction(b: Boxing, name: string, t: i32, l: Look): IrFn {
+export function lookFunction(
+  gen: Module,
+  b: Boxing,
+  name: string,
+  t: i32,
+  l: Look,
+): IrFn {
   const bool = b.repOf(BOOL)
-  const f = unitNew(name, bool)
+  const f = unitNew(gen.reps, name, bool)
   const m: Making = {
     f,
     at: [],
@@ -820,7 +874,7 @@ export function lookFunction(b: Boxing, name: string, t: i32, l: Look): IrFn {
   }
   const v = param(m, b.repOf(t))
   const q: Asking = { b, m, w: writerOf(m), labels: 0 }
-  asksOf(q, l, v, b.storage(t))
+  asksOf(gen, q, l, v, b.storage(t))
   answer(q, 0)
   f.irBody = m.at
   return f
@@ -865,16 +919,19 @@ function yesWhere(q: Asking, cond: Opnd) {
 }
 
 // Writes what returns `true` where `o`, a variable stored at `r`, passes `l`, and else goes on.
-function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
+function asksOf(gen: Module, q: Asking, l: Look, o: Opnd, r: i32) {
   const b = q.b
   if l.how == "yes" { return answer(q, 1) }
   if l.how == "no" { return }
   if l.how == "one" {
-    return yesWhere(q, let_(q.m, q.m.plain.bool, plainLook(b, q.w, l, o, r)))
+    return yesWhere(
+      q,
+      let_(q.m, q.m.plain.bool, plainLook(gen, b, q.w, l, o, r)),
+    )
   }
   if l.how == "arms" {
     for a in l.arms {
-      const heaps = heapsAt(b, r, a.at)
+      const heaps = heapsAt(gen, b, r, a.at)
       const is_ = let_(q.m, q.m.plain.bool, isOneOf(b, q.w, o, r, heaps))
       const outer = startIf(q)
       if a.then.how == "yes" {
@@ -883,9 +940,9 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
         const rep = b.rep(a.rep)
         // What is in no box may be laid out as what a numbered arm holds is.
         const own = armName(b.ts, a.at) == "" && heldAt(b, a.at) == "own"
-        const got = if own { asHeap(o, refHeapOf(rep)) } else { takenOut(b, q.w, o, r, a.rep, rep) }
+        const got = if own { asHeap(o, refHeapOf(gen, rep)) } else { takenOut(gen, b, q.w, o, r, a.rep, rep) }
         const x = let_(q.m, rep, got)
-        asksOf(q, a.then, inVar(q.m, rep, x), a.rep)
+        asksOf(gen, q, a.then, inVar(q.m, rep, x), a.rep)
         answer(q, 0)
       }
       endIf(q, is_, outer)
@@ -903,6 +960,7 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
     endIf(q, isNull, outer)
     const rep = b.rep(l.rep)
     return asksOf(
+      gen,
       q,
       l.then,
       inVar(q.m, rep, let_(q.m, rep, b.slid(o, b.rep(r), rep))),
@@ -912,10 +970,11 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
   if l.how == "layouts" {
     for x in l.ways {
       const rep = b.rep(x.rep)
-      const heap = repStoreHeap(rep)
+      const heap = repStoreHeap(gen.reps, rep)
       const is_ = raw(q.m, "ref.test", q.m.plain.bool, heap, o)
       const outer = startIf(q)
       asksOf(
+        gen,
         q,
         x.then,
         inVar(q.m, rep, raw(q.m, "ref.cast", rep, heap, o)),
@@ -927,15 +986,15 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
     return
   }
   if l.how == "parts" {
-    for set in l.sets { partsPass(q, set, 0, o) }
+    for set in l.sets { partsPass(gen, q, set, 0, o) }
     return
   }
   if l.how == "each" {
-    for a in l.asks { eachPasses(q, a, o) }
+    for a in l.asks { eachPasses(gen, q, a, o) }
     return
   }
   if l.how == "entries" {
-    for set in l.sets { entriesPass(q, set, o, r) }
+    for set in l.sets { entriesPass(gen, q, set, o, r) }
     return
   }
   if l.how == "numbers" {
@@ -954,32 +1013,32 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
 }
 
 // Whether `x` of type `a.t` is an `a.x`.
-function passes(q: Asking, a: Ask, x: Opnd): Opnd {
+function passes(gen: Module, q: Asking, a: Ask, x: Opnd): Opnd {
   const l = q.b.look(a)
   // An answer that the types give reads nothing.
   if l.how == "yes" || l.how == "no" { inVar(q.m, q.b.repOf(a.t), x) }
-  return let_(q.m, q.m.plain.bool, askedOf(q.b, q.m.f, q.w, l, a, x))
+  return let_(q.m, q.m.plain.bool, askedOf(gen, q.b, q.m.f, q.w, l, a, x))
 }
 
 // Part `at` of record `o`.
 function partAt(o: Opnd, at: i32): Rhs { return { gfV: o, gfIx: at } }
 
 // Returns `true` where the fields of `o` from the `k`th of `set` on all pass.
-function partsPass(q: Asking, set: PartAsk[], k: i32, o: Opnd) {
+function partsPass(gen: Module, q: Asking, set: PartAsk[], k: i32, o: Opnd) {
   if k == set.length { return answer(q, 1) }
   const p = set[k]
   const x = let_(q.m, q.b.repOf(p.ask.t), partAt(o, p.at))
-  const is_ = passes(q, p.ask, x)
+  const is_ = passes(gen, q, p.ask, x)
   const outer = startIf(q)
-  partsPass(q, set, k + 1, o)
+  partsPass(gen, q, set, k + 1, o)
   endIf(q, is_, outer)
 }
 
 // Returns `true` where every entry of map or set `o`, stored at `r`, passes `set`: part 0 is its key and part 1
 // its value.
-function entriesPass(q: Asking, set: PartAsk[], o: Opnd, r: i32) {
+function entriesPass(gen: Module, q: Asking, set: PartAsk[], o: Opnd, r: i32) {
   const m = q.m
-  const shape = repMapSlot(q.b.rep(r))
+  const shape = repMapSlot(gen.reps, q.b.rep(r))
   eachTurn(
     q,
     (at, out) => {
@@ -988,7 +1047,7 @@ function entriesPass(q: Asking, set: PartAsk[], o: Opnd, r: i32) {
       for p in set {
         const rep = q.b.repOf(p.ask.t)
         const x = if p.at == 0 { walkStep(m, rep, WALK_KEY, [o, at]) } else { let_(m, rep, { meLoc: o, meEntry: at, meFrom: 0, meShape: shape }) }
-        leaveWhereNot(m, passes(q, p.ask, x), out)
+        leaveWhereNot(m, passes(gen, q, p.ask, x), out)
       }
       endIf(q, live, outer)
     },
@@ -1012,13 +1071,13 @@ function leaveWhereNot(m: Making, go: Opnd, out: i32) {
 }
 
 // Returns `true` where every element of list `o` passes `a`.
-function eachPasses(q: Asking, a: Ask, o: Opnd) {
+function eachPasses(gen: Module, q: Asking, a: Ask, o: Opnd) {
   const m = q.m
   eachTurn(
     q,
     (at, out) => {
       const x = let_(m, q.b.repOf(a.t), { elV: o, elIx: at, elTake: false })
-      leaveWhereNot(m, passes(q, a, x), out)
+      leaveWhereNot(m, passes(gen, q, a, x), out)
     },
     () => let_(m, m.plain.int, { llV: o }),
   )

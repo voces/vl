@@ -73,7 +73,4 @@ that lowers the answer of each pair of nodes until nothing changes.
 - `a == b` stops at one object that contains itself where the types of `a` and `b` differ in more than `showAlike` allows
   and no part tells them apart, such as a `next: N | null` seen as `readonly next: N | string | null`, or a union
   of two records seen as one of two `readonly` ones.
-- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
-  stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
-  is refused as not built yet.
 - `__deep_equal__` looks keys up as `==` does. If a key contains itself, by a change after it was put in, both stop.

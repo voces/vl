@@ -57,11 +57,11 @@ never has slack.
 1. *N-ary fusion.* A chain of three or more parts evaluates each part left to right exactly
    once, sums the lengths, allocates one exact-fit backing and copies each part in
    (`compiler/emit_str_parts.vl:strCatN`). A parenthesised sub-chain is its own chain.
-2. *Site-cached append.* Every `p = p + parts` or `p = parts + p` in a loop (a field, a
-   list cell, a map value, a parameter, a prepend) owns two locals: the buffer that site last
-   allocated and its frontier. `strSiteCatTail` extends in place only when the value's backing
-   is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
-   exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value.
+2. *Site-cached append.* An append to `p` at either end, by `+` or a template, takes the buffer that
+   its place last allocated and that buffer's frontier ([which appends share one](core/README.md)).
+   `strSiteCatTail` extends in place only when the value's backing is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
+   exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value. A miss
+   allocates no slack, since that would stay in memory.
 
 Both take their parts through one pop prologue and read each part's backing, start and
 length through one accessor (`compiler/emit_str_parts.vl:strPartsPop`, `strPartField`), so a part
@@ -78,12 +78,6 @@ parameter boxes and dispatches per call and pulls the float formatters into ever
 Both keep the copying lowering's evaluation order, so printed output does not depend on
 which one fired. Only the allocation differs.
 
-Fusion stays inline rather than calling a fixed-arity helper: the call costs up to about 10% at the
-small arities most chains have, and the helper family adds bytes to every string-using module. Ropes
-are not used because they would change the string representation for every program to fix a pattern
-static analysis can see. A site-cache
-miss allocates exact-fit because slack on a miss is retained memory, not garbage.
-
 ## Interface
 
 - **Producers** (write the fact): `compiler/gen_state.vl:sTy` and `compiler/gen_state.vl:sBackTy`
@@ -96,20 +90,6 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
   `irStrConcatFnCode`, `irStrIndexOfFnCode`, `irStrBytesFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
   a header in locals. Any other read of a split view takes its header cache
   (`compiler/ir_str_view_bytes.vl:strViewLazy`).
-
-## Entry points
-
-- `compiler/gen_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
-- `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash that every string-keyed map reads, and
-  each test of a text for one of a few. `strHashOf` gives the same when the program is built.
-- `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
-- `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search from a start, `__str_index_of__`, that `std:str`'s `indexOf` calls.
-- `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
-- `compiler/emit_str_parts.vl:strPartsPop`: a chain's parts popped, its integer parts rendered.
-- `compiler/emit_str_parts.vl:strSiteCatTail`: the run-time-checked append for every other place.
-- `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
-- `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
-- `compiler/ir_str_view_bytes.vl:strViewLazy`: a split view's header, built once a definition.
 
 ## How it is checked
 
@@ -130,38 +110,7 @@ that aliases a view someone else still holds, or on which building shape rendere
 or on another chain's rendering. A split view that allocates more than its slice did: every
 value read takes the one header its definition's first such read builds.
 
-## Status and gaps
+## Gaps
 
-Built: the representation, all three lowerings and split views.
-
-- A read `strViewReads` does not name takes a split view's header, built once a definition; a
-  view no read takes as fields keeps its header. A cost gap, not a wrong value.
-
-- A template-spelled self-append (`` s = `${s}x` ``) is not recognised as an append, so it takes
-  the copying lowering: a cost gap, not a wrong value.
-
-## Open questions
-
-String identity for equality, measured by a census of every `__str_eq__` call in the self-compile
-(64.9M calls) and the benches. Of the self-compile's calls, 26.4%
-are identical references, 52.3% differ in length, 6.8% are equal but not identical and 14.6% are
-equal-length and unequal. None of the candidates below is built. They are about any two strings. A text whose type
-allows only literals is compared by reference ([core](core/README.md)), and one that a test asks for a few fixed
-texts by its length or hash ([core-unions](core/unions.md)):
-
-- *A cached-hash test* before the byte walk (both hashes set and different answers 0) was built
-  and measured. 93% of the equal-length unequal calls take it, yet it saves only 0.04% of the
-  self-compile's fuel, since an unequal walk usually stops in its first eight bytes. Every equal
-  compare pays the extra test, which costs the map benchmarks' probes 2.7% to 4.5% of their fuel
-  (`word-freq` +4.5%, `set-ops` +3.2%, `map-string` +2.7%) and `str-eq` 2.0%.
-- *Canonicalising* a string to the pooled literal it just matched reaches 4.3% of calls (a later
-  compare of the same string with the same literal).
-- *Atoms* (pooled literals compared by identity alone, whatever their type) reach 2.1% (two unequal literals of one
-  length).
-- *A static table of the program's literals*, probed on a string's first compare, reaches the 7.5M
-  literal-against-runtime compares, of which 2.4M are against a string equal to no literal.
-- *Full runtime interning* is parked. Why: WasmGC has no weak references, so an intern table keeps
-  every string alive, and evicting one breaks the atom invariant (two equal strings, two atoms).
-  It is also the only candidate that reaches the benches' losses: their compares are map probes
-  after a hash match (`word-freq`, `map-string`, `set-ops`: all equal but not identical, run-time
-  strings), which no literal scheme touches.
+A read `strViewReads` does not name takes a split view's header, built once a definition; a
+view no read takes as fields keeps its header. That costs an allocation, never a wrong value.

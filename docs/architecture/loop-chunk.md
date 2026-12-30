@@ -33,7 +33,9 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 
 ## Interface
 
-- **Run-once code** (one producer, `runOnceSet`): the least set holding the start function and
+- **The step:** `compiler/opt_chunk.vl`, which `compiler/opt_pipe.vl:optPipeStart` runs over the module that
+  `compiler/wasm_write.vl:wmRead` gives.
+- **Run-once code** (one producer, `compiler/opt_scan.vl:runOnceSet`): the least set holding the start function and
   closed under adding a function with at least one direct call site, not exported, not in a
   table, whose every direct call lies in the set outside any loop.
 - **Chunked loops:** every loop of the input module that lies in a run-once function, at any
@@ -77,7 +79,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   optimised time. If the optimised code is not ready by the switch, that one call runs at the
   baseline tier, which is the behaviour without the step, never worse.
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
-  validates, and `optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
+  validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
   that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
@@ -102,33 +104,14 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   below.
   `$VL_OPT_NO_CHUNK` is a test instrument, not a consumer opt-out.
 
-## Entry points
-
-- `compiler/opt_pipe.vl:optPipeStart`: the chain the step joins.
-- `compiler/opt_scan.vl:optRungArgv`: the `--no-inline` marks.
-- `compiler/opt_scan.vl:scanBody`: which functions trap, and which only report.
-- `compiler/opt_scan.vl:runOnceSet`: run-once code.
-- `compiler/wasm_write.vl:wmRead`: the module model the step edits.
-
-## How it is built
-
-1. The step reads the module, computes `runOnceSet` and, per run-once function, its outermost
-   loops; for each, the carried locals and exits above, the chunk's type and body (the loop's
-   bytes with locals renumbered and exits rewritten to its wrapper blocks), the chunk's own inner
-   loops made drivers, then the two copies with the counter in one, and the driver in its place.
-2. `optRungArgv` takes the chunk set as an argument and marks each chunk.
-3. `bOptions` sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
-   it.
-
 ## How it is checked
 
 `tests/vl-opt/release_chunk.test.vl`: fixtures for each exit kind, nesting, carried references
 and floats, built at both rungs with the step and with `$VL_OPT_NO_CHUNK`; both print the
 fixture's log, the chunked module holds a named chunk and its counter, and the control holds
 none. It also chunks a loop that a reasoned trap follows, and `release_leaf` keeps a cast's and a
-program's own trap reporter as calls. The shape suites (`release_shape`, `release_loops`, `release_melt`, `release_inline`,
-`view_bounds_shape`) build with `$VL_OPT_NO_CHUNK`: they pin the optimiser's own choices, and a
-chunk adds a function and carried values by design.
+program's own trap reporter as calls. A suite that pins `wasm-opt`'s own choices builds with
+`$VL_OPT_NO_CHUNK`.
 
 ## Status and gaps
 
@@ -148,7 +131,3 @@ chunk adds a function and carried values by design.
 - `runOnceCopied` counts call sites, not size or nesting. A function that a loop, an export or a table also
   reaches is left to binaryen however often the start calls it, since a mark would keep it out of hot code too.
   Many functions that each stay under `MOST_COPIES` still add up, and multiply when they call each other.
-
-## Open questions
-
-None.
