@@ -965,9 +965,9 @@ const t = toJson<Json>(["a", [1, 2], ["x"], []])
 if t is JsonError { print(t.msg) } else { print(t) } // prints ["a",[1,2],["x"],[]]
 ```
 
-- **A record** has the members that its type names, in the order of a field walk
-  ([functions.md §T9.12](functions.md#t9-12)). A field that only the value has is left out. A field that is
-  `null` is written as `null`.
+- **A record** has the members that its type names, in the byte order of their names, or for a `flat` type in the
+  order that it declares. This order is provisional: it may change. A field that only the value has is left out. A
+  field that is `null` is written as `null`.
 - **A string** that is not valid UTF-8 has U+FFFD in place of each bad character.
 - **A map** has its entries in the order of the map.
 - **An `i64`** is written with all its digits. Some readers, such as JavaScript's, round a number past
@@ -980,9 +980,10 @@ if t is JsonError { print(t.msg) } else { print(t) } // prints ["a",[1,2],["x"],
 
 If `fromJson` reads the text as the type of `x`, it gives a value with the same content, unless a string is not valid UTF-8.
 
-> Why: Except for `flat` ones, records with the same fields in another order are one type, so the text cannot follow
-> the order in which a type is written. A `null` field is written because a missing member and a `null` one are different
-> texts. JSON has no way to refer to a value again, so a value that contains itself has no text.
+> Why: Except for `flat` ones, records with the same fields in another order are one type, so the text cannot
+> simply follow the order in which a type is written. JSON gives the order no meaning, and a map keeps one that
+> you choose. A `null` field is written because a missing member and a `null` one are different texts. JSON has
+> no way to refer to a value again, so a value that contains itself has no text.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 
