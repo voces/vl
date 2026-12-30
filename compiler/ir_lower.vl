@@ -1,30 +1,5 @@
-import { lazySlot } from "./emit_bytes"
-import { ListHeld } from "./gen_slots"
-import { repIsNoValue, repPrim } from "./rep_table"
-
-// The IR lowering (ir-design-2026-11.md §1.6): a function's IR is lowered to a code
-// entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
-// only when the temps are consumed in their definition order; the lowering checks that, and any
-// shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
-// into its own buffer and leaves the emitter's state as found.
-
 import {
-  MF_SIZE,
-  MF_VALS,
-  repIsNonNull,
-  repMapAt,
-  repMapSlot,
-  repSlotValtype,
-  repStoreHeap,
-  repValtype,
-} from "./ir_rep_store"
-import { flatRowOf } from "./ir_flat_rows"
-import { GLOBAL_MUT } from "./emit_bytes"
-import { heapStashSlot } from "./gen_slots"
-import { emitClampIdx, emitNumOpOf } from "./gen_ops"
-import { repPackedRow } from "./rep_table"
-import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
-import {
+  GLOBAL_MUT,
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
   arrLitWrap,
@@ -96,6 +71,7 @@ import {
   fbUnreachable,
   fbV128ConstZero,
   fbVecOp,
+  lazySlot,
   mapOpTail,
   mapSetFnOf,
   mapTypeIdxOf,
@@ -104,12 +80,33 @@ import {
   strI32Slot,
   truncSatTail,
   wBytes,
+  wIsOneScalarConst,
   wPos,
   wTarget,
   wU8,
   wULEB,
 } from "./emit_bytes"
-import { wIsOneScalarConst } from "./emit_bytes"
+import {
+  ListHeld,
+  heapStashSlot,
+  intMinMaxStashSlot,
+  irOnceSlotAt,
+  strScr,
+} from "./gen_slots"
+import { repIsNoValue, repNodeAt, repPackedRow, repPrim } from "./rep_table"
+import {
+  MF_SIZE,
+  MF_VALS,
+  repIsNonNull,
+  repMapAt,
+  repMapSlot,
+  repSlotValtype,
+  repStoreHeap,
+  repValtype,
+} from "./ir_rep_store"
+import { flatRowOf } from "./ir_flat_rows"
+import { emitClampIdx, emitNumOpOf, listLitCap } from "./gen_ops"
+import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
 import {
   DWiden,
   IrFn,
@@ -181,7 +178,6 @@ import {
   ovOf,
   primOpcode,
 } from "./ir"
-export { emitListIdxGuardHeld, strSliceTail } from "./wasmEmit"
 import {
   strViewCacheSlot,
   strViewFill,
@@ -190,9 +186,6 @@ import {
   strViewReset,
   strViewSlots,
 } from "./ir_str_view_bytes"
-import { intMinMaxStashSlot, irOnceSlotAt, strScr } from "./gen_slots"
-
-import { repNodeAt } from "./rep_table"
 import { RList, RMap } from "./rep_node"
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import {
@@ -202,13 +195,9 @@ import {
   STK_SPILL,
   stackifyMarks,
 } from "./ir_stackify"
-import { ALLOC_LIT_CHUNK, Module, Writer } from "./gen_state"
-import { NEW_FIXED_MAX } from "./gen_state"
-
-import { idxRowsOn } from "./gen_ops"
-import { listLitCap } from "./gen_ops"
-import { synthConstRefIdx } from "./emit_state"
 import {
+  ALLOC_LIT_CHUNK,
+  HELP_F64_REM,
   LBK_F32_LIST,
   LBK_F64_LIST,
   LBK_I32_LIST,
@@ -218,19 +207,30 @@ import {
   LBK_U8_LIST,
   LBK_V128_LIST,
   LIST_OPEN_CAP,
+  Module,
+  NEW_FIXED_MAX,
   PK_I16,
   PK_U16,
   SYNTH_FIELD,
+  Writer,
   aTy,
   fnCtxFresh,
-  gMapDeletes,
-  gSynthArg,
-  gSynthKind,
-  helpF64RemFn,
+  helpFn,
   helpListCopyFn,
   ia64Ty,
+  mapDeletes,
   synthStrIdx,
 } from "./gen_state"
+import { synthConstRefIdx } from "./emit_state"
+
+// The IR lowering (ir-design-2026-11.md §1.6): a function's IR is lowered to a code
+// entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
+// only when the temps are consumed in their definition order; the lowering checks that, and any
+// shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
+// into its own buffer and leaves the emitter's state as found.
+
+export { emitListIdxGuardHeld, strSliceTail } from "./wasmEmit"
+
 export { strIsCharBoundaryTail } from "./emit_bytes"
 export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
 
@@ -420,7 +420,7 @@ function ownedSlot(lw: Lowering, v: i32): i32 {
   if v < 0 || v >= lw.fn.irVars.length || lw.fn.irVars[v].vKind != "local" {
     return -1
   }
-  const vt = if heldLocal(lw.fn, v) { repValtype(varRepOf(lw, v)) } else { repSlotValtype(varRepOf(lw, v)) }
+  const vt = if heldLocal(lw.fn, v) { repValtype(lw.gen.reps, varRepOf(lw, v)) } else { repSlotValtype(lw.gen.reps, varRepOf(lw, v)) }
   if vt.length == 0 { return -1 }
   const s = irOnceSlotAt(lw.wr, vt, v + 1)
   lw.vars[v].own = s
@@ -430,8 +430,8 @@ function ownedSlot(lw: Lowering, v: i32): i32 {
 // Writes synthetic global `i` where it is a field of a module variable (`SYNTH_FIELD`); false,
 // writing nothing, where it is not.
 export function fieldGlobalDecl(gen: Module, i: i32): boolean {
-  if gSynthKind[i] != SYNTH_FIELD { return false }
-  const vt: u8[] = [gSynthArg[i] as% u8]
+  if gen.synths[i].syKind != SYNTH_FIELD { return false }
+  const vt: u8[] = [gen.synths[i].syArg as% u8]
   wBytes(gen.wr, vt)
   wU8(gen.wr, GLOBAL_MUT)
   valtypeZeroInit(gen.wr, vt)
@@ -445,7 +445,7 @@ function unitNonNull(lw: Lowering, v: i32): boolean {
   return lw.fn.irUnit
     && lw.fn.irVars[v].vKind != "param"
     && !heldLocal(lw.fn, v)
-    && repIsNonNull(varRepOf(lw, v))
+    && repIsNonNull(lw.gen.reps, varRepOf(lw, v))
 }
 
 // Whether local `v` of unit `f` is declared at its value's own type (`irHeld`).
@@ -612,7 +612,7 @@ function outOpenedAt(lw: Lowering, t: i32, from: i32) {
 // The valtype temp `v`'s local takes by its rep, else empty.
 function tempRepValtype(lw: Lowering, v: i32): u8[] {
   if v < 0 || v >= lw.fn.irVars.length { return [] }
-  return repSlotValtype(varRepOf(lw, v))
+  return repSlotValtype(lw.gen.reps, varRepOf(lw, v))
 }
 
 // Reads temp `v` from its local, which its one read leaves free.
@@ -621,7 +621,9 @@ function tempLocalRead(lw: Lowering, v: i32) {
   aboveLive(lw)
   fbLocalGet(lw.wr, x.slot)
   // Only a nullable reference local is recovered.
-  if repIsNonNull(varRepOf(lw, v)) && x.vt.length > 0 && x.vt[0] == 0x63 {
+  if repIsNonNull(lw.gen.reps, varRepOf(lw, v))
+    && x.vt.length > 0
+    && x.vt[0] == 0x63 {
     fbRefAsNonNull(lw.wr)
   }
   const h = x.hold
@@ -779,7 +781,7 @@ function strOpnd(lw: Lowering, o: OStr) {
   if !lw.fn.irUnit || repPrim(o.osRep) != "str" {
     return irLMiss(lw, "string literal")
   }
-  return fbGlobalGet(lw.wr, synthStrIdx(o.osText))
+  return fbGlobalGet(lw.wr, synthStrIdx(lw.gen, o.osText))
 }
 
 // The bytes written since the top live value ended are stack-neutral, as a value set into a local
@@ -887,7 +889,7 @@ function primOp(lw: Lowering, r: RPrimOp) {
 }
 
 function floatRem(lw: Lowering, a: Opnd[], atF32: boolean) {
-  if helpF64RemFn() < 0 || a.length != 2 {
+  if helpFn(lw.gen, HELP_F64_REM) < 0 || a.length != 2 {
     return irLMiss(lw, "float rem helper")
   }
   // With a value staged on the stack, as `makeRec` reads it, the operands are taken before the
@@ -989,7 +991,7 @@ function rhs(lw: Lowering, r: Rhs) {
     RListJoin => listJoin(lw, r)
     RMapNew => {
       leaf(lw)
-      emitMapNew(lw, repMapSlot(lw.fn.irVars[lw.dst].vRep))
+      emitMapNew(lw, repMapSlot(lw.gen.reps, lw.fn.irVars[lw.dst].vRep))
     }
     RRawOp => rawOp(lw, r)
     RRel => {
@@ -1063,7 +1065,7 @@ function rawConstBox(lw: Lowering, h: i32, args: Opnd[]): i32 {
   if args.length > 0 { irLOpnd(lw, args[0]) }
   fbStructNew(lw.wr, h)
   wTarget(lw.wr, prev)
-  return synthConstRefIdx(h, init)
+  return synthConstRefIdx(lw.gen, h, init)
 }
 
 // A helper's raw instruction that yields nothing; `array.copy`'s source heap is its `srImm`.
@@ -1084,7 +1086,7 @@ function rawEff(lw: Lowering, n: SRawOp, pending: i32[]) {
 
 // `RMakeRec`: each field in layout order, then the `struct.new`.
 function makeRec(lw: Lowering, r: RMakeRec) {
-  const own = repStoreHeap(lw.fn.irVars[lw.dst].vRep)
+  const own = repStoreHeap(lw.gen.reps, lw.fn.irVars[lw.dst].vRep)
   if own != -1 {
     for o in r.mrFields { irLOpnd(lw, o) }
     return fbStructNew(lw.wr, own)
@@ -1115,13 +1117,17 @@ function recMember(lw: Lowering, r: RRecMember) {
 function setField(lw: Lowering, n: SSetField) {
   irLOpnd(lw, n.sfV)
   irLOpnd(lw, n.sfSrc)
-  return fbStructSet(lw.gen, repStoreHeap(opRepOf(lw, n.sfV)), n.sfIx)
+  return fbStructSet(
+    lw.gen,
+    repStoreHeap(lw.gen.reps, opRepOf(lw, n.sfV)),
+    n.sfIx,
+  )
 }
 
 // `RGetField`: the record, then the field read and its recover, and the read's own recover,
 // as `emitExpr` writes a member read through `emitMemVariantRead` or `emitMemStructRead`.
 function getField(lw: Lowering, r: RGetField) {
-  const own = repStoreHeap(opRepOf(lw, r.gfV))
+  const own = repStoreHeap(lw.gen.reps, opRepOf(lw, r.gfV))
   if own != -1 {
     const u = r.gfV
     lw.nnElide = if u is OVar { u.ov } else { -1 }
@@ -1151,12 +1157,14 @@ function deliverWrite(lw: Lowering, r: RDeliver) {
 
 // The wrapper and backing heap types of a list stored at ref-list row `row`, or as rep `rep` stores
 // it where that is -1; [] for no list.
-export function listHeapsAt(rep: i32): i32[] { return listRepHeaps(rep) }
+export function listHeapsAt(gen: Module, rep: i32): i32[] {
+  return listRepHeaps(gen, rep)
+}
 
 // `listHeapsAt` for the list the open temp holds.
 function dstListHeaps(lw: Lowering): i32[] {
   const v = lw.dst
-  const h = listHeapsAt(if v >= 0 { lw.fn.irVars[v].vRep } else { -1 })
+  const h = listHeapsAt(lw.gen, if v >= 0 { lw.fn.irVars[v].vRep } else { -1 })
   if h.length != 2 { irLMiss(lw, "list row") }
   return h
 }
@@ -1271,7 +1279,7 @@ function atomic(lw: Lowering, r: RAtomic) {
 // `RListCopy`: `__array_copy__`'s five operands, each list followed by its backing read, then the
 // copy between the backings its list rep is stored at (`listRepHeaps`).
 function listCopy(lw: Lowering, r: RListCopy) {
-  const h = listRepHeaps(opRepOf(lw, r.lcArgs[0]))
+  const h = listRepHeaps(lw.gen, opRepOf(lw, r.lcArgs[0]))
   if h.length != 2 || r.lcArgs.length != 5 {
     return irLMiss(lw, "list copy refused")
   }
@@ -1288,12 +1296,12 @@ function listCopy(lw: Lowering, r: RListCopy) {
 // `RListCopy`'s checked form, a copy loop's prologue: the six operands, then the call of its list
 // rep's block copy helper, which leaves whether it copied.
 function listCopyChecked(lw: Lowering, r: RListCopy) {
-  const h = listRepHeaps(opRepOf(lw, r.lcArgs[0]))
+  const h = listRepHeaps(lw.gen, opRepOf(lw, r.lcArgs[0]))
   if r.lcArgs.length != 6 || h.length != 2 {
     return irLMiss(lw, "list copy refused")
   }
   for a in r.lcArgs { irLOpnd(lw, a) }
-  fbCall(lw.wr, helpListCopyFn(h[0], h[1]))
+  fbCall(lw.wr, helpListCopyFn(lw.gen, h[0], h[1]))
 }
 
 // `RMakeList`: a `for` iterable of constants reads its module constant; a literal past its cap
@@ -1308,7 +1316,7 @@ function makeList(lw: Lowering, r: RMakeList) {
     for e in r.mlElems { irLSkip(lw, e) }
     return fbGlobalGet(lw.wr, g)
   }
-  const w = litElemWidth(lw.fn.irVars[lw.dst].vRep)
+  const w = litElemWidth(lw.gen, lw.fn.irVars[lw.dst].vRep)
   if w < 0 { return irLMiss(lw, "list literal element width") }
   if n > listLitCap(w == 0) { return longList(lw, r, h) }
   for e in r.mlElems { irLOpnd(lw, e) }
@@ -1320,10 +1328,10 @@ function makeList(lw: Lowering, r: RMakeList) {
 
 // The byte width of an element of scalar list rep `l` in its backing, 0 for a list of
 // references, -1 for no list.
-function litElemWidth(l: i32): i32 {
-  const k = eqRepKind(l)
+function litElemWidth(gen: Module, l: i32): i32 {
+  const k = eqRepKind(gen, l)
   if k == LBK_U8_LIST {
-    const row = repPackedRow(eqRepElem(l))
+    const row = repPackedRow(eqRepElem(gen.reps, l))
     return if row == PK_U16 || row == PK_I16 { 2 } else { 1 }
   }
   if k == LBK_V128_LIST { return 16 }
@@ -1394,7 +1402,7 @@ function forIterConst(lw: Lowering, r: RMakeList, h: i32[]): i32 {
   fbArrayNewFixed(lw.gen, h[1], n)
   arrLitWrap(lw.wr, n, h[0])
   wTarget(lw.wr, prev)
-  return if ok { synthConstRefIdx(h[0], init) } else { -1 }
+  return if ok { synthConstRefIdx(lw.gen, h[0], init) } else { -1 }
 }
 
 // Writes `for` iterable element `e` (node `x`) alone where it is an immediate, a string literal, or
@@ -1541,12 +1549,14 @@ function mapOp(lw: Lowering, r: RMapOp) {
 // `RMapEntryRead`, `RListElem`: the entry or element read.
 function entryRead(lw: Lowering, r: RMapEntryRead | RListElem) {
   const m = repNodeAt(
+    lw.gen.reps,
     opRepOf(lw, if r is RMapEntryRead { r.meLoc } else { r.elV }),
   )
   return entryVal(
     lw,
     r,
     repIsNonNull(
+      lw.gen.reps,
       if m is RMap { m.rmVal } else if m is RList { m.rlsElem } else { -1 },
     ),
   )
@@ -1571,19 +1581,19 @@ function entryVal(
     if nonNull { fbRefAsNonNull(lw.wr) }
     return
   }
-  const h = listHeapsAt(opRepOf(lw, r.elV))
+  const h = listHeapsAt(lw.gen, opRepOf(lw, r.elV))
   if h.length != 2 { return irLMiss(lw, "list element storage") }
   if r.elTake { listCut(lw, r.elV, r.elIx) }
   irLOpnd(lw, r.elV)
   fbStructGet(lw.wr, h[0], 0)
   irLOpnd(lw, r.elIx)
   fbArrayGet(lw.gen, h[1])
-  if nonNull && flatRowOf(h[1]) < 0 { fbRefAsNonNull(lw.wr) }
+  if nonNull && flatRowOf(lw.gen, h[1]) < 0 { fbRefAsNonNull(lw.wr) }
 }
 
 // List `v` of row `row` cut to length `n` (`RListCut`).
 export function listCut(lw: Lowering, v: Opnd, n: Opnd) {
-  const h = listHeapsAt(opRepOf(lw, v))
+  const h = listHeapsAt(lw.gen, opRepOf(lw, v))
   if h.length != 2 { return irLMiss(lw, "list cut storage") }
   irLOpnd(lw, v)
   irLOpnd(lw, n)
@@ -1607,7 +1617,7 @@ function mapSet(lw: Lowering, r: RMapSet) {
   irLOpnd(lw, r.msKey)
   irLOpnd(lw, r.msVal)
   const sh = r.msShape
-  const setFn = mapSetFnOf(sh)
+  const setFn = mapSetFnOf(lw.gen, sh)
   if setFn < 0 {
     return emitFail(
       lw.wr,
@@ -1648,7 +1658,7 @@ export function irLHeldList(lw: Lowering, o: Opnd): ListHeld | null {
 
 // Held list `v`'s definition from `src`: its backing and length in locals.
 function heldAssign(lw: Lowering, v: i32, src: Opnd, pending: i32[]) {
-  const at = listHeapsAt(lw.fn.irVars[v].vRep)
+  const at = listHeapsAt(lw.gen, lw.fn.irVars[v].vRep)
   if at.length != 2 { return irLMiss(lw, "held list storage") }
   const h: ListHeld = {
     lhBackTy: at[1],
@@ -2229,7 +2239,7 @@ function switchFrameOpen(lw: Lowering, t: i32): boolean {
     fbBlock(lw.wr, 64)
     return true
   }
-  const vt = repValtype(varRepOf(lw, t))
+  const vt = repValtype(lw.gen.reps, varRepOf(lw, t))
   if vt.length == 0 {
     irLMiss(lw, "valued switch rep")
     return false
@@ -2429,7 +2439,7 @@ function valuedIfOpen(
     irLRetry(lw, "valued if out")
     return "written"
   }
-  const vt = repValtype(varRepOf(lw, t))
+  const vt = repValtype(lw.gen.reps, varRepOf(lw, t))
   if vt.length == 0 {
     irLRetry(lw, "valued if rep")
     return "written"
@@ -2470,7 +2480,7 @@ function valuedBlock(lw: Lowering, n: SBlock, pending: i32[]) {
   if varSlot(lw, t) >= 0 || t >= lw.vars.length {
     return irLMiss(lw, "valued block out")
   }
-  const vt = repValtype(varRepOf(lw, t))
+  const vt = repValtype(lw.gen.reps, varRepOf(lw, t))
   if vt.length == 0 { return irLMiss(lw, "valued block rep") }
   irLSettle(lw, pending)
   fbOpenBlock(lw.wr)
@@ -2559,15 +2569,6 @@ function spanClose(lw: Lowering, id: i32) {
 }
 
 function curLen(wr: Writer): i32 { return wPos(wr) }
-
-// The lowering's write position, which an element read's row starts at.
-export function irLAt(wr: Writer): i32 { return wPos(wr) }
-
-// Keeps the element read written from `from` on as it stands where names and the source map are emitted: its
-// row covers those bytes, so no peephole may unwrite them.
-export function irLIndexRow(lw: Lowering, from: i32) {
-  if idxRowsOn() && lw.buf.length > from { fbLastForget(lw.wr) }
-}
 
 // One try at lowering `f`'s body up to its `end`, into `buf`, or a mismatch class in `miss`. `kept` are the
 // temps an earlier try skipped, and `forced` is whether one missed the stack's order.
@@ -2736,7 +2737,7 @@ export function irLower(
     // Another local of a unit is nullable, since a read may stand where no write is known to be before
     // it. A helper sets its own on a straight line first.
     const nul = f.irUnit && runs[i + 2] == 0
-    const vt = if nul { repSlotValtype(runs[i + 1]) } else { repValtype(runs[i + 1]) }
+    const vt = if nul { repSlotValtype(f.reps, runs[i + 1]) } else { repValtype(f.reps, runs[i + 1]) }
     if vt.length == 0 { irLMiss(lw, "helper local rep") }
     wBytes(gen.wr, vt)
   }
@@ -2814,22 +2815,22 @@ function intSelTail(wr: Writer, op: IntSelOp, wide: boolean) {
 
 // Construct an EMPTY map `Map()` onto `body`: every array the shared empty backing of its type.
 function emitMapNew(lw: Lowering, slot: i32) {
-  const own = repMapAt(slot)
+  const own = repMapAt(lw.gen.reps, slot)
   if own == null { return irLMiss(lw, "a map of no storage") }
   fbBacking(lw.gen, own.keysBack, 0) // MF_KEYS, in the key's own rep
   fbBacking(lw.gen, mvValsBackOf(lw.gen, slot), 0) // MF_VALS
   // live: empty until the first delete.
-  fbBacking(lw.gen, aTy(), 0)
+  fbBacking(lw.gen, aTy(lw.gen), 0)
   // index: empty, small mode. The append past `SMALL_MAP` entries builds it (`__map_resize__`);
   // from then occupancy, dead markers included, stays under 1/2 by resizing at `count*2 >= cap`,
   // so every probe reaches a free slot under any mix of inserts and deletes.
-  fbBacking(lw.gen, aTy(), 0)
+  fbBacking(lw.gen, aTy(lw.gen), 0)
   // count = 0, size = 0.
   fbI32Const(lw.wr, 0)
   fbI32Const(lw.wr, 0)
   // seqs (empty) and the next sequence (0), in a module that deletes.
-  if gMapDeletes {
-    fbBacking(lw.gen, ia64Ty(), 0)
+  if mapDeletes(lw.gen) {
+    fbBacking(lw.gen, ia64Ty(lw.gen), 0)
     fbI64Const(lw.wr, 0, 0)
   }
   // map struct { keys, vals, live, index, count, size, hashes[, seqs, next] }.

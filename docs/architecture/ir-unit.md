@@ -16,9 +16,8 @@ module, and none is kept.
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
 `ir_rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
-1. `unitsOpen` starts it, through the reset of the code generator's own files that every program's emit
-   starts with too (`compiler/gen_open.vl:genOpen`), and gives the `Module` (`compiler/gen_state.vl`) that every
-   function writing a part of it takes. `unitsOpen` takes the names of the functions, globals and
+1. `unitsOpen` starts it, and gives the `Module` (`compiler/gen_state.vl`) that every function writing a part of
+   it takes. It holds all that the code generator keeps: no file has a state of its own. `unitsOpen` takes the names of the functions, globals and
    table slots the producer gives out itself, in index order, what the host reaches (`umExports`,
    `umHostGlobals`; the table must not be exported), which globals code sets before it reads them (`umCells`),
    and whether the build is `-O`. A name is made from content (the
@@ -217,15 +216,13 @@ each module, or is fixed:
 
 | Setting | How kept code answers for it |
 |---|---|
-| what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
-| what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
-| the rest of the emitter's state | fixed: `genOpen`, which `unitsOpen` runs, gives each its start value |
+| what the producer says of the module (`UnitModule`) | said beside each field; a test refuses a field that says nothing |
+| what a unit asks for: reps, heap types, helpers, asked globals (`Module.helpRows`, `synths`, `allocKind`, `heaps`, the storage notes in `reps`) | names; a rep and its notes through the key's graphs |
+| the rest of the `Module` | fixed: `moduleNew` gives each its start value |
 | what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
 | the byte writers' state (`Writer`, in the `Module`) | `peepholes` is in the key; `why`, the first refusal, is emptied after each unit and else ends the build (`unitLinkRest`); the rest is fixed: written before it is read in each unit, or put back after use |
-| the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
-| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
-| the low-memory promise | no unit's code reads it, and the random check varies it |
+| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and no code of the `Module` can read them |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.
@@ -291,9 +288,6 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 
 ## Status and gaps
 
-- The `Module` holds the writer only. The type indexes, helpers, asked globals, storage notes, the rep table and
-  the record passes are still module variables, so one module is open at a time. WO-3.3 chapter D, part 2,
-  moves them into it.
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.

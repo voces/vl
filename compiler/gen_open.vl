@@ -1,4 +1,4 @@
-// Where a module of the code generator starts and what its synthetic globals say; docs/architecture/ir-unit.md.
+// What a module's synthetic globals say; docs/architecture/ir-unit.md.
 
 import {
   GLOBAL_CONST,
@@ -16,9 +16,9 @@ import {
   wU8,
   wValI32,
 } from "./emit_bytes"
-import { strBuildTail, strBytesOf, tplIntoGive } from "./emit_str_parts"
-import { mResetTypeIntern, sharedHelpersReset } from "./gen_helpers"
+import { strBuildTail, strBytesOf } from "./emit_str_parts"
 import {
+  HOLE_BYTES,
   Module,
   NEW_FIXED_MAX,
   SYNTH_CONST_REF,
@@ -27,68 +27,47 @@ import {
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
   SYNTH_STR,
+  UNIT_HOLES,
   ba8Ty,
-  fmtScratchLen,
-  gSynthArg,
-  gSynthInit,
-  gSynthKind,
-  genStateReset,
-  mapDeleteReset,
   sBackTy,
   sTy,
-  synthNames,
-  synthReset,
 } from "./gen_state"
-import { irPassesReset } from "./ir_state"
-import { idxFailGlobalDecl, idxFailReset } from "./ir_index_trap"
+import { idxFailGlobalDecl } from "./ir_index_trap"
 import { fieldGlobalDecl } from "./ir_lower"
-import { repStoreReset } from "./ir_rep_store"
 
-// Clears the state of the generator's own files. `emitProgramReset` calls it for a checked program and
-// `unitsOpen` for a module of units, which never runs the passes that fill the rest.
-export function genOpen() {
-  genStateReset()
-  repStoreReset()
-  mResetTypeIntern()
-  sharedHelpersReset()
-  synthReset()
-  // The IR passes' tables, before any unit of this program is built.
-  irPassesReset()
-  idxFailReset()
-  tplIntoGive(-1)
-  mapDeleteReset()
-}
+// The bytes that one join's integers take at most (`ir_unit.vl:strNotBare` keeps to it).
+const FMT_SCRATCH = UNIT_HOLES * HOLE_BYTES
 
 // Writes synthetic global `i`'s entry of the global section; false, writing nothing, where the entry
 // names a function or a tag of a checked program.
 export function synthRuntimeDecl(gen: Module, i: i32): boolean {
   if fieldGlobalDecl(gen, i) || idxFailGlobalDecl(gen, i) { return true }
-  const kind = gSynthKind[i]
+  const { syKind: kind, syArg: arg, syInit: init } = gen.synths[i]
   // An append site's pair is mutable and starts empty; every other synthetic is a constant.
   if kind == SYNTH_SITE_BUF {
-    fbRefNullValtype(gen.wr, sBackTy())
+    fbRefNullValtype(gen.wr, sBackTy(gen))
     wU8(gen.wr, GLOBAL_MUT)
-    fbRefNull(gen.wr, sBackTy())
+    fbRefNull(gen.wr, sBackTy(gen))
   } else if kind == SYNTH_SITE_EDGE {
     wValI32(gen.wr)
     wU8(gen.wr, GLOBAL_MUT)
     fbI32Const(gen.wr, 0)
   } else if kind == SYNTH_EMPTY_BACKING {
-    fbRefValtype(gen.wr, gSynthArg[i])
+    fbRefValtype(gen.wr, arg)
     wU8(gen.wr, GLOBAL_CONST)
-    fbArrayNewFixed(gen, gSynthArg[i], 0)
+    fbArrayNewFixed(gen, arg, 0)
   } else if kind == SYNTH_CONST_REF {
-    fbRefValtype(gen.wr, gSynthArg[i])
+    fbRefValtype(gen.wr, arg)
     wU8(gen.wr, GLOBAL_CONST)
-    wBytes(gen.wr, gSynthInit[i])
+    wBytes(gen.wr, init)
   } else if kind == SYNTH_STR {
-    fbRefValtype(gen.wr, sTy())
+    fbRefValtype(gen.wr, sTy(gen))
     wU8(gen.wr, GLOBAL_CONST)
-    const text = synthNames[gSynthArg[i]]
+    const text = gen.synthNames[arg]
     if text.length > NEW_FIXED_MAX {
       // Zeros: no constant lists that many, and the file fills in a long text (`core/text_data.vl`).
       fbI32Const(gen.wr, text.length)
-      fbArrayNewDefault(gen, sBackTy())
+      fbArrayNewDefault(gen, sBackTy(gen))
       fbI32Const(gen.wr, 0)
       fbI32Const(gen.wr, text.length)
       fbStrNew(gen)
@@ -96,14 +75,14 @@ export function synthRuntimeDecl(gen: Module, i: i32): boolean {
       strBuildTail(gen, strBytesOf(text))
     }
   } else if kind == SYNTH_FMT_SCRATCH {
-    // `u8[]` of `fmtScratchLen` zero bytes: its backing, its length and its capacity.
-    fbRefValtype(gen.wr, gSynthArg[i])
+    // `u8[]` of `FMT_SCRATCH` zero bytes: its backing, its length and its capacity.
+    fbRefValtype(gen.wr, arg)
     wU8(gen.wr, GLOBAL_CONST)
-    fbI32Const(gen.wr, fmtScratchLen)
-    fbArrayNewDefault(gen, ba8Ty())
-    fbI32Const(gen.wr, fmtScratchLen)
-    fbI32Const(gen.wr, fmtScratchLen)
-    fbStructNew(gen.wr, gSynthArg[i])
+    fbI32Const(gen.wr, FMT_SCRATCH)
+    fbArrayNewDefault(gen, ba8Ty(gen))
+    fbI32Const(gen.wr, FMT_SCRATCH)
+    fbI32Const(gen.wr, FMT_SCRATCH)
+    fbStructNew(gen.wr, arg)
   } else {
     return false
   }

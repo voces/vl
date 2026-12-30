@@ -1,5 +1,3 @@
-import { RpPrim } from "./rep_node"
-import { Interner, internIdIn, internNew, internResetIn } from "./intern"
 import {
   RBox,
   RLayouts,
@@ -12,161 +10,213 @@ import {
   RRecord,
   RUnsup,
   RepNode,
+  RpPrim,
 } from "./rep_node"
+import { Interner, internIdIn, internNew } from "./intern"
 
 // `rep_table.vl` — the table of reps: one id per content (`rep_node.vl`). Whoever makes a rep
-// gives its content; the id is good until `rtClear`.
+// gives its content; the id is good in that table.
 
-// The packed row storage-width rep `r` is held at (`u8` to `i16`), or -1 for any other rep.
-export function repPackedRow(r: i32): i32 {
-  const n = repNodeAt(r)
-  return if n is RPrim && n.rpK == "u8" { n.rpPacked } else { -1 }
+// The map shapes a program's reps are stored at: the heap types `__map_compact__` reads for one: the map, its
+// key kind (`MAP_KEY_*`), the keys' and values' list wrappers and backings, and the key's and value
+// element's heap types when a vacated slot is cleared to null (-1 for a scalar). A Set's `vals` is never
+// written.
+export type MapCompactTys = {
+  mapTy: i32,
+  keyKind: i32,
+  keyNull: i32,
+  keysBack: i32,
+  keysWrap: i32,
+  valsBack: i32,
+  valsWrap: i32,
+  valNull: i32,
+  isSet: boolean,
 }
 
-// The node of each rep id.
-export let rtNode: RepNode[] = []
+// The reps of one module, and where each is stored.
+export type Reps = {
+  // The node of each rep id.
+  nodes: RepNode[],
+  // The hash-cons: a node's structural key interned in `keys`, and the node each key id names; and ids
+  // for the strings a key holds: field names and `unsup` reasons.
+  keys: Interner,
+  byKey: i32[],
+  strIds: Map<string, i32>,
+  // What `ir_rep_store.vl` notes: by rep, the heap type a value is a reference to, and a list's backing
+  // array type; the backing of each list heap type; the heap type that each one extends; and the producer's
+  // own heap types, each as its type section entry.
+  heap: i32[],
+  back: i32[],
+  backOf: Map<i32, i32>,
+  over: Map<i32, i32>,
+  types: u8[][],
+  // The map shapes, the rep of a value stored in each, and the shape of each map rep; and each key that is
+  // neither a string nor an `i32`, by its key code less `MAP_KEY_VAL`: its rep, and the backing its list is on.
+  maps: MapCompactTys[],
+  mapVals: i32[],
+  mapOf: Map<i32, i32>,
+  mapKeys: i32[],
+  mapKeyBacks: i32[],
+}
 
-// The hash-cons: a node's structural key interned in `rtKeys`, and the node each key id names.
-const rtKeys: Interner = internNew()
-
-let rtByKey: i32[] = []
-
-// Ids for the strings a key holds: field names and `unsup` reasons.
-let rtStrIds: Map<string, i32> = Map()
-
-let rtStrN = 0
-
-export let rtGen = 0
+// A table of the reps that every one starts with.
+export function repsNew(): Reps {
+  const reps: Reps = {
+    nodes: [],
+    keys: internNew(),
+    byKey: [],
+    strIds: Map(),
+    heap: [],
+    back: [],
+    backOf: Map(),
+    over: Map(),
+    types: [],
+    maps: [],
+    mapVals: [],
+    mapOf: Map(),
+    mapKeys: [],
+    mapKeyBacks: [],
+  }
+  for k in PRIMS { repMint(reps, { rpK: k, rpPacked: 0 }) }
+  for row in 1 to 3 { repMint(reps, { rpK: "u8", rpPacked: row }) }
+  repMint(reps, { nvNever: true })
+  return reps
+}
 
 // A new node `n`, that no lookup finds yet.
-function rtAlloc(n: RepNode): i32 {
-  const ix = rtNode.length
-  rtNode.push(n)
+function rtAlloc(reps: Reps, n: RepNode): i32 {
+  const ix = reps.nodes.length
+  reps.nodes.push(n)
   return ix
 }
 
 // The id of string `x` among the keys' strings.
-export function rtStrId(x: string): i32 {
-  const hit = rtStrIds[x] ?? -1
+export function rtStrId(reps: Reps, x: string): i32 {
+  const hit = reps.strIds[x] ?? -1
   if hit >= 0 { return hit }
-  const id = rtStrN
-  rtStrIds[x] = id
-  rtStrN = rtStrN + 1
+  const id = reps.strIds.length
+  reps.strIds[x] = id
   return id
 }
 
-// The structural key of node `n`, as an id in `rtKeys`: its kind, then its discriminators and
+// The structural key of node `n`, as an id in `Reps.keys`: its kind, then its discriminators and
 // child node indices, then (records) the field names `names`, since the twin
 // equivalence keys `{a:i32}` apart from `{b:i32}`. Child identity, not a render, so equal keys
 // mean equal layout trees, and a cycle participant's key holds its own index.
-export function rtKeyOf(n: RepNode, names: string[]): i32 {
+export function rtKeyOf(reps: Reps, n: RepNode, names: string[]): i32 {
   const args: i32[] = []
   match n {
     RPrim => {
-      args.push(rtStrId(n.rpK))
+      args.push(rtStrId(reps, n.rpK))
       args.push(n.rpPacked)
-      return internIdIn(rtKeys, 0, args, 0)
+      return internIdIn(reps.keys, 0, args, 0)
     }
     RList => {
       args.push(n.rlsElem)
-      return internIdIn(rtKeys, 2, args, 0)
+      return internIdIn(reps.keys, 2, args, 0)
     }
     RMap => {
       args.push(n.rmVal)
       args.push(n.rmKey)
-      return internIdIn(rtKeys, 3, args, 0)
+      return internIdIn(reps.keys, 3, args, 0)
     }
     RBox => {
       for a in n.rbArms { args.push(a) }
-      return internIdIn(rtKeys, 4, args, 0)
+      return internIdIn(reps.keys, 4, args, 0)
     }
     RRecord => {
       args.push(n.rrHeapKey)
       for a in n.rrFields { args.push(a) }
-      for nm in names { args.push(rtStrId(nm)) }
-      return internIdIn(rtKeys, 6, args, 0)
+      for nm in names { args.push(rtStrId(reps, nm)) }
+      return internIdIn(reps.keys, 6, args, 0)
     }
     RNullable => {
       args.push(n.rnInner)
-      return internIdIn(rtKeys, 7, args, 0)
+      return internIdIn(reps.keys, 7, args, 0)
     }
     RUnsup => {
-      args.push(rtStrId(n.ruReason))
-      return internIdIn(rtKeys, 8, args, 0)
+      args.push(rtStrId(reps, n.ruReason))
+      return internIdIn(reps.keys, 8, args, 0)
     }
     RNoValue => {
-      return internIdIn(rtKeys, 9, args, 0)
+      return internIdIn(reps.keys, 9, args, 0)
     }
     RLayouts => {
-      return internIdIn(rtKeys, 11, n.rlOf, 0)
+      return internIdIn(reps.keys, 11, n.rlOf, 0)
     }
     RRaw => {
       args.push(n.rwHeap)
       args.push(if n.rwNull { 1 } else { 0 })
-      return internIdIn(rtKeys, 10, args, 0)
+      return internIdIn(reps.keys, 10, args, 0)
     }
   }
 }
 
 // The node key `k` names, or -1.
-export function rtNodeOfKey(k: i32): i32 {
-  if k < rtByKey.length { return rtByKey[k] }
+export function rtNodeOfKey(reps: Reps, k: i32): i32 {
+  if k < reps.byKey.length { return reps.byKey[k] }
   return -1
 }
 
-export function rtKeyPut(k: i32, ix: i32) {
-  while rtByKey.length <= k { rtByKey.push(-1) }
-  rtByKey[k] = ix
+export function rtKeyPut(reps: Reps, k: i32, ix: i32) {
+  while reps.byKey.length <= k { reps.byKey.push(-1) }
+  reps.byKey[k] = ix
 }
 
-// The rep of a scalar or a string, and of an expression that never ends.
-export function repScalar(k: RpPrim): i32 {
-  return repMint({ rpK: k, rpPacked: 0 })
-}
-export function repNever(): i32 { return repMint({ nvNever: true }) }
+// The reps that every table starts with: the numbers and strings, by primitive, the storage widths (from
+// `REP_U8` on, in the order of `rpPacked`), and the type no value has. What asks for one, or whether a
+// rep is one, needs no table.
+export const REP_I32 = 0
+export const REP_BOOL = 1
+export const REP_I64 = 2
+export const REP_F64 = 3
+export const REP_F32 = 4
+export const REP_STR = 5
+export const REP_NULL = 6
+export const REP_V128 = 7
+export const REP_U8 = 8
+export const REP_NEVER = 12
+const PRIMS: RpPrim[] = [
+  "i32", "bool", "i64", "f64", "f32", "str", "null", "v128", "u8",
+]
+
+// The rep of a number or a string.
+export function repScalar(k: RpPrim): i32 { return PRIMS.indexOf(k) }
 
 // No field names.
 export const rtNoNames: string[] = []
 
 // The node with content `n`, new where there is none. The children are reps already, and a record's
 // `rrHeapKey` tells its layout and field names from every other's.
-export function repMint(n: RepNode): i32 {
-  const k = rtKeyOf(n, rtNoNames)
-  const hit = rtNodeOfKey(k)
+export function repMint(reps: Reps, n: RepNode): i32 {
+  const k = rtKeyOf(reps, n, rtNoNames)
+  const hit = rtNodeOfKey(reps, k)
   if hit >= 0 { return hit }
-  const ix = rtAlloc(n)
-  rtKeyPut(k, ix)
+  const ix = rtAlloc(reps, n)
+  rtKeyPut(reps, k, ix)
   return ix
-}
-
-// Empties the table: every id given so far names nothing.
-export function rtClear() {
-  rtNode = []
-  internResetIn(rtKeys)
-  rtByKey = []
-  rtStrIds = Map()
-  rtStrN = 0
-  rtGen = rtGen + 1
 }
 
 // A rep whose content comes later (`repSet`), for one that holds itself. Its content names its own id,
 // so the producer keeps one per type: no lookup can find it again.
-export function repReserve(): i32 { return rtAlloc({ ruReason: "reserved" }) }
+export function repReserve(reps: Reps): i32 {
+  return rtAlloc(reps, { ruReason: "reserved" })
+}
 
 // Gives reserved rep `r` its content; false when it has one, or another rep has that content.
-export function repSet(r: i32, n: RepNode): boolean {
-  const k = rtKeyOf(n, rtNoNames)
-  if !(rtNode[r] is RUnsup) || rtNodeOfKey(k) >= 0 { return false }
-  rtNode[r] = n
-  rtKeyPut(k, r)
+export function repSet(reps: Reps, r: i32, n: RepNode): boolean {
+  const k = rtKeyOf(reps, n, rtNoNames)
+  if !(reps.nodes[r] is RUnsup) || rtNodeOfKey(reps, k) >= 0 { return false }
+  reps.nodes[r] = n
+  rtKeyPut(reps, k, r)
   return true
 }
 
 // The children of node `ix` a value of it stores, in key order (a set's `rmKey` names no stored
 // child, since each element is read at the set's type); empty for a leaf or an index outside the tree.
-export function repNodeKids(ix: i32): i32[] {
-  if ix < 0 || ix >= rtNode.length { return [] }
-  const n = rtNode[ix]
+export function repNodeKids(reps: Reps, ix: i32): i32[] {
+  if ix < 0 || ix >= reps.nodes.length { return [] }
+  const n = reps.nodes[ix]
   return match n {
     RPrim | RUnsup | RNoValue | RRaw => []
     RLayouts => n.rlOf
@@ -179,17 +229,17 @@ export function repNodeKids(ix: i32): i32[] {
 }
 
 // The raw rep at wasm heap type `heap`, nullable when `nul`: a runtime helper's own value.
-export function repRawOf(heap: i32, nul: boolean): i32 {
-  return repMint({ rwHeap: heap, rwNull: nul })
+export function repRawOf(reps: Reps, heap: i32, nul: boolean): i32 {
+  return repMint(reps, { rwHeap: heap, rwNull: nul })
 }
 
 // How many reps the tree has.
-export function repCount(): i32 { return rtNode.length }
+export function repCount(reps: Reps): i32 { return reps.nodes.length }
 
 // Tree node `r`, or null outside the tree.
-export function repNodeAt(r: i32): RepNode | null {
-  if r < 0 || r >= rtNode.length { return null }
-  return rtNode[r]
+export function repNodeAt(reps: Reps, r: i32): RepNode | null {
+  if r < 0 || r >= reps.nodes.length { return null }
+  return reps.nodes[r]
 }
 
 // The key rep of a map key type as the emitter's key code: `MAP_KEY_STR`, `MAP_KEY_I32`, or
@@ -203,39 +253,27 @@ export const MAP_KEY_VAL = 2
 
 // Rep `r`'s primitive when it is an unpacked primitive leaf, else null.
 export function repPrim(r: i32): RpPrim | null {
-  const n = repNodeAt(r)
-  if n == null { return null }
-  return match n {
-    RPrim => if n.rpPacked != 0 { null } else { n.rpK }
-    RBox |
-      RLayouts |
-      RList |
-      RMap |
-      RNoValue |
-      RNullable |
-      RRaw |
-      RRecord |
-      RUnsup => null
-  }
+  return if r >= 0 && r <= REP_U8 { PRIMS[r] } else { null }
 }
 
-// Whether rep `r` is a sub-word storage width: a `u8`, or a packed row (a `flat` record's
-// `i8`, `u16` or `i16` field). Such a slot takes a plain i32, which its store truncates.
+// The packed row storage-width rep `r` is held at (`u8` to `i16`, whose store truncates a plain i32), or
+// -1 for any other rep.
+export function repPackedRow(r: i32): i32 {
+  return if r >= REP_U8 && r < REP_NEVER { r - REP_U8 } else { -1 }
+}
+
 export function repSubWord(r: i32): boolean { return repPackedRow(r) >= 0 }
 
 // Whether rep `r` is a value rep a variable may hold: a primitive I1 lowers.
 export function repIsScalar(r: i32): boolean {
-  const p = repPrim(r)
-  return p == "i32" || p == "i64" || p == "f64" || p == "f32" || p == "bool"
+  return r >= REP_I32 && r <= REP_F32
 }
 
-export function repIsNoValue(r: i32): boolean {
-  return repNodeAt(r) is RNoValue
-}
+export function repIsNoValue(r: i32): boolean { return r == REP_NEVER }
 
 // Rep `r` for a reader: its primitive or its node's kind, `?` outside the tree.
-export function repWhat(r: i32): string {
-  const n = repNodeAt(r)
+export function repWhat(reps: Reps, r: i32): string {
+  const n = repNodeAt(reps, r)
   if n == null { return "?" }
   return match n {
     RPrim => n.rpK

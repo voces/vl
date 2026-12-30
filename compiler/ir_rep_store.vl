@@ -1,56 +1,53 @@
 import { RNullable, RPrim, RRaw } from "./rep_node"
-import { repNodeAt } from "./rep_table"
+import { MapCompactTys, Reps, repNodeAt } from "./rep_table"
 import { putSleb } from "./wasm_names"
 
 // Where a producer with no checker types (`ir_unit.vl`) stores each rep it mints: the heap type a
 // value of it is a reference to, and a list's backing array type. The code generator asks here before
-// it reads a rep's type, so a unit whose reps are all noted needs none. `unitsOpen` empties it.
-let rsHeap: i32[] = []
-let rsBack: i32[] = []
-// The backing array type of each list heap type noted.
-let rsBackOf: Map<i32, i32> = Map()
-// The heap type that each one noted extends.
-let rsOver: Map<i32, i32> = Map()
-// The producer's own heap types, each as its type section entry.
-let rsTypes: u8[][] = []
-
+// it reads a rep's type, so a unit whose reps are all noted needs none. What is noted is in `Reps`.
 // Notes that rep `rep` is held on heap type `heap`, with backing array `back` when it is a list
 // (-1 otherwise).
-export function repStoreNote(rep: i32, heap: i32, back: i32) {
-  while rsHeap.length <= rep {
-    rsHeap.push(-1)
-    rsBack.push(-1)
+export function repStoreNote(reps: Reps, rep: i32, heap: i32, back: i32) {
+  while reps.heap.length <= rep {
+    reps.heap.push(-1)
+    reps.back.push(-1)
   }
-  rsHeap[rep] = heap
-  rsBack[rep] = back
-  if back >= 0 { rsBackOf[heap] = back }
+  reps.heap[rep] = heap
+  reps.back[rep] = back
+  if back >= 0 { reps.backOf[heap] = back }
 }
 
 // Notes that heap type `heap` extends `over`.
-export function repStoreOver(heap: i32, over: i32) { rsOver[heap] = over }
+export function repStoreOver(reps: Reps, heap: i32, over: i32) {
+  reps.over[heap] = over
+}
 
 // The heap type that `heap` extends, or -1.
-export function repStoreOverOf(heap: i32): i32 { return rsOver[heap] ?? -1 }
+export function repStoreOverOf(reps: Reps, heap: i32): i32 {
+  return reps.over[heap] ?? -1
+}
 
 // The heap type noted for rep `rep`, or -1.
-export function repStoreHeap(rep: i32): i32 {
-  return if rep >= 0 && rep < rsHeap.length { rsHeap[rep] } else { -1 }
+export function repStoreHeap(reps: Reps, rep: i32): i32 {
+  return if rep >= 0 && rep < reps.heap.length { reps.heap[rep] } else { -1 }
 }
 
 // The backing array type of list heap type `heap`, or -1 where no rep is noted on it.
-export function repStoreBackOf(heap: i32): i32 { return rsBackOf[heap] ?? -1 }
+export function repStoreBackOf(reps: Reps, heap: i32): i32 {
+  return reps.backOf[heap] ?? -1
+}
 
 // The backing array type noted for list rep `rep`, or -1.
-export function repStoreBack(rep: i32): i32 {
-  return if rep >= 0 && rep < rsBack.length { rsBack[rep] } else { -1 }
+export function repStoreBack(reps: Reps, rep: i32): i32 {
+  return if rep >= 0 && rep < reps.back.length { reps.back[rep] } else { -1 }
 }
 
 // How a value of rep `r` is declared in wasm, for every field, local, parameter, result and block: a
 // number's type, or a reference to the noted heap type, null only where the rep says so. Empty for a
 // rep without storage.
-export function repValtype(r: i32): u8[] {
-  const n = repNodeAt(r)
-  const heap = if n is RRaw { n.rwHeap } else { repStoreHeap(r) }
+export function repValtype(reps: Reps, r: i32): u8[] {
+  const n = repNodeAt(reps, r)
+  const heap = if n is RRaw { n.rwHeap } else { repStoreHeap(reps, r) }
   if heap != -1 {
     const out: u8[] = [
       if n is RNullable || n is RRaw && n.rwNull { 0x63 } else { 0x64 },
@@ -70,16 +67,16 @@ export function repValtype(r: i32): u8[] {
 }
 
 // `repValtype`, with null: a slot that is read before anything is known to be put in it, or that has a default.
-export function repSlotValtype(r: i32): u8[] {
-  const out = repValtype(r)
+export function repSlotValtype(reps: Reps, r: i32): u8[] {
+  const out = repValtype(reps, r)
   if out.length > 1 { out[0] = 0x63 }
   return out
 }
 
 // Whether a value of rep `r` is a reference that is never null.
-export function repIsNonNull(r: i32): boolean {
-  const n = repNodeAt(r)
-  return if n is RRaw { !n.rwNull } else { repStoreHeap(r) != -1 && !(n is RNullable) }
+export function repIsNonNull(reps: Reps, r: i32): boolean {
+  const n = repNodeAt(reps, r)
+  return if n is RRaw { !n.rwNull } else { repStoreHeap(reps, r) != -1 && !(n is RNullable) }
 }
 
 // A map struct's fields, the one layout `tsMapStructBody` writes: the keys' and values' backings
@@ -95,49 +92,28 @@ export const MF_SIZE = 5
 export const MF_SEQS = 6
 export const MF_NEXT = 7
 
-// The heap types `__map_compact__` reads for one map shape: the map, its key kind (`MAP_KEY_*`),
-// the keys' and values' list wrappers and backings, and the key's and value element's heap types
-// when a vacated slot is cleared to null (-1 for a scalar). A Set's `vals` is never written.
-export type MapCompactTys = {
-  mapTy: i32,
-  keyKind: i32,
-  keyNull: i32,
-  keysBack: i32,
-  keysWrap: i32,
-  valsBack: i32,
-  valsWrap: i32,
-  valNull: i32,
-  isSet: boolean,
-}
-
-// The map shapes the producer hands over, in the place of a program's map value slots: each one's heap
-// types and the rep of a stored value, and the slot of each map rep; and the rep of each key that is neither
-// a string nor an `i32`, by its key code less `MAP_KEY_VAL`.
-let rsMaps: MapCompactTys[] = []
-let rsMapVals: i32[] = []
-let rsMapOf: Map<i32, i32> = Map()
-let rsKeys: i32[] = []
-let rsKeyBacks: i32[] = []
-
 // Adds a shape whose values are stored at rep `val`: its slot.
-export function repMapNote(t: MapCompactTys, val: i32): i32 {
-  rsMaps.push(t)
-  rsMapVals.push(val)
-  return rsMaps.length - 1
+export function repMapNote(reps: Reps, t: MapCompactTys, val: i32): i32 {
+  reps.maps.push(t)
+  reps.mapVals.push(val)
+  return reps.maps.length - 1
 }
 
 // Notes that map rep `rep` has shape `slot`.
-export function repMapSet(rep: i32, slot: i32) { rsMapOf[rep] = slot }
+export function repMapSet(reps: Reps, rep: i32, slot: i32) {
+  reps.mapOf[rep] = slot
+}
 
 // The slot of the shape of key kind `kind` over key and value lists `keys` and `vals`, each its
 // wrapper and backing, a set's where `set`, or -1.
 export function repMapFind(
+  reps: Reps,
   kind: i32,
   keys: i32[],
   vals: i32[],
   set: boolean,
 ): i32 {
-  for t, i in rsMaps {
+  for t, i in reps.maps {
     if t.keyKind == kind
       && t.keysWrap == keys[0]
       && t.keysBack == keys[1]
@@ -150,55 +126,51 @@ export function repMapFind(
   return -1
 }
 
-export function repMapAt(slot: i32): MapCompactTys | null {
-  return if slot >= 0 && slot < rsMaps.length { rsMaps[slot] } else { null }
+export function repMapAt(reps: Reps, slot: i32): MapCompactTys | null {
+  return if slot >= 0 && slot < reps.maps.length { reps.maps[slot] } else { null }
 }
 
-export function repMapVal(slot: i32): i32 { return rsMapVals[slot] }
+export function repMapVal(reps: Reps, slot: i32): i32 {
+  return reps.mapVals[slot]
+}
 
 // The slot of map rep `rep`, or -1.
-export function repMapSlot(rep: i32): i32 { return rsMapOf[rep] ?? -1 }
-
-// The place of key rep `rep`, held in a list on `back`, among the noted ones, adding it on first ask.
-export function repKeyNote(rep: i32, back: i32): i32 {
-  for r, i in rsKeys {
-    if r == rep && rsKeyBacks[i] == back { return i }
-  }
-  rsKeys.push(rep)
-  rsKeyBacks.push(back)
-  return rsKeys.length - 1
+export function repMapSlot(reps: Reps, rep: i32): i32 {
+  return reps.mapOf[rep] ?? -1
 }
 
-export function repKeyCount(): i32 { return rsKeys.length }
+// The place of key rep `rep`, held in a list on `back`, among the noted ones, adding it on first ask.
+export function repKeyNote(reps: Reps, rep: i32, back: i32): i32 {
+  for r, i in reps.mapKeys {
+    if r == rep && reps.mapKeyBacks[i] == back { return i }
+  }
+  reps.mapKeys.push(rep)
+  reps.mapKeyBacks.push(back)
+  return reps.mapKeys.length - 1
+}
+
+export function repKeyCount(reps: Reps): i32 { return reps.mapKeys.length }
 
 // The noted key rep `i`, or -1.
-export function repKeyAt(i: i32): i32 {
-  return if i >= 0 && i < rsKeys.length { rsKeys[i] } else { -1 }
+export function repKeyAt(reps: Reps, i: i32): i32 {
+  return if i >= 0 && i < reps.mapKeys.length { reps.mapKeys[i] } else { -1 }
 }
 
 // The backing the list of noted key `i` is on.
-export function repKeyBack(i: i32): i32 { return rsKeyBacks[i] }
-
-// Forgets every note.
-export function repStoreReset() {
-  rsOver = Map()
-  rsBackOf = Map()
-  rsMaps = []
-  rsMapVals = []
-  rsMapOf = Map()
-  rsKeys = []
-  rsKeyBacks = []
-  rsHeap = []
-  rsBack = []
-  rsTypes = []
+export function repKeyBack(reps: Reps, i: i32): i32 {
+  return reps.mapKeyBacks[i]
 }
 
 // Adds an own heap type, its entry still to come (`repStoreTypeSet`): its row.
-export function repStoreType(): i32 {
-  rsTypes.push([])
-  return rsTypes.length - 1
+export function repStoreType(reps: Reps): i32 {
+  reps.types.push([])
+  return reps.types.length - 1
 }
 
-export function repStoreTypeSet(row: i32, entry: u8[]) { rsTypes[row] = entry }
+export function repStoreTypeSet(reps: Reps, row: i32, entry: u8[]) {
+  reps.types[row] = entry
+}
 
-export function repStoreTypeAt(row: i32): u8[] { return rsTypes[row] }
+export function repStoreTypeAt(reps: Reps, row: i32): u8[] {
+  return reps.types[row]
+}
