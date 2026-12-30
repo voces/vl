@@ -170,7 +170,8 @@ or the same type as one beside it.
   the arms of an `if` or a `match`, `x ?? y`, an element of a list without a written type, a call of a function without a
   written result that has several statements or is in another module, a call of a lambda without a written result, a field
   that a pattern takes from what such a call gives, a variable that a function inside changes, and `typeof x`. So is one in a
-  lambda that an assignment gives to a place whose function types no written type says (`says.vl:isByText`), and one
+  lambda that an assignment gives to a place in a variable without a type, where the module has a list or a record
+  without one that holds a lambda (`TypeTexts.holding`), and one
   after a write of a value of a type which the call also gave the type parameter: `x = 1.5` for a `T | f64` where `T` is
   `f64`.
 
