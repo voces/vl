@@ -293,6 +293,7 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 - The `Module` holds the writer only. The type indexes, helpers, asked globals, storage notes, the rep table and
   the record passes are still module variables, so one module is open at a time. They
   belong in it.
+- The lowering's own files still import the checker and the emitter, so both stay linked in.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
 - A walk over a map is raw operations.
@@ -311,5 +312,5 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
   kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
   for, the fields it reads through a raw reference among them.
 - A data segment has no name, so a unit that uses one is refused.
-- A store is in memory. No compile passes one.
+- A store is in memory. Nothing in today's compile passes one.
 - Only a unit of the same module is offered.
