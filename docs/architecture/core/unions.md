@@ -253,10 +253,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- No `readFor` reads a radix constant in a record at a union of records, in `[x] == [0xFF]`, or in a branch on the left of
-  `??`, which have no place of their own. `joints.vl:asMet` reads one beside a value known to be a literal, in a choice of
-  two arms only; reading it for the place before the arms meet replaces that (T2.3a, T3.6 in
-  [core-open-work.md](../../internals/core-open-work.md)).
+- No `readFor` reads a radix constant in a record at a union of records, in `[x] == [0xFF]`, or left of a `??`. `asMet` reads
+  one beside a value known to be a literal, in a choice of two arms only; reading it for the place before the arms meet
+  replaces that ([core-open-work.md](../../internals/core-open-work.md), T2.3a and T3.6).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an argument still open, as `[]`; and beside a list of a union type
   (`calls.vl:unseenAt`).
