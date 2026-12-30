@@ -5,12 +5,13 @@
 // `Walk.unset` has the variable of the record and those of its fields, so what a path leaves unset meets
 // other paths at a join as any variable does. Where some path may have made the record already, the
 // variable `made` tells it while the program runs, and later writes go to that one record. In
-// `Walk.unset`, `made` stands for a record that `finish` has taken.
+// `Walk.unset`, `made` stands for a record that `finish` has taken, and `full` for one that may have had every
+// field, whose `readonly` fields stay as they are.
 
 import { Ident, Member } from "../ast"
 import { find, includes } from "std:array"
 import { Binding } from "./record"
-import { Walk, bindingOf, fault } from "./values"
+import { Loop, Walk, bindingOf, fault } from "./values"
 import { nodeAt, nodeChildren } from "./tree"
 
 // The variable that `node` names where its record may not be made yet, or null.
@@ -28,6 +29,17 @@ export function isFinished(w: Walk, b: Binding, node: i32): boolean {
   if !w.unset.includes(p.made) { return false }
   fault(w, node, { q: "finished", name: b.name })
   return true
+}
+
+// Notes a write at `node` to `readonly` field `name` of record `b`, and refuses it where every field may have a value
+// already. The walk goes on as for any other field.
+export function putsReadonly(w: Walk, b: Binding, name: string, node: i32) {
+  const p = b.parts
+  if p == null { return }
+  p.puts.push({ node, name, at: w.b.code.stmts.length })
+  if w.unset.includes(p.full) {
+    fault(w, node, { q: "completed", on: b.ty, name: b.name + "." + name })
+  }
 }
 
 // Notes that function `decl`, written here, uses record `b`, which is not made yet. That is wrong where
@@ -86,14 +98,22 @@ export function halfBuilt(w: Walk, b: Binding, node: i32, captured: boolean) {
   )
 }
 
-// Where the walk goes on to the next turn of the loop at place `k` of `Walk.loops`: a record from outside the
-// loop that `finish` took is used again there.
-export function turnsAgain(w: Walk, k: i32) {
-  if !w.live { return }
+// Refuses what a later turn of loop `l`, which the walk just left, does to a record from outside it: a use where
+// `finish` took it in an earlier one, and a write to a `readonly` field where every field may have a value.
+export function turnsDone(w: Walk, l: Loop) {
+  const among = (slot: i32) => l.turns.some((x) => x.includes(slot))
   for b in w.names {
     const p = b.parts
-    if p == null || p.loops > k || !w.unset.includes(p.made) { continue }
-    const use = p.uses.find((u) => u.at >= w.loops[k].began)
+    if p == null || p.loops > w.loops.length { continue }
+    const use = if among(p.made) { p.uses.find((u) => u.at >= l.began) } else { null }
     if use != null { fault(w, use.node, { q: "finished", name: b.name }) }
+    const put = if among(p.full) { p.puts.find((u) => u.at >= l.began) } else { null }
+    if put != null {
+      fault(
+        w,
+        put.node,
+        { q: "completed", on: b.ty, name: b.name + "." + put.name },
+      )
+    }
   }
 }

@@ -3,7 +3,6 @@
 import { isOperator } from "./name_words"
 import { noteCalls } from "./growth"
 import { readied } from "./late"
-import { findIndex } from "std:array"
 import { max } from "std:math"
 import { leaveBare, leaveWith } from "./loop_values"
 import {
@@ -251,7 +250,7 @@ import { WALK_COUNT, WALK_LIVE, WALK_MARK, WALK_MOVED, WALK_ON } from "./code"
 import { eachWay, literalOf } from "./unions"
 import { heldAt, slotType } from "./types"
 import { mayBuild } from "./build_records"
-import { turnsAgain } from "./building"
+import { turnsDone } from "./building"
 import { beginAgain, isResultRead, nameOf, others, unsettled } from "./solve"
 import {
   codePointAt,
@@ -277,6 +276,7 @@ import {
   Binding,
   Given,
   Loop,
+  PathEnd,
   Run,
   Unset,
   Value,
@@ -313,6 +313,7 @@ import {
   lambdaAt,
   lasting,
   mayBeNull,
+  meetUnset,
   meets,
   namesMeeting,
   narrowed,
@@ -656,6 +657,7 @@ export function statement(w: Walk, node: i32) {
       const faults = w.faults.length
       const outer = w.dropped
       w.dropped = nodeLastTok(node)
+      w.unread = bare(node)
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
       w.dropped = outer
       findsCutAssign(w, node, v)
@@ -1122,10 +1124,6 @@ function asStatement(w: Walk, node: i32, walk: () => Value): Value {
   return v
 }
 
-function either(a: Unset, b: Unset): Unset {
-  return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
-}
-
 // `n` where nothing says the type that it tests (T9.11g).
 function eitherBranch(w: Walk, n: IfStmt) {
   eachArm(w, testArms(n), (b) => { scoped(w, () => { inBlock(w, b) }) })
@@ -1233,9 +1231,12 @@ function statementArms(
     knowBoth(w, fork, thenKnown, elseKnown)
   }
   stmt(w.b, sIf(c, a, b, -1, false))
-  if thenLive {
-    w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
-  }
+  w.unset = meetUnset(
+    [
+      { unset: thenUnset, live: thenLive },
+      { unset: w.unset, live: w.live },
+    ],
+  )
   w.live = w.live || thenLive
 }
 
@@ -1613,7 +1614,7 @@ function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
     if w.live { l.left.push(w.unset) }
     branch(w.b, l.out)
   } else {
-    turnsAgain(w, w.loops.findIndex((x) => x === l))
+    if w.live { l.turns.push(w.unset) }
     l.nexts += 1
     branch(w.b, l.next)
   }
@@ -1623,7 +1624,8 @@ function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
 // Runs `turn`, the walk of the innermost loop's body.
 function eachTurn(w: Walk, turn: () => void) {
   turn()
-  if w.loops[w.loops.length - 1].next >= 0 { turnsAgain(w, w.loops.length - 1) }
+  const l = w.loops[w.loops.length - 1]
+  if l.next >= 0 && w.live { l.turns.push(w.unset) }
 }
 
 function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
@@ -1632,7 +1634,9 @@ function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
     out: newLabel(w.b),
     next,
     left: [],
+    turns: [],
     began: w.b.code.stmts.length,
+    around: w.loops.map((x) => ({ left: x.left.length, turns: x.turns.length })),
     nexts: 0,
     gives: w.leaving[node],
   }
@@ -1670,7 +1674,7 @@ function listTurns(w: Walk, n: ForIn, v: Value, node: i32) {
 }
 
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
-// and from each `break`.
+// and from each `break`. `unset` is what each turn begins with.
 function afterLoop(
   w: Walk,
   l: Loop,
@@ -1679,9 +1683,27 @@ function afterLoop(
   unset: Unset,
 ) {
   w.live = was && (tested || l.left.length > 0)
-  let u = if tested { unset } else { [] }
-  for x in l.left { u = either(u, x) }
-  w.unset = u
+  turnsDone(w, l)
+  // Each way out may follow any number of turns, those to a loop around this one too. A turn gives no variable
+  // of `unset` a value for good, but may add to it.
+  const adds = together(l.turns).filter((u) => !unset.includes(u))
+  for o, k in l.around {
+    const x = w.loops[k]
+    for i in o.left until x.left.length {
+      x.left[i] = together([x.left[i], adds])
+    }
+    for i in o.turns until x.turns.length {
+      x.turns[i] = together([x.turns[i], adds])
+    }
+  }
+  w.unset = together(
+    l.left.concat([adds]).concat(if tested { [unset] } else { [] }),
+  )
+}
+
+// What is unset where paths that end with `all` meet.
+function together(all: Unset[]): Unset {
+  return meetUnset(all.map((x): PathEnd => ({ unset: x, live: true })))
 }
 
 // Runs a turn's own code `body`, whose end each `continue` to `l` goes to.

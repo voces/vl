@@ -658,7 +658,7 @@ calls, too.
 
 A whole-number literal passed to an unannotated parameter is normally an `i32`. It is an `i64`
 instead when the body puts the parameter somewhere that needs an `i64`, and nothing needs it to be an
-`i32`.
+`i32`. A function that it is passed on to can need the `i64` too, with the limits below.
 
 ```vl
 function next(x) {
@@ -679,11 +679,21 @@ When a hexadecimal, octal or binary literal becomes an `i64` it is read as one, 
 4294967295.
 
 **What asks for an `i64`.** The function assigns, passes or returns the parameter where `i64` or
-`i64 | null` is declared. It may do so directly or through an unannotated variable. Two things do not
-ask for one:
-- Arithmetic on the parameter, as in `const b: i64 = x + 1` or `t += x`.
-- Passing the parameter to another unannotated parameter, whatever that function does with it. Below,
-  `next` alone would make its literal an `i64`, but `outer` does not:
+`i64 | null` is declared. It may do so directly or through an unannotated variable. Arithmetic on the
+parameter, as in `const b: i64 = x + 1` or `t += x`, does not ask for one.
+
+**Through several functions.** The function can also pass the parameter itself to another unannotated
+parameter. If that function asks for an `i64`, or passes it on to one that does, the literal is an
+`i64` in all of them. This holds only if nothing outside these functions gets another type for it:
+- **The result.** One of these is true:
+  - the call gives the same type either way;
+  - the call is a statement by itself, so nothing reads its result;
+  - the result goes straight to a place that takes the new type, such as an `i64` variable.
+- **The other arguments and what the functions store.** No variable, list, map or record from outside
+  these functions gets another type. One that is declared `i32 | i64` can hold the number as an `i64`.
+
+Otherwise the literal stays an `i32`. A function written in the call, such as `(y) => print(y)`,
+counts as one of these functions.
 
 ```vl
 function next(x) {
@@ -691,9 +701,20 @@ function next(x) {
   return x + 1
 }
 function outer(x) { return next(x) }
-print(next(2147483647)) // prints 2147483648
+const r: i64 = outer(2147483647) // r takes the i64
+print(r) // prints 2147483648
 print(outer(2147483647)) // prints -2147483648
+function show(x) { print(outer(x)) }
+show(2147483647) // prints 2147483648
+let last = 0
+function keep(x) {
+  last = x // an i64 here would make `last` one
+  print(outer(x))
+}
+keep(2147483647) // prints -2147483648
 ```
+
+In `print(outer(2147483647))`, nothing asks for an `i64` result, so the literal stays an `i32`.
 
 **What keeps it an `i32`.** One use that would refuse an `i64` is enough, even if another use asks for
 an `i64`:
@@ -727,10 +748,15 @@ A type test does not keep it an `i32`, so `x is i32` is false for a literal that
 
 > Why: A literal has no width of its own, so it takes the one the body asks for, and arithmetic on it
 > does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. An
-> `i32` use wins, so no call is refused for a width that its literal does not show.
+> `i32` use wins, so no call is refused for a width that its literal does not show. When the `i64` is
+> needed further on, the call does not show it, so nothing outside those functions changes type.
 
 > Status: partial: literals whose types must agree with each other may all stay `i32`s. In a call of a
 > function that is itself a parameter, the literal becomes an `i64` if the function passed asks for one.
+> A literal stays an `i32` if a function written in the call has the same type parameter, as in
+> `ap(1, (v) => v)` for `ap<T>(x: T, f: (t: T) => T)`. A literal that is passed on may also stay one if a
+> function stores something in an unannotated variable or list from outside it, or if its result goes to
+> a list that began empty, even where no type changes.
 
 ### <a id="t9-5b"></a>**T9.5b** Other literal arguments take the type the body needs
 
@@ -833,7 +859,7 @@ turn("hearts") // prints hearts
 
 > Status: partial: at a place that is not a plain number type, only a name with a type annotation
 > keeps its own type; any other argument takes the place's. A literal passed on to a function that
-> is itself a parameter keeps its own type, and so does a number passed on through another function.
+> is itself a parameter keeps its own type.
 > A number literal is not built as an `f32` at an `f32 | null` place, and is refused there.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
