@@ -902,8 +902,10 @@ function addDeclared(at: i32, own: Map<string, i32>) {
   if at < 0 { return }
   const n = nodeAt(at)
   if n is LetDecl { own[n.letName] = n.letInit }
-  if n is Param { own[n.parName] = -1 }
-  if n is FuncDecl && n.fnName != "" { own[n.fnName] = at }
+  if n is FuncDecl {
+    if n.fnName != "" { own[n.fnName] = at }
+    return
+  }
   for k in nodeChildren(at) { addDeclared(k, own) }
 }
 
@@ -965,10 +967,18 @@ function isNever(w: Walk, n: Call, dead: Dead, all: boolean): boolean {
   }
   if !(f is Member) { return false }
   const of = placeType(w, f.memObj, dead)
-  const field = if of < 0 { -1 } else { fieldOf(w.ts, of, f.memProp) }
-  if field >= 0 { return valueGivesNever(w, field) }
+  // The code itself may have tested which member the receiver is, so what is sure holds for each of them.
+  const ms = if of < 0 { [] } else { membersOf(w.ts, of).filter((m) => m != NULL) }
+  const fields = ms
+    .map((m) => fieldOf(w.ts, m, f.memProp))
+    .filter((t) => t >= 0)
+  if ms.length > 0 && fields.length == ms.length {
+    return if all { fields.every((t) => valueGivesNever(w, t)) } else { fields.some((t) => valueGivesNever(w, t)) }
+  }
   const methods = meaningsOf(w, f.memProp).filter((a) => a.sig?.self ?? false)
-  return if of < 0 && all { false } else { areNever(methods, all) }
+  if ms.length > 0 && fields.length == 0 { return areNever(methods, all) }
+  return !all
+    && (areNever(methods, false) || fields.some((t) => valueGivesNever(w, t)))
 }
 
 function areNever(of: Answer[], all: boolean): boolean {

@@ -184,7 +184,8 @@ or the same type as one beside it.
   expression of which the text says the same, and one after a write of a value of a type which the call also gave the
   type parameter: `x = 1.5` for a `T | f64` where `T` is `f64`.
 - A function that never comes back but isn't written to give `never` counts as one that does: past an arm that the types
-  rule out and that calls it, a failed `as` gives its value, where `null` is due.
+  rule out and that calls it, a failed `as` gives its value, where `null` is due. So does a field that gives `never`,
+  called there on a receiver whose type isn't known, such as `make().stop()`.
 - A lambda without parameter types that comes to a place without a type in an `if`, a record, a list or a `push` counts
   as one with the types that it is then called with: its failed `as` gives a value of a union, where `null` is due.
 - A plain `as` is refused in a lambda that is assigned to a parameter without a type, to a part of one, or to a variable
