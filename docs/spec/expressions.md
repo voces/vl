@@ -168,7 +168,8 @@ the fraction. Everything else is refused: `/` between two integers, and `~/` wit
 | a float on either side | the fraction too | `a / b` |
 | a float on either side | a whole number | `trunc(a / b)`, with `trunc` from `std:math`; the result is still a float |
 
-An `i64` does not become a float by itself ([E2.2](#e2-2)). Write `as f64` after it, on either side of `/`.
+An `i32` beside an `f64` becomes an `f64` by itself. An `i64` beside a float does not, and neither does an
+`i32` beside an `f32` ([E2.2](#e2-2)). There, write `as f64` after the integer, on either side of `/`.
 
 ```vl
 const n = 7
@@ -183,9 +184,9 @@ print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop th
 
 - **Only the two sides count**, not the place that the result goes to. `const half: f64 = 1 / 2` is
   refused, though a float is asked for. Write `1.0 / 2`.
-- **`/=` and `~/=`** follow the same rule. For an integer `n`, `n /= 2` is refused and `n ~/= 2` works. To
-  keep the fraction, `n` itself must be a float, as in `let n = 7.0`.
-- **In a function without types**, each call decides ([functions.md §T9.5](functions.md#t9-5)):
+- **`/=` and `~/=`** follow the same rule. For an integer `n`, `n /= 2` is refused and `n ~/= 2` works.
+  To keep the fraction, `n` itself must be a float, as in `let n = 7.0`.
+- **In a function without types, or with a plain `<T>`**, each call decides ([functions.md §T9.5](functions.md#t9-5)):
 
 ```vl
 function half(x) { return x / 2 }
@@ -203,8 +204,9 @@ print(half(3)) // refused: argument 1: `/` does not divide two integers
 - `~/` stops the program if you divide the smallest value of the type by -1. That is the only division
   whose result does not fit. `%` of the same two values is 0.
 
-**Dividing an integer by zero** with `~/` or `%` stops the program. If the zero is a constant, the program is
-refused ([diagnostics.md §D6.4](diagnostics.md#d6-4)).
+**Dividing an integer by zero** with `~/` or `%` stops the program. If the divisor is a literal `0`, or a
+`const` without an annotation that is 0, the program is refused ([diagnostics.md
+§D6.4](diagnostics.md#d6-4)).
 
 ```vl
 function rem(a: i32, b: i32): i32 { return a % b }
@@ -655,7 +657,8 @@ print(b) // prints 5
 ### <a id="e7-2"></a>**E7.2** `+=` and the others
 
 `x op= e` means `x = x op (e)`. The forms are `+=`, `-=`, `*=`, `/=`, `~/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
-`>>=` and `>>>=`, and each accepts what its operator accepts, so `/=` needs a float ([E2.3](#e2-3)). There is no `&&=`, `||=` or `??=`.
+`>>=` and `>>>=`, and each accepts what its operator accepts. For `/=` that means a float on the left
+([E2.3](#e2-3)). There is no `&&=`, `||=` or `??=`.
 
 The left side is evaluated only once, before `e`:
 
