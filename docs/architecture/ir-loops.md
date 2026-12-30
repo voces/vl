@@ -7,6 +7,11 @@
 **Invariant.** A loop is written out, copied as a block or unrolled, and a call is replaced by its callee's body, only
 where the IR alone proves the same answers, in the same order, with the same traps.
 
+## Prevents by construction
+
+A copied body that takes another path than its call: `copyRun` alone writes what follows a `return`, for a constant test
+and a variable one. A record in memory only because a small helper that reads and stores its fields was called.
+
 ## Interface
 
 - **Producer:** `compiler/ir_unit.vl:unitReady` runs the steps once for each function, in this order: the loops
@@ -14,6 +19,8 @@ where the IR alone proves the same answers, in the same order, with the same tra
   (`compiler/ir_inline.vl:irInlineCalls`) and the passes (`compiler/ir_passes.vl:irUnitPasses`).
 - **Facts:** `compiler/ir_loop_copy.vl:irCopyFact` and `compiler/ir_unroll.vl:irUnrollFact` say what a loop is.
   What writes a bound is `compiler/ir_defuse.vl`'s answer, calls included.
+  `compiler/ir_rec_sroa.vl:irMeltingCalls` says which calls alone keep a record in memory, and `irHoldsParams` which
+  callees may be copied for one.
 - **Copier:** `compiler/ir_copy.vl:copyRun` writes loop copies and inlined bodies.
 - What may go or move is the effect class of each operation (`compiler/ir_effect.vl`).
 
@@ -51,19 +58,38 @@ cost. A callee that builds a record of numbers may hold 26, a cross product's 23
 mostly field reads that splitting the record deletes. So may one that tells functions apart by their numbers, as the
 function that calls through a function type does (`compiler/core/dispatch.vl`): it is copied where every function that it
 calls was small enough to be copied into it, about 60 bytes for two of them, and saves a call in each turn of a loop.
+A callee with a loop is copied only where it is passed a record, since the loop costs more than the call.
+
+**Records passed to helpers.** A record that a function builds is held in locals once nothing but reads and stores of its
+fields is left of it (`compiler/ir_rec_sroa.vl`), and a call that takes it keeps it in memory. So a callee that only
+reads and stores the fields of a parameter (`irHoldsParams`) may hold 64 statements where the calls that would copy it are
+all that keeps a record of the caller there (`irMeltingCalls`), and one function takes in at most 256 such statements
+(`INL_MELT_TOTAL`): a record whose calls hold more than is left keeps its allocation and its calls. Every build does this, `-O` included, because `wasm-opt`
+inlines by size alone and leaves such a record in memory. Under `-O` the inliner copies only those calls and the small
+callees that are passed a record, counted in the same total, and leaves the others to `wasm-opt`.
+
+**Early returns.** A callee may return before its end where each `return` ends its body or an arm of an `if` that does
+(`compiler/ir_copy.vl:irTailReturns`): what follows the `if` becomes its other arm, and each value goes to one local.
+Where the test is a constant, only the arm it takes is copied, with what follows if that arm doesn't return.
 
 A copied right side is one whose lowering reads only its operands and its own fields. A copy may stand while an
 earlier value waits for its reader only where the callee is lets, sets of its own locals and a last `return`: each let is
 written where it is read, a set first writes every value held before it, and a value that the lowering cannot take in
-that order waits in a local ([`stackify`](stackify.md)), so neither a trap nor an effect moves past another.
+that order waits in a local ([`stackify`](stackify.md)), so neither a trap nor an effect moves past another. Before a
+copy made for a record, each value that waits past it is put in a local first (`unhold`).
 
 ## How it is checked
 
 - `tests/cases/loops/`: `unrolled-range-loops.vl`, `partial-unroll-range-loops.vl`, `const-list-walk-control.vl` and
   `loop-control-matrix.vl` print what the rolled loops print.
+- `tests/cases/records/record-passed-to-helpers-that-write-it.vl` holds the order of reads, writes and returns in copied helpers,
+  and `tests/vl-opt/melted_arguments.test.vl` the allocations left at every rung.
 - `tests/vl-opt/` holds the shape of the built code, and `tests/vl/ir_unit/` runs random functions both ways.
 
 ## Gaps
 
+- A record whose calls hold more than `INL_MELT_TOTAL` statements together keeps its allocation, also under `-O`. So does
+  one passed to a helper that returns from inside a loop.
+- A trap in a copied helper names the line of the call, and the helper has no line in the trace.
 - A loop over a range with a written end, `0 to n`, keeps the check of the index.
 - A constant part of an address stays an add and doesn't become the access's offset.

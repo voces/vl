@@ -85,7 +85,6 @@ const K_SINK = 5
 const K_ANSWER0 = 6
 const K_VALIDATED = 7
 const K_STAGE = 9
-const K_STEP_READ = 10
 const K_RUNG_READ = 11
 const K_MAP_READ = 12
 const K_WAT_SCRATCH = 13
@@ -108,7 +107,7 @@ export type Build = {
   rung: i32, // 1 for `-O`, 3 for `-O3`, 0 for neither
   low: i32,  // the `--low-memory-unused` bytes, -1 for none
   // The host's facts (`--build-host=`): the chain's option bits, `1` at 2 when `vl run` asked for
-  // the module, the escape step's dump path at 6, `macos` at 7 when the install hint is macOS's,
+  // the module, `macos` at 7 when the install hint is macOS's,
   // and for `vl run` the `--root` directory, `1` when stdin is a terminal and `1` when the source is
   // a test file whose module `vl test` runs. The others are always empty.
   facts: string[],
@@ -134,7 +133,6 @@ export type Build = {
   optFresh: boolean,
   stages: string[][],
   stageAt: i32,
-  stageThen: i32,
 }
 export type BuildReq = { cmd: i32, path: string, data: string, bytes: u8[] }
 
@@ -179,7 +177,6 @@ export function buildBegin(
     optFresh: false,
     stages: [],
     stageAt: 0,
-    stageThen: K_NONE,
   }
 }
 
@@ -287,10 +284,6 @@ export function buildResume(
     if failed != "" { return bFail(bld, failed, EXIT_FAILED) }
     return bNextStage(bld)
   }
-  if k == K_STEP_READ {
-    if found == 0 { return bReadBack(bld, bld.sink) }
-    return bServe(bld, optPipeResumeOf(1, bytes))
-  }
   if k == K_RUNG_READ {
     if found == 0 { return bReadBack(bld, bOutLabel(bld)) }
     bld.module = bytes
@@ -393,7 +386,6 @@ function bServe(bld: Build, rq: i32): i32 {
   const data = optOutBytes()
   if rq == 0 {
     bStagesOf(bld, bArgvOut())
-    bld.stageThen = K_RUNG_READ
     bPut(bld, BUILD_WRITE_BYTES, bld.sink, "", data)
     return bNextStage(bld)
   }
@@ -418,17 +410,6 @@ function bServe(bld: Build, rq: i32): i32 {
       [],
       K_ANSWER0,
     )
-  }
-  if rq == 8 {
-    const dump = bld.facts[6]
-    if dump == "" { return bServe(bld, optPipeResume(0)) }
-    return bAsk(bld, BUILD_WRITE_BYTES, dump, "", data, K_ANSWER0)
-  }
-  if rq == 9 {
-    bStagesOf(bld, bArgvOut())
-    bld.stageThen = K_STEP_READ
-    bPut(bld, BUILD_WRITE_BYTES, bld.sink, "", data)
-    return bNextStage(bld)
   }
   if rq == 10 {
     const said = "Error: " + __str_from_bytes__(data, 0, data.length)
@@ -457,7 +438,7 @@ function bNextStage(bld: Build): i32 {
     bld.stageAt = bld.stageAt + 1
     return bAsk(bld, BUILD_SPAWN, "wasm-opt", join(argv, "\n"), [], K_STAGE)
   }
-  return bAsk(bld, BUILD_READ_BYTES, bld.sink, "", [], bld.stageThen)
+  return bAsk(bld, BUILD_READ_BYTES, bld.sink, "", [], K_RUNG_READ)
 }
 
 // The module the chain ended with (or the emitter's, with no `-O`): its map and its

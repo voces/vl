@@ -302,10 +302,10 @@ compiler does better. None of these changes what a program prints.
   (`memarg_const_fold`, `memarg_offset`). `--low-memory-unused` does that only below 1 KiB, whatever size it names. A load that
   is widened and masked isn't one `i64.load32_u` (`opt_folds`), and two shifts around a mask don't become one
   (`shift_mask_fold`).
-- *Allocations.* A `let` that a function inside assigns lives in a cell, also where that function is only called
-  (`closure_lift_shape`). A union that an `if` fills has a box in each arm (`release_melt:union-*`), and a list whose
+- *Allocations.* A `let` that a function inside assigns lives in a cell where that function calls itself or is not copied
+  into its host (`closure_lift_shape`). A union that an `if` fills has a box in each arm (`release_melt:union-*`), and a list whose
   pushes are counted keeps its backing array (`list-wrapper-push-reserved`). One to four records more are built that a call
-  only reads (`release_escape:record-result`, `release_multivalue:heap-held`, `subtyped`, `fresh-argument`).
+  only reads (`melted_arguments:record-result`, `release_multivalue:heap-held`, `subtyped`, `fresh-argument`).
   `strings/json-render` and `unions/arm-read-wide` are the benchmarks that show it most.
 - *Loops.* A loop over a range with a written end, `0 to n`, keeps the check of the index
   (`list_walk_hoist`, `release_bce:range-proven`).

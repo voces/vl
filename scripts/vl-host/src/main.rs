@@ -4909,11 +4909,7 @@ fn opt_pipe_options() -> Result<i32> {
         "fault" => 256 | 512,
         other => bail!("$VL_OPT_ROUNDTRIP={other} — expected `1` or `fault`"),
     };
-    let bits = [
-        (set("VL_OPT_ESCAPE_DUMP"), 65536),
-        (set("VL_OPT_NO_CHUNK"), 262144),
-    ];
-    Ok(bits.iter().filter(|(on, _)| *on).fold(roundtrip, |acc, (_, bit)| acc | bit))
+    Ok(roundtrip | if set("VL_OPT_NO_CHUNK") { 262144 } else { 0 })
 }
 
 /// The argv the seed is given for `args`, with what only the host knows ahead of the caller's own:
@@ -4964,7 +4960,7 @@ fn build_facts(run: bool, tests: bool) -> Result<Vec<String>> {
         String::new(),
         String::new(),
         String::new(),
-        std::env::var("VL_OPT_ESCAPE_DUMP").unwrap_or_default(),
+        String::new(),
         // The install hint a missing binaryen names.
         if cfg!(target_os = "macos") { "macos" } else { "" }.to_string(),
     ];

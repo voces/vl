@@ -45,7 +45,7 @@ module, and none is kept.
    ([`ir-verify`](ir-verify.md)) and the lowering last, and answers the code entry and the indexes in it, or
    why the unit is broken.
 6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
-   earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is
+   earlier offer of it. Where it answers true, the unit's body may be copied where it is
    called (`compiler/ir_inline.vl:irInlineCalls`). A unit that still calls anything is never copied, so
    units that call each other in a ring stay calls. The offer takes the `IrFn` and the needs, also of a
    unit whose code was kept, right after `unitKept` or `unitMake` has answered for it. It answers false

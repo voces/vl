@@ -1,0 +1,77 @@
+// A record that a function builds and passes to helpers that only read and store its fields is held
+// in locals: the inliner copies those helpers (`compiler/ir_rec_sroa.vl:irMeltingCalls`), so the record
+// never leaves its function. Pinned here at every rung: each fixture's output, and how many
+// allocations its module holds. `cycle-helpers` calls helpers in a ring, which stay calls: its module
+// is at most `MAX_GROWTH` times the plain one.
+
+import { fail, it } from "std:test"
+import { split } from "std:str"
+import { IoError, fileSize } from "std:fs"
+import { scratchDir } from "../vl/support/harness"
+import { same, show } from "./support/calls"
+import { count } from "./support/dis"
+import {
+  NO_CHUNK,
+  logsOf,
+  readText,
+  root,
+  vlRun,
+  watOf,
+} from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-escape"
+const MAX_GROWTH = 2
+
+// The allocations left in a plain build, at `-O` and at `-O3`; -1 for a number that is not pinned.
+type Fixture = { name: string, left: i32[] }
+
+const FIXTURES: Fixture[] = [
+  { name: "state-helpers", left: [0, 0, 0] },
+  { name: "medium-helper", left: [0, 0, 0] },
+  // `==` asks first whether both are one record, which holds them in a plain build.
+  { name: "identity-alias", left: [2, 0, 0] },
+  // Records given back are passed as their fields under `-O`. Four are left: a call that rewrites the
+  // record it gets, and those out of a wrapper.
+  { name: "record-result", left: [-1, 4, 4] },
+  { name: "escapes", left: [-1, -1, -1] },
+  { name: "cycle-helpers", left: [-1, -1, -1] },
+  // Its calls together hold more than one function takes in (`INL_MELT_TOTAL`).
+  { name: "past-the-total", left: [1, 1, -1] },
+]
+const RUNGS = ["", "-O", "-O3"]
+
+function size(path: string): i64 {
+  const n = fileSize(path)
+  if n is IoError { fail("no file at " + path) }
+  return n
+}
+
+for fx in FIXTURES {
+  it("a record passed to helpers stays off the heap: \{fx.name}", () => {
+    const src = "\{DIR}/\{fx.name}.vl"
+    const want = logsOf(readText(src))
+    const dir = scratchDir("melted-" + fx.name)
+    for rung, i in RUNGS {
+      const out = "\{dir}/m\{i}.wasm"
+      const args = ["build", src, "-o", out]
+      if rung != "" { args.push(rung) }
+      const b = vlRun(args, [NO_CHUNK])
+      if b.code != 0 { fail("\{rung}: vl build failed: \{b.err}") }
+      const r = vlRun(["run", out], [])
+      const got = split(r.out, "\n")
+      got.pop()
+      if r.code != 0 || !same(got, want) {
+        fail("\{rung}: want \{show(want)}, got \{show(got)} rc=\{r.code}")
+      }
+      const left = count(watOf(out), "(struct.new")
+      if fx.left[i] >= 0 && left != fx.left[i] {
+        fail(
+          "\{rung}: want \{fx.left[i]} allocations in the module, got \{left}",
+        )
+      }
+      if size(out) > MAX_GROWTH * size(dir + "/m0.wasm") {
+        fail("\{rung}: more than \{MAX_GROWTH} times the plain module")
+      }
+    }
+  })
+}

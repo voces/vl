@@ -87,7 +87,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 - **`MOST_COPIES` is 32:** past it a call is smaller than a copy even of a small function, unless the copies'
   arguments are constants and they fold to nothing; the mark gives that up, for code that runs once. A higher limit
   would leave out functions whose copies cost both time and size.
-- **Place in the chain:** after the escape step's restore and before the rung's argument list, so
+- **Place in the chain:** first, before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
 - **Types and names:** a chunk's function type reuses an existing singleton function type or is
   appended as its own implicit rec group, so no existing group changes identity. A chunk is

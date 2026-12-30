@@ -64,6 +64,92 @@ import {
   RUnsup,
 } from "./rep_node"
 
+// What a use of record member `m` as a call's argument means to a class: true where the callee only reads
+// and stores its fields (`irHoldsParams`) and a copy of the callee may stand for the call.
+type PassedTo = (id: i32, n: IrNode, m: i32) => boolean
+
+const NOT_PASSED: PassedTo = (_id, _n, _m) => false
+
+// Per parameter of `f`, whether it is a record that `f` only reads and stores the fields of: a copy of
+// `f` in a function that builds one leaves it local there. Empty for none.
+export function irHoldsParams(f: IrFn): boolean[] {
+  if !f.irParams.some((p) => repNodeAt(f.reps, f.irVars[p].vRep) is RRecord) {
+    return []
+  }
+  const d = irDuOf(f)
+  const hidden = hiddenVars(f)
+  const out = f.irParams.map((p) => holdsParam(f, d, p, hidden, NOT_PASSED))
+  return if out.includes(true) { out } else { [] }
+}
+
+function holdsParam(
+  f: IrFn,
+  d: IrDu,
+  p: i32,
+  hidden: Map<i32, boolean>,
+  passed: PassedTo,
+): boolean {
+  // Its one write is the caller's.
+  if !(repNodeAt(f.reps, f.irVars[p].vRep) is RRecord)
+    || irDuDefs(d, p).length != 1 {
+    return false
+  }
+  const kids = repNodeKids(f.reps, f.irVars[p].vRep)
+  const nested: i32[][] = []
+  for _k in kids { nested.push([]) }
+  const no: Refused = { why: "" }
+  const cls = aliasClass(no, f, d, p, [], -1, hidden, kids, nested, passed)
+  return cls.length > 0 && nested.every((x) => x.length == 0)
+}
+
+// `may`, with each call it lets pass put in `calls`.
+function noting(may: PassedTo, calls: i32[]): PassedTo {
+  return (id, n, m) => {
+    if !may(id, n, m) { return false }
+    calls.push(id)
+    return true
+  }
+}
+
+// The calls of `f` that alone keep a record of `f` from being split, or from being a parameter that `f`
+// holds (`irHoldsParams`): with each a copy of its callee, every use of the record is local. `may` says
+// whether call node `id` passing `m` can be one, `small` whether it can for a parameter,
+// and `fits`, asked once per record, whether the copies of its calls are worth it.
+export function irMeltingCalls(
+  f: IrFn,
+  may: PassedTo,
+  small: PassedTo,
+  fits: (calls: i32[]) => boolean,
+): Set<i32> {
+  const out: Set<i32> = Set()
+  const d = irDuOf(f)
+  const hidden = hiddenVars(f)
+  for p in f.irParams {
+    const calls: i32[] = []
+    if holdsParam(f, d, p, hidden, noting(small, calls)) && fits(calls) {
+      for c in calls { out.add(c) }
+    }
+  }
+  if !holdsRecord(f) { return out }
+  let order: WalkOrder | null = null
+  for v in 0 until f.irVars.length {
+    if fillsField(f, d, v) >= 0 { continue }
+    const calls: i32[] = []
+    const no: Refused = { why: "" }
+    const tree: RecNode[] = []
+    if recTree(no, f, d, v, [], -1, hidden, tree, noting(may, calls)) < 0
+      || calls.length == 0 {
+      continue
+    }
+    const o = order ?? walkOrder(f)
+    order = o
+    if treeSettable(no, f, d, o, tree, hidden) && fits(calls) {
+      for c in calls { out.add(c) }
+    }
+  }
+  return out
+}
+
 // Splits every local record of `f` that qualifies; answers one row per record literal of a plain
 // struct row, `split` or the first reason it stays built. `noValue` is the rep `f` gives a statement.
 export function irRecSroa(f: IrFn, noValue: i32): string[] {
@@ -88,7 +174,7 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
     // A literal that only fills another literal's field is weighed with that literal.
     if !(v < f.irVars.length && fillsField(f, d, v) >= 0) {
       const tree: RecNode[] = []
-      const t = recTree(no, f, d, v, [], -1, hidden, tree)
+      const t = recTree(no, f, d, v, [], -1, hidden, tree, NOT_PASSED)
       if (
         t >= 0
         && treeSettable(no, f, d, order, tree, hidden)
@@ -161,6 +247,7 @@ function recTree(
   parent: i32,
   hidden: Map<i32, boolean>,
   tree: RecNode[],
+  passed: PassedTo,
 ): i32 {
   const mk = recordRoot(no, f, d, root)
   if mk >= 0 {
@@ -169,7 +256,18 @@ function recTree(
     const kids = repNodeKids(f.reps, f.irVars[root].vRep)
     const nested: i32[][] = []
     for _k in kids { nested.push([]) }
-    const cls = aliasClass(no, f, d, root, extra, parent, hidden, kids, nested)
+    const cls = aliasClass(
+      no,
+      f,
+      d,
+      root,
+      extra,
+      parent,
+      hidden,
+      kids,
+      nested,
+      passed,
+    )
     if cls.length == 0 { return -1 }
     tree[at].rnCls = cls
     const lit = f.irNodes[mk]
@@ -192,6 +290,7 @@ function recTree(
           mk,
           hidden,
           tree,
+          passed,
         )
         if c < 0 { return -1 }
         tree[at].rnChild.push(c)
@@ -286,6 +385,7 @@ function aliasClass(
   hidden: Map<i32, boolean>,
   kids: i32[],
   nested: i32[][],
+  passed: PassedTo,
 ): i32[] {
   const cls: i32[] = [root]
   for e in extra { cls.push(e) }
@@ -320,7 +420,7 @@ function aliasClass(
           return []
         }
         if !cls.includes(w) { cls.push(w) }
-      } else if !recLocalUse(f, n, m, kids, nested) {
+      } else if !recLocalUse(f, n, m, kids, nested) && !passed(u, n, m) {
         why(no, "escapes")
         return []
       }

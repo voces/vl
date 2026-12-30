@@ -110,7 +110,7 @@ import {
   repStoreHeap,
   repValtype,
 } from "./ir_rep_store"
-import { flatRowOf } from "./ir_flat_rows"
+import { flatFn, flatRowOf } from "./ir_flat_rows"
 import { emitClampIdx, emitNumOpOf, listLitCap } from "./gen_ops"
 import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
 import {
@@ -1197,6 +1197,22 @@ export function refHold(lw: Lowering, heap: i32): Hold {
   return holdOpen(lw, vt)
 }
 
+// Stores the list element on the stack at the index and in the backing below it, of heap `back`. A flat
+// backing takes a record's fields, so a record made for the store is not passed to a call.
+export function irLElemSet(lw: Lowering, back: i32) {
+  const at = flatRowOf(lw.gen, back)
+  if at < 0 { return fbArraySet(lw.gen, back) }
+  const row = lw.gen.flat[at]
+  const rec = refNulHold(lw, row.frRec)
+  fbLocalSet(lw.wr, rec.hdSlot)
+  for l in 0 until row.frLanes {
+    fbLocalGet(lw.wr, rec.hdSlot)
+    fbStructGet(lw.wr, row.frRec, l)
+  }
+  holdClose(lw, rec)
+  return fbCall(lw.wr, flatFn(lw.gen, "set", at, 0))
+}
+
 function refNulHold(lw: Lowering, heap: i32): Hold {
   const vt: u8[] = []
   const prev = wTarget(lw.wr, vt)
@@ -1372,7 +1388,7 @@ function litRun(
   fbLocalGet(lw.wr, dst.hdSlot)
   fbI32Const(lw.wr, from)
   for i in from until to { irLOpnd(lw, r.mlElems[i]) }
-  if to - from == 1 { return fbArraySet(lw.gen, bTy) }
+  if to - from == 1 { return irLElemSet(lw, bTy) }
   fbArrayNewFixed(lw.gen, bTy, to - from)
   fbI32Const(lw.wr, 0)
   fbI32Const(lw.wr, to - from)
