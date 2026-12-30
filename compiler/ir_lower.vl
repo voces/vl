@@ -6,7 +6,6 @@
 
 import { repSlotValtype, repValtype } from "./gen_types"
 import {
-  GLOBAL_MUT,
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
   arrLitWrap,
@@ -36,7 +35,6 @@ import {
   fbEmitLocalsVec,
   fbEnd,
   fbF32ConstBits,
-  fbF64Const,
   fbF64ConstBits,
   fbGlobalGet,
   fbGlobalSet,
@@ -76,7 +74,6 @@ import {
   fbStructNew,
   fbStructSet,
   fbUnreachable,
-  fbV128ConstZero,
   fbVecOp,
   lazySlot,
   mapOpTail,
@@ -87,7 +84,6 @@ import {
   strI32Slot,
   truncSatTail,
   wBytes,
-  wIsOneScalarConst,
   wPos,
   wTarget,
   wU8,
@@ -109,7 +105,7 @@ import {
   repMapSlot,
   repStoreHeap,
 } from "./ir_rep_store"
-import { flatRowOf } from "./ir_flat_rows"
+import { flatFn, flatRowOf } from "./ir_flat_rows"
 import { emitClampIdx, emitNumOpOf, listLitCap } from "./gen_ops"
 import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
 import {
@@ -216,7 +212,6 @@ import {
   NEW_FIXED_MAX,
   PK_I16,
   PK_U16,
-  SYNTH_FIELD,
   Writer,
   aTy,
   fnCtxFresh,
@@ -227,6 +222,7 @@ import {
   synthStrIdx,
 } from "./gen_state"
 import { synthConstRefIdx } from "./emit_state"
+import { First, firstNum } from "./first_value"
 
 export { emitListIdxGuardHeld, strSliceTail } from "./wasmEmit"
 
@@ -426,18 +422,6 @@ function ownedSlot(lw: Lowering, v: i32): i32 {
   return s
 }
 
-// Writes synthetic global `i` where it is a field of a module variable (`SYNTH_FIELD`); false,
-// writing nothing, where it is not.
-export function fieldGlobalDecl(gen: Module, i: i32): boolean {
-  if gen.synths[i].syKind != SYNTH_FIELD { return false }
-  const vt: u8[] = [gen.synths[i].syArg as% u8]
-  wBytes(gen.wr, vt)
-  wU8(gen.wr, GLOBAL_MUT)
-  valtypeZeroInit(gen.wr, vt)
-  fbEnd(gen.wr)
-  return true
-}
-
 // Whether variable `v` is a local of a unit built without types, whose rep is a reference never null
 // and which is declared nullable, since a read may stand where no write is known to be before it.
 function unitNonNull(lw: Lowering, v: i32): boolean {
@@ -566,17 +550,6 @@ function tempAsLocal(lw: Lowering, v: i32): boolean {
   const ok = tempSlotTake(lw, v)
   if top { liveNeutral(lw) }
   return ok
-}
-
-// Writes the zero of valtype `vt` (`cellZeroInit`).
-export function valtypeZeroInit(wr: Writer, vt: u8[]): boolean {
-  if vt.length == 1 && vt[0] == 127 { fbI32Const(wr, 0) }
-  else if vt.length == 1 && vt[0] == 126 { fbI64Const(wr, 0, 0) }
-  else if vt.length == 1 && vt[0] == 124 { fbF64Const(wr, "0.0") }
-  else if vt.length == 1 && vt[0] == 125 { fbF32ConstBits(wr, 0) }
-  else if vt.length == 1 && vt[0] == 123 { fbV128ConstZero(wr) }
-  else { return false }
-  return true
 }
 
 // Whether temp `v` takes no local (`tempSlotFor`): its mark asks for none. The marks never ask
@@ -1059,12 +1032,13 @@ function rawConstBox(lw: Lowering, h: i32, args: Opnd[]): i32 {
     || args.length > 0 && !(args[0] is OImm) {
     return -1
   }
-  const init: u8[] = []
-  const prev = wTarget(lw.wr, init)
-  if args.length > 0 { irLOpnd(lw, args[0]) }
-  fbStructNew(lw.wr, h)
-  wTarget(lw.wr, prev)
-  return synthConstRefIdx(lw.gen, h, init)
+  const parts: First[] = []
+  for a in args {
+    const x = firstOf(a)
+    if x == null { return -1 }
+    parts.push(x)
+  }
+  return synthConstRefIdx(lw.gen, { rcHeap: h, rcFields: parts })
 }
 
 // A helper's raw instruction that yields nothing; `array.copy`'s source heap is its `srImm`.
@@ -1194,6 +1168,22 @@ export function refHold(lw: Lowering, heap: i32): Hold {
   fbRefValtype(lw.wr, heap)
   wTarget(lw.wr, prev)
   return holdOpen(lw, vt)
+}
+
+// Stores the list element on the stack at the index and in the backing below it, of heap `back`. A flat
+// backing takes a record's fields, so a record made for the store is not passed to a call.
+export function irLElemSet(lw: Lowering, back: i32) {
+  const at = flatRowOf(lw.gen, back)
+  if at < 0 { return fbArraySet(lw.gen, back) }
+  const row = lw.gen.flat[at]
+  const rec = refNulHold(lw, row.frRec)
+  fbLocalSet(lw.wr, rec.hdSlot)
+  for l in 0 until row.frLanes {
+    fbLocalGet(lw.wr, rec.hdSlot)
+    fbStructGet(lw.wr, row.frRec, l)
+  }
+  holdClose(lw, rec)
+  return fbCall(lw.wr, flatFn(lw.gen, "set", at, 0))
 }
 
 function refNulHold(lw: Lowering, heap: i32): Hold {
@@ -1371,7 +1361,7 @@ function litRun(
   fbLocalGet(lw.wr, dst.hdSlot)
   fbI32Const(lw.wr, from)
   for i in from until to { irLOpnd(lw, r.mlElems[i]) }
-  if to - from == 1 { return fbArraySet(lw.gen, bTy) }
+  if to - from == 1 { return irLElemSet(lw, bTy) }
   fbArrayNewFixed(lw.gen, bTy, to - from)
   fbI32Const(lw.wr, 0)
   fbI32Const(lw.wr, to - from)
@@ -1383,35 +1373,32 @@ function litRun(
 function forIterConst(lw: Lowering, r: RMakeList, h: i32[]): i32 {
   const n = r.mlElems.length
   if n == 0 || n > NEW_FIXED_MAX { return -1 }
-  const init: u8[] = []
-  const prev = wTarget(lw.wr, init)
-  let ok = true
-  let i = 0
-  while ok && i < n {
-    const one: u8[] = []
-    wTarget(lw.wr, one)
-    forIterElem(lw, r.mlElems[i])
-    // A unit's text is one global's read.
-    const e = r.mlElems[i]
-    ok = wIsOneScalarConst(one) || e is OStr
-    for x in one { init.push(x) }
-    i = i + 1
+  const parts: First[] = []
+  for e in r.mlElems {
+    const x = firstOf(e)
+    if x == null || e is OStr && !lw.fn.irUnit { return -1 }
+    parts.push(x)
   }
-  wTarget(lw.wr, init)
-  fbArrayNewFixed(lw.gen, h[1], n)
-  arrLitWrap(lw.wr, n, h[0])
-  wTarget(lw.wr, prev)
-  return if ok { synthConstRefIdx(lw.gen, h[0], init) } else { -1 }
+  leaf(lw)
+  return synthConstRefIdx(
+    lw.gen,
+    { flHeap: h[0], flBack: h[1], flElems: parts },
+  )
 }
 
-// Writes `for` iterable element `e` (node `x`) alone where it is an immediate, a string literal, or
-// a global's read; else nothing.
-function forIterElem(lw: Lowering, e: Opnd) {
-  if !(e is OVar) { return irLOpnd(lw, e) }
-  if !isTemp(lw, e.ov) || irLStaged(lw, e) { return }
-  const r = tempRhs(lw, e.ov)
-  if !(r is RGlobalGet) { return }
-  return globalGetRhs(lw, r)
+// What an object of constants holds for `o`, or null where that is no number or text.
+function firstOf(o: Opnd): First | null {
+  if o is OStr {
+    if repPrim(o.osRep) != "str" { return null }
+    return { ftText: o.osText, ftFilled: false }
+  }
+  const p = if o is OImm { repPrim(o.oiRep) } else { null }
+  if !(o is OImm) || p == null { return null }
+  return match p {
+    "i32" | "bool" => firstNum("i32", o.oiBits)
+    "i64" | "f32" | "f64" => firstNum(p, o.oiBits)
+    "str" | "u8" | "null" | "v128" => null
+  }
 }
 
 // `RListJoin`: every source, held; a fresh backing of their

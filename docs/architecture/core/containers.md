@@ -26,7 +26,7 @@ parts one after another, in a stack that doesn't depend on the value.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
-  `compiler/core/unit.vl:globalEntry` writes it in the file and `readFixed` has the code read it.
+  `compiler/core/unit.vl:objectOf` makes it the variable's first value and `readFixed` has the code read it.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
 
 ## How it works
@@ -70,7 +70,7 @@ with the numbers in place (`compiler/ir_const_list.vl`).
 
 **A constant record.** `compiler/core/fixed_records.vl` finds each variable that one statement at a module's top level
 sets, to a record or a list written out of numbers, short ASCII texts and further records or lists. The file's
-global then holds the object from the start (`compiler/core/unit.vl:putFixed`), so a read of one tests for no
+global then holds the object from the start (`compiler/core/unit.vl:objectOf`), so a read of one tests for no
 null. Its texts are the globals of the program's [fixed texts](README.md#how-it-works), which stand before it in the file. The object is the same for the whole run, and its fields can change as any other's. A variable that is set
 twice, one that the host sees, and a list of records are set by the start.
 
