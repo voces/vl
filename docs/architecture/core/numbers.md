@@ -34,6 +34,7 @@ A copy of a value (`lists.vl:named`) still says which variable it was read from.
 
 ## Prevents by construction
 
+- A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
 - A `>>>` whose width depends on whether there are few enough choices to be worked out here.
 
@@ -41,11 +42,14 @@ A copy of a value (`lists.vl:named`) still says which variable it was read from.
 
 `tests/cases/numerics/long-choice-reads-its-literals-as-a-short-one.vl` and `tests/vl/core/linked/walk.vl` put long and short
 forms of the same calculations side by side.
+`tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
+`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place.
 
 ## Gaps
 
 - A `let` that only a function inside its own function gives to an `i64` place, and that nothing writes later, stays an
-  `i32`: that function is handed the value.
+  `i32`: that function is handed the value. So does one
+  that a choice gives to a place whose type isn't known before the choice is walked: `l.fill(if c { x } else { 1 })`.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
