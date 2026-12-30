@@ -72,7 +72,6 @@ import {
   i32ToStr,
   markNeverCallsByDecl,
   nodeAt,
-  nodeChildren,
   nodeTokOf,
   parseFlagsMerge,
   parseFlagsTake,
@@ -106,8 +105,7 @@ import {
   wTarget,
   wULEB,
 } from "./emit_bytes"
-import { emitErr, emitErrAt } from "./gen_refusal"
-import { W } from "./gen_state"
+import { ByteChunk, ByteRope, ropeNew, writerNew } from "./gen_state"
 
 import { extCollect } from "./extents"
 import {
@@ -206,6 +204,8 @@ export type Driver = {
   linted: { mod: i32, row: LintRow }[],
   // What the last `formatSrc` wrote.
   formatted: string,
+  // The file that the last build wrote.
+  built: ByteRope,
   lexed: Lexeme[],
   // The value `lexValueLen` read last, as UTF-8.
   lexValue: i32[],
@@ -254,6 +254,7 @@ function driverNew(): Driver {
     bank: { gen: 0, of: -1, armed: false, sites: [], modules: [] },
     linted: [],
     formatted: "",
+    built: ropeNew(),
     lexed: [],
     lexValue: [],
     specAcc: cpAccNew(),
@@ -680,8 +681,6 @@ function buildReset(load: Load) {
   load.dropped = false
   load.raised = []
   parseStateReset(load)
-  ropeReset(W)
-  emitErr = ""
   errorsReset()
 }
 
@@ -968,33 +967,38 @@ export function compileSrc(): i32 { return buildBy(driver, true, false) }
 
 function buildBy(drv: Driver, emit: boolean, asks: boolean): i32 {
   plusLinksClear(drv.bank)
+  ropeReset(drv.built)
   buildReset(drv.load)
   return core(drv).build(drv, emit, drv.optShape, asks)
 }
 
-export function rbyteLen(): i32 { return W.len }
-export function rbyteAt(i: i32): i32 { return ropeAt(W, i) }
+// The parts of the file that the last build wrote.
+export function builtChunks(): readonly ByteChunk[] {
+  return driver.built.chunks
+}
+export function rbyteLen(): i32 { return driver.built.len }
+export function rbyteAt(i: i32): i32 { return ropeAt(driver.built, i) }
 // ── bulk result read-back over linear memory — the out mirror of `srcLoad` ───────
 // `rbyteAt` above is one host call per emitted byte; this batched form has the guest
 // write the staging window and the host copy out, packed four bytes per i32 word so
 // the copy is a `memcpy`. A return of 0 or more than `count` is a protocol violation.
 export function rbyteStore(off: i32, count: i32): i32 {
-  const avail = W.len - off
+  const avail = driver.built.len - off
   let n = count
   if n > avail { n = avail }
   if n <= 0 { return 0 }
   // The module is a rope, so the window may straddle chunks; each word packs the next four
   // bytes little-endian whichever chunk they come from.
-  let c = ropeSeek(W, off)
+  let c = ropeSeek(driver.built, off)
   if c < 0 { return 0 }
-  let bs = W.chunks[c].b
-  let at = off - W.seekBase
+  let bs = driver.built.chunks[c].b
+  let at = off - driver.built.seekBase
   let w = 0
   let i = 0
   while i < n {
     if at >= bs.length {
       c = c + 1
-      bs = W.chunks[c].b
+      bs = driver.built.chunks[c].b
       at = 0
     }
     w = w | (bs[at] << ((i & 3) * 8))
@@ -1654,25 +1658,17 @@ export function vcDiagMsg(i: i32): string {
   if j < E.diags.length {
     return demangleSpelling(E.diags[j].tmsg + diagNoteLine(E.diags[j].tdata))
   }
-  return demangleSpelling(emitErr)
+  return ""
 }
-export function diagCount(): i32 {
-  let n = P.diags.length + E.diags.length
-  if emitErr.length > 0 { n = n + 1 }
-  return n
-}
+export function diagCount(): i32 { return P.diags.length + E.diags.length }
 // The stage that produced diagnostic `i`, over the same index math every other `diag*`
-// accessor uses: `P.diags` is the front end's stream, `E.diags` the checker's, and the
-// trailing `emitErr` the emitter's one refusal. `import`, `parse`, `type` or `emit` —
-// the four the return-code ladder and the module phase distinguish.
+// accessor uses: `P.diags` is the front end's stream and `E.diags` the checker's: `import`, `parse` or `type`.
 export function diagStage(i: i32): string {
   if i < P.diags.length {
     if i < driver.load.importErrors { return "import" }
     return "parse"
   }
-  const j = i - P.diags.length
-  if j < E.diags.length { return "type" }
-  return "emit"
+  return "type"
 }
 function vcDiagMsgMemo(load: Load, i: i32): string {
   if load.saidAt != i {
@@ -1699,11 +1695,6 @@ export function diagLine(i: i32): i32 {
   }
   const j = i - P.diags.length
   if j < E.diags.length { return E.diags[j].tline }
-  // The emit failure (the last diagnostic): anchored at the function being lowered
-  // when it failed (`emitErrAt`, resolved through `nodeToks` like a type diag), so
-  // the diagnostic carries a source span. -1 ⇒ positionless (rendered bare).
-  const et = emitErrTokIx()
-  if et >= 0 { return tokLine(et) }
   return 0
 }
 export function diagCol(i: i32): i32 {
@@ -1716,47 +1707,8 @@ export function diagCol(i: i32): i32 {
   }
   const j = i - P.diags.length
   if j < E.diags.length { return E.diags[j].tcol }
-  const et = emitErrTokIx()
-  if et >= 0 { return tokCol(et) }
   return 0
 }
-// The token index the emit-failure diagnostic anchors at (its function's decl),
-// or -1 for a positionless (module-level) failure — the `emitErrAt` node resolved
-// through `nodeToks`, mirroring a type diag's node→token resolution.
-function emitErrTokIx(): i32 {
-  const t = declAnchorTokIx(emitErrAt)
-  if t < 0 || t != P.pos - 1 { return t }
-  // A node minted after parsing holds the parser's final cursor until it adopts an anchor; that
-  // token names the end of the last module, so its leading child's answers.
-  const m = mintedAnchorTok(emitErrAt, 8)
-  return if m >= 0 { m } else { t }
-}
-
-// The token a node minted after parsing stands for: its own anchor when it took one, else
-// that of its first child in source order that has one (a member read's object, a call's callee);
-// -1 past `depth` hops or where none has one.
-function mintedAnchorTok(ix: i32, depth: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length || depth <= 0 { return -1 }
-  const t = declAnchorTokIx(ix)
-  if t >= 0 && t != P.pos - 1 { return t }
-  for k in nodeChildren(ix) {
-    const c = mintedAnchorTok(k, depth - 1)
-    if c >= 0 { return c }
-  }
-  return -1
-}
-
-// The token an emit-side diagnostic anchors arena node `nodeIx` at, or -1. Prefers
-// the declaring-name token over `nodeToks`' closing-brace anchor for a `FuncDecl`,
-// since the name is where an editor jumps. It is the one speller shared by the
-// refusal channel and the validate diagnostic's function spans, so they cannot drift.
-function declAnchorTokIx(nodeIx: i32): i32 {
-  if nodeIx < 0 { return -1 }
-  const nm = declNameTokOf(nodeIx)
-  if nm >= 0 && nm < tokStreamLen() { return nm }
-  return nodeLastTok(nodeIx)
-}
-
 // A min-tree over the tokens' start offsets. Node 1 is the root, node `k` has children `2k` and
 // `2k + 1`, and leaf `size + t` holds the start of token `t`; the padding leaves hold the largest i32.
 type Starts = { min: i32[], size: i32 }
@@ -1901,9 +1853,10 @@ function emitSrcRows(
   // module table spells an entry, by its name.
   if files.length > 0 && files[0] == "" { files[0] = srcmapEntryName(keys) }
   const payload: u8[] = []
-  const prev = wTarget(payload)
-  wULEB(files.length)
-  for x in files { wName(x) }
+  const wr = writerNew(true)
+  wTarget(wr, payload)
+  wULEB(wr, files.length)
+  for x in files { wName(wr, x) }
   // One row per span: the byte range, its anchor's line and column, and which file. A row
   // with line 0 has no anchor at all, so it is dropped rather than written and skipped — and
   // the count is a ULEB prefix, so the kept rows are counted before any are written.
@@ -1911,26 +1864,24 @@ function emitSrcRows(
   for v in toks {
     if spanTokLine(v) > 0 { kept = kept + 1 }
   }
-  wULEB(kept)
+  wULEB(wr, kept)
   for t, i in toks {
     const ln = spanTokLine(t)
     if ln > 0 {
-      wULEB(from[i])
-      wULEB(to[i])
-      wULEB(ln)
-      wULEB(spanTokCol(t))
-      wULEB(spanTokModule(t))
+      wULEB(wr, from[i])
+      wULEB(wr, to[i])
+      wULEB(wr, ln)
+      wULEB(wr, spanTokCol(t))
+      wULEB(wr, spanTokModule(t))
     }
   }
-  wTarget(prev)
   const sec: u8[] = []
-  const secPrev = wTarget(sec)
-  wName("vl-src")
-  wBytes(payload)
-  wTarget(secPrev)
+  wTarget(wr, sec)
+  wName(wr, "vl-src")
+  wBytes(wr, payload)
   // Appended to the finished module: legal for a custom section, and it leaves every other
   // section's bytes at the offsets the rows name.
-  wSection(0, sec)
+  wSection(driver.built, 0, sec)
 }
 
 // The clause a diagnostic puts after "the emitted module failed to validate", for
@@ -1967,7 +1918,7 @@ export function emitFnSpanNameAt(i: i32, j: i32): i32 {
 
 // The token diagnostic `i`'s span ENDS at, or -1 when it has none. A TYPE diag stores the
 // token its raise chose (`tendTok`), so the end cannot be derived from a different token than
-// the raise picked; a parse diag and the emit failure each end at their one anchor token; a
+// the raise picked; a parse diag ends at its one anchor token; a
 // lex or module diag is tokenless and carries its own columns (`diagSpotOf`).
 function diagEndTok(i: i32): i32 {
   let at = -1
@@ -1978,11 +1929,7 @@ function diagEndTok(i: i32): i32 {
     if spanEnd >= 0 { at = spanEnd }
   } else {
     const j = i - P.diags.length
-    if j < E.diags.length {
-      at = E.diags[j].tendTok
-    } else {
-      at = emitErrTokIx()
-    }
+    if j < E.diags.length { at = E.diags[j].tendTok }
   }
   if at < 0 || at >= tokStreamLen() { return -1 }
   return at
@@ -2330,12 +2277,6 @@ export function diagModule(i: i32): i32 {
     if j < E.diags.length {
       const nd = E.diags[j].tat
       if nodeTokOf(nd) >= 0 { at = nodeTokOf(nd) }
-    } else {
-      // The emit failure arm: `diagLine`/`diagCol`/`diagEndCol` all resolve it
-      // through `emitErrTokIx`, so a refusal inside an imported module already prints
-      // that module's own line and column. Without this arm the fallthrough names
-      // module 0, misreporting an imported file's refusal against the entry's path.
-      at = emitErrTokIx()
     }
   }
   if at >= 0 && at < tokStreamLen() { return srcmapModOfTok(at) }

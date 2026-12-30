@@ -44,6 +44,7 @@ import {
   SBr,
   SDrop,
   SEffect,
+  SFlat,
   SGlobalSet,
   SIf,
   SIntSwitch,
@@ -201,7 +202,7 @@ import {
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
 import { TextData, putFills, textData } from "./text_data"
-import { helpNumFailFn } from "../gen_state"
+import { Module, helpNumFailFn } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
@@ -291,6 +292,7 @@ export type Built = {
 // One build: the rep of each core type and of each storage that `layouts` numbers, what the function
 // being written uses, and the number and the name of each function.
 type Build = {
+  gen: Module,
   ts: Types,
   layouts: Layouts,
   reps: Map<i32, i32>,
@@ -664,7 +666,7 @@ export function buildProgram(
     numbers[h] = names.length
     names.push(h)
   }
-  unitsOpen(
+  const gen = unitsOpen(
     {
       umImports: imports.length,
       umFuncs: names,
@@ -679,6 +681,7 @@ export function buildProgram(
     },
   )
   const p: Build = {
+    gen,
     ts,
     layouts,
     reps: Map(),
@@ -769,7 +772,7 @@ export function buildProgram(
       waiting.push({ puFn: ir, puNeeds: needs })
       return if p.missing != "" { "not built yet: " + p.missing } else { "" }
     }
-    const u = codeOf(k, ir, needs)
+    const u = codeOf(gen, k, ir, needs)
     if p.missing != "" { return "not built yet: " + p.missing }
     if u.kuWhy != "" { return key + ": " + u.kuWhy }
     made[key] = u
@@ -824,7 +827,7 @@ export function buildProgram(
     }
   }
   if optimized {
-    const why = unitsPlan(k.store, waiting)
+    const why = unitsPlan(gen, k.store, waiting)
     if why != "" { return { why, bytes: [], entries: [], units: [] } }
     // One that the plan holds as its fields is set no more.
     const still = fixedSyms(p)
@@ -843,7 +846,7 @@ export function buildProgram(
       if !readFixed(x.puFn, sets) {
         return { why: SET_ELSEWHERE, bytes: [], entries: [], units: [] }
       }
-      const u = unitMake(k.store, x.puFn, x.puNeeds)
+      const u = unitMake(gen, k.store, x.puFn, x.puNeeds)
       const name = x.puFn.irName
       if u.kuWhy != "" {
         return { why: name + ": " + u.kuWhy, bytes: [], entries: [], units: [] }
@@ -870,7 +873,7 @@ export function buildProgram(
     const u = made[key]
     if u != null { units.push(u) }
   }
-  for h in helpers { units.push(unitHostHelper(h)) }
+  for h in helpers { units.push(unitHostHelper(gen, h)) }
   const x: Outside = {
     imports,
     globals: kept,
@@ -880,7 +883,7 @@ export function buildProgram(
   }
   const texts: Set<string> = Set()
   for f in p.fixed.values() { textsOf(f, texts) }
-  const link = unitLinkOpen(k.store, taken, [...texts.values()])
+  const link = unitLinkOpen(gen, k.store, taken, [...texts.values()])
   return fileOf(p, w, owns, x, link, units, sigs)
 }
 
@@ -957,7 +960,7 @@ function minted(p: Build, r: i32): i32 {
 // that no other extends is final: an engine tests a value for one by a single compare.
 function writeTypes(p: Build) {
   for m in p.maps {
-    const heap = unitMapType(m.own, m.keys, m.vals, m.fns != null)
+    const heap = unitMapType(p.gen, m.own, m.keys, m.vals, m.fns != null)
     if heap < 0 { p.missing = "a map with keys or values of this type" }
   }
   for x in p.later {
@@ -976,7 +979,7 @@ function writeTypes(p: Build) {
     unitTypeSet(x.heap, entry)
   }
   for m in p.maps {
-    if unitMap(m.own, m.keys, m.vals, m.fns) < 0 {
+    if unitMap(p.gen, m.own, m.keys, m.vals, m.fns) < 0 {
       p.missing = "a map with keys or values of this type"
     }
   }
@@ -1788,19 +1791,7 @@ function chosen(
           lpBody: chosen(p, f, n.lpBody, kept),
         }
       }
-      SAssign |
-        SBoundsCheck |
-        SBr |
-        SDrop |
-        SEffect |
-        SGlobalSet |
-        SIntSwitch |
-        SLet |
-        SListSet |
-        SRawOp |
-        SReturn |
-        SSetField |
-        STrap => {}
+      SFlat | SIntSwitch => {}
     }
   }
   return out
@@ -2566,6 +2557,11 @@ function isTold(x: Shown): boolean {
   }
 }
 
+// Why the file can't be written, "" while nothing says so.
+function refusal(p: Build, l: UnitLink): string {
+  return if p.missing != "" { p.missing } else if l.ukWhy != "" { l.ukWhy } else { p.gen.wr.why }
+}
+
 function shownEntry(l: UnitLink, x: Shown): u8[] {
   const out: u8[] = []
   name(out, x.name)
@@ -2600,8 +2596,10 @@ function fileOf(
   if named && x.memory != null {
     p.missing = "an exported function named `memory` beside the program's own memory"
   }
-  const why = if p.missing != "" { p.missing } else { l.ukWhy }
-  if why != "" { return { why, bytes: [], entries: [], units: [], side: null } }
+  const early = refusal(p, l)
+  if early != "" {
+    return { why: early, bytes: [], entries: [], units: [], side: null }
+  }
   const heap = rest.urTypes.length
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const memory = x.memory
@@ -2626,7 +2624,7 @@ function fileOf(
     name(imported, "env")
     name(imported, "memory")
     imported.push(2)
-    pushAll(imported, memLimits(memory))
+    pushAll(imported, memLimits(p.gen.wr, memory))
   }
   const funcs: u8[] = []
   for e in own { putUleb(funcs, sigIndex(sigs, e)) }
@@ -2662,7 +2660,9 @@ function fileOf(
     .map((g) => g.lgEntry)
     .concat(cells)
     .concat(rest.urGlobals.map((g) => g.lgEntry))
-  if memory != null && !given { section(out, 5, counted(1, memLimits(memory))) }
+  if memory != null && !given {
+    section(out, 5, counted(1, memLimits(p.gen.wr, memory)))
+  }
   if held.length > 0 { section(out, 6, listed(held)) }
   const shown: Shown[] = []
   if memory != null && !given { shown.push({ name: "memory", kind: 2, at: 0 }) }
@@ -2742,6 +2742,11 @@ function fileOf(
     traps: rest.urGlobals.some(
       (g) => TRAP_GLOBALS.includes(g.lgName),
     ),
+  }
+  // What the entries above asked for may be refused too.
+  const late = refusal(p, l)
+  if late != "" {
+    return { why: late, bytes: [], entries: [], units: [], side: null }
   }
   return { why: "", bytes: out, entries, units, side }
 }

@@ -1,6 +1,12 @@
 import { irNumFailFnCode } from "./ir_helper"
 import { IrFn } from "./ir"
-import { HELP_INT_FAIL, HELP_NUM_FAIL, helpNumFailReset } from "./gen_state"
+import {
+  HELP_INT_FAIL,
+  HELP_NUM_FAIL,
+  Module,
+  Writer,
+  helpNumFailReset,
+} from "./gen_state"
 import {
   il64TypeIdx,
   lTypeIdx,
@@ -88,8 +94,6 @@ import {
   irMapCompactFnCode,
   irMapLiveFnCode,
   irMapOpFnCode,
-  irMapProbeFnCode,
-  irMapProbeI32FnCode,
   irMapResizeFnCode,
   irMapResizeIntFnCode,
   irMapResyncFnCode,
@@ -106,35 +110,37 @@ import {
   irUtf8DecFnCode,
   irUtf8EncFnCode,
   mapCompactTysOf,
+  mapProbeFnCode,
 } from "./ir_helper"
+import { MAP_KEY_I32, MAP_KEY_STR } from "./rep_table"
 import { idxFailCode, idxFailFuncType } from "./ir_index_trap"
 import { MapCompactTys } from "./ir_rep_store"
 import { mapRowShape } from "./map_shapes"
 
 // The body of a map's struct over the backings of its keys and its values.
-export function tsMapStructBody(keysBack: i32, valsBack: i32) {
-  wU8(95)            // 0x5f struct (map)
-  wU8(if gMapDeletes { 8 } else { 6 })
-  tsMutRef(keysBack) // MF_KEYS
-  tsMutRef(valsBack) // MF_VALS
-  tsMutRef(aTy())    // MF_LIVE
-  tsMutRef(aTy())    // MF_INDEX
-  wU8(127)           // MF_COUNT: i32
-  wU8(1)
-  wU8(127)           // MF_SIZE: i32
-  wU8(1)
+export function tsMapStructBody(gen: Module, keysBack: i32, valsBack: i32) {
+  wU8(gen.wr, 95)            // 0x5f struct (map)
+  wU8(gen.wr, if gMapDeletes { 8 } else { 6 })
+  tsMutRef(gen.wr, keysBack) // MF_KEYS
+  tsMutRef(gen.wr, valsBack) // MF_VALS
+  tsMutRef(gen.wr, aTy())    // MF_LIVE
+  tsMutRef(gen.wr, aTy())    // MF_INDEX
+  wU8(gen.wr, 127)           // MF_COUNT: i32
+  wU8(gen.wr, 1)
+  wU8(gen.wr, 127)           // MF_SIZE: i32
+  wU8(gen.wr, 1)
   if gMapDeletes {
-    tsMutRef(ia64TypeIdx) // MF_SEQS
-    wU8(126)              // MF_NEXT: i64
-    wU8(1)
+    tsMutRef(gen.wr, ia64TypeIdx) // MF_SEQS
+    wU8(gen.wr, 126)              // MF_NEXT: i64
+    wU8(gen.wr, 1)
   }
 }
 
 // A mutable non-null `(ref h)` struct field.
-function tsMutRef(h: i32) {
-  wU8(100)
-  wSLEB(h)
-  wU8(1)
+function tsMutRef(wr: Writer, h: i32) {
+  wU8(wr, 100)
+  wSLEB(wr, h)
+  wU8(wr, 1)
 }
 
 // A map operation helper kind's `MAP_OP_*`, and the `mapCompactTysOf` of its map row.
@@ -142,52 +148,53 @@ export function mapOpOf(kind: i32): i32 {
   return (kind - HELP_MAP_OP) ~/ MAP_OP_ROWS
 }
 
-function mapOpTys(kind: i32): MapCompactTys {
+function mapOpTys(gen: Module, kind: i32): MapCompactTys {
   const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
-  return mapCompactTysOf(mapRowShape(row))
+  return mapCompactTysOf(gen, mapRowShape(row))
 }
 
-// Writes shared helper `kind`'s code entry to `out`; its function, or null where it refuses (`emitFailed`) or has no `IrFn`.
-export function tailHelpFnCode(out: u8[], kind: i32): IrFn | null {
-  if kind == HELP_STR_HASH { return irStrHashFnCode(out) }
-  if kind == HELP_STR_EQ { return irStrEqFnCode(out) }
-  if kind == HELP_STR_EQ_VIEW { return irStrEqViewFnCode(out) }
-  if kind == HELP_STR_CONCAT { return irStrConcatFnCode(out) }
-  if kind == HELP_UTF8_DEC { return irUtf8DecFnCode(out) }
-  if kind == HELP_UTF8_ENC { return irUtf8EncFnCode(out) }
-  if kind == HELP_UTF8_CPLEN { return irUtf8CpLenFnCode(out) }
-  if kind == HELP_STR_BYTES { return irStrBytesFnCode(out) }
-  if kind == HELP_MAP_PROBE { return irMapProbeFnCode(out) }
-  if kind == HELP_MAP_RESIZE { return irMapResizeFnCode(out) }
-  if kind == HELP_MAP_RESYNC { return irMapResyncFnCode(out) }
-  if kind == HELP_MAP_LIVE { return irMapLiveFnCode(out) }
-  if kind == HELP_MAP_SEQ { return irMapSeqFnCode(out) }
-  if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out) }
-  if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(out, 0) }
-  if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
+// Writes shared helper `kind`'s code entry to `out`; its function, or null where it refuses (`Writer.why`) or has no `IrFn`.
+export function tailHelpFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
+  if kind == HELP_STR_HASH { return irStrHashFnCode(gen, out) }
+  if kind == HELP_STR_EQ { return irStrEqFnCode(gen, out) }
+  if kind == HELP_STR_EQ_VIEW { return irStrEqViewFnCode(gen, out) }
+  if kind == HELP_STR_CONCAT { return irStrConcatFnCode(gen, out) }
+  if kind == HELP_UTF8_DEC { return irUtf8DecFnCode(gen, out) }
+  if kind == HELP_UTF8_ENC { return irUtf8EncFnCode(gen, out) }
+  if kind == HELP_UTF8_CPLEN { return irUtf8CpLenFnCode(gen, out) }
+  if kind == HELP_STR_BYTES { return irStrBytesFnCode(gen, out) }
+  if kind == HELP_MAP_PROBE { return mapProbeFnCode(gen, out, MAP_KEY_STR) }
+  if kind == HELP_MAP_RESIZE { return irMapResizeFnCode(gen, out) }
+  if kind == HELP_MAP_RESYNC { return irMapResyncFnCode(gen, out) }
+  if kind == HELP_MAP_LIVE { return irMapLiveFnCode(gen, out) }
+  if kind == HELP_MAP_SEQ { return irMapSeqFnCode(gen, out) }
+  if kind == HELP_MAP_PROBE_I32 { return mapProbeFnCode(gen, out, MAP_KEY_I32) }
+  if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(gen, out, 0) }
+  if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(gen, out) }
   if kind >= FLAT_HELP_BASE {
-    flatHelpCode(out, kind - FLAT_HELP_BASE)
+    flatHelpCode(gen, out, kind - FLAT_HELP_BASE)
     return null
   }
-  if kind == HELP_STR_ORDER { return irStrOrderFnCode(out) }
-  if kind == HELP_F64_REM { return irF64RemFnCode(out) }
-  if kind == HELP_STR_FROM_BYTES { return irStrFromBytesFnCode(out) }
-  if kind == HELP_INT_FAIL { return irNumFailFnCode(out, false) }
-  if kind == HELP_NUM_FAIL { return irNumFailFnCode(out, true) }
+  if kind == HELP_STR_ORDER { return irStrOrderFnCode(gen, out) }
+  if kind == HELP_F64_REM { return irF64RemFnCode(gen, out) }
+  if kind == HELP_STR_FROM_BYTES { return irStrFromBytesFnCode(gen, out) }
+  if kind == HELP_INT_FAIL { return irNumFailFnCode(gen, out, false) }
+  if kind == HELP_NUM_FAIL { return irNumFailFnCode(gen, out, true) }
   if kind == HELP_IDX_FAIL {
-    out.push(...idxFailCode())
+    out.push(...idxFailCode(gen))
     return null
   }
-  if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
+  if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(gen, out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
-    return irEqRepFnCode(out, eqRepRowOfKind(kind))
+    return irEqRepFnCode(gen, out, eqRepRowOfKind(kind))
   }
   if kind >= KEY_HELP_END {
-    emitFail("a helper of no known kind")
+    emitFail(gen.wr, "a helper of no known kind")
     return null
   }
   if kind >= HELP_LIST_COPY {
     return irListCopyFnCode(
+      gen,
       out,
       gGrowLTy[kind - HELP_LIST_COPY],
       gGrowATy[kind - HELP_LIST_COPY],
@@ -195,25 +202,27 @@ export function tailHelpFnCode(out: u8[], kind: i32): IrFn | null {
   }
   if kind >= HELP_LIST_GROW {
     return irListGrowFnCode(
+      gen,
       out,
       gGrowLTy[kind - HELP_LIST_GROW],
       gGrowATy[kind - HELP_LIST_GROW],
     )
   }
   if kind >= HELP_MAP_OP {
-    return irMapOpFnCode(out, mapOpOf(kind), mapOpTys(kind))
+    return irMapOpFnCode(gen, out, mapOpOf(kind), mapOpTys(gen, kind))
   }
   return irMapCompactFnCode(
+    gen,
     out,
-    mapCompactTysOf(mapRowShape(kind - HELP_MAP_COMPACT)),
+    mapCompactTysOf(gen, mapRowShape(kind - HELP_MAP_COMPACT)),
   )
 }
 
 // Writes shared helper `kind`'s functype where its code is written without IR; false, writing nothing,
 // for any other, whose type its IR says (`ir_unit.vl:unitHelper`).
-export function tailHelpFuncType(kind: i32): boolean {
-  if kind == HELP_IDX_FAIL { idxFailFuncType() }
-  else if kind >= FLAT_HELP_BASE { flatHelpType(kind - FLAT_HELP_BASE) }
+export function tailHelpFuncType(gen: Module, kind: i32): boolean {
+  if kind == HELP_IDX_FAIL { idxFailFuncType(gen) }
+  else if kind >= FLAT_HELP_BASE { flatHelpType(gen, kind - FLAT_HELP_BASE) }
   else { return false }
   return true
 }
