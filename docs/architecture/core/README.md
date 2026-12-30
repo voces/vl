@@ -242,11 +242,11 @@ any module (`text_data.vl:textData`).
 **Texts compared by reference.** A type is *fixed* where it names literal texts and no `string`, as `"a" | "b"`, and its
 texts are compared by reference (`boxes.vl:isText`). `literal_flow.vl` reads every statement that hands a value on. One
 fits, or hands on a text by itself that the program may have made, as `return s` past `s is K`, and a function looks up
-the program's own object there (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the
-program *loose*, comparing texts by what they say. So does a container of texts that goes on as another type's, or an
-export that takes one. A record that goes to a type without one of its fields hides it (`Hidden`), and a type with it
-may find it again, unless both name literals in one field and none in common. What goes where any value may hides all.
-Writes that a slot's type doesn't take are refused (`writes.vl:brokenWrites`).
+the program's own object (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the program
+*loose*: it compares by content. So does a container of texts that goes on as another type's, or that an export takes. A
+record that goes to a type without one of its fields hides it (`Hidden`), and a type with it may find it again, unless
+both name literals in one field and none in common. What goes where any value may hides all. Writes that a slot doesn't
+take are refused (`writes.vl:brokenWrites`). A map's own code takes its keys for any texts (`equals.vl`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).
