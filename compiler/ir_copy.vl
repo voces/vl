@@ -21,10 +21,12 @@ import {
   SLet,
   SListSet,
   SLoop,
+  SReturn,
   irNodeNew,
   irNodeOpnds,
   irNodeWith,
   irOutVarOf,
+  irPushBodies,
   irRhsOf,
   irRhsOpnds,
   irRhsWith,
@@ -32,6 +34,7 @@ import {
   irVarNew,
   oiOf,
   ovOf,
+  sIf,
 } from "./ir"
 import { immCmpFold, immFold } from "./ir_fold"
 
@@ -50,6 +53,47 @@ export type RunCopy = {
   cpLab: Map<i32, i32>,
   cpNode: Map<i32, i32>,
   cpLabNew: () => i32,
+  // Whether the run is a body whose `return`s stand as `irTailReturns` says, and the local that takes
+  // what they give, -1 for nothing. An `if` that returns gets what follows it as its other arm.
+  cpTail: boolean,
+  cpRes: i32,
+}
+
+function returnsLast(e: IrFn, b: i32[]): boolean {
+  return b.length > 0 && e.irNodes[b[b.length - 1]] is SReturn
+}
+
+// Whether each `return` among statements `b` of `e` ends `b`, or ends an arm of an `if` in `b` of which
+// the same is true.
+export function irTailReturns(e: IrFn, b: i32[]): boolean {
+  for id, k in b {
+    const n = e.irNodes[id]
+    if n is SReturn && k + 1 < b.length { return false }
+    if n is SIf {
+      for arm in [n.siThen, n.siElse] {
+        if irReturnsIn(e, arm) > 0
+          && !(returnsLast(e, arm) && irTailReturns(e, arm)) {
+          return false
+        }
+      }
+    } else if !(n is SReturn) && irReturnsIn(e, [id]) > 0 {
+      return false
+    }
+  }
+  return true
+}
+
+// How many `return`s statements `b` of `e` hold.
+export function irReturnsIn(e: IrFn, b: i32[]): i32 {
+  let n = 0
+  const bodies: i32[][] = [b]
+  while bodies.length > 0 {
+    for id in bodies.pop() ?? [] {
+      if e.irNodes[id] is SReturn { n = n + 1 }
+      irPushBodies(e, id, bodies, [])
+    }
+  }
+  return n
 }
 
 // Copies statements `ids` of `cp.cpFrom` into `f`, onto `out`, each a kind `irRhsWith` rebuilds.
@@ -70,7 +114,11 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
     let reads = 0
     const g = (o: Opnd): Opnd => {
       if !(o is OVar) || o.ov < 0 { return o }
-      if o.ov != cp.cpV { return cp.cpVar[o.ov] ?? o }
+      if o.ov != cp.cpV {
+        const had = cp.cpVar[o.ov]
+        if had != null || !cp.cpLocals { return had ?? o }
+        return ovOf(varCopy(f, cp, o.ov, false))
+      }
       const as = cp.cpAs
       if as != null { return as }
       if cp.cpK == 0 { return o }
@@ -92,12 +140,37 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
     const o = irOutVarOf(n)
     if o >= 0 && e.irVars[o].vSlot < 0 { varCopy(f, cp, o, true) }
     if n is SIf && n.siOut < 0 {
-      // A test of a constant leaves the arm it takes.
+      const ends = cp.cpTail
+        && (returnsLast(e, n.siThen) || returnsLast(e, n.siElse))
+      const after = if ends { ids.slice(j + 1, ids.length) } else { [] }
+      const arm = (b: i32[]): i32[] => if returnsLast(e, b) { b } else { [...b, ...after] }
       const q = g(n.siCond)
       if q is OImm {
-        copyRun(f, cp, if q.oiBits != 0 { n.siThen } else { n.siElse }, out)
+        // A test of a constant leaves the arm it takes.
+        copyRun(
+          f,
+          cp,
+          arm(if q.oiBits != 0 { n.siThen } else { n.siElse }),
+          out,
+        )
+        if ends { return }
         continue
       }
+      if ends {
+        const yes: i32[] = []
+        const no: i32[] = []
+        copyRun(f, cp, arm(n.siThen), yes)
+        copyRun(f, cp, arm(n.siElse), no)
+        out.push(irNodeNew(f, sIf(q, yes, no, -1, true), e.irNodeRep[id]))
+        return
+      }
+    }
+    if n is SReturn && cp.cpTail {
+      if n.rtHas {
+        const a: IrNode = { asDst: cp.cpRes, asSrc: g(n.rtV) }
+        out.push(irNodeNew(f, a, e.irNodeRep[id]))
+      }
+      return
     }
     const r = irRhsOf(n)
     const w = if r == null { null } else { irRhsWith(r, { omAt: g }) }
