@@ -85,7 +85,8 @@ field's name and type for the walk's variable and its type name. What an instanc
 gives a node in a copy a number of its own, and every such table is read and written through it.
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
 `r.[f]` name the field of the copy (`walkedPlace`), so a record under construction ([its page](building.md))
-gets one field from each copy.
+gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
+the spec leaves free to change (STD3.10a).
 
 **Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
 write through a value of a type parameter that its function looks at is refused by its text (T9.11e).
