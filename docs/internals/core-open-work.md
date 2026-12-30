@@ -8,6 +8,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | What | Example | What to write |
 |---|---|---|
 | a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where a choice gives it to a generic call or to one of several types of map | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `l.fill(if c { x } else { 1 })` for `l: i64[]`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
+| an `is` test of a choice between two functions without written types is true for the type of the one chosen ([T8.3](../spec/functions.md#t8-3)), and refused where the choice is read from a field: `known/D21176` | `const v = if c { str } else { bo }` for `function str(_a) { return "s" }`, `function bo(_a) { return true }`: `v is (a: i32) => string` | a `const` of its own for each function |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
@@ -42,6 +43,9 @@ the owner, who may change the rule instead.
 |---|---|---|---|
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
+| [T9.3](../spec/functions.md#t9-3), a generic function received and called at two types: `known/D21177` | `mid(same)` for `function mid(a) { print(a(3)); print(a("x")) }` and `function same<T>(k: T): T { return k }` | refused: `a` has one type there | prints both |
+| [T9.5b](../spec/functions.md#t9-5b), a list literal with literals inside a list that isn't one kind | `sum([["a", null], { w: 3 }])` for `function sum(a) { const n: (("a" \| "b" \| null)[] \| { w: i32 })[] \| null = a }` | takes it | refused: got `((string \| null)[] \| { w: i32 })[]`. With `["a", null]` alone at `("a" \| "b" \| null)[] \| null` it works |
+| [T9.14](../spec/functions.md#t9-14), a generic function read after an assignment | `const v: (b: boolean) => boolean = k` for `let k = plus`, `k = inner`, where only `inner` gives a boolean | reads `inner` | refused: got both |
 | [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |
 | [T9.11g](../spec/functions.md#t9-11g), types that grow several times before a branch ends them | `f<i32>(1)` for `function f<T>(n: i32): i32 { return match T { i32[][][][] => 4, _ => f<T[]>(n) } }` | takes it | refused as growing without end, with a message that says so. With `i32[][][]` it works |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
@@ -147,12 +151,41 @@ With "expected …, got …":
 - Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
 
+- A choice of `[]` and null, or of a value and null that a function without a written type gives, as the first value of an
+  untyped `Map()` or of an empty list: `m["k"] = if c { [] } else { null }`, and `m["k"] = rd()` for `let p = null`,
+  `function rd() { return p?.a }`, `p = { a: 2 }`. So with `xs.push(…)`. The first value decides the type before all of its own
+  is known. Likewise `m["a"] = null`, then `m["b"] = { a: 7 }` (a number or a list there works), `m["k"] = o.v` for
+  an `f32` in `const o = { v: y }` that a `{ v: f64 }` views, and `v[0] = 1.25` for a
+  `const v = m["k"]` that holds a `__array_new_default__(3)`.
+- A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
+  (T3.6). With the types written it works.
+- A list literal that a `let` got later, or that a function hands out, at a place of another number type (T6.2a): for
+  `let q = [{ v: 1 }]`, `q = [{ v: 3 }]`, a `const c: { v: i64 }[] = q` in a function, and `const c: { v: i64 }[] = f()` for
+  `function f() { return q }`. In one scope, or with a `const q` read in the function, it works.
+- A list of records with a union in a field, that a function without a written result gives:
+  `function mk() { return [{ z: { f: 5 } }, { z: { f: "s" } }] }` at `{ z: { f: i32 } | { f: string } }[]`.
+- A record literal of a union that holds itself, read in a lambda or from a field: `const v = c`, `s(v)` in a lambda for
+  `const c = { v: 3, next: { e: 1 } }` nested once more, `type N = { v: i32, next: N | null } | { e: i32 }` and `s(n: N)`.
+- A generic result whose second type parameter nothing gives: `const v: (b: string) => f64 = d()` for
+  `function d() { return bind1(first, 2.5) }`, `first<A, B>(a: A, _b: B): A` and `bind1<A, B>(f: (a: A, b: B) => A, a: A): (b: B) => A`:
+  "got (nothing) => f64".
+
 With another message:
 
 - A list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`.
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
   function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
+- A `const` out of a record that a function's result went into, asked twice (E3.1a): `if v == "b" { if v == "a" { … } }` for
+  `const w = { f: mk() }`, `const v = w.f` and `function mk(): "a" | "b"` is "cannot compare". With `const v = mk()` it works.
+- A list out of a list literal that a `readonly` list of unions views, in a program where a function reads one of the two:
+  `x[0].push(9)` for `const x = [[1, 2]]`, `const v: readonly (readonly f64[] | string)[] = x` and `() => x.length` is "no
+  method '.push'". With `x: i32[][]` it works.
+- A getter in a lambda whose place says its parameter's type: `xs.filter((v) => v.x > 0.5)` for `xs: F32x4[]`. `(v: F32x4)` works.
+- An element of a list, told by a field with a literal (N2.4): `if xs[0].k == "a" { xs[0].w }` for `xs: S[]` and
+  `type S = { k: "a", w: i32 } | { k: "b", s: string }`. `const x = xs[0]` works.
+- The value of a map after a test for null, once a call was made that can't write the map: `m["k"].pop()`, `m["k"].add(2)` on a
+  `Set`, or a function that reads a field of a `F32x4` in it. The next `m["k"].length` "may be `null` again".
 - A write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`.
 - A number: a constant calculation that passes 64 bits on the way (`((3000000000 * (-1)) >>> 47) << 61`), an `f32` that meets
   `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`, T2.3b), a choice with a number past
