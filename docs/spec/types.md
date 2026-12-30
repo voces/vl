@@ -39,7 +39,7 @@ in [functions.md](functions.md).
 ### <a id="t1-2"></a>**T1.2** Integer overflow
 
 Integer arithmetic wraps around when a result does not fit. Dividing by zero stops the program, and so
-does dividing the smallest integer by `-1` with `/`, because the result does not fit. The operators are
+does dividing the smallest integer by `-1`, because the result does not fit. The operators are
 described in [expressions.md](expressions.md).
 
 > Why: Wrapping is what the hardware does and what systems languages do. A program that needs to detect or
@@ -394,7 +394,7 @@ const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1
 print(w) // prints 9223372036854776000
 ```
 
-- `/` between two whole numbers is integer division, as in `y` above.
+- `~/` and `/` between two whole numbers are integer division, as in `y` above.
 - The result must fit the type, or a member of the union, exactly:
 
 ```vl

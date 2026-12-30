@@ -751,7 +751,7 @@ If it can fail for a reason, the result is a union with an error.
 
 | operation | rule |
 | --- | --- |
-| an integer `/` or `%` by zero, and `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
+| an integer `~/`, `/` or `%` by zero, and `~/` or `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | `==` or `!=` on values that contain themselves, if it comes round to where it began before it finds a difference | [expressions.md §E3.1](expressions.md#e3-1) |
@@ -776,7 +776,7 @@ computed value. To get the values themselves, use `INFINITY` and `NAN` from `std
 
 ### <a id="d6-4"></a>**D6.4** Dividing an integer by a constant zero
 
-An integer `/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
+An integer `~/`, `/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
 §T2.4](types.md#t2-4), [expressions.md §E9](expressions.md#e9)). A float `0.0` is not.
 
 ```vl

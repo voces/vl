@@ -12,7 +12,7 @@ Operators further to the right in this list go first. Those on one level go from
 ([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) go before all of them.
 
 ```text
-??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
+??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  ~/  %
 ```
 
 ```vl
@@ -117,8 +117,8 @@ function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not
 
 ### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
-`+`, `-`, `*`, `/` and `%` take two numbers, and `~/` takes two integers. If both have the same type, so has the result. A number
-literal takes the type of the other side ([types.md §T2](types.md#t2)).
+`+`, `-`, `*`, `/` and `%` take two numbers, and `~/` takes two integers. If both have the same type,
+so has the result. A number literal takes the type of the other side ([types.md §T2](types.md#t2)).
 
 ### <a id="e2-2"></a>**E2.2** Numbers of different types
 
@@ -167,7 +167,7 @@ print(rem(-2147483648, -1)) // prints 0
 print(div(-2147483648, -1)) // traps: integer overflow
 ```
 
-`~/` is refused with a float:
+Write `~/`, which is refused with a float ([E2.1](#e2-1)):
 
 ```vl
 const n = 7
@@ -176,8 +176,12 @@ print(-n ~/ 2) // prints -3
 print(n ~/ 2.0) // refused: operator '~/' is integer-only
 ```
 
+**`/` between two integers is refused** **[planned]**.
+
 > Why: Wrapping is what the processor does and what systems languages do. Division has no such form,
 > and the smallest value divided by -1 is the one result that does not fit. Its remainder does.
+
+> Status: partial: `/` between two integers drops the fraction, as `~/` does.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
@@ -200,7 +204,7 @@ print(7 % -2) // prints 1
 print(-7.5 % 2.0) // prints -1.5
 ```
 
-> Why: Integer `/` drops the fraction, so `a == b * (a / b) + a % b` also holds for a negative `a`. If
+> Why: `~/` drops the fraction, so `a == b * (a ~/ b) + a % b` also holds for a negative `a`. If
 > you want a result with the sign of `b`, write `((a % b) + b) % b`. The other way round there is no such
 > formula.
 

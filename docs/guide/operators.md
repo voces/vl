@@ -276,7 +276,7 @@ There is no `&&=`, `||=` or `??=`.
 
 `function "+"(self: T, other: U): R` declares `+` for the type `T`. The name goes in double
 quotes, the first parameter is `self` with its type written, and it is the left operand. The
-operators you can declare are `+ - * / % ^ < <= > >=`, and `"[]"` and `"[]="` for reading and
+operators you can declare are `+ - * / ~/ % ^ < <= > >=`, and `"[]"` and `"[]="` for reading and
 writing by index.
 
 ```vl
