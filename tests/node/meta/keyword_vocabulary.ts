@@ -124,15 +124,15 @@ const HARD: readonly string[] = (() => {
 //   ADDED `from` — the import path clause. The parser never text-tests it (it
 //     "rides as an IDENT" while `parseImport` scans to the path STRING), so no
 //     guard can find it; it is syntax all the same.
-//   ADDED `record` — the type match's pattern for one record type (functions.md
-//     T9.11). It rides as a type name through the pattern's type parse, so no
-//     guard can find it either.
+//   ADDED `record` and `union`: the type match's patterns for one record type and
+//     for a union (functions.md T9.11). They ride as type names through the
+//     pattern's type parse, so no guard can find them either.
 //
 // `_` (the match wildcard) is excluded by the identifier pattern below and stays
 // excluded on purpose: it is a PATTERN, not a name a surface would paint.
 // `get` is excluded because painting it would paint every `m.get(k)`.
 const SOFT_EXCLUDED: readonly string[] = ["then", "get"];
-const SOFT_ADDED: readonly string[] = ["from", "record"];
+const SOFT_ADDED: readonly string[] = ["from", "record", "union"];
 
 const SOFT: readonly string[] = (() => {
   const parser = read(PARSER);
