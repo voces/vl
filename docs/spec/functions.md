@@ -162,24 +162,27 @@ function id<T>(x: T): T { return x }
 const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
 ```
 
-Where no function type is written, the first function put in a variable, a field, a list or a map counts as
+Where no function type is written, a function that is already in the variable, field, list or map counts as
 one, if all its parameters have types:
 
 ```vl
 const steps = [(s: string) => s]
 steps.push(() => "done")
 print(steps[1]("a")) // prints done
+print(steps[1] is () => string) // prints false
 ```
 
-Anywhere else, a lambda must take every parameter:
+As the last line shows, the lambda has the parameters that it leaves out. Anywhere else, such as in a branch
+of an `if` or for a parameter without a type, a lambda must take every parameter:
 
 ```vl
 function run(f) { return f(1) }
 print(run(() => 3)) // refused: argument 1: wrong number of arguments: expected 0, got 1
 ```
 
-> Status: partial: a lambda must still take every parameter where the first function has an optional, default or
-> rest parameter, and where a function inside another one puts it in a variable, list or map of the outer one.
+> Status: partial: a lambda must still take every parameter in a list literal whose type is not written, if a
+> function already there has an optional, default or rest parameter or takes another number of parameters, and
+> if it is put there through a parameter, or in a field, list or map of the function around this one.
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
@@ -851,12 +854,15 @@ function G<A, B>(v: A | B): A | B { return v }
 print(G(5)) // prints 5
 ```
 
-**When no argument says anything about it.** No parameter may mention the type parameter, or only an argument
-that says nothing about it: an empty `[]`, or one that another member of a union accepts whole, as `null` does for
-`A | null`, or `5` for `A | i32`. It is then decided by the first of these that says something:
+**When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if
+each argument for it is one of these:
+- an empty `[]`
+- a value that another member of a union accepts whole, as `null` does for `A | null`, or `5` for `A | i32`
+
+The first of these that says something then decides:
 1. The type expected where the call's result goes.
 2. How the result is used later. Two uses that need different types are refused.
-3. Otherwise it is `never`.
+3. If neither does, it is `never`.
 
 Each call is decided separately.
 
@@ -905,7 +911,8 @@ const k: (x: f64) => f64 = sel(gid)
 print(k(1.5)) // prints 1.5
 ```
 
-**After a `null` argument**, as in `listOf(null)`, a later `null` says nothing about it either:
+**Adding `null` later.** Where another member of a union accepted the argument, a later `null` alone does not
+decide the type. If the list should hold `null`, write its type:
 
 ```vl
 function listOf<A>(v: A | null): A[] {
@@ -915,8 +922,20 @@ const names = listOf(null)
 names.push(null) // refused: push: expected nothing, got null
 ```
 
+```vl
+function listOf<A>(v: A | null): A[] {
+  return if v == null { [] } else { [v] }
+}
+const names: (string | null)[] = listOf(null)
+names.push(null)
+print(names.length) // prints 1
+```
+
 **When it is `never`**, a union member that becomes `never` disappears from the result's type: `A | null` becomes
-`null`. The body's return is checked with `never` too:
+`null`.
+
+**The body must fit the type that was decided.** Below, the place decides that `A` is `boolean`, and `G` would
+return the `i32`:
 
 ```vl
 function G<A>(v: A | i32): A { return v }
@@ -955,8 +974,8 @@ print(fs[0](1.5)) // prints 1.5
 print(fs[0]("a")) // prints a
 ```
 
-> Why: Using the first argument's type would make the order of the parameters matter. A type
-> parameter comes from what the program says, never from a guess, and where a function is read from
+> Why: Using the first argument's type would make the order of the parameters matter. A `null` goes to the
+> `null` of `A | null`, so it is no evidence that `A` holds `null` too. A type parameter comes from what the program says, never from a guess, and where a function is read from
 > does not change what runs.
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
@@ -1872,10 +1891,9 @@ only what the program passes:
 - `(q) => q.name + "!"` does not fit `(q) => q.name`, because a `name` that is a number cannot be
   added to a string.
 - `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
-- `(_) => "x"` fits `(q: string) => q`. `() => "x"` does not, because a lambda that goes to another
-  module may leave a parameter out only where a function type is written. It does fit if the export writes
-  the list's type, as in `export const pages: ((q: string) => string)[] = [(q) => q]`. An annotation on
-  `q` alone is not enough.
+- `(_) => "x"` fits `(q: string) => q`, and so does `() => "x"`, because `q` has a type ([T8.3](#t8-3)).
+  `() => "x"` does not fit `(q) => q`. It does if the export writes the list's type, as in
+  `export const pages: ((q: string) => string)[] = [(q) => q]`.
 
 ```vl
 // file: lib.vl
