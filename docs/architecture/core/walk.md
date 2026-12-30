@@ -177,14 +177,16 @@ own functions and those it imports, whose first parameters are of kinds that sha
 ([M1.1](../../spec/modules.md#m1-1)).
 
 A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
-(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
-`show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. So is one on a
-union whose members, each asked alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across
-modules), or some of which hold the method in a field and fit no member of `self` with it (`overloads.vl:heldPast`).
-A member that `self` writes out isn't asked across modules: the function is written for it. A type parameter in
-`self` is what the call binds; alone it writes no member, and unbound it fits none (`generics.vl:selfWith`).
-Operators are found the same way, and so is what meets a bound, which asks another module only where one has none, never where it has several (`overloads.vl:Found`). Next a call asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in for its
-kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no receiver to go by and is refused.
+(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
+`show(self: R)` on a record with the fields of both, the call is refused. So is one on a union whose members, each asked
+alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across modules), or some of which hold the
+method in a field and fit no member of `self` with it (`overloads.vl:heldPast`). A member that `self` writes out isn't
+asked across modules: the function is written for it. A type parameter in `self` is what the call binds; alone it writes
+no member, and unbound it fits none (`generics.vl:selfWith`). Next a call asks the module that declares the receiver's
+named type (`overloads.vl:byTypeName`), then the methods built in for its kind, then std's module for that kind
+(`overloads.vl:homeOf`). A plain call has no receiver to go by and is refused. Operators are found the same way, and so
+is what meets a bound, which asks another module only where one has none, never where it has several
+(`overloads.vl:Found`), and binds nothing by the bound's own parameters.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared
 names in a call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose
