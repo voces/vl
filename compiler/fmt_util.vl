@@ -1,4 +1,5 @@
-import { cpCount, pushCps } from "./strutil"
+import { includes, join, split } from "std:str"
+import { cpCount } from "./strutil"
 
 // Pure formatting helpers: they reference no `format.vl` module state — only the
 // parser arena (`P`) and AST node variants, each other, and one deterministic memo
@@ -130,50 +131,26 @@ export function isWs(c: i32) {
 }
 
 // Trim leading + trailing ASCII whitespace.
-export function trimWs(s: string) {
-  let a = 0
-  let b = s.length
-  while a < b && isWs(s[a]) { a = a + 1 }
-  while b > a && isWs(s[b - 1]) { b = b - 1 }
-  // Nothing to trim: hand back `s` itself (strings are immutable values, so
-  // this is indistinguishable from a full-range slice — minus the allocation).
-  if a == 0 && b == s.length { return s }
-  const r = s.slice(a, b)
-  return r
-}
+export function trimWs(s: string) { return rstripWsAll(trimWsStart(s)) }
 
 // Trim only leading whitespace.
 export function trimWsStart(s: string) {
   let a = 0
   while a < s.length && isWs(s[a]) { a = a + 1 }
-  if a == 0 { return s }
-  const r = s.slice(a, s.length)
-  return r
+  return if a == 0 { s } else { s.slice(a, s.length) }
 }
 
 // Strip trailing spaces/tabs/CR (not newlines).
 export function rstrip(s: string) {
   let b = s.length
-  let going = b > 0
-  while going {
-    const c = s[b - 1]
-    if c == ' ' || c == '\t' || c == '\r' {
-      b = b - 1
-      going = b > 0
-    } else {
-      going = false
-    }
-  }
-  // The common already-clean line: no trailing whitespace, no fresh slice.
-  if b == s.length { return s }
-  const r = s.slice(0, b)
-  return r
+  while b > 0 && s[b - 1] != '\n' && isWs(s[b - 1]) { b = b - 1 }
+  return if b == s.length { s } else { s.slice(0, b) }
 }
 
 // Collapse every run of ASCII whitespace to a single space and trim — the type-slice
 // normalization the host spells as a regex. It collects code points into a buffer and
 // materializes once; a per-char `out = out + c` accumulator is O(n²) allocation under
-// the non-freeing GC, the cost class `joinLinesRange` explains.
+// the non-freeing GC.
 export function collapseWs(s: string) {
   const out: i32[] = []
   let inWs = false
@@ -192,56 +169,19 @@ export function collapseWs(s: string) {
 }
 
 // Whether `s` contains a newline.
-export function hasNewline(s: string) {
-  for i in 0 until s.length {
-    if s[i] == '\n' { return true }
-  }
-  return false
-}
+export function hasNewline(s: string) { return includes(s, "\n") }
 
 // Split `s` on '\n' into a list of lines.
-export function splitLines(s: string) {
-  const parts: string[] = []
-  let start = 0
-  let i = 0
-  while i < s.length {
-    if s[i] == '\n' {
-      parts.push(s.slice(start, i))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  parts.push(s.slice(start, s.length))
-  return parts
+export function splitLines(s: string) { return split(s, "\n") }
+
+// `n` of the character `c`.
+export function repeated(c: i32, n: i32): string {
+  return if n <= 0 { "" } else { fromCodePoints(__array_new__(n, c)) }
 }
 
-export function spaces(n: i32) {
-  if n <= 0 { return "" }
-  // One allocation, not the O(n²)-copy `s = s + " "` accumulator.
-  const buf = __array_new__(n, ' ')
-  return fromCodePoints(buf)
-}
+export function spaces(n: i32) { return repeated(' ', n) }
 
-// Concatenate `parts[lo..hi)` with a `\n` between adjacent pairs by sizing one
-// code-point buffer and materializing it once — O(n) allocation and copying. A running
-// `s = s + parts[i]` accumulator is O(n²) and exhausts the non-freeing heap on a large
-// file; even a divide-and-conquer concat leaves O(n log n) `array.new`/`array.copy`.
-export function joinLinesRange(parts: string[], lo: i32, hi: i32) {
-  if hi - lo <= 0 { return "" }
-  if hi - lo == 1 { return parts[lo] }
-  // A growing code-point buffer, not an exact-fit `__array_new__`: a byte pre-size and
-  // code-point elements disagree on non-ASCII input; `.push`'s 2x growth bounds copying.
-  const buf: i32[] = []
-  for i in lo until hi {
-    if i > lo { buf.push('\n') }
-    pushCps(buf, parts[i])
-  }
-  return fromCodePoints(buf)
-}
-
-export function joinLines(parts: string[]) {
-  return joinLinesRange(parts, 0, parts.length)
-}
+export function joinLines(parts: string[]) { return join(parts, "\n") }
 
 export function isBlankLine(line: string) {
   for i in 0 until line.length {
@@ -334,8 +274,7 @@ export function leadingSpaces(line: string) {
 export function rstripWsAll(s: string) {
   let b = s.length
   while b > 0 && isWs(s[b - 1]) { b = b - 1 }
-  const r = s.slice(0, b)
-  return r
+  return if b == s.length { s } else { s.slice(0, b) }
 }
 
 // Strip a single trailing newline.
@@ -587,21 +526,10 @@ export function unwrapOuterParen(ix: i32) {
 // Whether a synthesized one-statement branch holds a simple expression.
 export function branchIsSimple(blockIx: i32) {
   const n = nodeAt(blockIx)
-  if n is Block {
-    const st = n.blkStmts
-    if st.length != 1 { return false }
-    const st0 = nodeAt(st[0])
-    match st0 {
-      Block | IfStmt | WhileStmt | ForRange | ForIn => {
-        return false
-      }
-      ShapeForm => {
-        return st0.shKind != SHAPE_WALK
-      }
-      // every other statement is a simple expression
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | MatchExpr | ImportDecl | Spread | LoopVar => {}
-    }
-    return true
+  if n is Block && n.blkStmts.length == 1 {
+    const st = n.blkStmts[0]
+    // A function fits on the line as a value, though its body holds statements.
+    return nodeAt(st) is FuncDecl || isLeafStmt(st)
   }
   return false
 }

@@ -49,6 +49,7 @@ type Extent = {
   eCol: i32,
   parent: i32,
 }
+// The rows of the last scan, which the host reads one by one.
 let exts: Extent[] = []
 
 // The walk's hard recursion bound. The arena a clean parse builds is a tree, so this
@@ -85,6 +86,7 @@ function extTokEndCol(t: i32): i32 {
 // when a token index is out of range: a construct with no source position, such as a
 // synthesized recovery block, contributes no row and its children keep the enclosing one.
 function extAdd(
+  rows: Extent[],
   kind: i32,
   name: string,
   hdr: i32,
@@ -95,7 +97,7 @@ function extAdd(
   if hdr < 0 || hdr >= tokStreamLen() { return parent }
   if from < 0 || from >= tokStreamLen() { return parent }
   if to < 0 || to >= tokStreamLen() { return parent }
-  exts.push(
+  rows.push(
     {
       kind,
       name,
@@ -108,18 +110,25 @@ function extAdd(
       parent,
     },
   )
-  return exts.length - 1
+  return rows.length - 1
 }
 
 // The token index a node's extent starts at, or -1 for a synthesized node.
 function extStartTok(ix: i32): i32 { return tokIndexAt(nodePos(ix)) }
 
 // The row of declaration `ix`, headed at its name and starting at its `export` keyword if it has one.
-function extDecl(ix: i32, kind: i32, name: string, parent: i32): i32 {
+function extDecl(
+  rows: Extent[],
+  ix: i32,
+  kind: i32,
+  name: string,
+  parent: i32,
+): i32 {
   const own = extStartTok(ix)
   const hdr = declNameTokOf(ix)
   const from = if declHasExportKw(ix) && own > 0 { own - 1 } else { own }
   return extAdd(
+    rows,
     kind,
     name,
     if hdr < 0 { own } else { hdr },
@@ -139,45 +148,57 @@ function extElseTok(blockTok: i32): i32 {
 
 // Walk one child list under `parent`, adding no row for `ix` itself. This is how a
 // construct's body block is entered: the block's extent is already the construct's.
-function extKids(ix: i32, parent: i32, depth: i32) {
-  for k in nodeChildren(ix) { extWalk(k, parent, depth) }
+function extKids(rows: Extent[], ix: i32, parent: i32, depth: i32) {
+  for k in nodeChildren(ix) { extWalk(rows, k, parent, depth) }
 }
 
 // One braced block owned by `ix`: a row of `kind` headed at `hdr`, with the block's
 // statements nested inside it. `hdr` is the owning keyword, so a folding range and a
 // sticky-scroll header name the `if` / `for` / `while`, not the brace.
-function extBlock(ix: i32, kind: i32, hdr: i32, parent: i32, depth: i32) {
-  extKids(ix, extAdd(kind, "", hdr, hdr, nodeTokOf(ix), parent), depth)
+function extBlock(
+  rows: Extent[],
+  ix: i32,
+  kind: i32,
+  hdr: i32,
+  parent: i32,
+  depth: i32,
+) {
+  extKids(
+    rows,
+    ix,
+    extAdd(rows, kind, "", hdr, hdr, nodeTokOf(ix), parent),
+    depth,
+  )
 }
 
 // Every extent at or below arena node `ix`, appended in pre-order so a row always
 // precedes the rows it encloses. A node kind with no extent of its own falls through
 // to `nodeChildren`, which owns the child list of every variant that has one.
-function extWalk(ix: i32, parent: i32, depth: i32) {
+function extWalk(rows: Extent[], ix: i32, parent: i32, depth: i32) {
   if ix < 0 || ix >= P.nodes.length || depth >= EXT_MAX_DEPTH { return }
   const d = depth + 1
   const n = nodeAt(ix)
   match n {
     FuncDecl => {
       const kind = if n.fnName.length > 0 { 0 } else { 1 }
-      const row = extDecl(ix, kind, ovDeclPlain(n.fnName), parent)
-      for p in n.fnParams { extWalk(p, row, d) }
-      extKids(n.fnBody, row, d)
+      const row = extDecl(rows, ix, kind, ovDeclPlain(n.fnName), parent)
+      for p in n.fnParams { extWalk(rows, p, row, d) }
+      extKids(rows, n.fnBody, row, d)
     }
     TypeDecl => {
-      extKids(ix, extDecl(ix, 2, n.tdName, parent), d)
+      extKids(rows, ix, extDecl(rows, ix, 2, n.tdName, parent), d)
     }
     UnionDecl => {
       // A `#`-named declaration is one the checker wrote for an inline literal union, with no
       // source of its own to outline.
-      if !n.udName.startsWith("#") { extDecl(ix, 2, n.udName, parent) }
+      if !n.udName.startsWith("#") { extDecl(rows, ix, 2, n.udName, parent) }
     }
     LetDecl => {
       // Module-level only. Every local binding would be a row the outline has no use
       // for and folding would never draw, on a table the editor rebuilds per keystroke.
       const kind = if n.letKw == "const" { 3 } else { 4 }
-      const row = if parent >= 0 { parent } else { extDecl(ix, kind, n.letName, parent) }
-      extKids(ix, row, d)
+      const row = if parent >= 0 { parent } else { extDecl(rows, ix, kind, n.letName, parent) }
+      extKids(rows, ix, row, d)
     }
     IfStmt => {
       // An `else if` chain is walked along its spine, so its depth costs no stack; its
@@ -186,46 +207,46 @@ function extWalk(ix: i32, parent: i32, depth: i32) {
       while at >= 0 {
         const c = nodeAt(at)
         if c is IfStmt {
-          extWalk(c.ifCond, parent, d)
-          extBlock(c.ifThen, 5, extStartTok(at), parent, d)
+          extWalk(rows, c.ifCond, parent, d)
+          extBlock(rows, c.ifThen, 5, extStartTok(at), parent, d)
           at = c.ifElse
         } else {
           if c is Block {
-            extBlock(at, 6, extElseTok(extStartTok(at)), parent, d)
+            extBlock(rows, at, 6, extElseTok(extStartTok(at)), parent, d)
           } else {
-            extWalk(at, parent, d)
+            extWalk(rows, at, parent, d)
           }
           at = -1
         }
       }
     }
     WhileStmt => {
-      extWalk(n.whileCond, parent, d)
-      extBlock(n.whileBody, 8, extStartTok(ix), parent, d)
+      extWalk(rows, n.whileCond, parent, d)
+      extBlock(rows, n.whileBody, 8, extStartTok(ix), parent, d)
     }
     ForRange => {
-      extWalk(n.frFrom, parent, d)
-      extWalk(n.frTo, parent, d)
-      extWalk(n.frStep, parent, d)
-      extBlock(n.frBody, 7, extStartTok(ix), parent, d)
+      extWalk(rows, n.frFrom, parent, d)
+      extWalk(rows, n.frTo, parent, d)
+      extWalk(rows, n.frStep, parent, d)
+      extBlock(rows, n.frBody, 7, extStartTok(ix), parent, d)
     }
     ForIn => {
-      extWalk(n.fiIter, parent, d)
-      extBlock(n.fiBody, 7, extStartTok(ix), parent, d)
+      extWalk(rows, n.fiIter, parent, d)
+      extBlock(rows, n.fiBody, 7, extStartTok(ix), parent, d)
     }
     MatchExpr => {
-      extWalk(n.matchScrut, parent, d)
+      extWalk(rows, n.matchScrut, parent, d)
       const kw = extStartTok(ix)
-      const row = extAdd(9, "", kw, kw, nodeTokOf(ix), parent)
-      for b in n.matchBodies { extWalk(b, row, d) }
+      const row = extAdd(rows, 9, "", kw, kw, nodeTokOf(ix), parent)
+      for b in n.matchBodies { extWalk(rows, b, row, d) }
     }
     Block => {
       // A block reaching the walk is a bare statement block or an arm's body: every other one
       // is entered through `extBlock` / `extKids`, which never recurse on it.
-      extBlock(ix, 10, extStartTok(ix), parent, d)
+      extBlock(rows, ix, 10, extStartTok(ix), parent, d)
     }
     _ => {
-      extKids(ix, parent, d)
+      extKids(rows, ix, parent, d)
     }
   }
 }
@@ -236,7 +257,7 @@ function extWalk(ix: i32, parent: i32, depth: i32) {
 export function extCollect(root: i32): i32 {
   const atModule = -1
   exts = []
-  extWalk(root, atModule, 0)
+  extWalk(exts, root, atModule, 0)
   return exts.length
 }
 
