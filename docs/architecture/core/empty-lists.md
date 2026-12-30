@@ -116,7 +116,7 @@ A test for that member rules its arm out, as one that no value gets to. After `l
 that the walk comes to later may say `E`, and the arm may say more of it, `if q != null { q.e = 2.5 }`. So the part
 notes that an arm was skipped (`OpenType.tested`), and once a use gives it a type, one round begins with none again and
 walks those arms too (`opens.vl:walksSkipped`). Where such an arm says the type of a part whose own arm waits further
-on, that one is walked in the same round (`opens.vl:walksArm`), so a chain of tests takes one. A function that skipped
+on, that one is walked in the same round too (`opens.vl:walksArm`), so a chain of tests takes one. A function that skipped
 one tells its caller so (`opens.vl:toldBy`) and is walked for that round by a key of its own (`opens.vl:walksArms`).
 Past an `if`, a `match` or an `&&`, the arm counts all the same unless it leaves (`paths.vl:knowBeside`): `r` is again
 of the whole type there, so `let all = r.ok` takes a `false` later. A record that holds itself, `{ e: E, causes:
@@ -124,14 +124,18 @@ Err<E>[] }`, has no value either while its `E` is open.
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
-(`deliver.vl:mayGo`), and has the same fields if one there has. A new record whose fields fit such a place as they are
-written says the part by its own type. One with a number that has to be made wider, `{ error: "x", ms: 3 }` for an
-`f64`, first finds the member that would take it once its open parts have their types (`records.vl:onlyOne`), and is of
-the type that its fields say then. A value that another member takes says nothing of this one, so `{ v: T } | { v: E }`
-hears nothing of `E` from its `T`; one with other fields counts there only at types that it has. Where several are left,
-a value that a place takes tells the first that can hold it, and any other use of that one decides instead
-(`opens.vl:tellsFirst`). So does a call at such a place (`generics.vl:askedOf`). A record that a test found to be of a
-type is stored as one of that type (`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
+(`deliver.vl:mayGo`). A value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing
+of `E` from its `T`. Where several are left, a value that a place takes tells the first that can hold it, and any other
+use of that one decides instead (`opens.vl:tellsFirst`). So does a call at such a place (`generics.vl:askedOf`). A
+record that a test found to be of a type is stored as one of that type (`unions.vl:viewed`), so that is a use of an
+empty list in it, a read alone too.
+
+Some records say a part only by the member that is nearest: `r = { ok: false, error: "x", ms: 1 }` has to be made for an
+`f64` first, and `{ e: "x" }` may be of `{ v: T | null }` too, whose field may be left out. A guess there could fix a
+part before a use that says it better, so a module is walked without it first. Only one that is refused then, and has a
+part left that nothing gave a type, is walked again with it (`module.vl:tellsIn`, `Run.takes`): a new record finds the
+member that would take it (`records.vl:onlyOne`) and is of the type that its fields say, and a member pairs with one of
+the same fields before any other (`opens.vl:pairedWith`). So no module that is right without it changes.
 
 The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`),
 which stays when an argument's part gets its type.
@@ -208,12 +212,9 @@ that type and becomes what gave it.
 - A lambda in a `return` is refused where the written result has two records of one form with another between them,
   `() => A<T> | B<E> | A<E>`, and a call leaves `E` open. The step that removes it: a union has its open members in one
   order, wherever it was made.
-- Two members of three that say the same but for their open parts, `{ v: { d: E } } | { v: { d: G } } | { v: T }`, both
-  take a stored `{ v: { d: 2.5 } }`. It says the first in reach, and a later use that says that one something else is
-  refused. The step that removes it: the store waits for the uses that tell the two apart.
-- A list that starts empty and first gets a value that a test narrowed, `if r.t == "b" { l.push(r) }`, holds that member
-  alone, and `l.push(r)` after it is refused, as for a written type. The step that removes it: such a list takes the
-  type that the variable has.
+- The number in a new record that is stored first fixes an open part, `r = { ok: false, error: 1 }`, and `r = { ok:
+  false, error: 2.5 }` after it is refused where a list would widen. The step that removes it: a record says the part by
+  a numeral, as an element does.
 - `==` of two results whose like fields hold numbers of two types, `S(2.5) == F(4)` for `{ v: T } | { v: E }`, is refused
   where a call left one open. The step that removes it: the comparison pairs the members as a store does.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
@@ -248,6 +249,8 @@ that type and becomes what gave it.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - A nominal type whose type parameter is only beside `null`, `type N<T> = new { v: T | null }`, is refused at
   `N<string>` where a call left `T` open.
+- A write to a field whose type is in one of two members of one form is refused where no other use says that part: `c.v
+  = "a"` after `const c = mk(1, [])` for `{ v: T } | { v: E }`.
 - Where a type parameter is itself an open list beside another list, as `T | E[]` after `start([])`, a write gives its
   type to `T`'s.
 - Where a type parameter is told in one part of a result and not in another, as in `{ r: T[] | i32[], l: T[] }`, a
