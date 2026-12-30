@@ -96,8 +96,8 @@ print(get()) // prints 2
 ```
 
 A function `f` fits a function type when all of these hold:
-- `f` takes every parameter the type has, in the same order. A lambda written there may leave out the
-  last ones, as below.
+- `f` takes every parameter the type has, in the same order. A lambda written in place may leave out
+  the last ones, as described below.
 - Each argument the type accepts converts to `f`'s parameter. Above, an `i32` converts to
   `i32 | null`.
 - `f`'s result converts to the type's result.
@@ -111,7 +111,8 @@ still the same function ([T8.4](#t8-4)). A function sees later changes to the va
 as `get` does above.
 
 **A lambda may leave parameters out.** A lambda written where a function type is expected may leave out
-parameters at the end that it does not use. It is as if they were written as `_`.
+parameters at the end that it does not use. It is as if they were written as `_`
+([S2.7](statements.md#s2-7)).
 
 ```vl
 print(["a", "b"].map(() => 0).length) // prints 2
@@ -121,15 +122,16 @@ print(visit(4, 1)) // prints 8
 ```
 
 The lambda may also stand in parentheses, in a branch of an `if` or `match`, after `??`, or in a list
-or record written there. A named function, or a variable that holds a lambda, must take every parameter:
+or record written there. An argument for a parameter of type `T` is not such a place, since no function
+type is expected.
+
+A named function, or a variable that holds a lambda, must take every parameter. To use one that takes
+fewer, write a lambda that calls it, such as `() => zero()`:
 
 ```vl
 function zero(): i32 { return 0 }
 const visit: (node: i32) => i32 = zero // refused: `visit`: expected (i32) => i32, got () => i32
 ```
-
-> Why: A call should not drop an argument without the code showing it. A lambda written in place shows
-> which parameters it takes, and a name does not.
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
@@ -159,8 +161,7 @@ parameters, and is refused if there is none.
 A lambda with an unannotated parameter follows a stricter rule, because its body has no types until a
 member is chosen. Only its number of parameters, its annotated parameters and its annotated result
 can choose the member. If more than one member matches those, the lambda is refused, whatever the
-order of the members. A lambda that leaves parameters out follows this rule too. A member with exactly
-as many parameters as the lambda goes before those with more.
+order of the members.
 
 ```vl
 const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
@@ -188,6 +189,19 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
+A lambda leaves parameters out only if its own number of parameters fits no member. If the members it
+could then take have different numbers of parameters, it is refused.
+
+```vl
+const u: (() => i32) | ((a: i32) => i32) = () => 1
+print(u is () => i32) // prints true
+```
+
+```vl
+type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
+const k: F = () => 1 // refused: this function fits more than one member of the union
+```
+
 **Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
 function's returns, may give different functions where no type is written.
 - If the functions have the same parameter types, the value has one function type, and its result is
@@ -204,11 +218,14 @@ function pick(c: boolean) { return if c { inc } else { name } }
 print(pick(true)(1)) // prints 2
 ```
 
-> Why: The value holds one function, so choosing among several members it fits would be arbitrary.
-> If a lambda's body could choose, the choice would depend on which members the body happens to
-> check at.
+> Why: A call should not drop an argument without the code showing it. A lambda written in place shows
+> which parameters it takes, and a name does not. A value in a union holds one function, so choosing
+> among several members it fits would be arbitrary. If a lambda's body could choose, the choice would
+> depend on which members the body happens to check at.
 
 > Status: partial: a call through a union of annotated function types is refused as "not built yet: a call of a value".
+> A lambda that another lambda gives must still write every parameter where the call works out the
+> type, as in `const fs: ((a: i32) => i32)[] = [1].map((x) => (_) => x)`.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 

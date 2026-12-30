@@ -133,11 +133,11 @@ function keeps that function known beside `F` (`seenAs`). Anywhere else a value 
 to one function per type (`callThrough`), which branches on the number (`dispatch.vl`). That function is laid out before
 its callers and after those it calls (`unit.vl:calleesFirst`), so both can be inlined. Each function that goes to a
 place of type `F` is delivered there once (`stood`): an instance of its own (`Instance.stands`) takes the arguments at
-`F`'s types, calls the function, and gives the result at `F`'s type. The same walk is the check that the function fits,
-so a fault in it is reported where the function was handed over (`place.vl`). A lambda written there gives the result of
-`F` as if that were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
-(`functions.vl:lambdaHere`, `countAt`), so no other code meets fewer. One known at `F` may go on to a type whose
-parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
+`F`'s types, calls the function, and gives the result at `F`'s type. That walk checks that the function fits, so a fault
+in it is told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if that
+were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
+(`functions.vl:lambdaHere`). It does so only where its own number fits no type there (`countAt`). One known at `F` may
+go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
 (`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
@@ -311,7 +311,8 @@ Each of these is refused by name.
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
-- A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, as `() => T`.
+- A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, or one
+  given by another lambda there that leaves out parameters, as in `map((x) => () => x)`.
 - `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
 - The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
   all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
@@ -333,8 +334,7 @@ Each of these is refused by name.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
 - What a test showed of a part, as `r.v != null`, inside a function value.
-- A function that captures one made at its own place, eight deep: a lambda in a loop that is written to the
-  variable it captures (`closures.vl:nestedIn`).
+- A function that captures one made at its own place, eight deep, written in a loop to what it captures (`closures.vl:nestedIn`).
 - A function written into a container after the round in which another container met its set.
 - A function that one function makes with an open type parameter and gives to another that decides it.
 - A type parameter with a bound, beside a function of a written type. And one whose functions hold those of the turn before, as in
