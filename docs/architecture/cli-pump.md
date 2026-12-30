@@ -36,8 +36,9 @@ compiler in a worker losing another root's record.
 - **A run's compile.** `compiler/cli_build.vl:buildRunArgv` spells the `vl build` a run is, for a
   file, `-e` and stdin alike. The seed sets its own build flags (`compiler/cli.vl:cliArm`), and the
   host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
-- **A second host.** `tools/vl/main.vl` serves the commands of `vl build`, `check`, `fmt` and `type` from `std`, in
-  one program with the compiler. It has no cache.
+- **A second host.** `tools/vl/main.vl` serves `vl build`, `check`, `fmt`, `type`, `seed`, `std`, `addr2line` and
+  every help screen from `std`, in one program with the compiler. It has no cache. It is the compiler, so it names
+  no seed, and it carries no `std`, so `vl std --list`, `--hash` and `--dump` fail there.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.

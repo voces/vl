@@ -13,16 +13,17 @@
 // Output is deterministic: module names sorted, sources embedded verbatim. Run from the
 // checkout root: paths resolve against it.
 
-import { IoError, listDir, pathKind, readTextFile, writeTextFile } from "std:fs"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
 import { exit, runProgram } from "std:process"
 import { getEnv } from "std:env"
 import { decodeUtf8Lossy } from "std:utf8"
 import { Utf8Error, programArgs } from "std:args"
 import { join, split, startsWith } from "std:str"
-import { indexOf, sort } from "std:array"
+import { indexOf } from "std:array"
 import { toString } from "std:fmt"
-import { encodeHexI32, encodeHexI64 } from "std:bytes"
+import { encodeHexI32 } from "std:bytes"
 import { JsonError, toJson } from "std:json"
+import { StdModule, stdHash, stdModules } from "../tools/vl/std_tree"
 import { listMethodNames, strMethodNames } from "../compiler/check_suggest"
 
 const STD_DIR = "std"
@@ -30,69 +31,15 @@ const OUT_TS = "std/embedded.ts"
 const OUT_RS = "scripts/vl-host/src/std_embedded.rs"
 const OUT_RECV = "compiler/std_receivers.vl"
 
-type Source = { name: string, src: string }
-
 function die(msg: string): never {
   print("gen-std: " + msg)
   exit(2)
 }
 
-// Byte-wise `a < b`, the order the generated files list modules in.
-function less(a: string, b: string): boolean {
-  let i = 0
-  while i < a.length && i < b.length {
-    if a[i] != b[i] { return a[i] < b[i] }
-    i = i + 1
-  }
-  return a.length < b.length
-}
-
-function walk(dir: string, prefix: string, out: Source[]) {
-  const names = listDir(dir)
-  if names is IoError { die(names.msg) }
-  for entry in names {
-    const path = dir + "/" + entry
-    const kind = pathKind(path)
-    if kind is IoError { die(kind.msg) }
-    if kind == "dir" {
-      walk(path, prefix + entry + "/", out)
-    } else if (
-      entry.length > 3
-      && entry.slice(entry.length - 3, entry.length) == ".vl"
-    ) {
-      const src = readTextFile(path)
-      if src is IoError { die(src.msg) }
-      out.push({ name: prefix + entry.slice(0, entry.length - 3), src: src })
-    }
-  }
-}
-
-// Every `.vl` under `dir`, as its `std:`-less, extension-less relative name and source,
-// sorted by name.
-function collectStdSources(dir: string): Source[] {
-  const out: Source[] = []
-  walk(dir, "", out)
-  sort(out, (a: Source, b: Source) => less(a.name, b.name))
-  return out
-}
-
-// FNV-1a 64 over `<name>\0<byte length>\0<source>\0` per module, in order, as 16 hex digits.
-// The Rust host recomputes it over its own copy (`std_hash` in main.rs).
-function stdHash(sources: Source[]): string {
-  let h: i64 = 0xcbf29ce484222325
-  const prime: i64 = 0x100000001b3
-  const nul = fromCodePoint(0)
-  for s in sources {
-    const head = s.name + nul + toString(s.src.length) + nul
-    for part in [head, s.src, nul] {
-      let i = 0
-      while i < part.length {
-        h = (h ^ (part[i] as i64)) * prime
-        i = i + 1
-      }
-    }
-  }
-  return encodeHexI64(h)
+function collectStdSources(dir: string): StdModule[] {
+  const found = stdModules(dir)
+  if found is IoError { die(found.msg) }
+  return found
 }
 
 // `s` as a Rust string literal: `"` and `\` escaped, `\n` `\r` `\t` by name, and any other
@@ -166,13 +113,13 @@ const RS_HEAD = [
   "pub static STD_MODULES: &[(&str, &str)] = &[",
 ]
 
-function renderEmbedded(sources: Source[]): string {
+function renderEmbedded(sources: StdModule[]): string {
   const rows: string[] = []
   for s in sources { rows.push("  \{json("std:\{s.name}")}: \{json(s.src)},") }
   return "\{join(TS_HEAD, "\n")}\n\{join(rows, "\n")}\n};\n"
 }
 
-function renderEmbeddedRust(sources: Source[]): string {
+function renderEmbeddedRust(sources: StdModule[]): string {
   const rows: string[] = []
   for s in sources { rows.push("    (\{rustLit(s.name)}, \{rustLit(s.src)}),") }
   return "\{join(RS_HEAD, "\n")}\n\{join(rows, "\n")}\n];\n"
@@ -187,7 +134,7 @@ const HOME_SPECS = ["std:array", "std:str", "std:math"]
 // The table the compiler reads off its own check of every std module
 // (`vl check --std-exports=<names>`): `exp` and `recv` lines, tab-separated. Run with
 // `$VL_BIN`, else the checkout's release build, against the default seed.
-function stdTable(sources: Source[]): string[][] {
+function stdTable(sources: StdModule[]): string[][] {
   let vl = "scripts/vl-host/target/release/vl"
   const env = getEnv("VL_BIN")
   if env is string && env != "" { vl = env }
@@ -227,7 +174,7 @@ function refuseHidden(table: string[][]) {
 // re-exported `self`-function is a home method under the home module's specifier too.
 // A program that spells no re-exported name reads the home module without the module behind it
 // (docs/architecture/core/walk.md), so the home module's own code may not call one.
-function homeReExportRows(sources: Source[], table: string[][]): string[][] {
+function homeReExportRows(sources: StdModule[], table: string[][]): string[][] {
   const out: string[][] = []
   for s in sources {
     const spec = "std:" + s.name
