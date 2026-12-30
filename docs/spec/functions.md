@@ -436,6 +436,29 @@ function sum<T: { n: i32 }>(xs: T[]): i32 { return xs.length }
 print(sum([1, 2])) // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
+The function may write to the field, so a type that only converts to the one in the bound is not
+enough: a variable with a field `n: i32` does not meet `{ n: i32 | null }`. Two cases do fit, as they do
+wherever a record type is expected:
+- a type that is stored the same way, such as `1 | 2` for `i32` ([records.md §T4.5a](records.md#t4-5a));
+- a new record written in the call, whose fields take the bound's types
+  ([records.md §T4.5](records.md#t4-5)).
+
+If the function only reads the field, write `readonly` before it. The bound then also accepts a getter
+`n`, and a field whose type converts to the one in the bound. A number still does not convert to
+another number type ([records.md §T4.9](records.md#t4-9)).
+
+```vl
+function get<T: { readonly n: i32 | null }>(x: T): i32 { return x.n ?? 0 }
+const p = { n: 4 }
+print(get(p)) // prints 4
+```
+
+```vl
+function get<T: { n: i32 | null }>(x: T): i32 { return x.n ?? 0 }
+const p = { n: 4 }
+print(get(p)) // refused: {n: i32} does not satisfy `{n:i32|null}`
+```
+
 **Methods.** A bound can also ask for a method: `<T: { show(): string }>`. A type meets it when
 `x.show()` works on a value of that type and has that result. `show` can be a field that holds such a
 function, or a function with a `self` parameter that is in scope at the call.
@@ -1327,9 +1350,12 @@ signature or a type alias:
 | `Set<infer E>` | the element type of a set ([records.md §T7.2](records.md#t7-2)) |
 | `(infer U) \| null` | `T` without `null`, when `T` accepts `null` and something else |
 
+- **These patterns do not nest.** `Set<(infer E)[]>` is refused. Name the element type first, then
+  `match` on that name.
 - **In a map pattern**, the key or the value can be a written type instead: `Map<string, infer V>`
-  fits only maps with `string` keys. A written type cannot use an `infer` name from outside the
-  pattern. `K` can always be used as a key type ([records.md §T7.3](records.md#t7-3)).
+  fits only maps with `string` keys. That written type cannot use an `infer` name of an arm or `if`
+  around this pattern.
+- **A key's name** can always be used as a key type ([records.md §T7.3](records.md#t7-3)).
 - **The name hides** any type of the same name until the arm ends, such as a type parameter, a
   declared type, or an `infer` name of an arm around it ([statements.md §S3.3](statements.md#s3-3)).
 
@@ -1373,6 +1399,8 @@ function twice<T>(_x: T): string {
 > Why: `infer` shows that the name is new, so a pattern is never read as using an outer type. No type
 > in a signature is computed from a type parameter (OPEN-QUESTIONS.md Q25). A type has a limited
 > number of parts, so the number of versions is limited too.
+
+> Status: partial: a written type in a map pattern may use an `infer` name of an arm or `if` around it.
 
 ### <a id="t9-11g"></a>**T9.11g** Checking and using shape functions
 
@@ -1546,8 +1574,9 @@ function total<T>(x: T): i32 {
 `f` is not a value and has no other use. In `x.[e]`, `e` must be the walk's own `f`, because this is
 not a way to read a field by a computed name. A field of a finished value is never assigned this way.
 
-**Order.** Fields come in the byte order of their names, so `B` comes before `a`. A flat record's fields
-come in the order they are declared ([records.md §T4.8](records.md#t4-8)).
+**Order.** Fields come in the byte order of their names, not in the order you write them: `B` comes
+before `a`, and `a` before `b`. The exception is a type declared with `flat type`, whose fields come in
+the order they are declared ([records.md §T4.8](records.md#t4-8)).
 
 **Building a record.** `{ for field f: F in T: e }` is a record of type `T` whose field `f` is `e`. Each
 `e` must convert to its field's type, and they are evaluated in the order of the walk
@@ -1589,9 +1618,30 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - a call where `T` is not one record type, or is a `new` type;
 - a walk over `F`, the type name of another walk;
 - a walk whose body holds a lambda or a nested function;
-- reading `x.[f]`, or setting or building field `f`, when the field's type has a function type
-  anywhere in it. The error is "`x.[f]` at field `onClick` reads a function value, which a walk does
-  not carry yet; a walk that reads only `f.name` or `f.index` is accepted".
+- reading, setting or building a field whose type has a function type anywhere in it. For a read, the error is
+  "`x.[f]` at field `onClick` reads a function value, which a walk does not carry yet; a walk that
+  reads only `f.name` or `f.index` is accepted".
+
+A walk that only reads can still take a record with such a field. Only the arm chosen for that field
+counts, so an arm that reads `x.[f]` for other types is accepted:
+
+```vl
+function sum<T>(x: T): i32 {
+  let n = 0
+  for field f: F in T {
+    match F {
+      i32 => {
+        n = n + x.[f]
+      }
+      _ => {}
+    }
+  }
+  return n
+}
+print(sum({ a: 1, onClick: () => 2 })) // prints 1
+```
+
+A call for a type that is not a record is refused:
 
 ```vl
 function count<T>(x: T): i32 {
@@ -1655,9 +1705,13 @@ print(sum(v)) // refused: i32 | f64 does not satisfy `i32|f64`: the bound accept
 that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so
 `<T: string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a literal.
 
-**Checking.** The function's body is checked once for each member, inside and outside its `match` or
-tests ([T9.11g](#t9-11g)). A call is checked against the bound. A generic function can pass its own
-type parameter if it has the same bound, or none ([T9.11g](#t9-11g)).
+**Checking the body.** The whole body is checked once for each member, with `T` read as that member.
+Code in a branch is checked only for the members that the branch handles ([T9.11g](#t9-11g)).
+
+**Calls from another generic function.** That function can pass its own type parameter `U` in two
+cases ([T9.11g](#t9-11g)):
+- `U` has the same bound.
+- `U` has no bound. Each call of that function is then checked against this bound.
 
 A `match` on such a type parameter must handle every member, and cannot refuse one:
 
@@ -1681,6 +1735,9 @@ function inv<T: i32 | f64>(x: T): T {
 > Why: Taking one member at a time keeps each branch exact: inside it, `T` is that member. A union of
 > members would need the body to run for both, which no branch says. A `new` type is refused because
 > a branch would use it as its base type, which only its own `as` may do ([T10.2](#t10-2)).
+
+> Status: partial: a type parameter with another bound may be passed on too, if its bound lists only some
+> of the members, or asks for a field or a method.
 
 ### <a id="t9-14"></a>**T9.14** Calling a value that may hold different functions
 
@@ -1850,8 +1907,12 @@ m = inner // refused: cannot assign (_) => void to `m`: it returns nothing
 m(7)
 ```
 
-The refusal is at the assignment. It applies when the variable is called, or is assigned, passed or
-returned where a function type is expected. If none of these happens, the assignment is allowed.
+The assignment is refused only if the program also uses the variable, anywhere, in one of these ways:
+- it calls the variable;
+- it assigns the variable to something else, passes it or returns it, where a function type is
+  expected.
+
+Without such a use, the assignment is allowed.
 
 **If the first function returns nothing**, any function can be assigned later, but the result of a call
 can never be read:
@@ -1885,14 +1946,17 @@ function pick(c: boolean) {
 pick(true)
 ```
 
-Only the first value decides. As in [T9.14](#t9-14), it does not matter whether a later assignment
-comes before or after a call. Apart from this, later assignments follow [T8.3](#t8-3) and
+Only the first value decides. A later assignment is judged the same way whether it comes before or
+after the calls ([T9.14](#t9-14)). Apart from this, later assignments follow [T8.3](#t8-3) and
 [types.md §T1.4](types.md#t1-4). A `let` with no first value
 ([statements.md §S2.3](statements.md#s2-3)) follows [T9.14](#t9-14) instead.
 
 > Why: If calls give a value, some caller may read it, so a function that returns nothing cannot be
 > added. If calls give nothing, no caller reads a result, so a function that returns one can be added
 > and its result is dropped, as in a call statement ([T1.4](types.md#t1-4)).
+
+> Status: partial: where a function type is expected, the use is checked and not the assignment. A use
+> that expects no result is accepted, and one that expects a result is refused there.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
@@ -2087,10 +2151,10 @@ const op: typeof add = (a: i32, b: i32) => a * b
 print(op(3, 4)) // prints 12
 ```
 
-**A generic function has no single type**, so `typeof` of one is refused. That covers a generic function
-([T9.1](#t9-1)), a function or lambda with an unannotated parameter ([T9.5](#t9-5)), and a variable
-([T9.3](#t9-3)) or a record field that holds one, or that holds a record or list with one anywhere
-inside it.
+**A generic function has no single type**, so `typeof` of one is refused. A function or lambda with an
+unannotated parameter is generic too ([T9.5](#t9-5)). `typeof` is also refused for:
+- a variable or a field that holds a generic function ([T9.3](#t9-3));
+- a variable or a field that holds a record or list with a generic function anywhere inside it.
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -2135,6 +2199,8 @@ print(first("s")) // prints s
 > arguments.
 
 > Status: partial: `typeof` of a parameter with no annotation is refused in the function's own signature.
+> `typeof` of a record or list with a generic function inside it is accepted, except as the type of a
+> parameter or a result, where it is refused as "not built yet".
 
 ### <a id="t11-4"></a>**T11.4** `typeof` does not affect the type it copies
 
