@@ -68,7 +68,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A test of one field that is taken for one of another field.
 - A test without a use that decides a type for the code past its arm.
 - An argument whose open parts go by what the body of the function does and not by the written type of the parameter
-  (`calls.vl:run`). A type parameter alone, as in `{ v: X }`, says nothing (`opens.vl:saidByText`).
+  (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
+  (`opens.vl:saidByText`).
 - A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
 
 ## How it is checked
@@ -82,6 +83,10 @@ in records, are compared with outputs worked out from the rule.
   for a `b` of type `N<T> | { z: string }`, it is an `N<boolean>`, since a value of the other record may have a `v` of its
   own and the read joins the two (`unions.vl:viewed`). The step that removes it: the open one of the two is read as
   another container, as empty (`lookedAt`).
+- A test of a union in a field that takes both a record with an open list and one without shows nothing: past
+  `if r is { w: { v: string[] } }` for `w: { v: T[], n: i32 } | { v: string[], z: string } | null`, `r.w` may be null.
+  Where two paths meet, a test that a member without an open part may pass still says a type, also of the open one
+  (`opens.vl:stillOpen`). The step that removes both: a test takes each member of the union by itself.
 - The bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing. The step that removes it: what
   `saidByText` gives for a bounded parameter is its bound.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
