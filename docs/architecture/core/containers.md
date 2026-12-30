@@ -144,7 +144,8 @@ function of one below is its own to settle (`OpenType.home`).
 
 **`map` and `filter` of a list that stays empty.** Where nothing gives a list an element type, no element ever reaches
 the function, so it is walked with an element that may be anything, for what is wrong in it at any type, and the result
-is another empty list (`compiler/core/list_calls.vl:ofNone`). Its element type is what the function's written result says, or else open.
+is another empty list (`compiler/core/list_calls.vl:ofNone`). Its element type is what the function's written result says, or else open. The same list
+(`emptyList`) is the result of `map` with a function that never comes back, and the code after either call is reached.
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
 (`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
