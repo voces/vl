@@ -90,12 +90,17 @@ import {
   unitOffer,
   unitStoreNew,
 } from "../../../compiler/ir_unit_store"
-import { unitMapResync } from "../../../compiler/ir_unit"
+import {
+  unitMapLive,
+  unitMapResync,
+  unitMapSeq,
+} from "../../../compiler/ir_unit"
 import { unitMap, unitMapType } from "../../../compiler/ir_unit_map"
 import {
   MF_COUNT,
   MF_KEYS,
   MF_LIVE,
+  MF_NEXT,
   MF_SEQS,
 } from "../../../compiler/ir_rep_store"
 import {
@@ -421,15 +426,14 @@ function mapFind(
 function mapWalk(m: Shape, v: i32, step: (key: () => Opnd) => void) {
   const heap = repStoreHeap(m.rep)
   const own = (r: i32, i: i32) => let_(r, { rwOp: "struct.get", rwHeap: heap, rwArgs: [ovOf(v)], rwImm: i })
-  const at = (r: i32, list: RuntimeType, i: i32, e: i32) => {
-    const h = runtimeType(list)
-    return raw(
-      r,
-      "array.get",
-      h,
-      [own(repMint({ rwHeap: h, rwNull: false }), i), ovOf(e)],
-    )
-  }
+  const list = (of: RuntimeType, i: i32) => own(repMint({ rwHeap: runtimeType(of), rwNull: false }), i)
+  const call = (r: i32, f: i32, args: Opnd[]) => let_(r, { rwOp: "call", rwHeap: -1, rwArgs: args, rwImm: f })
+  const seqs = () => list("i64[] numbers", MF_SEQS)
+  const seqOf = (e: i32) => call(
+    R.l,
+    unitMapSeq(),
+    [seqs(), own(R.i, MF_COUNT), ovOf(e), own(R.l, MF_NEXT)],
+  )
   const e = local(R.i)
   const seq = if DEL { local(R.l) } else { -1 }
   set(e, k(0))
@@ -437,43 +441,26 @@ function mapWalk(m: Shape, v: i32, step: (key: () => Opnd) => void) {
     body(() => {
       quit(prim(R.b, "ge", ovOf(e), own(R.i, MF_COUNT)))
       const visit = body(() => {
-        if DEL { set(seq, at(R.l, "i64[] numbers", MF_SEQS, e)) }
+        if DEL { set(seq, seqOf(e)) }
         const back = repStoreBack(m.keys)
-        const list = () => own(repMint({ rwHeap: back, rwNull: false }), MF_KEYS)
+        const keys = () => own(repMint({ rwHeap: back, rwNull: false }), MF_KEYS)
         const text = repMint({ rwHeap: runtimeType("string"), rwNull: true })
         step(() => {
-          const key = raw(text, "array.get", back, [list(), ovOf(e)])
+          const key = raw(text, "array.get", back, [keys(), ovOf(e)])
           return raw(R.s, "ref.as_non_null", runtimeType("string"), [key])
         })
         if DEL {
           const moved = body(() => {
-            const seqs = repMint(
-              { rwHeap: runtimeType("i64[] numbers"), rwNull: false },
-            )
-            const args = [own(seqs, MF_SEQS), own(R.i, MF_COUNT), ovOf(seq)]
-            set(
-              e,
-              let_(
-                R.i,
-                { rwOp: "call", rwHeap: -1, rwArgs: args, rwImm: unitMapResync() },
-              ),
-            )
+            const args = [seqs(), own(R.i, MF_COUNT), ovOf(seq)]
+            set(e, call(R.i, unitMapResync(), args))
           })
-          stmt(
-            sIf(
-              prim(R.b, "ne", at(R.l, "i64[] numbers", MF_SEQS, e), ovOf(seq)),
-              moved,
-              [],
-              -1,
-              false,
-            ),
-          )
+          stmt(sIf(prim(R.b, "ne", seqOf(e), ovOf(seq)), moved, [], -1, false))
         }
       })
       if DEL {
         stmt(
           sIf(
-            prim(R.b, "ne", at(R.i, "i32[] numbers", MF_LIVE, e), k(0)),
+            call(R.b, unitMapLive(), [list("i32[] numbers", MF_LIVE), ovOf(e)]),
             visit,
             [],
             -1,

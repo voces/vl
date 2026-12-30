@@ -123,9 +123,9 @@ boolean keys are on the runtime's own lists; other keys are numbers, lists and r
 references to these that may be null (`compiler/ir_eq.vl:keyCompares`), with `NaN` equal to itself. For keys that the helpers can't read, `repKeyFnsNote` says which of the producer's
 functions hash one and compare two. `umMapDeletes` says whether the program deletes from a map: only then does each
 map number its entries and mark the live ones. A walk reads the fields `MF_*` of
-`compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry whose
-`MF_LIVE` is 0 and, where the entry at its place has another number after the body, goes on from the
-answer of a raw `call` of `unitMapResync()`.
+`compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry
+that a raw `call` of `unitMapLive()` says is not live and, where the entry at its place has another number
+(`unitMapSeq()`) after the body, goes on from the answer of `unitMapResync()`.
 
 **Equality.** Two numbers or booleans are an `RPrimOp` and two strings an `RStrOp`. Every other `==` is a
 call of a function that the producer writes: a unit with an `RValEq` is refused.
