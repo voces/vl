@@ -144,9 +144,9 @@ of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressio
 don't mix. Constants, typed values and members ask `joins.vl:works` which operator works at which number type. A whole number
 that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
-**Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
-and only then makes the variable that they all write, of the type of its place or of what they are together. A
-loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
+**Loops as values.** `loop_values.vl:loopValue` makes one variable for what each `break` gives: of its place's type, held
+(`types.vl:heldAt`) where one may have more fields (`holdsMore`), or of what they are together. One that gives nothing yet
+is left out. A loop that can end by itself, or by a bare `break`, adds null, and a labelled block its last expression.
 
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same at run time, so a union
 of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and a
