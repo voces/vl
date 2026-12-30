@@ -2,7 +2,14 @@
 // An `if` in a long function touches few of the facts that stand there, so only what changed since the
 // paths parted is looked at: any other fact stays where it is in `Walk.known`.
 
-import { Fact, isNewest, newestOf, unlearn } from "./known"
+import {
+  Fact,
+  isNewest,
+  isNewestBelow,
+  isPassed,
+  newestOf,
+  unlearn,
+} from "./known"
 import {
   Left,
   again,
@@ -46,20 +53,17 @@ function countsAt(w: Walk, fork: Fork): Map<i32, i32> {
   return out
 }
 
-// The facts at `fork` that no call ends, of the variables that this walk writes after it.
-function writtenSince(w: Walk, fork: Fork): Fact[] {
-  const out: Fact[] = []
+// Where the facts at `fork` stand that no call ends, of the variables that this walk writes after it.
+function writtenSince(w: Walk, fork: Fork): i32[] {
+  const out: i32[] = []
   if w.wroteLog.length == fork.wrote { return out }
   const k = w.known
   for slot, was in countsAt(w, fork) {
     let at = k.newest[slot] ?? -1
     while at >= 0 {
       const f = k.facts[at]
-      if at < fork.mark
-        && !f.ends
-        && f.writes == was
-        && newestOf(k, slot, f.path, fork.mark) == at {
-        out.push(f)
+      if !f.ends && f.writes == was && isNewestBelow(k, at, fork.mark) {
+        out.push(at)
       }
       at = k.older[at]
     }
@@ -85,9 +89,11 @@ export function knownSince(w: Walk, fork: Fork): PartKnown[] {
       out.push({ slot: f.slot, path: f.path, f: leftNow(w, f) })
     }
   }
-  for f in writtenSince(w, fork) {
-    if newestOf(k, f.slot, f.path, k.facts.length) < fork.mark {
-      out.push({ slot: f.slot, path: f.path, f: null })
+  for before in writtenSince(w, fork) {
+    if !isPassed(k, before, fork.mark) {
+      out.push(
+        { slot: k.facts[before].slot, path: k.facts[before].path, f: null },
+      )
     }
   }
   return out
@@ -136,7 +142,10 @@ export function backAt(w: Walk, fork: Fork) {
       knowNow(w, again(w, l.f, l.over))
     }
   }
-  for f in writtenSince(w, fork) { knowNow(w, again(w, f, f.over)) }
+  for at in writtenSince(w, fork) {
+    const f = w.known.facts[at]
+    knowNow(w, again(w, f, f.over))
+  }
 }
 
 // Has hold from here what the one path knows that comes to its end, `ran`, after others that parted at `fork`.
@@ -148,7 +157,8 @@ export function knowOnly(w: Walk, fork: Fork, ran: PartKnown[]) {
       knowNow(w, again(w, l.f, l.over))
     }
   }
-  for f in writtenSince(w, fork) {
+  for at in writtenSince(w, fork) {
+    const f = w.known.facts[at]
     if partIn(of, ran, f.slot, f.path) == null {
       knowNow(w, again(w, f, f.over))
     }

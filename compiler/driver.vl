@@ -148,7 +148,6 @@ import {
 // driver owns two obligations: the per-compile reset (the carrier is keyed by arena
 // index, so a reused index would read the previous program's answer), and three of
 // the eight in-place name writers (the module merge's renames below).
-import { nodePruneReset, nodeSrcOf } from "./symbols"
 import { demangleSpelling } from "./tyname"
 import {
   homeMaskOf,
@@ -157,6 +156,7 @@ import {
 } from "./check_builtin_names"
 import {
   LintRow,
+  LintSites,
   lint,
   lintCodeAt,
   lintColAt,
@@ -165,19 +165,9 @@ import {
   lintLineAt,
   lintMsgAt,
   lintReset,
-  lintSetPlusLinks,
-  lintSetScalarReads,
-  lintSetSource,
-  lintSetStrIndexes,
   lintSevAt,
 } from "./lint"
-import {
-  fmtAddComment,
-  fmtKeepAt,
-  fmtResetComments,
-  fmtSetSource,
-  formatProgram,
-} from "./format"
+import { fmtKeepAt, formatProgram } from "./format"
 import { fmtDrift } from "./format_drift"
 import { i32ListEq, i32ListHas, strListHas, strMapListPush } from "./listutil"
 
@@ -200,10 +190,9 @@ export function srcPush(c: i32): i32 {
 // feeding a code-point consumer (`srcPush` per char, then `fromCodePoints`) re-encodes
 // every non-ASCII character before the lexer sees it — `'é'` would lex as two
 // characters. A string handed over as a string has no unit to get wrong.
-export function srcSetStr(s: string): i32 {
+export function srcSetStr(s: string) {
   cpAccReset(vcAcc)
   vcSrcStr = s
-  return 0
 }
 // ── the host-seed ABI stamp ───────────────────────────────────────────────────
 // The number a `vl` binary checks before it trusts this seed, compared with `==`. A
@@ -385,11 +374,10 @@ export function vcLoadToksEntry(src: string): i32 {
 }
 // Parse-side state every entry that re-parses clears first. `NeverCalls` is
 // per-parse; a stale row would answer for the previous program's nodes.
-function parseStateReset(): i32 {
+function parseStateReset() {
   parseTablesReset()
   vcDiagMsgBufI = -1
   modResolveDiagN = 0
-  return 0
 }
 
 // Whether the parse of the last check dropped tokens in any module, kept past the lint's own parse.
@@ -549,7 +537,6 @@ export function buildReset() {
   paramDefaultTablesReset()
   ropeReset(W)
   emitErr = ""
-  nodePruneReset()
   errorsReset()
 }
 
@@ -606,9 +593,7 @@ export type Declared = { local: string, key: string, name: string }
 export type ParsedModule = {
   key: string,
   root: i32,
-  // Its source, and the token ranges of it that the parser skips.
   src: string,
-  cuts: i32[],
   span: { node: i32, nodeEnd: i32, tok: i32, tokEnd: i32 },
   // Whether it is a dependency (diagnostics.md D4.7), std's among them.
   dep: boolean,
@@ -680,7 +665,6 @@ export function parsedModules(whole: boolean): ParsedModule[] {
         key: "entry",
         root,
         src: text,
-        cuts: [],
         span: { node, nodeEnd: P.nodes.length, tok, tokEnd: tokStreamLen() },
         dep: false,
         imports: [],
@@ -734,7 +718,6 @@ export function parsedModules(whole: boolean): ParsedModule[] {
         key: modKeys[m],
         root,
         src: modSrcs[m],
-        cuts: if m < depSkip.length { depSkip[m] } else { [] },
         span: {
           node: modLoadNode[o],
           nodeEnd: if last { P.nodes.length } else { modLoadNode[o + 1] },
@@ -898,14 +881,13 @@ let plArmed = false
 
 // Retire the bank: every check entry calls this before it parses, so a check that stops
 // early leaves nothing a later lint could mistake for its own.
-export function plusLinksClear(): i32 {
+export function plusLinksClear() {
   plGen = plGen + 1
   plSites = []
   plSrcs = []
   plLinks = []
   plStrIdx = []
   plScalar = []
-  return 0
 }
 
 // The generation of the most recent check, for a caller to hand back to `lintUseCheck`.
@@ -920,7 +902,7 @@ export function lintUseCheck(gen: i32): i32 {
 
 // Keeps for the lint what the types of the program just checked answered: `rows`, and what `reportSite`
 // noted.
-export function plusLinksBank(rows: PlRow[]): i32 {
+export function plusLinksBank(rows: PlRow[]) {
   plSrcs = []
   plLinks = []
   plStrIdx = []
@@ -949,7 +931,6 @@ export function plusLinksBank(rows: PlRow[]): i32 {
   plBankSites(plLinks, "plus", rows)
   plBankSites(plStrIdx, "strIdx", rows)
   plBankSites(plScalar, "scalar", rows)
-  return 0
 }
 
 // What the linter asks the types: `plLinks`, `plStrIdx` and `plScalar`.
@@ -960,11 +941,7 @@ export type PlRow = { table: PlTable, tok: i32, answer: i32 }
 
 // Fold the answers of `rows` to `table` into `banks`, one map per module: a site reads what
 // every check of it answered, and 0 where they differ.
-function plBankSites(
-  banks: Map<i32, i32>[],
-  table: PlTable,
-  rows: PlRow[],
-): i32 {
+function plBankSites(banks: Map<i32, i32>[], table: PlTable, rows: PlRow[]) {
   for x in rows {
     if x.table == table && x.tok >= 0 && x.tok < tokStreamLen() {
       const m = modOfTok(x.tok)
@@ -981,23 +958,15 @@ function plBankSites(
     const m = if tk < 0 { -1 } else { modOfTok(tk) }
     if m >= 0 && m < banks.length { banks[m][tokStart(tk)] = x.answer }
   }
-  return 0
 }
 
-// Hand the lint module `m`'s banked links when the bank covers `src`, else none.
-function plusLinksFor(m: i32, src: string): i32 {
+// What the banked check says of module `m`, when the bank covers `src`.
+function lintSitesFor(m: i32, src: string): LintSites | null {
   const ok = plArmed && m >= 0 && m < plSrcs.length && m < plLinks.length
   if ok && m < plStrIdx.length && m < plScalar.length && plSrcs[m] == src {
-    lintSetPlusLinks(plLinks[m], true)
-    lintSetStrIndexes(plStrIdx[m], true)
-    lintSetScalarReads(plScalar[m], true)
-  } else {
-    const none: Map<i32, i32> = Map()
-    lintSetPlusLinks(none, false)
-    lintSetStrIndexes(none, false)
-    lintSetScalarReads(none, false)
+    return { plus: plLinks[m], strIdx: plStrIdx[m], scalar: plScalar[m] }
   }
-  return 0
+  return null
 }
 
 // The VL checkout this process resolves `std:` from — the same tree `std_source()`
@@ -1126,10 +1095,7 @@ function lintSrcRun(): i32 {
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
   markNeverCallsByDecl()
-  lintSetSource(vcSource())
-  plusLinksFor(0, vcSource())
-  lint(root)
-  return lintCount()
+  return lint(root, vcSource(), lintSitesFor(0, vcSource()))
 }
 
 export function lintSevLen(i: i32): i32 { return lintSevAt(i).length }
@@ -1161,7 +1127,7 @@ let lgMods: i32[] = []
 
 // Copy the lint sink (one module's `lint(root)` run) into the graph accumulators
 // under module index `m`.
-function lgCopySink(m: i32): i32 {
+function lgCopySink(m: i32) {
   let i = 0
   while i < lintCount() {
     lgCodes.push(lintCodeAt(i))
@@ -1173,7 +1139,6 @@ function lgCopySink(m: i32): i32 {
     lgMods.push(m)
     i = i + 1
   }
-  return 0
 }
 
 // Every module of the graph, each against its own file.
@@ -1338,14 +1303,12 @@ function lintGraphRun(): i32 {
       const count = lgCodes.length
       const pbo = parseBankOpen(modOneShot)
       vcLoadToksMod(m)
-      let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
+      let root = parseBankServe(modKeys[m], modSrcs[m], pbo, true)
       if root < 0 { root = parseProgram() }
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() && !dgDropped() {
         markNeverCallsByDecl()
-        lintSetSource(modSrcs[m])
-        plusLinksFor(m, modSrcs[m])
-        lint(root)
+        lint(root, modSrcs[m], lintSitesFor(m, modSrcs[m]))
         lgCopySink(m)
         lgKeep(m, sites, count)
       }
@@ -1395,29 +1358,15 @@ function withSeparators(src: string, at: i32[]): string {
 
 function formatText(src: string): i32 {
   parseStateReset()
-  // Lex once, feeding tokens into the parser AND the formatter's comment table
-  // (the formatter slices spans from `src` and places comments around them).
-  fmtSetSource(src)
-  fmtResetComments()
+  // Lexed once, for the parser and for the formatter, which places the comments.
   const r = tokenize(src)
   let i = 0
   while i < r.tokens.length {
     P.toks.push(r.tokens[i])
     i = i + 1
   }
-  let d = 0
-  while d < r.diags.length {
-    const lexed = r.diags[d]
+  for lexed in r.diags {
     diagAtSpot(lexed.msg, lexed.line, lexed.col, lexed.endCol, 0)
-    d = d + 1
-  }
-  let c = 0
-  while c < r.comments.length {
-    const cm = r.comments[c]
-    let tr = 0
-    if cm.trailing { tr = 1 }
-    fmtAddComment(cm.text, cm.start, cm.line, tr)
-    c = c + 1
   }
   if P.diags.length > 0 { return -1 }
   const parsed = parseProgramFaithful()
@@ -1431,13 +1380,15 @@ function formatText(src: string): i32 {
   if parsed.sepAt.length > 0 {
     return formatText(withSeparators(src, parsed.sepAt))
   }
-  vcFmtOut = formatProgram(parsed.root)
+  const kept: i32[] = []
+  let done = formatProgram(parsed.root, src, r.comments, kept)
   // A statement the printer would change beyond its layout is printed as written instead.
-  let drift = fmtDrift(src, r, vcFmtOut)
-  while drift >= 0 && fmtKeepAt(drift) {
-    vcFmtOut = formatProgram(parsed.root)
-    drift = fmtDrift(src, r, vcFmtOut)
+  let drift = fmtDrift(src, r, done)
+  while drift >= 0 && fmtKeepAt(done.printed, kept, drift) {
+    done = formatProgram(parsed.root, src, r.comments, kept)
+    drift = fmtDrift(src, r, done)
   }
+  vcFmtOut = done.text
   if drift >= 0 { return -2 }
   // ── round-trip safety gate ──────────────────────────────────────────────────
   // Re-parses the output: a printer bug's unparseable text is a loud -2, never data loss
@@ -1729,24 +1680,18 @@ function emitErrTokIx(): i32 {
   const t = declAnchorTokIx(emitErrAt)
   if t < 0 || t != P.pos - 1 { return t }
   // A node minted after parsing holds the parser's final cursor until it adopts an anchor; that
-  // token names the end of the last module, so its source node answers, else its leading
-  // child's.
+  // token names the end of the last module, so its leading child's answers.
   const m = mintedAnchorTok(emitErrAt, 8)
   return if m >= 0 { m } else { t }
 }
 
-// The token a node minted after parsing stands for: its own anchor when it took one, else its
-// recorded source node's, else that of its first child in source order that has one (a member
-// read's object, a call's callee); -1 past `depth` hops or where none has one.
+// The token a node minted after parsing stands for: its own anchor when it took one, else
+// that of its first child in source order that has one (a member read's object, a call's callee);
+// -1 past `depth` hops or where none has one.
 function mintedAnchorTok(ix: i32, depth: i32): i32 {
   if ix < 0 || ix >= P.nodes.length || depth <= 0 { return -1 }
   const t = declAnchorTokIx(ix)
   if t >= 0 && t != P.pos - 1 { return t }
-  const src = nodeSrcOf(ix)
-  if src >= 0 && src != ix {
-    const s = mintedAnchorTok(src, depth - 1)
-    if s >= 0 { return s }
-  }
   for k in nodeChildren(ix) {
     const c = mintedAnchorTok(k, depth - 1)
     if c >= 0 { return c }
@@ -1796,14 +1741,12 @@ export function satBuild() {
   }
   satSize = sz
   satLive = true
-  return 0
 }
 
 export function satDrop() {
   satMin = []
   satSize = 0
   satLive = false
-  return 0
 }
 
 // The largest token index `t <= last` in node `node`'s span `[nl, nr]` whose start is at or
@@ -1889,12 +1832,10 @@ export function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
   // The file table, in module order, through the one speller the name section's own suffix
   // uses — so the two cannot spell a file two ways.
   const files: string[] = []
-  let r = 0
-  while r < toks.length {
-    const m = spanTokModule(toks[r])
+  for tok in toks {
+    const m = spanTokModule(tok)
     while files.length <= m { files.push("") }
     if files[m] == "" { files[m] = srcmapPathOf(m) }
-    r = r + 1
   }
   // A single-file program has no module table: its one file is the entry, spelled as the
   // module table spells an entry, by its name.
@@ -1902,24 +1843,16 @@ export function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
   const payload: u8[] = []
   const prev = wTarget(payload)
   wULEB(files.length)
-  let f = 0
-  while f < files.length {
-    wName(files[f])
-    f = f + 1
-  }
+  for x in files { wName(x) }
   // One row per span: the byte range, its anchor's line and column, and which file. A row
   // with line 0 has no anchor at all, so it is dropped rather than written and skipped — and
   // the count is a ULEB prefix, so the kept rows are counted before any are written.
   let kept = 0
-  let c = 0
-  while c < toks.length {
-    if spanTokLine(toks[c]) > 0 { kept = kept + 1 }
-    c = c + 1
+  for v in toks {
+    if spanTokLine(v) > 0 { kept = kept + 1 }
   }
   wULEB(kept)
-  let i = 0
-  while i < toks.length {
-    const t = toks[i]
+  for t, i in toks {
     const ln = spanTokLine(t)
     if ln > 0 {
       wULEB(from[i])
@@ -1928,7 +1861,6 @@ export function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
       wULEB(spanTokCol(t))
       wULEB(spanTokModule(t))
     }
-    i = i + 1
   }
   wTarget(prev)
   const sec: u8[] = []
@@ -2201,7 +2133,7 @@ export function modCacheStat(which: i32): i32 {
 }
 // Records module `m`'s imports and exports, from the cached scan when there is one. The rows are
 // shared with the cache and carry the table index, so a key committed twice is scanned twice.
-function modScanCached(m: i32, key: string, src: string): i32 {
+function modScanCached(m: i32, key: string, src: string) {
   const kept = if modKeyIx[key] == m { modCacheLookup(key, src) } else { null }
   const file = kept ?? modScan(key, src)
   modCache[key] = file
@@ -2217,15 +2149,11 @@ function modScanCached(m: i32, key: string, src: string): i32 {
     r.mod = m
     reExps.push(r)
   }
-  return 0
 }
-// `vcLoadToks` for module `m` through the cache, less the functions `depSkip` leaves out: with the
-// cache dropped, such a module is scanned again. A module whose lex left diagnostics is lexed again,
+// `vcLoadToks` for module `m` through the cache. A module whose lex left diagnostics is lexed again,
 // which raises them, and so is one whose tokens leave out bodies, unless the reader is to `skim` it.
 function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
-  const skip = if m < depSkip.length { depSkip[m] } else { [] }
-  let file = modCacheLookup(modKeys[m], modSrcs[m])
-  if file == null && skip.length > 0 { file = modScan(modKeys[m], modSrcs[m]) }
+  const file = modCacheLookup(modKeys[m], modSrcs[m])
   let cached = if file != null { file.toks } else { null }
   if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
   let docs = file.docs
@@ -2234,19 +2162,7 @@ function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
     cached = r.tokens
     docs = docLinesIn(r.comments)
   }
-  const dst = P.toks
-  const n = cached.length
-  let sk = 0
-  let ti = 0
-  while ti < n {
-    if sk < skip.length && ti == skip[sk] {
-      ti = skip[sk + 1]
-      sk = sk + 2
-    } else {
-      dst.push(cached[ti])
-      ti = ti + 1
-    }
-  }
+  P.toks.push(...cached)
   docLinesSet(m, docs)
   return tokStreamLen()
 }
@@ -2389,8 +2305,7 @@ function modIsRelative(spec: string): boolean {
 export function modIsStdSpec(spec: string): boolean {
   if !modKeyIsStd(spec) { return false }
   let segLen = 0
-  let i = 4
-  while i < spec.length {
+  for i in 4 until spec.length {
     const c = spec[i]
     if c == '/' {
       if segLen == 0 { return false }
@@ -2400,7 +2315,6 @@ export function modIsStdSpec(spec: string): boolean {
     } else {
       return false
     }
-    i = i + 1
   }
   return segLen > 0
 }
@@ -2430,10 +2344,8 @@ export function modKeyIsStd(key: string): boolean {
 // The directory portion of a `/`-separated key (no trailing slash), "" if none.
 export function modDirOf(key: string): string {
   let slash = -1
-  let i = 0
-  while i < key.length {
+  for i in 0 until key.length {
     if key[i] == '/' { slash = i }
-    i = i + 1
   }
   if slash < 0 { return "" }
   // An explicit `return` — a bare member-call TAIL expression routes through the
@@ -2485,11 +2397,9 @@ export function modNormalize(path: string): string {
     i = i + 1
   }
   let out = ""
-  let s = 0
-  while s < segs.length {
+  for x, s in segs {
     if s > 0 { out = out + "/" }
-    out = out + segs[s]
-    s = s + 1
+    out = out + x
   }
   if absolute { return "/" + out }
   return out
@@ -2528,18 +2438,14 @@ function modRelFrom(dir: string, abs: string): string {
   let k = 0
   while k < d.length && k < a.length && d[k] == a[k] { k = k + 1 }
   let out = ""
-  let i = k
-  while i < d.length {
+  for i in k until d.length {
     if d[i] != "" { out = out + "../" }
-    i = i + 1
   }
-  let t = k
-  while t < a.length {
+  for t in k until a.length {
     if a[t] != "" {
       out = out + a[t]
       if t + 1 < a.length { out = out + "/" }
     }
-    t = t + 1
   }
   return out
 }
@@ -2762,7 +2668,6 @@ function modExportRecord(
   file.exports.push(
     { mod: -1, name, line: nameLine, col: nameCol, kwLine, kwCol },
   )
-  return 0
 }
 
 // The token after the declaration keyword of the `export` at `toks[at]`, past a `flat` before
@@ -2901,7 +2806,6 @@ export const HOME_SURE_LINE = -8
 export function impWritten(r: ImportRow): boolean {
   return r.specLine > HOME_EDGE_LINE
 }
-export let depWhole = false
 export let homeOn = false
 
 // The home modules the calls `.f(` in `toks` very likely use, bit `k` for `HOME_SPECS[k]`: `f` names
@@ -2945,7 +2849,6 @@ function modInjectEdge(file: ModFile, key: string, line: i32) {
       specKind: SPEC_STRING,
     },
   )
-  return 0
 }
 
 // `export const { a, b: n } = v` from the `{` at `at`: each name the pattern binds (`n`, not the
@@ -2979,7 +2882,6 @@ function modExportPattern(
       j = j + 1
     }
   }
-  return 0
 }
 
 // `modScan`'s arm for an `import` or an `export { … }` whose keyword is `toks[kw]`: one import row
@@ -3044,7 +2946,7 @@ export function modIndexOfKey(key: string): i32 { return modKeyIx[key] ?? -1 }
 // Keeps `modPending` as the unresolved import keys in first-import order. Both tables only
 // grow until `modReset`, so only the imports since the last call are read, and a key once
 // resolved leaves the list for good.
-function modRecomputePending(): i32 {
+function modRecomputePending() {
   while modPendScanned < imps.length {
     const k = imps[modPendScanned].key
     if k != "" && modPendSeen[k] == null {
@@ -3065,7 +2967,6 @@ function modRecomputePending(): i32 {
     if modIndexOfKey(k) < 0 { left.push(k) }
   }
   modPending = left
-  return 0
 }
 
 // ── module pipeline (load, order, validate) ─────────────────────────────────
@@ -3165,8 +3066,7 @@ type ModOrigin = { oMod: i32, oName: string }
 export function modExportOrigin(m: i32, name: string): ModOrigin {
   let cm = m
   let cn = name
-  let hops = 0
-  while hops < MOD_DEPTH_MAX {
+  for hops in 0 until MOD_DEPTH_MAX {
     let nextMod = -1
     let nextName = ""
     for x in expReRowsOf(cn) {
@@ -3183,7 +3083,6 @@ export function modExportOrigin(m: i32, name: string): ModOrigin {
     if nextMod < 0 { return { oMod: cm, oName: cn } }
     cm = nextMod
     cn = nextName
-    hops = hops + 1
   }
   return { oMod: cm, oName: cn }
 }
@@ -3202,7 +3101,7 @@ function modReachSet() {
 // Per module, whether the entry reaches it over the written imports, or with `home` over the home
 // edges too.
 function modReachBy(home: boolean): boolean[] {
-  const all = depWhole || entryIsStdModule()
+  const all = entryIsStdModule()
   const out: boolean[] = []
   const edges: i32[][] = []
   for _ in modKeys {
@@ -3377,11 +3276,9 @@ function modNotExportedNote(
   const near = mimpNearMisses(name, d)
   if near.length == 0 { return "" }
   let out = " — did you mean `" + near[0] + "`"
-  let i = 1
-  while i < near.length {
+  for i in 1 until near.length {
     if i == near.length - 1 { out = out + " or `" } else { out = out + ", `" }
     out = out + near[i] + "`"
-    i = i + 1
   }
   return out + "?"
 }
@@ -3391,24 +3288,18 @@ function modNotExportedNote(
 // indexed already, and the re-export is the answer only where its module is imported already.
 function modMissingImportIndex() {
   // The written imports only: an injected home edge is no import a hint can tell the author to edit.
-  const wMod: i32[] = []
-  const wKey: string[] = []
-  const wSpec: string[] = []
-  for r in imps {
-    if impWritten(r) {
-      wMod.push(r.mod)
-      wKey.push(r.key)
-      wSpec.push(r.spec)
-    }
-  }
-  mimpBegin(modKeys, wMod, wKey, wSpec)
+  // Copies: a cached row takes its module's new index when the next graph is staged.
+  const written = imps.filter(impWritten)
+  mimpBegin(
+    modKeys,
+    written.map((r) => ({ mod: r.mod, key: r.key, spec: r.spec })),
+  )
   for x in exps { mimpAddExport(x.name, x.mod, -1) }
   for x in reExps {
     const from = modExportOrigin(x.mod, x.name)
     const same = from.oMod != x.mod && from.oName == x.name
     mimpAddExport(x.name, x.mod, if same { from.oMod } else { -1 })
   }
-  return 0
 }
 
 // The tail of the not-exported refusal when the name is a builtin: a numeric intrinsic's home,
@@ -3477,9 +3368,7 @@ export function modParseAll(skim: boolean = false): i32[] {
   // rows would answer this one's queries.
   docLinesReset()
   piBeginFn()
-  let o = 0
-  while o < modOrder.length {
-    const m = modOrder[o]
+  for m in modOrder {
     const piSpan = piOpenFn()
     P.pos = tokStreamLen()
     // Record where this module's tokens begin so an occurrence's token maps back
@@ -3495,24 +3384,21 @@ export function modParseAll(skim: boolean = false): i32[] {
     if skim {
       roots.push(modSkim(m))
       mendRaise(m)
-      o = o + 1
       continue
     }
     vcLoadToksMod(m)
     // A module's image carries the parse flags it set itself; the earlier modules' merge back after.
     const flagsBefore = parseFlagsTake()
     // An unchanged module replays its banked parse instead of parsing again (`parse_bank.vl`).
-    const cut = if m < depSkip.length { depSkip[m] } else { [] }
-    let root = parseBankServe(modKeys[m], modSrcs[m], cut, pbo, false)
+    let root = parseBankServe(modKeys[m], modSrcs[m], pbo, false)
     if root < 0 {
       root = parseProgram()
-      parseBankKeep(modKeys[m], modSrcs[m], cut, pbo, root)
+      parseBankKeep(modKeys[m], modSrcs[m], pbo, root)
     }
     roots.push(root)
     if piSpan.length > 0 { piCloseFn(piSpan, modIdKeyOf(modKeys[m]), root) }
     parseFlagsMerge(flagsBefore)
     mendRaise(m)
-    o = o + 1
   }
   return roots
 }
@@ -3545,8 +3431,7 @@ function modSkim(m: i32): i32 {
   const flags = parseFlagsTake()
   const file = modCacheLookup(modKeys[m], modSrcs[m])
   const known = if file == null || file.toks == null { null } else { file.known }
-  const cuts = if m < depSkip.length { depSkip[m] } else { [] }
-  if known != null && i32ListEq(cuts, known.cuts) {
+  if known != null {
     vcLoadToksMod(m, true)
     const root = parseProgram(
       false,
@@ -3590,7 +3475,7 @@ function modSkim(m: i32): i32 {
     {
       open,
       known: null,
-      made: if clean { { gaps: bodies.made, cuts, sizes: sizesFrom(open), flags: own, homes } } else { null },
+      made: if clean { { gaps: bodies.made, sizes: sizesFrom(open), flags: own, homes } } else { null },
       wanted: false,
     },
   )
@@ -3695,8 +3580,6 @@ export function modIsDep(m: i32): boolean {
   return own != null && own != (modRootOf(modKeys[0]) ?? own)
 }
 
-export let depSkip: i32[][] = []
-
 // The position in dependency order of the module type diagnostic `i` is anchored in (the
 // entry's when it has no anchor), or -1 for any other diagnostic or a single-source check.
 // Listing type diagnostics stably by it gives the same rows whether or not a check served.
@@ -3705,10 +3588,8 @@ export function diagOrderKey(i: i32): i32 {
   if j < 0 || j >= E.diags.length || modKeys.length == 0 { return -1 }
   let m = tDiagMod(j)
   if m < 0 { m = 0 }
-  let o = 0
-  while o < modOrder.length {
-    if modOrder[o] == m { return o }
-    o = o + 1
+  for x, o in modOrder {
+    if x == m { return o }
   }
   return -1
 }

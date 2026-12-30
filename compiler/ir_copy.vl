@@ -14,20 +14,18 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SDrop,
   SEffect,
-  SGlobalSet,
+  SFlat,
   SIf,
   SIntSwitch,
   SLet,
   SListSet,
   SLoop,
-  SRawOp,
-  SReturn,
-  SSetField,
-  STrap,
   irNodeNew,
+  irNodeOpnds,
+  irNodeWith,
   irOutVarOf,
+  irRhsOf,
   irRhsOpnds,
   irRhsWith,
   irSpanNoteKind,
@@ -101,7 +99,7 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
         continue
       }
     }
-    const r = rhsOf(n)
+    const r = irRhsOf(n)
     const w = if r == null { null } else { irRhsWith(r, { omAt: g }) }
     if (
       n is SLet
@@ -138,10 +136,6 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
   }
 }
 
-function rhsOf(n: IrNode): Rhs | null {
-  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-}
-
 // Statement `n` in copy `cp`: its right side `w`, its operands as `g` reads them, its variables and
 // labels the copy's.
 function nodeWith(
@@ -168,12 +162,6 @@ function nodeWith(
     SLet => { lDst: dst(n.lDst), lRhs: w ?? n.lRhs }
     SEffect => { efRhs: w ?? n.efRhs }
     SAssign => { asDst: dst(n.asDst), asSrc: g(n.asSrc) }
-    SListSet => { lsV: g(n.lsV), lsIx: g(n.lsIx), lsSrc: g(n.lsSrc), lsProven: n.lsProven }
-    SBoundsCheck => { bcV: g(n.bcV), bcIx: g(n.bcIx) }
-    SSetField => { sfV: g(n.sfV), sfIx: n.sfIx, sfSrc: g(n.sfSrc) }
-    SGlobalSet => { gsSym: n.gsSym, gsSrc: g(n.gsSrc) }
-    SReturn => { rtHas: n.rtHas, rtV: g(n.rtV) }
-    SDrop => { dpV: g(n.dpV) }
     SBr => {
       const to = cp.cpLab[n.brLabel] ?? -1
       return {
@@ -191,7 +179,6 @@ function nodeWith(
     }
     SBlock => { bkLabel: lab(n.bkLabel), bkBody: run(n.bkBody), bkOut: dst(n.bkOut) }
     SLoop => { lpLabel: lab(n.lpLabel), lpBody: run(n.lpBody) }
-    SRawOp => { srOp: n.srOp, srHeap: n.srHeap, srArgs: n.srArgs.map(g), srImm: n.srImm }
     SIntSwitch => {
       isTail: n.isTail,
       isOut: dst(n.isOut),
@@ -202,7 +189,7 @@ function nodeWith(
       isArms: runs(n.isArms),
       isElse: run(n.isElse),
     }
-    STrap => n
+    SFlat => irNodeWith(n, m) ?? n
   }
 }
 
@@ -223,8 +210,7 @@ function varCopy(f: IrFn, cp: RunCopy, v: i32, own: boolean): i32 {
 // operands after that read: the stack holds operands in the order their lets stand.
 function sumNew(f: IrFn, cp: RunCopy, id: i32, nth: i32, out: i32[]): Opnd {
   const n = f.irNodes[id]
-  const r = rhsOf(n)
-  const os = if r != null { irRhsOpnds(r) } else if n is SListSet { [n.lsV, n.lsIx, n.lsSrc] } else if n is SSetField { [n.sfV, n.sfSrc] } else { [] }
+  const os = irNodeOpnds(n)
   let seen = 0
   let to = out.length
   for o in os {

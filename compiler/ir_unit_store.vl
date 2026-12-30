@@ -68,7 +68,16 @@ import {
 import { i32ToStr } from "./ast"
 import { synthConstRefIdx } from "./emit_state"
 
-import { IrFn, MAP_OP_VALS, OImm, OStr, RCall, SEffect, SLet } from "./ir"
+import {
+  IrFn,
+  MAP_OP_VALS,
+  OImm,
+  OStr,
+  RCall,
+  SEffect,
+  SLet,
+  irNodeOpnds,
+} from "./ir"
 import { UnitHolds, UnitUnder } from "./ir"
 import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
 import { irLeafAt, irLeafForget, irLeafNote } from "./ir_inline"
@@ -93,7 +102,6 @@ import {
   unitHostCode,
   unitModule,
   unitModuleWhy,
-  unitOpnds,
   unitReady,
   unitSession,
   unitTypeEntry,
@@ -811,12 +819,18 @@ function reachFrom(gs: Graphs, at: i32): i32 {
   return low
 }
 
+// A new group that holds nothing yet.
+function holdsNew(gs: Graphs): UnitHolds {
+  const at = gs.gsGroups
+  gs.gsGroups = at + 1
+  return { uhAt: at, uhParts: [] }
+}
+
 // Writes the group of those from place `from` on.
 function closeGroup(gs: Graphs, from: i32) {
   const owns = gs.gsOwn.slice(from, gs.gsOwn.length)
   const ats = gs.gsOpen.slice(from, gs.gsOpen.length)
-  const holds: UnitHolds = { uhAt: gs.gsGroups, uhParts: [] }
-  gs.gsGroups = gs.gsGroups + 1
+  const holds = holdsNew(gs)
   let why = ""
   // Each part is listed once, however many fields hold it: every unit goes through them.
   const listed: Set<i32> = Set()
@@ -934,7 +948,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   const k: UnitUnder = {
     uuStore: store.usId,
     uuKey: "",
-    uuHolds: { uhAt: -1, uhParts: [] },
+    uuHolds: holdsNew(store.usGraphs),
     uuWhy: "",
   }
   const key: string[] = []
@@ -971,7 +985,8 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
     const u = if g == null { null } else { g.irUnder }
     name(if u == null { "" } else { u.uuKey })
     if u != null {
-      k.uuHolds.uhParts.push(...u.uuHolds.uhParts)
+      // As one part: functions that copy each other's bodies reach the same storage by many ways.
+      k.uuHolds.uhParts.push(u.uuHolds)
       if u.uuStore != store.usId {
         k.uuWhy = "it calls " + c.ulName + ", which another store offered"
       }
@@ -1040,7 +1055,7 @@ function notListed(f: IrFn, n: UnitNeeds): string {
   }
   for x, i in f.irNodes {
     let ok = known.has(f.irNodeRep[i])
-    for o in unitOpnds(x) {
+    for o in irNodeOpnds(x) {
       if o is OImm && !known.has(o.oiRep) || o is OStr && !known.has(o.osRep) {
         ok = false
       }
@@ -1163,7 +1178,7 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   k.kuRows = rowsWithout(c)
   const callees: Map<string, boolean> = Map()
   for x in PRINTS { callees["f" + x] = true }
-  // The groups that its storages are in or hold, found as far as its code asks.
+  // The groups that its storages, and those of the bodies it copies, are in or hold, found as far as its code asks.
   const near: UnitHolds[] = [...t.uuHolds.uhParts]
   const groups: Set<i32> = Set()
   let looked = 0

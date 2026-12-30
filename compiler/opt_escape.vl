@@ -26,38 +26,32 @@ const ESCAPE_INLINE_EXPANDED_BYTES = 4096
 const ESCAPE_INLINE_GROWTH_FLOOR = 65536
 const SATURATED = 0x7fffffff
 
-// The module the last `optEscapeChoose` renamed, and per function index the bytes
-// `[nameAt, nameAt + nameLen)` of its name there (-1 for none), for `optEscapeRestore`.
-let chosenFrom: u8[] = []
-let fromNameAt: i32[] = []
-let fromNameLen: i32[] = []
-let restorePending = false
+// A module that `optEscapeChoose` renamed, and per function index the bytes
+// `[at, at + len)` of its name there (-1 for none), for `optEscapeRestore`.
+export type Renamed = { from: u8[], at: i32[], len: i32[] }
 
-// Chooses the callees to inline for the staged module. Returns 1 with `optOut` holding the
+// Chooses the callees to inline for the staged module. Leaves in `optOut` the
 // module renamed for the step, every chosen callee `L4c.<index>` and every other defined
-// function `L4n.<index>`; 0 with an empty answer when nothing is chosen or the module does
+// function `L4n.<index>`; null with an empty answer when nothing is chosen or the module does
 // not decode.
-export function optEscapeChoose(): i32 {
+export function optEscapeChoose(): Renamed | null {
   optOutSet([])
-  restorePending = false
   const b = optInBytes()
   const s = newScanState(true)
-  if !scanModule(s) { return 0 }
+  if !scanModule(s) { return null }
   const chosen = escapeChoice(s)
-  if chosen.length == 0 { return 0 }
+  if chosen.length == 0 { return null }
   const w = wnRead(b)
-  if !w.ok { return 0 }
+  if !w.ok { return null }
   const n = s.nImports + s.bodySize.length
   const table = wnTable(w, n)
   const entries: u8[] = []
   let count = 0
-  fromNameAt = []
-  fromNameLen = []
-  let f = 0
-  while f < n {
+  const names: Renamed = { from: b, at: [], len: [] }
+  for f in 0 until n {
     const r = table[f]
-    fromNameAt.push(if r >= 0 { w.at[r] } else { -1 })
-    fromNameLen.push(if r >= 0 { w.len[r] } else { 0 })
+    names.at.push(if r >= 0 { w.at[r] } else { -1 })
+    names.len.push(if r >= 0 { w.len[r] } else { 0 })
     if f >= s.nImports {
       const name: u8[] = []
       for cp in if chosen[f] { "L4c." } else { "L4n." } { name.push(cp) }
@@ -68,22 +62,16 @@ export function optEscapeChoose(): i32 {
       wnEntry(entries, f, b, w.at[r], w.len[r])
       count = count + 1
     }
-    f = f + 1
   }
   optOutSet(wnWrite(b, w, count, entries))
-  chosenFrom = b
-  restorePending = true
-  return 1
+  return names
 }
 
-// Gives the staged output of the step every function's name back from the module
-// `optEscapeChoose` renamed: 1 with `optOut` holding the restored module; 0 when some defined
-// function lost the name the step gave it; -1 when the module does not decode; -2 with no
-// renamed module to restore from.
-export function optEscapeRestore(): i32 {
+// Gives the staged output of the step every function's name back from
+// `names`: 1 with `optOut` holding the restored module; 0 when some defined
+// function lost the name the step gave it; -1 when the module does not decode.
+export function optEscapeRestore(names: Renamed): i32 {
   optOutSet([])
-  if !restorePending { return -2 }
-  restorePending = false
   const b = optInBytes()
   const s = newScanState(true)
   if !scanModule(s) { return -1 }
@@ -93,8 +81,7 @@ export function optEscapeRestore(): i32 {
   const table = wnTable(w, n)
   const entries: u8[] = []
   let count = 0
-  let f = 0
-  while f < n {
+  for f in 0 until n {
     const r = table[f]
     if f < s.nImports {
       if r >= 0 {
@@ -104,12 +91,11 @@ export function optEscapeRestore(): i32 {
     } else {
       const o = if r >= 0 { originalIndex(b, w.at[r], w.len[r]) } else { -1 }
       if o == -1 { return 0 }
-      if o >= 0 && o < fromNameAt.length && fromNameAt[o] >= 0 {
-        wnEntry(entries, f, chosenFrom, fromNameAt[o], fromNameLen[o])
+      if o >= 0 && o < names.at.length && names.at[o] >= 0 {
+        wnEntry(entries, f, names.from, names.at[o], names.len[o])
         count = count + 1
       }
     }
-    f = f + 1
   }
   optOutSet(wnWrite(b, w, count, entries))
   return 1
@@ -126,10 +112,8 @@ function originalIndex(b: u8[], at: i32, len: i32): i32 {
   const end = at + len
   if b[i] == 0x2b { i = i + 1 }
   if i == end { return -1 }
-  let k = i
-  while k < end {
+  for k in i until end {
     if b[k] < 0x30 || b[k] > 0x39 { return -1 }
-    k = k + 1
   }
   while i < end - 1 && b[i] == 0x30 { i = i + 1 }
   const digits = end - i
@@ -269,14 +253,11 @@ function escapeFacts(s: ScanState): EscapeFacts {
     f = f + 1
   }
   const callerOf = fill(callerStart[n], 0)
-  let k = 0
-  while k < s.siteCallee.length {
-    const g = s.siteCallee[k]
+  for g, k in s.siteCallee {
     if g >= 0 && g < n {
       callerOf[place[g]] = s.siteCaller[k]
       place[g] = place[g] + 1
     }
-    k = k + 1
   }
   const once = runOnceSet(s)
   const cyclic = cyclicSet(s)
@@ -343,8 +324,7 @@ function producers(
   const n = allowed.length
   const found: boolean[] = []
   const work: i32[] = []
-  let f = 0
-  while f < n {
+  for f in 0 until n {
     let seed = false
     if allowed[f] {
       for t in e.gives[f] {
@@ -353,7 +333,6 @@ function producers(
     }
     found.push(seed)
     if seed { work.push(f) }
-    f = f + 1
   }
   while work.length > 0 {
     const g = work.pop() ?? -1
@@ -384,13 +363,11 @@ function escapeRound(
   let changed = true
   while changed {
     changed = false
-    let f = s.nImports
-    while f < n {
+    for f in s.nImports until n {
       if !chosen[f] && e.eligible[f] && taker(s, e, f, chosen) {
         chosen[f] = true
         changed = true
       }
-      f = f + 1
     }
   }
   // Drop, to a fixpoint, a callee that hands a type it takes to a function not chosen, and
@@ -612,8 +589,7 @@ function cyclicSet(s: ScanState): boolean[] {
   const node: i32[] = []
   const pos: i32[] = []
   let next = 0
-  let root = 0
-  while root < nb {
+  for root in 0 until nb {
     if index[root] < 0 {
       index[root] = next
       low[root] = next
@@ -654,7 +630,6 @@ function cyclicSet(s: ScanState): boolean[] {
         }
       }
     }
-    root = root + 1
   }
   return out
 }

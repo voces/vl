@@ -240,7 +240,7 @@ what the function knows, but for the facts that a call can end, each of which is
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
-- Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part.
+- Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part. The two also link the facts of one part, for `isNewest`.
   `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.
   Slot -1 is no name's own, and `writesOf` searches for it. `Known.whole` begins at a fact's own count, is moved
   on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.

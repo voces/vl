@@ -50,6 +50,7 @@ import {
   unlisted,
 } from "./listed_bounds"
 import { boundKey, isShared, isWithin, parametersOf, typeNames } from "./says"
+import { isSaid } from "./functions"
 import { isLent, lentHere, methodsAsked } from "./lent"
 import { listNode, readOf } from "./lists"
 import {
@@ -121,9 +122,11 @@ import {
 import {
   Value,
   Walk,
+  factAt,
   fault,
   isNum,
   meets,
+  nameFor,
   newWalk,
   placeName,
   plain,
@@ -424,7 +427,8 @@ export function boundBy(
     out = said.mapIndexed((t, k) => if t >= 0 { t } else { before[k] })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
-  out = atPlace(w, a, s, h.types, met, out, want, node)
+  const alone = out
+  out = atPlace(w, a, s, h.types, vs, met, out, want, node)
   out = out.mapIndexed((t, k) => {
     if t >= 0 { return t }
     // Which code a function has that looks at a type parameter can't wait for a use of its result.
@@ -457,9 +461,18 @@ export function boundBy(
     }
   }
   const names = parametersOf(w, a, h, nodes, vs, node)
-  if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
-  for t in out { twinsMeet(w, t, node) }
-  return atBounds(w, a, h, out, names, node)
+  const ends = (args: i32[]): i32[] | null => {
+    const all = if hasBound { asBounds(w, a, h, s, args, vs, names, node) } else { args }
+    for t in all { twinsMeet(w, t, node) }
+    return atBounds(w, a, h, all, names, node)
+  }
+  if !hasBound || !w.i.reaches.has(factAt(w, node)) { return ends(out) }
+  // A place says nothing of a type parameter whose bound its type doesn't meet.
+  const wrong = w.faults.length
+  const placed = ends(out)
+  if placed != null { return placed }
+  while w.faults.length > wrong { w.faults.pop() }
+  return ends(alone.mapIndexed((t, k) => if t < 0 { out[k] } else { t }))
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -546,25 +559,25 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   return if want < 0 || !met.some((m) => shapeOf(w.ts, m.v.ty) == NULL) { NEVER } else { askedOf(w, s, met, hole, want, true) }
 }
 
-// The first type that a place of type `want` has where the result of `s` has `hole` and that all of `met` go to, or NEVER:
-// of several records that are alike the place may say several. `alone`: only where it says no other.
-function askedOf(
-  w: Walk,
-  s: Signature,
-  met: Met[],
-  hole: i32,
-  want: i32,
-  alone: boolean,
-): i32 {
+// The one type, all of it known, that a place of type `want` gives type parameter `hole` in a result of type `result`, or
+// -1.
+export function placeSays(w: Walk, result: i32, hole: i32, want: i32): i32 {
+  const t = if same(w.ts, result, hole) { want } else { onlyType(w, placeHas(w, result, hole, want)) }
+  return if t != NEVER && isSaid(w, t) { t } else { -1 }
+}
+
+// The types that a place of type `want` has where a result of type `result` has `hole`: of several records that are alike
+// the place may say several.
+function placeHas(w: Walk, result: i32, hole: i32, want: i32): i32[] {
   const asked: Met[] = []
   // A result that is not written says nothing.
-  if s.result < 0 { return NEVER }
+  if result < 0 { return [] }
   // A result that is no union goes to one member of a place that is, such as `f64[] | null`.
-  const places = if membersOf(w.ts, s.result).length > 1 { [want] } else { membersOf(w.ts, want) }
+  const places = if membersOf(w.ts, result).length > 1 { [want] } else { membersOf(w.ts, want) }
   for t in places {
     addMet(
       w,
-      s.result,
+      result,
       {
         v: plain(t, ovOf(-1)),
         made: -1,
@@ -577,8 +590,26 @@ function askedOf(
       asked,
     )
   }
-  const isMixed = asked.some((m) => !same(w.ts, m.v.ty, asked[0].v.ty))
-  if alone && isMixed { return NEVER }
+  return asked.map((m) => m.v.ty)
+}
+
+// The one type that all of `types` are, or NEVER.
+function onlyType(w: Walk, types: i32[]): i32 {
+  return if types.length > 0 && types.every((t) => same(w.ts, t, types[0])) { types[0] } else { NEVER }
+}
+
+// The first type that a place of type `want` has where the result of `s` has `hole` and that all of `met` go to, or NEVER.
+// `alone`: only where it says no other.
+function askedOf(
+  w: Walk,
+  s: Signature,
+  met: Met[],
+  hole: i32,
+  want: i32,
+  alone: boolean,
+): i32 {
+  const asked = placeHas(w, s.result, hole, want)
+  if alone && onlyType(w, asked) == NEVER { return NEVER }
   const fits = (t: i32) => shapeOf(w.ts, t) != NOTHING
     && met.every((m) => {
     const one = literalOf(w.ts, m.v)
@@ -590,24 +621,32 @@ function askedOf(
     ).how
       != "refused"
   })
-  return asked.map((m) => m.v.ty).find(fits) ?? NEVER
+  return asked.find(fits) ?? NEVER
 }
 
 // `own`, the types that the arguments of a call give the type parameters of `s`, or others where the call makes
 // something around new values that a place of type `want` refuses at those: then each parameter that only new values
-// have a say in takes the place's type, if the place takes the whole result so (T9.5b). One that is still open takes its
-// type from the place by itself.
+// have a say in takes the place's type, if the place takes the whole result so (T9.5b). In a call that hands its arguments
+// what its place says (`reach.vl`), other values have no say either where they go there as they are (T9.6b). One that is
+// still open takes its type from the place by itself.
 function atPlace(
   w: Walk,
   a: Answer,
   s: Signature,
   holes: i32[],
+  vs: Value[],
   met: Met[][],
   own: i32[],
   want: i32,
   node: i32,
 ): i32[] {
-  if want < 0 || s.result < 0 || holes.includes(s.result) { return own }
+  const isTold = w.i.reaches.has(factAt(w, node))
+    && !holes
+    .mapIndexed((hole, k) => own[k] < 0 && hasPart(w.ts, s.result, [hole]))
+    .some((o) => o)
+  if want < 0 || s.result < 0 || !isTold && holes.includes(s.result) {
+    return own
+  }
   const goes = (args: i32[]) => {
     const at = signatureAt(
       w,
@@ -622,17 +661,58 @@ function atPlace(
       || deliver(w.ts, at.result, want, false).how != "refused"
   }
   if goes(own) { return own }
-  const at = own.mapIndexed((t, k) => {
-    if t < 0
-      || met[k].length == 0
-      || !hasPart(w.ts, s.result, [holes[k]])
-      || !met[k].every((m) => isWrittenOut(w, m)) {
+  const asPlace = (told: boolean) => own.mapIndexed((t, k) => {
+    if t < 0 || met[k].length == 0 || !hasPart(w.ts, s.result, [holes[k]]) {
       return t
     }
-    const asked = askedOf(w, s, met[k], holes[k], want, false)
-    return if asked == NEVER { t } else { asked }
+    const asked = if told { placeSays(w, s.result, holes[k], want) } else { askedOf(w, s, met[k], holes[k], want, false) }
+    const goThere = asked >= 0
+      && asked != NEVER
+      && met[k].every(
+      (m) => isWrittenOut(w, m) || told && staysAs(w, m.v.ty, asked),
+    )
+    return if goThere { asked } else { t }
   })
+  if isTold {
+    const at = asPlace(true)
+    if goes(at) && areTaken(w, a, vs, at, node) { return at }
+    if holes.includes(s.result) { return own }
+  }
+  const at = asPlace(false)
   return if goes(at) { at } else { own }
+}
+
+// Whether each of the arguments `vs` of the call of `a` at `node` goes to its parameter, where the type parameters stand for
+// `args`.
+function areTaken(
+  w: Walk,
+  a: Answer,
+  vs: Value[],
+  args: i32[],
+  node: i32,
+): boolean {
+  const at = signatureAt(w, a, args, node)
+  if at == null { return false }
+  for p, k in at.params {
+    const one = literalOf(w.ts, vs[k])
+    if !isTaken(w, vs[k], p)
+      && (one < 0 || deliver(w.ts, one, p, false).how == "refused") {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether `v`, an argument or what a call gives, goes to a place of type `p`.
+export function isTaken(w: Walk, v: Value, p: i32): boolean {
+  if p < 0
+    || deliver(w.ts, v.ty, p, false).how != "refused"
+    || nameFor(w, v, p) >= 0 {
+    return true
+  }
+  const m = v.made
+  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
+    || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
 // Whether `m` is new: a number written out in the call, a text, or a list or a record that nothing else holds. The

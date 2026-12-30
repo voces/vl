@@ -25,9 +25,6 @@ Operands evaluated in a different order from the source, or a lowering that cann
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
   does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
   expression.
-  A `null` that code produces (a call, a read, an
-  `if`'s or a `match`'s value) takes a local with no slot: the code runs there, its value is
-  dropped, and the reader gets the `null` written afresh (`compiler/ir_lower.vl:ranNull`).
   No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
   producer's input so that the lowering never overrides a mark as a second decider.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
@@ -35,7 +32,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
   included); a reader takes the values staged for it in their stack order, so one it takes after
   a constant or a local's read, or below one it took already, takes a local
   (`compiler/ir_stackify.vl:skTakeOrder`). It walks a reader's operands in the order the lowering
-  writes them (`compiler/ir.vl:irRhsOpnds`, a record literal's by `compiler/ir.vl:irRecWriteOrder`).
+  writes them (`compiler/ir.vl:irNodeOpnds`, a record literal's by `compiler/ir.vl:irRecWriteOrder`).
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.

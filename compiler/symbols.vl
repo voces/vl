@@ -25,7 +25,6 @@ import {
   loopVarName,
   nodeAt,
 } from "./ast"
-import { PagedTable, pagedGet, pagedNew } from "./sparse_table"
 
 // ── the table ────────────────────────────────────────────────────────────────
 // `sidMap` is the only place a name→id decision is made, and it probes before it
@@ -63,80 +62,25 @@ let sidLogBumps = 0
 export const IDENT_BUILTIN = -2
 const identDeclIx: i32[] = []
 // `declShadowIx[d]`: the declaration of the same name that `d` hides where it is declared, by the
-// binder's scoping rule; absent for none. `declMoved` maps a declaration a rewrite moved to its new node.
+// binder's scoping rule; absent for none.
 const declShadowIx: Map<i32, i32> = Map()
-const declMoved: Map<i32, i32> = Map()
 
-let astPruned: PagedTable = pagedNew(0)
-let astPrunedLen = 0
-let astPrunedAny = false
-// The functions whose bodies the driver pruned, in order, and those of them whose body a check
-// has read since (`pruneBodyRead`).
-
-// The top-level bindings whose type comes from their uses (statements.md S2.2), the candidates a
-// kept read makes demand every body that writes or delivers them.
-// Clears the mask for a new compile.
-export function nodePruneReset() {
-  astPruned = pagedNew(0)
-  astPrunedLen = 0
-  astPrunedAny = false
-  return 0
-}
-
-// The demand the checker installs: site `site` refers to `decl`.
-function siteDemandNone(_site: i32, _decl: i32): i32 { return 0 }
-const siteDemandFn: (site: i32, decl: i32) => i32 = siteDemandNone
-// The one writer of a site's reference to a declaration (lazy-check.md): every table that maps a
-// site to a declaration records through it, so a kept site's reference demands a pruned body.
-// A declaration the mask leaves unmarked can demand nothing, so its sites skip the demand.
-export function siteDeclRecord(site: i32, decl: i32) {
-  if astPrunedAny
-    && site >= 0
-    && decl >= 0
-    && (decl >= astPrunedLen || pagedGet(astPruned, decl) != 0) {
-    siteDemandFn(site, decl)
-  }
-  siteRunFn(site, decl)
-  return 0
-}
-
-// The run-point listener the checker installs: site `site`
-// in the code being checked names `decl`.
-const siteRunFn: (site: i32, decl: i32) => i32 = siteDemandNone
 // Record that `Ident` `ix` resolves to declaration `declIx`.
 export function identSet(ix: i32, declIx: i32) {
   if ix < 0 { return 0 }
   while identDeclIx.length <= ix { identDeclIx.push(-1) }
   identDeclIx[ix] = declIx
-  siteDeclRecord(ix, declIx)
   return 0
 }
 
 // Record that declaration `d` hides declaration `o` of the same name; the binder's one writer.
 export function declShadowSet(d: i32, o: i32) {
-  if d < 0 || o < 0 && !declShadowIx.has(d) { return 0 }
+  if d < 0 || o < 0 && !declShadowIx.has(d) { return }
   if o < 0 { declShadowIx.delete(d) } else { declShadowIx[d] = o }
-  return 0
 }
 
-// The declaration `d` hides (`declShadowSet`), at its node after any move, or -1.
-export function declShadowOf(d: i32) {
-  const o = declShadowIx[d] ?? -1
-  if o < 0 { return -1 }
-  return declMoved[o] ?? o
-}
-
-// The source node each minted node copies, always recorded: what an elaborated instance table is
-// keyed by. Dense over the noted range: slot `i` is node `nodeSrcBase + i`'s source, or -1.
-let nodeSrcBase = 0
-let nodeSrcAt: i32[] = []
-
-// The source node `ix` copies, or -1 when it copies none.
-export function nodeSrcOf(ix: i32): i32 {
-  const k = ix - nodeSrcBase
-  if ix < 0 || k < 0 || k >= nodeSrcAt.length { return -1 }
-  return nodeSrcAt[k]
-}
+// The declaration `d` hides (`declShadowSet`), or -1.
+export function declShadowOf(d: i32): i32 { return declShadowIx[d] ?? -1 }
 
 // `memberSlot[c]`: the row of member call `c`, or of its member callee, in the columns below.
 // Keyed sparsely, since few nodes are member calls; the rows are dense, so a redirect walks
@@ -160,7 +104,6 @@ export function memberDeclSet(callIx: i32, declIx: i32) {
 // `memberDeclSet` with the method `fnIx` already known, as a copy carries it.
 function memberRecord(callIx: i32, declIx: i32, fnIx: i32) {
   if callIx < 0 || callIx >= P.nodes.length { return 0 }
-  siteDeclRecord(callIx, declIx)
   let r = memberSlotRow(callIx)
   if r < 0 {
     r = memberDecl.length
@@ -248,18 +191,15 @@ function sidSyncEdits() {
   const n = arenaEditCount()
   const bumps = arenaEditBumpCount()
   if n >= sidLogPos && n - sidLogPos == bumps - sidLogBumps {
-    let i = sidLogPos
-    while i < n {
+    for i in sidLogPos until n {
       const s = arenaEditSlotAt(i)
       if s >= 0 && s < sidNode.length { sidNode[s] = SID_UNFILLED }
-      i = i + 1
     }
   } else {
     sidNode = []
   }
   sidLogPos = n
   sidLogBumps = bumps
-  return 0
 }
 
 // Per-compile reset (R2), called wherever `P.nodes = []` is: the carrier is keyed by
@@ -270,9 +210,6 @@ export function sidReset() {
   sidMap = Map()
   sidTexts = []
   sidNode = []
-  nodeSrcBase = 0
-  nodeSrcAt = []
   sidLogPos = arenaEditCount()
   sidLogBumps = arenaEditBumpCount()
-  return 0
 }

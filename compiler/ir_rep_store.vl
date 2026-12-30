@@ -1,3 +1,7 @@
+import { RNullable, RPrim, RRaw } from "./rep_node"
+import { repNodeAt } from "./rep_table"
+import { putSleb } from "./wasm_names"
+
 // Where a producer with no checker types (`ir_unit.vl`) stores each rep it mints: the heap type a
 // value of it is a reference to, and a list's backing array type. The code generator asks here before
 // it reads a rep's type, so a unit whose reps are all noted needs none. `unitsOpen` empties it.
@@ -40,6 +44,43 @@ export function repStoreBackOf(heap: i32): i32 { return rsBackOf[heap] ?? -1 }
 // The backing array type noted for list rep `rep`, or -1.
 export function repStoreBack(rep: i32): i32 {
   return if rep >= 0 && rep < rsBack.length { rsBack[rep] } else { -1 }
+}
+
+// How a value of rep `r` is declared in wasm, for every field, local, parameter, result and block: a
+// number's type, or a reference to the noted heap type, null only where the rep says so. Empty for a
+// rep without storage.
+export function repValtype(r: i32): u8[] {
+  const n = repNodeAt(r)
+  const heap = if n is RRaw { n.rwHeap } else { repStoreHeap(r) }
+  if heap != -1 {
+    const out: u8[] = [
+      if n is RNullable || n is RRaw && n.rwNull { 0x63 } else { 0x64 },
+    ]
+    putSleb(out, heap)
+    return out
+  }
+  if !(n is RPrim) { return [] }
+  return match n.rpK {
+    "i32" | "bool" | "u8" => [0x7f]
+    "i64" => [0x7e]
+    "f32" => [0x7d]
+    "f64" => [0x7c]
+    "v128" => [0x7b]
+    "null" | "str" => []
+  }
+}
+
+// `repValtype`, with null: a slot that is read before anything is known to be put in it, or that has a default.
+export function repSlotValtype(r: i32): u8[] {
+  const out = repValtype(r)
+  if out.length > 1 { out[0] = 0x63 }
+  return out
+}
+
+// Whether a value of rep `r` is a reference that is never null.
+export function repIsNonNull(r: i32): boolean {
+  const n = repNodeAt(r)
+  return if n is RRaw { !n.rwNull } else { repStoreHeap(r) != -1 && !(n is RNullable) }
 }
 
 // A map struct's fields, the one layout `tsMapStructBody` writes: the keys' and values' backings
@@ -87,10 +128,7 @@ export function repMapNote(t: MapCompactTys, val: i32): i32 {
 }
 
 // Notes that map rep `rep` has shape `slot`.
-export function repMapSet(rep: i32, slot: i32) {
-  rsMapOf[rep] = slot
-  return 0
-}
+export function repMapSet(rep: i32, slot: i32) { rsMapOf[rep] = slot }
 
 // The slot of the shape of key kind `kind` over key and value lists `keys` and `vals`, each its
 // wrapper and backing, a set's where `set`, or -1.
@@ -154,7 +192,6 @@ export function repStoreReset() {
   rsHeap = []
   rsBack = []
   rsTypes = []
-  return 0
 }
 
 // Adds an own heap type, its entry still to come (`repStoreTypeSet`): its row.
@@ -163,9 +200,6 @@ export function repStoreType(): i32 {
   return rsTypes.length - 1
 }
 
-export function repStoreTypeSet(row: i32, entry: u8[]) {
-  rsTypes[row] = entry
-  return 0
-}
+export function repStoreTypeSet(row: i32, entry: u8[]) { rsTypes[row] = entry }
 
 export function repStoreTypeAt(row: i32): u8[] { return rsTypes[row] }

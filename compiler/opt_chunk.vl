@@ -1,13 +1,21 @@
 // The `-O` loop-chunk step (docs/architecture/loop-chunk.md): every loop of run-once
 // code moves into a chunk function that runs at most `CHUNK_TRIPS` trips per call, and a driver
 // in its place calls it until it reports an exit. V8 has no on-stack replacement for wasm, so a
-// loop in a function entered once would keep its baseline code for its whole life. The host
-// stages the module with `optInLoad`, calls `optChunk`, and reads the rewritten module, then
-// `optChunkMoves` (each output body's op origins); `optRungArgv` marks each chunk `--no-inline`.
+// loop in a function entered once would keep its baseline code for its whole life.
+
+// `optChunk` reads the module in `optIn`, leaves the rewritten one in `optOut`, and answers its
+// chunks and body moves; `optRungArgv` marks each chunk `--no-inline`.
 
 import { i32ListEq } from "./listutil"
 import { WasmCursor, wcByte, wcNew, wcOp, wcU32 } from "./wasm_read"
-import { WasmBody, WasmSubType, readVal, wmRead, wmWrite } from "./wasm_write"
+import {
+  WasmBody,
+  WasmModule,
+  WasmSubType,
+  readVal,
+  wmRead,
+  wmWrite,
+} from "./wasm_write"
 import {
   copyBytes,
   putSleb,
@@ -33,23 +41,30 @@ export const CHUNK_CALLS = 64
 // V8's cap on a function's parameters and on its results.
 const MAX_VALUES = 1000
 
-// The chunks of the last rewrite, as function indices, read by `optRungArgv`.
-let chunkFns: i32[] = []
-// Per chunk, the function its loop came from, for its name.
-let chunkParent: i32[] = []
-let movesOut: u8[] = []
+// What a rewrite made: its chunks, as function indices, and its body moves, in
+// `optMultivalueMoves`' format.
+export type Chunked = { fns: i32[], moves: u8[] }
 
-// The module under rewrite, its import count and its defined body count as read.
-let mm = wmRead([])
-let nImports = 0
-let nOriginal = 0
-// Per output body (by defined index): its op pairs, an input offset and an offset within its
-// code, and the input range its rows come from.
-let pairIn: i32[][] = []
-let pairOut: i32[][] = []
-let srcFrom: i32[] = []
-let srcTo: i32[] = []
-let rewritten: boolean[] = []
+// A body of the output: its op pairs, an input offset and an offset within its code, and the
+// input range its rows come from.
+type Traced = {
+  pairIn: i32[],
+  pairOut: i32[],
+  srcFrom: i32,
+  srcTo: i32,
+  rewritten: boolean,
+}
+
+// One rewrite of the staged module: the module, its import count and its body count as read.
+type Rewrite = {
+  mm: WasmModule,
+  nImports: i32,
+  nOriginal: i32,
+  traced: Traced[],
+  chunkFns: i32[],
+  // Per chunk, the function its loop came from, for its name.
+  chunkParent: i32[],
+}
 
 // A control frame: its opcode (0 for the function body), and its parameter and result types.
 type Frame = { op: i32, at: i32, params: i32[], results: i32[] }
@@ -76,80 +91,43 @@ type Region = {
   carriedW: i32[],
 }
 
-// The chunk set `optRungArgv` reads, for the module the last `optChunk` wrote.
-export function optChunkSet(): i32[] { return chunkFns }
-
-// Forgets the chunk set, for a chain that did not run the step.
-export function optChunkClear(): i32 {
-  chunkFns = []
-  return 0
-}
-
-// The last rewrite's body moves, in `optMultivalueMoves`' format.
-export function optChunkMoves(): i32 {
-  optOutSet(movesOut)
-  return 0
-}
-
-// Rewrites the staged module; 1 with the output staged when a loop moved, else 0.
-export function optChunk(): i32 {
-  chunkFns = []
-  chunkParent = []
-  movesOut = []
-  nImports = 0
-  mm = wmRead(optInBytes())
-  if !mm.ok { return 0 }
+// Rewrites the staged module and leaves it in `optOut`; null when no loop moved.
+export function optChunk(): Chunked | null {
+  const m = wmRead(optInBytes())
+  if !m.ok { return null }
   const s = newScanState(false)
-  if !scanModule(s) { return 0 }
-  nImports = s.nImports
-  nOriginal = mm.bodies.length
-  const once = runOnceSet(s)
-  pairIn = []
-  pairOut = []
-  srcFrom = []
-  srcTo = []
-  rewritten = []
-  let d = 0
-  while d < nOriginal {
-    pairIn.push([])
-    pairOut.push([])
-    srcFrom.push(mm.bodies[d].from)
-    srcTo.push(mm.bodies[d].to)
-    rewritten.push(false)
-    d = d + 1
+  if !scanModule(s) { return null }
+  const rw: Rewrite = {
+    mm: m,
+    nImports: s.nImports,
+    nOriginal: m.bodies.length,
+    traced: m.bodies.map(
+      (b) => ({ pairIn: [], pairOut: [], srcFrom: b.from, srcTo: b.to, rewritten: false }),
+    ),
+    chunkFns: [],
+    chunkParent: [],
   }
+  const once = runOnceSet(s)
   let changed = false
-  d = 0
-  while d < nOriginal {
-    if once[nImports + d] && !s.bodyReports[d] && rewriteBody(d, 0, -1) {
+  for d in 0 until rw.nOriginal {
+    if once[rw.nImports + d] && !s.bodyReports[d] && rewriteBody(rw, d, 0, -1) {
       changed = true
     }
-    d = d + 1
   }
-  if !changed {
-    chunkFns = []
-    return 0
-  }
-  const w = wmWrite(mm)
-  const named = withNames(w.bytes)
-  if named.length == 0 {
-    chunkFns = []
-    return 0
-  }
-  writeMoves(w.codeAt)
+  if !changed { return null }
+  const w = wmWrite(m)
+  const named = withNames(rw, w.bytes)
+  if named.length == 0 { return null }
   optOutSet(named)
-  mm = wmRead([])
-  pairIn = []
-  pairOut = []
-  return 1
+  return { fns: rw.chunkFns, moves: movesOf(rw, w.codeAt) }
 }
 
 // Rewrites defined body `d`, moving each loop at loop depth `target`; true when one moved. A
 // `limit` of 0 or more is where a chunk's copy with no counter starts: a loop past it that holds
 // no loop stays in place.
-function rewriteBody(d: i32, target: i32, limit: i32): boolean {
-  const body = mm.bodies[d]
-  const ty = mm.types[mm.funcTypes[d]]
+function rewriteBody(rw: Rewrite, d: i32, target: i32, limit: i32): boolean {
+  const body = rw.mm.bodies[d]
+  const ty = rw.mm.types[rw.mm.funcTypes[d]]
   const locals: i32[] = []
   for p in ty.params { locals.push(p) }
   let k = 0
@@ -163,6 +141,7 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
   }
   const nParams = ty.params.length
   const regions = findRegions(
+    rw,
     body.src,
     body.from,
     body.to,
@@ -207,10 +186,10 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
   // The origin of each op of this body in the input module: itself for a body read from the
   // input, else through the pairs that built it.
   const origin: Map<i32, i32> = Map()
-  if d >= nOriginal {
+  if d >= rw.nOriginal {
     let q = 0
-    while q < pairOut[d].length {
-      origin[pairOut[d][q]] = pairIn[d][q]
+    while q < rw.traced[d].pairOut.length {
+      origin[rw.traced[d].pairOut[q]] = rw.traced[d].pairIn[q]
       q = q + 1
     }
   }
@@ -224,16 +203,16 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
   while c.pos < c.end && !c.failed {
     const at = c.pos
     while ri < regions.length && regions[ri].at < at { ri = ri + 1 }
-    pushPair(d, origin, at, out.length, ins, outs)
+    pushPair(rw, d, origin, at, out.length, ins, outs)
     if ri < regions.length && regions[ri].at == at && regions[ri].ok {
       const r = regions[ri]
       if ri < nFirst {
         while first.length < ri { first.push(-1) }
-        const f = buildChunk(d, r, b, declared, locals, origin)
+        const f = buildChunk(rw, d, r, b, declared, locals, origin)
         first.push(f)
-        writeDriver(r, f, locals, out)
+        writeDriver(rw, r, f, locals, out)
       } else {
-        writeDriver(regions[ri - nFirst], first[ri - nFirst], locals, out)
+        writeDriver(rw, regions[ri - nFirst], first[ri - nFirst], locals, out)
       }
       c.pos = r.end
       ri = ri + 1
@@ -242,10 +221,10 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
       copyLocalOp(b, at, c.pos, code, [], nullable, out)
     }
   }
-  mm.bodies[d] = packBody(locals, nParams, out)
-  pairIn[d] = ins
-  pairOut[d] = outs
-  rewritten[d] = true
+  rw.mm.bodies[d] = packBody(locals, nParams, out)
+  rw.traced[d].pairIn = ins
+  rw.traced[d].pairOut = outs
+  rw.traced[d].rewritten = true
   return true
 }
 
@@ -262,6 +241,7 @@ function holdsLoop(b: u8[], r: Region): boolean {
 
 // Records that the op at `at` of body `d`'s code is written at `o`, when it has an origin.
 function pushPair(
+  rw: Rewrite,
   d: i32,
   origin: Map<i32, i32>,
   at: i32,
@@ -269,7 +249,7 @@ function pushPair(
   ins: i32[],
   outs: i32[],
 ) {
-  const src = if d >= nOriginal { origin[at] ?? -1 } else { at }
+  const src = if d >= rw.nOriginal { origin[at] ?? -1 } else { at }
   if src < 0 { return }
   ins.push(src)
   outs.push(o)
@@ -277,6 +257,7 @@ function pushPair(
 
 // The analysis walk: the loops at loop depth `target`, each with its reads, writes and exits.
 function findRegions(
+  rw: Rewrite,
   b: u8[],
   from: i32,
   to: i32,
@@ -297,7 +278,7 @@ function findRegions(
     const at = c.pos
     const op = b[at]
     if op == 0x03 && loopDepth == target && cur < 0 {
-      const ft = blockFrame(b, at + 1)
+      const ft = blockFrame(rw, b, at + 1)
       const r: Region = {
         at: at,
         end: -1,
@@ -342,7 +323,7 @@ function findRegions(
       noteInit(regions[cur], inits, b, at, op, code, types)
     }
     if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1f {
-      const ft = blockFrame(b, at + 1)
+      const ft = blockFrame(rw, b, at + 1)
       if !ft.ok && cur >= 0 { regions[cur].ok = false }
       frames.push({ op: op, at: at, params: ft.params, results: ft.results })
       if op == 0x03 { loopDepth = loopDepth + 1 }
@@ -386,11 +367,7 @@ function noteRegionOp(
   }
   if code == 0x0e {
     const n = wcU32(c)
-    let i = 0
-    while i <= n {
-      noteTarget(r, wcU32(c), ctl, frames, base)
-      i = i + 1
-    }
+    for i in 0 to n { noteTarget(r, wcU32(c), ctl, frames, base) }
   }
   if code == ((0xfb << 16) | 24) || code == ((0xfb << 16) | 25) {
     wcU32(c)
@@ -400,13 +377,11 @@ function noteRegionOp(
   if code == 0x1f {
     skipBlockType(c)
     const n = wcU32(c)
-    let i = 0
-    while i < n {
+    for i in 0 until n {
       const kind = wcByte(c)
       if kind <= 1 { wcU32(c) }
       // A catch clause's label is read outside the `try_table`'s own frame.
       noteTarget(r, wcU32(c), ctl, frames, base)
-      i = i + 1
     }
   }
 }
@@ -460,10 +435,8 @@ function noteTarget(r: Region, d: i32, ctl: i32, frames: Frame[], base: i32) {
 }
 
 function exitIndex(r: Region, j: i32): i32 {
-  let i = 0
-  while i < r.exitJ.length {
-    if r.exitJ[i] == j { return i }
-    i = i + 1
+  for x, i in r.exitJ {
+    if x == j { return i }
   }
   return -1
 }
@@ -485,14 +458,12 @@ function settleCarried(r: Region, lv: Liveness, types: i32[]) {
       orInto(out, t)
     }
   }
-  let l = 0
-  while l < nLocals {
+  for l in 0 until nLocals {
     const w = r.writeIn[l] && (head[l] || out[l])
     if w || r.readIn[l] && head[l] || r.unsetRead[l] {
       r.carried.push(l)
       if w { r.carriedW.push(l) }
     }
-    l = l + 1
   }
   if r.params.length + r.carried.length + 1 > MAX_VALUES { r.ok = false }
   if 1 + r.carriedW.length + slotTypes(r).length > MAX_VALUES { r.ok = false }
@@ -620,11 +591,7 @@ function liveness(b: u8[], from: i32, to: i32, nLocals: i32): Liveness {
       } else if code == 0x0e {
         const n = wcU32(cc)
         const t = falses(nLocals)
-        let i = 0
-        while i <= n {
-          orInto(t, targetLive(stack, lv, wcU32(cc), nLocals))
-          i = i + 1
-        }
+        for i in 0 to n { orInto(t, targetLive(stack, lv, wcU32(cc), nLocals)) }
         live = t
       } else if (
         code == 0x00
@@ -663,12 +630,10 @@ function catchTargets(
   const c = wcNew(b, at + 1, b.length)
   skipBlockType(c)
   const n = wcU32(c)
-  let i = 0
-  while i < n {
+  for i in 0 until n {
     const kind = wcByte(c)
     if kind <= 1 { wcU32(c) }
     orInto(live, targetLive(stack, lv, wcU32(c), live.length))
-    i = i + 1
   }
 }
 
@@ -683,10 +648,8 @@ function orInto(a: boolean[], b: boolean[]) {
 }
 
 function sameBools(a: boolean[], b: boolean[]): boolean {
-  let i = 0
-  while i < a.length {
-    if a[i] != b[i] { return false }
-    i = i + 1
+  for x, i in a {
+    if x != b[i] { return false }
   }
   return true
 }
@@ -730,7 +693,7 @@ function copyLocalOp(
 
 // The driver in a moved loop's place: it calls chunk `f` until its status is not 0, then
 // repeats the exit the status names. The driver's temporaries join `locals`.
-function writeDriver(r: Region, f: i32, locals: i32[], out: u8[]) {
+function writeDriver(rw: Rewrite, r: Region, f: i32, locals: i32[], out: u8[]) {
   const head: i32[] = []
   for t in r.params { head.push(addLocal(locals, nullOf(t))) }
   const status = addLocal(locals, 0x7f)
@@ -763,12 +726,10 @@ function writeDriver(r: Region, f: i32, locals: i32[], out: u8[]) {
   const castBack: boolean[] = []
   for l in r.carriedW { castBack.push(isNonNull(locals[l])) }
   setLocals(out, r.carriedW, castBack)
-  let h = 0
-  while h < head.length {
+  for x, h in head {
     getLocal(out, slots[h])
     out.push(0x21)
-    putUleb(out, head[h])
-    h = h + 1
+    putUleb(out, x)
   }
   getLocal(out, status)
   out.push(0x45)
@@ -778,7 +739,7 @@ function writeDriver(r: Region, f: i32, locals: i32[], out: u8[]) {
   // The exits, each repeated from inside this block and an `if`, then the fall-through's
   // values as the loop's results.
   out.push(0x02)
-  putBlockType(out, r.results)
+  putBlockType(rw, out, r.results)
   const fallAt = r.params.length
   let at = fallAt + r.results.length
   let e = 0
@@ -824,11 +785,9 @@ function setLocals(out: u8[], ls: i32[], cast: boolean[]) {
 
 // Pushes the slot locals `slots[at ..]` for the types `ts`, cast back to non-null where `ts` is.
 function pushSlots(out: u8[], slots: i32[], at: i32, ts: i32[]) {
-  let i = 0
-  while i < ts.length {
+  for x, i in ts {
     getLocal(out, slots[at + i])
-    if isNonNull(ts[i]) { out.push(0xd4) }
-    i = i + 1
+    if isNonNull(x) { out.push(0xd4) }
   }
 }
 
@@ -847,6 +806,7 @@ function addLocal(locals: i32[], t: i32): i32 {
 // fall-through; a branch out of the loop is renumbered to its block, whose end returns the
 // status with every slot. The counter at the loop head returns status 0.
 function buildChunk(
+  rw: Rewrite,
   d: i32,
   r: Region,
   b: u8[],
@@ -897,22 +857,22 @@ function buildChunk(
   // The wrappers, outermost first: the return's, then each exit's from the last.
   if r.ret {
     out.push(0x02)
-    putBlockType(out, r.retTypes)
+    putBlockType(rw, out, r.retTypes)
   }
   let e = r.exitJ.length - 1
   while e >= 0 {
     out.push(0x02)
-    putBlockType(out, r.exitTypes[e])
+    putBlockType(rw, out, r.exitTypes[e])
     e = e - 1
   }
   out.push(0x02)
-  putBlockType(out, r.results)
+  putBlockType(rw, out, r.results)
   // A block where the `if` choosing the copy goes, so every depth is already final.
   const choiceAt = out.length
   out.push(0x02)
-  putBlockType(out, r.results)
+  putBlockType(rw, out, r.results)
   pushLoopParams(out, r)
-  copyLoop(d, origin, r, b, map, nullable, out, ins, outs)
+  copyLoop(rw, d, origin, r, b, map, nullable, out, ins, outs)
   out.push(0x0b)
   // Each wrapper's end, innermost first, stores its values and returns its status.
   out.push(0x0b)
@@ -931,22 +891,26 @@ function buildChunk(
     stashReturn(out, r, map, slots, at, r.retTypes.length, 2 + r.exitJ.length)
   }
   out.push(0x0b)
-  const f = nImports + mm.bodies.length
-  mm.funcTypes.push(funcTypeIndex(ctypes.slice(0, nParams), resultTypes))
-  mm.bodies.push(packBody(ctypes, nParams, out))
-  pairIn.push(ins)
-  pairOut.push(outs)
-  srcFrom.push(originOf(d, origin, r.at))
-  srcTo.push(originOf(d, origin, r.end - 1) + 1)
-  rewritten.push(true)
-  chunkFns.push(f)
-  chunkParent.push(nImports + d)
+  const f = rw.nImports + rw.mm.bodies.length
+  rw.mm.funcTypes.push(funcTypeIndex(rw, ctypes.slice(0, nParams), resultTypes))
+  rw.mm.bodies.push(packBody(ctypes, nParams, out))
+  rw.traced.push(
+    {
+      pairIn: ins,
+      pairOut: outs,
+      srcFrom: originOf(rw, d, origin, r.at),
+      srcTo: originOf(rw, d, origin, r.end - 1) + 1,
+      rewritten: true,
+    },
+  )
+  rw.chunkFns.push(f)
+  rw.chunkParent.push(rw.nImports + d)
   // The loop is copied first. In the counted copy every loop one level in becomes a driver; the
   // copy with no counter keeps its loop-free inner loops in place, so an engine that compiles each
   // function once pays no call per inner loop, and calls the counted copy's chunk for the rest.
-  const fi = mm.bodies.length - 1
-  const split = twoCopies(fi, choiceAt, r, map, counter, head, slots)
-  rewriteBody(fi, 1, split)
+  const fi = rw.mm.bodies.length - 1
+  const split = twoCopies(rw, fi, choiceAt, r, map, counter, head, slots)
+  rewriteBody(rw, fi, 1, split)
   return f
 }
 
@@ -954,6 +918,7 @@ function buildChunk(
 // of the loop it holds, with the counter after the loop's head, then the copy with none.
 // Answers the offset of the `else` between them.
 function twoCopies(
+  rw: Rewrite,
   fi: i32,
   choiceAt: i32,
   r: Region,
@@ -962,12 +927,12 @@ function twoCopies(
   head: i32[],
   slots: i32[],
 ): i32 {
-  const body = mm.bodies[fi]
+  const body = rw.mm.bodies[fi]
   const b = body.src
   const origin: Map<i32, i32> = Map()
   let q = 0
-  while q < pairOut[fi].length {
-    origin[pairOut[fi][q]] = pairIn[fi][q]
+  while q < rw.traced[fi].pairOut.length {
+    origin[rw.traced[fi].pairOut[q]] = rw.traced[fi].pairIn[q]
     q = q + 1
   }
   const c = wcNew(b, choiceAt, body.to)
@@ -986,7 +951,7 @@ function twoCopies(
     if op == 0x0b { depth = depth - 1 }
   }
   const loopEnd = c.pos
-  const ty = mm.types[mm.funcTypes[fi]]
+  const ty = rw.mm.types[rw.mm.funcTypes[fi]]
   const mode = ty.params.length - 1
   const out: u8[] = []
   const ins: i32[] = []
@@ -1002,15 +967,15 @@ function twoCopies(
   out.push(0x05)
   copyOps(b, inner, loopEnd, origin, out, ins, outs)
   copyOps(b, loopEnd, body.to, origin, out, ins, outs)
-  mm.bodies[fi] = {
+  rw.mm.bodies[fi] = {
     localCount: body.localCount,
     localType: body.localType,
     src: out,
     from: 0,
     to: out.length,
   }
-  pairIn[fi] = ins
-  pairOut[fi] = outs
+  rw.traced[fi].pairIn = ins
+  rw.traced[fi].pairOut = outs
   return split
 }
 
@@ -1047,8 +1012,8 @@ function pushLoopParams(out: u8[], r: Region) {
   }
 }
 
-function originOf(d: i32, origin: Map<i32, i32>, at: i32): i32 {
-  if d < nOriginal { return at }
+function originOf(rw: Rewrite, d: i32, origin: Map<i32, i32>, at: i32): i32 {
+  if d < rw.nOriginal { return at }
   return origin[at] ?? 0
 }
 
@@ -1086,14 +1051,12 @@ function returnTuple(
   out.push(0x41)
   putSleb(out, status)
   const ts = slotTypes(r)
-  let i = 0
-  while i < ts.length {
+  for x, i in ts {
     if i >= at && i < at + n {
       getLocal(out, slots[i])
     } else {
-      putDefault(out, ts[i])
+      putDefault(out, x)
     }
-    i = i + 1
   }
   out.push(0x0f)
 }
@@ -1101,6 +1064,7 @@ function returnTuple(
 // Copies the loop `b[r.at, r.end)` into a chunk: locals through `map`, branches out of the loop
 // to their wrapper blocks, and a return to the return wrapper.
 function copyLoop(
+  rw: Rewrite,
   d: i32,
   origin: Map<i32, i32>,
   r: Region,
@@ -1118,7 +1082,7 @@ function copyLoop(
     const at = c.pos
     const op = b[at]
     const code = wcOp(c)
-    pushPair(d, origin, at, out.length, ins, outs)
+    pushPair(rw, d, origin, at, out.length, ins, outs)
     if code == 0x20 || code == 0x21 || code == 0x22 {
       copyLocalOp(b, at, c.pos, code, map, nullable, out)
     } else if code == 0x0c || code == 0x0d || code == 0xd5 || code == 0xd6 {
@@ -1129,11 +1093,7 @@ function copyLoop(
       const n = wcU32(cc)
       out.push(0x0e)
       putUleb(out, n)
-      let i = 0
-      while i <= n {
-        putUleb(out, relabel(r, wcU32(cc), ctl))
-        i = i + 1
-      }
+      for i in 0 to n { putUleb(out, relabel(r, wcU32(cc), ctl)) }
     } else if code == ((0xfb << 16) | 24) || code == ((0xfb << 16) | 25) {
       const cc = wcNew(b, at + 1, b.length)
       const sub = wcU32(cc)
@@ -1190,13 +1150,11 @@ function copyTryTable(
   copyBytes(out, b, btAt, c.pos - btAt)
   const n = wcU32(c)
   putUleb(out, n)
-  let i = 0
-  while i < n {
+  for i in 0 until n {
     const kind = wcByte(c)
     out.push(kind)
     if kind <= 1 { putUleb(out, wcU32(c)) }
     putUleb(out, relabel(r, wcU32(c), ctl))
-    i = i + 1
   }
 }
 
@@ -1243,7 +1201,7 @@ function writeCounter(
 // A block's frame types from its block type at `b[at]`: empty, one result, or a type index.
 type FrameTypes = { ok: boolean, params: i32[], results: i32[] }
 
-function blockFrame(b: u8[], at: i32): FrameTypes {
+function blockFrame(rw: Rewrite, b: u8[], at: i32): FrameTypes {
   const ft: FrameTypes = { ok: true, params: [], results: [] }
   const x = b[at]
   if x == 0x40 { return ft }
@@ -1255,12 +1213,15 @@ function blockFrame(b: u8[], at: i32): FrameTypes {
     return ft
   }
   const t = wcU32(c)
-  if c.failed || t < 0 || t >= mm.types.length || mm.types[t].form != 0x60 {
+  if c.failed
+    || t < 0
+    || t >= rw.mm.types.length
+    || rw.mm.types[t].form != 0x60 {
     ft.ok = false
     return ft
   }
-  for v in mm.types[t].params { ft.params.push(v) }
-  for v in mm.types[t].results { ft.results.push(v) }
+  for v in rw.mm.types[t].params { ft.params.push(v) }
+  for v in rw.mm.types[t].results { ft.results.push(v) }
   return ft
 }
 
@@ -1278,21 +1239,19 @@ function skipBlockType(c: WasmCursor) {
 }
 
 // Appends the block type of a block with no parameters and `results`.
-function putBlockType(out: u8[], results: i32[]) {
+function putBlockType(rw: Rewrite, out: u8[], results: i32[]) {
   if results.length == 0 { out.push(0x40) }
   else if results.length == 1 { putValType(out, results[0]) }
-  else { putSleb(out, funcTypeIndex([], results)) }
+  else { putSleb(out, funcTypeIndex(rw, [], results)) }
 }
 
 // The index of a function type `params -> results`: an existing one in a group of its own,
 // else one appended as its own group, so no existing group changes.
-function funcTypeIndex(params: i32[], results: i32[]): i32 {
+function funcTypeIndex(rw: Rewrite, params: i32[], results: i32[]): i32 {
   let t = 0
-  let g = 0
-  while g < mm.groupSize.length {
-    const n = mm.groupSize[g]
-    if n == 1 && !mm.groupExplicit[g] {
-      const st = mm.types[t]
+  for n, g in rw.mm.groupSize {
+    if n == 1 && !rw.mm.groupExplicit[g] {
+      const st = rw.mm.types[t]
       if (
         st.form == 0x60
         && st.prefix == 0
@@ -1303,7 +1262,6 @@ function funcTypeIndex(params: i32[], results: i32[]): i32 {
       }
     }
     t = t + n
-    g = g + 1
   }
   const st: WasmSubType = {
     prefix: 0,
@@ -1313,25 +1271,23 @@ function funcTypeIndex(params: i32[], results: i32[]): i32 {
     results: results.slice(0, results.length),
     mutable: [],
   }
-  mm.types.push(st)
-  mm.groupSize.push(1)
-  mm.groupExplicit.push(false)
-  return mm.types.length - 1
+  rw.mm.types.push(st)
+  rw.mm.groupSize.push(1)
+  rw.mm.groupExplicit.push(false)
+  return rw.mm.types.length - 1
 }
 
 // A body from its locals (parameters first) and its code.
 function packBody(locals: i32[], nParams: i32, code: u8[]): WasmBody {
   const counts: i32[] = []
   const types: i32[] = []
-  let i = nParams
-  while i < locals.length {
+  for i in nParams until locals.length {
     if types.length > 0 && types[types.length - 1] == locals[i] {
       counts[counts.length - 1] = counts[counts.length - 1] + 1
     } else {
       counts.push(1)
       types.push(locals[i])
     }
-    i = i + 1
   }
   return {
     localCount: counts,
@@ -1398,11 +1354,7 @@ function putDefault(out: u8[], v: i32) {
 }
 
 function zeros(out: u8[], n: i32) {
-  let i = 0
-  while i < n {
-    out.push(0)
-    i = i + 1
-  }
+  for i in 0 until n { out.push(0) }
 }
 
 function putValType(out: u8[], v: i32) {
@@ -1425,17 +1377,16 @@ function falses(n: i32): boolean[] {
 
 // `bytes` with each chunk named after the function its loop came from, then `.chunk` and its
 // number; empty when the names do not read.
-function withNames(bytes: u8[]): u8[] {
+function withNames(rw: Rewrite, bytes: u8[]): u8[] {
   const w = wnRead(bytes)
   if !w.ok { return [] }
-  const total = nImports + mm.bodies.length
+  const total = rw.nImports + rw.mm.bodies.length
   const table = wnTable(w, total)
   const entries: u8[] = []
   let count = 0
-  let f = 0
-  while f < total {
-    const ci = chunkOf(f)
-    const row = table[if ci >= 0 { rootParent(ci) } else { f }]
+  for f in 0 until total {
+    const ci = chunkOf(rw, f)
+    const row = table[if ci >= 0 { rootParent(rw, ci) } else { f }]
     if row >= 0 {
       if ci < 0 {
         wnEntry(entries, f, bytes, w.at[row], w.len[row])
@@ -1448,28 +1399,25 @@ function withNames(bytes: u8[]): u8[] {
       }
       count = count + 1
     }
-    f = f + 1
   }
   if count == 0 { return bytes }
   return wnWrite(bytes, w, count, entries)
 }
 
-function chunkOf(f: i32): i32 {
-  let i = 0
-  while i < chunkFns.length {
-    if chunkFns[i] == f { return i }
-    i = i + 1
+function chunkOf(rw: Rewrite, f: i32): i32 {
+  for chunkFn, i in rw.chunkFns {
+    if chunkFn == f { return i }
   }
   return -1
 }
 
 // The function a chunk's loop first came from, through every chunk between.
-function rootParent(ci: i32): i32 {
-  let p = chunkParent[ci]
-  let k = chunkOf(p)
+function rootParent(rw: Rewrite, ci: i32): i32 {
+  let p = rw.chunkParent[ci]
+  let k = chunkOf(rw, p)
   while k >= 0 {
-    p = chunkParent[k]
-    k = chunkOf(p)
+    p = rw.chunkParent[k]
+    k = chunkOf(rw, p)
   }
   return p
 }
@@ -1481,24 +1429,23 @@ function putDecimal(out: u8[], v: i32) {
 
 // The moves for a source map: per output body, the input range its rows come from and its op
 // pairs; a body the step left alone keeps every op at its offset within its code.
-function writeMoves(codeAt: i32[]) {
-  movesOut = []
-  const n = mm.bodies.length
+function movesOf(rw: Rewrite, codeAt: i32[]): u8[] {
+  const movesOut: u8[] = []
+  const n = rw.mm.bodies.length
   putUleb(movesOut, n)
-  let i = 0
-  while i < n {
-    putUleb(movesOut, srcFrom[i])
-    putUleb(movesOut, srcTo[i])
-    if rewritten[i] {
-      putUleb(movesOut, pairIn[i].length)
+  for i in 0 until n {
+    putUleb(movesOut, rw.traced[i].srcFrom)
+    putUleb(movesOut, rw.traced[i].srcTo)
+    if rw.traced[i].rewritten {
+      putUleb(movesOut, rw.traced[i].pairIn.length)
       let q = 0
-      while q < pairIn[i].length {
-        putUleb(movesOut, pairIn[i][q])
-        putUleb(movesOut, codeAt[i] + pairOut[i][q])
+      while q < rw.traced[i].pairIn.length {
+        putUleb(movesOut, rw.traced[i].pairIn[q])
+        putUleb(movesOut, codeAt[i] + rw.traced[i].pairOut[q])
         q = q + 1
       }
     } else {
-      const body = mm.bodies[i]
+      const body = rw.mm.bodies[i]
       const ins = [0]
       ins.pop()
       const c = wcNew(body.src, body.from, body.to)
@@ -1512,6 +1459,6 @@ function writeMoves(codeAt: i32[]) {
         putUleb(movesOut, codeAt[i] + at - body.from)
       }
     }
-    i = i + 1
   }
+  return movesOut
 }
