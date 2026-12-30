@@ -1,0 +1,185 @@
+// Finds code of compiler/ that exists in several near-identical forms.
+// Kind: instrument
+// Siblings: scripts/unreached.vl finds code that nothing uses, and tells nothing of code that stands twice
+// Run by hand: to look for code that one generic function can replace
+//
+//     vl run scripts/clones.vl -- [--window <tokens>] [--min <tokens>] [--names] [<file.vl>...]
+//
+// Two functions share a window where the same run of tokens stands in both, with every name, number and text
+// taken as alike (`--names` keeps the names after a `.` and before a `(`). Each line is a pair: the tokens they
+// share, that as a share of the shorter, and where they are.
+
+import { IoError, readTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { sort } from "std:array"
+import { parseI32 } from "std:fmt"
+import { exit } from "std:process"
+import { Utf8Error } from "std:utf8"
+import { P } from "../compiler/ast"
+import { parseTablesReset } from "../compiler/tok_load"
+import { die, vlFilesIn } from "./lib/common"
+import { declsOf } from "./lib/fn-decls"
+
+type Fn = { file: string, name: string, line: i32, toks: i32[] }
+type Hit = { fn: i32, at: i32 }
+type Pair = { a: i32, b: i32, shared: i32 }
+
+const ids = Map<string, i32>()
+
+function idOf(text: string): i32 {
+  const had = ids.get(text)
+  if had != null { return had }
+  ids.set(text, ids.length + 1)
+  return ids.length
+}
+
+function lineStarts(text: string): i32[] {
+  const out = [0]
+  let i = 0
+  while i < text.length {
+    if text[i] == 10 { out.push(i + 1) }
+    i = i + 1
+  }
+  return out
+}
+
+// The tokens of each function of `file`, names and literals taken as alike.
+function functionsOf(file: string, names: boolean): Fn[] {
+  const text = readTextFile(file)
+  if text is IoError { die("clones: cannot read \{file}", 2) }
+  const out: Fn[] = []
+  const starts = lineStarts(text)
+  parseTablesReset()
+  const decls = declsOf(text)
+  let t = 0
+  for d in decls {
+    if d.kind != "function" { continue }
+    const from = starts[d.start - 1]
+    const to = if d.end < starts.length { starts[d.end] } else { text.length }
+    while t < P.toks.length && P.toks[t].start < from { t = t + 1 }
+    const toks = []
+    while t < P.toks.length && P.toks[t].start < to {
+      const tok = P.toks[t]
+      const kind = tok.kind
+      if kind == "NEWLINE" || kind == "EOF" { t = t + 1; continue }
+      if kind == "IDENT" {
+        const kept = names
+          && (t > 0 && P.toks[t - 1].text == "."
+          || t + 1 < P.toks.length && P.toks[t + 1].text == "(")
+        toks.push(idOf(if kept { tok.text } else { "name" }))
+      } else if kind == "NUMBER" || kind == "STRING" {
+        toks.push(idOf("literal"))
+      } else {
+        toks.push(idOf(tok.text))
+      }
+      t = t + 1
+    }
+    out.push({ file: file, name: d.name, line: d.start, toks: toks })
+  }
+  return out
+}
+
+function hashAt(toks: i32[], at: i32, n: i32): i64 {
+  let h = 1469598103934665603
+  for i in at until at + n { h = (h ^ toks[i] as i64) * 1099511628211 }
+  return h
+}
+
+function distinct(toks: i32[], at: i32, n: i32): i32 {
+  const seen = Set<i32>()
+  for k in at until at + n { seen.add(toks[k]) }
+  return seen.length
+}
+
+function main(args: string[]): i32 {
+  let window = 30
+  let min = 60
+  let names = false
+  let files = []
+  let i = 0
+  while i < args.length {
+    if args[i] == "--window" || args[i] == "--min" {
+      const n = if i + 1 < args.length { parseI32(args[i + 1]) } else { null }
+      if n == null { die("clones: \{args[i]} needs a number", 2) }
+      if args[i] == "--window" { window = n } else { min = n }
+      i = i + 1
+    } else if args[i] == "--names" {
+      names = true
+    } else {
+      files.push(args[i])
+    }
+    i = i + 1
+  }
+  if files.length == 0 {
+    const all = vlFilesIn("compiler")
+    if all is IoError { die("clones: no compiler/ here", 2) }
+    files = all.map((f) => "compiler/\{f}")
+  }
+  const fns = []
+  for f in files {
+    for fn in functionsOf(f, names) { fns.push(fn) }
+  }
+  let total = 0
+  for fn in fns { total = total + fn.toks.length }
+  print("\{files.length} files, \{fns.length} functions, \{total} tokens")
+  // Each window, by its hash.
+  const at = Map<i64, Hit[]>()
+  for { toks }, f in fns {
+    for k in 0 to toks.length - window {
+      const h = hashAt(toks, k, window)
+      const had = at.get(h)
+      if had == null {
+        at.set(h, [{ fn: f, at: k }])
+      } else {
+        had.push({ fn: f, at: k })
+      }
+    }
+  }
+  // Tokens of `a` that a window shared with `b` covers, by pair.
+  const ends = Map<i64, i32>()
+  const shared = Map<i64, i32>()
+  for { toks }, f in fns {
+    for k in 0 to toks.length - window {
+      const h = hashAt(toks, k, window)
+      const hits = at.get(h) ?? []
+      if hits.length > 1 && hits.length < 60 && distinct(toks, k, window) >= 8 {
+        const seen = Set<i32>()
+        for hit in hits {
+          if hit.fn <= f || seen.has(hit.fn) { continue }
+          seen.add(hit.fn)
+          const key = (f as i64) * 100000 + (hit.fn as i64)
+          const end = ends.get(key) ?? 0
+          const from = if k > end { k } else { end }
+          shared.set(key, (shared.get(key) ?? 0) + k + window - from)
+          ends.set(key, k + window)
+        }
+      }
+    }
+  }
+  const pairs: Pair[] = []
+  for key in shared.keys() {
+    const n = shared.get(key) ?? 0
+    if n >= min {
+      pairs.push(
+        { a: (key ~/ 100000) as! i32, b: (key % 100000) as! i32, shared: n },
+      )
+    }
+  }
+  sort(pairs, (x, y) => x.shared > y.shared)
+  for p in pairs {
+    const a = fns[p.a]
+    const b = fns[p.b]
+    const short = if a.toks.length < b.toks.length { a.toks.length } else { b.toks.length }
+    print(
+      "\{p.shared} \{p.shared * 100 ~/ short}% \{a.file}:\{a.line} \{a.name} (\{a.toks.length}) ~ \{b.file}:\{b.line} \{b.name} (\{b.toks.length})",
+    )
+  }
+  return 0
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("clones: an argument is not UTF-8", 2)
+} else {
+  exit(main(argv))
+}
