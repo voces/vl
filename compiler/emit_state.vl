@@ -69,11 +69,6 @@ const fnLiveRank: i32[] = []
 export let fnDeadAsked = -1
 export let fnDeadAskedBy = -1
 
-// Whether reachability removes slot `fe`.
-export function fnIsDead(fe: i32): boolean {
-  return fe >= 0 && fe < fnLiveRank.length && fnLiveRank[fe] < 0
-}
-
 function fnDeadNote(fe: i32) {
   if fnDeadAsked < 0 {
     fnDeadAsked = fe
@@ -90,12 +85,6 @@ export function fnIdx(fe: i32): i32 {
     if r < 0 { fnDeadNote(fe) }
     return if r >= 0 { gImports + r } else { gImports + fe }
   }
-  return gImports + fe
-}
-// The table slot, and so the closure id, of the user function at `fnStmts` slot `fe`; the table
-// keeps every slot, so removal moves no id.
-export function fnTableSlot(fe: i32): i32 {
-  if fnIsDead(fe) { fnDeadNote(fe) }
   return gImports + fe
 }
 // The heap-base global's index (the limit is the next one), or -1 when `gHeapUsed` is false.
@@ -207,40 +196,8 @@ export let fnValUsed = false
 // program whose function values all name top-level functions keeps it false, and pays for no
 // capture analysis, lambda lifting or closure env. Implies `fnValUsed`.
 export let fnNestUsed = false
-// The module's one and only table: a `funcref` table whose entry `i` holds wasm
-// function `i`, so a closure's id indexes it with no translation. `call_indirect`
-// names it, and it exists exactly when `fnValUsed`.
-export const gFnTableIdx = 0
-// The address-taken functions, parallel to `fnStmts` and padded on demand: 1 where this
-// function's wasm index becomes a closure id. `emitClosureValueCore` is the one producer of
-// such an id, so exactly these indices need a table entry — the element section lists them
-// and nothing else.
-export let fnAddrTaken: i32[] = []
-// Record that function `fe`'s index becomes a closure id. Idempotent; pads the sparse tail so
-// a later index can be written without the earlier ones being marked.
-export function markFnAddrTaken(fe: i32) {
-  if fe < 0 { return 0 }
-  while fnAddrTaken.length <= fe { fnAddrTaken.push(0) }
-  fnAddrTaken[fe] = 1
-  return 0
-}
-
-// The distinct value-call signatures any function value can be called with: one
-// `$fnsig` env-leading functype per distinct key (`fnSigKeyOf`), first-seen order.
-// Each key alone renders its functype bytes; `cloSigBase` is the first key's type index.
-export let cloSigKeys: string[] = []
-// Each key's position in `cloSigKeys`, written beside every push and dropped with every reset.
+// Each closure signature key's position, dropped with every reset.
 export let cloSigPosBy: Map<string, i32> = Map()
-export let cloSigBase = 0
-// `cloSigTwin[i]` is the smallest pool position whose functype renders the same
-// bytes as `i`'s, or `i` itself when first of its shape: two structurally
-// identical functypes can otherwise land at two indices of one rec group, tripping
-// `call_indirect`. Filled at the pool's emit, not at intern — read only after it.
-export let cloSigTwin: i32[] = []
-// Per-lifted-function env struct heap-type index, parallel to `fnStmts` (-1 = the
-// function captures nothing, so its closure env is `ref.null structref`). Filled by
-// `mAssignTypeIndices`.
-export let fnEnvIdx: i32[] = []
 // A lifted function's captured names and the declaration each reads, in env-field order.
 export type CapList = { cpNames: string[], cpDecls: i32[] }
 // Every lifted function's captures, parallel to `fnStmts`, from the `capsCached` phase on.
@@ -775,15 +732,8 @@ export let gStrDataParts: ByteChunk[] = []
 // The long literals' data segments by their bytes' hash, so a literal emitted again (the IR's door
 // probe) reads the segment its first emit registered.
 export let gLitSegAt: Map<i32, i32[]> = Map()
-export const SYNTH_CLOSURE = 1
 // The one null-tagged union box every `null` of a boxed union reads (`boxNullNew`).
 export const SYNTH_NULL_BOX = 5
-// The capture-free function-value adapter standing for every adapter of one callee at one
-// closure signature, keyed "<callee function>|<signature key>", so they share a closure id.
-export let cloAdapterCanon: Map<string, i32> = Map()
-// The function each closure-built function's identity field names (`cloDeclOf`), by function.
-export let cloDeclAt: Map<i32, i32> = Map()
-
 export function synthNullBoxIdx(): i32 {
   if gSynthBase < 0 || gConstExprEmit { return -1 }
   if nullBoxSynth < 0 {
@@ -1018,12 +968,6 @@ export function armFieldLitTyIx(): i32[] {
 export function armFieldStoreTy(): i32[] {
   return if armsAdopted { sFieldStoreTy } else { armStageStoreTy }
 }
-// A function another frame reads as a value is shared through a cell, `{ mut (ref null
-// $closure) }`, one per activation of the declaring frame and filled at the first read from
-// any frame. `cloCellTarget[fe]` is 1 where some capture list carries `fe`'s cell.
-export let cloCellTarget: i32[] = []
-export let cloCellUsed = false
-export let cloCellIdx = -1
 // The i32-keyed map struct, minting it after the types its fields name on first ask.
 export function mapI32Ty(): i32 {
   if mStructI32Idx < 0 {
@@ -1141,10 +1085,6 @@ export function monoFieldReadTyIn(rd: i32, fx: i32): i32 {
   return -1
 }
 
-// An instance parameter's synthesized annotation node to the arena type its pin is taken from:
-// the annotation spells a pin by name, which renders a Set as its boolean map and a
-// literal-union value by its base, so a test that needs the member type reads this instead.
-export let monoParamPinTy: Map<i32, i32> = Map()
 // An instance parameter pinned at an anonymous record row to the argument's own record type.
 // The row is shared by every literal of its layout, so `boolean` and `i32` fields read the same
 // row; the instance's own type is what a field read formats by.
@@ -1159,9 +1099,6 @@ export let bodyRebuiltFrom: Map<i32, i32> = Map()
 // The types record literals had before an instance re-typed a field container at its writes;
 // the rows minted from them are superseded, and their open map fields are never built.
 export let monoSupersededObjTys: i32[] = []
-// The `as?` casts an instance re-made over a gradual union's operand that its pin makes a
-// scalar: each is lowered as over a bare parameter, nullable at every pin.
-export let monoGradualAsScalar: Map<i32, boolean> = Map()
 // `fnStmtsPosOf`'s index: arena node → its first `fnStmts` position, and → its first `monoOrigNode`
 // position, both emptied when `fnPosEpoch` moves. Pushes extend it lazily by length; an in-place
 // slot write (via `buildFnMapNoteFnSlotWrite`) or a table reset must call `fnPosIndexDrop`, which

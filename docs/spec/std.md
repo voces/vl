@@ -103,7 +103,7 @@ the std module of the type does not ([expressions.md §E11.6](expressions.md#e11
 > Why: Only what cannot be written in VL is built in. The rest is ordinary code that anyone can read, review
 > and change.
 
-> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
+> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `bytes`, `slice`, `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
 
 ### <a id="std1-4"></a>**STD1.4** What `print` takes
 
@@ -188,7 +188,7 @@ print(toString(42) + "!") // prints 42!
 
 > Why: Without the note, you would only read that the name does not exist, and would not think of a new name.
 
-> Status: partial: the errors for an unknown type, and for a method called on anything but a number or a boolean, do not say what to use instead. Neither does the one for `space` read without an import.
+> Status: partial: the error for `space` read without an import does not say what to use instead.
 
 ### <a id="std2-4"></a>**STD2.4** Failures are values
 
@@ -325,7 +325,7 @@ program's exports, on every host, also on one that you write.
 | `std:test` | writing tests in VL, run by `vl test` |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:utf16` | strings as UTF-16 code units, and back |
-| `std:utf8` | strings as UTF-8 bytes, and back |
+| `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
@@ -354,9 +354,15 @@ import { split } from "std:fmt"
 print(split("a b", " ").length) // prints 2
 ```
 
-std does not keep a second name for one operation. `padLeft` in `std:fmt` was an older name for
-`padStart` in `std:str`. Importing it is refused, and the error names `padStart`
-([STD2.3](#std2-3)). A re-export under the same name stays.
+std does not keep a second name for one of its operations. A re-export under the same name stays.
+
+std has no function for what a string can do without an import. The bytes of a string `s` are
+`s.bytes()`, and `s.length` is how many there are. Importing the older `encodeUtf8` or `utf8Length` is refused,
+and the error says what to use instead ([STD2.3](#std2-3)):
+
+```vl
+import { encodeUtf8 } from "std:utf8" // refused: "encodeUtf8" is not exported by "std:utf8" — std has no `encodeUtf8` any more: use `s.bytes()`
+```
 
 > Why: With two names, you would have to learn that they mean the same.
 
@@ -417,9 +423,8 @@ An `IoError` means that it never ran.
 
 ```vl
 import { IoError, errnoName, runProgram } from "std:process"
-import { encodeUtf8 } from "std:utf8"
 
-const r = runProgram("cat", [], stdin: encodeUtf8("hi"))
+const r = runProgram("cat", [], stdin: "hi".bytes())
 if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
 
 const bad = runProgram("cat", [], env: [{ name: "A=B", value: "x" }])

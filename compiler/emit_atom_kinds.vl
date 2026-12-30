@@ -7,7 +7,6 @@ import { recNarrowArmOf } from "./check_bind_adopt"
 // field lowers as, and whether a declared row's scalar fields fit an instance.
 
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
-import { FuncDecl, Ident, Member, OptMember, Param, nodeAt } from "./ast"
 import { adoptedTyAt } from "./check_core_state"
 import { nodeTyAt } from "./emit_capture_frames"
 import { holeFnArgRetAtParams } from "./check_relate_core"
@@ -66,7 +65,6 @@ import {
   uFieldStart,
   uVarTyIx,
 } from "./emit_state"
-import { fnStmts } from "./gen_state"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
 // The wasm-type code (`0` i32, `3` string, `4` i32-list, `5` ref-list) of struct `si`'s
@@ -1005,68 +1003,6 @@ export let sioMemoIx: SparseTable = sparseNew(-2)
 export let sioMemoFn: SparseTable = sparseNew(-2)
 export let sioMemoVer: SparseTable = sparseNew(-1)
 export let sioMemoUn: SparseTable = sparseNew(-1)
-// True if lifted function `fe` has any un-annotated parameter — a generic whose param is
-// a per-call-site inference hole. Such a function monomorphizes per direct call but
-// i32-defaults when taken as a value, so the value site rejects it.
-export function fnHasUnannotatedParam(fe: i32) {
-  if fe < 0 || fe >= fnStmts.length { return false }
-  const fn = nodeAt(fnStmts[fe])
-  if fn is FuncDecl {
-    const ps = fn.fnParams
-    let i = 0
-    while i < ps.length {
-      const p = nodeAt(ps[i])
-      if p is Param {
-        if p.parType < 0 { return true }
-      }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// True if `exprIx` is a re-readable place — a bare name, or a `.`/`?.` chain bottoming out
-// in a name. Such a receiver is an effect-free `local.get`/`struct.get` sequence, so a `?.`
-// lowering may emit it twice; anything else is staged once (`optChainStagesRecv`).
-export function optRecvReReadable(exprIx: i32) {
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Ident { return true }
-  if e is Member { return optRecvReReadable(e.memObj) }
-  if e is OptMember { return optRecvReReadable(e.omObj) }
-  // The default is named, not fallen through: see `optRecvNotAPlace`.
-  return optRecvNotAPlace()
-}
-
-// Every `Node` kind `optRecvReReadable`'s ladder does not test, as one answer: not a place.
-// A call, an index, an operator and a literal are all VALUES, so a second emission of one
-// recomputes it — cheaply for a literal, observably for a call. Fails closed on purpose: an
-// unclassified kind is staged rather than re-emitted.
-function optRecvNotAPlace(): boolean { return false }
-
-// The bottom of the `?.` chain at `exprIx` — the receiver that is not itself a `?.`, and the
-// only arbitrary expression in the chain (every link above it is a `struct.get`). -1 when
-// `exprIx` is no chain at all.
-export function optChainBaseOf(exprIx: i32) {
-  const inner = unwrapParen(exprIx)
-  if inner < 0 { return -1 }
-  const e = nodeAt(inner)
-  if e is OptMember {
-    const b = optChainBaseOf(e.omObj)
-    if b >= 0 { return b }
-    return unwrapParen(e.omObj)
-  }
-  return -1
-}
-
-// Is the node at `ix` a `?.` whose chain base must be STAGED — evaluated once into
-// `optRecvSlot` — because it is not a re-readable place? One home for the question, so the
-// slot reserved and the code emitted cannot disagree.
-export function optChainStagesRecv(ix: i32): boolean {
-  const b = optChainBaseOf(ix)
-  if b < 0 { return false }
-  return !optRecvReReadable(b)
-}
-
 // The wasm-type code (`0` i32, `3` string) of variant `vi`'s field at field index `fi`.
 export function variantFieldTypeAt(vi: i32, fi: i32) {
   return fieldCodeIn(

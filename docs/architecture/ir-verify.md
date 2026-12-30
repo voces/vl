@@ -36,8 +36,8 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
 - **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
   is its storage row's. This catches a builder reading a template's type at an instance.
 - **Definitions before uses**, by structured scoping. Every variable a read the lowering writes
-  again by syntax node names (`irReadVar`, and the operands in `irReadAgain`, `irReadBoxed`,
-  `irReadElem` and `irReadOpt`: how a reader takes an operand twice) is a parameter or a
+  again by syntax node names (`irReadVar`, and the operands in `irReadAgain`, `irReadBoxed`
+  and `irReadElem`: how a reader takes an operand twice) is a parameter or a
   variable some statement of the unit writes (`compiler/ir_defuse.vl:irDuOf`, whose writes
   include `compiler/ir.vl:irRhsWrites` and `irRawWrites`), so an in-place pass that removes a
   variable cannot leave a re-read of one nothing writes. Whether that write reaches the re-read is
@@ -52,14 +52,6 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   bounds check of the same list and index, fused into it.
 - **Raw helper code.** Inside a runtime helper, raw ops keep reference operands at their op's
   heap type and pushes in order.
-- **Node decisions against operands.** A decision a node carries for its lowering fits its
-  operand's rep under the builder's own relation: a null test's arm (`RNulTest.ntArm`) by
-  `compiler/ir_reps.vl:nulTestArmFits`. A recovered read (`RRecover`), which the lowering writes as its
-  operand and `ref.as_non_null`, lands a reference nullable in no scalar and recovers no scalar
-  sentinel (the reference/scalar axis only; a heap-type mismatch between reference reps
-  passes). The lowering reads such a decision off the node and never derives it again from the
-  AST, because at its own function index (an instance header, an inlined copy) the AST can answer
-  differently from the builder that built and checked the node.
 
 **On failure.** The unit's refusal becomes "internal compiler error: the IR built for … breaks
 verifier rule N (…)". It is never a fallback to another lowering.
@@ -73,15 +65,12 @@ declared at one valtype and written at another is a broken rule at the unit.
   node. The side tables a pass re-points or drops (`compiler/ir_rec_sroa.vl:dropRereads`) are checked with it;
   `compiler/ir_defuse.vl:irDuOf` answers which statements write a variable.
 - **Reader** of the verdict: `compiler/ir_unit.vl`, which turns a broken rule into the unit's refusal.
-- **Node decisions:** `compiler/ir_lower.vl:nulTestOp` writes the tail that `ntArm` names and re-reads nothing.
 
 ## Entry points
 
 - `compiler/ir_verify.vl:irVerify`: the rule walk over one unit.
 - `compiler/ir_verify.vl:IrVerdict`: the first broken rule, its node and why.
 - `compiler/ir_verify_bounds.vl:irBoundsRule`: the bounds rule.
-- `compiler/ir_reps.vl:nulTestArmFits`: the null test's arm against its operand's rep.
-- `compiler/ir_verify.vl:recoverFits`: a recovered read's destination against its operand.
 
 ## How it is checked
 
@@ -93,8 +82,7 @@ has its own fixture, `tests/vl/fnrep_flip_verify.test.vl`.
 ## Prevents by construction
 
 A builder and a lowering disagreeing on a value's rep reaching the engine as an invalid module or a
-wrong value, with no unit named; and a lowering choosing a node's encoding by a different
-derivation, or in a different function context, than the builder that built and checked it; and
+wrong value, with no unit named; and
 an IR-to-IR pass leaving a re-read keyed by syntax node that names a variable no statement writes.
 
 ## Status and gaps
