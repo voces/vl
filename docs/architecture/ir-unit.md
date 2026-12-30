@@ -78,8 +78,7 @@ locals, and no object is made.
 extends them.
 
 **List operations.** Each takes its lists as variables and has -1 for its row. `RListElem` reads an element, whose
-index the producer knows is in the list; under `elNul` one outside reads as `null`, into a nullable noted on the
-element's heap type; under `elTake` the index is the last one, or -1, and the list is cut to it. `RListLen` is the
+index the producer knows is in the list; under `elTake` the index is the last one, and the list is cut to it. `RListLen` is the
 length. `RListCut` drops the tail, to a length no greater than the list's. `RListSlice` and
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.

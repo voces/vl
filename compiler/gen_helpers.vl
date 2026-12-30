@@ -1,18 +1,11 @@
 import { irNumFailFnCode } from "./ir_helper"
 import { HELP_INT_FAIL, HELP_NUM_FAIL, helpNumFailReset } from "./gen_state"
 import {
-  cloStructIdx,
-  fa32TypeIdx,
-  fa64TypeIdx,
-  fl32TypeIdx,
-  fl64TypeIdx,
   il64TypeIdx,
   lTypeIdx,
   mAllocKind,
   mAllocSlot,
   mNextType,
-  mStructI32Idx,
-  mStructIdx,
   mkArrIdx,
   mkListIdx,
   pkBackIdx,
@@ -21,7 +14,6 @@ import {
 } from "./gen_state"
 import { mValKeyReset } from "./ir_val_key"
 import {
-  gHelpBoxNew,
   gHelpF64Rem,
   gHelpMapCompact,
   gHelpMapProbe,
@@ -29,7 +21,6 @@ import {
   gHelpMapResize,
   gHelpMapResizeInt,
   gHelpMapResync,
-  gHelpRvSync,
   gHelpStrBytes,
   gHelpStrConcat,
   gHelpStrEq,
@@ -41,7 +32,6 @@ import {
   gHelpUtf8CpLen,
   gHelpUtf8Dec,
   gHelpUtf8Enc,
-  gHelpViewRoot,
   gHelpsOnAsk,
   gMapSetFn,
   gMapSetFnBase,
@@ -53,11 +43,7 @@ import { flatReset } from "./ir_flat_rows"
 import {
   RT_REF,
   RT_REF_NULL,
-  boxArmSubTags,
   emitFail,
-  fbBoxArmCode,
-  fbBoxNewCode,
-  fbBoxNewFuncType,
   mapTypeIdxOf,
   wFuncTypeTag,
   wSLEB,
@@ -67,8 +53,6 @@ import {
   wValRef,
 } from "./emit_bytes"
 import {
-  HELP_BOX_ARM,
-  HELP_BOX_NEW,
   HELP_F64_REM,
   HELP_IDX_FAIL,
   HELP_LIST_COPY,
@@ -98,13 +82,10 @@ import {
   gGrowATy,
   gGrowLTy,
   gMapDeletes,
-  helpBoxNewFn,
   ia64TypeIdx,
   mkArrTy,
   sBackTy,
   sTy,
-  uBoxIdx,
-  uBoxPIdx,
 } from "./gen_state"
 import { KEY_HELP_END, eqRepRowOfKind, keyRowOf } from "./ir_eq"
 import { flatHelpCode, flatHelpType } from "./ir_flat_help"
@@ -140,18 +121,7 @@ import {
 } from "./ir_helper"
 import { IDX_FAIL_PARAMS, idxFailCode, idxFailResult } from "./ir_index_trap"
 import { MapCompactTys } from "./ir_rep_store"
-import { mapStrNullKey } from "./ir_val_key"
 import { mapRowShape } from "./map_shapes"
-
-// `gen_helpers.vl` — the functions and map types a module gets because its code asked for them:
-// each one's signature and body.
-
-// A map struct's field count: the six every map has, plus `seqs` and `next` in a module that
-// deletes.
-function mapFieldCount() {
-  if gMapDeletes { return 8 }
-  return 6
-}
 
 // The resync helper's functype: `(ref <i64 array>, i32, i64) -> i32`.
 function mapResyncFuncType() {
@@ -166,12 +136,10 @@ function mapResyncFuncType() {
   return 0
 }
 
-// The map struct body over keys backing `keysBack` and values backing `valsBack`: the one
-// writer of the layout the `MF_*` fields name. Only the backings differ between key kinds and
-// value slots, which is why the probes, resizes and compaction are shared.
+// The body of a map's struct over the backings of its keys and its values.
 export function tsMapStructBody(keysBack: i32, valsBack: i32) {
   wU8(95)            // 0x5f struct (map)
-  wU8(mapFieldCount())
+  wU8(if gMapDeletes { 8 } else { 6 })
   tsMutRef(keysBack) // MF_KEYS
   tsMutRef(valsBack) // MF_VALS
   tsMutRef(aTy())    // MF_LIVE
@@ -243,7 +211,6 @@ function mapOpTys(kind: i32): MapCompactTys {
 // Writes shared helper `kind`'s code entry to `out`; -1 on a refusal.
 export function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_STR_HASH { return irStrHashFnCode(out) }
-  if kind == HELP_BOX_NEW { return fbBoxNewCode(out, uBoxIdx, uBoxPIdx) }
   if kind == HELP_STR_EQ { return irStrEqFnCode(out) }
   if kind == HELP_STR_EQ_VIEW { return irStrEqViewFnCode(out) }
   if kind == HELP_STR_CONCAT { return irStrConcatFnCode(out) }
@@ -274,15 +241,6 @@ export function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind >= KEY_HELP_END {
     emitFail("a helper of no known kind")
     return 0
-  }
-  if kind >= HELP_BOX_ARM {
-    return fbBoxArmCode(
-      out,
-      uBoxIdx,
-      uBoxPIdx,
-      boxArmSubTags(kind - HELP_BOX_ARM),
-      helpBoxNewFn(),
-    )
   }
   if kind >= HELP_LIST_COPY {
     return irListCopyFnCode(
@@ -375,7 +333,6 @@ function helpValtype(c: i32) {
 // Writes shared helper `kind`'s functype.
 export function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_HASH { return helpFuncType("s", "i") }
-  if kind == HELP_BOX_NEW { return fbBoxNewFuncType(uBoxIdx) }
   if kind == HELP_STR_EQ { return helpFuncType("ss", "i") }
   if kind == HELP_STR_EQ_VIEW { return helpFuncType("biis", "i") }
   if kind == HELP_STR_CONCAT { return helpFuncType("ss", "s") }
@@ -385,12 +342,7 @@ export function tailHelpFuncType(kind: i32) {
   if kind == HELP_UTF8_CPLEN { return helpFuncType("s", "i") }
   if kind == HELP_STR_BYTES { return helpFuncType("s", "y") }
   // (keyHash, index, count, live, keysBacking, key) -> slot
-  if kind == HELP_MAP_PROBE {
-    return helpFuncType(
-      "iaiam" + (if mapStrNullKey() >= 0 { "n" } else { "s" }),
-      "i",
-    )
-  }
+  if kind == HELP_MAP_PROBE { return helpFuncType("iaiams", "i") }
   if kind == HELP_MAP_RESIZE { return helpFuncType("amaii", "a") }
   if kind == HELP_MAP_RESYNC { return mapResyncFuncType() }
   // (index, key, keysBacking, count, live) -> slot; (index, keysBacking, live, count) -> index'
@@ -408,7 +360,6 @@ export function tailHelpFuncType(kind: i32) {
   if kind >= FLAT_HELP_BASE { return flatHelpType(kind - FLAT_HELP_BASE) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFuncType(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
-  if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
   if kind >= HELP_LIST_COPY { return listCopyFuncType(kind - HELP_LIST_COPY) }
   if kind >= HELP_LIST_GROW { return listGrowFuncType(kind - HELP_LIST_GROW) }
   if kind >= HELP_MAP_OP {
@@ -419,8 +370,8 @@ export function tailHelpFuncType(kind: i32) {
 
 // No shared helper has a function index, and no tail helper is asked for.
 export function sharedHelpersReset() {
+  mValKeyReset()
   gHelpStrHash = -1
-  gHelpBoxNew = -1
   gHelpStrEq = -1
   gHelpStrEqView = -1
   gHelpStrConcat = -1
@@ -441,8 +392,6 @@ export function sharedHelpersReset() {
   // shape, since each names its shape's heap types.
   gHelpMapResync = -1
   gHelpMapCompact = []
-  gHelpRvSync = -1
-  gHelpViewRoot = -1
   gHelpStrFromBytes = -1
   gHelpsOnAsk = false
   // Each map store helper takes its functype ordinal and a function index, after every helper
@@ -461,11 +410,6 @@ export function mResetTypeIntern() {
   mNextType = 0
   mAllocKind = []
   mAllocSlot = []
-  cloStructIdx = -1
-  fa32TypeIdx = -1
-  fl32TypeIdx = -1
-  fa64TypeIdx = -1
-  fl64TypeIdx = -1
   ia64TypeIdx = -1
   il64TypeIdx = -1
   lTypeIdx = -1
@@ -473,8 +417,5 @@ export function mResetTypeIntern() {
   mkListIdx = -1
   pkBackIdx = [-1, -1, -1, -1]
   pkWrapIdx = [-1, -1, -1, -1]
-  mStructIdx = -1
-  mStructI32Idx = -1
-  mValKeyReset()
   strTrioReset()
 }
