@@ -377,33 +377,96 @@ function writeNull(r: Rend): boolean {
   return true
 }
 
-// A union. The members that hold no others are tested first, which leaves the last one or `Json`'s two.
+const FITS_TWO = "the value fits more than one record that the type lists"
+
+// A union. A record is written once no other one fits too: a reader could not tell which it was.
 function writeUnion<T>(r: Rend, x: T, depth: i32): boolean {
-  if x is null { return writeNull(r) }
-  if x is string { return writeText(r, x) }
-  if x is boolean { return writeBool(r, x) }
-  if x is i32 { return writeWhole(r, x) }
-  if x is i64 { return writeWhole(r, x) }
-  if x is f64 { return writeF64(r, x) }
-  if x is f32 { return writeF32(r, x) }
-  return writeHolder(r, x, depth, NO_TREES)
-}
-
-// No value, for the type: the two members of a `Json` that hold others.
-const NO_TREES: (Json[] | Map<string, Json>)[] = []
-
-// What is left of a union: one list, map or record, or the two that a `Json` has, which are `J`.
-function writeHolder<T, J>(r: Rend, x: T, depth: i32, _js: J[]): boolean {
-  return match T {
-    record => writeRecord<T>(r, x, depth)
-    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: copy the list into an `i32[]`"
-    (infer E)[] => writeList<E>(r, x, depth)
-    Map<string, infer V> => writeMap<V>(r, x, depth)
-    _ => match J {
-      T => if x is Map<string, Json> { writeMap<Json>(r, x, depth) } else { write(r, x, depth) }
-      _ => refuse "`toJson` writes strings, numbers, booleans, `null`, literals, lists, maps with string keys, records and `Json`, and a union with at most one list, map or record; for a literal of mixed lists, write `toJson<Json>(…)`, and give records one type"
+  let records = 0
+  for member M in T {
+    match M {
+      string => if x is string { return writeText(r, x) }
+      record => if x is M { records = records + 1 }
+      _ => if x is M { return write<M>(r, x, depth) }
     }
   }
+  if records > 1 {
+    rendFail(r, "mismatch", FITS_TWO)
+    return false
+  }
+  for member M in T {
+    match M {
+      record => if x is M { return writeRecord<M>(r, x, depth) }
+      _ => {}
+    }
+  }
+  return false
+}
+
+// Refuses a union with two members that one text could be read as. It has work only for the compiler,
+// so it is called where no program comes, or where a text fits no member.
+function allApart<T, Null, Str, Int>() {
+  for member M in T {
+    for member N in T {
+      match M {
+        record => match N {
+          record => if M !is N { needs<M, N, Null, Str, Int>() } else if N !is M { needs<N, M, Null, Str, Int>() } else {}
+          Map<string, infer _V> => twoAlike<M>()
+          _ => {}
+        }
+        Map<string, infer _V> => match N {
+          Map<string, infer _W> => if M !is N { twoAlike<M>() } else {}
+          _ => {}
+        }
+        (infer _E)[] => match N {
+          (infer _F)[] => if M !is N { twoAlike<M>() } else {}
+          _ => {}
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+function twoAlike<M>() {
+  match M { _ => refuse "JSON can't tell two members of this union apart: it can have one list, and one map or else records" }
+}
+
+// Refuses unless `A` has a field that no text of a `B` needs to have and an `A` always has, or a literal
+// where `B` has another. `Null`, `Str` and `Int` are `null`, `string` and `i32`.
+function needs<A, B, Null, Str, Int>() {
+  for field f: F in A {
+    const n = f.name
+    @next {
+      if Null is F { break @next } else {}
+      for field g: G in B {
+        const m = g.name
+        const k: typeof n = n
+        if k is typeof m {
+          if F !is Str {
+            if F !is Int { break @next } else {}
+          } else {}
+          if G !is Str {
+            if G !is Int { break @next } else {}
+          } else {}
+          if Str is F { break @next }
+          else if Str is G { break @next }
+          else if Int is F { break @next }
+          else if Int is G { break @next }
+          else if F is G { break @next }
+          else if G is F { break @next }
+          else if F is union {
+            if G is union { break @next } else {}
+          } else {}
+        }
+      }
+      return
+    }
+  }
+  recordsAlike<A>()
+}
+
+function recordsAlike<A>() {
+  match A { _ => refuse "JSON can't tell two records of this union apart: a text could fit both; give each a field with a literal of its own, such as `kind: \"circle\"`" }
 }
 
 // `x` as JSON, answering whether it was written; `r.err` carries why not. `depth` counts the
@@ -420,7 +483,12 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
     (infer E)[] => writeList<E>(r, x, depth)
     Map<string, infer V> => writeMap<V>(r, x, depth)
     record => writeRecord<T>(r, x, depth)
-    _ => writeUnion<T>(r, x, depth)
+    union => {
+      // No render is shorter than nothing: this is only for the compiler, whatever members `T` has.
+      if r.n < 0 { allApart<T, null, string, i32>() }
+      writeUnion<T>(r, x, depth)
+    }
+    _ => refuse "`toJson` writes strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; for a literal of mixed lists, write `toJson<Json>(…)`"
   }
 }
 
@@ -1507,6 +1575,218 @@ function readNullable<U>(p: Scan, depth: i32): U | null {
   return read<U>(p, depth)
 }
 
+// ── choosing the member of a union ──────────────────────────────────────────
+
+// Which record of a union an object is. `place` is its place among the records, and `whole` counts those that
+// have all they need. `near` is that of one whose literals are right but which lacks a member, or -1, and `path`
+// that of a literal which is another one's.
+type Choice = { whole: i32, place: i32, near: i32, path: string }
+
+function countRecords<T>(): i32 {
+  let n = 0
+  for member M in T {
+    match M { record => { n = n + 1 } _ => {} }
+  }
+  return n
+}
+
+// Whether `x` is the literal, or one of them, that a field of type `F` holds, or null where `F` is no such type.
+// `Str` is `string`, `Int` is `i32`.
+function isLiteral<F, Str, Int>(x: Json): boolean | null {
+  return match F {
+    string => if Str is F { null } else { x is string && x is F }
+    i32 => if Int is F { null } else {
+      const v = if x is f64 { x as? i32 } else { null }
+      v != null && v is F
+    }
+    _ => null
+  }
+}
+
+// Whether `members` can be those of an `M`, the record at `place`.
+function weigh<M>(c: Choice, members: Map<string, Json>, place: i32) {
+  let isWhole = true
+  let isNear = false
+  for field f: F in M {
+    const x = members[f.name] ?? null
+    const none = nothing<F>()
+    if x == null {
+      if none !is F { isWhole = false }
+    } else {
+      const right = isLiteral<F, string, i32>(x)
+      if right == false {
+        c.path = "/" + f.name
+        return
+      }
+      if right == true { isNear = true }
+    }
+  }
+  if isWhole {
+    c.whole = c.whole + 1
+    c.place = place
+  } else if isNear {
+    c.near = place
+  }
+}
+
+// The record of `T` that an object with these members is, or the one to read for the error that tells what is missing.
+function choose<T>(members: Map<string, Json>): Choice {
+  const c: Choice = { whole: 0, place: -1, near: -1, path: "" }
+  let at = 0
+  for member M in T {
+    match M {
+      record => {
+        weigh<M>(c, members, at)
+        at = at + 1
+      }
+      _ => {}
+    }
+  }
+  if c.whole == 0 { c.place = c.near }
+  if c.whole > 1 { c.place = -1 }
+  return c
+}
+
+// What is wrong with an object for which there is no such record.
+function noRecord(c: Choice): string {
+  return if c.whole > 1 { FITS_TWO } else if c.path != "" { "no record that the type lists has this value here" } else { "the object lacks a member of each record that the type lists" }
+}
+
+// Past the list or object at `p.i`, which nothing checks, or to the end.
+function skipNested(p: Scan) {
+  const s = p.s
+  let i = p.i
+  let deep = 0
+  while i < s.length {
+    const c = s[i]
+    i = i + 1
+    if c == 34 {
+      while i < s.length && s[i] != 34 { i = i + (if s[i] == 92 { 2 } else { 1 }) }
+      i = i + 1
+    } else if c == 91 || c == 123 {
+      deep = deep + 1
+    } else if c == 93 || c == 125 {
+      deep = deep - 1
+      if deep == 0 { break }
+    }
+  }
+  p.i = i
+}
+
+const NESTED: Json = []
+
+// The members of the object at `p.i`, with `NESTED` for each list and object. A malformed one gives an error.
+function glance(p: Scan): Map<string, Json> {
+  const m: Map<string, Json> = Map()
+  p.i = p.i + 1
+  let go = !isEmpty(p, 125)
+  while go {
+    const k = readName(p)
+    colon(p)
+    if p.err != null { return m }
+    const c = peek(p)
+    if c == 91 || c == 123 {
+      skipNested(p)
+      m[k] = NESTED
+    } else {
+      m[k] = pValue(p, 0)
+      if p.err != null { return m }
+    }
+    go = more(p, 125)
+  }
+  return m
+}
+
+function readObject<T>(p: Scan, depth: i32): T | null {
+  let place = 0
+  if countRecords<T>() > 1 {
+    const start = p.i
+    const members = glance(p)
+    p.i = start
+    if p.err != null {
+      p.err = null
+      pValue(p, depth)
+      return null
+    }
+    const c = choose<T>(members)
+    if c.place < 0 {
+      raiseHere(p, start, "mismatch", noRecord(c))
+      if p.err != null && c.whole == 0 { p.err.path = c.path }
+      return null
+    }
+    place = c.place
+  }
+  let at = 0
+  for member M in T {
+    match M {
+      record => {
+        if at == place { return readRecord<M>(p, depth) }
+        at = at + 1
+      }
+      Map<string, infer V> => { return readMap<V>(p, depth) }
+      _ => {}
+    }
+  }
+  unfit(p, A_MEMBER)
+  return null
+}
+
+function readUnion<T>(p: Scan, depth: i32): T | null {
+  const c = peek(p)
+  if c == 123 { return readObject<T>(p, depth) }
+  const isNumber = c == 45 || isDigit(c)
+  for member M in T {
+    match M {
+      string => if c == 34 { return readText<T>(p) }
+      boolean => if c == 116 || c == 102 { return readBool(p) }
+      i32 => if isNumber { return readI32<T>(p) }
+      i64 | f64 | f32 => if isNumber { return read<M>(p, depth) }
+      (infer _E)[] => if c == 91 { return read<M>(p, depth) }
+      record => {}
+      Map<string, infer _V> => {}
+      _ => { return read<M>(p, depth) }
+    }
+  }
+  allApart<T, null, string, i32>()
+  oneNumber<T, i32>()
+  unfit(p, A_MEMBER)
+  return null
+}
+
+// Refuses a union with two number types, since a text such as `1` fits both. `Int` is `i32`.
+function oneNumber<T, Int>() {
+  for member M in T {
+    for member N in T {
+      match M {
+        i32 | i64 | f64 | f32 => match N {
+          i32 | i64 | f64 | f32 => if M !is N {
+            if M !is Int { twoNumbers<M>() }
+            else if N !is Int { twoNumbers<M>() }
+            else {}
+          } else {}
+          _ => {}
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+function twoNumbers<M>() {
+  match M { _ => refuse "JSON has one number type, so a union to read can have only one: `f64` takes every number" }
+}
+
+// A union with the two members of a `Json` that hold others, `List` and `Object`, is read as one.
+function readTree<T, List, Object>(p: Scan, depth: i32): T | null {
+  return match List {
+    T => match Object {
+      T => readJson<T>(p, depth)
+      _ => readUnion<T>(p, depth)
+    }
+    _ => readUnion<T>(p, depth)
+  }
+}
+
 // The value at `p.i` as a `T`. Null may be that value: a failure is `p.err`.
 function read<T>(p: Scan, depth: i32): T | null {
   return match T {
@@ -1521,8 +1801,8 @@ function read<T>(p: Scan, depth: i32): T | null {
     (infer E)[] => readList<E>(p, depth)
     Map<string, infer V> => readMap<V>(p, depth)
     record => readRecord<T>(p, depth)
-    Json => readJson<T>(p, depth)
-    _ => refuse "`fromJson` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records and `Json`; read a `new` type, a `Set`, small integers and other unions as `Json`"
+    union => readTree<T, Json[], Map<string, Json>>(p, depth)
+    _ => refuse "`fromJson` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; read a `new` type, a `Set` and small integers as `Json`"
   }
 }
 
@@ -1724,6 +2004,62 @@ function fitNullable<U>(w: Fit, j: Json, depth: i32): U | null {
   return if j is null { null } else { fit<U>(w, j, depth) }
 }
 
+function fitObject<T>(w: Fit, j: Json, members: Map<string, Json>, depth: i32): T | null {
+  let place = 0
+  if countRecords<T>() > 1 {
+    const c = choose<T>(members)
+    if c.place < 0 {
+      w.err = jsonErr(0, "mismatch", if c.whole == 0 { c.path } else { "" }, noRecord(c))
+      return null
+    }
+    place = c.place
+  }
+  let at = 0
+  for member M in T {
+    match M {
+      record => {
+        if at == place { return fitRecord<M>(w, j, depth) }
+        at = at + 1
+      }
+      Map<string, infer V> => { return fitMap<V>(w, j, depth) }
+      _ => {}
+    }
+  }
+  misfit(w, A_MEMBER, kindOf(j))
+  return null
+}
+
+function fitUnion<T>(w: Fit, j: Json, depth: i32): T | null {
+  if j is Map<string, Json> { return fitObject<T>(w, j, j, depth) }
+  for member M in T {
+    match M {
+      string => if j is string { return fitText<T>(w, j) }
+      boolean => if j is boolean { return j }
+      i32 => if j is f64 { return fitI32<T>(w, j) }
+      i64 | f64 | f32 => if j is f64 { return fit<M>(w, j, depth) }
+      (infer _E)[] => if j is Json[] { return fit<M>(w, j, depth) }
+      record => {}
+      Map<string, infer _V> => {}
+      _ => { return fit<M>(w, j, depth) }
+    }
+  }
+  allApart<T, null, string, i32>()
+  oneNumber<T, i32>()
+  misfit(w, A_MEMBER, kindOf(j))
+  return null
+}
+
+// As `readTree`.
+function fitTree<T, List, Object>(w: Fit, j: Json, depth: i32): T | null {
+  return match List {
+    T => match Object {
+      T => fitJson<T>(w, j)
+      _ => fitUnion<T>(w, j, depth)
+    }
+    _ => fitUnion<T>(w, j, depth)
+  }
+}
+
 // `j` as a `T`. Null may be that value: a failure is `w.err`.
 function fit<T>(w: Fit, j: Json, depth: i32): T | null {
   return match T {
@@ -1738,8 +2074,8 @@ function fit<T>(w: Fit, j: Json, depth: i32): T | null {
     (infer E)[] => fitList<E>(w, j, depth)
     Map<string, infer V> => fitMap<V>(w, j, depth)
     record => fitRecord<T>(w, j, depth)
-    Json => fitJson<T>(w, j)
-    _ => refuse "`fromJsonValue` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records and `Json`; read a `new` type, a `Set`, small integers and other unions as `Json`"
+    union => fitTree<T, Json[], Map<string, Json>>(w, j, depth)
+    _ => refuse "`fromJsonValue` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; read a `new` type, a `Set` and small integers as `Json`"
   }
 }
 
