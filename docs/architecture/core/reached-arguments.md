@@ -32,11 +32,12 @@ instances that the program reaches: one that a call tried, and didn't choose, sa
 
 `reachesMore` keeps the refused calls in `Instance.reaches`, and the module is walked again. Only in a round without a
 new one does it look at calls with something wrong in them, or in what they run (`calls.vl:isRight`), since a refusal
-below may be all that is wrong there. Of those it takes the ones that run no other. So a program that is
-accepted without the rule is walked as if there were none, and a call whose place takes its result is left as it is
-beside one that is refused. Only a function value that nothing calls differs: its own mistakes are left out while
-something it calls is refused, and told once the rule mends that. `Instances.reaches` has the same by the key of the instance, since the instances of a round are let go of. What
-`isRight` asked is kept with the module (`module.vl:keepAsks`), since a later build may find it answered in another way.
+below may be all that is wrong there. Of those it takes the ones that run no other. So a program that is accepted
+without the rule is walked as if there were none, and a call whose place takes its result is left as it is beside one
+that is refused. Only a lambda in a list or record that nothing calls differs: its own mistakes are left out while
+something it calls is refused, and told once the rule mends that. `Instances.reaches` has the same by the key of the
+instance, since the instances of a round are let go of. What `isRight` asked is kept with the module
+(`module.vl:keepAsks`), since a later build may find it answered in another way.
 Each level of calls in calls takes one more walk of the module.
 A mistake in a function has all calls above it look wrong, so there are few walks for those (`module.vl:MOST_GUESSES`).
 
@@ -45,7 +46,8 @@ parameter's type at that. A call there passes it on to its own arguments in the 
 its result ([Functions](functions.md)). A type parameter that the place says nothing of stays one, and says nothing of the
 argument. The arguments then bind the type parameters again. If the result is still refused, `atPlace` takes the place's types,
 where each argument goes there as it is or is a literal: a number of a variable would have the function calculate in
-another number type. A type that doesn't meet the bound of its type parameter isn't taken.
+another number type. Where one doesn't, only new values take the place's types, as in a call that isn't told
+([T9.5b](../../spec/functions.md#t9-5b)). A type that doesn't meet the bound of its type parameter isn't taken.
 
 `map` has no signature. It is noted in the same set where an element is refused, and its lambda then gives the
 type of the place's elements (`list_calls.vl:listCall`).
@@ -62,6 +64,8 @@ type of the place's elements (`list_calls.vl:listCall`).
   the other, is refused as its arguments alone decide.
 - A mistake in a function has the calls that run it take what their places say, so a correct one may be refused beside it
   until the mistake is gone. Those rounds make the check of such a program up to five times as long.
+- Where the arguments don't go to what the place says, those made for it stay so, and may be refused in a second error
+  beside that of the place: `ap(3, (x: i32) => x + 1)` at an `(i32 | null)[]`, for `ap<T>(a: T, f: (x: T) => T): T[]`.
 - Where calls that run something wrong run each other in a ring, all of them take what their places say, also one that is
   right by its arguments: it may then be refused, or make its arguments at another type.
 - Where the place takes the type that the arguments give, a variable or a literal that is an argument by itself keeps its
