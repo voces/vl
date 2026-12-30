@@ -886,9 +886,7 @@ p.push(0.5) // this use decides
 print(p.length) // prints 1
 function mkId<A>(): (x: A) => A { return (x: A) => x }
 print(mkId()(1.5)) // prints 1.5
-function listOf<A>(v: A | null): A[] {
-  return if v == null { [] } else { [v] }
-}
+function listOf<A>(v: A | null): A[] { return if v == null { [] } else { [v] } }
 const names = listOf(null)
 names.push("Ann") // this use decides
 print(names[0]) // prints Ann
