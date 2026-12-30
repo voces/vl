@@ -2,7 +2,7 @@
 // function directly (`compiler/ir_clo_copy.vl`). The fixture
 // `tests/cases/closures/closure-copy-per-argument.vl` grades what such programs print; this suite
 // grades the lowering, which a correct print cannot show. The control hands on a closure read from
-// a list, which nothing names, and must keep its call through the table.
+// a list, which nothing names, and must keep its call of the function that chooses one of the list's.
 
 import { fail, it } from "std:test"
 import { indexOf, startsWith } from "std:str"
@@ -22,17 +22,22 @@ const HOF = "function count(n: i32, p: (i32) => boolean): i32 {
 }
 "
 
-// How many functions of `src` named `count` call through the table, and how many do not; an
-// original no call reaches has no body left and counts as neither.
+// How many functions of `src` named `count` call the function that chooses a closure's, and how many
+// call one directly; an original no call reaches has no body left and counts as neither.
 function counts(tag: string, src: string): i32[] {
   const dir = scratchDir("closure-copies-" + tag)
   writeOrFail(dir + "/p.vl", HOF + src)
   const out = build(dir + "/p.vl", dir + "/p.wasm", ["--names"])
   let through = 0
   let direct = 0
-  for f in functionsOf(mustRun(binaryen("wasm-dis"), [out])) {
+  const fns = functionsOf(mustRun(binaryen("wasm-dis"), [out]))
+  // It has no name, only a number, and casts the closure to each one's captures.
+  const choosers = fns.filter(
+    (f) => f.name[0] < 58 && indexOf(f.body, "(ref.cast ") >= 0,
+  )
+  for f in fns {
     if startsWith(f.name, "count") && indexOf(f.body, "(loop") >= 0 {
-      if indexOf(f.body, "call_indirect") >= 0 {
+      if choosers.some((c) => indexOf(f.body, "call $" + c.name + "\n") >= 0) {
         through = through + 1
       } else {
         direct = direct + 1
@@ -45,7 +50,7 @@ function counts(tag: string, src: string): i32[] {
 function want(got: i32[], through: i32, direct: i32) {
   if got[0] != through || got[1] != direct {
     fail(
-      "want \{through} through the table and \{direct} direct, got \{got[0]} and \{got[1]}",
+      "want \{through} through the choice and \{direct} direct, got \{got[0]} and \{got[1]}",
     )
   }
 }
@@ -115,24 +120,21 @@ export function main(m: i32): i32 {
   },
 )
 
-it(
-  "copies for the first four closures and calls the original for the rest",
-  () => {
-    want(
-      counts(
-        "limit",
-        "export function main(m: i32): i32 {
+it("copies for each of five closures", () => {
+  want(
+    counts(
+      "limit",
+      "export function main(m: i32): i32 {
   let t = count(9, (x) => x > m) + count(9, (x) => x < m)
   t = t + count(9, (x) => x == m) + count(9, (x) => x != m)
   return t + count(9, (x) => x == 2)
 }
 ",
-      ),
-      1,
-      4,
-    )
-  },
-)
+    ),
+    0,
+    5,
+  )
+})
 
 it(
   "calls a closure the function itself makes directly, in the original too",

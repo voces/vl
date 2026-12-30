@@ -6,17 +6,12 @@
 // be the same in the four graphs of `support/parseGraphs.ts`. The controls are where it began in the
 // arena, which must differ, and an edited lib.vl, whose image must too.
 //
-// Needs the tooling compiler, which carries the images: `vl build compiler/entry_tooling.vl -o
-// /tmp/t.wasm`, then `VL_TOOLING_COMPILER=/tmp/t.wasm node --test tests/node/parse_image_stable.ts`.
-// The gate builds it when a change touches the parse, and the nightly sweep always.
 import { readFileSync } from "node:fs";
-import process from "node:process";
 import { test } from "node:test";
 import { FLAG_KEY, type Graph, GRAPHS, LIB_KEY, readStr, type Seed, stage } from "./support/parseGraphs.ts";
-import { exists } from "./support/tree.ts";
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
-const COMPILER = process.env.VL_TOOLING_COMPILER ?? "";
-const skip = !(COMPILER && exists(COMPILER)) && "needs the tooling compiler ($VL_TOOLING_COMPILER)";
+const skip = SEED_SKIP;
 type Image = { diff: number; flags: number; externs: number; start: number[] };
 
 /** Every module's image by key after a check of each of `gs`, in one instance: all but the first

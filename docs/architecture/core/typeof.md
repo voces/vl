@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-typeof`
 
-**Status:** implemented for what the [walk](walk.md) compiles, when `VL_CORE=new` asks for it.
+**Status:** implemented for what the [walk](walk.md) compiles.
 
 **Invariant.** `typeof x` is the type that the nearest `x` is declared with
 ([T11.2](../../spec/functions.md#t11-2)), said once by the walk of the function that declares it, and the same wherever in

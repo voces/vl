@@ -234,8 +234,6 @@ If you choose the type of the result with a type argument, as in `fromJson<T>`
 > when the program runs, so its base type is refused as a `T`, and other types that are stored the same way
 > would be taken for it. And with ordinary records, one `is` test works for the errors of every module.
 
-> Status: planned.
-
 ### <a id="std2-5"></a>**STD2.5** Error types come with the module
 
 If a function can fail with an error type from another std module, its own module exports that type
@@ -830,13 +828,12 @@ const n: f64 = parseJson("[3]").at(0) // refused: `n`: expected f64, got Json
 
 ### <a id="std3-10"></a>**STD3.10** Reading JSON as a type
 
-**[planned]** `fromJson<T>(text)` from `std:json` reads a JSON text as a `T`. `fromJsonValue<T>(j)`
+`fromJson<T>(text)` from `std:json` reads a JSON text as a `T`. `fromJsonValue<T>(j)`
 does the same for a value that you already have, such as one that `at` found. The result is
 `{ value: T } | JsonError` ([STD2.4a](#std2-4a)). If you give `fromJsonValue` a `JsonError`, you get
 it back.
 
 ```vl
-// diverges: see Status
 import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
 
 type Config = { port: i32, mode: "dark" | "light", host: string | null }
@@ -913,8 +910,6 @@ errors.
 > misspelled optional member goes unnoticed, unless you pass `strict: true`. A text can fit several records of a union, and reading it as
 > the first would lose the fields of the others.
 
-> Status: planned: a call of either function is refused with "need a newer compiler than this one".
-
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 
 `deepEqual(a, b)` from `std:compare` tells whether two values have the same content, to any depth. For two
@@ -959,5 +954,3 @@ print(deepEqual(ok, ok)) // refused: `==` compares values
 > Why: `==` keeps no record of what it has compared, which keeps it fast. To answer for a ring, a comparison
 > has to know which objects it has met. The number of objects is not part of the content: `==` also calls two
 > lists equal that are separate objects.
-
-> Status: partial: two values that contain themselves can overflow the stack, and maps, sets and some lists of unions are refused, as by `==`.

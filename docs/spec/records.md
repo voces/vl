@@ -120,7 +120,7 @@ print(o.a == null) // prints true
 
 ```vl
 type O = { a: i32, b: string | null }
-const o: O = {} // refused: `{}` leaves out `a`, a required field of O
+const o: O = {} // refused: this object literal leaves out `a`, which O has
 ```
 
 You cannot give a field twice:
@@ -149,8 +149,6 @@ A literal passed to an unannotated parameter keeps all its fields.
 > name, and the field you meant would silently be `null`. A variable may be read elsewhere too, so its
 > extra fields can be useful.
 
-> Status: partial: a field that the type does not have is accepted in an argument's literal.
-
 ### <a id="t4-5"></a>**T4.5** A new record takes the type it is needed at
 
 A record literal can go where the fields have wider types, such as `f64` for an `i32` or `T | null`
@@ -170,8 +168,9 @@ w.x = 0.5
 print(w.x) // prints 0.5
 ```
 
-An existing record cannot be changed in this way. It is refused, because another part of the program may
-use it at its own type:
+An existing record cannot be changed in this way. Where a field would have to be stored in another way,
+only a `readonly` field takes the record as it is ([T4.9](#t4-9)). Elsewhere it is refused, because
+another part of the program may use it at its own type:
 
 ```vl
 type N = { x: i32 }
@@ -219,8 +218,6 @@ const w: W = lit
 > that the record's own type does not allow. Copying it without a word would break the rule that records
 > are shared. Nobody else holds a new record, so neither can happen.
 
-> Status: partial: a literal written in the call and handed back is refused at a wider type.
-
 ### <a id="t4-5a"></a>**T4.5a** An existing record where a field is wider but stored the same way
 
 Some types are wider than another but stored in the same way: `i32` is wider than `1 | 2`, and a
@@ -241,9 +238,9 @@ variable or in another function. The error names the write:
 ```vl
 type L = { k: 1 | 2 }
 type B = { k: i32 }
-function bump(b: B) { b.k = 7 }
+function bump(b: B) { b.k = 7 } // refused: this writes a value of type i32 to `k`, and the record itself holds 1 | 2 there
 const l: L = { k: 2 }
-bump(l) // refused: a L cannot be delivered as B here: the assignment on line 3 writes a widened field
+bump(l)
 ```
 
 It is also refused if VL cannot follow where the record goes. A `readonly` field ([T4.9](#t4-9))
@@ -303,7 +300,7 @@ If you write the type, as in `const r: { f: i32 | null } = { f: 7 }`, the field 
 > Why: You can see that `f` holds a number, and so can VL. Passing the record to a function that only
 > reads it changes nothing.
 
-> Status: partial: a write of the wider value, by a call, through another name or to the field itself, is refused in some programs; a write of a value of the literal's type by a call does not end that type; a field built as a nullable number of another type reads as nullable; a string field built as a nullable union of literals is refused where it is read as that union; and a list built with nullable elements inside a record is refused.
+> Status: partial: a string field built as a nullable union of literals can be refused where it is read as that union.
 
 ### <a id="t4-6"></a>**T4.6** Using a record with more fields
 
@@ -334,7 +331,6 @@ one record type may be given records with different extra fields. It then holds 
 `is` can tell which it is.
 
 ```vl
-// diverges: see Status
 type K = { b: i32 }
 type W = { a: i32, b: i32 }
 const w: W = { a: 1, b: 2 }
@@ -344,8 +340,6 @@ print(j.b) // prints 2
 ```
 
 > Why: A copy would mean that a write through the smaller type does not reach the record.
-
-> Status: partial: a variable, field or element of one record type can be refused when it is given records that are laid out differently, as `j = w` is above.
 
 ### <a id="t4-7"></a>**T4.7** Records that contain their own type
 
@@ -394,7 +388,7 @@ print(loadI32(rows, 56)) // prints 7
 type. Anything else is refused, and so is a field named `size`.
 
 ```vl
-flat type B = { ok: boolean } // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
+flat type B = { ok: boolean } // refused: a field of a `flat` type needs a width in bytes, and `boolean` has none
 ```
 
 **A `flat` type is equal only to itself.** No other type fits it, not even one with the same fields
@@ -438,7 +432,6 @@ function can use it to promise that it will not change the field. In return, it 
 whose field is stored in another way, which [T4.5](#t4-5) refuses for an ordinary field.
 
 ```vl
-// diverges: see Status
 type R = { readonly foo: i32 | string }
 type S = { foo: string }
 function show(r: R) { print(r.foo) }
@@ -447,21 +440,20 @@ show(s) // prints ok
 ```
 
 ```vl
-// diverges: see Status
 type R = { readonly foo: i32 }
-function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this function may not write it
+function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this code may not write it
 ```
 
 - **It is not a freeze.** Code that knows the same record by another type may still write the field.
 - **While a record is being built**, its `readonly` fields can be assigned, as long as nothing can
   read it yet ([statements.md §S2.3a](statements.md#s2-3a)).
-- **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`.
+- **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`. A
+  number does not convert there: an `i32` field does not meet `{ readonly foo: f64 }`.
 
 **`readonly R`** is `R` with every field `readonly`. It does not cover the fields of a record inside
 `R`.
 
 ```vl
-// diverges: see Status
 type R = { foo: i32 }
 function f(r: readonly R) { print(r.foo) }
 f({ foo: 1 }) // prints 1
@@ -474,31 +466,38 @@ length ([T6.2](#t6-2)), a map's entries and a set's members ([T7.5](#t7-5)).
 if an `S` converts to a `T`. The other way round is refused:
 
 ```vl
-// diverges: see Status
 type W = { foo: i32 }
-function g(r: { readonly foo: i32 }) { const w: W = r } // refused: a read-only `foo` cannot be delivered where `foo` is writable
+function g(r: { readonly foo: i32 }) { const w: W = r } // refused: `w`: expected W, got {readonly foo: i32}
 ```
 
 [T4.5](#t4-5) and [T4.5a](#t4-5a) still say what fits an ordinary field.
 
-**In three places, a record that is stored in another way is refused even so:** in a list of mixed
-records, through a parameter whose type is a function, and in a record field:
+Such a record also fits as an element of a list, in a record field and in a call of a function value.
+A whole list of them needs a `readonly R[]` ([T6.2](#t6-2)):
 
 ```vl
-// diverges: see Status
-const q = { x: 1 }
+type R = { readonly foo: i32 | string }
+type S = { foo: string }
+const s: S = { foo: "ok" }
+const rs: R[] = [s]
+print(rs[0].foo) // prints ok
+const ss: S[] = [s]
+const no: R[] = ss // refused: `no`: expected R[], got S[]
+```
+
+```vl
+const q: { x: i32 } = { x: 1 }
 const ks = [
-  (p: { x: i32 | string }) => {
+  (p: { readonly x: i32 | string }) => {
     if p.x is i32 { print(p.x) }
   },
 ]
-ks[0](q) // refused: a function value held in a list cannot be specialised for a record stored differently
-print(q.x + 1)
+ks[0](q) // prints 1
 ```
 
-> Why: Each read is compiled for the record's own type, so it is as fast as an ordinary read.
+> Why: Nothing can be written through the field, so reading it at a wider type is safe.
 
-> Status: partial: `readonly` applies only to lists, maps and sets; a `readonly` field is a parse error and `readonly R` of a record is refused.
+> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union or as a function with other parameter or result types, and a test between two records that read the field as numbers of two types. A union of two records that each have a `readonly` field of one name, at different types, can read the field at the wrong one or stop the program, for a record that has all the fields of both.
 
 ### <a id="t4-10"></a>**T4.10** Records that meet
 
@@ -548,9 +547,6 @@ print(y / 2) // prints 0.5
 > Why: A new record can be built with any type that fits. An existing one is shared, so it keeps its own, as
 > a list does ([T6.2](#t6-2)).
 
-> Status: partial: an existing record beside another record with the same field names is refused where a
-> field of it would have to change its type.
-
 ## <a id="t5"></a>T5. Nullability
 
 ### <a id="t5-1"></a>**T5.1** Values that may be `null`
@@ -581,8 +577,6 @@ function f(p: P | null): i32 { return p?.x ?? 0 }
 print(f(null)) // prints 0
 print(f({ x: 3 })) // prints 3
 ```
-
-> Status: partial: the refusal names neither `null` nor the fix.
 
 ### <a id="t5-2"></a>**T5.2** `?.` and `??`
 
@@ -615,7 +609,7 @@ If `x` is only ever `null`, `x ?? "m"` is `"m"`. Stored in a variable, it become
 
 ```vl
 type P = { name: string }
-function n(p: P | i32): string { return p?.name ?? "none" } // refused: member access '?.name' on non-object P | i32
+function n(p: P | i32): string { return p?.name ?? "none" } // refused: no field 'name' on P | i32
 ```
 
 **When the value is always `null`**, `x?.f` is `null` too. This lets a generic function work when it is
@@ -691,7 +685,7 @@ the type of its last step, or `null`. If the value before `?.` can never be `nul
 ```vl
 type Q = { n: i32 }
 type R = { qs: (Q | null)[] }
-function a(r: R | null): i32 | null { return r?.qs[0].n } // refused: member access '.n' on non-object Q | null
+function a(r: R | null): i32 | null { return r?.qs[0].n } // refused: no field 'n' on null
 ```
 
 ```vl
@@ -708,7 +702,7 @@ be `null`:
 
 ```vl
 type P = { xs: i32[] }
-function g(p: P | null): i32 | null { return (p?.xs).length } // refused: member access '.length' on non-object i32[] | null
+function g(p: P | null): i32 | null { return (p?.xs).length } // refused: no field 'length' on null
 ```
 
 ```vl
@@ -728,8 +722,6 @@ function f(p: P | null) { p?.xs[0] = 1 } // refused: a `?.` chain is not a place
 > Why: One `?.` answers one question: is this value there? A `null` that comes from a later step is not
 > hidden, so forgetting a second `?.` is an error and not a wrong answer. Assigning through a chain would
 > make `=` skip its right side without saying so.
-
-> Status: partial: in a generic call, a chain whose first value is only ever `null` is refused at its second step, and a method step in an unannotated or generic body is refused in a call with a nullable type.
 
 ### <a id="t5-3"></a>**T5.3** Variables that start as `null` or without a value
 
@@ -797,7 +789,7 @@ An empty list `[]` takes its element type from how the program uses it, before o
 ```vl
 const xs = []
 xs.push(1)
-xs.push("a") // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
+xs.push("a") // refused: push: expected i32, got "a"; `xs` starts empty and was given its type by its first use
 ```
 
 **What decides the type:**
@@ -883,7 +875,7 @@ print(xs[0]) // prints 5
 > holds no value, so passing every test is never wrong. Uses outside a test go first so that the order of
 > the statements does not matter.
 
-> Status: partial: a join fixes nothing where a list's type comes from a parameter each call types, unless the body's own test names that type, or from a call that joined one; where another open list, a `null` or a value that is no list meets the empty list before the typed one; where returns meet and one sits under a test of an unannotated parameter; at `??`; or where the lists sit inside a joined record or list; once a use fixes the type of a list that has a name, came from a call or sits in a map, a test inside a function the list is handed to can still pass for another type, also where the use is a write through a record field or in the block of the list's own test; `pop`, `clear` and `delete` in such a block fix nothing; `x.f()` in such a block fixes nothing and loses what `f` writes; and a second block is accepted at a type within the first one's.
+> Status: partial: `??` between an open list and a list that has a type gives the open list no type.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
@@ -920,7 +912,8 @@ function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` write
 - a literal type, where `T` is the type of the literal, as with `(1 | 2)[]` and `readonly i32[]`;
 - a `string`, a `boolean`, or a record, list or other shared value, where `T` also allows `null`;
 - a union, where `T` is a wider union that stores it in the same way;
-- a record, where `T` is a record with fewer fields or a union that holds it;
+- a record, where `T` is a record with fewer fields or a union that holds it, or has a `readonly` field
+  that the record stores in another way ([T4.9](#t4-9));
 - a list, map or set, where `T` is a `readonly` one whose elements or values can be read in the same
   way:
 
@@ -995,13 +988,11 @@ type Animal = { a: string }
 type Cat = { a: string, z: i32 }
 const cats: Cat[] = [{ a: "c", z: 9 }]
 const animals: Animal[] = cats
-animals.push({ a: "dog" }) // refused: an existing list keeps its elements' own record layout where it is delivered (no copy is made)
+animals.push({ a: "dog" }) // refused: this writes a value of type Animal to an element, and the list itself holds Cat there
 ```
 
 > Why: Copying the list without a word would cut the function's changes off from the caller's list. A
 > `readonly` list needs no copy, because nothing can be stored through it.
-
-> Status: partial: refused though allowed: a list of literals as a `readonly` list of their type, a list of records into a `readonly` list member of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which takes the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an unannotated function, an unannotated list used at two element types, and a list whose narrower record is nullable or in a union.
 
 ### <a id="t6-2a"></a>**T6.2a** A list literal takes the type it is needed at
 
@@ -1014,7 +1005,6 @@ const xs = [1, 2]
 const ys: i64[] = xs
 ys.push(5000000000)
 print(ys.length) // prints 3
-// diverges: see Status
 ```
 
 - **For a list of numbers, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
@@ -1029,8 +1019,8 @@ type Circle = { r: i32 }
 type Sq = { s: i32 }
 type Shape = Circle | Sq
 const xs = [{ r: 7 }]
-const c: Circle[] = xs
-const a: Shape[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
+const c: Circle[] = xs // refused: `c`: expected Circle[], got Shape[]
+const a: Shape[] = xs
 ```
 
 An existing list never changes ([T6.2](#t6-2)).
@@ -1047,7 +1037,7 @@ print(v is readonly i64[]) // prints true
 > Why: A variable that holds only a literal works as if you had written the literal where you use it. If a
 > list could take another member than its elements, the two would disagree about which member they are.
 
-> Status: partial: a variable that holds only literal lists of numbers or of lists takes the literal's type, so using it at a wider list type is refused; one of records adopts the wider type.
+> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use.
 
 ### <a id="t6-3"></a>**T6.3** No tuples
 
@@ -1173,8 +1163,6 @@ and `is` give it ([types.md §T3.4](types.md#t3-4)). If a `Map<f32 | f64, i32>` 
 > Why: With plain `==`, a NaN key could never be found again, and a set used to remove duplicates would keep
 > growing. VL never copies or rewrites a key, so the map holds the same record or list that you gave it.
 
-> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet"). Two equal records whose fields are declared at different types are two keys.
-
 ### <a id="t7-4"></a>**T7.4** `.length`
 
 `.length` is the number of elements in a list, entries in a map or members in a set. It is an `i32`.
@@ -1232,7 +1220,6 @@ print(v.has(null)) // prints false
 ```
 
 ```vl
-// diverges: see Status
 const m: Map<string, i32> = Map()
 m["a"] = 1
 const v: readonly Map<string, f64> = m
@@ -1261,4 +1248,4 @@ fewer fields. It is still the same map, so storing a record with other fields is
 > Why: With one rule for lists, maps and sets, you do not need to know how a value is stored. The key type
 > stays the same because every lookup is checked against it.
 
-> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map or set, a list, map or spread of a union whose map or set takes another member of the wider union, most maps and sets of a narrower record, a set of `boolean` as one of `boolean | null`, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an unannotated function, an unannotated map used at two value types, a map whose narrower record is nullable or in a union, a map keyed by a record at a narrower record key, and a map a generic function gives to a union in which two members fit it.
+> Status: partial: a `for` over a `readonly` set whose elements have a wider type than the set's own is refused.

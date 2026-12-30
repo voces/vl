@@ -68,7 +68,7 @@ It is refused when the record has a field that may not be left out, and the mess
 
 ```vl
 type P = { a: i32, b: string | null }
-const x: P = {} // refused: `{}` leaves out `a`, a required field of P; only a field whose type admits `null` may be omitted
+const x: P = {} // refused: this object literal leaves out `a`, which P has
 ```
 
 It is also refused when nothing says which record it is:

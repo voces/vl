@@ -70,7 +70,7 @@ program does not get to run:
 
 ```vl
 const a = 0
-print(10 / a) // refused: division by zero in a constant expression
+print(10 / a) // refused: integer division by zero: the divisor of `/` is a constant equal to 0
 ```
 
 ### <a id="d2-4"></a>**D2.4** What passes the check builds and runs
@@ -118,7 +118,7 @@ function make(a: i32) {
   r // warns: this value is discarded; did you mean `return …`?
 }
 const m = make(1) // refused: `make(…)` returns no value (`void`), so it cannot initialize `m` — `make` ends in a value with no `return`
-print(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
+print(make(2).v) // refused: this call gives no value — `make` ends in a value with no `return`
 ```
 
 If the function ends in a statement, there is no value to return, and no such note:
@@ -164,7 +164,7 @@ print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL 
 too. There is no note if a function with that name is in scope.
 
 ```vl
-print('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
+print('a'.toString()) // refused: no method '.toString' on i32
 ```
 
 **A cast of a new literal** to a type that it could simply be given. The note says that a literal
@@ -185,7 +185,7 @@ print(a.x) // prints 1
 
 > Why: You write what you know from another language first, and learn VL's way from the error.
 
-> Status: partial: a cast of a record literal that leaves out a nullable field of the target gets no note.
+> Status: partial: a string method on a char literal gets the error of any number, and a cast of a record literal that leaves out a nullable field of the target gets no note.
 
 ## <a id="d3"></a>D3. Findings
 
@@ -308,8 +308,6 @@ function value is not reported if VL does not know which function it holds.
 A function that exists only to [`refuse`](functions.md#t9-11a) some types should return nothing. If it
 returns a value, a call that ignores the value is reported.
 
-> Status: partial: a call whose result is dropped is not reported yet.
-
 ### <a id="d3-1b"></a>**D3.1b** Findings about `null`
 
 `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`, `dead-non-null-assertion` and
@@ -330,8 +328,6 @@ Inside a generic function, or one without annotations, they are not reported for
 comes from the caller ([functions.md §T9.5](functions.md#t9-5)).
 
 > Why: The operator does nothing there, and a reader would think that it does.
-
-> Status: partial: assigning `null` to `x` does not narrow it to `null`, so `dead-coalesce-left` and `dead-optional-chain` are not reported there.
 
 ### <a id="d3-1c"></a>**D3.1c** `fraction-exact-cast`
 
@@ -758,7 +754,7 @@ If it can fail for a reason, the result is a union with an error.
 | an integer `/` or `%` by zero, and `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
-| `==` or `!=` of two values that contain themselves, if it finds no difference | [expressions.md §E3.1](expressions.md#e3-1) |
+| `==` or `!=` on values that contain themselves, if it comes round to where it began before it finds a difference | [expressions.md §E3.1](expressions.md#e3-1) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 | a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |

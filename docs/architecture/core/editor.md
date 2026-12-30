@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › the editor
 
-**Status:** partial. With `VL_CORE=new` and a compiler built from `compiler/entry_tooling.vl`, the editor's
+**Status:** partial. Unless `VL_CORE=old` asks for today's core, the editor's
 server takes all that it asks of a checked program from the core. What it still lacks is listed
 [below](#not-answered-yet).
 

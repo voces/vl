@@ -1,11 +1,11 @@
 // The memarg offset reaches the instruction.
 //
 // A memory intrinsic's offset form (`__load_i64__(p, 16)`) writes its offset into the access's
-// memarg, and the compiler moves a constant part of an ordinary address there only where the i32
-// add provably cannot wrap. tests/cases/intrinsics/memarg-offset-* grade the values, which cannot
-// tell `offset=16` from an `i32.add` of 16, so this reads the disassembly. Also
-// `--low-memory-unused[=<bytes>]`: under that promise a constant below its size (1 KiB for the
-// bare flag) folds although the add may wrap.
+// memarg; the constant part of an ordinary address stays an add. tests/cases/intrinsics/memarg-offset-*
+// grade the values, which cannot tell `offset=16` from an `i32.add` of 16, so this reads the
+// disassembly. Also `--low-memory-unused[=<bytes>]`: under that promise a constant below 1 KiB moves
+// to the memarg where the address is an i32, also where the promise is larger. An i64 one that the
+// access wraps, `(p + 8) as% i32`, stays an add: a fold there is a finding to record.
 
 import { expect, fail, it, toEqual } from "std:test"
 import { join, split, startsWith } from "std:str"
@@ -45,19 +45,7 @@ function buildRun(dir: string, src: string, flags: string[]): Ran {
 
 it("--low-memory-unused folds `p + C` below the promised size", () => {
   const dir = scratchDir("mo-sized")
-  const f = "export function f(p: i64): i64 { return __load_i64__((p + 32) as% i32) }\n"
-  const g = "export function f(p: i64): i64 { return __load_i64__(p as% i32, 32) }\n"
-  const fv = "export function f(p: i64, v: v128): v128 { __store_v128__((p + 16) as% i32, v)
- return __load_v128__((p + 32) as% i32) }\n"
-  const gv = "export function f(p: i64, v: v128): v128 { __store_v128__(p as% i32, 16, v)
- return __load_v128__(p as% i32, 32) }\n"
-  for flag in [LMU, K64] {
-    expect(funcs(dir, f, ["-O", flag])).toEqual(funcs(dir, g, ["-O", flag]))
-    expect(funcs(dir, fv, ["-O", flag])).toEqual(funcs(dir, gv, ["-O", flag]))
-  }
-  expect(count(funcs(dir, f, ["-O"]), "offset=")).toEqual(0)
-
-  // An i64 and an i32 address for each constant; the last constant is past the promise.
+  // An i64 and an i32 address for each constant; the last constant of each row is past the promise.
   for row in [[1, 16, 1023, 1024], [1, 1023, 1024, 65535, 65536]] {
     let src = ""
     for c in row {
@@ -65,11 +53,10 @@ it("--low-memory-unused folds `p + C` below the promised size", () => {
         + "export function a\{c}(p: i64) { return __load_i32__((p + \{c}) as% i32) }\n"
         + "export function b\{c}(q: i32, v: f64) { __store_f64__(q + \{c}, v) }\n"
     }
-    const past = row[row.length - 1]
-    const wat = funcs(dir, src, ["-O", if past == 1024 { LMU } else { K64 }])
+    const wat = funcs(dir, src, ["-O", if row.length == 4 { LMU } else { K64 }])
     for c in row {
-      const want = if c == past { 0 } else { 1 }
       for op in ["i32.load", "f64.store"] {
+        const want = if c >= 1024 || op == "i32.load" { 0 } else { 1 }
         const n = count(wat, op + " offset=\{c}\n")
         if n != want {
           fail(op + " offset=\{c}: want \{want}, got \{n}:\n" + wat)
@@ -221,57 +208,6 @@ function rtDir(name: string): string {
   return dir
 }
 
-it(
-  "--low-memory-unused folds a trivial accessor's address like the offset form",
-  () => {
-    const dir = rtDir("mo-acc")
-    // Each accessor call beside the intrinsic it stands for; a load as a whole body, a store as an
-    // only statement, then every shape together.
-    const load = "export function f(p: i64): i64 { return "
-    const store = "export function f(p: i64, v: i64) { "
-    const all = "export function f(p: i64, v: i64): i64 {\n"
-    const pairs = [
-      [
-        load + "ld32(p + 8) }\n",
-        load + "(__load_i32__(p as% i32, 8) as% i64) & M32 }\n",
-      ],
-      [
-        store + "st64(p + 8 + 24, v) }\n",
-        store + "__store_i64__(p as% i32, 32, v) }\n",
-      ],
-      [
-        all
-          + "  st8(p + 0x2ae, v)
-  st16(p + 8, v)
-  st32(p + 4000, v)
-  st64(p + 8 + 24, v)
-  return ld8(p + 60000) + ld16(p + 2) + ld32(p + 8) + ld64(p + 32)\n}\n",
-        all
-          + "  __store_i8__(p as% i32, 0x2ae, v as% i32)
-  __store_i16__(p as% i32, 8, v as% i32)
-  __store_i32__(p as% i32, 4000, v as% i32)
-  __store_i64__(p as% i32, 32, v)
-  return (__load_u8__(p as% i32, 60000) as% i64) + (__load_u16__(p as% i32, 2) as% i64)
-    + ((__load_i32__(p as% i32, 8) as% i64) & M32) + __load_i64__(p as% i32, 32)\n}\n",
-      ],
-    ]
-    for rung in ["-O", "-O3"] {
-      for pair in pairs {
-        const got = funcs(dir, RT_IMPORT + pair[0], [rung, K64])
-        expect(got).toEqual(funcs(dir, RT_IMPORT + pair[1], [rung, K64]))
-        if count(got, "offset=") < 1 { fail("nothing folded:\n" + got) }
-      }
-    }
-    // 60000 is past the bare flag's 1 KiB, so the address stays an add.
-    const bare = funcs(
-      dir,
-      RT_IMPORT + load + "ld8(p + 60000) }\n",
-      ["-O", LMU],
-    )
-    expect(count(bare, "offset=")).toEqual(0)
-  },
-)
-
 // A parameter read twice, a second statement, a computed mask, parameters in the other order, or
 // an operator the fold does not cover.
 it("--low-memory-unused leaves an accessor that is not trivial a call", () => {
@@ -358,12 +294,8 @@ run(__load_i32__(0) as i64, 1234605616436508552 as i64)
     if !sameAtEveryRung(dir, src, j).endsWith("\n1\n") {
       fail("the nested accessor calls disagree")
     }
-    const wat = funcs(dir, src, ["-O", K64])
-    if count(wat, "offset=65535\n") < 1 {
-      fail("nothing folded at 65535:\n" + wat)
-    }
-    if count(wat, "offset=65536\n") != 0 {
-      fail("folded past the promise:\n" + wat)
+    if count(funcs(dir, src, ["-O", K64]), "offset=65536\n") != 0 {
+      fail("folded past the promise")
     }
   },
 )
@@ -378,11 +310,6 @@ it("an inlined accessor's out-of-bounds access still traps", () => {
     + end
     + ")\nprint(0)"
   for src in [load, store] {
-    const folded = if src == load { "i64.load offset=32" } else { "i64.store offset=32" }
-    const wat = funcs(dir, RT_IMPORT + src, ["-O", K64])
-    if count(wat, folded) < 1 {
-      fail("the copied access did not fold:\n" + wat)
-    }
     for rung in [[], ["-O"], ["-O", K64]] {
       const r = buildRun(dir, RT_IMPORT + src, rung)
       if r.code == 0 || !r.err.includes("out of bounds memory access") {

@@ -4,7 +4,7 @@
 
 **Status:** partial. It compiles programs of numbers, booleans, strings, [lists and
 records](containers.md), nominal types, vectors, declared functions, module variables and what the
-host gives and takes, of any number of modules, when `VL_CORE=new` asks for it. Anything else is refused by name.
+host gives and takes, of any number of modules. Anything else is refused by name.
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call. What it learns of
 another declaration comes through `answerOf` and the instance it calls, and nothing in what the walk leaves depends on

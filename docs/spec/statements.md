@@ -86,13 +86,12 @@ const x // refused: 'x' needs a type annotation or initializer
 
 For a `let` with neither, see [S2.3](#s2-3).
 
-**[planned]** **Some first values do not settle the type:** an empty list, an empty `Map()`, `null`
+**Some first values do not settle the type:** an empty list, an empty `Map()`, `null`
 in a `let`, and a string literal ([types.md §T2.7](types.md#t2-7)). The variable then gets the
 narrowest type that fits everything stored into it and that every place it is used at accepts. The
 order of these uses does not matter:
 
 ```vl
-// diverges: see Status
 function g(xs: f64[]): i32 { return xs.length }
 const xs = []
 xs.push(1)
@@ -108,8 +107,6 @@ const xs = []
 print(g(xs))
 print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
-
-> Status: partial: such a variable takes the type of the first thing stored into it or the first place it is used at, so `xs.push(1)` before `g(xs)` with `g(xs: f64[])` is refused.
 
 ### <a id="s2-3"></a>**S2.3** A `let` without a first value
 
@@ -158,11 +155,10 @@ function go() {
 go()
 ```
 
-**[planned]** **You can leave out the type too.** It then comes from what you assign, as it does
+**You can leave out the type too.** It then comes from what you assign, as it does
 when you assign a variable again ([S2.4](#s2-4)):
 
 ```vl
-// diverges: see Status
 function g(c: boolean): i32 {
   let x
   if c { x = 1 } else { x = 2 }
@@ -181,8 +177,6 @@ print(g(true)) // prints 1
 
 > Why: You often choose a value in an `if`, and need not write its type first. The type follows the same rule
 > as for a variable that is assigned again, so there is one rule to know.
-
-> Status: partial: a `let` with neither a type nor a first value is refused.
 
 ### <a id="s2-3a"></a>**S2.3a** Building a record field by field
 
@@ -270,8 +264,6 @@ j.run = () => 1
 > ([expressions.md §E8](expressions.md#e8)) and this is not one yet. A field may be assigned twice, because
 > VL cannot see in a loop that it is assigned once. If a repeated key is an error, the decoder must keep
 > track of it.
-
-> Status: partial: a `readonly` field does not parse, a record that is assigned whole and then finished with `finish` is refused when building, and a record type that contains a type parameter of the function, as in `let r: B<T>`, cannot be built field by field.
 
 ### <a id="s2-4"></a>**S2.4** A variable that starts as a number literal
 
@@ -395,16 +387,26 @@ const last = (_: string, _: i32, c: i32) => c
 print(last("a", 2, y)) // prints 3
 ```
 
-**`_` cannot be read or assigned.** After `const _ = 1`, both `print(_)` and `_ = 2` are refused.
-To use the value, give the variable a name.
+A block can drop several values:
+
+```vl
+const _ = [1, 2].pop()
+const _ = "a".length
+print(3) // prints 3
+```
+
+**`_` cannot be read or assigned.** To use the value, give the variable a name.
+
+```vl
+const _ = 1
+print(_) // refused: `_` holds no value: give the variable a name to use it
+```
 
 A function, a type, a type parameter, an import, an export or the label of an argument cannot be
 `_`. A field can. A longer name that starts with `_`, such as `_x`, is an ordinary name
 ([diagnostics.md §D3.2](diagnostics.md#d3-2)).
 
 > Why: `_` shows that a value is not needed. If it could be read, its value would be that of the last `_`.
-
-> Status: partial: `_` is an ordinary name, so it can be read, a block can declare it only once, and it can name anything.
 
 ## <a id="s3"></a>S3. Where a name can be used
 
@@ -534,11 +536,6 @@ first value ([S2.3](#s2-3)), or a variable declared further down ([S9.1](#s9-1))
 > Why: You can tell from the text whether a program is accepted: which variables a function uses, and where the
 > top level calls it. Stopping when the program runs would hide the bug on a path that is rarely taken.
 
-> Status: partial: where a nested block reuses the name of a `let` with no first value, giving the inner one a value
-> counts as assigning the outer one, so a read of the unassigned outer one is accepted, and stops the program, reads a
-> zero or fails to build; a function that reads the outer one can be refused although it is assigned; a function's
-> write to a `let` declared below it in its block is refused for some types that admit `null`.
-
 ### <a id="s3-2a"></a>**S3.2a** What counts as running a function
 
 For [S3.2](#s3-2), the top level runs a function at each of these points:
@@ -566,8 +563,6 @@ print(x.g()) // prints 6
 ```
 
 > Why: A function that is stored only in `x` cannot run before `x` exists.
-
-> Status: partial: a call through a field (`x.g()`) does not count as running a function, so some programs that would run are refused.
 
 ### <a id="s3-3"></a>**S3.3** One name, one meaning in a block
 
@@ -1024,7 +1019,7 @@ the loop can end without a `break v`, `null` is added:
 
 ```vl
 let i = 0
-const v: i32 = while i < 9 { // refused: `v`: expected i32, got i32 | null
+const v: i32 = while i < 9 { // refused: `v`: expected i32, got 4 | null
   i += 1
   if i == 4 { break i }
 }
@@ -1153,7 +1148,6 @@ function f(x: f64): i32 {
 **A `boolean`:**
 
 ```vl
-// diverges: see Status
 function f(b: boolean): i32 {
   return match b {
     true => 1
@@ -1166,8 +1160,6 @@ print(f(true)) // prints 1
 - A literal that is named twice is an unneeded arm ([S7.7](#s7-7)).
 - If `s` is a type parameter, an `infer` name or the name of a walk, the `match` is about types
   ([functions.md §T9.11](functions.md#t9-11)).
-
-> Status: partial: a `boolean` is refused, and `true` and `false` are not patterns.
 
 ### <a id="s7-3"></a>**S7.3** Matching a union of literals
 
@@ -1249,6 +1241,7 @@ If one of the arms is a type, the patterns are the types of the declared union.
 This goes for types, literals, `const` names and `null`:
 
 ```vl
+// diverges: see Status
 function g(n: i32): string {
   let x: i32 | string = n
   return match x {
@@ -1278,7 +1271,7 @@ function k(x: "a" | "b" | null): i32 {
   if x == null { return 0 }
   return match x {
     "a" => 1
-    "z" => 5 // refused: match pattern "z" is not a member of "a" | "b"
+    "z" => 5 // refused: match pattern `"z"` is not a member of "a" | "b" | null
     _ => 2
   }
 }
@@ -1286,6 +1279,8 @@ function k(x: "a" | "b" | null): i32 {
 
 > Why: If only a test above makes an arm useless, the arm is unneeded code and not a mistake. Adding a test
 > above a `match` then never breaks it.
+
+> Status: partial: no warning is given for a type that the variable's first value ruled out, as in the first example.
 
 ### <a id="s7-5"></a>**S7.5** Matching an integer
 
@@ -1339,7 +1334,7 @@ Any other name is refused:
 ```vl
 function f(n: i32): string {
   return match n {
-    MAGICK => "magic" // refused: unknown name `MAGICK` in match pattern
+    MAGICK => "magic" // refused: unknown type 'MAGICK' — an arm of a `match` is a type
     _ => "?"
   }
 }
@@ -1420,7 +1415,6 @@ print(f({ x: 1, y: 2 })) // prints 2
 function f(n: i32): i32 {
   return match n {
     _ => 0
-    // diverges: see Status
     1 => 1 // warns: redundant match arm
   }
 }
@@ -1435,8 +1429,7 @@ function f(d: D): i32 {
   return match d {
     "a" => 1
     "b" => 2
-    // diverges: see Status
-    _ => 3 // warns: unreachable
+    _ => 3 // warns: this `_` arm can never run
   }
 }
 print(f("a")) // prints 1
@@ -1446,8 +1439,6 @@ This last warning matters most. If the type gets a new member later, such a `_` 
 it, and you would not hear that an arm is missing.
 
 > Why: Such an arm is unneeded code and not a mistake, so it is allowed.
-
-> Status: partial: an arm after `_` is refused as unreachable, and a `_` when every member has an arm gives no warning.
 
 ## <a id="s8"></a>S8. `return` and `never`
 
@@ -1465,7 +1456,7 @@ function f(c: boolean): i32 {
 ```
 
 ```vl
-function f(): i32 { return } // refused: return needs a value of type i32
+function f(): i32 { return } // refused: this function gives i32, so `return` needs a value
 ```
 
 The exception is a return type that allows `null`. Reaching the end then returns `null`. In a body
