@@ -15,6 +15,7 @@ don't change when another module does.
 
 - A module whose check changes because an unrelated module stores a record somewhere.
 - Two spellings of one type that are told apart, or two answers to "does this fit".
+- A top-level function taken for one inside another because of what its name spells.
 - A type question on recursive types that never ends.
 - A value read where it is stored as another function type than it was stored at.
 - A layout, or a round of the walk, that changes because a function type did. A layout says how many
@@ -73,8 +74,8 @@ question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads 
 after its module's key (`bytes_io.vl:isInnerName`): a function declared inside another
 (`functions.vl:localFunction`) or made at type arguments (`closures.vl:nameOf`) has a `/` there, so one
 without it captured nothing and has no type argument for a use to decide. A declared operator or a getter
-may have a `/` in its name too, as `/`, `~/` or in its receiver's type. `record.vl:isInside` alone tells the
-two apart: the module declares no function inside another at its top.
+may have a `/` in its name too, as `/`, `~/` or in its receiver's type. `record.vl:isInside` tells the two
+apart: the module declares no function inside another at its top.
 No answer rests on what a slot holds: a slot whose type is still open has another handle once it is
 settled. `deliver` also keeps the answer for each record of a union, because each arm of a long `match`
 leaves another union of the same records. It doesn't for a record a test showed, whose answer rests on
@@ -291,6 +292,8 @@ append skips that check (`code.vl:ownBuffers`).
 Programs that are refused, faults and slow code are listed in [core-open-work.md](../../internals/core-open-work.md).
 
 - The [walk](walk.md) takes one module, so `brokenBy` is asked of the whole program's logs at once.
+- What has only a name (`bytes_io.vl:isInnerName`), and the saved files, take an operator with a `/` in its
+  name for a function inside another, so it is worked out again. A mark on the instance removes that.
 - `storedApart` refuses the shared records that a program stores in two ways, which
   [T4.5a](../../spec/records.md#t4-5a) allows.
 - The sets of arms a join of large recursive families meets are finite, but nothing bounds their
