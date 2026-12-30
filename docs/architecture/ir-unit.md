@@ -89,8 +89,9 @@ none for zeros and nulls. A store or a push reads the backing after its value ha
 chain only picks a constant by a local that constants alone are written to, each of those writes writes the picked
 constant (`irPicks`) and the chain goes: a choice between numbers whose type its place decides comes as two such chains.
 It does so only where every read of the local is a test of that chain, an assignment, or a statement that sets it on every
-way, comes before the chain (`irDuSetAt`), each write is a constant or a copy of a variable read once that only constants
-are written to, and the next statement alone reads the choice. An `if` that gave the number then gives the choice.
+way, comes before the chain (`irDuSetAt`), each write is a constant, or a copy of a variable read once that only constants
+are written to and that is set before the copy in the same way, and the next statement alone reads the choice. An `if`
+that gave the number then gives the choice.
 A chain of 16 values or more that lie close together is one jump over a table (`irSwitches`). A link of a chain that is
 too sparse is not asked again, so the time grows with the length of the chain.
 
