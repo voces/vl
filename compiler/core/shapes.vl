@@ -742,6 +742,25 @@ export function argumentOf(ts: Types, t: i32): i32 {
   return if n.form == "alias" && startsWith(n.name, PARAMETER) { argumentOf(ts, ts.bodies[t]) } else { t }
 }
 
+// The declared union that `t` is what a slot of gives (`types.vl:heldBy`), or -1.
+export function slotUnion(ts: Types, t: i32): i32 {
+  return if sortOf(ts, t) == "union" { ts.bodies[t] } else { -1 }
+}
+
+// `t`, or the declared union that it is out of a slot of, as names say it.
+function saidAs(ts: Types, t: i32): i32 {
+  const whole = slotUnion(ts, t)
+  return argumentOf(ts, if whole >= 0 { whole } else { t })
+}
+
+// Whether `t` has a part that nothing gave a type yet, also as an argument of a name that doesn't show it.
+export function hasOpenPart(ts: Types, t: i32): boolean {
+  const own = saidAs(ts, t)
+  return ts.hasNothing
+    && (shapeOf(ts, own) == NOTHING
+    || typeAt(ts, own).kids.some((k) => hasOpenPart(ts, k)))
+}
+
 // The declared names in `t` as text, each where it stands, or "" for a type that has none. What a name
 // stands for says nothing more: its own text has it.
 export function namesKey(ts: Types, t: i32): string {
@@ -761,7 +780,7 @@ function isDeclared(n: TypeNode): boolean {
 
 // Whether `namesIn` finds a name in `of`. `seen` has the types looked through, each once.
 function hasNames(ts: Types, of: i32, seen: Set<i32>): boolean {
-  const t = argumentOf(ts, of)
+  const t = saidAs(ts, of)
   if seen.has(t) { return false }
   seen.add(t)
   const n = typeAt(ts, t)
@@ -774,17 +793,18 @@ function hasNames(ts: Types, of: i32, seen: Set<i32>): boolean {
 // The same for a type inside those of `around`. The members of a union can hold the union itself, which
 // says its names once.
 function namesIn(ts: Types, of: i32, around: i32[]): string {
-  const t = argumentOf(ts, of)
+  const t = saidAs(ts, of)
   if around.includes(t) { return "" }
   const n = typeAt(ts, t)
   const members = if n.form == "union" { membersOf(ts, t) } else { n.kids }
   around.push(t)
   // A union whose members are one type is its own only member.
+  const named = isDeclared(n)
+  // What a name stands for need not have each of its arguments in it, so the name says them whole.
   const parts = (if members.includes(t) { n.kids } else { members }).map(
-    (k) => namesIn(ts, k, around),
+    (k) => (if named { typeKey(ts, k) } else { "" }) + namesIn(ts, k, around),
   )
   around.pop()
-  const named = isDeclared(n)
   if !named && parts.every((p) => p == "") { return "" }
   return (if named { sized(n.name) } else { "" }) + "(" + parts.join(",") + ")"
 }
@@ -797,7 +817,7 @@ export function asGiven(ts: Types, of: i32): i32 {
   const t = settledName(ts, of)
   if namesKey(ts, t) == "" { return shapeOf(ts, t) }
   if typeAt(ts, t).form != "union" { return t }
-  const all = unionOf(ts, allMembers(ts, t))
+  const all = if slotUnion(ts, t) >= 0 { t } else { unionOf(ts, allMembers(ts, t)) }
   // A name may stand for another type before its text is read.
   if typeAt(ts, of).form == "union" { ts.given[of] = all }
   return all

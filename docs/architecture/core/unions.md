@@ -35,8 +35,8 @@ is (`unions.vl:take`). A union whose members storage does not tell apart, as `{ 
 them is, with no box, and a union of texts is a text.
 
 **Its text.** A string's hole asks for the `toString` of the value's own type (`overloads.vl:rendererOf`), and a type
-is that one by its declared name. A union of records loses its name in a place, where each member may be a record
-of more fields, so a hole refuses one that came out of a place and has the members of a union with a `toString`.
+is that one by its declared name. A union of records keeps its name in a place, where each member may be a record
+of more fields (`types.vl:heldBy`). One without a name takes the `toString` of a union with its members, if one has, and a name for another declared type takes that one's.
 
 **From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a box, out of one, or
 from one member's form to another's. A place written at several types holds what the type says, with the layouts that its
@@ -146,14 +146,14 @@ that no `i64` holds works at the float that it goes to in the other operand's ty
 and only then makes the variable that they all write, of the type of its place or of what they are together. A
 loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
 
-**A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so a
-union of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and
-a value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
-A `new` type made of several types is each of them there, and one made of a literal is of the literal's type
-(`alike.vl:sharesPastName`): `N | string` is refused where `N` is `new (i32 | string)`, and so is `N[] | string[]`.
-Two types share a value where each of their parts does, and two functions where their signatures are the same without
-names (`shares`, by `table.vl:solve`, so types that hold each other are
-judged by what they hold in the end), and the union is refused where such a `new` type is on the way to one (`hasName`).
+**A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same at run time, so a union
+of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and a
+value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
+`Types.apart` keeps each type that has none. A `new` type made of several types is each of them there, and one made of a
+literal is of the literal's type (`alike.vl:sharesPastName`): `N | string` is refused where `N` is `new (i32 | string)`,
+and so is `N[] | string[]`. Two types share a value where each of their parts does, and two functions where their
+signatures are the same without names (`shares`, by `table.vl:solve`, so types that hold each other are judged by what
+they hold in the end), and the union is refused where such a `new` type is on the way to one (`hasName`).
 
 - Values that meet: the one function that says what type two values have together asks (`exprs.vl:armType`, which is
   `Run.meet`): list elements, a function's results and what leaves a loop go through it. A choice asks once its arms
@@ -332,8 +332,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list takes
   its constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
-- A union of which one member is a union with its own `toString` is refused in a string. So is one with the members of two
-  declared unions that each have a `toString`: a value's type keeps the members and not the name.
+- A union of which one member is a union with its own `toString` is refused in a string. So is one written without
+  a name that has the members of two declared unions that each have a `toString`.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
   where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in the same box
