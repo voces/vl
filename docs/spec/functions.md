@@ -599,7 +599,8 @@ A literal argument is different, because it has no other use that fixes its type
 type the body needs: see [T9.5a](#t9-5a) for whole numbers and [T9.5b](#t9-5b) for the rest.
 
 **Assigning to a nullable variable.** Assigning the parameter to a nullable variable, field or
-element does not fix the parameter's type. Each call assigns a value of its own type.
+element does not fix the parameter's type for other calls. An argument with a type of its own keeps it,
+and a literal is built at the type the variable needs ([T9.5b](#t9-5b)).
 
 ```vl
 let s: string | null = null
@@ -766,9 +767,19 @@ unannotated parameter or undecided `null` in it:
 - a field or element of a literal that itself goes to such a place.
 
 A type with `null`, such as `f64[] | null`, counts, and so does a union of literals, such as
-`"a" | "b"`. These places do not count, and the next one decides:
+`"a" | "b"`. Below, `[5]` is built as an `f64[]`:
+
+```vl
+let last: f64[] | null = null
+function halfOfFirst(xs) {
+  last = xs
+  return xs[0] / 2
+}
+print(halfOfFirst([5])) // prints 2.5
+```
+
+These places do not count, and the next one decides:
 - a union whose members are stored in different ways, such as `i32 | string` or `f64[] | string`;
-- an assignment to a nullable variable, field or element ([T9.5](#t9-5));
 - a function type, if the body also uses the parameter as a function of another type, or calls it with
   arguments that function type does not take.
 
@@ -797,7 +808,7 @@ turn("hearts") // prints hearts
 > Status: partial: at a place that is not a plain number type, only a name with a type annotation
 > keeps its own type; any other argument takes the place's. A literal passed on to a function that
 > is itself a parameter keeps its own type, and so does a number passed on through another function.
-> An assignment to a nullable variable, field or element counts as a place.
+> A number literal is not built as an `f32` at an `f32 | null` place, and is refused there.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
@@ -980,7 +991,8 @@ print(twice(p)) // prints P
 
 A call inside another generic function is typed by the same requirements. There are no such
 requirements on a type parameter that the function matches on, tests or walks the fields of
-([T9.11](#t9-11)). A type parameter with a union bound that decides the `match` or test does keep
+([T9.11](#t9-11)): what the body does with it is checked in the branch that each call takes
+([T9.11e](#t9-11e)). A type parameter with a union bound that decides the `match` or test does keep
 them.
 
 > Why: Fixing the parameter to one type would refuse callers that the body works for.
@@ -1252,40 +1264,58 @@ or test is refused.
 
 ### <a id="t9-11e"></a>**T9.11e** Using a value inside a branch
 
-Inside a branch where `T` fits `X`, you can read a value of type `T` as an `X`: use its fields, its
-operators and its methods, and call it if `X` is a function type. It still has the type `T`, so you
-can return it where a `T` is expected.
-
-What a branch does not allow:
-- **Returning an `X` as a `T`.** A value from elsewhere that goes to a `T` is checked at each call.
-  `T` fits `X`, but `X` may not fit `T`:
+In each call, `T` is one type, and a branch works with values of that type. The branch that the call
+takes is checked with it. You can use every field, operator and method that the type has, in a `_` or
+`else` branch too.
 
 ```vl
-// diverges: see Status
 function double<T>(x: T): T {
   return match T {
     i32 | f64 => x * 2
     _ => refuse "double takes a number"
   }
 }
-print(double(3)) // refused: return: expected i32, got i32 | f64
+print(double(3)) // prints 6
+print(double(1.5)) // prints 3
 ```
 
-- **Writing through the value.** Assigning a field, an element or a map entry, or calling a method
-  that writes, such as `push`, is refused, because `T` may be `readonly` or have narrower fields
-  than `X`. A record that is still being built is not yet a value, so its fields can be assigned
-  ([statements.md §S2.3a](statements.md#s2-3a)).
+```vl
+function size<T>(x: T): i32 {
+  return match T {
+    i32 => 1
+    _ => x.length
+  }
+}
+print(size(7)) // prints 1
+print(size("abc")) // prints 3
+print(size(true)) // refused: argument 1: no field 'length' on boolean
+```
 
-**Where no pattern is known.** Under `_`, or in an `else` where no test says what `T` fits, nothing is
-known about a `T` with no union bound. The same holds for a field's type `F` in a field walk,
-`for field f: F in T` ([T9.12](#t9-12)), until a `match` or a test on `F` says what it fits.
-- You can pass such a value to a function, assign it, or compare it with `null`. Each call decides
-  whether that is right.
-- An operator or a field on it is refused, with "match `F` first".
+**A value that goes to a `T`** must convert to the type `T` has in that call. That type can be
+narrower than the pattern. Below, `x * 2` is an `i32`, and `T` is `1 | 2`:
 
-**Outside the branches**, what the body does with a `T` is checked at each call
-([T9.11g](#t9-11g)). If `T` has a union bound, it is checked once for each member instead
-([T9.13](#t9-13)).
+```vl
+function double<T>(x: T): T {
+  return match T {
+    i32 | f64 => x * 2
+    _ => refuse "double takes a number"
+  }
+}
+const k: 1 | 2 = 2
+print(double(k)) // refused: argument 1: return: expected 1 | 2, got i32
+```
+
+**Writing through the value is refused.** This means assigning a field, an element or
+a map entry, or calling a method that writes, such as `push`. A record that is still being built is not
+yet a value, so its fields can be assigned ([statements.md §S2.3a](statements.md#s2-3a)).
+
+**The type of a field in a field walk** is different. Nothing is known about `F` in
+`for field f: F in T` ([T9.12](#t9-12)) until a `match` or a test on `F` says what it fits. Until then you
+can pass such a value to a function, assign it, or compare it with `null`, and each call decides whether
+that is right. An operator or a field on it is refused, with "match `F` first".
+
+**With a union bound**, the body is checked once for each member and not at each call
+([T9.13](#t9-13)). Code outside the branches follows the same rules as code inside them.
 
 **A type parameter the function does not look at** ([T9.11d](#t9-11d)) follows [T9.7](#t9-7), even if the function passes it
 to a shape function, or looks at another type parameter. The body can use operators and fields on it,
@@ -1318,7 +1348,11 @@ function strings<T>(x: T): i32 {
 print(strings({ a: "x", b: 1, c: "y" })) // prints 2
 ```
 
-> Why: Fitting `X` says what can be read from a `T`, not what can be stored in one.
+> Why: Fitting a pattern says what can be read from a `T`, not what can be stored in one: `T` may be
+> `readonly` or have narrower fields than the pattern.
+
+> Status: partial: a write through another variable that holds the value, or to a part of a part, is not
+> refused but checked at each call.
 
 ### <a id="t9-11f"></a>**T9.11f** Naming a part of a type with `infer`
 
@@ -1516,8 +1550,7 @@ type, because that would take a branch no program asked for.
 > cannot satisfy a method bound, because the function that has the bound was already checked, and a
 > `refuse` would then appear inside it and not at the call that chose the type.
 
-> Status: partial: a value read as an `X` in a branch counts as one of type `T`, so `double` in [T9.11e](#t9-11e) is accepted.
-> An operator or a field on a value of type `T` under `_` is checked at each call. A type with the same
+> Status: partial: a type with the same
 > parts in another order or container, such as `Map<V, K>` for a `Map<K, V>`, is accepted as an argument.
 > So is a type such as `T[]` in a call to a different shape function, if the calls do not repeat.
 

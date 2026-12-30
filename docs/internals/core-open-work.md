@@ -7,6 +7,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 | What | Example | What to write |
 |---|---|---|
+| a wrong number in a small integer field that a walk builds: `{ for field f: F in T: e }` doesn't keep its low 8 or 16 bits (T1.3), nor refuse a literal too large for it. The write `r.[f] = e` does | `function f<T>(x: T): T { return { for field g: F in T: x.[g] + 200 } }` for a `flat type V = { b: u8, a: i32 }` with `b: 100`: `b` is 300, not 44 | `r.[g] = x.[g] + 200` on a `let r: T` |
 | a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is refused, though `ms` is an `f64` | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
@@ -32,15 +33,15 @@ is the rule, and the message names the test to write.
 
 ## Where the core differs from the spec on functions
 
-Each has a `Status:` line at its rule in [functions.md](../spec/functions.md), T9.11e at T9.11g. The first four and the last
-four wait for the owner, who may change the rule instead.
+Each has a `Status:` line at its rule in [functions.md](../spec/functions.md). The last four wait for
+the owner, who may change the rule instead.
 
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
-| [T9.5b](../spec/functions.md#t9-5b), an assignment to a nullable place | `k([5])` for `let s: f64[] \| null = null` and `function k(xs) { s = xs; return xs[0] / 2 }` | doesn't count: refused | 2.5 |
+| [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
+| [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |
 | [T9.6](../spec/functions.md#t9-6), an argument that says nothing | `const r = l([])`, `r.push("a")` for `function l<A>(v: A[]): A[] { return v }` | `A` is `never`: refused | the expected type decides, or for `[]` a later use. For `function m<A>(v: A \| null): A[] { return [] }` it refuses `m(null).push("a")` |
-| [T9.11e](../spec/functions.md#t9-11e), an operator under `_` | `f(1)` for `function f<T>(x: T): i32 { return match T { i32[] => 0, _ => x + 1 } }` | refused | 2 |
 | [T9.11g](../spec/functions.md#t9-11g), a call at a type with the same parts | `f(Map<string, i32>(), 1)` for a `match` arm `Map<infer K, infer V> => if n == 0 { 3 } else { f(Map<V, K>(), n - 1) }` | refused | 3 |
 | [T9.11g](../spec/functions.md#t9-11g), a `T[]` passed to another shape function | `g(1)` for `d([x])` in the `_` arm of `g<T>(x: T)`, where `d` has an arm `(infer E)[] => 1` | refused | 1 |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
