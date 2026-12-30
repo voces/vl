@@ -1890,8 +1890,8 @@ f(1)
 > become the result, and it cannot be dropped in silence either, since the function would then return
 > `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
 
-> Status: partial: if a function has a written return type, such as `i32 | null`, a body that ends with a `print(k)`
-> or an assignment is refused, and needs a `return null` after it.
+> Status: partial: a value at the end of a labelled block is dropped, and so is one at the end of only some branches where
+> the return type is written and allows `null`.
 
 ### <a id="e13-2"></a>**E13.2** `if` as a value
 
