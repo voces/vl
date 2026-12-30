@@ -83,12 +83,11 @@ after its own. `reachedBy` finds them, by itself or through a function that it c
 something writes, lives in a record of one field. Its maker and each function that shares it hold that record, so a
 write by one is seen by all, and each run of the declaration makes a new one. The record's type is named after the
 declaration and the types that the function around it is called at. What the functions write there is kept outside any
-one instance (`Run.commons`), and a walk that read it (`Run.readers`) is repeated when it grows (`values.vl:changed`).
-Where none of those walks is over, each of them goes again. Otherwise the whole module does (`settleModule`, and
-`askStill` for a function that nothing calls). An instance that captured the record is known by the record's type, so the
-repeated walk asks for new ones, and one of the old type is never asked for again (`known_funcs.vl:isOutdated`). It may
-have read what isn't so any more, so a variable that gets a type back which it had in this round has the whole module
-walked again (`common_vars.vl:madeCommon`). A call may write the variable, so a call that may write it ends what a test showed of it
+one instance (`Run.commons`), and when it grows, each function that read it goes again from nothing (`values.vl:changed`,
+`solve.vl:beginAgain`), since what it found of its other variables may come from the old type. The whole module goes
+again (`settleModule`, or `askStill`) where such a walk is over, where its ring may have read a result of it, or past
+`MOST_RETOLD`. An instance that holds a record of the old type is never asked for again (`known_funcs.vl:isOutdated`),
+and a variable that gets a type back has the whole module go again (`common_vars.vl:madeCommon`). A call may write the variable, so a call that may write it ends what a test showed of it
 (`nulls.vl`). One that is declared with no value holds null in that record until its first write, and every read is
 checked to come after one (`common_vars.vl:commonLate`, `values.vl:commonType`). A loop's variable is another one at
 each turn. It lives in such a record only where the body writes it once a function that uses it is made, and a range
@@ -278,6 +277,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function stored one way and called another: every function value has the one storage.
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances that the check walked.
 - A function of the machine that takes or gives one type by its name and another as a value.
+- A variable whose type comes from what a shared variable was taken for before a use gave that another type.
 - A lambda in an argument that is one function in one round and another in the next.
 - A function written through one name of a list, map or record, and called through another that doesn't know of it.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
