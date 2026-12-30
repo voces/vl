@@ -184,7 +184,7 @@ import {
   usesTyped,
   writtenHere,
 } from "./functions"
-import { beginSays, everySays, notePlaced, turnSays } from "./says"
+import { beginSays, everySays, handsBack, notePlaced, turnSays } from "./says"
 import { walkAlone } from "./uncalled"
 import {
   bindTypes,
@@ -1426,17 +1426,24 @@ function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
   giveValue(w.b, o)
 }
 
-// Returns `v`, what cast `n` at `node` did not take, from the function around it, whose result type is written
-// and takes it (E8.2). `whole` says that the cast is of a whole number.
+// Returns `rest`, what cast `n` at `node` did not take of a value of type `t`, or null (`says.vl:handsBack`), from the
+// function around it, whose result type is written and takes it (E8.2). `whole` says that the cast is of a whole number.
 export function missed(
   w: Walk,
-  v: Value,
+  rest: Value,
+  t: i32,
   n: AsExpr,
   node: i32,
   whole: boolean,
 ) {
+  const back = handsBack(w, n.asObj, t)
   const to = if !w.i.open { w.result } else { w.i.bound }
-  const says = "`as " + n.asTy + "` propagates " + showType(w.ts, v.ty)
+  const takes = (v: Value) => to >= 0 && to != VOID && deliver(w.ts, v.ty, to, false).how != "refused"
+  const isValue = back == "value"
+    || back == "unclear" && !takes(nullValue()) && takes(rest)
+  const v = if isValue { rest } else { nullValue() }
+  const either = if back == "unclear" && !takes(v) && rest.ty != NULL && to >= 0 && to != VOID { " or " + showType(w.ts, rest.ty) } else { "" }
+  const says = "`as " + n.asTy + "` propagates " + showType(w.ts, v.ty) + either
   const cut = if whole && ["i32", "u8"].includes(n.asTy) { ", or `as%` to keep its low bits" } else { "" }
   const instead = "use `as!` to trap instead, or `as?` to take the null here"
     + cut
@@ -1467,7 +1474,7 @@ export function missed(
     )
     return
   }
-  if to == VOID || deliver(w.ts, v.ty, to, false).how == "refused" {
+  if !takes(v) {
     fault(
       w,
       node,
@@ -1479,6 +1486,14 @@ export function missed(
           + ") — "
           + instead,
       },
+    )
+    return
+  }
+  if back == "unclear" {
+    unbuilt(
+      w,
+      node,
+      "a plain `as` of a value whose type may be a union only in this call: write `as?` and test for `null`, or give the value a name with a type",
     )
     return
   }

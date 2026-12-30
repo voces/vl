@@ -2,6 +2,7 @@
 
 import { isCalled, isOthersEnd, saysNothing } from "./stands"
 import { EARLY, holdsLate } from "./common_records"
+import { commonFrom } from "./common_vars"
 import { awaitsType, given, hasNoValue, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
@@ -888,7 +889,14 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
     rise(w, b, to)
   }
-  const isLate = fills(w, b, v)
+  // A value of unknown parts, in a function that nothing calls, gives the variable no type.
+  if !b.written
+    && shapeOf(w.ts, b.ty) == NULL
+    && !isGone(v.ty)
+    && hasPart(w.ts, v.ty, [UNKNOWN]) {
+    return noValue()
+  }
+  const full = fills(w, b, v)
   addsWord(w, b, v)
   if b.width >= 0
     && !canChange(w, h)
@@ -910,12 +918,13 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   replaced(w, v)
   w.unset = w.unset.filter((u) => u != b.slot)
   isWhole(w, b)
-  if isLate {
-    // What it holds from here on is for the next round to say: read as null, it would give that type to an empty list
-    // or map that it is put in.
-    b.ty = UNKNOWN
-    nowHolds(w, b, UNKNOWN)
-    return noValue()
+  if full != NEVER {
+    // The next round makes this one's code anew. What reads the variable from here on takes the type of the next one: a function
+    // that captured another would go on in the places which keep it.
+    fullFrom(w, b, full)
+    nowHolds(w, b, landsAs(w.ts, v, b.ty))
+    beginsWith(w, b, v, node, -1)
+    return if used { readOf(w, b, node) } else { plain(VOID, ovOf(-1)) }
   }
   if b.cell != "" {
     event(w, "write", b.cell, node)
@@ -976,19 +985,31 @@ function addsLeft(ts: Types, to: i32, from: i32): boolean {
 
 // Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
 // no type written, the `let` is that value's type or null from the next round on. This round still
-// refuses the value, so a round that is not walked again leaves no store out. Gives whether `v` is that first one.
-function fills(w: Walk, b: Binding, v: Value): boolean {
-  if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return false }
+// refuses the value, so a round that is not walked again leaves no store out. Gives that type where `v` is that first
+// one, else `NEVER`.
+function fills(w: Walk, b: Binding, v: Value): i32 {
+  if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return NEVER }
   if isGone(v.ty)
     || v.ty == VOID
     || shapeOf(w.ts, v.ty) == NULL && !addsLeft(w.ts, b.ty, v.ty) {
-    return false
+    return NEVER
   }
   const h = keeperOf(w, b, b.node)
-  if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return false }
+  if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return NEVER }
   const own = if v.tree == null { takenType(v) } else { aloneType(v.tree) }
-  raise(w, h, b.node, nullable(w.ts, own))
-  return true
+  const full = nullable(w.ts, own)
+  raise(w, h, b.node, full)
+  return full
+}
+
+// Has `b` be of type `ty` for the rest of a round whose code is dropped.
+function fullFrom(w: Walk, b: Binding, ty: i32) {
+  b.ty = ty
+  if b.cell != "" { return }
+  if b.common >= 0 { commonFrom(w, b, ty) }
+  const place = w.b.code.vars[b.slot]
+  const at = if b.common >= 0 { b.common } else { ty }
+  w.b.code.vars[b.slot] = { ty: at, role: place.role, slot: place.slot }
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
