@@ -3957,6 +3957,108 @@ axis(
   (d) => twoFiles(d, genBareCallbacks(1000, "x"), genBareCallbacks(1000, "x: i32")),
 )
 
+// `n` functions of nearly no code, each calling the next two. A small body is copied into its callers with what it
+// stands on, so listing that anew for each copy doubles with every function or two.
+function genSmallCopies(n: i32): string {
+  const o: string[] = []
+  for i in 0 until n {
+    o.push("function f\{i}(x: i64, d: i32): i32 {")
+    if i + 1 < n { o.push("  f\{i + 1}(x, d)") }
+    if i + 2 < n { o.push("  f\{i + 2}(x, d)") }
+    if i + 1 == n { o.push("  const b: i64 = x") }
+    o.push("  return 0", "}")
+  }
+  o.push("print(f0(5, 0))")
+  return join(o, "\n") + "\n"
+}
+axis(
+  "small functions copied into the two before them",
+  5.0,
+  "What a copied body stands on is listed again for each way to it (`keyText`, compiler/ir_unit_store.vl); keep it as one part.",
+  (d) => twoFiles(d, genSmallCopies(32), genSmallCopies(8)),
+)
+
+// `n` function types, where the function at each calls through the next.
+function genTypesInChain(n: i32): string {
+  const o = ["let hits = 0"]
+  for i in 0 until n {
+    o.push("type F\{i} = { f: (x: { k\{i}: i32 }) => i32 }")
+  }
+  for i in 0 until n { o.push("let h\{i}: F\{i} = { f: (x) => x.k\{i} }") }
+  for i in 0 until n - 1 {
+    const next = "h\{i + 1}.f({ k\{i + 1}: x.k\{i} })"
+    o.push("h\{i} = { f: (x) => { hits = hits + 1; return \{next} } }")
+  }
+  o.push("print(h0.f({ k0: 1 }))")
+  return join(o, "\n") + "\n"
+}
+axis(
+  "function types that call through one another",
+  5.7,
+  "What a call through a type writes is spread one type a round (`throughWrites`, compiler/core/through_writes.vl).",
+  (d) => twoFiles(d, genTypesInChain(400), genTypesInChain(100)),
+)
+
+// A function that tests each of `n` fields of a record and writes the next one: each `if` looks at what is known of
+// every field so far, so the work is over linear, but it must not search all facts for each.
+function genFieldTests(n: i32): string {
+  const types: string[] = []
+  const values: string[] = []
+  const tests: string[] = []
+  for i in 0 until n {
+    types.push("f\{i}: i32 | null")
+    values.push("f\{i}: \{i}")
+    tests.push("  if r.f\{i} != null { r.f\{(i + 1) % n} = r.f\{i} + 1 }")
+  }
+  return join(
+    [
+      "type R = { " + join(types, ", ") + " }",
+      "const r: R = { " + join(values, ", ") + " }",
+      "function w() {",
+      ...tests,
+      "}",
+      "w()",
+      "print(r.f0 ?? 0)",
+    ],
+    "\n",
+  )
+    + "\n"
+}
+axis(
+  "tests of a record's fields, one after another",
+  10.7,
+  "Whether a fact is the newest of its part is searched for (`isNewest`, compiler/core/known.vl).",
+  (d) => twoFiles(d, genFieldTests(480), genFieldTests(120)),
+)
+
+// A `match` over a union of `n` records that a text tells apart. Each arm leaves another union.
+function genMatchArms(n: i32): string {
+  const o: string[] = []
+  const names: string[] = []
+  const arms: string[] = []
+  for i in 0 until n {
+    o.push("type K\{i} = { k: \"a\{i}\", v\{i}: i32 }")
+    names.push("K\{i}")
+    arms.push("    \"a\{i}\" => u.v\{i}")
+  }
+  o.push(
+    "type U = " + join(names, " | "),
+    "function f(u: U): i32 {",
+    "  return match u.k {",
+    ...arms,
+    "  }",
+    "}",
+    "print(f({ k: \"a0\", v0: 1 }))",
+  )
+  return join(o, "\n") + "\n"
+}
+axis(
+  "arms of a match over records told apart by a text",
+  19.0,
+  "The members left after each arm are compared pair by pair (`groupInto`, compiler/core/shapes.vl).",
+  (d) => twoFiles(d, genMatchArms(240), genMatchArms(60)),
+)
+
 // MISTAKES: `n` functions, each called, and last `bad` copies of `mistake`, its `#` a number. An
 // error's suggestion looks through every name in scope, so a slow look is mistakes x names.
 function genMistakes(n: i32, bad: i32, mistake: string): string {
