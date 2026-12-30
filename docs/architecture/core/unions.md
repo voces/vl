@@ -100,12 +100,12 @@ field alone, that field is known to have none of what the test asked for there (
 write a [`readonly`](readonly.md) field can fail by what the field stores, and says nothing of any field then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
-what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
-value says a nominal type, so the program looks at the types without them (`shapes.vl:nameless`). The same walk also
-says where such a look takes a value that the types rule out (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type
-of value that the program puts in a slot of a tested type or of a union with one, also of a record with fields that the
-slot doesn't name. Where all those stored alike pass, or none does, the types answer, and where a look would mistake one
-the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
+what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
+[undecided arguments](tested-empty.md). Nothing in a value says a nominal type, so the program looks at the types
+without them (`shapes.vl:nameless`). The same walk also says where such a look takes a value that the types rule out
+(`fits.vl:namesTest`, `BY_NAME`). It is asked of each type of value that the program puts in a slot of a tested type or
+of a union with one, also of a record with fields that the slot doesn't name. Where all those stored alike pass, or none
+does, the types answer, and where a look would mistake one the test is refused (`looks.vl:namesSay`).
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
 `types.vl:opened` lists them for every step that reads, fills or compares one. A test for one of them splits it into them
