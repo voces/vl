@@ -61,7 +61,7 @@ import {
   SSetField,
   STrap,
 } from "../ir"
-import { every, includes, some } from "std:array"
+import { every, findIndex, includes, indexOf, some } from "std:array"
 import {
   BOX_PUT,
   BOX_SLOT,
@@ -77,6 +77,7 @@ import { Host, Instance } from "./record"
 import {
   haveNoCommon,
   layoutsIn,
+  literalsOf,
   shapeMembers,
   shapeOf,
   structure,
@@ -92,6 +93,7 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  orderBy,
   pairKey,
   typeAt,
 } from "./table"
@@ -177,6 +179,16 @@ export function literalsAt(ts: Types, t: i32): string[] {
     .map((n) => n.name)
 }
 
+// The union of the members of `t` as they are stored, where each is a container, else -1.
+function containersAt(ts: Types, t: i32): i32 {
+  const had = ts.containers[t]
+  if had != null { return had }
+  const all = membersAt(ts, t)
+  const out = if all.every((m) => isContainerNode(typeAt(ts, structure(ts, m)))) { unionOf(ts, all) } else { -1 }
+  ts.containers[t] = out
+  return out
+}
+
 function isContainerNode(n: TypeNode): boolean {
   return n.form == "list"
     || n.form == "map"
@@ -251,7 +263,70 @@ const IN_ANY = ""
 // The fields that some step of the program hides: a record goes to a type that doesn't name them. By name, with their
 // types. A value passes for a type with a field that its own lacks only where one of these is behind it.
 // Under `IN_ANY`, those that went where any value goes, which hides all that they hold.
-type Hidden = { fields: Map<string, i32[]>, grew: boolean }
+// `told` has the answers of `toldIn` by the type whose members they are.
+type Hidden = {
+  fields: Map<string, i32[]>,
+  grew: boolean,
+  told: Map<i32, Told>,
+}
+
+// The members of a type by index: `by` each literal that one may have in field `field`, and the `rest`.
+type Told = { field: string, by: Map<i32, i32[]>, rest: i32[] }
+
+// Below this many members, all are looked at.
+const MANY = 8
+
+// `goal`, the members of type `to`, by the first field of one that is a set of literals.
+function toldIn(ts: Types, h: Hidden, to: i32, goal: i32[]): Told {
+  const had = h.told[to]
+  if had != null { return had }
+  const out: Told = { field: "", by: Map(), rest: [] }
+  for x, i in goal {
+    const z = typeAt(ts, structure(ts, x))
+    if out.field == "" && z.form == "record" {
+      const at = z.kids.findIndex((k) => literalsOf(ts, k).length > 0)
+      if at >= 0 { out.field = z.names[at] }
+    }
+    const own = literalsIn(ts, z, out.field)
+    if own.length == 0 { out.rest.push(i) }
+    for l in own {
+      const all = out.by[l] ?? []
+      all.push(i)
+      out.by[l] = all
+    }
+  }
+  h.told[to] = out
+  return out
+}
+
+// The literals that field `name` of record `n` is one of, or none where it may be more or `n` has no such field.
+function literalsIn(ts: Types, n: TypeNode, name: string): i32[] {
+  const at = if n.form == "record" { n.names.indexOf(name) } else { -1 }
+  return if at < 0 { [] } else { literalsOf(ts, n.kids[at]) }
+}
+
+// Those of `goal`, the members of type `to`, that a value of container `n` may be: a record with another literal in
+// one field is none of them, whatever is hidden.
+function nearIn(
+  ts: Types,
+  h: Hidden,
+  n: TypeNode,
+  to: i32,
+  goal: i32[],
+): i32[] {
+  if goal.length < MANY { return goal }
+  const told = toldIn(ts, h, to, goal)
+  const own = literalsIn(ts, n, told.field)
+  if own.length == 0 { return goal }
+  const at = told.rest.slice(0, told.rest.length)
+  for l in own {
+    for i in told.by[l] ?? [] {
+      if !at.includes(i) { at.push(i) }
+    }
+  }
+  at.orderBy((a, b) => a < b)
+  return at.map((i) => goal[i])
+}
 
 // The pairs of types asked about already in a round of `settleFlows`, and those of a container and the member that it is
 // read as. One that doesn't fit ends the round, so all of them fit if the round gets to its end.
@@ -280,7 +355,8 @@ function fitOf(
       continue
     }
     const n = typeAt(ts, structure(ts, m))
-    if isContainerNode(n) && !goal.every((x) => isReadAs(ts, h, m, n, x, met)) {
+    if isContainerNode(n)
+      && !nearIn(ts, h, n, to, goal).every((x) => isReadAs(ts, h, m, n, x, met)) {
       return "apart"
     }
   }
@@ -566,6 +642,11 @@ function rawFlows(ts: Types, c: Code, r: RRawOp, to: i32, q: Reader) {
   } else if r.rwHeap == BOX_TAKE || r.rwHeap == BOX_VIEW {
     // The box says that the value has one of the layouts of `to`.
     q.once(UNBOXED, from, to, () => {
+      const whole = containersAt(ts, from)
+      if whole >= 0 {
+        gives(whole)
+        return
+      }
       const all = layoutsIn(ts, to)
       const has = membersAt(ts, from).filter(
         (m) => isContainerNode(typeAt(ts, structure(ts, m)))
@@ -699,7 +780,7 @@ export function settleFlows(
     && !calls.some((x) => x.params.some(isFixed) || isFixed(x.result)) {
     return Map()
   }
-  const h: Hidden = { fields: Map(), grew: false }
+  const h: Hidden = { fields: Map(), grew: false, told: Map() }
   // Each round knows the fields that the rounds before it found hidden.
   while true {
     h.grew = false

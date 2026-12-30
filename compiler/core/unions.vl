@@ -162,11 +162,14 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
   const out: Way[] = []
+  const at: Map<i32, Way> = Map()
   for m in membersOf(ts, openedType(ts, t)) {
     for l in placesIn(ts, t, m) {
-      const had = out.find((x) => x.from == l)
+      const had = at[l]
       if had == null {
-        out.push({ ty: m, from: l, to: l, num: -1, as_: -1 })
+        const x: Way = { ty: m, from: l, to: l, num: -1, as_: -1 }
+        out.push(x)
+        at[l] = x
       } else {
         had.ty = unionOf(ts, [had.ty, m])
       }
@@ -521,9 +524,11 @@ function waysWithin(ts: Types, from: i32, to: i32): Way[] {
     )
     for m, k in ms {
       const at = if places[k] != NEVER { places[k] } else { places.find((l) => l != NEVER) ?? NEVER }
-      const at_ = ways.findIndex((y) => y.from == at && y.to == x.to)
-      if at_ >= own {
-        ways[at_].ty = unionOf(ts, [ways[at_].ty, m])
+      // Each `x` goes to a place of its own, so only the ways of this one can be the same.
+      let had = own
+      while had < ways.length && ways[had].from != at { had += 1 }
+      if had < ways.length {
+        ways[had].ty = unionOf(ts, [ways[had].ty, m])
       } else {
         ways.push({ ty: m, from: at, to: x.to, num: x.num, as_: x.as_ })
       }
@@ -796,39 +801,47 @@ function freshView(ts: Types, t: i32): i32 {
   const ms = membersOf(ts, t)
   const all: i32[] = []
   for m in ms { all.push(...readAt(ts, m)) }
-  let k = -1
-  for one in all {
-    if typeAt(ts, structure(ts, one)).form != "record" { return NEVER }
-    k = if k < 0 { one } else if same(ts, k, one) { k } else { sharedBy(ts, k, one) }
-    if k == NEVER { return NEVER }
+  if all.length == 0
+    || all.some((one) => typeAt(ts, structure(ts, one)).form != "record") {
+    return NEVER
   }
-  if k < 0 || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return NEVER }
+  const k = if all.every((one) => same(ts, all[0], one)) { all[0] } else { sharedBy(ts, all) }
+  if k == NEVER || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return NEVER }
   // Less than every one of them would hide what its place may ask for. One of them that says just that is named.
   return if all.some((one) => hasAll(ts, k, one)) { heldAt(ts, all.find((one) => same(ts, k, one)) ?? k) } else { NEVER }
 }
 
-// The fields that records `a` and `b` both have, or `NEVER` where there are none. One whose types differ and are
-// stored alike is a value of either, and is only read.
-function sharedBy(ts: Types, a: i32, b: i32): i32 {
-  const n = typeAt(ts, structure(ts, a))
-  const y = typeAt(ts, structure(ts, b))
-  const both: { name: string, ty: i32, readonly_: boolean }[] = []
-  for name, i in n.names {
-    const j = y.names.indexOf(name)
-    if j < 0 { continue }
-    const p = n.kids[i]
-    const q = y.kids[j]
-    const one = same(ts, p, q)
-    if !one && !areAlike(ts, p, q) { continue }
-    both.push(
+// The fields that all of `records` have, or `NEVER` where there are none. One whose types differ and are stored alike
+// is a value of any of them, and is only read.
+function sharedBy(ts: Types, records: i32[]): i32 {
+  const ns = records.map((t) => typeAt(ts, structure(ts, t)))
+  const out: { name: string, ty: i32, readonly_: boolean }[] = []
+  for name, i in ns[0].names {
+    const own = ns[0].kids[i]
+    const tys: i32[] = []
+    let isOne = true
+    let readonly_ = false
+    for n in ns {
+      const at = n.names.indexOf(name)
+      if at < 0 { break }
+      const ty = n.kids[at]
+      if !same(ts, own, ty) {
+        if !areAlike(ts, own, ty) { break }
+        isOne = false
+      }
+      if n.marks[at] { readonly_ = true }
+      tys.push(ty)
+    }
+    if tys.length < ns.length { continue }
+    out.push(
       {
         name,
-        ty: if one { p } else { unionOf(ts, [p, q]) },
-        readonly_: !one || n.marks[i] || y.marks[j],
+        ty: if isOne { own } else { unionOf(ts, tys) },
+        readonly_: readonly_ || !isOne,
       },
     )
   }
-  return if both.length == 0 { NEVER } else { recordOf(ts, both) }
+  return if out.length == 0 { NEVER } else { recordOf(ts, out) }
 }
 
 // Whether types `a` and `b` are of one layout, of a number, a text or a boolean: literals alone tell them apart.

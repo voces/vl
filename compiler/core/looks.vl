@@ -43,7 +43,7 @@ import {
   typeKey,
   unionOf,
 } from "./shapes"
-import { Layouts, repAt, repType, storageOf } from "./storage"
+import { Boxed, Layouts, repAt, repType, storageOf } from "./storage"
 import { NEVER, NULL, Types, UNKNOWN, intText, orderBy, typeAt } from "./table"
 import { Field, heldAt, listOf, recordOf, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
@@ -82,42 +82,83 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   const ms = membersOf(ts, a.t)
   if n is RNullable && ms.includes(NULL) {
     const some_ = ms.filter((m) => m != NULL)
-    const then = lookIn(ts, ls, n.rnInner, some_, some_, a.x, false)
+    const then = lookIn(
+      ts,
+      ls,
+      n.rnInner,
+      some_,
+      some_,
+      a.x,
+      false,
+      hasNew(ts, some_),
+    )
     const takesNull = membersOf(ts, a.x).includes(NULL)
     if then.how == "yes" && takesNull || then.how == "no" && !takesNull {
       return then
     }
     return { how: "maybe", takesNull, rep: n.rnInner, then }
   }
-  if !(n is RBox) { return lookIn(ts, ls, r, ms, ms, a.x, false) }
+  if !(n is RBox) {
+    return lookIn(ts, ls, r, ms, ms, a.x, false, hasNew(ts, ms))
+  }
+  const held = boxedAt(ts, ls, a.t, r)
   const arms: Way[] = []
   let all = true
-  const parted = ls.arms[r].some((arm) => armName(ts, arm.at) != "")
   for arm, i in ls.arms[r] {
-    const own: i32[] = []
-    for m in ms {
-      const at = placesIn(ts, a.t, m)
-      if at.includes(arm.at)
-        || armName(ts, arm.at) == "" && isFunction(ts, m) && isFunction(ts, arm.at) {
-        own.push(m)
+    const { own, alone, named } = held[i]
+    const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named)
+    if then.how != "yes" { all = false }
+    if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
+  }
+  if arms.length == 0 { return { how: "no" } }
+  return if all { { how: "yes" } } else { { how: "arms", arms } }
+}
+
+// Whether one of `ms` is at a slot of a nominal type.
+function hasNew(ts: Types, ms: i32[]): boolean {
+  return ms.some((m) => isNew(ts, slotType(ts, ownOf(ts, m))))
+}
+
+// What each arm of the box `r` of a value of type `t` may hold, whatever a test asks.
+function boxedAt(ts: Types, ls: Layouts, t: i32, r: i32): Boxed[] {
+  const had = ls.boxed[t]
+  if had != null { return had }
+  const ms = membersOf(ts, t)
+  const isNamed = hasNew(ts, ms)
+  const parted = ls.arms[r].some((arm) => armName(ts, arm.at) != "")
+  // By place, and by the layout of a value that a cast gave the name of a nominal type: the members there, by index.
+  const at: Map<i32, i32[]> = Map()
+  const cast: Map<i32, i32[]> = Map()
+  const views: i32[] = []
+  for m, k in ms {
+    for l in placesIn(ts, t, m) { addAt(at, l, k) }
+    const slot = slotType(ts, m)
+    if isNew(ts, slot) {
+      for p in ls.values[shapeOf(ts, slot)] ?? [] {
+        for l in layoutsIn(ts, slotType(ts, ownOf(ts, p.own))) {
+          addAt(cast, l, k)
+        }
       }
     }
+    if isReadonlyList(ts, structure(ts, slot)) { views.push(m) }
+  }
+  const out = ls.arms[r].map((arm) => {
+    const isAny = armName(ts, arm.at) == "" && isFunction(ts, arm.at)
+    const own = if isAny { ms.filter((m) => isFunction(ts, m) || placesIn(ts, t, m).includes(arm.at)) } else { (at[arm.at] ?? []).map((k) => ms[k]) }
     // An arm also holds a value that a cast gave the name of a nominal type, though it has more fields.
-    for m in ms {
-      const at = slotType(ts, m)
-      const holds = !own.includes(m)
-        && isNew(ts, at)
-        && (ls.values[shapeOf(ts, at)] ?? []).some(
-        (p) => layoutsIn(ts, slotType(ts, ownOf(ts, p.own))).some(
-          (l) => arm.layouts.includes(l),
-        ),
-      )
-      if holds { own.push(m) }
+    const more: i32[] = []
+    if cast.length > 0 {
+      for l in arm.layouts {
+        for k in cast[l] ?? [] {
+          if !more.includes(k) && !own.includes(ms[k]) { more.push(k) }
+        }
+      }
+      more.orderBy((a, b) => a < b)
     }
+    for k in more { own.push(ms[k]) }
     // A list that is read through another member's `readonly` view has the number of its own layout.
-    const view = ms.find(
+    const view = views.find(
       (m) => !own.includes(m)
-        && isReadonlyList(ts, structure(ts, slotType(ts, m)))
         && stands(ts, armType(ts, arm.at), slotType(ts, m), "value") != NO,
     )
     if view != null {
@@ -135,12 +176,17 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
         }
       }
     }
-    const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone)
-    if then.how != "yes" { all = false }
-    if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
-  }
-  if arms.length == 0 { return { how: "no" } }
-  return if all { { how: "yes" } } else { { how: "arms", arms } }
+    return { own, alone, named: if alone { hasNew(ts, own) } else { isNamed } }
+  })
+  ls.boxed[t] = out
+  return out
+}
+
+// Adds `k` to what `to` has at `l`, once. Each `k` comes after those before it.
+function addAt(to: Map<i32, i32[]>, l: i32, k: i32) {
+  const had = to[l]
+  if had == null { to[l] = [k] }
+  else if had[had.length - 1] != k { had.push(k) }
 }
 
 // Whether `t` is a type of functions, which have one storage whatever their types.
@@ -161,7 +207,7 @@ function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
 }
 
 // `lookOf` for a value of one of the members `ms` of `all`, stored at `r`, which is no box. `numbered` says that
-// the box around it has an arm for those members alone.
+// the box around it has an arm for those members alone, and `named` is `hasNew` of those that it may be.
 function lookIn(
   ts: Types,
   ls: Layouts,
@@ -170,6 +216,7 @@ function lookIn(
   ms: i32[],
   x: i32,
   numbered: boolean,
+  named: boolean,
 ): Look {
   const xs = membersOf(ts, x)
   // An arm for one function type holds what is put there as that, whatever else it fits.
@@ -189,7 +236,15 @@ function lookIn(
   if sure { return { how: "yes" } }
   const n = repAt(ls, r)
   if !(n is RLayouts) {
-    return layoutLook(ts, ls, r, if numbered { ms } else { all }, xs, numbered)
+    return layoutLook(
+      ts,
+      ls,
+      r,
+      if numbered { ms } else { all },
+      xs,
+      numbered,
+      named,
+    )
   }
   const ways: Way[] = []
   let every_ = true
@@ -201,6 +256,7 @@ function lookIn(
       if numbered { ms } else { all },
       xs,
       numbered,
+      named,
     )
     if then.how != "yes" { every_ = false }
     if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
@@ -276,11 +332,10 @@ function namesSay(
   own: i32,
   all: i32[],
   xs: i32[],
+  named: boolean,
 ): i32 {
+  if !named && !xs.some((x) => holdsName(ts, x)) { return MAY_FIT }
   const places = all.map((m) => slotType(ts, ownOf(ts, m)))
-  if !places.some((p) => isNew(ts, p)) && !xs.some((x) => holdsName(ts, x)) {
-    return MAY_FIT
-  }
   const says: Set<i32> = Set()
   const say = (t: i32, as_: i32) => {
     if !layoutsIn(ts, t).includes(own) { return }
@@ -335,11 +390,12 @@ function layoutLook(
   all: i32[],
   xs: i32[],
   numbered: boolean,
+  named: boolean,
 ): Look {
   let own = repType(ls, l)
   const stored = typeAt(ts, structure(ts, own)).names
   let tested = xs
-  const names = if typeAt(ts, structure(ts, own)).form == "prim" { MAY_FIT } else { namesSay(ts, ls, own, all, xs) }
+  const names = if typeAt(ts, structure(ts, own)).form == "prim" { MAY_FIT } else { namesSay(ts, ls, own, all, xs, named) }
   if names == FITS { return { how: "yes" } }
   if names == NEVER_FITS { return { how: "no" } }
   if names == BY_NAME {
@@ -464,13 +520,17 @@ function functionsSay(
   }
   // A new record or list has the type of the slot it is made for, and no put says so.
   for m in all { look(slotType(ts, ownOf(ts, m))) }
-  for slot in ls.values {
-    if numbered
-      && !all.some((m) => same(ts, slotType(ts, ownOf(ts, m)), slotType(ts, slot))) {
-      continue
+  if numbered {
+    for slot in ls.values {
+      if all.some(
+          (m) => same(ts, slotType(ts, ownOf(ts, m)), slotType(ts, slot)),
+        ) {
+        look(slotType(ts, slot))
+        for p in ls.values[slot] ?? [] { look(ownOf(ts, p.own)) }
+      }
     }
-    look(slotType(ts, slot))
-    for p in ls.values[slot] ?? [] { look(ownOf(ts, p.own)) }
+  } else {
+    for t in typesAt(ts, ls, own) { look(t) }
   }
   if !some_ { return NEVER }
   if !hidden { return ANY }
@@ -482,6 +542,23 @@ function functionsSay(
   const met: Map<string, boolean> = Map()
   // A function of the program may pass where the type of its place says no, and no look at the value tells.
   return if t != UNKNOWN && held.some((k) => xs.some((x) => passesPast(ts, k, t, x, met))) { UNKNOWN } else { t }
+}
+
+// The types of the program's slots, and of what is put into each, that have layout `own`.
+function typesAt(ts: Types, ls: Layouts, own: i32): i32[] {
+  const had = ls.written[own]
+  if had != null { return had }
+  const out: Set<i32> = Set()
+  const add = (t: i32) => {
+    if layoutsIn(ts, t).includes(own) { out.add(t) }
+  }
+  for slot in ls.values {
+    add(slotType(ts, slot))
+    for p in ls.values[slot] ?? [] { add(ownOf(ts, p.own)) }
+  }
+  const all = out.values()
+  ls.written[own] = all
+  return all
 }
 
 // Whether a function in a `k` that goes where a `t` has its own passes a test for `x` which none that the `t`
