@@ -23,4 +23,4 @@ directives classify it (`scripts/lib/directives.vl` parses them); a file with no
 | `// @emit-error <text>` | Passes `check`, refused at emit |
 | `// @no-instantiate <text>` | Compiles clean; the module fails to instantiate |
 | `// @skip` | Not graded |
-| `// @known D<id> <outcome>`, `// @want <line>` | A known defect (`tests/cases/known/`): the oracle grades today's outcome (`check_reject`, `emit_reject`, `compiler_trap`, `silent_invalid_wasm`, `trap_loads`, `silent_wrong_value`, `runs`) and fails when it moves. `@want` lines are the correct stdout: a run that prints them is `runs`, and the case becomes a regression case |
+| `// @known D<id> <outcome>`, `// @want <line>`, `// @want-error <text>` | An open defect (`tests/cases/known/`). It files today's outcome (`check_reject`, `emit_reject`, `compiler_trap`, `silent_invalid_wasm`, `trap_loads`, `silent_wrong_value`) with today's output or message in `@log`, `@trap` and `@error` lines, and what is right: the stdout in `@want` lines, or the refusal in `@want-error`. The oracle fails when today's answer changes. One that becomes right moves to its area as a regression case |

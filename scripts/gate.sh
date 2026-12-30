@@ -203,12 +203,12 @@ queue() { local i=$1 n=${R_NAME[$1]} mem=${R_MEM[$1]}
           if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && has_tag "$i" cache; then
             CMDS+=("$(printf '%q ' env ROW_CACHE_SALT="$GATE_SALT" bash scripts/row-cache.sh "$n" -- bash -c "${R_CMD[$i]}")")
           else CMDS+=("${R_CMD[$i]}"); fi; }
-tier_rank() { case "$1" in proof) echo 0 ;; fast) echo 1 ;; *) echo 2 ;; esac; }
+tier_rank() { case "$1" in fast) echo 0 ;; *) echo 1 ;; esac; }
 for i in "${!R_NAME[@]}"; do
   if [ "$MODE" = ci ]; then
     has_tag "$i" "ci:$SEL" || continue
     t=$(tr ' ' '\n' <<< "${R_TAGS[$i]}" | sed -n 's/^tier://p')
-    [ "$(tier_rank "${GATE_TIER:-full}")" -ge "$(tier_rank "${t:-proof}")" ] || continue
+    [ "$(tier_rank "${GATE_TIER:-full}")" -ge "$(tier_rank "${t:-fast}")" ] || continue
     for x in ${GATE_UNREACHED:-}; do if has_tag "$i" "needs:$x"; then echo "gate.sh: ${R_NAME[$i]} skipped (no change reaches $x)"; continue 2; fi; done
   elif [ "$FAST" = 1 ] && has_tag "$i" slow; then SKIPPED+=("${R_NAME[$i]}"); continue
   fi

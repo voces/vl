@@ -11,7 +11,7 @@ native `vl` CLI, and an in-browser playground.
 - **Language specification:** [`docs/spec/README.md`](docs/spec/README.md) (open questions in
   [`docs/spec/OPEN-QUESTIONS.md`](docs/spec/OPEN-QUESTIONS.md)).
 - **Open defects:** the known cases in [`tests/cases/known/`](tests/cases/known/), one program
-  per defect, each filing today's outcome with `// @known D<id> <outcome>`.
+  per defect, each filing today's outcome with `// @known D<id> <outcome>` beside the right one.
 
 ## Current priorities
 
@@ -30,6 +30,8 @@ native `vl` CLI, and an in-browser playground.
    - **Generics & literals:** const generics (`type Buf<N: i32>`), polymorphic recursion via uniform
      representation, and `[null]` element inference from first non-null use.
    - **Deep `as` over `Json`.**
+   - **Integer SIMD in `std:simd`:** multiply, shifts, single lanes, shuffles and conversions between lane shapes.
+     The compiler has them as intrinsics (`check_intrinsics.vl`), so they need public names.
    - **Flat types structural by default** (`new` for nominal), plus `Buf` memory safety ruling.
 3. **Codegen, optimizer & runtime:**
    - **IR optimization:** induction-range bounds-check elimination (`ir_bce.vl`), Heap2Local,
@@ -57,7 +59,8 @@ native `vl` CLI, and an in-browser playground.
 ## Parked / explicit non-goals
 
 - **Parked (build on ask):** SCC inlining / LVN / LICM, branch-hinting, list `as` conversion,
-  SIMD `f64x2`/relaxed SIMD, `std:build`, lazy identity hash serials, deferred import forms
+  SIMD `f64x2`/relaxed SIMD, SIMD single-lane loads and stores, `f32x4` negate and rounding,
+  atomics other than `i32`, memory over 4 GB, `std:build`, lazy identity hash serials, deferred import forms
   (import maps, namespace/default imports, export-all), workspace symbols/DAP/call hierarchy.
 - **Standing non-goals:** exceptions, `async`/`await`, separate compilation/wasm linking, WASI,
   and in-language GC knobs.
