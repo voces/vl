@@ -98,7 +98,8 @@ xs.push(1)
 print(g(xs)) // prints 1
 ```
 
-If no type fits them all, the program is refused:
+If no type fits them all, the program is refused. Storing an `i32` and a `string` in an empty list does
+not make it an `(i32 | string)[]`, unless that type is written where the list is used.
 
 ```vl
 function g(xs: f64[]): i32 { return xs.length }
@@ -107,6 +108,8 @@ const xs = []
 print(g(xs))
 print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
+
+> Status: partial: a variable that starts as `null` does not take a union from where it is used.
 
 ### <a id="s2-3"></a>**S2.3** A `let` without a first value
 
@@ -130,8 +133,8 @@ function f(c: boolean): i32 {
 }
 ```
 
-**A lambda or local function may use it before it is assigned**, but may not run before. What counts
-as running it is in [S3.2a](#s3-2a).
+**A lambda or local function that uses a variable with a written type** can stand above the assignment,
+but may not run before it. What counts as running it is in [S3.2a](#s3-2a).
 
 ```vl
 type P = { x: i32 }
@@ -172,11 +175,14 @@ print(g(true)) // prints 1
 - **`null`** is added to the type. Without a `null`, the variable cannot be `null`.
 - **Values that do not go together** are refused: a literal integer and a literal float, two typed
   values of different types, such as an `i32` and then an `i64`, or an `i32` and a `string`.
-- **A lambda or local function** cannot use it before it is assigned on every path, because its type
-  is not known until then.
+- **A lambda or local function** that uses it must be written below the point where it is assigned on
+  every path, because its type is not known until then.
 
 > Why: You often choose a value in an `if`, and need not write its type first. The type follows the same rule
 > as for a variable that is assigned again, so there is one rule to know.
+
+> Status: partial: in a function, a local `function` that uses a variable without a type is refused, also below
+> the assignment. So is a lambda, if the variable may be assigned after it or the lambda assigns it.
 
 ### <a id="s2-3a"></a>**S2.3a** Building a record field by field
 
@@ -205,8 +211,8 @@ function half(): P {
 ```
 
 **`finish r`** is for when VL cannot see that every field is assigned, as after a loop. It takes
-only the name of the variable, checks when the program runs, and gives the record, or `null` if a
-field is missing. You cannot use `r` after it, not even the next time round a loop.
+only the name of the variable. When the program runs, it gives the record, or `null` if a field is
+missing. After it, you can neither read `r` nor assign to it, not even the next time round a loop.
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -222,9 +228,10 @@ print(y(["x"])) // prints -1
 ```
 
 **When this rule applies.** It does if a field is assigned while another may still be missing, or if
-the variable is finished. Otherwise the `let` follows [S2.3](#s2-3), also for lambdas. The rule is
-also for a type parameter whose fields the function walks over ([functions.md
-§T9.12](functions.md#t9-12)). In such a walk you assign with `r.[f] = v`.
+you use `finish`. Otherwise the `let` follows [S2.3](#s2-3), and a lambda can use it.
+
+**A walk over the fields of a type parameter** can build a record in this way too. It assigns with
+`r.[f] = v` ([functions.md §T9.12](functions.md#t9-12)).
 
 **Assigning:**
 - You can assign a field more than once. The last value stays.
@@ -244,8 +251,8 @@ for i in [1, 2] {
 print(out[0].x + out[0].y) // prints 220
 ```
 
-- A `readonly` field ([records.md §T4.9](records.md#t4-9)) can be assigned in this way too, as long
-  as `r` has not been read, passed, returned, stored or used in a lambda on any path before.
+- You can assign a `readonly` field too ([records.md §T4.9](records.md#t4-9)). You no longer can
+  once `r` may have been read, passed, returned, stored or used in a lambda.
 
 **At the top level**, a function may read such a record if it runs only after every field is assigned
 ([S3.2](#s3-2)). A function that assigns a field of one is refused for now.
@@ -264,6 +271,9 @@ j.run = () => 1
 > ([expressions.md §E8](expressions.md#e8)) and this is not one yet. A field may be assigned twice, because
 > VL cannot see in a loop that it is assigned once. If a repeated key is an error, the decoder must keep
 > track of it.
+
+> Status: partial: once every field is assigned, a `readonly` field cannot be assigned again, even if `r` has not
+> been read. In a loop it can, even if `r` was stored in an earlier round.
 
 ### <a id="s2-4"></a>**S2.4** A variable that starts as a number literal
 
@@ -289,7 +299,7 @@ x = 2.5 // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it
 ```
 
 > Why: `const N = 7` can then be an `f64` or an `i64` without an annotation. Only the size follows the use.
-> If an integer could become a float, `b / 3` could silently turn into float division.
+> If an integer could become a float, `b ~/ 3` could be refused because of another line.
 
 ### <a id="s2-5"></a>**S2.5** A `let` that starts as a generic function
 
@@ -551,10 +561,8 @@ For [S3.2](#s3-2), the top level runs a function at each of these points:
   `const t0 = nowMillis()` is fine. An `extern` for a host function that a std module declares is
   that std function, whoever declares it. Any other `extern` counts.
 
-**If a function is stored only inside the first value of a variable that it uses**, it can run only
-through that variable. So storing it there does not count as running it before the variable has its
-value. It must be a field or element of the literal, at any depth, and not be passed or stored
-anywhere else. The other variables it uses are checked as usual.
+**A function stored in the first value of a variable that it uses.** Here `f` uses `x`, and only `x`
+holds `f`. So `f` cannot run before `x` exists, and storing it does not count as running it too early:
 
 ```vl
 function f(): i32 { return x.n * 2 }
@@ -562,7 +570,14 @@ const x = { n: 3, g: f }
 print(x.g()) // prints 6
 ```
 
+- The function must be a field or element of the literal, at any depth.
+- It must not be passed or stored anywhere else.
+- This is only for `x`. For every other variable that `f` uses, storing it counts as running it.
+
 > Why: A function that is stored only in `x` cannot run before `x` exists.
+
+> Status: partial: passing, returning or storing a function counts only where its type is written, or where the
+> function that takes it calls it. If the type of `x` is written, `x` itself is checked too.
 
 ### <a id="s3-3"></a>**S3.3** One name, one meaning in a block
 
@@ -653,7 +668,8 @@ is a record ([expressions.md §E13.1](expressions.md#e13-1)).
 
 If [S3.2](#s3-2) would refuse a program because a top-level variable gets its value too late, VL
 runs that declaration earlier: just before the top-level statement that needs it. You do not see a
-message.
+message. This is only for reading the variable. A function that writes it, such as one that pushes to a
+list, still cannot run above the declaration.
 
 ```vl
 function f(): i32 { return k + 1 }
@@ -672,16 +688,19 @@ print(k) // prints start, 4
 
 **It moves only if all of these hold:**
 
-1. **Computing the value has no effect.** It writes nothing that it did not create, calls no host
-   function (so it does not print), and calls no function value.
+1. **Computing the value has no effect.** It calls no host function, so it does not print. It calls
+   no function value, except as said below. It writes only to what it created itself.
 2. **What it needs has its value at the new place.** A declaration that is moved there too counts.
-3. **Nothing in between could change the result**, from the statement that needs it down to the
-   declaration. Nothing there may change:
-   - the variable itself, or a `let` or parameter that the value is computed from;
-   - any list, map or record that the changing statement did not create, if computing the value uses
-     one that the computation did not create;
-   - any memory, if the value is read from memory, as from a byte buffer
-     ([std.md STD3.3](std.md#std3-3)).
+3. **Nothing in between could change the result.** This is about the statement that needs the variable
+   and everything from there down to the declaration. The next part says what counts as a change.
+
+**What counts as a change:**
+- **A variable:** an assignment to the variable itself, or to a `let` or parameter that the value is
+  computed from.
+- **A list, map or record:** if computing the value uses one, a change to any list, map or record counts,
+  even one with another name, because two names can hold the same one.
+- **Memory:** any write to it, if the value is read from memory, as from a byte buffer
+  ([std.md STD3.3](std.md#std3-3)).
 
 ```vl
 const xs = [1, 2, 3]
@@ -691,18 +710,26 @@ xs.pop()
 const n = xs.length
 ```
 
+**Two exceptions:**
+- Computing the value may use a list, map or record that it creates itself. That does not count as using
+  one.
+- A statement in between may change a list, map or record that it creates itself, also in a function that
+  it calls. That does not count as a change.
+
+So a value that uses no list, map or record, or only its own, moves past every such change:
+
 ```vl
 const base = 4
 const seen: i32[] = []
 function f(): i32 { return n }
 print(f()) // prints 8
 seen.push(1)
-const n = base * 2 // reads only a number, so it moves past the push
+const n = base * 2
 ```
 
-**A call of a function value** counts as an effect and as changing all of these. It does not if VL
-knows the function: one with a name that is never assigned again, or one passed to a built-in method
-such as `map`.
+**A call of a function value** could do anything. So the value may not contain one, and in between it
+counts as every change listed above. This does not go for a function that VL knows: one with a name that
+is never assigned again, or one passed to a built-in method such as `map`.
 
 **What else to know:**
 - In a block or function, a declaration that a local function reads moves in the same way, within
@@ -712,8 +739,8 @@ such as `map`.
 - A program that [S3.2](#s3-2) accepts runs as written. Nothing else moves: no statement, no
   declaration without a first value, and none from another module, since those run first anyway
   ([modules.md §M6.1](modules.md#m6-1)).
-- A write above the declaration is still refused.
-- A value that could stop the program, or that never ends, can move above a `print`.
+- A value that could stop the program, or that never ends, is moved too. If it does, a `print` written
+  above it may not run.
 
 > Why: When computing a value has no effect, you cannot tell when it happened, so running it early does what
 > the author meant. The move stops where something in between might change the result: two names can hold the
@@ -723,7 +750,8 @@ such as `map`.
 > Status: partial: some programs this rule allows are refused, because the compiler does not see that the
 > statement created the list, map or record it changes: one that a nested or recursive function fills, one
 > returned by a function that also reads another, or one that holds others from outside, unless it is
-> written only through the `const` it was made in.
+> written only through the `const` it was made in. A value that calls a function value is moved, though it should
+> be refused.
 
 ## <a id="s4"></a>S4. `if`
 

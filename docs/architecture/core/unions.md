@@ -140,10 +140,10 @@ nulls goes to its place arm by arm, however deep it is, and says nothing to the 
 literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
 for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
 
-**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
-gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
-Where two of the members don't mix, the operator is refused and names them.
-A whole number that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
+**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and gives a value
+of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)). It is refused where two members
+don't mix. Constants, typed values and members ask `joins.vl:works` which operator works at which number type. A whole number
+that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
 **Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
 and only then makes the variable that they all write, of the type of its place or of what they are together. A

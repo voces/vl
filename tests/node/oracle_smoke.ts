@@ -110,20 +110,20 @@ test("oracle: pinned regressions", () => {
     // A radix tree under `as% i64` is its exact value, as under `as i64`
     ["print((0xFFFFFFFF * 2) as% i64)", "8589934590"],
     ["print((0xFFFFFFFF + 1) as% i64)", "4294967296"],
-    ["print((0xFFFFFFFF / 1) as% i64)", "4294967295"],
+    ["print((0xFFFFFFFF ~/ 1) as% i64)", "4294967295"],
     ["print((~0xFFFFFFFF) as% i64)", "-4294967296"],
     // ... and `as% i32` / `as% u8` wrap that exact value
-    ["print((0xFFFFFFFF / 2) as% i32)", "2147483647"],
+    ["print((0xFFFFFFFF ~/ 2) as% i32)", "2147483647"],
     ["print((0xFFFFFFFF % 1000) as% i32)", "295"],
-    ["print((0xFFFFFFFF / 256) as% u8)", "255"],
+    ["print((0xFFFFFFFF ~/ 256) as% u8)", "255"],
     ["print((0xFFFFFFFF * 2) as% i32)", "-2"],
     ["print(0xFFFFFFFF as% i32)", "-1"],
     // ruling 4.2: a radix tree read at an f64 computes at 64 bits with integer division
-    ["const y: f64 = 0xFFFFFFFF / 2\nprint(y)", "2147483647"],
+    ["const y: f64 = 0xFFFFFFFF ~/ 2\nprint(y)", "2147483647"],
     ["const c: f64 = 0x7FFFFFFF << 2\nprint(c)", "8589934588"],
     ["print(2.0 * (0x80000000 >> 1))", "2147483648"],
     ["print((0xFFFFFFFF % 1_000) as i64)", "295"],
-    ["print(0xFFFFFFFF / 2)", "0"], // no use: the 32-bit pattern
+    ["print(0xFFFFFFFF ~/ 2)", "0"], // no use: the 32-bit pattern
     // 4.3: a radix tree that is no constant, beside a typed i64 arm, runs at that arm's width
     ["let k: i32 = -5\nconst v2: i64 = 4294967296\nprint(if k > 0 { v2 } else { 0xFFFFFFFF << k })", "-576460752303423488"],
     // A radix tree holding a decimal outside i32 is i64 beside an i32 arm
@@ -140,7 +140,7 @@ test("oracle: pinned regressions", () => {
     ["const m: Map<string, string | i32> = Map()\nconst w: Map<string, string | i32> | string = m\nprint(w is Map<string, i32 | string>)", "true"],
     // ruling A: a radix tree computes at its use's width, which an i64 peer fixes after it ran
     ["print((0xFFFF0000 | 0xFF) + 3000000000)", "7294902015"],
-    ["const t: i64 = 3000000000\nprint(min((0xFFFFFFFF / (-1)), t))", "-4294967295"],
+    ["const t: i64 = 3000000000\nprint(min((0xFFFFFFFF ~/ (-1)), t))", "-4294967295"],
     ["print(9 << (7 % 0xFFFFFFFF))", "9"], // a shift count keeps its own reading (Q8)
     ["const c: boolean = false\nprint(if c { 4294967296 } else { 0xFFFFFFFF })", "4294967295"],
     ["const t: i64 = 5\nconst s: i32 = 4\nprint(min(t, 0xFFFFFFFF << s))", "5"],
