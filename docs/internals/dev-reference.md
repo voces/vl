@@ -4,7 +4,7 @@ Evergreen operational reference for building, testing, debugging, and running ra
 
 ## Pipeline & layout
 
-`source -> compiler/lexer.vl -> compiler/parser.vl (hand-written AST, compiler/ast.vl) -> core (core/*.vl: names, types, calls, findings, then the IR of each function) -> IR passes (ir_*.vl) -> emitter (emit_*.vl, wasmEmit.vl) -> WasmGC`.
+`source -> compiler/lexer.vl -> compiler/parser.vl (hand-written AST, compiler/ast.vl) -> core (core/*.vl: names, types, calls, findings, then the IR of each function) -> IR passes (ir_*.vl) -> lowering (ir_lower.vl, gen_*.vl) -> WasmGC`.
 See [`docs/architecture/README.md`](../architecture/README.md) for mechanism invariants.
 
 - `compiler/` — self-hosted compiler (`*.vl`) compiled to the wasm seed (`build/vl-compiler.wasm`), plus side-effect-free `.ts` leaves for LSP/playground/JS hosts (`coreTypes.ts`, `diagnostics.ts`, `optHost.ts`, `trapHost.ts`, no `node:`/`process`). `runtime/loader.js` loads built modules.
@@ -28,7 +28,7 @@ Install host binary in main checkout with `scripts/fetch-host.sh`.
 ## Adding corpus tests
 
 Place a `.vl` file under `tests/cases/<area>/` with top-level directives:
-`// @run`, `// @log TEXT`, `// @trap`, `// @error TEXT` (or `// @error at L:C TEXT`), `// @emit-error TEXT`, `// @warning TEXT`.
+`// @run`, `// @log TEXT`, `// @trap`, `// @error TEXT` (or `// @error-at L:C TEXT`, both 0-based), `// @emit-error TEXT`, `// @warning TEXT`.
 Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 
 ## Native host (`scripts/vl-host`)

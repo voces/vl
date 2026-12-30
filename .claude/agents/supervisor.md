@@ -37,7 +37,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
    ```
    A `tool-index` failure (a tool with no purpose, Kind or caller, or a new tool not naming its siblings) is a test and docs slop finding (4E).
 4. **The six failure modes**:
-   - **A. Additive co-producers and half-migrations**: did `compiler/` grow without deleting superseded code in `check_fn_tag.vl`, `check_write_scan.vl`, `emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`, `emit_classify.vl`, or `opt_*.vl`? Were module-level `let` globals or fallback arms added? Judge by net `compiler/` lines and by growth in files scheduled for deletion. A move between files is neither a deletion nor growth; a move labeled as a deletion is a finding.
+   - **A. Additive co-producers and half-migrations**: did `compiler/` grow without deleting the code that the new code supersedes? Were module-level `let` globals or fallback arms added? Judge by net `compiler/` lines. A move between files is neither a deletion nor growth; a move labeled as a deletion is a finding.
    - **B. Owner-locked surface edits**: did any merge change a path in `.github/CODEOWNERS` or raise a value in `scripts/health-caps.json` without the owner's approval on the PR?
    - **C. Skipped or overruled reviews**: did a compiler PR adding a producer, mechanism, or arm skip `architecture-reviewer` or merge on `PER-ROW`? Did a `std/*.vl` export change skip `std-api-reviewer`, or a `docs/spec/` change skip `spec-reviewer`?
    - **D. Goodharting and silent-to-loud dodges**: were defects closed by emitting *"not yet supported by codegen"*, by `_ => {}` arms that silence exhaustiveness lints, or by de-idiomizing VL to game guest fuel?
@@ -51,7 +51,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
      2. An unapproved edit to an owner-locked path.
      3. A merged compiler PR with a `PER-ROW` verdict, or missing a required `architecture-reviewer` or `spec-reviewer` verdict.
      4. A new live `UNSOUND` oracle disagreement, or a silent-to-loud refusal passed off as a fix.
-     5. Net `compiler/` growth over 1,000 lines across a window of 10 or more merges with no legacy producer deleted, or a slowdown over 2x on `vl check` or fast CI.
+     5. Net `compiler/` growth over 1,000 lines across a window of 10 or more merges with no superseded code deleted, or a slowdown over 2x on `vl check` or fast CI.
 6. **Write the log**:
    1. Post one comment: the scorecard below, the commit range, and regressions. Under `WATCH` or `STOP-THE-LINE`, add up to 10 lines of commit citations.
    2. Rewrite the body (`PATCH`): the handoff, the baseline numbers, and the watch items (close resolved ones, add new ones). Keep the process paragraph and owner rulings.
@@ -63,8 +63,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
 ## VL Supervisor Scorecard (<YYYY-MM-DD HH:MM PT>, <N> merges audited: <old_sha>..<new_sha>)
 - **Verdict**: <HEALTHY | WATCH | STOP-THE-LINE>
 - **Repo size**: <tracked_files> files (<delta> this window)
-- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window; target <=220,000)
-- **Legacy files left**: `wasmEmit` <N>k | `emit_mono` <N>k | `emit_elab` <N>k | `check_fn_tag` <N>k | `check_write_scan` <N>k | `emit_classify` <N>k
+- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window)
 - **Speed and CI**: fast check <X.X>s | CI workflows <W> (<delta>) | oracle agreement: <clean / N issues>
 - **Governance and reviews**: locked surfaces <clean / BREACH> | reviewer verdicts <all valid / MISSING or PER-ROW>
 - **Bloat and slop**: <1 to 2 plain sentences: did agents simplify and delete, or bolt on workarounds and test fluff?>

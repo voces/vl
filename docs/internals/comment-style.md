@@ -2,7 +2,7 @@
 
 A comment is read by someone changing the code beside it, and is never re-graded, so
 anything that can go stale belongs where a gate re-runs it. The mechanical half of rules
-1, 2, 3 and 5 is `compiler/lint.vl`, gated at `info` by `scripts/lint-self.sh`. (`std/`
+1, 2, 3 and 5 is `scripts/self-lint-rules.vl`, gated at `info` by `scripts/lint-self.sh`. (`std/`
 has its own consumer-facing rubric: `std-comment-audience`, `std-api-review.md` §4.)
 The two are DISJOINT: the lint grades the four codes under `compiler/` alone, so neither std's comments nor a
 consumer's own file is ever read against this page.
@@ -28,7 +28,7 @@ consumer's own file is ever read against this page.
 5. **No emphasis by capitalisation.** Identifiers go in backticks, ordinary words in
    lower case. `comment-shouting` fires on two words of three-or-more capitals in a row
    outside backticks; the acronym allow-list (`ABI`, `AST`, `WASM`, `UFCS`, …) lives in
-   `cbIsAcronym` in `compiler/lint.vl`.
+   `cbAcronyms` in `scripts/self-lint-rules.vl`.
 6. **No cross-block narration.** Not "see three functions up", not "as above" — name the
    function, so the sentence survives the next reordering.
 

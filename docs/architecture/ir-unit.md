@@ -14,7 +14,7 @@ module, and none is kept.
 ## How it works
 
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
-`ir_rep_store.vl`, and nothing of the checker or the emitter. For one module:
+`ir_rep_store.vl`. For one module:
 
 1. `unitsOpen` starts it, and gives the `Module` (`compiler/gen_state.vl`) that every function writing a part of
    it takes. It holds all that the code generator keeps: no file has a state of its own, save caches of operands and of numbers' texts by what they hold. `unitsOpen` takes the names of the functions, globals and
@@ -119,7 +119,7 @@ a walk counts from 0, and `meFrom` says which an entry read takes. Maps
 stored alike share a shape, so a rep has to name the key and the value both, a set's
 value being void. String, `i32` and
 boolean keys are on the runtime's own lists; other keys are numbers, lists and records of such, and
-references to these that may be null (`compiler/ir_eq.vl:keyCompares`), with `NaN` equal to itself. For keys that the helpers can't read, `repKeyFnsNote` says which of the producer's
+references to these that may be null (`compiler/ir_eq.vl:keyCompares`), with `NaN` equal to itself. For keys that the helpers can't read, `compiler/ir_eq.vl:keyFnsAre` says which of the producer's
 functions hash one and compare two. `umMapDeletes` says whether the program deletes from a map: only then does each
 map number its entries and mark the live ones. A walk reads the fields `MF_*` of
 `compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry

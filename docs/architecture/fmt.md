@@ -113,38 +113,16 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
-- **The parse gate:** `compiler/parser.vl:parseProgramFaithful`, which names the parse
-  diagnostics the formatter fixes: where statements miss a separator (`sepAt`), which
-  `compiler/driver.vl:formatText` inserts before it formats, and the imports below the code
-  (`lateImports`), which it hoists; it refuses an unchanged output that had such an import.
-- **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
-  `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
-  multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
-- **Drift:** `compiler/format_drift.vl:fmtDrift` (where an output first differs from its source);
-  its reader is `compiler/driver.vl:formatSrc`, which hands the offset to
-  `compiler/format.vl:fmtKeepAt`.
-- **Readers:** `compiler/format.vl:attachHeld` (every statement), `compiler/format.vl:trailerFor`
-  (a printer that builds the line as a string: `match` arms, chain links, bare loop headers,
-  externs), `compiler/format.vl:emitImports` (a hoisted import),
-  `compiler/format.vl:emitLeadingComments` (a comment after `{`);
-  `compiler/format.vl:inlineBlockBody`, `compiler/format.vl:emitIfChain`,
-  `compiler/format.vl:emitStatements`, `compiler/format.vl:ifExpr`,
-  `compiler/format.vl:functionExpr` and `compiler/format.vl:matchExprFmt` (the collapse and join
-  decisions).
-- **Placement:** `compiler/format.vl:emitTrailer` writes the marked line;
-  `compiler/format.vl:joinTrailers` folds it; `compiler/format.vl:emitLeadingComments` writes the
-  own-line comments before an anchor; `compiler/format.vl:commentedList` lays out a list around
-  its gap comments (`compiler/format.vl:gapTrailer`, `compiler/format.vl:gapLeads`);
-  `compiler/format.vl:markVerbatim` marks a source slice's comments placed.
-
-## Entry points
-
-- `compiler/driver.vl:formatSrc`, through `formatText`: lexes, feeds the comment table, parses, formats until
-  `compiler/format_drift.vl:fmtDrift` finds nothing, and re-parses the output as the round-trip gate.
-- `compiler/format.vl:formatProgram`: the printer's entry.
-- `compiler/format.vl:emitStatement`: the one statement dispatcher, whose epilogue places the
-  statement's trailing comment.
-- `compiler/format.vl:emitStatements`: statement sequencing, blank lines and `;` runs.
+- `compiler/driver.vl:formatSrc`, through `compiler/driver.vl:formatText`: lexes, feeds the comment table, parses,
+  formats until `compiler/format_drift.vl:fmtDrift` finds nothing, and parses the output again.
+- `compiler/parser.vl:parseProgramFaithful`: the parse gate. It names the parse faults that the
+  formatter mends: where statements miss a separator (`sepAt`), and imports below the code
+  (`lateImports`). An unchanged output that had such an import is refused.
+- `compiler/format.vl:formatProgram`: the printer. `compiler/format.vl:emitStatement` is the one
+  dispatcher of statements, and `compiler/format.vl:emitStatements` writes blank lines and `;` runs.
+- `compiler/format.vl:trailerAt`, `compiler/format.vl:commentInNodes` and
+  `compiler/format.vl:writtenOnOneLine` answer the three questions about comments and lines that every
+  printer asks; a new printer asks them too, and reads no line number.
 
 ## How it is checked
 
@@ -186,7 +164,7 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   anchor (`trailerAt`) beyond the cursor's position.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
 - A statement with no span of its own (a synthesized one) takes its own-line comments by the
-  offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
+  offset its source line starts at, not by an anchor token; the step that
   removes it gives such a statement the span of the token it was synthesized from.
 - A block arm of a `match` (`1 => { n = 2; 5 }`) renders through the block-expression printer,
   which expands it even when the `match` was written on one line; the block-expression printer
