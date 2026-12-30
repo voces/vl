@@ -15,30 +15,7 @@ import {
   numLexIsFloat,
   parseI64Pair,
 } from "./emit_bignum"
-import {
-  RO_MARK,
-  TS_APP,
-  TS_ARR,
-  TS_FIELD,
-  TS_FUNC,
-  TS_LITNUM,
-  TS_LITSTR,
-  TS_MAP,
-  TS_NAME,
-  TS_NEG,
-  TS_NULL,
-  TS_OBJ,
-  TS_PAREN,
-  TS_UNION,
-  i32ToStr,
-  pushI32Digits,
-  tsKidAt,
-  tsKidN,
-  tsKindAt,
-  tsLeaf,
-  tsMkKids,
-  tsTextAt,
-} from "./ast"
+import { i32ToStr, pushI32Digits } from "./ast"
 import {
   closedQuoteEnd,
   demangleSpelling,
@@ -1191,188 +1168,6 @@ function tyToStrMap(t: TyMap, face: TyRender): string {
     + (if face == "names-src" || face == "struct-src" { "{[" + mk + "]: " + mv + "}" } else { "Map<" + mk + ", " + mv + ">" })
 }
 
-// The spelling tree of `tyToStr(ix)`: the tree `parseType` builds from that render, built from
-// the type rather than by parsing the string, so a synthesized annotation carries what a written
-// one would. -1 when the render is no annotation: an error, a cycle, a map keyed by no name.
-export function tyToTs(ix: i32): i32 {
-  tyTsBudget = 4096
-  return tyTsGo(ix)
-}
-
-// The types `tyTsGo` is spelling, outermost first: one met again is a cycle, which has no tree.
-const tyTsPath: i32[] = []
-
-// The nodes `tyToTs` may still build, so a shared subtree cannot blow the render up.
-let tyTsBudget = 4096
-
-function tyTsGo(ix: i32): i32 {
-  if ix < 0 { return tsLeaf(TS_NAME, "_") }
-  if tyTsBudget <= 0 || i32ListHas(tyTsPath, ix) { return -1 }
-  tyTsBudget = tyTsBudget - 1
-  tyTsPath.push(ix)
-  const r = tyTsBody(ix)
-  tyTsPath.pop()
-  return r
-}
-
-function tyTsBody(ix: i32): i32 {
-  if ix < 0 { return -1 }
-  const nn = tyTsNameOf(ix)
-  if nn != -2 { return nn }
-  const t = tyAt(ix)
-  match t {
-    TyPrim => {
-      if t.primName == "null" { return tsLeaf(TS_NULL, "null") }
-      return tsLeaf(TS_NAME, t.primName)
-    }
-    TyErr => {
-      return -1
-    }
-    TyObj => {
-      return tyTsObj(t)
-    }
-    TyFunc => {
-      const kids: i32[] = []
-      for p in t.fnParamTypes {
-        const pk = tyTsGo(p)
-        if pk < 0 { return -1 }
-        kids.push(pk)
-      }
-      const r = tyTsGroupFn(t.fnRet, tyTsGo(t.fnRet))
-      if r < 0 { return -1 }
-      kids.push(r)
-      return tsMkKids(TS_FUNC, "", kids)
-    }
-    TyUnion => {
-      const kids: i32[] = []
-      for m in t.uMembers {
-        const mk = tyTsGroupFn(m, tyTsGo(m))
-        if mk < 0 { return -1 }
-        tyTsJoin(kids, mk)
-      }
-      if kids.length == 1 { return kids[0] }
-      return tsMkKids(TS_UNION, "", kids)
-    }
-    TyNullable => {
-      const kids: i32[] = []
-      const ik = tyTsGroupFn(t.nInner, tyTsGo(t.nInner))
-      if ik < 0 { return -1 }
-      tyTsJoin(kids, ik)
-      kids.push(tsLeaf(TS_NULL, "null"))
-      return tsMkKids(TS_UNION, "", kids)
-    }
-    TyArray => {
-      return tyTsArray(t)
-    }
-    TyMap => {
-      const k = tyTsGo(tyKeyOf(t))
-      if k < 0 { return -1 }
-      if t.mSet == 1 { return tyTsReadonly(t, tsMkKids(TS_APP, "Set", [k])) }
-      // `TS_MAP` is the built-in map even where the program names its own `Map`.
-      if tsKindAt(k) != TS_NAME { return -1 }
-      const v = tyTsGo(tyValOf(t))
-      if v < 0 { return -1 }
-      return tyTsReadonly(t, tsMkKids(TS_MAP, tsTextAt(k), [v]))
-    }
-    TyVar => {
-      if tvShowsBlank(t.tvName) { return tsLeaf(TS_NAME, "_") }
-      return tsLeaf(TS_NAME, t.tvName)
-    }
-    TyLit => {
-      if t.litKind == "str" {
-        return tsLeaf(TS_LITSTR, "\"" + t.litText + "\"")
-      }
-      return tsLeaf(TS_LITNUM, t.litText)
-    }
-    TyNeg => {
-      const n = tyTsGo(t.negTy)
-      if n < 0 { return -1 }
-      return tsMkKids(TS_NEG, "", [n])
-    }
-  }
-}
-
-// `tyToStrNameOf`'s tree: a name leaf, or a generic application over its arguments' trees; -2
-// when `ix` renders structurally, -1 when an argument has no tree.
-function tyTsNameOf(ix: i32): i32 {
-  const nwn = nomNameOfTy(ix)
-  if nwn != "" { return tsLeaf(TS_NAME, nwn) }
-  const sdn = structNameOfTy(ix)
-  if sdn != "" { return tsLeaf(TS_NAME, sdn) }
-  if genAppNameOfTy(ix) != "" {
-    const row = genAppRowOf(ix)
-    if row < 0 || row >= gaAppArgCount.length { return -1 }
-    const kids: i32[] = []
-    let a = 0
-    while a < gaAppArgCount[row] {
-      const k = tyTsGo(gaAppArgFlat[gaAppArgStart[row] + a])
-      if k < 0 { return -1 }
-      kids.push(k)
-      a = a + 1
-    }
-    return tsMkKids(TS_APP, gaAppHeads[row], kids)
-  }
-  const udn = unionAliasDeclNameOfTy(ix)
-  if udn != "" { return tsLeaf(TS_NAME, udn) }
-  return -2
-}
-
-// `tyToStrObj`'s tree: one field node per field; -1 when a field has no tree.
-function tyTsObj(t: TyObj): i32 {
-  const names = t.objFieldNames
-  const ftys = t.objFieldTypes
-  const kids: i32[] = []
-  let i = 0
-  while i < names.length {
-    const f = tyTsGo(ftys[i])
-    if f < 0 { return -1 }
-    kids.push(tsMkKids(TS_FIELD, names[i], [f]))
-    i = i + 1
-  }
-  return tsMkKids(TS_OBJ, "", kids)
-}
-
-// `tyToStrArray`'s tree: a function, union or view element grouped, a view marked `readonly`.
-function tyTsArray(t: TyArray): i32 {
-  let el = tyTsGo(tyElemOf(t))
-  if el < 0 { return -1 }
-  if (
-    tyIxIsFunc(tyElemOf(t))
-    || tyIxIsView(tyElemOf(t))
-    || tsKindAt(el) == TS_UNION
-  ) {
-    el = tsMkKids(TS_PAREN, "", [el])
-  }
-  const ro = if t.aRead == 1 { "readonly" } else { "" }
-  return tsMkKids(TS_ARR, ro, [el])
-}
-
-// Tree `k` of map `t`, under its `readonly` marker where `t` is a view.
-function tyTsReadonly(t: TyMap, k: i32): i32 {
-  return if t.mRead == 1 { tsMkKids(TS_APP, RO_MARK, [k]) } else { k }
-}
-
-// Tree `k` of type `ty`, grouped when `ty` is a function type, which a bare `|` or `[]` after
-// it would join; -1 stays -1.
-function tyTsGroupFn(ty: i32, k: i32): i32 {
-  if k < 0 || !tyIxIsFunc(ty) { return k }
-  return tsMkKids(TS_PAREN, "", [k])
-}
-
-// Append tree `k` to the union member list `kids`, its own members when it is a union.
-function tyTsJoin(kids: i32[], k: i32) {
-  if tsKindAt(k) != TS_UNION {
-    kids.push(k)
-    return 0
-  }
-  let i = 0
-  while i < tsKidN(k) {
-    kids.push(tsKidAt(k, i))
-    i = i + 1
-  }
-  return 0
-}
-
 // Is arena type `ix` a nullable value-union box — a `TyUnion` with a `null` member and two
 // or more non-null members? That is the rep whose `??` has no emit lowering: its null is a
 // tag in the box's field 0 rather than a `ref.null`, so `br_on_non_null` cannot serve it. A
@@ -1750,43 +1545,6 @@ export function tyFieldTyOf(ty: i32, name: string): i32 {
   const t = tyAt(ty)
   if t is TyObj { return objFieldType(t, name) }
   return -1
-}
-
-// The function members of union `t` taken as a set (T3.1): a member that is itself a union
-// contributes its own, at any depth; [] where `t` is no union. Read here, not flattened at
-// construction: an alias's members fill late through placeholders, so a flatten there would
-// depend on fill order.
-export function unionFnMembers(t: i32): i32[] {
-  if t < 0 || t >= T.tys.length { return [] }
-  const u = tyAt(t)
-  return if u is TyUnion { unionFnMembersOf(u) } else { [] }
-}
-
-// `unionFnMembers` of union row `u`.
-export function unionFnMembersOf(u: TyUnion): i32[] {
-  const out: i32[] = []
-  unionFnMembersInto(u, out, [])
-  return out
-}
-
-// A nested union already walked is a cycle through an alias and adds nothing.
-function unionFnMembersInto(u: TyUnion, out: i32[], walked: i32[]) {
-  for m in u.uMembers {
-    const mt = if m >= 0 && m < T.tys.length { tyAt(m) } else { null }
-    if mt is TyFunc {
-      let seen = false
-      for o in out {
-        if tySame(o, m) { seen = true }
-      }
-      if !seen { out.push(m) }
-    } else if mt is TyUnion {
-      if !i32ListHas(walked, m) {
-        walked.push(m)
-        unionFnMembersInto(mt, out, walked)
-      }
-    }
-  }
-  return 0
 }
 
 export function objFieldType(o: TyObj, name: string) {
@@ -2588,7 +2346,7 @@ export function unionAliasDeclNameOfTy(ty: i32): string {
 // Does arena type `ix` reach itself — is its expansion cyclic? The guard the nominal
 // short-circuit needs: `type L<T> = {head: T, tail: L<T>[]}` at `i32` mints a `TyObj`
 // whose `tail` element is that same index, so the application has a finite nominal name
-// while its expansion does not, and `guardFiniteUserTypes` rejects such a program by this.
+// while its expansion does not.
 export function tyReachesSelf(ix: i32): boolean {
   if ix < 0 { return false }
   const seen: i32[] = []
@@ -2805,8 +2563,7 @@ export function tyToNominalName(ix: i32): string {
 }
 
 // Did the last `tyToNominalName` hit a cycle — i.e. does that type have no finite nominal
-// name at all? Read by `emit_collect.vl`'s `guardFiniteUserTypes`, which rejects such a
-// program by name instead of letting any renderer trap on it.
+// name at all? A renderer would not end on it.
 export function tyNomNameCycled(): boolean { return nomNameCycle }
 
 export function tyToNominalNameAt(ix: i32, ctx: i32): string {

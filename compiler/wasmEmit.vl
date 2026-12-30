@@ -2,7 +2,7 @@ import { emitClampIdx } from "./gen_ops"
 import { listCastForPush } from "./gen_state"
 import { ListHeld, lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
-import { strBuildTail, strEqLitHead, strLitBytes } from "./emit_str_parts"
+import { strBuildTail, strLitBytes } from "./emit_str_parts"
 import { emitListIdxGuard, emitListIdxTrapOf } from "./ir_index_trap"
 import {
   REF_READ_CONTAINER,
@@ -46,14 +46,11 @@ import {
   sharedFieldAssignPlanOf,
   unionArmTagClash,
 } from "./emit_plan_union"
-import { scalarWidenConvOp, strEqLitForm, svDstOfKind } from "./gen_ops"
+import { scalarWidenConvOp, svDstOfKind } from "./gen_ops"
 export { condFoldsTrue, eqRouteOf, scalarMapEqPlanOf } from "./emit_plan_union"
-import { fnrepLeafIdAt } from "./fnrep_decided"
 import { strScrField } from "./ir_str_view_bytes"
-import { tagCallArms } from "./tag_set_at"
 import { mapShapeOfMapAt } from "./emit_plan_map"
 import {
-  atomStageScr,
   listIdxKindOf,
   listIdxWrapSlot,
   strScr,
@@ -72,7 +69,6 @@ export {
   objLitVariantLayoutOf,
   objLitVariantStashAt,
 } from "./emit_classify"
-import { placePrePathWhy } from "./ir_verify_facts"
 
 import { capturedIsUnionBox, identSlotIsUnionBox } from "./emit_fn_scans"
 import { listPayloadStashSlot } from "./emit_if_arm_values"
@@ -131,12 +127,7 @@ import {
 } from "./gen_state"
 import { monoOrigCalleeOf } from "./mono_orig"
 import { ifJoinArmsAllStrLit, ifJoinNarrowsPerArm } from "./emit_local_slots"
-import {
-  nodeTyIntWidth,
-  nodeTyIsNullType,
-  nodeTyIxOf,
-  nodeTyPrimName,
-} from "./check_node_tys"
+import { nodeTyIntWidth, nodeTyIsNullType, nodeTyIxOf } from "./check_node_tys"
 import { canonUnionMemberTysOf } from "./check_program"
 import { intMatchHeadAt } from "./check_match_heads"
 import {
@@ -154,7 +145,6 @@ import {
   T,
   TY_F32,
   TY_I32,
-  TY_NEVER,
   TyArray,
   TyUnion,
   tyAt,
@@ -208,11 +198,9 @@ import {
   externGlobalCount,
   joinedLitIs,
   memberCallRecvOf,
-  mkStr,
   nodeAt,
   nodeChildren,
   nodeContains,
-  nodeSpineChildren,
   tokStreamLen,
   tokText,
 } from "./ast"
@@ -226,7 +214,6 @@ import {
   listIsTestedIdent,
   objFieldVal,
   objLitDropsField,
-  quoteLex,
   unwrapParen,
 } from "./emit_base"
 import {
@@ -235,7 +222,6 @@ import {
   boxNew,
   boxNewDirect,
   boxPayload,
-  boxPayloadAs,
   emitFail,
   emitFailAt,
   emitFoldedConstRead,
@@ -245,7 +231,6 @@ import {
   fbArraySet,
   fbBacking,
   fbCall,
-  fbDrop,
   fbElse,
   fbEnd,
   fbGlobalGet,
@@ -260,11 +245,8 @@ import {
   fbLocalTee,
   fbRefAsNonNull,
   fbRefCast,
-  fbRefCastNull,
-  fbRefNull,
   fbRefTest,
   fbSelect,
-  fbSelectRef,
   fbStrHead,
   fbStrNew,
   fbStructGet,
@@ -283,7 +265,6 @@ import {
   rvTestView,
   spreadBackIdx,
   spreadWrapIdx,
-  strEqLitTail,
   strI32Slot,
   svTestView,
   userGlobalIdx,
@@ -303,32 +284,23 @@ import {
   structRowFieldStoresAtom,
   variantRowFieldStoresAtom,
 } from "./emit_shape_rows"
-import {
-  NICHE_NUL_LIT,
-  NICHE_NUL_MAP,
-  RC_MAP,
-  RC_REF_LIST,
-  nicheReadStashSlot,
-} from "./emit_start_block"
+import { RC_MAP, RC_REF_LIST } from "./emit_start_block"
 import { identChainTyBoxedUnion } from "./emit_union_atoms"
 import { msMemberTysOfSet, msSetOfTyAny } from "./emit_union_registry"
 import {
   ifJoinAdaptsScalar,
-  narrowedNulLitPinBoxKey,
   scalarListElemKind,
   scalarListElemOfListKind,
 } from "./emit_value_sites"
 import { identDeclOf, nodeSrcOr } from "./symbols"
 import {
   boxAtomKindOfMemberTy,
-  nullBoxTag,
   rlElemKindAt,
   scalarTagOfKind,
-  tyRepsAsNulAtom,
   vbHeapIdxOfKind,
 } from "./emit_rep"
 import { monoFrameIsGenericInstance } from "./emit_mono"
-import { isVoidTy, tyAdmitsNull, tyHasTyVar } from "./tyquery"
+import { tyAdmitsNull } from "./tyquery"
 // Fill the capture cache (`capLists`), one walk per function instead of an O(body) recompute per
 // query, and mark the functions a cell stands for. Call exactly once per program, after the last
 // arena-mutating pass; earlier phases walk directly, and the pass loop then enters `capsCached`.
@@ -344,12 +316,7 @@ import {
   tyElemRepsAsAtom,
   tyRepsAsAtom,
 } from "./emit_plan_list"
-import { coerceKindAt } from "./emit_plan_coerce"
-import {
-  deliveredAsNulAtom,
-  nulStrReppedNulLitPlace,
-  strReppedLitUnionAt,
-} from "./emit_plan_if_join"
+import { strReppedLitUnionAt } from "./emit_plan_if_join"
 export { GlobalCtx, globalCtxNow } from "./emit_bytes"
 
 // ── the variant field-span invariant, enforced rather than assumed ───────────
@@ -604,71 +571,6 @@ function emitListLenOnStack(kind: ListKind, slot: i32) {
 // Is this union a value union — the box question, asked of the interned member set the caller
 // already resolved, and of the spelling only where the pool declines.
 
-// The union box on the stack as its niche of kind `ak`: the null tag
-// is the niche's null, any other arm its payload unboxed (`emitUnionUnboxTail`).
-export function emitNicheReadTail(
-  ak: i32,
-  mapHeap: i32,
-  texts: string[],
-  fnIx: i32,
-) {
-  const st = nicheReadStashSlot()
-  fbLocalSet(st)
-  fbLocalGet(st)
-  fbStructGet(uBoxIdx, 0) // field 0: the tag
-  fbI32Const(nullBoxTag())
-  fbI32Bin(70) // 0x46 i32.eq
-  if ak == NICHE_NUL_LIT {
-    if texts.length == 0 {
-      return emitFail(
-        "emitProgram: nullable literal-union read with no members",
-      )
-    }
-    fbIf(127) // 0x04 if, 0x7f i32 result blocktype
-    fbI32Const(0 - 1) // the null sentinel
-    fbElse()
-    const rc3 = emitStashedStrToAtomChain(st, texts, 0, fnIx)
-    if rc3 < 0 { return -1 }
-    fbEnd()
-    return 0
-  }
-  if ak == 1 {
-    fbIf(127) // 0x04 if, 0x7f i32 result blocktype
-    fbI32Const(2) // the null sentinel
-  } else if ak == 2 {
-    fbIfRefNul(sTy(), true) // if (result (ref null $sTypeIdx))
-    fbRefNull(sTy())
-  } else if ak == 11 {
-    // A closure's niche is the nullable fat pointer; `emitUnionUnboxTail` casts the payload to it.
-    fbIfRefNul(cloStructIdx, true)
-    fbRefNull(cloStructIdx)
-  } else if ak == NICHE_NUL_MAP {
-    // A map's niche is its nullable struct, the one the read's consumer is typed against.
-    fbIfRefNul(mapHeap, true)
-    fbRefNull(mapHeap)
-    fbElse()
-    fbLocalGet(st)
-    boxPayloadAs(mapHeap)
-    fbEnd()
-    return 0
-  } else {
-    // A list's niche is its nullable wrapper; `emitUnionUnboxTail` casts the payload to it.
-    const lw = listWrapHeapOfKind(ak)
-    if lw < 0 {
-      return emitFail(
-        "emitProgram: a nullable list read out of a box has no wrapper",
-      )
-    }
-    fbIfRefNul(lw, true)
-    fbRefNull(lw)
-  }
-  fbElse()
-  fbLocalGet(st)
-  if emitUnionUnboxTail(ak) < 0 { return -1 }
-  fbEnd()
-  return 0
-}
-
 // The unbox, from a box already on the stack. Extracted from `emitValueUnionUnboxRead` so the
 // union `as` cast — whose operand is an expression, not a named binding, and so cannot use
 // `emitUnionBoxPush` — recovers an arm the same way a narrowed read does. Two ladders would be
@@ -731,13 +633,6 @@ export function emitPlaceNarrowContainerUnbox(exprIx: i32, fnIx: i32): i32 {
     return 1
   }
   return 0
-}
-
-// The union box on the stack as its payload, cast to heap `heap`, nullable where `nul`.
-export function boxHeapUnboxTail(heap: i32, nul: boolean): i32 {
-  if listBackOfWrap(heap) < 0 && !nul { return boxPayloadAs(heap) }
-  boxPayload(BOX_ARM_ANY)
-  return if nul { fbRefCastNull(heap) } else { listPayloadCastTail(heap, listCastForPush) }
 }
 
 // The box's `anyref` payload on the stack, as the list wrapper `wrap` a narrowed read expects.
@@ -811,28 +706,6 @@ function listFitWrapPossible(wrap: i32): boolean {
 // the box, a bare `null` as the null tag over a `ref.null` payload, a raw scalar or string as
 // its atom's tag and payload, an object literal through `emitUnionBox`'s `uDeclared` path.
 
-// After a `K | null` atom's id: the null tag if the id is -1, else its member string among
-// `nlTexts` under the string tag, boxed.
-export function atomNulStrTail(nlTexts: string[]): i32 {
-  setStrScrI(0)
-  fbI32Const(nullBoxTag())
-  fbI32Const(scalarTagOfKind(2))
-  pushStrScrI(0)
-  fbI32Const(-1)
-  fbI32Bin(70) // i32.eq
-  fbSelect() // the null tag if the id is -1
-  pushStrScrI(0)
-  fbI32Const(-1)
-  fbI32Bin(70)
-  fbIfRefNul(sTy(), true)
-  fbRefNull(sTy())
-  fbElse()
-  if emitAtomToStrChain(nlTexts, 0, strScr() + 3) < 0 { return -1 }
-  fbEnd()
-  boxNewDirect()
-  return 0
-}
-
 // The arm `emitUnionCoerceUnder` writes the value `if` at `bareIx` on: `null` for a `null`-typed
 // one, `value` for `emitUnionIfValue`, "" when it is not that function's `IfStmt` arm.
 function unionCoerceIfArmOf(bareIx: i32, fnIx: i32): string {
@@ -865,7 +738,7 @@ export function elseLessUnionIfWhy(ixIn: i32, fnIx: i32, unionTy: i32): string {
 // `emit_sections.vl`'s module-global cells, which are box-typed too.
 
 // After a box's tag and a value-atom payload of kind `k`: a scalar's value box, its own box with
-// the tag as its id (`scalarSelfBoxed`); else the payload, a vector's value box included, boxed
+// the tag as its id; else the payload, a vector's value box included, boxed
 // directly when `direct`, through `__box_new__` otherwise.
 export function atomArmBoxTail(k: i32, direct: boolean): i32 {
   if atomKindNeedsValueBox(k) || k == 14 {
@@ -876,7 +749,7 @@ export function atomArmBoxTail(k: i32, direct: boolean): i32 {
   }
   return if direct { boxNewDirect() } else { boxNew(false) }
 }
-// The union box on the stack retagged pair by pair (`DRebox`): a box tagged `fromTags[i]` is
+// The union box on the stack retagged pair by pair: a box tagged `fromTags[i]` is
 // rebuilt under `toTags[i]`, its payload converted where both tags are number atoms, else as is.
 export function boxRetagPairs(fromTags: i32[], toTags: i32[]): i32 {
   if fromTags.length == 0 { return 0 }
@@ -1418,29 +1291,6 @@ export function saAccGet(slot: i32, gIx: i32) {
   return emitUserGlobalGet(gIx)
 }
 
-// Compares the string on the stack with literal node `litIx`, leaving the 0/1 result.
-function emitStrEqLit(litIx: i32, fnIx: i32) {
-  const lit = strLitBytes(litIx)
-  const f = strEqLitForm(lit.length)
-  strEqLitHead(lit, f, null)
-  if f == 3 && emitStrLitValue(litIx, fnIx) < 0 { return -1 }
-  return strEqLitTail(f)
-}
-
-// String literal `litIx` as `emitStrValue` writes it: a literal no atom or pre-path arm takes is
-// `emitExpr`'s literal arm (`emitStrLitAt`) alone; any other goes through `emitStrValue`.
-function emitStrLitValue(litIx: i32, fnIx: i32) {
-  const e = if litIx >= 0 && litIx < P.nodes.length { nodeAt(litIx) } else { null }
-  if (
-    e is StrLit
-    && !exprIsLitAtom(litIx, fnIx)
-    && exprPrePathWhy(litIx, fnIx) == ""
-  ) {
-    return emitStrLitAt(litIx, fnIx)
-  }
-  return emitFail("emitProgram: internal: emitStrLitValue reached non-literal")
-}
-
 // A narrowed nullable-niche list operand's cell still holds a `(ref null …)`, and a
 // compare's operand demands the non-null ref, so the operand is recovered: the checker proved the read
 // guarded.
@@ -1494,8 +1344,8 @@ export function strSliceTail(hv: i32[], head: boolean) {
 // than `std:str` functions — nothing writable in VL can see a byte as anything but a byte.
 // They ride the same lazy stash `s[i]` uses, so they need no `exprHasStrOp` reservation arm.
 
-// The convert opcode from value atom `fk` to `tk` for the widenings a union retag records
-// (`widenMemberPairs`), or -1 for any other pair.
+// The convert opcode from value atom `fk` to `tk` for the widenings a union retag records,
+// or -1 for any other pair.
 function widenConvOpOfKinds(fk: i32, tk: i32): i32 {
   if fk == 0 && tk == 3 { return scalarWidenConvOp("i32", "i64") }
   if fk == 0 && tk == 4 { return scalarWidenConvOp("i32", "f64") }
@@ -1591,114 +1441,6 @@ function hookMayConvert(u: i32): boolean {
     return true
   }
   return nodeAt(u) is IfStmt
-}
-
-// Whether expression `ix` computes no value because a dead arm's `never` operand feeds it: a name
-// read checked `never`, or an expression one feeds. A call that is itself `never` (a function that
-// does not return) feeds nothing here, so its own effect is still emitted.
-export function exprReadsDeadNever(ix: i32, fnIx: i32): boolean {
-  return deadNeverAt(ix, fnIx, 0)
-}
-
-function deadNeverAt(ix: i32, fnIx: i32, depth: i32): boolean {
-  if depth > 16 { return false }
-  const u = unwrapParen(ix)
-  if u < 0 || u >= P.nodes.length { return false }
-  const n = nodeAt(u)
-  if n is Ident {
-    if nodeTyAt(u, fnIx) == TY_NEVER { return true }
-    // A binding whose initialiser cannot run is never bound, so no read of it runs either. Only an
-    // instance makes that so, of an unannotated binding whose initialiser the template types open;
-    // it is then typed `void` or `never` in its frame, and any other binding is not walked.
-    const d = identDeclOf(u)
-    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if !(dn is LetDecl) || dn.letInit < 0 || dn.letType >= 0 { return false }
-    if !tyHasTyVar(nodeTyIxOf(dn.letInit)) { return false }
-    const dt = nodeTyAt(d, fnIx)
-    if dt != TY_NEVER && !isVoidTy(dt) { return false }
-    return deadNeverAt(dn.letInit, fnIx, depth + 1)
-  }
-  // An expression that must evaluate a dead operand is unreachable too: the read cannot run.
-  if n is Member { return deadNeverAt(n.memObj, fnIx, depth + 1) }
-  if n is Index {
-    return deadNeverAt(n.idxArr, fnIx, depth + 1)
-      || deadNeverAt(n.idxIndex, fnIx, depth + 1)
-  }
-  if n is AsExpr { return deadNeverAt(n.asObj, fnIx, depth + 1) }
-  if n is Unary { return deadNeverAt(n.unArg, fnIx, depth + 1) }
-  if (
-    n is BinExpr
-    && n.binOp != "&&"
-    && n.binOp != "||"
-    && n.binOp != "??"
-    && n.binOp != "="
-  ) {
-    return deadNeverAt(n.binLeft, fnIx, depth + 1)
-      || deadNeverAt(n.binRight, fnIx, depth + 1)
-  }
-  // A call checked `never` on its own is a function that does not return; one handed a dead
-  // operand computes nothing. Every other kind is its operands' (`deadNeverKids`).
-  if n is Call {
-    for a in n.callArgs {
-      if deadNeverAt(a, fnIx, depth + 1) { return true }
-    }
-    const f = nodeAt(unwrapParen(n.callFn))
-    return f is Member && deadNeverAt(f.memObj, fnIx, depth + 1)
-  }
-  return deadNeverKids(u, fnIx, depth)
-}
-
-// Whether expression `u`, of any kind but a name or a call, is `never` and has an operand a dead
-// read feeds.
-function deadNeverKids(u: i32, fnIx: i32, depth: i32): boolean {
-  if nodeTyAt(u, fnIx) != TY_NEVER { return false }
-  for k in nodeSpineChildren(u) {
-    if deadNeverAt(k, fnIx, depth + 1) { return true }
-  }
-  return false
-}
-
-// The generic path `emitExpr` takes for node `ix` before its kind arm, or "": the same predicates
-// in the same order, less the ones keyed on emit state the IR never holds. The builder misses by
-// this name, so a pre-path never runs under a covered node.
-export function exprPrePathWhy(ix: i32, fnIx: i32): string {
-  const w = unwrapParen(ix)
-  if w < 0 || w >= P.nodes.length { return "pre-path no node" }
-  if exprReadsDeadNever(ix, fnIx) { return "pre-path dead never" }
-  if nodeAt(w) is Call && tagCallArms(ix, fnIx).length > 0 {
-    return "pre-path tag dispatch"
-  }
-  // The table's coercions, a function tag and the atom hooks convert lists, functions, maps,
-  // records, strings and literal unions, never a node the checker typed a numeric or boolean
-  // primitive. The table's box seats are emit state, unset while the builder asks.
-  const prim = nodeTyPrimName(w)
-  if prim != "" && prim != "string" { return placePrePathWhy(w, fnIx) }
-  const ck = coerceKindAt(ix, fnIx)
-  if ck != "none" { return "pre-path coercion" }
-  return exprPrePathPastCoerce(ix, fnIx)
-}
-
-// `exprPrePathWhy` past its coercion: whether an earlier path diverts node `ix` when it is the
-// value a coercion converts.
-export function exprPrePathPastCoerce(ix: i32, fnIx: i32): string {
-  const w = unwrapParen(ix)
-  if w < 0 || w >= P.nodes.length { return "pre-path no node" }
-  if fnrepLeafIdAt(ix, fnIx) >= 0 { return "pre-path tag leaf" }
-  // The atom hook diverts only through one of its three arms; a string literal's own delivery is
-  // the builder's `strLit`, over `strLitTakesAtom`.
-  if !(nodeAt(w) is StrLit) && atomHookArmOf(ix, fnIx, false) != null {
-    return "pre-path atom hook"
-  }
-  if deliveredAsNulAtom(ix, fnIx) && nulStrReppedNulLitPlace(ix, fnIx) {
-    return "pre-path nul atom place"
-  }
-  const e = nodeAt(w)
-  if (e is Ident || e is Member || e is Index) && ctxIsNulAtom(ix, fnIx) {
-    if narrowedNulLitPinBoxKey(ix, fnIx) != "" {
-      return "pre-path nul atom niche"
-    }
-  }
-  return placePrePathWhy(ix, fnIx)
 }
 
 // "int match" for a dense integer `match` whose `br_table` plan has an `else`, which the IR
@@ -2336,98 +2078,6 @@ export function emitInitGuard(gi: i32, verb: string) {
   return 0
 }
 
-// The decode of the atom id stashed in str-op scratch slot 0: the member tower over `texts`,
-// behind a `-1` → `ref.null` test where `nul`. Returns 0, or -1 failed.
-function atomStrDecode(texts: string[], nul: boolean): i32 {
-  if !nul { return emitAtomToStrChain(texts, 0, strScr() + 3) }
-  pushStrScrI(0)
-  fbI32Const(-1)
-  fbI32Bin(70) // 0x46 i32.eq → null?
-  fbIfRefNul(sTy(), true)
-  fbRefNull(sTy())
-  fbElse()
-  if emitAtomToStrChain(texts, 0, strScr() + 3) < 0 { return -1 }
-  fbEnd()
-  return 0
-}
-
-// The atom id on the stack as its string among `texts`, null where `nul` and the id is the niche's.
-// Returns 0, or -1 failed.
-export function atomStrTail(texts: string[], nul: boolean): i32 {
-  if !nul && texts.length == 0 {
-    return emitFail(
-      "emitProgram: literal-union string widening with no members",
-    )
-  }
-  setStrScrI(0)
-  return atomStrDecode(texts, nul)
-}
-
-// The `select` tower for `emitAtomToStr`: member `i`'s string if its interned id matches
-// the atom stashed in local `idSlot`, else the chain for `i+1`. The last member is the default arm.
-function emitAtomToStrChain(texts: string[], i: i32, idSlot: i32) {
-  if i >= texts.length - 1 { return emitStr(mkStr(quoteLex(texts[i]), -1), -1) }
-  // val1 = this member's string constant
-  if emitStr(mkStr(quoteLex(texts[i]), -1), -1) < 0 { return -1 }
-  // val2 = the remaining chain
-  if emitAtomToStrChain(texts, i + 1, idSlot) < 0 { return -1 }
-  // cond = (stashed id == this member's id)
-  fbLocalGet(idSlot)
-  fbI32Const(internAtom(quoteLex(texts[i])))
-  fbI32Bin(70) // i32.eq
-  // select_t typed for a non-null string ref (0x64 $sTypeIdx): val1 if cond else val2
-  fbSelectRef(sTy())
-  return 0
-}
-
-// The string on the stack as the atom id of the member of `texts` it equals (`strToAtomChain`).
-// 0, or -1 failed.
-export function strToAtomTail(texts: string[], fnIx: i32): i32 {
-  if texts.length == 1 { fbDrop() } else { fbLocalSet(atomStageScr()) }
-  return emitStagedStrToAtomChain(texts, 0, atomStageScr(), fnIx)
-}
-
-// The `select` tower over a box parked in `st` whose payload is the member's string: member
-// `i`'s interned id if the payload string-equals member `i`, the last member the default.
-export function emitStashedStrToAtomChain(
-  st: i32,
-  texts: string[],
-  i: i32,
-  fnIx: i32,
-) {
-  if i >= texts.length - 1 {
-    fbI32Const(internAtom(quoteLex(texts[i])))
-    return 0
-  }
-  fbI32Const(internAtom(quoteLex(texts[i])))
-  if emitStashedStrToAtomChain(st, texts, i + 1, fnIx) < 0 { return -1 }
-  fbLocalGet(st)
-  boxPayloadAs(sTy()) // 0xfb 0x02 <box ht> field 1: value (anyref)
-  if emitStrEqLit(mkStr(quoteLex(texts[i]), -1), fnIx) < 0 { return -1 }
-  fbSelect() // 0x1b select — val1 if cond else val2 (both i32)
-  return 0
-}
-
-// `emitStrToAtomChain` over the value staged in string slot `slot`: member `i`'s interned id if
-// the slot string-equals member `i`, else the chain for `i+1`, last member the default.
-function emitStagedStrToAtomChain(
-  texts: string[],
-  i: i32,
-  slot: i32,
-  fnIx: i32,
-) {
-  if i >= texts.length - 1 {
-    fbI32Const(internAtom(quoteLex(texts[i])))
-    return 0
-  }
-  fbI32Const(internAtom(quoteLex(texts[i])))
-  if emitStagedStrToAtomChain(texts, i + 1, slot, fnIx) < 0 { return -1 }
-  fbLocalGet(slot)
-  if emitStrEqLit(mkStr(quoteLex(texts[i]), -1), fnIx) < 0 { return -1 }
-  fbSelect() // 0x1b select — val1 if cond else val2 (both i32)
-  return 0
-}
-
 // String literal `ix`: delivered to a destination whose type reps as the atom, its interned id;
 // else the string.
 export function emitStrLitAt(ix: i32, fnIx: i32) {
@@ -2499,14 +2149,6 @@ function listLitElemIsAtom(ix: i32, fnIx: i32): boolean {
   if arrLitTakesAtom(ix, fnIx) { return true }
   if nodeCtxTyIxOf(ix) >= 0 { return false }
   return tyElemRepsAsAtom(nodeTyAt(ix, fnIx))
-}
-
-// Whether node `ix` is delivered to a destination whose type reps as the `K | null` atom niche:
-// its contextual type, not its own narrowed one.
-function ctxIsNulAtom(ix: i32, fnIx: i32): boolean {
-  const ct = ctxTyAt(ix, fnIx)
-  if ct < 0 { return false }
-  return tyRepsAsNulAtom(ct)
 }
 
 // ── numeric-union dispatch ─────────────────────────────────────────────────────

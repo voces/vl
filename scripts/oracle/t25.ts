@@ -64,7 +64,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
   const carried = (x: Expr, out: Cand[]): Cand[] => {
     const c = candOf(x);
     if (c) out.push(c);
-    else if (x.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^"].includes(x.op)) { carried(x.l, out); carried(x.r, out); }
+    else if (x.k === "bin" && ["+", "-", "*", "/", "~/", "%", "&", "|", "^"].includes(x.op)) { carried(x.l, out); carried(x.r, out); }
     else if (x.k === "un" && (x.op === "-" || x.op === "+")) carried(x.e, out);
     else if (x.k === "call" && x.f.k === "id" && INTRINSIC.has(x.f.name) && look(x.f.name) === undefined) for (const a of x.args) carried(a.e, out);
     return out;
@@ -113,7 +113,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
     if (candOf(x) || treeKind(x)) return null;
     if (x.k === "id") { const b = look(x.name); if (b && typeof b === "object" && "elemOf" in b) return r.elemKind(b.elemOf); }
     if (untyped(x)) return null;
-    if (x.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^"].includes(x.op)) {
+    if (x.k === "bin" && ["+", "-", "*", "/", "~/", "%", "&", "|", "^"].includes(x.op)) {
       const l = valKind(x.l), q = valKind(x.r);
       if (!l || !q) return l ?? q;
       for (const o of [INT, FLOAT]) if (o.includes(l) && o.includes(q)) return o.indexOf(l) > o.indexOf(q) ? l : q;
