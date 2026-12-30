@@ -148,7 +148,6 @@ import {
 // driver owns two obligations: the per-compile reset (the carrier is keyed by arena
 // index, so a reused index would read the previous program's answer), and three of
 // the eight in-place name writers (the module merge's renames below).
-import { nodePruneReset, nodeSrcOf } from "./symbols"
 import { demangleSpelling } from "./tyname"
 import {
   homeMaskOf,
@@ -538,7 +537,6 @@ export function buildReset() {
   paramDefaultTablesReset()
   ropeReset(W)
   emitErr = ""
-  nodePruneReset()
   errorsReset()
 }
 
@@ -595,9 +593,7 @@ export type Declared = { local: string, key: string, name: string }
 export type ParsedModule = {
   key: string,
   root: i32,
-  // Its source, and the token ranges of it that the parser skips.
   src: string,
-  cuts: i32[],
   span: { node: i32, nodeEnd: i32, tok: i32, tokEnd: i32 },
   // Whether it is a dependency (diagnostics.md D4.7), std's among them.
   dep: boolean,
@@ -669,7 +665,6 @@ export function parsedModules(whole: boolean): ParsedModule[] {
         key: "entry",
         root,
         src: text,
-        cuts: [],
         span: { node, nodeEnd: P.nodes.length, tok, tokEnd: tokStreamLen() },
         dep: false,
         imports: [],
@@ -723,7 +718,6 @@ export function parsedModules(whole: boolean): ParsedModule[] {
         key: modKeys[m],
         root,
         src: modSrcs[m],
-        cuts: if m < depSkip.length { depSkip[m] } else { [] },
         span: {
           node: modLoadNode[o],
           nodeEnd: if last { P.nodes.length } else { modLoadNode[o + 1] },
@@ -1309,7 +1303,7 @@ function lintGraphRun(): i32 {
       const count = lgCodes.length
       const pbo = parseBankOpen(modOneShot)
       vcLoadToksMod(m)
-      let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
+      let root = parseBankServe(modKeys[m], modSrcs[m], pbo, true)
       if root < 0 { root = parseProgram() }
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() && !dgDropped() {
@@ -1686,24 +1680,18 @@ function emitErrTokIx(): i32 {
   const t = declAnchorTokIx(emitErrAt)
   if t < 0 || t != P.pos - 1 { return t }
   // A node minted after parsing holds the parser's final cursor until it adopts an anchor; that
-  // token names the end of the last module, so its source node answers, else its leading
-  // child's.
+  // token names the end of the last module, so its leading child's answers.
   const m = mintedAnchorTok(emitErrAt, 8)
   return if m >= 0 { m } else { t }
 }
 
-// The token a node minted after parsing stands for: its own anchor when it took one, else its
-// recorded source node's, else that of its first child in source order that has one (a member
-// read's object, a call's callee); -1 past `depth` hops or where none has one.
+// The token a node minted after parsing stands for: its own anchor when it took one, else
+// that of its first child in source order that has one (a member read's object, a call's callee);
+// -1 past `depth` hops or where none has one.
 function mintedAnchorTok(ix: i32, depth: i32): i32 {
   if ix < 0 || ix >= P.nodes.length || depth <= 0 { return -1 }
   const t = declAnchorTokIx(ix)
   if t >= 0 && t != P.pos - 1 { return t }
-  const src = nodeSrcOf(ix)
-  if src >= 0 && src != ix {
-    const s = mintedAnchorTok(src, depth - 1)
-    if s >= 0 { return s }
-  }
   for k in nodeChildren(ix) {
     const c = mintedAnchorTok(k, depth - 1)
     if c >= 0 { return c }
@@ -2162,13 +2150,10 @@ function modScanCached(m: i32, key: string, src: string) {
     reExps.push(r)
   }
 }
-// `vcLoadToks` for module `m` through the cache, less the functions `depSkip` leaves out: with the
-// cache dropped, such a module is scanned again. A module whose lex left diagnostics is lexed again,
+// `vcLoadToks` for module `m` through the cache. A module whose lex left diagnostics is lexed again,
 // which raises them, and so is one whose tokens leave out bodies, unless the reader is to `skim` it.
 function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
-  const skip = if m < depSkip.length { depSkip[m] } else { [] }
-  let file = modCacheLookup(modKeys[m], modSrcs[m])
-  if file == null && skip.length > 0 { file = modScan(modKeys[m], modSrcs[m]) }
+  const file = modCacheLookup(modKeys[m], modSrcs[m])
   let cached = if file != null { file.toks } else { null }
   if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
   let docs = file.docs
@@ -2177,19 +2162,7 @@ function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
     cached = r.tokens
     docs = docLinesIn(r.comments)
   }
-  const dst = P.toks
-  const n = cached.length
-  let sk = 0
-  let ti = 0
-  while ti < n {
-    if sk < skip.length && ti == skip[sk] {
-      ti = skip[sk + 1]
-      sk = sk + 2
-    } else {
-      dst.push(cached[ti])
-      ti = ti + 1
-    }
-  }
+  P.toks.push(...cached)
   docLinesSet(m, docs)
   return tokStreamLen()
 }
@@ -2833,7 +2806,6 @@ export const HOME_SURE_LINE = -8
 export function impWritten(r: ImportRow): boolean {
   return r.specLine > HOME_EDGE_LINE
 }
-export let depWhole = false
 export let homeOn = false
 
 // The home modules the calls `.f(` in `toks` very likely use, bit `k` for `HOME_SPECS[k]`: `f` names
@@ -3129,7 +3101,7 @@ function modReachSet() {
 // Per module, whether the entry reaches it over the written imports, or with `home` over the home
 // edges too.
 function modReachBy(home: boolean): boolean[] {
-  const all = depWhole || entryIsStdModule()
+  const all = entryIsStdModule()
   const out: boolean[] = []
   const edges: i32[][] = []
   for _ in modKeys {
@@ -3418,11 +3390,10 @@ export function modParseAll(skim: boolean = false): i32[] {
     // A module's image carries the parse flags it set itself; the earlier modules' merge back after.
     const flagsBefore = parseFlagsTake()
     // An unchanged module replays its banked parse instead of parsing again (`parse_bank.vl`).
-    const cut = if m < depSkip.length { depSkip[m] } else { [] }
-    let root = parseBankServe(modKeys[m], modSrcs[m], cut, pbo, false)
+    let root = parseBankServe(modKeys[m], modSrcs[m], pbo, false)
     if root < 0 {
       root = parseProgram()
-      parseBankKeep(modKeys[m], modSrcs[m], cut, pbo, root)
+      parseBankKeep(modKeys[m], modSrcs[m], pbo, root)
     }
     roots.push(root)
     if piSpan.length > 0 { piCloseFn(piSpan, modIdKeyOf(modKeys[m]), root) }
@@ -3460,8 +3431,7 @@ function modSkim(m: i32): i32 {
   const flags = parseFlagsTake()
   const file = modCacheLookup(modKeys[m], modSrcs[m])
   const known = if file == null || file.toks == null { null } else { file.known }
-  const cuts = if m < depSkip.length { depSkip[m] } else { [] }
-  if known != null && i32ListEq(cuts, known.cuts) {
+  if known != null {
     vcLoadToksMod(m, true)
     const root = parseProgram(
       false,
@@ -3505,7 +3475,7 @@ function modSkim(m: i32): i32 {
     {
       open,
       known: null,
-      made: if clean { { gaps: bodies.made, cuts, sizes: sizesFrom(open), flags: own, homes } } else { null },
+      made: if clean { { gaps: bodies.made, sizes: sizesFrom(open), flags: own, homes } } else { null },
       wanted: false,
     },
   )
@@ -3609,8 +3579,6 @@ export function modIsDep(m: i32): boolean {
   const own = modRootOf(modKeys[m])
   return own != null && own != (modRootOf(modKeys[0]) ?? own)
 }
-
-export let depSkip: i32[][] = []
 
 // The position in dependency order of the module type diagnostic `i` is anchored in (the
 // entry's when it has no anchor), or -1 for any other diagnostic or a single-source check.
