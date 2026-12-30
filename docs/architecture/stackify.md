@@ -21,7 +21,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
   stages, because the temps pending before it are written later.
 - **Producer inputs:** whether every staged value takes a local (`forced`), and, per variable, which
   locals the lowering cannot give (`noLocal`, from
-  `compiler/ir_lower.vl:noteMarks`): a temp a legacy tail re-reads or a `return` writes as a tail
+  `compiler/ir_lower.vl:noteMarks`): a temp a tail re-reads or a `return` writes as a tail
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
   does a temp of a runtime helper `compiler/ir_lower.vl:irLower` lowers or of a constant
   expression.
@@ -54,9 +54,8 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
   statement (`compiler/ir_lower.vl:irLRetry`); a miss after that is an internal compiler error,
   which under `-O` compiles the program again as a plain build.
   Deleted by strict ANF.
-- **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
-  keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
-  are IR-owned.
+- **Tails re-read temps.** A tail that reads again what a temp's `let` consumed keeps the temp at
+  its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted by strict ANF.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
   where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.

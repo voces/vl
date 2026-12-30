@@ -85,7 +85,7 @@ once, in JS.
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
   - Neither side moves in lockstep with the other: each side
     names what it lacks.
-- **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `publish-runtime.yml`
+- **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `release.yml`
   stages the release through npm trusted publishing, so no CI job holds a token; it goes live when
   a maintainer approves it with 2FA. The first version is published by hand (`runtime/README.md`,
   "Publishing").
