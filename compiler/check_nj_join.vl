@@ -2,42 +2,22 @@
 // and the literal-only joins a literal adapts in. Emptied by `njJoinReset`.
 // Does not import the checker.
 import { isBlockBody } from "./block_body"
-import { declTyOf } from "./check_nar_store"
-import {
-  cexLitPeel,
-  numLitAssignedValue,
-  numLitCallStoresNonLit,
-  numLitNameAt,
-} from "./check_num_lits"
 import {
   ArrayLit,
-  BinExpr,
-  Call,
-  Ident,
-  Index,
   JT_LEAF,
   JT_LINK,
-  LetDecl,
-  Member,
   NullLit,
-  P,
   TypeDecl,
   UnionDecl,
   arenaEpochNow,
   joinTailKnown,
   nodeAt,
-  nodeChildren,
   tailValueLeaves,
 } from "./ast"
 import { memoKeyNew, memoMoved } from "./memo"
-import { a20MemoReset, a20RetWalk } from "./check_nj_gate"
+import { a20RetWalk } from "./check_nj_gate"
 import {
   T,
-  TY_BOOL,
-  TY_F32,
-  TY_F64,
-  TY_I32,
-  TY_I64,
   TyArray,
   TyErr,
   TyFunc,
@@ -66,88 +46,18 @@ import {
   tyHoldsNumericPrim,
 } from "./tyquery"
 import { leafIsLit } from "./check_call_retire"
-import { njFnIx } from "./check_cursor"
 
 // The top-level statement list, captured at `checkProgram` entry so the return-inference floor
 // can reverse-map an inferred struct-union's object members to named types
 // (`structUnionRetName`). The floor must accept exactly the unions the emitter can lower, all
 // members named, so it uses the same predicate as the export.
 export let gRootStmts: i32[] = []
-export function gRootStmtsSet(v: i32[]) {
-  gRootStmts = v
-  return gRootStmtsGen = gRootStmtsGen + 1
-}
-
 // Every assignment of `gRootStmts`, which its length alone does not show.
-let gRootStmtsGen = 0
-
-// Is `ix` one of the program's own top-level statements? `gRootStmts` is the `Program` node's
-// statement list, stamped at the head of `checkProgram`, so this is the exact population the
-// pass-1 hoist walks rather than a scope-depth heuristic. Scanned only for an operator-named
-// declaration, which is why a linear walk is the right shape.
-export function isTopLevelStmt(ix: i32) {
-  let i = 0
-  while i < gRootStmts.length {
-    if gRootStmts[i] == ix { return true }
-    i = i + 1
-  }
-  return false
-}
+const gRootStmtsGen = 0
 
 // ── scope chain ──────────────────────────────────────────────────────────────
 
 // ── flow narrowing (condition collectors) ────────────────────────────────────
-
-// The subset of `names` the program can store a non-literal through: a whole-name assignment, an
-// element assignment, a storing method call on a name in `lists`, or an alias (`const b = name`,
-// `x = name`). The suggested annotation would refuse that store, so those notes are dropped. By
-// name, so a shadowing binding counts too; one walk for every queued note.
-export function numLitNamesStoredNonLit(
-  names: Map<string, boolean>,
-  lists: Map<string, boolean>,
-): Map<string, boolean> {
-  const out: Map<string, boolean> = Map()
-  const stack: i32[] = []
-  for s in gRootStmts { stack.push(s) }
-  while stack.length > 0 {
-    const ix = stack[stack.length - 1]
-    stack.pop()
-    const n = nodeAt(ix)
-    let hit = ""
-    if n is BinExpr {
-      if n.binOp == "=" {
-        const tgt = nodeAt(parenPeelIx(n.binLeft))
-        let tn = numLitNameAt(n.binLeft)
-        if tgt is Index { tn = numLitNameAt(tgt.idxArr) }
-        if tn != "" && cexLitPeel(numLitAssignedValue(n)) < 0 { hit = tn }
-        const alias = numLitNameAt(n.binRight)
-        if alias != "" { out[alias] = true }
-      }
-    } else if n is LetDecl {
-      if n.letInit >= 0 && n.letType < 0 {
-        const alias = numLitNameAt(n.letInit)
-        if alias != "" { out[alias] = true }
-      }
-    } else if n is Call {
-      const cf = nodeAt(parenPeelIx(n.callFn))
-      let rn = ""
-      if cf is Member {
-        rn = numLitNameAt(cf.memObj)
-        if !numLitCallStoresNonLit(n, cf.memProp, 0) { rn = "" }
-      } else if cf is Ident && n.callArgs.length > 0 {
-        rn = numLitNameAt(n.callArgs[0])
-        if !numLitCallStoresNonLit(n, cf.identName, 1) { rn = "" }
-      }
-      // A scalar is passed by value, so a call stores into a list binding only.
-      if rn != "" && (lists[rn] ?? false) { hit = rn }
-    }
-    if hit != "" && (names[hit] ?? false) { out[hit] = true }
-    for k in nodeChildren(ix) {
-      if k >= 0 && k < P.nodes.length { stack.push(k) }
-    }
-  }
-  return out
-}
 
 // Whether every value the `if`, `match` or block at `ix` yields is a literal (`valueIsLitOnly`).
 export function joinArmIsLit(ix: i32): boolean { return valueIsLitOnly(ix) }
@@ -197,7 +107,7 @@ export function valueIsLitOnly(ix: i32): boolean {
 // Each join's and `else if` link's `valueLitState` plus one, beside four times the arena epoch it
 // holds at, for the round (`njJoinReset`): an enclosing join reads it in place of the join's tail
 // (join-tail), and an `else if` chain whose every link asks about the link below costs one walk.
-let vloJoin: Map<i32, i32> = Map()
+const vloJoin: Map<i32, i32> = Map()
 
 // -1 when a value the `if`, `match` or block at `ix` yields does not adapt, 1 when every one
 // adapts and one is not `null`, 0 when every one is `null` or there is none. Composed from
@@ -403,63 +313,8 @@ let rtdAts: i32[] = []
 
 const rtdKey = memoKeyNew(3)
 
-// The module bindings whose checked type is one of the scalars a wasm global can export
-// (`i32`, `i64`, `f32`, `f64`, `boolean`), by merged name — what the emitter asks before it
-// publishes an entry module's `export let`/`export const` as a wasm global.
-let topScalarNames: string[] = []
-
-let topScalarTys: string[] = []
-
-export function recordTopScalars() {
-  topScalarNames = []
-  topScalarTys = []
-  let i = 0
-  while i < gRootStmts.length {
-    const s = nodeAt(gRootStmts[i])
-    if s is LetDecl {
-      const t = declTyOf(gRootStmts[i])
-      let sp = ""
-      if t == TY_I32 { sp = "i32" }
-      else if t == TY_I64 { sp = "i64" }
-      else if t == TY_F32 { sp = "f32" }
-      else if t == TY_F64 { sp = "f64" }
-      else if t == TY_BOOL { sp = "boolean" }
-      if sp != "" {
-        topScalarNames.push(s.letName)
-        topScalarTys.push(sp)
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// The scalar spelling of module binding `name`, or "" when its type is anything else.
-export function topLetScalarOf(name: string): string {
-  let i = 0
-  while i < topScalarNames.length {
-    if topScalarNames[i] == name { return topScalarTys[i] }
-    i = i + 1
-  }
-  return ""
-}
-
 // Every value a function body at `blockIx` hands back: each valued `return`, and its tail.
 export function collectRetValues(blockIx: i32, out: i32[]) {
   // A block body's tail is no return value.
   return a20RetWalk(blockIx, !isBlockBody(blockIx), out)
-}
-
-export function njJoinReset() {
-  vloJoin = Map()
-  a20MemoReset()
-  njFnIx = -1
-  return gRootStmtsSet([])
-}
-
-// Restores this module's per-compile globals to their initial values, as a fresh instance
-// has them (`checkStateReset`).
-export function checkNjJoinStateReset() {
-  vloJoin = Map()
-  return 0
 }

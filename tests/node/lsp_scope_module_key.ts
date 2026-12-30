@@ -5,7 +5,7 @@
 // displace the entry's, which the module filter then dropped, so completion lost it.
 
 import { test } from "node:test";
-import { probing, byCore } from "./support/lsp.ts";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
@@ -88,7 +88,7 @@ test("scopeAt: an entry function's scope starts at the function, beside a std im
   src +=
     'function f(): string {\n  const e = "s"\n  print(e)\n  return e\n}\n' +
     "print(f())\nprint(toString(e))\n";
-  const want: [number, string][] = [[1, "i32"], [32, "i32"], [34, byCore('"s"', "string")], [
+  const want: [number, string][] = [[1, "i32"], [32, "i32"], [34, "string"], [
     38,
     "i32",
   ]];

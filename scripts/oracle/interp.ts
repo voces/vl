@@ -3,11 +3,6 @@
 // run ends besides normal output: `Trap` (the spec says the program traps), `TypeFault`
 // (a value reached a place its type forbids, so the checker accepted an unsound program
 // or this interpreter is wrong) and `Unsupported` (outside the subset: no verdict).
-// Two facts come from the checker, not this file. 1: whether a literal binding's adoption stood
-// (`undoneAdoptions`, `keptAdoptions`); that depends on whether the program checks again
-// under the adopted type, which an interpreter cannot decide. 2: the type a function with an
-// unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
-// such a function's arm in a union of function types. Every other type it reads is its own.
 // Kind: lib
 
 import { readFileSync } from "node:fs";
@@ -282,32 +277,6 @@ const held = new WeakSet<object>();
 const boundList = new WeakSet<object>();
 // The function type each function value was last delivered at, canonical: its box's signature tag.
 const deliveredFn = new WeakMap<object, string>();
-// Checker-sourced fact 1: the literal bindings whose adoption the re-check undid, as
-// `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts depends on whether the
-// rest of the program checks under the adopted type, which an interpreter cannot decide.
-export const undoneAdoptions = new Set<string>();
-// The kept ones, `<line>:<name>` to the delivery type the binding adopted, which is its type from
-// its declaration on, as if written as its annotation ("before the delivery and after").
-export const keptAdoptions = new Map<string, string>();
-// Checker-sourced fact 2: `<line>:<name>` (a lambda `<line>:<col>:<lambda>`) to the type the function
-// checked at (scripts/oracle/fntys.txt). A function the table does not name is not guessed at.
-export const fnTys = new Map<string, string>();
-// The keys a run looked up, whatever the table holds: the table keeps only these (cases.ts).
-export const fnTysAsked = new Set<string>();
-// Called as a sibling module of a multi-file case loads, with its path and line offset, so the
-// checker facts keyed by that file's lines are installed at the lines the oracle reads them at.
-export const moduleFacts: { load: ((path: string, off: number) => void) | null } = { load: null };
-const adoptedTys = new Map<string, Ty | null>();
-function adoptedTy(spelling: string): Ty | null {
-  if (!adoptedTys.has(spelling)) {
-    let t: Ty | null = null;
-    // A spelling with an internal name (`Ob$m…`) names no type the program declares: not read.
-    if (spelling.includes("$")) { adoptedTys.set(spelling, null); return null; }
-    try { const p = parse(`type __Adopted = ${spelling}`); if (p[0]?.k === "type") t = p[0].ty; } catch { /* unparsed: no annotation */ }
-    adoptedTys.set(spelling, t);
-  }
-  return adoptedTys.get(spelling)!;
-}
 // The empty `[]`, `Map()` or `Set()` a container was built from: the program's writes into it fix
 // its element. A map's write is its key and value, as a `KV`.
 const siteOf = new WeakMap<object, object>();
@@ -1670,12 +1639,10 @@ export class Interp {
         if (!(v instanceof Fn)) return false;
         // An `is` reads the signature the value was delivered at; a delivery fits by adapting.
         const tag = exact ? deliveredFn.get(v) : undefined;
-        // An untagged function answers by its own signature: the one it checked at where an unwritten
-        // part leaves it to the checker (`fnTys`), else its written one, where an unwritten part adapts.
+        // An untagged function answers by its written signature, where an unwritten part adapts.
         if (tag === undefined) {
           if (!exact || t.k !== "fn" || v.decl.tparams.length > 0) return true;
-          const own = !v.decl.ret || v.decl.params.some((p) => !p.ty) ? this.checkedFnTy(v.decl) : null;
-          return own ? this.ownFits(own as Extract<Ty, { k: "fn" }>, v.env, t, env) : this.sigFits(v, t, env);
+          return this.sigFits(v, t, env);
         }
         try { return this.canonTy(t, env) === tag; } catch { return true; }
       }
@@ -2412,19 +2379,8 @@ export class Interp {
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
-    // A function value delivered into a union lands on the first function arm its own signature
-    // fits, and is tagged with it (the box's signature tag): `is` answers by that arm.
     // A function with an unwritten parameter takes the arm its body checks at, which is the
     // checker's to decide: it stays untagged.
-    if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env) && (!v.decl.ret || v.decl.params.some((p) => !p.ty))) {
-      const own = this.checkedFnTy(v.decl);
-      if (own) {
-        let arms: Ty[] = [];
-        try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
-        const at = arms.filter((a) => this.ownFits(own as Extract<Ty, { k: "fn" }>, v.env, a as Extract<Ty, { k: "fn" }>, env));
-        if (at.length === 1) return this.convert(v, at[0], env, depth + 1);
-      }
-    }
     // With one function arm (a `F | null`) there is nothing to decide: the unwritten parameters
     // take that arm's types, so an empty literal handed through it takes them too.
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty) && !mentionsParam(r, env)) {
@@ -2528,7 +2484,6 @@ export class Interp {
     return v;
   }
 
-  // The type the checker reports function `d` checked at (`fnTys`), parsed; null when it names none.
   // Whether `x` calls a named function whose result is the `null` type, declared or as checked.
   callsNullFn(x: Expr | null, env: Env): boolean {
     if (!x || x.k !== "call" || x.f.k !== "id") return false;
@@ -2537,25 +2492,6 @@ export class Interp {
     const d = fns[0].decl;
     if (!d.ret) return Array.isArray(d.body) && returnsOnlyNull(d.body);
     try { return this.resolve(d.ret, fns[0].env).k === "null"; } catch { return false; }
-  }
-
-  checkedFnTy(d: FnDecl): Ty | null {
-    const k = d.name === "<lambda>" ? `${d.line}:${d.col}:<lambda>` : `${d.line}:${d.name}`;
-    fnTysAsked.add(k);
-    const sp = fnTys.get(k);
-    const t = sp === undefined ? null : adoptedTy(sp);
-    return t && t.k === "fn" ? t : null;
-  }
-
-  // Whether checked type `own` fits function arm `a`: each parameter and the result the same, where
-  // `_` (a hole the body never fixed) fits any.
-  ownFits(own: Extract<Ty, { k: "fn" }>, ownEnv: Env, a: Extract<Ty, { k: "fn" }>, env: Env): boolean {
-    if (own.params.length !== a.params.length) return false;
-    const same = (x: Ty, y: Ty) => {
-      if (x.k === "name" && x.name === "_") return true;
-      try { return this.canonTy(x, ownEnv) === this.canonTy(y, env); } catch { return false; }
-    };
-    return own.params.every((p, i) => same(p, a.params[i])) && same(own.ret, a.ret);
   }
 
   // ── programs ──
@@ -2690,7 +2626,6 @@ export class Interp {
       const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
       const prog = this.progs.get(path) ?? new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
       this.progs.set(path, prog);
-      moduleFacts.load?.(path, off);
       const ambient = new Env(null);
       installBuiltins(ambient);
       m = new Env(ambient);
@@ -2764,13 +2699,11 @@ export class Interp {
     this.tick();
     switch (s.k) {
       case "let": {
-        const adopted = !s.ty && s.e && (s.e.k === "obj" || s.e.k === "list") ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
         // T2.5: an unannotated `let` of an integer-spelled literal takes no float store.
         const intSpelled = s.kind === "let" && !s.ty && !!s.e && treeKind(s.e) === "int";
         // T2.5: a literal `let` is typed by its deliveries and stores (t25.ts).
         const t25 = !s.ty ? t25Ty.get(s) : undefined;
         if (t25) s = { ...s, ty: { k: "name", name: t25, args: [] } };
-        if (adopted) { const t = adoptedTy(adopted); if (t) s = { ...s, ty: t }; }
         if (env.vars.has(s.name) && env.vars.get(s.name)!.v !== undefined) {
           // S3.3 refuses a redeclaration in one scope; a hoisted std import is the one exception.
         }
@@ -2791,12 +2724,8 @@ export class Interp {
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e, env) && (treeHas(s.e, "float", env) || treeHas(s.e, "radix", env)) ? s.e : undefined;
         env.pending.delete(s.name);
         // A binding that holds only a literal adopts its deliveries' record type (T4.5),
-        // so it is rebuilt in place, unless the
-        // checker undid the adoption (`undoneAdoptions`); any other record is held.
-        if (v instanceof Rec && (!(s.e && s.e.k === "obj") || undoneAdoptions.has(`${s.line}:${s.name}`))) held.add(v);
-        // A list literal binding adopts as a record one does: its records
-        // are held when the checker undid it.
-        if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
+        // so it is rebuilt in place; any other record is held.
+        if (v instanceof Rec && !(s.e && s.e.k === "obj")) held.add(v);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
         let letTy = s.ty;

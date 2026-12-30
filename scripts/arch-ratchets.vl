@@ -22,10 +22,9 @@ import { getEnv } from "std:env"
 import { exit, runProgram } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { parseI32, toString } from "std:fmt"
-import { endsWith, join, split, startsWith, trim } from "std:str"
-import { findFrom } from "./lib/common"
+import { endsWith, split, startsWith, trim } from "std:str"
+import { exists, findFrom } from "./lib/common"
 import { sortStrings } from "./lib/corpus"
-import { todaysCore } from "./lib/todays_core"
 import { concat, includes } from "std:array"
 
 const LINES = "compiler-lines"
@@ -63,26 +62,15 @@ function fail(msg: string): i32 {
   return 0
 }
 
-// `text` without the blocks `scripts/perf/phase-release.vl` generates between its markers: they are
-// derived from the lifetime table, not written, so no count of what a lane wrote includes them.
-function withoutGenerated(text: string): string {
-  const out: string[] = []
-  let inBlock = false
-  for ln in split(text, "\n") {
-    if startsWith(ln, "// phase-life:begin") { inBlock = true }
-    if !inBlock { out.push(ln) }
-    if startsWith(ln, "// phase-life:end") { inBlock = false }
-  }
-  return join(out, "\n")
-}
-
 function readText(path: string): string {
   const t = readTextFile(path)
   if t is IoError {
+    // One script reads the change's base and its head, so a list here names files that only one of them has.
+    if !exists(path) { return "" }
     fail("cannot read \{path} (\{t.msg})")
     return ""
   }
-  return withoutGenerated(t)
+  return t
 }
 
 // The `compiler/*.vl` files whose name starts with `prefix`, sorted.
@@ -97,20 +85,6 @@ function compilerFiles(prefix: string): string[] {
     if startsWith(n, prefix) && endsWith(n, ".vl") { out.push("compiler/" + n) }
   }
   return sortStrings(out)
-}
-
-// The files of the new core, sorted.
-function coreFiles(): string[] {
-  const names = listDir("compiler/core")
-  if names is IoError {
-    fail("cannot list compiler/core (\{names.msg})")
-    return []
-  }
-  return sortStrings(
-    names
-      .filter((n) => endsWith(n, ".vl"))
-      .map((n) => "compiler/core/" + n),
-  )
 }
 
 function identByte(b: i32): boolean {
@@ -610,7 +584,7 @@ function counts(): Count[] {
     {
       name: "type-renders",
       n: emitterCalls(RENDERERS),
-      what: "emitter calls that render a type to a name or key (docs/architecture/ty-canon.md)",
+      what: "emitter calls that render a type to a name or key",
     },
     {
       name: "type-name-parses",
@@ -623,72 +597,8 @@ function counts(): Count[] {
       what: "irBStage*/ifBelowLead*/takeThenSpill references",
     },
   ]
-    .concat(todaysCoreCounts())
     .concat(frozenCounts())
     .concat(lineCounts())
-}
-
-// The files of the code generator, whose names from today's core are counted apart.
-const GENERATOR = ["ir_", "gen_", "emit_bytes.vl"]
-
-// What the files that stay import from those that leave with today's core (scripts/lib/todays_core.vl):
-// the names of each file, added up, of the code generator and of the rest.
-function todaysCoreCounts(): Count[] {
-  const leaves: Map<string, boolean> = Map()
-  for name in todaysCore() { leaves[name] = true }
-  let generator = 0
-  let rest = 0
-  for f in compilerFiles("").concat(coreFiles()) {
-    const parts = split(f, "/")
-    const file = parts[parts.length - 1]
-    if parts.length == 2 && leaves[file.slice(0, file.length - 3)] != null {
-      continue
-    }
-    const n = namesFrom(readText(f), leaves)
-    const made = parts.length == 2 && GENERATOR.some((p) => startsWith(file, p))
-    if made { generator = generator + n } else { rest = rest + n }
-  }
-  return [
-    {
-      name: "todays-core-names",
-      n: rest,
-      what: "names that files which stay import from today's core, the code generator apart (scripts/lib/todays_core.vl)",
-    },
-    {
-      name: "todays-core-names-generator",
-      n: generator,
-      what: "the same for the code generator: compiler/ir_*.vl, gen_*.vl and emit_bytes.vl",
-    },
-  ]
-}
-
-// The names in the `import { … } from` and `export { … } from` lists of `text` whose module is in `from`.
-function namesFrom(text: string, from: Map<string, boolean>): i32 {
-  let n = 0
-  let open = false
-  let held = 0
-  for ln in split(text, "\n") {
-    let code = split(ln, "//")[0]
-    if startsWith(code, "import {") || startsWith(code, "export {") {
-      open = true
-      held = 0
-      code = code.slice(8, code.length)
-    }
-    if !open { continue }
-    const close = findFrom(code, "}", 0)
-    const list = if close < 0 { code } else { code.slice(0, close) }
-    for name in split(list, ",") {
-      if trim(name) != "" { held = held + 1 }
-    }
-    if close < 0 { continue }
-    open = false
-    const path = split(ln, "\"")
-    if path.length < 2 { continue }
-    const steps = split(path[1], "/")
-    const isOwn = startsWith(path[1], "./") || startsWith(path[1], "../")
-    if isOwn && from[steps[steps.length - 1]] != null { n = n + held }
-  }
-  return n
 }
 
 // P1's frozen places and I1a's three type producers, read outside the one
@@ -807,9 +717,6 @@ function ledgerLine(row: string, d: i32): string {
   return "\{row}\t+\{toString(d)}\t<plan step>\t<+A/-D>\t<mechanism (what it retires)>"
 }
 
-// The rows of `emitter-state-audit.vl --tsv`, one per name: about 800, printed only when one moves.
-const STATE = "inner-state"
-
 // The file of a `<total>:<file>` row, "" for a total's own row.
 function fileOfRow(row: string): string {
   const colon = findFrom(row, ":", 0)
@@ -860,9 +767,6 @@ function compare(
           || startsWith(es[k].mech, "transitional"))) {
         note = "  ROSE from \{toString(b)}: may only fall, except by an `ir wiring` or `transitional` entry"
         red = red + 1
-      } else if total == STATE {
-        note = "  NEW: no ledger entry covers it"
-        red = red + 1
       } else if (
         k < 0
         && total != ""
@@ -888,9 +792,7 @@ function compare(
     } else if c.n < b {
       note = "  fell from \{toString(b)}"
     }
-    if note != "" || total != STATE {
-      print("\{c.name}\t\{toString(c.n)}\t\{c.what}\{note}")
-    }
+    print("\{c.name}\t\{toString(c.n)}\t\{c.what}\{note}")
   }
   let k = 0
   while k < es.length {

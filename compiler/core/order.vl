@@ -68,6 +68,8 @@ type Moving = {
   // each step reads and writes, and what it calls.
   sets: Map<i32, i32[]>,
   names: Map<i32, Names>,
+  // The variables of the module that have a value before anything runs.
+  early: string[],
 }
 
 // Who calls each function from number `base` on: those from `from[i]` to `from[i + 1]` in `by`.
@@ -225,6 +227,7 @@ function asking(
       changing: Map(),
       sets: Map(),
       names: Map(),
+      early: [],
     },
   }
 }
@@ -294,10 +297,7 @@ function ask(a: Asking): Found {
       if first >= 0 || bare {
         a.late[e.key] = { key: e.key, node: e.node, at: k, step, last: k, bare }
       }
-      const d = nodeAt(e.node)
-      if first < 0 && d is LetDecl && d.letKw == "const" {
-        a.mv.fx.apart[e.key] = true
-      }
+      if first < 0 && !bare { a.mv.early.push(e.key) }
     } else if first < 0 && (counts(e) || e.does == "read") {
       first = k
     }
@@ -962,18 +962,28 @@ function noteWrites(to: Map<string, i32[]>, events: Event[], by: i32) {
   }
 }
 
-// Notes which late variables get an object that nothing else holds, before anything is asked of what functions
+// Notes which variables have an object that no late one can share, before anything is asked of what functions
 // change.
 function noteOwn(a: Asking) {
-  const fx = newEffects(a.run.ts, a.run.all, a.mv.fx.exports)
-  for name, l in a.late {
-    if l.bare || l.step < 0 || !effectIn(a, fx, l.step).owned.has(name) {
-      continue
-    }
-    a.mv.fx.own[a.mv.fx.asked[name] ?? -1] = true
-    const d = nodeAt(l.node)
-    if d is LetDecl && d.letKw == "const" { a.mv.fx.apart[name] = true }
+  const to = a.mv.fx
+  const once = (key: string): boolean => !isWritten(a, key) && (a.mv.writes?.steps[key] ?? []).length < 2
+  for key in a.mv.early {
+    if once(key) { to.apart[key] = true }
   }
+  const fx = newEffects(a.run.ts, a.run.all, to.exports)
+  const sets: Map<i32, boolean> = Map()
+  for t in 0 until a.start.steps.length {
+    const x = effectIn(a, fx, t)
+    for v, _t in x.sets { sets[v] = true }
+    for v, _t in x.ownVars { to.ownVars[v] = true }
+    for key, _t in x.owned {
+      const n = to.asked[key]
+      if n == null || a.late[key]?.step != t { continue }
+      to.own[n] = true
+      if once(key) { to.apart[key] = true }
+    }
+  }
+  for v, _t in sets { to.ownVars.delete(v) }
 }
 
 // The functions that change the object of the late variable `key`, or null for none.

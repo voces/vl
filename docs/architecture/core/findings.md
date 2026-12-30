@@ -29,7 +29,7 @@ of its walk inside that walk, since the outer function's types may be in its bod
 an unknown type runs an arm that nobody knows, so what stands before it may be written there (`kinds.vl:lookedAt`).
 
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
-`vl check` prints today's from. std's own code is left out.
+`vl check` prints. std's own code is left out.
 
 Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
 written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
@@ -142,9 +142,7 @@ A test against null of what a write just put in a variable is not found: a reade
 ## How it is checked
 
 `tests/vl/core/linked/findings.vl` has programs with and without each finding.
-`vl run scripts/both-cores.vl -- --findings` compares the code, place and words of each with today's over every program
-that is right, writes a row for each that differs, and fails on more of a code than `scripts/both-cores/findings.txt`
-explains. It then has `--fix` apply the new core's, and fails on a program that does something else after it.
+The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 
 ## Gaps
 

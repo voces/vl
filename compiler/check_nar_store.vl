@@ -3,33 +3,15 @@
 // narrowed type; an identifier row carries its kind (`NAR_KIND_*`), while the binding's type
 // stays on its scope layer and its storage type on the layer below every narrowing.
 
-import { placeBare, placeDecl, placeIsPath, placeText } from "./check_place_ids"
-import { LetDecl, P, nodeAt } from "./ast"
+import { placeDecl } from "./check_place_ids"
 import {
   declDepthOf,
-  fnWriteAliasOf,
-  identLiveDeclOf,
   identSlotOf,
   layerTyOf,
-  scopeClock,
   slotDeclGen,
-  slotDeclGenSet,
-  slotLayerDepth,
-  slotLayerPrev,
-  slotLayerTop,
   slotStoreOf,
-  slotTyAt,
 } from "./check_scopes"
-import { T } from "./check_types"
 import { i32PopTo } from "./listutil"
-
-export const NAR_KIND_ASG = 0
-export const NAR_KIND_GUARD = 1
-// The post-guard fall-through's shadow, a kind of its own: `if r is JsonError { return }`
-// narrows the rest of the block with no guard row, and the deep-`is` walker needs its storage.
-export const NAR_KIND_POSTGUARD = 2
-// Bodies checked so far, so a narrowing installed before a body that captures it is told apart.
-export let narFnEpoch = 0
 
 // Flow-narrowed property paths: a stack of `key → type-arena index` entries (`"o.v" → i32`)
 // overlaid while a branch body is checked, with per-scope frame marks so `popScope` unwinds what
@@ -49,52 +31,25 @@ export function npKeysPop(): string | null {
   npPlace.pop()
   return npKeys.pop()
 }
-export function npKeysPush(p: i32) {
-  npPlace.push(p)
-  npKeys.push(placeText(p))
-  npKind.push(-1)
-  npGen.push(scopeClock)
-  npDepth.push(T.frames.length - 1)
-  npStamp.push(npStampNext)
-  return npStampNext = npStampNext + 1
-}
-
 // Per slot, the place it narrows: a place is rooted at one binding, so an inner binding of the
 // same name is a different place and hides nothing it should not.
 export let npPlace: i32[] = []
-
-// The innermost slot at or above `base` narrowing place `p`, or -1.
-export function npSlotOf(p: i32, base: i32): i32 {
-  if p < 0 { return -1 }
-  let i = npPlace.length - 1
-  while i >= base {
-    if npPlace[i] == p { return i }
-    i = i - 1
-  }
-  return -1
-}
 
 export let npTys: i32[] = []
 export function npTysPop() {
   npTys.pop()
   return 0
 }
-export function npTysPush(v: i32) { return npTys.push(v) }
-
 export let npInvBy: i32[] = []
 export function npInvByPop() {
   npInvBy.pop()
   return 0
 }
-export function npInvByPush(v: i32) { return npInvBy.push(v) }
-
 export let npEpochs: i32[] = []
 export function npEpochsPop() {
   npEpochs.pop()
   return 0
 }
-export function npEpochsPush(v: i32) { return npEpochs.push(v) }
-
 // Where the emitter retires a slot a CALL invalidated: the statement it retires after, -1 before
 // the loop holding the call, -2 not at all, which keeps every later read refused.
 export let npSettle: i32[] = []
@@ -102,18 +57,12 @@ export function npSettlePop() {
   npSettle.pop()
   return 0
 }
-export function npSettlePush(v: i32) { return npSettle.push(v) }
-export function npSettleSetAt(k: i32, v: i32) { return npSettle[k] = v }
-
 // The nested function that first read a slot's narrowing, or -1.
 export let npCapBy: i32[] = []
 export function npCapByPop() {
   npCapBy.pop()
   return 0
 }
-export function npCapByPush(v: i32) { return npCapBy.push(v) }
-export function npCapBySetAt(k: i32, v: i32) { return npCapBy[k] = v }
-
 // 1 when the slot is an assignment's strip of `null` rather than a guard's: a nested
 // function reads the place at its declared type, and a write after one is checked against it.
 export let npAsg: i32[] = []
@@ -121,14 +70,7 @@ export function npAsgPop() {
   npAsg.pop()
   return 0
 }
-export function npAsgPush(v: i32) { return npAsg.push(v) }
-
 export let npFrames: i32[] = []
-export function npFramesPop() {
-  npFrames.pop()
-  return 0
-}
-
 // Per row: an identifier row's `NAR_KIND_*`, -1 for a path; the scope depth of its push;
 // and its push number, ascending along the store and never reused, so a reader can tell which
 // prefix of the store is the one it last saw.
@@ -136,9 +78,8 @@ export let npKind: i32[] = []
 export let npDepth: i32[] = []
 export let npStamp: i32[] = []
 export let npGen: i32[] = []
-let npStampNext = 1
 // Each binding's identifier rows, in store order.
-let npIdRowsOf: Map<i32, i32[]> = Map()
+const npIdRowsOf: Map<i32, i32[]> = Map()
 const npNoRows: i32[] = []
 
 // Whether identifier row `i` follows its binding's latest declaration: a binding declared
@@ -158,13 +99,6 @@ export function narRowSlot(i: i32): i32 { return placeDecl(npPlace[i]) }
 
 // The storage type of row `i`'s binding, or -1 when nothing binds it.
 export function narRowTy(i: i32): i32 { return slotStoreOf(narRowSlot(i)) }
-
-// The first identifier row, or the store's length when there is none.
-export function narFirstIdRow(): i32 {
-  let i = 0
-  while i < npKind.length && npKind[i] < 0 { i = i + 1 }
-  return i
-}
 
 // The declared type of narrowed slot `s`, or -1 when no live row of a matching kind still
 // shadows it. `kind` is a `NAR_KIND_*`, or -1 for any. A row of the wrong kind is skipped
@@ -193,169 +127,6 @@ export function narDeclaredTyAt(s: i32, kind: i32, below: boolean) {
   return -1
 }
 
-// The declared type of an assignment-narrowed slot, or -1.
-export function asgDeclaredTy(s: i32) { return narDeclaredTy(s, NAR_KIND_ASG) }
-
-// The storage type of slot `s` when a live assignment row at any depth narrows it, else -1: a
-// guard over a `let` a write already narrowed adds no row of its own (`narDeclaredTy` asks the
-// top depth only).
-export function asgRowStoreTy(s: i32) {
-  if s == -1 { return -1 }
-  for i in narBankRowsOf(s) {
-    if npKind[i] == NAR_KIND_ASG && narRowLive(i) { return narRowTy(i) }
-  }
-  return -1
-}
-
-// Records slot `s`'s narrowing of kind `kind` before it shadows the binding, as a row at the
-// identifier's place. Idempotent per (slot, depth, kind).
-export function noteNarShadow(s: i32, kind: i32) {
-  if s == -1 { return 0 }
-  const d = T.frames.length - 1
-  const rows = narBankRowsOf(s)
-  let k = rows.length - 1
-  while k >= 0 {
-    const i = rows[k]
-    if npDepth[i] == d && npKind[i] == kind && narRowLive(i) { return 0 }
-    k = k - 1
-  }
-  npKeysPush(placeBare(s))
-  const top = npKind.length - 1
-  npKind[top] = kind
-  npIdRowNote(s, top)
-  npTys.push(-1)
-  npInvBy.push(-1)
-  npEpochs.push(narFnEpoch)
-  npSettle.push(-2)
-  npCapBy.push(-1)
-  npAsg.push(if kind == NAR_KIND_ASG { 1 } else { 0 })
-  return 0
-}
-
-// The rows of one hidden stretch of the store, innermost first, column by column.
-export type NpHidden = {
-  place: i32[],
-  kind: i32[],
-  gen: i32[],
-  // The place's binding's `slotDeclGen`: a check that declares it again meanwhile ends no row.
-  decl: i32[],
-  depth: i32[],
-  stamp: i32[],
-  ty: i32[],
-  invBy: i32[],
-  epoch: i32[],
-  settle: i32[],
-  capBy: i32[],
-  asg: i32[],
-}
-
-// Takes out every row pushed in a frame deeper than frame `depth`, for `npRowsShow` to put back:
-// with `scopeHideAbove`, the store then reads as it does in that frame.
-export function npRowsHide(depth: i32): NpHidden {
-  const h: NpHidden = {
-    place: [],
-    kind: [],
-    gen: [],
-    decl: [],
-    depth: [],
-    stamp: [],
-    ty: [],
-    invBy: [],
-    epoch: [],
-    settle: [],
-    capBy: [],
-    asg: [],
-  }
-  let i = npDepth.length - 1
-  while i >= 0 && npDepth[i] > depth {
-    h.place.push(npPlace[i])
-    h.kind.push(npKind[i])
-    h.gen.push(npGen[i])
-    h.decl.push(slotDeclGen(placeDecl(npPlace[i])))
-    h.depth.push(npDepth[i])
-    h.stamp.push(npStamp[i])
-    h.ty.push(npTys[i])
-    h.invBy.push(npInvBy[i])
-    h.epoch.push(npEpochs[i])
-    h.settle.push(npSettle[i])
-    h.capBy.push(npCapBy[i])
-    h.asg.push(npAsg[i])
-    npKeysPop()
-    npTysPop()
-    npInvByPop()
-    npEpochsPop()
-    npSettlePop()
-    npCapByPop()
-    npAsgPop()
-    i = i - 1
-  }
-  return h
-}
-
-export function npRowsShow(h: NpHidden) {
-  let i = h.place.length - 1
-  while i >= 0 {
-    const p = h.place[i]
-    npKeysPush(p)
-    const top = npPlace.length - 1
-    npKind[top] = h.kind[i]
-    npGen[top] = h.gen[i]
-    slotDeclGenSet(placeDecl(p), h.decl[i])
-    npDepth[top] = h.depth[i]
-    npStamp[top] = h.stamp[i]
-    if h.kind[i] >= 0 { npIdRowNote(placeDecl(p), top) }
-    npTys.push(h.ty[i])
-    npInvBy.push(h.invBy[i])
-    npEpochs.push(h.epoch[i])
-    npSettle.push(h.settle[i])
-    npCapBy.push(h.capBy[i])
-    npAsg.push(h.asg[i])
-    i = i - 1
-  }
-  return 0
-}
-
-// Lists row `top` among slot `s`'s identifier rows.
-function npIdRowNote(s: i32, top: i32) {
-  const own = npIdRowsOf[s]
-  if own == null { npIdRowsOf[s] = [top] } else { own.push(top) }
-  return 0
-}
-
-// Clears the store and the body count, once per program.
-export function narStoreReset() {
-  npKeys = []
-  npPlace = []
-  npTys = []
-  npInvBy = []
-  npEpochs = []
-  npSettle = []
-  npCapBy = []
-  npAsg = []
-  npFrames = []
-  npKind = []
-  npGen = []
-  npDepth = []
-  npStamp = []
-  npIdRowsOf = Map()
-  narFnEpoch = 0
-  return 0
-}
-
-// Sets the narrowed type of slot `s`'s live identifier rows at depth `d` to `ty`; whether one
-// took it.
-export function narLayerNote(s: i32, d: i32, ty: i32): boolean {
-  const rows = narBankRowsOf(s)
-  let hit = false
-  for i in rows {
-    if npDepth[i] == d && narRowLive(i) {
-      npTys[i] = ty
-      hit = true
-    }
-  }
-  return hit
-}
-
 // The type declaration `decl` reads here: its live narrowing row's at its innermost layer's
 // depth, else that layer's; -1 when no live frame binds it.
 export function declTyOf(decl: i32) {
@@ -371,62 +142,11 @@ export function declTyOf(decl: i32) {
   return layerTyOf(decl)
 }
 
-// The function declaration the read `ix` of a re-pointed `let`, typed `ty`, holds alone: the one
-// the write narrowing it stored; -1 for any other read.
-export function identReadFnOfWrite(ix: i32, ty: i32): i32 {
-  const d = identLiveDeclOf(ix)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(dn is LetDecl) || dn.letKw != "let" { return -1 }
-  return fnWriteAliasOf(ty)
-}
-
 // The type the `Ident` `ix`, spelled `name`, reads, or -1 when nothing live binds it.
 export function identTyOf(ix: i32, name: string) {
   const s = identSlotOf(ix, name)
   if s == -1 { return -1 }
   return declTyOf(s)
-}
-
-// What the binding a bare-name place `p` roots at reads here; -1 for a path or no place.
-export function placeNameTy(p: i32): i32 {
-  if p < 0 || placeIsPath(p) { return -1 }
-  const d = placeDecl(p)
-  if d == -1 { return -1 }
-  return declTyOf(d)
-}
-
-// The scope depths slot `s` holds a type at, deepest first: each layer's and each live narrowing
-// row's, once each.
-export function narChainDepths(s: i32): i32[] {
-  const out: i32[] = []
-  if s == -1 { return out }
-  const rows = narBankRowsOf(s)
-  let k = rows.length - 1
-  let e = slotLayerTop(s)
-  while e >= 0 || k >= 0 {
-    let d = -1
-    if e >= 0 { d = slotLayerDepth(e) }
-    while k >= 0 && !narRowLive(rows[k]) { k = k - 1 }
-    if k >= 0 && npDepth[rows[k]] > d { d = npDepth[rows[k]] }
-    if d < 0 { return out }
-    if out.length == 0 || out[out.length - 1] != d { out.push(d) }
-    while e >= 0 && slotLayerDepth(e) >= d { e = slotLayerPrev(e) }
-    while k >= 0 && npDepth[rows[k]] >= d { k = k - 1 }
-  }
-  return out
-}
-
-// The type slot `s` holds at scope depth `d`: its live narrowing row's there, else its layer's
-// there; -1 when neither.
-export function narTyAtDepth(s: i32, d: i32): i32 {
-  const rows = narBankRowsOf(s)
-  let k = rows.length - 1
-  while k >= 0 {
-    const i = rows[k]
-    if npDepth[i] == d && narRowLive(i) && npTys[i] >= 0 { return npTys[i] }
-    k = k - 1
-  }
-  return slotTyAt(s, d)
 }
 
 // The depth of slot `s`'s innermost layer or live narrowing row, or -1 when nothing binds it.
@@ -439,27 +159,6 @@ export function narTopDepth(s: i32): i32 {
   while k >= 0 && !narRowLive(rows[k]) { k = k - 1 }
   if k >= 0 && npDepth[rows[k]] > d { d = npDepth[rows[k]] }
   return d
-}
-
-// Slot `s`'s first identifier row at scope depth `d`, or -1.
-export function narRowAt(s: i32, d: i32): i32 {
-  // A row is pushed at the scope on top, so depth `d`'s rows are its own frame's span; the
-  // binding's whole list is read only when `d` has no frame.
-  const f = d - (T.frames.length - npFrames.length)
-  if f >= 0 && f < npFrames.length {
-    let hi = npKeys.length
-    if f + 1 < npFrames.length { hi = npFrames[f + 1] }
-    let j = npFrames[f]
-    while j < hi {
-      if npKind[j] >= 0 && narRowSlot(j) == s && npDepth[j] == d { return j }
-      j = j + 1
-    }
-    return -1
-  }
-  for i in narBankRowsOf(s) {
-    if npDepth[i] == d { return i }
-  }
-  return -1
 }
 
 // The narrowing store's mark: its row count and its frame count.

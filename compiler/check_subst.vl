@@ -1,15 +1,7 @@
 // Type substitution: type variables, the parameter types solved from usage, the nested-
 // generic substitution mode, and the argument pins a solve reports once.
 // Emptied by `substReset`. Does not import the checker.
-import {
-  Call,
-  FuncDecl,
-  P,
-  i32ToStr,
-  identNameAt,
-  nodeAt,
-  nodeChildren,
-} from "./ast"
+import { Call, FuncDecl, P, identNameAt, nodeAt, nodeChildren } from "./ast"
 import { i32ListHas, strListHas } from "./listutil"
 import {
   T,
@@ -26,9 +18,7 @@ import {
   TyUnion,
   TyVar,
   addTy,
-  mkObjTy,
   nestParentOf,
-  nestParentOfReset,
   tvNestDeclOf,
   tyAt,
   tyElemOf,
@@ -46,8 +36,6 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { TvKind, declKeyOf, tyVarOwner, tyVarOwnerOf } from "./check_types"
 import { cstrOwnerStack, inferQuiet } from "./check_cursor"
 import { CSTR_DELIVERY_ONLY } from "./check_cstr_rows"
-import { BND_MEM, bndAt, bndCount } from "./check_iface"
-import { holeWriteKey, noteArrayDemand } from "./check_hole_rows"
 import { CSTR_NODECL } from "./check_generic_args"
 
 export const CSTR_ANYFN = -2
@@ -179,29 +167,9 @@ export function mkTyVarOwned(name: string, owner: string) {
 
 // ── return-type inference state (module globals, reset by `initChecker`) ─────
 
-// The enclosing function's name while its body is checked, for that refusal's
-// sentence. Saved and restored beside `T.curRet` in `checkFuncDeclNode`; "" at
-// module scope and for an anonymous lambda.
-export let curFnEscName = ""
-export function curFnEscNameSet(v: string, d: i32) {
-  curFnEscName = v
-  return curFnEscDecl = d
-}
-// The `FuncDecl` `curFnEscName` names, or -1.
-export let curFnEscDecl = -1
-
 // The owner key of the named function whose body is being checked (`fnOwnerKey`), which owns the
 // type variables minted there; "" at module scope.
 export let curFnOwner = ""
-export function curFnOwnerSet(v: string) { return curFnOwner = v }
-
-// The owner key of function `name` declared at node `declIx`: the name for a top-level function,
-// and the name plus the node for a nested one, since two bodies may each nest an `inner<U>`.
-export function fnOwnerKey(name: string, declIx: i32): string {
-  if name == "" || (fnDeclIx[name] ?? -1) == declIx { return name }
-  return name + "#" + i32ToStr(declIx)
-}
-
 // Set while a re-ask names one declaration, whose constraints alone it means: an owner-less
 // constraint is the program's, which the call itself already asked.
 export let cstrOwnedStrict = false
@@ -210,12 +178,6 @@ export let cstrOwnedStrict = false
 // node whose check made the join; "" when no join is pending.
 export let joinClashMsg = ""
 export function joinClashMsgSet(v: string) { return joinClashMsg = v }
-
-// The body wrote THROUGH this hole (`xs.push(v)`, `xs[0] = v`), not merely indexed it. A
-// read-only list view is refused at such a pin and accepted at every other.
-export function noteArrayWriteDemand(tvName: string) {
-  return noteArrayDemand(holeWriteKey(curFnEscName, tvName))
-}
 
 // Does constraint `owner` belong to the body a call to `calleeFn` will instantiate? A
 // declared callee adjudicates its own body's constraints and nobody else's; an owner-less
@@ -234,32 +196,6 @@ export function cstrOwnedBy(owner: i32, calleeFn: i32) {
 // The members of the set a call through a value of a set of functions reaches, while that call's
 // constraints are judged: the call owns theirs, not every generic's. Empty otherwise.
 export let cstrSetOwners: i32[] = []
-
-// The demanded shape an unbounded `<T>` accumulated, as one type: every member the owning
-// body read off that same receiver, each typed `_`. The twin of `holeDemandTy`, built from
-// the deferred rows instead of the hole-shape table, since a declared parameter has no global
-// hole name the way an inference hole does (two declarations may both spell theirs `T`).
-export function tpDemandTy(recv: i32, calleeFn: i32) {
-  const names: string[] = []
-  const tys: i32[] = []
-  let k = 0
-  while k < bndCount(BND_MEM) {
-    if bndAt(BND_MEM, k).on == recv && bndAt(BND_MEM, k).a == 1 {
-      if (
-        cstrOwnedBy(bndAt(BND_MEM, k).fn, calleeFn)
-        && !nestCstrOutside(bndAt(BND_MEM, k).site)
-      ) {
-        if !strListHas(names, bndAt(BND_MEM, k).s) {
-          names.push(bndAt(BND_MEM, k).s)
-          tys.push(mkTyVarOwned("?", "#c" + i32ToStr(calleeFn)))
-        }
-      }
-    }
-    k = k + 1
-  }
-  if names.length == 0 { return -1 }
-  return mkObjTy(names, tys)
-}
 
 // `substHoleTy`'s answers under one set of bindings, kept while nothing an answer reads can have
 // moved: each link of an operator chain resolves the link below it, so without them a chain
@@ -328,37 +264,6 @@ export function shMemoSync(bNames: string[], bTys: i32[]): i32 {
     shMemoVer = shMemoVer + 1
   }
   return shMemoVer
-}
-
-// Whether constraint node `ix` lies outside the nested generic a `SUBST_NESTED` binding names:
-// a use of that generic in its enclosing body (`const g: (n: i32) => void = b`) is no demand of
-// its body, and each such use binds the generic afresh.
-export function nestCstrOutside(ix: i32): boolean {
-  if substNestMode != SUBST_NESTED || substNestDecl < 0 || ix < 0 {
-    return false
-  }
-  if ix > substNestDecl { return true }
-  return ix < nestSubtreeLo(substNestDecl)
-}
-
-// The lowest node index in the subtree of declaration `nd`: the arena is post-order, so the
-// subtree is the contiguous range from it up to `nd`.
-export let nestLoMemo: Map<i32, i32> = Map()
-
-function nestSubtreeLo(nd: i32): i32 {
-  const m = nestLoMemo.get(nd) ?? -1
-  if m >= 0 { return m }
-  let lo = nd
-  const stack: i32[] = [nd]
-  while stack.length > 0 {
-    const ix = stack.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      if ix < lo { lo = ix }
-      for k in nodeChildren(ix) { stack.push(k) }
-    }
-  }
-  nestLoMemo.set(nd, lo)
-  return lo
 }
 
 // The top-level function whose instance binding the current substitution applies; "" when the
@@ -430,39 +335,6 @@ function substCtxSame(a: SubstCtx, b: SubstCtx): boolean {
     i = i + 1
   }
   return true
-}
-
-// `c` with the nest mode `mode` over declaration `decl`.
-export function substCtxNest(c: SubstCtx, mode: i32, decl: i32): SubstCtx {
-  return {
-    nestMode: mode,
-    nestDecl: decl,
-    strict: c.strict,
-    setOwners: c.setOwners,
-    selfOwner: c.selfOwner,
-  }
-}
-
-// `c` with ownership strict or not.
-export function substCtxStrict(c: SubstCtx, strict: boolean): SubstCtx {
-  return {
-    nestMode: c.nestMode,
-    nestDecl: c.nestDecl,
-    strict: strict,
-    setOwners: c.setOwners,
-    selfOwner: c.selfOwner,
-  }
-}
-
-// `c` with the set owners `owners`.
-export function substCtxOwners(c: SubstCtx, owners: i32[]): SubstCtx {
-  return {
-    nestMode: c.nestMode,
-    nestDecl: c.nestDecl,
-    strict: c.strict,
-    setOwners: owners,
-    selfOwner: c.selfOwner,
-  }
 }
 
 // `c` with the self owner `owner`.
@@ -561,20 +433,6 @@ function sigSelfVars(ty: i32, d: i32, path: i32[]): i32 {
     n = n + m
   }
   return n
-}
-
-// Whether type-variable row `row` belongs to a top-level generic other than `self`, one that
-// declares type parameters; false for a row no function owns, or when `self` is "".
-export function tyVarOwnedByOtherGeneric(row: i32, self: string): boolean {
-  if self == "" || row < 0 || row >= T.tys.length || !(tyAt(row) is TyVar) {
-    return false
-  }
-  const owner = tyVarOwnerOf(row)
-  if owner == "" || owner == self { return false }
-  const d = fnDeclIx[owner] ?? -1
-  if d < 0 || d >= P.nodes.length { return false }
-  const fd = nodeAt(d)
-  return fd is FuncDecl && fd.fnTyParams.length > 0
 }
 
 // Whether `ty` names a type variable `name` that is not another top-level generic's than `self`
@@ -742,16 +600,6 @@ function nestTyHasIn(ty: i32, nd: i32, path: i32[]): boolean {
       return false
     }
   }
-}
-
-// Whether every type variable in `ty` belongs to the named generic whose body is being checked.
-export function tyVarsOfEnclosingGeneric(ty: i32): boolean {
-  if curFnEscName == "" { return false }
-  const d = curFnEscDecl
-  if d < 0 || d >= P.nodes.length { return false }
-  const fd = nodeAt(d)
-  if !(fd is FuncDecl) || fd.fnTyParams.length == 0 { return false }
-  return tyVarsOwnedBy(ty, curFnOwner, fd.fnTyParams, 64)
 }
 
 // Whether every type variable in `ty` is one function `owner` declared: recorded as its, or
@@ -1004,28 +852,4 @@ function tysFirstVarOwner(tys: i32[], seen: i32[]): string {
     if o != "" { return o }
   }
   return ""
-}
-
-export function substReset() {
-  tyVarRowsMinted = 0
-  stSeenStack = []
-  substMemo = Map()
-  substMemoN = 0
-  substMemoNames = []
-  substMemoTys = []
-  substMemoMode = -1
-  substSeenHit = 0
-  nestParentOfReset()
-  nestEscapeMemo = Map()
-  nestLoMemo = Map()
-  substNestMode = SUBST_ALL
-  return substNestDecl = -1
-}
-
-// Restores this module's per-compile globals to their initial values, as a fresh instance
-// has them (`checkStateReset`).
-export function checkSubstStateReset() {
-  curFnEscDecl = -1
-  joinClashMsg = ""
-  return 0
 }

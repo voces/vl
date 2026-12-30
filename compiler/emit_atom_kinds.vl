@@ -32,7 +32,6 @@ import {
   tyFieldTyOf,
   tyIsLitUnionArray,
   tyIsLitUnionOrLit,
-  tyPrimNameOf,
   tyValOf,
 } from "./check_types"
 import { objFieldVal, unwrapParen } from "./emit_base"
@@ -54,7 +53,6 @@ import {
   armFieldElemTyIx,
   armFieldNames,
   armFieldStoreTy,
-  armStageStoreTy,
   sAnonOwnTy,
   sFieldCount,
   sFieldElemName,
@@ -297,11 +295,6 @@ export function armRowsStoreAlike(a: i32, b: i32): boolean {
   return rowsStoreAlikeIn(tys, a, tys, b)
 }
 
-// Whether staged arm row `a` is stored as struct-table flat row `b` is.
-export function armStageRowStoredAsField(a: i32, b: i32): boolean {
-  return rowsStoreAlikeIn(armStageStoreTy, a, sFieldStoreTy, b)
-}
-
 // The table a field's storage slot names: a struct row, a map shape, a ref-list row, or none.
 type FieldSlotTable = "struct" | "map" | "reflist" | "packed" | "none"
 
@@ -410,35 +403,6 @@ function sTyRowSync() {
   return 0
 }
 
-// The arena types the emitter minted for a shape it synthesized, which no other row can
-// record; only these take a deduplicated row as an alias. Cleared at compile start.
-let sTyAliasable: boolean[] = []
-
-export function structTyAliasableReset() {
-  sTyAliasable = []
-  return 0
-}
-
-export function structTyMarkAliasable(ty: i32) {
-  if ty < 0 { return 0 }
-  while sTyAliasable.length <= ty { sTyAliasable.push(false) }
-  sTyAliasable[ty] = true
-  return 0
-}
-
-// Records that arena type `ty`, deduplicated onto row `row`, denotes it: by exact id, and by
-// row id (`repRowId`) when marked aliasable. An earlier record wins.
-export function structTyIxAlias(ty: i32, row: i32) {
-  if ty < 0 || row < 0 { return 0 }
-  const aliasable = ty < sTyAliasable.length && sTyAliasable[ty]
-  while sTyAlias.length <= ty { sTyAlias.push(-1) }
-  if sTyAlias[ty] < 0 { sTyAlias[ty] = row }
-  if !aliasable { return 0 }
-  const ck = repRowId(ty)
-  if ck >= 0 && !sTyCanonAlias.has(ck) { sTyCanonAlias[ck] = row }
-  return 0
-}
-
 // The struct-table row for an arena type — `structIndexByName`'s arena-input twin,
 // scanning `sTyIx` (the arena type each row denotes) instead of the name column, same
 // first-match-wins order. -1 when the sidecar doesn't cover the row, so it never matches
@@ -517,17 +481,6 @@ export function sFieldIsLitUnion(si: i32, fi: i32) {
   return fty >= 0 && tyIsLitUnionOrLit(fty)
 }
 
-// True if struct `si`'s field `fi` is an atom-array field (`f: K[]`, code 4 over a literal
-// set), read off the same two types as `sFieldIsLitUnion`. The field IS the i32 list, so
-// construction and assignment seed the atom-element context for member literals.
-export function sFieldIsLitUnionArray(si: i32, fi: i32) {
-  if sFieldTypeAt(si, fi) != FC_I32_LIST { return false }
-  const ety = sFieldElemTyIxAt(si, fi)
-  if ety >= 0 { return tyIsLitUnionArray(ety) }
-  const fty = sFieldRowTyAt(si, fi)
-  return fty >= 0 && tyIsLitUnionArray(fty)
-}
-
 // The variant twin of `sFieldIsLitUnionArray`: variant `vi`'s field `fj` is an atom-array
 // field, so the variant payload build seeds the atom context for its literal.
 export function variantFieldIsLitUnionArray(vi: i32, fj: i32) {
@@ -576,83 +529,6 @@ function sNameIxSync() {
     sNameIxLen = sNameIxLen + 1
   }
   return 0
-}
-
-// ── the struct-row field-name index ─────────────────────────────────
-// Per field name, the rows carrying it and the rows it comes first in, ascending, and the rows
-// with no field at all. A row joins once its names are stored, so a reader takes every row
-// past `sfnLen` as a candidate itself.
-let sfnRows: Map<string, i32[]> = Map()
-let sfnFirst: Map<string, i32[]> = Map()
-let sfnLen = 0
-
-export function structFieldNameIxReset() {
-  sfnRows = Map()
-  sfnFirst = Map()
-  sfnLen = 0
-  return 0
-}
-
-function sfnSync() {
-  if sfnLen > sNames.length { structFieldNameIxReset() }
-  const n = sScanLim()
-  while sfnLen < n {
-    const st = sFieldStart[sfnLen]
-    const cnt = sFieldCount[sfnLen]
-    if st + cnt > sFieldNames.length { return 0 }
-    if sIsRefRow(sfnLen) {
-      sfnLen = sfnLen + 1
-      continue
-    }
-    if cnt != 0 {
-      const fb = sfnFirst[sFieldNames[st]] ?? []
-      if fb.length == 0 { sfnFirst[sFieldNames[st]] = fb }
-      fb.push(sfnLen)
-    }
-    let j = 0
-    while j < cnt {
-      const nm = sFieldNames[st + j]
-      const b = sfnRows[nm] ?? []
-      if b.length == 0 { sfnRows[nm] = b }
-      if b.length == 0 || b[b.length - 1] != sfnLen { b.push(sfnLen) }
-      j = j + 1
-    }
-    sfnLen = sfnLen + 1
-  }
-  return 0
-}
-
-// Whether some struct row may carry a field named `name`: false only when every row is indexed
-// and none does, so a reader can skip resolving a receiver's row to look the field up.
-export function structFieldNameUsed(name: string): boolean {
-  sfnSync()
-  if sfnLen < sNames.length { return true }
-  return (sfnRows[name] ?? []).length > 0
-}
-
-// The rows below `lim`, ascending, that can be a proper prefix of row `c`: those whose first
-// field is `c`'s first, then each row the index has not reached. A row with no field has none.
-export function structPrefixCands(c: i32, lim: i32): i32[] {
-  sfnSync()
-  const out: i32[] = []
-  if c < 0 || c >= sFieldCount.length || c >= sFieldStart.length { return out }
-  if sFieldCount[c] == 0 || sFieldStart[c] >= sFieldNames.length { return out }
-  return sfnCands(sfnFirst[sFieldNames[sFieldStart[c]]] ?? [], lim, out)
-}
-
-// Append to `out` the rows of bucket `b` below `lim`, then every row from `sfnLen` to `lim`.
-function sfnCands(b: i32[], lim: i32, out: i32[]): i32[] {
-  let i = 0
-  while i < b.length && b[i] < lim {
-    out.push(b[i])
-    i = i + 1
-  }
-  let si = sfnLen
-  while si < lim {
-    if !sIsRefRow(si) { out.push(si) }
-    si = si + 1
-  }
-  return out
 }
 
 // The struct table index whose name is `name`, or -1 if `name` is not a declared struct type.
@@ -1111,29 +987,6 @@ function primScalarKindOf(p: PrimName): i32 {
   }
 }
 
-// The code-0 kind of type `ty`: 1 `i32`, 2 `boolean`, 3 a string literal or literal set, 0
-// for anything else, which no caller refutes on.
-export function code0KindOf(ty: i32): i32 {
-  if ty < 0 { return 0 }
-  const p = tyPrimNameOf(ty)
-  if p != null {
-    // Exhaustive over `PrimName` and `_`-less: only two prims are code-0 kinds.
-    match p {
-      "i32" => {
-        return 1
-      }
-      "boolean" => {
-        return 2
-      }
-      "string" | "i64" | "f64" | "f32" | "v128" | "void" | "null" | "never" | "u8" | "i8" | "u16" | "i16" => {
-        return 0
-      }
-    }
-  }
-  if tyIsLitUnionOrLit(ty) { return 3 }
-  return 0
-}
-
 // True if struct-table row `si` is an anonymous shape — one `collectAnonShapes` minted
 // from an object literal under a synthetic `#anonN` name, rather than a declared `type`
 // or inline-shape annotation. An anon row's codes read directly off the literal (exact); a
@@ -1152,13 +1005,6 @@ export let sioMemoIx: SparseTable = sparseNew(-2)
 export let sioMemoFn: SparseTable = sparseNew(-2)
 export let sioMemoVer: SparseTable = sparseNew(-1)
 export let sioMemoUn: SparseTable = sparseNew(-1)
-export function sioMemoReset() {
-  sioMemoIx = sparseNew(-2)
-  sioMemoFn = sparseNew(-2)
-  sioMemoVer = sparseNew(-1)
-  return sioMemoUn = sparseNew(-1)
-}
-
 // True if lifted function `fe` has any un-annotated parameter — a generic whose param is
 // a per-call-site inference hole. Such a function monomorphizes per direct call but
 // i32-defaults when taken as a value, so the value site rejects it.

@@ -94,7 +94,7 @@ import {
 // With `INSIDE`, any object that can be reached from there.
 type Place = i32
 const ELSEWHERE: Place = 0
-// Elsewhere too, but the object that a `const` in `apart` holds.
+// Elsewhere too, but the object that a variable in `apart` or `ownVars` holds.
 const SETTLED: Place = 16
 const INSIDE = 1
 const PARAM = 1
@@ -137,6 +137,8 @@ export type Effect = {
   kinds: Map<i32, Map<i32, boolean>>,
   // The variables of modules that it gives an object made in it that nothing else holds.
   owned: Map<string, boolean>,
+  // The same of the code variables that it makes.
+  ownVars: Map<i32, boolean>,
   // Whether it reads bytes of memory, or may write some.
   loads: boolean,
   stores: boolean,
@@ -159,6 +161,7 @@ function none(): Effect {
     puts: Map(),
     kinds: Map(),
     owned: Map(),
+    ownVars: Map(),
     loads: false,
     stores: false,
     host: "",
@@ -193,10 +196,12 @@ export type Effects = {
   asked: Map<string, i32>,
   names: string[],
   spilt: Map<i32, boolean>,
-  // The `const`s that no other variable had the object of when they got it, and whether each variable asked
-  // about got such an object, by number.
+  // The variables, given a value once, whose object no variable asked about had before them, and those asked about
+  // that got an object of their own, by number.
   apart: Map<string, boolean>,
   own: Map<i32, boolean>,
+  // The start's own code variables that hold an object that nothing else got, for as long as they live.
+  ownVars: Map<i32, boolean>,
   // The type of each variable asked about, by number, once a function reads it.
   types: Map<i32, i32>,
   // The functions that a host function may call back.
@@ -249,6 +254,7 @@ export function newEffects(
     spilt: Map(),
     apart: Map(),
     own: Map(),
+    ownVars: Map(),
     types: Map(),
     exports,
     through,
@@ -360,7 +366,9 @@ export function effectOf(
     for id in ids { step(r, id) }
   }
   if r.out.any {
-    add(r.out.changes, ELSEWHERE)
+    const all: Places = Map()
+    all[ELSEWHERE] = true
+    change(r, all, null)
     add(r.out.looks, ELSEWHERE)
     add(r.out.gives, ELSEWHERE)
     r.out.loads = true
@@ -430,8 +438,11 @@ function at(r: Reading, o: Opnd): Places {
   const v = r.code.vars[o.ov]
   const ps: Places = Map()
   if holds(r.fx.ts, v.ty) {
-    if v.role == "param" { add(ps, place(PARAM, v.slot)) }
-    else if o.ov < r.own { add(ps, ELSEWHERE) }
+    if v.role == "param" {
+      add(ps, place(PARAM, v.slot))
+    } else if o.ov < r.own {
+      add(ps, if r.fx.ownVars.has(o.ov) { SETTLED } else { ELSEWHERE })
+    }
   }
   r.held[o.ov] = ps
   return ps
@@ -874,6 +885,15 @@ function finish(r: Reading) {
       if kindOf(to) != PARAM { leave_(to, ps) }
     }
   }
+  const isOwn = (ps: Places, others: Places): boolean => !r.out.any
+    && ps.length > 0
+    && ps.keys().every((p) => kindOf(p) == MADE && !others.has(p))
+  const all: Places = Map()
+  addAll(all, kept)
+  for _key, ps in r.globals { addAll(all, reach(r, ps)) }
+  for v, ps in r.held {
+    if v >= r.own && isOwn(ps, all) { r.out.ownVars[v] = true }
+  }
   for key, ps in r.globals {
     leave_(ELSEWHERE, ps)
     const others: Places = Map()
@@ -881,11 +901,7 @@ function finish(r: Reading) {
     for other, qs in r.globals {
       if other != key { addAll(others, reach(r, qs)) }
     }
-    if !r.out.any
-      && ps.length > 0
-      && ps.keys().every((p) => kindOf(p) == MADE && !others.has(p)) {
-      r.out.owned[key] = true
-    }
+    if isOwn(ps, others) { r.out.owned[key] = true }
   }
   const in_ = reach(r, news)
   for p, _t in news { in_.delete(p) }

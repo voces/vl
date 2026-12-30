@@ -11,7 +11,6 @@ import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { inlayHintsFromWasm } from "../../lsp/src/typeFeatures.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-import { byCore } from "./support/lsp.ts";
 
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
@@ -105,11 +104,11 @@ export const TAU: f64 = 6.28318
   // params/returns/`TAU` are in module 1 and must not appear.
   assertEquals(
     hints.map((h) => ({ line: h.line, char: h.char, label: h.label })),
-    byCore([{ line: 3, char: 5, label: ": i32" }], [
+    [
       { line: 3, char: 5, label: ": i32" },
       { line: 3, char: 23, label: "b:" },
       { line: 3, char: 19, label: "n:" },
-    ]),
+    ],
     "only the entry module's hint survives",
   );
 });
@@ -122,7 +121,7 @@ test("wasm-inlay: a function called only as a statement shows its inferred retur
   const src = 'function greet(n: string) {\n  print(n)\n  return "hi " + n\n}\ngreet("a")\n';
   const candidates = await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings);
   const hints = inlayHintsFromWasm(candidates, undefined, checker.tokens(src));
-  assertEquals(hints.map((h) => h.label), byCore([": string"], [": string", "n:"]), "statement-only function's return inlay");
+  assertEquals(hints.map((h) => h.label), [": string", "n:"], "statement-only function's return inlay");
   const hover = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 9);
   assertEquals(hover, "(n: string) => string", "statement-only function's hover");
 });

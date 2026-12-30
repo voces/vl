@@ -4,11 +4,10 @@ import {
   vbAtomListUsed,
   vbBoolListTop,
 } from "./emit_state"
-import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
+import { tySameSealed } from "./emit_ty_seal"
 import { tyIsPlainString } from "./emit_variant_sig"
 import { emitFail } from "./emit_bytes"
 import { nodeRepTyAt, nodeTyAt } from "./emit_capture_frames"
-import { elabNodeInstTys } from "./emit_elab"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 
 // `emit_obj_lit_fits.vl` — whether an object literal or field fits a row, and the
@@ -61,21 +60,15 @@ import { adoptedTyAt } from "./check_core_state"
 
 import { nodeTyMapValIsLitUnion } from "./check_hole_pins"
 import { nodeTyIsMap, nodeTyIxOf } from "./check_node_tys"
-import { fieldNameOrder } from "./check_obj_shape"
 import { tyIsNullUnit } from "./check_ty_rep"
 import {
   T,
   TyArray,
-  TyErr,
-  TyFunc,
   TyLit,
   TyMap,
-  TyNeg,
   TyNullable,
   TyObj,
-  TyPrim,
   TyUnion,
-  TyVar,
   numLitUnionBaseTy,
   tyAt,
   tyBearsNull,
@@ -87,18 +80,12 @@ import {
   tyKeyOf,
   tyKeyOpen,
   tyLitMemberTexts,
-  tyPathCycles,
-  tyPathWith,
-  tyValOf,
 } from "./check_types"
 import {
   declRowFieldKindFits,
   fieldKindWidens,
   fieldRowIsRecordRef,
-  fieldRowNumKind,
-  fieldRowsStoreAlike,
   fieldScalarKindOf,
-  sFieldFlatRow,
   sFieldTgtStructIdx,
   uFieldElemTyIxAt,
   variantFieldIsLitUnion,
@@ -174,14 +161,9 @@ import {
   variantHeap,
 } from "./emit_state"
 import { fc, fnStmts, localIsRef, localStructIdx, sHeapIdx } from "./gen_state"
-import { declaredSlotOf, rlSlotOfTy, sFieldIndex } from "./emit_struct_order"
+import { declaredSlotOf, rlSlotOfTy } from "./emit_struct_order"
 import { nodeTyInOf, tySameSet, tySameSpelled } from "./emit_ty_canon"
-import {
-  cloArmTagOfTy,
-  registerValueUnionOfTy,
-  valueUnionKeyTextOfTy,
-  valueUnionNameOfSoftTy,
-} from "./emit_union_atoms"
+import { cloArmTagOfTy } from "./emit_union_atoms"
 import {
   unMemIsMap,
   unMemIsRefElemArray,
@@ -206,98 +188,6 @@ import {
 // map / a list-of-maps / a closure / a closure-array / a closure-carrying value" by walking
 // the arena structurally instead of the emitter's per-field lowering codes — narrowing-blind
 // and conservative, so an unresolvable arm answers "no".
-
-// The element type of a list held at `ty`, through a `| null`; -1 when it is no list.
-export function tyElemIn(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  return match t {
-    TyNullable => tyElemIn(t.nInner)
-    TyArray => tyElemOf(t)
-    TyMap | TyObj | TyFunc | TyUnion | TyPrim | TyErr | TyVar | TyLit | TyNeg => -1
-  }
-}
-
-// The value type of a map held at `ty`, through a `| null`; -1 when it is no map.
-export function tyValIn(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  return match t {
-    TyNullable => tyValIn(t.nInner)
-    TyMap => tyValOf(t)
-    TyArray | TyObj | TyFunc | TyUnion | TyPrim | TyErr | TyVar | TyLit | TyNeg => -1
-  }
-}
-
-// The type of field `name` of a record held at `ty`, through a `| null`; -1 when it has none.
-export function tyFieldIn(ty: i32, name: string): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  return match t {
-    TyNullable => tyFieldIn(t.nInner, name)
-    TyObj => objFieldTyNamed(t, name)
-    TyArray | TyMap | TyFunc | TyUnion | TyPrim | TyErr | TyVar | TyLit | TyNeg => -1
-  }
-}
-
-function objFieldTyNamed(t: TyObj, name: string): i32 {
-  let i = 0
-  while i < t.objFieldNames.length && i < t.objFieldTypes.length {
-    if t.objFieldNames[i] == name { return t.objFieldTypes[i] }
-    i = i + 1
-  }
-  return -1
-}
-
-// True when `ty` contains a `TyFunc` anywhere in its structure (fields, elements, map
-// values, nullable inners, union members) within `depth` wrapper hops.
-export function tyReachesFuncD(ty: i32): boolean {
-  const path: i32[] = []
-  return tyReachesFuncDIn(ty, path)
-}
-
-function tyReachesFuncDIn(ty: i32, path: i32[]): boolean {
-  if tyPathCycles(ty, path) { return false }
-  const sub = tyPathWith(ty, path)
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and `_`-less: a new arena variant that can hold a function owes this
-  // walk a descent, and a silent leaf answers `false` for a type that reaches one.
-  match t {
-    TyFunc => {
-      return true
-    }
-    TyArray => {
-      return tyReachesFuncDIn(tyElemOf(t), sub)
-    }
-    TyNullable => {
-      return tyReachesFuncDIn(t.nInner, sub)
-    }
-    TyMap => {
-      return tyReachesFuncDIn(tyValOf(t), sub)
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        if tyReachesFuncDIn(t.uMembers[i], sub) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    TyObj => {
-      let j = 0
-      while j < t.objFieldTypes.length {
-        if tyReachesFuncDIn(t.objFieldTypes[j], sub) { return true }
-        j = j + 1
-      }
-      return false
-    }
-    TyPrim | TyErr | TyVar | TyLit | TyNeg => {
-      // A leaf: nothing under it to reach a function.
-    }
-  }
-  return false
-}
 
 // The map-value compat of an object literal's field value against a variant's code-19 field,
 // whose value has arena type `elemTy` (or -1): the literal's map value type must not
@@ -421,41 +311,6 @@ function structRowFieldMayOmit(si: i32, name: string): boolean {
   return true
 }
 
-// The signature of the object literal at `objIx` — its field names in `fieldNameOrder`,
-// comma-joined, the construction `variantSig` applies to a variant's own already-canonical
-// name column. Duplicate names are kept, so two spellings differ exactly where the sets do.
-export function objLitFieldSig(objIx: i32) {
-  const o = nodeAt(objIx)
-  const names: string[] = []
-  if o is ObjLit {
-    let i = 0
-    while i < o.objFields.length {
-      const f = nodeAt(o.objFields[i])
-      // One name per ENTRY, so the signature counts what the matcher counts. A malformed
-      // entry contributes "", which no variant field can spell, so it matches nothing —
-      // the answer the matcher reaches by failing to find that entry's name.
-      let nm = ""
-      if f is FieldInit { nm = f.fiName }
-      names.push(nm)
-      i = i + 1
-    }
-  }
-  return fieldNamesSig(names)
-}
-
-// The signature of a field-name list: the names in `fieldNameOrder`, comma-joined.
-export function fieldNamesSig(names: string[]) {
-  const ord = fieldNameOrder(names)
-  let out = ""
-  let j = 0
-  while j < ord.length {
-    if j > 0 { out = out + "," }
-    out = out + names[ord[j]]
-    j = j + 1
-  }
-  return out
-}
-
 // Whether variant `vi` stores field `name` of the object literal at `objIx` at the scalar kind
 // the checker gave it, by `declRowFieldKindFits`'s rule: an `i32` field is no `string` slot,
 // whatever names the two share. Refutation only: an unknown kind on either side agrees.
@@ -550,60 +405,6 @@ function fieldKindClass(k: i32): i32 {
   if b == 2 { return 2 }
   if b == 6 || b == 7 { return 3 }
   return 0
-}
-
-// True if the plain struct at table index `ssi` has the same field layout (name set, count,
-// per-field type code) as the union-variant arm `vi` — the struct-index dual of
-// `objMatchesVariantIdxOmit`. Recognizes a struct-typed value (an ident/call result, built as a
-// distinct heap type from the arm's variant struct) as a union member so it can be re-boxed.
-export function structIdxMatchesVariantIdx(ssi: i32, vi: i32): boolean {
-  if ssi < 0 { return false }
-  // The bound this parallel-table read lacked: an unguarded read past these arrays traps the
-  // compiler instead of surfacing the diagnostic `emitFail` already recorded.
-  if ssi >= sFieldCount.length { return false }
-  if vi < 0 { return false }
-  if vi >= uFieldCount.length { return false }
-  const cnt = uFieldCount[vi]
-  if cnt != sFieldCount[ssi] { return false }
-  const start = uFieldStart[vi]
-  let fj = 0
-  while fj < cnt {
-    const fname = sFieldNames[start + fj]
-    const sfi = sFieldIndex(ssi, fname)
-    if sfi < 0 { return false }
-    if !fieldRowsStoreAlike(sFieldFlatRow(ssi, sfi), start + fj) {
-      return false
-    }
-    fj = fj + 1
-  }
-  return true
-}
-
-// Whether struct row `ssi` has arm `vi`'s field names, each field stored as the arm stores it
-// or as a number the arm's field holds wider (`i32` into `f64`), so a copy can build the arm.
-export function structIdxConvertsToVariantIdx(ssi: i32, vi: i32): boolean {
-  if ssi < 0 || ssi >= sFieldCount.length { return false }
-  if vi < 0 || vi >= uFieldCount.length { return false }
-  const cnt = uFieldCount[vi]
-  if cnt != sFieldCount[ssi] { return false }
-  const start = uFieldStart[vi]
-  let fj = 0
-  while fj < cnt {
-    const sfi = sFieldIndex(ssi, sFieldNames[start + fj])
-    if sfi < 0 { return false }
-    const sr = sFieldFlatRow(ssi, sfi)
-    const vr = start + fj
-    if !fieldRowsStoreAlike(sr, vr) {
-      const sk = fieldRowNumKind(sr)
-      const vk = fieldRowNumKind(vr)
-      if sk < 0 || vk < 0 { return false }
-      if !(vk == 4 || (vk == 3 && sk == 0) || (vk == 5 && sk == 0)) {
-        return false
-      }
-    }
-    fj = fj + 1
-  }
-  return true
 }
 
 // The variant arm of union type `unionTy` whose own heap type IS `heapIx`, or
@@ -1140,41 +941,6 @@ function isTestedRowHolds(r: i32, ty: i32, how: i32): boolean {
   return tySameSealed(rt, ty) || mapTwinSame(rt, ty)
 }
 
-// Whether row `vi` holds more than one member of the receiver `recvIx`'s union, so its tag
-// alone does not say which member a value is and `is` reads the fields as well.
-export function armRowSharedAtRecv(recvIx: i32, vi: i32): boolean {
-  return armRowSharedMembers(recvIx, vi).length > 1
-}
-
-// The record members of the receiver `recvIx`'s union that row `vi` stores; empty when the
-// receiver is no union.
-export function armRowSharedMembers(recvIx: i32, vi: i32): i32[] {
-  const out: i32[] = []
-  if recvIx < 0 { return out }
-  const ut = unionTyOfRecv(nodeTyInOf(unwrapParen(recvIx), fc.fnIx))
-  if ut < 0 { return out }
-  const rt = tyAt(ut)
-  if !(rt is TyUnion) { return out }
-  if vi < 0 || vi >= uFieldCount.length { return out }
-  for m in rt.uMembers {
-    const mt = tyAt(m)
-    if mt is TyObj {
-      if mt.objFieldNames.length == uFieldCount[vi] && armRowIsMember(vi, m) {
-        out.push(m)
-      }
-    }
-  }
-  return out
-}
-
-// Whether the receiver `recvIx` is typed at exactly record `ty`, as the checker narrows a shared
-// row's value once its other members are ruled out, so `is ty` holds.
-export function recvIsTestedRecord(recvIx: i32, ty: i32): boolean {
-  if recvIx < 0 || ty < 0 || !tyIsRecord(ty) { return false }
-  const rt = nodeTyInOf(unwrapParen(recvIx), fc.fnIx)
-  return rt >= 0 && tyEqSealed(rt, ty)
-}
-
 // The union type `t` is, through one `| null`, or -1.
 export function unionTyOfRecv(t: i32): i32 {
   if t < 0 || t >= T.tys.length { return -1 }
@@ -1308,53 +1074,6 @@ export function sharedFieldPlanHasNull(vis: i32[], fis: i32[]): boolean {
 export function nodeTyIsUnionRow(ix: i32): boolean {
   const t = nodeTyIxOf(ix)
   return t >= 0 && t < T.tys.length && tyAt(t) is TyUnion
-}
-
-// Registers the value union a field read at `memIx` over a union receiver `recvIx` is typed as,
-// so its box and value-box types exist when the read boxes its members' atoms. A read whose type
-// names a type variable registers the union each instance closes it to.
-export function registerSharedReadUnion(memIx: i32, recvIx: i32) {
-  const rx = unwrapParen(recvIx)
-  const t = nodeTyIxOf(memIx)
-  if t < 0 || t >= T.tys.length { return 0 }
-  registerSharedReadUnionAt(t, nodeTyIxOf(rx))
-  if !tyHasTyVar(t) { return 0 }
-  const rs = elabNodeInstTys(rx)
-  const ts = elabNodeInstTys(memIx)
-  for it in ts {
-    if it != t {
-      for ir in rs { registerSharedReadUnionAt(it, ir) }
-    }
-  }
-  return 0
-}
-
-// `registerSharedReadUnion` at the read's type `t` over the receiver's type `r`.
-function registerSharedReadUnionAt(t: i32, r0: i32) {
-  if t < 0 || t >= T.tys.length { return 0 }
-  // A join holding `null` is a nullable over the union, boxed the same way.
-  const tt = tyAt(t)
-  const ti = if tt is TyNullable { tt.nInner } else { t }
-  if ti < 0 || ti >= T.tys.length { return 0 }
-  if !(tyAt(ti) is TyUnion) && !(tt is TyNullable) { return 0 }
-  let r = r0
-  if r < 0 || r >= T.tys.length { return 0 }
-  const rt = tyAt(r)
-  if rt is TyNullable { r = rt.nInner }
-  if r < 0 || r >= T.tys.length { return 0 }
-  if !(tyAt(r) is TyUnion) { return 0 }
-  if valueUnionKeyTextOfTy(t) != "" {
-    registerValueUnionOfTy(51, t)
-    return 0
-  }
-  // A join of a literal set and a scalar is named by its type above; one that is not
-  // has no value union to box with.
-  if valueUnionNameOfSoftTy(t) != "" {
-    return emitFail(
-      "emitProgram: a shared field read joins a literal set whose value union no type names",
-    )
-  }
-  return 0
 }
 
 // The scalar or string atom kind member `vi` stores its field `fi` as, or -1 for any other

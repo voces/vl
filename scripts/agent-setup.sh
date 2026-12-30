@@ -19,26 +19,16 @@ if [ -z "$MAIN" ]; then
 fi
 VL=scripts/vl-host/target/release/vl
 
-# Whether the host serves this tree's guest protocol: `$VL_IR_SHADOW=5` (the census's mode) must
-# print `[ir]` rows, and an invalid module must be refused with no legacy rebuild. A host built
-# before the fallback's removal still answers the claimed fault seam.
+# Whether the host serves this tree's guest protocol: it builds a program, and refuses an invalid module.
 host_ok() {
   [ -x "$VL" ] && [ -f build/vl-compiler.wasm ] || return 1
-  local d
+  local d rc=0
   d="$(mktemp -d)"
   printf 'function f(x: i32): i32 { return x + 1 }\nprint(f(2))\n' > "$d/t.vl"
-  VL_STD="$PWD/std" VL_CORE=old VL_IR_SHADOW=5 VL_COMPILER_WASM=build/vl-compiler.wasm \
-    "$VL" build "$d/t.vl" -o "$d/t.wasm" 2>&1 | grep -q '^\[ir\]'
-  local rc=$?
-  if [ $rc -eq 0 ]; then
-    local out
-    out="$(VL_STD="$PWD/std" VL_NO_CACHE=1 VL_FAULT_INJECT_CLAIMED=corrupt-validate-bytes \
-      VL_COMPILER_WASM=build/vl-compiler.wasm "$VL" run "$d/t.vl" 2>&1)"
-    case "$out" in *"used the legacy emitter"*) rc=1 ;; esac
-    VL_STD="$PWD/std" VL_NO_CACHE=1 VL_FAULT_INJECT=corrupt-validate-bytes \
-      VL_COMPILER_WASM=build/vl-compiler.wasm "$VL" run "$d/t.vl" > /dev/null 2>&1
-    [ $? -eq 70 ] || rc=1
-  fi
+  local -x VL_STD="$PWD/std" VL_NO_CACHE=1 VL_COMPILER_WASM=build/vl-compiler.wasm
+  [ "$("$VL" run "$d/t.vl" 2>&1)" = 3 ] || rc=1
+  VL_FAULT_INJECT=corrupt-validate-bytes "$VL" run "$d/t.vl" > /dev/null 2>&1
+  [ $? -eq 70 ] || rc=1
   rm -rf "$d"
   return $rc
 }
@@ -54,16 +44,16 @@ host_check() {
     return 1
   fi
   if host_ok; then
-    echo "agent-setup: host ok (\`VL_IR_SHADOW=5\` prints \`[ir]\` rows, and an invalid module is refused)"
+    echo "agent-setup: host ok (it runs a program, and refuses an invalid module)"
     return 0
   fi
   if [ ! -L scripts/vl-host/target ]; then
-    echo "agent-setup: the host at $VL predates this tree's \`\$VL_IR_SHADOW\` modes, or still has the claims-off fallback." >&2
+    echo "agent-setup: the host at $VL doesn't serve this tree's compiler." >&2
     echo "  This target is not a worktree's symlink, so it is not rebuilt here: force-rebuild it" >&2
     echo "  (rm $VL && touch scripts/vl-host/src/main.rs && cargo build --release)." >&2
     return 1
   fi
-  echo "agent-setup: the shared host predates this tree's \`\$VL_IR_SHADOW\` modes, or still has the claims-off fallback; building an isolated one"
+  echo "agent-setup: the shared host doesn't serve this tree's compiler; building an isolated one"
   HOST_TGT="$(mktemp -d "${TMPDIR:-/tmp}/vl-host-target.XXXXXX")"
   trap 'rm -rf "$HOST_TGT"' EXIT
   (cd scripts/vl-host && cargo build --release -j "${JOBS:-6}" --target-dir "$HOST_TGT")

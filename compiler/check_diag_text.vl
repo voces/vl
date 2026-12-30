@@ -1,15 +1,10 @@
 // Diagnostic text: the sentences and hint clauses refusals are spelled with — unknown-type
 // suggestions, container-copy hints, push and argument refusals, subscript and spread notes.
 // Does not import the checker.
-import { foreignNote, printDomainStr } from "./refusal_text"
-import { identTyOf } from "./check_nar_store"
-import { ambientTyOf, identConstDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
 import {
   ArrayLit,
   BinExpr,
-  Call,
-  CharLit,
   FieldInit,
   FuncDecl,
   Ident,
@@ -17,9 +12,7 @@ import {
   LetDecl,
   Member,
   P,
-  StrLit,
   TypeRef,
-  callHasTyArgs,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -27,113 +20,24 @@ import {
   unwrapParen,
 } from "./ast"
 import {
-  T,
   TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
   TyMap,
-  TyNeg,
-  TyNullable,
   TyObj,
-  TyPrim,
-  TyUnion,
-  TyVar,
   objFieldType,
-  primNameStr,
   tyAt,
   tyDidYouMean,
   tyElemOf,
-  tyElemOpen,
   tySame,
   tyToStr,
   tyValOf,
 } from "./check_types"
-import { placeKeyOf, subscriptKeyTextOf } from "./check_places"
+import { placeKeyOf } from "./check_places"
 import { NAR_READ_LIST, narListDeclReads } from "./check_core_state"
 import { narrowedArmTyOf, nodeTyOf } from "./check_node_tys"
 import { identDeclOf } from "./symbols"
 import { nodeLineOf } from "./check_capture_loss"
-import { foreignGenericHead } from "./check_suggest"
-import { isStringTy, isVoidTy, nonNullTy, primNameOf } from "./tyquery"
-import {
-  ESC_F32,
-  ESC_F64,
-  ESC_I32,
-  ESC_I64,
-  elemStoreClassOf,
-  nomErasedTyIx,
-} from "./check_ty_rep"
-import {
-  ufcsMissAt,
-  ufcsMissAtPush,
-  ufcsMissSpecsPush,
-} from "./check_call_resolve"
-import { tpBoundOfName } from "./check_tp_bound"
+import { nonNullTy } from "./tyquery"
 import { unkTyClash, unkTyPart } from "./check_messages"
-
-// The fix clause of the uninferable-binding diagnostic: what the binding is missing and
-// the two ways to supply it. `add a type annotation` alone reads as though the annotation is
-// the only route, while delivering the value where its type is known is what every usage-driven
-// pin serves. Spelled with the binding's own name and the constructor its flavor uses.
-export function uninferredFixText(name: string, ty: i32) {
-  const useIt = " until it is used; use it where its type is known, or annotate the binding ("
-  if ty >= 0 {
-    const t = tyAt(ty)
-    if t is TyMap {
-      if t.mSet == 1 {
-        return "an empty Set has no element type"
-          + useIt
-          + "`const "
-          + name
-          + " = Set<string>()`)"
-      }
-      return "an empty Map has no key or value type"
-        + useIt
-        + "`const "
-        + name
-        + " = Map<string, i32>()`)"
-    }
-  }
-  return "an empty array literal has no element type"
-    + useIt
-    + "`const "
-    + name
-    + ": i32[] = []`)"
-}
-
-// Is the enclosing function's void return the bare-`return` pin rather than an annotation?
-// Read only to explain a `return <expr>` mismatch no written `: void` accounts for. Saved
-// and restored beside `curFnEscName`.
-export let curFnBareRetVoid = false
-export function curFnBareRetVoidSet(v: boolean) { return curFnBareRetVoid = v }
-
-// The cell a `delete(<literal>)` or `set(<literal>, v)` names, as its key text, or "" when the call
-// names no single cell (`clear` / `pop` take no key; a variable key names none). Same rule as a
-// write target: a literal subscript names its cell and nothing else, anything else may hit any.
-export function removedCellKeyText(cn: Call, prop: string): string {
-  if prop == "set" && cn.callArgs.length == 2 {
-    return subscriptKeyTextOf(cn.callArgs[0])
-  }
-  if prop != "delete" { return "" }
-  if cn.callArgs.length != 1 { return "" }
-  return subscriptKeyTextOf(cn.callArgs[0])
-}
-
-// The direct spelling's sentence for an `as` `asPinHolds` refuses.
-export function asPinRefusal(from: i32, to: i32): string {
-  if (
-    from >= 0
-    && from < T.tys.length
-    && (tyAt(from) is TyUnion || tyAt(from) is TyNullable)
-  ) {
-    return "`as "
-      + tyToStr(to)
-      + "` names a type that is not a member of "
-      + tyToStr(from)
-  }
-  return "`as` supports numeric conversions only"
-}
 
 // The one wording for a method member written where a value type belongs, raised by both annotation
 // routes (`nameToTyReal`'s rendered-name arm and `tsToTyReal`'s spelling-tree arm). `member` is the
@@ -146,11 +50,6 @@ export function methodInValuePosMsg(member: string) {
     + member
     + " }>`"
 }
-
-// The `unknown type` diagnostic text for the whole annotation `name`, naming the
-// offending component when the bank holds one that is not the whole name. Read
-// immediately after the failing resolution — every call site is a resolve/`tErr` pair.
-function unknownTyText(name: string) { return unknownTyTextIn(name, "") }
 
 // The same text with the caller's own trailing clause (`… for field 'a'`, `… in union
 // 'U'`) placed before the suggestion, so `did you mean` always ends the sentence.
@@ -177,174 +76,6 @@ export function unknownTyTextIn(name: string, tail: string) {
     + "'"
     + tail
     + tyDidYouMean(part)
-}
-
-// The clause naming why a field type has no place in a flat record. Every arm names a
-// representation fact, because that is the thing the programmer has to work around.
-export function flatWhyNot(tyIx: i32, spelling: string) {
-  if tyIx < 0 { return "its type has no byte width" }
-  const t = tyAt(tyIx)
-  // Exhaustive over `Ty`, deliberately without a `_` arm: a new variant breaks the
-  // self-compile here instead of silently printing a representation fact about a shape
-  // nobody classified.
-  match t {
-    TyPrim => {
-      if t.primName == "boolean" {
-        return "`boolean` has no declared byte width (use i32 — C's `bool` is 1 "
-          + "byte and VL's is 4, so this tier will not guess)"
-      }
-      if t.primName == "string" { return "a string is a heap reference" }
-      return "`" + t.primName + "` has no byte width"
-    }
-    TyArray => {
-      return "an array is a heap reference"
-    }
-    TyMap => {
-      return "a map/set is a heap reference"
-    }
-    TyFunc => {
-      return "a function value is a reference"
-    }
-    TyNullable => {
-      return "a nullable has no in-memory discriminant in this tier"
-    }
-    TyUnion => {
-      return "a union is boxed on the heap"
-    }
-    TyObj => {
-      if spelling == "" { return "an inline record is not a `flat` type" }
-      return "`" + spelling + "` is a record but is not declared `flat`"
-    }
-    TyLit => {
-      // A literal type — its base scalar is what the field would hold, and that base is
-      // already named by the `TyPrim` arm, so the generic clause is the honest one here.
-    }
-    TyVar => {
-      // An unsolved type parameter: the monomorphizer folds a `flat` layout
-      // per-instance (`monoFoldTyParamLayout`), so no rep fact exists yet.
-    }
-    TyNeg => {
-      // A residual negation — no representation to name.
-    }
-    TyErr => {
-      // Suppressed one caller earlier by `flatTyAlreadyErrored`, so this clause is
-      // never the message a programmer sees for the error type.
-    }
-  }
-  // The literal, type-parameter, negation and error arms land here: no representation fact
-  // to name, so the clause states only the width consequence.
-  return "its type has no byte width"
-}
-
-// The explicit copy the element-storage refusal suggests. A list converts each element with
-// `.map`, a numeric one through `as` and any other through an annotated callback return; a
-// map has no `.map`, so it gets the closing clause alone.
-export function containerWidenCopyHint(src: i32, dst: i32): string {
-  const s = tyAt(src)
-  if s is TyArray {
-    if tyAt(dst) is TyArray {
-      return ", or copy it with " + listCopyMapText(src, dst)
-    }
-  }
-  return ", filling it from the source"
-}
-
-// The `.map` that copies list `src` into list `dst`, quoted. A record element is rebuilt field by
-// field, since a record is shared and only a fresh one is stored differently.
-export function listCopyMapText(src: i32, dst: i32): string {
-  const s = tyAt(src)
-  const d = tyAt(dst)
-  if s is TyArray {
-    if d is TyArray {
-      const de = tyToStr(tyElemOf(d))
-      if elemClassIsNumeric(tyElemOf(s)) && elemClassIsNumeric(tyElemOf(d)) {
-        return "`.map((x) => x as " + de + ")`"
-      }
-      if (
-        !tyElemOpen(s)
-        && !tyElemOpen(d)
-        && tyAt(tyElemOf(s)) is TyObj
-        && tyAt(tyElemOf(d)) is TyObj
-      ) {
-        return "`.map((x): "
-          + de
-          + " => "
-          + recCopyLitText(tyElemOf(d), "x")
-          + ")`"
-      }
-      return "`.map((x): " + de + " => x)`"
-    }
-  }
-  return "a copy built at " + tyToStr(dst)
-}
-
-// The record storage rule's refusal of record `sT` delivered into record `dT`, which stores field
-// `fnm` differently: the pair (with `through`, the carrying pair or ""), the field, and both fixes,
-// the copy spelled `copy`.
-export function recStorageMsg(
-  sT: i32,
-  dT: i32,
-  fnm: string,
-  through: string,
-  copy: string,
-): string {
-  let fieldNote = ""
-  const s = tyAt(sT)
-  const d = tyAt(dT)
-  if s is TyObj {
-    if d is TyObj {
-      const sf = objFieldType(s, fnm)
-      const df = objFieldType(d, fnm)
-      if sf >= 0 && df >= 0 {
-        fieldNote = " (`" + tyToStr(sf) + "` into `" + tyToStr(df) + "`)"
-      }
-    }
-  }
-  return tyToStr(sT)
-    + " is not "
-    + tyToStr(dT)
-    + through
-    + ": they store field `"
-    + fnm
-    + "` differently"
-    + fieldNote
-    + ", and a record is shared, not copied, so only a fresh record widens. A write through "
-    + "the "
-    + tyToStr(dT)
-    + " would break the "
-    + tyToStr(sT)
-    + ". Build the source as `"
-    + tyToStr(dT)
-    + "`, or copy it with a literal `"
-    + copy
-    + "`"
-}
-
-// An object literal building record `dst` from `root`'s fields, `{ f: root.f }`; each value is
-// `…` when `root` is "".
-export function recCopyLitText(dst: i32, root: string): string {
-  let copy = "{ "
-  const d = tyAt(dst)
-  if d is TyObj {
-    let i = 0
-    while i < d.objFieldNames.length {
-      if i > 0 { copy = copy + ", " }
-      const fn = d.objFieldNames[i]
-      if root != "" {
-        copy = copy + fn + ": " + root + "." + fn
-      } else {
-        copy = copy + fn + ": …"
-      }
-      i = i + 1
-    }
-  }
-  return copy + " }"
-}
-
-// Is `ty` stored as one of the four numeric element classes?
-function elemClassIsNumeric(ty: i32): boolean {
-  const c = elemStoreClassOf(ty)
-  return c == ESC_I32 || c == ESC_I64 || c == ESC_F32 || c == ESC_F64
 }
 
 // The clause a refusal at `at` ends with where it reads an un-annotated binding, or a part of one,
@@ -484,80 +215,6 @@ export function stdFmtMovedNote(name: string) {
   return ""
 }
 
-// Why an `is` test the author already wrote did not narrow this read: its receiver is an
-// index whose subscript keys no place. A narrowing key is a SPELLING, so only a literal names
-// one cell — telling the author to narrow with `is` when they did is the message's job.
-// A `?.` receiver is out of scope: the suffix names a subscript, and `x?.r` has none to name.
-export function unkeyedSubscriptNote(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return "" }
-  const m = nodeAt(ix)
-  if m is Member { return unkeyedSubscriptNoteAt(unwrapParen(m.memObj)) }
-  return ""
-}
-
-// The receiver half: the sentence when `recvIx` is an index whose subscript is a NAME, which
-// `subscriptKeyTextOf` declines and so keys no place. "" for a literal subscript, which keys
-// one and narrows, and for every receiver that is not an index.
-function unkeyedSubscriptNoteAt(recvIx: i32) {
-  if recvIx < 0 || recvIx >= P.nodes.length { return "" }
-  const r = nodeAt(recvIx)
-  if r is Index {
-    if subscriptKeyTextOf(r.idxIndex) != "" { return "" }
-    const sub = nodeAt(unwrapParen(r.idxIndex))
-    if sub is Ident {
-      return " — the `is` test was accepted; what it could not narrow is the READ, because `"
-        + sub.identName
-        + "` is not a literal subscript and so names no one cell. Bind the element first: `const v = …["
-        + sub.identName
-        + "]`, then test and read `v`"
-    }
-  }
-  return ""
-}
-
-// Why a list cannot be spread into a fixed-arity call, naming the callee when it has a name.
-// VL has no tuple type, so a list's length is never known at the call — TypeScript's own
-// condition — which is why the rest parameter is the whole of the rule and not half of it.
-export function spreadNoRestMsg(who: string) {
-  let whom = "this call"
-  if who != "" { whom = "`" + who + "`" }
-  return "`...` unpacks a list into a rest parameter, and "
-    + whom
-    + " has none — VL has no tuple type, so a list's length is not known at the call. "
-    + "Declare the last parameter `...xs: T[]`, or pass the elements one by one"
-}
-
-// Why a list cannot be spread into a call through function value `who`: a value takes a rest
-// parameter as one list argument (E11.1), so the remedy is the list itself, not a declaration.
-export function spreadIntoValueMsg(who: string) {
-  let whom = "this function value"
-  if who != "" { whom = "`" + who + "`, a function value," }
-  return "`...` unpacks a list into a rest parameter, and "
-    + whom
-    + " has none — a call through a function value takes a rest parameter as one list argument, "
-    + "so pass the list itself, or the elements one by one"
-}
-
-// The remedy appended to an arity refusal at a call through a function value, which passes every
-// argument, defaulted ones included, and a rest parameter as one list (E11.1, E11.3). `lastIsList`
-// is whether the value's last parameter is a list; "" when no remedy applies.
-export function valueArityHint(
-  want: i32,
-  got: i32,
-  lastIsList: boolean,
-): string {
-  if got < want {
-    return " — a call through a function value passes every argument, defaulted ones included;"
-      + " to pass fewer, call the function by name, or through a lambda that does"
-  }
-  if got > want && lastIsList { return " — " + VALUE_REST_NOTE }
-  return ""
-}
-
-// The note for a list parameter of a function value handed its elements, not the list (E11.1).
-export const VALUE_REST_NOTE = "through a function value a rest parameter is one list argument;"
-  + " pass the list itself"
-
 // How a bound names itself in a diagnostic: the alias name when the author wrote
 // one, else the literal they wrote. Never the synthetic re-render — a reader
 // searching for the sentence should find the text in their own file.
@@ -566,200 +223,4 @@ export function boundText(annIx: i32) {
   const t = nodeAt(annIx)
   if t is TypeRef { return t.tyName }
   return ""
-}
-
-// A bound member whose own annotation does not resolve in the scope that reads it. The live
-// case is a self-referential member in an alias bound (`type Eq = { eq(T): boolean }`): the
-// alias body resolves in the alias's own scope, where `T` is an ordinary type name, not the
-// using function's parameter — phase 1 has no F-bounded generic bound aliases, so this reads as inline.
-export function boundMemberUnknownMsg(tvName: string, prop: string) {
-  const bAnn = tpBoundOfName(tvName)
-  return "the bound member `"
-    + prop
-    + "` on `"
-    + tvName
-    + "` names a type that does not resolve here — a bound alias body resolves in its OWN scope, so it cannot name `"
-    + tvName
-    + "`. Spell a self-referential member inline: `<"
-    + tvName
-    + ": { "
-    + prop
-    + "("
-    + tvName
-    + "): … }>` (the bound as written is `"
-    + boundText(bAnn)
-    + "`)"
-}
-
-// Bank the callee MEMBER node's missing-import answer for `memberFloorErr`.
-export function noteUfcsMiss(memIx: i32, specs: string) {
-  if memIx < 0 { return 0 }
-  if specs == "" { return 0 }
-  let i = 0
-  while i < ufcsMissAt.length {
-    if ufcsMissAt[i] == memIx { return 0 }
-    i = i + 1
-  }
-  ufcsMissAtPush(memIx)
-  ufcsMissSpecsPush(specs)
-  return 0
-}
-
-// Appended where a call read as `name<…>(…)` fails: the source may have meant a comparison,
-// `a < b, c > (d)`, which TypeScript's rule reads as type arguments.
-export const TY_ARG_READ_HINT = "; `<` … `>` before `(` or ending an expression is read as type arguments — if this was a comparison, parenthesise it: `(a < b)`"
-
-// The unknown-type sentence for a written type argument `name`, read right after it failed
-// to resolve. The comparison hint sits before any `did you mean`, and is dropped when the
-// failing part is another language's collection generic, which is plainly a type.
-export function tyArgUnknownText(name: string): string {
-  let part = unkTyPart
-  if part.length == 0 { part = name }
-  if foreignGenericHead(part) != 0 { return unknownTyText(name) }
-  return unknownTyTextIn(name, TY_ARG_READ_HINT)
-}
-
-// The hint when any of `args` is a call written with type arguments, else "".
-export function tyArgReadHintIfAny(args: i32[]): string {
-  let i = 0
-  while i < args.length {
-    if args[i] >= 0 {
-      if callHasTyArgs(args[i]) { return TY_ARG_READ_HINT }
-    }
-    i = i + 1
-  }
-  return ""
-}
-
-// A type-parameter list as written between the angle brackets: `K, V`.
-export function tyParamListText(names: string[]): string {
-  let out = ""
-  let i = 0
-  while i < names.length {
-    if i > 0 { out = out + ", " }
-    out = out + names[i]
-    i = i + 1
-  }
-  return out
-}
-
-// The domain refusal `tyPrintsAsRef` raises, written once so the direct spelling and the
-// generic pin cannot say it differently. Named type first (the subject the reader wrote),
-// then the domain, then the workaround after an em dash — `tErrUnsupported`'s message
-// convention, on a plain `tErr` channel.
-export function printRefRefusal(pt: i32): string {
-  return "print expects one scalar or string value ("
-    + printDomainStr()
-    + "), got "
-    + tyToStr(pt)
-    + " — print the elements or fields individually, e.g. `print(xs[0])`"
-}
-
-// The refusal's first clause, shared by every receiver.
-export function inOpHead(): string {
-  return "`in` is not an operator in VL outside a `for` loop's head"
-}
-
-// `s.includes(a)` spelled with the program's own operands where they are a name or a string
-// literal, else the placeholders.
-export function inStrFix(n: BinExpr): string {
-  let recv = placeKeyOf(n.binRight)
-  if recv == "" { recv = "s" }
-  let needle = placeKeyOf(n.binLeft)
-  const ln = nodeAt(n.binLeft)
-  if ln is StrLit { needle = ln.strText }
-  if needle == "" { needle = "x" }
-  return recv + ".includes(" + needle + ")"
-}
-
-// The sentence for `a in b` over a receiver of type `rt`, naming that receiver's own test;
-// a nullable receiver answers for its inner type.
-export function inOpRefusal(rt: i32): string {
-  const head = inOpHead()
-  if rt < 0 || rt >= T.tys.length { return head }
-  const base = nomErasedTyIx(rt)
-  if base < 0 || base >= T.tys.length { return head }
-  const t = tyAt(base)
-  match t {
-    TyMap => {
-      if t.mSet == 1 {
-        return head + "; to test set membership, use `s.has(x)`"
-      }
-      return head + "; to test for a key, use `m.has(k)`"
-    }
-    TyArray => {
-      return head
-        + "; use `xs.includes(x)` for a value, or `i < xs.length` for an index"
-    }
-    TyNullable => {
-      if t.nInner != base { return inOpRefusal(t.nInner) }
-    }
-    TyErr | TyObj | TyFunc | TyUnion | TyVar | TyLit | TyNeg | TyPrim => {}
-  }
-  return head
-}
-
-// A type pattern over a value union naming no type. A value there is named as one: the arms
-// of this vocabulary are member types, so a constant is not a pattern over it. `patIx` is the pattern.
-export function matchUnknownTypeMsg(nm: string, patIx: i32, st: i32) {
-  if identTyOf(patIx, nm) >= 0 || ambientTyOf(nm) >= 0 {
-    return "match pattern `"
-      + nm
-      + "` is a value, not a type — a pattern over "
-      + tyToStr(st)
-      + " is a member type or the `_` wildcard"
-  }
-  return "unknown type '" + nm + "' in match pattern"
-}
-
-// The sentence for member `prop` read on receiver `recvIx` when the receiver is a char literal,
-// or reaches one through un-annotated `const`s, and `prop` is another language's string method;
-// "" otherwise.
-export function foreignMemberNote(prop: string, recvIx: i32): string {
-  let r = if recvIx >= 0 && recvIx < P.nodes.length { unwrapParen(recvIx) } else { -1 }
-  let held = ""
-  const seen: i32[] = []
-  while r >= 0 && nodeAt(r) is Ident && !i32ListHas(seen, r) {
-    seen.push(r)
-    const rn = nodeAt(r)
-    // The first name the program spelled; a lowering's `$` binding is not one.
-    if held == "" && rn is Ident && rn.identName[0] != '$' {
-      held = rn.identName
-    }
-    const d = identConstDeclOf(r)
-    const dn = if d >= 0 { nodeAt(d) } else { null }
-    r = if dn is LetDecl && dn.letType < 0 && dn.letInit >= 0 { unwrapParen(dn.letInit) } else { -1 }
-  }
-  if r < 0 || !(nodeAt(r) is CharLit) { return "" }
-  const note = foreignNote(prop, "char")
-  if note == "" { return "" }
-  const on = if held == "" { "a char literal" } else { "`" + held + "`, which holds a char literal" }
-  return "`." + prop + "` is read on " + on + note
-}
-
-// The refused cast's note for a string operand `arg` and a numeric `target`: a cast does not
-// parse, and the `std:fmt` parser of that width answers `T | null`. "" otherwise.
-export function strParseCastHint(arg: i32, target: i32): string {
-  if arg < 0 || target < 0 || !isStringTy(arg) { return "" }
-  const p = primNameStr(primNameOf(target))
-  let fnName = ""
-  if p == "i32" { fnName = "parseI32" }
-  if p == "i64" { fnName = "parseI64" }
-  if p == "f64" { fnName = "parseF64" }
-  if fnName == "" { return "" }
-  return "; to read a number from a string, call `"
-    + fnName
-    + "` (`import { "
-    + fnName
-    + " } from \"std:fmt\"`), which answers `"
-    + p
-    + " | null`"
-}
-
-// Where an "expected void" comes from when nobody wrote `: void`: the bare `return`
-// elsewhere in the body, which pins the return type. Empty for every other want.
-export function bareRetVoidNote(want: i32): string {
-  if !curFnBareRetVoid { return "" }
-  if !isVoidTy(want) { return "" }
-  return " — a bare `return` in this body makes the function void; drop it, or return no value here; for a result that may be absent, annotate `: T | null` and `return null`"
 }

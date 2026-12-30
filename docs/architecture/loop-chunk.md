@@ -27,7 +27,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 
 ## Relation to other pages
 
-- [`ir-closed`](ir-closed/README.md): the IR emits the module the step rewrites; the step
+- The IR emits the module the step rewrites; the step
   reads no IR table.
 - The `-O` chain (`compiler/opt_pipe.vl`): the step is one step of it, over a decoded module.
 

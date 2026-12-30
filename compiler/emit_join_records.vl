@@ -1,7 +1,7 @@
 // `emit_join_records.vl` — whether a join widens a record, and the `jr*` fit tests
 // between a joined record's members.
 
-import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
+import { tySameSealed } from "./emit_ty_seal"
 import { IfStmt, nodeAt } from "./ast"
 import {
   T,
@@ -17,14 +17,10 @@ import {
   TyUnion,
   TyVar,
   tyAt,
-  tyFieldTyOf,
   tyIsLitUnion,
 } from "./check_types"
 import { tyIsNumUnion } from "./check_union_mint"
-import { code0KindOf } from "./emit_atom_kinds"
-import { sAnonOwnTy, sTyIx } from "./emit_state"
-import { primNameOf, tyIsNumericBox } from "./tyquery"
-export { tyIsListUnion } from "./tyquery"
+import { tyIsNumericBox } from "./tyquery"
 
 // A record type with any nullable wrapper removed, or -1 when `ty` is not a record.
 export function recordBaseTy(ty: i32): i32 {
@@ -100,72 +96,6 @@ function jrSameMember(a: i32, b: i32): boolean {
   return tySameSealed(a, b)
 }
 
-// Whether a record stored at the row of type `a` differs, somewhere in its fields, from one
-// stored at the row of type `b`: the two are then two wasm structs, and handing one where the
-// other is declared needs a converting copy. Field types are compared through nested records.
-export function recordRepDiffers(a: i32, b: i32, depth: i32): boolean {
-  const ra = recordBaseTy(a)
-  const rb = recordBaseTy(b)
-  if ra < 0 || rb < 0 || depth > 8 || tyEqSealed(ra, rb) { return false }
-  const ta = tyAt(ra)
-  const tb = tyAt(rb)
-  if ta is TyObj {
-    if tb is TyObj {
-      let i = 0
-      while i < tb.objFieldNames.length {
-        const bf = tb.objFieldTypes[i]
-        let af = -1
-        let k = 0
-        while k < ta.objFieldNames.length {
-          if ta.objFieldNames[k] == tb.objFieldNames[i] {
-            af = ta.objFieldTypes[k]
-          }
-          k = k + 1
-        }
-        if fieldRepDiffers(af, bf, depth) { return true }
-        i = i + 1
-      }
-    }
-  }
-  return false
-}
-
-// Whether a field of type `af` and one of type `bf` are stored differently.
-function fieldRepDiffers(af: i32, bf: i32, depth: i32): boolean {
-  if af < 0 || bf < 0 || af >= T.tys.length || bf >= T.tys.length {
-    return false
-  }
-  if tyEqSealed(af, bf) { return false }
-  if recordBaseTy(af) >= 0 && recordBaseTy(bf) >= 0 {
-    return recordRepDiffers(af, bf, depth + 1)
-  }
-  const sb = fieldStorageTag(bf)
-  if sb != 0 && sb != fieldStorageTag(af) { return true }
-  const bp = primNameOf(bf)
-  const ap = primNameOf(af)
-  return bp != null && ap != null && bp != ap
-}
-
-// 1 for a union box, 2 for a nullable, 0 for a type stored by its own kind.
-function fieldStorageTag(ty: i32): i32 {
-  const t = tyAt(ty)
-  match t {
-    TyUnion => {
-      return 1
-    }
-    TyNullable => {
-      return 2
-    }
-    TyPrim | TyErr | TyFunc | TyObj | TyArray | TyVar | TyLit | TyNeg | TyMap => {
-      // Stored by its own kind, which the scalar comparison after it tells apart.
-      return 0
-    }
-  }
-}
-
-// The refusal a record value meets where a join of records needs it converted.
-export const RECORD_COPY_MSG = "emitProgram: this branch hands over a record whose field types differ from the record the branches join to, and a record is shared rather than converted — write the branch as an object literal, or give the value the joined type where it is declared"
-
 // The type record `t` gives field `name`, or -1.
 export function recordFieldTy(t: TyObj, name: string): i32 {
   let i = 0
@@ -176,22 +106,10 @@ export function recordFieldTy(t: TyObj, name: string): i32 {
   return -1
 }
 
-// The refusal a function-value argument meets when its result is a join of nested records.
-export const NESTED_LAMBDA_JOIN_MSG = "emitProgram: this function value returns records that join into one whose fields hold records, and handed to a parameter it would be read at another row of those field names — annotate the function value's return type with the joined record"
-
 // Whether node `ix` is a numeric union box: a numeric union, or a value `if` joining numbers
 // with `null`, whose arms alone would each read as one width.
 export function numBoxExpr(ix: i32, t: i32): boolean {
   if t < 0 || t >= T.tys.length || tyAt(t) is TyPrim { return false }
   if tyIsNumUnion(t) { return true }
   return nodeAt(ix) is IfStmt && tyIsNumericBox(t)
-}
-
-// The code-0 kind (`code0KindOf`) of row `si`'s field `name`, off the row's own type and then,
-// for an anonymous row, its minting literal's; 0 when neither says.
-export function rowFieldCode0Kind(si: i32, name: string): i32 {
-  if si < 0 || si >= sTyIx.length { return 0 }
-  const rk = code0KindOf(tyFieldTyOf(sTyIx[si], name))
-  if rk != 0 { return rk }
-  return code0KindOf(tyFieldTyOf(sAnonOwnTy.get(si) ?? -1, name))
 }

@@ -211,20 +211,6 @@ export let cUserTypes: Map<string, i32> = Map()
 // leaves some functions out. `initChecker` resets it.
 export let nearNamesAsked: string[] = []
 export function nearNamesNote(name: string): void { nearNamesAsked.push(name) }
-// Whether such a search could have picked one of `names`: one within its edit budget, or the verb a
-// keyed name starts with (`lt` for `ltF32x4`). `any` answers for names not listed.
-export function nearNameAmong(names: string[], any: boolean): boolean {
-  if any && nearNamesAsked.length > 0 { return true }
-  for asked in nearNamesAsked {
-    const budget = tySuggestBudget(asked.length)
-    for f in names {
-      const heads = f.length <= asked.length && asked.slice(0, f.length) == f
-      if heads || tyEditDist(asked, f) <= budget { return true }
-    }
-  }
-  return false
-}
-
 // `tyMutEpoch` advances on every in-place mutation of an existing `T.tys` entry — any
 // event that can change a type's canonical structural id (`repCanonId`, `emit_rep.vl`),
 // whose memos are stamped with it. A bump is always safe and a missed one is a soundness
@@ -264,11 +250,6 @@ export function tyFillAt(row: i32, hole: i32, was: i32, writer: string) {
 
 // The first writer that called `tyFillAt` over a set value, or ""; reset per program.
 export let tyFillMisuse = ""
-export function tyFillMisuseReset() {
-  tyFillMisuse = ""
-  return 0
-}
-
 function tyFillBump(row: i32, hole: i32) {
   tyMutEpoch = tyMutEpoch + 1
   const n = tyFreshRowMark.length
@@ -276,7 +257,6 @@ function tyFillBump(row: i32, hole: i32) {
     && (row >= 0 && row >= tyFreshRowMark[n - 1]
     || row < 0 && hole >= 0 && hole >= tyFreshHoleMark[n - 1])
   if fresh { return 0 }
-  if holeJrnOn && row >= 0 { holeJrnRow = true }
   tyEmitEpoch = tyEmitEpoch + 1
   return 0
 }
@@ -312,9 +292,6 @@ export let cUserTypesVer = 0
 
 // Each generic nested in another function, by declaration node, to its enclosing declaration.
 export let nestParentOf: Map<i32, i32> = Map()
-export function nestParentOfPut(k: i32, v: i32) { nestParentOf.set(k, v) }
-export function nestParentOfReset() { return nestParentOf = Map() }
-
 // The nested generic whose parameter type-variable row `row` names, or -1: a substitution binds
 // such a row only at that generic's own calls (`substTyDeep`).
 export function tvNestDeclOf(row: i32): i32 {
@@ -338,16 +315,6 @@ export let tyToStrStack: i32[] = []
 // prints `_`. The holes met so far, in order; a hole's letter is its index.
 export let tyReaderOn = false
 export let tyReaderHoles: string[] = []
-export function tyReaderBegin() {
-  tyReaderOn = true
-  tyReaderHoles = []
-  return 0
-}
-export function tyReaderEnd() {
-  tyReaderOn = false
-  tyReaderHoles = []
-  return 0
-}
 // Hole `name`'s letter in the reader's rendering: `A` for the first hole met, then `B`, ….
 function tyReaderHole(name: string): string {
   let k = 0
@@ -404,47 +371,6 @@ function tyReachesEmptyHoleIn(ty: i32, seen: i32[]): boolean {
   }
 }
 
-// True when `ty` contains a `TyUnion` reachable through struct fields, array elements, map
-// values or nullable inners. Gates `recordRepTyAdopt` for the union-softening case: an ObjLit
-// field value narrower than a destination union field softens the recorded rep, so a
-// same-fieldset twin resolves wrong; re-stamping the rep to the destination corrects it.
-export function tyReachesUnion(ty: i32): boolean {
-  const seen: i32[] = []
-  return tyReachesUnionIn(ty, seen)
-}
-
-// `tyReachesUnion` over the types not in `seen`: one already walked held nothing, or is on a cycle.
-function tyReachesUnionIn(ty: i32, seen: i32[]): boolean {
-  if ty < 0 || i32ListHas(seen, ty) { return false }
-  seen.push(ty)
-  const t = tyAt(ty)
-  return match t {
-    TyUnion => true
-    TyArray => tyReachesUnionIn(tyElemOf(t), seen)
-    TyMap => tyReachesUnionIn(tyValOf(t), seen)
-    TyNullable => tyReachesUnionIn(t.nInner, seen)
-    TyObj => {
-      let i = 0
-      while i < t.objFieldTypes.length {
-        if tyReachesUnionIn(t.objFieldTypes[i], seen) { return true }
-        i = i + 1
-      }
-      false
-    }
-    // No union is reachable through any of these.
-    TyPrim | TyFunc | TyNeg | TyVar | TyLit | TyErr => false
-  }
-}
-
-// The shapes `constrainEmptyD` descends — a destination witness worth banking for the
-// deferred inferred-return pin. A scalar witness would occupy the slot and pin nothing.
-export function tyPinsEmptyHoles(ty: i32): boolean {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyNullable { return tyPinsEmptyHoles(t.nInner) }
-  return t is TyArray || t is TyMap || t is TyObj
-}
-
 // Well-known primitive type-arena indices, pinned by `initChecker` so the hot
 // primitives are interned once (not re-pushed per use). `-1` until initialized.
 export let TY_I32 = -1
@@ -458,9 +384,6 @@ export let TY_F32 = -1
 export let TY_BOOL = -1
 
 export let TY_STR = -1
-// `string | null`, interned once at init so an emit-side decode can name it without minting.
-export let TY_NUL_STR = -1
-
 export let TY_VOID = -1
 
 export let TY_ERR = -1
@@ -507,23 +430,6 @@ export function tyIsWidePrim(ty: i32): boolean {
 export function tyLitUnionHashesI32(k: i32): boolean {
   if tyIsLitUnion(k) { return true }
   return numLitUnionBaseTy(k) == TY_I32
-}
-
-// Renames type variable row `ix` in place, keeping its owner; a no-op on any other row. The
-// emitter's way to tell apart two declared parameters one name spells.
-export function tyVarRenameRow(ix: i32, name: string) {
-  if ix < 0 || ix >= T.tys.length || !(tyAt(ix) is TyVar) { return 0 }
-  const old = tyAt(ix)
-  if !(old is TyVar) { return 0 }
-  const t: Ty = {
-    tvName: name,
-    tvKind: old.tvKind,
-    tvBinder: old.tvBinder,
-    tvIdx: old.tvIdx,
-  }
-  T.tys[ix] = t
-  tyVarRenames = tyVarRenames + 1
-  return 0
 }
 
 // How many `tyVarRenameRow` rewrites have run: an in-place arena write `tyMutEpoch` does not count.
@@ -615,29 +521,6 @@ export let nwNames: string[] = []
 
 export let nwBaseTyIxs: i32[] = []
 
-// Whether `m` is `cap` or one of its members.
-export function tyMemberWithin(m: i32, cap: i32): boolean {
-  if m < 0 || cap < 0 { return false }
-  if tySame(m, cap) { return true }
-  let c = cap
-  const ct = tyAt(cap)
-  if ct is TyNullable {
-    if nhInnerOpen(ct.nInner) { return false }
-    if tySame(m, ct.nInner) { return true }
-    c = ct.nInner
-  }
-  if c < 0 { return false }
-  const cu = tyAt(c)
-  if cu is TyUnion {
-    let i = 0
-    while i < cu.uMembers.length {
-      if tySame(m, cu.uMembers[i]) { return true }
-      i = i + 1
-    }
-  }
-  return false
-}
-
 // The base scalar a literal type softens to: a string literal to `string`, an integer to its
 // magnitude-defaulted integer type. An integer literal past the i32 range softens
 // to i64, so the literal-aware assignability path never sneaks an out-of-range literal into an
@@ -706,35 +589,6 @@ export function softenLitTy(ty: i32) {
   }
 }
 
-// A number, `boolean` or `string`: a type with one rep under any inference.
-export function tyIsPlainScalar(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if t is TyPrim {
-    match t.primName {
-      "i32" | "i64" | "f32" | "f64" | "boolean" | "string" => {
-        return true
-      }
-      "void" | "null" | "never" | "u8" | "i8" | "u16" | "i16" | "v128" => {
-        return false
-      }
-    }
-  }
-  return false
-}
-
-// Whether `ty` is or holds, through lists, a union, a nullable or a function: a value whose rep
-// depends on the destination it is built for. Unknown below `depth`.
-export function tyRepVaries(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return true }
-  const t = tyAt(ty)
-  return match t {
-    TyUnion | TyNullable | TyFunc => true
-    TyArray => tyRepVaries(tyElemOf(t))
-    TyPrim | TyErr | TyObj | TyMap | TyVar | TyLit | TyNeg => false
-  }
-}
-
 // The primitive name as text, for the few consumers that spell it into a string rather than decide
 // on it — a rep key builder, and the `as`-target spelling the canon pass writes back onto the node.
 // Absence renders empty, which is what those sites read.
@@ -754,23 +608,6 @@ export function tyIsDeclaredParam(t: i32): boolean {
 // Whether `t` is a primitive type, which no union box is.
 export function tyIsPrimIx(t: i32): boolean {
   return t >= 0 && t < T.tys.length && tyAt(t) is TyPrim
-}
-
-// Whether `ty` is a union whose every member is a list.
-export function tyUnionAllLists(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      const m = t.uMembers[i]
-      if m < 0 || m >= T.tys.length { return false }
-      if !(tyAt(m) is TyArray) { return false }
-      i = i + 1
-    }
-    return t.uMembers.length >= 2
-  }
-  return false
 }
 
 // Whether declared type parameter row `a` and type `b` are two different declared parameters.
@@ -925,35 +762,6 @@ function tyMayHoldFnIn(ty: i32, seen: i32[]): boolean {
     TyPrim | TyErr | TyVar | TyLit | TyNeg => {
       return false
     }
-  }
-}
-
-// True when the type at `ti` carries a bare-`null` hole in a struct-field or array-element position
-// (`{f: null}`, `{f: {f: null}}`, `null[]` inside a field): such a render is a literal's own
-// structural inference, never a spellable annotation, so no registered shape row can match it and a
-// name-keyed consumer mis-keys. Walks `TyObj`/`TyArray` only, each type once.
-export function tyHasNullHole(ti: i32): boolean {
-  const seen: i32[] = []
-  return tyHasNullHoleIn(ti, seen)
-}
-
-function tyHasNullHoleIn(ti: i32, seen: i32[]): boolean {
-  if ti < 0 || !tyWalkEnter(ti, seen) { return false }
-  const t = tyAt(ti)
-  return match t {
-    TyPrim => t.primName == "null"
-    TyObj => {
-      const fts = t.objFieldTypes
-      let i = 0
-      while i < fts.length {
-        if tyHasNullHoleIn(fts[i], seen) { return true }
-        i = i + 1
-      }
-      false
-    }
-    TyArray => tyHasNullHoleIn(tyElemOf(t), seen)
-    // Not walked: a `null` under one of these is spellable, or not a literal's own inference.
-    TyFunc | TyUnion | TyNullable | TyMap | TyNeg | TyVar | TyLit | TyErr => false
   }
 }
 
@@ -1655,7 +1463,7 @@ const tyEqBStack: i32[] = []
 // Set only inside `tyEqSameHoles`: `tyEq` then tells two inference holes apart by name.
 let tyEqHolesExact = false
 // Set only inside `tyEqSameCells`: `tyEq` then tells two open lists or maps apart by identity.
-let tyEqCellsExact = false
+const tyEqCellsExact = false
 
 // `tyEq` with each inference hole equal only to itself, so two types it calls equal name the
 // same holes and substitute alike.
@@ -1665,17 +1473,6 @@ export function tyEqSameHoles(a: i32, b: i32): boolean {
   tyEqHolesExact = true
   const r = tyEq(a, b)
   tyEqHolesExact = was
-  return r
-}
-
-// `tyEqSameHoles` with each open list or map equal only to itself too: two distinct allocations
-// are two cells, as two holes are, so a demand on one is not a demand on the other.
-export function tyEqSameCells(a: i32, b: i32): boolean {
-  if a == b { return true }
-  const was = tyEqCellsExact
-  tyEqCellsExact = true
-  const r = tyEqSameHoles(a, b)
-  tyEqCellsExact = was
   return r
 }
 
@@ -2038,79 +1835,6 @@ export function objRowNamesDistinct(ix: i32): boolean {
     i = i + 1
   }
   return true
-}
-
-// Whether `ix` has an emitter-classifiable synthetic name (`tyToEmitName(ix) != ""`),
-// decided structurally without building the name and paying its allocation. Same arms in
-// the same order as `tyToEmitName`; the litunion-alias legs aren't mirrored since they only
-// change the spelling, never the answer. Has no cycle guard, matching `tyToEmitName`.
-export function tyIsEmitRepresentable(ix: i32): boolean {
-  if ix < 0 { return false }
-  const t = tyAt(ix)
-  // Exhaustive over `Ty`, deliberately without a `_` arm: a new variant breaks the
-  // self-compile here instead of silently answering `false`, sending every caller down
-  // its fallback path.
-  match t {
-    TyPrim => {
-      return t.primName != "never"
-    }
-    TyLit => {
-      return true
-    }
-    TyUnion => {
-      const members = t.uMembers
-      // An empty union produces no parts, and `tyToEmitName` returns "" for it.
-      if members.length == 0 { return false }
-      let i = 0
-      while i < members.length {
-        if !tyIsEmitRepresentable(members[i]) { return false }
-        i = i + 1
-      }
-      return true
-    }
-    TyNullable => {
-      return tyIsEmitRepresentable(t.nInner)
-    }
-    TyObj => {
-      // A field-less shape renders `{}` — non-empty, so representable.
-      const ftys = t.objFieldTypes
-      let i = 0
-      while i < ftys.length {
-        if !tyIsEmitRepresentable(ftys[i]) { return false }
-        i = i + 1
-      }
-      return true
-    }
-    TyArray => {
-      return tyIsEmitRepresentable(tyElemOf(t))
-    }
-    TyMap => {
-      if !tyIsEmitRepresentable(tyKeyOf(t)) { return false }
-      return tyIsEmitRepresentable(tyValOf(t))
-    }
-    TyFunc => {
-      if tyReachesSelfBare(ix) { return false }
-      const ps = t.fnParamTypes
-      let i = 0
-      while i < ps.length {
-        if !tyIsEmitRepresentable(ps[i]) { return false }
-        i = i + 1
-      }
-      return tyIsEmitRepresentable(t.fnRet)
-    }
-    TyVar => {
-      // An unsolved type parameter has no emitter name.
-    }
-    TyNeg => {
-      // A residual negation — `intersectTy` folds the rest — has no emitter name.
-    }
-    TyErr => {
-      // The error/unknown hole has no emitter name.
-    }
-  }
-  // The type-parameter, negation and error arms land here: `tyToEmitName` spells "" for
-  // each, so the capability answer is false.
-  return false
 }
 
 // Whether `tyToEmitName(ix)` is non-empty, decided once per arena node of the walk rather than
@@ -2695,31 +2419,6 @@ function tyNameObjFieldPreserve(ft: i32): string {
   return oneStrLitSpelling(ft)
 }
 
-// Whether `ix` is a record, or a list or nullable whose peel down those wrappers is one.
-export function tyWrapsRecord(ix: i32): boolean {
-  let k = ix
-  let steps = 0
-  while k >= 0 && k < T.tys.length && steps < 64 {
-    const t = tyAt(k)
-    match t {
-      TyObj => {
-        return true
-      }
-      TyNullable => {
-        k = t.nInner
-      }
-      TyArray => {
-        k = tyElemOf(t)
-      }
-      TyPrim | TyErr | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
-        return false
-      }
-    }
-    steps = steps + 1
-  }
-  return false
-}
-
 // `tyToNameGo`'s function arm: the closure-annotation form `(p1,p2)=>ret` of `t` (arena
 // index `ix`). "" if any parameter or the result is unrenderable.
 function tyNameFunc(ix: i32, t: TyFunc, nominal: boolean): string {
@@ -2894,21 +2593,6 @@ export function tyReachesSelf(ix: i32): boolean {
   if ix < 0 { return false }
   const seen: i32[] = []
   return tyReachesGo(ix, ix, seen, 0)
-}
-
-// Whether arena type `ix` reaches itself through no record: no text spells it, nor any type past it.
-export function tyReachesSelfBare(ix: i32): boolean {
-  const seen: i32[] = []
-  const todo: i32[] = []
-  tyChildrenOf(ix, todo)
-  while todo.length > 0 {
-    const t = todo.pop() ?? -1
-    if t == ix { return true }
-    if t < 0 || i32ListHas(seen, t) || tyAt(t) is TyObj { continue }
-    seen.push(t)
-    tyChildrenOf(t, todo)
-  }
-  return false
 }
 
 // `tyReachesSelf`, except that a walk that gives up past its depth answers true: the caller
@@ -3196,42 +2880,6 @@ export function newBrandName(name: string): boolean {
   return name != "" && !flatBrandName(name)
 }
 
-// The arena index of the brand named `name`, or -1.
-export function nomTyOfName(name: string): i32 {
-  let i = 0
-  while i < nwNames.length {
-    if nwNames[i] == name { return nwTyIxs[i] }
-    i = i + 1
-  }
-  return -1
-}
-
-// Does `dstTy` carry a nominal brand at or under its wrappers? The gate for the
-// expression-aware retry `nomLitAdopts` uses: shallow on purpose, since a slot check meets
-// only the type itself or one or two wrappers over it (`V?`, `V[]`, `V | null`).
-export function tyReachesBrand(ty: i32, d: i32) {
-  if ty < 0 { return false }
-  if d <= 0 { return false }
-  if nomNameOfTy(ty) != "" { return true }
-  const t = tyAt(ty)
-  return match t {
-    TyNullable => tyReachesBrand(t.nInner, d - 1)
-    TyArray => tyReachesBrand(tyElemOf(t), d - 1)
-    TyUnion => {
-      const ms = t.uMembers
-      let i = 0
-      let any = false
-      while i < ms.length {
-        if tyReachesBrand(ms[i], d - 1) { any = true }
-        i = i + 1
-      }
-      any
-    }
-    // Shallow on purpose: a brand under a field, map or closure is its own slot's question.
-    TyPrim | TyFunc | TyObj | TyMap | TyNeg | TyVar | TyLit | TyErr => false
-  }
-}
-
 export function tyIsNewtypeBrand(ty: i32): boolean {
   if ty < 0 { return false }
   let i = 0
@@ -3397,45 +3045,6 @@ export function ctxKeepsLitUnion(ctx: i32) {
   return false
 }
 
-// Does `ty` hold a record anywhere: itself, a `| null`, a union member, a list element, a map
-// entry, or a function's parameter or result?
-export function tyHoldsObj(ty: i32, depth: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return false }
-  const t = tyAt(ty)
-  match t {
-    TyObj => {
-      return true
-    }
-    TyNullable => {
-      return tyHoldsObj(t.nInner, depth - 1)
-    }
-    TyArray => {
-      return tyHoldsObj(tyElemOf(t), depth - 1)
-    }
-    TyMap => {
-      return tyHoldsObj(tyKeyOf(t), depth - 1)
-        || tyHoldsObj(tyValOf(t), depth - 1)
-    }
-    TyUnion => {
-      for m in t.uMembers {
-        if tyHoldsObj(m, depth - 1) { return true }
-      }
-      return false
-    }
-    TyFunc => {
-      if tyHoldsObj(t.fnRet, depth - 1) { return true }
-      for pt in t.fnParamTypes {
-        if tyHoldsObj(pt, depth - 1) { return true }
-      }
-      return false
-    }
-    // A leaf holds no record.
-    TyPrim | TyErr | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
 // `tyHoldsObj` at any depth: a record however many lists, maps or unions down. Each type is
 // asked once, so a type that holds itself ends.
 export function tyHoldsObjDeep(ty: i32): boolean {
@@ -3468,57 +3077,6 @@ function tyHoldsObjDeepIn(ty: i32, seen: i32[]): boolean {
     // A leaf holds no record.
     TyPrim | TyErr | TyVar | TyLit | TyNeg => false
   }
-}
-
-// Does `ty` hold a list, a map or a set anywhere a store could reach one?
-export function tyContainsColl(ty: i32): boolean {
-  const seen: i32[] = []
-  return tyContainsCollIn(ty, seen)
-}
-
-function tyContainsCollIn(ty: i32, seen: i32[]): boolean {
-  if ty < 0 || ty >= T.tys.length || !tyWalkEnter(ty, seen) { return false }
-  const t = tyAt(ty)
-  match t {
-    TyArray | TyMap => {
-      return true
-    }
-    TyNullable => {
-      return tyContainsCollIn(t.nInner, seen)
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        if tyContainsCollIn(t.uMembers[i], seen) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    TyObj => {
-      let i = 0
-      while i < t.objFieldTypes.length {
-        if tyContainsCollIn(t.objFieldTypes[i], seen) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
-// Membership test over a small arena-type list, by structural type identity — the second
-// dedup of the same alternatives `noteHoleAlt`/`holeAltIndex` already dedup by `tyEq`,
-// rather than the render-equality `tyToStr(m)` keys on: that truncates at depth and renders
-// `Nullable(TyFunc)`/`TyFunc(→ Nullable)` alike, so `tyEq` decides structurally instead.
-export function tyArrHasEq(xs: i32[], v: i32) {
-  let i = 0
-  while i < xs.length {
-    if tyEq(xs[i], v) { return true }
-    i = i + 1
-  }
-  return false
 }
 
 // A type that is still an inference hole (`TyVar`): an un-annotated param, or a derived hole.
@@ -3731,25 +3289,6 @@ function tyHasHoleWalk(tyIx: i32, trail: i32[]): boolean {
   }
 }
 
-// A type that definitively CANNOT be indexed `[i]`: a scalar primitive (i32 / f64 / i64 /
-// f32 / boolean / null / …) — anything but a `string`. An array / string / struct (may carry
-// a `"[]"` trap) / map / hole / error is NOT rejected here (it resolves or defers).
-export function tyIsNonIndexableScalar(tyIx: i32) {
-  if tyIx < 0 { return false }
-  const t = tyAt(tyIx)
-  if t is TyPrim { return t.primName != "string" }
-  return false
-}
-
-// Whether an argument cannot take a hole the body writes as a list (`a.push(x)`, `a[i] = x`): a
-// string, literal or not, can be indexed but not written.
-export function tyRefusesArrayWrite(tyIx: i32): boolean {
-  const s = softenLitTy(tyIx)
-  if s < 0 || s >= T.tys.length { return false }
-  const t = tyAt(s)
-  return t is TyPrim && t.primName == "string"
-}
-
 // A function-typed parameter, read off the arena. The demand this row parks is a FUNCTION
 // value's signature; a scalar or shape parameter whose argument rides a hole is the recorded
 // demand's business (`holeDemandOk`) and already reports, so parking one would say it twice.
@@ -3890,27 +3429,6 @@ export function admits(ty: i32, op: SOp): boolean {
   return supports(ty, op) && lowered(ty, op)
 }
 
-// Whether `ty` denotes an object — the one left-operand shape `checkBinary`'s operator
-// dispatch admits — looking through a one-member alias box `declaredTyOfName` otherwise keeps
-// opaque for the emitter's naming. The look-through happens only at the declaration:
-// doing it at the call site would collapse the box the emitter's own twin still reads.
-export function tyDenotesObj(ty: i32) {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyObj => true
-    TyUnion => {
-      if t.uMembers.length == 1 {
-        const m = tyAt(t.uMembers[0])
-        if m is TyObj { return true }
-      }
-      false
-    }
-    // No other shape is an object operand.
-    TyPrim | TyFunc | TyNullable | TyArray | TyMap | TyNeg | TyVar | TyLit | TyErr => false
-  }
-}
-
 // Does arena type `ty` name the type variable `name`, a parameter of declaration `decl` when given?
 // A variable carrying a binder names its binder's parameter only, so another generic's `T` is not
 // `decl`'s. An inference hole (`?fn.N`) never matches. Each type is walked once, so a recursive
@@ -3990,80 +3508,12 @@ function tyMentionsTyVarNamedIn(
   return false
 }
 
-// Whether type `ty` is, or holds within `depth` levels, the error type an earlier
-// diagnostic produced.
-export function tyMentionsErr(ty: i32): boolean {
-  const seen: i32[] = []
-  return tyMentionsErrIn(ty, seen)
-}
-
-// `tyMentionsErr` over the types not in `seen`: one already walked held nothing, or is on a cycle.
-function tyMentionsErrIn(ty: i32, seen: i32[]): boolean {
-  if ty < 0 || i32ListHas(seen, ty) { return false }
-  seen.push(ty)
-  const t = tyAt(ty)
-  match t {
-    TyErr => {
-      return true
-    }
-    TyArray => {
-      return tyMentionsErrIn(tyElemOf(t), seen)
-    }
-    TyNullable => {
-      return tyMentionsErrIn(t.nInner, seen)
-    }
-    TyNeg => {
-      return tyMentionsErrIn(t.negTy, seen)
-    }
-    TyMap => {
-      if tyMentionsErrIn(tyKeyOf(t), seen) { return true }
-      return tyMentionsErrIn(tyValOf(t), seen)
-    }
-    TyObj => {
-      for f in t.objFieldTypes {
-        if tyMentionsErrIn(f, seen) { return true }
-      }
-    }
-    TyUnion => {
-      for m in t.uMembers {
-        if tyMentionsErrIn(m, seen) { return true }
-      }
-    }
-    TyFunc => {
-      for p in t.fnParamTypes {
-        if tyMentionsErrIn(p, seen) { return true }
-      }
-      return tyMentionsErrIn(t.fnRet, seen)
-    }
-    TyPrim => {}
-    TyVar => {}
-    TyLit => {}
-  }
-  return false
-}
-
 // Whether `t` is an un-annotated parameter's hole (`paramHoleName`), not a declared type
 // parameter, whose body is checked for every instance by design.
 export function tyIsParamHole(t: i32): boolean {
   if t < 0 { return false }
   const v = tyAt(t)
   if v is TyVar { return v.tvName.length > 0 && v.tvName[0] == '?' }
-  return false
-}
-
-// True if struct-arena entry `er` (a `TyObj`) carries a `TyMap` field directly or inside a
-// nested `TyObj` field (any depth). The `structMapFieldRetName` gate.
-export function tyObjHasMapField(er: i32): boolean {
-  return tyMapFieldIn(er, [])
-}
-
-function tyMapFieldIn(er: i32, seen: i32[]): boolean {
-  const t = tyAt(er)
-  if !(t is TyObj) || !tyWalkEnter(er, seen) { return false }
-  // Only a direct or record-nested map field counts.
-  for ft in t.objFieldTypes {
-    if ft >= 0 && (tyAt(ft) is TyMap || tyMapFieldIn(ft, seen)) { return true }
-  }
   return false
 }
 
@@ -4093,33 +3543,6 @@ export function tyPrintsAsRef(pt: i32, depth: i32) {
     // A literal's scalar, or the error type: none is a reference.
     TyNeg | TyLit | TyErr => false
   }
-}
-
-// Whether `er` is a union of two or more members at least one of which is a struct, declared or
-// not. `valueUnionRetName` renders "" for every such union and each reps as the box, so a binding or join inferring one needs its row minted from this side
-// rather than from a name nothing spells.
-export function tyIsStructBearingUnion(er: i32) {
-  if er < 0 { return false }
-  const t = tyAt(er)
-  // A nullable union is a union too: `string | A | null` interns as `TyNullable` over its
-  // non-null members, and the niche holds exactly one non-null member, so two or more is the
-  // same box with `null` as a member tag.
-  if t is TyNullable { return tyIsStructBearingUnion(t.nInner) }
-  if !(t is TyUnion) { return false }
-  const ms = t.uMembers
-  if ms.length < 2 { return false }
-  let nObj = 0
-  let i = 0
-  while i < ms.length {
-    // A statement `if` whose one arm yields a record joins it with `void`, which is no value.
-    if ms[i] == TY_VOID { return false }
-    if ms[i] >= 0 {
-      const m = tyAt(ms[i])
-      if m is TyObj { nObj = nObj + 1 }
-    }
-    i = i + 1
-  }
-  return nObj > 0
 }
 
 // Whether a leaf of the union or nullable `er` is a literal, within `depth` levels.
@@ -4153,25 +3576,6 @@ function tyHasLitLeafIn(er: i32, seen: i32[]): boolean {
   return false
 }
 
-// Whether union `er` has a litunion-array member (`K0[]`, `("a"|"b")[]`) — the arm
-// `litUnionArrayValueUnionRetName` exists for, decided from the arena instead of from
-// `litUnionArrayElemOf` over a rendered member name.
-export function tyUnionHasLitUnionArrayMember(er: i32) {
-  if er < 0 { return false }
-  const t = tyAt(er)
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      const m = tyAt(t.uMembers[i])
-      if m is TyArray {
-        if tyIsLitUnion(tyElemOf(m)) { return true }
-      }
-      i = i + 1
-    }
-  }
-  return false
-}
-
 // Whether nullable-inner type `it` is an array of a plain `i32`/`boolean` element — the
 // `T[] | null` shape that reps as the `nullist` niche and carries the `>o` value-call result
 // token. A distinct-backing leaf (`i64`/`f64`/`f32`/`string`) is not this, and a litunion
@@ -4200,36 +3604,6 @@ export function tyIsNulI32BackedListInner(itIx: i32) {
   return false
 }
 
-// Whether `er` is a union, or a nullable one, that a join of maps makes: two or more map types,
-// which a delivery would not widen one into the other, or for an `if` one map beside any other
-// member, whose binding is the box.
-export function tyIsMapJoinUnion(er: i32, isIf: boolean): boolean {
-  if er < 0 { return false }
-  const t = tyAt(er)
-  match t {
-    TyNullable => {
-      return tyIsMapJoinUnion(t.nInner, isIf)
-    }
-    TyUnion => {
-      let maps = 0
-      let i = 0
-      while i < t.uMembers.length {
-        const m = t.uMembers[i]
-        if m == TY_VOID { return false }
-        if m >= 0 {
-          if tyAt(m) is TyMap { maps = maps + 1 }
-        }
-        i = i + 1
-      }
-      if isIf { return maps >= 1 && t.uMembers.length >= 2 }
-      return maps >= 2
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
 // Whether `ty` is the primitive `name`.
 export function tyPrimNameIs(ty: i32, name: string): boolean {
   if ty < 0 || ty >= T.tys.length { return false }
@@ -4247,25 +3621,6 @@ export function tyAmong(ty: i32, tys: i32[]): boolean {
   }
   return false
 }
-
-// Whether `ty` is a union every member of which is a map.
-export function tyAllMaps(ty: i32): boolean {
-  const s = tyAt(ty)
-  if s is TyUnion {
-    let i = 0
-    while i < s.uMembers.length {
-      const m = s.uMembers[i]
-      if m < 0 || m >= T.tys.length { return false }
-      if !(tyAt(m) is TyMap) { return false }
-      i = i + 1
-    }
-    return true
-  }
-  return false
-}
-
-// `nullableInnerOrNone` under the name fenced modules still import.
-export function tyNulInnerTy(ty: i32): i32 { return nullableInnerOrNone(ty) }
 
 // The inner type of the nullable `ty`, else -1: not a nullable, or an open hole whose inner is the
 // sentinel -1.
@@ -4307,11 +3662,6 @@ export function tyArrayElemPrim(ty: i32): PrimName | null {
   return null
 }
 
-// The decision form — `tyIsPrimNamed`'s shape over the array element.
-export function tyArrayElemPrimIs(ty: i32, nm: PrimName): boolean {
-  return tyArrayElemPrim(ty) == nm
-}
-
 // The element prim as text, for the one consumer that carries it onward as a name.
 export function tyArrayElemPrimName(ty: i32): string {
   return primNameStr(tyArrayElemPrim(ty))
@@ -4323,89 +3673,12 @@ export function tyIsNulStringRep(ty: i32): boolean {
   return tyNulInnerIsPrim(ty, "string")
 }
 
-export function tyHasRepHoleAt(tyIx: i32): boolean {
-  const seen: i32[] = []
-  return tyHasRepHoleAtIn(tyIx, seen)
-}
-
-// `tyHasRepHoleAt` over the types not in `seen`: one already walked held nothing, or is on a cycle.
-function tyHasRepHoleAtIn(tyIx: i32, seen: i32[]): boolean {
-  if tyIx < 0 || i32ListHas(seen, tyIx) { return false }
-  seen.push(tyIx)
-  const t = tyAt(tyIx)
-  return match t {
-    TyVar => true
-    TyArray => tyHasRepHoleAtIn(tyElemOf(t), seen)
-    TyNullable => tyHasRepHoleAtIn(t.nInner, seen)
-    TyMap => {
-      if tyHasRepHoleAtIn(tyKeyOf(t), seen) { return true }
-      tyHasRepHoleAtIn(tyValOf(t), seen)
-    }
-    TyObj => {
-      const ofts = t.objFieldTypes
-      let i = 0
-      while i < ofts.length {
-        if tyHasRepHoleAtIn(ofts[i], seen) { return true }
-        i = i + 1
-      }
-      false
-    }
-    TyUnion => {
-      const ums = t.uMembers
-      let u = 0
-      while u < ums.length {
-        if tyHasRepHoleAtIn(ums[u], seen) { return true }
-        u = u + 1
-      }
-      false
-    }
-    // A `TyFunc` is deliberately not descended into — a closure parameter's rep does not
-    // depend on what its own params/return contain (see `nodeTyHasRepTyVar`).
-    TyFunc | TyPrim | TyNeg | TyLit | TyErr => false
-  }
-}
-
 // Membership in the set `flags` indexes. Out of range answers false and never traps, which
 // covers both a negative index and an arena that outgrew the set.
 export function cTyIxSetHas(flags: boolean[], v: i32) {
   if v < 0 { return false }
   if v >= flags.length { return false }
   return flags[v]
-}
-
-// Whether type `ty` reaches a closure — as itself, through a nullable wrapper, an array
-// element, an object field, a union arm, or a map value — however deep; a recursive type is walked
-// once per row. Wider than the name walk it replaced, safely so because `fnValUsed` is monotone.
-export function tyReachesClosure(ty: i32): boolean {
-  const seen: i32[] = []
-  return tyReachesClosureIn(ty, seen)
-}
-
-function tyReachesClosureIn(ty: i32, seen: i32[]): boolean {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyFunc => true
-    TyNullable => tyReachesClosureIn(t.nInner, seen)
-    TyArray => tyReachesClosureIn(tyElemOf(t), seen)
-    TyObj => {
-      if !tyWalkEnter(ty, seen) { return false }
-      for f in t.objFieldTypes {
-        if tyReachesClosureIn(f, seen) { return true }
-      }
-      false
-    }
-    TyUnion => {
-      if !tyWalkEnter(ty, seen) { return false }
-      for m in t.uMembers {
-        if tyReachesClosureIn(m, seen) { return true }
-      }
-      false
-    }
-    TyMap => tyReachesClosureIn(tyValOf(t), seen)
-    // Leaves: no closure under any of these.
-    TyPrim | TyNeg | TyVar | TyLit | TyErr => false
-  }
 }
 
 // The declared alias name of litunion type index `ty` (`type K = "a" | "b"` -> "K"), or "" when
@@ -4622,16 +3895,7 @@ export function asgNegCount(): i32 { return asgNegHits }
 
 // By `binder:dst`, the type parameters of declaration `binder` whose values its body delivers to a
 // slot typed by its parameter `dst` (`tvFlowNote`): that slot holds what is written to it.
-let tvFlows: Map<string, string[]> = Map()
-// By `binder:dst`, whether a value of another declaration's type parameter reaches a slot typed by
-// parameter `dst` of declaration `binder` (`tvFlowNote`).
-let tvFlowForeign: Map<string, boolean> = Map()
-
-// Whether a value of another declaration's type parameter reaches a slot typed by `dst` of
-// declaration `binder`.
-export function tvFlowFromAnother(binder: i32, dst: string): boolean {
-  return tvFlowForeign[i32ToStr(binder) + ":" + dst] ?? false
-}
+const tvFlows: Map<string, string[]> = Map()
 
 // Notes a delivery of a value of type parameter `src` to a slot of type parameter `dst` of one
 // declaration, as the check accepts it.
@@ -4647,10 +3911,7 @@ export function tvFlowNote(src: i32, dst: i32) {
   if s.tvBinder < 0 || d.tvBinder < 0 { return 0 }
   // A value of another declaration's type parameter reaches the slot: no one call's arguments
   // bind its set, so the slot's parameter holds more than any join of them.
-  if s.tvBinder != d.tvBinder {
-    tvFlowForeign[i32ToStr(d.tvBinder) + ":" + d.tvName] = true
-    return 0
-  }
+  if s.tvBinder != d.tvBinder { return 0 }
   if s.tvName == d.tvName { return 0 }
   const k = i32ToStr(s.tvBinder) + ":" + d.tvName
   const l = tvFlows[k] ?? []
@@ -4660,37 +3921,6 @@ export function tvFlowNote(src: i32, dst: i32) {
   l.push(s.tvName)
   tvFlows[k] = l
   return 0
-}
-
-// The type parameters of declaration `binder` whose values reach a slot typed by its `dst`, through
-// any chain of such deliveries.
-export function tvFlowsInto(binder: i32, dst: string): string[] {
-  const out: string[] = []
-  const todo: string[] = [dst]
-  while todo.length > 0 {
-    const t = todo.pop() ?? ""
-    for n in tvFlows[i32ToStr(binder) + ":" + t] ?? [] {
-      let have = n == dst
-      for o in out {
-        if o == n { have = true }
-      }
-      if !have {
-        out.push(n)
-        todo.push(n)
-      }
-    }
-  }
-  return out
-}
-
-export function tyVarOwnerReset() {
-  asgNegHits = 0
-  tvFlows = Map()
-  tvFlowForeign = Map()
-  tyVarOwner = Map()
-  tvSlotBounds = Map()
-  tvStorageBounds = Map()
-  return tvSlotShown = Map()
 }
 
 // The declaring function recorded for a `TyVar` row, or "" when unrecorded.
@@ -4704,16 +3934,6 @@ export function tyVarOwnerOf(tyIx: i32): string {
 // layers flattened in order. Index equality is construction identity, not type identity, and
 // this is no replacement for it where identity is nominal (a declared union's declaration).
 export function tySame(a: i32, b: i32): boolean { return tySameAt(a, b, 24) }
-
-// Whether `t` is a union whose every member is a primitive type.
-export function tyIsPrimUnion(t: i32): boolean {
-  const u = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(u is TyUnion) { return false }
-  for m in u.uMembers {
-    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyPrim) { return false }
-  }
-  return true
-}
 
 // A non-negative key two types share whenever `tySame` holds of them, from the constructor and a
 // scalar's name, a function's arity, a record's field names in any order, a type parameter's slot,
@@ -5046,33 +4266,6 @@ export function tyNestedArrLeafRenders(elemTy: i32): boolean {
   return false
 }
 
-// Whether `ty` carries a literal anywhere in its member tree, so its `RC_ROOT` emit render is
-// lossy: `ctxKeepsLitUnion` is false at `RC_ROOT`, so `"pp" | "qq"`, `1 | 2` and `K | string`
-// all render as the base scalar their members soften to. Two such types render alike without
-// denoting the same value set, so any equality test over `tyToEmitName` must decline them.
-export function tyRenderSoftensLits(ty: i32) {
-  return tyRenderSoftensLitsGo(ty, 8)
-}
-
-function tyRenderSoftensLitsGo(ty: i32, depth: i32) {
-  if ty < 0 || depth <= 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyLit => true
-    TyUnion => {
-      const ms = t.uMembers
-      let i = 0
-      while i < ms.length {
-        if tyRenderSoftensLitsGo(ms[i], depth - 1) { return true }
-        i = i + 1
-      }
-      false
-    }
-    // Softening happens only at a union's members; a literal under these keeps its render.
-    TyPrim | TyFunc | TyObj | TyNullable | TyArray | TyMap | TyNeg | TyVar | TyErr => false
-  }
-}
-
 // `tyIsLitUnion` including its one-member spelling — a bare string `TyLit`, which is not a
 // `TyUnion` and so answers no there. Deliberately a second predicate rather than a widening of
 // `tyIsLitUnion`, which decides the rep of a declared type at a dozen sites where a bare
@@ -5132,23 +4325,6 @@ export function tyIsLitUnionArray(ty: i32) {
   if t is TyArray {
     const r = tyIsLitUnion(tyElemOf(t))
     return r
-  }
-  return false
-}
-
-// Whether `ti` is a `TyMap` whose value — at any map-nesting depth, one nullable wrapper
-// peeled per level — is a literal union. The map-value usage arm of `anyLitUnionUsed`.
-export function tyMapValIsLitUnion(ti: i32, depth: i32): boolean {
-  if ti < 0 || depth <= 0 { return false }
-  const t = tyAt(ti)
-  if t is TyMap {
-    let v = tyValOf(t)
-    if v < 0 { return false }
-    const vt = tyAt(v)
-    if vt is TyNullable { v = vt.nInner }
-    if v < 0 { return false }
-    if tyIsLitUnion(v) { return true }
-    return tyMapValIsLitUnion(v, depth - 1)
   }
   return false
 }
@@ -5247,69 +4423,11 @@ export function tyLitMemberTexts(ty: i32) {
   return out
 }
 
-// Whether `tyLitMemberTexts(ty)` is non-empty, read without building the list.
-export function tyHasLitMemberText(ty: i32): boolean {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  match t {
-    TyUnion => {
-      for u in t.uMembers {
-        const m = tyAt(u)
-        if m is TyLit {
-          if m.litKind == "str" { return true }
-        }
-      }
-      return false
-    }
-    TyLit => {
-      return t.litKind == "str"
-    }
-    TyPrim | TyFunc | TyObj | TyNullable | TyArray | TyMap | TyNeg | TyVar | TyErr => {
-      return false
-    }
-  }
-}
-
-// The string-literal member types `tyLitMemberTexts` reads the texts of, in the same order.
-export function tyLitMemberTys(ty: i32): i32[] {
-  const out: i32[] = []
-  if ty < 0 { return out }
-  const t = tyAt(ty)
-  match t {
-    TyUnion => {
-      for m in t.uMembers {
-        const mt = tyAt(m)
-        if mt is TyLit {
-          if mt.litKind == "str" { out.push(m) }
-        }
-      }
-    }
-    TyLit => {
-      if t.litKind == "str" { out.push(ty) }
-    }
-    TyPrim | TyFunc | TyObj | TyNullable | TyArray | TyMap | TyNeg | TyVar | TyErr => {}
-  }
-  return out
-}
-
 // Whether arena type `ty` is a map or a set (`{[K]: V}`, `Set<K>`).
 export function tyIsMap(ty: i32) {
   if ty < 0 || ty >= T.tys.length { return false }
   const t = tyAt(ty)
   return t is TyMap
-}
-
-// Whether arm pattern type `pt` is a composite (a union or a nullable) rather than one
-// variant. An arm tests its type with a single `is`, and `x is A | B` is a shape the emitter
-// does not lower, so a pattern resolving to one is rejected at the pattern, with the spelling
-// that does work named.
-export function tyIsCompositePat(pt: i32) {
-  const t = tyAt(pt)
-  return match t {
-    TyUnion | TyNullable => true
-    // One variant each, which a single `is` tests.
-    TyPrim | TyFunc | TyObj | TyArray | TyMap | TyNeg | TyVar | TyLit | TyErr => false
-  }
 }
 
 // Whether `ty` is exactly one string literal: a bare `"z"`, or a literal union of one member.
@@ -5332,29 +4450,6 @@ export function oneStrLitSpelling(ty: i32): string {
 export function addTy(t: Ty) {
   T.tys.push(t)
   return T.tys.length - 1
-}
-
-export function mkPrim(name: PrimName) {
-  const t: Ty = { primName: name }
-  return addTy(t)
-}
-
-export function mkErrTy() {
-  const t: Ty = { errKind: 0 }
-  return addTy(t)
-}
-
-// An object type over `names`, which spell `o`'s fields in order, with `o`'s name set, and field
-// types `typeIxs`, not yet interned; its field index is its own.
-export function objTyRetyped(o: TyObj, names: string[], typeIxs: i32[]): Ty {
-  return {
-    objFieldNames: names,
-    objFieldTypes: typeIxs,
-    objFieldIx: Map(),
-    objFieldIxLen: 0,
-    objNameSet: o.objNameSet,
-    objNameSetLen: o.objNameSetLen,
-  }
 }
 
 export function mkObjTy(names: string[], typeIxs: i32[]) {
@@ -5403,7 +4498,7 @@ export function objNameSetOf(names: string[]): i32 {
 }
 
 // The field-name sets `objNameSetOf` has interned, by their sorted, length-prefixed names.
-let objNameSets: Map<string, i32> = Map()
+const objNameSets: Map<string, i32> = Map()
 let objNameSetCount = 0
 
 // An open component: the element of an unpinned `[]`, the key or value of an unpinned `Map()`, the
@@ -5566,7 +4661,7 @@ function tyTieMoves(c: i32): boolean {
 
 // The applications whose fill is minting, innermost last: a row minted inside one carries its
 // identity in its key, so it never merges with an equal row written plainly or by another.
-let tyAppScope: string[] = []
+const tyAppScope: string[] = []
 export function tyAppScopeBegin(app: string) { tyAppScope.push(app); return 0 }
 export function tyAppScopeEnd() { tyAppScope.pop(); return 0 }
 
@@ -5584,76 +4679,8 @@ function tyInternRow(k0: string, t: Ty): i32 {
 }
 
 // The interned rows by key, and each row's key ("" when not interned); reset with the arena.
-let tyIntern: Map<string, i32> = Map()
-let tyInternKeyAt: string[] = []
-
-// Forgets every interned row, for a new arena.
-export function tyInternReset() {
-  objNameSets = Map()
-  objNameSetCount = 0
-  tyIntern = Map()
-  tyInternKeyAt = []
-  tyAppScope = []
-  return 0
-}
-
-// The interned rows a writer has changed since: each one's key, rebuilt from its fields now, differs
-// from the key it is interned under. Zero is the table's invariant; the cost report reads it.
-export function tyInternStale(): i32 {
-  let n = 0
-  let i = 0
-  while i < tyInternKeyAt.length {
-    if (
-      tyInternKeyAt[i].length > 0
-      && tyInternKeyNow(i) != tyInternKeyBody(tyInternKeyAt[i])
-    ) {
-      n = n + 1
-    }
-    i = i + 1
-  }
-  return n
-}
-
-// Key `k` without the application prefix of its mint.
-function tyInternKeyBody(k: string): string {
-  if k.length == 0 || k[0] != '@' { return k }
-  let i = 1
-  while i < k.length && k[i] != '|' { i = i + 1 }
-  return k.slice(i + 1, k.length)
-}
-
-// Row `ix`'s intern key from its fields as they are now.
-function tyInternKeyNow(ix: i32): string {
-  const t = tyAt(ix)
-  match t {
-    TyNullable => {
-      return "N" + i32ToStr(t.nJoin) + ":" + i32ToStr(t.nInner)
-    }
-    TyArray => {
-      return "A" + i32ToStr(t.aElem) + "/" + i32ToStr(t.aRead)
-    }
-    TyMap => {
-      return "M"
-        + i32ToStr(t.mKey)
-        + ","
-        + i32ToStr(t.mVal)
-        + "/"
-        + i32ToStr(t.mSet)
-        + "/"
-        + i32ToStr(t.mRead)
-    }
-    TyNeg => {
-      return "G" + i32ToStr(t.negTy)
-    }
-    TyUnion => {
-      return unionKeyOf(t.uJoin, t.uHole, t.uElse, t.uMembers)
-    }
-    // The table interns no other kind.
-    TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit => {
-      return ""
-    }
-  }
-}
+const tyIntern: Map<string, i32> = Map()
+const tyInternKeyAt: string[] = []
 
 // The type of an index read of a map of type `mapTy` whose value slot reads `slot`, where the
 // template reads it at `tpl`: the value or null (T7.1) when `tpl` is nullable, else `slot`.
@@ -5674,15 +4701,6 @@ export function mkViewTy(ty: i32): i32 {
   const t = tyAt(ty)
   if t is TyArray { return mkArrayViewTy(tyElemOf(t)) }
   return if t is TyMap { mkMapRow(tyKeyOf(t), tyValOf(t), t.mSet, 1) } else { -1 }
-}
-
-// The list or map `ty` views (a `readonly T[]` gives `T[]`), else `ty`, so a hint
-// naming a source's declaration never proposes a view the source is then written through.
-export function listMutableTwin(ty: i32): i32 {
-  const t = tyAt(ty)
-  if !tyIxIsView(ty) { return ty }
-  if t is TyArray { return mkArrayTy(tyElemOf(t)) }
-  return if t is TyMap { mkMapTy(tyKeyOf(t), tyValOf(t), t.mSet) } else { ty }
 }
 
 // The read-only view over the same element (`readonly T[]`). A sibling constructor rather
@@ -5732,22 +4750,6 @@ export let tyMapMinted = false
 export function mkUnionRow(members: i32[], join: i32, hole: i32): i32 {
   if join > 0 { tyJoinMinted = true }
   return unionRowInterned(members, join, hole)
-}
-
-// The remainder of an `is` else over a type parameter's list in union `base`: a row over `base`'s
-// members that each pin re-reads as `base` (`TyUnion.uElse`), so it is never `base` itself.
-export function mkElseRemUnionRow(base: TyUnion, baseIx: i32): i32 {
-  tyElseMinted = true
-  const ms: i32[] = []
-  for m in base.uMembers { ms.push(m) }
-  const t: Ty = {
-    uMembers: ms,
-    uJoin: base.uJoin,
-    uHole: 0,
-    uElse: baseIx,
-    uRejoin: -1,
-  }
-  return tyInternRow(unionKeyOf(base.uJoin, 0, baseIx, ms), t)
 }
 
 // `TyUnion.uElse` of `t`, -1 for a type that is no else remainder.
@@ -6097,8 +5099,8 @@ function memberNumSoft(t: i32): i32 {
 // Per declaration slot `(binder, idx)`, keyed by the binder node: its bound as an arena type, and
 // whether a rendering shows the bound in the variable's place (a row variable reads as its record).
 // Emptied with the owner tables, since a restart re-mints the arena the bounds index.
-let tvSlotBounds: Map<i32, i32[]> = Map()
-let tvSlotShown: Map<i32, boolean[]> = Map()
+const tvSlotBounds: Map<i32, i32[]> = Map()
+const tvSlotShown: Map<i32, boolean[]> = Map()
 
 // Records `bound` as slot `(binder, idx)`'s bound, and whether the slot renders as it.
 export function tvSlotSet(
@@ -6137,12 +5139,7 @@ export function tvSlotPrintsAsBound(binder: i32, idx: i32): boolean {
 
 // Per storage element variable row, the declared element it is bounded by: every question the
 // checker asks of a value of that type is answered at the bound.
-let tvStorageBounds: Map<i32, i32> = Map()
-
-// Records `bound` as storage element variable `tv`'s bound.
-export function tvStorageBoundSet(tv: i32, bound: i32) {
-  return tvStorageBounds[tv] = bound
-}
+const tvStorageBounds: Map<i32, i32> = Map()
 
 // The bound of storage element variable `t`, else -1.
 export function tvStorageBoundOf(t: i32): i32 {
@@ -6240,72 +5237,23 @@ export function tyKeyOf(t: TyMap): i32 { return holeView(t.mKey) }
 // `tyElemOf` for a map row's value.
 export function tyValOf(t: TyMap): i32 { return holeView(t.mVal) }
 
-// A list row's element as stored: an open child's hole code, not its solution. Only for an instrument
-// that counts rows by their stored children; typing reads `tyElemOf`.
-export function tyElemMinted(t: TyArray): i32 { return t.aElem }
-
-// `tyElemMinted` for a map row's stored key.
-export function tyKeyMinted(t: TyMap): i32 { return t.mKey }
-
-// `tyElemMinted` for a map row's stored value.
-export function tyValMinted(t: TyMap): i32 { return t.mVal }
-
 // An open child (`TY_OPEN`) is a hole, stored in its field as `-4 - h`, below every sentinel: the row
 // never changes once minted, and a pin writes `holeSol[h]` instead, so every holder of the row reads
 // the pin. A hole reads as its solution, `TY_OPEN` while unsolved; any other child as itself.
-let holeSol: i32[] = []
+const holeSol: i32[] = []
 
 // The node whose check first solved each hole, by hole, -1 where none did: the use a refusal of a
 // later store into an empty container names as the one that fixed its type.
-let holePinAt: i32[] = []
+const holePinAt: i32[] = []
 
 // The node `checkNode` is checking, innermost; what `holeSolve` records.
 export let pinSiteNow = -1
-export function pinSiteNowSet(ix: i32) {
-  pinSiteNow = ix
-  return 0
-}
-
-// The node that first solved the hole child code `c` names, or -1 for none or no hole.
-export function pinSiteOfChild(c: i32): i32 {
-  const h = holeIxOf(c)
-  return if h >= 0 && h < holePinAt.length { holePinAt[h] } else { -1 }
-}
-
-// Empties the hole column with the arena it belongs to.
-export function holeReset() {
-  tyFreshRowMark.clear()
-  tyFreshHoleMark.clear()
-  holeJrnOn = false
-  holeJrnH = []
-  holeJrnV = []
-  holeJrnP = []
-  holeJrnRow = false
-  tyEmitUndone = 0
-  holeSol = []
-  holePinAt = []
-  pinSiteNow = -1
-  tyMintOpen = []
-  tyMintCount = 0
-  tyMintOn = true
-  return 0
-}
-
 // Element holes a join row solved when it minted (`tyMintElem`): every reader types the element,
 // while a pin guard still reads the row as open, and the first pin closes it as it would an open one.
 // The state is the checker's join phase only: `tyMintStop` closes every mint at the settle.
-let tyMintOpen: boolean[] = []
+const tyMintOpen: boolean[] = []
 let tyMintCount = 0
-let tyMintOn = true
-
-// Closes every minted row at the join rows' settle; a later mint, as an instance re-check makes,
-// only pins, so nothing past the check reads a solved element as open.
-export function tyMintStop() {
-  tyMintOpen = []
-  tyMintCount = 0
-  tyMintOn = false
-  return 0
-}
+const tyMintOn = true
 
 // Solves list row `t`'s open element hole to `v` now, keeping it open to a pin. False when the
 // element is no hole; it then stays open.
@@ -6388,54 +5336,11 @@ function holeSame(x: i32, y: i32): boolean {
 function holeSolve(c: i32, v: i32): boolean {
   if !isHoleCode(c) { return false }
   const h = -4 - holeRoot(c)
-  if holeJrnOn { jrnHoleNote(h) }
   if holeSol[h] == TY_OPEN {
     while holePinAt.length <= h { holePinAt.push(-1) }
     holePinAt[h] = pinSiteNow
   }
   holeSol[h] = v
-  return true
-}
-
-// A journal of hole writes, open around a replay that must leave the arena as it found it
-// (`tyHoleJournalEnd`): each hole's solution and pin site before its first write.
-let holeJrnOn = false
-let holeJrnH: i32[] = []
-let holeJrnV: i32[] = []
-let holeJrnP: i32[] = []
-let holeJrnRow = false
-
-function jrnHoleNote(h: i32) {
-  holeJrnH.push(h)
-  holeJrnV.push(holeSol[h])
-  holeJrnP.push(if h < holePinAt.length { holePinAt[h] } else { -1 })
-  return 0
-}
-
-// Opens the hole journal; answers `tyEmitEpoch` as it stands.
-export function tyHoleJournalBegin(): i32 {
-  holeJrnOn = true
-  holeJrnH = []
-  holeJrnV = []
-  holeJrnP = []
-  holeJrnRow = false
-  return tyEmitEpoch
-}
-
-// Closes the journal opened at emit epoch `ep`. When a write moved `tyEmitEpoch`, every hole it
-// wrote is restored and true is answered; those bumps count as undone (`tyEmitUndone`) unless the
-// replay wrote an older row in place, which no journal undoes. The epoch itself only rises.
-export function tyHoleJournalEnd(ep: i32): boolean {
-  holeJrnOn = false
-  if tyEmitEpoch == ep { return false }
-  let i = holeJrnH.length - 1
-  while i >= 0 {
-    const h = holeJrnH[i]
-    holeSol[h] = holeJrnV[i]
-    if h < holePinAt.length { holePinAt[h] = holeJrnP[i] }
-    i = i - 1
-  }
-  if !holeJrnRow { tyEmitUndone = tyEmitUndone + (tyEmitEpoch - ep) }
   return true
 }
 
@@ -6458,7 +5363,6 @@ function holeLink(a: i32, b: i32): boolean {
   const rb = holeRoot(b)
   if holeSol[-4 - ra] != TY_OPEN || holeSol[-4 - rb] != TY_OPEN { return false }
   if ra != rb {
-    if holeJrnOn { jrnHoleNote(-4 - ra) }
     holeSol[-4 - ra] = rb
     tyHoleLinks = tyHoleLinks + 1
   }
@@ -6483,19 +5387,6 @@ export function tyLinkVal(a: TyMap, b: TyMap): boolean {
   return holeLink(a.mVal, b.mVal)
 }
 
-// A fresh row of container `t`'s kind (a list, or a map or set as `t` is), its slots open, or,
-// where `share` is a row of that kind, `share`'s own slots: one hole then stands in both rows.
-export function tyCopyRowSharing(t: i32, share: i32): i32 {
-  const tt = tyAt(t)
-  const st = if share >= 0 && share < T.tys.length { tyAt(share) } else { null }
-  if tt is TyMap {
-    if st is TyMap { return mkMapTy(st.mKey, st.mVal, tt.mSet) }
-    return mkMapTy(TY_OPEN, TY_OPEN, tt.mSet)
-  }
-  if st is TyArray { return mkArrayTy(st.aElem) }
-  return mkArrayTy(TY_OPEN)
-}
-
 // Whether list row `t`'s element is open: `tyElemOpen(t)`.
 export function tyElemOpen(t: TyArray): boolean {
   return tyMintedOpen(t.aElem) || tyOpen(tyElemOf(t))
@@ -6506,73 +5397,3 @@ export function tyKeyOpen(t: TyMap): boolean { return tyOpen(tyKeyOf(t)) }
 
 // Whether map row `t`'s value is open.
 export function tyValOpen(t: TyMap): boolean { return tyOpen(tyValOf(t)) }
-
-// Restores this module's per-compile globals to their initial values, as a fresh instance
-// has them (`checkStateReset`).
-export function checkTypesStateReset() {
-  tyEqCellsExact = false
-  nomNameCycle = false
-  tyNameAtoms = 1
-  return 0
-}
-
-// Whether types `a` and `b` are one type but for their function types: the same kinds, field
-// names, readonly marks and nullability all the way down. Each pair of function types met is
-// pushed onto `leaves` (a, then b) for the caller to judge.
-export function tyShapeAgree(a: i32, b: i32, leaves: i32[]): boolean {
-  return tyShapeAgreeAt(a, b, leaves, [])
-}
-
-// `path` holds the (a, b) pairs being compared above this one: a revisit is a cycle, which agrees.
-function tyShapeAgreeAt(a: i32, b: i32, leaves: i32[], path: i32[]): boolean {
-  if a == b { return true }
-  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return false }
-  let k = 0
-  while k < path.length {
-    if path[k] == a && path[k + 1] == b { return true }
-    k = k + 2
-  }
-  const x = tyAt(a)
-  const y = tyAt(b)
-  path.push(a)
-  path.push(b)
-  let r = false
-  match x {
-    TyFunc => {
-      r = y is TyFunc
-      if r {
-        leaves.push(a)
-        leaves.push(b)
-      }
-    }
-    TyNullable => {
-      r = y is TyNullable && tyShapeAgreeAt(x.nInner, y.nInner, leaves, path)
-    }
-    TyArray => {
-      r = y is TyArray
-        && x.aRead == y.aRead
-        && tyShapeAgreeAt(tyElemOf(x), tyElemOf(y), leaves, path)
-    }
-    TyObj => {
-      r = y is TyObj && x.objFieldNames.length == y.objFieldNames.length
-      let f = 0
-      while r && f < x.objFieldNames.length {
-        r = y is TyObj
-          && x.objFieldNames[f] == y.objFieldNames[f]
-          && tyShapeAgreeAt(x.objFieldTypes[f], y.objFieldTypes[f], leaves, path)
-        f = f + 1
-      }
-    }
-    // A map's values, a union's members and every leaf kind agree only as the same type.
-    TyMap => {}
-    TyUnion => {}
-    TyPrim => {}
-    TyNeg => {}
-    TyVar => {}
-    TyLit => {}
-    TyErr => {}
-  }
-  path.pop()
-  path.pop()
-  return r
-}
