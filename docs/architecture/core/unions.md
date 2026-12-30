@@ -232,11 +232,10 @@ The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` 
 ## Casts
 
 `casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a cast there
-unless its operand is one number type, or a union of numbers that all fit the target. A literal type counts as the
-number type of its literal. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What
-a miss does is the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as
-what is left of its type, or null where the text gives it no union, whatever a call gives a type parameter
-([bounds](lent.md)).
+unless its operand is one number type, or a union of numbers that all fit the target. A literal type counts as its
+number type. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is
+the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of
+its type, or null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
 
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
