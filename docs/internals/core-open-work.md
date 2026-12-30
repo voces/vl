@@ -151,12 +151,8 @@ With "expected …, got …":
 - Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
 
-- A choice of `[]` and null, or of a value and null that a function without a written type gives, as the first value of an
-  untyped `Map()` or of an empty list: `m["k"] = if c { [] } else { null }`, and `m["k"] = rd()` for `let p = null`,
-  `function rd() { return p?.a }`, `p = { a: 2 }`. So with `xs.push(…)`. The first value decides the type before all of its own
-  is known. Likewise `m["a"] = null`, then `m["b"] = { a: 7 }` (a number or a list there works), `m["k"] = o.v` for
-  an `f32` in `const o = { v: y }` that a `{ v: f64 }` views, and `v[0] = 1.25` for a
-  `const v = m["k"]` that holds a `__array_new_default__(3)`.
+- A list of zeros out of an untyped `Map()`, given a decimal: `v[0] = 1.25` for a `const v = m["k"]!` that holds a
+  `__array_new_default__(3)`. Out of a list it works.
 - A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
   (T3.6). With the types written it works.
 - A list literal that a `let` got later, or that a function hands out, at a place of another number type (T6.2a): for

@@ -43,7 +43,13 @@ where the place lacks a field of its records, and a later number may still widen
 
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
-After null alone, the first other value `T` gives the name `T | null`.
+Null alone says nothing of what else is there. The first other value `T` in the same walk gives the name `T | null`, and
+from the next walk on the name is null beside an open part of its own, which a later use gives its type
+(`opens.vl:typeNow`). A value that may be null says so too where only its list is new, as `if c { [] } else { null }`
+(`lists.vl:intoSlot`).
+
+What a name took out of a new record or list that a place then makes again at another type is found anew. That happens
+at the end of the walk, since later uses in it still read the type that is no more (`Opens.remakes`).
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
