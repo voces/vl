@@ -137,7 +137,7 @@ place of type `F` is delivered there once (`stood`): an instance of its own (`In
 faults are told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if
 that were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
 (`functions.vl:lambdaHere`). `countAt` alone decides that: not where its own number fits a type there, or a `T` may. Where
-the place knows functions by name, `knownCount` says how many parameters they take; what a function got from its caller doesn't name them. One
+a place holds only functions that take one number of parameters, and one known by name has a type for each, `knownCount` gives that number; what a function got from its caller doesn't name them. One
 known at `F` may go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
@@ -312,7 +312,7 @@ Each of these is refused by name.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, or one
   that leaves out parameters and is given by a lambda for `f: (x: T) => (y: i32) => R`, as `(x) => () => x`.
-- A lambda that leaves out parameters in a list or field of the function around, `() => { fs.push(() => 1) }`, whose functions the inner one isn't told, beside a function in a list literal, `[(s: string) => s, () => "a"]`, or in a place that may be null, `let f = null`. The step that removes it: the place of each says what `knownCount` reads.
+- A lambda that leaves out parameters in a list or field of the function around, `() => { fs.push(() => 1) }`, whose functions the inner one isn't told, beside a function in a list literal, `[(s: string) => s, () => "a"]`, in a place that may hold null or another value that is no function, `let f = null`, or beside a function with an optional, default or rest parameter. The step that removes it: the place of each says what `knownCount` reads.
 - `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
 - The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
   all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
