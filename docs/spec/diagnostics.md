@@ -274,9 +274,10 @@ print(rows[1].length) // prints 2
 - **`deep-record-compare` for values that can contain themselves** goes by their types. It is not reported if
   one side is `null` or is written out in place, as `{ … }` or `[ … ]`, or in a generic function for a value
   whose type comes from the caller.
-- **`filled-shares-value`** is reported if the value can be changed through the slots, by their types. In a
-  generic function, a value whose type comes from the caller is not reported. `filled(n, 0).map((_) => [])`
-  makes a new list for each slot, and `filled(n, 0).map((_) => shared)` shares one on purpose.
+- **`filled-shares-value`** goes by the types: it is reported if the value, or something inside it, can be
+  changed through the list. In a generic function, a value whose type comes from the caller is not
+  reported. `filled(n, 0).map(() => [])` makes a new list for each slot, and
+  `filled(n, 0).map(() => shared)` shares one on purpose.
 - **There may be new findings** in later versions. A new one is never an error, so it never makes a
   legal program illegal.
 - **Findings about VL's own sources** (`compiler/`, `std/`) are not listed. They report nothing on
@@ -286,9 +287,6 @@ print(rows[1].length) // prints 2
 > write anywhere, so an error at the test would be far from its cause. `deep-record-compare` is there
 > because a reader may think that `==` asks for the same object ([expressions.md §E3.1](expressions.md#e3-1)),
 > and with a list it can take long.
-
-> Status: partial: `vl check` does not report `deep-record-compare` for values that can contain themselves. The new
-> core does.
 
 ### <a id="d3-1a"></a>**D3.1a** `unused-pure-expression`
 
@@ -456,7 +454,7 @@ const BODY = HEAD + 8 // 40
 const TAIL = BODY + 40 // 8
 ```
 
-> Status: partial: `vl check` does not report it yet. The new core does, but not where a function's
+> Status: partial: `vl check` does not report it where a function's
 > comment names a module variable that is not a constant, in a function without parameter types that
 > nothing calls, or behind a call on constants alone, as in `align(8, 4) // 16`. It also reports
 > `xs.length // 3` where the comment states the length.
@@ -769,7 +767,7 @@ If it can fail for a reason, the result is a union with an error.
 | an integer `/` or `%` by zero, and `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
-| `==` or `!=` on values that contain themselves, if it comes round to where it began before it finds a difference | [expressions.md §E3.1](expressions.md#e3-1) |
+| `==` or `!=` on two values that contain themselves, unless it finds a difference first | [expressions.md §E3.1](expressions.md#e3-1) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 | a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |

@@ -224,7 +224,9 @@ entries' writers before that call writes it.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types, shared helpers and the globals the code asks for are numbered as the kept code first names them (a
-type after its supertypes), the globals after the producer's own, so the bytes don't show which units were lowered and which were kept. Two functions, globals, slots or
+type after its supertypes), the globals after the producer's own, so the bytes don't show which units were lowered and which were kept.
+A global's entry may read only what stands before it, so the texts that the producer's own globals hold (`ukTexts`) stand between
+its imported ones and the others. Two functions, globals, slots or
 heap types of one name stop the module (`ukWhy`), as do a name the module doesn't have, a function's code
 given at another's index, a function with none, and kept code that `unitKept` or `unitMake` has not
 answered for this module.
