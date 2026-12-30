@@ -326,8 +326,6 @@ program again and again in processes of their own, and harms the files between t
   settles each.
 - Whether such a ring is accepted can depend on which of its functions is written first, where one of them fills a
   list or a map with what another gives.
-- So can one whose functions each store the other's result in a variable that a lambda shares: called from one of them it
-  may be accepted, and from the other refused.
 - A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return` gives
   `null`: its elements have no type in the first round. A list that `push` fills is accepted.
 - New records of the same fields that a function returns meet first, and become one type whatever stands between them
