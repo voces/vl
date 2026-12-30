@@ -35,6 +35,7 @@ import {
   RPrint,
   RRawOp,
   RRel,
+  RStrOp,
   RValEq,
   Rhs,
   SAssign,
@@ -143,7 +144,17 @@ import { Walked } from "./module"
 import { join as joinText, startsWith } from "std:str"
 import { every, indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
-import { PartOp, Way, partFunction } from "./parts"
+import { PartOp, Way, fieldNames, nameIn, partFunction } from "./parts"
+import { addLookups } from "./fixed_texts"
+import {
+  Lookup,
+  isFixedType,
+  isOpenToHost,
+  literalsAt,
+  lookupKey,
+  lookupsIn,
+  settleFlows,
+} from "./literal_flow"
 import { knownAs, ownOf } from "./fits"
 import {
   BoxKind,
@@ -155,6 +166,7 @@ import {
   crossed,
   hasSlots,
   lookFunction,
+  textFunction,
   widening,
 } from "./boxes"
 import {
@@ -162,6 +174,7 @@ import {
   Look,
   askKey,
   asksIn,
+  byReference,
   isPlainLook,
   lookOf,
   lookText,
@@ -223,7 +236,6 @@ import {
   NOTHING,
   NULL,
   STR,
-  TypeNode,
   Types,
   U8,
   VOID,
@@ -338,6 +350,8 @@ type Build = {
   looks: Map<string, Look>,
   // What the code of the function being written holds of the program's storage beside reps.
   places: string,
+  // The texts that code looks up, by the function that does it, or null for a loose program (`literal_flow.vl`).
+  lookups: Map<string, Lookup> | null,
   // How each test that it makes is answered, which is the whole program's to say.
   asked: string,
 }
@@ -553,7 +567,7 @@ export function buildProgram(
   const seen: i32[] = []
   for i in 0 until taken { seen.push(i) }
   for x in w.exports {
-    const f = x.code
+    const f = x.entry ?? x.code
     if f != null {
       shown.push(numbers[f.key] ?? 0)
       continue
@@ -572,7 +586,16 @@ export function buildProgram(
   const parts = partsOf(ts, layouts, g)
   for key, _p in parts { numbers[key] = numbers.length }
   const looks: Map<string, Look> = Map()
-  const asks = asksOf(ts, layouts, g, looks)
+  const sees: Instance[] = []
+  for x in w.exports {
+    if x.code != null { sees.push(x.code) }
+  }
+  const lookups = if isOpenToHost(ts, sees, w.hosts) { null } else { settleFlows(
+    ts,
+    g.flows,
+    throughs.map((t) => ({ call: t.call, to: t.to.map((b) => b.key) })),
+  ) }
+  const asks = asksOf(ts, layouts, g, looks, lookups != null)
   for key, at in g.testedAt {
     const l = looks[key]
     const what = if l == null { "" } else { unbuiltIn(ts, looks, l, Set()) }
@@ -587,6 +610,7 @@ export function buildProgram(
     }
   }
   for key, _a in asks { numbers[key] = numbers.length }
+  for key in lookups?.keys() ?? [] { numbers[key] = numbers.length }
   if throughs.some((t) => t.twoWays) {
     return {
       why: "not built yet: a function that goes to a function type both at once and through another",
@@ -635,6 +659,7 @@ export function buildProgram(
   for key in inOrder { names.push(key) }
   for key, _p in parts { names.push(key) }
   for key, _a in asks { names.push(key) }
+  for key in lookups?.keys() ?? [] { names.push(key) }
   const helpers = helpersOf(ts, imports, w.exports)
   for h in helpers {
     shown.push(names.length)
@@ -698,6 +723,7 @@ export function buildProgram(
     members: Map(),
     asks,
     looks,
+    lookups,
     places: "",
     asked: "",
   }
@@ -773,6 +799,16 @@ export function buildProgram(
       return { why, bytes: [], entries: [], units: [], side: null }
     }
   }
+  for key, x in lookups ?? Map() {
+    const why = add(key, null, () => {
+      const f = textFunction(boxing(p), key, x.at, literalsAt(ts, x.to))
+      for v in f.irVars { p.kin[v.vRep] = true }
+      return f
+    })
+    if why != "" {
+      return { why, bytes: [], entries: [], units: [], side: null }
+    }
+  }
   const owns: Map<string, Instance> = Map()
   for f in all { owns[f.key] = f }
   const branches: Map<string, ThroughCall> = Map()
@@ -832,6 +868,10 @@ export function buildProgram(
     if u != null { units.push(u) }
   }
   for key, _a in asks {
+    const u = made[key]
+    if u != null { units.push(u) }
+  }
+  for key in lookups?.keys() ?? [] {
     const u = made[key]
     if u != null { units.push(u) }
   }
@@ -1189,8 +1229,16 @@ function boxing(p: Build): Boxing {
       if at == null { p.missing = "the number of a function" }
       return at ?? 0
     },
+    shared: (t) => isShared(p, t),
     missing: (what) => { p.missing = what },
   }
+}
+
+// Whether a text stored at type `t` is the program's one object for it, which the code being written then depends on.
+function isShared(p: Build, t: i32): boolean {
+  if !isFixedType(p.ts, t) { return false }
+  if p.lookups == null { p.asked = p.asked + ";loose" }
+  return p.lookups != null
 }
 
 // What the test `a` asks, which the code being written then depends on.
@@ -1208,6 +1256,7 @@ function asksOf(
   ls: Layouts,
   g: Glance,
   looks: Map<string, Look>,
+  shares: boolean,
 ): Map<string, Ask> {
   const out: Map<string, Ask> = Map()
   const todo: Ask[] = g.tests.values()
@@ -1217,7 +1266,10 @@ function asksOf(
     if looks.has(key) { continue }
     const l = lookOf(ts, ls, a)
     looks[key] = l
-    if isPlainLook(l) { continue }
+    if isPlainLook(l)
+      || shares && isFixedType(ts, a.t) && byReference(ts, l) != null {
+      continue
+    }
     out[key] = a
     for q in asksIn(l) { todo.push(q) }
   }
@@ -1341,22 +1393,6 @@ function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
   const own = opened(p, r, STRUCT, -1)
   p.several[own] = true
   return filled(p, r, own, { rlOf: n.rlOf.map((l) => minted(p, l)) })
-}
-
-// The names of the fields of record type `t`, as `gfIx` and `sfIx` count them.
-function fieldNames(ts: Types, t: i32): TypeNode {
-  // The members of a union that are read as one are stored alike, each with the same names.
-  const o = membersOf(ts, ownOf(ts, t))[0]
-  const n = typeAt(ts, o)
-  return typeAt(
-    ts,
-    structure(ts, rootOf(ts, if n.form == "held" { n.kids[0] } else { o })),
-  )
-}
-
-// The name of part `at` of a value of type `n`, "" for an element.
-function nameIn(n: TypeNode, at: i32): string {
-  return if n.names.length == 0 { "" } else { n.names[at] }
 }
 
 function partKey(ts: Types, t: i32, name: string, op: PartOp): string {
@@ -1621,6 +1657,19 @@ function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
     )
   }
   f.irBody = if p.known.length == 0 { copied(c.body) } else { chosenIn(p, f, c.body) }
+  if p.lookups != null {
+    const all = lookupsIn(p.ts, c)
+    const isDone = all.length == 0
+      || addLookups(f, all, (x, o) => {
+      const k = numberOf(p, lookupKey(p.ts, x))
+      const rep = repOf(p, x.at)
+      irSigNote(f, k, [rep], rep)
+      return callOf(k, [o])
+    })
+    if !isDone { p.missing = "a literal text that a statement hands on" }
+  } else {
+    p.asked = p.asked + ";loose"
+  }
   if p.unions || p.looks.length > 0 || hasSlots(c) {
     const s = newSteps(f)
     const vars = f.irVars.length
@@ -2188,6 +2237,18 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     return { rlVal: at ?? 0, rlSlot: true }
   }
   if r is RValEq { return equalCall(p, f, c, r) }
+  if r is RStrOp
+    && r.soOp == "eq"
+    && r.soArgs.every(
+      (o) => o is OStr || o is OVar && isShared(p, c.vars[o.ov].ty),
+    ) {
+    return {
+      rwOp: "ref.eq",
+      rwHeap: -1,
+      rwArgs: r.soArgs.map((o) => opndOf(p, o)),
+      rwImm: 0,
+    }
+  }
   if r is RRawOp && r.rwOp == "call" && r.rwHeap == KEY_HASH {
     return keyCall(p, f, c, r)
   }
@@ -2671,7 +2732,7 @@ function fileOf(
   const shown: Shown[] = []
   if memory != null && !given { shown.push({ name: "memory", kind: 2, at: 0 }) }
   for e in shownOf(w, memory != null && !given) {
-    const f = e.code
+    const f = e.entry ?? e.code
     shown.push(
       {
         name: e.name,
