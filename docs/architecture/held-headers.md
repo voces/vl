@@ -25,8 +25,11 @@ that nothing but its own variable reaches (`unshared`): that list is not held, a
 A read ahead of its test. A receiver that is a temp is read again before the loop only where each step of
 its path is `compiler/ir_effect.vl:irReadTotal`: a global or a record field read at the rep the cell
 itself has. A field narrowed past `null`, or to one member of a union, is read at another rep than its
-cell's, so it is read where the source reads it, under the test. A unit may read a local or a
-global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
+cell's, so it is read where the source reads it, under the test. A local that the loop sets once,
+before each read of it, and to such a path, stands for the path (`compiler/ir_bce.vl:irNamedIn`): the loop writes nothing
+that the path reads, so both are one list in every turn. In the bounds
+proofs a local set to a list shares its facts until either is written (`compiler/ir_bce.vl:noteName`). A unit may read
+a local or a global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
 loop sets it, and a path from its global is not held.
 
 ## Relation to other pages
@@ -39,12 +42,12 @@ loop sets it, and a path from its global is not held.
 
 - **Input:** `IrFn.irCalm`, the functions a unit calls that are calm, from the unit's producer.
 - **Producer:** `irHoldHeaders` copies each held receiver to a new local, assigned right before the loop
-  and marked in `irStrViews`, and makes each index read, store and length in the loop name it. A list
-  that may be a view of another is not held where the loop stores into any list.
-- **Readers:** `compiler/ir_lower.vl:heldAssign` brings a view up to date and keeps the backing and
+  and marked in `irStrViews`, and makes each index read, store and length in the loop name it. Every
+  list is one the rep names a storage for.
+- **Readers:** `compiler/ir_lower.vl:heldAssign` keeps the backing and
   length in locals; `irLHeldList` hands them to the reads and stores of
   `compiler/ir_lower_ref.vl`. Where a list is stored is
-  `compiler/ir_eq.vl:listStoreOf`'s answer in each.
+  `compiler/ir_eq.vl:listRepHeaps`'s answer in each.
 
 ## How it is checked
 

@@ -2,9 +2,7 @@
 // verifier: a drop of a variable or an immediate goes, and a drop of a temp goes with the whole
 // tree of pure `let`s (`ir_effect.vl`) it alone reads, round by round until none is left. A
 // definition that may trap, writes or calls stays, read or not, and so does any tree holding
-// one. A temp a side table consumes without an operand (`irSkipBase`, `irPushRecv`,
-// `irNoTail`) counts as read, and a node a lowering table keys on (`irRowOpens`, `irSiteArmAt`)
-// stays. A source row whose first or last node goes moves to the nodes of its
+// one. A source row whose first or last node goes moves to the nodes of its
 // range that stay, or retires.
 import {
   IrFn,
@@ -76,23 +74,6 @@ function walkOf(f: IrFn): DceWalk {
   return w
 }
 
-// The temps a side table consumes without an operand naming them.
-function hiddenReads(f: IrFn): Map<i32, boolean> {
-  const h: Map<i32, boolean> = Map()
-  for k in f.irSkipBase.keys() {
-    h[k] = true
-    h[f.irSkipBase[k] ?? -1] = true
-  }
-  for k in f.irPushRecv.keys() { h[k] = true }
-  for t in f.irNoTail { h[t] = true }
-  return h
-}
-
-// Whether node `id` keys a table the lowering opens something at.
-export function irNodeKeyed(f: IrFn, id: i32): boolean {
-  return f.irRowOpens.has(id) || f.irSiteArmAt.has(id)
-}
-
 function isTemp(f: IrFn, v: i32): boolean {
   return v >= 0 && v < f.irVars.length && f.irVars[v].vKind == "temp"
 }
@@ -101,22 +82,16 @@ function isTemp(f: IrFn, v: i32): boolean {
 // keyed or read by a side table, and so on through each temp operand that only it reads. False,
 // with `out` partial, when any part is not so: deleting part of a tree would leave a temp the
 // lowering's stack order needs consumed (`irLSettle`).
-function pureTree(
-  f: IrFn,
-  du: IrDu,
-  hidden: Map<i32, boolean>,
-  v: i32,
-  out: i32[],
-): boolean {
-  if !isTemp(f, v) || (hidden[v] ?? false) { return false }
+function pureTree(f: IrFn, du: IrDu, v: i32, out: i32[]): boolean {
+  if !isTemp(f, v) { return false }
   const ds = irDuDefs(du, v)
-  if ds.length != 1 || ds[0] < 0 || irNodeKeyed(f, ds[0]) { return false }
+  if ds.length != 1 || ds[0] < 0 { return false }
   const def = f.irNodes[ds[0]]
   if !(def is SLet) || !irEffectPure(irRhsEffect(def.lRhs)) { return false }
   out.push(ds[0])
   for o in irRhsOpnds(def.lRhs) {
     if o is OVar && isTemp(f, o.ov) {
-      if irDuUses(du, o.ov).length != 1 || !pureTree(f, du, hidden, o.ov, out) {
+      if irDuUses(du, o.ov).length != 1 || !pureTree(f, du, o.ov, out) {
         return false
       }
     }
@@ -155,7 +130,6 @@ function dropDead(
   f: IrFn,
   w: DceWalk,
   du: IrDu,
-  hidden: Map<i32, boolean>,
   n: SDrop,
   id: i32,
   dead: Map<i32, boolean>,
@@ -172,7 +146,7 @@ function dropDead(
   }
   if irDuUses(du, o.ov).length != 1 { return 0 }
   const tree: i32[] = []
-  if !pureTree(f, du, hidden, o.ov, tree) { return 0 }
+  if !pureTree(f, du, o.ov, tree) { return 0 }
   if !justBefore(w, id, tree) { return 0 }
   dead[id] = true
   for t in tree { dead[t] = true }
@@ -183,13 +157,11 @@ function dropDead(
 // writes, branches or stores, or is a `let` a drop's tree claims, so the walk leaves it.
 function deadIn(f: IrFn, w: DceWalk): Map<i32, boolean> {
   const du = irDuOf(f)
-  const hidden = hiddenReads(f)
   const dead: Map<i32, boolean> = Map()
   for id in w.dwBody.keys() {
-    if irNodeKeyed(f, id) { continue }
     const n = f.irNodes[id]
     match n {
-      SDrop => dropDead(f, w, du, hidden, n, id, dead)
+      SDrop => dropDead(f, w, du, n, id, dead)
       SAssign |
         SBlock |
         SBoundsCheck |

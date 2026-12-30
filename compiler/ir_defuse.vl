@@ -5,7 +5,8 @@
 // a range loop's bounds are read by its own lowering at `rlAt`, not through an operand. An `IrDu`
 // is a snapshot: any rewrite of `f` makes it wrong, so a rewriting pass drops it and calls
 // `irDuOf` again.
-// `duAt` and `duEnd` are filled at the first ask of `irDuHeld` or `irDuSetFirst`, which must come before any edit.
+// `duAt` and `duEnd` are filled at the first ask of `irDuHeld`, `irDuSetFirst` or `irDuSetAt`, which must come
+// before any edit.
 import {
   IrFn,
   IrNode,
@@ -29,10 +30,8 @@ import {
   SSetField,
   STrap,
   irPushBodies,
-  irRawWrites,
   irRhsOpnds,
   irRhsWrites,
-  ovOf,
 } from "./ir"
 
 // How a statement writes a variable: a parameter at entry, a `let`, an assignment, a loop's own
@@ -46,7 +45,6 @@ export type DuDefKind = "param"
   | "writeBack"
   | "armVar"
   | "brOut"
-  | "sink"
 
 // Variable `v`'s writes are `duDef[duDefLo[v] .. duDefLo[v + 1]]` (kinds in `duDefKind` alike), its reads the same of
 // `duUse`, in walk order: a statement before the bodies it holds (`irPushBodies`). `duParent[id]`: the statement holding
@@ -148,7 +146,6 @@ function noteStmt(p: DuPairs, n: IrNode, at: i32, outOf: Map<i32, i32>) {
     SLoop | STrap => {}
     SRawOp => {
       noteUses(p, n.srArgs, at)
-      noteDef(p, irRawWrites(n), at, "sink")
     }
     SReturn => {
       if n.rtHas { noteUse(p, n.rtV, at) }
@@ -226,19 +223,6 @@ export function irDuOf(f: IrFn): IrDu {
   }
 }
 
-// Whether each variable of `f` is written: a parameter, or by some statement the body reaches, as
-// `irDuOf` counts writes, without its reads.
-export function irWritten(f: IrFn): boolean[] {
-  const p = duPairs(f, false)
-  duWalkInto(f, f.irBody, p, [])
-  const w: boolean[] = []
-  for _v in f.irVars { w.push(false) }
-  for v in p.dpDefV {
-    if v < w.length { w[v] = true }
-  }
-  return w
-}
-
 // The variables that statement `id` of `f`, or one it holds, writes, as `irDuOf` counts writes.
 export function irWrittenIn(f: IrFn, id: i32): Map<i32, boolean> {
   const p: DuPairs = {
@@ -258,37 +242,6 @@ export function irWrittenIn(f: IrFn, id: i32): Map<i32, boolean> {
 // Whether statement `id` of `f`, or one it holds, writes `v`.
 export function irWritesIn(f: IrFn, id: i32, v: i32): boolean {
   return irWrittenIn(f, id)[v] ?? false
-}
-
-// A variable no parameter is and no statement of `f` writes that a read the lowering writes again by
-// syntax node (`irReadVar`, `irReadAgain`, `irReadElem`) names, or null.
-// A pass that removes a variable re-points such reads or drops them, which `drop` does.
-export function irRereadsLost(f: IrFn, drop: boolean): i32 | null {
-  const maps = [f.irReadAgain, f.irReadElem]
-  let held = f.irReadVar.length
-  for m in maps { held = held + m.length }
-  if held == 0 { return null }
-  const w = irWritten(f)
-  let at: i32 | null = null
-  const lost = (o: Opnd): boolean => {
-    if !(o is OVar) || o.ov >= 0 && o.ov < w.length && w[o.ov] { return false }
-    at = o.ov
-    return true
-  }
-  for k in f.irReadVar.keys() {
-    if lost(ovOf(f.irReadVar[k] ?? -1)) && drop { f.irReadVar.delete(k) }
-  }
-  for m in maps {
-    for k in m.keys() {
-      const x = m[k]
-      let gone = false
-      for o in if x == null { [] } else { irRhsOpnds(x) } {
-        gone = lost(o) || gone
-      }
-      if gone && drop { m.delete(k) }
-    }
-  }
-  return at
 }
 
 function duPairs(f: IrFn, uses: boolean): DuPairs {
@@ -352,6 +305,9 @@ export function irDuDefKinds(d: IrDu, v: i32): DuDefKind[] {
   return d.duDefKind.slice(d.duDefLo[v], d.duDefLo[v + 1])
 }
 
+// How many variables `d` has the uses of: one that a pass made since has none in it.
+export function irDuVars(d: IrDu): i32 { return d.duUseLo.length - 1 }
+
 // The statement whose body holds node `id`: `-1` at the top-level body, `-2` when the body does not
 // reach `id` or `id` is not a node of the function.
 export function irDuParent(d: IrDu, id: i32): i32 {
@@ -397,6 +353,30 @@ function isSetAbove(d: IrDu, v: i32, u: i32): boolean {
     }
   }
   return false
+}
+
+// Whether local `v` of `f` is set before statement `u`, whichever way the body runs: by an assignment, or by the
+// statement that holds its first write, an `if` or a table whose value it is or an `if` that sets it on both of its ways.
+export function irDuSetAt(f: IrFn, d: IrDu, v: i32, u: i32): boolean {
+  placeAll(f, d)
+  if isSetAbove(d, v, u) { return true }
+  const at = d.duAt[u]
+  const defs = irDuDefs(d, v)
+  let by = if defs.length == 0 { -1 } else { defs[0] }
+  while by >= 0 && !(d.duAt[by] < at && at < d.duEnd[by]) {
+    by = irDuParent(d, by)
+  }
+  if by < 0 { return false }
+  // One that holds `u` too may set `v` only after it.
+  let up = u
+  while up >= 0 {
+    if up == by { return false }
+    up = irDuParent(d, up)
+  }
+  const n = f.irNodes[by]
+  return n is SIf && n.siOut == v
+    || n is SIntSwitch && n.isOut == v
+    || setInBoth(f, n, v)
 }
 
 // Marks in `f.irHeld` each local that an assignment sets before every read, in the body that holds the
@@ -453,16 +433,14 @@ function setBefore(f: IrFn, owner: i32, at: i32, v: i32): boolean {
   return false
 }
 
-// Whether one of the statements `b` sets `v` whichever way it runs, and stands before `to`, one of them, or
-// anywhere where that is -1.
+// Whether one of the statements `b` that stand before `to` sets `v` whichever way it runs. Where `to` is -1, all do.
 function setAmong(f: IrFn, b: i32[], to: i32, v: i32): boolean {
-  let set = false
   for id in b {
-    if id == to { return set }
+    if id == to { return false }
     const n = f.irNodes[id]
-    if n is SAssign && n.asDst == v || setInBoth(f, n, v) { set = true }
+    if n is SAssign && n.asDst == v || setInBoth(f, n, v) { return true }
   }
-  return set && to < 0
+  return false
 }
 
 // Whether `n` is an `if` that sets `v` on both of its ways.

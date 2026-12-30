@@ -18,8 +18,7 @@ import {
 } from "./rep_node"
 
 // `rep_table.vl` — the table of reps: one id per content (`rep_node.vl`). Whoever makes a rep
-// gives its content; the id is good until `rtClear`. The compiler's checker makes them from its
-// types (`emit_rep.vl:repNodeOfTy`), and the table keeps the type that first built each.
+// gives its content; the id is good until `rtClear`.
 
 // The packed row storage-width rep `r` is held at (`u8` to `i16`), or -1 for any other rep.
 export function repPackedRow(r: i32): i32 {
@@ -27,22 +26,8 @@ export function repPackedRow(r: i32): i32 {
   return if n is RPrim && n.rpK == "u8" { n.rpPacked } else { -1 }
 }
 
-// The recursive rep tree (rep-rewrite Stage A, see ROADMAP.md): the total,
-// compositional successor of the flat descriptor — where `RepDesc` classifies at
-// most one wrapper deep and answers uncovered for anything it cannot name, the
-// tree denotes every post-mono type, with an unhandled shape becoming an explicit `unsup` node carrying a stable reason code rather than a silent fall-through.
+// The node of each rep id.
 export let rtNode: RepNode[] = []
-
-// The arena index that built each node: provenance a reader may consult, never identity (a
-// hash-cons merge keeps the first builder's).
-export let rtTy: i32[] = []
-
-// Whether the node has no type of its own (minted untyped) or another type maps to it, judged by
-// `tySameSealed`: brand-blind, since a brand has no rep. Its `rtTy` then names no one value's type.
-export let rtShared: boolean[] = []
-
-// The `repTyOf` answers given for a shared node (`repTyOfSharedReads`).
-let rtSharedReads = 0
 
 // The hash-cons: a node's structural key interned in `rtKeys`, and the node each key id names.
 const rtKeys: Interner = internNew()
@@ -56,13 +41,10 @@ let rtStrN = 0
 
 export let rtGen = 0
 
-// A new node `n` built from arena type `ty`. A composite is allocated before its children are
-// built, so a cycle through it re-enters at its index; `rtComplete` then interns it.
-export function rtAlloc(n: RepNode, ty: i32): i32 {
+// A new node `n`, that no lookup finds yet.
+function rtAlloc(n: RepNode): i32 {
   const ix = rtNode.length
   rtNode.push(n)
-  rtTy.push(ty)
-  rtShared.push(ty < 0)
   return ix
 }
 
@@ -152,31 +134,22 @@ export function rtKeyPut(k: i32, ix: i32) {
   return 0
 }
 
-// A LEAF node (no children), interned by key before any allocation, so a hit allocates nothing.
-// The interned atom node, which every literal set and a single string literal held as its id
-// share: an atom carries no set of its own.
-export function repAtomNode(): i32 { return rtIntern({ raAtom: 0 }, -1) }
-
 // The rep of a scalar or a string, and of an expression that never ends.
 export function repScalar(k: RpPrim): i32 {
-  return rtIntern({ rpK: k, rpPacked: 0 }, -1)
+  return repMint({ rpK: k, rpPacked: 0 })
 }
-export function repStrNode(): i32 { return repScalar("str") }
-export function repNever(): i32 { return rtIntern({ nvNever: true }, -1) }
+export function repNever(): i32 { return repMint({ nvNever: true }) }
 
 // No field names.
 export const rtNoNames: string[] = []
 
-// The node with content `n`, new where there is none, built from `ty`.
-export function rtIntern(n: RepNode, ty: i32): i32 {
+// The node with content `n`, new where there is none. The children are reps already, and a record's
+// `rrHeapKey` tells its layout and field names from every other's.
+export function repMint(n: RepNode): i32 {
   const k = rtKeyOf(n, rtNoNames)
   const hit = rtNodeOfKey(k)
-  if hit >= 0 {
-    // A scalar can be asked for by its content before its type is met.
-    if ty >= 0 && rtTy[hit] < 0 && n is RPrim { rtTy[hit] = ty }
-    return hit
-  }
-  const ix = rtAlloc(n, ty)
+  if hit >= 0 { return hit }
+  const ix = rtAlloc(n)
   rtKeyPut(k, ix)
   return ix
 }
@@ -184,8 +157,6 @@ export function rtIntern(n: RepNode, ty: i32): i32 {
 // Empties the table: every id given so far names nothing.
 export function rtClear() {
   rtNode = []
-  rtTy = []
-  rtShared = []
   internResetIn(rtKeys)
   rtByKey = []
   rtStrIds = Map()
@@ -193,15 +164,9 @@ export function rtClear() {
   rtGen = rtGen + 1
 }
 
-// The rep with content `n`, whose children are reps already: one id per content. A record's
-// `rrHeapKey` tells its layout and field names from every other's.
-export function repMint(n: RepNode): i32 { return rtIntern(n, -1) }
-
 // A rep whose content comes later (`repSet`), for one that holds itself. Its content names its own id,
 // so the producer keeps one per type: no lookup can find it again.
-export function repReserve(): i32 {
-  return rtAlloc({ ruReason: "reserved" }, -1)
-}
+export function repReserve(): i32 { return rtAlloc({ ruReason: "reserved" }) }
 
 // Gives reserved rep `r` its content; false when it has one, or another rep has that content.
 export function repSet(r: i32, n: RepNode): boolean {
@@ -234,17 +199,9 @@ export function repNodeKids(ix: i32): i32[] {
   }
 }
 
-// Whether the tree has type `ty` as a type no value has, so a result of it returns nothing.
-// The type that first built rep node `r`, whose rep is `r`; -1 outside the tree.
-export function repTyOf(r: i32): i32 {
-  if r < 0 || r >= rtTy.length { return -1 }
-  if rtShared[r] { rtSharedReads = rtSharedReads + 1 }
-  return rtTy[r]
-}
-
 // The raw rep at wasm heap type `heap`, nullable when `nul`: a runtime helper's own value.
 export function repRawOf(heap: i32, nul: boolean): i32 {
-  return rtIntern({ rwHeap: heap, rwNull: nul }, -1)
+  return repMint({ rwHeap: heap, rwNull: nul })
 }
 
 // How many reps the tree has.
@@ -281,20 +238,6 @@ let mapValKeyTys: i32[] = []
 
 // Whether each is a `string | null`, whose map is in the string-keyed layout.
 let mapValKeyStr: boolean[] = []
-
-// The key type value key code `code` stands for, or -1 for one of the four scalar codes.
-export function mapValKeyTyOf(code: i32): i32 {
-  const i = code - MAP_KEY_VAL
-  if i < 0 || i >= mapValKeyTys.length { return -1 }
-  return mapValKeyTys[i]
-}
-
-// The code of value key type `ty`, new to the table; `isStr` where it is a `string | null`.
-export function mapValKeyAdd(ty: i32, isStr: boolean): i32 {
-  mapValKeyTys.push(ty)
-  mapValKeyStr.push(isStr)
-  return MAP_KEY_VAL + mapValKeyTys.length - 1
-}
 
 // How many value key codes `mapKeyKindOfTy` has minted.
 export function mapValKeyCount(): i32 { return mapValKeyTys.length }
