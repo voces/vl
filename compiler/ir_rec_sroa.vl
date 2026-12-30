@@ -78,21 +78,21 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
   const gone: Map<i32, boolean> = Map()
   const nv = f.irVars.length
   for v in 0 until nv {
-    recWhy = ""
+    const no: Refused = { why: "" }
     // A literal that only fills another literal's field is weighed with that literal.
     if !(v < f.irVars.length && fillsField(f, d, v) >= 0) {
       const tree: RecNode[] = []
-      const t = recTree(f, d, v, [], -1, hidden, tree)
+      const t = recTree(no, f, d, v, [], -1, hidden, tree)
       if (
         t >= 0
-        && treeSettable(f, d, order, tree, hidden)
+        && treeSettable(no, f, d, order, tree, hidden)
         && splitTree(f, d, tree, noValue, after, gone)
       ) {
         rows.push("rec sroa: split")
-      } else if t >= 0 || recWhy != "" {
+      } else if t >= 0 || no.why != "" {
         rows.push(
           "rec sroa: kept: "
-            + if recWhy == "" { "a field the lowering stages" } else { recWhy },
+            + if no.why == "" { "a field the lowering stages" } else { no.why },
         )
       }
     }
@@ -147,6 +147,7 @@ function fillsField(f: IrFn, d: IrDu, v: i32): i32 {
 // The record rooted at `root` (with `extra` members, the reads of its field in an outer class) and
 // its nested records, appended to `tree` outermost first; its index, or -1 where any part is kept.
 function recTree(
+  no: Refused,
   f: IrFn,
   d: IrDu,
   root: i32,
@@ -155,14 +156,14 @@ function recTree(
   hidden: Map<i32, boolean>,
   tree: RecNode[],
 ): i32 {
-  const mk = recordRoot(f, d, root)
+  const mk = recordRoot(no, f, d, root)
   if mk >= 0 {
     const at = tree.length
     tree.push({ rnMk: mk, rnCls: [], rnChild: [] })
     const kids = repNodeKids(f.irVars[root].vRep)
     const nested: i32[][] = []
     for _k in kids { nested.push([]) }
-    const cls = aliasClass(f, d, root, extra, parent, hidden, kids, nested)
+    const cls = aliasClass(no, f, d, root, extra, parent, hidden, kids, nested)
     if cls.length == 0 { return -1 }
     tree[at].rnCls = cls
     const lit = f.irNodes[mk]
@@ -177,6 +178,7 @@ function recTree(
         if !(o is OVar) { return -1 }
         const from = handedOn(f, d, o.ov)
         const c = recTree(
+          no,
           f,
           d,
           if from < 0 { o.ov } else { from },
@@ -194,11 +196,11 @@ function recTree(
   return -1
 }
 
-// Why the record under test stays built, set where a check refuses it.
-let recWhy = ""
+// Why the record under test stays built, set where a check refuses it; "" for no reason yet.
+type Refused = { why: string }
 
-function why(s: string): boolean {
-  if recWhy == "" { recWhy = s }
+function why(no: Refused, s: string): boolean {
+  if no.why == "" { no.why = s }
   return false
 }
 
@@ -226,7 +228,7 @@ export function hiddenVars(f: IrFn): Map<i32, boolean> {
 // a plain struct literal built by its fields (no stash, no variant), each kid at its own rep and
 // either held in a local of that rep (`heldInLocal`), or a record literal only this
 // one holds. No kid is a sub-word slot, which a `struct.set` truncates.
-function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
+function recordRoot(no: Refused, f: IrFn, d: IrDu, v: i32): i32 {
   if f.irVars[v].vKind == "param" { return -1 }
   const defs = irDuDefs(d, v)
   if defs.length != 1 || defs[0] < 0 || defs[0] >= f.irNodes.length {
@@ -239,24 +241,24 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
   if !(r is RMakeRec) { return -1 }
   const rn = repNodeAt(f.irVars[v].vRep)
   if !(rn is RRecord) {
-    why("no record")
+    why(no, "no record")
     return -1
   }
   const kids = repNodeKids(f.irVars[v].vRep)
   if kids.length == 0 || kids.length != r.mrFields.length {
-    why("fields unlike its row")
+    why(no, "fields unlike its row")
     return -1
   }
   for kid, k in kids {
     if irOpndRep(f, r.mrFields[k]) != kid || repSubWord(kid) {
-      why("a field not at its own rep")
+      why(no, "a field not at its own rep")
       return -1
     }
     if !heldInLocal(kid) {
       const o = r.mrFields[k]
       const kn = repNodeAt(kid)
       if !(kn is RRecord) || !(o is OVar) || fillsField(f, d, o.ov) != id {
-        why("a record field not a literal it alone holds")
+        why(no, "a record field not a literal it alone holds")
         return -1
       }
     }
@@ -269,6 +271,7 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
 // (`recLocalUse`), and a keyed one also one it rewrites in place (`recInPlace`). The root's use as
 // `parent`'s field is the tree's own. `kids` and `nested` are the aggregate's, handed through.
 function aliasClass(
+  no: Refused,
   f: IrFn,
   d: IrDu,
   root: i32,
@@ -284,16 +287,16 @@ function aliasClass(
   while i < cls.length {
     const m = cls[i]
     if hidden[m] ?? false {
-      why("a member a side table reads or an out-variable")
+      why(no, "a member a side table reads or an out-variable")
       return []
     }
     if f.irVars[m].vRep != f.irVars[root].vRep {
-      why("a member at another rep")
+      why(no, "a member at another rep")
       return []
     }
     for u in irDuUses(d, m) {
       if u < 0 || u >= f.irNodes.length {
-        why("a use outside the arena")
+        why(no, "a use outside the arena")
         return []
       }
       const n = f.irNodes[u]
@@ -302,17 +305,17 @@ function aliasClass(
       } else if n is SAssign && isVar(n.asSrc, m) {
         const w = n.asDst
         if w < 0 || w >= f.irVars.length || f.irVars[w].vKind == "param" {
-          why("a copy into a parameter")
+          why(no, "a copy into a parameter")
           return []
         }
         const wd = irDuDefs(d, w)
         if wd.length != 1 || wd[0] != u {
-          why("a copy into a variable written elsewhere")
+          why(no, "a copy into a variable written elsewhere")
           return []
         }
         if !cls.includes(w) { cls.push(w) }
       } else if !recLocalUse(f, n, m, kids, nested) {
-        why("escapes")
+        why(no, "escapes")
         return []
       }
     }
@@ -380,6 +383,7 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
 // Whether every literal of `tree` can set its fields (`fieldsSettable`) and dominates every use of
 // its class (`setDominates`).
 function treeSettable(
+  no: Refused,
   f: IrFn,
   d: IrDu,
   order: WalkOrder,
@@ -388,10 +392,10 @@ function treeSettable(
 ): boolean {
   for t in tree {
     if !fieldsSettable(f, d, t.rnMk, hidden) {
-      return why("a field no local can take")
+      return why(no, "a field no local can take")
     }
     if !setDominates(d, order, t) {
-      return why("a use the literal's set does not dominate")
+      return why(no, "a use the literal's set does not dominate")
     }
   }
   return true
@@ -785,7 +789,7 @@ function webVar(f: IrFn, d: IrDu, v: i32, hidden: Map<i32, boolean>): boolean {
   for u in defs {
     if u < 0 || u >= f.irNodes.length { return false }
     if copiedVar(f.irNodes[u]) < 0
-      && (recordRoot(f, d, v) != u || !fieldsSettable(f, d, u, hidden)) {
+      && (recordRoot({ why: "" }, f, d, v) != u || !fieldsSettable(f, d, u, hidden)) {
       return false
     }
   }

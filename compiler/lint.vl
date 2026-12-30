@@ -75,7 +75,6 @@ import {
   getDeclPropOf,
   i32ToStr,
   letInitAt,
-  letWasRetyped,
   nodeAt,
   nodeChainChildren,
   nodeChildren,
@@ -564,11 +563,10 @@ function hgrNeverNull(run: LintRun, ix: i32): boolean {
 function hasGuardRereadVisit(run: LintRun, ix: i32) {
   const s = nodeAt(ix)
   if s is IfStmt {
-    const recv = guardProbeRecv(s.ifCond)
-    if recv < 0 { return }
-    const key = guardProbeKey(s.ifCond)
-    if key < 0 { return }
-    const rn = plainIdentName(recv)
+    const probe = guardProbe(s.ifCond)
+    if probe == null { return }
+    const key = probe.key
+    const rn = plainIdentName(probe.recv)
     if rn == "" { return }
     if !isPlainKey(key) { return }
     if blockMutates(s.ifThen, rn, key) { return }
@@ -614,41 +612,20 @@ function hasGuardRereadVisit(run: LintRun, ix: i32) {
   }
 }
 
-// The map receiver a `m.has(k)` guard probes, or -1. `.has` only, never the
+// The map receiver and the key a `m.has(k)` guard probes, or null. `.has` only, never the
 // `m[k] != null` spelling: this pass is AST-only and cannot tell a map from an array,
 // so `xs[0] != null` over a `(string | null)[]` would read as a probe. The lost case
 // is a real map spelled `!= null` — a false negative in a hint, not a false positive.
-function guardProbeRecv(condIx: i32) {
-  if condIx < 0 || condIx >= P.nodes.length { return -1 }
+function guardProbe(condIx: i32): { recv: i32, key: i32 } | null {
+  if condIx < 0 || condIx >= P.nodes.length { return null }
   const c = nodeAt(condIx)
-  if c is Call {
-    if c.callFn < 0 { return -1 }
+  if c is Call && c.callFn >= 0 && c.callArgs.length == 1 {
     const callee = nodeAt(c.callFn)
-    if callee is Member {
-      if callee.memProp == "has" && c.callArgs.length == 1 {
-        return callee.memObj
-      }
+    if callee is Member && callee.memProp == "has" {
+      return { recv: callee.memObj, key: c.callArgs[0] }
     }
-    return -1
   }
-  return -1
-}
-
-// The key a `m.has(k)` guard probes with — the mirror of `guardProbeRecv`.
-function guardProbeKey(condIx: i32) {
-  if condIx < 0 || condIx >= P.nodes.length { return -1 }
-  const c = nodeAt(condIx)
-  if c is Call {
-    if c.callFn < 0 { return -1 }
-    const callee = nodeAt(c.callFn)
-    if callee is Member {
-      if callee.memProp == "has" && c.callArgs.length == 1 {
-        return c.callArgs[0]
-      }
-    }
-    return -1
-  }
-  return -1
+  return null
 }
 
 // A plain binding name, or "" for anything else (a call result, a field read, …). The
@@ -668,20 +645,7 @@ function plainIdentName(ix: i32) {
 function isPlainKey(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  match n {
-    Ident => {
-      return true
-    }
-    NumLit => {
-      return true
-    }
-    StrLit => {
-      return true
-    }
-    // Every other kind is a computed key, which is declined.
-    CharLit | BoolLit | NullLit | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
+  return n is Ident || n is NumLit || n is StrLit
 }
 
 // Whether two key expressions are the SAME key, syntactically.
@@ -689,41 +653,9 @@ function sameKey(a: i32, b: i32) {
   if a < 0 || b < 0 { return false }
   const x = nodeAt(a)
   const y = nodeAt(b)
-  match x {
-    Ident => {
-      match y {
-        Ident => {
-          return x.identName == y.identName
-        }
-        // A key of a different kind is a different key.
-        NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-      }
-      return false
-    }
-    NumLit => {
-      match y {
-        NumLit => {
-          return x.numText == y.numText
-        }
-        // A key of a different kind is a different key.
-        StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-      }
-      return false
-    }
-    StrLit => {
-      match y {
-        StrLit => {
-          return x.strText == y.strText
-        }
-        // A key of a different kind is a different key.
-        NumLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-      }
-      return false
-    }
-    // Every other kind is not a key the rule compares.
-    CharLit | BoolLit | NullLit | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
+  return (x is Ident && y is Ident && x.identName == y.identName)
+    || (x is NumLit && y is NumLit && x.numText == y.numText)
+    || (x is StrLit && y is StrLit && x.strText == y.strText)
 }
 
 // Whether the guard body could invalidate the guard: an assignment to the receiver or the
@@ -1082,38 +1014,16 @@ function upePureBinOp(op: string) {
 // operand could carry a user type and dispatch the operator to an overload.
 function upeLitOperand(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
+  if nuIsLiteral(ix) { return true }
   const e = nodeAt(ix)
-  match e {
-    NumLit => {
-      return true
-    }
-    StrLit => {
-      return true
-    }
-    CharLit => {
-      return true
-    }
-    BoolLit => {
-      return true
-    }
-    NullLit => {
-      return true
-    }
-    Paren => {
-      return upeLitOperand(e.parInner)
-    }
-    Unary => {
-      if e.unOp == "-" || e.unOp == "!" { return upeLitOperand(e.unArg) }
-      return false
-    }
-    BinExpr => {
-      if !upePureBinOp(e.binOp) { return false }
-      return upeLitOperand(e.binLeft) && upeLitOperand(e.binRight)
-    }
-    // Every other kind is not a literal operand.
-    Ident | Call | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  if e is Paren { return upeLitOperand(e.parInner) }
+  if e is Unary {
+    return (e.unOp == "-" || e.unOp == "!") && upeLitOperand(e.unArg)
   }
-  return false
+  return e is BinExpr
+    && upePureBinOp(e.binOp)
+    && upeLitOperand(e.binLeft)
+    && upeLitOperand(e.binRight)
 }
 
 // Whether the expression at `ix` is trivially pure. Anything unrecognized — a call, a
@@ -1157,8 +1067,8 @@ function upeIsPure(ix: i32) {
 // every node. The binding scan needs scope enter/exit and keeps its own traversal.
 
 // One pass makes the emit sequence node-major where seven passes made it rule-major,
-// and same-position ties read that sequence (`cliStableSort` orders by position and
-// keeps arrival order). The ranks below are the tie-break, applied by
+// and same-position ties read that sequence (`cliDiagLess` orders by position, and
+// the sort keeps arrival order). The ranks below are the tie-break, applied by
 // `lintRegroupWalkPhase` — the rule order is stated rather than inherited from a walk.
 const lintRankUnreachable = 0
 const lintRankConstBranch = 1
@@ -1928,20 +1838,23 @@ function lintNumLexIsFloat(t: string): boolean {
   return false
 }
 
-// The float type expression `ix` visibly has: "f64" or "f32" by an annotation, `as` or a
-// module function's return type, "lit" for a float literal (it adapts), or "" when this
-// pass cannot tell. Names resolve through the scope stack as it stands.
-function vecFloatOf(run: LintRun, ix: i32, depth: i32): string {
+type NumFamily = "float" | "int"
+
+// The type of the family `fam` that expression `ix` visibly
+// has: its name by an annotation, `as` or a module function's return type, "lit" for a literal
+// (it adapts), or "" when this pass cannot tell. Names resolve through the scope stack as it
+// stands.
+function numTypeOf(run: LintRun, ix: i32, fam: NumFamily, depth: i32): string {
   if ix < 0 || ix >= P.nodes.length || depth > 8 { return "" }
   const e = nodeAt(ix)
   return match e {
-    NumLit => if lintNumLexIsFloat(e.numText) { "lit" } else { "" }
-    Paren => vecFloatOf(run, e.parInner, depth + 1)
-    Unary => if e.unOp == "-" { vecFloatOf(run, e.unArg, depth + 1) } else { "" }
-    Ident => vecFloatOfName(run, ix, e.identName, depth)
-    AsExpr => vecFloatName(e.asTy)
-    Call => vecFloatName(annNameOf(vecModFnRet(run, e.callFn)))
-    BinExpr => vecFloatOfArith(run, e, depth)
+    NumLit => if lintNumLexIsFloat(e.numText) == (fam == "float") { "lit" } else { "" }
+    Paren => numTypeOf(run, e.parInner, fam, depth + 1)
+    Unary => if e.unOp == "-" || (e.unOp == "~" && fam == "int") { numTypeOf(run, e.unArg, fam, depth + 1) } else { "" }
+    Ident => numTypeOfName(run, ix, e.identName, fam, depth)
+    AsExpr => numTypeName(e.asTy, fam)
+    Call => numTypeName(annNameOf(vecModFnRet(run, e.callFn)), fam)
+    BinExpr => if fam == "float" { floatTypeOfArith(run, e, depth) } else { intTypeOfArith(run, e, depth) }
     StrLit | CharLit | BoolLit | NullLit | Member | OptMember | Index => ""
     ArrayLit | ObjLit | FieldInit | Spread | IsExpr | MatchExpr | ErrExpr | LoopVar | ShapeForm => ""
     FuncDecl | IfStmt | WhileStmt | ForRange | ForIn | Block | Program => ""
@@ -1950,35 +1863,38 @@ function vecFloatOf(run: LintRun, ix: i32, depth: i32): string {
   }
 }
 
-// "f64" / "f32" for that type's spelling, else "".
-function vecFloatName(name: string): string {
-  if name == "f64" || name == "f32" { return name }
-  return ""
+// `name` when it spells a 32 or 64 bit type of the family `fam`, else "".
+function numTypeName(name: string, fam: NumFamily): string {
+  const known = if fam == "float" { name == "f64" || name == "f32" } else { name == "i32" || name == "i64" }
+  return if known { name } else { "" }
 }
 
-// The float type of a name read: its parameter's or binding's annotation, else the
-// initialiser of an un-annotated binding.
-function vecFloatOfName(
+// The type of a name read: its parameter's or binding's annotation, else the initialiser of an
+// un-annotated binding. An integer literal there is unknown, since it takes its type from later
+// uses.
+function numTypeOfName(
   run: LintRun,
   ix: i32,
   name: string,
+  fam: NumFamily,
   depth: i32,
 ): string {
   const d = lintNameDecl(run, ix, name)
   if d < 0 || d >= P.nodes.length { return "" }
   const ann = bindAnnAt(d)
-  if ann >= 0 { return vecFloatName(annNameOf(ann)) }
-  return vecFloatOf(run, letInitAt(d), depth + 1)
+  if ann >= 0 { return numTypeName(annNameOf(ann), fam) }
+  const t = numTypeOf(run, letInitAt(d), fam, depth + 1)
+  return if fam == "int" && t == "lit" { "" } else { t }
 }
 
 // The float type of `a op b` for `+ - * /`: both operands floats, or one a float and the
 // other an integer literal, which adapts to it.
-function vecFloatOfArith(run: LintRun, e: BinExpr, depth: i32): string {
+function floatTypeOfArith(run: LintRun, e: BinExpr, depth: i32): string {
   const op = e.binOp
   if op != "+" && op != "-" && op != "*" && op != "/" { return "" }
   if e.binTpl != 0 { return "" }
-  const l = vecFloatOf(run, e.binLeft, depth + 1)
-  const r = vecFloatOf(run, e.binRight, depth + 1)
+  const l = numTypeOf(run, e.binLeft, "float", depth + 1)
+  const r = numTypeOf(run, e.binRight, "float", depth + 1)
   if l != "" && r != "" { return vecFloatJoin(l, r) }
   if l != "" && vecIsIntLit(e.binRight) { return l }
   if r != "" && vecIsIntLit(e.binLeft) { return r }
@@ -2033,7 +1949,7 @@ function vecLitFloatTy(run: LintRun, ix: i32): string {
   if els.length == 0 { return "" }
   let ty = "lit"
   for el in els {
-    const t = vecFloatOf(run, el, 0)
+    const t = numTypeOf(run, el, "float", 0)
     if t == "" { return "" }
     ty = vecFloatJoin(ty, t)
   }
@@ -2368,8 +2284,9 @@ function shiftMaskTry(run: LintRun, shIx: i32, maskIx: i32): boolean {
     const kv = lintIntLitValue(sh.binRight)
     if kv < 1 || kv > 63 { return false }
     const k = kv as% i32
-    const w = intWidthOf(run, sh.binLeft, 0)
-    if (w != 32 && w != 64) || k >= w { return false }
+    const ty = numTypeOf(run, sh.binLeft, "int", 0)
+    const w = if ty == "i64" { 64 } else if ty == "i32" { 32 } else { 0 }
+    if k >= w { return false }
     const want = ((1 as i64) << (w - k)) - 1
     if lintIntLitValue(maskIx) != want { return false }
     const first = nodeStartTok(shIx)
@@ -2439,68 +2356,24 @@ function lintIntLitValue(ix: i32): i64 {
   return -1
 }
 
-// The integer width expression `ix` visibly has: 32 or 64 by an annotation, `as` or a
-// module function's return type, -1 for an integer literal (it adapts), 0 when unknown.
-function intWidthOf(run: LintRun, ix: i32, depth: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length || depth > 8 { return 0 }
-  const e = nodeAt(ix)
-  return match e {
-    NumLit => if lintNumLexIsFloat(e.numText) { 0 } else { -1 }
-    Paren => intWidthOf(run, e.parInner, depth + 1)
-    Unary => if e.unOp == "-" || e.unOp == "~" { intWidthOf(run, e.unArg, depth + 1) } else { 0 }
-    Ident => intWidthOfName(run, ix, e.identName, depth)
-    AsExpr => intWidthName(e.asTy)
-    Call => intWidthName(annNameOf(vecModFnRet(run, e.callFn)))
-    BinExpr => intWidthOfArith(run, e, depth)
-    StrLit | CharLit | BoolLit | NullLit | Member | OptMember | Index => 0
-    ArrayLit | ObjLit | FieldInit | Spread | IsExpr | MatchExpr | ErrExpr | LoopVar | ShapeForm => 0
-    FuncDecl | IfStmt | WhileStmt | ForRange | ForIn | Block | Program => 0
-    LetDecl | RetStmt | BreakStmt | ContinueStmt | TypeDecl | UnionDecl => 0
-    ImportDecl | Param | FieldDef | TypeRef => 0
-  }
-}
-
-// 32 or 64 for `i32` / `i64`, read off the spelling's digits; 0 for any other type.
-function intWidthName(name: string): i32 {
-  if name == "i32" || name == "i64" {
-    return (name[1] - '0') * 10 + (name[2] - '0')
-  }
-  return 0
-}
-
-// A name read's width: its annotation, else the initialiser of an un-annotated binding.
-// A binding of a bare literal is unknown, since the literal takes its type from later uses.
-function intWidthOfName(run: LintRun, ix: i32, name: string, depth: i32): i32 {
-  const d = lintNameDecl(run, ix, name)
-  if d < 0 || d >= P.nodes.length { return 0 }
-  const ann = bindAnnAt(d)
-  if ann >= 0 { return intWidthName(annNameOf(ann)) }
-  const w = intWidthOf(run, letInitAt(d), depth + 1)
-  if w < 0 { return 0 }
-  return w
-}
-
-// The width of an integer operator expression: a shift takes its left operand's, the
+// The type of an integer operator expression: a shift takes its left operand's, the
 // others need both operands to agree, a literal adapting to the other side.
-function intWidthOfArith(run: LintRun, e: BinExpr, depth: i32): i32 {
+function intTypeOfArith(run: LintRun, e: BinExpr, depth: i32): string {
   const op = e.binOp
-  if e.binTpl != 0 { return 0 }
-  if op == "<<" || op == ">>" || op == ">>>" {
-    return intWidthOf(run, e.binLeft, depth + 1)
-  }
+  if e.binTpl != 0 { return "" }
+  const l = numTypeOf(run, e.binLeft, "int", depth + 1)
+  if op == "<<" || op == ">>" || op == ">>>" { return l }
   const arith = op == "+"
     || op == "-"
     || op == "*"
     || op == "/"
     || op == "~/"
     || op == "%"
-  if !arith && op != "&" && op != "|" && op != "^" { return 0 }
-  const l = intWidthOf(run, e.binLeft, depth + 1)
-  const r = intWidthOf(run, e.binRight, depth + 1)
-  if l == 0 || r == 0 { return 0 }
-  if l < 0 { return r }
-  if r < 0 || r == l { return l }
-  return 0
+  if !arith && op != "&" && op != "|" && op != "^" { return "" }
+  const r = numTypeOf(run, e.binRight, "int", depth + 1)
+  if l == "" || r == "" { return "" }
+  if l == "lit" { return r }
+  return if r == "lit" || r == l { l } else { "" }
 }
 
 // ── 5. unreachable code ──────────────────────────────────────────────────────
@@ -3836,7 +3709,6 @@ function preferConst(run: LintRun) {
         && !startsUnderscore(name)
         && !declIsExported(ix)
         && externGlobalLinkOfNode(ix) < 0
-        && !letWasRetyped(ix)
         && !letHasNoInit(ix)
         && !patGeneratedAt(ix)
       ) {
@@ -4047,22 +3919,13 @@ function nuIsContainerInit(run: LintRun, ix: i32) {
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length { return false }
   const n = nodeAt(u)
-  match n {
-    ArrayLit => {
-      return true
-    }
-    Call => {
-      if n.callFn < 0 || n.callFn >= P.nodes.length { return false }
-      const fn = nodeAt(n.callFn)
-      if fn is Ident {
-        const nm = fn.identName
-        return (nm == "Map" || nm == "Set") && !run.nuUserFns.has(nm)
-      }
-    }
-    // Every other kind builds no container.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | LetDecl | Param | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  if n is Call && n.callFn >= 0 && n.callFn < P.nodes.length {
+    const fn = nodeAt(n.callFn)
+    return fn is Ident
+      && (fn.identName == "Map" || fn.identName == "Set")
+      && !run.nuUserFns.has(fn.identName)
   }
-  return false
+  return n is ArrayLit
 }
 
 // The `let`/`const` at declaration `i` the author wrote, outside any export or extern.

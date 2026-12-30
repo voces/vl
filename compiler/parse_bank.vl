@@ -37,12 +37,14 @@ import {
   P,
   Param,
   Paren,
+  PbShift,
   PbSide,
   Program,
   RetStmt,
   ShapeForm,
   Spread,
   StrLit,
+  Strays,
   TypeDecl,
   TypeRef,
   Unary,
@@ -52,7 +54,6 @@ import {
   nodeAt,
   parseFlagsMerge,
   parseFlagsNow,
-  pbBadTake,
   pbInts,
   pbMv,
   pbMvList,
@@ -82,47 +83,52 @@ type PbSlot = {
 // The slot cap: a harness that commits many distinct keys clears the bank rather than grow it.
 const PB_SLOTS_MAX = 256
 
-let pbSlots: PbSlot[] = []
+type Bank = {
+  slots: PbSlot[],
+  on: boolean,
+  // Whether a test asked how the bank answers, which it does of a build that keeps its tokens.
+  probed: boolean,
+  // Parses replayed, banked, and refused a slot.
+  hits: i32,
+  kept: i32,
+  refused: i32,
+}
 
-let pbOn = 1
-// Whether a test asked how the bank answers, which it does of a build that keeps its tokens.
-let pbProbed = false
-export function parseReplayProbed(): boolean { return pbProbed }
-let pbHits = 0
-let pbKept = 0
-let pbRefused = 0
+function newBank(on: boolean, probed: boolean): Bank {
+  return { slots: [], on, probed, hits: 0, kept: 0, refused: 0 }
+}
+
+// It lasts from one compile to the next.
+let bank = newBank(true, false)
+
+export function parseReplayProbed(): boolean { return bank.probed }
 
 // Turn replay on (1, the default) or off (0) for later compiles, emptying the bank and its
 // counters either way, so a test can grade a fresh parse against a replayed one.
 export function parseReplaySet(on: i32): i32 {
-  pbProbed = true
-  pbOn = on
-  pbSlots = []
-  pbHits = 0
-  pbKept = 0
-  pbRefused = 0
+  bank = newBank(on != 0, true)
   return 0
 }
 
 // 0 = slots, 1 = parses replayed, 2 = parses banked, 3 = clean parses refused a slot.
 export function parseReplayStat(which: i32): i32 {
-  if which == 0 { return pbSlots.length }
-  if which == 1 { return pbHits }
-  if which == 2 { return pbKept }
-  if which == 3 { return pbRefused }
+  if which == 0 { return bank.slots.length }
+  if which == 1 { return bank.hits }
+  if which == 2 { return bank.kept }
+  if which == 3 { return bank.refused }
   return -1
 }
 
 // The arena lengths a module's parse starts from, taken before its tokens load; empty when
 // nothing will be banked or served, which every later call reads as "off".
 export function parseBankOpen(oneShot: i32): i32[] {
-  if pbOn == 0 || oneShot != 0 { return [] }
+  if !bank.on || oneShot != 0 { return [] }
   return pbSideOpen()
 }
 
 function pbSlotOf(key: string): i32 {
-  for pbSlot, i in pbSlots {
-    if pbSlot.key == key { return i }
+  for s, i in bank.slots {
+    if s.key == key { return i }
   }
   return -1
 }
@@ -140,7 +146,7 @@ export function parseBankServe(
   if o.length == 0 { return -1 }
   const si = pbSlotOf(key)
   if si < 0 { return -1 }
-  const s = pbSlots[si]
+  const s = bank.slots[si]
   const tb = o[1]
   if s.src != src || s.toks != tokStreamLen() - tb || !pbSideFits() {
     return -1
@@ -156,16 +162,20 @@ export function parseBankServe(
       i = i + 1
     }
   }
-  const m: Move = { lo: 0, hi: nn, by: nb, tlo: 0, thi: s.toks, tby: tb }
+  // No row strays: `parseBankKeep` refuses one out of range.
+  const out: Strays = { any: false }
+  const m: Move = {
+    nodes: { lo: 0, hi: nn, d: nb, out },
+    toks: { lo: 0, hi: s.toks, d: tb, out },
+  }
   while i < nn {
     P.nodes.push(pbNode(s.nodes[i], m))
     i = i + 1
   }
   pbSidePut(s.side, nb, nn, tb, s.toks)
-  pbBadTake()
   P.pos = tb + s.posRel
   parseFlagsMerge(s.flags)
-  pbHits = pbHits + 1
+  bank.hits = bank.hits + 1
   return nb + s.root
 }
 
@@ -179,22 +189,19 @@ export function parseRowsOf(o: i32[], root: i32): ParseRows {
   const ne = P.nodes.length
   const tb = o[1]
   const side = pbSideTake(o)
+  const out: Strays = { any: false }
   const m: Move = {
-    lo: nb,
-    hi: ne,
-    by: -nb,
-    tlo: tb,
-    thi: tokStreamLen(),
-    tby: -tb,
+    nodes: { lo: nb, hi: ne, d: -nb, out },
+    toks: { lo: tb, hi: tokStreamLen(), d: -tb, out },
   }
   const nodes: Node[] = []
   for i in nb until ne { nodes.push(pbNode(nodeAt(i), m)) }
-  const rel = pbMv(root, nb, ne, -nb)
+  const rel = pbMv(root, m.nodes)
   return {
     nodes: nodes,
     side: side,
     root: rel,
-    ok: !pbBadTake() && side.ok && rel >= 0,
+    ok: !out.any && side.ok && rel >= 0,
   }
 }
 
@@ -210,7 +217,7 @@ export function parseBankKeep(
   const tb = o[1]
   const rows = parseRowsOf(o, root)
   if !rows.ok {
-    pbRefused = pbRefused + 1
+    bank.refused = bank.refused + 1
     return 0
   }
   const slot: PbSlot = {
@@ -225,17 +232,17 @@ export function parseBankKeep(
   }
   const si = pbSlotOf(key)
   if si >= 0 {
-    pbSlots[si] = slot
+    bank.slots[si] = slot
   } else {
-    if pbSlots.length >= PB_SLOTS_MAX { pbSlots = [] }
-    pbSlots.push(slot)
+    if bank.slots.length >= PB_SLOTS_MAX { bank.slots = [] }
+    bank.slots.push(slot)
   }
-  pbKept = pbKept + 1
+  bank.kept = bank.kept + 1
   return 1
 }
 
-// How far a copy moves the node indices in `[lo, hi)` and the token indices in `[tlo, thi)`.
-type Move = { lo: i32, hi: i32, by: i32, tlo: i32, thi: i32, tby: i32 }
+// How far a copy moves the indices of nodes and of tokens.
+type Move = { nodes: PbShift, toks: PbShift }
 
 // Field `name` of a node, `x`, moved by `m`. A plain number and a token index are named here;
 // any other `i32` is a node index.
@@ -243,29 +250,29 @@ function movedInt(name: string, x: i32, m: Move): i32 {
   return match name {
     "pos" | "boolVal" | "binTpl" | "binIdent" | "parRest" | "whileBlk" | "brkHasVal" => x
     "tdNew" | "tdFlat" | "udNew" | "isNeg" | "lvSlot" | "shKind" => x
-    "errAt" => pbMv(x, m.tlo, m.thi, m.tby)
-    _ => pbMv(x, m.lo, m.hi, m.by)
+    "errAt" => pbMv(x, m.toks)
+    _ => pbMv(x, m.nodes)
   }
 }
 
 function movedInts(name: string, xs: i32[], m: Move): i32[] {
   return match name {
     "matchArmStart" | "matchArmCount" => pbInts(xs, 0)
-    "impNameToks" => pbMvList(xs, 0, m.tlo, m.thi, m.tby)
-    _ => pbMvList(xs, 0, m.lo, m.hi, m.by)
+    "impNameToks" => pbMvList(xs, 0, m.toks)
+    _ => pbMvList(xs, 0, m.nodes)
   }
 }
 
 // Only a type's text spells a `typeof`.
 function movedText(name: string, s: string, m: Move): string {
   return match name {
-    "tyName" | "isVariant" | "asTy" => pbTypeofName(s, m.lo, m.hi, m.by)
+    "tyName" | "isVariant" | "asTy" => pbTypeofName(s, m.nodes)
     _ => s
   }
 }
 
 function movedTexts(name: string, xs: string[], m: Move): string[] {
-  return if name == "udVariants" { pbTypeofNames(xs, 0, m.lo, m.hi, m.by) } else { pbStrs(xs, 0) }
+  return if name == "udVariants" { pbTypeofNames(xs, 0, m.nodes) } else { pbStrs(xs, 0) }
 }
 
 // A copy of the record `n`, its lists too, with the indices it holds moved by `m`.
