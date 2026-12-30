@@ -230,7 +230,9 @@ it goes to is asked of the types, without the literals and nominal types that a 
 record stored as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Where the walk knows the set's
 own type, `compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a type that the set can't hold
 gives false. A number of a wider type is one of the set's where converting it to the set's own loses nothing
-(`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
+(`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this. A list, map or set
+that is put in a slot of a union is there as the member of its own type alone, whatever tests it passes
+(`storage.vl:pairsFresh`), so a write to that member finds one layout.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
