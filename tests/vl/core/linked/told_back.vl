@@ -2859,3 +2859,244 @@ it(
     )
   },
 )
+
+it(
+  "takes a record of the member that a result leaves open, written out or from another call",
+  () => {
+    const types = [
+      "type Ok<T> = { ok: true, v: T, ms: f64 }",
+      "type Err<E> = { ok: false, error: E, ms: f64 }",
+      "function S<T, E>(v: T, e: E[]): Ok<T> | Err<E> { return { ok: true, v: v, ms: 1 } }",
+      "let r = S(\"a\", [])",
+      "r = { ok: false, error: \"x\", ms: 3 }",
+    ]
+    const uses = [
+      "print(r.ms / 2)",
+      "if !r.ok { print(r.error) }",
+      "const l = [S(1, [])]",
+      "l.push({ ok: false, error: 2, ms: 5 })",
+      "print(l[1].ms / 2)",
+      "const o = { p: S(true, []) }",
+      "o.p = { ok: false, error: 2.5, ms: 7 }",
+      "print(o.p.ms / 2)",
+      "function g(p, k: i32) {",
+      "  let q = p",
+      "  if k > 0 { q = { ok: false, error: \"x\", ms: 9 } }",
+      "  return q",
+      "}",
+      "print(g(S(1, []), 1).ms / 2)",
+      "print(g(S(1, []), 0).ms / 2)",
+    ]
+    expect(prints("told-back-records-stored", types.concat(uses))).toEqual(
+      "1.5 x 2.5 3.5 4.5 0.5",
+    )
+    const said = wrong(
+      types.concat(["r = { ok: false, error: 3, ms: 1 }"]).join("\n"),
+    )
+    expect(said.includes("expected string")).toEqual(true)
+  },
+)
+
+it(
+  "tells the member with a part that may be null from one with other fields",
+  () => {
+    expect(
+      prints(
+        "told-back-records-nullable",
+        [
+          "type Ok<T> = { v: T, ms: f64 }",
+          "type Err<E> = { e: E | null, ms: f64 }",
+          "function S<T, E>(v: T): Ok<T> | Err<E> { return { v: v, ms: 1 } }",
+          "function F<T, E>(e: E): Ok<T> | Err<E> { return { e: e, ms: 3 } }",
+          "let r = S(1)",
+          "r = F(\"x\")",
+          "print(r.ms / 2)",
+          "if !(r is { v: i32 }) { print(r.e ?? \"none\") }",
+          "const l = []",
+          "l.push(S(2.5))",
+          "l.push(F(4))",
+          "print(l[1].ms / 2)",
+          "let q = S(true)",
+          "q = { e: \"y\", ms: 5 }",
+          "print(q.ms / 2)",
+        ],
+      ),
+    ).toEqual(
+      "1.5 x 1.5 2.5",
+    )
+  },
+)
+
+it(
+  "stores a record in the member it is written as, beside one with the same fields",
+  () => {
+    const one = [
+      "const s = \"s\"",
+      "let u = mk(1, [])",
+      "u = { v: s, ms: 5 }",
+      "print(u.ms / 2)",
+      "print(u is { v: string, ms: f64 })",
+      "function f(p) {",
+      "  let q = p",
+      "  q = { v: \"s\", ms: 3 }",
+      "  return q",
+      "}",
+      "print(f(mk(1, [])).ms / 2)",
+      "let w = mk(true, [])",
+      "w = if s == \"s\" { { v: \"a\", ms: 7 } } else { { v: false, ms: 9 } }",
+      "print(w.ms / 2)",
+    ]
+    for of in [
+      "{ v: T, ms: f64 } | { v: E, ms: f64 }",
+      "{ v: E, ms: f64 } | { v: T, ms: f64 }",
+    ] {
+      const mk = "function mk<T, E>(t: T, e: E[]): "
+        + of
+        + " { return { v: t, ms: 1 } }"
+      expect(prints("told-back-records-alike", [mk].concat(one))).toEqual(
+        "2.5 true 1.5 3.5",
+      )
+    }
+    expect(
+      prints(
+        "told-back-records-within",
+        [
+          "function mk<A, B, C>(a: A, b: B[], c: C[]): { v: A, ms: f64 } | { v: B, ms: f64, b: i32 } | { v: C, ms: f64, c: i32 } { return { v: a, ms: 1 } }",
+          "let u = mk(1, [], [])",
+          "u = { v: \"s\", ms: 3, b: 1 }",
+          "print(u.ms / 2)",
+          "u = { v: true, ms: 5, c: 1 }",
+          "print(u.ms / 2)",
+        ],
+      ),
+    ).toEqual(
+      "1.5 2.5",
+    )
+  },
+)
+
+it(
+  "takes a value that a test before a use of it narrowed, and then the whole",
+  () => {
+    expect(
+      prints(
+        "told-back-records-null-begun",
+        [
+          "type Ok<T> = { ok: true, v: T, ms: f64 }",
+          "type Err<E> = { ok: false, error: E, ms: f64 }",
+          "function S<T, E>(v: T, e: E[]): Ok<T> | Err<E> { return { ok: true, v: v, ms: 1 } }",
+          "function take(r: Ok<i32> | Err<string>) { print(r.ms / 2) }",
+          "function main() {",
+          "  const r = S(1, [])",
+          "  take(r)",
+          "  let q = null",
+          "  if !r.ok { q = r }",
+          "  q = r",
+          "  print(q == null)",
+          "}",
+          "main()",
+        ],
+      ),
+    ).toEqual(
+      "0.5 false",
+    )
+  },
+)
+
+it(
+  "leaves a record to the member that has its type already, and the test beside it says the other",
+  () => {
+    expect(
+      prints(
+        "told-back-records-tested",
+        [
+          "function S<T, E>(v: T, e: E[]): { v: T, x: i32 | null } | { v: E } { return { v: v, x: 1 } }",
+          "let a = S(7.5, [])",
+          "const store = () => { a = { v: 2.5 } }",
+          "store()",
+          "print(a is { v: string })",
+          "print(a.v)",
+        ],
+      ),
+    ).toEqual(
+      "false 2.5",
+    )
+  },
+)
+
+it("builds records that two functions nest in each other", () => {
+  expect(
+    prints(
+      "told-back-records-nested",
+      [
+        "function f0(n: i32) {",
+        "  if n < 1 { return null }",
+        "  const m = Map()",
+        "  m[\"a\"] = f1(n - 2)",
+        "  return { n, m }",
+        "}",
+        "function f1(n: i32) {",
+        "  if n < 1 { return null }",
+        "  return { inn: { v: f0(n - 1), w: n }, n: n + 1 }",
+        "}",
+        "const p = f0(3)",
+        "if p != null { print(p.m.length) }",
+      ],
+    ),
+  ).toEqual(
+    "1",
+  )
+})
+
+it(
+  "lets a later use say the part that a store before it could say otherwise",
+  () => {
+    const types = [
+      "type Ok<T> = { ok: true, v: T, ms: f64 }",
+      "type Err<E> = { ok: false, error: E, ms: f64 }",
+      "function S<T, E>(v: T, e: E[]): Ok<T> | Err<E> { return { ok: true, v: v, ms: 1 } }",
+      "function take(r: Ok<string> | Err<f64>) { print(r.ms / 2) }",
+      "let r = S(\"a\", [])",
+      "r = { ok: false, error: 1, ms: 3 }",
+    ]
+    expect(
+      prints(
+        "told-back-records-later",
+        types.concat(
+          ["r = { ok: false, error: 2.5, ms: 3 }", "if !r.ok { print(r.error) }"],
+        ),
+      ),
+    ).toEqual(
+      "2.5",
+    )
+    expect(prints("told-back-records-placed", types.concat(["take(r)"]))).toEqual(
+      "1.5",
+    )
+  },
+)
+
+it("clears what a waiting arm read before its part had a type", () => {
+  expect(
+    prints(
+      "told-back-records-waiting",
+      [
+        "type Ok<T> = { ok: true, v: T }",
+        "type Err<E> = { ok: false, error: E }",
+        "function S<T, E>(v: T, e: E[]): Ok<T> | Err<E> { return { ok: true, v: v } }",
+        "function take(r: Ok<i32> | Err<string>) { print(\"t\") }",
+        "const a = S(0, [])",
+        "const b = S(1, [])",
+        "const c = S(2, [])",
+        "let q = null",
+        "if !c.ok { q = c.error }",
+        "if !a.ok { take(b) }",
+        "take(a)",
+        "take(c)",
+        "if !b.ok { print(b.error) }",
+        "print(q == null)",
+      ],
+    ),
+  ).toEqual(
+    "t t true",
+  )
+})
