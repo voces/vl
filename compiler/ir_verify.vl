@@ -8,7 +8,7 @@ import {
   repSubWord,
   repWhat,
 } from "./rep_table"
-import { rhsOwn } from "./ir"
+import { irNodeOpnds, rhsOwn } from "./ir"
 import { repStoreHeap, repStoreOverOf } from "./ir_rep_store"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
 // 1-7: closed reps, rep agreement, definitions before uses, control, calls and switch coverage.
@@ -116,7 +116,6 @@ function fail(self: Verify, rule: i32, at: i32, msg: string) {
   if self.out.vfRule == 0 {
     self.out = { vfRule: rule, vfNode: at, vfMsg: msg }
   }
-  return 0
 }
 
 function varRep(self: Verify, v: i32): i32 {
@@ -145,15 +144,11 @@ function opRep(self: Verify, o: Opnd): i32 {
   }
 }
 
-// A map operation's receiver: global `sym` of a map rep, or, where `sym` is -1, a variable `loc`
-// of one, read as a use.
-
-// Whether map receiver operand `loc` is a variable of a map rep; counts as a use at `at`.
-function mapOperandOk(self: Verify, loc: Opnd, at: i32): boolean {
+// Whether map receiver operand `loc` is a variable of a map rep.
+function mapOperandOk(self: Verify, loc: Opnd): boolean {
   if !(loc is OVar) || loc.ov < 0 || loc.ov >= self.fn.irVars.length {
     return false
   }
-  self.use(loc, at)
   return repNodeAt(self.opRep(loc)) is RMap
 }
 
@@ -175,16 +170,9 @@ function use(self: Verify, o: Opnd, at: i32) {
           "reads temp v" + i32ToStr(o.ov) + " before its definition",
         )
       }
-      0
     }
-    OImm | OStr => 0
+    OImm | OStr => null
   }
-  return 0
-}
-
-function uses(self: Verify, os: Opnd[], at: i32) {
-  for o in os { self.use(o, at) }
-  return 0
 }
 
 function isNum(k: string): boolean {
@@ -231,7 +219,6 @@ function primSig(self: Verify, r: RPrimOp, dst: i32, at: i32) {
   if dst != res {
     return self.fail(2, at, r.poOp + "'s result is not its destination's rep")
   }
-  return 0
 }
 
 // Rules 2 and 6 for a call of callee `fnPos` with `args` into a destination of rep `dst`
@@ -278,7 +265,6 @@ function callSig(
   if dst >= 0 && !moveFits(self.fn.irSigRet[si], dst) && !noRet {
     return self.fail(6, at, "the result rep is not the callee's")
   }
-  return 0
 }
 
 function kidAt(r: i32, i: i32): i32 {
@@ -315,7 +301,6 @@ function boolByte(self: Verify, el: i32, r: i32): boolean {
 // Rule 2's list receiver `v` of an operation at node `at`, a variable the operation reads more than
 // once: its element rep, -1 off a list.
 function listElemOf(self: Verify, v: Opnd, at: i32): i32 {
-  self.use(v, at)
   const n = repNodeAt(self.opRep(v))
   if !(n is RList) {
     self.fail(2, at, "a list operation on a non-list")
@@ -327,15 +312,13 @@ function listElemOf(self: Verify, v: Opnd, at: i32): i32 {
   return n.rlsElem
 }
 
-// Rule 2: `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
+// Rule 2: the reps of `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
 function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
   match r {
     RPrimOp => {
-      self.uses(r.poArgs, at)
       self.primSig(r, dst, at)
     }
     RCall => {
-      self.uses(r.caArgs, at)
       // A capture handed back goes to a variable the call passed it from, a returned record's
       // field to one of its rep.
       const out = self.fn.irSigOut.get(r.caCallee) ?? []
@@ -355,8 +338,18 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       self.callSig(r.caCallee, r.caArgs, dst, at, r.caNever)
     }
     RMakeRec => {
-      self.uses(r.mrFields, at)
-      if dst < 0 { return 0 }
+      // The layout writes each field exactly once, so its operands are all of them.
+      if r.mrLayout.length != r.mrFields.length {
+        return self.fail(2, at, "a record's layout length")
+      }
+      const seen = r.mrFields.map(() => false)
+      for k in r.mrLayout {
+        if k < 0 || k >= seen.length || seen[k] {
+          return self.fail(2, at, "a record's layout repeats")
+        }
+        seen[k] = true
+      }
+      if dst < 0 { return }
       const ks = repNodeKids(dst)
       if !(repNodeAt(dst) is RRecord) || ks.length != r.mrFields.length {
         return self.fail(2, at, "a record's fields do not match its rep")
@@ -370,22 +363,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           return self.fail(2, at, "field " + i32ToStr(i) + "'s rep differs")
         }
       }
-      // The layout writes each kid exactly once.
-      if r.mrLayout.length != ks.length {
-        return self.fail(2, at, "a record's layout length")
-      }
-      const seen: boolean[] = []
-      for _k in ks { seen.push(false) }
-      for k in r.mrLayout {
-        if k < 0 || k >= seen.length || seen[k] {
-          return self.fail(2, at, "a record's layout repeats")
-        }
-        seen[k] = true
-      }
-      0
     }
     RGetField => {
-      self.use(r.gfV, at)
       const v = self.opRep(r.gfV)
       if !(repNodeAt(v) is RRecord) {
         return self.fail(2, at, "a field read of a non-record")
@@ -399,11 +378,9 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && k != dst && !narrowed && !subWord {
         return self.fail(2, at, "a field's rep is not its destination's")
       }
-      0
     }
     RMakeList => {
-      self.uses(r.mlElems, at)
-      if dst < 0 { return 0 }
+      if dst < 0 { return }
       if !(repNodeAt(dst) is RList) {
         return self.fail(2, at, "a list literal of a non-list rep")
       }
@@ -416,12 +393,10 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           return self.fail(2, at, "an element's rep is not the list's")
         }
       }
-      0
     }
     RListJoin => {
-      self.uses(r.jnSrcs, at)
       const dl = repNodeAt(dst)
-      if dst < 0 { return 0 }
+      if dst < 0 { return }
       if !(dl is RList) {
         return self.fail(2, at, "a list join of a non-list rep")
       }
@@ -434,15 +409,12 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           )
         }
       }
-      0
     }
     RListNew => {
-      self.use(r.lnLen, at)
-      self.uses(r.lnFill, at)
       if self.opRep(r.lnLen) != self.i32 {
         return self.fail(2, at, "a list length is an i32")
       }
-      if dst < 0 { return 0 }
+      if dst < 0 { return }
       if !(repNodeAt(dst) is RList) {
         return self.fail(2, at, "a new list of a non-list rep")
       }
@@ -455,12 +427,10 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           return self.fail(2, at, "the fill's rep is not the element's")
         }
       }
-      0
     }
     RMemAccess => self.memAccessCheck(r, dst, at)
     RAtomic => self.atomicCheck(r, dst, at)
     RMemOp => {
-      for o in r.moArgs { self.use(o, at) }
       for o in r.moArgs {
         if self.opRep(o) != self.i32 {
           return self.fail(2, at, "a memory op's operands are i32s")
@@ -473,10 +443,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           "a memory op leaves an i32, or nothing for the bulk pair",
         )
       }
-      0
     }
     RListCopy => {
-      for o in r.lcArgs { self.use(o, at) }
       // The checked form a copy loop's prologue writes (`lcAt` -1) adds the direction and
       // answers whether it copied.
       const want = if r.lcAt < 0 { 6 } else { 5 }
@@ -499,11 +467,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           return self.fail(2, at, "a list copy's offsets and count are i32s")
         }
       }
-      0
     }
     RListGet => {
-      self.use(r.lgV, at)
-      self.use(r.lgIx, at)
       const l = self.opRep(r.lgV)
       if !(repNodeAt(l) is RList) && l != self.str
         || self.opRep(r.lgIx) != self.i32 {
@@ -535,17 +500,10 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       ) {
         return self.fail(2, at, "an element's rep is not its destination's")
       }
-      0
     }
-    RValEq => {
-      self.use(r.veL, at)
-      self.use(r.veR, at)
-      0
-    }
-    RCopy => self.use(r.cpV, at)
+    RValEq | RCopy => null
     RDeliver => self.deliverCheck(r, dst, at)
     RListPush => {
-      self.use(r.lpX, at)
       const el = self.listElemOf(r.lpV, at)
       // A packed list's element is pushed as a plain i32, which its backing truncates.
       const want = if repSubWord(el) { self.i32 } else { el }
@@ -557,10 +515,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != self.i32 {
         return self.fail(2, at, "a push yields its i32 length")
       }
-      0
     }
     RListPushMany => {
-      self.use(r.pmL, at)
       self.listElemOf(r.pmV, at)
       if !(repNodeAt(self.opRep(r.pmL)) is RList) {
         return self.fail(2, at, "a variadic push of a non-list")
@@ -568,19 +524,15 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != self.i32 {
         return self.fail(2, at, "a push yields its i32 length")
       }
-      0
     }
     RListCut => {
       self.listElemOf(r.lkV, at)
-      self.use(r.lkN, at)
       if dst >= 0 || self.opRep(r.lkN) != self.i32 {
         return self.fail(2, at, "a cut is a statement to an i32 length")
       }
-      0
     }
     RListElem => {
       const el = self.listElemOf(r.elV, at)
-      self.use(r.elIx, at)
       if self.opRep(r.elIx) != self.i32
         || !(r.elIx is OImm) && !self.readTwiceOk(r.elIx) {
         return self.fail(2, at, "an element's index is an i32 read again")
@@ -590,11 +542,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != vr {
         return self.fail(2, at, "an element read yields its list's element")
       }
-      0
     }
     RListSlice => {
-      self.use(r.scV, at)
-      self.uses(r.scArgs, at)
       if !(repNodeAt(self.opRep(r.scV)) is RList) {
         return self.fail(2, at, "a slice of a non-list")
       }
@@ -606,10 +555,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != self.opRep(r.scV) {
         return self.fail(2, at, "a slice is a list of its receiver's rep")
       }
-      0
     }
     RListLen => {
-      self.use(r.llV, at)
       if !(repNodeAt(self.opRep(r.llV)) is RList)
         && self.opRep(r.llV) != self.str {
         return self.fail(2, at, "a length of a non-list, non-string")
@@ -617,10 +564,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != self.i32 {
         return self.fail(2, at, "a length is an i32")
       }
-      0
     }
     RMapOp => {
-      self.uses(r.mpArgs, at)
       if r.mpOp == "size" {
         if r.mpArgs.length != 1
           || !(repNodeAt(self.opRep(r.mpArgs[0])) is RMap) {
@@ -630,10 +575,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           return self.fail(2, at, "a map size is an i32")
         }
       }
-      0
     }
     RNumIntr => {
-      self.uses(r.nxArgs, at)
       if dst >= 0 && !repIsScalar(dst) {
         return self.fail(2, at, "a numeric intrinsic's result is a scalar")
       }
@@ -644,32 +587,24 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           "a numeric intrinsic's operands are at its width",
         )
       }
-      0
     }
     RSimd => self.simdCheck(r, dst, at)
     RPrint => {
-      self.use(r.pnV, at)
       if dst >= 0 { return self.fail(2, at, "a print statement has no value") }
-      0
     }
     RMapNew => {
       if dst >= 0 && !(repNodeAt(dst) is RMap) {
         return self.fail(2, at, "an empty map of a non-map rep")
       }
-      0
     }
     RMapSet => {
-      self.use(r.msKey, at)
-      self.use(r.msVal, at)
-      if !self.mapOperandOk(r.msLoc, at) {
+      if !self.mapOperandOk(r.msLoc) {
         return self.fail(2, at, "a map set into a receiver that is no map")
       }
       if dst >= 0 { return self.fail(2, at, "a map set has no value") }
-      0
     }
     RMapEntryRead => {
-      self.use(r.meEntry, at)
-      if !self.mapOperandOk(r.meLoc, at) {
+      if !self.mapOperandOk(r.meLoc) {
         return self.fail(2, at, "a map entry read of a receiver that is no map")
       }
       if !self.readTwiceOk(r.meLoc) || !self.readTwiceOk(r.meEntry) {
@@ -689,11 +624,9 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != vr {
         return self.fail(2, at, "a map entry read yields its map's value")
       }
-      0
     }
     RMapHelperOp => {
-      for a in r.hoArgs { self.use(a, at) }
-      if r.hoArgs.length == 0 || !self.mapOperandOk(r.hoArgs[0], at) {
+      if r.hoArgs.length == 0 || !self.mapOperandOk(r.hoArgs[0]) {
         return self.fail(2, at, "a map operation's receiver is no map")
       }
       const iter = r.hoOp == MAP_OP_KEYS || r.hoOp == MAP_OP_VALS
@@ -710,10 +643,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if r.hoOp == MAP_OP_CLEAR && dst >= 0 {
         return self.fail(2, at, "a map clear is a statement")
       }
-      0
     }
     RStrOp => {
-      self.uses(r.soArgs, at)
       // A code point is an i32 and a code-point list a list of them; a slice's bounds and a
       // char-code index are i32s; every other operand is a string.
       // `__str_from_bytes__`'s source is a byte list, its start and count i32s.
@@ -726,14 +657,14 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
           || self.opRep(r.soArgs[2]) != self.i32 {
           return self.fail(2, at, "a byte string's start and count are i32s")
         }
-        return 0
+        return
       }
       if r.soOp == "fromcps" {
         const ln = repNodeAt(self.opRep(r.soArgs[0]))
         if !(ln is RList) || ln.rlsElem != self.i32 {
           return self.fail(2, at, "a code-point list is a list of i32s")
         }
-        return 0
+        return
       }
       // A string's bytes are a fresh list of u8s.
       if r.soOp == "bytes" && dst >= 0 {
@@ -762,14 +693,11 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
         }
         i = i + 1
       }
-      0
     }
     RRecMember => {
-      self.use(r.rmbV, at)
       if !(repNodeAt(self.opRep(r.rmbV)) is RRecord) {
         return self.fail(2, at, "a record member of a non-record value")
       }
-      0
     }
     RGlobalGet => {
       const g = irGlobalRepOf(self.fn, r.ggSym)
@@ -781,7 +709,6 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != g && !narrowed {
         return self.fail(2, at, "a global's rep is not its destination's")
       }
-      0
     }
     RRawOp => self.rawRhs(r, dst, at)
     RRel => {
@@ -791,10 +718,8 @@ function rhsCheck(self: Verify, r: Rhs, dst: i32, at: i32) {
       if r.rlSlot && (r.rlVal < 0 || r.rlVal >= 1 << 27) {
         return self.fail(10, at, "a table slot is at least 0 and under 2^27")
       }
-      0
     }
   }
-  return 0
 }
 
 // Whether rep `r` is a raw reference whose heap type no table tracks (heap -1).
@@ -814,7 +739,6 @@ function rawAt(r: i32, heap: i32): boolean {
 // Rule 10 for a raw value op into destination rep `dst`. A `struct.get` result and a `call`'s
 // operands are not checked here: no table keeps a heap's layout or a helper's signature.
 function rawRhs(self: Verify, r: RRawOp, dst: i32, at: i32) {
-  self.uses(r.rwArgs, at)
   const a = r.rwArgs
   const h = r.rwHeap
   const n = a.length
@@ -848,12 +772,10 @@ function rawRhs(self: Verify, r: RRawOp, dst: i32, at: i32) {
   if !ok {
     return self.fail(10, at, r.rwOp + " is not over heap type " + i32ToStr(h))
   }
-  return 0
 }
 
 // Rule 10 for a raw effect: `array.copy`'s source is at heap `srImm`.
 function rawEff(self: Verify, e: SRawOp, at: i32) {
-  self.uses(e.srArgs, at)
   const a = e.srArgs
   const n = a.length
   const ref0 = n > 0 && rawAt(self.opRep(a[0]), e.srHeap)
@@ -871,7 +793,6 @@ function rawEff(self: Verify, e: SRawOp, at: i32) {
       e.srOp + " is not over heap type " + i32ToStr(e.srHeap),
     )
   }
-  return 0
 }
 
 // Whether node `id` leaves its body: a branch, a return, a trap or a call that never returns.
@@ -883,14 +804,14 @@ function exits(self: Verify, id: i32): boolean {
 
 // Rule 5's fall-through: a body with out-variable `out` ends by writing it, or by leaving.
 function endsWriting(self: Verify, body: i32[], out: i32, at: i32) {
-  if out < 0 { return 0 }
+  if out < 0 { return }
   if body.length == 0 {
     return self.fail(5, at, "an arm leaves v" + i32ToStr(out) + " unwritten")
   }
   const last = body[body.length - 1]
-  if self.exits(last) { return 0 }
+  if self.exits(last) { return }
   const n = self.fn.irNodes[last]
-  if n is SAssign && n.asDst == out { return 0 }
+  if n is SAssign && n.asDst == out { return }
   return self.fail(5, at, "an arm leaves v" + i32ToStr(out) + " unwritten")
 }
 
@@ -908,7 +829,6 @@ function nested(self: Verify, body: i32[]) {
     prev = id
   }
   self.undefine(nDefs)
-  return 0
 }
 
 // Takes back the definitions noted past the first `n`.
@@ -927,6 +847,7 @@ function ifSpine(self: Verify, id0: i32) {
     if next >= 0 {
       const h = self.fn.irNodes[next]
       if h is SIf {
+        // An `else if` does not pass through `stmt`, which checks the other operands.
         self.use(h.siCond, next)
         if self.opRep(h.siCond) != self.bool {
           self.fail(2, next, "an `if` tests a bool")
@@ -937,7 +858,7 @@ function ifSpine(self: Verify, id0: i32) {
       }
     }
     next = -1
-    if links.length == 0 { return 0 }
+    if links.length == 0 { return }
     const top = links[links.length - 1]
     const ln = self.fn.irNodes[top.id]
     if !(ln is SIf) {
@@ -970,17 +891,17 @@ function labelled(self: Verify, label: i32, out: i32, body: i32[]) {
   self.frames.push({ label: label, out: out })
   self.nested(body)
   self.frames.pop()
-  return 0
 }
 
 // Checks node `id`, the node before it in its body `prev` (-1 for the first).
 function stmt(self: Verify, id: i32, prev: i32) {
-  if self.out.vfRule != 0 { return 0 }
+  if self.out.vfRule != 0 { return }
   if id < 0 || id >= self.fn.irNodes.length {
     return self.fail(5, id, "a body names no node")
   }
   self.nodeRepClosed(id)
   const n = self.fn.irNodes[id]
+  for o in irNodeOpnds(n) { self.use(o, id) }
   match n {
     SLet => {
       const d = n.lDst
@@ -1002,10 +923,8 @@ function stmt(self: Verify, id: i32, prev: i32) {
       if self.fn.irNodeRep[id] != self.fn.irVars[d].vRep {
         return self.fail(2, id, "the node's rep is not its destination's")
       }
-      0
     }
     SAssign => {
-      self.use(n.asSrc, id)
       if n.asDst < 0 || n.asDst >= self.fn.irVars.length {
         return self.fail(4, id, "assigns no variable")
       }
@@ -1015,11 +934,8 @@ function stmt(self: Verify, id: i32, prev: i32) {
       if self.opRep(n.asSrc) != self.fn.irVars[n.asDst].vRep {
         return self.fail(2, id, "an assignment needs a coercion")
       }
-      0
     }
     SSetField => {
-      self.use(n.sfV, id)
-      self.use(n.sfSrc, id)
       const r = self.opRep(n.sfV)
       if !(repNodeAt(r) is RRecord) {
         return self.fail(2, id, "a field write's rep is not the field's")
@@ -1030,12 +946,8 @@ function stmt(self: Verify, id: i32, prev: i32) {
         && !(repSubWord(k) && self.opRep(n.sfSrc) == self.i32) {
         return self.fail(2, id, "a field write's rep is not the field's")
       }
-      0
     }
     SListSet => {
-      self.use(n.lsV, id)
-      self.use(n.lsIx, id)
-      self.use(n.lsSrc, id)
       const l = self.opRep(n.lsV)
       // A packed list's element is stored as a plain i32, which its backing truncates.
       const ln = repNodeAt(l)
@@ -1046,10 +958,8 @@ function stmt(self: Verify, id: i32, prev: i32) {
       if (!(ln is RList) || self.opRep(n.lsIx) != self.i32 || !fits) {
         return self.fail(2, id, "an element write's reps do not match the list")
       }
-      0
     }
     SGlobalSet => {
-      self.use(n.gsSrc, id)
       const g = irGlobalRepOf(self.fn, n.gsSym)
       if g < 0 {
         return self.fail(2, id, "writes a global with no recorded rep")
@@ -1058,13 +968,8 @@ function stmt(self: Verify, id: i32, prev: i32) {
       if !moveFits(self.opRep(n.gsSrc), g) {
         return self.fail(2, id, "a global store needs a coercion")
       }
-      0
     }
-    SBoundsCheck => {
-      self.use(n.bcV, id)
-      self.use(n.bcIx, id)
-      0
-    }
+    SBoundsCheck => {}
     SEffect => self.rhsCheck(n.efRhs, -1, id)
     SBlock => {
       self.labelled(n.bkLabel, n.bkOut, n.bkBody)
@@ -1089,12 +994,11 @@ function stmt(self: Verify, id: i32, prev: i32) {
             if !n.brHas {
               return self.fail(5, id, "a branch to a valued label carries none")
             }
-            self.use(n.brVal, id)
             if self.opRep(n.brVal) != self.varRep(out) {
               return self.fail(5, id, "a branch's value is not its label's rep")
             }
           }
-          return 0
+          return
         }
         i = i - 1
       }
@@ -1119,24 +1023,20 @@ function stmt(self: Verify, id: i32, prev: i32) {
         )
       }
       if n.rtHas {
-        self.use(n.rtV, id)
         if !moveFits(self.opRep(n.rtV), self.fn.irRetRep) {
           return self.fail(2, id, "a return's rep is not the result's")
         }
       }
-      0
     }
-    STrap => 0
-    SDrop => self.use(n.dpV, id)
+    STrap => null
+    SDrop => null
     SRawOp => self.rawEff(n, id)
   }
-  return 0
 }
 
 // Rule 7: an integer switch reads a 32-bit integer, or a 64-bit one when wide, and every table
 // entry names an arm or the else.
 function intSwitchCheck(self: Verify, n: SIntSwitch, id: i32) {
-  self.use(n.isOn, id)
   const p = repPrim(self.opRep(n.isOn))
   if p == null {
     return self.fail(7, id, "an integer switch over a non-scalar")
@@ -1161,7 +1061,6 @@ function intSwitchCheck(self: Verify, n: SIntSwitch, id: i32) {
   }
   self.nested(n.isElse)
   self.endsWriting(n.isElse, n.isOut, id)
-  return 0
 }
 
 // Rule 1: whether `r` is a node of the tree and not an unsupported one.
@@ -1181,13 +1080,11 @@ function nodeRepClosed(self: Verify, id: i32) {
       "the node's rep is " + repWhat(r) + ", not a closed rep",
     )
   }
-  return 0
 }
 
 // A memory access's address at i32, a store's value at its width's prim, and a load's result at
 // that prim; a store has no value.
 function memAccessCheck(self: Verify, r: RMemAccess, dst: i32, at: i32) {
-  self.uses(r.mmArgs, at)
   const a = r.mmArgs
   if a.length < 1 || a.length > 2 || self.opRep(a[0]) != self.i32 {
     return self.fail(2, at, "a memory access's address is an i32")
@@ -1202,7 +1099,6 @@ function memAccessCheck(self: Verify, r: RMemAccess, dst: i32, at: i32) {
       "a memory load is at its width's prim and a store has no value",
     )
   }
-  return 0
 }
 
 // Whether operands `args` are not one each at prims `want`.
@@ -1217,7 +1113,6 @@ function primsDiffer(self: Verify, args: Opnd[], want: string[]): boolean {
 // An atomic's address and values at its row's prims, and its result at `amResPrim` (a store and a
 // fence have no value).
 function atomicCheck(self: Verify, r: RAtomic, dst: i32, at: i32) {
-  self.uses(r.amArgs, at)
   if self.primsDiffer(r.amArgs, r.amPrims) {
     return self.fail(2, at, "an atomic's operands are at its row's prims")
   }
@@ -1225,16 +1120,14 @@ function atomicCheck(self: Verify, r: RAtomic, dst: i32, at: i32) {
   if dst >= 0 && (res == "" || repPrim(dst) != res) {
     return self.fail(2, at, "an atomic's result is at its row's prim")
   }
-  return 0
 }
 
 // Delivery `r` at node `at`: the one rule a value landing at another rep than its own obeys, its op
 // admitting the pair of its operand's rep and `dst`.
 function deliverCheck(self: Verify, r: RDeliver, dst: i32, at: i32) {
-  self.use(r.dvV, at)
   if dst < 0 { return self.fail(2, at, "a delivery lands nowhere") }
   const why = deliverWhy(r.dvOp, self.opRep(r.dvV), dst)
-  return if why == "" { 0 } else { self.fail(2, at, why) }
+  if why != "" { self.fail(2, at, why) }
 }
 
 // Why op `o` does not take a value of rep `src` to rep `dst`, or "".
@@ -1281,7 +1174,6 @@ function retagFits(src: i32, dst: i32): boolean {
 
 // A SIMD op's operands and result at the prims of its row.
 function simdCheck(self: Verify, r: RSimd, dst: i32, at: i32) {
-  self.uses(r.sdArgs, at)
   if self.primsDiffer(r.sdArgs, r.sdPrims) {
     return self.fail(2, at, "a SIMD op's operands are at its row's prims")
   }
@@ -1293,7 +1185,6 @@ function simdCheck(self: Verify, r: RSimd, dst: i32, at: i32) {
   ) {
     return self.fail(2, at, "a SIMD op's result is at its row's prim")
   }
-  return 0
 }
 
 // Verifies `f`: rule 0 when it holds, else the first rule broken, its node and why.
