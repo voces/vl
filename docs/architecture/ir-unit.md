@@ -194,7 +194,7 @@ neither kept, made nor offered. The producer links a module through the store th
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
 states no signature. The
 prints the lowering calls by itself are not listed: `unitsOpen` stops a module that imports them anywhere
-but first and in order. Two reps with one graph are refused too, also where only a listed one reaches them. `unitLinkRest` stops the module where a rep's
+but first and in order. Two reps with one graph are refused too, also where a listed one reaches both from outside their group. `unitLinkRest` stops the module where a rep's
 notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
 type name: see the gap below.
 
