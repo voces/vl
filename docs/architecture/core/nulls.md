@@ -239,6 +239,7 @@ what the function knows, but for the facts that a call can end, each of which is
 - Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `wroteField` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
+- Shows that a list holds something: `sawLength` and `showLength` for a test of its length, and `knowFilled` past a `push`, read by `isFilled` alone. `CUT` ends it, which `taken` counts from `Builder.cuts` (`code.vl:resizing`, `values.vl:replaced`).
 - Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
 - Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part.
   `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.
@@ -284,6 +285,7 @@ what the function knows, but for the facts that a call can end, each of which is
   `looksOf` lists each place with its holder's type, and `leaves` alone judges a write against one.
 - A fact lost or kept where paths meet because one construct joined them its own way: all go through `forked`,
   `knownSince` and `knowBoth`, `knowOnly` or `knowPast`.
+- A list known to hold something past the path, the turn or the call that it is known for: that is a fact as any other (`filledAt`).
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -307,15 +309,13 @@ print, or their refusal.
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A `let` that begins with a tested value of `new (i32 | null)` has that type, so `n = n + 1` is refused without `as`. With
   `let n: i32 = y` it runs.
-- A comparison with a number that is no type (`x == 2.5`) shows nothing.
+- A comparison with a number that is no type (`x == 2.5`) shows nothing. One of a `length` shows no number, only that a list is not empty.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. A store at a
   written key ends or widens what is known at that key in every list and map that can hold the value, at any depth
   (`xs[0][1]` ends at `ys[0] = zs`). A store that takes more than one
   statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
-- A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
-  and method may change it.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
   writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and

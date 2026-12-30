@@ -575,10 +575,9 @@ print(f([4])) // prints 5
 ```
 
 **What shows that a list is not empty:**
-- A test that compares `k.length` with a written whole number, where an empty list would give the other
-  answer. `k.length > 0` shows it where it holds, and `k.length == 0` and `k.length < 2` where they fail.
-  This works like every other test: with `!`, `&&` and `||` ([N2.5](#n2-5)), in an `else`
-  ([N3.1](#n3-1)), after a branch that exits ([N3.2](#n3-2)) and in a `while` loop ([N3.3](#n3-3)).
+- A test of `k.length` against a whole number, or a constant that holds one, where an empty list would give
+  the other answer. `k.length > 0` shows it where it holds, `k.length == 0` and `k.length < 2` where they
+  fail, and `k.length != 1` never. It works like every other test ([N2.5](#n2-5), [N3](#n3)).
 
 ```vl
 function last(k: i32[]): i32 {
@@ -600,10 +599,12 @@ print(g([], 4)) // prints 5
 
 **What ends it:**
 - the first `pop`, since it may empty the list. VL does not count, so two pushes still allow only one;
-- a write to `k`, or a call that may change `k`, also in a loop that the code is in ([N5.2](#n5-2)).
+- a write to `k`, or a call that may change `k`.
 
-After several paths, the list is known not to be empty only if every path leaves it so ([N4.2](#n4-2)). An `if`
-without an `else` has a path that skips the `push`, and a loop body may not run at all:
+If a loop does one of these, what was known before the loop does not hold in it ([N5.2](#n5-2)).
+
+Where paths meet, the list is known not to be empty only if it is on every path ([N4.2](#n4-2)). So a `push` in
+an `if` without an `else`, or in a loop body, shows nothing after it:
 
 ```vl
 function h(k: i32[], v: i32): i32 {
@@ -622,7 +623,8 @@ A set is known not to be empty in the same way, after the same tests or after `k
 
 > Why: Without this rule you would have to handle a `null` that can never happen.
 
-> Status: partial: any call ends it, including one that cannot change `k`.
+> Status: partial: a call may end it although it cannot change `k`, and so may an earlier arm of a `match` that gives a
+> value.
 
 ## <a id="n4"></a>N4. Assigning to a narrowed place
 

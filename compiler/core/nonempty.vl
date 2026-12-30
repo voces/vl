@@ -1,46 +1,53 @@
-// What a comparison of the length of a list with a written number asks (N3.5). `nulls.vl` holds what is known by it,
-// as it does for any other test.
+// What a comparison asks of the length of a list (N3.5). `nulls.vl` holds what is known by it, as it does for any other
+// test.
 
-import { BinExpr, Member, NumLit, Paren } from "../ast"
-import { constAt, literalTree } from "./consts"
-import { I32 } from "./table"
+import { BinExpr, Member, Paren } from "../ast"
+import { OImm } from "../ir"
+import { constAt } from "./consts"
+import { I32, I64 } from "./table"
+import { literalAt } from "./tests"
+import { Walk } from "./values"
 import { nodeAt } from "./tree"
 
-// A comparison of the length of the list at node `of`: `empty` is what it gives for a list with no elements.
-type LengthTest = { of: i32, empty: boolean }
-
-// What comparison `n` asks of the length of a list, or null for any other.
-export function lengthTest(n: BinExpr): LengthTest | null {
-  const l = lengthIn(n.binLeft)
-  const of = if l < 0 { lengthIn(n.binRight) } else { l }
-  if of < 0 { return null }
-  const number = numberAt(if l < 0 { n.binLeft } else { n.binRight })
+// What comparison `n` gives for a list with no elements, where it compares a length with a written number or the name of
+// one. Null for any other.
+export function givesEmpty(w: Walk, n: BinExpr): boolean | null {
+  const isLeft = lengthIn(n.binLeft) >= 0
+  if !isLeft && lengthIn(n.binRight) < 0 { return null }
+  const number = numberAt(w, if isLeft { n.binRight } else { n.binLeft })
   if number == null { return null }
-  const a = if l < 0 { number } else { 0 as i64 }
-  const b = if l < 0 { 0 as i64 } else { number }
+  const a = if isLeft { 0 as i64 } else { number }
+  const b = if isLeft { number } else { 0 as i64 }
   return match n.binOp {
-    "==" => { of, empty: a == b }
-    "!=" => { of, empty: a != b }
-    "<" => { of, empty: a < b }
-    "<=" => { of, empty: a <= b }
-    ">" => { of, empty: a > b }
-    ">=" => { of, empty: a >= b }
+    "==" => a == b
+    "!=" => a != b
+    "<" => a < b
+    "<=" => a <= b
+    ">" => a > b
+    ">=" => a >= b
     _ => null
   }
 }
 
 // The place whose length `node` reads, or -1.
-function lengthIn(node: i32): i32 {
+export function lengthIn(node: i32): i32 {
   const n = nodeAt(node)
   if n is Member && n.memProp == "length" { return n.memObj }
   return if n is Paren { lengthIn(n.parInner) } else { -1 }
 }
 
-// The whole number written at `node`, or null.
-function numberAt(node: i32): i64 | null {
-  const n = nodeAt(node)
-  if n is Paren { return numberAt(n.parInner) }
-  if !(n is NumLit) { return null }
-  const c = constAt(literalTree(n.numText), I32)
-  return if c.amiss != "none" || c.run { null } else { c.bits }
+// The whole number that `node` is the literal or the name of, or null: also where an `i32` and an `i64` read it as two.
+function numberAt(w: Walk, node: i32): i64 | null {
+  const v = literalAt(w, node)
+  if v == null { return null }
+  const t = v.tree
+  const o = v.op
+  // One with its type written is a value of that type.
+  if t == null {
+    return if o is OImm && (v.ty == I32 || v.ty == I64) { o.oiBits } else { null }
+  }
+  const long = constAt(t, I64)
+  if long.amiss != "none" || long.run { return null }
+  const short = constAt(t, I32)
+  return if short.amiss == "none" && short.bits != long.bits { null } else { long.bits }
 }

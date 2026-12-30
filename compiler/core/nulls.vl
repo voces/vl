@@ -66,7 +66,7 @@ import { hasNoValue, isOpen } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
 import { ANY_TEST, testedAt, unfolded, writtenType } from "./tests"
 import { looksIn, stillPasses } from "./looked"
-import { lengthTest } from "./nonempty"
+import { givesEmpty, lengthIn } from "./nonempty"
 import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
 import { isPrint, moduleNamed, sharedNamed } from "./tops"
@@ -87,7 +87,7 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
-import { boolLit, heldAt, openedType, unproved } from "./types"
+import { boolLit, heldAt, intLit, openedType, unproved } from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
@@ -2141,6 +2141,9 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     know(w, out.slice(from, out.length))
     show(w, n.binRight, yes, out)
     forget(w, mark)
+  } else if n is BinExpr && measured(w, n) >= 0 {
+    const empty = givesEmpty(w, n)
+    if empty != null { showLength(w, measured(w, n), empty != yes, out) }
   } else if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
     const l = nodeAt(n.binLeft) is NullLit
     if l || nodeAt(n.binRight) is NullLit {
@@ -2153,10 +2156,7 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
       )
     } else if n.binIdent == 0 {
       showEqual(w, n, (n.binOp == "==") == yes, out)
-      showLength(w, n, node, yes, out)
     }
-  } else if n is BinExpr {
-    showLength(w, n, node, yes, out)
   } else if n is IsExpr {
     showSplit(w, n.isObj, testedAt(w, node), yes, out)
   } else if n is Call {
@@ -2196,6 +2196,11 @@ export function showSplit(
   yes: boolean,
   out: Fact[],
 ) {
+  if lengthOf(w, node) != null {
+    const passes = split(w.ts, intLit(w.ts, 0 as i64), x).yes != NEVER
+    if !isGone(x) { showLength(w, node, passes != yes, out) }
+    return
+  }
   const from = receiversOf(node)
   if from.length == 0 {
     showPart(w, node, x, yes, out)
@@ -2448,14 +2453,15 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
 // The part of a list that a fact is about which says that the list holds something. No name is called that.
 const SOME = ".[some]"
 
-// That the list at `p` holds something, as test `node` showed when the count stood at `at`.
+// That the list at `p` holds something, as test `node` showed when the count stood at `at`. `CUT` counts a list that is
+// put into its place too.
 function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
   return {
     slot: p.b.slot,
     ty: BOOL,
     writes: writesNow(w, p.b),
     path: p.path + SOME,
-    steps: p.steps.concat([CUT]),
+    steps: [CUT],
     ends: true,
     at,
     wrote: false,
@@ -2469,13 +2475,25 @@ function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
   }
 }
 
-// What comparison `n` shows of a list whose length it reads: that it holds something, where an empty one gives the
-// other answer (N3.5).
-function showLength(w: Walk, n: BinExpr, node: i32, yes: boolean, out: Fact[]) {
-  const t = lengthTest(n)
-  const p = if t == null || t.empty == yes { null } else { spotOf(w, t.of) }
-  const at = w.testedAt[node]
-  if p == null || at == null || w.tested[node] != writesNow(w, p.b) { return }
+// The list whose length `node` reads, or null.
+function lengthOf(w: Walk, node: i32): Spot | null {
+  const of = lengthIn(node)
+  return if of < 0 || spotOf(w, node) != null { null } else { spotOf(w, of) }
+}
+
+// The side of comparison `n` that reads the length of a list, or -1.
+function measured(w: Walk, n: BinExpr): i32 {
+  return if lengthOf(w, n.binLeft) != null { n.binLeft } else if lengthOf(w, n.binRight) != null { n.binRight } else { -1 }
+}
+
+// Adds to `out` that the list holds something whose length `node` reads in a test, where an empty one gives the
+// `other` answer (N3.5).
+function showLength(w: Walk, node: i32, other: boolean, out: Fact[]) {
+  const p = if other { lengthOf(w, node) } else { null }
+  const at = w.testedAt[bare(node)]
+  if p == null || at == null || w.tested[bare(node)] != writesNow(w, p.b) {
+    return
+  }
   const f = filledAt(w, p, at, node)
   if stands(w, f) { out.push(f) }
 }
@@ -2486,14 +2504,13 @@ function countsCuts(w: Walk) {
   taken(w)
 }
 
-// Notes that comparison `n` reads its operands now.
-export function sawLength(w: Walk, n: BinExpr, node: i32) {
-  const t = lengthTest(n)
-  const p = if t == null { null } else { spotOf(w, t.of) }
+// Notes that a test reads `node` now, where that is the length of a list.
+export function sawLength(w: Walk, node: i32) {
+  const p = lengthOf(w, node)
   if p == null { return }
   countsCuts(w)
-  w.tested[node] = writesNow(w, p.b)
-  w.testedAt[node] = w.tick
+  w.tested[bare(node)] = writesNow(w, p.b)
+  w.testedAt[bare(node)] = w.tick
 }
 
 // Notes that the list at place `node` holds something from here.
@@ -2513,7 +2530,7 @@ export function isFilled(w: Walk, node: i32): boolean {
 // Notes that a test against null reads the part at `node` now, as a value of type `ty`.
 export function sawTest(w: Walk, node: i32, ty: i32) {
   const p = testedSpot(w, node)
-  if p == null { return }
+  if p == null { return sawLength(w, node) }
   taken(w)
   w.tested[node] = writesNow(w, p.b)
   w.testedAt[node] = w.tick

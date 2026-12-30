@@ -162,7 +162,7 @@ loop's variable, or a function of the block that names the list leaves plain pus
 then, so the read hands them its test and the code that takes the value (`compiler/core/values.vl:Maybe`), and no value
 that may be null is made. That a list holds something ([N3.5](../../spec/narrowing.md#n3-5)) is a fact about a part of
 it (`compiler/core/nulls.vl:filledAt`), so conditions, paths, loops and functions treat it as they treat any other. A
-comparison of its length (`compiler/core/nonempty.vl:lengthTest`) and a `push` that is a statement of its own show it.
+test of its length (`compiler/core/nonempty.vl:givesEmpty`) and a `push` that is a statement of its own show it.
 `compiler/core/code.vl:stmt` counts, for every statement it writes, whether a list may have got shorter, and
 `nulls.vl:taken` ends the fact by that count.
 
