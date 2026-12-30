@@ -118,6 +118,8 @@ export type Opens = {
   isValue: boolean,
   // Whether the two are the types of one value or another. What one may be beside a `T | null` says nothing of `T`.
   isChoice: boolean,
+  // Whether the module was refused without `Run.takes`.
+  takes: boolean,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -803,6 +805,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     goes: false,
     isValue: false,
     isChoice: false,
+    takes: x.takes,
   }
   return withOpens(
     x,
@@ -1390,9 +1393,9 @@ export function walksArm(x: Opens, t: i32): boolean {
     const o = x.all[name]
     if o == null || o.reader == "walk" && o.owner != ownerOf(x.i) { continue }
     // One that still waits began this round with no type, so a use before the test said it.
-    if o.tested == "waits" && !isOpen(x, given(x, name)) { o.tested = "anew" }
+    if o.tested == "waits" && !isOpen(x, given(x, name)) { o.tested = "late" }
     else if ["no", "waits"].includes(o.tested) { o.tested = "skips" }
-    walks = walks || o.tested == "anew"
+    walks = walks || ["anew", "late"].includes(o.tested)
   }
   return walks
 }
@@ -1410,7 +1413,9 @@ function skipsToo(x: Opens, o: OpenType, name: i32) {
 // Whether this round has a function that is called with `types` walk the arms too that it skips at them.
 export function walksArms(x: Opens, types: i32[]): boolean {
   return types.some(
-    (t) => openIn(x, t).some((name) => x.all[name]?.tested == "anew"),
+    (t) => openIn(x, t).some(
+      (name) => ["anew", "late"].includes(x.all[name]?.tested ?? "no"),
+    ),
   )
 }
 
@@ -1427,7 +1432,7 @@ export function walksSkipped(x: Opens): boolean {
       o.tested = "done"
       again = true
     }
-    if o.tested != "skips" { continue }
+    if o.tested != "skips" && o.tested != "late" { continue }
     if isOpen(x, given(x, o.name)) {
       o.tested = "waits"
       continue
@@ -1470,18 +1475,15 @@ function leftFor(x: Opens, t: i32, others: i32[]): i32 {
 // one that another of them is doesn't count.
 function pairedWith(x: Opens, m: i32, parts: i32[], by: i32): i32 {
   const fits = allMembers(x.ts, by).filter((p) => mayMeet(x, m, p))
-  // A record may go to a member with one more field that may be null, but means the one with its own fields.
+  // A record may go to a member with one more field that may be null. Once that is refused, it means the one with its own.
   const names = madeKind(x.ts, m).names
   const isNear = (p: i32) => madeKind(x.ts, p).names == names
-  const near = fits.filter(isNear)
+  const near = if x.takes { fits.filter(isNear) } else { [] }
   const all = if near.length > 0 { near } else { fits }
   if x.goes && all.length == 1 { return all[0] }
-  // Beside a member with its own fields, another one takes it only if it has them all, at types that uses gave.
-  const takes = (o: i32, p: i32) => if near.length == 0 || isNear(o) { mayGo(x.ts, p, o) } else { names.every((name) => madeKind(x.ts, o).names.includes(name))
-    && deliver(x.ts, p, o, true).how != "refused" }
-  const others = parts.filter((o) => o != m)
+  const others = parts.filter((o) => o != m && (near.length == 0 || isNear(o)))
   const own = all.filter(
-    (p) => !others.some((o) => if x.goes { same(x.ts, o, p) } else { takes(o, p) }),
+    (p) => !others.some((o) => if x.goes { same(x.ts, o, p) } else { mayMeet(x, o, p) }),
   )
   return if own.length == 1 { own[0] } else { -1 }
 }
@@ -1832,6 +1834,7 @@ export function openText(
     goes: false,
     isValue: false,
     isChoice: false,
+    takes: false,
   }
   const met: i32[] = []
   let s = ""
