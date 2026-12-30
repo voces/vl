@@ -646,6 +646,23 @@ function fitted(ts: Types, m: i32, x: i32): i32 {
   return if within(ts, m, x) { m } else { provedAs(ts, m, readBy(ts, m, x)) }
 }
 
+// What is known of a value of type `t` past the arm of a test: where all values of a member pass it, by what their nominal
+// types are made of, it showed nothing, and the value is of that member's type again.
+export function pastTest(ts: Types, t: i32): i32 {
+  const isShown = (m: i32) => {
+    const n = typeAt(ts, m)
+    return n.form == "proved"
+      && !holdsAny(ts, n.kids[0], [NOTHING])
+      && isOwn(ts, m, n.kids[1])
+  }
+  const ms = membersOf(ts, t)
+  if !ms.some(isShown) { return t }
+  return unionOf(
+    ts,
+    ms.map((m) => if isShown(m) { typeAt(ts, m).kids[0] } else { m }),
+  )
+}
+
 // `x` as a value read at type `m` is known: a test of a `readonly` container lets nobody write it.
 function readBy(ts: Types, m: i32, x: i32): i32 {
   const n = typeAt(ts, structure(ts, m))
@@ -983,14 +1000,17 @@ function shownPart(ts: Types, own: i32, known: i32): i32 {
 }
 
 // Part type `t` as a test for `known` takes it: a nominal type that the test doesn't name is what it is made of
-// (T10.2), where that may pass.
+// (T10.2), where that may pass. A test for a literal leaves the value its nominal type, as `splitFresh` does.
 function passedPart(ts: Types, t: i32, known: i32): i32 {
   const asked = membersOf(ts, known)
+  const isLit = (x: i32) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
   const passes = (m: i32) => {
     const own = slotType(ts, m)
     return isNew(ts, own)
       && !asked.some((x) => same(ts, own, x))
-      && unnamed(ts, own).some((k) => asked.some((x) => mayFit(ts, k, x)))
+      && unnamed(ts, own).some(
+      (k) => asked.some((x) => !isLit(x) && mayFit(ts, k, x)),
+    )
   }
   const ms = membersOf(ts, t)
   if !ms.some(passes) { return t }

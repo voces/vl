@@ -26,6 +26,7 @@ import {
 import { Block, BreakStmt, ContinueStmt, IfStmt, RetStmt } from "../ast"
 import { nodeAt } from "./tree"
 import { Walk } from "./values"
+import { pastTest } from "./joins"
 import { NEVER } from "./table"
 
 // A place where paths part: how many facts and writes of variables come before, and what is left there of each fact
@@ -179,7 +180,7 @@ export function knowBoth(w: Walk, fork: Fork, a: PartKnown[], b: PartKnown[]) {
   const ofB = byPart(b)
   const meet = (f: Fact | null, g: Fact | null) => {
     const both = if f == null || g == null { null } else { inEither(w, again(w, f, f.over), again(w, g, g.over)) }
-    if both != null { knowNow(w, both) }
+    if both != null { knowNow(w, pastFact(w, both)) }
   }
   for p in a {
     const q = partIn(ofB, b, p.slot, p.path)
@@ -197,7 +198,8 @@ export function knowBoth(w: Walk, fork: Fork, a: PartKnown[], b: PartKnown[]) {
 
 // Has hold what is known past an arm that knows `ran` at its end, and another that `out`, known in it, rules out. Where
 // only a type that a call left open does that, the other arm, unless it leaves (`falls`), is one like any other: a use
-// further on may say the type. `falls` reads the text of the arm, all the rest of a long chain, so it is asked last.
+// further on may say the type. One that leaves makes the test a guard, and what it showed goes on. `falls` reads the
+// text of the arm, all the rest of a long chain, so it is asked last.
 export function knowBeside(
   w: Walk,
   fork: Fork,
@@ -209,8 +211,30 @@ export function knowBeside(
   if gone.length > 0 && gone.every((p) => p.f?.byOpen ?? false) && falls() {
     knowBoth(w, fork, ran, out.filter((p) => p.f?.ty != NEVER))
   } else {
-    knowOnly(w, fork, ran)
+    const past = pastArm(w, ran)
+    knowOnly(w, fork, if past != null && falls() { past } else { ran })
   }
+}
+
+// What an arm knows at its end, past it, or null where that is all the same.
+function pastArm(w: Walk, ran: PartKnown[]): PartKnown[] | null {
+  let changes = false
+  const out: PartKnown[] = []
+  for p in ran {
+    const f = if p.f == null { null } else { pastFact(w, p.f) }
+    changes = changes || f !== p.f
+    out.push({ slot: p.slot, path: p.path, f })
+  }
+  return if changes { out } else { null }
+}
+
+// Fact `f` of an arm, past it.
+function pastFact(w: Walk, f: Fact): Fact {
+  const ty = pastTest(w.ts, f.ty)
+  if ty == f.ty { return f }
+  const out = again(w, f, f.over)
+  out.ty = ty
+  return out
 }
 
 // Whether the code at `node`, an arm or -1 for none, may come to its end, by its text alone.
