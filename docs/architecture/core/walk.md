@@ -25,7 +25,7 @@ another gives the bytes of a build from nothing, and its refusals in the same or
    code holds a core type, and where it has a function's number it holds the instance's key.
 4. `compiler/core/glance.vl` reads all the code once for what the whole file depends on, such as which types
    are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
-   hands every function to today's passes and lowering, one at a time.
+   hands every function to the IR's passes and lowering, one at a time.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
    the names and lines of a trap. A read of an element has a run of its own, but not where a pass wrote its loop
    out: a copy goes with its statement.
@@ -161,7 +161,7 @@ opens an `N` for a literal of a list, a map or a record.
 Operators, getters and `flat` layouts have [their own page](declared.md).
 
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
-strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
+strings and traps; `numbers.vl:numberOp` builds those on numbers from the table of `compiler/check_intrinsics.vl`. A name in
 neither is undeclared. A cast that can fail (`casts.vl:checked`) tests first that its type holds the
 number: a float by the type's bounds, and by cutting off its fraction unless it was just rounded; a
 whole number by its low bits. Where the type doesn't hold it, one function of the file prints the
@@ -295,10 +295,9 @@ function around it once more.
 their refusal, and the shape of a function's code where that is the point. `names.vl` holds the sentences for names.
 `reuse.vl` edits programs and compares each build that takes from the one before with a build from nothing: the bytes,
 the refusals and which modules were walked. `kept.vl` does the same for the functions that were generated.
-`optimized.vl` compiles for `-O`, and `scripts/both-cores.vl -- --opt` runs every program that is right once more,
-built with `-O`. `-- --records`, a part of `--check`, builds one program again and again in processes of their own,
-and harms the files between two builds. `--check` also builds every fourth program that is right a second time from
-the cache folder and compares that with a build from nothing; `--again` takes all of them.
+`optimized.vl` compiles for `-O`. `scripts/other-builds.vl` builds every program that runs once more with `-O`, and every
+fourth one a second time from the cache folder (`--all` takes all of them), and compares what they do. It also builds one
+program again and again in processes of their own, and harms the files between two builds.
 
 ## Gaps
 

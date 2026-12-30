@@ -8,13 +8,8 @@
 
 import { i32ToStr } from "./ast"
 import {
-  ESC_F32,
-  ESC_F64,
-  ESC_I32,
-  ESC_I64,
   ESC_UNKNOWN,
   elemStoreClassOf,
-  mapTwinPair,
   mapValBoxDiffers,
   mapValSoftBase,
   tyIsI32SentinelNullable,
@@ -24,8 +19,6 @@ import {
   isNullTy,
   isNumericPrimTy,
   isStringTy,
-  litPeekBaseTy,
-  nonNulTyOf,
   nonNullTy,
   nullableInnerOrNone,
   numLitUnionHasBase,
@@ -64,14 +57,10 @@ import {
   TyUnion,
   TyVar,
   litBaseTy,
-  newBrandName,
   nhInnerOpen,
-  nomNameOfTy,
   objFieldIndexOf,
   objFieldType,
-  softenLitTy,
   tyAmong,
-  tyArrHasEq,
   tyArrayElemIx,
   tyAt,
   tyElemOf,
@@ -89,7 +78,7 @@ import {
   intLexemeIsExactF64,
   numLexFitsI32,
 } from "./emit_bignum"
-import { i32ListHas, i32PairsHas, strListHas, strListIndexOf } from "./listutil"
+import { i32ListHas, i32PairsHas, strListIndexOf } from "./listutil"
 
 // The comparability vocabulary — which lowering a `==`/`!=` operand's rep takes. `""` and
 // `"none"` are different answers and both are load-bearing: the checker rejects `"none"`
@@ -193,61 +182,6 @@ export function widerNumeric(a: i32, b: i32) {
   return a
 }
 
-// Asked only where a test must tell two arms apart: `x is T`, a `match` arm or an `as` naming
-// the map `chk`, over the members `mems`. A numeric literal-union value reps as its base, so
-// `Map<K, 1 | 2>` and `Map<K, i32>` are one box member and the test could not answer.
-export function mapTwinTestMsg(mems: i32[], chk: i32, what: string): string {
-  if chk < 0 { return "" }
-  // A union pattern (`is A | string`) tests each of its members; a twin it names both halves
-  // of is told apart by neither, so only a twin left outside the pattern is refused.
-  const want: i32[] = []
-  mapTwinFlatten([chk], want, 4)
-  const flat: i32[] = []
-  mapTwinFlatten(mems, flat, 4)
-  let w = 0
-  while w < want.length {
-    const c = want[w]
-    const ct = tyAt(c)
-    if ct is TyMap {
-      let i = 0
-      while i < flat.length {
-        const b = flat[i]
-        const bt = tyAt(b)
-        if bt is TyMap {
-          if mapTwinPair(c, b) && !tyArrHasEq(want, b) {
-            return what
-              + " cannot tell "
-              + tyToStr(c)
-              + " from "
-              + tyToStr(b)
-              + " yet: they share one representation — wrap each in a record with a discriminant field"
-          }
-        }
-        i = i + 1
-      }
-    }
-    w = w + 1
-  }
-  return ""
-}
-
-// The members `mems` names, with a nested union or nullable spread into its own members.
-function mapTwinFlatten(mems: i32[], out: i32[], depth: i32) {
-  if depth <= 0 { return 0 }
-  let i = 0
-  while i < mems.length {
-    const m = mems[i]
-    if m >= 0 {
-      const t = tyAt(m)
-      if t is TyUnion { mapTwinFlatten(t.uMembers, out, depth - 1) }
-      else if t is TyNullable { mapTwinFlatten([t.nInner], out, depth - 1) }
-      else { out.push(m) }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 // Whether a union of integer literals and numbers `src`, a literal among them, delivers into the
 // numeric primitive `dst`: it holds each literal exactly and each number widens to it, so the box
 // converts at the member it holds.
@@ -312,32 +246,6 @@ export function joinWidensMap(src: i32, dst: i32): boolean {
     }
   }
   return false
-}
-
-// Whether a value `ty` can hold holds a map, which has no defined equality: a map or set itself,
-// or a record, list, nullable or union member holding one. Depth-bounded.
-export function tyCanHoldMap(ty: i32, depth: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyMap => true
-    TyArray => tyCanHoldMap(tyElemOf(t), depth - 1)
-    TyNullable => tyCanHoldMap(t.nInner, depth - 1)
-    TyObj => {
-      for f in t.objFieldTypes {
-        if tyCanHoldMap(f, depth - 1) { return true }
-      }
-      false
-    }
-    TyUnion => {
-      for m in t.uMembers {
-        if tyCanHoldMap(m, depth - 1) { return true }
-      }
-      false
-    }
-    // A scalar, function, literal, negation or open type holds no map.
-    TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg => false
-  }
 }
 
 // ── value-comparability: may `ty` be compared with the default structural `==`? ──
@@ -1137,26 +1045,6 @@ export function objFieldNameSetsEq(src: i32, dst: i32): boolean {
   return false
 }
 
-// Do a container's source and destination element types land in different storage
-// classes? Neither side may be unknown. The three lossless scalar element widenings the
-// converting copy serves are the only pairs where a differing class stops being a refusal.
-// The map arms below must keep refusing: the emitter copies a list, and a map has no such copy built.
-export function scalarElemWidenServed(se: i32, de: i32): boolean {
-  const sc = elemStoreClassOf(se)
-  if sc == ESC_UNKNOWN { return false }
-  const dc = elemStoreClassOf(de)
-  if dc == ESC_UNKNOWN { return false }
-  if sc == ESC_I32 {
-    if dc == ESC_I64 { return true }
-    if dc == ESC_F64 { return true }
-    return false
-  }
-  if sc == ESC_F32 {
-    if dc == ESC_F64 { return true }
-  }
-  return false
-}
-
 // A list of only `null` stores placeholder ids, which no nullable element shares.
 export function containerElemClassDiffers(se: i32, de: i32): boolean {
   if se >= 0 && de >= 0 && isNullTy(se) != isNullTy(de) { return true }
@@ -1165,17 +1053,6 @@ export function containerElemClassDiffers(se: i32, de: i32): boolean {
   const dc = elemStoreClassOf(de)
   if dc == ESC_UNKNOWN { return false }
   return sc != dc
-}
-
-// How many members of a union are not `null`.
-export function covarNonNullArms(ms: i32[]): i32 {
-  let n = 0
-  let i = 0
-  while i < ms.length {
-    if !isNullTy(ms[i]) { n = n + 1 }
-    i = i + 1
-  }
-  return n
 }
 
 // Whether a list of `src` joined as `dst` would change how some level's elements are stored,
@@ -1359,224 +1236,6 @@ export function recStorageFieldOf(a: i32, b: i32): string {
   return ""
 }
 
-// The first field of record `b` that record `a` stores apart other than by record width (a
-// nested record, or `| null` of one, holding more fields than `b`'s), or "".
-export function recStorageApartOf(a: i32, b: i32): string {
-  const pairs: i32[] = []
-  return recStorageApartOn(a, b, pairs)
-}
-
-// `recStorageApartOf` inside the record pairs `pairs` (flattened, source then destination).
-function recStorageApartOn(a: i32, b: i32, pairs: i32[]): string {
-  const ta = tyAt(a)
-  const tb = tyAt(b)
-  if !(ta is TyObj) || !(tb is TyObj) { return "" }
-  let i = 0
-  while i < tb.objFieldNames.length {
-    const f = tb.objFieldNames[i]
-    const sf = objFieldType(ta, f)
-    const df = tb.objFieldTypes[i]
-    if sf >= 0 && !fieldStorageEq(sf, df) && !recWidthOnly(sf, df, pairs) {
-      return f
-    }
-    i = i + 1
-  }
-  return ""
-}
-
-// Whether field types `sf` and `df` are records, or `| null` of records, that differ only by
-// width; a pair met again on the walk is width-only so far.
-function recWidthOnly(sf: i32, df: i32, pairs: i32[]): boolean {
-  const sn = nullableInnerOrNone(sf)
-  const dn = nullableInnerOrNone(df)
-  if (sn >= 0) != (dn >= 0) { return false }
-  const si = if sn >= 0 { sn } else { sf }
-  const di = if dn >= 0 { dn } else { df }
-  if !(tyAt(si) is TyObj) || !(tyAt(di) is TyObj) { return false }
-  let k = 0
-  while k + 1 < pairs.length {
-    if pairs[k] == si && pairs[k + 1] == di { return true }
-    k = k + 2
-  }
-  const sub: i32[] = []
-  for x in pairs { sub.push(x) }
-  sub.push(si)
-  sub.push(di)
-  return recStorageApartOn(si, di, sub) == ""
-}
-
-// Is `ut` a record of `own`'s field names and storage that `dst` stores differently?
-export function recDeclaredRowOf(ut: i32, own: i32, dst: i32): boolean {
-  return ut >= 0
-    && ut < T.tys.length
-    && tyAt(ut) is TyObj
-    && objFieldNameSetsEq(ut, own)
-    && fieldStorageEq(own, ut)
-    && !fieldStorageEq(ut, dst)
-}
-
-// Does the record `dst` store as an `f32` or `f64` a field the record `src` holds as an integer,
-// at any depth of records, past `| null` at each level as `recNullWidenedAt` reads it?
-export function recIntToFloat(src: i32, dst: i32, depth: i32): boolean {
-  return recFloatFieldAt(src, dst, true) != ""
-    || recIntToFloatNested(src, dst, depth)
-}
-
-// The first field of `dst` that is a bare float where `src` holds an integer, or "".
-export function recFloatField(src: i32, dst: i32): string {
-  return recFloatFieldAt(src, dst, false)
-}
-
-// `recFloatField`, a nullable float field counted too when `pastNull`.
-export function recFloatFieldAt(src: i32, dst: i32, pastNull: boolean): string {
-  if src < 0 || dst < 0 || src >= T.tys.length || dst >= T.tys.length {
-    return ""
-  }
-  const s = tyAt(src)
-  const d = tyAt(dst)
-  if s is TyObj {
-    if d is TyObj {
-      let i = 0
-      while i < d.objFieldNames.length {
-        const sf = objFieldType(s, d.objFieldNames[i])
-        const df = d.objFieldTypes[i]
-        const inner = if pastNull { nullableInnerOrNone(df) } else { -1 }
-        const dc = recNumClass(if inner < 0 { df } else { inner })
-        if (
-          sf >= 0
-          && recNumClass(sf) == "i32"
-          && (pastNull || !(tyAt(df) is TyNullable))
-        ) {
-          if dc == "f64" || dc == "f32" { return d.objFieldNames[i] }
-        }
-        i = i + 1
-      }
-    }
-  }
-  return ""
-}
-
-// `recIntToFloat` over the fields of `dst` that are records.
-function recIntToFloatNested(src: i32, dst: i32, depth: i32): boolean {
-  if (
-    depth <= 0
-    || src < 0
-    || dst < 0
-    || src >= T.tys.length
-    || dst >= T.tys.length
-  ) {
-    return false
-  }
-  const s = tyAt(src)
-  const d = tyAt(dst)
-  if s is TyObj {
-    if d is TyObj {
-      let i = 0
-      while i < d.objFieldNames.length {
-        const sf = objFieldType(s, d.objFieldNames[i])
-        const df = d.objFieldTypes[i]
-        const inner = nullableInnerOrNone(df)
-        if (
-          sf >= 0
-          && recIntToFloat(sf, if inner < 0 { df } else { inner }, depth - 1)
-        ) {
-          return true
-        }
-        i = i + 1
-      }
-    }
-  }
-  return false
-}
-
-// Does `dst` store some number `src` holds at another width or kind (`i32` into `i64` or `f64`),
-// through records, lists, maps and `| null`? Adopting such a destination changes what a read of
-// the source computes, so the adoption is never undone.
-export function recNumChanges(src: i32, dst: i32, depth: i32): boolean {
-  if (
-    src < 0
-    || dst < 0
-    || src >= T.tys.length
-    || dst >= T.tys.length
-    || depth <= 0
-  ) {
-    return false
-  }
-  const sc = recNumClass(src)
-  if sc != "" { return !recNumHolds(dst, sc) }
-  const s = tyAt(src)
-  match s {
-    TyObj => {
-      return recNumChangesFields(s, dst, depth)
-    }
-    TyArray => {
-      const de = tyArrayElemIx(nonNulTyOf(dst))
-      return de >= 0 && recNumChanges(tyElemOf(s), de, depth - 1)
-    }
-    TyNullable => {
-      return recNumChanges(s.nInner, nonNulTyOf(dst), depth - 1)
-    }
-    TyMap => {
-      return recNumChangesMap(s, dst, depth)
-    }
-    // A leaf that is not a number, or a union, keeps whatever it holds.
-    TyPrim | TyErr | TyFunc | TyUnion | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
-// `recNumChanges` over each field the record `dst` shares with `s`.
-function recNumChangesFields(s: TyObj, dst: i32, depth: i32): boolean {
-  const d = tyAt(nonNulTyOf(dst))
-  if d is TyObj {
-    let i = 0
-    while i < d.objFieldNames.length {
-      const sf = objFieldType(s, d.objFieldNames[i])
-      if sf >= 0 && recNumChanges(sf, d.objFieldTypes[i], depth - 1) {
-        return true
-      }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// `recNumChanges` over a map's values.
-function recNumChangesMap(s: TyMap, dst: i32, depth: i32): boolean {
-  const d = tyAt(nonNulTyOf(dst))
-  if d is TyMap { return recNumChanges(tyValOf(s), tyValOf(d), depth - 1) }
-  return false
-}
-
-// The numeric storage `ty` has without its `| null`: "i32" (an integer literal type too),
-// "i64", "f32" or "f64", or "" for anything else.
-export function recNumClass(ty: i32): string {
-  const b = nonNulTyOf(ty)
-  if b < 0 || b >= T.tys.length { return "" }
-  if intLitStored(b) { return "i32" }
-  const t = tyAt(b)
-  if t is TyPrim {
-    const n = t.primName
-    if n == "i64" || n == "f32" || n == "f64" { return n }
-  }
-  return ""
-}
-
-// Does `dst`, or a member of it, store a number of class `c`?
-function recNumHolds(dst: i32, c: string): boolean {
-  if recNumClass(dst) == c { return true }
-  const b = nonNulTyOf(dst)
-  if b < 0 || b >= T.tys.length { return false }
-  const t = tyAt(b)
-  if t is TyUnion {
-    for m in t.uMembers {
-      if recNumClass(m) == c { return true }
-    }
-  }
-  return false
-}
-
 // Is `ty` stored as a plain `i32`: `i32` itself, an integer literal type, or a union of them?
 function intLitStored(ty: i32): boolean {
   const t = tyAt(ty)
@@ -1606,136 +1265,6 @@ function recIsIntLit(ty: i32): boolean {
   const t = tyAt(ty)
   if t is TyLit { return t.litKind == "int" }
   return false
-}
-
-// The member of the union `dst` the record `own` lands on: its one record member of the
-// same field names, unless one of them already stores it as `own` does. Otherwise `dst`.
-export function recAdLanding(own: i32, dst: i32): i32 {
-  const d = tyAt(dst)
-  if !(d is TyUnion) { return dst }
-  let hit = -1
-  for m in d.uMembers {
-    const mm = nonNulTyOf(m)
-    if mm >= 0 && tyAt(mm) is TyObj && objFieldNameSetsEq(own, mm) {
-      if hit >= 0 || fieldStorageEq(own, mm) { return dst }
-      hit = mm
-    }
-  }
-  if hit < 0 { return dst }
-  return hit
-}
-
-// The first field of the record `dst` that stores two of the numbers the record `src`'s union
-// field holds as one member (`i32 | f64` into `f64 | string`), through records; "" for none.
-export function recNumMergeField(src: i32, dst: i32, depth: i32): string {
-  const s = tyAt(src)
-  const d = tyAt(dst)
-  if s is TyObj {
-    if d is TyObj {
-      let i = 0
-      while i < d.objFieldNames.length {
-        const sf = objFieldType(s, d.objFieldNames[i])
-        if sf >= 0 && recNumMerges(sf, d.objFieldTypes[i], depth - 1) {
-          return d.objFieldNames[i]
-        }
-        i = i + 1
-      }
-    }
-  }
-  return ""
-}
-
-// Does `dst` hold one of `src`'s numeric classes only by converting it to another class `src`
-// also holds? Through `| null` and records; a list or map element is the list rule's.
-function recNumMerges(src: i32, dst: i32, depth: i32): boolean {
-  if (
-    src < 0
-    || dst < 0
-    || src >= T.tys.length
-    || dst >= T.tys.length
-    || depth <= 0
-  ) {
-    return false
-  }
-  const sb = nonNulTyOf(src)
-  const db = nonNulTyOf(dst)
-  if sb < 0 || db < 0 { return false }
-  const s = tyAt(sb)
-  if s is TyObj { return recNumMergeField(sb, db, depth) != "" }
-  if !(s is TyUnion) { return false }
-  // Each class lands where `dst` holds it, else on the first class `dst` holds that it widens to;
-  // two landing on one are merged, whether one of them is held or neither is.
-  const lands: string[] = []
-  for m in s.uMembers {
-    const c = recNumClass(m)
-    if c != "" {
-      const l = if recNumHolds(db, c) { c } else { recNumLanding(db, c) }
-      if l != "" && strListHas(lands, l) { return true }
-      if l != "" { lands.push(l) }
-    }
-  }
-  return false
-}
-
-// The first numeric class `dst` holds that class `c` widens into, or "".
-function recNumLanding(dst: i32, c: string): string {
-  const b = nonNulTyOf(dst)
-  if b < 0 || b >= T.tys.length { return "" }
-  const t = tyAt(b)
-  const ms: i32[] = if t is TyUnion { t.uMembers } else { [b] }
-  for m in ms {
-    const d = recNumClass(m)
-    if d != "" && strListHas(REC_NUM_WIDENS, c + ">" + d) { return d }
-  }
-  return ""
-}
-
-const REC_NUM_WIDENS = ["i32>i64", "i32>f64", "i64>f64", "f32>f64"]
-
-// Is `src` -> `dst` a list pair the read-only converting copy serves? Only those
-// are refused for being written rather than refused outright.
-export function containerWidenServed(src: i32, dst: i32): boolean {
-  const s = tyAt(src)
-  const d = tyAt(dst)
-  if s is TyArray {
-    if d is TyArray { return scalarElemWidenServed(tyElemOf(s), tyElemOf(d)) }
-  }
-  return false
-}
-
-// The reason sentence for `containerWidenReadonlyServes`'s pairs: a copy that would stop
-// sharing writes, or a wider handle whose store the source's element type forbids.
-export function containerWidenWhy(src: i32, dst: i32): string {
-  if containerWidenServed(src, dst) {
-    return "Its elements would be stored differently, so it would be a copy, and a write "
-      + "through either list would not reach the other."
-  }
-  return "A store through "
-    + tyToStr(dst)
-    + " could put in an element that "
-    + tyToStr(src)
-    + " does not allow."
-}
-
-// Whether `a` and `b` are two different unbranded scalar primitives.
-export function scalarPrimPair(a: i32, b: i32): boolean {
-  const st = softenLitTy(a)
-  if newBrandName(nomNameOfTy(st)) || newBrandName(nomNameOfTy(b)) {
-    return false
-  }
-  const sn = primNameOf(st)
-  const dn = primNameOf(b)
-  return scalarPrimName(sn) && scalarPrimName(dn) && sn != dn
-}
-
-// The primitives a scalar pair is made of; any other name defers to the emitter.
-function scalarPrimName(n: PrimName | null): boolean {
-  return n == "i32"
-    || n == "i64"
-    || n == "f32"
-    || n == "f64"
-    || n == "boolean"
-    || n == "string"
 }
 
 // Whether `t` is a number whose `| null` is a box: `i32`, `i64` or `f32`, the ones a wider
@@ -1856,180 +1385,6 @@ export function primAmong(name: string, tys: i32[]): i32 {
     i = i + 1
   }
   return -1
-}
-
-// Whether slot types `a` and `b` may lower to different wasm reps. Conservative: only an equal
-// type, or a list differing only in `readonly`, is known to agree.
-export function fvaSlotMayDiffer(a0: i32, b0: i32, depth: i32): boolean {
-  if a0 == b0 { return false }
-  if a0 < 0 || b0 < 0 || depth <= 0 { return true }
-  // A single literal is stored as its base scalar.
-  const a = litPeekBaseTy(a0)
-  const b = litPeekBaseTy(b0)
-  if a == b || tyEq(a, b) { return false }
-  if a < 0 || a >= T.tys.length { return true }
-  const ta = tyAt(a)
-  match ta {
-    TyArray => {
-      const be = fvaElemOf(b)
-      if be == -2 { return true }
-      return fvaSlotMayDiffer(tyElemOf(ta), be, depth - 1)
-    }
-    TyNullable => {
-      const bi = fvaInnerOf(b)
-      if bi == -2 { return true }
-      return fvaSlotMayDiffer(ta.nInner, bi, depth - 1)
-    }
-    TyFunc => {
-      if !fvaIsFn(b) { return true }
-      return fvaFnMayDiffer(a, b, depth - 1)
-    }
-    TyUnion => {
-      // A union's box keys each member by its type, so member order is not rep.
-      return !fvaSameMembers(ta.uMembers, b, depth - 1)
-    }
-    TyPrim | TyErr | TyObj | TyMap | TyVar | TyLit | TyNeg => {
-      return true
-    }
-  }
-}
-
-// Whether union `b` has exactly the members `ms` has, in any order.
-function fvaSameMembers(ms: i32[], b: i32, depth: i32): boolean {
-  const u = tyAt(b)
-  if u is TyUnion {
-    if u.uMembers.length != ms.length { return false }
-    for m in ms {
-      let found = false
-      for n in u.uMembers {
-        if !found && !fvaSlotMayDiffer(m, n, depth) { found = true }
-      }
-      if !found { return false }
-    }
-    return true
-  }
-  return false
-}
-
-// The element of list type `t`, or -2 when `t` is not a list.
-function fvaElemOf(t: i32): i32 {
-  const n = tyAt(t)
-  if n is TyArray { return tyElemOf(n) }
-  return -2
-}
-
-// The inner type of nullable `t`, or -2 when `t` is not nullable.
-function fvaInnerOf(t: i32): i32 {
-  const n = tyAt(t)
-  if n is TyNullable { return n.nInner }
-  return -2
-}
-
-// The value type of map `t`, or -2 when `t` is not a map.
-function fvaValOf(t: i32): i32 {
-  const n = tyAt(t)
-  if n is TyMap { return tyValOf(n) }
-  return -2
-}
-
-function fvaIsFn(t: i32): boolean { return tyAt(t) is TyFunc }
-
-// Whether two function types may lower to different `$fnsig`s.
-export function fvaFnMayDiffer(s: i32, d: i32, depth: i32): boolean {
-  const st = tyAt(s)
-  const dt = tyAt(d)
-  if st is TyFunc && dt is TyFunc {
-    if st.fnParamTypes.length != dt.fnParamTypes.length { return true }
-    if fvaSlotMayDiffer(st.fnRet, dt.fnRet, depth) { return true }
-    let i = 0
-    while i < st.fnParamTypes.length {
-      if fvaSlotMayDiffer(st.fnParamTypes[i], dt.fnParamTypes[i], depth) {
-        return true
-      }
-      i = i + 1
-    }
-    return false
-  }
-  return true
-}
-
-// Whether a function held `level` containers into `s` may differ in rep from the one at the
-// same place in `d`. Only a pair of function types answers true; any other mismatch is some
-// other rule's.
-export function fvaNestedFnDiffers(
-  s: i32,
-  d: i32,
-  level: i32,
-  depth: i32,
-): boolean {
-  if s == d || s < 0 || d < 0 || depth <= 0 { return false }
-  if s >= T.tys.length || d >= T.tys.length { return false }
-  const st = tyAt(s)
-  match st {
-    TyFunc => {
-      if level == 0 { return false }
-      if tyHoldsHole(s) || tyHoldsHole(d) { return false }
-      const du = tyAt(d)
-      if du is TyUnion { return fvaFnArmsDiffer(s, du) }
-      if !fvaIsFn(d) { return false }
-      return fvaFnMayDiffer(s, d, 8)
-    }
-    TyNullable => {
-      return fvaNestedFnDiffers(st.nInner, fvaInnerOf(d), level + 1, depth - 1)
-    }
-    TyArray => {
-      return fvaNestedFnDiffers(
-        tyElemOf(st),
-        fvaElemOf(d),
-        level + 1,
-        depth - 1,
-      )
-    }
-    TyMap => {
-      return fvaNestedFnDiffers(tyValOf(st), fvaValOf(d), level + 1, depth - 1)
-    }
-    TyObj => {
-      return fvaNestedFieldDiffers(st, d, level, depth)
-    }
-    TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
-// Whether function `s`, held inside a container, lands in a function arm of union `u` that a
-// call would reach at another signature: no arm is `s` itself or takes it unconverted.
-function fvaFnArmsDiffer(s: i32, u: TyUnion): boolean {
-  let armed = false
-  for m in u.uMembers {
-    if m == s || tyEq(m, s) { return false }
-    if tyAt(m) is TyFunc {
-      if !fvaFnMayDiffer(s, m, 8) { return false }
-      armed = true
-    }
-  }
-  return armed
-}
-
-// `fvaNestedFnDiffers` over the fields record `d` shares with `st`.
-function fvaNestedFieldDiffers(
-  st: TyObj,
-  d: i32,
-  level: i32,
-  depth: i32,
-): boolean {
-  const dt = tyAt(d)
-  if dt is TyObj {
-    let i = 0
-    while i < dt.objFieldNames.length {
-      const sf = objFieldType(st, dt.objFieldNames[i])
-      if fvaNestedFnDiffers(sf, dt.objFieldTypes[i], level + 1, depth - 1) {
-        return true
-      }
-      i = i + 1
-    }
-  }
-  return false
 }
 
 // A numeric widening (`assignable`'s lattice) is a conversion, not a variant: codegen

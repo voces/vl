@@ -2,23 +2,10 @@
 // lexical scope stack a function body's locals resolve through.
 
 import { VKind } from "./value_kinds"
-import { tySameSealed } from "./emit_ty_seal"
 import {
-  TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
   TyMap,
-  TyNeg,
-  TyNullable,
-  TyObj,
-  TyPrim,
-  TyUnion,
-  TyVar,
-  litUnionAliasNameOfTy,
   nulFoldWrapperTyIxOf,
   tyAt,
-  tyIsLitUnion,
   tyToNominalName,
   tyValOf,
 } from "./check_types"
@@ -34,11 +21,7 @@ import {
 } from "./emit_rep"
 import {
   mvValVariantIdx,
-  sTyIx,
-  scopeStackPop,
-  scopeStackPush,
   uVarMemPos,
-  uVarSTwin,
   uVarTyIx,
   uVariants,
   unMemTyCount,
@@ -47,188 +30,7 @@ import {
   unVarCount,
   unVarStart,
 } from "./emit_state"
-import { fc, mvValRep } from "./gen_state"
-
-// Enter a new lexical block: remember the current binding count as this frame's
-// boundary. Returns 0.
-export function scopePush() {
-  fc.scopeFrames.push(fc.scopeNames.length)
-  return 0
-}
-
-// Leave the innermost lexical block: drop its frame boundary and discard every
-// binding appended within it (truncate `fc.scopeNames`/`fc.scopeSlots` back to the mark).
-// Returns 0.
-export function scopePop() {
-  if fc.scopeFrames.length == 0 { return 0 }
-  const mark = fc.scopeFrames[fc.scopeFrames.length - 1]
-  fc.scopeFrames.pop()
-  while fc.scopeNames.length > mark { scopeStackPop() }
-  return 0
-}
-
-// Bind name `name` to declared-local position `slot` in the innermost frame. Called as each
-// `let` is reached, so a binding is in scope only after its declaration, which also yields
-// correct shadowing of an outer same-named binding. Returns 0.
-export function scopeBind(name: string, slot: i32) {
-  return scopeStackPush(name, slot)
-}
-
-// Drop the most recent binding — the loop-variable unbind. A `for` binds its variable in the
-// enclosing frame, but the variable's scope is the loop, so both passes unbind it as the loop
-// closes. Without it the loop var keeps shadowing a same-named binding that resolves through
-// a later channel, and `for i in …` followed by `let i = 0` reads the dead loop counter.
-export function scopeUnbind() { return scopeStackPop() }
-
-// 1 when this map value type unambiguously lowers, 0 for "ask the spelling". A strict subset
-// of `mvValKindOfTy`'s lowering set, read off the type rather than off a render. A shape
-// this cannot decide must answer 0: claiming one the name ladder would reject turns a loud
-// refusal into a silent lowering.
-export function mvValLowersTy(ty: i32): i32 {
-  if ty < 0 { return 0 }
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and `_`-less: a new arena variant must say whether a map value of
-  // that shape lowers, rather than take the `0` below and refuse a value that does.
-  match t {
-    TyPrim => {
-      const p = t.primName
-      if p == "i32" { return 1 }
-      if p == "boolean" { return 1 }
-      if p == "string" { return 1 }
-      if p == "f64" { return 1 }
-      if p == "i64" { return 1 }
-      if p == "f32" { return 1 }
-      if p == "v128" { return 1 }
-      if p == "null" { return 1 }
-      return 0
-    }
-    TyMap => {
-      return 1
-    }
-    TyFunc => {
-      return 1
-    }
-    TyArray => {
-      // A list value reaches `mvValKindOfTy`'s two array arms and both answer kind 6, so every
-      // array shape the classifier recognises lowers. The `-3` guard tests the top level, which an
-      // array spelling never trips: `(T | null)[]` is an array with a nullable element.
-      return 1
-    }
-    TyObj => {
-      // A struct-valued map is kind 1, the name ladder's last arm, which asks
-      // `structIndexOfTypeName` — a name lookup into the struct table. `isStructOfTy` is that same
-      // registry question asked of the type.
-      if isStructOfTy(ty) { return 1 }
-      // The nominal half, paired with the name ladder's: `isStructOfTy` answers no for a
-      // union arm, since `collectS` skips a `type X = {…}` that is a union member, so the arm has
-      // a `uVariants` row and no `sNames` one. This gate and the interner must not drift —
-      // teaching only the interner leaves an arm-valued map's return at the mono i32 valtype.
-      if repTyHasArmShape(ty) { return 1 }
-    }
-    TyNullable => {
-      // A nullable value with a single ref inner is a lowering branch, not a rejecting one: only a
-      // closure inner whose result is a literal union rejects, and that shape is excluded rather
-      // than reproduced.
-      const inr = t.nInner
-      if inr >= 0 {
-        const it2 = tyAt(inr)
-        // Exhaustive over `Ty` and `_`-less: the inner decides the whole answer.
-        match it2 {
-          TyObj => {
-            return 1
-          }
-          TyMap => {
-            return 1
-          }
-          TyArray => {
-            return 1
-          }
-          TyPrim => {
-            // Any prim inner, not just `string`: a non-ref inner leaves `nulRefMapValHasInner`
-            // empty and falls to the atom counting, where a prim is a value atom, and the only
-            // remaining `-3` there needs `!isValueUnionName`, which `prim | null` is not.
-            return 1
-          }
-          TyFunc => {
-            // A closure inner lowers as the nullable fat-pointer unless its result is a literal
-            // union, the branch's one reject. Reproduced faithfully rather than approximated:
-            // `tyIsLitUnion` of the return type is the same question the name ladder asks of the
-            // rendered return spelling.
-            if !tyIsLitUnion(it2.fnRet) { return 1 }
-          }
-          TyUnion => {
-            // A nullable literal-union alias is an i32 niche (atom ids, `-1` for null): the mono map.
-            if litUnionAliasNameOfTy(inr) != "" { return 1 }
-            // So is any string-literal set, one quoted literal's one-member set included.
-            if tyIsLitUnion(inr) { return 1 }
-            // A nullable union value lands in the atom counting, whose second `-3` needs
-            // `!isValueUnionName`. That predicate is copied rather than re-derived: every atom must
-            // have a `valueAtomKind` — the prims, `null`, and the list atoms — with at least two
-            // non-null; a paraphrase treating arrays as refs, which `valueAtomKind` does not, is inert.
-            const ims = it2.uMembers
-            let allAtoms = true
-            let nonNull = 0
-            let m2 = 0
-            while m2 < ims.length {
-              const mt2 = tyAt(ims[m2])
-              let isAtom = false
-              let isNull = false
-              // Stays an `if` chain: `tyIsLitUnion` is a PREDICATE rung between two kind rungs,
-              // so this is not one dispatch and a `match` cannot spell it.
-              if mt2 is TyPrim {
-                isAtom = true
-                if mt2.primName == "null" { isNull = true }
-              }
-              if mt2 is TyArray { isAtom = true }
-              if tyIsLitUnion(ims[m2]) { isAtom = true }
-              if !isAtom { allAtoms = false }
-              if !isNull { nonNull = nonNull + 1 }
-              m2 = m2 + 1
-            }
-            if allAtoms {
-              if nonNull >= 2 { return 1 }
-            }
-          }
-          TyErr | TyNullable | TyVar | TyLit | TyNeg => {
-            // No nullable map-value lowering is claimed for this inner.
-          }
-        }
-      }
-    }
-    TyUnion => {
-      // A union with no null member never reaches the `-3` guard at all, which is entered only
-      // under `unionSetHasNullTy`, so this arm claims it.
-      // A string-literal set is the atom, one quoted literal's one-member set included.
-      if tyIsLitUnion(ty) { return 1 }
-      const ms = t.uMembers
-      if ms.length > 1 {
-        let anyNull = false
-        let k = 0
-        while k < ms.length {
-          const mt = tyAt(ms[k])
-          // Exhaustive over `Ty` and `_`-less: the two spellings of a null member.
-          match mt {
-            TyNullable => {
-              anyNull = true
-            }
-            TyPrim => {
-              if mt.primName == "null" { anyNull = true }
-            }
-            TyErr | TyObj | TyFunc | TyUnion | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-              // Not a null member.
-            }
-          }
-          k = k + 1
-        }
-        if !anyNull { return 1 }
-      }
-    }
-    TyErr | TyVar | TyLit | TyNeg => {
-      // No map-value lowering is claimed for this shape.
-    }
-  }
-  return 0
-}
+import { mvValRep } from "./gen_state"
 
 // The variant-table row a map-value slot's value is a declared arm of, or -1. Every consumer
 // pairs it with the struct half and the two cannot both answer. Read through the slot's layout
@@ -239,15 +41,6 @@ export function mvValVariantRawOf(slot: i32): i32 {
   if slot >= mvValVariantIdx.length { return -1 }
   return mvValVariantIdx[slot]
 }
-// The bounds-guarded read of the cross-table twin column (every parallel-table
-// accessor in this file carries one): an uncovered variant reads -1, which is "no
-// cross-table merge" and is what every site meant before the column existed.
-export function uVarSTwinAt(vi: i32): i32 {
-  if vi < 0 { return -1 }
-  if vi >= uVarSTwin.length { return -1 }
-  return uVarSTwin[vi]
-}
-
 // The index-taking primitive, for a caller that already holds the variant index and would
 // otherwise render it to a name only to look the name back up. -1, not an arm at all, is not
 // contested, which is what lets any caller ask this unconditionally.
@@ -379,24 +172,6 @@ export function mvValIsMap(slot: i32) {
 export function mvListValKind(slot: i32): VKind | null {
   if slot < 0 || slot >= mvValRep.length { return null }
   return listRepOrNull(mvValRep[slot].mrKind)
-}
-
-// "Is this type a registered struct", asked of the arena — the struct companion to
-// `isUnionOfTy`. Structural here, unlike unions: the intern layer dedupes an inline shape
-// onto a declared struct, so `tySame` is the right comparison for every row.
-export function isStructOfTy(ty: i32): boolean {
-  if ty < 0 { return false }
-  let s = 0
-  while s < sTyIx.length {
-    if sTyIx[s] == ty { return true }
-    s = s + 1
-  }
-  let q = 0
-  while q < sTyIx.length {
-    if tySameSealed(sTyIx[q], ty) { return true }
-    q = q + 1
-  }
-  return false
 }
 
 // The variant row minted at member position `pos` of union row `u`, or -1 when that member is

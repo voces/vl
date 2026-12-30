@@ -12,7 +12,6 @@
 
 import {
   createWasmChecker,
-  nameCore,
   type Exports,
   type WasmChecker,
 } from "../../lsp/src/wasmChecker.ts";
@@ -42,7 +41,7 @@ export const loadBrowserChecker = (
       seedModule = module;
       const instantiate = async () => (await WebAssembly.instantiate(module, {})).exports as unknown as Exports;
       let [serving, spare] = [await instantiate(), await instantiate() as Exports | undefined];
-      const second = nameCore(serving, undefined) ? await instantiate() : undefined;
+      const second = await instantiate();
       checker = createWasmChecker((broken) => {
         if (broken === serving && spare !== undefined) {
           serving = spare;
@@ -50,7 +49,7 @@ export const loadBrowserChecker = (
           instantiate().then((next) => spare = next, () => {});
         }
         return broken === serving ? undefined : serving;
-      }, wrapReader, undefined, undefined, false, second && (() => second), stdKeys);
+      }, wrapReader, undefined, undefined, () => second, stdKeys);
       return checker;
     } catch {
       return undefined;

@@ -1,33 +1,24 @@
 // Which lists of small records the module stores flat: the records' fields side by side in one array
 // of numbers, where a boxed list holds a reference per record (docs/architecture/flat-lists.md).
-// `flatDecide` answers it once, over the IR of every function and start body, and `flatMarkReads`
+// `flatDecideUnits` answers it once, over the IR of every function, and `flatMarkReads`
 // says which fields each read of such a list needs.
 
 import { recHeapOf } from "./ir_reps"
 import { Member, nodeAt } from "./ast"
-import { vidHeapIs } from "./emit_bytes"
-import { repNodeOfTy, rlElemKindAt } from "./emit_rep"
+import { repNodeOfTy } from "./emit_rep"
 import { repCount, repNodeAt, repNodeKids } from "./rep_table"
 import { repMapAt, repStoreBack } from "./ir_rep_store"
 import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
-import { RLK_STRUCT, rlElemNullable } from "./emit_state"
-import {
-  gOptimized,
-  mvValRep,
-  rlBackIdx,
-  rlElemHeap,
-  sHeapIdx,
-} from "./gen_state"
+import { sHeapIdx } from "./gen_state"
 import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { bodyHolding, stepAt } from "./ir_hold"
 import { recHasKin, recTouched } from "./ir_rec_writes"
-import { rlElemTyIxAt, sFieldIndex } from "./emit_struct_order"
+import { sFieldIndex } from "./emit_struct_order"
 import {
   FlatRow,
   flatAny,
   flatDecided,
   flatIsRec,
-  flatNamed,
   flatRowOf,
 } from "./ir_flat_rows"
 import {
@@ -149,7 +140,6 @@ import {
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { irLateRead } from "./ir_flat_late"
 import { hiddenVars } from "./ir_rec_sroa"
-import { mValKeyHasBack } from "./ir_val_key"
 
 // The most fields a record stored flat has: a whole-record copy moves them all.
 const MAX_LANES = 8
@@ -528,42 +518,6 @@ function noteParams(sc: Scan, pos: i32, f: IrFn) {
   }
 }
 
-// The rep of ref-list row `r`'s record element where it could be stored flat, or -1.
-function candidate(r: i32): i32 {
-  if rlElemKindAt(r) != RLK_STRUCT { return -1 }
-  const e = repNodeOfTy(rlElemTyIxAt(r))
-  return if shapeOf(e) >= 0 { e } else { -1 }
-}
-
-// Whether the module has a list `flatDecide` could store flat.
-export function flatMay(): boolean {
-  if gOptimized == 0 { return false }
-  for r in 0 until rlBackIdx.length {
-    if candidate(r) >= 0 { return true }
-  }
-  return false
-}
-
-// Whether something but a list of records at rep `e` uses backing `b`, or the record at heap `h`
-// is more than its fields.
-function shared(b: i32, h: i32, e: i32): boolean {
-  if flatNamed(b) || mValKeyHasBack(b) { return true }
-  for q in 0 until rlBackIdx.length {
-    if rlBackIdx[q] != b { continue }
-    if rlElemNullable[q] != 0 || shapeOf(candidate(q)) != shapeOf(e) {
-      return true
-    }
-  }
-  for m in mvValRep {
-    if m.mrSlot >= 0
-      && m.mrSlot < rlBackIdx.length
-      && rlBackIdx[m.mrSlot] == b {
-      return true
-    }
-  }
-  return vidHeapIs(h) || recHasKin(h)
-}
-
 function staysBoxed(f: Facts): boolean { return f.ffFilled || f.ffWhole }
 
 function hasBack(rows: FlatRow[], back: i32): boolean {
@@ -571,43 +525,6 @@ function hasBack(rows: FlatRow[], back: i32): boolean {
     if r.frBack == back { return true }
   }
   return false
-}
-
-// Decides the module's flat lists, before any function is lowered. `kept` is every function's IR
-// by position and `starts` every start body's; with one missing (`complete` false) no list is
-// flat.
-export function flatDecide(
-  kept: Map<i32, IrFn>,
-  starts: IrFn[],
-  complete: boolean,
-) {
-  const rows: FlatRow[] = []
-  if !complete || !flatMay() { return flatDecided(rows) }
-  const sc: Scan = { scFacts: Map(), scByField: Map() }
-  for pos, f in kept { noteParams(sc, pos, f) }
-  for _pos, f in kept { scan(sc, f) }
-  for f in starts { scan(sc, f) }
-  for r in 0 until rlBackIdx.length {
-    const e = candidate(r)
-    const back = rlBackIdx[r]
-    if e < 0 || hasBack(rows, back) { continue }
-    const s = shapeOf(e)
-    const own = factsAt(sc, rlElemHeap[r])
-    const every = factsAt(sc, -1 - s)
-    const loads = own.ffReads + every.ffReads
-    if (
-      !recTouched(rlElemHeap[r])
-      && !staysBoxed(own)
-      && !staysBoxed(every)
-      && loads <= READS_PER_STORE * own.ffStores
-      && !shared(back, rlElemHeap[r], e)
-    ) {
-      rows.push(
-        { frBack: back, frRec: rlElemHeap[r], frNum: s / 16, frLanes: s % 16 },
-      )
-    }
-  }
-  return flatDecided(rows)
 }
 
 // Decides the flat lists of a module of units, whose functions are `of` by index, after `recWritesNote`

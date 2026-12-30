@@ -4,8 +4,7 @@
 // queries instead of re-deriving it from the spelling. A node minted after the table is sized
 // reads -1. Nothing here reads the scope chain, a constraint table or `tErr`.
 
-import { i32ListHas } from "./listutil"
-import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
+import { SparseTable, sparseGet, sparseNew } from "./sparse_table"
 import { EqCmpKind, eqCmpKindOfTy } from "./check_ty_relate"
 import {
   mapKeyKindOfTy,
@@ -18,8 +17,6 @@ import {
   emptyTextList,
   isNullTy,
   primNameOf,
-  tyExcludesNull,
-  tyHasTyVar,
   tyIsIntMatchScrut,
   tyNulLitUnionMemberTexts,
 } from "./tyquery"
@@ -39,77 +36,22 @@ import {
   TyVar,
   cTyIxSetHas,
   cVariantMemberTyIxSet,
-  nullableInnerOrNone,
-  numLitUnionBaseName,
   softenLitTy,
-  tyArrayElemPrimIs,
   tyAt,
-  tyBearsNull,
   tyElemOf,
-  tyElemOpen,
   tyHasHole,
-  tyHasRepHoleAt,
   tyIsLitUnion,
   tyIsLitUnionAlias,
   tyIsMap,
   tyIsNulStringRep,
   tyIsNullableLitUnion,
-  tyIxIsFunc,
   tyKeyOf,
   tyLitMemberTexts,
   tyNulInnerIsPrim,
-  tyReachesClosure,
   tyToEmitName,
   tyToStructStr,
 } from "./check_types"
-import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  mkNum,
-  nodeAt,
-  unwrapParen,
-} from "./ast"
 import { UM_NODE_TY, undoLogCol, undoOldsBelow } from "./check_map_undo"
-import { identDeclOf } from "./symbols"
 
 // Typed-IR foundation: node index → resolved type-arena index, recorded for every node on the
 // real (non-quiet) check pass so the emitter consumes the checker's computed type instead of
@@ -147,18 +89,8 @@ function nodeTyColPut(ix: i32, ty: i32) {
 
 // Whether column writes are logged for a rollback (`check-run`'s node-type family), and the rows
 // logged so far. Off until a client opens it, so a check nobody rolls back pays one test per write.
-let nodeTyJournalOn = false
+const nodeTyJournalOn = false
 export let nodeTyJournalN = 0
-export function nodeTyJournalSet(on: boolean) {
-  nodeTyJournalOn = on
-  return 0
-}
-
-export function nodeTyJournalReset() {
-  nodeTyJournalOn = false
-  nodeTyJournalN = 0
-  return 0
-}
 export function nodeTyJournalIsOn(): boolean { return nodeTyJournalOn }
 
 // Puts back each type a probe wrote on a node below `bound` since its mark, directly in the column:
@@ -176,58 +108,24 @@ export function nodeTyUndo(from: i32, bound: i32, rows: i32) {
 
 // Runs before a column write that changes a type: the join terms fold a node's pending facts at
 // its old type, and drop the summaries of the joins it is delivered through.
-let nodeTyWriteHookOn = false
-let nodeTyWriteHook: (ix: i32) => i32 = nodeTyWriteNone
+const nodeTyWriteHookOn = false
+const nodeTyWriteHook: (ix: i32) => i32 = nodeTyWriteNone
 function nodeTyWriteNone(_ix: i32): i32 { return 0 }
-export function nodeTyWriteHookInstall(f: (ix: i32) => i32) {
-  nodeTyWriteHookOn = true
-  return nodeTyWriteHook = f
-}
-
-// Whether node types are read at a frame, not the column.
-export function nodeTyFrameOn(): boolean { return nodeTyInstKey >= 0 }
-
 // The frame node types are read at now, -1 for the column.
 export function nodeTyFrameNow(): i32 { return nodeTyInstKey }
 
 // The frozen column: its length at `nodeTyFreeze` (-1 when not frozen) and, for each entry
 // overwritten since, its frozen type. Sparse, so freezing costs only what later passes rewrite.
-let nodeTyFrozenLen = -1
-let nodeTyFrozenOld: Map<i32, i32> = Map()
-
-// Freezes the column: a later write keeps the entry's frozen type in `nodeTyFrozenOld`.
-export function nodeTyFreeze() {
-  nodeTyFrozenLen = nodeTyIx.length
-  nodeTyFrozenOld = Map()
-  return 0
-}
-
-// Ends a freeze; the checker's next run starts a fresh column.
-export function nodeTyUnfreeze() {
-  nodeTyFrozenLen = -1
-  nodeTyFrozenOld = Map()
-  nodeTyInst = Map()
-  nodeTyInstOrig = Map()
-  nodeTyInstFrames = Map()
-  nodeTyInstKey = -1
-  nodeTyInstNow = -1
-  nodeTyInstAny = false
-  nodeTyInstKeyFn = nodeTyInstKeyNone
-  nodeTyInstReadFn = nodeTyInstReadNone
-  nodeTyIsReadFn = nodeTyIsReadNone
-  return 0
-}
+const nodeTyFrozenLen = -1
+const nodeTyFrozenOld: Map<i32, i32> = Map()
 
 // Types recorded per frame on a node frames share, such as the body of a lambda cloned for each
 // generic instance: node to `[frame, type, ...]`, the node's type before the first such record,
 // and the frames that share nodes. The column keeps the first frame's record.
-let nodeTyInst: Map<i32, i32[]> = Map()
-let nodeTyInstOrig: Map<i32, i32> = Map()
-let nodeTyInstFrames: Map<i32, boolean> = Map()
-let nodeTyInstAny = false
-
-// Each node with per-frame types, to its `[frame, type, ...]` records.
-export function nodeTyInstRecords(): Map<i32, i32[]> { return nodeTyInst }
+const nodeTyInst: Map<i32, i32[]> = Map()
+const nodeTyInstOrig: Map<i32, i32> = Map()
+const nodeTyInstFrames: Map<i32, boolean> = Map()
+const nodeTyInstAny = false
 
 // The frame whose body is being walked or emitted, or -1; `nodeTyIxOf` reads at it.
 let nodeTyInstKey = -1
@@ -273,12 +171,6 @@ export function nodeTyInstKeyNow(): i32 {
   return nodeTyInstNow
 }
 
-// Instance `k` handed to a reader for frame `fx`, derived where it is `NODE_TY_INST_UNDERIVED`.
-export function nodeTyInstResolve(k: i32, fx: i32): i32 {
-  if k != NODE_TY_INST_UNDERIVED { return k }
-  return if fx == nodeTyInstKey { nodeTyInstKeyNow() } else { nodeTyInstKeyFn(fx) }
-}
-
 // The `is` column's answer `col` for test `ix`, read under the current frame's instance.
 export function nodeTyIsAt(ix: i32, col: i32): i32 {
   if nodeTyInstKey < 0 || nodeTyInstKeyNow() < 0 { return col }
@@ -292,12 +184,6 @@ export function nodeTyInstEnter(fx: i32): i32 {
   nodeTyInstKey = fx
   nodeTyInstNow = if fx >= 0 { nodeTyInstKeyFn(fx) } else { -1 }
   return was
-}
-
-// Notes frame `fx` as one whose body shares nodes with other frames.
-export function nodeTyInstFrameNote(fx: i32) {
-  if fx >= 0 { nodeTyInstFrames[fx] = true }
-  return 0
 }
 
 // Whether `fx` is a frame `nodeTyInstFrameNote` noted.
@@ -324,57 +210,11 @@ export function nodeTyIxIn(ix: i32, fx: i32): i32 {
   return colAt(nodeTyIx, ix)
 }
 
-// Records `ty` as node `ix`'s type in frame `fx`; the column takes it when `fx` is the first frame
-// to record one.
-export function nodeTyRecordIn(fx: i32, ix: i32, ty: i32) {
-  if fx < 0 { return nodeTyRecord(ix, ty) }
-  if ix < 0 || ty < 0 { return 0 }
-  if !nodeTyInstOrig.has(ix) { nodeTyInstOrig[ix] = colAt(nodeTyIx, ix) }
-  nodeTyInstPut(fx, ix, ty)
-  const rs = nodeTyInst.get(ix) ?? []
-  if rs[0] == fx { nodeTyColRecord(ix, ty) }
-  return 0
-}
-
 // The per-place set pins (`check_set_pins.vl`): a pinned node's type, whichever writer records it,
 // carries its pinned set. Installed by the checker; off until a pin exists.
 export let nodeTyPinOn = false
 export let nodeTyPinFn: (ix: i32, ty: i32) => i32 = nodeTyPinNone
 function nodeTyPinNone(_ix: i32, ty: i32): i32 { return ty }
-export function nodeTyPinInstall(f: (ix: i32, ty: i32) => i32) {
-  nodeTyPinFn = f
-  return nodeTyPinOn = true
-}
-export function nodeTyPinOff() { return nodeTyPinOn = false }
-
-// Sets frame `fx`'s entry of node `ix` to `ty`.
-function nodeTyInstPut(fx: i32, ix: i32, ty0: i32) {
-  return nodeTyInstPutAs(
-    fx,
-    ix,
-    if nodeTyPinOn { nodeTyPinFn(ix, ty0) } else { ty0 },
-  )
-}
-
-// Sets frame `fx`'s entry of node `ix` to `ty` as given.
-function nodeTyInstPutAs(fx: i32, ix: i32, ty: i32) {
-  nodeTyWrites = nodeTyWrites + 1
-  const rs = nodeTyInst.get(ix) ?? []
-  let i = 0
-  while i + 1 < rs.length {
-    if rs[i] == fx {
-      rs[i + 1] = ty
-      return 0
-    }
-    i = i + 2
-  }
-  rs.push(fx)
-  rs.push(ty)
-  nodeTyInst[ix] = rs
-  nodeTyInstAny = true
-  return 0
-}
-
 // The frozen type of node `ix`; -1 for a node past the frozen length, or with no freeze.
 export function nodeTyFrozenOf(ix: i32): i32 {
   if ix < 0 || ix >= nodeTyFrozenLen { return -1 }
@@ -386,122 +226,18 @@ export function nodeTyFrozenOf(ix: i32): i32 {
 // where `nodeTyIx` gives the narrowed type. Sparse; reset with `nodeTyIx`.
 export let narrowedFromTyIx: SparseTable = sparseNew(-1)
 
-// Records that the read `ix`, typed `ty`, reads storage of type `store`; equal types record -1.
-export function narrowedFromTySet(ix: i32, ty: i32, store: i32) {
-  let v = -1
-  if store >= 0 && store != ty { v = store }
-  if ix < 0 { return 0 }
-  sparseSet(narrowedFromTyIx, ix, v)
-  if v < 0 { narrowedTestSet(ix, -1) }
-  return narrowedArmSet(ix, if v >= 0 { ty } else { -1 })
-}
-
 // The `is` test whose then arm each narrowed read is typed by, by read node, or -1: the test an
 // instance applies to its own type of the operand to type the read (`isThenCase`).
 export let narrowedTestIx: Map<i32, i32> = Map()
-
-export function narrowedTestSet(ix: i32, test: i32) {
-  if test < 0 {
-    if narrowedTestIx.has(ix) { narrowedTestIx.delete(ix) }
-    return 0
-  }
-  narrowedTestIx[ix] = test
-  return 0
-}
 
 // The `is` test typing the narrowed read `ix`, or -1 for none recorded.
 export function narrowedTestOf(ix: i32): i32 {
   return narrowedTestIx.get(ix) ?? -1
 }
 
-// The `is` tests in force while the template is checked. `noted` holds, per `place|type`, the test a
-// condition last narrowed the place to that type by; applying the narrowing adds a row, which
-// ends with its scope. A row with test -1 is a write to the place, past which no test types it.
-type IsTests = {
-  noted: Map<i64, i32>,
-  places: i32[],
-  tys: i32[],
-  tests: i32[],
-  depths: i32[],
-}
-
-export function isTestsNew(): IsTests {
-  return { noted: Map(), places: [], tys: [], tests: [], depths: [] }
-}
-
-export let isTestLive = isTestsNew()
-
-function isTestLiveKey(p: i32, ty: i32): i64 {
-  return (p as i64) * 4294967296 + (ty as i64)
-}
-
-// Notes that the condition being read narrows place `p` to `ty` by `test`, -1 for no `is` test.
-export function isTestLiveNote(p: i32, ty: i32, test: i32) {
-  if p < 0 || ty < 0 { return 0 }
-  if test >= 0 {
-    isTestLive.noted[isTestLiveKey(p, ty)] = test
-  } else {
-    isTestLive.noted.delete(isTestLiveKey(p, ty))
-  }
-  return 0
-}
-
-function isTestLiveRow(p: i32, ty: i32, test: i32) {
-  isTestLive.places.push(p)
-  isTestLive.tys.push(ty)
-  isTestLive.tests.push(test)
-  isTestLive.depths.push(T.frames.length)
-  return 0
-}
-
-// Puts in force, for the innermost scope, the test noted for narrowing place `p` to `ty`.
-export function isTestLiveApply(p: i32, ty: i32) {
-  if p < 0 || ty < 0 { return 0 }
-  const test = isTestLive.noted.get(isTestLiveKey(p, ty)) ?? -1
-  return if test >= 0 { isTestLiveRow(p, ty, test) } else { 0 }
-}
-
-// A write to place `p`: no test of it before the write types a read after.
-export function isTestLiveEnd(p: i32) {
-  return if i32ListHas(isTestLive.places, p) { isTestLiveRow(p, -1, -1) } else { 0 }
-}
-
-// Drops the rows of the scopes deeper than `depth`.
-export function isTestLivePopTo(depth: i32) {
-  let n = isTestLive.depths.length
-  while n > 0 && isTestLive.depths[n - 1] > depth {
-    isTestLive.places.pop()
-    isTestLive.tys.pop()
-    isTestLive.tests.pop()
-    isTestLive.depths.pop()
-    n = n - 1
-  }
-  return 0
-}
-
-// The `is` test in force that types place `p` at `ty`, or -1.
-export function isTestLiveOf(p: i32, ty: i32): i32 {
-  if p < 0 || ty < 0 { return -1 }
-  let i = isTestLive.places.length - 1
-  while i >= 0 {
-    if isTestLive.places[i] == p {
-      const test = isTestLive.tests[i]
-      if test < 0 || isTestLive.tys[i] == ty { return test }
-    }
-    i = i - 1
-  }
-  return -1
-}
-
 // The arm each narrowed read is typed at, by read node, or -1: the type the narrowing gave it,
 // written with `narrowedFromTyIx` so a later write to the node's type cannot replace it.
 export let narrowedArmTyIx: SparseTable = sparseNew(-1)
-
-function narrowedArmSet(ix: i32, arm: i32) {
-  if ix < 0 { return 0 }
-  sparseSet(narrowedArmTyIx, ix, arm)
-  return 0
-}
 
 // The arm the narrowed read `ix` is typed at, or -1 when it is not a narrowed read.
 export function narrowedArmTyOf(ix: i32): i32 {
@@ -513,41 +249,10 @@ export function narrowedFromTyOf(ix: i32): i32 {
   return sparseGet(narrowedFromTyIx, ix)
 }
 
-// For the synthesized re-read `dst` of the read `src`, narrowed past it: `dst` reads the storage
-// `src` reads, which is `src`'s own type unless `src` is itself a narrowed read.
-export function narrowedFromTyCarry(dst: i32, src: i32) {
-  let st = narrowedFromTyOf(src)
-  if st < 0 { st = nodeTyIxOf(src) }
-  return narrowedFromTySet(dst, nodeTyIxOf(dst), st)
-}
-
-// Gives the copy `to` of the read `from` the storage type `from` is narrowed out of.
-export function narrowedFromTyCopy(from: i32, to: i32) {
-  const st = narrowedFromTyOf(from)
-  if st >= 0 {
-    narrowedFromTySet(to, -1, st)
-    narrowedArmSet(to, narrowedArmTyOf(from))
-    narrowedTestSet(to, narrowedTestOf(from))
-  }
-  return 0
-}
-
 // `nodeTySet` for a node made after the table's sizing, which grows it.
 export function nodeTySetGrow(ix: i32, ty: i32) {
   nodeTyGrowTo(ix)
   return nodeTySet(ix, ty)
-}
-
-// Records FNREP's decided type `ty` of node `ix` in the column and, for `fx` >= 0, in frame `fx`,
-// past the check's set pin: a node the decision re-typed has the decision as its one producer.
-export function nodeTyRecordDecided(fx: i32, ix: i32, ty: i32) {
-  if ix < 0 || ty < 0 { return 0 }
-  nodeTyGrowTo(ix)
-  nodeTyColPut(ix, ty)
-  if fx < 0 { return 0 }
-  if !nodeTyInstOrig.has(ix) { nodeTyInstOrig[ix] = ty }
-  nodeTyInstPutAs(fx, ix, ty)
-  return 0
 }
 
 // The type recorded for a node by the check that already visited it, or -1.
@@ -562,67 +267,12 @@ export function nodeEqCmpKind(ix: i32): EqCmpKind {
   return eqCmpKindOfTy(nodeTyIxOf(ix))
 }
 
-// Carries a checked type onto a node the checker never saw. A rewrite that synthesizes
-// a node is type-blind as well as node-erasing (`nodeTyIx` has no entry for it), so a
-// meaning-preserving rewrite must hand the old node's type to the new one. The one place that
-// writes the column, so its growth discipline (`push(-1)` up to the index) lives here.
-export function nodeTyCarry(dst: i32, src: i32) {
-  if dst < 0 { return 0 }
-  if src >= 0 { tyCarrySrc[dst] = src }
-  return nodeTyRecord(dst, nodeTyIxOf(src))
-}
-
 // Node minted after check → the checked node `nodeTyCarry` carried its type from, so a record
 // keyed by the checked node reaches the copy.
-let tyCarrySrc: Map<i32, i32> = Map()
-
-// Notes `src` as the checked node minted node `dst` stands for, where the copy is recorded at a
-// type of its own (a re-read the null test narrows).
-export function tyCarrySrcNote(dst: i32, src: i32) {
-  if dst >= 0 && src >= 0 { tyCarrySrc[dst] = src }
-  return 0
-}
+const tyCarrySrc: Map<i32, i32> = Map()
 
 // The checked node minted node `ix` carries its type from, or -1.
 export function tyCarrySrcOf(ix: i32): i32 { return tyCarrySrc[ix] ?? -1 }
-
-export function tyCarrySrcReset() {
-  tyCarrySrc = Map()
-  return 0
-}
-
-// `nodeTyCarry` for a synthesized node whose type no existing node holds, such as the list a
-// boxed capture's cell is. A negative `ty` records nothing.
-export function nodeTyRecord(dst: i32, ty: i32) {
-  if dst < 0 || ty < 0 { return 0 }
-  // A node some frame recorded its own type on takes the record in the frame being read too. A
-  // node the template holds open takes one instance's type in that instance's frame alone: the
-  // column stays the template's, which every other instance substitutes.
-  const tplOpen = dst < nodeTyIx.length
-    && nodeTyIx[dst] >= 0
-    && tyHasTyVar(nodeTyIx[dst])
-  const inInst = tplOpen && nodeTyInstKey >= 0 && nodeTyInstKeyNow() >= 0
-  if nodeTyInstKey >= 0 && (nodeTyInstAny && nodeTyInst.has(dst) || inInst) {
-    nodeTyInstPut(nodeTyInstKey, dst, ty)
-    if inInst { return 0 }
-  }
-  return nodeTyColRecord(dst, ty)
-}
-
-// `nodeTyRecord` into the column alone.
-function nodeTyColRecord(dst: i32, ty: i32) {
-  nodeTyGrowTo(dst)
-  nodeTySet(dst, ty)
-  return 0
-}
-
-// A number literal minted after check, recorded at `ty` — the one constructor a rewrite or the
-// monomorphizer uses, so the emitter reads a minted literal's width as it reads a parsed one's.
-export function mkNumTyped(text: string, pos: i32, ty: i32): i32 {
-  const n = mkNum(text, pos)
-  nodeTyRecord(n, ty)
-  return n
-}
 
 // Element `i` of a per-node column, or -1 when `i` is outside it.
 export function colAt(col: i32[], i: i32): i32 {
@@ -668,16 +318,6 @@ export function nodeTyFrameRead(ix: i32, fx: i32): i32 {
   return colAt(nodeTyIx, ix)
 }
 
-// Whether the checker typed node `ix` a list of functions.
-export function nodeTyIsFnList(ix: i32): boolean {
-  const t = nodeTyIxOf(ix)
-  if t < 0 || t >= T.tys.length { return false }
-  const a = tyAt(t)
-  if !(a is TyArray) { return false }
-  const e = tyElemOf(a)
-  return e >= 0 && e < T.tys.length && tyAt(e) is TyFunc
-}
-
 // The primitive-type name the checker recorded for node `ix` — `T.tys[nodeTyIx[ix]]`'s
 // `primName` when it resolved to a `TyPrim`, else "". A structural query over the `Ty` arena,
 // so a scalar rep is decided from the checked type rather than a re-parsed annotation name.
@@ -689,26 +329,6 @@ export function nodeTyPrimName(ix: i32) {
   return ""
 }
 
-// Node `ix`'s recorded type with up to seven one-member `UnionDecl` wrappers peeled, or -1 when it
-// is unrecorded or still wrapped after the bound. A canonicalized object intersection
-// (`{a} & {b}`) arrives as `TyUnion[TyObj]`, so the peel is load-bearing.
-function nodeTyPeelOneMember(ix: i32): i32 {
-  let cur = nodeTyIxOf(ix)
-  let peels = 0
-  while peels < 8 {
-    if cur < 0 { return -1 }
-    const t = tyAt(cur)
-    if t is TyUnion {
-      if t.uMembers.length != 1 { return cur }
-      cur = t.uMembers[0]
-    } else {
-      return cur
-    }
-    peels = peels + 1
-  }
-  return -1
-}
-
 // Whether node `ix`'s recorded type is a function type (`TyFunc`). Structural, so a func
 // array (`((i32)=>i32)[]`, a `TyArray`) or a nullable closure (a `TyNullable`) is excluded
 // for free, unlike a depth-aware `=>` test on the rendered name.
@@ -718,56 +338,6 @@ export function nodeTyIsFunc(ix: i32) {
   const t = tyAt(ty)
   if t is TyFunc { return true }
   return false
-}
-// A NULLABLE function (`TyNullable` over `TyFunc`) — the niche twin of `nodeTyIsFunc`, for
-// the `nulclosure` rep. `nInner` is bound-tested for the reason above.
-export function nodeTyIsNulFunc(ix: i32) {
-  return tyIxIsFunc(nullableInnerOrNone(nodeTyIxOf(ix)))
-}
-
-// The wasm element-rep name of the array type recorded for node `ix`, normalized to the
-// emitter's list-rep vocabulary — "i32" (`i32[]`, `boolean[]`, or a litunion `K[]`, all
-// sharing the i32 atom backing), "f64"/"f32"/"i64", "string", or "" when `ix` is not a
-// recorded array or its element is a ref/nested list. Mirrors `nameIsI32Array`/etc.
-export function nodeTyArrayElemRepName(ix: i32) {
-  return tyArrayElemRepName(nodeTyIxOf(ix))
-}
-
-// `nodeTyArrayElemRepName` of list type `ty` itself; "" for -1 or a type that is not a list.
-export function tyArrayElemRepName(ty: i32): string {
-  if ty < 0 || ty >= T.tys.length { return "" }
-  const t = tyAt(ty)
-  if t is TyArray {
-    const e = tyElemOf(t)
-    if e >= 0 {
-      const et = tyAt(e)
-      if et is TyPrim {
-        if et.primName == "boolean" { return "i32" }
-        return et.primName
-      }
-      // A `(boolean | null)[]` element (the boolean sentinel niche) shares the i32 backing
-      // (0/1, spare 2 = null); only the `null -> 2` coercion and the sentinel read/print differ.
-      if et is TyNullable {
-        if et.nInner < 0 || et.nInner >= T.tys.length { return "" }
-        const en = tyAt(et.nInner)
-        if en is TyPrim {
-          if en.primName == "boolean" { return "i32" }
-          // A `(string | null)[]` element is the string ref made nullable — `string[]` is
-          // already `(ref null $aTypeIdx)`, so only construct/read of the null case differs.
-          if en.primName == "string" { return "string" }
-        }
-      }
-      if tyIsLitUnion(e) { return "i32" }
-      // A numeric literal-union element (`type K = 1.5 | 2.5`) has no atom — its members are
-      // plain scalar values, so its list is the base scalar's list, not a second rep.
-      const nb = numLitUnionBaseName(e)
-      if nb != "" { return nb }
-      // A `(K | null)[]` element (the litunion atom niche) shares the i32 backing (ids >= 0,
-      // spare `-1` = null) exactly like the non-null `K[]` case above.
-      if tyIsNullableLitUnion(e) { return "i32" }
-    }
-  }
-  return ""
 }
 // The widened scalar rep of node `ix`'s type — like `nodeTyPrimName`, but a string literal
 // union (`"a"|"b"`) reports "string" (its one-way widening). "" for a non-prim/non-litunion,
@@ -805,44 +375,6 @@ export function nodeTyHasTyVar(ix: i32) {
   if ty < 0 { return false }
   return tyHasHole(ty)
 }
-// `nodeTyHasTyVar` minus the one position a type variable can sit in without deciding the
-// value's rep: a closure parameter's valtype is the fat pointer at every instantiation, so a
-// `T` under a `=>` does not decide the rep the way a bare `T` parameter's annotation does.
-export function nodeTyHasRepTyVar(ix: i32) {
-  const ty = nodeTyIxOf(ix)
-  if ty < 0 { return false }
-  return tyHasRepHoleAt(ty)
-}
-
-// Whether node `ix`'s type is `boolean | null` (the i32 sentinel-2 niche). Lets `exprNulBool`
-// recover the niche from the checker's recorded type for an expression whose syntactic form
-// it can't trace (a `(boolean | null)[]` element read, an inferred `const`), routing `!=
-// null`/`?? d`/print to the sentinel compare. Mirrors `nodeTyIsNulString`.
-export function nodeTyIsNulBool(ix: i32) {
-  return tyNulInnerIsPrim(nodeTyIxOf(ix), "boolean")
-}
-
-// Whether node `ix`'s type is an array of functions (`((i32)=>i32)[]`) — a `TyArray` whose
-// element is a `TyFunc` (a closure-element ref list, kind 5). Mirrors `nameIsClosureArray`.
-export function nodeTyIsClosureArray(ix: i32) {
-  return tyIsClosureArray(nodeTyIxOf(ix))
-}
-
-// Whether type `ty` is a list whose element is a function type, as `nodeTyIsClosureArray` asks
-// of a node.
-export function tyIsClosureArray(ty: i32): boolean {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyArray {
-    const e = tyElemOf(t)
-    if e >= 0 {
-      const et = tyAt(e)
-      if et is TyFunc { return true }
-    }
-  }
-  return false
-}
-
 // Whether arena type `ty` is a union variant's record.
 export function tyIsVariantMember(ty: i32): boolean {
   if ty < 0 { return false }
@@ -850,48 +382,6 @@ export function tyIsVariantMember(ty: i32): boolean {
   const t = tyAt(ty)
   if t is TyObj { return true }
   return false
-}
-
-// `nodeTyIsUnionish` over arena type `ty`.
-export function tyIsUnionish(ty: i32): boolean {
-  if ty < 0 { return false }
-  if tyIsLitUnion(ty) { return false }
-  const t = tyAt(ty)
-  match t {
-    TyUnion => {
-      if t.uMembers.length > 1 { return true }
-      // The same one-member wrapper `nodeTyIsUnionAlias` unwraps: a self-referential union with a
-      // `null` arm. The gate and the lowering must agree, or the parameter lowers as `i32` (invalid wasm).
-      if t.uMembers.length == 1 {
-        const m = tyAt(t.uMembers[0])
-        if m is TyNullable { return true }
-      }
-      return false
-    }
-    TyNullable => {
-      return true
-    }
-    // No other row is a union box.
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-  }
-  return false
-}
-
-// Whether node `ix`'s recorded type denotes an array (`TyArray`), seeing through the parser's
-// one-member `UnionDecl` wrapper (the same transparency `nodeTyIsStructish` needs). The arena
-// twin of `nameIsArray`, which tested the rendering for a trailing `]` — that test also
-// claimed a union whose last arm is an array, which `nodeTyIsUnionish` now claims first.
-export function nodeTyIsArrayish(ix: i32): boolean {
-  const ty = nodeTyPeelOneMember(ix)
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyArray { return true }
-  return false
-}
-
-// `tyReachesClosure` over node `ix`'s recorded type, at the emitter's standard peel bound.
-export function nodeTyReachesClosure(ix: i32): boolean {
-  return tyReachesClosure(nodeTyIxOf(ix))
 }
 
 // Whether node `ix`'s recorded type is a nullable literal union — the per-node form of
@@ -916,11 +406,6 @@ export function nodeTyIsLitUnionAlias(ix: i32) {
   return tyIsLitUnionAlias(nodeTyIxOf(ix))
 }
 
-// Node-taking wrapper over `tyBearsNull`.
-export function nodeTyBearsNull(ix: i32): boolean {
-  return tyBearsNull(nodeTyIxOf(ix))
-}
-
 // Whether node `ix`'s type is `((...) => ...) | null` (kind 19, nullable closure) — a
 // `TyNullable` whose inner is a `TyFunc`; the structure excludes
 // a nullable non-closure for free.
@@ -939,46 +424,6 @@ export function tyIsNulClosure(ty: i32): boolean {
     if inner is TyFunc { return true }
   }
   return false
-}
-
-// Whether node `ix`'s recorded array element is the `boolean` primitive — structurally, with
-// no render and no compare. Replaces `nodeArrayElemName(ix) == "boolean"`, whose `TyPrim` arm
-// is a `tyToStructStr` call with no other consumer than that compare.
-export function nodeTyArrayElemIsBoolPrim(ix: i32): boolean {
-  return tyArrayElemPrimIs(nodeTyIxOf(ix), "boolean")
-}
-
-// Whether node `ix`'s recorded array element is NULLABLE — a `TyArray` over a `TyNullable`.
-// The `| null` that a shared rep hides: `(string | null)[]` and `string[]` are one wasm type,
-// so only the arena can tell a pin which of them it holds.
-export function nodeTyArrayElemIsNullable(ix: i32): boolean {
-  const ty = nodeTyIxOf(ix)
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyArray {
-    if tyElemOpen(t) || tyElemOf(t) >= T.tys.length { return false }
-    const el = tyAt(tyElemOf(t))
-    if el is TyNullable { return true }
-  }
-  return false
-}
-// The nested form: an array of arrays whose leaf element is the `boolean` primitive. Replaces
-// two grammar cuts over a render (`arrElemNameRaw(arrElemNameRaw(...))`) with two direct
-// `TyArray` hops.
-export function nodeTyNestedElemIsBoolPrim(ix: i32): boolean {
-  const ty = nodeTyIxOf(ix)
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  if t is TyArray { return tyArrayElemPrimIs(tyElemOf(t), "boolean") }
-  return false
-}
-
-// Whether node `ix`'s recorded type is the `string` primitive — asked of the arena instead of
-// `nodeTyName(ix) == "string"`, which rendered a spelling only to compare it against a
-// constant. `TyPrim`-only, deliberately: a literal union canon-softens to `string` at several
-// positions, and a caller that wants the softened answer should read the render instead.
-export function nodeTyIsStringPrim(ix: i32): boolean {
-  return primNameOf(nodeTyIxOf(ix)) == "string"
 }
 
 // The rendered name of the scalar/string type the checker recorded for node `ix` (`"f64"`,
@@ -1182,18 +627,6 @@ export function nodeTyMapOrTwinIx(ix: i32): i32 {
   return mapTwinUnionMember(ty)
 }
 
-// The whole map spelling of node `ix`'s recorded map type — `{[K]:V}`, character-for-character
-// the synthetic name `parseType` builds for an annotated map. "" when `ix` is not a map or
-// either half is still a hole. The key-and-value twin of `nodeTyMapValName`, for consumers
-// (`emit_mono.monoArgTyName`) that need the map's own identity, not its value's.
-export function nodeTyMapName(ix: i32) {
-  const ty = nodeTyIxOf(ix)
-  if ty < 0 { return "" }
-  const t = tyAt(ty)
-  if t is TyMap { return tyToEmitName(ty) }
-  return ""
-}
-
 // The key kind of node `ix`'s recorded map type under one `| null` or any list depth (so
 // `Map<i32, V>[]` answers too). Kept wider than the exact twin
 // `nodeTyMapKeyKind` deliberately: its callers are type-minting flags, where under-answering
@@ -1269,14 +702,6 @@ export function nodeTyIsNullType(ix: i32): boolean {
   return isNullTy(nodeTyIxOf(ix))
 }
 
-// Whether node `ix`'s recorded type provably admits no `null` — not `!nodeTyIsNullable(ix)`,
-// since an unrecorded node, an inference hole, or a `TyVar` all answer "not nullable" there
-// while being unknown here. Every "don't know" answers false, since the one consumer (`??`
-// over a non-nullable lhs) turns a wrong true into a rep mismatch, invalid wasm.
-export function nodeTyExcludesNull(ix: i32) {
-  return tyExcludesNull(nodeTyIxOf(ix))
-}
-
 // The emitter-format shape name of a nullable-struct node `ix`'s inner struct (`{x:i32}` for a
 // `P | null`), or "" otherwise. Renders, so the emitter calls it only as a struct-index
 // fallback — never on the hot path. The nullable sibling of `nodeTyName`, resolving via
@@ -1301,44 +726,4 @@ export function nodeTyIntWidth(ix: i32) {
   if !tyIsIntMatchScrut(ty) { return 0 }
   if primNameOf(ty) == "i64" { return 2 }
   return 1
-}
-
-// Whether `ix` reads a `let` or parameter whose written type holds a type variable: the checker
-// types the read at the template's gradual view (`T | string` as `string`), which an instance
-// may make nullable, so only the instance's own type says whether a `??` over it is dead.
-export function readOfOpenBinding(ix: i32): boolean {
-  const u = unwrapParen(ix)
-  if u < 0 || !(nodeAt(u) is Ident) { return false }
-  const d = identDeclOf(u)
-  if d < 0 || d >= P.nodes.length { return false }
-  const dn = nodeAt(d)
-  match dn {
-    LetDecl => {
-      return dn.letType >= 0 && tyHasTyVar(nodeTyIxOf(dn.letType))
-    }
-    Param => {
-      return dn.parType >= 0 && tyHasTyVar(nodeTyIxOf(dn.parType))
-    }
-    // No other declaration is written with a type.
-    LoopVar | ShapeForm | NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread => {}
-  }
-  return false
-}
-
-// Whether `??` `n` is its left operand: a left provably never null and closed (or a function),
-// read through its parens, or a `null` default. The rewrite folds it so, and the
-// checker delivers the left where the `??` is delivered.
-export function coalFoldsToLeft(n: BinExpr): boolean {
-  if n.binOp != "??" { return false }
-  const l = unwrapParen(n.binLeft)
-  const lt = nodeTyIxOf(l)
-  const lfn = lt >= 0 && tyAt(lt) is TyFunc
-  if (
-    nodeTyExcludesNull(l)
-    && !readOfOpenBinding(l)
-    && (lfn || !tyHasTyVar(lt))
-  ) {
-    return true
-  }
-  return nodeAt(unwrapParen(n.binRight)) is NullLit
 }

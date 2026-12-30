@@ -1,24 +1,11 @@
 // Calls that retire a narrowing: a parameter only ever called by name, and the note a
 // diagnostic gains when a read meets the type a call retired it to.
 // Does not import the checker.
-import {
-  BinExpr,
-  Call,
-  FuncDecl,
-  Ident,
-  IsExpr,
-  NullLit,
-  P,
-  Param,
-  elseIfLink,
-  i32ToStr,
-  nodeAt,
-  nodeSpineChildren,
-} from "./ast"
-import { callArgPlaces, callDeclFnIx, calleeNameOf } from "./check_callee"
+import { BinExpr, Call, NullLit, P, i32ToStr, nodeAt } from "./ast"
+import { calleeNameOf } from "./check_callee"
 import { crSpans, nodeLineOf } from "./check_capture_loss"
 import { crRows } from "./check_capture_rows"
-import { crOpOf, crPocOpen, crSubtreeMentions } from "./check_capture_walks"
+import { crOpOf } from "./check_capture_walks"
 import { readsLitConst } from "./check_num_lit_state"
 import { isFloatLitExpr, litTreeOps } from "./check_num_lits"
 import {
@@ -28,127 +15,7 @@ import {
   placeKeyOf,
 } from "./check_places"
 import { tyToStr } from "./check_types"
-import { fnBoundNames, placeRootOf } from "./check_write_effects"
-
-// Whether the nested function `fnIx` tests `name` itself (`name is T`, `name != null`), and so
-// reads it at its declared type rather than keeping the narrowing live where it is written.
-export function crBodyTests(fnIx: i32, name: string): boolean {
-  const fd = nodeAt(fnIx)
-  if fd is FuncDecl { return crSubtreeTests(fd.fnBody, name) }
-  return false
-}
-
-function crSubtreeTests(ix: i32, name: string): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const n = nodeAt(ix)
-  if n is IsExpr {
-    if isIdentNamed(n.isObj, name) { return true }
-  } else if n is BinExpr {
-    if n.binOp == "==" || n.binOp == "!=" {
-      if isIdentNamed(n.binLeft, name) || isIdentNamed(n.binRight, name) {
-        return true
-      }
-    }
-  }
-  let cur = ix
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let k = 0
-    while k < kids.length {
-      if crSubtreeTests(kids[k], name) { return true }
-      k = k + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return false
-}
-
-// Whether the node at `ix` is an `Ident` reading `name`; false for an out-of-range index.
-export function isIdentNamed(ix: i32, name: string): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const n = nodeAt(ix)
-  if n is Ident { return n.identName == name }
-  return false
-}
-
-// Whether parameter `pi` of the declaration `d` is only ever called by name in its body — not
-// stored, passed, returned, shadowed, or mentioned inside a nested function.
-export function crParamOnlyCalled(d: i32, pi: i32): boolean {
-  const fd = nodeAt(d)
-  if fd is FuncDecl {
-    if pi >= fd.fnParams.length { return false }
-    const p = nodeAt(fd.fnParams[pi])
-    if p is Param {
-      const bound: string[] = []
-      fnBoundNames(d, bound)
-      let n = 0
-      let b = 0
-      while b < bound.length {
-        if bound[b] == p.parName { n = n + 1 }
-        b = b + 1
-      }
-      if n != 1 { return false }
-      if crPocOpen.length > 16 { return false }
-      crPocOpen.push(d * 64 + pi)
-      const ok = crParamUsesOnlyCall(fd.fnBody, p.parName)
-      crPocOpen.pop()
-      return ok
-    }
-  }
-  return false
-}
-
-// Whether every use of the parameter `pname` in the subtree calls it, or hands it straight to a
-// declared function whose own parameter there is only ever called — never stores, returns or
-// captures it.
-function crParamUsesOnlyCall(ix: i32, pname: string): boolean {
-  if ix < 0 || ix >= P.nodes.length { return true }
-  const n = nodeAt(ix)
-  if n is Ident { return n.identName != pname }
-  if n is FuncDecl { return !crSubtreeMentions(n.fnBody, pname) }
-  if n is Call {
-    let calleeOk = false
-    if n.callFn >= 0 {
-      const cf = nodeAt(n.callFn)
-      if cf is Ident { calleeOk = cf.identName == pname }
-    }
-    if !calleeOk && !crParamUsesOnlyCall(n.callFn, pname) { return false }
-    const d = callDeclFnIx(n, ix)
-    const places = callArgPlaces(n, ix)
-    const off = places.length - n.callArgs.length
-    let a = 0
-    while a < n.callArgs.length {
-      const an = n.callArgs[a]
-      if isIdentNamed(an, pname) {
-        if d < 0 || !crParamOnlyCalledOpen(d, a + off) { return false }
-      } else if !crParamUsesOnlyCall(an, pname) {
-        return false
-      }
-      a = a + 1
-    }
-    return true
-  }
-  let cur = ix
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let k = 0
-    while k < kids.length {
-      if !crParamUsesOnlyCall(kids[k], pname) { return false }
-      k = k + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return true
-}
-
-function crParamOnlyCalledOpen(d: i32, pi: i32): boolean {
-  let i = 0
-  while i < crPocOpen.length {
-    if crPocOpen[i] == d * 64 + pi { return true }
-    i = i + 1
-  }
-  return crParamOnlyCalled(d, pi)
-}
+import { placeRootOf } from "./check_write_effects"
 
 // The note a diagnostic at node `at` gains when a statement still being checked read a name at
 // the type a call retired it to, and the diagnostic spans that read or names that type; ""

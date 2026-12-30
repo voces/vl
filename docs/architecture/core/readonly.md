@@ -24,9 +24,8 @@ reads it.
 
 ## How it works
 
-- The parser hands both cores one spelling: the type of a `readonly` field stands inside `RO_FIELD` (`compiler/ast.vl`).
+- The parser puts the type of a `readonly` field inside `RO_FIELD` (`compiler/ast.vl`).
   `compiler/core/annotations.vl:addField` makes it a mark of the record's node, and `readonly R` marks every field.
-  Today's core refuses the wrapper by name (`compiler/check_relate_core.vl:roFieldFail`).
 - A place of a record with `readonly` fields holds records of several layouts, as a slot that takes records with more
   fields does ([containers](containers.md)). The function that reads the field knows the layout, so it can convert a
   number, put a value in a box or take `null` as any reference that may be null. `standsInPart` allows what

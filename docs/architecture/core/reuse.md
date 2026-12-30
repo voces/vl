@@ -188,7 +188,7 @@ where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 - **A look through every body needs a note in `Facts` of whether there was anything to find**, as
   `Facts.twinsWithin` has for unions, and a finding asks for its place only where its words show one
   (`words.vl:ofFinding`), or it reads the bodies of the whole program in each build.
-- An editor's builds, today's compiler, the formatter and the linter parse everything.
+- An editor's builds, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
 
@@ -226,7 +226,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 
 `tests/vl/core/linked/reuse.vl` edits programs and compares each build that takes from the one before with a
 build from nothing: the bytes, the refusals and which modules were walked. `kept.vl` does the same for the
-functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says what `scripts/both-cores.vl` builds twice.
+functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says what `scripts/other-builds.vl` builds twice.
 
 ## What an edit still costs
 

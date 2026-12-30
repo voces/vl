@@ -127,7 +127,7 @@ that type and becomes what gave it.
 
 ## How it is checked
 
-- `tests/vl/core/linked/told_back.vl` and the programs of `scripts/both-cores.vl`, which run on both cores.
+- `tests/vl/core/linked/told_back.vl` and the programs of `tests/cases/`.
 
 ## Gaps
 
@@ -144,7 +144,7 @@ that type and becomes what gave it.
   gap: every reader of a value leaves out the members of its type that nothing says the type parameter of, and
   `writtenBound` always gives the written type.
 - Lists at written numbers are refused, or not compared, where the same lists of whole numbers are taken: a list held in a variable,
-  `const l = [null, 3]`, that is returned beside the result of a function which gives a list from `map` or `filter`
+  `const l = [null, 3]`, that is returned, also in another list, beside the result of a function which gives a list from `map` or `filter`
   (`{ a: [1, 2].map((x) => x) }`); `[[1, 3], [4.0]]` for an `f32[][]` whose function another one calls; and `g([]).a == [3.0]`
   where `a` is `f64[] | (f64 | null)[]` ("not built yet"). The step that removes it is the one above, as `a` has one type then.
 - The check of a function that holds its own result in a variable of the written type doesn't end where a call leaves a type
@@ -175,7 +175,7 @@ that type and becomes what gave it.
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
 - Two uses of one function that say two types, `c("a")` and `c(1.5)` for `const c = konst(2)` and
-  `konst<A, B>(a: A): (b: B) => A`, are refused, as today's core does
+  `konst<A, B>(a: A): (b: B) => A`, are refused
   (`generics/unbound-type-param-result-uses-disagree.vl`). That is the rule, and no step removes it.
 - Some places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,

@@ -3,21 +3,8 @@
 // arr-new scans (`if*`/`block*`/`expr*`/`nli*`). State-free, depending only on
 // `emit_base` and the lower modules.
 
-import { VKind } from "./value_kinds"
 import { nodeTyIsMap, nodeTyIxOf, nodeTyPrimName } from "./check_node_tys"
 import { tyHasTyVar } from "./tyquery"
-import {
-  T,
-  TyArray,
-  TyFunc,
-  TyMap,
-  TyNullable,
-  TyObj,
-  TyUnion,
-  tyAt,
-  tyElemOf,
-  tyValOf,
-} from "./check_types"
 import {
   ArrayLit,
   AsExpr,
@@ -85,9 +72,6 @@ import { tyClosedGivenTags } from "./check_fn_tag_facts"
 // (`fn | null`, kind 19).
 export function paramNulClosure(fnIx: i32, readIx: i32) {
   return nodeRepIs(paramTypeNodeOfRead(fnIx, readIx), "nulclosure", fnIx)
-}
-export function paramNulString(fnIx: i32, readIx: i32) {
-  return nodeRepIs(paramTypeNodeOfRead(fnIx, readIx), "nulstr", fnIx)
 }
 export function firstValuedReturn(blockIx: i32) {
   const b = nodeAt(blockIx)
@@ -165,13 +149,6 @@ export function paramIndexOf(fnIx: i32, name: string) {
   return -1
 }
 
-// True if the expression at `ix` is an if-EXPRESSION (an `IfStmt` in value position).
-export function exprIsIfStmt(ix: i32) {
-  if ix < 0 { return false }
-  const e = nodeAt(unwrapParen(ix))
-  if e is IfStmt { return true }
-  return false
-}
 // The tail value expression of an if-expression arm — the last statement of the arm
 // Block, or -1 for an empty arm or non-block (`exprIs*` guards `< 0`, reading it as the
 // i32 default). An arm may carry leading statements before its value (its prelude,
@@ -289,19 +266,6 @@ function letInitIsLiteral(d: LetDecl): boolean {
     }
   }
   return false
-}
-
-// Whether module `const` `d` is a constant only by `constFoldOfLet`: its cell holds the folded
-// value, and a read of it before its declaration is still guarded as the start function's is.
-export function letInitFoldsExpr(d: LetDecl): boolean {
-  return !letInitIsLiteral(d) && constFoldOfLet(d).cfOk
-}
-
-// Whether a cell of kind `gck` is folded init `init`'s own integer width, the one `*.const`
-// legacy writes for it; any other is refused.
-export function constFoldWidthOk(gck: VKind, init: i32): boolean {
-  const wide = nodeTyPrimName(init) == "i64"
-  return wide == (gck == "i64") && (wide || gck == "i32")
 }
 
 // A compile-time integer: `cfOk` false when the expression does not fold, `cfV` the value
@@ -557,24 +521,6 @@ export function paramTypeNodeOfRead(fnIx: i32, atIx: i32): i32 {
   return -1
 }
 
-// The annotation of an enclosing function's parameter that the read at `atIx` captures, where its
-// type is closed; -1 for any other read.
-export function capturedParamTyNodeOfRead(atIx: i32): i32 {
-  const d = identDeclOf(unwrapParen(atIx))
-  if d < 0 || d >= P.nodes.length || !(nodeAt(d) is Param) { return -1 }
-  const pt = parTyNode(d)
-  return if pt >= 0 && !tyHasTyVar(nodeTyIxOf(pt)) { pt } else { -1 }
-}
-
-// The `let` the read at `atIx` resolves to, wherever it is declared, where its type is closed; -1
-// for any other read.
-export function closedLetOfRead(atIx: i32): i32 {
-  const d = identDeclOf(unwrapParen(atIx))
-  if d < 0 || d >= P.nodes.length || !(nodeAt(d) is LetDecl) { return -1 }
-  const t = nodeTyIxOf(d)
-  return if t >= 0 && !tyHasTyVar(t) { d } else { -1 }
-}
-
 // The position of `fnIx`'s parameter that declaration `d` is, or -1. An instance's parameter
 // is the copy minted from the template's, so it matches through its original or its position.
 export function paramPosOfDecl(fnIx: i32, d: i32): i32 {
@@ -648,93 +594,4 @@ export function letIsSet(letIx: i32, fnIx: i32) {
 // (lowered to the closure fat-pointer, kind 14).
 export function paramIsClosure(fnIx: i32, readIx: i32) {
   return tyIsFuncType(paramTypeNodeOfRead(fnIx, readIx))
-}
-
-// The element slot kind for indexing `arr`: a map's value or a list's element.
-export function elemSlotKind(arr: i32): string {
-  const t = nodeTyIxOf(arr)
-  if t >= 0 && t < T.tys.length {
-    const ty = tyAt(t)
-    if ty is TyMap { return "v" }
-  }
-  return "e"
-}
-
-// The list `xs` of call `xs.slice(0)` when `xs` is a `const` list literal of functions named by
-// their declarations, so the call copies it whole as `[...xs]` does; -1 for any other call.
-export function wholeSliceRecv(ix: i32): i32 {
-  const n = nodeAt(ix)
-  if !(n is Call) || n.callArgs.length != 1 { return -1 }
-  const a = nodeAt(unwrapParen(n.callArgs[0]))
-  if !(a is NumLit) || a.numText != "0" { return -1 }
-  const c = unwrapParen(n.callFn)
-  if c < 0 { return -1 }
-  const cm = nodeAt(c)
-  if !(cm is Member) || cm.memProp != "slice" { return -1 }
-  const recv = unwrapParen(cm.memObj)
-  if recv < 0 || !(nodeAt(recv) is Ident) { return -1 }
-  const rt = nodeTyIxOf(recv)
-  if rt < 0 || rt >= T.tys.length { return -1 }
-  const lt = tyAt(rt)
-  if !(lt is TyArray) || !tyHasFnDeep(tyElemOf(lt), 0) { return -1 }
-  const d = identDeclOf(recv)
-  if d < 0 { return -1 }
-  const dn = nodeAt(d)
-  if !(dn is LetDecl) || dn.letKw != "const" || dn.letInit < 0 { return -1 }
-  const lit = nodeAt(unwrapParen(dn.letInit))
-  if !(lit is ArrayLit) || lit.arrElems.length == 0 { return -1 }
-  for e in lit.arrElems {
-    if !namesFnDecl(e, 0) { return -1 }
-  }
-  return recv
-}
-
-// Whether `e` names a declared function or a parameter, directly or through `const` aliases.
-export function namesFnDecl(e: i32, depth: i32): boolean {
-  const x = unwrapParen(e)
-  if x < 0 || depth > 8 || !(nodeAt(x) is Ident) { return false }
-  const d = identDeclOf(x)
-  if d < 0 { return false }
-  const dn = nodeAt(d)
-  if dn is FuncDecl || dn is Param { return true }
-  return dn is LetDecl
-    && dn.letKw == "const"
-    && dn.letInit >= 0
-    && namesFnDecl(dn.letInit, depth + 1)
-}
-
-let tyHasFnMemo: Map<i32, i32> = Map()
-
-// Clears `tyHasFnDeep`'s answers for a new compile.
-export function tyHasFnMemoReset() {
-  tyHasFnMemo = Map()
-  return 0
-}
-
-// Whether type `ty` holds a function anywhere a value can carry one.
-export function tyHasFnDeep(ty: i32, depth: i32): boolean {
-  if ty < 0 || ty >= T.tys.length || depth > 6 { return false }
-  const memo = tyHasFnMemo[ty] ?? -1
-  if memo >= 0 { return memo == 1 }
-  const t = tyAt(ty)
-  let has = false
-  if t is TyFunc {
-    has = true
-  } else if t is TyNullable {
-    has = tyHasFnDeep(t.nInner, depth + 1)
-  } else if t is TyArray {
-    has = tyHasFnDeep(tyElemOf(t), depth + 1)
-  } else if t is TyMap {
-    has = tyHasFnDeep(tyValOf(t), depth + 1)
-  } else if t is TyUnion {
-    for m in t.uMembers {
-      if tyHasFnDeep(m, depth + 1) { has = true }
-    }
-  } else if t is TyObj {
-    for f in t.objFieldTypes {
-      if tyHasFnDeep(f, depth + 1) { has = true }
-    }
-  }
-  if has { tyHasFnMemo[ty] = 1 } else { tyHasFnMemo[ty] = 0 }
-  return has
 }

@@ -3,7 +3,7 @@ import { emitFail } from "./emit_bytes"
 // `emit_map_value_slots.vl` — a map value's null, niche and annotation slots: whether
 // a map-value union bears null and which slot its inner value takes.
 
-import { sparseGet, sparseSet } from "./sparse_table"
+import { sparseGet } from "./sparse_table"
 import { numLitUnionArrayBaseName } from "./check_num_lits"
 import { nodeTyFrameRead, nodeTyIxOf } from "./check_node_tys"
 import { instHeaderKey } from "./inst_src"
@@ -11,7 +11,6 @@ import { i32ToStr } from "./ast"
 import { isNullTy, tyHasTyVar } from "./tyquery"
 import { MAP_KEY_STR } from "./rep_table"
 import {
-  T,
   TyArray,
   TyErr,
   TyFunc,
@@ -44,7 +43,6 @@ import {
   annRlNul,
   annRlSlot,
   arrLitCommitAnn,
-  arrLitCommitName,
   arrLitMint,
   arrLitRlSlot,
   mvValName,
@@ -146,51 +144,10 @@ export function annTyNulFlag(tyNodeIx: i32): i32 {
   return 0
 }
 
-// ── the intern-pass annotation-node sidecar ───────────────────────────────────
-// `collectA` resolves every ref-array annotation spelling into the ref-list table, and the row
-// it interns is the row every annotation-node consumer asks for, so banking it per node turns
-// their question into a lookup. The later annotation syntheses record here at their own sites.
-export function recordAnnRlSlot(nodeIx: i32, slot: i32, nul: i32) {
-  if nodeIx < 0 { return 0 }
-  if slot < 0 { return 0 }
-  const kn = annAtKeyName(nodeIx)
-  if kn != "" {
-    annRlAtKey.set(kn, [slot, nul])
-    return 0
-  }
-  sparseSet(annRlSlot, nodeIx, slot)
-  sparseSet(annRlNul, nodeIx, nul)
-  return 0
-}
-
-// The row the intern pass minted list literal `nodeIx`'s elements at (`arrLitRlSlotAt`).
-export function recordArrLitRlSlot(nodeIx: i32, slot: i32) {
-  if nodeIx < 0 || slot < 0 { return 0 }
-  sparseSet(arrLitRlSlot, nodeIx, slot)
-  return 0
-}
-
 // The ref-list row the intern pass minted list literal `nodeIx`'s elements at, or -1.
 export function arrLitRlSlotAt(nodeIx: i32): i32 {
   arrLitMint(nodeIx)
   return sparseGet(arrLitRlSlot, nodeIx)
-}
-
-// The element type-name the array literal at `nodeIx` has committed to through its first
-// element's own annotation, or "". Written once, with scope, by `scanArrLitCommit`, and
-// read by all three ref-list classifiers so they answer alike at the scope-less collect walk
-// and at the scope-carrying emit.
-export function recordArrLitCommitName(nodeIx: i32, name: string, ann: i32) {
-  if nodeIx < 0 { return 0 }
-  if name == "" { return 0 }
-  arrLitCommitName[nodeIx] = name
-  sparseSet(arrLitCommitAnn, nodeIx, ann)
-  return 0
-}
-
-export function arrLitCommitNameAt(nodeIx: i32): string {
-  if nodeIx < 0 { return "" }
-  return arrLitCommitName[nodeIx] ?? ""
 }
 
 // The annotation node `arrLitCommitNameAt(nodeIx)` spells, or -1 for none.
@@ -383,45 +340,6 @@ export function mvValInnerMvSlotAt(slot: i32, peelNul: boolean): i32 {
   return -1
 }
 
-// Whether a boxed-union map value admits null: `1` admits it, `0` doesn't, `-1` the slot records
-// no type or its type is no union.
-function mvValUnionHasNullAt(slot: i32): i32 {
-  const ty = mvValTyIxAt(slot)
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and `_`-less: only a union shape can admit null, and a new arena
-  // variant that can must say so rather than take the `-1` decline.
-  match t {
-    TyNullable => {
-      return 1
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        const mt = tyAt(t.uMembers[i])
-        // Exhaustive over `Ty` and `_`-less: the two spellings of a null member.
-        match mt {
-          TyPrim => {
-            if mt.primName == "null" { return 1 }
-          }
-          TyNullable => {
-            return 1
-          }
-          TyErr | TyObj | TyFunc | TyUnion | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-            // Not a null member.
-          }
-        }
-        i = i + 1
-      }
-      return 0
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      // Not a union shape; the caller keeps its member-set test.
-    }
-  }
-  return -1
-}
-
 // The single non-null member of a nullable value type (`TyNullable`'s inner, or the one
 // non-null member of an `X | null` union) — `nulRefMapValHasInner`'s structural front
 // half. -1 unless the type is exactly one non-null member plus null.
@@ -458,88 +376,6 @@ function tyNulSoloMember(ty: i32): i32 {
     }
     TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
       // Not a nullable shape.
-    }
-  }
-  return -1
-}
-
-// The function type under a nullable one (`((i32) => i32) | null`) — the inner `TyFunc`'s
-// arena index, or -1 when `ty` isn't a nullable function type. Sees through both nullable
-// encodings (`TyNullable`, and the two-arm `X | null` union) and through a declared alias
-// body, so the result is always a type `sigKeyOfTy` can key directly.
-export function tyNulFuncInner(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const t0 = tyAt(ty)
-  let nullable = false
-  if t0 is TyNullable { nullable = true }
-  if t0 is TyUnion { nullable = true }
-  if !nullable { return -1 }
-  let inner = tyNulSoloMember(ty)
-  if inner < 0 { return -1 }
-  // Peels the degenerate one-member alias wrapper the same way `tyDenotesFunc` walks it,
-  // so the returned index is always a `TyFunc`.
-  let steps = 0
-  while inner >= 0 && inner < T.tys.length && steps < 8 {
-    const it = tyAt(inner)
-    // Exhaustive over `Ty` and `_`-less: a new arena variant has to choose between peeling and
-    // declining, which the language checks here rather than a convention.
-    match it {
-      TyFunc => {
-        return inner
-      }
-      TyUnion => {
-        if it.uMembers.length != 1 { return -1 }
-        inner = it.uMembers[0]
-        steps = steps + 1
-      }
-      TyPrim | TyErr | TyObj | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-        // Not a wrapper the peel walks, and not a function.
-        return -1
-      }
-    }
-  }
-  return -1
-}
-
-// Tri-state dual of `nulRefMapValHasInner(mvValName[slot], -1)` — is the slot's value a
-// niche-nullable ref (string / map / closure / struct, plus null)? `1` yes, `0` no, `-1`
-// the arena declines (uncovered, or a shape the struct table doesn't claim). Declining is
-// the safe direction: the caller keeps its rendered-name test.
-export function mvValNulRefNicheAt(slot: i32): i32 {
-  const ty = mvValTyIxAt(slot)
-  if ty < 0 { return -1 }
-  const t0 = tyAt(ty)
-  let nullable = false
-  if t0 is TyNullable { nullable = true }
-  if t0 is TyUnion { nullable = true }
-  if !nullable { return 0 }
-  const inner = tyNulSoloMember(ty)
-  if inner < 0 { return 0 }
-  const it = tyAt(inner)
-  // Exhaustive over `Ty` and `_`-less: a new arena variant that is a nullable-ref niche must
-  // say so rather than take the `-1` decline and lose the niche.
-  match it {
-    TyPrim => {
-      if it.primName == "string" { return 1 }
-      return 0
-    }
-    TyMap => {
-      return 1
-    }
-    TyFunc => {
-      return 1
-    }
-    TyArray => {
-      // A list member can be a niche, but only for reps the name path's kind-6 pair names;
-      // that distinction lives in intern state, not the shape, so this declines (-1).
-      return -1
-    }
-    TyObj => {
-      if structIndexOfTy(inner) >= 0 { return 1 }
-      return -1
-    }
-    TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => {
-      // The arena declines rather than guess; the caller keeps its name test.
     }
   }
   return -1
@@ -639,17 +475,6 @@ function mvValUnionScalarNullAt(slot: i32): i32 {
   if ak == 2 { return 0 }
   if ak == 6 { return 0 }
   return 1
-}
-
-// Does a boxed-union map value admit `null`: a `TyNullable`, or a `TyUnion` with a null member.
-// Every boxed-union map value records its type.
-export function mvValUnionHasNull(slot: i32): boolean {
-  const ar = mvValUnionHasNullAt(slot)
-  if ar >= 0 { return ar == 1 }
-  emitFail(
-    "emitProgram: a boxed-union map value has no recorded union type to test for null",
-  )
-  return false
 }
 
 // The canonical structural identity of a map-value slot, the `mvTwin` comparator's input:

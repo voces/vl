@@ -26,7 +26,6 @@ import {
 } from "./rep_table"
 import { VKind } from "./value_kinds"
 import { repStoreHeap } from "./ir_rep_store"
-import { adoptedTyAt } from "./check_core_state"
 
 import { numNearestOf } from "./check_ty_relate"
 
@@ -58,8 +57,8 @@ import {
   RpPrim,
 } from "./rep_node"
 import { mapFixedShapeKeyKind } from "./map_shapes"
-import { canonRepDirty, canonRepUnready, tySameSealed } from "./emit_ty_seal"
-import { internId, internLen, internReset } from "./intern"
+import { canonRepDirty, tySameSealed } from "./emit_ty_seal"
+import { internId, internLen } from "./intern"
 import { i32ListHas } from "./listutil"
 
 import {
@@ -78,9 +77,6 @@ import {
   fbRefAsNonNull,
   vidBuiltAtBox,
   vidHeapIs,
-  vidHeapSet,
-  vidHeapSetAtBox,
-  vidHeapUnstatic,
 } from "./emit_bytes"
 import {
   FC_CLOSURE,
@@ -127,8 +123,6 @@ import {
   RLK_UNION,
   RLK_V128_LIST,
   V128_LIST_KIND,
-  armStageElemName,
-  armStageElemTyIx,
   emitCurStmtIx,
   emitPhaseReached,
   msGen,
@@ -141,11 +135,9 @@ import {
   pkRowOfPrim,
   pkTwinCodeOfRow,
   pkTwinRows,
-  rlElemNullable,
   rlElemTyIx,
   sAnonOwnTy,
   sFieldCount,
-  sFieldElemName,
   sFieldElemSame,
   sFieldElemTyIx,
   sFieldNames,
@@ -155,7 +147,6 @@ import {
   sLitMintRow,
   sNames,
   sRowDecl,
-  sTwin,
   sTyIx,
   uVarTyIx,
   uVarTyIxResets,
@@ -178,7 +169,6 @@ import {
   vbI32Used,
   vbI64Idx,
   vbI64Used,
-  vbStrArmUsed,
   vbV128Idx,
   vbV128Used,
 } from "./emit_state"
@@ -195,7 +185,7 @@ import { resolveAnnot } from "./check_annot_resolve"
 import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
 import { nodeHoleElemOf } from "./check_side_rows"
 import { boxRowMembersInto } from "./check_program"
-import { fnSetGroupRep, fnTagHoldsTy, fnTagSetOfTy } from "./check_elab_cap"
+import { fnTagHoldsTy } from "./check_elab_cap"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { recNarrowArmOf } from "./check_bind_adopt"
 import { fnTagRepReadNote, tyClosedGivenTags } from "./check_fn_tag_facts"
@@ -1006,11 +996,6 @@ export function mapShapeKeyKind(sh: i32): i32 {
   return mvSlotKeyKind(sh)
 }
 
-// Whether map shape `sh` has an integer key, so its index is the (tag, entry) pair layout.
-export function mapShapeKeyInt(sh: i32): boolean {
-  return mapShapeKeyKind(sh) != MAP_KEY_STR
-}
-
 // The interned mv slot whose (value type, key rep, arm) triple matches
 // `ty`/`keyI32`/`armHint`, or -1 — first match wins. The arm is a third identity component, since a map whose value is a
 // declared union arm and one over its exact layout twin never merge. `MV_ARM_NOHINT` matches any parity, -1 only a non-arm slot, `>= 0` only that arm's.
@@ -1091,11 +1076,6 @@ export function tyMapKeyOf(ty: i32): i32 {
   const t = tyAt(ty)
   if t is TyMap { return tyKeyOf(t) }
   return -1
-}
-
-// The key type of the map node `ix` records (`| null` peeled), or -1.
-export function nodeMapKeyTyOf(ix: i32): i32 {
-  return tyMapKeyOf(nodeMapTyIx(ix))
 }
 
 // The map value type a node's recorded map type carries, or -1 — the structural
@@ -1262,28 +1242,6 @@ const HC_SLOT = 13 // a DECLARED slot `"S<n>"` — elem and mv keys
 const HC_RLI32 = 14 // `"$rlI32L"` — elem key only
 const HC_RLSTR = 15 // `"$rlStrL"` — elem key only
 const HC_NAME = 16 // the unresolvable-spelling key `"name:<nm>"`, arg = the name's sid
-const HC_FIELDSET = 17 // a shape row's (field name sid, field code) multiset, name-sorted
-
-// Reset the identity table. Called where `sidReset` is called and for the same reason:
-// `HC_PRIM` and `HC_OBJ` carry `sidOf` ids for the primitive keyword and the field names,
-// so an id minted against one program's symbol space means nothing against the next one's.
-export function hcReset() {
-  // Everything keyed on an hc id dies with the id space, not merely as a per-program
-  // courtesy: `sidKeyedTablesReset` runs inside the module-parse loop, so the space
-  // restarts mid-compile. The two ty->id memos hold ids as values and the slot cache
-  // holds them as indices; both would index the previous space's rows if not cleared here.
-  hcCanonMemo = []
-  hcRowMemo = []
-  hcStoreMemo = []
-  hcElemMemo = []
-  hcMvMemo = []
-  hcImpure = 0
-  memoKeyClear(repSlotCacheGenKey)
-  // The type-keyed set-carrier index restarts with the arena it indexes.
-  rfIdxReset()
-  return internReset()
-}
-
 // The character count `i32ToStr` would produce, without producing it: the intern length column
 // exists to know a rendered length without rendering, so `i32ToStr(n).length` here would defeat it.
 function hcDigits(n: i32): i32 {
@@ -1302,14 +1260,6 @@ function hcNameId(name: string): i32 {
   const a: i32[] = []
   a.push(sidOf(name))
   return internId(HC_NAME, a, 5 + name.length)
-}
-
-// The shape interner's FIELDSET key — the (field-name sid, field code) multiset a row is
-// deduped by, canonically ordered by the caller. Interned here so the shape layer's
-// identity shares one table with the rep layer's and can never collide with it: the tag
-// is its own. No length is meaningful (nothing renders this key), so it carries 0.
-export function hcShapeSetId(args: i32[]): i32 {
-  return internId(HC_FIELDSET, args, 0)
 }
 
 function hcPrimId(name: string): i32 {
@@ -1680,62 +1630,6 @@ function hcCanonObjIdWith(
   return internId(HC_OBJ, a, len)
 }
 
-// The type a pin takes for a value of type `valTyIn` (-1 for none) at a row's type `rt`. A
-// row is keyed by storage, so `rt` names the sets of whichever member interned it. A closed value
-// naming other set groups than `rt` reaches a pin no program is known to reach, so it is a failure
-// naming `speller` rather than a pin that would dispatch an id through the wrong table.
-export function repPinTyOverRow(rt: i32, valTyIn: i32, speller: string): i32 {
-  if rt < 0 || rt >= T.tys.length || !fnTagHoldsTy(rt) { return rt }
-  const vn = if valTyIn >= 0 && valTyIn < T.tys.length { tyAt(valTyIn) } else { null }
-  const valTy = if vn is TyNullable { vn.nInner } else if vn == null { -1 } else { valTyIn }
-  if repSetGroupsDiffer(rt, valTy) {
-    emitFail(
-      speller
-        + ": a row's type names other function-set groups than the value it pins",
-    )
-    return valTy
-  }
-  return rt
-}
-
-// Whether closed `valTy` names other function-set groups than `ty` does.
-function repSetGroupsDiffer(ty: i32, valTy: i32): boolean {
-  if valTy < 0 || valTy >= T.tys.length || tyHasTyVar(valTy) { return false }
-  const p: i32[] = []
-  const q: i32[] = []
-  return repTySetGroups(ty, p) != repTySetGroups(valTy, q)
-}
-
-// The set groups the tagged function leaves of `t` name, in field order, as text; `path` holds
-// the types above it, so a recursive record ends where it revisits one.
-function repTySetGroups(t: i32, path: i32[]): string {
-  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return "" }
-  const a = tyAt(t)
-  path.push(t)
-  const o = match a {
-    TyFunc => if fnrepTyIsId(t) { i32ToStr(fnSetGroupRep(fnTagSetOfTy(t))) + "," } else { "" }
-    TyArray => "[" + repTySetGroups(tyElemOf(a), path) + "]"
-    TyNullable => repTySetGroups(a.nInner, path)
-    TyMap => "<" + repTySetGroups(tyValOf(a), path) + ">"
-    TyObj => repTySetGroupsOf(a.objFieldTypes, "{", path)
-    TyUnion => repTySetGroupsOf(a.uMembers, "(", path)
-    TyNeg => ""
-    TyPrim => ""
-    TyErr => ""
-    TyVar => ""
-    TyLit => ""
-  }
-  path.pop()
-  return o
-}
-
-// `repTySetGroups` over each of `tys`, after `open`.
-function repTySetGroupsOf(tys: i32[], open: string, path: i32[]): string {
-  let o = open
-  for f in tys { o = o + repTySetGroups(f, path) + ";" }
-  return o
-}
-
 // A struct row type's heap identity: `repRowId`, which keys each tagged function leaf as its
 // `i32` id, so rows apart only in the set group they hold share one heap type.
 function repHeapId(ty: i32): i32 {
@@ -1876,42 +1770,6 @@ export function listLitMark(ty: i32): i32 {
 // spelling through the checker's grammar. Keys via `repCanonId`: identical slots have one id, distinct ones never collide, and anything else stays "" and unmerged.
 const repNoTyparams: string[] = []
 
-// The arena type index a struct-row name denotes, or -1 — the resolution
-// `slotCanonId` once inlined. Exported so the row mint sites can record it into the `sTyIx` sidecar (phase D0) at the moment the annotation is in scope.
-export function sTyIxOfName(nm: string): i32 { return sTyIxOfNameTy(nm, -1) }
-
-// `sTyIxOfName` with the caller's recorded arena type for this name,
-// -1 for no hint. The bridge's body is `cUserTypes[nm] ??
-// resolveAnnot(nm)`, so a hinted caller just asks `resolveAnnot` to hand back what it
-// already holds; the name ladder is untouched for every unhinted caller.
-export function sTyIxOfNameTy(nm: string, tyIx: i32): i32 {
-  if tyIx >= 0 { return tyIx }
-  const di = cUserTypes[nm] ?? -1
-  if di >= 0 { return di }
-  return -1
-}
-
-// Whether the struct row just pushed came from a declared type name, decided from
-// its own spelling at the mint. Pads with 0 (not declared) so an uncalled mint site
-// gets the conservative answer. This is `cUserTypes` membership, which includes
-// union declarations — the right predicate for `repSlotCacheSync`; a struct-only reader needs `nameIsStructDecl` instead.
-export function recordSRowDeclOfName(nm: string) {
-  let v = 0
-  if cUserTypes.has(nm) { v = 1 }
-  while sRowDecl.length + 1 < sNames.length { sRowDecl.push(0) }
-  sRowDecl.push(v)
-  return 0
-}
-
-// Record `v` as the arena type index of the struct row JUST pushed onto `sNames`. Pads
-// with -1 so a mint site that does not call this self-heals to "uncovered" — `slotCanonId`
-// then falls through to the legacy name path rather than reading a mis-aligned entry.
-export function recordSTyIx(v: i32) {
-  while sTyIx.length + 1 < sNames.length { sTyIx.push(-1) }
-  sTyIx.push(v)
-  return 0
-}
-
 // The arena type index a struct/variant field's recorded element/target name
 // denotes, or -1 — the `sFieldElemTyIx`/`armFieldElemTyIx` sidecars' producer (phase
 // D5). Nominal first, then the annotation grammar (`declTyIxOfName`'s two rungs); a
@@ -1939,27 +1797,6 @@ export function declTyIxOfName(nm: string): i32 {
   const pi = primTyOfName(nm)
   if pi >= 0 { return pi }
   return resolveAnnot(nm, repNoTyparams)
-}
-
-// Record the element-type sidecar of the struct field row just pushed onto `sFieldElemName`:
-// the element's arena type `ty` (-1 when the field has no element). Pads -1 so a skipped push
-// self-heals to uncovered. On the sidecar side of the mint-order line: it never
-// fronts a mint.
-export function recordSFieldElemRowTy(tyHint: i32) {
-  return recordFieldElemRow(sFieldElemName, sFieldElemTyIx, tyHint)
-}
-
-// The `recordSFieldElemRowTy` twin for the variant field table (`armStageElemName`).
-export function recordUFieldElemRowTy(tyHint: i32) {
-  return recordFieldElemRow(armStageElemName, armStageElemTyIx, tyHint)
-}
-
-// The shared body of both recorders, over one field table's name column and its element-type
-// sidecar: pad the sidecar to the row just pushed onto `names`, then append its entry.
-function recordFieldElemRow(names: string[], tys: i32[], tyHint: i32) {
-  while tys.length + 1 < names.length { tys.push(-1) }
-  tys.push(tyHint)
-  return 0
 }
 
 // What a union member is, recorded beside its arena type: 0 the `null` keyword, 1
@@ -2516,23 +2353,6 @@ export function vbHeapIdxOfKind(k: i32): i32 {
   return -1
 }
 
-// Marks each scalar kind's value box as carrying that kind's tag (`vidHeapSet`), so a number or
-// `boolean` in a mixed union is its own box. A vector's value box stays inside `$uBoxP`.
-export function valueBoxVidsSet() {
-  for k in [0, 1, 3, 4, 5] {
-    const vb = vbHeapIdxOfKind(k)
-    if vb >= 0 { vidHeapSetAtBox(vb, scalarTagOfKind(k)) }
-  }
-  // A string under its tag is the string itself: every string then carries the tag, written by
-  // the head of each build (`fbStructNewHead`). Its reads stay dynamic while some boxing sites
-  // still wrap one (union-arms gaps).
-  if vbStrArmUsed {
-    vidHeapSet(sTy(), scalarTagOfKind(2))
-    vidHeapUnstatic(sTy())
-  }
-  return 0
-}
-
 // Whether a scalar arm of kind `k` is its own box: its value box carries the tag.
 // The heap a value atom of kind `k` is boxed at: its value box, or the string heap; -1 for none.
 export function atomArmHeap(k: i32): i32 {
@@ -2657,14 +2477,8 @@ export function recordUnMemTys(set: string) {
 
 // Each union type a record shape with no lead arm is delivered at, index-parallel to the record
 // types it holds under their own tag.
-let armOwnU: i32[] = []
-let armOwnSts: i32[][] = []
-
-export function armOwnReset() {
-  armOwnU = []
-  armOwnSts = []
-  return 0
-}
+const armOwnU: i32[] = []
+const armOwnSts: i32[][] = []
 
 // The type cast `at` in function `fnIx` tests its operand against: its own, less the null an `as?`
 // yields on a miss.
@@ -2672,11 +2486,6 @@ export function castTestedTyAt(at: i32, fnIx: i32): i32 {
   const n = nodeAt(at)
   const t = nodeTyAt(at, fnIx)
   return if n is AsExpr && n.asMode == "null" { tyPeelNul(t) } else { t }
-}
-
-// Whether a cast of a `vt` to `ty` keeps every value it reads but `null`.
-export function castHoldsAll(vt: i32, ty: i32): boolean {
-  return vt >= 0 && tySame(nonNullTy(vt), nonNullTy(ty))
 }
 
 // The record types union `u` holds under their own tag.
@@ -2723,21 +2532,6 @@ export function ownTagHeldTys(recvIx: i32, fnIx: i32, tys: i32[]) {
     }
   }
   return 0
-}
-
-// Adds record type `st` to union `u`'s own-tag arms; true when `st` is new to them.
-export function armOwnAdd(u: i32, st: i32): boolean {
-  const sts = armOwnArmsOf(u)
-  for t in sts {
-    if t == st || tySame(t, st) { return false }
-  }
-  if sts.length == 0 {
-    armOwnU.push(nonNullTy(u))
-    armOwnSts.push([st])
-  } else {
-    sts.push(st)
-  }
-  return true
 }
 
 // The record type struct row `si` stores, or -1 when neither the mint sidecar nor the row's
@@ -2788,41 +2582,6 @@ export function slotHeapId(si: i32): i32 {
   const ty = slotRowTyOf(si)
   if ty < 0 { return -1 }
   return repHeapId(ty)
-}
-
-// The arena type index to record for an anonymous object-literal shape row (phase
-// D0): the literal node's context-resolved rep type (`adoptedTyAt`), or -1 when
-// the node is uncovered / not a `TyObj`. Exported so the `emit_collect` intern site
-// records it without pulling the arena vocabulary across the module boundary.
-export function anonRowTyIx(objIx: i32): i32 {
-  const rix = adoptedTyAt(objIx, -1)
-  if rix < 0 { return -1 }
-  const t = tyAt(rix)
-  if !(t is TyObj) { return -1 }
-  return rix
-}
-
-// The literal's own record type where `anonRowTyIx` records a context that still names a hole
-// (a literal handed to an un-annotated parameter), or -1. Read only to tell the code-0 kinds of
-// the row's fields apart, never as the row's identity.
-export function anonRowOwnTyIx(objIx: i32): i32 {
-  const rix = adoptedTyAt(objIx, -1)
-  if rix >= 0 && !tyHasTyVar(rix) { return -1 }
-  const own = nodeTyIxOf(objIx)
-  if own < 0 || tyHasTyVar(own) { return -1 }
-  if !(tyAt(own) is TyObj) { return -1 }
-  return own
-}
-
-// The record type an anonymous row is built and keyed at: the literal's own type where the
-// context still names a type parameter, since the row is built at the literal's own rep, else
-// the context's (`anonRowTyIx`), or -1.
-export function anonRowStoreTyIx(objIx: i32): i32 {
-  const rix = anonRowTyIx(objIx)
-  if rix >= 0 && !tyHasTyVar(rix) { return rix }
-  const own = nodeTyIxOf(objIx)
-  if own >= 0 && tyAt(own) is TyObj && !tyHasInferHole(own) { return own }
-  return rix
 }
 
 // The struct-table row whose D0 `sTyIx` sidecar entry is the ARENA type `ty`, or -1, first
@@ -3113,13 +2872,7 @@ export function fieldLitTyIn(
 }
 
 // Per type: 0 unknown, 1 being walked, 2 holds no function, 3 may hold one.
-let fcHoldFnMemo: i32[] = []
-
-// Forgets the memo, at the start of each module's emit (the arena is per program).
-export function fcHoldFnReset() {
-  fcHoldFnMemo = []
-  return 0
-}
+const fcHoldFnMemo: i32[] = []
 
 // Whether `ty` may hold a function. Memoized per type, so a record shared by many paths is walked
 // once; a type met while it is being walked answers yes, which keeps a stored element.
@@ -3544,71 +3297,6 @@ export function repScanLim(): i32 {
   if sFieldCount.length < n { n = sFieldCount.length }
   if sFieldStart.length < n { n = sFieldStart.length }
   return n
-}
-
-// Chains rows `0..keys.length` by equal key in ascending order: `next[r]` is the following row
-// with `keys[r]`, or -1, and `first` maps a key to its lowest row. A negative key is left out.
-export function twinChain(keys: i32[], first: Map<i32, i32>, next: i32[]) {
-  const last: Map<i32, i32> = Map()
-  for k, r in keys {
-    next.push(-1)
-    if k >= 0 {
-      const p = last[k] ?? (-1)
-      if p < 0 { first[k] = r } else { next[p] = r }
-      last[k] = r
-    }
-  }
-  return 0
-}
-
-// Populate `sTwin` (parallel to `sNames`): `sTwin[i]` is the representative struct slot for slot
-// `i`'s WasmGC heap type, the smallest earlier slot with the same heap key (`slotHeapId`) and
-// field-code layout (`structFieldCodesEq`), or `i` itself. Each row is compared only with the
-// earlier rows sharing its key, in ascending order, so the first hit is the smallest twin.
-export function buildStructTwins() {
-  const keys: i32[] = []
-  let i = 0
-  while i < sNames.length {
-    keys.push(if sIsRefRow(i) { -1 } else { slotHeapId(i) })
-    i = i + 1
-  }
-  const first: Map<i32, i32> = Map()
-  const next: i32[] = []
-  twinChain(keys, first, next)
-  sTwin = []
-  i = 0
-  while i < sNames.length {
-    let rep = i
-    if keys[i] >= 0 {
-      let j = first[keys[i]] ?? (-1)
-      while j >= 0 && j < i {
-        if structFieldCodesEq(j, i) == 1 {
-          rep = j
-          j = i // stop at the first (smallest) twin
-        } else {
-          j = next[j]
-        }
-      }
-    }
-    sTwin.push(rep)
-    i = i + 1
-  }
-}
-
-// `buildStructTwins`' answer for one row `i` minted after it ran: the smallest earlier row with
-// `i`'s heap key and field codes, else `i`.
-export function structLateTwinOf(i: i32): i32 {
-  if sIsRefRow(i) { return i }
-  const k = slotHeapId(i)
-  if k < 0 { return i }
-  let j = 0
-  while j < i {
-    if !sIsRefRow(j) && slotHeapId(j) == k && structFieldCodesEq(j, i) == 1 {
-      return j
-    }
-    j = j + 1
-  }
-  return i
 }
 
 // The descriptor, tree-primary over the flat arms (Stage B wave 1): the recursive
@@ -4338,38 +4026,16 @@ function rvsShapeMatches(ty: i32): boolean {
 // already excludes it from the arms.
 function repTyHasDeclRow(ty: i32): boolean {
   const has = repSlotOfTyDecl(ty) >= 0 || (rvsDeclPending[ty] ?? false)
-  if rtBuildDepth > 0 { rtDeclSeen[ty] = has }
   return has
 }
 
 // The declared-row answers a build of the current tree consumed, by record type, so a change to
 // the pending set drops the tree only where one of them moved.
-let rtDeclSeen: Map<i32, boolean> = Map()
 let rtBuildDepth = 0
-
-// Whether a declared-row answer the current tree consumed now reads otherwise.
-function rtDeclMoved(): boolean {
-  for ty in rtDeclSeen.keys() {
-    if ty < 0 || ty >= T.tys.length { return true }
-    const was = rtDeclSeen[ty] ?? false
-    if (repSlotOfTyDecl(ty) >= 0 || (rvsDeclPending[ty] ?? false)) != was {
-      return true
-    }
-  }
-  return false
-}
 
 // Arena types `collectS` will mint declared struct rows for, between the variant table's
 // completion and that mint; empty outside it.
-let rvsDeclPending: Map<i32, boolean> = Map()
-
-// Records `tys` as about to get declared struct rows, or clears the set for an empty `tys`.
-export function repDeclRowsPending(tys: i32[]) {
-  rvsDeclPending = Map()
-  for t in tys { rvsDeclPending[t] = true }
-  rvsAnsGen = rvsAnsGen + 1
-  return if rtDeclMoved() { repTreeDrop() }
-}
+const rvsDeclPending: Map<i32, boolean> = Map()
 
 // Canonical shape id → source bits of the registered variant members, extended in place as
 // the checker's list and the variant table grow; rebuilt when either is reset or the arena
@@ -4410,14 +4076,8 @@ let rvsRowUpTo = 0
 
 // Record arms of the unions instances are typed at, registered before emit reads a rep, so a
 // shape the variant table gains during monomorphization is a variant from the first answer.
-let rvsPreTys: i32[] = []
+const rvsPreTys: i32[] = []
 let rvsPreUpTo = 0
-
-// Registers `tys` as union arms ahead of the variant rows that will hold them.
-export function repVariantShapesPrime(tys: i32[]) {
-  for t in tys { rvsPreTys.push(t) }
-  return rvsSync()
-}
 
 // How many times `rvsSync` has rebuilt the index.
 let rvsBuilds = 0
@@ -4485,7 +4145,7 @@ function rvsAdd(ty: i32, bit: i32): i32 {
 // Record type → 1 struct, 2 variant: what `repOfTy` answered for it in this compile, from its
 // first question. A later different answer lays one type out under two reps, which is refused
 // once per compile.
-let rvsAnswered: Map<i32, i32> = Map()
+const rvsAnswered: Map<i32, i32> = Map()
 let rvsLateFailed = false
 
 function rvsAnswerNote(ty: i32, variant: boolean) {
@@ -4534,7 +4194,7 @@ export function nulScalarBoxAtomOf(inner: i32): i32 {
 
 // The first `unNames` row whose type shares `ty`'s canon id, or -1. Canon folds literals, so this
 // answers row membership with literals folded and may name another union's row: a caller that
-// takes the row reads `unRowOfTyKey` (docs/architecture/union-arms/README.md).
+// takes the row reads `unRowOfTyKey`.
 export function unRowOfCanonFolded(ty: i32): i32 {
   if ty < 0 { return -1 }
   const c = repCanonId(ty)
@@ -4733,163 +4393,6 @@ export function nodeRepIs(ix: i32, k: VKind, fnIx: i32): boolean {
   return d.rdKind == k
 }
 
-// Whether a type contains an i64/f64/f32 leaf anywhere — through arrays,
-// nullables, unions, map keys/values, function params/results, object fields, and
-// negations. Drives the print-import scan: a program that can hold one of these
-// scalars can narrow/read/print one, so the matching `__print_*__` import must exist.
-export const REP_SCAL_I64 = 1
-export const REP_SCAL_F64 = 2
-export const REP_SCAL_F32 = 4
-
-// Generation-stamped visited marks plus a completed-query memo, both indexed by
-// `Ty`-arena index. The visited stamp terminates one query on arena cycles; the
-// memo is written only for a query's root, since a completed walk covers the
-// root's whole reachable component and its union is exact — interior cycle nodes are never memoized mid-walk, which could record an under-approximation.
-let repSeenGen: i32[] = []
-let repMaskMemo: i32[] = []
-let repGen = 0
-
-export function repReset() {
-  rfIdxReset()
-  rfIdxEpoch = -1
-  canonRepUnready()
-  rofMemo = Map()
-  rofGen = -1
-  rvsTreeBits = Map()
-  rvsPreTys = []
-  rvsPreUpTo = 0
-  rvsAnswered = Map()
-  rvsLateFailed = false
-  repSeenGen = []
-  repMaskMemo = []
-  repGen = 0
-  // The canonical-key memo + slot cache (above) are also arena-index-keyed —
-  // drop them per program too. (Their generation stamps already catch this via
-  // `initChecker`'s epoch advance; this keeps the reset story in one place.)
-  repKeyMemoEpoch = -1
-  repSlotRepEpoch = -1
-  rcMemo = []
-  rcEpoch = -1
-  repSlotByDecl = []
-  repSlotKeySi = []
-  repSlotKeyN = []
-  memoKeyClear(repSlotCacheGenKey)
-  // The recursive rep TREE (below) is arena-index-keyed too — force its next
-  // `rtSync` to rebuild from scratch.
-  repTreeDrop()
-  return 0
-}
-
-function repGrowTo(n: i32) {
-  while repSeenGen.length < n { repSeenGen.push(0) }
-  while repMaskMemo.length < n { repMaskMemo.push(-1) }
-  return 0
-}
-
-export function repTyScalarMask(root: i32) {
-  if root < 0 { return 0 }
-  repGrowTo(T.tys.length)
-  if root < repMaskMemo.length {
-    if repMaskMemo[root] >= 0 { return repMaskMemo[root] }
-  }
-  repGen = repGen + 1
-  let mask = 0
-  // An index worklist (breadth-order); `wp` is the read cursor.
-  const work: i32[] = []
-  work.push(root)
-  let wp = 0
-  while wp < work.length {
-    const ix = work[wp]
-    wp = wp + 1
-    if ix >= 0 && ix < T.tys.length {
-      // The arena can GROW mid-emit (monomorphization records late types) —
-      // re-grow so the stamp arrays cover any index the walk reaches.
-      repGrowTo(T.tys.length)
-      if repSeenGen[ix] != repGen {
-        repSeenGen[ix] = repGen
-        if repMaskMemo[ix] >= 0 {
-          // A prior query completed from this node — fold its exact component
-          // union instead of re-walking.
-          mask = mask | repMaskMemo[ix]
-        } else {
-          const t = tyAt(ix)
-          // Exhaustive over `Ty` and deliberately `_`-less: a 12th arena variant breaks the
-          // self-compile here instead of leaving the mask silently 0 (mentions no wide
-          // scalar) — the dangerous direction, since a missed mention drops a `__print_*__`
-          // import the program needs. The three empty arms are leaves with nothing to descend into, each carrying its own reason.
-          match t {
-            TyPrim => {
-              if t.primName == "i64" { mask = mask | REP_SCAL_I64 }
-              if t.primName == "f64" { mask = mask | REP_SCAL_F64 }
-              if t.primName == "f32" { mask = mask | REP_SCAL_F32 }
-            }
-            TyArray => {
-              work.push(tyElemOf(t))
-            }
-            TyNullable => {
-              work.push(t.nInner)
-            }
-            TyUnion => {
-              let mi = 0
-              while mi < t.uMembers.length {
-                work.push(t.uMembers[mi])
-                mi = mi + 1
-              }
-            }
-            TyMap => {
-              work.push(tyKeyOf(t))
-              work.push(tyValOf(t))
-            }
-            TyFunc => {
-              let pi = 0
-              while pi < t.fnParamTypes.length {
-                work.push(t.fnParamTypes[pi])
-                pi = pi + 1
-              }
-              work.push(t.fnRet)
-            }
-            TyObj => {
-              let fi = 0
-              while fi < t.objFieldTypes.length {
-                work.push(t.objFieldTypes[fi])
-                fi = fi + 1
-              }
-            }
-            TyNeg => {
-              work.push(t.negTy)
-            }
-            TyLit => {
-              // A literal type mentions the scalar it softens to, descending through the one
-              // home for that rule (`litBaseTy`). Its inhabitants are not all spelled in source:
-              // `null` inhabits `N | null` without being a member, so `g(null)` over `type N =
-              // 1.5 | 2.5` spells no float anywhere while the `is`-narrowed read is an f64 — `print` then routed to an import the section never declared, giving invalid wasm.
-              work.push(litBaseTy(t))
-            }
-            TyErr => {
-              // The error/unknown hole — assignable both ways, so it has no
-              // leaf of its own to mention.
-            }
-            TyVar => {
-              // A generic type PARAMETER: the monomorphizer substitutes it
-              // before this query runs, so the mask is read off the instance.
-            }
-          }
-        }
-      }
-    }
-  }
-  repMaskMemo[root] = mask
-  return mask
-}
-
-// The scalar-mention mask of the type the checker recorded for node `ix`, or -1 when the node
-// has no recorded type (an emitter-synthesized node past the typed-IR table).
-export function repNodeScalarMask(ix: i32) {
-  const ty = nodeTyIxOf(ix)
-  if ty < 0 { return -1 }
-  return repTyScalarMask(ty)
-}
-
 export let rtByTy: i32[] = [] // Ty index → node index (-1 unfilled); the cycle breaker
 // Inner Ty index → the nullable node over it (-1 unfilled). Two nullable types over one inner
 // are one node, so a recursive record's self fields share the node its cycle reaches.
@@ -4900,7 +4403,6 @@ let rtUserVer = -1
 
 // Invalidate the tree: the next `rtSync` rebuilds.
 function repTreeDrop() {
-  rtDeclSeen = Map()
   rtEpoch = -1
   rtUserVer = -1
   return 0
@@ -4929,7 +4431,6 @@ function rtSync() {
   rtNulByInner = []
   rtSplitting = Set()
   rncMemo = []
-  rtDeclSeen = Map()
   rtEpoch = tyEmitEpoch
   rtUserVer = cUserTypesVer
   return 0
@@ -4937,13 +4438,6 @@ function rtSync() {
 
 // The union rows the current tree build saw.
 let rtUnRows = 0
-
-// How many times the tree has been rebuilt: a node index read under one count names nothing
-// under another.
-export function repNodeGen(): i32 {
-  rtSync()
-  return rtGen
-}
 
 function rtByTyPut(ty: i32, ix: i32) {
   if ix >= 0 && ix < rtTy.length && !rtShared[ix] {
@@ -5016,16 +4510,6 @@ function rtLeafOf(n: RepNode, ty: i32): i32 {
   const ix = rtIntern(n, ty)
   if ty >= 0 { rtByTyPut(ty, ix) }
   return ix
-}
-
-// Mints the scalars' reps from their types, which the lowering reads a number's kind from.
-export function repScalarsMint(): i32 {
-  let t = 0
-  while t < T.tys.length {
-    if tyAt(t) is TyPrim { repNodeOfTy(t) }
-    t = t + 1
-  }
-  return 0
 }
 
 // An `unsup` leaf with policy reason `reason`.
@@ -5370,12 +4854,7 @@ function rtFieldStoredAsString(objTy: i32, names: string[], k: i32): boolean {
   if k >= names.length { return false }
   const a = rowFieldStorageFn(objTy, names[k])
   const key = i32ToStr(objTy) + ":" + names[k]
-  if rowFieldAskSeen.get(key) == null {
-    rowFieldAskSeen[key] = a
-    rowFieldAskTy.push(objTy)
-    rowFieldAskName.push(names[k])
-    rowFieldAskAns.push(a)
-  }
+  if rowFieldAskSeen.get(key) == null { rowFieldAskSeen[key] = a }
   return a == 0
 }
 
@@ -5394,11 +4873,7 @@ export let recordRowFn: (ty: i32) => i32 = recordRowUnset
 // Recorded once per type, so a row minted later that moves the decision is caught.
 export function askRecordRowTy(ty: i32): i32 {
   const r = recordRowTyOf(ty)
-  if recordRowAskSeen.get(ty) == null {
-    recordRowAskSeen[ty] = r
-    recordRowAskTy.push(ty)
-    recordRowAskAns.push(r)
-  }
+  if recordRowAskSeen.get(ty) == null { recordRowAskSeen[ty] = r }
   return r
 }
 
@@ -5408,9 +4883,7 @@ function recordRowTyOf(ty: i32): i32 {
   return if rt >= 0 { rt } else { ty }
 }
 
-let recordRowAskSeen: Map<i32, i32> = Map()
-let recordRowAskTy: i32[] = []
-let recordRowAskAns: i32[] = []
+const recordRowAskSeen: Map<i32, i32> = Map()
 
 // The struct heap of the row legacy stores record type `ty` at, or -1. Installed by
 // `emitProgram`, and asked through `askRecordHeap` so it is recorded.
@@ -5421,99 +4894,20 @@ export let recordHeapFn: (ty: i32) => i32 = recordHeapUnset
 // it is caught; -1 admits no retag, so a later heap where none stood is no change.
 export function askRecordHeap(ty: i32): i32 {
   const h = recordHeapFn(ty)
-  if h >= 0 && recordHeapAskSeen.get(ty) == null {
-    recordHeapAskSeen[ty] = h
-    recordHeapAskTy.push(ty)
-    recordHeapAskAns.push(h)
-  }
+  if h >= 0 && recordHeapAskSeen.get(ty) == null { recordHeapAskSeen[ty] = h }
   return h
 }
 
-let recordHeapAskSeen: Map<i32, i32> = Map()
-let recordHeapAskTy: i32[] = []
-let recordHeapAskAns: i32[] = []
+const recordHeapAskSeen: Map<i32, i32> = Map()
 
 // A record type's full heap, its own else its storage row's; -1 for none. Installed by
 // `emitProgram` for `recordHeapNoneHolds`.
 function recordHeapAllUnset(_ty: i32): i32 { return -1 }
 export let recordHeapAllFn: (ty: i32) => i32 = recordHeapAllUnset
 
-// Records that record type `ty` had no heap when a cell or capture note rested on that, so a row
-// minted later that gives it one is caught (`recordHeapNoneHolds`).
-export function askRecordHeapNone(ty: i32) {
-  if recordHeapNoneSeen.get(ty) == null {
-    recordHeapNoneSeen[ty] = true
-    recordHeapNoneTy.push(ty)
-  }
-  return 0
-}
-
-let recordHeapNoneSeen: Map<i32, boolean> = Map()
-let recordHeapNoneTy: i32[] = []
-
-// Whether every type a cell or capture note rested on having no heap still has none.
-export function recordHeapNoneHolds(): boolean {
-  for ty in recordHeapNoneTy {
-    if recordHeapAllFn(ty) >= 0 { return false }
-  }
-  return true
-}
-
 // Every distinct `rowFieldStorageFn` answer a record rep rests on in this emit, kept across tree
 // rebuilds since a node read under an earlier build may already be lowered.
-let rowFieldAskSeen: Map<string, i32> = Map()
-let rowFieldAskTy: i32[] = []
-let rowFieldAskName: string[] = []
-let rowFieldAskAns: i32[] = []
-
-// Forgets the recorded answers, with the struct table.
-export function rowFieldAsksReset() {
-  rowFieldAskClear()
-  recordRowAskSeen = Map()
-  recordRowAskTy = []
-  recordRowAskAns = []
-  recordHeapAskSeen = Map()
-  recordHeapAskTy = []
-  recordHeapAskAns = []
-  recordHeapNoneSeen = Map()
-  recordHeapNoneTy = []
-  return 0
-}
-
-// Drops the tree and the field-storage answers its record reps rest on, for a re-lay of the rows
-// while no lowered code reads a node.
-export function rowFieldReLaid() {
-  rowFieldAskClear()
-  return repTreeDrop()
-}
-
-function rowFieldAskClear() {
-  rowFieldAskSeen = Map()
-  rowFieldAskTy = []
-  rowFieldAskName = []
-  rowFieldAskAns = []
-}
-
-// Whether every recorded answer still decides the same storage, the string or not: false once a
-// row minted or re-laid after a rep rests on it turns that decision. A row appearing where none
-// stood (-1 to 1) keeps the atom, so it is no change.
-export function rowFieldAsksHold(): boolean {
-  for t, i in rowFieldAskTy {
-    if (
-      (rowFieldStorageFn(t, rowFieldAskName[i]) == 0)
-      != (rowFieldAskAns[i] == 0)
-    ) {
-      return false
-    }
-  }
-  for t, j in recordRowAskTy {
-    if recordRowTyOf(t) != recordRowAskAns[j] { return false }
-  }
-  for t, k in recordHeapAskTy {
-    if recordHeapFn(t) != recordHeapAskAns[k] { return false }
-  }
-  return true
-}
+const rowFieldAskSeen: Map<string, i32> = Map()
 
 function rtOfUnion(ty: i32, members: i32[]): i32 {
   // A union box tags a list member by its type's tag, and only `u8[]` among the packed lists
@@ -5645,26 +5039,6 @@ function rtNulElemName(elem: i32): string {
   return rtNulNicheElemName(elem)
 }
 
-// The type `repNodeOfDesc`'s node is of, or -1.
-export function repDescTy(d: RepDesc): i32 {
-  if d.rdKind == null || d.rdAtom == 1 { return -1 }
-  return descKindTy(d.rdKind)
-}
-
-// The type kind `k` names alone, or -1.
-function descKindTy(k: VKind): i32 {
-  return match k {
-    "i32" => TY_I32
-    "i64" => repElemTyOfName("i64")
-    "f32" => repElemTyOfName("f32")
-    "f64" => repElemTyOfName("f64")
-    "v128" => repElemTyOfName("v128")
-    "str" => repElemTyOfName("string")
-    "nulnone" => TY_NULL
-    "struct" | "list" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "f64list" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "u8list" => -1
-  }
-}
-
 // The tree node of type `ty` in the current rebuild epoch, -1 for no type. A rebuild drops the
 // arena, so a node index is never kept across one.
 export function repNodeOfTy(ty: i32): i32 {
@@ -5672,117 +5046,8 @@ export function repNodeOfTy(ty: i32): i32 {
   return repTreeOfTy(ty)
 }
 
-// The types carrying each set, indexed over the arena up to `rfIdxUpTo` and extended on each ask,
-// so a decision marking many sets reads each type once.
-let rfIdx: Map<i32, i32[]> = Map()
-let rfIdxUpTo = 0
-let rfIdxEpoch = -1
-
-// Forgets the carrier index, at the start of a compile.
-export function rfIdxReset() {
-  rfIdx = Map()
-  rfIdxUpTo = 0
-  rfSeen = []
-  rfStamp = 0
-  rfOut = []
-  rfOutN = 0
-  return 0
-}
-
-// Every arena type carrying set `s`.
-export function tysCarryingSet(s: i32): i32[] {
-  // An in-place type write may move a type's sets: the index is rebuilt.
-  if rfIdxEpoch != tyEmitEpoch {
-    rfIdxReset()
-    rfIdxEpoch = tyEmitEpoch
-  }
-  while rfIdxUpTo < T.tys.length {
-    const t = rfIdxUpTo
-    rfStamp = rfStamp + 1
-    rfOutN = 0
-    tySetsInto(t)
-    let i = 0
-    while i < rfOutN {
-      const l = rfIdx[rfOut[i]] ?? []
-      l.push(t)
-      rfIdx[rfOut[i]] = l
-      i = i + 1
-    }
-    rfIdxUpTo = rfIdxUpTo + 1
-  }
-  return rfIdx[s] ?? []
-}
-
-// One type walk's visited stamps by type and the sets it found (`rfOut[0..rfOutN)`), reused
-// across walks so indexing the arena allocates only for the sets it records.
-let rfSeen: i32[] = []
-let rfStamp = 0
-let rfOut: i32[] = []
-let rfOutN = 0
-
-// Records in `rfOut` each set a function type within `t` belongs to, once.
-function tySetsInto(t: i32) {
-  if t < 0 || t >= T.tys.length { return 0 }
-  while rfSeen.length <= t { rfSeen.push(0) }
-  if rfSeen[t] == rfStamp { return 0 }
-  rfSeen[t] = rfStamp
-  const o = tyAt(t)
-  match o {
-    TyFunc => {
-      const fs = fnTagSetOfTy(t)
-      if fs >= 0 { rfOutAdd(fs) }
-      for pt in o.fnParamTypes { tySetsInto(pt) }
-      tySetsInto(o.fnRet)
-    }
-    TyObj => {
-      for ft in o.objFieldTypes { tySetsInto(ft) }
-    }
-    TyArray => {
-      tySetsInto(tyElemOf(o))
-    }
-    TyNullable => {
-      tySetsInto(o.nInner)
-    }
-    TyMap => {
-      tySetsInto(tyValOf(o))
-    }
-    TyUnion => {
-      for um in o.uMembers { tySetsInto(um) }
-    }
-    TyPrim | TyNeg | TyVar | TyLit | TyErr => {}
-  }
-  return 0
-}
-
-function rfOutAdd(fs: i32) {
-  let i = 0
-  while i < rfOutN {
-    if rfOut[i] == fs { return 0 }
-    i = i + 1
-  }
-  if rfOutN < rfOut.length { rfOut[rfOutN] = fs } else { rfOut.push(fs) }
-  rfOutN = rfOutN + 1
-  return 0
-}
-
 // The `null` unit's rep: the one value of a type that is only `null`, the bottom ref.
 export function repNodeOfNullUnit(): i32 { return repNodeOfTy(TY_NULL) }
-
-// The closure rep taking reps `params` and returning rep `ret` (nothing where `isVoid`), interned
-// with no type: a function value whose signature no one arena type spells, such as a generic's
-// instance. Its kids must be tree nodes of the current epoch.
-export function repClosureOfReps(
-  params: i32[],
-  ret: i32,
-  isVoid: boolean,
-): i32 {
-  rtSync()
-  const ps: i32[] = []
-  for p in params { ps.push(p) }
-  const cn: RClosure = { rcParams: ps, rcRet: ret, rcVoid: isVoid }
-  const ix = rtAlloc(cn, -1)
-  return rtComplete(ix, -1)
-}
 
 // The tree's `rdListElem` projection: the flat ELEMENT vocabulary of a list
 // (or nullable-list) node — "" for a non-list or an element outside the flat
@@ -5914,10 +5179,7 @@ function rlKindOfVKind(vk: VKind | null): i32 {
 }
 
 // Type -> whether it reps as the `K | null` atom niche, for the program being emitted.
-let nulAtomTyMemo: Map<i32, boolean> = Map()
-
-// Drop `tyRepsAsNulAtom`'s answers, at the start of a program's emit.
-export function nulAtomTyMemoReset() { nulAtomTyMemo = Map() }
+const nulAtomTyMemo: Map<i32, boolean> = Map()
 
 // Whether type `t` reps as the `K | null` atom niche. Asked of every expression's delivered
 // and contextual types, so the answer is kept per type rather than rebuilt from the rep tree.
@@ -5962,18 +5224,6 @@ export function boxWidenAtomFor(pt: i32, toTys: i32[], fromTys: i32[]): i32 {
   return if n >= 0 { boxAtomKindOfMemberTy(n) } else { -1 }
 }
 
-// The type of the list ref-list row `row` stores, or -1.
-export function rlRowListTy(row: i32): i32 {
-  if row < 0 || row >= rlElemTyIx.length || row >= rlElemNullable.length {
-    return -1
-  }
-  const e = rlElemTyIx[row]
-  if e < 0 { return -1 }
-  return repMkArrayTy(
-    if rlElemNullable[row] == 1 { repMkNullableTy(e) } else { e },
-  )
-}
-
 // The kind of the one member of `ownTys` that `boxWidenAtomFor` stores as the stored member `pt`,
 // -1 when none is, or -2 when two are and a read cannot tell them apart.
 export function boxNarrowAtomFor(
@@ -5992,16 +5242,6 @@ export function boxNarrowAtomFor(
   }
   return found
 }
-
-// phase-life:begin (generated by scripts/perf/phase-release.vl --write): each table here has no reader at or after
-// the phase it is released at, and no post-build query reads it.
-export function phaseRelease_emit_rep(p: i32) {
-  if p == 6 {
-    repMaskMemo = []
-    repSeenGen = []
-  }
-}
-// phase-life:end
 
 // The kind of tree node `ix` where the registry has a say (`repKindOf`): a list of boxes no row
 // stores has none, and a nullable union arm is held as its type's row says.

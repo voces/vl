@@ -174,7 +174,7 @@ The Node suites under `tests/node/` cover the rest: `playground_completion.ts`,
 `playground_import_actions.ts`, `playground_lsp_parity.ts`,
 `playground_lsp_wasm.ts`, `playground_run_on_load.ts`, `playground_runtime.ts`,
 `playground_samples.ts`, `playground_theme.ts`, `playground_trap_frames.ts`,
-`playground_worker.ts` and `playground_claim_invalid_module.ts`. Run one with:
+`playground_worker.ts` and `playground_invalid_module.ts`. Run one with:
 
 ```sh
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/playground_runtime.ts

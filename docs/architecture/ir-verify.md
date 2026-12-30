@@ -15,8 +15,7 @@ The verifier is the producer-side half of the soundness clause: an invalid modul
 wasm engine names no function, while a broken IR rule names the unit, the node and the rule.
 
 **When.** Each unit is verified once, after its last IR-to-IR pass and before it is kept, claimed
-or lowered (`compiler/ir_build.vl:verifyIce`, through the builder's own wrapper for every unit
-kind). A runtime helper's failure is raised when its claim scope closes and fails the compile.
+or lowered (`compiler/ir_unit.vl`). A runtime helper's failure is raised when its claim scope closes and fails the compile.
 
 **What it reads.** Only the `IrFn` and the reps on it. Every valtype it compares is a function of
 the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
@@ -53,8 +52,6 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   bounds check of the same list and index, fused into it.
 - **Raw helper code.** Inside a runtime helper, raw ops keep reference operands at their op's
   heap type and pushes in order.
-- **Flip dispatch** (`compiler/ir_verify.vl:irVerifyFlips`): a storage flip's dispatch tests every
-  member of its class and calls each member's unit at the call's signature.
 - **Node decisions against operands.** A decision a node carries for its lowering fits its
   operand's rep under the builder's own relation: a null test's arm (`RNulTest.ntArm`) by
   `compiler/ir_reps.vl:nulTestArmFits`. A recovered read (`RRecover`), which the lowering writes as its
@@ -65,36 +62,25 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   differently from the builder that built and checked the node.
 
 **On failure.** The unit's refusal becomes "internal compiler error: the IR built for … breaks
-verifier rule N (…)". It is never a fallback to another lowering and never reported through the
-emitter's failure channel ([`refusals`](refusals.md)).
+verifier rule N (…)". It is never a fallback to another lowering.
 
 **Declared slots.** Every local variable's declared slot is held to its rep's valtype, so a slot
 declared at one valtype and written at another is a broken rule at the unit.
 
 ## Interface
 
-- **Producers** (write the facts checked): `compiler/ir_build.vl:irPrebuildFn` (reps on every
-  variable and node); the builder's name and field reads write the re-read tables
-  (`compiler/ir_build.vl`), which an in-place pass re-points or drops
-  (`compiler/ir_rec_sroa.vl:dropRereads`); `compiler/ir_defuse.vl:irDuOf` answers which statements
-  write a variable.
-- **Readers** (consume the verdict): `compiler/ir_build.vl:verifyIce` turns a broken rule into
-  the unit's refusal; the claim and keep paths read that refusal.
-- **Node decisions:** the builder's null-test sites write `ntArm` once
-  (`compiler/ir_build.vl:nulTest`, `isNulTest`, `testNull`); `compiler/ir_lower.vl:nulTestOp`
-  writes the tail `ntArm` names and re-reads nothing. The builder's `RRecover` constructions
-  (`compiler/ir_build.vl`, `compiler/ir_build_ref.vl`) write `rcNn` and the destination rep;
-  `compiler/ir_lower.vl:recoverRead` reads them.
+- **Producer** of the facts checked: `compiler/core/`, which hands over each function with a rep on every variable and
+  node. The side tables a pass re-points or drops (`compiler/ir_rec_sroa.vl:dropRereads`) are checked with it;
+  `compiler/ir_defuse.vl:irDuOf` answers which statements write a variable.
+- **Reader** of the verdict: `compiler/ir_unit.vl`, which turns a broken rule into the unit's refusal.
+- **Node decisions:** `compiler/ir_lower.vl:nulTestOp` writes the tail that `ntArm` names and re-reads nothing.
 
 ## Entry points
 
 - `compiler/ir_verify.vl:irVerify`: the rule walk over one unit.
 - `compiler/ir_verify.vl:IrVerdict`: the first broken rule, its node and why.
 - `compiler/ir_verify_bounds.vl:irBoundsRule`: the bounds rule.
-- `compiler/ir_verify.vl:irVerifyFlips`: the storage-flip dispatch rule.
-- `compiler/ir_build.vl:verifyIce`: verdict to internal error at the unit.
-- `compiler/ir_reps.vl:nulTestArmFits` and `compiler/ir_reps.vl:repNulTestArm`: the null test's arm
-  against its operand's rep.
+- `compiler/ir_reps.vl:nulTestArmFits`: the null test's arm against its operand's rep.
 - `compiler/ir_verify.vl:recoverFits`: a recovered read's destination against its operand.
 
 ## How it is checked
@@ -131,18 +117,5 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   of the same layout passes; only an untyped value is caught.
 - Struct-row fit (a value built at one row delivered at another) is not checked: the module it
   yields is one the validator refuses.
-- Legacy: facts only a legacy planner knows (a rep pair's stored-at valtype, held open parts) are
-  noted on the unit and trusted, not re-derived from the type
-  (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
-- Legacy: a declared slot is checked against its rep only for fragments built inside a frame whose
-  locals legacy declared (`compiler/ir_lower.vl:irSlotRunAgrees`); removed by B1b.
-- Legacy: bytes written by legacy writers the lowering calls are not verified; removed by the TOTAL
-  ratchets.
 - The byte builder keeps no typed operand stack.
 - The unit is verified once after all passes, so a pass that breaks a rule is not named.
-- Most decisions a node implies are not carried on it: the lowering asks an AST-keyed planner
-  again at its own function index (`lw.irAt`), so in an instance header or an inlined copy it can
-  answer differently from the builder, and no rule sees it. Carried and checked today: the null
-  test's arm, and the recovered read's destination on the reference/scalar axis only (a
-  heap-type mismatch between reference reps passes). `ir_lower.vl:recoverRead` itself still asks
-  `identListOverrideOf` at `lw.irAt`. Removed by carrying each such decision on its node.

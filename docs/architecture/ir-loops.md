@@ -1,0 +1,67 @@
+# Loops and calls written out (`ir-loops`)
+
+[Architecture](README.md) › `ir-loops`
+
+**Status:** partial
+
+**Invariant.** A loop is written out, copied as a block or unrolled, and a call is replaced by its callee's body, only
+where the IR alone proves the same answers, in the same order, with the same traps.
+
+## Interface
+
+- **Producer:** `compiler/ir_unit.vl:unitReady` runs the steps once for each function, in this order: the loops
+  (`compiler/ir_loops.vl:irUnitLoops`), the constant lists (`compiler/ir_const_list.vl:irConstLists`), the calls
+  (`compiler/ir_inline.vl:irInlineCalls`) and the passes (`compiler/ir_passes.vl:irUnitPasses`).
+- **Facts:** `compiler/ir_loop_copy.vl:irCopyFact` and `compiler/ir_unroll.vl:irUnrollFact` say what a loop is.
+  What writes a bound is `compiler/ir_defuse.vl`'s answer, calls included.
+- **Copier:** `compiler/ir_copy.vl:copyRun` writes loop copies and inlined bodies.
+- What may go or move is the effect class of each operation (`compiler/ir_effect.vl`).
+
+## Loops
+
+**Block copy.** A loop whose every trip moves one element of a list into a list of the same rep, at indices that step
+by one under a `<` or `>` test against a bound held in a variable or constant. Before the rolled loop goes one checked
+`RListCopy`, whose helper (`compiler/ir_helper.vl:irListCopyFnCode`) copies only when the loop would write the same
+elements without trapping: both ranges in bounds by an unsigned test, so a wrapped count or start fails it, and over
+one backing an order that a forward `array.copy` reproduces. When it copies, each stepped variable jumps by the trip
+count and the loop's first test leaves it. When it does not, the loop runs unchanged and traps where it would have.
+
+**Written out.** A loop over a constant range of at most 16 trips (`UNROLL_MAX_TRIPS`) whose copies hold at most 256
+statements. Each copy reads the variable as a constant, so index arithmetic folds to fixed addresses. It stays rolled
+when the body writes the variable or holds an operation that keeps it rolled, such as a closure or a slice, or a call.
+Why: a call outweighs the test and step, and unrolling one in run-once code would make the callee run-once and
+stop it being inlined. In a getter, or a function one reaches, it is written out at any size, calls included, since the
+getter's step budget counts its trips. A walk over a constant list of 1 to 16 numbers that nothing writes is written
+out within 128 statements (`WALK_MAX_NODES`), since such walks sit in ordinary code. A loop around a written-out one
+counts its copies, so the limits don't multiply.
+
+**Unrolled.** A cheap loop that steps by one runs four copies per trip. Why: once the list is held in locals, its cost
+is per-trip overhead that V8 keeps, and four copies get most of eight's gain at half the code. Copy `k` reads `v + k` as an
+expression and not a chained increment, so `local-cse` can merge reads of one element.
+
+**Rolled.** Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`). Why: the bottom-tested form
+makes the back edge conditional, which costs Cranelift a register shuffle and a spill per edge, up to 2.4 times slower
+under wasmtime, and is neutral on V8.
+
+## Calls
+
+The inliner's budget is a count of statements, 16, because a copy is lowered as the callee is, so its cost is its
+statements. 16 takes the small kernels that the pass exists for, and a larger budget buys bigger copies at more compile
+cost. A callee that builds a record of numbers may hold 26, a cross product's 23 among them, because its copy is
+mostly field reads that splitting the record deletes.
+
+A copied right side is one whose lowering reads only its operands and its own fields. A copy may stand while an
+earlier value waits for its reader only where the callee is lets, sets of its own locals and a last `return`: each let is
+written where it is read, a set first writes every value held before it, and a value that the lowering cannot take in
+that order waits in a local ([`stackify`](stackify.md)), so neither a trap nor an effect moves past another.
+
+## How it is checked
+
+- `tests/cases/loops/`: `unrolled-range-loops.vl`, `partial-unroll-range-loops.vl`, `const-list-walk-control.vl` and
+  `loop-control-matrix.vl` print what the rolled loops print.
+- `tests/vl-opt/` holds the shape of the built code, and `tests/vl/ir_unit/` runs random functions both ways.
+
+## Gaps
+
+- A loop over a range with a written end, `0 to n`, keeps the check of the index.
+- A constant part of an address stays an add and doesn't become the access's offset.

@@ -26,7 +26,6 @@ import { createWasmChecker, loadWasmChecker } from "../../lsp/src/wasmCheckerNod
 import { stageGraph } from "./support/stdGraph.ts";
 import { instanceOf } from "./support/seed.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
-import { NEW_CORE } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -46,8 +45,8 @@ const SIBLINGS: Record<string, string> = {
   "/proj/c.vl": "export function c(): i32 {\n  return 3\n}\n",
 };
 const read = (key: string): string | undefined => SIBLINGS[key];
-// The new core has all of std beside the program.
-const STD = NEW_CORE ? Object.keys(STD_SOURCES).length : 0;
+// The core has all of std beside the program.
+const STD = Object.keys(STD_SOURCES).length;
 
 const want = (what: string, got: unknown, expected: unknown) => {
   if (got !== expected) {

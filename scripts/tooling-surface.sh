@@ -33,10 +33,10 @@ family="${1:-}"
 common='compiler/entry_tooling\.vl|scripts/tooling-surface\.sh'
 case "$family" in
   # The FNREP files, the libraries their suites import, their runner, and the frozen
-  # function-storage files (recFreshConvert* is in ir_build.vl), per
+  # function-storage files, per
   # CLAUDE.md's function-storage freeze.
   fnrep)
-    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl/support/harness\.vl' ;;
+    files='compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl/support/harness\.vl' ;;
   *)
     echo "tooling-surface: unknown family '$family' (want one of: $FAMILIES)" >&2
     exit 2 ;;

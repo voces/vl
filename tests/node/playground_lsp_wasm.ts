@@ -3,9 +3,8 @@
 // before a seed is wired, and the gate on a seed of another host ABI.
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
-import process from "node:process";
 import { test } from "node:test";
-import { checkerOver, CORE_EXPORTS, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import { checkerOver, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
@@ -14,7 +13,6 @@ import { loadBrowserChecker } from "../../playground/src/wasmCheckerBrowser.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 import { seedExports } from "./support/sharedInstance.ts";
 import { assertEq, COMPILER, SKIP } from "./support/vl.ts";
-import { NEW_CORE } from "./support/lsp.ts";
 
 /** A checker over its own instance of the seed, its exports first passed through `patch`. */
 const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
@@ -24,7 +22,7 @@ const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
     patch(seed);
     return seed;
   };
-  return checkerOver(make, process.env.VL_CORE, wrapStdReader, () => Object.keys(STD_SOURCES));
+  return checkerOver(make, wrapStdReader, () => Object.keys(STD_SOURCES));
 };
 const none = () => undefined;
 const at = (line: number, character: number) => ({ line, character });
@@ -55,23 +53,6 @@ test("playground-run: a program that prints nothing asks for no print sink, and 
 test("playground-run: a type error yields a diagnostic and no bytes", { skip: SKIP }, async () => {
   const { bytes, diagnostics } = await seedChecker().compile('const x: i32 = "no"\n', "main.vl", none);
   assertEq([bytes, diagnostics.length], [undefined, 1], "bytes and diagnostics");
-});
-
-test("playground-run: an emit-stage failure is anchored at the function that fails", { skip: SKIP || (NEW_CORE && "the hook is in today's emitter") }, async () => {
-  // Under `setTestEmitRefusal` a call to this function is refused at emit with no node of its own.
-  const src = `function __vl_test_emit_refusal_decl__() {}
-const z = 9
-function useIt(n: i32) {
-  print(n + z)
-  __vl_test_emit_refusal_decl__()
-}
-useIt(1)
-`;
-  const checker = seedChecker();
-  checker.setTestEmitRefusal(true);
-  const { bytes, diagnostics } = await checker.compile(src, "main.vl", none);
-  assertEq(bytes, undefined, "bytes");
-  assertEq(diagnostics.filter((d) => d.severity === "error").map((d) => d.range.start), [at(2, 9)], "errors");
 });
 
 // ── the editor features ─────────────────────────────────────────────────────
@@ -221,14 +202,13 @@ test("lsp-abi: the tree's own seed passes, so a clean program checks clean", { s
 });
 
 test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
-  const src = ["wasmChecker.ts", "claimFallback.ts"]
+  const src = ["wasmChecker.ts", "invalidModule.ts"]
     .map((f) => readFileSync(new URL(`../../lsp/src/${f}`, import.meta.url), "utf8")).join("\n");
   const called = new Set([...src.matchAll(/\bexp\.(\w+)/g)].map((m) => m[1]));
-  // `rowText` and `textQuery` build their export names from a column's.
+  // `rowText` builds its export names from a column's.
   for (const [, name] of src.matchAll(/\browText\(exp, "(\w+)"/g)) called.add(`${name}Len`);
-  for (const [, name] of src.matchAll(/\btextQuery\("(\w+)"/g)) called.add(`${name}At`).add(`${name}CharAt`);
-  const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n) && !CORE_EXPORTS.includes(n));
-  assertEq(missing, [], "add to REQUIRED_EXPORTS, or to CORE_EXPORTS");
+  const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n));
+  assertEq(missing, [], "add to REQUIRED_EXPORTS");
 });
 
 // ── a compiler that stops ───────────────────────────────────────────────────
@@ -246,17 +226,16 @@ test("playground: a stopped compiler is said in the file, and another takes its 
     const response = { ok: true, arrayBuffer: () => Promise.resolve(readFileSync(COMPILER)) } as unknown as Response;
     lsp.initLsp(await loadBrowserChecker(() => Promise.resolve(response)));
     const messages = async (src: string) => (await lsp.diagnostics(src)).map((d) => d.message);
-    // The new core has one instance more, made third, for the passes over one text.
-    const beside = made[0].coreIsNew() === 1 ? 1 : 0;
+    // The third instance is for the passes over one text.
     for (let round = 0; round < 3; round++) {
-      made[round < 2 ? round : round + beside].checkSrcSym = () => {
+      made[round < 2 ? round : round + 1].checkSrcSym = () => {
         throw new RangeError("Maximum call stack size exceeded");
       };
       const stopped = await messages(`print(${round})\n`);
       assertEq([stopped.length, stopped[0]?.startsWith("The VL compiler stopped")], [1, true], "the note");
       has("the next check", (await messages(`nope(${round})\n`))[0], "nope");
       await new Promise((next) => setTimeout(next, 100));
-      assertEq(made.length, round + 3 + beside, "one instance serves and one waits");
+      assertEq(made.length, round + 4, "one instance serves and one waits");
     }
   } finally {
     WebAssembly.instantiate = instantiate;

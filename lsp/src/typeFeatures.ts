@@ -188,7 +188,7 @@ const closingParen = (code: readonly Token[], i: number): number => {
   return -1;
 };
 
-// Editor types come from `tyToStr` (compiler/typecheck.vl). Inlay hints and hover fences claim
+// Editor types come from `tyToStr`. Inlay hints and hover fences claim
 // to be VL, so `<error>` and `<?>`, which mark an absent type, are suppressed; `…` and `_` still
 // show the type's shape. No writable type contains `<`, so a substring test is exact.
 const ABSENT_TYPE_MARKERS = ["<error>", "<?>"];

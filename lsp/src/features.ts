@@ -59,12 +59,10 @@ import {
   snippetCompletions,
   type SourceText,
   stdAutoImportCompletions,
-  type StdExportCandidate,
   type TypeInlayHint,
   typeCompletionsFromWasm,
   typeLabelDetail,
   ufcsCompletions,
-  type UfcsProbeModule,
   ufcsProbeSource,
   UFCS_PROBE_PROP,
 } from "./typeFeatures.ts";
@@ -258,20 +256,15 @@ export const signatureHelpAt = async (
   const signature = (source: string) =>
     ask(ctx, checker.signatureAt(source, entryKey, reader, line, character), undefined);
   const repaired = repairedSource(text, pos.line, pos.character, site);
-  let sig: Awaited<ReturnType<typeof signature>>;
-  if (checker.asksCore()) {
-    // The new core reads the statement alone: the first of these that parses, a quote being open in the third.
-    const tries = [text, repaired, repairedSource(text, pos.line, pos.character, { ...site, missingClosers: `"${site.missingClosers}` })];
-    let read = repaired ?? text;
-    for (const one of [...tries, closeLineAt(text, pos.line, pos.character, checker)]) {
-      if (one === undefined || !await checker.reads(one, entryKey, reader)) continue;
-      read = one;
-      break;
-    }
-    sig = await signature(read);
-  } else {
-    sig = await signature(text) ?? (repaired === undefined ? undefined : await signature(repaired));
+  // The compiler reads the statement alone: the first of these that parses, a quote being open in the third.
+  const tries = [text, repaired, repairedSource(text, pos.line, pos.character, { ...site, missingClosers: `"${site.missingClosers}` })];
+  let read = repaired ?? text;
+  for (const one of [...tries, closeLineAt(text, pos.line, pos.character, checker)]) {
+    if (one === undefined || !await checker.reads(one, entryKey, reader)) continue;
+    read = one;
+    break;
   }
+  const sig = await signature(read);
   if (sig === undefined) return null;
   const { label, parameters } = signatureLabel(site.name, sig);
   return { label, parameters, activeParameter: site.activeArgument };
@@ -428,16 +421,6 @@ export const sourceTextOf = (text: string, checker: Pick<WasmChecker, "tokens" |
   return { source: text, tokens, imports: importStatements(tokens), format: checker.formatSrc };
 };
 
-// Every std module, named by one of its exports, for the UFCS probe to import.
-// Workspace modules are not probed: the probe would compile up to the crawl cap on
-// every `.`, and the module declaring the receiver's type is already in the graph.
-const ufcsProbeModules = (
-  stdExports: Map<string, StdExportCandidate[]>,
-): UfcsProbeModule[] =>
-  [...stdExports].flatMap(([key, exports]) =>
-    exports.length > 0 ? [{ key, anyExport: exports[0].name }] : []
-  );
-
 const CLOSERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
 
 /**
@@ -514,7 +497,7 @@ export const completionsAt = async (
   const asWritten = dotted || (held === undefined && wordAt(text, pos) !== undefined);
   const unread = !asWritten &&
     await ask(ctx, checker.expectedAt(text, entryKey, reader, 0, 0), undefined) === null;
-  const parses = checker.asksCore() ? (s: string) => checker.reads(s, entryKey, reader) : checker.parses;
+  const parses = (s: string) => checker.reads(s, entryKey, reader);
   const source = unread ? await filledAt(text, pos, held, parses) : text;
   const expected = dotted ? [] : await expectedCompletions(
     source === text ? file.tokens : checker.tokens(source),
@@ -527,8 +510,8 @@ export const completionsAt = async (
 
   if (dotted) {
     // One source answers both halves: the receiver's fields, then its UFCS functions, over the
-    // file's graph plus every std module, which the new core holds without an import.
-    const probe = ufcsProbeSource(text, file.imports, checker.asksCore() ? [] : ufcsProbeModules(await std()), pos);
+    // file's graph plus every std module, which the compiler holds without an import.
+    const probe = ufcsProbeSource(text, file.imports, [], pos);
     if (!await checker.reads(probe.source, entryKey, reader)) probe.source = closeLineAt(probe.source, pos.line + probe.lineOffset, pos.character + UFCS_PROBE_PROP.length, checker);
     const at = [probe.source, entryKey, reader, pos.line + probe.lineOffset, pos.character] as const;
     const fields = memberCompletionsFromWasm(await ask(ctx, checker.memberCompletionsAt(...at), []));
@@ -540,30 +523,27 @@ export const completionsAt = async (
     return [...own, ...ufcsCompletions(file, entryKey, candidates, taken, checker.resolveSpecifier)];
   }
 
-  // The new core reads the names that a name there could have, so the text holds one.
-  let named = source;
-  if (checker.asksCore()) {
-    const line = lineAt(text, pos.line), word = asWritten ? wordAt(text, pos) : undefined;
-    const from = word?.range.start.character ?? pos.character, to = word?.range.end.character ?? pos.character;
-    const lines = text.split("\n");
-    const withLine = (now: string) => [...lines.slice(0, pos.line), now, ...lines.slice(pos.line + 1)].join("\n");
-    const probed = withLine(line.slice(0, from) + UFCS_PROBE_PROP + line.slice(to));
-    const closed = (t: string, end: number) => closeLineAt(t, pos.line, end, checker);
-    const past = from + UFCS_PROBE_PROP.length;
-    // A keyword is no name, and a longer word may be meant.
-    const kept = word !== undefined && file.tokens[lastBefore(file.tokens, pos)]?.kind !== "keyword";
-    const tries = [
-      ...(kept ? [() => source, () => closed(source, pos.character)] : [() => probed, () => closed(probed, past)]),
-      // Where no name can stand, what a statement there could start with.
-      () => withLine(line.slice(0, from).replace(/\S/g, " ") + UFCS_PROBE_PROP),
-    ];
-    named = tries[1]();
-    for (const one of tries) {
-      const now = one();
-      if (!await checker.reads(now, entryKey, reader)) continue;
-      named = now;
-      break;
-    }
+  // A name's place is read as the names that could stand there, so the text holds one.
+  const line = lineAt(text, pos.line), word = asWritten ? wordAt(text, pos) : undefined;
+  const from = word?.range.start.character ?? pos.character, to = word?.range.end.character ?? pos.character;
+  const lines = text.split("\n");
+  const withLine = (now: string) => [...lines.slice(0, pos.line), now, ...lines.slice(pos.line + 1)].join("\n");
+  const probed = withLine(line.slice(0, from) + UFCS_PROBE_PROP + line.slice(to));
+  const closed = (t: string, end: number) => closeLineAt(t, pos.line, end, checker);
+  const past = from + UFCS_PROBE_PROP.length;
+  // A keyword is no name, and a longer word may be meant.
+  const kept = word !== undefined && file.tokens[lastBefore(file.tokens, pos)]?.kind !== "keyword";
+  const tries = [
+    ...(kept ? [() => source, () => closed(source, pos.character)] : [() => probed, () => closed(probed, past)]),
+    // Where no name can stand, what a statement there could start with.
+    () => withLine(line.slice(0, from).replace(/\S/g, " ") + UFCS_PROBE_PROP),
+  ];
+  let named = tries[1]();
+  for (const one of tries) {
+    const now = one();
+    if (!await checker.reads(now, entryKey, reader)) continue;
+    named = now;
+    break;
   }
   const stdExports = await std([named, entryKey]);
   const bindings = await ask(

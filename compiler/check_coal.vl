@@ -1,58 +1,9 @@
-import { E } from "./type_errors"
-import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 // `??` and hole casts: the casts on a hole that a later fill must re-ask, the coalesce holes
 // refilled once their inner type resolves, and the dead-coalesce finding.
 // Emptied by `coalReset`. Does not import the checker.
-import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  i32ToStr,
-  nodeAt,
-  unwrapParen,
-} from "./ast"
-import { identSlotOf } from "./check_scopes"
+import { i32ToStr } from "./ast"
 import {
   T,
-  TY_ERR,
   TyArray,
   TyFunc,
   TyMap,
@@ -60,23 +11,14 @@ import {
   TyObj,
   TyUnion,
   TyVar,
-  demangleMsg,
   mkFuncTy,
-  primNameStr,
   tyAt,
   tyElemOf,
   tyEqSameHoles,
-  tyHasHole,
-  tyIsHole,
   tyKeyOf,
-  tyToStrUser,
   tyValOf,
 } from "./check_types"
-import { parenPeelIx, placeKeyOf } from "./check_places"
-import { nePopKeyOf } from "./check_narrow_ends"
-import { i32ListHas } from "./listutil"
-import { numCastCanFail, numLitOwnTy } from "./check_num_lits"
-import { isNullTy, primNameOf, tyHasTyVar } from "./tyquery"
+import { isNullTy, tyHasTyVar } from "./tyquery"
 import {
   HD_ARMJ,
   HD_BINOP,
@@ -118,56 +60,11 @@ import {
   hdRootTy,
   hdRowOf,
   hdRowOfTy,
-  hdTyNameNote,
 } from "./check_hole_pins"
 import { tyVarOwnerOf } from "./check_types"
-import { narDeclaredTy } from "./check_nar_store"
-import { findingAdd, warnNewTok, warnRows } from "./check_findings"
 import { mkTyVarOwned } from "./check_subst"
 import { gradualParamOfOpenBody } from "./check_tp_join"
 import { rowParamIsSlot } from "./check_row_param"
-
-// The cast's mode ("prop" / "trap" / "null"), its target arena row and spelling, the node,
-// and `T.curRet` as seen at the cast — the enclosing return the propagation must fit, which
-// by the time the call is checked may have been inferred into something the cast never saw.
-export let holeCastMode: string[] = []
-export function holeCastModePush(v: string) { return holeCastMode.push(v) }
-
-// The operand's own ident, which must be the parameter's name at the call site: a hole read
-// through anything else (`const b = a ?? 0`) carries a type the pin does not describe.
-export let holeCastVar: string[] = []
-export function holeCastVarPush(v: string) { return holeCastVar.push(v) }
-
-// `<holeName>.<ident>` for every hole binding the body assigns to — a write replaces the
-// value the call site's pin describes, so a cast on it afterwards has no adjudicable operand.
-export let holeCastClob: string[] = []
-
-export let holeCastTgtTy: i32[] = []
-export function holeCastTgtTyPush(v: i32) { return holeCastTgtTy.push(v) }
-
-export let holeCastTgtName: string[] = []
-export function holeCastTgtNamePush(v: string) {
-  return holeCastTgtName.push(v)
-}
-
-export let holeCastIx: i32[] = []
-export function holeCastIxPush(v: i32) { return holeCastIx.push(v) }
-
-export let holeCastRet: i32[] = []
-export function holeCastRetPush(v: i32) { return holeCastRet.push(v) }
-
-// The parked cast's argument destination: the parameter position and the concrete
-// type the body handed the cast's value to, or -1 when it went somewhere else. The body
-// validated that hand-over at the pre-pin type, so the pin is the first moment the
-// operand's type exists and is where the compare has to be asked again.
-export let holeCastArgN: i32[] = []
-export function holeCastArgNPush(v: i32) { return holeCastArgN.push(v) }
-
-export let holeCastArgExp: i32[] = []
-export function holeCastArgExpPush(v: i32) { return holeCastArgExp.push(v) }
-
-export let holeCastArgIx: i32[] = []
-export function holeCastArgIxPush(v: i32) { return holeCastArgIx.push(v) }
 
 // A `??` typed against an open hole is a promise, not an answer: `x ?? d` read before
 // the fill takes `nonNullTy` of a nullable with an open inner, which is the hole itself. These
@@ -178,10 +75,6 @@ export let chPendNodes: i32[] = []
 export let chPendTys: i32[] = []
 
 export let chPendGiven: i32[] = []
-
-// Whether each row's `??` is the program's own text, whose left operand nothing filled draws the
-// always-null warning at the program's end.
-export let chPendHint: boolean[] = []
 
 // The value `if` joining an open hole with a settled arm is the same promise: the `if` node, the
 // hole, the other arm's type, the typed join and the destination it is delivered to (-1 for
@@ -210,182 +103,6 @@ export let opPendHoles: i32[] = []
 export let opPendProps: string[] = []
 
 export let opPendHint: boolean[] = []
-
-// Notes the `?.prop` read at `ix` off the open hole `base`, typed as the null hole `h`.
-export function noteOptHole(
-  ix: i32,
-  base: i32,
-  h: i32,
-  prop: string,
-  hint: boolean,
-) {
-  opPendNodes.push(ix)
-  opPendBases.push(base)
-  opPendHoles.push(h)
-  opPendProps.push(prop)
-  return opPendHint.push(hint)
-}
-
-// Whether `ix`, or the callee of call `ix`, is a pending `?.` read off an open null hole.
-export function optPendingAt(ix: i32): boolean {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { nodeAt(0) }
-  const at = if n is Call { n.callFn } else { ix }
-  return ix >= 0 && i32ListHas(opPendNodes, at)
-}
-
-// Whether `ix` is a pending `?.` read, which a call then takes as its callee: the call skips
-// the `null` it reads, so the read is never filled and stays `null`.
-export function optHoleCalled(ix: i32): boolean {
-  let i = 0
-  while i < opPendNodes.length {
-    if opPendNodes[i] == ix {
-      opPendBases[i] = -1
-      return true
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// True when `ix` names a place whose type here may come from a narrowing rather than its
-// declaration, so a null-handling finding names the place. A bare name answers from the
-// narrowing bank; a member or index place answers true.
-export function coalNarrowedPlace(ix: i32) {
-  if ix < 0 { return false }
-  const n = nodeAt(ix)
-  match n {
-    Paren => {
-      return coalNarrowedPlace(n.parInner)
-    }
-    Ident => {
-      return narDeclaredTy(identSlotOf(ix, n.identName), -1) >= 0
-    }
-    Member => {
-      return true
-    }
-    Index => {
-      return true
-    }
-    // no other node is a place
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
-}
-
-// May a `??` over an open hole answer with its default's type? Only for a default that
-// is itself a settled non-null type: a nullable default keeps the whole `??` nullable, and a
-// hole-bearing or error default has no answer to borrow. Everything else falls through to the
-// pre-existing `nonNullTy` path unchanged.
-export function coalHoleDeferOk(rt: i32) {
-  if rt < 0 { return false }
-  if rt == TY_ERR { return false }
-  if isNullTy(rt) { return false }
-  if tyHasHole(rt) { return false }
-  const r = tyAt(rt)
-  if r is TyNullable { return false }
-  return true
-}
-
-// Record a `??` whose left operand is still an open A-infer-null hole at typing time, with
-// the answer it received.
-export function noteCoalHole(at: i32, ty: i32, given: i32, hint: boolean) {
-  chPendNodes.push(at)
-  chPendTys.push(ty)
-  chPendGiven.push(given)
-  return chPendHint.push(hint)
-}
-
-// Whether `??` node `ix`'s left operand is a cast already refused at its own node, whose
-// refusal names the `??` (`castCoalNote`); a dead-default finding would repeat it.
-function coalCastRefused(ix: i32): boolean {
-  const n = nodeAt(ix)
-  if !(n is BinExpr) { return false }
-  const c = parenPeelIx(n.binLeft)
-  if c < 0 || !(nodeAt(c) is AsExpr) { return false }
-  for d in E.diags {
-    if d.tat == c { return true }
-  }
-  return false
-}
-
-// The dead-default message when `??` node `ix`'s left operand is a bare `as`: its miss leaves
-// the function rather than reaching the default, so dropping the `??` is the wrong advice.
-function coalBareCastMsg(ix: i32): string {
-  const n = nodeAt(ix)
-  if !(n is BinExpr) { return "" }
-  const c = nodeAt(parenPeelIx(n.binLeft))
-  if !(c is AsExpr) || c.asMode != "prop" { return "" }
-  const ot = nodeTyIxOf(c.asObj)
-  if ot < 0 { return "" }
-  const canMiss = tyAt(ot) is TyUnion
-    || numCastCanFail(primNameStr(primNameOf(ot)), c.asTy)
-  if !canMiss { return "" }
-  return "this `??` default is never used: a bare `as` returns its miss from the function"
-    + " instead of handing it to `??` — write `(x as? "
-    + c.asTy
-    + ") ?? …` to default it here"
-}
-
-// Record `x ?? d` whose left operand's type `lt` admits no `null`: the default is dead. Its message
-// says what is dead, why (the narrowing fact, else the type) and what to do.
-export function recordDeadCoalesce(ix: i32, lt: i32) {
-  if coalCastRefused(ix) { return 0 }
-  const tk = warnNewTok(ix)
-  if tk < 0 { return 0 }
-  let msg = coalBareCastMsg(ix)
-  if msg == "" {
-    const why = coalNonNullWhy(ix, lt)
-    const n = nodeAt(ix)
-    const left = if n is BinExpr { nodeAt(unwrapParen(n.binLeft)) } else { n }
-    const lst = if left is Index { nodeTyOf(left.idxArr) } else { -1 }
-    const inList = lst >= 0 && tyAt(lst) is TyArray
-    msg = "this `??` default is never used: "
-      + (if why != "" { why } else { "`" + tyToStrUser(lt) + "` is never null" })
-      + (if inList { ", and a read past the end of a list stops the program — write `.get(…) ?? …` for a default there" } else { " — drop the `??` and its default" })
-  }
-  findingAdd(warnRows(), ix, tk, "dead-coalesce-default", msg)
-  return 0
-}
-
-// The narrowing fact that makes `??` node `ix`'s left operand non-null, as a clause, or "" when
-// its declared type does: a first `.pop()` where its list is known non-empty (narrowing.md N3.5).
-function coalNonNullWhy(ix: i32, lt: i32): string {
-  const n = nodeAt(ix)
-  if !(n is BinExpr) { return "" }
-  const left = unwrapParen(n.binLeft)
-  const key = nePopKeyOf(left)
-  if key == "" { return coalNarrowedWhy(left, "never null", lt) }
-  return "`"
-    + key
-    + "` is known non-empty here, so this first `"
-    + key
-    + ".pop()` returns a value"
-}
-
-// A clause naming place `left` and its type at this read, and the narrowing for a name the
-// narrowing bank holds; "" when `left` is no place that may be narrowed.
-function coalNarrowedWhy(left: i32, what: string, ty: i32): string {
-  if !coalNarrowedPlace(left) { return "" }
-  const subj = demangleMsg(placeKeyOf(left))
-  if subj == "" || subj.includes("$") { return "" }
-  const how = if nodeAt(left) is Ident { "where flow narrows it to" } else { "where it is" }
-  return "`"
-    + subj
-    + "` is "
-    + what
-    + " here, "
-    + how
-    + " `"
-    + tyToStrUser(ty)
-    + "`"
-}
-
-// The `??` result over a hole default `rt` that fits its left's face `face` only vacuously: its
-// derivation (`HD_COALD`), which each pin answers as the concrete `??` types it; -1 for none.
-// `fix` holds "l" and "r" for an operand that may be a record that already exists (`njFixSet`).
-export function coalDefHole(face: i32, rt: i32, fix: string): i32 {
-  return mkDerivedHole(HD_COALD, fix, face, -1, rt)
-}
 
 // The name of field `field`'s hole on the hole named `baseName`: a body's call `a.f(x)` is
 // recorded against it, so a caller reading those calls asks by this name.
@@ -530,25 +247,10 @@ export function mkDerivedHole(
   return hdMint(kind, field, inner, alt, base)
 }
 
-// The `HD_COAL` result hole of a `??` over hole `base` whose default has type `dft`; `lit` the
-// default's width at the pin when it is a number literal (`litOpHole`), else -1.
-// `fix` holds "l" and "r" for an operand that may be a record that already exists (`njFixSet`).
-export function mkCoalHole(dft: i32, lit: i32, fix: string, base: i32) {
-  return hdMint(HD_COAL, fix, dft, lit, base)
-}
-
 // `mkDerivedHole` for an operator answer beside wide operand `alt`: a concrete type, or a
 // literal operand's width at the pin (`litOpHole`).
 export function mkBinOpHole(field: string, inner: i32, alt: i32, base: i32) {
   return hdMint(HD_BINOP, field, inner, alt, base)
-}
-
-// The width number literal `lit` takes as an operand beside hole `base` (`HD_LITW`, rule `op`),
-// which an operator's or `??`'s result over the two reads at the pin; -1 where `lit` is none.
-export function litOpHole(lit: i32, base: i32): i32 {
-  const own = numLitOwnTy(lit)
-  if own < 0 { return -1 }
-  return hdMint(HD_LITW, "op", own, lit, base)
 }
 
 // Mints derivation `kind` off hole `base`, -1 when `base` is not a hole.
@@ -645,21 +347,6 @@ export function hdOwnArrow(inner: i32, callee: i32): i32 {
   return if moved { mkFuncTy(ps, f.fnRet) } else { inner }
 }
 
-// Derivation `kind` with fact `alt` off hole `base`, named `pre` before `base`'s name: a hole
-// another arena's derivation rendered, minted again by that name (its arena type facts unkept).
-export function hdMintAs(
-  kind: i32,
-  field: string,
-  alt: i32,
-  pre: string,
-  base: i32,
-) {
-  if base < 0 { return -1 }
-  const bt = tyAt(base)
-  if !(bt is TyVar) { return -1 }
-  return hdMintNamed(kind, field, -1, alt, base, pre + bt.tvName)
-}
-
 function hdMintNamed(
   kind: i32,
   field: string,
@@ -689,7 +376,6 @@ function hdMintNamed(
   hdDepth.push(hdDepthOf(base) + 1)
   while hdRowOfTy.length <= ix { hdRowOfTy.push(-1) }
   hdRowOfTy[ix] = row
-  hdTyNameNote(nm, ix)
   if (
     kind == HD_RET
     || kind == HD_FLD
@@ -704,93 +390,4 @@ function hdMintNamed(
     hdKidsOfBase[base] = kids
   }
   return ix
-}
-
-// The argument the body delivered a parked cast to, recorded so the pin can re-ask the compare
-// the body already passed. `argIx` is the argument node — the cast itself, through parens — so
-// the re-ask anchors exactly where the annotated twin's `argument N:` does. Last write wins.
-export function noteCastArgDest(argIx: i32, argN: i32, exp: i32) {
-  // Free when nothing is parked, which is every call in almost every program — this runs once
-  // per argument of every call, so the peel must sit behind the emptiness test, not in front.
-  if holeCastIx.length < 1 { return 0 }
-  if exp < 0 { return 0 }
-  if tyIsHole(exp) { return 0 }
-  let cix = argIx
-  let peeled = false
-  while !peeled {
-    const cn = nodeAt(cix)
-    if cn is Paren { cix = cn.parInner } else { peeled = true }
-  }
-  let i = 0
-  while i < holeCastIx.length {
-    if holeCastIx[i] == cix {
-      holeCastArgN[i] = argN
-      holeCastArgExp[i] = exp
-      holeCastArgIx[i] = argIx
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// True when `ix` is (through parens) an `as` cast this body parked on a hole — a cast whose
-// result type the pin can still widen to `T | null`, so no reader may treat it as settled.
-export function coalParkedHoleCast(ix: i32): boolean {
-  if holeCastIx.length < 1 { return false }
-  let cix = ix
-  let peeled = false
-  while !peeled {
-    const cn = nodeAt(cix)
-    if cn is Paren { cix = cn.parInner } else { peeled = true }
-  }
-  let i = 0
-  while i < holeCastIx.length {
-    if holeCastIx[i] == cix { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// Record / read a hole binding the body wrote to, by `<holeName>.<ident>`. Idempotent.
-export function noteCastClobber(key: string) {
-  if castClobbered(key) { return 0 }
-  holeCastClob.push(key)
-  return 0
-}
-
-export function castClobbered(key: string): boolean {
-  let i = 0
-  while i < holeCastClob.length {
-    if holeCastClob[i] == key { return true }
-    i = i + 1
-  }
-  return false
-}
-
-export function coalReset() {
-  holeCastMode = []
-  holeCastVar = []
-  holeCastClob = []
-  holeCastTgtTy = []
-  holeCastTgtName = []
-  holeCastIx = []
-  holeCastRet = []
-  holeCastArgN = []
-  holeCastArgExp = []
-  holeCastArgIx = []
-  chPendNodes = []
-  chPendTys = []
-  chPendGiven = []
-  chPendHint = []
-  ihPendNodes = []
-  ihPendHoles = []
-  ihPendOthers = []
-  ihPendGiven = []
-  ihPendFn = []
-  opPendNodes = []
-  opPendBases = []
-  opPendHoles = []
-  opPendProps = []
-  opPendHint = []
-  return ihPendWant = []
 }

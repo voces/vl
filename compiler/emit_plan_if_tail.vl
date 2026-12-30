@@ -9,7 +9,6 @@
 import {
   ArrayLit,
   Block,
-  FuncDecl,
   Ident,
   IfStmt,
   JT_JOIN,
@@ -17,19 +16,14 @@ import {
   MatchExpr,
   NullLit,
   P,
-  TypeRef,
   arenaEpochNow,
   arenaRefWritesNow,
   joinTail,
   nodeAt,
 } from "./ast"
-import { recordJoinSeen } from "./check_core_state"
-import { ifYieldsNoValue } from "./check_if_value"
-import { collectRetValues } from "./check_nj_join"
 import { nodeTyFrameNow, nodeTyIxOf, nodeTyWrites } from "./check_node_tys"
 import {
   TyNullable,
-  TyObj,
   tyAt,
   tyBearsNull,
   tyEmitEpoch,
@@ -37,32 +31,18 @@ import {
 } from "./check_types"
 import { unwrapParen } from "./emit_base"
 import { nodeTyAt } from "./emit_capture_frames"
-import {
-  fnDeclaresNonVoid,
-  fnRetNullBearing,
-  memberCallYieldsValue,
-} from "./emit_nullable_rets"
 import { ifArmValueExpr } from "./emit_query"
 import { recordBaseTy } from "./emit_join_records"
 import { emitPhaseReached } from "./emit_state"
 import { holeOperandTyOf } from "./emit_ty_canon"
 import { tyEqSealed } from "./emit_ty_seal"
 import { emitPassGen, memoKeyNew, memoMoved, memoMoved3 } from "./memo"
-import { tyStepElem, tyStepRet } from "./tyquery"
-
-function tailStmtUnset(_s: i32, _f: i32): boolean { return __trap__() }
-
-// `stmtIsTailValue` (compiler/emit_classify.vl), which imports this module; `emitProgramReset`
-// installs it.
-export let tailStmtValueFn: (stmtIx: i32, fnIx: i32) => boolean = tailStmtUnset
+import { tyStepElem } from "./tyquery"
 
 // Each `if`'s summary, for the instance asked and the node-type frame read (`nodeTyFrameNow`),
 // while the pass, the types, the arena and the node types it read are unchanged. Served once the
 // arena is final, before which a pass may rewrite an arm in place without a reported edit.
 const itKey = memoKeyNew(5)
-let itFnAt: Map<i32, i32> = Map()
-let itFrAt: Map<i32, i32> = Map()
-let itBitsAt: Map<i32, i32> = Map()
 let itNulFrAt: Map<i32, i32> = Map()
 let itNulAt: Map<i32, boolean> = Map()
 type IfRow = { fn: i32, fr: i32, gen: i32, val: i32 }
@@ -72,9 +52,6 @@ let jrbFinal = jrbMemoNew()
 
 // Forgets every summary: at each program's emit prologue, and when an input of `itKey` moved.
 export function ifTailSummaryReset() {
-  itFnAt = Map()
-  itFrAt = Map()
-  itBitsAt = Map()
   itNulFrAt = Map()
   itNulAt = Map()
   itRowAt = Map()
@@ -118,14 +95,6 @@ export function ifRowPut(ix: i32, fnIx: i32, v: i32, g: i32): i32 {
   return v
 }
 
-// The summary's bits: each answer, and whether it is known.
-const IT_TAIL_KNOWN = 1
-const IT_TAIL = 2
-const IT_MEMBERS_KNOWN = 4
-const IT_MEMBERS = 8
-const IT_THEN_KNOWN = 16
-const IT_THEN = 32
-
 // Whether the summaries may be read and written now; forgets them when an input of `itKey` moved.
 function itLive(): boolean {
   if !emitPhaseReached("arenaFinal") { return false }
@@ -134,200 +103,6 @@ function itLive(): boolean {
   moved = memoMoved(itKey, 4, nodeTyWrites) || moved
   if moved { ifTailSummaryReset() }
   return true
-}
-
-// The summary bits of the `if` at `ix` for instance `fnIx` in the current frame, 0 when none is.
-function itBitsOf(ix: i32, fnIx: i32): i32 {
-  if (itFnAt[ix] ?? -2) != fnIx || (itFrAt[ix] ?? -2) != nodeTyFrameNow() {
-    return 0
-  }
-  return itBitsAt[ix] ?? 0
-}
-
-// Records answer `v` under the `known` bit and its answer bit `yes` for the `if` at `ix`.
-function itPut(ix: i32, fnIx: i32, known: i32, yes: i32, v: boolean): boolean {
-  const had = itBitsOf(ix, fnIx)
-  itFnAt[ix] = fnIx
-  itFrAt[ix] = nodeTyFrameNow()
-  itBitsAt[ix] = had | known | (if v { yes } else { 0 })
-  return v
-}
-
-// True if the arm at `blockIx` is a block with no statements: no tail to give a value. A
-// non-block arm (an `else if` chain) answers false.
-export function ifTailArmIsEmpty(blockIx: i32): boolean {
-  if blockIx < 0 { return false }
-  const ab = nodeAt(blockIx)
-  if ab is Block { return ab.blkStmts.length == 0 }
-  return false
-}
-
-// True if the block at `blockIx` ends in a bare tail value (an implicit return) rather than an
-// explicit `return`, a loop or another statement. A nested `if` tail answers `ifTailIsValue`.
-export function blockTailIsValue(blockIx: i32, fnIx: i32): boolean {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const n = b.blkStmts.length
-    if n == 0 { return false }
-    const last = b.blkStmts[n - 1]
-    if nodeAt(last) is IfStmt { return ifTailIsValue(last, fnIx) }
-    return tailStmtValueFn(last, fnIx)
-  }
-  return false
-}
-
-// An if-arm block's tail is a value: a bare value, or an else-less `if` whose then-arm is one
-// (its `T | null`), at any depth.
-function armTailIsValue(blockIx: i32, fnIx: i32): boolean {
-  if blockTailIsValue(blockIx, fnIx) { return true }
-  const b = nodeAt(blockIx)
-  if !(b is Block) { return false }
-  const n = b.blkStmts.length
-  if n == 0 { return false }
-  const last = b.blkStmts[n - 1]
-  const s = nodeAt(last)
-  if s is IfStmt {
-    if s.ifElse < 0 { return elseLessThenIsValue(last, s.ifThen, fnIx) }
-  }
-  return false
-}
-
-// `armTailIsValue` of the then arm `thenIx` of the else-less `if` at `ix`, kept in its summary.
-function elseLessThenIsValue(ix: i32, thenIx: i32, fnIx: i32): boolean {
-  if !itLive() { return armTailIsValue(thenIx, fnIx) }
-  const had = itBitsOf(ix, fnIx)
-  if (had & IT_THEN_KNOWN) != 0 { return (had & IT_THEN) != 0 }
-  return itPut(ix, fnIx, IT_THEN_KNOWN, IT_THEN, armTailIsValue(thenIx, fnIx))
-}
-
-// True if the `if`/`else` at `stmtIx` has an arm that ends in a bare value rather than an
-// explicit `return`, so it lowers as a valued tail. An else-less `if` can fall through with no
-// value and never qualifies. Kept in the `if`'s summary.
-export function ifTailIsValue(stmtIx: i32, fnIx: i32): boolean {
-  if !itLive() { return ifTailIsValueGo(stmtIx, fnIx) }
-  const had = itBitsOf(stmtIx, fnIx)
-  if (had & IT_TAIL_KNOWN) != 0 { return (had & IT_TAIL) != 0 }
-  return itPut(
-    stmtIx,
-    fnIx,
-    IT_TAIL_KNOWN,
-    IT_TAIL,
-    ifTailIsValueGo(stmtIx, fnIx),
-  )
-}
-
-function ifTailIsValueGo(stmtIx: i32, fnIx: i32): boolean {
-  // An `else if` chain is walked along its spine, so its depth costs no stack: `links`
-  // holds the links that deferred to their `else if`, and `r` is the deepest link's answer.
-  const links: i32[] = []
-  let last = -1
-  let r = false
-  let cur = stmtIx
-  while cur >= 0 {
-    const at = cur
-    cur = -1
-    const s = nodeAt(at)
-    if s is IfStmt {
-      last = at
-      const v = ifLinkTailValue(s, at, fnIx)
-      if v == 2 {
-        links.push(at)
-        cur = s.ifElse
-      } else {
-        r = v == 1
-      }
-    }
-  }
-  if r || links.length == 0 { return r }
-  // A deferring link whose next link answered false answers `ifArmsAllMemberValues` of itself:
-  // its then arm's verdict and the next link's, read bottom-up one step per link.
-  let all = ifArmsAllMemberValues(last, fnIx)
-  let k = links.length - 1
-  while k >= 0 {
-    const s = nodeAt(links[k])
-    if s is IfStmt { all = all && armBlockAllMemberValues(s.ifThen, fnIx) }
-    if all { return true }
-    k = k - 1
-  }
-  return false
-}
-
-// One link of `ifTailIsValue`: 1 or 0 for its answer, or 2 when it defers to its `else if`.
-function ifLinkTailValue(s: IfStmt, at: i32, fnIx: i32): i32 {
-  // An else-less `if` never qualifies here: the `fRetVoid` fixpoint must not treat a void
-  // recursive tail `if n>0 { rec(n-1) }` as a value. `elseLessNullableTail` owns the nullable case.
-  if s.ifElse < 0 { return 0 }
-  // The checker's verdict: an arm that completes with no value makes the `if` a statement —
-  // in a function that is not declared non-void, the only context that discards a tail.
-  if ifYieldsNoValue(at) && !fnDeclaresNonVoid(fnIx) { return 0 }
-  // An empty arm disqualifies the whole `if`: `if c { } else { buf.push(1) }` has one
-  // value arm and is still no value.
-  if ifTailArmIsEmpty(s.ifThen) { return 0 }
-  if ifTailArmIsEmpty(s.ifElse) { return 0 }
-  if armTailIsValue(s.ifThen, fnIx) { return 1 }
-  const els = nodeAt(s.ifElse)
-  if !(els is Block) { return 2 }
-  if armTailIsValue(s.ifElse, fnIx) { return 1 }
-  // A member-call arm counts only when EVERY arm is a value: one `xs.push(x)` arm
-  // beside a `print(0)` arm is a statement tail, and the function stays void.
-  if ifArmsAllMemberValues(at, fnIx) { return 1 }
-  return 0
-}
-
-// Every arm of the else-ful `if` chain at `stmtIx` ends in a tail value or a member call the
-// checker typed non-void; a nested `if` arm must itself qualify. False on an empty arm. Kept in
-// the `if`'s summary.
-function ifArmsAllMemberValues(stmtIx: i32, fnIx: i32): boolean {
-  if !itLive() { return ifArmsAllMemberValuesGo(stmtIx, fnIx) }
-  const had = itBitsOf(stmtIx, fnIx)
-  if (had & IT_MEMBERS_KNOWN) != 0 { return (had & IT_MEMBERS) != 0 }
-  const v = ifArmsAllMemberValuesGo(stmtIx, fnIx)
-  return itPut(stmtIx, fnIx, IT_MEMBERS_KNOWN, IT_MEMBERS, v)
-}
-
-function ifArmsAllMemberValuesGo(stmtIx: i32, fnIx: i32): boolean {
-  const s = nodeAt(stmtIx)
-  if s is IfStmt {
-    if s.ifElse < 0 { return false }
-    if !armBlockAllMemberValues(s.ifThen, fnIx) { return false }
-    const els = nodeAt(s.ifElse)
-    if els is Block { return armBlockAllMemberValues(s.ifElse, fnIx) }
-    return ifArmsAllMemberValues(s.ifElse, fnIx)
-  }
-  return false
-}
-
-// The last statement of the block at `blockIx` qualifies for `ifArmsAllMemberValues`.
-function armBlockAllMemberValues(blockIx: i32, fnIx: i32): boolean {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const n = b.blkStmts.length
-    if n == 0 { return false }
-    const last = b.blkStmts[n - 1]
-    if nodeAt(last) is IfStmt { return ifArmsAllMemberValues(last, fnIx) }
-    return tailStmtValueFn(last, fnIx) || memberCallYieldsValue(last)
-  }
-  return false
-}
-
-// True if the statement at `stmtIx` is a body-tail `if`/`else` whose arms yield a value
-// (implicit return), so it lowers tail-aware.
-export function lastStmtIsValueIf(stmtIx: i32, fnIx: i32): boolean {
-  if nodeAt(stmtIx) is IfStmt { return ifTailIsValue(stmtIx, fnIx) }
-  return false
-}
-
-// True if the body-tail statement at `stmtIx` is an else-less `if` whose then-arm yields a value
-// and function `fnIx` returns a nullable type, so the fall-through is that nullable's `null`.
-// Asked only at emit time, where `fRetVoid` is final, so it never perturbs that fixpoint.
-export function elseLessNullableTail(stmtIx: i32, fnIx: i32): boolean {
-  const s = nodeAt(stmtIx)
-  if s is IfStmt {
-    if s.ifElse >= 0 { return false }
-    if !elseLessThenIsValue(stmtIx, s.ifThen, fnIx) { return false }
-    return fnRetNullBearing(fnIx)
-  }
-  return false
 }
 
 // True if the `if` link at `ifIx` can yield `null` in instance `fnIx`: its join is nullable
@@ -433,55 +208,6 @@ export function initJoinsWiderRecord(ini: i32, ty: i32): boolean {
     return joinsWiderRecordIn(ini, ty, null)
   }
   return joinsWiderRecordIn(ini, ty, jrbFinal)
-}
-
-// Whether the lambda at `ix` returns a join of records wider than its tails, one of whose
-// fields is itself a record.
-export function lambdaJoinsNestedRecord(ix: i32): boolean {
-  const ln = nodeAt(ix)
-  if ln is FuncDecl {
-    // A return the author declared names its row by that declaration, and runs.
-    if ln.fnRet >= 0 {
-      const rt = nodeAt(ln.fnRet)
-      if rt is TypeRef {
-        if rt.pos >= 0 { return false }
-      }
-    }
-  } else {
-    return false
-  }
-  const rty = tyStepRet(nodeTyIxOf(ix))
-  if !fnRetJoinsWiderRecord(ix, rty) { return false }
-  const rb = recordBaseTy(rty)
-  if rb < 0 { return false }
-  const t = tyAt(rb)
-  if t is TyObj {
-    let i = 0
-    while i < t.objFieldTypes.length {
-      if recordBaseTy(t.objFieldTypes[i]) >= 0 { return true }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// Whether function `fnIx`, checked to return the record `rty`, returns a record of another
-// type anywhere: the returns join to `rty` and each must be built at its row. Each
-// return's tail is read as `initJoinsWiderRecord` reads a join's.
-export function fnRetJoinsWiderRecord(fnIx: i32, rty: i32): boolean {
-  if !recordJoinSeen() || fnIx < 0 { return false }
-  const base = recordBaseTy(rty)
-  if base < 0 { return false }
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return false }
-  const memo = if emitPhaseReached("arenaFinal") { jrbFinal } else { null }
-  if memo != null { jrbMemoFresh(memo) }
-  const rets: i32[] = []
-  collectRetValues(fn.fnBody, rets)
-  for r in rets {
-    if tailDiffers(r, base, memo) { return true }
-  }
-  return false
 }
 
 // `initJoinsWiderRecord`, its summaries kept in `memo` where one is given.

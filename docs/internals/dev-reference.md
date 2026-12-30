@@ -4,7 +4,7 @@ Evergreen operational reference for building, testing, debugging, and running ra
 
 ## Pipeline & layout
 
-`source -> compiler/lexer.vl -> compiler/parser.vl (hand-written AST, compiler/ast.vl) -> checker (check_*.vl, typecheck.vl) -> emitter pass table (emit_*.vl) -> IR (ir_*.vl) -> WasmGC`.
+`source -> compiler/lexer.vl -> compiler/parser.vl (hand-written AST, compiler/ast.vl) -> core (core/*.vl: names, types, calls, findings, then the IR of each function) -> IR passes (ir_*.vl) -> emitter (emit_*.vl, wasmEmit.vl) -> WasmGC`.
 See [`docs/architecture/README.md`](../architecture/README.md) for mechanism invariants.
 
 - `compiler/` — self-hosted compiler (`*.vl`) compiled to the wasm seed (`build/vl-compiler.wasm`), plus side-effect-free `.ts` leaves for LSP/playground/JS hosts (`coreTypes.ts`, `diagnostics.ts`, `optHost.ts`, `trapHost.ts`, no `node:`/`process`). `runtime/loader.js` loads built modules.
@@ -53,8 +53,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Generated-code cost**: `vl run scripts/plumb-shape-cost.vl -- --check` gates guest fuel (`+5%`) and live memory at compile end (`+5%`).
 - **Wall-time vs fuel**: fuel is the deterministic tripwire; wall-time decisions use `scripts/perf/wall-ab.vl` (interleaved rounds, 95% CI below zero) or `scripts/perf/cache-reading.vl`.
 - **Seed size** (reported, not gated): `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm` against `scripts/seed-size-baseline.json`.
-- **Late demands & re-type rows**: `vl run scripts/late-demands.vl -- --check` against `scripts/late-demands-baseline.txt` and `scripts/set-gaps-baseline.txt`; any fnrep re-type row fails (`$VL_LATE_DEMANDS=1` prints keys; update baselines only from a fixpoint seed).
-- **The new core against today's**: `vl run scripts/both-cores.vl` runs every program of `tests/cases`, the benchmarks and std's test files on `VL_CORE=new` and counts what is right, not built, refused, wrong or accepted by mistake. `--check` fails when a program of `scripts/both-cores/right.txt` stops being right, or one that `known.txt` doesn't name is wrong; `--opt` runs each right program built with `-O` too, which has to do the same, `--accept` writes `right.txt` again, and `--findings` compares the hints and warnings of both, holds the differences to `findings.txt`, and runs each program again after `--fix`.
+- **Other ways to build**: `vl run scripts/other-builds.vl` builds the cases that run, the benchmarks and std's test files again, with `-O` and from the cache folder, and fails where one does something else. It also fails where the compiler works something out more often than `scripts/build-repeats.txt` allows. `--only P` takes the programs whose path starts with `P`.
 - **Lint & structural budgets**:
   - `scripts/budget.vl` counts lint reports against the `scripts/*-budget-baseline.json` files, per file and downward only. `scripts/lint-self.sh` runs it; `scripts/lint-self.sh --why` names the entries that moved and `--write-baseline` records a fall.
   - The kind-ladder, sentinel-index, comment and unused-state codes are at zero and gated at `info` by `scripts/lint-self.sh` ([`comment-style.md`](comment-style.md)); the rules read the closed sets, node fields and passes they know from `compiler/` on each run (`compilerFacts`, `scripts/lib/ladder-walk.vl`).
