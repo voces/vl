@@ -1,16 +1,9 @@
 import {
   ByteChunk,
-  HELP_BOX_PAYLOAD,
   PK_I16,
-  PK_I8,
-  PK_U16,
   PK_U8,
   SYNTH_CONST_REF,
-  fc,
-  fnStmts,
   gConstExprEmit,
-  gHelpBoxPayload,
-  gImports,
   gMapDeletes,
   gSynthArg,
   gSynthBase,
@@ -22,27 +15,12 @@ import {
   mStructI32Idx,
   mvValKindAt,
   nullBoxSynth,
-  nvDsts,
   sHeapIdx,
-  tailHelpPush,
   uBoxPIdx,
 } from "./gen_state"
 import { VKind } from "./value_kinds"
 import { i32ListIndexOf, u8ListEq } from "./listutil"
-import { SparseTable, sparseNew } from "./sparse_table"
-import { fnPosHeaderOf, instInlFnIx, instInlFnPos } from "./inst_src"
-import { memoGenAdvance, memoGenNew, memoKeyNew, memoMoved } from "./memo"
-import { declOrigOf, identDeclOf } from "./symbols"
 import { mapIntKeyKinds } from "./map_shapes"
-import { fnTagHeldRepOf } from "./check_elab_cap"
-import {
-  PrimName,
-  TyPrim,
-  mkArrayTy,
-  mkNullableTy,
-  tyAt,
-  tySame,
-} from "./check_types"
 
 // `emit_state.vl` — the collection tables, scope stack and per-program rows the emitter's passes
 // share, a leaf of declarations they import and mutate in place. What the code generator owns is
@@ -54,263 +32,10 @@ import {
 // resolved `T.tys` index, padded -1 so a skipped mint falls back to the name
 // path, emptied at the top of `emitProgram`).
 
-// ── binary writer (layer 1) ── the only place bytes are appended, one packed `u8[]`
-// element per byte. State is module-global `let`s (no closures), and `wTarget(buf)`
-// redirects the streaming primitives to `buf`, returning the previous target.
-
-// Each user function's rank among the live ones, -1 for one dead-function elimination removed,
-// and each rank's slot; both empty while every function is live (`fnLiveSet`).
-const fnLiveRank: i32[] = []
-// The first removed function a lowering asks an index of, and the function it is lowering in, or
-// -1: a reachability edge the scan misses, which the emitter raises as an internal error.
-export let fnDeadAsked = -1
-export let fnDeadAskedBy = -1
-
-function fnDeadNote(fe: i32) {
-  if fnDeadAsked < 0 {
-    fnDeadAsked = fe
-    fnDeadAskedBy = fc.fnIx
-  }
-  return 0
-}
-
-// The wasm index of the user function at `fnStmts` slot `fe`: after the imports, by its rank
-// among the live functions.
-export function fnIdx(fe: i32): i32 {
-  if fe >= 0 && fe < fnLiveRank.length {
-    const r = fnLiveRank[fe]
-    if r < 0 { fnDeadNote(fe) }
-    return if r >= 0 { gImports + r } else { gImports + fe }
-  }
-  return gImports + fe
-}
-// The heap-base global's index (the limit is the next one), or -1 when `gHeapUsed` is false.
-export let gHeapGlobalIdx = -1
-// The read-before-init guard. `gInitGuard[gi]` is 1 when some code reachable before
-// global `gi`'s initializer runs names it (reads and writes guarded), 2 when that code assigns a
-// folded `let` (writes only); `gInitFnReach[p]` is the top-level position at which
-// `fnStmts[p]` first becomes callable, `INIT_REACH_NEVER` when no top-level code names it.
-export let gInitGuard: i32[] = []
-export let gInitFnReach: i32[] = []
-export const INIT_REACH_NEVER = 2147483647
-// `gInitAt[gi]` is the top-level position after which global `gi` holds its value: its
-// declaration's, or for a `let` with no initializer the first statement after which the checker
-// finds it assigned on every path (`INIT_REACH_NEVER` when none is), and `gInitAtNode[gi]` that node.
-// `gInitOrder` is every global by that position; `gInitRank[gi]` its place there.
-export let gInitAt: i32[] = []
-export let gInitRank: i32[] = []
-// Whether any global is guarded, and the index of the i32 progress global (the last
-// guarded initializer's `globalStmts` position + 1), or -1 when none is.
-export let gInitAny = false
-export let gInitProgIdx = -1
-// Per guarded global with no initializer, the ordinal of the i32 global its first write sets to
-// 1, else -1: no initializer can overwrite it later, so it holds its value from that write on.
-// The globals trail the progress cell, from `gInitBitBase`; `gInitBitN` of them.
-export let gInitBitIdx: i32[] = []
-export let gInitBitBase = -1
-// The top-level position the start function is lowering, or -1 outside it.
-export let gInitStartOrd = -1
-// Top-level statements (a bare `print(...)`, an assignment, a `while` over globals)
-// run inside the synthetic start function, in source order, after the non-const
-// global inits — the host's `__program__` model.
-export let startStmts: i32[] = []
-export let globalStmtOrd: i32[] = []
-// The declarations of the shared cells `captureBoxRewrite` made, under `cboxDeclKey`. A
-// narrowing of a cell's read, live where a closure is written, is the closure's too, as a bare
-// capture's is.
-export let cboxCellDecls: Map<i32, i32> = Map()
-// The key the capture rewrite's tables hold declaration `d` under: the declaration `d` stands
-// for when it is a minted copy (`declOrigOf`), so a monomorphized copy finds its source's entry.
-export function cboxDeclKey(d: i32) {
-  const o = declOrigOf(d)
-  if o >= 0 { return o }
-  return d
-}
-
-// By capture cell declaration (`cboxDeclKey`), the shape the rewrite built its cell at: 1 a
-// never-filled cell (`T | null`), 2 a nested one (`T[] | null`), 3 a vector's boxes; absent, a plain one.
-export let cboxCellShapes: Map<i32, i32> = Map()
-
-// The cell type the capture rewrite builds for the binding under `key` holding values of type `vt`,
-// by its recorded shape (`cboxCellShapes`); -1 for a vector cell or no `vt`.
-export function cboxCellTyOfKey(key: i32, vt: i32): i32 {
-  const sh = cboxCellShapes[key] ?? 0
-  if vt < 0 || sh == 3 { return -1 }
-  const slot = if sh == 2 { mkArrayTy(vt) } else { vt }
-  return mkArrayTy(if sh >= 1 { mkNullableTy(slot) } else { slot })
-}
-
-// Whether the `Ident` at `ix` reads a shared cell `captureBoxRewrite` made.
-export function cboxReadsCell(ix: i32): boolean {
-  const d = identDeclOf(ix)
-  return d >= 0 && (cboxCellDecls[cboxDeclKey(d)] ?? 0) == 1
-}
-
-// The type the checker recorded for a read `captureBoxRewrite` replaced with `cell[0]`, keyed
-// by the replacing node: the read's narrowing survives only here.
-export let cboxReadTy: Map<i32, i32> = Map()
-// The `cell[0]` nodes `captureBoxRewrite` put in place of an assignment's bare target: the write
-// is to a captured name, and its narrowing lives on the cell's read key.
-export let cboxStoreCells: Map<i32, i32> = Map()
-// The node `emitSoftMsg`'s refusal is anchored at, or -1.
-export let emitSoftAt = -1
-// The unit position of the start body being built or emitted, which
-// frame -1 names no further; -2 outside one.
-export let emitCurStartPos = -2
-// The top-level statement (or global initializer) the synthetic start function is
-// lowering, or -1 outside it. `emitFail` prefers it over `fc.fnIx`: the start
-// function has no `FuncDecl` to name, and the function cursor still points at the
-// last user body lowered — a diagnostic on the wrong function, not a missing one.
-export let emitCurStmtIx = -1
-
-// The `Program` node `emitProgram` receives — the module scope, as an arena
-// index, or -1 outside a compile. Exists for the one consumer a pass table cannot
-// reach: a classifier deep inside code emission with no `rootIx` argument, which must
-// not guess one — after a module merge the arena holds several `Program` nodes.
-export let emitRootIx = -1
-// The three whole-program name -> index tables (symbol-id keyed, R6): dense arrays
-// indexed by the interned sid (`compiler/symbols.vl`), sized where each is built so
-// `sid >= length` means absent, and rebuilt or extended wherever the table changes.
-// `fnIndexBySid` maps a callee's sid to its `fnStmts` index (first wins), O(1).
-export let fnIndexBySid: i32[] = []
-// Sids that name a NESTED (lifted) function (`fnParent[i] >= 0`), 1 = yes.
-// `fnIndexOfInScopeSid` only needs its O(functions) parent-matching scan when the name
-// actually names a nested function; for a plain top-level name (the overwhelming
-// common case) it can skip straight to the O(1) `fnIndexOf`. Built in `buildFnMap`.
-export let nestedNameBySid: i32[] = []
-// A global's sid → its `globalStmts` position (FIRST wins), so `globalIndexOf`
-// is O(1) rather than an O(globals) string-compare scan. Built in `collectFns`.
-export let globalIndexBySid: i32[] = []
-// Per-function VOIDNESS (1 = `()->()`): a `: void` annotation, else the recorded result read
-// by `recordedVoidFns`.
-export let fRetVoid: i32[] = []
-// Function-value / closure ABI: a value is a WasmGC fat-pointer struct `{ env:
-// structref, id: i32, decl: i32 }` (`cloStructIdx`), called via `call_indirect $fnsig` on the
-// id. A heap row can need this struct without the call table. The id is an i32 instead of a
-// `funcref`, which cannot live in the GC heap as a pointer in wasmtime.
-export let fnValUsed = false
-// Whether the program lifts a nested function or a lambda: the only frames that can capture. A
-// program whose function values all name top-level functions keeps it false, and pays for no
-// capture analysis, lambda lifting or closure env. Implies `fnValUsed`.
-export let fnNestUsed = false
-// Each closure signature key's position, dropped with every reset.
-export let cloSigPosBy: Map<string, i32> = Map()
-// A lifted function's captured names and the declaration each reads, in env-field order.
-export type CapList = { cpNames: string[], cpDecls: i32[] }
-// Every lifted function's captures, parallel to `fnStmts`, from the `capsCached` phase on.
-export let capLists: CapList[] = []
-// Set by `emitProgram` while a pass runs that cannot change a capture set without reporting it,
-// so `captureNamesOf` may memoise its walk. `passKeepsCaptures` names those passes.
-export let capMemoArmed = false
-// Parallel to `fnStmts`: the `fnStmts` index of the ENCLOSING lifted function (the
-// frame a lifted function captures from), or -1 for a top-level function. A captured
-// variable's wasm type is resolved against this parent frame. Built during lifting.
-export let fnParent: i32[] = []
-// Per lifted slot: the origin slot of a monomorphized instance, or -1. An instance's body is
-// its origin's and its own slot declares none of the origin's nested functions, so a scope
-// walk continues here where `fnParent` ends — otherwise the flat first-occurrence map answers
-// a sibling frame's same name. Reset with `fnParent`, per program.
-export let fnInstOrigin: i32[] = []
-// The template each lambda clone comes from, by clone node, read for a clone too open to type.
-export let monoLamCloneTmpl: Map<i32, i32> = Map()
-// Parallel to `fnStmts`: a debug display name for a lifted function — the binding a
-// directly-bound lambda binds to (`const foo = (n) => ...` -> `"foo"`), else `""`.
-// Read only by the wasm name section, so a trap backtrace shows `foo` rather than
-// `__lambda_N`; it never enters `fnNameMap`, so call resolution is untouched.
-export let fnDispNames: string[] = []
-// Parallel to `fnStmts`: the struct table index the i-th function returns (when
-// `fRetKind[i]` is `"struct"`/`"nulstruct"`, or a union-variant return's variant
-// index), else `-1`. Populated by `buildFnMap` so `fnRetStructIndex` is a flat lookup.
-export let fRetStructIdx: i32[] = []
-// Parallel to `fnStmts`: the ref-list element type-NAME the i-th function returns (its
-// `S[]`/`N[]` return annotation's element), or "". Lets a ref-list-returning call resolve
-// its distinct element-type table slot.
-export let fRetRArrElem: string[] = []
-// Parallel to `fnStmts`: the ref-list row an inferred list result is built at, recorded once by
-// `fnRetColsFromRecorded` from the rows and function sets of every value it returns; -1 where none
-// is recorded, -2 where the returned values disagree on it.
-export let fRetRListRow: i32[] = []
-// Parallel to `fnStmts`: `1` if the i-th function returns a boolean (declared, or
-// inferred by `fnRetColsFromRecorded`). Drives the `print` import choice for a call
-// argument, since a bool rides an i32 at the wasm level. Not folded into `fRetKind`:
-// `VKind` has no `bool` member, so this stays a side channel beside the kind.
-export let fRetBool: i32[] = []
-// Parallel to `fnStmts`: the stored return kind, seeded by `buildFnMap` and refined by
-// `fnRetColsFromRecorded`. `"i32"` means no non-i32 fact: plain i32, boolean,
-// void and variant returns read it, and so does an annotated `i64[]`, `u8[]` or `f32[]` result,
-// so it is not every list result's lowered kind; the rep of `fRecRetTy` is.
-export let fRetKind: VKind[] = []
-// Parallel to `fnStmts`: the result each function's recorded type gives it (`fnRecordedRetTy`),
-// banked by `recordRetTys` at `recordedVoidFns#2`; -1 where none is recorded.
-export let fRecRetTy: i32[] = []
-// Parallel to `fRetKind`: 1 when this function's un-annotated return yields a
-// literal-union atom (an interned i32 id) rather than a plain i32 — both reps are
-// i32, so a reader of only `fRetKind` cannot tell `print(f())` needs the atom-member
-// widen. Set by `fnRetColsFromRecorded` alone.
-export let fRetLitAtom: i32[] = []
-// Parallel to `fRetKind`: 1 when this function's result, annotated or not, is the nullable
-// literal-union atom, whose `null` is the `-1` sentinel.
-export let fRetNulAtom: i32[] = []
-// Parallel to `fRetKind`: the type the result is built at, minted once: the annotation's, else the
-// built type `fnRetColsFromRecorded` derives (`fnRetBuiltTy`). -1 until the row is complete.
-export let fRetTy: i32[] = []
-// Promotion of a top-level binding to a start-function local (G2c), since `wasm-opt`
-// does not do this itself: `gPromoOk[gi]` marks the `LetDecl` at `globalStmts[gi]` as
-// living in local `gPromoSlot[gi]`. The safety predicate is `globalPromotable`;
-// a hole in it is a loud reject, never a wrong class.
-export let gPromoOk: i32[] = []
-export let gPromoSlot: i32[] = []
-export let gCellIdx: i32[] = []
-export let gPromoInStart = false
-// A module `const` whose initializer lowers to one scalar immediate is read as that immediate:
-// `gFoldOk[gi]` is 1 when every read folds, and its bytes are `gFoldPool[gFoldAt[gi]..]` for
-// `gFoldLen[gi]` bytes, captured by `captureFoldedConsts`; `gFoldAt` is -1 until then.
-export let gFoldOk: i32[] = []
-export let gFoldAt: i32[] = []
-export let gFoldLen: i32[] = []
-export let gFoldPool: u8[] = []
-// Inferred-binding union tables: the arena index of each un-annotated binding whose union
-// is inferred (an if-expression's join, a nullable optional chain), and the
-// value-union name it carries.
-export let nliLetIxs: i32[] = []
-export let nliNames: string[] = []
-
-// Parallel to `localIsRef`: for a for-in element loop variable, the iterable
-// expression node it iterates; `-1` otherwise. A loop var has no declaration node, so
-// a question answerable only from the iterable must reach it via the slot — keying on
-// the loop-var name instead is a miscompile, since two loops may share a name.
-export let localLoopIter: i32[] = []
-// Parallel to `localIsRef`: for the SECOND name of a `for k, v in m` map walk, the map
-// expression walked; `-1` otherwise. The value's questions go to the map's vals slot.
-export let localPairIter: i32[] = []
-// Parallel to `localIsRef`: the declaration node (`LetDecl`, a for-in's `LoopVar`, or the
-// `ForRange` of a range variable) the slot holds; `-1` for an emitter-synthesized temp. A
-// monomorphized instance keeps its only concrete type at the declaration, since every leaf
-// expression node stays shared with the generic body — the slot is the only route to it.
-export let localDeclIx: i32[] = []
-// The slot each declaration of the frame holds, keyed by the declaration and by the one a minted
-// copy stands for; written by `markLocalDecl` alone, so a read resolves through its declaration.
-export let localSlotOfDecl: Map<i32, i32> = Map()
-// Moves each time a frame's local tables are rebuilt or grow, so a memo over what a read's slot
-// holds is current only inside the frame that computed it.
-export let localFrameGen = 0
-// The stack position of `name`'s innermost live binding, or -1.
-function scopeLivePos(name: string): i32 { return fc.scopeTopOf[name] ?? -1 }
-
-// The declared-local position bound to `name` by the innermost live scope frame, or
-// -1 if not a live lexical binding, so a shadowing inner `let` wins. Lives beside the
-// stack because both halves of name resolution ask it from different modules; two tables
-// answering separately let a shadowing local be ignored.
-export function scopeSlotOf(name: string) {
-  const p = scopeLivePos(name)
-  if p < 0 { return -1 }
-  return fc.scopeSlots[p]
-}
-
 // Where `emitProgram` stands on its one timeline, cleared per program and advanced only by
 // its pass loop: `monomorphizing` while `monomorphize` runs, `monomorphized` after it (a shape
 // interned later is an instance's re-spelling), `capsCached` once `capCacheBuild` makes the
-// capture cache valid. `rowsFinal` once `registerReachRows` has registered every row a rep reads.
+// capture cache valid. `rowsFinal` once every row a rep reads is registered.
 export type EmitPhase = "passes"
   | "monomorphizing"
   | "monomorphized"
@@ -337,25 +62,6 @@ export function emitPhaseReached(p: EmitPhase): boolean {
 // `emitPhase`'s rank, kept beside it by `emitPhaseSet`, its one writer.
 const emitPhaseNow = 0
 
-export let sDeclared = false
-export let sNames: string[] = []
-
-// Whether struct row `i` came from a DECLARED type name. 1 = declared, 0 = not.
-export let sRowDecl: i32[] = []
-// Whether struct row `i` is an inline record shape's row; false past its end.
-export let sShapeRow: boolean[] = []
-
-// Whether struct row `si` is an inline record shape's row.
-export function sRowIsShape(si: i32): boolean {
-  return si >= 0 && si < sShapeRow.length && sShapeRow[si]
-}
-export let sFieldNames: string[] = []
-export let sFieldStart: i32[] = []
-export let sFieldCount: i32[] = []
-// The field codes: the storage kind a field's storage type (`sFieldStoreTy`,
-// `armFieldStoreTy`) derives, which `pushFieldStorage` turns into a valtype. Integers because they live in i32 tables and in
-// the object-literal order stash (`100 + code`).
-export const FC_I32 = 0            // `i32`, `boolean` and a literal-union atom
 export const FC_STR = 3            // `string`, and an inline literal-union set
 export const FC_I32_LIST = 4       // `i32[]`, `boolean[]` and a literal-union atom list
 export const FC_REF_LIST = 5       // a list of structs, unions, closures, lists or maps
@@ -367,7 +73,6 @@ export const FC_F64 = 17
 export const FC_NUL_I32_LIST = 18
 export const FC_MAP = 19
 export const FC_NUL_STR = 20
-export const FC_NUL_BOOL = 21
 export const FC_NUL_CLOSURE = 22
 export const FC_I64 = 23
 export const FC_F64_LIST = 25
@@ -375,7 +80,6 @@ export const FC_I64_LIST = 26
 export const FC_F32_LIST = 27
 export const FC_NUL_REF_LIST = 28
 export const FC_NUL_MAP = 29
-export const FC_NUL_LIT_UNION = 30 // the atom slot with `-1` as `null`
 export const FC_NUL_STR_LIST = 31
 export const FC_NUL_F64_LIST = 32
 export const FC_NUL_I64_LIST = 33
@@ -386,20 +90,6 @@ export const FC_NUL_NONE = 37      // the `null` unit type, a `nullref` slot
 export const FC_V128 = 38          // a 128-bit vector, a `v128` slot
 export const FC_V128_LIST = 39     // `F32x4[]`, the v128 list wrapper
 export const FC_NUL_V128_LIST = 40 // `F32x4[] | null`, the v128 list wrapper in a nullable slot
-// Parallel to `sFieldNames`: for a ref-list field (code 5) the element type-NAME (the
-// table key into `rlElemName`); "" for any non-ref-list field. Lets a field store/load /
-// empty-`[]` field-assign resolve the field's distinct ref-list slot.
-export let sFieldElemName: string[] = []
-// Arena-index sidecar parallel to `sFieldElemName`, recorded by `recordSFieldElemRowTy`
-// (destringify phase D5). `sFieldElemName` is the input to every slot resolver the
-// field layer consults, so the name column cannot retire while it is the only way to
-// ask which slot a field's element type uses — this is the arena answer.
-export let sFieldElemTyIx: i32[] = []
-// Structural slot dedup, the twin pattern `rlTwin`/`mvTwin`/`uVarTwin` repeat: VL is
-// structurally typed, so `type A = {v:i32}` and `type B = {v:i32}` must share one
-// WasmGC heap type or a `B` value flowing to an `A` slot mismatches. `sTwin[i]` is the
-// smallest earlier slot with the same canonical key, or `i` itself when first of its shape.
-export let sTwin: i32[] = []
 // The declared supertype column, parallel to `sNames`: the struct slot whose
 // emitted field list is the longest proper prefix of this slot's, or -1, letting
 // `emitTypeSection` write a `(sub $Narrow ...)` row so `(ref $Wide)` accepts a
@@ -414,161 +104,6 @@ export function sSuperAt(si: i32): i32 {
   if si >= sSuper.length { return -1 }
   return sSuper[si]
 }
-// Arena-index sidecar parallel to `sNames`, recorded by `recordSTyIx` at the mint site
-// (destringify phase D0). `slotCanonId` would otherwise parse `sNames[si]` back into a
-// type before computing the structural key; recording the index at the mint removes
-// that round-trip and covers rows a name cannot resolve at all (synthetic `#anon` shapes).
-export let sTyIx: i32[] = []
-// True for a reference row: a union arm's record that no struct row held, given a row on the arm's
-// heap with no type-section entry. Every struct-table walk
-// skips one until the shape-to-row lookup answers the struct row only.
-export let sRefRow: boolean[] = []
-export function sIsRefRow(si: i32): boolean {
-  if si < 0 || si >= sRefRow.length { return false }
-  return sRefRow[si]
-}
-// An anonymous row whose recorded type is a hole's context to the minting literal's own record
-// type, so a code-0 field still says whether it holds `i32`, `boolean` or a literal set.
-export let sAnonOwnTy: Map<i32, i32> = Map()
-// The anonymous row each record literal is minted at, by literal node, and the instance that
-// mints it (-1 for the whole-program pass). Written only by `anonMintRowFor`.
-export let sLitMintRow: Map<i32, i32> = Map()
-export let sLitMintFn: Map<i32, i32> = Map()
-// The row a record literal is built at in an instance that types it holding a tagged set's id,
-// by literal node; one row serves every such instance, as an id is an `i32` in each.
-export let sLitIdRow: Map<i32, i32> = Map()
-// Ref-list rows: one `{ backing, len, cap }` wrapper per distinct element type, over a
-// backing of `(array (mut (ref null $elem)))` so grow's default can fill spare slots. A read
-// is `array.get` then `ref.as_non_null`, safe since `[0,len)` is always populated.
-export let rlElemName: string[] = []
-// Whether any ref-list row is interned: the program builds some list of references, so the
-// ref-list lowerings have a backing and wrapper to name.
-export function rlRowsMinted(): boolean { return rlElemName.length > 0 }
-// Per ref-list slot: the element's rep identity (destringify D2), the hash-consed
-// structural id `repElemIdOfNameTy` answers. Two slots share a wrapper heap type iff
-// their `rlElemKey` matches; `rlInternNameTy` dedups on it.
-// Parallel to `rlElemName`, which survives only for downstream diagnostic/nominal name resolvers.
-export let rlElemKey: i32[] = []
-// Arena-index sidecar per ref-list slot, recorded by `rlInternNameTy` from the stored
-// spelling (destringify D5-final): the structural input `rlElemName` readers
-// (`rlElemStructRow` and the slot finds by type) use instead of re-deriving
-// structure by string surgery. -1 also covers a spelling neither the nominal nor the annotation path resolves.
-export let rlElemTyIx: i32[] = []
-// Per type-annotation node: the ref-list row the node's ref-array spelling interned,
-// or -1 when not a ref-array annotation. Recorded by `collectA`'s ref-array arm so
-// annotation-node consumers read the row instead of re-deriving it from the rendered
-// name. `annRlNul` parallels it with the `| null` tri-state (1 nullable, 0 bare, -1 uncovered).
-export let annRlSlot: SparseTable = sparseNew(-1)
-// Per list-literal node: the ref-list row the intern pass minted its elements at, or -1.
-export let arrLitRlSlot: SparseTable = sparseNew(-1)
-export let annRlNul: SparseTable = sparseNew(-1)
-// `annRlSlot` and `annRlNul` of an annotation a header shares with its template, per instance:
-// `annAtKeyName` to [row, flag].
-export let annRlAtKey: Map<string, i32[]> = Map()
-// ...and the annotation node that name spells, or -1, for a reader that wants its type.
-export let arrLitCommitAnn: SparseTable = sparseNew(-1)
-// The twin column (see `sTwin`) for the ref-list layer, keyed by the resolved element
-// heap: a slot's (backing, wrapper) pair is structurally uniform across every element
-// kind, so two slots with the same `rlElemHeap` must share one pair — otherwise `B[]`
-// and `A[]` sharing a struct heap still mismatch `(ref $S)` at the call boundary.
-export let rlTwin: i32[] = []
-// Resolves the ref-list rows minted after `mAssignTypeIndices` assigned the pairs: each one's twin,
-// pair and element heap, at mint time. Installed there and removed by `rlMvTablesReset`.
-function rlLateRowsNone(_n: i32): i32 { return 0 }
-const rlLateRowsFn: (n: i32) => i32 = rlLateRowsNone
-export function rlLateRows(n: i32): i32 { return rlLateRowsFn(n) }
-// Mints the map structs of the map value slots minted after `mAssignTypeIndices`, at mint time.
-// Installed there and removed by `rlMvTablesReset`.
-const mvLateSlotsFn: (n: i32) => i32 = rlLateRowsNone
-export function mvLateSlots(n: i32): i32 { return mvLateSlotsFn(n) }
-// The ref-list row of element type `ty`, minted on a miss from collectA#2 on; -1 before it, or
-// for a type with no closed row.
-const rlRowMintFn: (ty: i32, arm: boolean) => i32 = rlRowMintNone
-function rlRowMintNone(_ty: i32, _arm: boolean): i32 { return -1 }
-export function rlRowMint(ty: i32): i32 { return rlRowMintFn(ty, false) }
-// The ref-list row of a union arm's element type `ty`, minted on a miss alongside `rlRowMint`,
-// including an element that holds a function, whose arm declares it; -1 before it.
-export function rlArmRowMint(ty: i32): i32 { return rlRowMintFn(ty, true) }
-// The struct row union-variant field row `ufn` (a nested record) stores, minted on a miss
-// alongside `rlRowMint`; -1 before it.
-const armStructRowMintFn: (ufn: i32) => i32 = arrLitMintNone
-export function armStructRowMint(ufn: i32): i32 {
-  return armStructRowMintFn(ufn)
-}
-// The ref-list row of open element type `ty` (a template field's `T | K`), keyed and
-// classified by that type and stored under the label `nm`, minted on a miss alongside
-// `rlRowMint`; -1 before it.
-function rlOpenRowMintNone(_ty: i32, _nm: string): i32 { return -1 }
-const rlOpenRowMintFn: (ty: i32, nm: string) => i32 = rlOpenRowMintNone
-export function rlOpenRowMint(ty: i32, nm: string): i32 {
-  return rlOpenRowMintFn(ty, nm)
-}
-// The ref-list row whose element is a list at row `r`, minted on a miss alongside `rlRowMint`;
-// -1 before it. For a list of lists whose inner element type keys no row of its own.
-const rlListOfRowMintFn: (r: i32) => i32 = arrLitMintNone
-export function rlListOfRowMint(r: i32): i32 { return rlListOfRowMintFn(r) }
-// The map value slot of value type `ty` under key kind `keyK`, minted on a miss alongside
-// `rlRowMint`; -1 before it.
-function mvTyMintNone(_ty: i32, _keyK: i32): i32 { return -1 }
-const mvTyMintFn: (ty: i32, keyK: i32) => i32 = mvTyMintNone
-export function mvTyMint(ty: i32, keyK: i32): i32 {
-  return mvTyMintFn(ty, keyK)
-}
-function arrLitMintNone(_i: i32): i32 { return -1 }
-// Mints list literal `i`'s own rows on its first read, from collectA#2 on; -1 before it.
-const arrLitMintFn: (i: i32) => i32 = arrLitMintNone
-export function arrLitMint(i: i32): i32 { return arrLitMintFn(i) }
-const heldRepMintFn: (x: i32) => i32 = arrLitMintNone
-// The rep the checker stamped on held node `x` (`fnTagHeldRepOf`), or -1 for none. From
-// `heldRepMintOn` on, a stamped node's first read mints the rows its rep is read at.
-export function heldRepOf(x: i32): i32 {
-  const r = fnTagHeldRepOf(x)
-  if r >= 0 { heldRepMintFn(x) }
-  return r
-}
-// The ref-list element kinds `rlElemKindAt` answers per slot: what one element of the list
-// is. The build kinds (`LBK_*`) share 1, 2 and
-// 5 with this set by value and nothing else.
-export const RLK_STRUCT = 1     // a struct or variant row, nullable or not
-export const RLK_UNION = 2      // the union box
-export const RLK_MAP = 3
-export const RLK_I32_LIST = 4   // an inner `i32[]`, `boolean[]` or literal-union atom list
-export const RLK_CLOSURE = 5
-export const RLK_STR_LIST = 6
-export const RLK_F64_LIST = 7
-export const RLK_I64_LIST = 8
-export const RLK_REF_LIST = 9   // an inner ref list, whose own row is `rlElemInnerSlot`
-export const RLK_F32_LIST = 10
-export const RLK_U8_LIST = 11
-export const RLK_V128_LIST = 12 // an inner `F32x4[]`, the flat vector list
-// Per ref-list slot: `1` if the element is a nullable niche (`(ref null $elem)`, e.g. a
-// `(P | null)[]`), so the caller narrows with `e != null`; `0` otherwise, including a
-// value-union box element whose null is a tag inside a non-null box. The kind decides
-// this, not the element name (both carry `| null`), so it is recorded explicitly at intern time.
-export let rlElemNullable: i32[] = []
-// Per ref-list slot: the key kind (`MAP_KEY_*`) of a map element, `| null` peeled, recorded
-// at intern time from the slot's arena type (its spelling where none reaches the mint);
-// `MAP_KEY_STR` for every other kind.
-export let rlElemMapKey: i32[] = []
-// Per ref-list slot: the mv slot a map element's value took at the slot's own mint, or -1 for a
-// non-map element or a value with no slot of its own (a mono or atom value).
-export let rlElemMvSlot: i32[] = []
-// Ref-valued map table (per-(key,value) parameterization): a `Map<string, V>` whose V is
-// a reference cannot ride the monomorphic i32 `vals` list, so each distinct ref value
-// type interns its own 7-field map struct. Slot `-1` is mono i32-valued, `-2` a Set, `-3`
-// unsupported, `-4`/`-5` i32-keyed, `-6`/`-7` i64-keyed, `-8`/`-9` f64-keyed; `mvKeyKind` is the second half of a slot's (key,value) identity.
-export let mvValName: string[] = [] // canonical value type-name per slot
-// The KEY half of the slot's identity, a `typecheck.mapKeyKindOfTy` kind: which keys list the
-// slot's map struct has (string-ref, i32 or i64). Parallel to `mvValName`; read through
-// `mvSlotKeyKind`.
-export let mvKeyKind: i32[] = []
-// Arena-index sidecar parallel to `mvValName`, recorded by `recordMvValTyIx` — the
-// structural input the slot resolvers key on instead of re-comparing the recorded name string.
-export let mvValTyIx: i32[] = []
-// The map value kinds `mvValKind` records per slot and `mvValKindOfTy` answers. Integers
-// because they live in that i32 table. `MVK_MONO` and `MVK_UNSUPPORTED` are answers, never
-// slot kinds: a mono i32 value rides the shared `$mapStruct`, and an unsupported one no map.
-export const MVK_MONO = -1
 export const MVK_UNSUPPORTED = -3
 export const MVK_STRUCT = 1           // a struct or variant row
 export const MVK_UNION = 2            // the union box
@@ -580,16 +115,6 @@ export const MVK_F32 = 13
 export const MVK_CLOSURE = 14         // a closure fat-pointer, nullable or not
 export const MVK_V128 = 15            // a bare 128-bit vector, stored on the flat `v128` list
 export let mvValStructIdx: i32[] = [] // struct TABLE index of a kind-1 value, else -1
-// The variant-table row of a kind-1 value that is a declared union arm, else -1,
-// pushed in lockstep with `mvValStructIdx` so the pair is one row. The two are
-// mutually exclusive by construction: a name in `uVariants` has no `sNames` row
-// (the gate stated once more).
-export let mvValVariantIdx: i32[] = []
-// The slot's arm signature, deliberately not the same question as
-// `mvValVariantIdx`: that asks whether the value IS a declared arm; this asks whether
-// it REACHES one, strictly wider. A second column rather than widening the first,
-// since the first's many readers all read `>= 0` as "is an arm".
-export let mvValArmSig: i32[] = []
 // The storage class (`MVK_*`) of a stored map-value kind: what the map struct's vals list is.
 // Exhaustive and `_`-less; the kinds a slot never stores answer `MVK_UNSUPPORTED`.
 export function mvClassOfKind(k: VKind | null): i32 {
@@ -630,11 +155,6 @@ export function mvClassOfKind(k: VKind | null): i32 {
   }
 }
 
-// Whether map value class `k` stores its value unboxed on a scalar list: f64, i64, f32 or v128.
-export function mvClassIsScalar(k: i32): boolean {
-  return k == MVK_I64 || k == MVK_F64 || k == MVK_F32 || k == MVK_V128
-}
-
 // `mvClassOfKind` of slot `s`.
 export function mvValClassOf(s: i32): i32 {
   return mvClassOfKind(mvValKindAt(s))
@@ -649,69 +169,12 @@ export function mvValIsRecord(s: i32): boolean {
 export function mvValIsRef(s: i32): boolean {
   return mvValClassOf(s) == MVK_REF
 }
-// Wide-scalar list tables (`f64[]`, `i64[]`, `f32[]`): three sibling reps modeled on
-// the i32-list pair, each a raw `(array (mut T))` backing plus its `{backing,len,cap}`
-// wrapper, element reads/writes yielding the scalar directly.
-
-// Each shared helper's function index, minted on first ask.
-export function helpBoxPayloadFn(): i32 {
-  if gHelpBoxPayload < 0 { gHelpBoxPayload = tailHelpPush(HELP_BOX_PAYLOAD) }
-  return gHelpBoxPayload
-}
-// The helper's tables, filled as sites emit: each `<file>:` holding a site, and each cause.
-export let asFailFiles: string[] = []
-export let asFailWhys: string[] = []
-export const AS_FAIL_DOMS: string[] = ["i32", "i64", "u8", "f32", "f64"]
-export let svViewTy: i32[] = []
-export let gHelpSvLen: i32[] = []
-
-export let rvViewTy: i32[] = []
-
-// A wider `readonly` list delivered as a view: view type `npVt` reads row `npSrc` as row
-// `npDst`, each inner list as scalar pair `npLeaf`'s view, else pair `npInner`'s, `null` where
-// `npNul`, boxed under arm `npArm` unless -1, each member of `npRebox` reboxed, or where `npWidth`
-// each record as it stands; function `npMkFn` makes one.
-export type NvPair = {
-  npSrc: i32,
-  npDst: i32,
-  npLeaf: i32,
-  npInner: i32,
-  npNul: boolean,
-  npArm: i32,
-  npRebox: NvLeaf[],
-  npVt: i32,
-  npMkFn: i32,
-  npWidth: boolean,
-}
-
-// A source union member type `nvFrom` a nested view reboxes under arm type `nvArm`, read as scalar
-// pair `nvLeaf`'s view, else pair `nvInner`'s.
-export type NvLeaf = { nvFrom: i32, nvArm: i32, nvLeaf: i32, nvInner: i32 }
-
-export let nvPairs: NvPair[] = []
-// The destination index of ref-list row `slot` (any twin) as a nested view reads it, or -1.
-export function nvDstIdx(slot: i32): i32 {
-  if nvDsts.length == 0 || slot < 0 || slot >= rlTwin.length { return -1 }
-  let j = 0
-  while j < nvDsts.length {
-    const d = nvDsts[j].ndSlot
-    if d >= 0 && d < rlTwin.length && rlTwin[d] == rlTwin[slot] { return j }
-    j = j + 1
-  }
-  return -1
-}
 
 // String-literal pool: distinct string literals interned once as immutable module
 // globals, so an occurrence lowers as a `global.get` rather than a fresh allocation
 // per evaluation. The pool occupies global indices before the user globals, so a
 // const user global's init constexpr may reference a pool entry. Collected by `collectStrPool`.
 export let gStrPoolTexts: string[] = []
-export let gStrPoolIx: Map<string, i32> = Map()
-// String literals past the pool's cap, each stored once as a passive data segment that
-// `array.new_data` reads, so a literal costs its function body a few bytes whatever its length.
-// Segment `k` is `gStrDataLen[k]` bytes of UTF-8, held in order by the parts from
-// `gStrDataStart[k]` up to the next segment's start.
-export let gStrDataIx: Map<string, i32> = Map()
 export let gStrDataStart: i32[] = []
 export let gStrDataLen: i32[] = []
 export let gStrDataParts: ByteChunk[] = []
@@ -747,69 +210,11 @@ export function synthConstRefIdx(ty: i32, init: u8[]): i32 {
   gSynthInit.push(init)
   return gSynthBase + gSynthKind.length - 1
 }
-export const LBK_UNION = 2              // a ref list of union boxes
-export const LBK_REF_AT_SLOT = 5        // a ref list built at exactly `ListBuild.lbSlot`'s row
-export const LBK_NUL_BOOL_LIST = 8      // `(boolean | null)[]`, on the i32 backing
-export const LBK_NUL_LIT_UNION_LIST = 9 // `(K | null)[]`, atoms with `-1` as `null`
-export const LBK_NUL_U8_LIST = 13       // `u8[] | null`, the packed backing in a nullable cell
-export let unNames: string[] = []
-// The arena index the union row at the same position registers for, or -1 where the
-// registration entry point receives only a name (the union-registry twin of `sTyIx`,
-// destringify B-1 step 1). -1 is expected, not a bug: `registerValueUnionNameTy` takes a
-// bare string from twelve callers, so a row minted through it has no type to record until that path threads one (B91 step 2).
-export let unTyIx: i32[] = []
-// The type key of the union row at the same position: an interned id of the sorted, never
-// deduped multiset of its members' literal-preserving type keys, or -1. Order-independent; the
-// row's own atom columns stay its layout. A registration with a type finds its row by it.
-export let unTyKey: i32[] = []
-// The first row carrying each type key, indexed by key id (-1 for none).
-export let unTyKeyFirstRow: i32[] = []
-
-// The DECLARATION node a union row came from, or -1 for an inline / value-union row that has no
-// declaration. A NOMINAL identity that is not a string: two `type X = …` declarations with the
-// same members have different node indices, which is exactly the distinction interning destroyed.
-export let unDeclIx: i32[] = []
-// The ARENA type a variant row names, resolved once at registration. The variant registry's twin
-// of `sTyIx` / `unTyIx` — `uVariants` holds arm NAMES, and a caller with a node had no way to ask
-// it anything without rendering first.
-export let uVarTyIx: i32[] = []
-// Bumped each time `uVarTyIx` is emptied, so an index over it (`rvsSync`'s) can tell a
-// refill from rows appended since it last looked.
-export let uVarTyIxResets = 0
-// Parallel to `uVarTyIx`: the member position in its union row each variant row holds,
-// or -1 for a declared arm the row does not spell. With the row, a variant's identity.
-export let uVarMemPos: i32[] = []
 export let unVarStart: i32[] = []
 export let unVarCount: i32[] = []
-// Parallel to `unNames`: each union's FULL pipe-joined member set, atoms like `null` included
-// so complement narrowing can subtract from the complete set. For an inline union the set IS
-// the name; for a declared alias it is the joined `udVariants`. A rendering, never a key: a
-// lookup by member set asks `unKey` (`unRowOfSetText`).
-export let unMemberSet: string[] = []
-// The arena member types of each union row, parallel to `unNames`: row `u`'s member
-// type indices are the contiguous slice `unMemTys[unMemTyStart[u] .. + unMemTyCount[u]]`,
-// in exactly the order `splitUnionAtoms` yields its atoms — order is authoritative since
-// the box-tag scheme depends on it. -1 for an unresolved member or a row the recorder missed, both falling through to the legacy member-name path.
-export let unMemTyStart: i32[] = []
-export let unMemTyCount: i32[] = []
-export let unMemTys: i32[] = []
-// The union member set as a structure, not a pipe-joined string: columns parallel to
-// `unMemTys`, recorded in one pass by `recordUnMemTys`. `unMemAtoms[m]` the verbatim
-// spelling; `unMemKinds[m]` what it is (0 null, 1 nominal, 2 scalar, 3 composite, -1 unresolved).
-export let unMemAtoms: string[] = []
-export let unMemKinds: i32[] = []
-// Moved by each `msPoolReset` and `memoCompileReset`, for memos that read the member-set pool.
-export const msGen = memoGenNew(1)
 export let uVariants: string[] = []
-// The closure-signature tag table: the canonical structural renders of function types
-// that have claimed a union box tag, in intern order. A bare function-typed union arm
-// tags by the slot its signature interns at, rather than by the value-atom kind alone,
-// since one union may carry several function-typed arms that a single kind-11 tag cannot separate.
-export let cloSigTagNames: string[] = []
-// The canonical id of each slot's function type, parallel to `cloSigTagNames`: the slot's key.
-export let cloSigTagIds: i32[] = []
 export let uTags: i32[] = []
-// `uVarTwin` is the twin column (see `sTwin`) for the variant layer, collapsing the same
+// `uVarTwin` is the twin column for the variant layer, collapsing the same
 // variant name pushed by two unions and structural twins (`Cat`/`Kot`) onto one heap type —
 // without it, two occurrences mint distinct rec-group types and a twin flowing where the other is expected fails validation.
 export let uVarTwin: i32[] = []
@@ -842,9 +247,6 @@ export function variantHeap(vi: i32): i32 {
 // a string payload is the `(ref $sTypeIdx)` header itself, already an anyref subtype.
 export let vbI32Used = false
 export let vbBoolUsed = false
-// Whether a box of the module holds a value under the string kind's tag, so the string heap
-// carries it (union-arms §5).
-export let vbStrArmUsed = false
 export let vbI64Used = false
 export let vbF32Used = false
 export let vbF64Used = false
@@ -860,30 +262,13 @@ export function vbV128ListArmUsed(): boolean { return (vbV128Arms & 2) != 0 }
 // Whether a value union has a packed byte-list arm, which lifts the slot-keyed tag bands.
 export let vbU8ArmUsed = false
 // An integer-keyed map whose value rides the shared i32 `vals` list is a union member: its
-// arm takes a tag of its own after the map twins' (`mIntMonoCode`), one per key rep.
+// arm takes a tag of its own after the map twins', one per key rep.
 export let mIntMonoArmUsed = false
 // A boolean-leaf list arm shares its storage with the `i32` twin but tags apart: `boolean[]`
 // at code 17, `(boolean | null)[]` at 18, a deeper `boolean[]..[]` at `18 + depth`. The deepest
 // such arm any union holds (a flat one is 0), or -1; the codes exist only up to it.
 export let vbBoolListTop = -1
-// A union holds a list of string-literal atoms beside another list on the i32 storage, so the
-// atom list tags apart, at the top of the value-atom band (`atomListArmTag`).
-export let vbAtomListUsed = false
-// A union holds a nested list of string-literal atoms beside another list on its reflist slot,
-// so a `K[]..[]` of depth `d >= 1` tags apart at `d` codes above the flat atom list's. The
-// deepest such arm, or -1; the codes exist only up to it.
-export let vbAtomListTop = -1
-// The map TYPES among the module's union arms that may share one struct with another (a mono
-// map of one key rep, or a map with a value slot), one row each: the arm's arena type, its
-// folded shape, and its tag code (-1 the shape's own tag, k >= 0 the code `17 + k` above the
-// value-atom band, `mTwinExtra` of them). Registered at collect, read by every box and test.
-export let mTwinTys: i32[] = []
-export let mTwinShapes: i32[] = []
-export let mTwinCodes: i32[] = []
 export let mTwinExtra = 0
-// Whether the value-slot rows have been grouped by the struct they emit (`mapTwinSettle`); a
-// slot's struct is known only once collection ends.
-export let mTwinSettled = false
 // The packed rows other than `u8[]`'s among the module's union arms, in the order collect met
 // them. A packed list arm's value-atom kind is `pkKindOfRow(row)`, and row `pkTwinRows[k]` tags
 // at code `pkCodeBase() + k`, above the map-twin codes; `u8[]` keeps kind and code 13.
@@ -894,66 +279,6 @@ export let vbF32Idx = 0
 export let vbF64Idx = 0
 export let vbV128Idx = 0
 export let vbBoolIdx = 0
-// Union arm `i`'s fields are the `uFieldCount[i]` field-table entries from `uFieldStart[i]`: the
-// staging lists' while the arms are collected, then its struct row's (`uVarFieldRow`).
-export let uFieldStart: i32[] = []
-export let uFieldCount: i32[] = []
-// The collect-window staging of union-arm fields, parallel and indexed by `uFieldStart` until the
-// arms adopt their rows. Emptied at each adoption.
-export let armStageNames: string[] = []
-export let armStageElemName: string[] = []
-export let armStageElemTyIx: i32[] = []
-export let armStageLitTyIx: i32[] = []
-// Whether the arms have adopted rows; an arm created later adopts its row at creation.
-export let armsAdopted = false
-// The struct-row home of the arm-only literal-set fact (`armFieldLitTyIx`), padded to the
-// field table with -1 where no arm's field is.
-export let sFieldLitTyIx: i32[] = []
-// Each field row's storage type, -1 where none is recorded: the declared type, and at code 15
-// the declared type with `null`, since a record field is stored nullable whatever it declares.
-export let sFieldStoreTy: i32[] = []
-export let armStageStoreTy: i32[] = []
-// An arm field column: the staging list while the arms are collected, the struct rows' after.
-export function armFieldNames(): string[] {
-  return if armsAdopted { sFieldNames } else { armStageNames }
-}
-export function armFieldElemName(): string[] {
-  return if armsAdopted { sFieldElemName } else { armStageElemName }
-}
-export function armFieldElemTyIx(): i32[] {
-  return if armsAdopted { sFieldElemTyIx } else { armStageElemTyIx }
-}
-
-// Whether two field slots hold one element, by their element types `ta`, `tb` (-1 for none): the
-// same type, or two slots with no element row, where a scalar element type has none.
-function fieldElemSame(ta: i32, tb: i32): boolean {
-  if ta >= 0 && tb >= 0 { return ta == tb || tySame(ta, tb) }
-  return fieldElemNone(ta) && fieldElemNone(tb)
-}
-
-function fieldElemNone(t: i32): boolean { return t < 0 || tyAt(t) is TyPrim }
-
-// `fieldElemSame` of flat struct-field slots `a` and `b`.
-export function sFieldElemSame(a: i32, b: i32): boolean {
-  return fieldElemSameIn(sFieldElemTyIx, a, b)
-}
-
-// `fieldElemSame` of flat arm-field slots `a` and `b`.
-export function armFieldElemSame(a: i32, b: i32): boolean {
-  return fieldElemSameIn(armFieldElemTyIx(), a, b)
-}
-
-function fieldElemSameIn(tys: i32[], a: i32, b: i32): boolean {
-  const ta = if a >= 0 && a < tys.length { tys[a] } else { -1 }
-  const tb = if b >= 0 && b < tys.length { tys[b] } else { -1 }
-  return fieldElemSame(ta, tb)
-}
-export function armFieldLitTyIx(): i32[] {
-  return if armsAdopted { sFieldLitTyIx } else { armStageLitTyIx }
-}
-export function armFieldStoreTy(): i32[] {
-  return if armsAdopted { sFieldStoreTy } else { armStageStoreTy }
-}
 // The i32-keyed map struct, minting it after the types its fields name on first ask.
 export function mapI32Ty(): i32 {
   if mStructI32Idx < 0 {
@@ -970,14 +295,6 @@ export const PK_KIND_BASE = 64
 // The atom kind of a vector list (`F32x4[]`), just below the packed twins' kinds, as
 // `valueAtomKind` answers it: a kind, not a code; its code is `v128ListCode`.
 export const V128_LIST_KIND = 63
-
-// The value-atom kind of a list arm stored in packed row `row`: 13 for `u8[]`, else
-// `PK_KIND_BASE + row`; -1 for no row.
-export function pkKindOfRow(row: i32): i32 {
-  if row == PK_U8 { return 13 }
-  if row > PK_U8 && row <= PK_I16 { return PK_KIND_BASE + row }
-  return -1
-}
 
 // The packed row a value-atom kind stores its list in, or -1 for a kind that is no packed list.
 export function pkRowOfKind(k: i32): i32 {
@@ -996,11 +313,6 @@ export function mTwinCodeBase(): i32 {
 // until a union holds one (`mIntMonoArmUsed`).
 export function mIntMonoCodeCount(): i32 {
   return if mIntMonoArmUsed { mapIntKeyKinds() } else { 0 }
-}
-
-// The code of the integer-keyed mono map of key kind `k` (1 for `i32`, up to `mapIntKeyKinds()`).
-export function mIntMonoCode(k: i32): i32 {
-  return mTwinCodeBase() + mTwinExtra + k - 1
 }
 
 // The first packed-twin code: the first code above every value-atom and map-twin code. A union
@@ -1022,11 +334,6 @@ export function v128ListCode(): i32 {
   return 13
 }
 
-// The code of the atom-leaf list arm: the first code above every packed-twin code.
-export function atomListCodeOf(): i32 {
-  return pkCodeBase() + pkTwinRows.length
-}
-
 // The tag code of packed row `row`'s twin, or -1 when no union arm registered it.
 export function pkTwinCodeOfRow(row: i32): i32 {
   const k = i32ListIndexOf(pkTwinRows, row)
@@ -1034,236 +341,5 @@ export function pkTwinCodeOfRow(row: i32): i32 {
   return pkCodeBase() + k
 }
 
-// The packed row storing element primitive `p`, or -1 for a value primitive.
-export function pkRowOfPrim(p: PrimName | null): i32 {
-  return match p {
-    "u8" => PK_U8
-    "i8" => PK_I8
-    "u16" => PK_U16
-    "i16" => PK_I16
-    "i32" | "i64" | "f32" | "f64" | "boolean" | "string" | "void" | "null" | "never" | "v128" | null => -1
-  }
-}
-
 export const TSK_MAP_I32 = 13
 export const TSK_MAP_VAL = 35 // slot = value key index
-// 1 if `fnStmts[fe]` is generic before instantiation, else 0 (frozen at pass start).
-export let monoGen: i32[] = []
-// The ORIGINAL FuncDecl arena index per pre-pass `fnStmts` slot (the slot itself
-// is overwritten by the first instance, but later shapes clone from the
-// original's pristine annotations).
-export let monoOrigNode: i32[] = []
-export let monoInstOrig: i32[] = []
-export let monoInstFe: i32[] = []
-// The pinned function type of a record field read in one instance of a generic, keyed by the
-// read node and the instance's function node: the instances share the read, so its node type
-// cannot hold a type per instance. Each read maps to `[fx, ty, fx, ty, ...]`.
-export let monoFieldReadTys: Map<i32, i32[]> = Map()
-
-// The type `monoFieldReadTys` holds for read `rd` in function `fx`, or -1.
-export function monoFieldReadTyIn(rd: i32, fx: i32): i32 {
-  const ps = monoFieldReadTys.get(rd) ?? []
-  let i = 0
-  while i + 1 < ps.length {
-    if ps[i] == fx { return ps[i + 1] }
-    i = i + 2
-  }
-  return -1
-}
-
-// An instance parameter pinned at an anonymous record row to the argument's own record type.
-// The row is shared by every literal of its layout, so `boolean` and `i32` fields read the same
-// row; the instance's own type is what a field read formats by.
-export let monoAnonParamPinTy: Map<i32, i32> = Map()
-// An instance whose returns join to two list types at its pin, by its `fnStmts` slot, to that
-// union: the call is typed as one list, so a use needing one list is refused.
-export let monoTwoListRet: Map<i32, i32> = Map()
-// A function body a pass rebuilt (a monomorphized instance's, or a rewrite's copy-on-write
-// spine), to the body it comes from. The rebuilt spine shares the original's leaves, so a read
-// is placed against the original's scopes.
-export let bodyRebuiltFrom: Map<i32, i32> = Map()
-// The types record literals had before an instance re-typed a field container at its writes;
-// the rows minted from them are superseded, and their open map fields are never built.
-export let monoSupersededObjTys: i32[] = []
-// `fnStmtsPosOf`'s index: arena node → its first `fnStmts` position, and → its first `monoOrigNode`
-// position, both emptied when `fnPosEpoch` moves. Pushes extend it lazily by length; an in-place
-// slot write (via `buildFnMapNoteFnSlotWrite`) or a table reset must call `fnPosIndexDrop`, which
-// retires every entry at once by moving the epoch.
-const fnPosEpoch = memoGenNew(0)
-// The epoch the indexed prefixes below belong to, so any move restarts them.
-const fnPosLenKey = memoKeyNew(1)
-let fnPosFsLen = 0
-let fnPosMoLen = 0
-let fnPosFs: Map<i32, i32> = Map()
-let fnPosMo: Map<i32, i32> = Map()
-// Did either indexed prefix hold a negative entry? Only then can a negative query match.
-let fnPosNeg = false
-// The epoch the indexed prefixes belong to; `fnPosNoteSlotWrite` patches only a current index.
-let fnPosBuiltFor = 0 - 1
-
-export function fnPosIndexDrop() {
-  fnPosIndexEmpty()
-  return memoGenAdvance(fnPosEpoch)
-}
-function fnPosIndexEmpty() {
-  fnPosFs = Map()
-  fnPosMo = Map()
-}
-
-// Record position `at` for arena node `ix` in one of the two columns, the first one winning.
-function fnPosPut(pos: Map<i32, i32>, ix: i32, at: i32) {
-  if ix < 0 { fnPosNeg = true } else if !pos.has(ix) { pos[ix] = at }
-}
-
-// The `fnStmts` position of the `FuncDecl` at arena index `fnIx`, or -1. The function
-// `emitCodeSection` is lowering answers from `fc.fnPos`; any other from
-// `fnStmtsIndexOf`, which serves the scan below's answer. The scan runs only for a negative
-// `fnIx` when some slot holds a negative entry.
-export function fnStmtsPosOf(fnIx: i32) {
-  if fnIx >= 0 && fnIx == instInlFnIx { return instInlFnPos }
-  if fnIx >= 0 && fnIx == fc.fnIx { return fc.fnPos }
-  const h = fnPosHeaderOf(fnIx)
-  if h >= 0 { return h }
-  const hit = fnStmtsIndexOf(fnIx)
-  if hit != 0 - 2 { return hit }
-  let i = 0
-  while i < fnStmts.length {
-    if fnStmts[i] == fnIx { return i }
-    i = i + 1
-  }
-  return -1
-}
-
-// The first `fnStmts` position holding `fnIx`, else the first `monoOrigNode` position, else
-// -1: the answer of scanning `fnStmts` then `monoOrigNode`, served from the index. -2 when
-// `fnIx` is negative and some entry is too, which only the scan can answer.
-export function fnStmtsIndexOf(fnIx: i32) {
-  if fnPosFsLen > fnStmts.length || fnPosMoLen > monoOrigNode.length {
-    fnPosIndexDrop()
-  }
-  if memoMoved(fnPosLenKey, 0, fnPosEpoch.at) {
-    fnPosFsLen = 0
-    fnPosMoLen = 0
-    fnPosNeg = false
-    fnPosIndexEmpty()
-  }
-  fnPosBuiltFor = fnPosEpoch.at
-  while fnPosFsLen < fnStmts.length {
-    fnPosPut(fnPosFs, fnStmts[fnPosFsLen], fnPosFsLen)
-    fnPosFsLen = fnPosFsLen + 1
-  }
-  while fnPosMoLen < monoOrigNode.length {
-    fnPosPut(fnPosMo, monoOrigNode[fnPosMoLen], fnPosMoLen)
-    fnPosMoLen = fnPosMoLen + 1
-  }
-  if fnIx < 0 {
-    if fnPosNeg { return 0 - 2 }
-    return -1
-  }
-  return fnPosFs[fnIx] ?? fnPosMo[fnIx] ?? -1
-}
-
-// `fnParent` inverted — the child list of each frame, as two intrusive i32 columns:
-// `fnChildHead[p]` is the `fnStmts` position of the first function declared in frame `p` (-1
-// where it declares none), `fnChildNext[i]` the next sibling of `i`. It lives here so both
-// scope-chain twins walk one index; the walk is quadratic in the frame count without it.
-export let fnChildHead: i32[] = []
-export let fnChildNext: i32[] = []
-
-// A named `function` declared as a statement of a block, by `fnStmts` position as lifted: the
-// arena range of its own subtree and its block's arena index. Its name is in scope inside that
-// subtree and from its end to the block's, as a `let`'s is. The columns are shorter
-// than `fnStmts`, with rows of -1.
-export let lfDeclLo: i32[] = []
-export let lfDeclBlock: i32[] = []
-// The first row of each name, by sid, and each row's next of the same name: one lookup walks
-// only the functions of its own name.
-export let lfSidHead: i32[] = []
-export let lfSidNext: i32[] = []
-// For a per-pin clone the monomorphizer minted of a block-local function, the template's
-// position; -1 for a declaration as written. A clone's row is never chained.
-const lfDeclOrigin: i32[] = []
-// The clones of each template position, chained: `lfCloneHead[t]` the latest, `lfCloneNext[c]`
-// the one before; -1 ends a chain. Most templates have none, so the lookup costs nothing.
-export let lfCloneHead: i32[] = []
-export let lfCloneNext: i32[] = []
-
-// A callee identifier the monomorphizer minted for a cloned call, by arena index: the
-// identifier it copies, which stands for its source position (`lfMintedOf`).
-const lfMinted: Map<i32, i32> = Map()
-
-// The identifier the minted callee `ix` copies, followed to a source node, or `ix` itself.
-export function lfMintedOf(ix: i32): i32 {
-  let at = ix
-  let hops = 0
-  while hops < 64 {
-    const o = lfMinted[at] ?? -1
-    if o < 0 { return at }
-    at = o
-    hops = hops + 1
-  }
-  return at
-}
-
-// The block holding the block-local function at `fnStmts` position `i`, or -1 for none.
-export function lfBlockOf(i: i32): i32 {
-  if i < 0 || i >= lfDeclBlock.length { return -1 }
-  return lfDeclBlock[i]
-}
-
-// The template position of the clone at `i`, or -1.
-export function lfOriginOf(i: i32): i32 {
-  if i < 0 || i >= lfDeclOrigin.length { return -1 }
-  return lfDeclOrigin[i]
-}
-
-// Rebuild both columns from `fnParent`. Walks descending so each head-push lands the lower
-// position first: the list comes out in ascending `fnStmts` order, which is what keeps "the
-// first declaration wins" identical to the scan it replaces.
-export function buildFnChildIndex() {
-  fnChildHead = []
-  fnChildNext = []
-  let i = 0
-  while i < fnStmts.length {
-    fnChildHead.push(-1)
-    fnChildNext.push(-1)
-    i = i + 1
-  }
-  let j = fnStmts.length - 1
-  while j >= 0 {
-    if j < fnParent.length {
-      const p = fnParent[j]
-      // A parent is always a `fnStmts` position captured before pushing the child, or -1 for a
-      // top-level or mono-cloned function; the bound is a guard, not a filter.
-      if p >= 0 && p < fnChildHead.length {
-        fnChildNext[j] = fnChildHead[p]
-        fnChildHead[p] = j
-      }
-    }
-    j = j - 1
-  }
-  return fnChildHead.length
-}
-
-const fnrepTwinAt: Map<i32, boolean> = Map()
-const fnrepMintedAt: Map<i32, boolean> = Map()
-export function sIsTwinRow(si: i32): boolean { return fnrepTwinAt[si] ?? false }
-// The type each union FNREP mints is minted from: the same members under the same box tags,
-// only a function leaf's storage moved.
-const fnrepOriginAt: Map<i32, i32> = Map()
-// The twin unions registered before the decision.
-const fnrepTwinnedAt: Map<i32, boolean> = Map()
-export function fnrepIsTwinUnion(ty: i32): boolean {
-  return fnrepTwinnedAt[ty] ?? false
-}
-// The origin suffixes the twin unions key under (`utkOriginSuffix`).
-const fnrepTwinSfx: Map<string, boolean> = Map()
-export function fnrepTwinSfxNote(sfx: string) { fnrepTwinSfx[sfx] = true }
-export function fnrepTwinSfxHas(sfx: string): boolean {
-  return fnrepTwinSfx[sfx] ?? false
-}
-// Type `ty`'s origin (`fnrepOriginNote`), or `ty` itself.
-export function fnrepOriginOf(ty: i32): i32 { return fnrepOriginAt[ty] ?? ty }
-export function fnrepIsMinted(ty: i32): boolean {
-  return fnrepMintedAt[ty] ?? false
-}

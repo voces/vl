@@ -1,5 +1,3 @@
-import { gLowMemUnused } from "./gen_state"
-import { RefJoin } from "./value_kinds"
 import {
   emitFail,
   fbI32Bin,
@@ -8,15 +6,7 @@ import {
   fbSelect,
   njConvert,
 } from "./emit_bytes"
-import { lzp } from "./emit_lazy_plans"
-import {
-  gEmitNames,
-  gEmitSrcMap,
-  svDstOn,
-  svPairOn,
-  svPairs,
-} from "./gen_state"
-import { VKind } from "./value_kinds"
+import { gEmitNames, gEmitSrcMap } from "./gen_state"
 import { ALLOC_LIT_CHUNK, NEW_FIXED_MAX, gConstExprEmit } from "./gen_state"
 
 // `gen_ops.vl` — small decisions and instruction runs the writers of a module share, none of which
@@ -29,7 +19,7 @@ export function listLitCap(alloc: boolean): i32 {
 }
 
 // The cap of a string or ref literal here: a constant initializer has no locals to store its
-// elements through, and `isConstInit` admits one only within the operand cap.
+// elements through, so it must be within the operand cap.
 export function allocLitChunk(): i32 {
   if gConstExprEmit { return NEW_FIXED_MAX }
   return ALLOC_LIT_CHUNK
@@ -44,71 +34,6 @@ const STR_EQ_INLINE_BYTES = 2
 export function strEqLitForm(n: i32): i32 {
   if n == 0 { return 1 }
   return if n <= STR_EQ_INLINE_BYTES { 2 } else { 3 }
-}
-
-// the scalar sibling of `emitRefListWidenTop`: same loop, a numeric convert where
-// the ref version boxes. Exactly the three lossless widenings VL's scalar assignability
-// admits (i32→i64, i32→f64, f32→f64) over the full source/destination grid — every other
-// pair is a design rejection, outside clause 2. Returns the opcode, or -1 for a decline (never an error).
-export function scalarWidenConvOp(srcKind: VKind, dstKind: VKind): i32 {
-  match srcKind {
-    "i32" => {
-      match dstKind {
-        "i64" => {
-          return 172
-        }
-        "f64" => {
-          return 183
-        }
-        // No other destination is a lossless widening of i32.
-        "i32" | "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "f64list" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => {}
-      }
-      return -1
-    }
-    "f32" => {
-      match dstKind {
-        "f64" => {
-          return 187
-        }
-        // No other destination is a lossless widening of f32.
-        "i32" | "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "i64" | "f64list" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => {}
-      }
-    }
-    // No other source kind widens.
-    "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "i64" | "f64" | "f64list" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => {}
-  }
-  return -1
-}
-
-// The view pair (`svPairOn`) serving a `src` list read as a `dst` one, or -1 where none is built.
-// The three pairs are exactly the three converts `scalarWidenConvOp` names, in its order.
-export function svPairOfKinds(src: VKind, dst: VKind): i32 {
-  const op = scalarWidenConvOp(src, dst)
-  const ops = [172, 183, 187]
-  let p = 0
-  while p < ops.length {
-    if ops[p] == op && svPairOn(p) { return p }
-    p = p + 1
-  }
-  return -1
-}
-
-// The view destination a scalar list of element `k` reads as (0 `i64`, 1 `f64`), or -1 where
-// no view of that element is built: `k` is a destination exactly when an `i32` widens to it.
-export function svDstOfKind(k: VKind | null): i32 {
-  if svPairs == 0 || k == null { return -1 }
-  const d = svPairOfKinds("i32", k)
-  if d == 0 { return 0 }
-  if svDstOn(1) && scalarWidenConvOp("i32", k) == 183 { return 1 }
-  return -1
-}
-
-// Whether wasm local `loc` holds an `is` arm's empty `K[]` this frame stored.
-export function listFitShadowHolds(loc: i32): boolean {
-  for f in lzp.fits {
-    if f.local == loc { return true }
-  }
-  return false
 }
 
 // Whether element reads bank their own rows: names and the source map are emitted.
@@ -162,12 +87,4 @@ export function emitNumOpOf(src: i32, dst: i32): i32 {
     )
   }
   return njConvert(if src == 1 { 0 } else { src }, dst)
-}
-
-// The `RefJoin` of a join that is not a reference.
-export function noRefJoin(): RefJoin { return { rjKind: null, rjSlot: -1 } }
-
-// Whether a memarg offset `k` folds under the low-memory promise.
-export function memLowFoldFits(k: i64): boolean {
-  return gLowMemUnused > 0 && k >= 0 && k < gLowMemUnused
 }

@@ -4,36 +4,7 @@
 // under. Every answer is a function of strings; the checker picks the candidates (declared
 // types, in-scope self-functions) and words the clause, so this module imports nothing.
 
-// Strip a module-merge mangling suffix (`add$m1` → `add`) so an imported name shows under its
-// source name in completion. The merge appends `$m<N>`, N the module's stable id, to every
-// cross-module name, and `$` is not a legal identifier char, so the first `$` marks the suffix. A
-// name without a `$` is returned unchanged.
-export function demangleName(nm: string) {
-  let i = 0
-  while i < nm.length {
-    if nm[i] == '$' { return unmintName(nm.slice(0, i)) }
-    i = i + 1
-  }
-  return unmintName(nm)
-}
-
-// A receiver overload minted `min@F32x4` reads as `min`. An operator's mint (`+@V`) starts
-// with no identifier character and is kept.
-function unmintName(nm: string) {
-  if nm.length == 0 { return nm }
-  const c = nm[0]
-  const ident = c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-  if !ident { return nm }
-  let i = 0
-  while i < nm.length {
-    if nm[i] == '@' { return nm.slice(0, i) }
-    i = i + 1
-  }
-  return nm
-}
-
-// The built-in type names the `did you mean` suggester offers. Whether a name IS an ambient type
-// is `isAmbientTyName` (check_relate_core), which reads the resolver; this list only enumerates.
+// The built-in type names the `did you mean` suggester offers.
 export const builtinTyNames = [
   "i32", "i64", "f64", "f32", "boolean", "string", "void", "null", "never",
   "u8", "v128",
@@ -65,14 +36,7 @@ export function tyFoldedEq(a: string, b: string) {
   return true
 }
 
-// Levenshtein with adjacent transposition (optimal string alignment): plain Levenshtein
-// charges `i23`→`i32` two edits, over the budget a three-character name has. Runs once
-// per unresolved name on the diagnostic path, so the cost is never felt during a compile.
-export function tyEditDist(a: string, b: string) {
-  return tyEditUnder(a, b, 0x7fffffff)
-}
-
-// `tyEditDist` when it is under `max`, else some number that isn't: it stops once two rows in a row
+// The edit distance of `a` and `b` when it is under `max`, else some number that isn't: it stops once two rows in a row
 // reach `max`, since each later row builds on those.
 export function tyEditUnder(a: string, b: string, max: i32): i32 {
   const n = a.length
@@ -125,25 +89,6 @@ export function tySuggestBudget(len: i32) {
   return 3
 }
 
-// The `; did you mean '<field>'?` clause for member `prop` over a record with fields `names`:
-// the nearest within `tySuggestBudget`, or "" when none is near enough.
-export function fieldNearNote(names: string[], prop: string): string {
-  if prop.length < 2 { return "" }
-  let best = ""
-  let bestD = tySuggestBudget(prop.length) + 1
-  for f in names {
-    if f.length > 0 && f[0] != '$' && f != prop {
-      const d = tyEditDist(prop, f)
-      if d < bestD {
-        bestD = d
-        best = f
-      }
-    }
-  }
-  if best == "" { return "" }
-  return "; did you mean '" + best + "'?"
-}
-
 // Whether `a` and `b` begin with the same letter, ignoring case.
 export function tySameInitial(a: string, b: string): boolean {
   if a.length == 0 || b.length == 0 { return false }
@@ -152,81 +97,6 @@ export function tySameInitial(a: string, b: string): boolean {
   if x >= 'A' && x <= 'Z' { x = x + 32 }
   if y >= 'A' && y <= 'Z' { y = y + 32 }
   return x == y
-}
-
-// The `; did you mean …?` clause for another language's collection generic: `Array<T>` is
-// `T[]`, and `Record<K, V>` is `Map<K, V>`. "" for any other name. Reached only
-// once resolution failed, so a program that declares its own `Array` or `Record` never sees it.
-export function foreignGenericSpell(name: string): string {
-  if foreignGenericHead(name) == 0 { return "" }
-  return "; did you mean '" + foreignGenericRespell(name) + "'?"
-}
-
-// 1 when `name` is `Array<…>`, 2 when it is a two-argument `Record<…>`, else 0.
-export function foreignGenericHead(name: string): i32 {
-  if name.length < 8 || name[name.length - 1] != '>' { return 0 }
-  if name.slice(0, 6) == "Array<" { return 1 }
-  if name.slice(0, 7) == "Record<" && foreignRecordSplit(name).length == 2 {
-    return 2
-  }
-  return 0
-}
-
-// A `Record<K,V>` spelling's two arguments, split at its one top-level comma; [] otherwise.
-function foreignRecordSplit(name: string): string[] {
-  const inner = name.slice(7, name.length - 1)
-  let depth = 0
-  let i = 0
-  while i < inner.length {
-    const c = inner[i]
-    if c == '<' || c == '(' || c == '[' || c == '{' { depth = depth + 1 }
-    if c == '>' || c == ')' || c == ']' || c == '}' { depth = depth - 1 }
-    if c == ',' && depth == 0 {
-      return [inner.slice(0, i), inner.slice(i + 1, inner.length)]
-    }
-    i = i + 1
-  }
-  return []
-}
-
-// `s` with each `|` spaced as the formatter writes a union (`string | i32`).
-function spaceUnionBars(s: string): string {
-  let out = ""
-  let i = 0
-  while i < s.length {
-    if s[i] == '|' {
-      while out.length > 0 && out[out.length - 1] == ' ' {
-        out = out.slice(0, out.length - 1)
-      }
-      out = out + " | "
-      i = i + 1
-      while i < s.length && s[i] == ' ' { i = i + 1 }
-    } else {
-      out = out + s.slice(i, i + 1)
-      i = i + 1
-    }
-  }
-  return out
-}
-
-// `name` with every outermost `Array<…>`/`Record<…>` written the VL way, recursively, and
-// its unions spaced.
-function foreignGenericRespell(name: string): string {
-  const h = foreignGenericHead(name)
-  if h == 1 {
-    let el = foreignGenericRespell(name.slice(6, name.length - 1))
-    if el.includes("|") || el.includes("=>") { el = "(" + el + ")" }
-    return el + "[]"
-  }
-  if h == 2 {
-    const kv = foreignRecordSplit(name)
-    return "Map<"
-      + foreignGenericRespell(kv[0])
-      + ", "
-      + foreignGenericRespell(kv[1])
-      + ">"
-  }
-  return spaceUnionBars(name)
 }
 
 // The method twin of `tySpellFrom`/`tySpellTo`, one table per receiver kind: a list, a
@@ -259,14 +129,3 @@ export const strMethodNames = [
 export const listMethodNames = [
   "push", "map", "filter", "pop", "get", "clear", "slice", "length",
 ]
-
-// Whether `name[i]` can continue an identifier, so a `Map<` preceded by it is part of a
-// longer name (`HashMap<`) rather than the builtin.
-export function isIdentCharAt(name: string, i: i32): boolean {
-  const c = name[i]
-  return (c >= 'a' && c <= 'z')
-    || (c >= 'A' && c <= 'Z')
-    || (c >= '0' && c <= '9')
-    || c == '_'
-    || c == '$'
-}

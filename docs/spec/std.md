@@ -86,9 +86,13 @@ These need no import and are not std:
 - the built-in methods of lists, strings, maps and sets.
 
 **Built-in methods only store and read.** Today they are `push`, `pop`, `clear`, `length`, the
-index, and the operations of maps and sets. Everything else that you can do with a built-in type is
-a std function. Called without a dot, it needs an import. Called with one on a list, a string or a
-number, it does not if it is in `std:array`, `std:str` or `std:math` ([STD1.2](#std1-2)).
+index, and the operations of maps and sets.
+
+**Everything else** that you can do with a built-in type is a std function. You need an import for it,
+except for a call with a dot in these cases ([STD1.2](#std1-2)):
+- on a list, a function from `std:array`;
+- on a string, one from `std:str`;
+- on a number, one from `std:math`.
 
 ```vl
 import { includes } from "std:array"
@@ -903,11 +907,12 @@ is that part itself and not a copy. Every other list, map and record is new.
 - **`at`** is the position in bytes of the value, of the unknown member's name, or of the object that
   lacks a member. From `fromJsonValue` it is 0.
 
-`fromJson` goes through the text, and looks for missing members at the end of each object.
-`fromJsonValue` takes one record at a time. With `strict: true` it first looks for members that the record
-has no field for. Then it goes through the fields in the order of a field walk
-([functions.md §T9.12](functions.md#t9-12)). So if several things are wrong, the two may give different
-errors.
+If several things are wrong, the two functions may give different errors, because they look in a different
+order:
+- **`fromJson`** goes through the text, and looks for missing members at the end of each object.
+- **`fromJsonValue`** takes one record at a time. With `strict: true` it first looks for members that the
+  record has no field for. Then it goes through the fields, missing ones included, in the order of a field
+  walk ([functions.md §T9.12](functions.md#t9-12)).
 
 > Why: JSON numbers have no type, and programs write the same count as `8080`, `8080.0` or `8.08e3`. A missing
 > member is `null` as in a record literal ([records.md §T4.4](records.md#t4-4)). An extra one is refused there but
