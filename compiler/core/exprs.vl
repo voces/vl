@@ -34,6 +34,7 @@ import {
   ANY_TEST,
   UNSAID,
   areOtherTexts,
+  asBase,
   asPlain,
   equalSeveral,
   givenAt,
@@ -335,6 +336,7 @@ import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
 import { bothAre, sidesOf, valuesOf } from "./equals"
 import {
   Overlap,
+  areOfOne,
   clash,
   haveOtherNames,
   haveOtherNumbers,
@@ -2037,7 +2039,12 @@ function equal(
   const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const written = besideWritten(w, op, l, r, node, n)
   if written == null { return noValue() }
-  return equalNow(w, op, written.l, written.r, node, n, written.byValue)
+  const x = asBase(w, written.l)
+  const y = asBase(w, written.r)
+  // What is written out has no nominal type of its own where it names a constant, and is compared by the base then.
+  const isBare = written.byValue
+    && (x.ty == written.l.ty || y.ty == written.r.ty)
+  return if isBare { equalNow(w, op, x, y, node, n, true) } else { equalNow(w, op, written.l, written.r, node, n, written.byValue) }
 }
 
 // `equal`, once what is written out has the type that it is compared at. `byValue` is as for `overlap`.
@@ -2050,7 +2057,6 @@ function equalNow(
   n: BinExpr,
   byValue: boolean,
 ): Value {
-  // Two values of one type are compared by what they hold, whichever members they are.
   let isPlaced: boolean | null = null
   const e = equalSeveral(
     w,
@@ -2066,10 +2072,11 @@ function equalNow(
       const b = asOne(w, r_)
       const a = asOne(w, l_)
       const o = overlap(w.ts, a.ty, b.ty, byValue)
-      if haveOtherNames(w.ts, a.ty, b.ty) {
+      if haveOtherNames(w.ts, l_.ty, r_.ty) {
         const placed = isPlaced ?? haveOtherNames(w.ts, l.ty, r.ty)
         isPlaced = placed
-        if !placed {
+        // Two values of one type are compared by what they hold, whichever members they are.
+        if !placed || areOfOne(w.ts, l.ty, r.ty, l_.ty, r_.ty) {
           const how = valuesOf(n.binTpl == TRACKS)
           how.strict = haveOtherNumbers(w.ts, a.ty, b.ty)
           return plain(BOOL, bothAre(w, a, b, how))
@@ -2127,7 +2134,7 @@ function unlike(
   }
   const n = recordNode(w, a.ty)
   const isFlat = (t: i32) => membersOf(w.ts, t).every(
-    (m) => kindOf(w.ts, literalBase(w.ts, m)).form == "prim",
+    (m) => kindOf(w.ts, literalBase(w.ts, rootOf(w.ts, m))).form == "prim",
   )
   // The type of a choice may have such records that nobody wrote, with the same values in them.
   if n != null && !n.kids.every(isFlat) {

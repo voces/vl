@@ -66,6 +66,7 @@ import {
   unnamed,
 } from "./shapes"
 import { openedType, slotType } from "./types"
+import { haveOtherNames, namesPart } from "./overlaps"
 import { literalText } from "./strings"
 import {
   BOOL,
@@ -706,6 +707,8 @@ export function equalSeveral(
     readFor(w.ts, r, l.ty) ?? r,
     if l.tree == null { lands(r, l.ty) } else { lands(l, r.ty) },
     same,
+    // A number written out has gone to the type that the other side has for it.
+    (a, b) => a.tree == null && b.tree == null && namesPart(w.ts, a.ty, b.ty),
   )
 }
 
@@ -740,7 +743,7 @@ function isMade(form: string): boolean {
 }
 
 // `v` by what each nominal type in its type is made of, which is stored alike.
-function asBase(w: Walk, v: Value): Value {
+export function asBase(w: Walk, v: Value): Value {
   const base = nameless(w.ts, v.ty)
   if same(w.ts, base, v.ty) { return v }
   const out = plain(base, v.op)
@@ -749,13 +752,14 @@ function asBase(w: Walk, v: Value): Value {
 }
 
 // Whether `l` equals `r`, each member of the one beside each of the other. A constant among them is a number of
-// type `at`, or of any where that is -1.
+// type `at`, or of any where that is -1. `apart` says of two members, by their names, that no value is of both.
 export function pair(
   w: Walk,
   left: Value,
   right: Value,
   at: i32,
   same: (l: Value, r: Value) => Value,
+  apart: ((l: Value, r: Value) => boolean) | null = null,
 ): Value {
   const l = unfolded(w, left)
   const r = unfolded(w, right)
@@ -767,10 +771,16 @@ export function pair(
       lasting(w, if many(l) { r.op } else { l.op }),
     )
     y.tree = if many(l) { r.tree } else { l.tree }
-    return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same).op))
+    return plain(
+      BOOL,
+      eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same, apart).op),
+    )
   }
-  const a = asPlain(w, asBase(w, l))
-  const b = asPlain(w, asBase(w, r))
+  if apart != null && apart(l, r) { return plain(BOOL, imm(BOOL, 0)) }
+  // Two members that a name inside them parts keep their names, by which they are compared.
+  const isNamed = apart != null && haveOtherNames(w.ts, l.ty, r.ty)
+  const a = if isNamed { l } else { asPlain(w, asBase(w, l)) }
+  const b = if isNamed { r } else { asPlain(w, asBase(w, r)) }
   const p = shapeOf(w.ts, a.ty)
   const q = shapeOf(w.ts, b.ty)
   if p == NULL && q == NULL { return plain(BOOL, imm(BOOL, 1)) }
