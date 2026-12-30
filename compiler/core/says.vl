@@ -38,6 +38,7 @@ import {
   TS_TYPEOF,
   TypeRef,
   Unary,
+  stmtAlwaysExits,
   tsKidAt,
   tsKidN,
   tsKindAt,
@@ -47,7 +48,7 @@ import { every, find, findIndex, mapIndexed, reduce, some } from "std:array"
 import { deliver } from "./deliver"
 import { funcsIn, isSaid } from "./functions"
 import { isAssigned, objectOf } from "./free_names"
-import { Fact } from "./known"
+import { Fact, isNewest, newestOf } from "./known"
 import { asideFor } from "./grants"
 import { memberAt } from "./bound_funcs"
 import { kindOf } from "./fits"
@@ -55,7 +56,7 @@ import { methodsAsked } from "./lent"
 import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
 import { meaningsOf } from "./overloads"
-import { testedOf, testedTo } from "./nulls"
+import { again, assigns, know, testedOf, testedTo } from "./nulls"
 import { Answer, Holes, takenAt } from "./record"
 import { baseIn, hasPart, membersOf, same, structure, unionOf } from "./shapes"
 import { I32, NEVER, NULL, intText, setBody, typeAt } from "./table"
@@ -859,6 +860,48 @@ function factSays(w: Walk, f: Fact, says: i32): i32 {
   return if membersOf(w.ts, f.named).some((m) => same(w.ts, m, none)) { none } else { leftOf(w, f.named, f.ty, false) }
 }
 
+// Past a statement or a choice, of which the types of this call rule out the arms `arms` that would show `shown`: where the
+// text of these goes on, it says of each value what it said before the tests, whose facts stand from `mark` on. The types
+// still tell what this call has.
+export function pastArms(w: Walk, mark: i32, shown: Fact[], arms: i32[]) {
+  const k = w.known
+  const back: Fact[] = []
+  for at in mark until k.facts.length {
+    const f = k.facts[at]
+    if !isNewest(k, at) || f.named < 0 || f.wrote { continue }
+    // Past an arm that writes it, the text says no more than the types do.
+    const b = w.names.find((x) => x.slot == f.slot)
+    if b == null || arms.some((a) => assigns(w, a, b.name)) { continue }
+    const from = newestOf(k, f.slot, f.path, mark)
+    const was = if from < 0 { -1 } else { k.facts[from].named }
+    const gone = shown.find((g) => g.slot == f.slot && g.path == f.path)?.named
+      ?? -1
+    const g = again(w, f, f.over)
+    g.named = if was >= 0 { was } else if gone < 0 { -1 } else { unionOf(w.ts, [f.named, gone, toldMark(w)]) }
+    back.push(g)
+  }
+  if back.length > 0 && !arms.every((a) => isLeaving(w, a)) { know(w, back) }
+}
+
+// Whether the text of statement `at` never goes on to what follows it. No walk saw it, so a call says it by the result that
+// its function is written with.
+function isLeaving(w: Walk, at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(bare(at))
+  if n is Block { return n.blkStmts.some((s) => isLeaving(w, s)) }
+  if n is IfStmt { return isLeaving(w, n.ifThen) && isLeaving(w, n.ifElse) }
+  if n is MatchExpr { return n.matchBodies.every((b) => isLeaving(w, b)) }
+  if !(n is Call) { return stmtAlwaysExits(bare(at)) }
+  const f = nodeAt(bare(n.callFn))
+  const all = if f is Ident { meaningsOf(w, f.identName) } else { [] }
+  return all.length > 0
+    && all.every((a) => {
+    const d = if a.node < 0 { null } else { nodeAt(a.node) }
+    const r = if d is FuncDecl && d.fnRet >= 0 { nodeAt(d.fnRet) } else { null }
+    return r is TypeRef && r.tyName == "never"
+  })
+}
+
 // What the text says of the value at `node` after a test for type `x`, which it names at one of `tests` or nowhere, that it
 // passed, as `yes` says, or failed. With a `field` it says it of the value whose field that is. -1 where that doesn't matter.
 export function testSays(
@@ -935,8 +978,7 @@ function told(w: Walk, all: i32[]): i32 {
   const mark = toldMark(w)
   const own = all.filter((m) => !same(w.ts, m, mark))
   const t = unionOf(w.ts, own)
-  const isMarked = own.length > 1
-    && own.some((m) => m != NULL && !hasMark(w, m))
+  const isMarked = own.length > 1 && own.some((m) => !hasMark(w, m))
   return if isMarked { unionOf(w.ts, [t, mark]) } else { t }
 }
 

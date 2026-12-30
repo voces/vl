@@ -93,6 +93,9 @@ or the same type as one beside it.
   says (`says.vl:placeSays`). Where the place has none for it, only the call says it. A union among them is marked as
   told, since the type that the call gives may lack a member that is written: then tests alone say what is left of it,
   one that the types of the call decide too.
+- An arm that the types of the call rule out leaves its test standing past the `if` or `match` only where its text never
+  goes on (`says.vl:pastArms`). Else the text says there what it said before the test, or no more than the types do
+  where the arm writes the variable.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
   callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
   operator gives, a variable of the module and a value whose written type names no type parameter are of none.
