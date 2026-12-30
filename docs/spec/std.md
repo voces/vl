@@ -314,7 +314,7 @@ program's exports, on every host, also on one that you write.
 | `std:fs` | files and directories |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast 64-bit hash that is not for security, and comparison in constant time |
 | `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
-| `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), and read as a type ([STD3.10](#std3-10)) |
+| `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
 | `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the numeric intrinsics by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
 | `std:options` | long command-line options, read from a list of arguments |
@@ -919,6 +919,53 @@ order:
 > dropped here, because whoever wrote the text may have a newer version of the type. The price is that a
 > misspelled optional member goes unnoticed, unless you pass `strict: true`. A text can fit several records of a union, and reading it as
 > the first would lose the fields of the others.
+
+### <a id="std3-10a"></a>**STD3.10a** Writing a value as JSON
+
+`toJson(x)` from `std:json` writes `x` as JSON text without spaces. The type of `x` says what is
+written. The result is `string | JsonError`.
+
+```vl
+import { JsonError, toJson } from "std:json"
+
+type User = { name: string, age: i32, tags: string[], boss: User | null }
+const ann: User = { name: "Ann", age: 40, tags: ["a"], boss: null }
+const t = toJson(ann)
+if t is JsonError { print(t.msg) } else { print(t) }
+// prints {"age":40,"boss":null,"name":"Ann","tags":["a"]}
+const bad = toJson({ sizes: [1.5, 0.0 / 0.0] })
+if bad is JsonError { print("\{bad.kind} \{bad.path}") } // prints nonfinite /sizes/1
+ann.boss = ann
+const ring = toJson(ann)
+if ring is JsonError { print(ring.kind) } // prints depth
+```
+
+**What it takes:** every type that `fromJson` reads ([STD3.10](#std3-10)), and other unions of strings,
+numbers, booleans and `null` with at most one list, map or record among them. Any other type is refused at
+the call:
+
+```vl
+import { toJson } from "std:json"
+
+type Shape = { r: f64 } | { w: f64, h: f64 }
+const s: Shape = { r: 1.0 }
+const t = toJson(s) // refused: `toJson` writes strings, numbers
+```
+
+- **A record** has the members that its type names, in the order of a field walk
+  ([functions.md §T9.12](functions.md#t9-12)). A field that is `null` is written as `null`.
+- **A map** has its entries in the order of the map.
+- **An `i64`** is written with all its digits. Some readers, such as JavaScript's, round a number past
+  `2^53`.
+- **An `f64` or `f32`** has the fewest digits that tell it from every other number of its type, and `-0.0` is `-0`.
+- **An error** has the `kind` `"nonfinite"` for a NaN or an infinity, and `"depth"` for lists, maps and records
+  nested more than 128 deep, such as a value that contains itself. `path` leads to the value, and `at` is 0.
+
+If `fromJson` reads the text as the type of `x`, it gives a value with the same content.
+
+> Why: Records with the same fields in another order are one type, so the text cannot follow the order in
+> which a type is written. A `null` field is written because a missing member and a `null` one are different
+> texts. JSON has no way to refer to a value again, so a value that contains itself has no text.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 
