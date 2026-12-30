@@ -13,7 +13,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | Asks | Of | Read by |
 |---|---|---|
 | what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
-| what to look at in the value | `compiler/core/looks.vl:lookOf` | `unit.vl`, which has `boxes.vl` write it |
+| what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
@@ -234,7 +234,7 @@ cast there unless its operand is one number type, or a union of numbers that all
 counts as the number type of its literal. A pick asks
 what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
 (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of its type, or
-null where the text gives it no union (`says.vl:missGives`, whatever the call gave a type parameter).
+null where its written type is no union, whatever a call gives a type parameter (`says.vl:handsBack`).
 
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.

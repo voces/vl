@@ -37,7 +37,6 @@ import {
   readKnown,
   sawTest,
   showSplit,
-  testedOf,
 } from "./nulls"
 import { looksIn } from "./looked"
 import {
@@ -118,7 +117,6 @@ import {
   unbuilt,
 } from "./values"
 import { lookedAtBy } from "./free_names"
-import { pastArms } from "./says"
 import { nodeAt, nodeLastTok } from "./tree"
 
 // How the arms of a value are walked and meet, and those of a statement, as `exprs.vl` and `stmts.vl` do it.
@@ -135,9 +133,6 @@ export type StatementArms = (
   no: Fact[],
   then: () => void,
   other: () => void,
-  // The bodies of the arm that runs `then`, and of those that `other` runs.
-  thenAt: i32[],
-  otherAt: i32[],
 ) => void
 
 // What a `match` tests: the variable that holds it, the type it has there, what the arms so far left,
@@ -407,9 +402,8 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   // The tests stand apart, for an arm that takes all that is left needs none.
   const outer = w.b.at
   w.b.at = []
-  const from = n.matchArmStart[k]
-  const arm = n.matchPats.slice(from, from + n.matchArmCount[k])
-  for p in arm {
+  for j in n.matchArmStart[k] until n.matchArmStart[k] + n.matchArmCount[k] {
+    const p = n.matchPats[j]
     const x = patternType(w, p, s)
     if x == NEVER { continue }
     pattern(w, n, k, p, s, left, x)
@@ -421,17 +415,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
       continue
     }
     const parts = split(w.ts, left, x)
-    if parts.yes == NEVER {
-      // The types rule it out in this call, and the text of what is left says so too.
-      const at: Fact[] = []
-      showSplit(w, n.matchScrut, x, arm, true, at)
-      if yes.length == 0 {
-        shown = if shown.length == 0 { at } else { eitherFact(w, shown, at) }
-      }
-      after = restOf(w, n, x, p)
-      know(w, after)
-      continue
-    }
+    if parts.yes == NEVER { continue }
     const rest = if hasNoValue(w.opens, parts.no, left) { NEVER } else { parts.no }
     const why = untold(w.ts, left, x)
     if why != "" {
@@ -449,8 +433,9 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     yes.push(parts.yes)
     left = rest
     const at: Fact[] = []
-    showSplit(w, n.matchScrut, x, arm, true, at)
-    after = restOf(w, n, x, p)
+    showSplit(w, n.matchScrut, x, true, at)
+    after = []
+    showSplit(w, n.matchScrut, x, false, after)
     shown = if yes.length == 1 { at } else { eitherFact(w, shown, at) }
     know(w, after)
   }
@@ -467,13 +452,6 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     shown,
     after,
   }
-}
-
-// What is shown where pattern `p`, which takes the values of `x`, does not hold.
-function restOf(w: Walk, n: MatchExpr, x: i32, p: i32): Fact[] {
-  const out: Fact[] = []
-  showSplit(w, n.matchScrut, x, [p], false, out)
-  return out
 }
 
 // Notes what is to find in pattern `p` of arm `k`, which takes the values of `x`, where the ones before it left `left`.
@@ -672,11 +650,7 @@ function armsFrom(
   const a = askArm(w, n, k, s)
   if a.yes == NEVER {
     if a.no == NEVER { return noValue() }
-    const from = w.known.facts.length
-    know(w, factsOf(w, s, a.no, a.after))
-    const v = armsFrom(w, n, k + 1, s, node, want, how)
-    forget(w, from)
-    return v
+    return armsFrom(w, n, k + 1, s, node, want, how)
   }
   const unset = w.unset
   if a.no == NEVER {
@@ -779,9 +753,6 @@ function factsOf(w: Walk, s: Subject, ty: i32, more: Fact[]): Fact[] {
     hops: 0,
     over: [],
     way: [],
-    named: more.find((f) => f.slot == s.b.slot && f.path == "")?.named
-      ?? testedOf(w, s.b, "")?.named
-      ?? -1,
   }
   return [own].concat(more.filter((f) => f.slot != own.slot || f.path != ""))
 }
@@ -805,13 +776,7 @@ function runFrom(
   if k == n.matchBodies.length { return uncovered(w, s.left, node) }
   const a = askArm(w, n, k, s)
   if a.yes == NEVER {
-    if a.no != NEVER {
-      // It stands past the `match` too, for the arm takes no value of this call.
-      const from = w.known.facts.length
-      know(w, factsOf(w, s, a.no, a.after))
-      runFrom(w, n, k + 1, s, node, arms)
-      pastArms(w, from, a.shown, [n.matchBodies[k]])
-    }
+    if a.no != NEVER { runFrom(w, n, k + 1, s, node, arms) }
     return
   }
   const run = () => {
@@ -844,7 +809,5 @@ function runFrom(
         arms,
       )
     },
-    [n.matchBodies[k]],
-    n.matchBodies.slice(k + 1, n.matchBodies.length),
   )
 }

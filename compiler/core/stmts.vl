@@ -175,14 +175,7 @@ import {
   usesTyped,
   writtenHere,
 } from "./functions"
-import {
-  bareSays,
-  beginSays,
-  everySays,
-  notePlaced,
-  pastArms,
-  turnSays,
-} from "./says"
+import { beginSays, everySays, handsBack, notePlaced, turnSays } from "./says"
 import { walkAlone } from "./uncalled"
 import {
   bindTypes,
@@ -1151,13 +1144,11 @@ function ifStatement(w: Walk, n: IfStmt, node: i32) {
     () => {
       if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
     },
-    [n.ifThen],
-    [n.ifElse],
   )
 }
 
 // Runs `then` where `c` is true, which shows `yes`, and `other` where it is false, which shows `no`. An arm
-// that the types rule out is not walked. The code of the arms is at `thenAt` and `otherAt`.
+// that the types rule out is not walked.
 function statementArms(
   w: Walk,
   c: Opnd,
@@ -1165,8 +1156,6 @@ function statementArms(
   no: Fact[],
   then: () => void,
   other: () => void,
-  thenAt: i32[],
-  otherAt: i32[],
 ) {
   const live = w.live
   const unset = w.unset
@@ -1204,8 +1193,6 @@ function statementArms(
   if !thenLive { knowOnly(w, fork, elseKnown) }
   else if !w.live { knowOnly(w, fork, thenKnown) }
   else { knowBoth(w, fork, thenKnown, elseKnown) }
-  if rulesOut(yes) { pastArms(w, mark, yes, thenAt) }
-  else if rulesOut(no) { pastArms(w, mark, no, otherAt) }
   stmt(w.b, sIf(c, a, b, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
@@ -1399,15 +1386,26 @@ function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
   giveValue(w.b, o)
 }
 
-// Returns `v`, what cast `n` at `node` did not take, from the function around it, whose result type is written
-// and takes it (E8.2). `whole` says that the cast is of a whole number.
+// Returns `rest`, what cast `n` at `node` did not take of a value of type `t`, or null (`says.vl:handsBack`), from the
+// function around it, whose result type is written and takes it (E8.2). `whole` says that the cast is of a whole number.
 export function missed(
   w: Walk,
-  v: Value,
+  rest: Value,
+  t: i32,
   n: AsExpr,
   node: i32,
   whole: boolean,
 ) {
+  const back = handsBack(w, n.asObj, t)
+  if back == "unclear" {
+    unbuilt(
+      w,
+      node,
+      "a plain `as` of a value whose type may be a union only in this call: write `as?` and test for `null`, or give the value a name with a type",
+    )
+    return
+  }
+  const v = if back == "null" { nullValue() } else { rest }
   const to = if !w.i.open { w.result } else { w.i.bound }
   const says = "`as " + n.asTy + "` propagates " + showType(w.ts, v.ty)
   const cut = if whole && ["i32", "u8"].includes(n.asTy) { ", or `as%` to keep its low bits" } else { "" }
@@ -2500,7 +2498,7 @@ function functionBody(w: Walk, i: Instance) {
           w,
           p,
           q.parName,
-          bareSays(w, i.decl, i.types[takenAt(i.decl, k)]),
+          i.types[takenAt(i.decl, k)] ?? -1,
           false,
         )
       }

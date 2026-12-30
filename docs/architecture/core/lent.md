@@ -13,14 +13,8 @@ the caller's.
 nothing for it, by the caller in a call by name, and at a written type by the function's own module if the type named
 there brings that method. Where a module that is asked has several for it, the bound is refused.
 
-**Invariant of failed casts.** What a failed plain `as` hands back is decided by the type that the text and the tests
-before the cast give the value, and never by a type argument ([E8.6](../../spec/expressions.md#e8-6)).
-
-**Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value
-of its own, and a function value that does what another module than the one that names it says.
-
-**Class prevented for casts.** A failed cast that hands back something else because a call made a type parameter a union,
-or the same type as one beside it.
+**Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
+its own, and a function value that does what another module than the one that names it says.
 
 ## Interface
 
@@ -29,12 +23,10 @@ or the same type as one beside it.
 | what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
-| whether a failed plain `as` hands back its value or null | `compiler/core/says.vl:missGives` | `picks.vl:giveBack` |
-| what a test or a write left of what the text says | `compiler/core/says.vl:testSays`, kept in `known.vl:Fact.named` and read by `nulls.vl:testedTo` | `says.vl:shownSays`, and `handedSays` for a function inside |
-| what the text says of the parameters of a lambda that is assigned | `compiler/core/says.vl:noteAssigned`, and `says.vl:placeSays`, by the type of the place of each in `Walk.unplaced` | `compiler/core/functions.vl:lambdaHere` |
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
+| whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/says.vl:handsBack` | `stmts.vl:missed` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
 | whether a module below has a public name | `compiler/core/tops.vl:isBelow`, which `reuse.vl:answerNow` answers again in a later build | `says.vl:isBuiltIn` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
@@ -80,24 +72,6 @@ or the same type as one beside it.
   its name alone, and says nothing where the module has several functions of that name, nor of an operator that a program
   can declare. In the body itself, the function or the operator that ran says it (`noteCall`, `noteOperator`), so what
   is asked before may only say less.
-- What the text says is also followed in a function with a plain `as`, where a type parameter has no bound: a cast
-  that misses gives the value back only if the text gives it a union (E8.6). A parameter without a type, an `infer` and
-  a part of a value of a type parameter without a bound have one mark, of a type that only the call says
-  (`says.vl:callMark`). What a test leaves of that is said by the test's own text, for the types of the call may not
-  tell it: `x is f64` says `f64` of a `T | E`, and its other arm `T | E` (`says.vl:testSays`), and
-  a test of a field leaves the members whose field may give that. It stands as long as the
-  fact that the test showed (`Fact.named`). After a write the types say what is left (`says.vl:leftOf`). Where the text doesn't say it, a value of one type gives null, and one of several is refused as
-  not built if a type argument may be why (Gaps).
-- A lambda that is assigned takes what is said of each parameter from the type of its place, by the type written there or
-  by the functions in it that are written with one, in which each type parameter of that function is what only the call
-  says (`says.vl:placeSays`). Where the place has none for it, only the call says it. A union among them is marked as
-  told, since the type that the call gives may lack a member that is written: then tests alone say what is left of it,
-  one that the types of the call decide too.
-- An arm that the types of the call rule out leaves its test standing past the `if`, `match`, `&&` or `||` only where
-  its text never goes on (`says.vl:pastArms`): it returns, leaves the loop, or always calls what is written to give
-  `never`. Else the text says there what it said before the test, or no more than the types do where the arm writes the
-  variable. Where the text doesn't say which function a call there means, as with a receiver whose type isn't known,
-  and one of its name gives `never`, it doesn't say this either.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
   callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
   operator gives, a variable of the module and a value whose written type names no type parameter are of none.
@@ -163,6 +137,9 @@ or the same type as one beside it.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
+- A plain `as` goes by the written type of what it reads alone. Refused where a type argument that is a union may have
+  made the value one: after a test or an assignment of it, and for a value without a written type (`handsBack`). What
+  gets a wrong answer is listed in [Open work](../../internals/core-open-work.md).
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result
@@ -175,23 +152,6 @@ or the same type as one beside it.
   needs the method. This holds for a value that may be of a type argument that a method was lent for, and of a union
   with a name whose module has the method, where the value's own type finds another: also for one of the body's own,
   which a written type then settles.
-
-- A plain `as` is refused where a type argument that is a union may have made the value one and the text doesn't say
-  it: the arms of an `if` or a `match`, `x ?? y`, an element of a list without a written type, a call of a function
-  without a written result that has several statements or is in another module, a call of a lambda without a written
-  result, a field that a pattern takes from what such a call gives, a variable that a function inside changes, and
-  `typeof x`. So is a part of a list or a record that a call gives, unless the callee is of the same module and is one
-  expression of which the text says the same, and one after a write of a value of a type which the call also gave the
-  type parameter: `x = 1.5` for a `T | f64` where `T` is `f64`.
-- A function that never comes back but isn't written to give `never` counts as one that does: past an arm that the types
-  rule out and that calls it, a failed `as` gives its value, where `null` is due. So does a field that gives `never`,
-  called there on a receiver whose type isn't known, such as `make().stop()`.
-- A lambda without parameter types that comes to a place without a type in an `if`, a record, a list or a `push` counts
-  as one with the types that it is then called with: its failed `as` gives a value of a union, where `null` is due.
-- A plain `as` is refused in a lambda that is assigned to a parameter without a type, to a part of one, or to a variable
-  without a type that begins with any parameter. It is refused too, where the place has its type from a function with type
-  parameters, of a part of what a variable, a pattern, a loop or a lambda inside takes from the parameter
-  (`const x = r[0]`, `x.v as i32`), and of a field after a test of another field.
 
 ## How it is checked
 

@@ -305,22 +305,12 @@ export function knownAt(w: Walk, b: Binding, path: string): i32 {
   return if f == null { -1 } else { f.ty }
 }
 
-// What a test or an assignment showed of the variable or the part of one that `node` reads, or null.
-export function testedTo(w: Walk, node: i32): Fact | null {
+// Whether a test or an assignment showed something of the variable or the part that `node` reads.
+export function testedTo(w: Walk, node: i32): boolean {
   const s = if w.known.facts.length == 0 { null } else { spotOf(w, node) }
-  return if s == null { null } else { testedOf(w, s.b, s.path) }
-}
-
-// The same for the part `path` of `b`.
-export function testedOf(w: Walk, b: Binding, path: string): Fact | null {
-  const f = factOf(w, b, path)
+  const f = if s == null { null } else { factOf(w, s.b, s.path) }
   // What a call says of a parameter is no test.
-  const isGiven = f != null
-    && f.by < 0
-    && f.named < 0
-    && path == ""
-    && same(w.ts, f.ty, b.ty)
-  return if isGiven { null } else { f }
+  return s != null && f != null && (f.by >= 0 || s.path != "" || !same(w.ts, f.ty, s.b.ty))
 }
 
 // What stands here of `b` and of its parts, as a function that has it at `place` around it is handed it.
@@ -342,7 +332,6 @@ export function factsOf(w: Walk, b: Binding, place: i32): Shown[] {
           steps: if place < 0 || b.cell == "" { f.steps } else { f.steps.filter((s) => s != b.cell) },
           ty,
           rests: f.rests,
-          named: factOf(w, b, f.path)?.named ?? -1,
         },
       )
     }
@@ -381,7 +370,6 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       hops: 0,
       over: [],
       way: [],
-      named: s.named,
     },
   )
 }
@@ -435,7 +423,6 @@ function standing(w: Walk, f: Fact): Fact | null {
     over: f.over,
     way: f.way,
     by: f.by,
-    named: f.named,
   }
   return if stands(w, own) { own } else { null }
 }
@@ -764,8 +751,6 @@ function widened(w: Walk, f: Fact): Fact | null {
     over: f.over,
     way: f.way,
     by: f.by,
-    // A write put another value there.
-    named: -1,
   }
 }
 
@@ -1574,12 +1559,7 @@ export function knowNow(w: Walk, f: Fact) {
   const at = newestOf(w.known, f.slot, f.path, w.known.facts.length)
   if at >= 0 {
     const had = w.known.facts[at]
-    if had.writes == f.writes
-      && had.ty == f.ty
-      && had.at == f.at
-      && had.named == f.named {
-      return
-    }
+    if had.writes == f.writes && had.ty == f.ty && had.at == f.at { return }
   }
   learn(w.known, f)
 }
@@ -1628,7 +1608,6 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     hops,
     over: bothCalls(overAs(w, f, steps), overAs(w, g, steps)),
     way: if isOne && isWay(f.way, g.way) { f.way } else { [] },
-    named: if f.named < 0 || g.named < 0 { -1 } else { unionOf(w.ts, [f.named, g.named]) },
   }
 }
 
@@ -1690,7 +1669,6 @@ export function again(w: Walk, f: Fact, over: string[]): Fact {
     own: f.own,
     hops: f.hops,
     way: f.way,
-    named: f.named,
   }
 }
 
@@ -1744,7 +1722,6 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
       hops: 0,
       over: [],
       way: [],
-      named: -1,
     },
   )
 }
@@ -1806,7 +1783,6 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       hops: 0,
       over: [],
       way: [],
-      named: -1,
     },
   )
 }
@@ -1963,7 +1939,6 @@ function fieldsBegin(
           hops: way.length,
           over: [],
           way: alongs.concat([field]),
-          named: -1,
         },
       )
     }
@@ -2048,7 +2023,6 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       hops: 0,
       over: [],
       way: [],
-      named: -1,
     },
   )
 }
@@ -2149,7 +2123,6 @@ export function partHolds(
       hops: p.steps.length,
       over: overCalls(w, before.tick, []),
       way,
-      named: -1,
     },
   )
 }
@@ -2191,7 +2164,6 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
         w,
         if l { n.binRight } else { n.binLeft },
         NULL,
-        [],
         (n.binOp == "==") == yes,
         out,
       )
@@ -2199,16 +2171,14 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
       showEqual(w, n, (n.binOp == "==") == yes, out)
     }
   } else if n is IsExpr {
-    const x = testedAt(w, node)
-    showSplit(w, n.isObj, x, [node], yes, out)
+    showSplit(w, n.isObj, testedAt(w, node), yes, out)
   } else if n is Call {
     const g = w.guards[node]
     if g != null && g.at >= 0 && (g.exact || g.some == yes) {
-      showSplit(w, g.at, NULL, [], g.some != yes, out)
+      showSplit(w, g.at, NULL, g.some != yes, out)
     }
   } else if n is Member && tellsByTruth(w, n) {
-    const x = boolLit(w.ts, true)
-    showSplit(w, node, x, [], yes, out)
+    showSplit(w, node, boolLit(w.ts, true), yes, out)
   }
 }
 
@@ -2226,17 +2196,16 @@ function tellsByTruth(w: Walk, n: Member): boolean {
 // What holds where the read at `node`, seen as a test, gives something.
 export function shownSome(w: Walk, node: i32): Fact[] {
   const out: Fact[] = []
-  showSplit(w, node, NULL, [], false, out)
+  showSplit(w, node, NULL, false, out)
   return out
 }
 
 // What test `node` for type `x` shows where it gives `yes`: of the part that it reads, and of the record that
-// has it, whose types a field may tell apart (N2.4). The text names the type at one of `tests`, or nowhere.
+// has it, whose types a field may tell apart (N2.4).
 export function showSplit(
   w: Walk,
   node: i32,
   x: i32,
-  tests: i32[],
   yes: boolean,
   out: Fact[],
 ) {
@@ -2247,7 +2216,7 @@ export function showSplit(
   }
   const from = receiversOf(node)
   if from.length == 0 {
-    showPart(w, node, x, tests, yes, out)
+    showPart(w, node, x, yes, out)
     return
   }
   // A chain that gives null says nothing of its parts. One that gives a value went through every `?.` (N2.6).
@@ -2273,12 +2242,11 @@ export function showSplit(
       split(w.ts, all, NULL).no,
       node,
       at,
-      -1,
       out,
     )
     know(w, out.slice(had, out.length))
   }
-  showPart(w, node, x, tests, yes, out)
+  showPart(w, node, x, yes, out)
   forget(w, mark)
 }
 
@@ -2295,8 +2263,7 @@ function receiversOf(node: i32): i32[] {
   return out.reversed()
 }
 
-// Adds that part `of` is a `ty` to `out`, by the test of `node`, which ran at `at`. `whole` is what the test alone says,
-// and `named` as in a fact, or -1 where that stays.
+// Adds that part `of` is a `ty` to `out`, by the test of `node`, which ran at `at`. `whole` is what the test alone says.
 function addFact(
   w: Walk,
   of: Spot,
@@ -2304,7 +2271,6 @@ function addFact(
   all: i32,
   node: i32,
   at: i32,
-  named: i32,
   out: Fact[],
 ) {
   // What a test leaves of a `T | null` or `T | string` whose `T` nothing says is no value (T9.6).
@@ -2330,20 +2296,12 @@ function addFact(
     hops: of.steps.length,
     over: if of.own && looked.length == 0 { [] } else { callsSince(w, at) },
     way: if of.path == "" { [] } else { saidAlong(w, of) },
-    named: if named >= 0 { named } else { factOf(w, of.b, of.path)?.named ?? -1 },
   }
   if stands(w, f) { out.push(f) }
 }
 
 // `showSplit` for the part at `node` itself.
-function showPart(
-  w: Walk,
-  node: i32,
-  x: i32,
-  tests: i32[],
-  yes: boolean,
-  out: Fact[],
-) {
+function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
   const p = testedSpot(w, node)
   const at = w.testedAt[bare(node)]
   const read = w.testedTy[bare(node)]
@@ -2358,24 +2316,12 @@ function showPart(
   // A write since the test, as one in the condition itself, leaves nothing shown.
   if w.tested[bare(node)] != writesNow(w, p.b) { return }
   if read == UNKNOWN {
-    if yes && !hasParts(w, x) {
-      addFact(
-        w,
-        p,
-        x,
-        x,
-        node,
-        at,
-        w.run.testSays(w, node, tests, x, true, ""),
-        out,
-      )
-    }
+    if yes && !hasParts(w, x) { addFact(w, p, x, x, node, at, out) }
     return
   }
-  const add = (of: Spot, s: Split, whole: i32, said: i32) => {
-    addFact(w, of, if yes { s.yes } else { s.no }, whole, node, at, said, out)
+  const add = (of: Spot, s: Split, whole: i32) => {
+    addFact(w, of, if yes { s.yes } else { s.no }, whole, node, at, out)
   }
-  const says = w.run.testSays(w, node, tests, x, yes, "")
   const known = knownAt(w, p.b, p.path)
   const t = if known >= 0 { known } else if p.path == "" { p.b.ty } else { read }
   const s = split(w.ts, t, x)
@@ -2387,7 +2333,7 @@ function showPart(
     if p.path == "" { p.b.ty } else { w.raw[bare(node)] ?? read },
     x,
   )
-  add(p, s, if yes { all.yes } else { all.no }, says)
+  add(p, s, if yes { all.yes } else { all.no })
   const f = if yes { "" } else { onlyField(w.ts, t, x) }
   if f != "" {
     // A record that fails by one field alone has none of what the test asks for there.
@@ -2399,7 +2345,6 @@ function showPart(
       part,
       split(w.ts, if now < 0 { own } else { now }, to),
       split(w.ts, own, to).no,
-      -1,
     )
   }
   if p.path == "" { return }
@@ -2414,12 +2359,7 @@ function showPart(
   }
   const o = typeOf(w, of)
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
-    add(
-      of,
-      splitByField(w.ts, o, name, x),
-      NEVER,
-      w.run.testSays(w, node, tests, x, yes, name),
-    )
+    add(of, splitByField(w.ts, o, name, x), NEVER)
   }
 }
 
@@ -2519,8 +2459,8 @@ export function unwalkedTests(w: Walk, node: i32) {
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const l = writtenType(w, n.binLeft)
   const r = writtenType(w, n.binRight)
-  if l >= 0 && r < 0 { showSplit(w, n.binRight, l, [], yes, out) }
-  if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, [], yes, out) }
+  if l >= 0 && r < 0 { showSplit(w, n.binRight, l, yes, out) }
+  if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
 }
 
 // The part of a list that a fact is about which says that the list holds something. No name is called that.
@@ -2545,7 +2485,6 @@ function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
     hops: 0,
     over: NO_CALLS,
     way: [],
-    named: -1,
   }
 }
 
