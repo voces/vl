@@ -347,7 +347,8 @@ const h: i64 | f64 = 0x8000000000000000 + 0
 print(h) // prints 9223372036854776000
 ```
 
-**A number that no member can hold** is refused, whichever way it is read. With `==`, it equals nothing.
+**A number that no member can hold** is refused, whichever way it is read. `==` with it
+is false, or refused where it would be for the decimal number ([E3.1a](expressions.md#e3-1a)).
 
 ```vl
 const f: i32 | f32 = 0xFFFFFFFF // refused: constant 0xFFFFFFFF fits no member of i32 | f32 — write 0xFFFFFFFF as i32 for its bit pattern
@@ -358,7 +359,8 @@ const k: i32 | null = 0x1FFFFFFFF // refused: 0x1FFFFFFFF does not fit a 32-bit 
 ```
 
 **With `==`**, a number is read for the type that the other side has at that point. After `if x is i32`,
-that is `i32`.
+that is `i32`. A test for a literal, such as `x == -1`, leaves it the number type of that literal if it had
+one before.
 
 ```vl
 function same(x: i32 | f64) { print(x == 0xFFFFFFFF) }
@@ -380,9 +382,9 @@ print(xs[1]) // prints -1
 
 > Why: With one number type, the bits can only be meant for that one. With several, no type is the
 > obvious one, so the digits decide. More than 32 bits beside an `i64` are almost always a 64-bit pattern,
-> such as `0x9E3779B97F4A7C15`. As digits it would be refused or become a float.
+> such as `0x9E3779B97F4A7C15`, which as digits would be refused or become a float.
 
-> Status: partial: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, and a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`.
+> Status: partial: `{ x: 0xFFFFFFFF }`, or a calculation there, as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, and a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 
@@ -1009,7 +1011,8 @@ show(true, 3, 1.5, 7)
 - **A literal** takes the type of a typed value beside it if it fits. Otherwise it has its default type
   ([T2.1](#t2-1), [T2.2](#t2-2)) and joins as a typed number.
 - **A hexadecimal number beside a float** is the number that its digits spell, so `[0xFFFFFFFF, 2.5]` starts
-  with 4294967295. If an `i64` is there too, the exception in [T2.3a](#t2-3a) applies.
+  with 4294967295. One of more than 32 bits is the `i64` with those bits if an
+  `i64` is there too, or if only literals are there and no type is asked for.
 - **A function's result** counts as typed, even if the function returns a literal.
 - **A value that is already a union of numbers** keeps its members, since someone chose them. A number
   beside it takes the member its own type picks ([T3.1a](#t3-1a)).
