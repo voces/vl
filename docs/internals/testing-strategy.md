@@ -8,7 +8,7 @@ Rule for adding, keeping, and deleting gate rows. Each row is one line of `scrip
 
 - **Fast tier**: runs on every PR push — lint, ratchets, health caps, bench fuel, `vl test` suites, the corpus oracle, and L2 fuel/allocation tripwires.
 - **Full tier**: adds the oracle's interpreter, the typed generator, the other builds, the linked and IR suites, `-O` and scaling. It runs on batches and on PRs each time the `full` label is put on (once, on the head to submit; a later push runs the fast tier), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). `scripts/ci-needs.sh` leaves out the checks a PR's paths can't reach. A red master is bisected and reverted.
-- **Records are not just tests**: known cases (`tests/cases/known/D<id>-<slug>.vl`, each `// @known D<id> <outcome>`, graded by the corpus oracle) record defects; deleting one requires measurement and owner sign-off. A known case whose outcome moves fails the oracle: a fixed one becomes a regression case (its `@want` lines turn into `@log`), any other move is re-filed or fixed.
+- **Records are not just tests**: known cases (`tests/cases/known/D<id>-<slug>.vl`, each `// @known D<id> <outcome>`, graded by the corpus oracle) record defects; deleting one requires measurement and owner sign-off. Each states what is right (`@want`, `@want-error`) and what comes today (`@log`, `@trap`, `@error`). One whose answer changes fails the oracle: a fixed one becomes a regression case (its `@want` lines turn into `@log`), any other change is re-filed or fixed.
 
 ## 2. Measuring redundancy
 
