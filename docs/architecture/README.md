@@ -121,13 +121,12 @@ line says how much.
 | [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
-| [`type-query`](type-query.md) | hover and `vl type` answer a name's type with one ladder over one symbol check, so they print the same text | partial |
+| [`type-query`](type-query.md) | hover and `vl type` take a name's type from one function over one checked program, so they print the same text | partial |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
-| [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`held-headers`](held-headers.md) | a loop reads a list's or string's header once only where nothing in it can change the header, by reads that cannot trap | built |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
-| [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | partial |
+| [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | built |
 
 ## 6. Bootstrap and the seed
 
@@ -175,8 +174,8 @@ program compiled by the previous seed.
 - **Every page** links to its parent and its children. A level-2 page never restates the
   invariant; it links up to it.
 - **What a page holds:** the invariant, how it works, its interface (producers and readers of the
-  fact), entry points (`path:function`, checked to exist by
-  `tests/vl-scripts/architecture_pages.test.vl`), how it is checked, the class of defect it prevents by
+  fact, each named once as `path:function`, which
+  `tests/vl-scripts/architecture_pages.test.vl` checks to exist), how it is checked, the class of defect it prevents by
   construction, and its status. **Never** row ids, counts, owners, dates or history.
 - **No addenda.** A design change edits its page in place, reason included; history is git.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row

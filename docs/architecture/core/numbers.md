@@ -47,9 +47,6 @@ forms of the same calculations side by side.
 
 ## Gaps
 
-- A `let` that only a function inside its own function gives to an `i64` place, and that nothing writes later, stays an
-  `i32`: that function is handed the value. So does one
-  that a choice gives to a place whose type isn't known before the choice is walked: `l.fill(if c { x } else { 1 })`.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.

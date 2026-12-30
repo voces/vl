@@ -158,16 +158,10 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- The check never ends for a function that calls itself with its own result in a new record, `return if k == 0 { x ??
-  { n: 1, next: null } } else { t({ n: 1, next: x }, k - 1, e) }` for a parameter `x: M<E> | null`: each call has a
-  longer type. The step that removes it: such an argument is given the written type of the parameter before the call
-  is looked up.
 - An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one
-  that comes to its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused,
-  as `r.ok` is a `boolean`. The step that removes it: the walk of a ruled-out arm says whether it leaves.
-- A literal put in a variable or a field where a value with a member that no value can be yet is held, `r = { ok:
-  false, error: "x", ms: 1 }` after `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that
-  removes it: it finds its member in `allMembers`, as in a `return`.
+  that comes to its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused
+  for `const r = succeed(1, [])`, as `r.ok` is a `boolean`. The step that removes it: the walk of a ruled-out arm
+  says whether it leaves.
 - Two results whose numbers have different types don't meet once one is in a variable, an `if` arm or another call:
   `q = p` for `let q = S([2.5])` and `const p = S([1])`. A call written at the place takes the place's type
   (`generics.vl:askedOf`), but only for numbers written out: `const w: Box<f64> = mk(n, [])` is refused for
@@ -183,7 +177,8 @@ that type and becomes what gave it.
 - Of two like records, the first store decides one: `{ e: 1 }` and then `{ e: 2.5 }` is refused where the other record
   has a text. The step that removes it: a weak answer widens like a number.
 - Two arguments for one type parameter, `pick(S([]), null)`, and `a.concat(b)` have the type of the first alone, so
-  what the other leaves open is not kept. The step that removes it: the type parameter is told `withLeft` of the two.
+  what the other leaves open is not kept. The step that removes it: the type parameter is told `withLeft` of the
+  two.
 - A record made by an `if` in the variable's own text, `const r = if b { { e: "s" } } else { { v: [] } }`, refuses
   `r.v.push("a")` under `if r is { v: string[] }`: the list there is of two types, before the test and after it.
 - A field of a nominal type made of several records can be read where a call left all but one of them open.
@@ -198,44 +193,24 @@ that type and becomes what gave it.
   it: walk only the arms that wait for the part. A written list of calls that each leave a part open,
   `[good(0), good(1), ..]`, asks every part of the list so far at each element: 3,200 take 3 s. The step that removes it:
   one open part for all members of one shape.
-- A type parameter that takes a function has the type of the first one where a function gives another function:
-  `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
-  the type parameter takes the union of the functions, as a list does.
-- Numbers of two types that go through a function without types to one with an open type parameter, held in a record,
-  are refused: `use(r, 1)` and then `use(r, 2.5)` for `function use(r, x) { return r.f(x) }` and `r = { f: id() }`.
-  The step that removes it: the second call raises what the first said, as for `r.f(1)` and `r.f(2.5)`. So are `e(1)`
-  and then `e(2.5)` where `T` is told through a `T | null` that a variable of the function holds.
+- Numbers of two types that go through a function without types to one with an open type parameter, held in a
+  record, are refused: `use(r, 1)` and then `use(r, 2.5)` for `function use(r, x) { return r.f(x) }` and
+  `r = { f: id() }`. The step that removes it: the second call raises what the first said, as for `r.f(1)` and
+  `r.f(2.5)`.
 - A `const` of the module that holds a function which captured one with an open type parameter is refused where
   another function calls it: `const w = wrap(id())` for `function wrap(f) { return (x) => f(x) }`, with `w(2)` in a
-  function. The variable has the function by two types, one from before the call told the part. The step that removes
-  it: both are compared at what uses gave the part (`values.vl:deliveredNow`). So is a `const` of the module that
-  holds two functions of one variable, `const c = cell(null)`, where no use anywhere says the `T` of `cell<T>(v: T |
-  null)`.
+  function. The variable has the function by two types, one from before the call told the part. The step that
+  removes it: both are compared at what uses gave the part (`values.vl:deliveredNow`).
 - A cell that began with null takes no other such cell, `b.set(cell(null))` for `const b = cell(null)`: the open `T` of
   the one in it is refused beside its own. The step that removes it: a part that an argument brings in keeps a name of
   its own where the other has none (`opens.vl:toldBy`).
-- A function that returns its `T | i32` as a `T` is accepted where the call leaves `T` out, `G(5)` for `function
-  G<T>(v: T | i32): T { return v }`, and gives the 5; T9.6 refuses it. With a place of another type it is refused, in
-  other words. The step that removes it: what goes to a `T` out of a `T | i32` tells it the `i32` (`opens.vl:tellIn`).
 - Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
-- Two uses of one function that say two types, `c("a")` and `c(1.5)` for `const c = konst(2)` and
-  `konst<A, B>(a: A): (b: B) => A`, are refused
-  (`generics/unbound-type-param-result-uses-disagree.vl`). That is the rule, and no step removes it.
 - Some places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask
   `partsOf` before the names are taken off.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
-- A nominal type whose type parameter is only beside `null`, `type N<T> = new { v: T | null }`, is refused at
-  `N<string>` where a call left `T` open.
-- A write to a field whose type has an open part beside other members of a union, or in one of two members of one form,
-  is refused where no other use says that part, also if the value fits another member: `c.v = "a"` after
-  `const c = mk()` for `function mk<T>(): { v: T | null } { return { v: null } }`.
-- Where a type parameter is itself an open list beside another list, as `T | E[]` after `start([])`, a write gives its
-  type to `T`'s.
-- Where a type parameter is told in one part of a result and not in another, as in `{ r: T[] | i32[], l: T[] }`, a
-  program that passes on only the second part, `mk().r`, is refused if nothing else says `T`.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
