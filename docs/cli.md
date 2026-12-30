@@ -13,7 +13,7 @@ flags for one command. See [`internals/dev-reference.md`](internals/dev-referenc
 | `vl check <path>` | Type-check and lint a file, or every `*.vl` under a directory (recursive; `vl check` is `vl check .`; `--exclude <glob>` prunes paths). Pretty output (carets, TTY color) or `--concise`. `--severity <hint\|info\|warning\|error>` sets the exit-code and display floor; `--codegen` also runs the emitter; `--fix` writes the safe lint fixes in place: `prefer-const` (`let` to `const`) and `redundant-type` (removes an annotation the initializer already infers, so `let x: i32 = 5` becomes `let x = 5`). |
 | `vl type <file> [name]...` | Print the type the editor's hover shows for each named declaration (`fn.local` reaches a nested one; types included, and `Point.x` names a record field), for the name at `--at LINE:COL` (1-based, byte column as `vl check` reports), or, with neither, for every declaration in the file. Check only, no emit; the file's listing is cached, so any later query on an unchanged file and its imports answers at once. The type text is informational, like hover's, and its rendering may change. `--json` writes one record per line: `name`, `path`, `kind`, `type`, `line`, `col`, `endLine`, `endCol`. |
 | `vl fmt <path>` | Format (AST-driven, via `format.vl`): stdout, `-w` write in place, `--check` as a CI gate; directories recurse. |
-| `vl test [path]` | Discover `*.test.vl` files and run them in parallel; `-t <filter>` picks tests by name. |
+| `vl test [path]` | Discover `*.test.vl` files and run them in parallel; `-t <filter>` picks tests by name, and `-O` tests what `vl build -O` writes. |
 | `vl addr2line <app.wasm> <offset>` | Map a trap's wasm byte offset back to the source line; `-` reads offsets from stdin. |
 | `vl seed` | Write the resolved compiler seed to stdout (`--out <file>`, `--path`). |
 | `vl std` | Report which std this run uses; `--list`, `--hash`, `--dump <dir>`. |
@@ -23,6 +23,15 @@ flags for one command. See [`internals/dev-reference.md`](internals/dev-referenc
 report by default, one line each under `--concise`.
 
 `vl --version` names the host, the seed, the std, the digest of each, and where each came from.
+
+## Build flags when a program runs
+
+`vl run`, `vl run --batch` and `vl test` take these flags of `vl build`: `-O`, `-O3`, `--names`,
+`--no-validate`, `--shared-memory=<pages>`, `--initial-memory=<size>` and `--max-memory=<size>`. The
+program that runs is then the module that `vl build` writes with the same flags, so `vl test -O`
+tests the optimized code. Each file is optimized on its own, which takes several times as long as a
+run without `-O`. Under `-O` and `-O3` a trap names its function only with `--names`, and no source
+line.
 
 ## Optimizing: binaryen and `-O3`
 

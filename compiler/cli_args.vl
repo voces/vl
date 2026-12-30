@@ -189,7 +189,7 @@ function argsValueFlags(cmd: string): string[] {
 }
 
 // `--extern NAME=VALUE`'s refusal for `spec` against the names `names` already holds, or `""`.
-export function argsExternErr(spec: string, names: string[]): string {
+function argsExternErr(spec: string, names: string[]): string {
   const eq = argsIndexOf(spec, '=')
   if eq < 0 {
     return "`--extern "
@@ -207,7 +207,7 @@ export function argsExternErr(spec: string, names: string[]): string {
 }
 
 // The name of a valid `NAME=VALUE` spec.
-export function argsExternName(spec: string): string {
+function argsExternName(spec: string): string {
   return spec.slice(0, argsIndexOf(spec, '='))
 }
 
@@ -218,17 +218,94 @@ export function argsColorErr(a: string): string {
   return "`" + a + "` — --color takes always, never, or auto"
 }
 
-// The flags with a value that `vl run` reads the same way with and without `--batch`.
-type ArgsRunFlags = {
-  engine: string,
-  color: string,
+// The build flags that `vl build` shares with every command that runs a program, beside the memory
+// flags (`argsMemFlag`), and how a refusal lists them all.
+const SHARED_FLAGS = ["-O", "-O3", "--names", "--no-validate"]
+const SHARED_USAGE = "-O, -O3, --names, --no-validate, --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>"
+
+// What every command that runs a program reads alike: the `--extern` specs and their names, then
+// the build flags.
+type ArgsProgram = {
   externs: string[],
   names: string[],
+  builds: string[],
+  mem: ArgsMem,
 }
 
-// Reads argument `i` of the `n` before `--` into `f` when it is `--extern`, `--engine=`, `--color=`
-// or `--root=`. Returns how many arguments it took, 0 for any other flag, with the refusal or `""`
-// in `gMsg`.
+function argsProgram(): ArgsProgram {
+  return {
+    externs: [],
+    names: [],
+    builds: [],
+    mem: { shared: -1, initial: -1, max: -1 },
+  }
+}
+
+// Reads argument `i` of the `n` before `--` into `p` when it is a build flag or `--extern`. Returns
+// how many arguments it took, 0 for any other flag, with the refusal or `""` in `gMsg`.
+function argsProgramFlag(i: i32, n: i32, p: ArgsProgram): i32 {
+  const a = gArgs[i]
+  gMsg = ""
+  if strListHas(SHARED_FLAGS, a) {
+    p.builds.push(a)
+    return 1
+  }
+  if argsMemFlag(a, p.mem) { return 1 }
+  const bare = a == "--extern"
+  if !bare && !argsStarts(a, "--extern=") { return 0 }
+  if bare && i + 1 >= n {
+    gMsg = "`--extern` requires a value"
+    return 1
+  }
+  const spec = if bare { gArgs[i + 1] } else { a.slice(9, a.length) }
+  gMsg = argsExternErr(spec, p.names)
+  if gMsg == "" {
+    p.names.push(argsExternName(spec))
+    p.externs.push(spec)
+  }
+  return if bare { 2 } else { 1 }
+}
+
+// Records what `p` holds.
+function argsPutProgram(p: ArgsProgram) {
+  for b in p.builds { argsPut("build", b) }
+  for x in p.externs { argsPut("extern", x) }
+  argsPutMem(p.mem)
+}
+
+// `vl test`'s command line without its `--extern` and build flags, which are recorded, or the
+// refusal `err`. `args` is the command, its arguments and the pump's trailing `--color=`.
+export function argsTest(args: string[]): { kept: string[], err: string } {
+  gArgs = args
+  gRec = []
+  const p = argsProgram()
+  const values = argsValueFlags("test")
+  const n = args.length - 1
+  const kept: string[] = [args[0]]
+  let i = 1
+  while i < args.length {
+    const took = if i < n { argsProgramFlag(i, n, p) } else { 0 }
+    if took > 0 {
+      if gMsg != "" { return { kept, err: gMsg } }
+      i = i + took
+    } else {
+      kept.push(args[i])
+      if i + 1 < n && strListHas(values, args[i]) {
+        i = i + 1
+        kept.push(args[i])
+      }
+      i = i + 1
+    }
+  }
+  argsPutProgram(p)
+  return { kept, err: argsSizesErr(p.mem, -1) }
+}
+
+// What `vl run` reads the same way with and without `--batch`.
+type ArgsRunFlags = { engine: string, color: string, program: ArgsProgram }
+
+// Reads argument `i` of the `n` before `--` into `f` when it is `--engine=`, `--color=`, `--root=`
+// or one every command that runs a program takes, as `argsProgramFlag` does.
 function argsRunFlag(i: i32, n: i32, f: ArgsRunFlags): i32 {
   const a = gArgs[i]
   gMsg = ""
@@ -248,19 +325,15 @@ function argsRunFlag(i: i32, n: i32, f: ArgsRunFlags): i32 {
     gMsg = argsColorErr(a)
     return 1
   }
-  const bare = a == "--extern"
-  if !bare && !argsStarts(a, "--extern=") { return 0 }
-  if bare && i + 1 >= n {
-    gMsg = "`--extern` requires a value"
-    return 1
+  return argsProgramFlag(i, n, f.program)
+}
+
+// The refusal of flags that `f` can't hold together, or `""`.
+function argsRunFlagsErr(f: ArgsRunFlags): string {
+  if f.engine != "wasmtime" && f.program.mem.shared >= 0 {
+    return "`--shared-memory` builds a module that runs on wasmtime only; drop `--engine`"
   }
-  const spec = if bare { gArgs[i + 1] } else { a.slice(9, a.length) }
-  gMsg = argsExternErr(spec, f.names)
-  if gMsg == "" {
-    f.names.push(argsExternName(spec))
-    f.externs.push(spec)
-  }
-  return if bare { 2 } else { 1 }
+  return argsSizesErr(f.program.mem, -1)
 }
 
 // ── vl run ─────────────────────────────────────────────────────────────────────────────────
@@ -277,12 +350,11 @@ function argsRun(): i32 {
   const f: ArgsRunFlags = {
     engine: "wasmtime",
     color: "auto",
-    externs: [],
-    names: [],
+    program: argsProgram(),
   }
-  const m: ArgsMem = { shared: -1, initial: -1, max: -1 }
+  const m = f.program.mem
+  const builds = f.program.builds
   let profile = ""
-  const builds: string[] = []
   const positional: string[] = []
   let i = 0
   while i < n {
@@ -293,8 +365,6 @@ function argsRun(): i32 {
         return argsRunErr(gMsg, if a == "--root=" { a } else { "" })
       }
       i = i + took - 1
-    } else if argsMemFlag(a, m) {
-      if gMsg != "" { return argsRunErr(gMsg) }
     } else if a == "--compiler" || a == "-e" || a == "--keep-invalid" {
       if i + 1 >= n { return argsRunErr("`" + a + "` requires a value") }
       if a == "-e" {
@@ -306,13 +376,6 @@ function argsRun(): i32 {
         compiler = gArgs[i + 1]
       }
       i = i + 1
-    } else if (
-      a == "-O"
-      || a == "-O3"
-      || a == "--names"
-      || a == "--no-validate"
-    ) {
-      builds.push(a)
     } else if a == "--wat" {
       return argsRunErr(
         "`--wat` writes a .wat beside a built module, and `vl run` writes no module — use `vl build <file.vl> --wat`",
@@ -354,8 +417,8 @@ function argsRun(): i32 {
     }
     i = i + 1
   }
-  const sizes = argsSizesErr(m, -1)
-  if sizes != "" { return argsRunErr(sizes) }
+  const err = argsRunFlagsErr(f)
+  if err != "" { return argsRunErr(err) }
   // With `-e` no positional is the source file; the rest are the program's, then everything
   // after `--` verbatim.
   let file = ""
@@ -363,11 +426,6 @@ function argsRun(): i32 {
   if !hasInline && positional.length > 0 {
     file = positional[0]
     p = 1
-  }
-  if f.engine != "wasmtime" && m.shared >= 0 {
-    return argsRunErr(
-      "`--shared-memory` builds a module that runs on wasmtime only; drop `--engine`",
-    )
   }
   if f.engine != "wasmtime" && profile != "" {
     return argsRunErr(
@@ -399,9 +457,7 @@ function argsRun(): i32 {
     argsPut("arg", gArgs[t])
     t = t + 1
   }
-  for b in builds { argsPut("build", b) }
-  for x in f.externs { argsPut("extern", x) }
-  argsPutMem(m)
+  argsPutProgram(f.program)
   if builds.length > 0 {
     gBuildFlag = builds[0]
     if hasInline || file == "" {
@@ -455,7 +511,9 @@ function argsRunErr(
     lines.push("      vl run <file.vl> -- " + token + " ...")
   }
   lines.push(
-    "note: `vl run` itself takes -e <source>, --compiler <wasm>, --batch, --color=<when>, --concise, --engine=<name>, --extern NAME=VALUE, --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, -O/-O3, --names, --no-validate, --keep-invalid <path>, --profile[=<out>], --root=<dir>.",
+    "note: `vl run` itself takes -e <source>, --compiler <wasm>, --batch, --color=<when>, --concise, --engine=<name>, --extern NAME=VALUE, "
+      + SHARED_USAGE
+      + ", --keep-invalid <path>, --profile[=<out>], --root=<dir>.",
   )
   lines.push("note: `vl help run` shows the full flag list.")
   return argsEnd(lines, EXIT_USAGE)
@@ -468,8 +526,7 @@ function argsBatch(): i32 {
   const f: ArgsRunFlags = {
     engine: "wasmtime",
     color: "auto",
-    externs: [],
-    names: [],
+    program: argsProgram(),
   }
   const n = argsIndex(gArgs, "--")
   // `--compiler` and `--out-dir` take the next argument, or none at the end; the last one wins.
@@ -499,8 +556,6 @@ function argsBatch(): i32 {
       // the mode itself
     } else if a == "--key-by-path" || a == "--concise" {
       argsPut(a.slice(2, a.length), "1")
-    } else if a == "-O" || a == "-O3" {
-      argsPut("opt", a)
     } else if a == "--case-timeout" {
       if i + 1 >= n {
         return argsBatchErr("`--case-timeout` requires a number of seconds")
@@ -523,12 +578,14 @@ function argsBatch(): i32 {
     i = i + 1
   }
   if n < gArgs.length { return argsBatchErr("unknown flag `--`") }
+  const err = argsRunFlagsErr(f)
+  if err != "" { return argsBatchErr(err) }
   if !hasOutDir {
     return argsFail("Error: usage: vl run --batch --out-dir <dir> <file.vl>...")
   }
   argsPut("out-dir", outDir)
   argsPut("engine", f.engine)
-  for x in f.externs { argsPut("extern", x) }
+  argsPutProgram(f.program)
   if hasCompiler { argsPut("compiler", compiler) }
   return ARGS_DONE
 }
@@ -569,18 +626,14 @@ function argsIsWasm(bytes: u8[]): boolean {
 
 // ── vl build ───────────────────────────────────────────────────────────────────────────────
 
+// The flags of `vl build` alone; it takes the shared ones too.
 const BUILD_FLAGS = [
-  "-O", "-O3", "--names", "--wat", "--no-validate", "--source-map",
-  "--low-memory-unused", "--import-memory", "--concise",
+  "--wat", "--source-map", "--low-memory-unused", "--concise",
 ]
-const BUILD_EQ_FLAGS = [
-  "--low-memory-unused=", "--import-memory=", "--shared-memory=",
-  "--initial-memory=", "--max-memory=", "--heap-base=", "--heap-limit=",
-  "--root=",
-]
+const BUILD_EQ_FLAGS = ["--low-memory-unused=", "--root="]
 // `--root=` with no directory: the host reads the flag's value (modules.md M3.7).
 export const ROOT_EMPTY = "`--root=` takes a directory, e.g. `--root=.`"
-// The prefixes of a layout flag's bare or misspelled form, refused by the layout pass in its
+// The prefixes of the layout flags, which the layout pass reads, and refuses misspelled in its
 // own sentence.
 const LAYOUT_PREFIXES = [
   "--heap", "--import", "--shared", "--initial", "--max-mem",
@@ -617,7 +670,7 @@ function argsBuild(): i32 {
       i = i + 2
     } else {
       if argsDashed(a) && a != "-" {
-        let known = strListHas(BUILD_FLAGS, a)
+        let known = strListHas(SHARED_FLAGS, a) || strListHas(BUILD_FLAGS, a)
         for p in BUILD_EQ_FLAGS {
           if argsStarts(a, p) { known = true }
         }
@@ -845,7 +898,9 @@ function argsBuildErr(msg: string, token: string = ""): i32 {
     )
   }
   lines.push(
-    "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, -O, -O3, --names, --wat, --no-validate, --keep-invalid <path>, --source-map, --low-memory-unused[=<bytes>], --import-memory, --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
+    "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, "
+      + SHARED_USAGE
+      + ", --wat, --keep-invalid <path>, --source-map, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
   )
   return argsEnd(lines, EXIT_USAGE)
 }
@@ -864,9 +919,9 @@ function argsLowMemory(raw: string): i64 {
   return -1
 }
 
-// ── the memory flags vl run and vl build share ─────────────────────────────────────────────
+// ── the memory flags ─────────────────────────────────────────────
 
-// The memory flags `vl run` and `vl build` share, in pages, -1 for one not given.
+// The memory flags' values, in pages, -1 for one not given.
 type ArgsMem = { shared: i32, initial: i32, max: i32 }
 
 // Reads `a` into `m` when it is a memory flag: whether it is one, with the refusal or `""` in `gMsg`.

@@ -5072,25 +5072,36 @@ fn prebuilt(f: &str, raw: std::io::Result<Vec<u8>>) -> Result<Vec<u8>> {
 /// How many `vl run --batch` cases compile before their programs run: what bounds the modules held.
 const BATCH_CHUNK: usize = 64;
 
-/// The module of one `vl run --batch` case, or its `.err`: the `vl run` session of `args`, up to
-/// its `CMD_RUN`, on the batch's loaded `seed`.
+/// The module of one `vl run --batch` case, or its `.err` (`case_module`).
 fn batch_case(
     args: &[String],
     seed: &(Engine, Module),
     compiler: &CompilerSource,
     fault: Option<&str>,
 ) -> std::result::Result<Vec<u8>, String> {
-    let (_, sink, _) =
-        session_result("run-case", args, compiler, "--color=never", fault, Some(seed))
-            .map_err(|e| format!("{e:?}\n"))?;
+    let (_, module) =
+        case_module(args, seed, compiler, fault).map_err(|e| format!("{e:?}\n"))?;
+    module
+}
+
+/// The exit code and the module of the `vl run` session of `args`, up to its `CMD_RUN`, on the
+/// loaded `seed`; what it printed when it made none. The outer error is the compiler failing.
+fn case_module(
+    args: &[String],
+    seed: &(Engine, Module),
+    compiler: &CompilerSource,
+    fault: Option<&str>,
+) -> Result<(i32, std::result::Result<Vec<u8>, String>)> {
+    let (code, sink, _) =
+        session_result("run-case", args, compiler, "--color=never", fault, Some(seed))?;
     if let Some(req) = sink.run {
-        return Ok(req.bytes);
+        return Ok((code, Ok(req.bytes)));
     }
     let lines = sink.capture.iter().flatten().filter_map(|e| match e {
         Event::Err(l) => Some(l.as_str()),
         _ => None,
     });
-    Err(lines.collect::<Vec<_>>().join("\n") + "\n")
+    Ok((code, Err(lines.collect::<Vec<_>>().join("\n") + "\n")))
 }
 
 /// `vl run --batch`, as its session's `CMD_RUN_BATCH` asked: each case is a `vl run` session of
@@ -5730,6 +5741,25 @@ fn compile_test_file(
             _ => malformed_cached_result(),
         },
     )
+}
+
+/// `compile_test_file` under build flags: the module of a `vl run` session of the file, told that
+/// the source is a test file. `flags` are the session's, one per line, the resolved colour last.
+fn build_test_file(
+    seed: &(Engine, Module),
+    source: &CompilerSource,
+    fault: Option<&str>,
+    path: &str,
+    flags: &str,
+) -> Result<std::result::Result<Vec<u8>, String>> {
+    let (flags, color) = flags.rsplit_once("--color=").unwrap_or((flags, "never"));
+    let argv = ["run"].into_iter().chain(flags.lines()).chain([path]).map(str::to_string);
+    let mut argv = host_argv(&argv.collect::<Vec<_>>(), None)?;
+    argv[1] = format!("--color-stderr={color}");
+    argv[3].push_str("\n1");
+    let (code, module) = case_module(&argv, seed, source, fault)?;
+    let bug = if code == EXIT_COMPILER_BUG { "\0" } else { "" };
+    Ok(module.map_err(|text| format!("{bug}{}", text.trim_end())))
 }
 
 /// `compile_test_file` on the fresh compiler `g`, in compile-one mode (`cliTestPoolStage(2)`).
@@ -6741,7 +6771,11 @@ fn pump_session(
                 // which the later phases attribute by. The first compiler failure fails the run.
                 let queue = std::mem::take(&mut test_queue);
                 let jobs = g.call("cliTestJobsWanted", ())?;
-                let workers = pool_workers(jobs, queue.len(), TEST_COMPILE_BUDGET);
+                let workers = if compile_pool_allowed() {
+                    pool_workers(jobs, queue.len(), TEST_COMPILE_BUDGET)
+                } else {
+                    1
+                };
                 // The worker's flags, the colour the seed resolved last.
                 let resolved = g.text("cliCmdData")?;
                 let last = resolved.rsplit('\n').next().unwrap_or_default();
@@ -6754,8 +6788,11 @@ fn pump_session(
                     && testers > 1
                     && queue.iter().all(|p| std::path::Path::new(p).is_file());
                 let on = gc_engine(run_collector()?, gc_heap_initial(TEST_GC_HEAP_INITIAL)?)?;
-                let compile =
-                    |i: usize| compile_test_file(&engine, &compiler_module, compiler, &queue[i], flags);
+                let seed = (engine.clone(), compiler_module.clone());
+                let compile = |i: usize| match flags.strip_prefix("run\n") {
+                    Some(flags) => build_test_file(&seed, compiler, fault, &queue[i], flags),
+                    None => compile_test_file(&engine, &compiler_module, compiler, &queue[i], flags),
+                };
                 let outcomes: Vec<_> = if ahead {
                     compile_then_test(queue.len(), workers, testers, compile, |i, built| match built {
                         Ok(Ok(bytes)) => Some(test_file(&on, &queue[i], bytes)),
