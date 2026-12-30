@@ -54,17 +54,20 @@ export type Beside = {
 }
 
 // Where a part of the written value comes from: it is written there; it has a name, or nothing says which it is, so
-// that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has. What comes from elsewhere
-// stays a `ty`: it is this part, or one of the elements that a list has there. That is -1 where nothing does.
+// that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has, and may be of `constants`,
+// which are compared as the nominal type beside them. What comes from elsewhere stays a `ty`, or one of type `constants`:
+// it is this part, or one of the elements that a list has there. That is -1 where nothing does.
 type From = {
-  how: "written" | "named" | "fixed",
+  how: "written" | "named" | "fixed" | "constants",
   ty: i32,
+  constants: i32,
   kids: Map<string, i32>,
 }
 
 const WRITTEN = 0
 const NAMED = 1
 const FIXED = 2
+const CONSTANTS = 3
 
 // One walk: `froms` are the places of parts that `Made` tells apart, and `known` has the answer for each pair of types
 // at each of them, so that a pair is looked at once however often the types hold it.
@@ -80,9 +83,10 @@ function newBoth(ts: Types): Both {
   return {
     ts,
     froms: [
-      { how: "written", ty: -1, kids: Map() },
-      { how: "named", ty: -1, kids: Map() },
-      { how: "fixed", ty: -1, kids: Map() },
+      { how: "written", ty: -1, constants: -1, kids: Map() },
+      { how: "named", ty: -1, constants: -1, kids: Map() },
+      { how: "fixed", ty: -1, constants: -1, kids: Map() },
+      { how: "constants", ty: -1, constants: -1, kids: Map() },
     ],
     known: Map(),
     wide: false,
@@ -92,6 +96,11 @@ function newBoth(ts: Types): Both {
 // What a value of type `t`, which stays as it is, is beside a `other`.
 export function besideAsIs(ts: Types, t: i32, other: i32): Beside {
   return meet(newBoth(ts), t, other, FIXED)
+}
+
+// The same for a choice of constants.
+export function besideConstants(ts: Types, t: i32, other: i32): Beside {
+  return meet(newBoth(ts), t, other, CONSTANTS)
 }
 
 // What a value of type `t`, which is made as one of `all`, is made at beside a `other`, for each of them.
@@ -122,7 +131,7 @@ function fromOf(w: Both, m: Made): i32 {
   const how: "written" | "named" = if m.parts == null { "named" } else { "written" }
   if parts.length == 0 { return if how == "named" { NAMED } else { WRITTEN } }
   const at = w.froms.length
-  w.froms.push({ how, ty: -1, kids: Map() })
+  w.froms.push({ how, ty: -1, constants: -1, kids: Map() })
   for h in parts { addPart(w, at, h) }
   return at
 }
@@ -144,7 +153,7 @@ function addPart(w: Both, from: i32, h: Held) {
   for name in h.path {
     const had = w.froms[at].kids[name]
     if had == null {
-      w.froms.push({ how: w.froms[at].how, ty: -1, kids: Map() })
+      w.froms.push({ how: w.froms[at].how, ty: -1, constants: -1, kids: Map() })
       w.froms[at].kids[name] = w.froms.length - 1
       at = w.froms.length - 1
     } else {
@@ -152,11 +161,9 @@ function addPart(w: Both, from: i32, h: Held) {
     }
   }
   const f = w.froms[at]
-  if h.short ?? false {
-    f.how = "named"
-  } else {
-    f.ty = if f.ty >= 0 { unionOf(w.ts, [f.ty, h.ty]) } else { h.ty }
-  }
+  if h.short ?? false { f.how = "named" }
+  else if h.constants ?? false { f.constants = joined(w.ts, f.constants, h.ty) }
+  else { f.ty = joined(w.ts, f.ty, h.ty) }
 }
 
 // The place of part `name`, or for "" of the elements or values, of one at place `from`.
@@ -182,12 +189,24 @@ function apart(at: i32): Beside {
   return { how: "apart", at, told: at, fits: false, a: -1, b: -1, name: "" }
 }
 
+function joined(ts: Types, a: i32, b: i32): i32 {
+  return if a >= 0 { unionOf(ts, [a, b]) } else { b }
+}
+
 function meet(w: Both, x: i32, t: i32, from: i32): Beside {
-  const kept = keptIn(w.ts, x, w.froms[from].ty)
-  if kept < 0 { return meetHere(w, x, t, from) }
-  const own = meet(w, kept, t, FIXED)
+  const f = w.froms[from]
+  let own: Beside | null = null
+  let all = -1
+  for ty, i in [f.ty, f.constants] {
+    const kept = keptIn(w.ts, x, ty)
+    if kept < 0 { continue }
+    const one = meet(w, kept, t, if i == 0 { FIXED } else { CONSTANTS })
+    own = if own == null { one } else { both(w.ts, own, one) }
+    all = joined(w.ts, all, kept)
+  }
+  if own == null { return meetHere(w, x, t, from) }
   // The others of the same list are written out.
-  return if same(w.ts, exactAlone(w.ts, x), exactAlone(w.ts, kept)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
+  return if same(w.ts, exactAlone(w.ts, x), exactAlone(w.ts, all)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
 }
 
 // What a value of type `x` may be of `kept`, the types that the elements of its list have which come from elsewhere, or
@@ -334,9 +353,14 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
     if isWrong(o) { return o }
     if f.how != "written" {
       const own = shapeOf(ts, x)
-      const isConstant = typeAt(ts, own).form == "numeral"
-        || literalBase(ts, own) != own
-      return if f.how == "named" && isConstant && o.how == "some" { some_(o.at, false, k) } else { apart(o.at) }
+      const isConstant = f.how == "constants"
+        || f.how == "named"
+        && (typeAt(ts, own).form == "numeral"
+        || literalBase(ts, own) != own)
+      if !isConstant || o.how != "some" { return apart(o.at) }
+      // One that is stored with its type is made as the nominal type stores it.
+      const isMany = f.how == "named" && membersOf(ts, rootOf(ts, k)).length > 1
+      return some_(if isMany { rootOf(ts, k) } else { o.at }, false, k)
     }
     return if o.fits { some_(k, true) } else if o.how == "some" && w.wide { { how: "unbuilt", at: o.at, told: o.at, fits: false, a: k, b: x, name: "" } } else { apart(o.at) }
   }
@@ -382,7 +406,7 @@ function numeral(
   k: i32,
   base: i32,
   isOne: boolean,
-  from: "written" | "named" | "fixed",
+  from: "written" | "named" | "fixed" | "constants",
 ): Beside {
   const ts = w.ts
   const alone = numeralAlone(n)
