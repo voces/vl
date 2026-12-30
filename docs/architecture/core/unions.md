@@ -20,6 +20,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
+| the members of a parameter's union that say its type parameters | `compiler/core/bind.vl:closest` | `addIn`, `generics.vl:goesNear` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
 ## How it works
@@ -184,9 +185,11 @@ has one of these in it. A sum of constants (`four + 1`) is written out, and `fou
 that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
 of two new values, or makes one at the type of a place, asks both.
 
-**Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
-member with no type parameter takes the values that it can, and what is left binds the parameter
-(`bind.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
+**Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one
+takes what it can, and the rest binds the parameter (`bind.vl:addIn`). A value that may pass the test for a narrower
+member at some type binds it there (`closest`). At the types bound, its type has to pass the test for one of those
+(`goesNear`), so none goes to a wider one; a choice of `{ v }` and `{ v, t }` has the type `{ v }`. None stands for a
+function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides `T`.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
@@ -223,18 +226,16 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## How it is checked
 
-`tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their
-refusal.
+`tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their refusal.
 The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` with its recorded output.
 
 ## Casts
 
-`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
-cast there unless its operand is one number type, or a union of numbers that all fit the target. A literal type
-counts as the number type of its literal. A pick asks
-what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
-(E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of its type, or
-null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
+`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a cast there
+unless its operand is one number type, or a union of numbers that all fit the target. A literal type counts as its
+number type. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is
+the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of
+its type, or null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
 
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
@@ -277,8 +278,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   name: string }[]` have a test of `User | { name: string }` for `User` refused.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or the
   test is refused. As a part of a value it passes as each type that it has the fields of.
-- A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, or the read is refused or
-  traps.
+- A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, is refused, or traps.
 - `let s = "a"` is a `string`, and so is a `let` with no first value whose stores are literals, so neither goes to a place
   of those literals. Nor does a record or a list with a call's literal in it.
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so `if a { m } else if b {

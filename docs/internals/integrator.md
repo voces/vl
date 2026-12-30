@@ -1,6 +1,6 @@
 # Integrator procedure
 
-The integrator is the owner's main contact. It turns the master plan into chapters, starts a worker for each, checks each PR against the gates, and merges. It executes the plan and does not legislate: the limits are in [`AGENTS.md`](../../AGENTS.md#roles). Workers follow [`worker.md`](worker.md); the supervisor follows [`.claude/agents/supervisor.md`](../../.claude/agents/supervisor.md).
+The integrator is the owner's main contact. It turns the roadmap into chapters, starts a worker for each, checks each PR against the gates, and merges. It executes the plan and does not legislate: the limits are in [`AGENTS.md`](../../AGENTS.md#roles). Workers follow [`worker.md`](worker.md); the supervisor follows [`.claude/agents/supervisor.md`](../../.claude/agents/supervisor.md).
 
 ## Where the state is
 
@@ -12,7 +12,7 @@ The integrator keeps nothing that only its conversation knows. Everything anothe
   - **Pending owner questions** and the **next chapters** in order.
 - **The month's `supervisor-log` issue**: the latest baseline, open watch items, and owner rulings. Read the body and the last comment, not the history.
 - **Each PR's description**: the chapter's proof, verdicts, and handoff card.
-- **The plan**: [`cleanup-master-plan.md`](cleanup-master-plan.md) and `ROADMAP.md`. Only the integrator and owner edit `ROADMAP.md`.
+- **The plan**: [`ROADMAP.md`](../../ROADMAP.md). Only the integrator and owner edit `ROADMAP.md`.
 
 Health at a glance:
 
@@ -35,7 +35,7 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Starting a chapter
 
-1. **Concurrency**: run every chapter whose prerequisites have landed and that rewrites no function a live chapter owns ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3). Keep a finished brief queued for each lane that is about to free. Run fewer on lighter models or during repo-wide deletions.
+1. **Concurrency**: run every chapter whose prerequisites have landed and that rewrites no function a live chapter owns. Keep a finished brief queued for each lane that is about to free. Run fewer on lighter models or during repo-wide deletions.
 2. **Ownership by function**: two live workers never rewrite the same function.
    - Chapters may share a file. Each brief names the functions it owns there and the ones another live chapter owns.
    - Chapters that rewrite the same function take turns. So do chapters where one builds on the other's change. A chapter that deletes or restructures a file owns all of it.
