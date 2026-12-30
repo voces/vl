@@ -20,15 +20,15 @@ original, since telling takes a write, an identity compare or a host.
 ## Prevents by construction
 
 A wrong layout. Every instruction that names a list's backing goes through the array writers in
-`compiler/emit_bytes.vl` (`fbArrayGet`, `fbArraySet`, `fbArrayNew`, `fbArrayNewDefault`,
+`compiler/emit_bytes.vl` (`fbArrayGet`, `fbArrayNew`, `fbArrayNewDefault`,
 `fbArrayNewFixed`, `fbArrayFill`, `fbArrayCopy`), and each asks the one table for that backing, as the type
-section does. The indexed read (`getFree`) asks the
+section does. A store asks it in `compiler/ir_lower.vl:irLElemSet`. The indexed read (`getFree`) asks the
 same table and writes a flat read out in place (`flatReadAt`); through the array writers it would call
 a helper. The index trap reads the backing raw at -1, which traps in either layout.
 
 A missed write or compare. `compiler/ir_rec_writes.vl:recsNew` notes the nodes that
 write a field or compare a record. One it missed is an internal error at
-`fbStructSet`, `fbArrayNew`, `fbArrayFill` or the identity lowering, not a wrong answer. A record
+`fbStructSet`, `fbArraySet`, `fbArrayNew`, `fbArrayFill` or the identity lowering, not a wrong answer. A record
 that is also a union's arm has its own tag, so its lists stay boxed; that covers a write or a
 compare through a union.
 
@@ -57,7 +57,8 @@ compare through a union.
   makes the record where it stands. Binaryen leaves a helper called from several loops as a call,
   and a loop the chunk step copies calls it more than once.
 - **Helpers** (`compiler/ir_flat_help.vl`): one function per other operation and backing. The read
-  helper returns the fields as several results, and the record is made at the call.
+  helper returns the fields as several results, and the record is made at the call. The write helper takes
+  the fields (`compiler/ir_lower.vl:irLElemSet`), so a record made for the store goes to no call and melts.
 - **Read slots** (`compiler/ir_flat.vl:flatMarkReads`): an indexed read loads only the
   slots its element is read at, since binaryen cannot remove a load that may trap. A slot is found
   by the field's name over every struct row of the heap: record types that list the same fields in

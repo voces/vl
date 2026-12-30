@@ -6,10 +6,21 @@
 // The copy keeps the callee's reps. The callee is still emitted. A callee claimed after its caller is
 // called, not copied.
 import { Module, Writer, isOpt } from "./gen_state"
-import { Reps, repIsScalar, repNodeKids, repSubWord } from "./rep_table"
+import {
+  REP_NEVER,
+  Reps,
+  repIsNoValue,
+  repIsScalar,
+  repNodeAt,
+  repNodeKids,
+  repSubWord,
+} from "./rep_table"
+import { RRecord } from "./rep_node"
 import { irFieldRow } from "./ir_reps"
 import { emitFail } from "./emit_bytes"
-import { RunCopy, copyRun } from "./ir_copy"
+import { RunCopy, copyRun, irReturnsIn, irTailReturns } from "./ir_copy"
+import { Labels, labelsPast } from "./ir_loops"
+import { irHoldsParams, irMeltingCalls } from "./ir_rec_sroa"
 import { immFold } from "./ir_fold"
 import {
   DWiden,
@@ -82,16 +93,31 @@ const INL_BUDGET_WIDE = 26
 // `lfRoot`'s mark for a callee the general rule claimed: it has no single ending node.
 const IL_GEN = -2
 
+// The most a body copied for the records it is passed may hold (`irMeltingCalls`): with it goes an
+// allocation, and each read and store of a field becomes one of a local.
+const INL_BUDGET_MELT = 64
+
+// The most statements one function takes in for its records, small callees not counted: four of the largest.
+const INL_MELT_TOTAL = 256
+
 // The function `irInlineCalls` is rewriting, with its def-use, taken at its first general copy,
-// and its out-variables, taken at the first `freeRead` that asks.
+// its out-variables, taken at the first `freeRead` that asks, the calls to copy whatever they hold up to
+// `INL_BUDGET_MELT`, the statements left of `INL_MELT_TOTAL`, and the labels it has.
 type Caller = {
   crFn: IrFn,
   crDu: IrDu | null,
   crOuts: Map<i32, boolean> | null,
+  crMelts: Set<i32>,
+  crLeft: i32,
+  // The calls of a record that didn't fit `crLeft`, which `pays` leaves alone.
+  crStays: Set<i32>,
+  crLabels: Labels | null,
 }
 
-// Whether functions may be copied: in a build no `-O` follows, which has no binaryen pass to inline a leaf.
-function inlineOn(gen: Module): boolean { return !isOpt(gen) }
+// Whether a parameter of `f` is a record.
+function takesRecord(f: IrFn): boolean {
+  return f.irParams.some((p) => repNodeAt(f.reps, f.irVars[p].vRep) is RRecord)
+}
 
 // The function a caller of `pos` may hold a copy of, or null.
 export function irLeafAt(gen: Module, pos: i32): IrFn | null {
@@ -104,17 +130,29 @@ export function irLeafForget(gen: Module, pos: i32) { gen.leaves.delete(pos) }
 // Keeps function `f`, which calls name `pos` (its `fnStmts` slot, or a unit's function index), when
 // a caller finished after it may hold a copy; answers whether.
 export function irLeafNote(gen: Module, pos: i32, f: IrFn): boolean {
-  if pos < 0 || !inlineOn(gen) { return false }
+  if pos < 0 { return false }
   irLeafForget(gen, pos)
   const r = leafRoot(f)
   // The checker refuses a source local that may be read before it is assigned.
-  if r < 0 && (genCost(f) < 0 || !setFirst(f)) { return false }
+  const cost = if r < 0 { genCost(f) } else { 0 }
+  const most = if recMaker(f) || tellsApart(f) { INL_BUDGET_WIDE } else { INL_BUDGET }
+  if cost < 0 || cost > most && !takesRecord(f) || r < 0 && !setFirst(f) {
+    return false
+  }
+  const holds = irHoldsParams(f)
+  // A loop costs more than the call that a copy of it saves, unless a record gains by it.
+  const small = cost <= most
+    && (holds.length > 0 || !f.irNodes.some((n) => n is SLoop))
+  if !small && holds.length == 0 { return false }
   const reads: i32[] = []
   if r >= 0 { leafReads(f, r, reads) }
   gen.leaves[pos] = {
     lfFn: f,
     lfRoot: if r < 0 { IL_GEN } else { r },
     lfReads: reads,
+    lfHolds: holds,
+    lfCost: cost,
+    lfSmall: small,
   }
   return true
 }
@@ -122,6 +160,7 @@ export function irLeafNote(gen: Module, pos: i32, f: IrFn): boolean {
 // Whether each local of `f` is set before it is read, whichever way its body runs: a copy's local
 // keeps the last copy's value where a call's starts at zero.
 function setFirst(f: IrFn): boolean {
+  if !f.irVars.some((w) => w.vKind == "local") { return true }
   const d = irDuOf(f)
   for w, v in f.irVars {
     if w.vKind == "local" && !irDuSetFirst(f, d, v) { return false }
@@ -301,7 +340,16 @@ type IlCopy = {
 // Replaces each direct call of a leaf in `f` by a copy of the leaf; answers how many.
 export function irInlineCalls(gen: Module, f: IrFn): i32 {
   if gen.leaves.length == 0 { return 0 }
-  const cr: Caller = { crFn: f, crDu: null, crOuts: null }
+  const cr: Caller = {
+    crFn: f,
+    crDu: null,
+    crOuts: null,
+    crMelts: Set(),
+    crLeft: INL_MELT_TOTAL,
+    crStays: Set(),
+    crLabels: null,
+  }
+  cr.crMelts = meltsIn(gen, cr)
   let n = 0
   const bodies: i32[][] = [f.irBody]
   // Whether the general rule may copy into each body: no value an arm yields, at any depth.
@@ -321,6 +369,64 @@ export function irInlineCalls(gen: Module, f: IrFn): i32 {
   }
   respan(f, moves)
   return n
+}
+
+const HOLDS_NONE: boolean[] = []
+
+// The calls of `cr`'s function whose copies leave a record that it builds local, taken off `crLeft`.
+function meltsIn(gen: Module, cr: Caller): Set<i32> {
+  const f = cr.crFn
+  const holds = (n: IrNode): boolean[] => {
+    const c = stmtCall(n)
+    return if c == null { HOLDS_NONE } else { gen.leaves[c.caCallee]?.lfHolds ?? HOLDS_NONE }
+  }
+  if !f.irNodes.some((n) => holds(n).length > 0) { return Set() }
+  const may = (_id: i32, n: IrNode, m: i32): boolean => {
+    const h = holds(n)
+    const c = stmtCall(n)
+    if c == null || h.length != c.caArgs.length { return false }
+    for a, p in c.caArgs {
+      if a is OVar && a.ov == m && !h[p] { return false }
+    }
+    return true
+  }
+  const small = (id: i32, n: IrNode, m: i32): boolean => {
+    const c = stmtCall(n)
+    return c != null
+      && (gen.leaves[c.caCallee]?.lfSmall ?? false)
+      && may(id, n, m)
+  }
+  const paid: Set<i32> = Set()
+  return irMeltingCalls(f, may, small, (calls) => {
+    let cost = 0
+    for id in calls {
+      const c = stmtCall(f.irNodes[id])
+      const l = if c == null { null } else { gen.leaves[c.caCallee] }
+      // Small callees don't count: a plain build copies them whatever the total.
+      if l != null && !l.lfSmall && !paid.has(id) { cost += l.lfCost }
+    }
+    if cost > cr.crLeft {
+      for id in calls { cr.crStays.add(id) }
+      return false
+    }
+    cr.crLeft -= cost
+    for id in calls { paid.add(id) }
+    return true
+  })
+}
+
+// Whether call `c` is of a small callee, is passed a record and fits `crLeft`, which it is then taken off.
+function pays(gen: Module, cr: Caller, c: RCall | null): boolean {
+  const l = if c == null { null } else { gen.leaves[c.caCallee] }
+  if c == null || l == null || !l.lfSmall || l.lfCost > cr.crLeft {
+    return false
+  }
+  const f = cr.crFn
+  const takes = c.caArgs.some(
+    (a) => a is OVar && repNodeAt(f.reps, f.irVars[a.ov].vRep) is RRecord,
+  )
+  if takes { cr.crLeft -= l.lfCost }
+  return takes
 }
 
 // Whether the bodies node `n` holds are statement bodies: a loop's, a block's, a walk's, or a
@@ -383,7 +489,10 @@ function inlineBody(
   let n = 0
   let i = 0
   while i < b.length {
-    const c = stmtCall(f.irNodes[b[i]])
+    const melts = cr.crMelts.has(b[i])
+    const called = stmtCall(f.irNodes[b[i]])
+    // Under `-O` `wasm-opt` weighs every call that takes no record.
+    const c = if melts || !isOpt(gen) || (!cr.crStays.has(b[i]) && pays(gen, cr, called)) { called } else { null }
     const general = c != null && gen.leaves[c.caCallee]?.lfRoot == IL_GEN
     if c != null && !general && gen.leaves.has(c.caCallee) {
       if bd == null { bd = bodyOf(cr, b) }
@@ -391,15 +500,17 @@ function inlineBody(
     } else if open && c != null && general {
       if bd == null { bd = bodyOf(cr, b) }
       if bd != null
-        && (letsCallee(gen, c.caCallee) || !heldAcross(f, bd, i))
-        && genAt(gen, f, bd, i) {
-        n = n + 1
+        && (melts || (gen.leaves[c.caCallee]?.lfSmall ?? false))
+        && (melts || letsCallee(gen, c.caCallee) || !heldAcross(f, bd, i)) {
+        if melts && !letsCallee(gen, c.caCallee) { unhold(f, bd, i) }
+        if genAt(gen, f, bd, i) { n = n + 1 }
       }
     }
     i = i + 1
   }
   if bd == null { return 0 }
-  if n == 0 { return 0 }
+  // A refused copy may have put waiting values in locals (`unhold`), whose sets stand in `ibBefore`.
+  if n == 0 && bd.ibBefore.length == 0 { return 0 }
   // The rebuilt body, the copies before the node they precede.
   const out: i32[] = []
   let j = 0
@@ -757,27 +868,30 @@ function copyRhs(wr: Writer, cp: IlCopy, r: Rhs): Rhs {
 // ── the general rule: a small body of the listed kinds, copied statement by statement ───────
 
 // The statements `f`'s body holds, nested ones counted, when the general rule may copy it, else
-// -1: built once, no helper, thunk or fragment, no handed-back captures or fold rows; every
-// statement one `genNodeOk` copies; a `return` only as the body's last statement; and at most
-// `INL_BUDGET` statements, or `INL_BUDGET_WIDE`.
+// -1: no handed-back captures, every statement one `genNodeCost` copies, and at most `INL_BUDGET_MELT`.
 function genCost(f: IrFn): i32 {
   if !copyable(f) { return -1 }
   const b = f.irBody
   if b.length == 0 { return -1 }
-  const most = if recMaker(f) || tellsApart(f) { INL_BUDGET_WIDE } else { INL_BUDGET }
+  if !irTailReturns(f, b) { return -1 }
+  const n = genBodyCost(f, b)
+  return if n > INL_BUDGET_MELT { -1 } else { n }
+}
+
+// The statements of body `b` of `f`, nested ones counted, or -1.
+function genBodyCost(f: IrFn, b: i32[]): i32 {
   let n = 0
-  for x, k in b {
-    const c = genNodeCost(f, x, k == b.length - 1)
+  for id in b {
+    const c = genNodeCost(f, id)
     if c < 0 { return -1 }
     n = n + c
-    if n > most { return -1 }
   }
   return n
 }
 
 // The statements node `id` of `f` holds, itself and its nested ones, when the general rule copies
-// it, else -1. `last`: the node ends its function's body, the one place a `return` may stand.
-function genNodeCost(f: IrFn, id: i32, last: boolean): i32 {
+// it, else -1.
+function genNodeCost(f: IrFn, id: i32): i32 {
   if id < 0 || id >= f.irNodes.length { return -1 }
   const n = f.irNodes[id]
   return match n {
@@ -785,29 +899,28 @@ function genNodeCost(f: IrFn, id: i32, last: boolean): i32 {
       && (genRhsOk(f, n.lRhs) || numRecLit(f.reps, n.lRhs, f.irVars[n.lDst].vRep)) { 1 } else { -1 }
     SEffect => if genRhsOk(f, n.efRhs) { 1 } else { -1 }
     SAssign => if f.irVars[n.asDst].vKind != "temp" { 1 } else { -1 }
-    STrap | SDrop | SBoundsCheck => 1
-    SReturn => if last { 1 } else { -1 }
+    SSetField => if n.sfV is OVar && irFieldRow(f, n.sfV.ov) >= 0 { 1 } else { -1 }
+    STrap | SDrop | SBoundsCheck | SReturn => 1
+    SBr => if n.brHas { -1 } else { 1 }
     SIf => genIfCost(f, n)
-    SBlock | SBr | SGlobalSet | SIntSwitch | SListSet | SLoop | SRawOp | SSetField => -1
+    SBlock => if n.bkOut >= 0 { -1 } else { genHeldCost(f, n.bkBody) }
+    SLoop => genHeldCost(f, n.lpBody)
+    SGlobalSet | SIntSwitch | SListSet | SRawOp => -1
   }
 }
 
 // The statements a statement `if` holds, itself included, or -1: a valued `if`, or one written
 // into a box, is not copied.
 function genIfCost(f: IrFn, n: SIf): i32 {
-  if n.siOut >= 0 { return -1 }
-  let c = 1
-  for id in n.siThen {
-    const k = genNodeCost(f, id, false)
-    if k < 0 { return -1 }
-    c = c + k
-  }
-  for id in n.siElse {
-    const k = genNodeCost(f, id, false)
-    if k < 0 { return -1 }
-    c = c + k
-  }
-  return c
+  const a = genBodyCost(f, n.siThen)
+  const b = genBodyCost(f, n.siElse)
+  return if n.siOut >= 0 || a < 0 || b < 0 { -1 } else { 1 + a + b }
+}
+
+// A statement that holds body `b`, with it.
+function genHeldCost(f: IrFn, b: i32[]): i32 {
+  const n = genBodyCost(f, b)
+  return if n < 0 { -1 } else { 1 + n }
 }
 
 // Whether `r` is a plain record literal of numbers at rep `rep`, built by its fields.
@@ -856,8 +969,12 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
   const gb = g.irBody
   const endId = gb[gb.length - 1]
   const gEnd = g.irNodes[endId]
+  // With a `return` before its end, each puts its value in a local.
+  const early = irReturnsIn(g, gb) > if gEnd is SReturn { 1 } else { 0 }
   // A let of the call takes the callee's returned value, at its own temp's rep.
-  if cn is SLet {
+  if cn is SLet && early {
+    if g.irRetRep != f.irVars[cn.lDst].vRep { return false }
+  } else if cn is SLet {
     if !(gEnd is SReturn) || !gEnd.rtHas { return false }
     if irOpndRep(g, gEnd.rtV) != f.irVars[cn.lDst].vRep { return false }
   }
@@ -868,7 +985,8 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
   const pidx: Map<i32, i32> = Map()
   for irParam, q0 in g.irParams { pidx[irParam] = q0 }
   if !genFieldsOk(f, g, gb, c.caArgs, pidx, assigned) { return false }
-  // No label is copied: `genNodeCost` admits no block.
+  const labels = bd.ibIn.crLabels ?? labelsPast(f, 0)
+  bd.ibIn.crLabels = labels
   const cp: RunCopy = {
     cpFrom: g,
     cpLocals: true,
@@ -879,7 +997,9 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
     cpVar: Map(),
     cpLab: Map(),
     cpNode: Map(),
-    cpLabNew: () => -1,
+    cpLabNew: labels.lbNew,
+    cpTail: early,
+    cpRes: if early && !repIsNoValue(g.irRetRep) { irVarNew(f, g.irRetRep, "local", -1) } else { -1 },
   }
   const spills: i32[] = []
   for pv, p in g.irParams {
@@ -908,6 +1028,16 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
     }
     s = s - 1
   }
+  if early {
+    copyRun(f, cp, gb, list)
+    bd.ibBefore[i] = list
+    if cn is SLet {
+      f.irNodes[callId] = { lDst: cn.lDst, lRhs: { cpV: ovOf(cp.cpRes) } }
+    } else {
+      bd.ibGone[i] = true
+    }
+    return true
+  }
   copyRun(
     f,
     cp,
@@ -928,6 +1058,38 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
   }
   bd.ibGone[i] = true
   return true
+}
+
+// Puts each temp that a read after `b[i]` still waits for in a local, so that nothing is held across the
+// statements a copy puts there.
+function unhold(f: IrFn, bd: IlBody, i: i32) {
+  if !heldAcross(f, bd, i) { return }
+  const du = bd.ibIn.crDu ?? irDuOf(f)
+  const at: Map<i32, i32> = Map()
+  for id, j in bd.ibB { at[id] = j }
+  for j in 0 until i {
+    const n = f.irNodes[bd.ibB[j]]
+    if !(n is SLet) { continue }
+    const t = n.lDst
+    const past = irDuUses(du, t).some((u) => {
+      let top = u
+      while top >= 0 && !at.has(top) { top = irDuParent(du, top) }
+      return top < 0 || (at[top] ?? i) > i
+    })
+    if !past { continue }
+    // `t` turns into the local, so its readers stand as they are, whatever kind they have.
+    const made = irVarNew(f, f.irVars[t].vRep, "temp", -1)
+    f.irVars[t].vKind = "local"
+    f.irNodes[bd.ibB[j]] = { lDst: made, lRhs: n.lRhs }
+    const set: IrNode = { asDst: t, asSrc: ovOf(made) }
+    const next = [irNodeNew(f, set, REP_NEVER)]
+    for x in bd.ibBefore[j + 1] ?? [] { next.push(x) }
+    bd.ibBefore[j + 1] = next
+  }
+  bd.ibIn.crDu = null
+  bd.ibIn.crOuts = null
+  bd.ibHeldOn = false
+  while bd.ibHeld.length > 0 { bd.ibHeld.pop() }
 }
 
 // Whether a temp defined before `b[i]` is read after `b[i]`: a value the lowering may hold on the
@@ -1029,9 +1191,11 @@ function genFieldsOk(
       if !genFieldsOk(f, g, n.siThen, args, pidx, spill) { return false }
       if !genFieldsOk(f, g, n.siElse, args, pidx, spill) { return false }
     }
+    const held = if n is SBlock { n.bkBody } else if n is SLoop { n.lpBody } else { [] }
+    if !genFieldsOk(f, g, held, args, pidx, spill) { return false }
     const r = irRhsOf(n)
-    if r is RGetField {
-      const v = r.gfV
+    if r is RGetField || n is SSetField {
+      const v = if n is SSetField { n.sfV } else if r is RGetField { r.gfV } else { null }
       if !(v is OVar) || irFieldRow(g, v.ov) < 0 { return false }
       const k = pidx[v.ov] ?? -1
       const a = if k >= 0 { args[k] } else { null }
@@ -1057,6 +1221,8 @@ function genAssigned(g: IrFn, b: i32[], into: Map<i32, boolean>) {
         genAssigned(g, n.siThen, into)
         genAssigned(g, n.siElse, into)
       }
+      SBlock => genAssigned(g, n.bkBody, into)
+      SLoop => genAssigned(g, n.lpBody, into)
       SFlat | SNested => 0
     }
   }

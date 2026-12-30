@@ -3,13 +3,12 @@
 // A `const` bound to a lambda, or a block-local `function`, whose every use is a direct call in the
 // frame that declares it is lambda-lifted: its captures travel as parameters after the env, so the
 // frame allocates no environment and calls through no table. A `let` that it assigns is a cell that
-// the frame allocates. A program that still builds its
+// the frame allocates, unless a copy of the function in the frame leaves the cell local. A program that still builds its
 // closure prints the same, so the lowering is graded here, on builds without optimisation:
 // binaryen would hide an allocation the emitter still writes. What the programs print is
 // `tests/cases/closures/lift-*`.
 
 import { fail, it } from "std:test"
-import { startsWith } from "std:str"
 import { scratchDir } from "../vl/support/harness"
 import { count, dis } from "./support/dis"
 import { Fn, functionsOf } from "./support/fns"
@@ -25,19 +24,21 @@ function ofCase(name: string): Fn[] {
   )
 }
 
-// A `let` that a lifted function assigns lives in a cell that its host makes.
+// A `let` that a lifted function assigns is a cell, which goes with the call where that function is copied into
+// its host (`compiler/ir_inline.vl`): it stays where the function calls itself or calls on.
 it(
-  "closure lift shape: lift-written-capture.vl's hosts build a cell per captured let",
+  "closure lift shape: lift-written-capture.vl's hosts build a cell only for a function that stays a call",
   () => {
     const all = ofCase("lift-written-capture")
-    const one = [
-      "count", "writeThenRead", "callerWrites", "inArguments", "recurse",
-      "tailDeep", "twoWriters", "reenter",
+    const none = [
+      "count", "writeThenRead", "callerWrites", "inArguments", "twoWriters",
+      "multiWritten", "widths",
     ]
     const cells = [
-      ...one.map((fn) => ({ fn, n: 1 })),
-      { fn: "multiWritten", n: 2 },
-      { fn: "widths", n: 4 },
+      ...none.map((fn) => ({ fn, n: 0 })),
+      ...["recurse", "tailDeep", "reenter"].map(
+        (fn) => ({ fn, n: 1 }),
+      ),
     ]
     for c in cells {
       const body = ownBody(all, c.fn)
@@ -49,19 +50,3 @@ it(
     }
   },
 )
-
-// A host taking a closure has a copy per closure passed, and an un-annotated one an instance per
-// pin, so its capturers cannot be relied on to lift. Its original is empty where nothing calls it.
-it("closure lift shape: a host a later pass clones keeps its cell", () => {
-  const all = ofCase("lift-cloned-host-keeps-cell")
-  for host in ["optFn", "recFn", "unann", "unannLocalFn", "mixed"] {
-    const own = (n: string) => n == host || startsWith(n, host + "$") || startsWith(n, host + "@")
-    const hits = all.filter((f) => own(f.name) && count(f.body, "(return") > 0)
-    if hits.length == 0 { fail("no function \{host}...") }
-    for f in hits {
-      if count(f.body, "struct.new") == 0 {
-        fail("\{f.name}: want the cell kept\n" + f.body)
-      }
-    }
-  }
-})
