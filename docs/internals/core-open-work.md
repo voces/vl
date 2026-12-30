@@ -145,6 +145,12 @@ With another message:
 
 ## Faults
 
+- Two functions that only ever call each other, one of them generic, stop the compiler with "internal compiler error: … an
+  arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends:
+  `function getU(n: i32): U { return match n { 0 => get<A>(n); 1 => get<A>(n); _ => get<C>(n) } }`, where
+  `get<T>` gives `getU(n)` for a `T` that fits `type U = A | C`.
+- `type T = A & {` with a line break after the brace doesn't parse: "expected an identifier but found end of line". A
+  name for each side works.
 - A function with an optional parameter, handed to a type parameter whose bound lists function types, is of the shorter one:
   `ap(opt)` for `function ap<T: F>(f: T)`, `type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)` and
   `function opt(a: i32, b?: i32): i32`. By [T9.13](../spec/functions.md#t9-13) it is of neither and refused. A `f: F` takes
