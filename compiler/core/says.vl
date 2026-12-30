@@ -27,6 +27,7 @@ import {
   ObjLit,
   OptMember,
   Param,
+  Paren,
   RetStmt,
   ShapeForm,
   Spread,
@@ -98,14 +99,28 @@ export function unsaid(w: Walk): i32 { return sign(w, "?") }
 
 export function ownMark(w: Walk): i32 { return sign(w, "-") }
 
-// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound.
+// The mark of a value whose type only the call says, and no name in the text: a parameter without a type (T9.5), an
+// `infer`, or a part of a value of a type parameter without a bound.
+function callMark(w: Walk): i32 { return sign(w, "=") }
+
+// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound, or a cast in it
+// asks what it hands back.
 export function isSaying(w: Walk): boolean {
-  return typeNames(w).list.some((p) => p.bounded)
+  return typeNames(w).list.some((p) => p.bounded) || isCasting(w)
 }
+
+// Whether a plain `as` in the function that `w` walks, or in one inside it, may have a value whose type a call says.
+function isCasting(w: Walk): boolean { return textsOf(w).casting.has(w.i.decl) }
 
 // The marks of a value of which the text says nothing and of one of each type parameter.
 function marksOf(w: Walk): i32[] {
-  return [unsaid(w), ...typeNames(w).list.map((p) => p.hole)]
+  return [unsaid(w), callMark(w), ...typeNames(w).list.map((p) => p.hole)]
+}
+
+// Whether `t` is the mark of a value of which only the call says what parts it has.
+function isCalls(w: Walk, t: i32): boolean {
+  return same(w.ts, t, callMark(w))
+    || typeNames(w).list.some((p) => !p.bounded && same(w.ts, p.hole, t))
 }
 
 // Whether `t` says nothing of a part, or names a type parameter.
@@ -157,9 +172,19 @@ function textsOf(w: Walk): TypeTexts {
   const home = w.i.home
   const had = w.run.typeTexts[home.key]
   if had != null { return had }
-  const out: TypeTexts = { texts: Map(), around: Map() }
+  const out: TypeTexts = {
+    texts: Map(),
+    around: Map(),
+    bare: Set(),
+    inBare: Set(),
+    casting: Set(),
+  }
   w.run.typeTexts[home.key] = out
   addNames(out, home.root, [], [])
+  // A module's own statements have no declaration.
+  if addCasting(out, home.root, false, false, false).lambda {
+    out.casting.add(-1)
+  }
   return out
 }
 
@@ -206,6 +231,50 @@ function addNames(to: TypeTexts, node: i32, around: i32[], names: Named[]) {
   }
 }
 
+// Adds the functions at or inside `node`, as `TypeTexts` has them. `isBare`: a lambda here goes to no place with a type.
+// `varied`: a function around it has a type parameter or a parameter without a type. `inBare`: one that no place gives a
+// type is around it, or the place may be a variable without one. Gives whether there is a plain `as`, and whether a lambda
+// with a parameter without a type has one.
+function addCasting(
+  to: TypeTexts,
+  node: i32,
+  isBare: boolean,
+  varied: boolean,
+  inBare: boolean,
+): { cast: boolean, lambda: boolean } {
+  if node < 0 { return { cast: false, lambda: false } }
+  const n = nodeAt(node)
+  const takesAny = n is FuncDecl
+    && n.fnParams.some((p) => {
+    const q = nodeAt(p)
+    return q is Param && q.parType < 0
+  })
+  const isLambda = n is FuncDecl && n.fnName == ""
+  const isOwn = takesAny && (isBare || !isLambda)
+  if n is FuncDecl && inBare { to.inBare.add(node) }
+  if isOwn { to.bare.add(node) }
+  const inside = varied || takesAny || n is FuncDecl && n.fnTyParams.length > 0
+  const isSet = n is BinExpr && n.binOp == "="
+  const passes = if n is LetDecl { n.letType < 0 } else if n is Param { n.parType < 0 } else if n is FuncDecl { n.fnRet < 0 && (isBare || !isLambda) } else { isBare && !(n is Call || n is AsExpr || isSet) }
+  let cast = n is AsExpr && n.asMode == "prop"
+  let lambda = false
+  for c in nodeChildren(node) {
+    const has = addCasting(to, c, passes, inside, inBare || isOwn || isSet)
+    cast = cast || has.cast
+    lambda = lambda || has.lambda
+  }
+  lambda = lambda || cast && isLambda && takesAny
+  if n is FuncDecl && (lambda || cast && inside) { to.casting.add(node) }
+  return { cast, lambda }
+}
+
+// What the text says of parameter `k` of the function `node` that `w` walks, which has no type: `takes` where the place of
+// a lambda says it, or -1.
+export function bareSays(w: Walk, node: i32, takes: i32 | null): i32 {
+  return takes
+    ?? (if isCasting(w) && textsOf(w).bare.has(node) { callMark(w) } else { -1 })
+}
+
 // Adds the names in the type text `at` that mean a type parameter there, which the innermost of `names` says.
 function addTexts(to: TypeTexts, at: i32, names: Named[]) {
   if at < 0 { return }
@@ -215,7 +284,7 @@ function addTexts(to: TypeTexts, at: i32, names: Named[]) {
     for x in names {
       if x.name == text { of = x }
     }
-    if of != null && of.decl >= 0 { to.texts[at] = { decl: of.decl, k: of.k } }
+    if of != null { to.texts[at] = { decl: of.decl, k: of.k } }
   }
   for k in 0 until tsKidN(at) { addTexts(to, tsKidAt(at, k), names) }
 }
@@ -226,7 +295,10 @@ function nameMarks(w: Walk, own: Walk, at: i32, decl: i32): boolean {
   const kind = tsKindAt(at)
   if kind == TS_TYPEOF || kind == TS_NEG || kind == TS_INFER { return false }
   if kind == TS_NAME {
-    const of = textsOf(w).texts[at]
+    const means = textsOf(w).texts[at]
+    const isTaken = means != null && means.decl < 0
+    if isTaken && isCasting(w) { own.i.types[tsTextAt(at)] = callMark(w) }
+    const of = if isTaken { null } else { means }
     const first = if of == null { null } else { typeNames(w).firsts[of.decl] }
     if of != null && first == null && of.decl != decl { return false }
     if of != null && first != null {
@@ -261,6 +333,8 @@ function besideNull(w: Walk, t: i32): i32 {
 
 // What the text says of a value that is one of `a` and `b`.
 export function eitherSays(w: Walk, a: i32, b: i32): i32 {
+  // Two values of types that only the call says may be of two.
+  if same(w.ts, a, callMark(w)) && same(w.ts, b, a) { return unsaid(w) }
   if same(w.ts, a, b) { return a }
   const x = besideNull(w, a)
   const y = besideNull(w, b)
@@ -302,6 +376,7 @@ function stepSays(w: Walk, step: Step, of: i32): i32 {
 // What the text says of an element of a list, or an entry of a map, of which it says `of`. `key` asks for the key.
 export function elementSays(w: Walk, of: i32, key: boolean): i32 {
   if same(w.ts, of, ownMark(w)) { return of }
+  if isCalls(w, of) { return callMark(w) }
   if !isHolder(w, of) { return unsaid(w) }
   const n = kindOf(w.ts, of)
   if key && n.form == "list" { return ownMark(w) }
@@ -384,7 +459,8 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
       const had = if around.deep > 0 { null } else { w.says[factAt(w, bare(node))] }
       const isOwn = same(w.ts, from, ownMark(w))
         && (step.field != "" || around.deep == 0)
-      return had ?? (if isOwn { from } else { unsaid(w) })
+      return had
+        ?? (if isOwn { from } else if isCalls(w, from) { callMark(w) } else { unsaid(w) })
     }
     const orNull = isMaybe
       || step.field == "" && kindOf(w.ts, from).form == "map"
@@ -649,6 +725,61 @@ function parameterIn(w: Walk, said: i32, t: i32): string {
     return if t < 0 || arg < 0 || staysWithin(w, t, arg) { intText(at) } else { "" }
   }
   return if isUnclear(w, one) { "" } else { NONE }
+}
+
+// What a plain `as` hands back that finds the value of `node`, of type `t`, to be something else (E8.2, E8.6): the value
+// itself where its type is a union, else null. The program's text says which, whatever a call gave a type parameter:
+// "unclear" where that may be why `t` is a union, and the text doesn't say it.
+export function handedBack(
+  w: Walk,
+  node: i32,
+  t: i32,
+): "value" | "null" | "unclear" {
+  const now = if membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t) { "value" } else { "null" }
+  if !isCasting(w) { return now }
+  const says = saidOf(w, node)
+  if same(w.ts, says, unsaid(w)) {
+    return if mayComeOf(w, t) { "unclear" } else { now }
+  }
+  const all = membersOf(w.ts, says)
+  const calls = all.filter((m) => isUnclear(w, m))
+  if calls.length == 0 { return if all.length > 1 { "value" } else { now } }
+  if calls.length > 1 { return "value" }
+  // What a test took from the value is no part of its type there, and what a wider type took in may be.
+  const goes = (a: i32, b: i32) => deliver(w.ts, a, b, false).how != "refused"
+  const own = membersOf(w.ts, t)
+  const rest = all.filter((m) => !calls.includes(m))
+  if rest.includes(NULL) && mayBeNull(w.ts, t)
+    || rest.some((m) => own.some((x) => goes(m, x) && goes(x, m))) {
+    return "value"
+  }
+  return if rest.some((m) => own.some((x) => goes(m, x))) { "unclear" } else { "null" }
+}
+
+// Whether a value of type `t` may be of a type that the call gave: one of the instance's type arguments, or of its
+// parameters without a type, has a part that is as wide.
+function mayComeOf(w: Walk, t: i32): boolean {
+  const d = nodeAt(w.i.decl)
+  const isOfBare = (k: i32) => {
+    const q = if d is FuncDecl && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+    return q is Param && q.parType < 0
+  }
+  return typeNames(w).list.some((p) => p.arg < 0 || hasWithin(w, t, p.arg, []))
+    || textsOf(w).bare.has(w.i.decl)
+    && w.i.params
+    .mapIndexed((p, k) => isOfBare(k) && hasWithin(w, t, p, []))
+    .includes(true)
+    || textsOf(w).inBare.has(w.i.decl)
+}
+
+// Whether `t` is within `u` or a part of it. `seen` are the types met on the way.
+function hasWithin(w: Walk, t: i32, u: i32, seen: i32[]): boolean {
+  if seen.includes(u) { return false }
+  seen.push(u)
+  return isWithin(w, slotType(w.ts, t), slotType(w.ts, u))
+    || membersOf(w.ts, u).some(
+    (m) => kindOf(w.ts, m).kids.some((k) => hasWithin(w, t, k, seen)),
+  )
 }
 
 // For each type parameter of function `a`, the one of the instance being walked that the arguments say it is, as
@@ -998,6 +1129,10 @@ export function noteLambdas(
     const n = kindOf(w.ts, at[places[i]])
     if isLambda(x) && n.form == "func" {
       w.takes[bare(x)] = n.kids.slice(0, n.kids.length - 1)
+    } else if isLambda(x) && s.params[places[i]] < 0 {
+      // Each call of it says what it takes.
+      const d = nodeAt(bare(x))
+      w.takes[bare(x)] = if d is FuncDecl { d.fnParams.map((_p) => callMark(w)) } else { [] }
     }
   }
 }

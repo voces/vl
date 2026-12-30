@@ -23,6 +23,7 @@ its own, and a function value that does what another module than the one that na
 | what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
+| whether a failed plain `as` hands back its value or null | `compiler/core/says.vl:handedBack` | `picks.vl:picked`, `casts.vl:checked` |
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
@@ -71,6 +72,11 @@ its own, and a function value that does what another module than the one that na
   its name alone, and says nothing where the module has several functions of that name, nor of an operator that a program
   can declare. In the body itself, the function or the operator that ran says it (`noteCall`, `noteOperator`), so what
   is asked before may only say less.
+- What the text says is also followed in a function with a plain `as`, where a type parameter has no bound: a cast
+  that misses gives the value back only if the text gives it a union (E8.6). A parameter without a type, an `infer` and
+  a part of a value of a type parameter without a bound have one mark, of a type that only the call says
+  (`says.vl:callMark`). Where the text doesn't say it and a type argument may be why the value's type is a union, the
+  cast is refused as not built.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
   callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
   operator gives, a variable of the module and a value whose written type names no type parameter are of none.

@@ -965,8 +965,7 @@ function g(a: A | null): C | null {
 > Why: Errors are ordinary values in VL, and there are no exceptions. A failed number cast returns `null`
 > from the same place, so one form covers both.
 
-> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If a call gives a
-> type parameter a union, a failed `as` in the function returns the value itself.
+> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`).
 
 ### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
 

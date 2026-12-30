@@ -111,6 +111,105 @@ it("follows the type that a parameter has in each call", () => {
   )
 })
 
+// What a failed plain `as` hands back is what the text says, whatever the call gives a type parameter (E8.6).
+const HEAD = [
+  "type Err = { msg: string }",
+  "type U = i32 | string",
+  "type Any = i32 | string | null | f64 | Err",
+  "const su: U[] = [\"zz\", 5]",
+  "function s(v: Any): string { return if v == null { \"null\" } else if v is string { v } else if v is Err { v.msg } else { \"\\{v}\" } }",
+  "function digit(c: i32): i32 | Err { return if c < 5 { c } else { { msg: \"bad\" } } }",
+  "function same<T>(x: T): T { return x }",
+]
+
+it("hands back null for a value of a type that only the call says", () => {
+  expect(
+    prints(
+      "casts-of-calls",
+      HEAD.concat(
+        [
+          "function a(x): Any { return x as i32 }",
+          "print(s(a(su[0])) + s(a(su[1])))",
+          "function b(x): Any { return x.v as i32 }",
+          "print(s(b({ v: su[0] })))",
+          "function c(xs): Any { for x in xs { return x as i32 }",
+          "  return 0 }",
+          "print(s(c(su)))",
+          "function d<T>(x: T | Err): Any { if x is Err { return \"err\" }",
+          "  return x as i32 }",
+          "print(s(d<U>(su[0])))",
+          "function e<T>(x: T): Any { let y = same(x)",
+          "  const f = (): Any => y as i32",
+          "  return f() }",
+          "print(s(e(su[0])))",
+          "function g<T>(xs: T[]): Any { return xs.map((x): Any => x as i32)[0] }",
+          "print(s(g(su)))",
+          "function h<T>(x: T): Any { return match T { (infer E)[] => { const y: E = x[0]",
+          "  y as i32 }, _ => 0 } }",
+          "print(s(h(su)))",
+          "const l = (x): Any => x as i32",
+          "print(s(l(su[0])))",
+          "const r = { f: (x): Any => x as i32 }",
+          "print(s(r.f(su[0])))",
+          "function app(f, v) { return f(v) }",
+          "print(s(app((x): Any => x as i32, su[0])))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "null5 null null null null null null null null null",
+  )
+})
+
+it("hands back the value where the text gives it a union", () => {
+  expect(
+    prints(
+      "casts-of-unions",
+      HEAD.concat(
+        [
+          "function a(c): Any { return (digit(c) as i32) + 1 }",
+          "print(s(a(1)) + s(a(9)))",
+          "function b<T>(_x: T, c: i32): Any { return digit(c) as i32 }",
+          "print(s(b(su[0], 9)))",
+          "function c<T>(x: T | null): Any { return x as i32 }",
+          "print(s(c<string>(\"one\")) + s(c<U>(su[0])))",
+          "function d<T>(x: T | Err): Any { return x as i32 }",
+          "print(s(d<Err>({ msg: \"e\" })) + s(d<U>(su[0])))",
+          "function e<T, E>(x: T | E): Any { return x as i32 }",
+          "print(s(e<f64, f64>(2.5)) + s(e<string, string>(\"t\")))",
+          "print(s(su.map((x): Any => x as i32)[0]))",
+          "function run(f: (x: U) => Any): Any { return f(\"run\") }",
+          "print(s(run((x) => x as i32)))",
+          "type R = { f: (x: U) => Any }",
+          "const r: R = { f: (x) => x as i32 }",
+          "print(s(r.f(\"in\")))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "2bad bad onezz ezz 2.5t zz run in",
+  )
+})
+
+it(
+  "refuses a plain `as` where the text doesn't say whether the value is of a union",
+  () => {
+    const body = "function f(x, y, c: boolean): Any { return (if c { x } else { y }) as i32 }"
+    expect(
+      wrong(HEAD.concat([body, "print(s(f(su[0], 5, true)))"]).join("\n")).startsWith(
+        "not built yet: a plain `as` of a value whose type may be a union only in this call",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      prints("casts-of-two", HEAD.concat([body, "print(s(f(5, 6, true)))"])),
+    ).toEqual(
+      "5",
+    )
+  },
+)
+
 it("converts a number that what wrote it keeps in range", () => {
   expect(
     prints(
