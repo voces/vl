@@ -60,12 +60,20 @@ all that was found from then on, and only what they took to hold is asked. After
 A walk after the first takes nothing from the build before and leaves nothing for the next, which begins with the first
 walk again. What the first leaves is written before `mend` changes a function. So the bytes and the refusals are those of a build from nothing.
 
-A function that is walked again alone for a shared variable that changed ([functions.md](functions.md)) leaves behind
-the instances that only its walk before asked for. The module lets go of them once its walks are over, before anything
-reads what its instances give or store (`module.vl:dropLeft`). Whatever is walked after that has the whole module walked
-again instead (`Run.begins`). While they are there they can end a call as one whose types grow, so a program that is
-refused after such a walk (`Module.begun`) is asked once more with those modules walked as wholes (`Run.byModule`,
-`program.vl:compileCore`), and that answer counts.
+**A shared variable whose type grows** ([functions.md](functions.md)). Every walk that read the type before is done
+again, alone or with its whole module, before anything outside the module's walks reads what it left. `Run.readers` has
+who read it (`common_records.vl:commonRaised`), and `values.vl:changed` alone reads that. Such a function begins again
+from nothing (`stmts.vl:walkRounds`). The whole module is walked again where others may have what the function said and
+won't ask again: its walk is over, its ring read its result, or a part of its own that is still open is known elsewhere
+(`Run.fed`). So it is where the reader is no function, where the variable is known by its name alone and takes
+functions, and after `MOST_RETOLD` times.
+
+A function that begins again leaves behind the instances that only its dropped walk asked for. The module lets go of
+them once its walks are over, before anything reads what its instances give or store (`module.vl:dropLeft`). A variable
+that changes in a walk after that has the whole module walked again (`Run.begins`), or, once no module is open, what was
+asked for there (`module.vl:askStill`). While they are there they can end a call as one whose types grow, so a program
+that is refused after such a walk (`Module.begun`) is asked once more with those modules walked as wholes
+(`Run.byModule`, `program.vl:compileCore`), and that answer counts.
 
 **A test that looked at fields** (`u is A`, told by `k: "a"`) stands on trust over a call whose type the walk is given as
 writing such a field (`Fact.rests`, `mayRest`). The instance notes the type at the read (`Instance.trusts`), and every assignment to a field
@@ -130,7 +138,8 @@ What a call hands over for a function further inside has no name in the function
 
 ## Prevents by construction
 
-- A type, a finding or a refusal that rests on what only a dropped walk of a function asked for.
+- An instance that only a dropped walk of a function asked for, read by what comes after the module's walks
+  (`takeWanted`, `fillShown`, the start order, the exports). What it gave a variable's type stays (see Gaps).
 - A read at a type that a function stored elsewhere has made wrong: every call through a type is counted where its code
   is written, a read has a fact from `factOf`, which notes what it stands over (`use`), and what asks `callEnds` or `stands`
   for itself notes it beside the question (`stillKnown`, `restsOnWrites`, `begunAs`, `turned`, `lapsedAt`, `typedOut`, and `overAs`
