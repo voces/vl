@@ -15,7 +15,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
 | a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
-| a `push` that fits every type of a list is refused through a name ([E8.6a](../spec/expressions.md#e8-6a)) | `const xs = get() as! i32[]`, `xs.push(1)` for `get(): i32[] \| K[]` and `type K = 1 \| 2` | `(get() as! i32[]).push(1)` |
 | a value that the function built itself isn't kept at the type of a cast (E8.6a) | `const xs: i32[] = [1, 2]`, `return xs as! K[]` in a function that gives a `K[]` | `return [...(xs as! K[])]` |
 | a failed `as` on a type parameter gives the value itself, not `null`, if the call gives it a union (E8.6) | `function h<T>(x: T): i32 \| string \| null { const y = x as i32; return y }` with an `i32 \| string` that holds `"zz"` gives `"zz"` | `const y = x as? i32` and a test for `null` |
 

@@ -15,7 +15,7 @@ parts one after another, in a stack that doesn't depend on the value.
 - `compiler/core/lists.vl`: `intoSlot` and `intoPart` put a value in a slot. `slotOf`, `readOf`, `elementAt` and
   `inside` answer what is stored and what a read gives. `builtAt` names the type that a literal is built at.
 - `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
-  `compiler/core/list_methods.vl:listMethod` is a method call on one.
+  `compiler/core/list_methods.vl:listMethod` is a method call on one, or on one of several stored as one.
 - `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
   `build_records.vl:newOf` one built field by field.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
@@ -263,6 +263,8 @@ compared, and used as keys, where the answer is known from how they were made.
 - A list that began empty takes no type from the place of a result that a second argument has a say in, as in
   `pick(e, 1)` for `pick<T>(xs: readonly T[], d: T): T[]`, or of one that is a `T[] | null`, though it does where the parameter is a `T[]`.
 - A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
+- A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
+  though `xs[0] = 2` is taken.
 - A new list, map or set written out where one of several types stored as one takes it, as `xs.push(["a"])` or
   `xs.push(...["a"])` past a test of `string[][] | K[][]` or `string[] | K[]`, is made at one of the types and refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
