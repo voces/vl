@@ -58,18 +58,13 @@ The loader moves start to an export at the section level. It drops section 8 and
 entry, with no type parsing. It calls the export once the instance exists, and it reports the
 code-offset delta to the trap renderer.
 
-The emitted module, and the raw ABI that a plain `instantiate` sees, do not change. `js_engine.rs`
-does no start rewrite of its own: the loader does it,
-once, in JS.
-
 ## What is published, versioned, and how
 
 - **One npm package, the runtime (`@voces/vl-runtime`).** Its source is `runtime/` in this repo: `loader.js`,
   `package.json` and a README.
   - `loader.js` is plain ESM with JSDoc types, checked by `tsc --checkJs` in gate.sh's existing
     `tsc` row. `npm pack` generates its `.d.ts`; no declaration is written by hand.
-  - It is JavaScript because it instantiates wasm (CLAUDE.md: JS only where VL cannot run).
-  - It is JavaScript rather than TypeScript because `engine_shim.mjs`, the playground bundle and
+  - It is JavaScript because it instantiates wasm, and not TypeScript because `engine_shim.mjs`, the playground bundle and
     every engine load it with no build step.
 - **The compiler is not published to npm.** `vl` stays a native binary. The package has no
   dependencies and carries no seed.
@@ -241,31 +236,9 @@ vl.instance;               // the raw instance
 
 ## How it is checked
 
-No gate of its own. The checks live in these test files:
-
-- `tests/node/dts.ts` holds a golden for `VlApi`. Its drift guard checks three things:
-  - every export and global row is a `WebAssembly.Module.exports` entry;
-  - those rows equal `VlApi`'s members;
-  - the extern rows equal the module's `extern` imports.
-- `tests/node/loader.ts` covers:
-  - every kind in both directions, at the default build and at `-O3`;
-  - lists and texts across the copier's page boundary, and a module without the word helpers;
-  - each refused value, refused by name;
-  - an inferred `boolean` result;
-  - an extern called from the program body that reads `memory`;
-  - an unknown generation;
-  - a module with no section;
-  - `memory.u8()` after growth;
-  - a foreign opaque reference.
-
-  It is TypeScript because it tests the loader's JS API, which a VL program cannot call.
-- `tests/vl-scripts/runtime_sites.test.vl` refuses a tracked JS or TS file outside the loader
-  that calls `WebAssembly.instantiate` or `new WebAssembly.Instance`, unless
-  `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with one of a closed set of reasons:
-  - the seed;
-  - a test of the raw ABI the loader sits on (`extern.ts`, `dts.ts`, `import_memory.ts`);
-  - a module compiled once and posted to Workers (`shared_memory*.ts`, the guide's `workers.md`);
-  - a module VL did not build;
-  - a bundle of the loader.
-- `tests/vl/engine.test.vl` covers the shim on the loader, with a program that only writes
-  through the floor (`__fs_write__`).
+- `tests/node/dts.ts`: the rows, `VlApi` and the module's own exports and imports are equal.
+- `tests/node/loader.ts`: every kind in both directions at the default build and at `-O3`, each refused
+  value by name, an unknown generation, a module with no section, and memory after growth.
+- `tests/vl-scripts/runtime_sites.test.vl` refuses a JS or TS file outside the loader that instantiates a
+  module, unless `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with its reason.
+- `tests/vl/engine.test.vl`: the Node shim on the loader.

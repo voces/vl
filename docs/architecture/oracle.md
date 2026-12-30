@@ -24,11 +24,28 @@ supplies it.
 - `gen_typed.ts` is the recursive, type-directed generator: an expression of a type is an
   introduction of that type or an elimination path from any value in scope whose type contains
   it, so function values and generic instances reach every holder and delivery position by
-  recursion, not by a hand-written list. Cell `k` of seed `S` is deterministic.
+  recursion, not by a hand-written list. Cell `k` of seed `S` is deterministic. It also
+  [erases annotations](#erase).
 - `gen.ts` covers arithmetic, mixed widths, casts, constant folding and evaluation order;
   `gen_data.ts` records, lists, maps, closures, loops and strings.
 - `scripts/fuzzgen.vl` is the rep-composition fuzzer: it buries a literal payload in a randomly
   nested rep and reads it back, so its oracle is the payload text itself.
+
+**<a id="erase"></a>Erased annotations.** The typed generator writes each program at the types it
+intends, then leaves out an annotation only where inference gives that place the same type, so a
+program that the checker refuses after an erasure is a refusal the design doesn't ask for. The rules
+of inference are [`core`](core/README.md)'s.
+
+| Place | Left out where |
+|---|---|
+| a lambda's parameter | the destination states its type, or the body and calls fix it |
+| a function's parameters | every call and every delivery of the function passes the same type |
+| a function-typed parameter (`erase:p1`) | its calls' arguments type it; a call may hand over a generic function |
+
+The last class draws from a stream of its own (`Gen.erOf`), so its decisions move no other cell, and each
+cell that it touches has a tag. `scripts/oracle/minimise_typed.ts:reduceCell` puts annotations back one
+by one, so a reduced program shows which erasure it needs. Empty containers typed by a later write,
+fields that hold functions and results are never erased.
 
 **The grade.** Each program is compiled and run (`vl run --batch`) and interpreted, and
 `judge` assigns one verdict: agree, disagree, unsound (the oracle faulted on an accepted program),
@@ -42,51 +59,32 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
 
 ## Interface
 
-- **Producers** (write the fact): the generators (`scripts/oracle/gen_typed.ts:generate` and its
-  siblings, `scripts/fuzzgen.vl`) and the reference
-  (`scripts/oracle/oracle.ts:interpret`).
-- **Readers** (consume it): `scripts/oracle/oracle.ts:judge`; the gate rows in
-  `scripts/gate.sh` (`typed generator`, `fnval generator`, `inst generator`, `rep-fuzz`,
-  `oracle cases`) and their CI twins; the nightly sweep `scripts/fuzz-sweep.vl`.
-
-## Entry points
-
 - `scripts/oracle/gen_typed.ts:generate`: the type-directed program of one (seed, cell).
 - `scripts/oracle/oracle.ts:interpret`: runs a program in the reference interpreter.
 - `scripts/oracle/oracle.ts:judge`: one verdict from the oracle's outcome and the compiled run.
-- `scripts/oracle/typed-check.sh`: the typed generator's gate over its pinned set.
-- `scripts/oracle/minimise_typed.ts`: reduces a failing cell, ablates it, and gates the nightly by family.
+- `scripts/oracle/typed-check.sh`: the typed generator over its pinned set.
+- `scripts/oracle/minimise_typed.ts`: reduces a failing cell, and gates the nightly run by family.
 - `scripts/rep-fuzz-check.vl`: the rep-composition gate over pinned seeds.
-- `scripts/oracle/gen.ts`: the arithmetic and width generator.
 - `scripts/oracle/fuzz.sh`: generate, compile, interpret and report for any generator.
 
-## How it is checked
+## Where it runs
 
-- `scripts/gate.sh` runs `typed-check.sh --gate` (the typed generator), `rep-fuzz-check.vl`, and
-  `oracle.ts cases`, which holds the interpreter to each `@run` case's pin.
-  `rep-fuzz-check.vl` refuses any
-  baseline line that is not a refusal before it runs.
-- `.github/workflows/nightly.yml` runs `scripts/fuzz-sweep.vl` on the same frozen seeds each night over every
-  leg, the arithmetic and data generators included, and fails on an unsound finding no open row
-  files.
-- `node scripts/oracle/oracle.ts cases` grades the corpus's own pinned output against the
-  oracle and fails on a divergence `scripts/oracle/cases-known.txt` does not list, or on a listed one
-  that no longer diverges.
+- The full tier runs the rows `typed generator`, `rep-fuzz` and `oracle cases` of
+  `scripts/gate-rows.txt`. The last holds the interpreter to each `@run` case's own pin, and fails on a
+  divergence that `scripts/oracle/cases-known.txt` doesn't list, or a listed one that is gone.
+- The nightly run adds `scripts/fuzz-sweep.vl` over every leg, the arithmetic and data generators
+  included, and 2,000 typed cells, on frozen seeds.
 
 ## Prevents by construction
 
 A soundness hole that only a user would find: an accepted program whose sibling spellings were
 never written down as a test.
 
-## Status and gaps
-
-Built: the generators, the reference and the baseline gates run on every PR.
+## Gaps
 
 - The rep fuzzer's leaf alphabet lacks some container leaves (a `u8[]` leaf), so reps built over
   them are never generated.
-- The arithmetic and data generators gate only in the nightly sweep, not per PR.
+- The arithmetic and data generators run only at night.
 - The oracle takes literal adoption and inferred function types from the checker, so a defect in
   those two inferences is invisible to it.
 - A program outside the interpreter's subset is skipped, not graded.
-- The comparison of the corpus's pinned output with the oracle is a command, not a gate row, so
-  a fixture that ratifies a wrong value is caught only when someone runs it.
