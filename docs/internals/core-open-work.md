@@ -43,7 +43,6 @@ four wait for the owner, who may change the rule instead.
 | [T9.11e](../spec/functions.md#t9-11e), an operator under `_` | `f(1)` for `function f<T>(x: T): i32 { return match T { i32[] => 0, _ => x + 1 } }` | refused | 2 |
 | [T9.11g](../spec/functions.md#t9-11g), a call at a type with the same parts | `f(Map<string, i32>(), 1)` for a `match` arm `Map<infer K, infer V> => if n == 0 { 3 } else { f(Map<V, K>(), n - 1) }` | refused | 3 |
 | [T9.11g](../spec/functions.md#t9-11g), a `T[]` passed to another shape function | `g(1)` for `d([x])` in the `_` arm of `g<T>(x: T)`, where `d` has an arm `(infer E)[] => 1` | refused | 1 |
-| [T8.3](../spec/functions.md#t8-3), a function with an optional parameter that fits two members | `const f: F = g` for `type F = ((a: i32) => i32) \| ((a: i32, b: i32) => i32)` and `function g(a: i32, _b?: i32): i32 { return a }` | takes the member with two | refused |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
 | [T9.11f](../spec/functions.md#t9-11f), a written type in a map pattern that names an `infer` of an arm around the `match` | `match T { (infer E)[] => match U { Map<string, E> => "in", _ => "out" }, _ => "o" }` | refused | takes it, and chooses the right arm |
 | [T9.13](../spec/functions.md#t9-13), a type parameter with another bound, passed on | `f(x)` in `g<U: i32 \| f64>(x: U)` for `f<T: i32 \| f64 \| string>(x: T)` | refused | takes it |
@@ -138,8 +137,10 @@ With another message:
 
 ## Faults
 
-- A list pattern beside `null`, `match T { (infer E)[] | null => "in", _ => "out" }`, stops the compiler with a trap where `T`
-  accepts null (`i32 | null`, `i32[] | null`). For another `T` it is refused, as it should be ([T9.11f](../spec/functions.md#t9-11f)).
+- A function with an optional parameter, handed to a type parameter whose bound lists function types, is of the shorter one:
+  `ap(opt)` for `function ap<T: F>(f: T)`, `type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)` and
+  `function opt(a: i32, b?: i32): i32`. By [T9.13](../spec/functions.md#t9-13) it is of neither and refused. A `f: F` takes
+  the one with two ([T8.3](../spec/functions.md#t8-3)).
 - `__load_f64__(p, D + 8)` with a constant `D` is refused. A constant that is the sum works (`memarg_offset`).
 - Maps of functions put into a map without a written type, `const ms = Map(); ms["a"] = m1; ms["b"] = m0`: "not built yet: a
   function written through its type where others know the functions by name". With the type of `ms` written it works.

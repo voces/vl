@@ -2191,12 +2191,17 @@ export class Interp {
   }
 
   // Whether function value `v`'s own signature fits function type `t`: the arity, and each written
-  // parameter and result equal to `t`'s; an unwritten one is a hole that adapts.
+  // parameter and result equal to `t`'s; an unwritten one is a hole that adapts, and `null` of an optional one is left out.
   sigFits(v: Fn, t: Extract<Ty, { k: "fn" }>, env: Env): boolean {
     const d = v.decl;
     if (d.params.length !== t.params.length) return false;
     const same = (a: Ty, b: Ty) => { try { return this.canonTy(a, v.env) === this.canonTy(b, env); } catch { return false; } };
-    return d.params.every((p, i) => !p.ty || same(p.ty, t.params[i])) && (!d.ret || same(d.ret, t.ret));
+    return d.params.every((p, i) => !p.ty || same(p.ty, t.params[i]) || p.opt && this.canonNoNull(p.ty, v.env) === this.canonNoNull(t.params[i], env)) && (!d.ret || same(d.ret, t.ret));
+  }
+
+  // The same of `t` without `null`.
+  canonNoNull(t: Ty, env: Env): string {
+    try { return this.unionArms(t, env).map((a) => this.canonTy(a, env)).filter((a) => a !== "null").sort().join(" | "); } catch { return showTy(t); }
   }
 
   // A spelling of `t` that two equal types share: aliases resolved, union arms and record fields
@@ -2393,6 +2398,13 @@ export class Interp {
       let arms: Ty[] = [];
       try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
       if (arms.length === 1) return this.convert(v, arms[0], env, depth + 1);
+    }
+    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => p.opt || p.def) && !mentionsParam(r, env)) {
+      // T8.3: of several arms that only a parameter left out lets it fit, the one with all its parameters.
+      const fv = v;
+      const all = this.unionArms(r, env).filter((a) => a.k === "fn" && a.params.length === fv.decl.params.length);
+      const fit = all.filter((a) => this.sigFits(fv, a as Extract<Ty, { k: "fn" }>, env));
+      if (fit.length === 1) return this.convert(v, fit[0], env, depth + 1);
     }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
