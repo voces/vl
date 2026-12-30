@@ -333,6 +333,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   it is refused. A choice of numbers runs.
 - Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list takes
   its constants last.
+- A type parameter that is both a `new` type and its base is refused also where the function never looks at the value.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one written without
   a name that has the members of two declared unions that each have a `toString`.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
