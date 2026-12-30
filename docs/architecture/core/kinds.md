@@ -93,7 +93,8 @@ write through a value of a type parameter that its function looks at is refused 
 ## Prevents by construction
 
 - Two arms that disagree about which is taken: only `armFor` and `branchFor` choose, and where neither can, no arm is.
-- A pattern that the check of its form refuses and an instance still binds: both ask `namesParts`.
+- A pattern of a form that may not have `infer`, refused by the check and still bound by an instance: both ask
+  `namesParts`.
 - A body that is right only for the types that calls happen to give: every listed type is walked.
 - A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
   alone reads one list of the type names in force: parameters, `infer` names and walk names (`kind_forms.vl:Binder`).
@@ -107,6 +108,9 @@ refusal.
 
 ## Gaps
 
+- `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
+- A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.
+- `((infer U) | null)` is refused for its outer parentheses.
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - An arm of a called function that no call takes is not read.
 - In a function that nothing calls, what an arm gives is not checked where a name, an operator, a `break`, a list with
