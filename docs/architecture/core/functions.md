@@ -84,17 +84,17 @@ something writes, lives in a record of one field. Its maker and each function th
 write by one is seen by all, and each run of the declaration makes a new one. Its type is named after the declaration
 and the types that the function around it is called at. What the functions write there is kept outside any one instance
 (`Run.commons`). When it grows, each function that read it goes again from nothing (`values.vl:changed`), or the whole
-module where such a walk is over, its ring read what it gave, a type comes back or `MOST_RETOLD` is reached
-(`settleModule`, `askStill`). A call may write the variable, so a call that may write it ends what a test showed of it
+module (`settleModule`) where such a walk is over, its ring read what it gave, it handed on an open part (`Run.fed`), a
+type comes back or `MOST_RETOLD` is reached. A call that may write the variable ends what a test showed of it
 (`nulls.vl`). One that is declared with no value holds null in that record until its first write, and every read is
-checked to come after one (`common_vars.vl:commonLate`, `values.vl:commonType`). A loop's variable is another one at
-each turn. It lives in such a record only where the body writes it once a function that uses it is made, and a range
-goes on from what the record holds when the turn ends (`stmts.vl:ofTurn`). A variable that nothing writes once a lambda
-which uses it is made (`isDoneBefore`) is captured by its value, and a function called by name is handed what tests
-showed of it. A function value keeps what a test of the variable alone showed, as `x != null` does, where nothing writes
-the variable ([N5.3](../../spec/narrowing.md#n5-3), `nulls.vl:handedOn`). What a test found inside the value is lost
-there, since a holder of the value may change it. A constant of the module is no variable around a function, so one that
-a test showed something of is captured like one (`keptConst`), and the function's name says which.
+checked to come after one (`common_vars.vl:commonLate`, `values.vl:commonType`). A loop's variable is another at each
+turn, in such a record only where the body writes it once a function that uses it is made, and a range goes on from what
+the record holds when the turn ends (`stmts.vl:ofTurn`). A variable that nothing writes once a lambda which uses it is
+made (`isDoneBefore`) is captured by its value, and a function called by name is handed what tests showed of it. A
+function value keeps what a test of the variable alone showed, as `x != null` does, where nothing writes the variable
+([N5.3](../../spec/narrowing.md#n5-3), `nulls.vl:handedOn`). What a test found inside the value is lost there, since a
+holder of the value may change it. A constant of the module is no variable around a function, so one that a test showed
+something of is captured like one (`keptConst`), and the function's name says which.
 
 A function has one object however many functions read it, so all of them have to agree on what it knows. That is what
 stands where it is declared (`Walk.declared`). A function that reads another as a value may run elsewhere, so it is handed
