@@ -275,9 +275,6 @@ print(same) // prints true
 > because a reader may think that `==` asks for the same object ([expressions.md §E3.1](expressions.md#e3-1)),
 > and with a list it can take long.
 
-> Status: partial: `vl check` does not report `deep-record-compare` for values that can contain themselves. The new
-> core does.
-
 ### <a id="d3-1a"></a>**D3.1a** `unused-pure-expression`
 
 This is for a value that is computed and dropped: `xs.reversed()` below makes a copy that nobody
@@ -444,10 +441,10 @@ const BODY = HEAD + 8 // 40
 const TAIL = BODY + 40 // 8
 ```
 
-> Status: partial: `vl check` does not report it yet. The new core does, but not where a function's
-> comment names a module variable that is not a constant, in a function without parameter types that
-> nothing calls, or behind a call on constants alone, as in `align(8, 4) // 16`. It also reports
-> `xs.length // 3` where the comment states the length.
+> Status: partial: `vl check` does not report it where a function's comment names a module variable that
+> is not a constant, in a function without parameter types that nothing calls, or behind a call on
+> constants alone, as in `align(8, 4) // 16`. It also reports `xs.length // 3` where the comment states the
+> length.
 
 ### <a id="d3-2"></a>**D3.2** Unused on purpose
 
@@ -467,16 +464,19 @@ print(f(1, 2)) // prints 0
 ### <a id="d3-3"></a>**D3.3** Unneeded annotations
 
 `redundant-type` is reported only for the annotation of a `let` or `const`. The type of an exported
-variable, or what a function or lambda returns, is never reported:
+variable, or what a function or lambda returns, is never reported. Nor is the type of a variable that
+starts as an empty `[]`, `Map()` or `Set()`:
 
 ```vl
 export const k: i32 = 1
 const j: i32 = 2 // hint: redundant type annotation: `j` is inferred as `i32`
 function g(): i32 { return 3 }
-print(k + j + g()) // prints 6
+const out: i32[] = []
+out.push(k + j + g())
+print(out[0]) // prints 6
 ```
 
-> Why: Those tell others how to use it.
+> Why: The first two tell others how to use it, and an empty value does not show its type.
 
 ### <a id="d3-4"></a>**D3.4** `step 0`
 
@@ -567,8 +567,8 @@ keeps a change, and drops one that would stop a building file from building.
   It stays if the file has another syntax error or its own `Map` type, or if there is a comment
   beside its brackets.
 - **Empty maps and sets.** In a file without errors, `const x: Map<K, V> = Map()` becomes
-  `const x = Map<K, V>()`. The same goes for `let` and for `Set`. It stays if the file uses the name
-  for something else.
+  `const x = Map<K, V>()`, though nothing is reported. The same goes for `let` and for `Set`. It stays
+  if the file uses the name for something else.
 - **Imports.** An unused import is removed, but a whole import only if it is from a `std:` module
   ([modules.md §M6.1](modules.md#m6-1)). An import that an error names is added. If several modules
   export the name, the one that fits the value is taken: `xs.lastIndexOf(1)` on a list gets the one

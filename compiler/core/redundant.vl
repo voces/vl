@@ -10,6 +10,7 @@ import {
   LetDecl,
   ObjLit,
   StrLit,
+  callTyArgsOf,
   declExported,
   tsTypeofOps,
   tsWritesParamNames,
@@ -43,7 +44,9 @@ const TURNS = 4
 
 // Notes that `n` at `node` is written at type `written`, where its annotation may be told redundant.
 export function findsWritten(w: Walk, n: LetDecl, node: i32, written: i32) {
-  if written < 0 || isGone(written) || declExported(node) { return }
+  if written < 0 || isGone(written) || declExported(node) || startsEmpty(n) {
+    return
+  }
   // A literal keeps its own type in a `const`.
   if n.letKw == "const" && nodeAt(bare(n.letInit)) is StrLit { return }
   const ops: i32[] = []
@@ -74,37 +77,41 @@ export function isDropped(w: Walk, node: i32): boolean {
 }
 
 // Whether something besides value `v` may have given the binding at `node` its type: a use of the parameter
-// with no written type, or of the shared variable, that it reads, or a use of what is made here. An empty
-// list, map or set has its type of its uses.
+// with no written type, or of the shared variable, that it reads, or a use of what is made here.
 function isLent(w: Walk, node: i32, v: Value): boolean {
   const r = v.read
   if r != null && (r.from >= 0 || !r.written && isRaised(w, r.node)) {
     return true
   }
   const m = v.made
-  return !startsEmpty(node)
-    && (isRaised(w, node) || m != null && m.at.some((k) => isRaised(w, k)))
+  return isRaised(w, node) || m != null && m.at.some((k) => isRaised(w, k))
 }
 
 function isRaised(w: Walk, node: i32): boolean {
   return holderOf(w, node).raised.has(node)
 }
 
-// Whether the `let` at `node` begins with `[]`, `Map()` or `Set()`.
-function startsEmpty(node: i32): boolean {
-  const d = nodeAt(node)
-  const v = if d is LetDecl && d.letInit >= 0 { nodeAt(bare(d.letInit)) } else { null }
+// Whether `n` begins with `[]`, `Map()` or `Set()`, which don't show the type that the annotation tells a reader.
+function startsEmpty(n: LetDecl): boolean {
+  if n.letInit < 0 { return false }
+  const at = bare(n.letInit)
+  const v = nodeAt(at)
   if v is ArrayLit { return v.arrElems.length == 0 }
-  if !(v is Call) || v.callFn < 0 || v.callArgs.length > 0 { return false }
+  if !(v is Call)
+    || v.callFn < 0
+    || v.callArgs.length > 0
+    || callTyArgsOf(at).length > 0 {
+    return false
+  }
   const f = nodeAt(v.callFn)
   return f is Ident && (f.identName == "Map" || f.identName == "Set")
 }
 
-// `gotAlone` for a variable that functions share. Uses that this walk doesn't see may give an empty one its
-// type, and so may the place one to a record inside the value, unless a function's own text says the type.
+// `gotAlone` for a variable that functions share. The place may give a record inside the value its type,
+// unless a function's own text says the type.
 export function gotShared(w: Walk, node: i32, v: Value) {
   const own = slotType(w.ts, v.ty)
-  if !startsEmpty(node) && (heldAt(w.ts, own) == own || isSaidByCall(w, node)) {
+  if heldAt(w.ts, own) == own || isSaidByCall(w, node) {
     gotAlone(w, node, v, v.ty)
   }
 }

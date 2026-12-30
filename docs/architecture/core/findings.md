@@ -98,15 +98,15 @@ values another member takes too, and a literal beside the type of all such liter
 `inferred-export-param` is told where the core gives a host-facing function its types (`exports.vl`), with the
 use that says the type read off the body (`export_uses.vl`).
 
-`redundant-type` asks what a body would be without its annotations, so `findings.vl:agreed` has each body of
-the entry module that has some walked once more without them (`redundant.vl:keptIn`, `Run.plain`). An
-annotation is redundant where the binding has the same type by the same names then. Where that walk makes a
-mistake that the body does not, none is told. Annotations can lean on each other, so those that kept their type are
-left out by themselves in the next walk, until all that a walk leaves out keep theirs. A binding is
-passed over where a use, not its value, may have given it the type: one that a parameter with no type or a
-widened list went to. An empty list, map or set takes its type of its uses, but not where functions share it,
-since their uses are not in the walk. A number literal keeps its annotation where some use would make it another
-number type. A function whose types a caller chooses is judged once, with nothing known of them.
+`redundant-type` asks what a body would be without its annotations, so `findings.vl:agreed` has each body of the
+entry module that has some walked once more without them (`redundant.vl:keptIn`, `Run.plain`). An annotation is
+redundant where the binding has the same type by the same names then. Where that walk makes a mistake that the body
+does not, none is told. Annotations can lean on each other, so those that kept their type are left out by
+themselves in the next walk, until all that a walk leaves out keep theirs. A binding is passed over where a use,
+not its value, may have given it the type: one that a parameter with no type or a widened list went to. One that
+begins with an empty `[]`, `Map()` or `Set()` is not asked about, since that does not show its type
+(`redundant.vl:startsEmpty`). A number literal keeps its annotation where some use would make it another number
+type. A function whose types a caller chooses is judged once, with nothing known of them.
 `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
 An error that `vl check --fix` or an editor repairs carries its `Repair`: the code of the repair, the token it starts at and
@@ -181,6 +181,8 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `x * SIZE.w // 80`, since the
   value of a field isn't looked up. A constant worked out from constants with written types counts as a variable, so
   `x * K // 160` is told for `const K = W * 2`.
+- An annotation is told redundant where the empty part lies deeper: `[[]]`, `{ out: [] }`, `if c { [] } else { [] }`. It is not
+  told of a call `Map()` or `Set()` of the program's own function.
 - A division that a comment cuts off is not told behind `n + 2 // 2`, whose comment may state the last number, behind
   `i++` and in a hole of a string, in a function with untyped parameters that nothing calls, and where a function names a
   variable of the module that is no constant (`// count`), one worked out like that `K`, or a field: its type would be
