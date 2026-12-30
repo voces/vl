@@ -2989,9 +2989,6 @@ export function armAt(w: Walk, v: Value, want: i32, other: i32 = -1): Value {
   if word >= 0 && !isBesideFloat(w.ts, word, want, other) {
     return plain(word, v.op)
   }
-  if at >= 0 && other >= 0 && isAtTwoTypes(w, v.ty, other, at) {
-    return plain(unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => slotType(w.ts, m))), v.op)
-  }
   const goes = at >= 0
     && v.tree == null
     && !isNum(shapeOf(w.ts, split(w.ts, v.ty, NULL).no))
@@ -3002,17 +2999,6 @@ export function armAt(w: Walk, v: Value, want: i32, other: i32 = -1): Value {
   const x = plain(placed(w, v, at), v.op)
   if openedType(w.ts, x.ty) == x.ty { x.named = v.named }
   return x
-}
-
-// Whether a value of type `a` and one of type `b`, which meet at a place of several function types, may be one function in two
-// variables of different types: its number then doesn't say as which it came (T8.3).
-function isAtTwoTypes(w: Walk, a: i32, b: i32, at: i32): boolean {
-  if isGone(a) || isGone(b) || membersOf(w.ts, at).filter((m) => isFunction(w.ts, m)).length < 2 {
-    return false
-  }
-  return membersOf(w.ts, a).some((m) => isFunction(w.ts, m)
-    && isKnown(w.ts, ownOf(w.ts, m))
-    && membersOf(w.ts, b).some((k) => k != m && same(w.ts, ownOf(w.ts, k), ownOf(w.ts, m))))
 }
 
 // What of place `want` the values `vs` can go to: the place without null where none of them may be null.
@@ -3147,7 +3133,8 @@ function chosen(
     armAt(w, a.value, place, b.value.ty),
     armAt(w, b.value, place, a.value.ty),
   ) }
-  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want)
+  const funcs = choiceOfFunctions(w, a, b, want)
+  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if funcs != NEVER { funcs } else if met == NEVER && numbersAt(w, a.value, b.value, want)
     || eachAt(w, a.value, b.value, met, want) { want } else { met }
   // `expr` asks of what is read out of a value.
   if a.live && b.live && !takesParts(node) { twinsMeet(w, ty, node) }
@@ -3343,6 +3330,33 @@ function numbersAt(w: Walk, a: Value, b: Value, want: i32): boolean {
   if want < 0 || !isNum(rootOf(w.ts, want)) { return false }
   if isNumber(w, want) { return true }
   return [a, b].every((v) => v.tree != null || same(w.ts, v.ty, want))
+}
+
+// What arms `a` and `b` are together where their functions go to several function types of place `want`, or NEVER. The join of
+// two would not say as which one came, so each is of the type that it goes to there, or itself where it says none.
+function choiceOfFunctions(w: Walk, a: Arm, b: Arm, want: i32): i32 {
+  if want < 0 || isGone(a.value.ty) || isGone(b.value.ty) { return NEVER }
+  // A `let` that names what it holds takes each as it is.
+  const places = if membersOf(w.ts, want).some((m) => isKnown(w.ts, ownOf(w.ts, m))) { [] } else { membersOf(w.ts, slotType(w.ts, want)).filter((m) => isFunction(w.ts, m)) }
+  if places.length < 2 { return NEVER }
+  const types: i32[] = []
+  const all: i32[] = []
+  for arm in [a, b] {
+    for m in membersOf(w.ts, arm.value.ty) {
+      if !isFunction(w.ts, m) {
+        all.push(m)
+        continue
+      }
+      const d = deliver(w.ts, m, want, false)
+      if d.how == "refused" { return NEVER }
+      const t = knownAs(w.ts, d.at)
+      if !types.includes(t) { types.push(t) }
+      all.push(
+        if isKnown(w.ts, m) && w.run.fitsSeveral(w, ownOf(w.ts, m), places, arm.node) { m } else { t },
+      )
+    }
+  }
+  return if types.length < 2 { NEVER } else { heldAt(w.ts, unionOf(w.ts, all)) }
 }
 
 // Whether `a` and `b`, numbers or null that meet at `met`, each go by themselves to a place that `met` doesn't go to

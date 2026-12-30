@@ -190,9 +190,9 @@ which box it is. An arm belongs to one union: a value that goes to another gets 
 to `F | G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose
 parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the
 first counts ([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came
-as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`), but for one function in two
-variables of different types at a place of both (`exprs.vl:isAtTwoTypes`). Every call, a method's such as `map` too, and a
-type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or
+as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of several function
+types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such as `map` too, and
+a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or
 with the same parameters one that gives any result. Out of a variable of no written type the number says which it is
 (`unions.vl:byFunction`), and one that fits two types there is refused. A test asks whether the member fits the tested type,
 so a function put at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has no such box: a test
@@ -328,5 +328,5 @@ Each of these is refused by name.
   reads a list or record which the function writes or hands on.
 - A function that captures one made at its own place, eight deep, written in a loop to what it captures (`closures.vl:nestedIn`).
 - A function that reaches one function type by two ways that make different types of what a call hands over or
-  gets back, as `i32` for the one and `f64` for the other. A call of a choice of functions that
-  give several number types is such a way too.
+  gets back, as `i32` for the one and `f64` for the other. So with a call of a
+  choice of three number types in a program that also calls a choice of two of them.
