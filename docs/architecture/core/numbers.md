@@ -26,7 +26,11 @@ that takes a short one (`unions.vl:longAt`).
 decimal is no constant: it takes the count modulo the size of its place or cast
 ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 
-A `let` that begins as a calculation takes an `i64` where a later use needs it.
+**A `let` that a number begins.** Its type can change to the other one of its kind
+([T2.5](../../spec/types.md#t2-5)). `values.vl:widen` alone asks for that, from the type of the place that the variable
+goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `delivered` asks
+it of each value that is stored, and `asked` of an arm whose choice has a type of its own before it goes to the place.
+A copy of a value (`lists.vl:named`) still says which variable it was read from.
 
 ## Prevents by construction
 
@@ -40,6 +44,8 @@ forms of the same calculations side by side.
 
 ## Gaps
 
+- A `let` that only a function inside its own function gives to an `i64` place, and that nothing writes later, stays an
+  `i32`: that function is handed the value.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
