@@ -85,12 +85,17 @@ union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 gives the first record. The result has the type that the body gives it then, without the second record, which no reader
 could take. Only the `i32` numbers in a new value of a `return` take what is written for them, where all records with that
 field write one number type, and the list or field that they are in is `readonly` where all of them write it so
-(`generics.vl:numberedIn`, `numbered`). Which record the value is isn't asked: a reader can't tell either once they are
-joined. The value then meets the other returns as one written with such numbers does, `n: 1.0` for `n: 1`. A number in a
+(`generics.vl:numberedIn`, `numbered.vl`). Which record the value is isn't asked: a reader can't tell either once they are
+joined. The value then meets the other returns as one written with such numbers does, `n: 1.0` for `n: 1`. Where the
+returns come to several list types in one place, `f64[] | (f64 | null)[]`, and one of them is what they are together, the result has
+that one, if each value goes there (`generics.vl:oneListIn`). Otherwise a new `[3]` goes to the one that is its own with the
+written number (`values.vl:remade`), as `[3.0]` does. A number in a
 type that holds itself stays, below the first layer. So do all in a function that calls itself, where its result takes a
 part of its own: each round would find a type with another layer. Where something in a function is refused with such
-numbers, it is walked anew without them (`stmts.vl:goesUnnumbered`), so they refuse nothing in it. A caller
-that compares a number of such a result with one of another function's sees an `i32` beside an `f64`, and is refused.
+numbers, it is walked anew without them (`stmts.vl:goesUnnumbered`). That holds for what is refused in the function itself, not in a
+lambda or a function that it calls. A caller that compares a number of such a result with one of another function's, or
+puts one in a variable that began with the other (`let b = t(1, []).n`, then `b = o([]).n`), sees an `i32` beside an `f64`,
+and is refused.
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -125,8 +130,10 @@ that type and becomes what gave it.
 ## Gaps
 
 - Where `generics.vl:writtenBound` gives no written type, only the numbers of a new value take theirs
-  (`generics.vl:numberedIn`). Not compared with the written type are: what is put later into an empty list or map of such a
-  result, a function in it, also one that gives the records, a record that the function has as a variable of another type
+  (`generics.vl:numberedIn`). Not compared with the written type are: a record put later into such a
+  result that is itself an empty list or map (`r.push({ v: "b", n: 1 })` for `{ v: T, n: f64 }[] | { e: E, n: f64 }[]`), a number
+  beside `o([]).ms`, where the way taken gives `ms: null` for an `f64 | null` (`(o([]).ms ?? 1) / 2` is 0) or for an `f32 | null`
+  (the 1 beside a fraction), a list for an `(f32 | null)[]` that an `if` chooses, where only one arm has a null, a function in it, also one that gives the records, a record that the function has as a variable of another type
   (`{ v: T, n: i32 }`), a field of a wrong type (`n: "x"`), a field of a nominal type (`p: P` for `type P = new { x: f64 }`), a
   whole number past `i32` for an `f64`, a fraction for an `f32`, a number in a type that holds itself which comes from
   elsewhere, and a number for which two types are written (`f64 | i64`, or `n: f64` in one record and `n: i32` in the other),
@@ -134,6 +141,9 @@ that type and becomes what gave it.
   itself. A place with an `i32` that the result goes to later makes the number one. The step that removes the
   gap: every reader of a value leaves out the members of its type that nothing says the type parameter of, and
   `writtenBound` always gives the written type.
+- The check of a function that holds its own result in a variable of the written type doesn't end where a call leaves a type
+  parameter open: `const rest: M<E> | null = if k > 0 { t(k - 1, e) } else { null }`, then `return { n: 1, next: rest }`. The
+  step that removes it is the one above: the result has the written type from the first round on.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.

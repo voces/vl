@@ -1,0 +1,148 @@
+// The numbers of new values at the types that are written for them.
+
+import { every, includes, mapIndexed, some } from "std:array"
+import { min } from "std:math"
+import { isNumber, kindOf } from "./fits"
+import { oneKind } from "./made"
+import { membersOf, same, shapeOf, unionOf } from "./shapes"
+import {
+  F32,
+  F64,
+  I32,
+  I64,
+  NOTHING,
+  Types,
+  intText,
+  isContainer,
+} from "./table"
+import { Field, listOf, mapOf, recordOf, setOf } from "./types"
+
+// What a walk by `numbered` found: what each part became, how deep each part it is in lies, and the depth of the outermost
+// of those that it met again.
+export type Numbering = {
+  done: Map<string, i32>,
+  within: Map<string, i32>,
+  met: i32,
+}
+
+const DEEPEST = 2147483647
+
+export function newNumbering(): Numbering {
+  return { done: Map(), within: Map(), met: DEEPEST }
+}
+
+// Type `t` with the number type that `to` has where `t` has an `i32`. Nothing else of `t` changes, so what is open in it
+// stays so. `to` are the types written there, of all members of the written type: where they have two number types, the
+// number stays. So does each in a type that holds itself, which would get another layer in each round.
+export function numbered(ts: Types, t: i32, to: i32[], by: Numbering): i32 {
+  if shapeOf(ts, t) == NOTHING || to.length == 1 && same(ts, t, to[0]) {
+    return t
+  }
+  const key = to.reduce((s, y) => s + " " + intText(y), intText(t))
+  const had = by.done[key]
+  if had != null { return had }
+  const again = by.within[key]
+  if again != null {
+    by.met = min(by.met, again)
+    return t
+  }
+  const depth = by.within.length
+  const around = by.met
+  by.met = DEEPEST
+  by.within[key] = depth
+  const now = numberedPart(ts, t, to, by)
+  by.within.delete(key)
+  const out = if by.met <= depth { t } else { now }
+  by.met = min(around, if by.met < depth { by.met } else { DEEPEST })
+  by.done[key] = out
+  return out
+}
+
+function numberedPart(ts: Types, t: i32, to: i32[], by: Numbering): i32 {
+  const ms = membersOf(ts, t)
+  if ms.length > 1 {
+    const own: i32[] = []
+    let isSame = true
+    for m in ms {
+      own.push(numbered(ts, m, to, by))
+      isSame = isSame && own[own.length - 1] == m
+    }
+    // A name stays one, so that a type which holds itself ends.
+    return if isSame { t } else { unionOf(ts, own) }
+  }
+  const all: i32[] = []
+  for y in to {
+    for m in membersOf(ts, y) { all.push(m) }
+  }
+  const n = kindOf(ts, t)
+  if n.form == "numeral" || shapeOf(ts, t) == I32 {
+    const numbers = all.map((y) => shapeOf(ts, y)).filter((y) => isNumber(y))
+    const isOne = numbers.length > 0 && numbers.every((y) => y == numbers[0])
+    return if isOne && [I64, F32, F64].includes(numbers[0]) { numbers[0] } else { t }
+  }
+  if !["list", "set", "map", "record"].includes(n.form) { return t }
+  const ys = all.map((y) => kindOf(ts, y)).filter((y) => y.form == n.form)
+  const kids: i32[] = []
+  // A part from elsewhere goes only to a `readonly` place at other numbers, so what is written `readonly` is so here.
+  const marks: boolean[] = []
+  let isSame = true
+  for k, i in n.kids {
+    const there: i32[] = []
+    let someRead = false
+    let allRead = true
+    for y in ys {
+      const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
+      if at < 0 { continue }
+      if !there.includes(y.kids[at]) { there.push(y.kids[at]) }
+      const mark = y.marks[if n.form == "record" { at } else { 0 }]
+      someRead = someRead || mark
+      allRead = allRead && mark
+    }
+    // One that not all write `readonly` stays as it is, but for a number of the new record itself.
+    const isOwn = by.within.length == 1
+      && n.form == "record"
+      && isNumber(shapeOf(ts, k))
+    const isOut = there.length == 0 || someRead != allRead && !isOwn
+    const now = if isOut { k } else { numbered(ts, k, there, by) }
+    kids.push(now)
+    isSame = isSame && now == k
+    if n.form == "record" { marks.push(n.marks[i] || now != k && allRead) }
+  }
+  if isSame { return t }
+  const mark = n.form != "record" && (n.marks[0] || ys[0].marks[0])
+  return match n.form {
+    "list" => listOf(ts, kids[0], mark)
+    "set" => setOf(ts, kids[0], mark)
+    "map" => mapOf(ts, kids[0], kids[1], mark)
+    _ => recordOf(
+      ts,
+      n.names.mapIndexed(
+        (name, i): Field => ({ name, ty: kids[i], readonly_: marks[i] }),
+      ),
+    )
+  }
+}
+
+// Type `t` with one list type where a part of it has several of which one is what they are together, as `(f64 | null)[]`
+// is for `f64[] | (f64 | null)[]`; the same for maps and sets. `within` are the types that it is a part of.
+export function oneListed(ts: Types, t: i32, within: i32[]): i32 {
+  if within.includes(t) { return t }
+  const ms = membersOf(ts, t)
+  const lists = ms.filter((m) => isContainer(kindOf(ts, m)))
+  if lists.length > 1 {
+    const one = oneKind(ts, unionOf(ts, lists))
+    if one == null || !lists.some((m) => same(ts, m, one)) { return t }
+    const others = ms.filter((m) => !lists.includes(m))
+    return if others.length == 0 { one } else { unionOf(ts, others.concat([one])) }
+  }
+  const n = kindOf(ts, t)
+  if ms.length > 1 || n.form != "record" { return t }
+  const kids = n.kids.map((k) => oneListed(ts, k, within.concat([t])))
+  if !kids.mapIndexed((k, i) => k != n.kids[i]).includes(true) { return t }
+  return recordOf(
+    ts,
+    n.names.mapIndexed(
+      (name, i): Field => ({ name, ty: kids[i], readonly_: n.marks[i] }),
+    ),
+  )
+}

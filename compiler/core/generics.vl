@@ -19,7 +19,6 @@ import {
 } from "../ast"
 import { goesTo, madeAlone, madeAt, partsStay } from "./made"
 import { every, mapIndexed, some } from "std:array"
-import { min } from "std:math"
 import { holdsItself } from "./overlaps"
 import { isInRing } from "./solve"
 import { constAt } from "./consts"
@@ -94,10 +93,7 @@ import {
 } from "./shapes"
 import {
   BOOL,
-  F32,
-  F64,
   I32,
-  I64,
   NEVER,
   NOTHING,
   NULL,
@@ -114,11 +110,8 @@ import {
   Field,
   funcOf,
   knownFunc,
-  listOf,
-  mapOf,
   openedType,
   recordOf,
-  setOf,
   slotType,
   strLit,
 } from "./types"
@@ -149,6 +142,7 @@ import {
 } from "./values"
 import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
 import { Met, addMet, atWrittenType, hasParam, metBySaid, typeOf } from "./bind"
+import { newNumbering, numbered, oneListed } from "./numbered"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -1506,110 +1500,20 @@ export function numberedIn(w: Walk, d: FuncDecl, v: Value): Value | null {
   return out
 }
 
-// What a walk by `numbered` found: what each part became, how deep each part it is in lies, and the depth of the outermost
-// of those that it met again.
-type Numbering = {
-  done: Map<string, i32>,
-  within: Map<string, i32>,
-  met: i32,
-}
-
-const DEEPEST = 2147483647
-
-function newNumbering(): Numbering {
-  return { done: Map(), within: Map(), met: DEEPEST }
-}
-
-// Type `t` with the number type that `to` has where `t` has an `i32`. Nothing else of `t` changes, so what is open in it
-// stays so. `to` are the types written there, of all members of the written type: where they have two number types, the
-// number stays. So does each in a type that holds itself, which would get another layer in each round.
-function numbered(ts: Types, t: i32, to: i32[], by: Numbering): i32 {
-  if shapeOf(ts, t) == NOTHING || to.length == 1 && same(ts, t, to[0]) {
-    return t
-  }
-  const key = to.reduce((s, y) => s + " " + intText(y), intText(t))
-  const had = by.done[key]
-  if had != null { return had }
-  const again = by.within[key]
-  if again != null {
-    by.met = min(by.met, again)
-    return t
-  }
-  const depth = by.within.length
-  const around = by.met
-  by.met = DEEPEST
-  by.within[key] = depth
-  const now = numberedPart(ts, t, to, by)
-  by.within.delete(key)
-  const out = if by.met <= depth { t } else { now }
-  by.met = min(around, if by.met < depth { by.met } else { DEEPEST })
-  by.done[key] = out
-  return out
-}
-
-function numberedPart(ts: Types, t: i32, to: i32[], by: Numbering): i32 {
-  const ms = membersOf(ts, t)
-  if ms.length > 1 {
-    const own: i32[] = []
-    let isSame = true
-    for m in ms {
-      own.push(numbered(ts, m, to, by))
-      isSame = isSame && own[own.length - 1] == m
-    }
-    // A name stays one, so that a type which holds itself ends.
-    return if isSame { t } else { unionOf(ts, own) }
-  }
-  const all: i32[] = []
-  for y in to {
-    for m in membersOf(ts, y) { all.push(m) }
-  }
-  const n = kindOf(ts, t)
-  if n.form == "numeral" || shapeOf(ts, t) == I32 {
-    const numbers = all.map((y) => shapeOf(ts, y)).filter((y) => isNumber(y))
-    const isOne = numbers.length > 0 && numbers.every((y) => y == numbers[0])
-    return if isOne && [I64, F32, F64].includes(numbers[0]) { numbers[0] } else { t }
-  }
-  if !["list", "set", "map", "record"].includes(n.form) { return t }
-  const ys = all.map((y) => kindOf(ts, y)).filter((y) => y.form == n.form)
-  const kids: i32[] = []
-  // A part from elsewhere goes only to a `readonly` place at other numbers, so what is written `readonly` is so here.
-  const marks: boolean[] = []
-  let isSame = true
-  for k, i in n.kids {
-    const there: i32[] = []
-    let someRead = false
-    let allRead = true
-    for y in ys {
-      const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
-      if at < 0 { continue }
-      if !there.includes(y.kids[at]) { there.push(y.kids[at]) }
-      const mark = y.marks[if n.form == "record" { at } else { 0 }]
-      someRead = someRead || mark
-      allRead = allRead && mark
-    }
-    // One that not all write `readonly` stays as it is, but for a number of the new record itself.
-    const isOwn = by.within.length == 1
-      && n.form == "record"
-      && isNumber(shapeOf(ts, k))
-    const isOut = there.length == 0 || someRead != allRead && !isOwn
-    const now = if isOut { k } else { numbered(ts, k, there, by) }
-    kids.push(now)
-    isSame = isSame && now == k
-    if n.form == "record" { marks.push(n.marks[i] || now != k && allRead) }
-  }
-  if isSame { return t }
-  const mark = n.form != "record" && (n.marks[0] || ys[0].marks[0])
-  return match n.form {
-    "list" => listOf(ts, kids[0], mark)
-    "set" => setOf(ts, kids[0], mark)
-    "map" => mapOf(ts, kids[0], kids[1], mark)
-    _ => recordOf(
-      ts,
-      n.names.mapIndexed(
-        (name, i): Field => ({ name, ty: kids[i], readonly_: marks[i] }),
-      ),
-    )
-  }
+// Type `t` of all that `d`, whose body `w` walks, returns, or that with one list type for several (`numbered.vl:oneListed`)
+// where each of `vs`, the values, goes there.
+export function oneListIn(w: Walk, d: FuncDecl, t: i32, vs: Value[]): i32 {
+  if w.i.unnumbered || w.i.tied || isGone(t) || !isOpenResult(w, d) { return t }
+  const one = oneListed(w.ts, t, [])
+  const goes = one != t
+    && vs.every((v) => {
+    const m = v.made
+    return deliver(w.ts, v.ty, one, false).how != "refused"
+      || m != null && goesTo(w.ts, exactly(w, m), v.ty, one)
+  })
+  if !goes { return t }
+  w.i.numbered = true
+  return one
 }
 
 // Whether each member of result type `t` goes to one of `to`, the type written for it. A literal there, such as the
