@@ -81,7 +81,7 @@ type C = { kind: "c" }
 function f(u: A | B | C): string {
   if u is A { return "a" }
   if u is B { return "b" }
-} // refused: non-exhaustive `is`-chain falls through with no `else` — missing C
+} // refused: not all code paths return a value in 'f' — nothing is returned where no test of the `if`
 ```
 
 A `match` over a union is held to the same rule.
@@ -109,7 +109,7 @@ Write `f64`, or an integer literal if you meant an integer
 ([spec T3.3](../spec/types.md#t3-3)):
 
 ```vl
-function f(x: 1 | 2.0): void {} // refused: a float literal cannot be a type: … the integer literal `2`
+function f(x: 1 | 2.0): void {} // refused: a float literal is not a type
 ```
 
 ## A `const` string keeps its literal type
@@ -119,7 +119,7 @@ refused, because its answer is always the same. This catches typos such as `"rel
 
 ```vl
 const MODE = "debug"
-if MODE == "release" { print("release") } // refused: MODE is always "debug" here, so this comparison is always false
+if MODE == "release" { print("release") } // refused: cannot compare "debug" with "release" — `MODE` is always "debug"
 ```
 
 If the constant is meant to take other values, declare them. The comparison is then an ordinary
@@ -160,14 +160,14 @@ print(sum(ns)) // prints 3
 ```
 
 A list of records may be read as a list of a record with fewer fields. If the program also stores a
-smaller record through that name, the binding is refused, since the list holds the larger records:
+smaller record through that name, that write is refused, since the list holds the larger records:
 
 ```vl
 type Animal = { a: string }
 type Cat = { a: string, z: i32 }
 const cats: Cat[] = [{ a: "c", z: 9 }]
-const animals: Animal[] = cats // refused: an existing list keeps its elements' own record layout
-animals.push({ a: "dog" })
+const animals: Animal[] = cats
+animals.push({ a: "dog" }) // refused: this writes a value of type Animal to an element, and the list itself holds Cat there
 ```
 
 ## A constant range must be able to run

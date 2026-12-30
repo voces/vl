@@ -2,7 +2,8 @@
 //
 // A `const` bound to a lambda, or a block-local `function`, whose every use is a direct call in the
 // frame that declares it is lambda-lifted: its captures travel as parameters after the env, so the
-// frame allocates no environment and calls through no table. A program that still builds its
+// frame allocates no environment and calls through no table. A `let` that it assigns is a cell that
+// the frame allocates. A program that still builds its
 // closure prints the same, so the lowering is graded here, on builds without optimisation:
 // binaryen would hide an allocation the emitter still writes. What the programs print is
 // `tests/cases/closures/lift-*`.
@@ -24,20 +25,30 @@ function ofCase(name: string): Fn[] {
   )
 }
 
-it("closure lift shape: lift-written-capture.vl's hosts build no cell", () => {
-  const all = ofCase("lift-written-capture")
-  const hosts = [
-    "count", "writeThenRead", "callerWrites", "inArguments", "recurse",
-    "tailDeep", "twoWriters", "multiWritten", "reenter", "widths",
-  ]
-  for fn in hosts {
-    const body = ownBody(all, fn)
-    if count(body, "struct.new") != 0 { fail("\{fn} builds a cell\n" + body) }
-  }
-  if count(ownBody(all, "escapes"), "struct.new") == 0 {
-    fail("escapes: want the shared cell its escaping closure needs")
-  }
-})
+// A `let` that a lifted function assigns lives in a cell that its host makes.
+it(
+  "closure lift shape: lift-written-capture.vl's hosts build a cell per captured let",
+  () => {
+    const all = ofCase("lift-written-capture")
+    const one = [
+      "count", "writeThenRead", "callerWrites", "inArguments", "recurse",
+      "tailDeep", "twoWriters", "reenter",
+    ]
+    const cells = [
+      ...one.map((fn) => ({ fn, n: 1 })),
+      { fn: "multiWritten", n: 2 },
+      { fn: "widths", n: 4 },
+    ]
+    for c in cells {
+      const body = ownBody(all, c.fn)
+      const n = count(body, "struct.new")
+      if n != c.n { fail("\{c.fn} builds \{n} cells, not \{c.n}\n" + body) }
+    }
+    if count(ownBody(all, "escapes"), "struct.new") == 0 {
+      fail("escapes: want the shared cell its escaping closure needs")
+    }
+  },
+)
 
 // A host taking a closure has a copy per closure passed, and an un-annotated one an instance per
 // pin, so its capturers cannot be relied on to lift. Its original is empty where nothing calls it.

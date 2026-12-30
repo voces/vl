@@ -233,18 +233,30 @@ print(k({ kind: "square", side: 1.0 })) // prints square
 ## Numbers of different types
 
 Two numeric values of different types that meet at an `if`, a `match`, a `??` or a list
-literal have a union type. `is` tells them apart, and arithmetic works on each member at its own
-type ([spec T3.6](../spec/types.md#t3-6)):
+literal take the wider type, as they do in `a + b` ([spec T3.6](../spec/types.md#t3-6)):
 
 ```vl
 function f(c: boolean, a: i32, b: f64) {
-  const v = if c { a } else { b } // i32 | f64
-  if v is i32 { print("int") } else { print("float") }
-  print(v + 1)
+  const v = if c { a } else { b } // f64
+  print(v / 2)
 }
 f(true, 1, 2.5)
 f(false, 1, 2.5)
-// prints int, 2, float, 3.5 (one per line)
+// prints 0.5, 1.25 (one per line)
+```
+
+To keep them apart, write the union. `is` then tells the members apart, and arithmetic works on each
+at its own type:
+
+```vl
+function f(c: boolean, a: i32, b: f64) {
+  const v: i32 | f64 = if c { a } else { b }
+  if v is i32 { print("int") } else { print("float") }
+  print(v / 2)
+}
+f(true, 1, 2.5)
+f(false, 1, 2.5)
+// prints int, 0, float, 1.25 (one per line)
 ```
 
 ## How a union is stored

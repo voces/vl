@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const VL = process.env.VL_HARNESS_BIN ||
   join(ROOT, "scripts/vl-host/target/release", process.platform === "win32" ? "vl.exe" : "vl");
-/** The compiler under test. With `VL_CORE=new` it has to be the tooling compiler (`compiler/entry_tooling.vl`). */
+/** The compiler under test. */
 export const COMPILER = process.env.VL_HARNESS_COMPILER || join(ROOT, "build/vl-compiler.wasm");
 export const STD = join(ROOT, "std");
 
