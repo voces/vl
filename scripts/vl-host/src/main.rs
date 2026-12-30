@@ -5155,9 +5155,8 @@ fn serve_batch(
         CASE_DEADLINE.with(|c| c.set(timeout.map(|t| start + std::time::Duration::from_secs(t))));
         let mut args = argv.clone();
         args.push(file.to_string());
-        // One the engine refuses is left for `run_compiled`, which says why.
         let case = batch_case(&args, seed, compiler, fault).map(|bytes| {
-            let native = js.is_none().then(|| user_module(&run_engine, &bytes).ok()).flatten();
+            let native = js.is_none().then(|| from_user(user_module(&run_engine, &bytes)));
             (bytes, native)
         });
         CASE_DEADLINE.with(|c| c.set(None));
@@ -5192,7 +5191,9 @@ fn serve_batch(
                         None => Ok(()),
                     }
                 }),
-                None => run_compiled(&run_engine, &bytes, native, sink.clone(), Palette::OFF),
+                None => native.transpose().and_then(|module| {
+                    run_compiled(&run_engine, &bytes, module, sink.clone(), Palette::OFF)
+                }),
             };
             ran.map_err(|e| format!("{}\n", error_text(&e)))
         });
