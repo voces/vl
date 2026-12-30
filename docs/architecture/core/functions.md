@@ -134,15 +134,15 @@ to one function per type (`callThrough`), which branches on the number (`dispatc
 its callers and after those it calls (`unit.vl:calleesFirst`), so both can be inlined. Each function that goes to a
 place of type `F` is delivered there once (`stood`): an instance of its own (`Instance.stands`) takes the arguments at
 `F`'s types, calls the function, and gives the result at `F`'s type. The same walk is the check that the function fits,
-so a fault in it is reported where the function was handed over (`place.vl`). A lambda written at such a place gives the
-result of `F`, as if that were written on it (`functions.vl:lambdaHere`), and one known at `F` may go on to a type whose
+so a fault in it is reported where the function was handed over (`place.vl`). A lambda written there gives the result of
+`F` as if that were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
+(`functions.vl:lambdaHere`, `countAt`), so no other code meets fewer. One known at `F` may go on to a type whose
 parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
 (`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
-`F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says (`functions.vl:lambdaHere`),
-so it stays known there. One written in a call of a function with type parameters is known the same way
-(`calls.vl:placedArgument`): the call then counts what the lambda writes, and no more.
+`F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says, so it stays known there,
+as does one in a call of a function with type parameters (`calls.vl:placedArgument`): the call counts what it writes.
 
 A function of which only its type `F` is known, or whose way through `F` changes a value, goes to another
 function type `G` by an instance that calls through `F` (`stands.vl:relayed`): `i32` that becomes `f64` at `F`

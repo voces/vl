@@ -96,7 +96,8 @@ print(get()) // prints 2
 ```
 
 A function `f` fits a function type when all of these hold:
-- `f` takes every parameter the type has, in the same order.
+- `f` takes every parameter the type has, in the same order. A lambda written there may leave out the
+  last ones, as below.
 - Each argument the type accepts converts to `f`'s parameter. Above, an `i32` converts to
   `i32 | null`.
 - `f`'s result converts to the type's result.
@@ -108,6 +109,27 @@ A function `f` fits a function type when all of these hold:
 A call then behaves as if a small wrapper converted the arguments and the result, but the value is
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,
 as `get` does above.
+
+**A lambda may leave parameters out.** A lambda written where a function type is expected may leave out
+parameters at the end that it does not use. It is as if they were written as `_`.
+
+```vl
+print(["a", "b"].map(() => 0).length) // prints 2
+type Visit = (node: i32, depth: i32) => i32
+const visit: Visit = (node) => node * 2
+print(visit(4, 1)) // prints 8
+```
+
+The lambda may also stand in parentheses, in a branch of an `if` or `match`, after `??`, or in a list
+or record written there. A named function, or a variable that holds a lambda, must take every parameter:
+
+```vl
+function zero(): i32 { return 0 }
+const visit: (node: i32) => i32 = zero // refused: `visit`: expected (i32) => i32, got () => i32
+```
+
+> Why: A call should not drop an argument without the code showing it. A lambda written in place shows
+> which parameters it takes, and a name does not.
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
@@ -137,7 +159,8 @@ parameters, and is refused if there is none.
 A lambda with an unannotated parameter follows a stricter rule, because its body has no types until a
 member is chosen. Only its number of parameters, its annotated parameters and its annotated result
 can choose the member. If more than one member matches those, the lambda is refused, whatever the
-order of the members.
+order of the members. A lambda that leaves parameters out follows this rule too. A member with exactly
+as many parameters as the lambda goes before those with more.
 
 ```vl
 const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
