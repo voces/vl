@@ -30,9 +30,9 @@ an unknown type runs an arm that nobody knows, so what stands before it may be w
 
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
-defaults behind it. A default that is never used is not walked, so nothing in it is told of; in one that can
+defaults behind it. A default that is never used is not walked, so the core gives no finding in it; in one that can
 be, as `b ?? c` in `a ?? (b ?? c)` for an `a` that may be null, a chain is told of apart. For a boolean the sentence also
-offers an "or" where a default may be a condition as it is written (`exprs.vl:orFor`). Of `a?.b?.c` where `a`
+offers an "or" where a default is written as a test, a call, a name, a field or an element (`exprs.vl:orFor`). Of `a?.b?.c` where `a`
 is null, only the first `?.` is told of, and of `a!!` only the first `!` (`findings.vl:firstOfChains`).
 
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
@@ -161,7 +161,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 ## Gaps
 
 - `b ?? n` for a boolean `b` offers an "or" also for an `n` that is no boolean, since the type of a default that is never
-  used is not known.
+  used is not known. It offers none for `x!`, `(x ?? c)`, an `if` or a cast, which may be booleans too.
 - The note on a missing `return` is also given where the body has a bare `return` elsewhere, which then needs a value too.
   It is not given where a function is wanted at a type that may be null or whose result is a type parameter, for
   `xs[0] += f(1)`, for an operator that a function declares, where an end lies in a `match` arm that never runs, or
