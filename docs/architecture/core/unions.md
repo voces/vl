@@ -170,14 +170,13 @@ judged by what they hold in the end), and the union is refused where such a `new
   operator between them reads the whole too, as in `v.p!.n`. What a loop or a method takes out with no expression of its
   own is asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
-What a list, map or record that the function may write holds is of one type, so what the call writes out beside it goes
-to that type where its literals do, a choice being each of its own (`bind.vl:Met.fixed`, `Met.exact`): `ks.includes(1)`
-for a `(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error.
-The result of the call, its callbacks and its other arguments then have that type too. A value with a name or a call in
-it keeps its say, as does a choice between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields
-reads the list as an `A[]`. A record or list written out is made by the literals in it (`lists.vl:partExact`). A literal
-for the parameter itself comes last and widens no literal types that a list holds, also one only read
-([T9.6](../../spec/functions.md#t9-6)).
+What a list, map or record that the function may write holds is of one type, so what the call writes out beside it goes to
+that type where its literals do, a choice being each of its own (`bind.vl:Met.fixed`, `Met.exact`): `ks.includes(1)` for a
+`(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The result of
+the call, its callbacks and its other arguments then have that type too. A value with a name or a call in it keeps its say,
+as does a choice between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an
+`A[]`. What is written out is made by its literals (`lists.vl:partExact`). A literal for the parameter itself comes last and
+widens no literal types that any list holds (T9.6).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
