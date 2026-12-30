@@ -1,64 +1,30 @@
 import { lazyFrameBaseKeyed, lazySlot, onceRowFor } from "./emit_bytes"
-import {
-  ListKind,
-  STR_FRAME,
-  liBack,
-  liKinds,
-  liSlots,
-  listIdxScratchBase,
-} from "./gen_state"
+import { STR_FRAME, liBack, liSlots, listIdxScratchBase } from "./gen_state"
 
-export const SCRATCH_BY_KEY = 1
-
-export const SCRATCH_BY_KIND = 2
-
-export const SCRATCH_BY_BOTH = 3
-
-// The frame slot carrying `liBack` code `code`, found in the lazily grown table or reserved
-// now as the row `(kind, key, code)`. A column `by` does not key on is still WRITTEN, so a
-// row always reads back the valtype it reserved. Slot 0 of the frame is the shared i32
-// index stash, so row k is slot `listIdxScratchBase + 1 + k`.
-export function scratchSlot(code: i32, kind: ListKind, key: i32, by: i32) {
-  let k = 0
-  while k < liKinds.length {
-    if liBack[k] == code {
-      let hit = true
-      if by == SCRATCH_BY_KEY || by == SCRATCH_BY_BOTH {
-        if liSlots[k] != key { hit = false }
-      }
-      if by == SCRATCH_BY_KIND || by == SCRATCH_BY_BOTH {
-        if liKinds[k] != kind { hit = false }
-      }
-      if hit { return listIdxScratchBase + 1 + k }
-    }
-    k = k + 1
+// The function's scratch slot of `code` for `key`, made on first ask.
+export function scratchSlot(code: i32, key: i32) {
+  for c, k in liBack {
+    if c == code && liSlots[k] == key { return listIdxScratchBase + 1 + k }
   }
-  return lazySlot(kind, key, code)
-}
-
-// The first of `n` consecutive rows of the lazy list frame that frame `code` (1000 and up, slot j
-// at `code + j`) holds, reserved on its first ask, so a frame costs no local until a body uses it.
-export function lazyFrameBase(code: i32, n: i32): i32 {
-  return lazyFrameBaseKeyed(code, n)
+  return lazySlot(key, code)
 }
 
 // The string-op frame's first slot (`STR_FRAME`, 8 slots), reserved on first use.
-export function strScr(): i32 { return lazyFrameBase(STR_FRAME, 8) }
+export function strScr(): i32 { return lazyFrameBaseKeyed(STR_FRAME, 8) }
 
 // The local of valtype `vt` for holder `tag`: a holder nested in another's evaluation takes its own tag, so the
 // two never share a local.
 export function irOnceSlotAt(vt: u8[], tag: i32) {
-  return scratchSlot(56, "list", onceRowFor(vt, tag), SCRATCH_BY_KEY)
+  return scratchSlot(56, onceRowFor(vt, tag))
 }
 
 // The integer `min` / `max` / `abs` operand stash, code 33, keyed 0 and 1 for the two i32
 // operands and 2 and 3 for the two i64 ones.
-export function intMinMaxStashSlot(which: i32) {
-  return scratchSlot(33, "list", which, SCRATCH_BY_KEY)
-}
+export function intMinMaxStashSlot(which: i32) { return scratchSlot(33, which) }
 
 // Mint a fresh `(ref null <heap>)` lazy-frame slot (`liBack` 22), never deduped: a walk holds its
 // map or backing in one across a body whose own walks and map ops take others.
-export function heapStashSlot(heap: i32): i32 {
-  return lazySlot("list", heap, 22)
-}
+export function heapStashSlot(heap: i32): i32 { return lazySlot(heap, 22) }
+
+// The locals a list's header is held in: its backing, of heap type `lhBackTy`, and its length.
+export type ListHeld = { lhBackTy: i32, lhBack: i32, lhLen: i32 }
