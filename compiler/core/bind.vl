@@ -191,14 +191,14 @@ function saysSame(a: Met, b: Met): boolean {
 }
 
 // The members `held` of a union that say the type parameters of a value of type `t` though a member `free` takes it: it
-// passes the test for each at some types, and what is one of them may be of that member too, but not the reverse. `own`
+// may pass the test for each at some types, and what is one of them may be of that member too, but not the reverse. `own`
 // is `Near.made` for it.
 function closest(w: Walk, held: i32[], free: i32[], t: i32, own: i32): i32[] {
   const takes = free.filter((x) => deliver(w.ts, t, x, false).how != "refused")
   return if takes.length == 0 { [] } else { held.filter((h) => {
     const any = atUnknown(w.opens, h)
     const is_ = (a: i32, b: i32) => testsAtSome(w.ts, a, b)
-    return (is_(t, any) == FITS || is_(own, any) == FITS)
+    return (is_(t, any) != NEVER_FITS || is_(own, any) != NEVER_FITS)
       && takes.some((x) => is_(any, x) != NEVER_FITS && is_(x, any) != FITS)
   }) }
 }
@@ -231,6 +231,15 @@ function declaredList(w: Walk, v: Value): Value {
   out.read = v.read
   out.made = v.made
   return out
+}
+
+// Whether the parts of all values of type `t` can be read at once as those of a value of kind `n`.
+function isRead(w: Walk, n: TypeNode, t: i32): boolean {
+  return match n.form {
+    "list" => listNode(w, t) != null
+    "record" => n.names.every((name) => fieldOf(w.ts, t, name) >= 0)
+    _ => kindOf(w.ts, t).form == n.form || functionsIn(w.ts, t).length > 0
+  }
 }
 
 // `addMet` in the walk that has `shared`.
@@ -303,7 +312,9 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
       said: m.said,
       exact: if exact == null { null } else { slotOf(w, exact) },
     }
-    for t in all {
+    for part in all {
+      // What a test showed of the value is not what its place holds.
+      const t = slotOf(w, part)
       const one = if all.length == 1 { own } else { partOf(m, t) }
       const made = if one.made < 0 { t } else { madeTexts(w.ts, one.made) }
       const at = closest(w, held, free, t, made)
@@ -347,6 +358,12 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const exact = typeAt(w.ts, structure(w.ts, m.exact ?? NEVER))
   // A list with a name has its type, whatever is written in it.
   const named = m.inner || v.read != null
+  const parts = membersOf(w.ts, v.ty)
+  if parts.length > 1 && !isRead(w, n, v.ty) {
+    // Each of several says what it has.
+    for t in parts { addIn(w, p, partOf(m, t), hole, met, shared) }
+    return
+  }
   if n.form == "func" {
     for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, shared) }
     const own = kindOf(w.ts, v.ty)

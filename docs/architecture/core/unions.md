@@ -20,6 +20,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
+| the members of a parameter's union that say its type parameters | `compiler/core/bind.vl:closest` | `addIn`, `generics.vl:goesNear` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
 ## How it works
@@ -188,11 +189,11 @@ has one of these in it. A sum of constants (`four + 1`) is written out, and `fou
 that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
 of two new values, or makes one at the type of a place, asks both.
 
-**Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
-member with no type parameter takes the values that it can, and what is left binds the parameter
-(`bind.vl:addIn`). A value that would pass the test for a narrower member at some types binds the parameter there
-(`closest`), and once the parameters have their types it has to pass that test (`generics.vl:goesNear`), so no body takes
-it for the wider member. For `T | T[]`, a list is a `T` unless another argument says what `T` is.
+**Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a member
+with no type parameter takes the values that it can, and what is left binds the parameter (`bind.vl:addIn`). A value
+that may pass the test for a narrower member at some type binds the parameter there (`closest`). Once the parameters
+have their types, the test at those has to answer as it does at some type (`generics.vl:goesNear`), so no value of that
+member goes to a wider one. For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
@@ -286,11 +287,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
 - Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed
   `{ k: N, j: i32 }` passes the test for each.
-- A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`,
-  `(M | string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`,
-  `{ a: M, b: 4 } | { a: i32, b: i32 }` and the like for maps. A
-  value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes it.
-  `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
+- A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`, `(M |
+  string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`, `{ a: M, b: 4 } | { a: i32, b: i32 }` and
+  the like for maps. A value whose parts are all `M` passes the test for each of the two, so the first arm of a `match`
+  takes it. `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
   and `is M` is then true for the literal, and `== 4` is false. So it is in a part: `{ k: M } | { k: 4 }`. The same holds for an `i32` that a test showed to be `4`,
   but a new variable, field or element that begins as one of the two is refused (`asTyped`).

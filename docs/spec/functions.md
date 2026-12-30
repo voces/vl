@@ -897,26 +897,27 @@ const k: (x: f64) => f64 = sel(gid)
 print(k(1.5)) // prints 1.5
 ```
 
-**When several members of a union take its argument.** A member that mentions the type parameter decides it where the
-argument passes the `is` test for that member at some type, and the other members that take the argument ask for less.
-So a `D<string>` decides `T` below, though `P` takes it too. The call is refused if the argument then doesn't pass the
-test at the type that is decided, for example because another argument needs a different one.
+**When another member of the union asks for less.** A member with the type parameter inside it, such as
+`D<T>`, can decide it even if another member takes the argument too. It does if the argument passes, or may
+pass, the `is` test for that member at some type, and one of the others asks for less. Below, `P` asks only
+for `v`, so a `D<string>` makes `T` a `string`. If an argument doesn't fit the member at the type decided,
+the call is refused.
 
 ```vl
 type P = { v: i32 }
 type D<T> = { v: i32, t: T }
-function get<T>(x: P | D<T>): T | null { return if x is D<T> { x.t } else { null } }
-const d: D<string> = { v: 1, t: "a" }
-print(get(d)) // prints a
-const e: D<i32> | D<string> = if get(d) == "a" { d } else { { v: 1, t: 2 } }
-get(e) // refused: argument 1: expected
+function get<T>(x: P | D<T>, _y: P | D<T>): T | null { return if x is D<T> { x.t } else { null } }
+const a: D<string> = { v: 1, t: "a" }
+const b: D<i32> = { v: 1, t: 2 }
+print(get(a, a)) // prints a
+get(a, b) // refused: argument 2: expected D<string>, got D<i32>
 ```
 
 **When its argument says nothing about it.** The type parameter is `never` if no other argument decides
 it and either of these holds:
 - Its argument is an empty `[]`.
 - Another member of a union accepts the whole argument, as `null` does for `A | null`, or `5` for
-  `A | i32`.
+  `A | i32`, and no member decides the type parameter as above.
 
 In the result's type, a union member that becomes `never` disappears: `A | null` becomes `null`. The
 body's return is checked with `never` too:

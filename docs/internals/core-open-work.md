@@ -56,7 +56,9 @@ the owner, who may change the rule instead.
   expected of the result, would say. `v.name<i64>(xs)` works.
 - A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
   1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A part that the call writes out is made
-  at the wider type, but not one inside a `readonly` list, or a number with a declared type in a nested record.
+  at the wider type, but not one inside a `readonly` list, or a number with a declared type in a nested record. Also
+  refused, not taken as a `P`: a record that has the fields of `D<T>` and fits it at no type, as `{ v: i32, a: i32, b:
+  string }` for `D<T> = { v: i32, a: T, b: T }`, or a `D<string>` where `T: i32 | f64`.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
 - A method whose `self` is a union with a type parameter inside a member ([E11.6](../spec/expressions.md#e11-6)): `"hello".slice(1, 3)`
