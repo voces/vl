@@ -143,10 +143,10 @@ that type and becomes what gave it.
   itself. A place with an `i32` that the result goes to later makes the number one. The step that removes the
   gap: every reader of a value leaves out the members of its type that nothing says the type parameter of, and
   `writtenBound` always gives the written type.
-- Lists at written numbers are refused, or not compared, where the same lists of whole numbers are taken: a list that an `if` chooses,
-  `if c { [null, 1] } else { [1] }`, in a function whose result another one returns beside a list from a third
-  (`[1, 2].map((x) => x)`); `[[1, 3], [4.0]]` for an `f32[][]` in such a function; and `g([]).a == [3.0]` where `a` is
-  `f64[] | (f64 | null)[]` ("not built yet"). The step that removes it is the one above, as `a` has one type then.
+- Lists at written numbers are refused, or not compared, where the same lists of whole numbers are taken: a list held in a variable,
+  `const l = [null, 3]`, that is returned beside the result of a function which gives a list from `map` or `filter`
+  (`{ a: [1, 2].map((x) => x) }`); `[[1, 3], [4.0]]` for an `f32[][]` whose function another one calls; and `g([]).a == [3.0]`
+  where `a` is `f64[] | (f64 | null)[]` ("not built yet"). The step that removes it is the one above, as `a` has one type then.
 - The check of a function that holds its own result in a variable of the written type doesn't end where a call leaves a type
   parameter open: `const rest: M<E> | null = if k > 0 { t(k - 1, e) } else { null }`, then `return { n: 1, next: rest }`. The
   step that removes it is the one above: the result has the written type from the first round on.
