@@ -190,16 +190,17 @@ which box it is. An arm belongs to one union: a value that goes to another gets 
 to `F | G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose
 parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the
 first counts ([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came
-as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). Every call, a method's such as
-`map` too, and a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes
-the others, or with the same parameters one that gives any result. Out of a variable of no written type the number says
-which it is (`unions.vl:byFunction`), and one that fits two types there is refused. A test asks whether the member fits the
-tested type, so a function put at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has no
-such box: a test for another type compares its number with those of the program's functions that come to such places, also
-through a place of a third function type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one
-function in the call is refused, since it stands for the type that function is written with. Where the types rule that out
-and the program has such a function, the test is refused. A read of such a field out of one of several records stored alike
-tests the record first (`records.vl:storedApart`).
+as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`), but for one function in two
+variables of different types at a place of both (`exprs.vl:isAtTwoTypes`). Every call, a method's such as `map` too, and a
+type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or
+with the same parameters one that gives any result. Out of a variable of no written type the number says which it is
+(`unions.vl:byFunction`), and one that fits two types there is refused. A test asks whether the member fits the tested type,
+so a function put at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has no such box: a test
+for another type compares its number with those of the program's functions that come to such places, also through a place of
+a third function type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the
+call is refused, since it stands for the type that function is written with. Where the types rule that out and the program
+has such a function, the test is refused. A read of such a field out of one of several records stored alike tests the record
+first (`records.vl:storedApart`).
 
 **Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the
