@@ -898,10 +898,10 @@ print(k(1.5)) // prints 1.5
 ```
 
 **When another member of the union asks for less.** A member with the type parameter inside it, such as
-`D<T>`, can decide it even if another member takes the argument too. It does if the argument passes, or may
-pass, the `is` test for that member at some type, and one of the others asks for less. Below, `P` asks only
-for `v`, so a `D<string>` makes `T` a `string`. If an argument doesn't fit the member at the type decided,
-the call is refused.
+`D<T>`, can decide it even if another member takes the argument too. It does if a value of the argument's
+type can pass the `is` test for that member at some type, and one of the others asks for less. Below, `P`
+asks only for `v`, so a `D<string>` makes `T` a `string`. The call is refused if not every value of the
+argument's type passes the test at the type decided. A type argument, as in `get<string>(x, y)`, allows it.
 
 ```vl
 type P = { v: i32 }
