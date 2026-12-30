@@ -967,7 +967,9 @@ If the result contains it and the list, map, set or record is `readonly`, or the
 literal widens the type, and the caller gets the wider type back:
 
 ```vl
-function getOr<T>(m: readonly Map<string, T>, key: string, other: T): T { return m[key] ?? other }
+function getOr<T>(m: readonly Map<string, T>, key: string, other: T): T {
+  return m[key] ?? other
+}
 const sizes: Map<string, "small" | "large"> = Map()
 print(getOr(sizes, "hat", "none")) // prints none
 ```
