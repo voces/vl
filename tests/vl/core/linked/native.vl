@@ -1,0 +1,60 @@
+// Programs of `tests/cases` as native code on Linux, each held to its own `@log` and `@trap` lines. The set in
+// `tests/vl/support/native_cases.txt` has every operation of the IR that the cases without an import reach natively.
+
+import { IoError, readTextFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { compileCore } from "../../../../compiler/core/program"
+import { nativeFile } from "../../../../compiler/native/program"
+import { parseCaseDirectives } from "../../../../scripts/lib/directives"
+import { forgetTexts, sourcesOf } from "../../support/core_program"
+import { ranNative } from "../../support/native_ir"
+
+function read(path: string): string {
+  const text = readTextFile(path)
+  if text is IoError || !(text is string) { fail("cannot read " + path) }
+  return text
+}
+
+// What is wrong with case `name` as native code, or "".
+function wrongIn(name: string): string {
+  const src = read("tests/cases/" + name)
+  forgetTexts()
+  const a = compileCore(
+    sourcesOf([{ key: "m", src, uses: [] }]),
+    null,
+    false,
+    true,
+    true,
+  )
+  const closed = a.closed
+  if closed == null { return "does not compile" }
+  const n = nativeFile(closed())
+  if n.file.length == 0 {
+    return "has no native code for " + n.refused.join(", ")
+  }
+  const r = ranNative("cases", n.file)
+  const d = parseCaseDirectives(src)
+  const out = decodeUtf8Lossy(r.stdout)
+  const want = d.logs.map((l) => l + "\n").join("")
+  if out != want { return "prints `\{out}`, not `\{want}`" }
+  const err = decodeUtf8Lossy(r.stderr)
+  const traps = d.trap.length > 0
+  if r.code != (if traps { 1 } else { 0 }) {
+    return "exits with \{r.code}: \{err}"
+  }
+  return if traps && !err.includes("trap: ") { "gives no reason: " + err } else { "" }
+}
+
+it("cases do natively what they say", () => {
+  const names = read("tests/vl/support/native_cases.txt")
+    .split("\n")
+    .filter((l) => l != "")
+  const wrong: string[] = []
+  for x in names {
+    const w = wrongIn(x)
+    if w != "" { wrong.push(x + " " + w) }
+  }
+  expect(wrong.join("\n")).toEqual("")
+  expect(names.length > 100).toEqual(true)
+})
