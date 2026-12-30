@@ -38,6 +38,12 @@ is null, only the first `?.` is told of, and of `a!!` only the first `!` (`findi
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints. std's own code is left out.
 
+A type has the fields of a record by name. A finding or an error shows them in the order that its own file writes
+them, or else a file that this one imports (`field_orders.vl`, asked by `shapes.vl:showType`): the names are looked up as a set, so
+a type that the checker made has the order of the record that it came from. Two orders for one set of names give the sorted
+one. The files are searched only once a message shows such a record. What is no message, as a key or the file for a host, has the
+fields by name.
+
 Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
 written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
 `as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the

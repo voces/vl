@@ -1,0 +1,115 @@
+// The order in which a module writes the fields of its records, for messages alone: a type has its fields by name,
+// whichever way it was written. Nothing is read until a message shows a record with no name of its own.
+
+import {
+  AsExpr,
+  FieldDef,
+  FieldInit,
+  IsExpr,
+  ObjLit,
+  TS_FIELD,
+  TS_OBJ,
+  TypeDecl,
+  TypeRef,
+  UnionDecl,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { startsWith } from "std:str"
+import { Source } from "./record"
+import { orderedBy } from "./table"
+import { annTsWrittenOf, nodeAt, readAll, udTsRootAt } from "./tree"
+
+// By the names of a record's fields, sorted: as they are written, or sorted where two places differ.
+type Orders = Map<string, string[]>
+
+// What `Types.fieldsAt` answers for the program of `sources`: the order of the module that `at` is in, and for a record
+// that it doesn't write that of the modules it imports, but for std's. A walk may keep its text for the next build,
+// which rests on its own module alone, so those count only once `isOver` says that the walks are.
+export function fieldOrders(
+  sources: Source[],
+  isOver: () => boolean,
+): (i32, string[]) => string[] {
+  const all: Map<i32, Orders> = Map()
+  const of = (s: Source): Orders => {
+    const had = all[s.span.node]
+    if had != null { return had }
+    const made = ordersOf(s)
+    all[s.span.node] = made
+    return made
+  }
+  return (at, sorted) => {
+    const s = sources.find((s) => at >= s.span.node && at < s.span.nodeEnd)
+    if s == null { return sorted }
+    const key = keyOf(sorted)
+    const own = of(s)[key]
+    if own != null || !isOver() { return own ?? sorted }
+    const found: Orders = Map()
+    const seen: string[] = []
+    for x in s.imports {
+      if seen.includes(x.key) || startsWith(x.key, "std:") { continue }
+      seen.push(x.key)
+      const from = sources.find((o) => o.key == x.key)
+      const order = if from == null { null } else { of(from)[key] }
+      if order != null { note(found, order) }
+    }
+    return found[key] ?? sorted
+  }
+}
+
+function keyOf(names: string[]): string { return names.join(",") }
+
+function ordersOf(s: Source): Orders {
+  const out: Orders = Map()
+  readAll([s.root])
+  for k in s.span.node until s.span.nodeEnd {
+    const n = nodeAt(k)
+    if n is ObjLit {
+      note(
+        out,
+        n.objFields.map((f) => {
+          const d = nodeAt(f)
+          return if d is FieldInit { d.fiName } else { "" }
+        }),
+      )
+    } else if n is TypeDecl {
+      note(
+        out,
+        n.tdFields.map((f) => {
+          const d = nodeAt(f)
+          return if d is FieldDef { d.fdName } else { "" }
+        }),
+      )
+    } else if n is UnionDecl {
+      for _v, i in n.udVariants { noteTree(out, udTsRootAt(k, i)) }
+    } else if n is TypeRef || n is AsExpr || n is IsExpr {
+      noteTree(out, annTsWrittenOf(k))
+    }
+  }
+  return out
+}
+
+// Notes the records in the type spelled at `at`.
+function noteTree(out: Orders, at: i32) {
+  if at < 0 { return }
+  const kids: i32[] = []
+  for i in 0 until tsKidN(at) { kids.push(tsKidAt(at, i)) }
+  if tsKindAt(at) == TS_OBJ {
+    note(
+      out,
+      kids.map((f) => if tsKindAt(f) == TS_FIELD { tsTextAt(f) } else { "" }),
+    )
+  }
+  for k in kids { noteTree(out, k) }
+}
+
+// Notes a record written with the fields `names`, "" for a part that is no field.
+function note(out: Orders, names: string[]) {
+  if names.length < 2 || names.includes("") { return }
+  const sorted = names.orderedBy((a, b) => a < b)
+  const key = keyOf(sorted)
+  const had = out[key]
+  out[key] = if had == null || keyOf(had) == keyOf(names) { names } else { sorted }
+}
