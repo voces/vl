@@ -292,8 +292,8 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 ## Status and gaps
 
 - The `Module` holds the writer only. The type indexes, helpers, asked globals, storage notes, the rep table and
-  the record passes are still module variables, so one module is open at a time. WO-3.3 chapter D, part 2,
-  moves them into it.
+  the record passes are still module variables, so one module is open at a time. They
+  belong in it.
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.

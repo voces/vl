@@ -119,6 +119,9 @@ With "expected …, got …":
   (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`).
 - A lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`).
+- A cast of a union to a record type narrower than one of its members, as `u as? B` for `u: A | C`, `type A = { n: i32 | string }`,
+  `type B = { n: string }` and `type C = { m: i32 }` ([E8.6](../spec/expressions.md#e8-6)): a read of `n` from the result says
+  that `C` has no `n`. With `if u is B { u.n }` it works.
 - A list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]`.
 - A number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
   base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` is refused.
