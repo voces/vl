@@ -49,61 +49,28 @@ directory `vl run` was started in. For text, `writeTextFile(path, text)` writes 
 
 ## Example: a 2×2 PNG
 
-PNG needs a CRC-32 checksum per chunk and a zlib stream for the pixels. A zlib stream may
-hold its data in an uncompressed ("stored") block, so a small image needs no compressor:
+PNG needs a CRC-32 checksum per chunk and a zlib stream for the pixels. `crc32` is in `std:hash`
+and `deflateZlib` in `std:compress`:
 
 ```vl
+import { deflateZlib } from "std:compress"
 import { IoError, writeFile } from "std:fs"
+import { crc32 } from "std:hash"
 
-// Append one byte (the low 8 bits of `v`), or a 32-bit word high byte first.
-function put8(out: u8[], v: i32) { out.push(v as% u8) }
+// Append a 32-bit word, high byte first.
 function put32be(out: u8[], v: i32) {
-  put8(out, v >>> 24)
-  put8(out, v >>> 16)
-  put8(out, v >>> 8)
-  put8(out, v)
-}
-
-// PNG's CRC-32, over `b` from index `from` to the end.
-const CRC: i32[] = []
-for n in 0 until 256 {
-  let c = n
-  for k in 0 until 8 {
-    c = if (c & 1) != 0 { 0xedb88320 ^ (c >>> 1) } else { c >>> 1 }
-  }
-  CRC.push(c)
-}
-function crc32(b: u8[], from: i32) {
-  let c = -1
-  for i in from until b.length { c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8) }
-  return c ^ -1
+  out.push((v >>> 24) as% u8)
+  out.push((v >>> 16) as% u8)
+  out.push((v >>> 8) as% u8)
+  out.push(v as% u8)
 }
 
 // One chunk: length, type, data, then the CRC of type and data.
 function chunk(png: u8[], kind: string, data: u8[]) {
   put32be(png, data.length)
-  const start = png.length
   for b in kind.bytes() { png.push(b) }
   for b in data { png.push(b) }
-  put32be(png, crc32(png, start))
-}
-
-// A zlib stream holding `raw` in one uncompressed block (up to 65535 bytes).
-function zlibStored(raw: u8[]): u8[] {
-  const z: u8[] = [0x78, 0x01, 0x01]
-  put8(z, raw.length)
-  put8(z, raw.length >>> 8)
-  put8(z, ~raw.length)
-  put8(z, ~raw.length >>> 8)
-  let a = 1
-  let b = 0
-  for v in raw {
-    z.push(v)
-    a = (a + v) % 65521
-    b = (b + a) % 65521
-  }
-  put32be(z, (b << 16) | a)
-  return z
+  put32be(png, data.crc32(kind.bytes().crc32()))
 }
 
 // A 2×2 RGB image: red, green / blue, white. Each row starts with filter type 0.
@@ -118,18 +85,29 @@ for y in 0 until h {
 const ihdr: u8[] = []
 put32be(ihdr, w)
 put32be(ihdr, h)
-for v in [8, 2, 0, 0, 0] { put8(ihdr, v) }
+for v in [8, 2, 0, 0, 0] { ihdr.push(v) }
 
 const png: u8[] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 chunk(png, "IHDR", ihdr)
-chunk(png, "IDAT", zlibStored(raw))
+chunk(png, "IDAT", raw.deflateZlib())
 chunk(png, "IEND", [])
 const err = writeFile("out.png", png)
 if err is IoError { print(err.msg) } else { print(png.length) }
 ```
 
-`vl run png.vl` prints `82` and leaves an 82-byte `out.png` that image viewers open. A larger
-image needs one stored block per 65535 bytes, or a real deflate compressor.
+`vl run png.vl` prints `74` and leaves a 74-byte `out.png` that image viewers open.
+
+`std:compress` also has `gzip` for `.gz` files and `deflateRaw` for ZIP entries, and reads all
+three. Reading answers the bytes or an `InflateError`. For data you don't trust, give a limit, so
+that a small input can't fill the memory:
+
+```vl
+import { InflateError, gunzip, gzip } from "std:compress"
+
+const packed = "hello hello hello".bytes().gzip()
+const back = packed.gunzip(limit: 1000000)
+if back is InflateError { print(back.msg) } else { print(back.length) } // prints 17
+```
 
 ## Handing bytes to a JavaScript host
 
