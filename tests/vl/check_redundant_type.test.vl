@@ -6,7 +6,7 @@
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { IoError, readTextFile } from "std:fs"
-import { replaceAll, split } from "std:str"
+import { split } from "std:str"
 import { env, scratchDir, vl, writeIn } from "./support/harness"
 
 type Run = { code: i32, err: string }
@@ -27,6 +27,14 @@ function readBack(path: string): string {
 // `vl check <tmp>/probe.vl --concise` on `source`.
 function check(name: string, source: string): Run {
   return checkPath(writeIn(scratchDir("redun-" + name), "probe.vl", source))
+}
+
+// `vl run` on `source`; its stdout.
+function run(name: string, source: string): string {
+  const file = writeIn(scratchDir("redun-run-" + name), "probe.vl", source)
+  return decodeUtf8Lossy(
+    vl(["run", file, "--compiler", env("VL_COMPILER_WASM")]).stdout,
+  )
 }
 
 // `vl check --fix` on `source`; the file's text afterwards.
@@ -134,18 +142,22 @@ it(
 )
 
 it(
-  "vl-check-redundant-type: no hint on an empty list, map or set, and --fix keeps its type",
+  "vl-check-redundant-type: --fix removes an empty list's annotation its stores infer",
   () => {
-    const src = "const xs: i32[] = []\nxs.push(1)\nconst m: Map<string, i32> = Map()\nm[\"a\"] = 2\nconst s: Set<i32> = Set()\ns.add(3)\nprint(xs.length + m.length + s.length)\n"
-    const c = check("empty", src)
-    if c.code != 0 || redundantLines(c.err).length != 0 {
-      fail("want no hint, got rc \{c.code}:\n" + c.err)
+    const src = "let xs: i32[] = []\nxs.push(1)\nprint(xs.length + (xs[0] ?? 0))\n"
+    const after = fix("empty", src)
+    if after.includes("xs: i32[]") || !after.includes("const xs = []") {
+      fail("want the annotation removed, got:\n" + after)
     }
-    const after = fix("empty-2", src)
-    const want = src
-      .replaceAll("m: Map<string, i32> = Map()", "m = Map<string, i32>()")
-      .replaceAll("s: Set<i32> = Set()", "s = Set<i32>()")
-    if after != want { fail("want each type kept, got:\n" + after) }
+    const c = check("empty-2", after)
+    if c.code != 0 || redundantLines(c.err).length != 0 {
+      fail("want the fixed program clean, got rc \{c.code}:\n" + c.err)
+    }
+    const before = run("empty-a", src)
+    const later = run("empty-b", after)
+    if before != "2\n" || later != before {
+      fail("want \"2\" before and after, got " + before + " → " + later)
+    }
   },
 )
 
@@ -165,8 +177,10 @@ it(
     )
     const err = checkPath(entry).err
     const hits = redundantLines(err)
-    if hits.length != 1 || !hits[0].includes("`e`") {
-      fail("expected exactly the entry's `e` flagged, got:\n" + err)
+    if hits.length != 2
+      || !hits[0].includes("`e`")
+      || !hits[1].includes("`arr`") {
+      fail("expected exactly the entry's `e` and `arr` flagged, got:\n" + err)
     }
     vl(["check", entry, "--fix", "--compiler", env("VL_COMPILER_WASM")])
     const entryAfter = readBack(entry)
@@ -178,8 +192,10 @@ it(
     ) {
       fail("entry's import-dependent annotation not removed:\n" + entryAfter)
     }
-    if !entryAfter.includes("arr: i32[]") {
-      fail("an empty list's annotation was removed:\n" + entryAfter)
+    if entryAfter.includes("arr: i32[]") {
+      fail(
+        "an empty list's annotation its stores infer was kept:\n" + entryAfter,
+      )
     }
     if vl(["check", entry, "--compiler", env("VL_COMPILER_WASM")]).code != 0 {
       fail("the fixed entry does not check:\n" + entryAfter)
