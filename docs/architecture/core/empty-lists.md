@@ -35,6 +35,8 @@ in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type get
 
 A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`).
 
+A list that a function only reads and gives a copy of, as `reversed` does, goes whole to the place that the copy goes to.
+
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
 After null alone, the first other value `T` gives the name `T | null`.

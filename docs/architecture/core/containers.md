@@ -92,7 +92,8 @@ out of (`Made.lists`), so a place that gives the element a type gives it to the 
 (`compiler/core/values.vl:findMade`). A choice is made of both its arms, and a null arm adds nothing. A call
 that gives an argument back is made of that argument, and so is one whose result and one parameter are
 written as the same type (`compiler/core/calls.vl:onlyFrom`), `T[]` and `readonly T[]` counting as one: what the
-place asks of the result it asks of the argument, also of one that began empty. One with a name, or in a container,
+place asks of the result it asks of the argument. One that began empty takes a type so only from a place, and none from
+a value beside it (`Made.passed`), as where a `T[]` parameter takes it. One with a name, or in a container,
 takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A container that began
 empty takes its type from the place instead ([T6.1a](../../spec/records.md#t6-1a)), and the literals put in it are
 written at that type. A map of functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
@@ -247,6 +248,7 @@ compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
+- A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
