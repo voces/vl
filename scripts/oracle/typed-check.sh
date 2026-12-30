@@ -9,9 +9,8 @@
 # `--seed S` writes `--count` cells of that seed alone (the nightly passes a frozen one). A failing cell
 # reduces with scripts/oracle/minimise_typed.ts, which also gates the nightly by family (`--gate`).
 #
-# Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.vl's
-# contract over cells: the failing cells known/ does not track, as `CLASS<TAB>cell`, must EQUAL
-# scripts/oracle/typed-baseline.txt. A NEW line is a regression, a STALE one a fix to graduate.
+# Without `--gate` it reports and exits 0. `--gate` is the gate.sh row: the failing cells
+# known/ does not track, as `CLASS<TAB>cell`, must EQUAL scripts/oracle/typed-baseline.txt. A NEW line is a regression, a STALE one a fix to graduate.
 # Only REJECT (an emit refusal) may be baselined: a MISMATCH, TRAP or INVALID-WASM is a find, filed
 # and tracked in known/; a PARSE or GENERATOR cell is a generator fault. A CHECK cell (a check
 # refusal of a program the oracle runs) is not baselined; their share is capped at

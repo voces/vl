@@ -46,7 +46,7 @@ and read everywhere a value is built, moved or declared.
 
 - `compiler/ir_verify.vl:irVerify` (rules on closed reps, rep agreement and types against reps),
   run on every unit after its last IR pass; a break is an internal error at the unit.
-- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz, with only loud refusals
+- `scripts/fuzz-nightly.sh` (nightly): rep-composition fuzz, with only loud refusals
   baselineable.
 
 ## Prevents by construction

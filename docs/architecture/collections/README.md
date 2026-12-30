@@ -152,7 +152,7 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
   source and another view, written and unwritten.
 - `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
   check before every element access (`compiler/ir_verify_bounds.vl`).
-- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
+- `scripts/fuzz-nightly.sh` (nightly): rep-composition fuzz over list and map shapes.
 - The `value-key-grid` named set (`tests/cases/distilled/`): each T7.3 key
   constructor at each map position; and
   `tests/cases/maps/value-key-*.vl`.
