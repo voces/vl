@@ -83,7 +83,7 @@ union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 open. No value has a type that nothing says, so none is an `Err<E>` with a field `error: E` (`shapes.vl:isVacant`). The
 type of the result is the whole union by name, and its shape is that of `Ok<string>` alone (`shapes.vl:absorbed`). What
 asks which value is there reads the shape: `==`, a test, a place, the code that is built. What asks what is written reads
-`allMembers`: a new record finds its member there (`records.vl:oneFor`), a test for the rest leaves the other member, of
+`allMembers`, or `isNullAlone` for a null that is all there is: a new record finds its member there (`records.vl:oneFor`), a test for the rest leaves the other member, of
 which there is no value (`opens.vl:hasNoValue`), a `match` may have an arm for it (`matches.vl:hasPatterns`), a variable takes
 one, and a field that tells the members apart has the texts of all (`records.vl:readField`). A nominal type made of such a
 union stays one of several (`types.vl:isWide`). A record that no value can be comes to a place only in code that no value
@@ -140,7 +140,10 @@ that type and becomes what gave it.
   `return if k == 0 { x ?? { n: 1, next: null } } else { t({ n: 1, next: x }, k - 1, e) }` for a parameter
   `x: M<E> | null`: each call has a longer type. The step that removes it: such an argument is given the written type of the
   parameter before the call is looked up.
-- A literal put where a value with a member that no value can be yet is held, `r = { ok: false, error: "x", ms: 1 }` after
+- An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one that comes to
+  its end (`paths.vl:fallsOut`), so `const t: true = r.ok` after `if !r.ok { panic("x") }` is refused, as `r.ok` is a
+  `boolean`. The step that removes it: the walk of a ruled-out arm says whether it leaves.
+- A literal put in a variable or a field where a value with a member that no value can be yet is held, `r = { ok: false, error: "x", ms: 1 }` after
   `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that removes it: it finds its member in
   `allMembers`, as in a `return`.
 - A record made by an `if` in the variable's own text, `const r = if b { { e: "s" } } else { { v: [] } }`, refuses
