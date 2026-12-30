@@ -89,7 +89,7 @@ import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
 import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
-import { callAgain, callValue } from "./calls"
+import { callAgain, callValue, isRight } from "./calls"
 import { reachesMore } from "./reach"
 import { missed, statement, stmts, walkInstance } from "./stmts"
 import { isMethod } from "./functions"
@@ -342,7 +342,11 @@ export function walkProgram(
         .map((x) => x.start ?? startOf(x))
         .concat(asked)
         .concat(own)
-      exports = askStill(run, () => exportsOf(run, m, from))
+      exports = askStill(run, m, () => exportsOf(run, m, from), (out) => {
+        const all: Instance[] = []
+        for x in out { all.push(...heldIn(x.code)) }
+        return all
+      })
       for x in exports {
         if x.code != null { given.push(x.code) }
       }
@@ -552,8 +556,9 @@ function settleModule(
     if !run.stale && !isStd(m) { takeWanted(run, start) }
     if !run.stale && !isStd(m) { takeWritten(run, start, () => reached([])) }
     if !run.stale && !isStd(m) { openSlots(run, m, start) }
+    let shown: Instance[] = []
     if !run.stale && !isStd(m) {
-      const shown = fillShown(run, m, start)
+      shown = fillShown(run, m, start)
       // What those call is of this module's walk too, and a module above lets go of its own alone.
       walkAsked(run)
       if !run.stale { takeWanted(run, start) }
@@ -566,7 +571,12 @@ function settleModule(
     const tellsMore = !run.stale
       && isFilled
       && tells < MOST_TELLS
-      && reachesMore(run, [start].concat(m.cells), before)
+      && tellsIn(
+      run,
+      reached(shown),
+      [start].concat(m.cells),
+      before,
+    )
     if !run.stale && isFilled && !tellsMore { break }
     if run.waited { waits += 1 } else { rounds += 1 }
     if !isFilled || tellsMore {
@@ -577,7 +587,7 @@ function settleModule(
         .concat(run.commons.values().slice(commons, run.commons.length)) {
         i.raised = Map()
         i.opens = Map()
-        i.shorts = Set()
+        if tellsMore { i.shorts = Set() }
       }
       if tellsMore { tells += 1 } else { fills += 1 }
       rounds = 0
@@ -627,9 +637,32 @@ function closeCommons(run: Run) {
   for h in run.commons.values() { h.at = SETTLED }
 }
 
-// What `ask` gives, which asks for functions once no module is open: it is run again until the variables of
-// common_vars.vl in them keep their types.
-function askStill<T>(run: Run, ask: () => T): T {
+// `i`, if there is one.
+function heldIn(i: Instance | null): Instance[] {
+  return if i == null { [] } else { [i] }
+}
+
+// `reachesMore` of those in `reached` that this round made: the ones in `own`, or after the first `count`.
+function tellsIn(
+  run: Run,
+  reached: Instance[],
+  own: Instance[],
+  count: i32,
+): boolean {
+  const made: Set<string> = Set()
+  for i in own { made.add(i.key) }
+  for k in count until run.all.list.length { made.add(run.all.list[k].key) }
+  return reachesMore(run, reached.filter((i) => made.has(i.key)), isRight)
+}
+
+// What `ask` gives, which asks for functions of `m`, those that `of` names, once no module is open: it is run again until
+// the variables of common_vars.vl in them keep their types.
+function askStill<T>(
+  run: Run,
+  m: Module,
+  ask: () => T,
+  of: (out: T) => Instance[],
+): T {
   const before = run.all.list.length
   const commons = run.commons.length
   let rounds = 0
@@ -643,10 +676,11 @@ function askStill<T>(run: Run, ask: () => T): T {
     walkAsked(run)
     const tellsMore = !run.stale
       && tells < MOST_TELLS
-      && reachesMore(run, [], before)
+      && tellsIn(run, reachedFrom(run, of(out)), [], before)
     if tellsMore {
       tells += 1
       rounds = 0
+      keepMade(run, m, before)
     }
     if !run.stale && !tellsMore || rounds > most() {
       run.mayWait = false
@@ -661,23 +695,29 @@ function askStill<T>(run: Run, ask: () => T): T {
 // Notes for `m` what its top level, its variables and its functions since the first `count` instances
 // asked of other modules: the types that this round gave the variables rest on it.
 function keepAsks(run: Run, m: Module, start: Instance, count: i32) {
-  const keep = (i: Instance) => {
-    for key, q in i.asks {
-      if m.thrown[key] == null { m.thrown[key] = q }
-    }
-  }
-  keep(start)
+  keepOf(m, start)
   start.asks = Map()
   for c in m.cells {
-    keep(c)
+    keepOf(m, c)
     c.asks = Map()
   }
+  keepMade(run, m, count)
+}
+
+function keepOf(m: Module, i: Instance) {
+  for key, q in i.asks {
+    if m.thrown[key] == null { m.thrown[key] = q }
+  }
+}
+
+// `keepAsks` of the functions of `m` alone.
+function keepMade(run: Run, m: Module, count: i32) {
   for k in count until run.all.list.length {
     const i = run.all.list[k]
     if i.home.key == m.key {
-      keep(i)
+      keepOf(m, i)
     } else if isGuest(run.ts, i, m.key) {
-      keep(i)
+      keepOf(m, i)
       m.gone[i.key] = true
       m.below[i.home.key] = true
     }
@@ -1019,7 +1059,9 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
         out.push(
           askStill(
             run,
+            m,
             () => walkedAt(run, m, node, declaredName(nodeAt(node)), params, args),
+            (i) => [i],
           ),
         )
       }
@@ -1029,7 +1071,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
       if isAll { return }
     }
     if hasBound(node) {
-      const i = askStill(run, () => at(UNKNOWN))
+      const i = askStill(run, m, () => at(UNKNOWN), (i) => [i])
       for f in i.faults {
         const q = f.asked
         // A part of what the bound names has its type at every call.
@@ -1053,12 +1095,14 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
     const args = d.fnTyParams.map((_n) => UNKNOWN)
     const i = askStill(
       run,
+      m,
       () => walkedAt(run, m, node, d.fnName, params, args, true),
+      (i) => [i],
     )
     out.push(i)
     noteCalled(run, inner, [i])
   })
-  walkStored(run, m, own, isCalled, (ask) => askStill(run, ask), out)
+  walkStored(run, m, own, isCalled, (ask) => askStill(run, m, ask, heldIn), out)
   return out
 }
 

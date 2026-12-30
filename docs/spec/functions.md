@@ -154,11 +154,13 @@ function zero(): i32 { return 0 }
 const f: (a: i32) => i32 = zero // refused: `f`: expected (i32) => i32, got () => i32
 ```
 
-Write `() => zero()` instead. A lambda passed for a type parameter must take every parameter too:
+Write `() => zero()` instead. A lambda passed for a type parameter may leave parameters out only where
+the place of the call gives the function type ([T9.6a](#t9-6a)):
 
 ```vl
 function id<T>(x: T): T { return x }
-const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
+const f: (a: i32) => i32 = id(() => 0)
+print(f(1)) // prints 0
 ```
 
 So must a lambda that goes where no function type is written:
@@ -751,30 +753,8 @@ A literal argument may first take a type from the body ([T9.5](#t9-5), [T9.5a](#
 that fits only the union as a whole gives each of them its type: `G(5)` above makes both `A` and `B` an
 `i32`.
 
-**When the place needs another type.** If the place of the call refuses the type that the arguments give,
-the type parameters take their types from the place instead. Every argument must go to its new type, and
-each bound must hold. A call, a lambda or a list written as an argument is built at that type. A number
-argument that isn't a literal keeps its own type.
-
-```vl
-import { filled } from "std:array"
-type P = { x: i32 }
-const board: (P | null)[][] = filled(3, 0).map((_) => filled(3, null)) // each row is a `(P | null)[]`
-board[0][1] = { x: 5 }
-print(board[0][1]?.x ?? 0) // prints 5
-const p: P = { x: 1 }
-const row: (P | null)[] = filled(2, p) // `T` is `P | null`
-row[0] = null
-print(row[1]?.x ?? 0) // prints 1
-```
-
-An existing list never widens ([records.md §T6.2](records.md#t6-2)):
-
-```vl
-import { filled } from "std:array"
-const row: i32[] = [0, 0]
-const grid: f64[][] = filled(3, row) // refused: `grid`: expected f64[][], got i32[][]
-```
+**When the place needs another type.** If the place refuses the type that the arguments give, the
+type parameters take their types from the place ([T9.6a](#t9-6a)).
 
 **When no argument decides it.** This is a type parameter that no parameter mentions, or one whose
 argument is itself undecided, such as the generic function `gid` below. It comes from, in this order:
@@ -858,8 +838,51 @@ same call through the value is refused too. It is never built at a guessed type.
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
 > at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two conflicting uses
-> does not name the use that decided the parameter. A call of a function with no declared result does not
-> take types from its place.
+> does not name the use that decided the parameter.
+
+### <a id="t9-6a"></a>**T9.6a** When the place of a call needs another type
+
+If the place of a call refuses the type that the arguments give, the type parameters take their
+types from the place instead. Every argument must go to its new type, and each bound must hold.
+
+```vl
+import { filled } from "std:array"
+type P = { x: i32 }
+const board: (P | null)[][] = filled(3, 0).map((_) => filled(3, null)) // each row is a `(P | null)[]`
+board[0][1] = { x: 5 }
+print(board[0][1]?.x ?? 0) // prints 5
+const p: P = { x: 1 }
+const row: (P | null)[] = filled(2, p) // `T` is `P | null`
+row[0] = null
+print(row[1]?.x ?? 0) // prints 1
+```
+
+- A call, a lambda, a list or a record written as an argument is built at the new type. A variable in
+  it converts there, as in any assignment ([types.md §T2.6](types.md#t2-6)).
+- An existing list never widens ([records.md §T6.2](records.md#t6-2)).
+- A number that isn't a literal can go to a wider union, such as `i32 | null`, but never becomes
+  another number type. Convert it in the call, as in `filled(2, k as f64)`.
+
+```vl
+import { filled } from "std:array"
+const row: i32[] = [0, 0]
+const grid: f64[][] = filled(3, row) // refused: `grid`: expected f64[][], got i32[][]
+```
+
+```vl
+import { filled } from "std:array"
+const k: i32 = 3
+const g: f64[] = filled(2, k) // refused: `g`: expected f64[], got i32[]
+```
+
+> Why: A list written at a place is built for it, and the same list made by a call should be too. A
+> number passed by itself keeps its type, so that the place of a call does not turn an integer
+> division in the function into a float one.
+
+> Status: partial: the place is not used for the value a method is called on, as in
+> `filled(3, 0).concat(…)`, for a place that is a union of several list types, or for a call or lambda
+> passed to a function with no declared result. In `pair(k, null)` at an `(f64 | null)[]`, an `i32`
+> variable `k` becomes an `f64`.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 

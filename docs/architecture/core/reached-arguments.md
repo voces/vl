@@ -4,8 +4,8 @@
 
 **Status:** partial. Calls that name a generic function with a written result, and `map`. The rest is under Gaps.
 
-**Invariant.** Where the place of a call refuses what the call gives in the finished program, the arguments are walked at
-the types that the place gives the type parameters ([T9.6](../../spec/functions.md#t9-6)). Every other call is as its
+**Invariant.** Where the place of a call refuses what the call gives in the finished program, or something in it is wrong,
+the arguments are walked at the types that the place gives the type parameters ([T9.6a](../../spec/functions.md#t9-6a)). Every other call is as its
 arguments alone decide.
 
 **Class prevented.** A nested call, lambda or list that is refused at a place which the same text, written there without the
@@ -18,18 +18,25 @@ call around it, goes to.
 | the one type that a place gives a type parameter | `compiler/core/generics.vl:placeSays` | `reach.vl`, `generics.vl:atPlace` |
 | the signature of a call at what its place says | `compiler/core/reach.vl:reached` | `calls.vl:ran`, before it walks the arguments |
 | the type arguments of a call at its place | `compiler/core/generics.vl:atPlace` | `generics.vl:boundBy` |
-| to note a call that its place refuses | `compiler/core/reach.vl:reaches`, `refusedAt` | `calls.vl:ran`, `list_calls.vl:mapped` |
+| to note a call for the round after | `compiler/core/reach.vl:reaches`, `refusedAt` | `calls.vl:ran`, `list_calls.vl:mapped` |
 | whether a noted call has to be walked again | `compiler/core/reach.vl:reachesMore` | `module.vl:settleModule`, `askStill` |
 
 ## How it works
 
 A walk says nothing of a place to the arguments of a call at first, and they bind the type parameters
-(`generics.vl:boundBy`). It leaves on its instance the calls that their place refuses (`Instance.refused`) and those that
-their place says something of (`Instance.sayable`). `reachesMore` reads these once all types of the module stand, and
-not before: in an earlier round a place may refuse a result only because a variable, or a function in a ring, has no type
-yet. It keeps each refused call, and each one that runs something wrong, in `Instance.reaches`, and the module is walked again.
-So a program without a refusal is walked as if there were no such rule. `Instances.reaches` has the same by the key of the
-instance, since the instances of a round are let go of. Each level of calls in calls takes one more walk of the module.
+(`generics.vl:boundBy`). It leaves on its instance three kinds of calls whose place says something: those whose place
+refuses what they give (`Instance.refused`), those with something wrong in them (`Instance.broken`), and the rest
+(`Instance.sayable`). `reachesMore` reads these once all types of the module stand, and not before: in an earlier round a
+place may refuse a result only because a variable, or a function in a ring, has no type yet. It reads them of the
+instances that the program reaches: one that a call tried, and didn't choose, says nothing.
+
+`reachesMore` keeps the refused calls in `Instance.reaches`, and the module is walked again. Only in a round without a
+new one does it look at calls with something wrong in them, or in what they run (`calls.vl:isRight`), since a refusal
+below may be all that is wrong there. Of those it takes the ones that run no other. So a program without a refusal is
+walked as if there were no such rule, and a call whose place takes its result is left as it is beside one that is
+refused. `Instances.reaches` has the same by the key of the instance, since the instances of a round are let go of. What
+`isRight` asked is kept with the module (`module.vl:keepAsks`), since a later build may find it answered in another way.
+Each level of calls in calls takes one more walk of the module.
 
 The next walk pairs the written result of such a call with the type of the place (`placeSays`) and gives each argument its
 parameter's type at that. A call there passes it on to its own arguments in the same way, and a lambda has it as the type of
@@ -48,11 +55,14 @@ type of the place's elements (`list_calls.vl:listCall`).
 
 ## Gaps
 
+- A module is walked again at most 100 times (`module.vl:MOST_TELLS`). A call inside more calls than that is refused as
+  its arguments alone decide.
+- A number of a variable keeps its type, also a parameter of a lambda: `each(2, (i) => filled(1, i))` is refused at an
+  `f64[][]`.
+- A message names what a type given by a place is made of, not its name: `{x: i32, y: i32}` for a `P`.
 - A place says nothing of what a method is called on: `const xs: f64[] = filled(3, 0).concat(filled(2, 0))` is refused.
 - A function without a written result hands nothing on: `const g: f64[][] = twice(() => filled(3, 0))` for
   `function twice(f) { return [f(), f()] }`.
 - A function that is named, not written in the call, keeps its result: `[1].map(row)` for `function row(i: i32) { return
   filled(1, i) }` is refused at an `f64[][]`.
 - A place that is a union of several lists says nothing: `const u: f64[] | string[] = filled(1, 3)` is refused.
-- Where the two arms of an `if` each give a new list and one began with other number types, they can meet at both types:
-  `if c { [0].map((_) => 2) } else { my([0], (_) => 2.5) }` at an `f32[]`.
