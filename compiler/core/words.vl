@@ -61,7 +61,14 @@ import {
   intText,
   typeAt,
 } from "./table"
-import { membersOf, same, shapeOf, showType, structure } from "./shapes"
+import {
+  isWhole,
+  membersOf,
+  same,
+  shapeOf,
+  showType,
+  structure,
+} from "./shapes"
 import { fieldOf, isIntegerOp, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
@@ -573,6 +580,21 @@ function ofFit(ts: Types, a: AskedFit, to: string, from: string): string {
       + ", got "
       + from
       + castNote(a.to, a.from)
+    "not each" => {
+      const form = kindOf(ts, a.to).form
+      const what = if form == "list" || form == "map" || form == "set" { form } else { "container" }
+      return "this writes "
+        + from
+        + " to a "
+        + what
+        + " that may be of type "
+        + to
+        + ": `is` shows what a "
+        + what
+        + " holds, not what it takes. Write it in the `else` of a test for "
+        + to
+        + ", or to a copy"
+    }
     "narrow" => "this writes a value of type "
       + from
       + (if a.name == "" { " to an element, and the list " } else { " to `" + a.name + "`, and the record " })
@@ -611,10 +633,20 @@ export function castNote(to: i32, from: i32): string {
 
 // Two number types that operator `a` does not mix: those of its operands, or a member of each.
 function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
+  if a.op == "/" && isWhole(ts, a.left) && isWhole(ts, a.right) {
+    return wholeQuotient("a as f64", "b as f64")
+  }
   const rs = membersOf(ts, a.right)
   for x in membersOf(ts, a.left) {
     const y = rs.find((t) => !mixes(ts, a.op, x, t))
     if y != null && (x != a.left || y != a.right) {
+      if a.op == "/" && isWhole(ts, x) && isWhole(ts, y) {
+        return "`/` does not divide two integers, which "
+          + left
+          + " and "
+          + right
+          + " may be: narrow with `is` or convert with `as` first"
+      }
       return "operator '"
         + a.op
         + "' over "
@@ -631,10 +663,19 @@ function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
   return "operator '" + a.op + "' mixes " + left + " and " + right
 }
 
+// What to write in place of `l / r` for two integers.
+export function wholeQuotient(l: string, r: string): string {
+  return "`/` does not divide two integers: write `~/` to drop the fraction, or `"
+    + l
+    + " / "
+    + r
+    + "` to keep it"
+}
+
 function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
   return match a.q {
     "mixed" => mixed(ts, a, left, right)
-    "operator" => if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
+    "operator" => if a.op == "/" && isWhole(ts, a.left) && isWhole(ts, a.right) { wholeQuotient("a as f64", "b as f64") } else if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
       + a.op
       + (if isIntegerOp(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
       + (if a.right == UNKNOWN { left } else if a.left == UNKNOWN { right } else { left + " and " + right })
@@ -1187,6 +1228,7 @@ export function ofFinding(ts: Types, a: Finding): string {
     "comment-cuts-expression" => "`"
       + a.name
       + "` is a comment here and divides nothing: write `"
+      + (if isWhole(ts, a.on) { "~" } else { "" })
       + a.name.slice(1, a.name.length)
       + "` to divide, or put the comment in words"
     "filled-shares-value" => {

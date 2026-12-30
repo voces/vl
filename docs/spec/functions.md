@@ -584,17 +584,16 @@ A function that chooses a branch by type is an exception ([T9.11g](#t9-11g)).
 
 **The parameter keeps its argument's type.** Assigning the parameter to a variable of another type
 converts the value there and does not change the parameter, as for a variable that holds a literal
-([types.md §T2.5](types.md#t2-5)). Below, `x / 2` stays an integer division.
+([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed.
 
 ```vl
 function half(x) {
   const m: f64 = x // converted here; `x` stays an i32
-  return x / 2
+  return x ~/ 2
 }
 const n: i32 = 3
 print(half(n)) // prints 1
 print(half(3)) // prints 1
-print(half(3.0)) // prints 1.5
 ```
 
 A literal argument is different, because it has no other use that fixes its type. It can take the
@@ -627,7 +626,7 @@ calls, too.
 
 > Why: Deleting a `<T>` that only one parameter uses never changes a program. A `T` that several
 > parameters share also says that they agree. An assignment on one line must not turn an integer
-> division on another line into a float one, so it converts the value and leaves the parameter alone.
+> on another line into a float, so it converts the value and leaves the parameter alone.
 
 ### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`
 
@@ -701,7 +700,7 @@ A type test does not keep it an `i32`, so `x is i32` is false for a literal that
 `1` stays an `i32`, because `run` does not know which function `k` is.
 
 > Why: A literal has no width of its own, so it takes the one the body asks for, and arithmetic on it
-> does not wrap at 32 bits. It stays a whole number either way, so an integer division stays one. An
+> does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. An
 > `i32` use wins, so no call is refused for a width that its literal does not show.
 
 > Status: partial: literals whose types must agree with each other may all stay `i32`s. In a call of a
@@ -1707,6 +1706,7 @@ that ask for a method. The list is not a union type ([types.md §T3.1](types.md#
 
 **Checking the body.** The whole body is checked once for each member, with `T` read as that member.
 Code in a branch is checked only for the members that the branch handles ([T9.11g](#t9-11g)).
+So outside such a branch, `x / 2` is refused if one member is an integer.
 
 **Calls from another generic function.** That function can pass its own type parameter `U` in two
 cases ([T9.11g](#t9-11g)):
@@ -1718,7 +1718,7 @@ A `match` on such a type parameter must handle every member, and cannot refuse o
 ```vl
 function half<T: i32 | f64>(x: T): T {
   return match T {
-    i32 => x / 2
+    i32 => x ~/ 2
   }
 } // refused: non-exhaustive match — missing f64
 ```

@@ -1062,9 +1062,9 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
   const w = radixWidth(op, a, b, expK);
   const at = (w: 32 | 64, p: bigint, q: bigint): bigint => {
     const W = BigInt(w), x = BigInt.asIntN(w, p), y = BigInt.asIntN(w, q), n = y & (W - 1n);
-    if ((op === "/" || op === "~/" || op === "%") && y === 0n) throw new Trap("integer divide by zero");
-    if ((op === "/" || op === "~/") && y === -1n && x === -(1n << (W - 1n))) throw new Trap("integer overflow");
-    const r = op === "/" || op === "~/" ? x / y : op === "%" ? x % y : op === "&" ? x & y : op === "|" ? x | y : op === "^" ? x ^ y
+    if ((op === "~/" || op === "%") && y === 0n) throw new Trap("integer divide by zero");
+    if (op === "~/" && y === -1n && x === -(1n << (W - 1n))) throw new Trap("integer overflow");
+    const r = op === "~/" ? x / y : op === "%" ? x % y : op === "&" ? x & y : op === "|" ? x | y : op === "^" ? x ^ y
       : op === "<<" ? x << n : op === ">>" ? x >> n : BigInt.asUintN(w, x) >> n;
     return BigInt.asIntN(w, r);
   };
@@ -1094,10 +1094,10 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
 
 // The exact value of radix operator `op` over exact operands, or null where it has none.
 function exactOp(op: string, x: bigint, y: bigint): bigint | null {
-  if ((op === "/" || op === "~/" || op === "%") && y === 0n) return null;
+  if ((op === "~/" || op === "%") && y === 0n) return null;
   if ((op === "<<" || op === ">>" || op === ">>>") && (y < 0n || y > 1024n)) return null;
   switch (op) {
-    case "/": case "~/": return x / y;
+    case "~/": return x / y;
     case "%": return x % y;
     case "&": return x & y;
     case "|": return x | y;
@@ -1109,6 +1109,9 @@ function exactOp(op: string, x: bigint, y: bigint): bigint | null {
   return null;
 }
 function exactOf(l: Lit): bigint { return l.ex ?? l.i!; }
+
+// E2.3: `/` takes a float on at least one side.
+const DIVIDES_FLOATS = "`/` between two integers";
 
 function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
   // a radix literal meeting a float constant is the value its digits spell (T2.3); a radix tree
@@ -1134,7 +1137,8 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
       // the checker refuses a decimal tree's zero divisor; what reaches here runs, and traps (T1.2);
       // a radix tree's divisor is read at its width, which may make it zero (ruling A)
       // D2.3: a constant integer division by zero has no value, so it is refused, radix or not.
-      case "/": case "~/": if (y === 0n) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return L(x / y);
+      case "/": throw new TypeFault(DIVIDES_FLOATS);
+      case "~/": if (y === 0n) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return L(x / y);
       case "%": if (y === 0n) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return L(x % y);
       case "&": case "|": case "^": case "<<": case ">>": case ">>>":
         if (radix) return radixAtWidth(op, a, b, expK);
@@ -1230,7 +1234,8 @@ function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
       case "+": return (p + q) | 0;
       case "-": return (p - q) | 0;
       case "*": return Math.imul(p, q);
-      case "/": case "~/": if (q === 0) throw new Trap("integer divide by zero"); if (p === I32_MIN && q === -1) throw new Trap("integer overflow"); return Math.trunc(p / q) | 0;
+      case "/": throw new TypeFault(DIVIDES_FLOATS);
+      case "~/": if (q === 0) throw new Trap("integer divide by zero"); if (p === I32_MIN && q === -1) throw new Trap("integer overflow"); return Math.trunc(p / q) | 0;
       case "%": if (q === 0) throw new Trap("integer divide by zero"); if (q === -1) return 0; return p % q | 0;
       case "&": return p & q;
       case "|": return p | q;
@@ -1245,7 +1250,8 @@ function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
       case "+": return wrap64(p + q);
       case "-": return wrap64(p - q);
       case "*": return wrap64(p * q);
-      case "/": case "~/": if (q === 0n) throw new Trap("integer divide by zero"); if (p === I64_MIN && q === -1n) throw new Trap("integer overflow"); return wrap64(p / q);
+      case "/": throw new TypeFault(DIVIDES_FLOATS);
+      case "~/": if (q === 0n) throw new Trap("integer divide by zero"); if (p === I64_MIN && q === -1n) throw new Trap("integer overflow"); return wrap64(p / q);
       case "%": if (q === 0n) throw new Trap("integer divide by zero"); if (q === -1n) return 0n; return p % q;
       case "&": return p & q;
       case "|": return p | q;
@@ -4972,7 +4978,7 @@ export class Interp {
         case "+": return p + q;
         case "-": return p - q;
         case "*": return p * q;
-        case "/": case "~/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
+        case "~/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
         case "%": if (q === 0n) throw new Trap("integer divide by zero"); return p % q;
         case "&": return p & q;
         case "|": return p | q;

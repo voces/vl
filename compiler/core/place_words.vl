@@ -17,6 +17,7 @@ import {
   MatchExpr,
   Member,
   Node,
+  NumLit,
   ObjLit,
   P,
   Param,
@@ -85,7 +86,7 @@ import { rangeNeverRunsMsg } from "../refusal_text"
 import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
 import { funcAt, kindOf, widens } from "./fits"
-import { literalBase, membersOf, shapeOf, showType } from "./shapes"
+import { isWhole, literalBase, membersOf, shapeOf, showType } from "./shapes"
 import {
   BOOL,
   F32,
@@ -98,7 +99,7 @@ import {
   VOID,
   intText,
 } from "./table"
-import { castNote, kindShown, words } from "./words"
+import { castNote, kindShown, wholeQuotient, words } from "./words"
 import { nearest } from "./name_words"
 import { stdRemovedNote } from "../std_removed"
 import {
@@ -106,6 +107,7 @@ import {
   nodeLastTok,
   nodeStartTok,
   tokCol,
+  tokKind,
   tokLine,
   tokStart,
   tokText,
@@ -230,7 +232,8 @@ function wantsGiver(ts: Types, f: AskedFit): boolean {
 function placedWords(ts: Types, asked: Asked, ix: i32, a: Around): string {
   const plain = words(ts, asked)
   return match asked {
-    AskedFit => if asked.name == "" && !["narrow", "apart", "closed slot"].includes(asked.q) { fitWords(ts, asked, ix, a) } else if asked.name == "return" && asked.to == VOID { plain + noResultNote(ix, a) } else { plain }
+    AskedFit => if asked.name == ""
+      && !["narrow", "not each", "apart", "closed slot"].includes(asked.q) { fitWords(ts, asked, ix, a) } else if asked.name == "return" && asked.to == VOID { plain + noResultNote(ix, a) } else { plain }
     AskedName => if asked.q == "falls" { plain + elseNote(ix, "") } else if asked.q == "unbuilt" && asked.name == PAST_TEST { plain + nameFirst(ix, a) } else { plain }
     AskedPair => pairWords(ts, asked, plain, ix, a)
     AskedType => typeWords(ts, asked, plain, ix, a)
@@ -343,6 +346,12 @@ function pairWords(
       + showType(ts, asked.left)
       + none
   }
+  if n is BinExpr
+    && (n.binOp == "/" || n.binCompound == "/")
+    && isWhole(ts, asked.left)
+    && isWhole(ts, asked.right) {
+    return quotientText(n)
+  }
   const bits = bindingNote(ix)
   if bits != "" || !(n is BinExpr) { return plain + bits }
   const both = rangeNote(asked, n)
@@ -352,6 +361,31 @@ function pairWords(
   const left = nullNote(ts, asked.left, n.binLeft, a)
   const none = if left == "" { nullNote(ts, asked.right, n.binRight, a) } else { left }
   return plain + none
+}
+
+// What to write in place of `n`, a `/` or `/=` between two integers.
+function quotientText(n: BinExpr): string {
+  let sign = nodeStartTok(n.binRight) - 1
+  while tokKind(sign) == "NEWLINE" { sign -= 1 }
+  if n.binCompound == "/" || tokText(sign) == "/=" {
+    return "`/=` does not divide two integers: write `~/=` to drop the fraction"
+  }
+  // Beside an `f64` an `i32` needs no cast, but an `i64` or a `new` type does.
+  const cast = if nodeAt(n.binRight) is NumLit { "" } else { " as f64" }
+  const l = textOf(n.binLeft)
+  const r = textOf(n.binRight)
+  if l.length + r.length > 40 || l.includes("\n") || r.includes("\n") {
+    return wholeQuotient("a as f64", "b" + cast)
+  }
+  const left = nodeAt(n.binLeft)
+  if left is NumLit && !["0x", "0b", "0o"].includes(l.slice(0, 2)) {
+    return wholeQuotient(l + ".0", r + cast)
+  }
+  return wholeQuotient(
+    (if left is Unary || left is BinExpr { "(" + l + ")" } else { l })
+      + " as f64",
+    r + cast,
+  )
 }
 
 const ORDERS = ["<", "<=", ">", ">="]
