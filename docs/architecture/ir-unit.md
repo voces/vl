@@ -26,8 +26,7 @@ module, and none is kept.
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
    content names its own id, so the producer keeps one reservation per such type.
 3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
-   on and, for a list, its backing array type; a string's is noted too, on `runtimeType("string")`. Each reader that would go from a rep through its
-   checker type to a heap asks this table first; it is empty in every other compile.
+   on and, for a list, its backing array type; a string's is noted too, on `runtimeType("string")`. Every reader that goes from a rep to a heap asks this table.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes. A temp is read or dropped once, and the temps waiting to be read are read in
    the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit
    that breaks this is invalid, and `unitCode` refuses it. A unit that may read a local before setting it reads zero there. It is
@@ -35,7 +34,7 @@ module, and none is kept.
    A local of a reference is read with no null check where an
    assignment comes before every read, in the read's own body or one around it
    (`compiler/ir_defuse.vl:irDuHeld`).
-5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
+5. `unitCode` refuses a unit with an operation that no unit can use
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
    (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
    every function gets (`compiler/ir_passes.vl:irUnitPasses`). In a plain build, variables of one rep
@@ -221,11 +220,9 @@ each module, or is fixed:
 | the rest of the `Module` | fixed: `moduleNew` gives each its start value |
 | what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
 | the byte writers' state (`Writer`, in the `Module`) | `peepholes` is off only under `-O`, which keeps no code; `why`, the first refusal, is emptied after each unit and else ends the build (`unitLinkRest`); the rest is fixed: written before it is read in each unit, or put back after use |
-| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
 | the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and no code of the `Module` can read them |
 
-The rows cover what `unitCode` and the helpers' and entries' writers can read: the fields of the `Module` they
-are given, and the arena, the one thing they read that isn't handed to them.
+The rows cover what `unitCode` and the helpers' and entries' writers can read: they are handed all of it.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types, shared helpers and the globals the code asks for are numbered as the kept code first names them (a
@@ -238,8 +235,8 @@ answered for this module.
 
 ## Prevents by construction
 
-A new producer's output depending on a checker type, a syntax node, an earlier compile, or on which of
-its functions were kept from an earlier module.
+A function's code depending on a checker type, a syntax node, an earlier compile, or on which of the
+module's functions were kept from an earlier module.
 
 ## Interface
 
@@ -256,7 +253,7 @@ its functions were kept from an earlier module.
   and `linkIndex` read them.
 - **State:** the offers (`Module.leaves`, `compiler/ir_inline.vl`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit. Its module's helpers and globals are given where first asked for.
-- **Facts on the operation**, given by the producer where today's builder gives a syntax node:
+- **Facts on the operation**, which the producer gives:
   `RMakeList.mlIter` (nothing writes or keeps the list; `unitReady` holds the unit to it),
   `OStr.osText` (a literal's text) and `RStrOp.soGrow` (how an append grows its string).
 
@@ -286,10 +283,8 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 
 ## Status and gaps
 
-- The lowering's own files still import the checker and the emitter, so both stay linked in.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
-- A walk over a map is raw operations.
 - No map holds an atom or `boolean | null`, as no list a unit uses does.
 - A write to a list isn't checked against the entry of its array type, as one to a map is: a producer
   that reads `Sub[]`'s lists at a wider type must not write through it.

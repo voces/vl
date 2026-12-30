@@ -4,14 +4,21 @@
 
 **Status:** partial. The gaps are below.
 
-**Invariant.** A number has the same value and the same type however many choices it goes through, or the program is
-refused.
+**Invariant.** A number has the same value and the same type however many choices it goes through and whichever of their
+branches leave, or the program is refused.
 
 ## How it works
 
 A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps it as a
 tree. `opTree` works out each combination of its choices: that is a short calculation. Past 256 combinations the program
 computes it (`computedTree`), or it is refused where the place may not hold it: that is a long one.
+
+**A branch that leaves.** A branch that every path leaves gives no number and has no say. Where the other one of the two is
+a constant, the choice is that constant, marked as `Tree.chosen`. Every choice that is made when the program runs asks
+this first (`exprs.vl:byNumbers`); where the types decide the test, the one arm is the value. A calculation takes it as
+the constant alone, so its place decides the type, and a division by one that is 0 is refused. What holds it, casts it
+with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixed`), so a `const` of it has a type of its
+own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
@@ -41,12 +48,14 @@ variable of its own, whose uses say nothing of the first.
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
+- A constant that has the type it has alone, and wraps, because another branch leaves.
 - A `>>>` whose width depends on whether there are few enough choices to be worked out here.
 
 ## How it is checked
 
 `tests/cases/numerics/long-choice-reads-its-literals-as-a-short-one.vl` and `tests/vl/core/linked/walk.vl` put long and short
 forms of the same calculations side by side.
+`tests/cases/numerics/choice-whose-other-branch-leaves-is-its-constant.vl` has each way to leave a branch.
 `tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
@@ -61,6 +70,8 @@ once the call is.
   does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
   of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
 - A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
+- A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
+  holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
