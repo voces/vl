@@ -2,6 +2,12 @@
 // plan leaves it (`compiler/ir_unit_store.vl:unitsPlan`). A module's last function is its start.
 
 import {
+  HEAP_STRUCT,
+  heapNum,
+  heapRecord,
+  heapRef,
+} from "../../../compiler/heap_types"
+import {
   bytes,
   callOf,
   done,
@@ -48,7 +54,7 @@ import {
 // type; `held` is `{ list: i32[], n: i32 }`; `raw` is any reference to a pair, `any` one to any record.
 export type Reps = {
   i: i32, b: i32, pair: i32, child: i32, flags: i32, held: i32, ints: i32, raw: i32, any: i32, pairN: i32,
-  fn: i32, sig: i32, pairTy: i32, childTy: i32, heldTy: i32,
+  fn: i32, pairTy: i32, childTy: i32, heldTy: i32,
 }
 export let R: Reps = {
   i: -1,
@@ -62,7 +68,6 @@ export let R: Reps = {
   any: -1,
   pairN: -1,
   fn: -1,
-  sig: -1,
   pairTy: -1,
   childTy: -1,
   heldTy: -1,
@@ -120,9 +125,17 @@ function open(c: Case, optimized: boolean): string[] {
   const b = REP_BOOL
   const record = (fields: i32[], key: i32) => repMint(gen.reps, { rrFields: fields, rrHeapKey: key })
   const pair = record([i, i], 1)
-  const pairTy = own("pair", pair, "80 0 95 2 127 1 127 1")
+  const pairTy = own(
+    "pair",
+    pair,
+    heapRecord([heapNum("i32"), heapNum("i32")], -1, true),
+  )
   const child = record([i, i], 2)
-  const childTy = own("child", child, "80 1 \{pairTy} 95 2 127 1 127 1")
+  const childTy = own(
+    "child",
+    child,
+    heapRecord([heapNum("i32"), heapNum("i32")], pairTy, true),
+  )
   const flags = record([i, b], 3)
   repStoreNote(gen.reps, flags, pairTy, -1)
   const ints = repMint(gen.reps, { rlsElem: i })
@@ -136,15 +149,26 @@ function open(c: Case, optimized: boolean): string[] {
   const heldTy = own(
     "held",
     held,
-    "80 0 95 2 100 \{runtimeType(gen, "i32[]")} 1 127 1",
+    heapRecord(
+      [heapRef(runtimeType(gen, "i32[]"), false), heapNum("i32")],
+    ),
   )
   const raw = repMint(gen.reps, { rwHeap: pairTy, rwNull: true })
   const any = repMint(gen.reps, { rwHeap: -21, rwNull: true })
   const pairN = repMint(gen.reps, { rnInner: pair })
   repStoreNote(gen.reps, pairN, pairTy, -1)
   const fn = record([any, i, i], 5)
-  own("fn", fn, "80 0 95 3 99 107 0 127 0 127 0")
-  const sig = own("sig", any, "96 2 99 107 100 \{pairTy} 1 127")
+  own(
+    "fn",
+    fn,
+    heapRecord(
+      [
+        heapRef(HEAP_STRUCT, true, false),
+        heapNum("i32", false),
+        heapNum("i32", false),
+      ],
+    ),
+  )
   repStoreNote(gen.reps, any, -1, -1)
   R = {
     i,
@@ -158,7 +182,6 @@ function open(c: Case, optimized: boolean): string[] {
     any,
     pairN,
     fn,
-    sig,
     pairTy,
     childTy,
     heldTy,
@@ -185,7 +208,7 @@ export function needs(f: IrFn, names: string[]): UnitNeeds {
     unRet: f.irRetRep,
     unStorage: reps.map((r) => { usType: "rep", usRep: r }),
     unGlobals: f.irGlobalSym.map((s) => { usType: "g\{-2 - s}", usRep: R.pairN }),
-    unTypes: ["pair", "child", "held", "sig"],
+    unTypes: ["pair", "child", "held"],
     unCallees: mapIndexed(
       f.irSigFn,
       (at, i): UnitCallee => {
@@ -258,7 +281,11 @@ export function made(c: Case, optimized: boolean): Made {
   const l = unitLinkOpen(gen, store)
   const code = kept.map((u) => unitLink(l, u))
   const last = fs.length - 1
-  const sigs = [bytes("96 1 127 0"), bytes("96 0 0")]
+  // A function in the table takes its environment first.
+  const tabled = bytes("96 2 99 107 100")
+  putSleb(tabled, unitLinkType(l, "pair"))
+  tabled.push(1, 127)
+  const sigs = [bytes("96 1 127 0"), bytes("96 0 0"), tabled]
   for h in c.hosts {
     const s = h.sig()
     sigs.push(typed(l, { sgParams: s.slice(1, s.length), sgResults: [s[0]] }))
@@ -266,7 +293,6 @@ export function made(c: Case, optimized: boolean): Made {
   for f, i in fs {
     sigs.push(if i == last { bytes("96 0 0") } else { typed(l, unitSig(f)) })
   }
-  const slotTy = unitLinkType(l, "sig")
   const globals: u8[][] = []
   for _g in 0 until c.globals {
     const g: u8[] = []
@@ -283,6 +309,7 @@ export function made(c: Case, optimized: boolean): Made {
 
   const m = bytes("0 97 115 109 1 0 0 0")
   const n = rest.urTypes.length
+  const slotTy = n + 2
   const group: u8[] = [78]
   putUleb(group, n)
   section(
@@ -293,7 +320,7 @@ export function made(c: Case, optimized: boolean): Made {
   )
   const host = c.hosts.length
   const asked = mapIndexed(names.slice(0, PRINTED + host), (x, i): u8[] => {
-    const t = if i < 3 { n } else if i == 3 { n + 1 } else { n + 2 + i - PRINTED }
+    const t = if i < 3 { n } else if i == 3 { n + 1 } else { n + 3 + i - PRINTED }
     return [
       ...name("imports"),
       ...name(x),
@@ -305,8 +332,8 @@ export function made(c: Case, optimized: boolean): Made {
   const all = fs.length + rest.urHelpers.length
   const kinds: u8[][] = []
   for i in 0 until all {
-    const tabled = i <= last && c.slots.includes(c.funcs[i])
-    kinds.push(typeAt(if tabled { slotTy } else { n + 2 + host + i }))
+    const isTabled = i <= last && c.slots.includes(c.funcs[i])
+    kinds.push(typeAt(if isTabled { slotTy } else { n + 3 + host + i }))
   }
   section(m, 3, all, kinds)
   if c.slots.length > 0 { section(m, 4, 1, [[112, 0, c.slots.length as% u8]]) }
