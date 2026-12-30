@@ -39,6 +39,7 @@ import {
   readKnown,
   sawTest,
   showSplit,
+  typedFrom,
 } from "./nulls"
 import { looksIn } from "./looked"
 import {
@@ -65,7 +66,7 @@ import {
   VOID,
   typeAt as typeNode,
 } from "./table"
-import { constAt } from "./consts"
+import { constAt, valueTree } from "./consts"
 import { fallsOut } from "./paths"
 import { intLit, openedType } from "./types"
 import {
@@ -94,7 +95,7 @@ import {
   writtenType,
 } from "./tests"
 import { answerOf, sharedNamed, typeAt, variableAt } from "./tops"
-import { literalOf } from "./unions"
+import { literalOf, readFor } from "./unions"
 import { Fact } from "./known"
 import {
   Arm,
@@ -106,6 +107,7 @@ import {
   bindingOf,
   bringIn,
   choice,
+  constant,
   fault,
   heard,
   isApart,
@@ -526,7 +528,13 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
   // Whether the digits spell a member, and the pattern is another number.
   let misread = false
   if x != NEVER {
-    const at = numberFor(w, p, from)
+    // As `==` reads it: by the type that a variable would take from the value (N2.3).
+    const taken = typedFrom(
+      w.ts,
+      if s.given >= 0 { s.given } else { from },
+      s.from,
+    )
+    const at = numberFor(w, p, if taken < 0 { s.from } else { taken })
     if at != NEVER {
       const says = digitsOf(w, p)
       misread = says >= 0 && says != at && !isNoMember(w.ts, s.left, says)
@@ -600,10 +608,11 @@ function numberFor(w: Walk, p: i32, from: i32): i32 {
     return if o is OImm && (v.ty == I32 || v.ty == I64) { intLit(w.ts, o.oiBits) } else { NEVER }
   }
   if said < 0 && !t.bits { return NEVER }
-  const ms = membersOf(w.ts, openedType(w.ts, from)).map((m) => rootOf(w.ts, m))
-  const has = (base: i32) => ms.some((m) => literalBase(w.ts, m) == base)
-  // Beside an `i32` it is one, whatever literals the union has.
-  const at = if said >= 0 { said } else if ms.includes(I32) || !has(I64) && has(I32) { I32 } else if has(I64) { I64 } else { NEVER }
+  const whole = openedType(w.ts, from)
+  const read = if said < 0 { readFor(w.ts, v, from) } else { null }
+  if read != null { return literalOf(w.ts, read) }
+  const ms = membersOf(w.ts, whole).map((m) => rootOf(w.ts, m))
+  const at = if said >= 0 { said } else if ms.includes(I32) { I32 } else if ms.includes(I64) { I64 } else { NEVER }
   if at != I32 && at != I64 { return NEVER }
   const c = constAt(t, at)
   return if c.amiss == "none" && !c.run { intLit(w.ts, c.bits) } else { NEVER }
@@ -615,8 +624,8 @@ function digitsOf(w: Walk, p: i32): i32 {
   const v = if n is IsExpr { constantNamed(w, n.isVariant) } else { literalAt(w, p) }
   const t = if v == null { null } else { v.tree }
   if t == null || !t.bits { return -1 }
-  const c = constAt(t, I64)
-  return if c.amiss == "none" && !c.run { intLit(w.ts, c.bits) } else { -1 }
+  const x = literalOf(w.ts, constant(valueTree(t, false), false))
+  return if x >= 0 && typeNode(w.ts, x).form != "numeral" { x } else { -1 }
 }
 
 function holdsFloats(ts: Types, t: i32): boolean {

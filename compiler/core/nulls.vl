@@ -64,7 +64,15 @@ import {
 } from "./fits"
 import { hasNoValue, isOpen } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
-import { ANY_TEST, testedAt, unfolded, writtenType } from "./tests"
+import {
+  ANY_TEST,
+  equalTells,
+  literalAt,
+  readBeside,
+  testedAt,
+  unfolded,
+  writtenType,
+} from "./tests"
 import { looksIn, stillPasses } from "./looked"
 import { givesEmpty, lengthIn } from "./nonempty"
 import { ownRecords } from "./own_records"
@@ -1714,7 +1722,7 @@ export function again(w: Walk, f: Fact, over: string[]): Fact {
 // The type that a place takes from a read of a place of type `own` which a test showed to be a `ty`, or -1 where
 // that is `ty`. A literal that `own` does not name is a value of the type it is of there (N2.3): the test compared
 // values of that type, and what begins with one may hold another.
-function typedFrom(ts: Types, own: i32, ty: i32): i32 {
+export function typedFrom(ts: Types, own: i32, ty: i32): i32 {
   const key = pairKey(own, ty)
   const had = ts.typedFrom[key]
   if had != null { return had }
@@ -2508,12 +2516,44 @@ export function unwalkedTests(w: Walk, node: i32) {
   }
 }
 
+// The type of `node` where it is a literal or the name of one, or -1. A radix one has the type that it is read at.
+function comparedWith(w: Walk, node: i32): i32 {
+  const t = writtenType(w, node)
+  if t >= 0 { return t }
+  const v = literalAt(w, node)
+  return if v == null || v.tree == null || !v.tree.bits { -1 } else { v.ty }
+}
+
 // What a comparison with a literal shows of the other side.
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
-  const l = writtenType(w, n.binLeft)
-  const r = writtenType(w, n.binRight)
-  if l >= 0 && r < 0 { showSplit(w, n.binRight, l, yes, out) }
-  if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
+  const l = comparedWith(w, n.binLeft)
+  const r = comparedWith(w, n.binRight)
+  if l >= 0 && r < 0 { showLiteral(w, n.binLeft, l, n.binRight, yes, out) }
+  if r >= 0 && l < 0 { showLiteral(w, n.binRight, r, n.binLeft, yes, out) }
+}
+
+// What a comparison with the literal at `lit`, of type `own`, shows of the value of `node`.
+function showLiteral(
+  w: Walk,
+  lit: i32,
+  own: i32,
+  node: i32,
+  yes: boolean,
+  out: Fact[],
+) {
+  const t = w.testedTy[bare(node)]
+  if t == null { return }
+  const v = literalAt(w, lit)
+  if v == null || v.tree == null || isGone(t) {
+    showSplit(w, node, own, yes, out)
+    return
+  }
+  const p = testedSpot(w, node)
+  const whole = if p != null && p.path == "" { p.b.ty } else { w.raw[bare(node)] ?? t }
+  const seen = typedFrom(w.ts, whole, t)
+  const x = equalTells(w, readBeside(w, v, if seen >= 0 { seen } else { t }), t)
+  // A member may also hold another number.
+  if x.ty >= 0 && (x.lit || yes) { showSplit(w, node, x.ty, yes, out) }
 }
 
 // The part of a list that a fact is about which says that the list holds something. No name is called that.
