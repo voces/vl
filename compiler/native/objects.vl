@@ -5,7 +5,7 @@
 import { includes } from "std:array"
 import { max } from "std:math"
 import { HeapPart } from "../heap_types"
-import { OImm, OStr, Opnd, RGlobalGet, RRawOp, irOpndRep } from "../ir"
+import { OImm, OStr, Opnd, RGlobalGet, RMemAccess, RRawOp, irOpndRep } from "../ir"
 import { repIsNonNull, repStoreHeap } from "../ir_rep_store"
 import { callAt, keptAt } from "./chains"
 import { makes, rhsOf } from "./frames"
@@ -33,7 +33,6 @@ import {
 import { FLOAT_SAVED, SAVED } from "./homes"
 import {
   HEAD_BITS,
-  HEAD_IS,
   STEP,
   STEP_BITS,
   numbersOf,
@@ -51,6 +50,7 @@ import {
   MOVSD_TO,
   MOVSS,
   MOVSS_TO,
+  MOVSXD,
   MOV_TO,
   R14,
   RAX,
@@ -190,6 +190,31 @@ export function getGlobal(g: Gen, r: RGlobalGet, from: Place, to: Place) {
   mov(g.a, to, RAX)
 }
 
+// Reads or writes the memory at an address, which only the collector has.
+export function getMemory(g: Gen, fn: Fn, r: RMemAccess, to: Place) {
+  const code = match r.mmOp {
+    0x29 => MOV
+    0x35 => MOV
+    0x34 => MOVSXD
+    _ => 0
+  }
+  if code == 0 || kindIn(g, fn, r.mmArgs[0], "an address") != "i64" {
+    return refuse(g, "raw memory")
+  }
+  const from = memAt(inReg(g, fn, r.mmArgs[0], RAX), r.mmOff as% i32)
+  const t = if isReg(to) && to is i32 { to } else { RAX }
+  ins(g.a, code, r.mmOp != 0x35, t, from)
+  if !isReg(to) { mov(g.a, to, t) }
+}
+export function setMemory(g: Gen, fn: Fn, r: RMemAccess) {
+  if r.mmOp != 0x37 && r.mmOp != 0x3e
+    || kindIn(g, fn, r.mmArgs[0], "an address") != "i64" {
+    return refuse(g, "raw memory")
+  }
+  const to = memAt(inReg(g, fn, r.mmArgs[0], RAX), r.mmOff as% i32)
+  ins(g.a, MOV_TO, r.mmOp == 0x37, inReg(g, fn, r.mmArgs[1], RCX), to)
+}
+
 // ── new objects ──────────────────────────────────────────────────────────────
 
 // Makes an object of type `heap` from its parts. They are read once there is room, since the ones before may move.
@@ -221,7 +246,7 @@ export function makeRecord(
   ins(a, CMP, true, RCX, ROOM_END)
   jcc(a, CC_A, slow)
   mov(a, NEXT, RCX)
-  const head = g.table.first[heap] << HEAD_BITS | HEAD_IS
+  const head = g.table.first[heap] << HEAD_BITS
   storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
   for o, i in parts {
     const p = partOf(g, heap, i)

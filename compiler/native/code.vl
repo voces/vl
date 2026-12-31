@@ -15,6 +15,7 @@ import {
   RGetField,
   RGlobalGet,
   RMakeRec,
+  RMemAccess,
   RNumIntr,
   RPrimOp,
   RPrint,
@@ -87,14 +88,17 @@ import {
   testNonZero,
   testOf,
 } from "./numbers"
+import { FULL } from "./collect"
 import { makes, readLater, rhsOf } from "./frames"
 import {
   getGlobal,
+  getMemory,
   getPart,
   makeRecord,
   makeSpill,
   rawRef,
   refTest,
+  setMemory,
   setPart,
   writeSlow,
 } from "./objects"
@@ -147,13 +151,15 @@ function savedAt(i: i32): Mem { return memAt(RBP, -8 * (i + 1)) }
 function openFrame(g: Gen, fn: Fn) {
   const a = g.a
   if !fn.hasFrame { return }
-  if fn.frame <= SMALL_FRAME {
+  if fn.at >= FULL {
+    // The collector's own frames are few, and fit below the limit.
+  } else if fn.frame <= SMALL_FRAME {
     ins(a, CMP, true, RSP, STACK_LIMIT)
   } else {
     ins(a, LEA, true, RAX, memAt(RSP, -fn.frame))
     ins(a, CMP, true, RAX, STACK_LIMIT)
   }
-  jcc(a, CC_B, trapTo(g, STACK))
+  if fn.at < FULL { jcc(a, CC_B, trapTo(g, STACK)) }
   push(a, RBP)
   mov(a, RBP, RSP)
   if isPushed(fn) {
@@ -196,7 +202,7 @@ function call(
 ) {
   const a = g.a
   if r.caCallee < g.p.imports.length { return hostCall(g, fn, r) }
-  if !g.fns.has(r.caCallee) { return refuse(g, "a call of a shared helper") }
+  if !g.fns.has(r.caCallee) && !g.labels.has(r.caCallee) { return refuse(g, "a call of a shared helper") }
   if r.caWb.length > 0 { return refuse(g, "a record given as its fields") }
   const kinds = r.caArgs.map((o) => kindIn(g, fn, o, "an argument"))
   // Where the frame ends, or where this function's own arguments came.
@@ -296,6 +302,7 @@ function value(
     RGlobalGet => getGlobal(g, r, globalOf(g, r.ggSym, kind), to)
     RMakeRec => makeRecord(g, fn, repStoreHeap(fn.f.reps, rep), r.mrFields, to)
     RGetField => getPart(g, fn, r.gfV, null, r.gfIx, to)
+    RMemAccess => getMemory(g, fn, r, to)
     RRecMember => getPart(g, fn, r.rmbV, r.rmbHeap, r.rmbField, to)
     RRawOp => raw(g, fn, r, to)
     _ => refuse(g, "a list, a map, a text or memory")
@@ -497,6 +504,7 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       match r {
         RCall => call(g, fn, r, null, "none", false)
         RPrint => printText(g, r)
+        RMemAccess => setMemory(g, fn, r)
         _ => refuse(g, "an effect on a list, a map, a text or memory")
       }
     }

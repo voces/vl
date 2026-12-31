@@ -7,7 +7,15 @@ import { findIndex, some } from "std:array"
 import { Closed } from "../core/closed"
 import { repPart } from "../ir_rep_store"
 import { IrFn, OImm, OStr, OVar, Opnd, Rhs, irOpndRep } from "../ir"
-import { Site, Table } from "./layout"
+import {
+  AFTER_WORDS,
+  BLOCK,
+  HEAP_AT,
+  NEXT_AT,
+  ROOM_END_AT,
+  Shape,
+} from "./collect"
+import { STEP, Site, Table } from "./layout"
 import {
   Asm,
   MOV,
@@ -52,15 +60,19 @@ export const SLOTS = 32
 export const NOWHERE = -2147483648
 
 // The thread's block, whose address r15 always holds: how many bytes wait to be printed, how many of them belong to prints
-// that have ended, the lowest address of the stack pointer, the start of the heap, which r14 holds too, and as references
-// the place of the next object and the end of the room for them. The module's variables follow, eight bytes each, and then the bytes that wait.
+// that have ended, the lowest address of the stack pointer, and the words of the heap (`collect.vl`), whose start r14 holds
+// too. The entries of the heap's blocks follow, then the module's variables, eight bytes each, and then the bytes that wait.
 export const OUT_LEN = memAt(R15, 0)
 export const OUT_DONE = memAt(R15, 8)
 export const STACK_LIMIT = memAt(R15, 16)
-export const HEAP = memAt(R15, 24)
-export const NEXT = memAt(R15, 32)
-export const ROOM_END = memAt(R15, 40)
-const VARIABLES = ROOM_END.disp + 8
+export const HEAP = memAt(R15, HEAP_AT)
+export const NEXT = memAt(R15, NEXT_AT)
+export const ROOM_END = memAt(R15, ROOM_END_AT)
+// The bytes that the heap may have, which are all that a reference of 4 bytes reaches with room left for a copy.
+export const MOST_BLOCKS = 16384
+export const HEAP_BYTES: i64 = MOST_BLOCKS as i64 * (BLOCK * STEP) as i64
+export const BLOCK_TABLE = AFTER_WORDS
+const VARIABLES = BLOCK_TABLE + 8 * MOST_BLOCKS
 export const OUT_BYTES = 65536
 export function globalAt(i: i32): Mem { return memAt(R15, VARIABLES + 8 * i) }
 export function outAt(g: Gen): Mem { return globalAt(g.p.globals.length) }
@@ -85,6 +97,9 @@ export type Gen = {
   // What the program needs and nothing here writes.
   refused: Set<string>,
   runtime: Runtime,
+  shape: Shape,
+  // The label of each of the collector's tables, and of the start of the code (`start.vl:tellTables`).
+  tables: { types: i32, sites: i32, sitesEnd: i32, lists: i32, code: i32 },
   chains: Map<i32, Chain>,
   // The types of its objects; by module variable the bits that it begins with, null for what has no code; and the objects
   // that it begins with, which stand at the start of the heap.

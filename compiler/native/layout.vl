@@ -15,8 +15,9 @@ export const SMALL_SIZES: Sizes = { header: 4, ref: 4 }
 export const STEP = 8
 export const STEP_BITS = 3
 
-// The bits of a header: always set, so that it differs from a new place, and set in an object that stays where it is.
-export const HEAD_IS = 1
+// The bits of a header: set where the object has moved, to the place that stands behind its header, and in one that never
+// does.
+export const HEAD_MOVED = 1
 export const HEAD_STAYS = 16
 export const HEAD_BITS = 8
 
@@ -45,6 +46,36 @@ export type Table = {
 
 // The place `at` in the code behind a call, and the distances from rbp of the references that the frame there holds.
 export type Site = { at: i32, refs: i32[] }
+
+// The tables that the collector reads, as 4 bytes a number. `lists` has one for each kind of object, its size, how many
+// references it has and where, and one for each kind of site, how many and where; `types` and `sites` say by type number
+// and by place in the code where in `lists` theirs begins. The first list is that of the module's variables.
+export type Lists = { types: i32[], sites: i32[], lists: i32[] }
+
+export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
+  const lists: i32[] = [variables.length, ...variables]
+  const types: i32[] = [0]
+  for i in 0 until x.layouts.length {
+    const l = x.layouts[i]
+    if l == null { continue }
+    while types.length <= x.first[i] { types.push(0) }
+    types[x.first[i]] = lists.length
+    lists.push(l.size, l.refs.length, ...l.refs)
+  }
+  // Many places hold references at the same distances.
+  const had: Map<string, i32> = Map()
+  const at: i32[] = []
+  for s in sites {
+    const key = s.refs.map((r) => i32ToStr(r)).join(" ")
+    const known = had[key] ?? lists.length
+    if known == lists.length {
+      had[key] = known
+      lists.push(s.refs.length, ...s.refs)
+    }
+    at.push(s.at, known)
+  }
+  return { types, sites: at, lists }
+}
 
 export function partBytes(p: HeapPart, sizes: Sizes): i32 {
   return match p.hpAs {

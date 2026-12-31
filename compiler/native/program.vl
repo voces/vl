@@ -6,9 +6,11 @@ import { sortStable } from "../listutil"
 import { writeFn } from "./code"
 import { findChains } from "./chains"
 import { READ, RUN, Segment, elfFile } from "./elf"
-import { Gen } from "./gen"
+import { FULL, PLAIN, Shape, collector } from "./collect"
+import { FirstNum } from "../first_value"
+import { BLOCK_TABLE, Gen, globalAt } from "./gen"
 import { constantsOf, putBits } from "./constants"
-import { SMALL_SIZES, Sizes, layoutMistake, tableOf } from "./layout"
+import { layoutMistake, listsOf, tableOf } from "./layout"
 import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
 import { bind, link, newAsm, newLabel } from "./x64"
 
@@ -19,10 +21,10 @@ export type Native = { file: u8[], refused: string[], wrong: string[] }
 export function nativeFile(
   p: Closed,
   checks: boolean,
-  sizes: Sizes = SMALL_SIZES,
+  shape: Shape = PLAIN,
 ): Native {
   const a = newAsm()
-  const table = tableOf(p.reps.types, sizes)
+  const table = tableOf(p.reps.types, shape.sizes)
   const { firsts, constants } = constantsOf(table, p.globals)
   const g: Gen = {
     a,
@@ -34,6 +36,14 @@ export function nativeFile(
     traps: [],
     refused: Set(),
     runtime: newRuntime(a),
+    shape,
+    tables: {
+      types: newLabel(a),
+      sites: newLabel(a),
+      sitesEnd: newLabel(a),
+      lists: newLabel(a),
+      code: newLabel(a),
+    },
     chains: Map(),
     table,
     firsts,
@@ -52,8 +62,12 @@ export function nativeFile(
   }
   const rem = p.helper(HELP_F64_REM)
   if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
+  const own = collector(p.reps, shape, BLOCK_TABLE)
+  for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
+  g.labels[FULL] = newLabel(a)
   findChains(g)
   for x in p.externs { g.refused.add("the host's " + x) }
+  bind(a, g.tables.code)
   const start = newLabel(a)
   const first = newLabel(a)
   writeStart(g, start, first)
@@ -74,6 +88,7 @@ export function nativeFile(
   bind(a, first)
   for x in firsts { putBits(a.code, x ?? 0, 8) }
   for x in constants { a.code.push(x) }
+  writeTables(g)
   for text in g.texts.keys() {
     bind(a, g.texts[text] ?? __trap__())
     for x in text.bytes() { a.code.push(x) }
@@ -90,4 +105,23 @@ export function nativeFile(
     refused: [],
     wrong: g.wrong,
   }
+}
+
+// Writes what the collector reads of the program (`layout.vl:Lists`).
+function writeTables(g: Gen) {
+  const variables: i32[] = []
+  for v, i in g.p.globals {
+    if v != null && g.firsts[i] != null && !(v.vrFirst is FirstNum) {
+      variables.push(globalAt(i).disp)
+    }
+  }
+  const x = listsOf(g.table, g.sites, variables)
+  const put = (label: i32, words: i32[]) => {
+    bind(g.a, label)
+    for w in words { putBits(g.a.code, w as i64, 4) }
+  }
+  put(g.tables.types, x.types)
+  put(g.tables.sites, x.sites)
+  put(g.tables.sitesEnd, [])
+  put(g.tables.lists, x.lists)
 }
