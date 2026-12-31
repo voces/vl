@@ -323,6 +323,11 @@ compared, and used as keys, where the answer is known from how they were made.
 - So is a choice of two records written out beside a `new` type where a part is a constant in one arm and a variable of the
   base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`. Two lists of such records are refused
   too; two lists of plain values have the type of the variable and are unequal.
-- And some choices between two records that name the same fields, beside a union with a `new` type in it: the arms are made as
-  one record, of which the parts of each arm are not told apart. So it is with a whole number in one and an `f64` in the other, as
-  `x == if c { { k: 1 } } else { { k: 2.5 } }` for `{ k: Id } | { k: f64 }`, and where a second field differs in its name alone.
+- So are some choices whose arms are made as one type, beside a union with a `new` type in it (`type Id = new i32`), where
+  the parts of each arm are not told apart. Examples of `x == if c { … } else { … }`:
+  - the same fields, a whole number in one: `{ k: 1 }` and `{ k: 2.5 }`, `x: { k: Id } | { k: f64 }`;
+  - the same fields, two of which differ: `{ k: "a", v: 1 }` and `{ k: 2.5, v: 1 }`, `x: { k: string, v: i32 } | { k: f64, v: Id }`;
+  - one with the fields of the other and more: `{ id: 1 }` and `{ id: 2, n: "a" }`, `x: { id: Id } | { id: Id, n: string }`;
+  - two lists: `[1]` and `["a"]`, `x: Id[] | (string | f64)[]`.
+- So are two lists written out where one has an element from elsewhere and another with the same fields that is written
+  there: `[{ b: 5 }, { b: 5 }] == [x, { b: 5 }]` for an `x: { b: Id | null } | { d: i32 }`.
