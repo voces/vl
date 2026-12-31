@@ -329,5 +329,9 @@ compared, and used as keys, where the answer is known from how they were made.
   - the same fields, two of which differ: `{ k: "a", v: 1 }` and `{ k: 2.5, v: 1 }`, `x: { k: string, v: i32 } | { k: f64, v: Id }`;
   - one with the fields of the other and more: `{ id: 1 }` and `{ id: 2, n: "a" }`, `x: { id: Id } | { id: Id, n: string }`;
   - two lists: `[1]` and `["a"]`, `x: Id[] | (string | f64)[]`.
-- So are two lists written out where one has an element from elsewhere and another with the same fields that is written
-  there: `[{ b: 5 }, { b: 5 }] == [x, { b: 5 }]` for an `x: { b: Id | null } | { d: i32 }`.
+- So are two lists written out where one has an element from elsewhere and another with the same fields that is written there,
+  if the elements are a union or a part of theirs may be null: `[{ name: "o", id: 1 }, { name: "p", id: 2 }] == [op, { name:
+  "p", id: 2 }]` for an `op: { name: string, id: Id | null }`. Most other lists of this form are compared.
+- A wrong answer: a choice inside a list or a record written out, whose arms have different fields and one of which holds a
+  named constant, beside a `new` type. For `const ADMIN = "admin"` and an `ns: { n: S }[]` that holds "admin", `type S = new
+  string`, `ns == [if c { { n: ADMIN } } else { { size: 1 } }]` is false. With `"admin"` written out it is true.
