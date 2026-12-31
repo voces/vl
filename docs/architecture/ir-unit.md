@@ -78,7 +78,10 @@ extends them.
 **List operations.** Each takes its lists as variables and has -1 for its row. `RListElem` reads an element, whose
 index the producer knows is in the list; under `elTake` the index is the last one, and the list is cut to it. `RListLen` is the
 length. `RListCut` drops the tail, to a length no greater than the list's. `RListSlice` and
-`RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
+`RListJoin` make a fresh list and `RListPushMany` appends one, by a helper of the list's shape
+(`compiler/ir_helper.vl:irListSliceFnCode`, `irListJoinFnCode`, `irListAppendFnCode`). The first two helpers give the
+backing alone, and the list is made of it at the call, so binaryen can drop the object of a list that stays in its
+function. `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
 **Choices by number.** `compiler/ir_switch.vl` takes the chains of `if`s that compare one integer with constants. Where a
@@ -223,7 +226,7 @@ each module, or is fixed:
 | what the producer says of the module (`UnitModule`) | said beside each field; a test refuses a field that says nothing |
 | what a unit asks for: reps, heap types, helpers, asked globals (`Module.helpRows`, `synths`, `typeNames`, `heaps`, the heap types and storage notes in `reps`) | names; a rep and its notes through the key's graphs |
 | the rest of the `Module` | fixed: `moduleNew` gives each its start value |
-| what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
+| what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower` |
 | the byte writers' state (`Writer`, in the `Module`) | `peepholes` is off only under `-O`, which keeps no code; `why`, the first refusal, is emptied after each unit and else ends the build (`unitLinkRest`); the rest is fixed: written before it is read in each unit, or put back after use |
 | the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and no code of the `Module` can read them |
 

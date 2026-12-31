@@ -8,6 +8,11 @@ import {
   HELP_F64_REM,
   HELP_IDX_FAIL,
   HELP_INT_FAIL,
+  HELP_LIST_APPEND,
+  HELP_LIST_COPY,
+  HELP_LIST_GROW,
+  HELP_LIST_JOIN,
+  HELP_LIST_SLICE,
   HELP_MAP_COMPACT,
   HELP_MAP_LIVE,
   HELP_MAP_OP,
@@ -29,6 +34,7 @@ import {
   HELP_UTF8_CPLEN,
   HELP_UTF8_DEC,
   HELP_UTF8_ENC,
+  LIST_JOIN_STEP,
   MAP_OP_ROWS,
   Module,
   ModuleMark,
@@ -42,8 +48,7 @@ import {
   SYNTH_STR,
   TAIL_HELP,
   helpFn,
-  helpListCopyFn,
-  helpListGrowFn,
+  helpListFn,
   helpMapOpFn,
   synthFmtScratchIdx,
   synthGlobalIdx,
@@ -146,8 +151,8 @@ import { RecFacts, Recs, noRecFacts, recsNew } from "./ir_rec_writes"
 
 // A name's first letter says what it is. A type: `t` an own one, `r` a runtime's. A global (`globalName`):
 // `o` an own one, else one that code asked for. A function: `f` an own one, `i` the module's
-// `toStringI64Into`, `h` a shared helper; one that `g` grows a list, `c` copies its block, `q` compares two
-// values, `k` serves a map's keys, `w` stores into a map, `p` compacts it, `m` does the rest, `l` serves a flat list.
+// `toStringI64Into`, `h` a shared helper; one that `g` makes or grows a list, `q` compares two values,
+// `k` serves a map's keys, `w` stores into a map, `p` compacts it, `m` does the rest, `l` serves a flat list.
 
 const RUNTIME: RuntimeType[] = [
   "string",
@@ -275,11 +280,6 @@ function helperName(gen: Module, ix: i32): string {
   for h in FIXED {
     if fixedFn(gen, h) == ix { return "h" + h.fhName }
   }
-  for l in gen.lists {
-    const of = [typeName(gen, l.lsWrap), typeName(gen, l.lsBack)]
-    if helpListGrowFn(gen, l.lsWrap, l.lsBack) == ix { return parts("g", of) }
-    if helpListCopyFn(gen, l.lsWrap, l.lsBack) == ix { return parts("c", of) }
-  }
   for r in gen.eqReps {
     if helpEqRepFn(gen, r) == ix { return parts("q", [repName(gen, r)]) }
   }
@@ -298,6 +298,16 @@ function helperName(gen: Module, ix: i32): string {
   const row = gen.helpRows[at]
   if row < TAIL_HELP { return parts("w", [shapeName(gen, mapRowShape(row))]) }
   const kind = row - TAIL_HELP
+  for base, i in LIST_HELPS {
+    const k = kind - base
+    if k >= 0 && k < gen.lists.length {
+      const { lsWrap, lsBack } = gen.lists[k]
+      return parts(
+        "g" + i32ToStr(i) + ".",
+        [typeName(gen, lsWrap), typeName(gen, lsBack)],
+      )
+    }
+  }
   if kind >= FLAT_HELP_BASE {
     const h = gen.flatHelps[kind - FLAT_HELP_BASE]
     const of = typeName(gen, gen.flat[h.fhRow].frBack)
@@ -317,6 +327,18 @@ function helperName(gen: Module, ix: i32): string {
   }
   return ""
 }
+
+// The helpers of a list shape, by the kind of the first shape's.
+const LIST_HELPS = [
+  HELP_LIST_GROW,
+  HELP_LIST_COPY,
+  HELP_LIST_SLICE,
+  HELP_LIST_APPEND,
+  HELP_LIST_JOIN,
+  HELP_LIST_JOIN + LIST_JOIN_STEP,
+  HELP_LIST_JOIN + 2 * LIST_JOIN_STEP,
+  HELP_LIST_JOIN + 3 * LIST_JOIN_STEP,
+]
 
 const FLAT_OPS: FlatOp[] = ["get", "set", "default", "copy", "fixed"]
 
@@ -348,12 +370,11 @@ function helperAsk(gen: Module, name: string, reps: Map<string, i32>): i32 {
     if name == "h" + h.fhName { return fixedFn(gen, h) }
   }
   const kind = name[0]
-  if kind == 'g' || kind == 'c' {
-    const l = partAt(name, 1)
+  if kind == 'g' {
+    const l = partAt(name, 3)
     const wrap = typeAsk(gen, l.ptText)
     const back = typeAsk(gen, partAt(name, l.ptEnd).ptText)
-    if wrap < 0 || back < 0 { return -1 }
-    return if kind == 'g' { helpListGrowFn(gen, wrap, back) } else { helpListCopyFn(gen, wrap, back) }
+    return if wrap < 0 || back < 0 { -1 } else { helpListFn(gen, LIST_HELPS[name[1] - '0'], wrap, back) }
   }
   if kind == 'l' {
     const op = partAt(name, 1)
