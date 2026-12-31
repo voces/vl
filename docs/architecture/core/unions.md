@@ -211,8 +211,8 @@ place of the other side's type: of several records that have the same types for 
 types leave several (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside
 an `i64` is refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
 (`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
-refused. A constant (`values.vl:isOfConstants`) is compared as the `new` type beside it (`exprs.vl:nominalFor`). Two records
-in unions share a value whatever their fields, but two that only a `new` type keeps apart need a null in both.
+refused. A constant (`values.vl:isOfConstants`) is compared as the `new` type beside it (`exprs.vl:nominalFor`). Two records,
+lists, maps or sets in unions are compared only if some value is of both (`tests.vl:haveCommon`).
 
 ## Prevents by construction
 
@@ -233,9 +233,10 @@ in unions share a value whatever their fields, but two that only a `new` type ke
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
 - An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
-  nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
-  still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
-  leaves of one is also of its member's type, and is compared with that. A member of several that a `new` type is made of has its name (`tests.vl:pair`), and one is apart from another only by both what is known of it and its place. A name that a test took off a part keeps no two apart (`exprs.vl:areNeverLinked`). Where tests alone keep two sides apart, and the types of their places share a value, the answer is a constant with a warning (`exprs.vl:areShownApart`). It is asked after a value written out was made for the other side. A number beside a union takes its member only later, so numbers of two types never count as apart there.
+  nominal types are made of (`tests.vl:equalSeveral`), and which types mix by the nominal type that each value still is of,
+  then by the types of their places (`exprs.vl:namesApart`, E3.1a). What is written out takes the names from before the test
+  (`asNamed`). One exception is chosen: past a test for what a nominal type is made of, a value is of both types, so it may
+  equal either. Where only tests keep two sides apart, the answer is a constant with a warning (`areShownApart`).
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 

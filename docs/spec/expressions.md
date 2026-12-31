@@ -453,9 +453,6 @@ These rules apply at every depth. Fields that a type does not show are compared 
 > values, so `==` asks whether two values are the same, not which member they came from. Records with other
 > field names are refused by choice, so that `==` only compares fields that both types show.
 
-> Status: partial: where no type is written for one of the variables, a comparison with a union that shares no value with it
-> gives `false` and a warning, and is not refused, unless numbers of two types keep them apart.
-
 ### <a id="e3-1b"></a>**E3.1b** Comparing empty lists, maps and sets
 
 An empty list keeps its element type, and `==` looks at it. Two empty lists are equal if some value could
