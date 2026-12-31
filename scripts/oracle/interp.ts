@@ -5365,7 +5365,7 @@ export class Interp {
     const twin = nested && v instanceof Lit && !kOther && !!ok && ok.k === "expr" && isConstTree(ok.e);
     if (exp && !(exp.k === "name" && exp.name === "any") && !twin) {
       const at = this.numberPlace(exp, env);
-      const placed = at === "i32" || (at === "f64" || at === "f32") && v instanceof Lit && (v.lone || v.negLone);
+      const placed = (at === "f64" || at === "f32") && v instanceof Lit && (v.lone || v.negLone);
       if (!placed && wideOther()) return litTo(v as Lit, "i64");
       // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
       if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;

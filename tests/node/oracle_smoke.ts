@@ -223,6 +223,7 @@ test("oracle: the size a constant is read at", () => {
     ["const s: f32 = 0.25\nprint(if s > 0.0 { (16777217.0 - 1.5) + (if s > 0.0 { 0.5 } else { 2.5 }) } else { s })", "16777214"],
     ["const n: i32 = 1\nprint((if n == 0 { 0 } else { -9223372036854775807 }) | (if n == 0 { 1 } else { 0xFFFFFFFF }))", "-9223372032559808513"],
     ["print(((-1 >>> 3) ~/ 9000000002) as i64)", "256204778"],
+    ["const n: i32 = 100\nconst b: i64 = n + (if n == 0 { -9000000003 } else { 0xFFFFFFFF })\nprint(b)", "4294967395"],
   ]) {
     const o = interpret(src + "\n");
     if (o.kind !== "ok" || o.out.join("\n") !== want) throw new Error(`${src}: want ${want}, got ${o.kind} ${JSON.stringify(o.out)} ${o.msg}`);
