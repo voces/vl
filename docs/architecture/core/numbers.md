@@ -23,7 +23,8 @@ own. `constOperand` hands it over in a variable, so the end of a range reads no 
 **The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
 counts with what it comes to (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`. A
 `>>>` of a negative number stays a calculation, since its place says how many bits it reads. A way of small numbers that
-comes to an `i64` makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way.
+comes to an `i64` makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way
+and a cast read 64 bits.
 A larger calculation of constants around the choice still wraps ([T2.3b](../../spec/types.md#t2-3b)).
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
@@ -86,6 +87,8 @@ once the call is.
   nine choices in `f` is not.
 - Beside a radix literal in another branch, `(-1 >>> 1) + 1` with no type asked for wraps at 32 bits, where a `const` of it
   is the `i64` 2147483648.
+- There too, a sum of more than 256 combinations that may pass an `i32` is an `i64`, so it is refused beside an `f64`, as
+  it is with decimals alone.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
