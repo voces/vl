@@ -29,14 +29,18 @@ const MKDIR = 83
 const RMDIR = 84
 const UNLINK = 87
 const READLINK = 89
+const CHMOD = 90
 const GETUID = 102
 const GETDENTS64 = 217
+const SCHED_GETAFFINITY = 204
 const CLOCK_GETTIME = 228
 const EXIT_GROUP = 231
 const OPENAT = 257
 const UNLINKAT = 263
 const PIPE2 = 293
 const GETRANDOM = 318
+const MEMFD_CREATE = 319
+const EXECVEAT = 322
 
 // How `OPEN` opens: for writing, making the file, emptying it, at its end, only a directory, no link; and always so that
 // a program that is started doesn't get it.
@@ -771,12 +775,34 @@ function end(code: i32): never {
   __trap__()
 }
 
+// How the name begins that `vl test` starts a program by. Behind it is the number of the file for the program's errors,
+// and a space (`tests.vl`).
+export const TESTS = "vl test "
+
+// Which file the program's own errors go to: stderr, but for one that runs tests, where stderr takes only what ends it.
+let errors: i64 = -1
+function errorsAt(): i64 {
+  if errors < 0 {
+    const name = programName()
+    const head = TESTS.bytes()
+    let n = 0
+    let i = head.length
+    while i < name.length && name[i] != ' ' {
+      n = 10 * n + name[i] as i32 - '0'
+      i += 1
+    }
+    const isTests = i > head.length && same(name.slice(0, head.length), head)
+    errors = if isTests { n as i64 } else { 2 }
+  }
+  return errors
+}
+
 // The bytes that are behind `at`, as far as raw memory goes.
 export function io_write(fd: i32, at: i32, len: i32): i32 {
   __send_prints__()
   if fd != 1 && fd != 2 { return answer(EBADF) }
   if at < 0 || len <= 0 || !inMemory(at, len) { return answer(0) }
-  const r = writeAll(fd as i64, null, at, len)
+  const r = writeAll(if fd == 1 { 1 } else { errorsAt() }, null, at, len)
   if r < 0 && fd == 1 {
     // Whoever read it has gone, as `head` does.
     if r == -EPIPE as i64 { end(141) }
@@ -799,7 +825,8 @@ export function io_read(fd: i32, at: i32, cap: i32): i32 {
 export function io_terminal(fd: i32): i32 {
   if fd < 0 || fd > 2 { return 0 }
   const about = zeros(64)
-  return if sys(IOCTL, fd as i64, 0x5401, __bytes_address__(about)) == 0 { 1 } else { 0 }
+  const at = if fd == 2 { errorsAt() } else { fd as i64 }
+  return if sys(IOCTL, at, 0x5401, __bytes_address__(about)) == 0 { 1 } else { 0 }
 }
 
 // ── processes ────────────────────────────────────────────────────────────────
@@ -1033,10 +1060,106 @@ export function proc_spawn(
   ranCpu = (long(used, 0) + long(used, 16)) * 1000000
     + long(used, 8)
     + long(used, 24)
-  const how = word(status, 0)
-  // As a shell says it of one that a signal ended.
-  return answer(0)
-    + (if (how & 127) == 0 { how >> 8 & 255 } else { 128 + (how & 127) })
+  return answer(0) + exitCode(word(status, 0))
+}
+
+// The exit code of a program that ended as `how` says; as a shell says it of one that a signal ended.
+function exitCode(how: i32): i32 {
+  return if (how & 127) == 0 { how >> 8 & 255 } else { 128 + (how & 127) }
+}
+
+// ── what `vl` itself does (tools/vl/native.vl) ───────────────────────────────
+//
+// `std` has none of this. Each gives the system's number for an error, below 0.
+
+// The name that this program was started by, which `args` doesn't have.
+export function programName(): u8[] {
+  return if given() < 1 { [] } else { textAt(longAt(__start_address__() + 8)) }
+}
+
+// The same for `tests.vl`, which reaches this module as its host: byte `i`, or -1 behind the last.
+export function vltAsked(i: i32): i32 {
+  const name = programName()
+  return if i < name.length { name[i] as i32 } else { -1 }
+}
+
+// How many processors this program may use.
+export function processors(): i32 {
+  const set = zeros(1024)
+  let n = 0
+  if sys(SCHED_GETAFFINITY, 0, set.length as i64, __bytes_address__(set)) > 0 {
+    for x in set {
+      for k in 0 until 8 { n += x as i32 >> k & 1 }
+    }
+  }
+  return if n < 1 { 1 } else { n }
+}
+
+// Lets the file at `path` be started as a program.
+export function letRun(path: u8[]): i64 { return onPath(CHMOD, path, 0o755) }
+
+// A file that a program this one starts has too, by the same number: `path` emptied, or stderr where there is none.
+export function sharedFile(path: u8[] | null): i64 {
+  if path == null { return sys(FCNTL, 2, 0, 3) }
+  const fd = openFile(path, O_WRONLY | O_CREAT | O_TRUNC)
+  if fd < 0 { return fd }
+  const shared = sys(FCNTL, fd, 0, 3)
+  close(fd)
+  return shared
+}
+export function closeShared(fd: i64) { close(fd) }
+
+// Has the program that `file` holds take the place of this one, which ends here, with its name and arguments in `argv`.
+// It needs no file in a folder. It gives an answer only where that fails.
+export function become(file: u8[], argv: u8[][]): i64 {
+  __send_all__()
+  const none = zeros(1)
+  const fd = sys(MEMFD_CREATE, __bytes_address__(none), 1)
+  if fd < 0 { return fd }
+  const r = writeAll(fd, file, 0, file.length)
+  if r < 0 { return r }
+  const block = startBlock([], [], argv, environment([]))
+  const args = long(block, 16)
+  const env = long(block, 24)
+  // Each word is a distance, and the system wants addresses. Nothing here makes an object, so the block stays.
+  for k in args as% i32 ~/ 8 until long(block, 0) as% i32 {
+    const far = long(block, 8 * k)
+    if far != 0 { putLong(block, 8 * k, __bytes_address__(block) + far) }
+  }
+  return __system__(
+    EXECVEAT,
+    fd,
+    __bytes_address__(none),
+    __bytes_address__(block) + args,
+    __bytes_address__(block) + env,
+    0x1000,
+    0,
+  )
+}
+
+// Starts the program at `path` beside this one, with its name and arguments in `argv`: its process. It reads nothing,
+// and writes to the files `out` and `err` (`sharedFile`).
+export function startBeside(path: u8[], argv: u8[][], out: i64, err: i64): i64 {
+  __send_all__()
+  const none = openFile("/dev/null".bytes(), 0)
+  if none < 0 { return none }
+  const block = startBlock([path], [], argv, environment([]))
+  const pid = __start_program__(block, none as% i32, out as% i32, err as% i32)
+  close(none)
+  if pid < 0 { return pid }
+  const bad = long(block, 0)
+  if bad < 0 {
+    const _ = sys(WAIT4, pid)
+    return bad
+  }
+  return pid
+}
+
+// Waits for the end of any program that `startBeside` started: its process and its exit code.
+export function nextEnded(): { process: i64, code: i32 } {
+  const status = zeros(4)
+  const process = sys(WAIT4, -1, __bytes_address__(status))
+  return { process, code: exitCode(word(status, 0)) }
 }
 
 // ── clocks and random numbers ────────────────────────────────────────────────

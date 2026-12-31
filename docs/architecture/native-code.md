@@ -139,6 +139,11 @@ empty.
   modules, so each module that says `print`, which has no other name, gets it, and `servedHere` calls it where a print
   of the host's would stand. The reason of a failed cast rounds its number in the helper that the wasm output has too
   (`ir_helper.vl:irNumFailFnCode`).
+- **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
+  a call of its `vltServe`, which runs the tests that `vl test` names. There the program's own errors go to another file
+  than stderr (`linux.vl:errorsAt`), so stderr has only what ended it.
+- **What `vl` itself does.** The last functions of `linux.vl` start a program in place of this one or beside it. They
+  serve `tools/vl/native.vl` and no name of `std`.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
@@ -148,7 +153,7 @@ empty.
   which waits as a text (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not
   while it stops for another reason. A write to a pipe that nobody reads is an error here; a program that this one
   starts has the system's default, which ends it.
-- **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
+- **Where it is.** `compiler/entry_tooling.vl`, `scripts/native.vl` and `tools/vl/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
 - **Proof.** With `Shape.moves` every object moves whenever one is made, the old ones are overwritten with what no
   object begins with, which a collection stops at, and so are the registers that a call may change.

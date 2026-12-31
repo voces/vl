@@ -1,0 +1,483 @@
+// `vl` for Linux on x86-64 with no other host: the driver, and `vl run` and `vl test` by machine code. It is built by
+// `scripts/native.vl`. A program that `vl run` made takes the place of this one. `vl test` starts itself again for each
+// file, which writes that file's program, and then starts that, as many at once as there are processors.
+
+import { getEnv } from "std:env"
+import { parseI32, toString } from "std:fmt"
+import { ensureDir, readFile, readTextFile, writeFile } from "std:fs"
+import { flush, stderr, stdout, write, writeLine } from "std:io"
+import { IoError } from "std:process"
+import { join, split, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  CliAsk,
+  cliAnswer,
+  cliAsked,
+  cliTestAsked,
+  cliTestCompiled,
+  cliTestLoaded,
+  cliTestPoolStage,
+  cliTestRan,
+} from "../../compiler/cli"
+import {
+  SYSTEM_MODULE,
+  nameIsFsIntrinsic,
+} from "../../compiler/check_intrinsics"
+import { closedProgram, keepClosed } from "../../compiler/core_build"
+import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
+import { setHostModules, setOptimized } from "../../compiler/driver"
+import { PLAIN } from "../../compiler/native/collect"
+import {
+  TESTS,
+  become,
+  closeShared,
+  letRun,
+  nextEnded,
+  processors,
+  programName,
+  sharedFile,
+  startBeside,
+} from "../../compiler/native/linux"
+import { nativeFile } from "../../compiler/native/program"
+import { finish, scratchFile, serveCommand, stop } from "./driver"
+import { carriedNative } from "./native_carried"
+
+// The name that this program starts itself by to compile one test file, before the path of what it writes: the program
+// there, and beside it, where it made none, `.why`.
+const COMPILES = "vl compile "
+const ownName = decodeUtf8Lossy(programName())
+const compilesTo = if ownName.startsWith(COMPILES) { ownName.slice(COMPILES.length, ownName.length) } else { "" }
+
+// The one that compiles a test file has the file as its last argument.
+let testFile = ""
+// The `--root=` of the command line, which those that compile get too.
+let roots: string[] = []
+
+function source(name: string): string | null {
+  for m in carriedNative {
+    if m.name == name { return m.src }
+  }
+  return null
+}
+
+function begin(given: string[]) {
+  const cmd = if given.length == 0 { "" } else { given[0] }
+  if cmd != "run" && cmd != "test" { return }
+  if cmd == "test" {
+    roots = given.filter((a) => a.startsWith("--root="))
+    cliTestPoolStage(if compilesTo == "" { 1 } else { 2 })
+    if compilesTo == "" { return }
+    testFile = given[given.length - 1]
+  }
+  setOptimized(1)
+  keepClosed()
+  setHostModules(
+    [
+      {
+        key: SYSTEM_MODULE,
+        serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
+      },
+      { key: FLOATS_MODULE, serves: (name) => name == "print" },
+      { key: TESTS_MODULE, serves: (name) => cmd == "test" && name == "vltServe" },
+    ],
+  )
+}
+
+// Stops a command line that asks for memory, which no machine code is made for. The compiler has found it in order.
+function refuseMemory(flags: readonly string[]) {
+  for a in flags {
+    if a == "--" { return }
+    for f in ["--shared-memory", "--initial-memory", "--max-memory"] {
+      if a.startsWith(f) { unserved(f) }
+    }
+  }
+}
+
+function unserved(flag: string): never {
+  stop("`\{flag}` is not served by this build of the compiler", 2)
+}
+
+// A test file ends by running its tests, on a line of its own behind it, so that no place in it changes.
+function entry(path: string, text: string): string {
+  return if testFile != "" && path == testFile { text + "\nextern function vltServe(): void; vltServe()" } else { text }
+}
+
+// The program that was compiled, or why there is none, behind a NUL where that is a mistake of the compiler.
+function machineCode(): u8[] | string {
+  const p = closedProgram()
+  if p == null { return "\0the compiler kept no program" }
+  const n = nativeFile(p, true, PLAIN)
+  if n.wrong.length > 0 {
+    return "\0the compiler made a mistake: " + join(n.wrong, "; ")
+  }
+  const host = "the host's extern "
+  const unknown = n.refused.find((x) => x.startsWith(host))
+  if unknown != null {
+    return "extern function `\{unknown.slice(host.length, unknown.length)}` is declared but this host does not provide it (`vl` implements: nowMillis, entropyU64, monotonicNanos)"
+  }
+  if n.file.length == 0 {
+    return "this build of the compiler has no machine code for "
+      + join(n.refused, ", ")
+  }
+  return n.file
+}
+
+// The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
+function run(fields: string[], given: readonly string[]): never {
+  if fields[0] != "wasmtime" { unserved("--engine") }
+  if fields[2] != "" { unserved("--profile") }
+  if fields[4] != "0" { unserved("--extern") }
+  refuseMemory(given)
+  const file = machineCode()
+  if file is string {
+    const isBug = file.startsWith("\0")
+    stderr.writeLine(
+      "Error: \{if isBug { file.slice(1, file.length) } else { file }}",
+    )
+    finish(if isBug { 70 } else { 1 })
+  }
+  const bad = become(
+    file,
+    ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes()),
+  )
+  stop("cannot start the program: os error \{-bad}")
+}
+
+// ── vl test ──────────────────────────────────────────────────────────────────
+
+type Ran = { status: 0 | 1 | 2, msg: string, out: string }
+
+// A test file: the program at `exe`, and what it has shown. `ran` has the tests that ended, by their number.
+type TestFile = {
+  path: string,
+  exe: string,
+  why: string | null,  // why it doesn't compile
+  names: string[],
+  top: string,         // what its top level printed
+  lost: string | null, // why its top level failed
+  ran: Map<i32, Ran>,
+}
+const files: TestFile[] = []
+
+// A program that this one started: what it does for `file`, and the files that it writes.
+type Job = {
+  file: TestFile,
+  compiles: boolean,
+  first: i32,
+  out: string,
+  err: string,
+  report: string,
+}
+
+function test(cmd: i32, ask: CliAsk) {
+  match cmd {
+    7 => compiled()
+    19 => unserved("--extern")
+    11 => {
+      files.push(
+        {
+          path: ask.path,
+          exe: scratchFile(),
+          why: null,
+          names: [],
+          top: "",
+          lost: null,
+          ran: Map(),
+        },
+      )
+    }
+    12 => {
+      const flags = split(ask.data, "\n")
+      refuseMemory(flags)
+      runAll(flags)
+      for f in files { cliTestCompiled(f.why) }
+    }
+    8 => {
+      for f in files {
+        if f.why == null { cliTestLoaded(f.names, f.top, f.lost) }
+      }
+    }
+    _ => {
+      const filter = cliTestAsked().filter
+      for f in files {
+        for name, i in f.names {
+          if f.why != null || f.lost != null || !name.includes(filter) {
+            continue
+          }
+          const r = f.ran[i] ?? { status: 1, msg: "it did not run", out: "" }
+          cliTestRan(r.status, r.msg, r.out)
+        }
+      }
+    }
+  }
+}
+
+// The one that compiles a test file made no program: the file's part of the report says why.
+function done() {
+  if compilesTo != "" {
+    writeFile(compilesTo + ".why", cliAsked().data.bytes())
+  }
+}
+
+// The one that compiles a test file is done with it.
+function compiled() {
+  const file = machineCode()
+  if file is string {
+    writeFile(compilesTo + ".why", file.bytes())
+    finish(1)
+  }
+  const bad = writeFile(compilesTo, file)
+  if bad != null { stop(bad.msg) }
+  letRun(compilesTo.bytes())
+  finish(0)
+}
+
+// How many programs run at once: as `--jobs` or `$VL_JOBS` says, or one for each processor.
+function jobsAtOnce(): i32 {
+  const asked = cliTestAsked().jobs
+  if asked > 0 { return asked }
+  const own = getEnv("VL_JOBS")
+  if own is string {
+    const n = parseI32(trim(own))
+    if n != null && n > 0 { return n }
+    stderr.writeLine("vl: ignoring VL_JOBS=\"\{own}\": want a positive integer")
+  }
+  return processors()
+}
+
+// How many compile at once: each may take 1 GiB, and half of the free memory is theirs.
+function compilesAtOnce(jobs: i32): i32 {
+  const info = readTextFile("/proc/meminfo")
+  if info is IoError { return if jobs < 4 { jobs } else { 4 } }
+  for l in split(info, "\n") {
+    if !l.startsWith("MemAvailable:") { continue }
+    const digits = trim(l.slice(13, l.length).replaceAll("kB", ""))
+    const room = (parseI32(digits) ?? 0) ~/ 2097152
+    return if room < 1 { 1 } else if room < jobs { room } else { jobs }
+  }
+  return jobs
+}
+
+// Compiles every file with `flags`, and runs its program as often as a test ends it.
+function runAll(flags: string[]) {
+  const jobs = jobsAtOnce()
+  const most = compilesAtOnce(jobs)
+  const running: Map<i64, Job> = Map()
+  const waiting: Job[] = []
+  let next = 0
+  let compiling = 0
+  while true {
+    while running.length < jobs {
+      const ready = waiting.pop()
+      if ready != null {
+        running[startTests(ready)] = ready
+      } else if next < files.length && compiling < most {
+        const job = jobOf(files[next], true, 0)
+        next += 1
+        compiling += 1
+        running[startCompile(job, flags)] = job
+      } else {
+        break
+      }
+    }
+    if running.length == 0 { return }
+    const e = nextEnded()
+    const job = running[e.process]
+    if job == null { continue }
+    running.delete(e.process)
+    if job.compiles {
+      compiling -= 1
+      job.file.why = whyNone(job, e.code)
+      if job.file.why == null { waiting.push(jobOf(job.file, false, 0)) }
+    } else {
+      const again = readReport(job, e.code)
+      if again >= 0 { waiting.push(jobOf(job.file, false, again)) }
+    }
+  }
+}
+
+function jobOf(file: TestFile, compiles: boolean, first: i32): Job {
+  return {
+    file,
+    compiles,
+    first,
+    out: scratchFile(),
+    err: scratchFile(),
+    report: scratchFile(),
+  }
+}
+
+// The number of the file at `path` (`linux.vl:sharedFile`).
+function shared(path: string | null): i64 {
+  const fd = sharedFile(path?.bytes())
+  if fd < 0 { stop("cannot write \{path ?? "stderr"}: os error \{-fd}") }
+  return fd
+}
+
+function start(
+  exe: string,
+  argv: string[],
+  out: i64,
+  err: i64,
+  more: i64[],
+): i64 {
+  const pid = startBeside(exe.bytes(), argv.map((a) => a.bytes()), out, err)
+  for fd in [out, err, ...more] {
+    if fd != 1 { closeShared(fd) }
+  }
+  if pid < 0 { stop("cannot start \{exe}: os error \{-pid}") }
+  return pid
+}
+
+function startCompile(job: Job, flags: string[]): i64 {
+  // This program's own flags for the run are of no use to one that makes machine code.
+  const own = flags.filter((f) => f == "--concise" || f.startsWith("--color="))
+  const argv = [
+    COMPILES + job.file.exe,
+    "test",
+    ...own,
+    ...roots,
+    job.file.path,
+  ]
+  return start("/proc/self/exe", argv, shared(job.out), shared(job.err), [])
+}
+
+// Why the file of the ended `job` has no program, or null.
+function whyNone(job: Job, code: i32): string | null {
+  if code == 0 { return null }
+  const why = readTextFile(job.file.exe + ".why")
+  if why is string { return why }
+  const said = textOf(job.err)
+  return "\0the compile of `\{job.file.path}` stopped with exit \{code}\n\{said}"
+}
+
+function startTests(job: Job): i64 {
+  const asked = cliTestAsked()
+  const errors = shared(null)
+  if asked.streams {
+    const what = if job.first > 0 { ", again after a trap" } else { "" }
+    stdout.write("=== RUN  \{job.file.path} (top level\{what})\n")
+    stdout.flush()
+  }
+  const tells = if asked.streams { 1 } else { 0 }
+  const name = [
+    "\{TESTS}\{errors} \{job.first} \{tells}",
+    job.out,
+    job.report,
+    job.file.path,
+    asked.filter,
+  ]
+  return start(
+    job.file.exe,
+    [join(name, "\n")],
+    if asked.streams { 1 } else { shared(job.out) },
+    shared(job.err),
+    [errors],
+  )
+}
+
+function textOf(path: string): string {
+  const bytes = readFile(path)
+  return if bytes is IoError { "" } else { decodeUtf8Lossy(bytes) }
+}
+
+// What ended a test, by what the program wrote before it stopped, as the report of `vl test` says it.
+function whyEnded(job: Job): string {
+  const lines = split(trimEnd(textOf(job.err)), "\n")
+  const last = lines[lines.length - 1]
+  if !last.startsWith("trap: ") { return join(lines, "\n") }
+  lines[lines.length - 1] = "wasm " + last
+  const all = join(lines, "\n")
+  const failed = "test failed: "
+  if !all.startsWith(failed) { return all }
+  return join(lines.slice(0, lines.length - 1), "\n").slice(
+    failed.length,
+    all.length,
+  )
+}
+
+function trimEnd(s: string): string {
+  let end = s.length
+  while end > 0 && s[end - 1] == '\n' { end -= 1 }
+  return s.slice(0, end)
+}
+
+// Reads the report (`linux.vl:serveTests`) of the ended `job`: the first test of the next program for this file, or -1
+// where all have run.
+function readReport(job: Job, code: i32): i32 {
+  const text = readFile(job.report)
+  if text is IoError { stop(text.msg) }
+  const read = readFile(job.out)
+  const out: u8[] = if read is IoError { [] } else { read }
+  const printed = (from: i32, to: i32) => {
+    return if from <= to && to <= out.length { decodeUtf8Lossy(out.slice(from, to)) } else { "" }
+  }
+  const f = job.file
+  let hasTop = false
+  let running = -1
+  let from = 0
+  let at = 0
+  while at < text.length {
+    let end = at
+    while text[end] != '\n' { end += 1 }
+    const words = split(decodeUtf8Lossy(text.slice(at, end)), " ")
+    const n = (i: i32) => parseI32(words[i]) ?? 0
+    at = end + 1
+    match words[0] {
+      "top" => {
+        hasTop = true
+        if job.first == 0 { f.top = printed(0, n(1)) }
+      }
+      "test" => {
+        if job.first == 0 {
+          f.names.push(decodeUtf8Lossy(text.slice(at, at + n(1))))
+        }
+        at += n(1)
+      }
+      "run" => {
+        running = n(1)
+        from = n(2)
+      }
+      _ => {
+        const isSkip = n(2) == 1
+        f.ran[n(1)] = {
+          status: if isSkip { 2 } else { 0 },
+          msg: "",
+          out: if isSkip { "" } else { printed(from, n(3)) },
+        }
+        running = -1
+      }
+    }
+  }
+  if hasTop && running < 0 && code == 0 { return -1 }
+  const why = whyEnded(job)
+  // The program ended by itself, which ends the run, as where the tests run in this process.
+  if !why.includes("trap: ") && !textOf(job.err).includes("trap: ") {
+    finish(code)
+  }
+  if !hasTop {
+    if job.first == 0 {
+      f.top = printed(0, out.length)
+      f.lost = why
+      return -1
+    }
+    for _name, i in f.names {
+      if i >= job.first {
+        f.ran[i] = {
+          status: 1,
+          msg: "re-instantiating after a trap: " + why,
+          out: "",
+        }
+      }
+    }
+    return -1
+  }
+  f.ran[running] = { status: 1, msg: why, out: printed(from, out.length) }
+  const filter = cliTestAsked().filter
+  for i in running + 1 until f.names.length {
+    if f.names[i].includes(filter) { return i }
+  }
+  return -1
+}
+
+serveCommand({ source, begin, entry, run, test, done })

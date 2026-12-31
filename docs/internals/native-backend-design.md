@@ -213,39 +213,76 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the engine: configuration, the compiler's own calls, collectors, stacks, fuel, profilers, traps, the instance and value plumbing, `std:wasm`'s guests, the names in a validator's message | 3,300 lines | native code, which has no engine; `std:wasm` and the validator's message need an answer of their own there |
 | the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
-| the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/main.vl` is its replacement |
+| the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
 | `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
 | finding `std` and a module's root | 500 | native code; the driver does both |
 
-**The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
-`compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
-Rust host. The driver builds itself, byte for byte, on any engine that serves the floor, and is the program the native
-backend compiles at step 9:
+**The driver.** `tools/vl/driver.vl` is the compiler and a host for it in one VL program, on `std` and one row of the
+floor. It has two builds. `tools/vl/main.vl` runs on any engine that serves the floor, runs no programs, and builds
+itself byte for byte. `tools/vl/native.vl` is `vl` for x86-64 Linux: it also has the native backend, and runs programs
+as processes. `compiler/entry.vl` is a third build of the compiler and imports nothing, for the editor, the playground
+and the Rust host.
 
 ```sh
 vl build tools/vl/main.vl -o vlc.wasm
 vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
+vl run scripts/native.vl -- build tools/vl/native.vl vl2
+vl2 run program.vl
 ```
 
-**Order.** Each step is a PR of its own.
+**`vl run`** hands the program to the system in memory (`linux.vl:become`), where it takes the place of the driver. So
+streams, signals and the exit code are the program's own, no file is written, and a small program compiles and ends in
+70 ms.
 
-1. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
-2. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-3. The compile cache in the driver, once it starts as fast as a hit answers.
-4. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
+**`vl test`** starts copies of the driver, one for each file, which write the file's program. The driver then starts
+that program, as many at once as there are processors (`linux.vl:startBeside`, `nextEnded`). The program runs its tests
+and reports each to a file, and one started anew goes on behind a test that ended it. Starting programs beside this one
+belongs to the driver alone: `std` has no name for it, and no row of the floor.
+
+**What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many of the 921
+tests under `tests/vl` fail for it when they start the driver. Of its 149 files the driver runs all but the one of `std:wasm`, with
+the same results.
+
+| command | lacks | tests |
+|---|---|---|
+| `vl run`, `vl build --engine` | running a `.wasm` file, `--engine=node` and the others | 115 |
+| `build`, `check`, `run` | the caches | 45 |
+| `vl run`, `vl test` | after a trap, the source lines and the note; colours of printed values | 35 |
+| `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
+| `vl run --batch` | all of it | 15 |
+| `check` | several files at once (`--jobs`); one record for a file that ends the compiler | 2 |
+| `vl run`, `vl test` | `--extern`, a test file that declares a host function, `std:wasm` | 3 |
+| `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
+| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
+
+`-O` and `-O3` change nothing for a program that runs as machine code, which is always optimized. `--no-capture` runs
+the top level of each file right before its tests, not all of them first.
+
+**Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
+
+1. `vl run --batch`, and `vl check` of several files, by copies of the driver. The corpus tests need both.
+2. What a program says when it traps, from the facts of its frames, and the colours.
+3. `--engine` and `.wasm` files by an engine on `PATH`. What a plain `vl run file.wasm` does without one is the owner's
+   decision; the driver refuses it with exit code 2.
+4. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
+   a validator in VL or an engine.
+5. `--extern`, functions that a host doesn't have, and the memory flags.
+6. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+   keep an engine; the others leave the flag out.
+7. The compile cache. A hit under the Rust host takes 3 ms, and starting the driver 2 ms; what a small program gains is
+   measured first.
+8. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+   The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
 
 - **Kept results.** A function's own text is not a sufficient key: `ir_flat.vl:flatDecideUnits` stores a list flat or
   not by what the whole program does. Reuse per function needs a list of everything the code depends on and of the
   distances to correct. A build with kept results gives the bytes of a clean one.
-- **`vl run`** writes a file and starts it. macOS signs and Windows may scan every new file, so a thousand starts are
-  timed there first; if that is slow, `vl` loads the code itself.
-- **`vl test` on all cores** starts copies of `vl`, each with its share of the files. No threads are needed. A native
-  program can't be asked for a message after it ended, so it writes the message before it stops, and the tests after a
-  failed one run in a new process.
+- **`vl run`** needs a file on macOS and Windows. macOS signs and Windows may scan every new file, so a thousand starts
+  are timed there first; if that is slow, `vl` loads the code itself.
 - **Processors.** x86-64-v2, checked at the start, and all 64-bit ARM, where division by zero and conversions that
   don't fit are tested in the code.
 - **Files.** ELF; Mach-O with 16 KB pages and a signature that the compiler writes; PE with a table of frames.
