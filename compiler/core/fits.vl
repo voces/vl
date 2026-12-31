@@ -29,6 +29,7 @@ import {
   bodyOf,
   intText,
   isContainer,
+  isObjectKey,
   isOneForm,
   keep,
   keptAt,
@@ -578,7 +579,7 @@ function sharesValues(ts: Types, a: i32, b: i32): boolean {
     return true
   }
   const x = typeAt(ts, structure(ts, a))
-  return x.kids.length > 0 && x.form == sortOf(ts, structure(ts, b))
+  return x.kids.length > 0 && isOneForm(x, typeAt(ts, structure(ts, b)))
 }
 
 // Whether each element of type `a` can be read as a `b` where it is stored: stored alike, a number
@@ -611,7 +612,7 @@ function isView(ts: Types, t: i32, from: i32): boolean {
   const x = typeAt(ts, structure(ts, t))
   return ["list", "map", "set"].includes(x.form)
     && x.marks[0]
-    && x.form == sortOf(ts, structure(ts, from))
+    && isOneForm(x, typeAt(ts, structure(ts, from)))
 }
 
 // Whether a slot of `a` is to the machine what a slot of `b` is. `null` alone is the null reference,
@@ -1497,15 +1498,28 @@ export function holdsUnsaid(ts: Types, t: i32): boolean {
 export function isKeyType(ts: Types, t: i32): boolean {
   const s = shapeOf(ts, t)
   if shapeMembers(ts, s).some((m) => STORED_ONLY.includes(m)) { return false }
-  return !holdsPart(
+  return !comparesPart(
     ts,
     s,
-    Set(),
     (n) => n.form == "func"
       || n.form == "known"
       || n.form == "prim" && n.name == "v128"
       || isAnyNode(n),
   )
+}
+
+// Whether `==` on two values of type `t` would come to a function.
+export function comparesFunc(ts: Types, t: i32): boolean {
+  return comparesPart(ts, t, (n) => n.form == "func" || n.form == "known")
+}
+
+// Whether `t` or a part of it that `==` compares by what it holds passes `test`.
+function comparesPart(
+  ts: Types,
+  t: i32,
+  test: (n: TypeNode) => boolean,
+): boolean {
+  return partIn(ts, t, Set(), true, test, false) >= 0
 }
 
 // Whether each value of type `t` but null, one of a type parameter in it aside, may be an object of its own, which `===` tells from others (E3.4).
@@ -1596,13 +1610,14 @@ function holdsPart(
 }
 
 // The first of `t` and its parts, at any depth, that passes `test`, or -1. What a function uses from around it is a
-// part where `captures` says so.
+// part where `captures` says so, and the keys that `===` compares are parts where `objects` does.
 function partIn(
   ts: Types,
   t: i32,
   done: Set<i32>,
   captures: boolean,
   test: (n: TypeNode) => boolean,
+  objects: boolean = true,
 ): i32 {
   const s = shapeOf(ts, t)
   const n = typeAt(ts, structure(ts, s))
@@ -1610,9 +1625,12 @@ function partIn(
   if n.kids.length == 0 && n.form != "new" || done.has(s) { return -1 }
   done.add(s)
   if n.form == "known" && !captures { return -1 }
-  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, captures, test) }
-  for c in n.kids {
-    const at = partIn(ts, c, done, captures, test)
+  if n.form == "new" {
+    return partIn(ts, baseOf(ts, s), done, captures, test, objects)
+  }
+  for c, i in n.kids {
+    if !objects && isObjectKey(n, i) { continue }
+    const at = partIn(ts, c, done, captures, test, objects)
     if at >= 0 { return at }
   }
   return -1

@@ -1605,7 +1605,7 @@ print(f("a")) // prints a
 print(f(null)) // prints none
 ```
 
-There are four such patterns, and `infer` is refused anywhere else, including in a function's
+There are six such patterns, and `infer` is refused anywhere else, including in a function's
 signature or a type alias:
 
 | pattern | what the name stands for |
@@ -1613,9 +1613,10 @@ signature or a type alias:
 | `(infer E)[]` | the element type of a list |
 | `Map<infer K, infer V>` | the key type and value type of a map ([records.md §T7.1](records.md#t7-1)) |
 | `Set<infer E>` | the element type of a set ([records.md §T7.2](records.md#t7-2)) |
+| `IdentityMap<infer K, infer V>` | the key type and value type of an identity map ([records.md §T7.6](records.md#t7-6)) |
+| `IdentitySet<infer E>` | the element type of an identity set ([records.md §T7.6](records.md#t7-6)) |
 | `(infer U) \| null` | `T` without `null`, when `T` accepts `null` and something else |
 
-- **`IdentityMap` and `IdentitySet`** ([records.md §T7.6](records.md#t7-6)) have the same patterns as `Map` and `Set`.
 - **These patterns do not nest.** `Set<(infer E)[]>` is refused. Name the element type first, then
   `match` on that name.
 - **In a map pattern**, the key or the value can be a written type instead: `Map<string, infer V>`
@@ -1636,7 +1637,9 @@ print(holds([1], Map<string, i32>())) // prints yes
 print(holds([1], Map<string, string>())) // prints no
 ```
 
-- **A key's name** can always be used as a key type ([records.md §T7.3](records.md#t7-3)).
+- **A key's name** can be used as a key type of the same kind of map or set: of a `Map` or a `Set`
+  ([records.md §T7.3](records.md#t7-3)), or of an `IdentityMap` or an `IdentitySet`
+  ([records.md §T7.6](records.md#t7-6)).
 - **The name hides** any type of the same name until the arm ends, such as a type parameter, a
   declared type, or an `infer` name of an arm around it ([statements.md §S3.3](statements.md#s3-3)).
 

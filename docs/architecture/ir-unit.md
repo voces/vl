@@ -119,7 +119,7 @@ the same lists are one shape in whatever order they are made. A map on `Sub[]`'s
 type that `Sub` extends, and `rhsNotBare` refuses a write its lists can't hold. Where the values hold
 the map itself, `unitMapType` notes the map's heap type before those are set, and `unitMap`
 comes after. The operations name the shape:
-`RMapNew` (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
+`RMapNew` (an empty map, of its destination's rep, whose key is wrapped where `===` compares it), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
 clear, the keys and values as lists). A find answers the entry counted from 1, or 0;
 a walk counts from 0, and `meFrom` says which an entry read takes. Maps

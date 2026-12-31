@@ -30,13 +30,7 @@ import {
   when,
 } from "./code"
 import { forEach } from "./build_lists"
-import {
-  asEach,
-  folded,
-  give,
-  kindsAt,
-  nullOr,
-} from "./by_layout"
+import { asEach, folded, give, kindsAt, nullOr } from "./by_layout"
 import { hasOwnHash, holdsRecord, kindOf, knownAs, ownOf } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
@@ -90,7 +84,7 @@ import {
   structure,
 } from "./shapes"
 import { Layouts, repType, storageOf } from "./storage"
-import { asPlain, pair } from "./tests"
+import { asPlain, pair, sameObject } from "./tests"
 import { trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
@@ -237,7 +231,9 @@ export function withEquals(
   // Which records have a number is known before any map is asked how it compares its keys.
   for x in g.maps {
     const n = kindOf(ts, x.t)
-    if isByIdentity(n) { countRecords(ts, ls, asStored(ts, heldAt(ts, n.kids[0]))) }
+    if isByIdentity(n) {
+      countRecords(ts, ls, asStored(ts, heldAt(ts, n.kids[0])))
+    }
   }
   let maps = 0
   let compares = 0
@@ -836,12 +832,13 @@ function sameParts(
     return
   }
   const isList = n.form == "list"
+  const byObject = isByIdentity(n)
   const size = (v: Value) => if isList { lengthOf(w, v.op) } else { sizeOf(w, v.op) }
   orFalse(w, binary(w.b, BOOL, "eq", size(x), size(y)))
   const p = if shown == null { null } else { shown.x }
   const q = if shown == null { null } else { shown.y }
   const may = if isList { mayBe(w, readOf(w, x.ty), readOf(w, y.ty))
-    && !(how.strict && areOtherNumbers(w.ts, readOf(w, x.ty), readOf(w, y.ty))) } else { mayBe(w, kidOf(w, x, p, 0), kidOf(w, y, q, 0))
+    && !(how.strict && areOtherNumbers(w.ts, readOf(w, x.ty), readOf(w, y.ty))) } else { (byObject || mayBe(w, kidOf(w, x, p, 0), kidOf(w, y, q, 0)))
     && (n.kids.length == 1 || mayBe(w, kidOf(w, x, p, 1), kidOf(w, y, q, 1))) }
   if !may {
     give(w, binary(w.b, BOOL, "eq", size(x), imm(I32, 0)))
@@ -864,8 +861,8 @@ function sameParts(
         }
         assign(w.b, at, let_(w.b, I32, find))
       } else {
-        const one = if shown == null && !how.strict { inPlace(w, keyAt(w, x.ty, x.op, k)) } else { null }
-        if one != null && holdsRecord(w.ts, one.ty) {
+        const one = if byObject || shown == null && !how.strict { inPlace(w, keyAt(w, x.ty, x.op, k)) } else { null }
+        if one != null && (byObject || holdsRecord(w.ts, one.ty)) {
           assign(w.b, at, entryOf(w, ls, y, one, -1, how.tracks) ?? imm(I32, 0))
         } else {
           findsByAll(w, x, y, k, at, how, p, q)
@@ -947,8 +944,8 @@ function waysOf(ts: Types, ls: Layouts, t: i32): i32[] {
   return out
 }
 
-// The entry of map `m` whose key equals `looked`, counted from 1, or 0; null where the types say that none does. That may be
-// stored in a way that no key of `m` is. `place` is the type that the program knows the keys at, or -1.
+// The entry of map `m` whose key is one with `looked`, counted from 1, or 0; null where the types say that none is. That
+// may be stored in a way that no key of `m` is. `place` is the type that the program knows the keys at, or -1.
 function entryOf(
   w: Walk,
   ls: Layouts,
@@ -961,14 +958,25 @@ function entryOf(
   // By what it is stored as: no slot of the type that its place knows it at has to hold it.
   const key = plain(ownOf(ts, looked.ty), looked.op)
   const own = heldAt(ts, kindOf(ts, m.ty).kids[0])
-  if !mayBe(w, key.ty, own) { return null }
+  const byObject = isByIdentity(kindOf(ts, m.ty))
+  if isVacant(ts, key.ty) || isVacant(ts, own) { return null }
+  if !byObject && !canBeEqual(ts, key.ty, own) { return null }
   const at = local(w.b, I32)
   assign(w.b, at, imm(I32, 0))
+  if byObject && (isParted(ts, key.ty) || isParted(ts, own)) {
+    const x = inPlace(w, key)
+    eachEntry(w, m, (k, out) => {
+      const is_ = sameObject(w, inPlace(w, keyAt(w, m.ty, m.op, k)), x)
+      foundAt(w, at, k, is_, out)
+    })
+    return ovOf(at)
+  }
   const ways = kindsAt(ts, ls, own)
   const kinds = kindsAt(ts, ls, key.ty)
   // A `readonly` field is read at the type of the place, as `equalOf` does, which has to know how the keys are stored.
   const all = waysOf(ts, ls, own).concat(waysOf(ts, ls, key.ty))
-  const isShown = place >= 0
+  const isShown = !byObject
+    && place >= 0
     && readsApart(ts, place, [])
     && all.some((k) => haveOtherNumbers(ts, k, place))
   if isShown {
@@ -1012,7 +1020,7 @@ function entryOf(
           { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m.op, k], hoHit: false },
         ),
       )
-    } else if ways.some((t) => canMeet(w, t, x.ty)) {
+    } else if !byObject && ways.some((t) => canMeet(w, t, x.ty)) {
       byAll(x)
     }
     branch(w.b, out)
@@ -1237,10 +1245,12 @@ function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
     })
     return ovOf(h)
   }
-  // Two maps are equal in whatever order their entries came, so the code of a value's place comes from its key.
+  // Two maps are equal in whatever order their entries came, so the code of a value's place comes from its key. A key
+  // that is an object adds only that it is there.
+  const byObject = isByIdentity(n)
   const partAs = (x: Value, part: i32) => widest(w, seenAt(w, x, shown, part))
   eachEntry(w, v, (k, _out) => {
-    const key = lasting(w, wholeOf(w, partAs(keyAt(w, v.ty, v.op, k), 0)))
+    const key = if byObject { imm(I32, WHOLE) } else { lasting(w, wholeOf(w, partAs(keyAt(w, v.ty, v.op, k), 0))) }
     add(folded(w, code, key))
     if n.form == "set" { return }
     const at = lasting(w, folded(w, key, code))

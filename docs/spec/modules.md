@@ -532,8 +532,8 @@ function show(self: i32): string { return "i" }
 print(show("a")) // refused: several functions are named `show`, and only a method call says which
 ```
 
-**The kinds** are `string`, list, map, `Set`, `boolean`, number, function, and each declared record
-or `new` type.
+**The kinds** are `string`, list, `Map`, `Set`, `IdentityMap`, `IdentitySet`, `boolean`, number,
+function, and each declared record or `new` type.
 
 - All number types are one kind.
 - An alias of one type has that type's kind.

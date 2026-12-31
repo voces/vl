@@ -218,6 +218,20 @@ field's place in the order of the names, an element's index, or a map's key, so 
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
 its type says.
 
+**Keys that are objects.** The node of an `IdentityMap` or an `IdentitySet` has the name `BY_IDENTITY` (`table.vl`), so
+`isOneForm` tells it from a `Map` or a `Set`, and its keys' rep is wrapped (`compiler/ir_eq.vl:identityKeyRep`), so its
+helpers are its own. Two keys are one where `tests.vl:sameObject` says so: in the map's own compare
+(`identity_keys.vl:identitySame`), in a `==` of two maps and in a read of a view (`equals.vl:entryOf`). What a key holds is
+never asked (`table.vl:isObjectKey`), so it may be a function, and the hash of such a map counts its keys and not
+what they hold.
+The hash of a record is a number that it gets the first time it is asked for (`identity_keys.vl:identityHash`).
+`countRecords` puts the layouts that such a key may have in `Layouts.counted`, before anything asks for one. A record of
+these, and no other, has the number as one more field: `unit.vl:mintedRecord` adds it, last, so that no place of
+another field moves, and `addCount` and `objectOf` give it 0 in a new record. No name leads to it. The runtime's own
+compare would see it, so a `Map` whose keys may hold such a record has functions of the program (`equals.vl:differs`).
+Lists, maps, sets, functions and `flat` records have no such field. They all have one hash, so a look for one goes
+through all entries.
+
 **Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
 hash and `__deep_equal__` do there.
 
@@ -261,6 +275,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
 - A number read from a map as another type than the one that it is stored as.
+- A field for the number of an object in a record that no identity map or set has as a key.
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 - Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:

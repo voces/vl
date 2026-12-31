@@ -8,7 +8,8 @@
 rep; a list delivered at a wider element type is a view of it, which every read and every identity
 compare reads through to that list, or is refused where no view serves it (the gaps list the
 deliveries not yet judged); a map or set is one struct per key storage, with one value row per value
-storage, insertion-ordered; every list access that fails its bounds check stores its index and that
+storage, insertion-ordered, with one key relation that its type says: `==`'s key mode, or `===` for an
+identity map or set; every list access that fails its bounds check stores its index and that
 list's length before it traps; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
 under any mutation.
@@ -167,7 +168,7 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
 - A map walk in an order other than insertion order.
 - A map operation that reads another struct than the one its operand was built at.
 - A map's count or capacity that disagrees with a list it holds: it holds none.
-- A key compared or hashed by another relation than `==`'s key mode.
+- A key compared or hashed by another relation than the one that its map's type says.
 - An entry stored, found or copied differently by optimisation level or call site, or a `delete` that takes a key
   for absent where a read finds it: one helper for each shape and operation, and one `search` behind them all.
 - A list access that traps without its index because its lowering has a check of its own.

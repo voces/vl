@@ -103,7 +103,8 @@ print(hit.has(a)) // prints true
 print(hit.has(b)) // prints false
 ```
 
-Keys that are lists, maps, sets or functions work too, but each lookup goes through all entries.
+A lookup of a record takes the same time in a map of any size. Keys that are lists, maps, sets,
+functions or `flat` records work too, but each lookup goes through all entries.
 
 ## `.length` is the one size
 
