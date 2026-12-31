@@ -1,0 +1,368 @@
+// Runs the grammar in docs/spec/grammar.md as it stands on the page, and compares what it takes
+// with what the compiler's parser takes. Prints each text where the two differ, and exits with 1.
+//
+//     vl run scripts/spec-grammar.vl                       the test programs, std, compiler, scripts
+//     vl run scripts/spec-grammar.vl -- <dir or file>…     these alone
+//     vl run scripts/spec-grammar.vl -- --edits 20 <dir>…  also 20 broken copies of each program,
+//                                                          with one word changed or moved
+//
+// Words come from the compiler's lexer, so the grammar's G2 is not checked. A refusal by a rule
+// that G9 lists is no difference. The copies also find what the page's `Status:` says
+// the parser takes beyond the grammar. Run from the checkout root.
+// Kind: check
+// Run by hand: after editing compiler/parser.vl or docs/spec/grammar.md.
+
+import { programArgs } from "std:args"
+import { IoError, readTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { exit } from "std:process"
+import { Rng, nextBelow } from "std:random"
+import { includes, indexOf, split } from "std:str"
+import { P, parserReset } from "../compiler/ast"
+import { Tok, tokenize } from "../compiler/lexer"
+import { parseProgram } from "../compiler/parser"
+import { vcLoadToks } from "../compiler/tok_load"
+import { die, isDir, vlFilesIn } from "./lib/common"
+
+const PAGE = "docs/spec/grammar.md"
+
+// Parts of the parser's messages for the rules of G9.
+const LEFT_OUT = [
+  "unparenthesized `??`", "is not `x !is O`", "target must be a name, a field or an element",
+  "a quoted function name must be an operator", "is not overloadable", "are declared in one scope",
+  "is not inside a", "names no enclosing loop", "inside labelled block", "names a labelled block",
+  "`flat`", "parameter name", "must be last",
+  "`?` does not apply to a function type", "at most one rest parameter", "cannot be combined with `&`",
+  "`readonly` marks a field", "`infer` binds only", "walk takes no label", "cannot be a rest parameter",
+  "operator dispatch", "if `<` compares the cast", "receiver TYPE", "range binds one variable", "range binds an integer",
+]
+
+// ── the grammar ──────────────────────────────────────────────────────────────────────────────
+
+type Op = "text" | "word" | "rule" | "seq" | "or" | "many" | "maybe" | "and" | "not" | "breaks" | "minus" | "close"
+type Node = { op: Op, text: string, kids: i32[], rule: i32 }
+
+const nodes: Node[] = []
+const ruleIds = Map<string, i32>()
+const ruleNames: string[] = []
+const bodies: i32[] = []
+
+const WORDS = Map<string, string>()
+WORDS["IDENT"] = "NAME"
+WORDS["TEMPLATE_HEAD"] = "STRING_START"
+WORDS["TEMPLATE_MID"] = "STRING_MIDDLE"
+WORDS["TEMPLATE_TAIL"] = "STRING_END"
+WORDS["NEWLINE"] = "NL"
+WORDS["EOF"] = "END"
+const TERMINALS = [
+  "NAME", "NUMBER", "CHAR", "STRING", "STRING_START", "STRING_MIDDLE", "STRING_END", "LABEL", "NL", "END",
+]
+
+function add(op: Op, kids: i32[], text: string = "", rule: i32 = -1): i32 {
+  nodes.push({ op, text, kids, rule })
+  return nodes.length - 1
+}
+
+function ruleOf(name: string): i32 {
+  const known = ruleIds[name]
+  if known != null { return known }
+  ruleIds[name] = bodies.length
+  ruleNames.push(name)
+  bodies.push(-1)
+  return bodies.length - 1
+}
+
+// The words of the page's `ebnf` blocks: quoted texts, names and marks.
+function wordsOf(page: string): string[] {
+  const out: string[] = []
+  for block, i in split(page, "```") {
+    if i % 2 == 0 || indexOf(block, "ebnf\n") != 0 { continue }
+    for line in split(block.slice(5, block.length), "\n") {
+      for w in split(line, " ") {
+        let rest = w
+        while rest.length > 1 && (rest[0] == '!' || rest[0] == '&') {
+          out.push(rest.slice(0, 1))
+          rest = rest.slice(1, rest.length)
+        }
+        if rest != "" { out.push(rest) }
+      }
+    }
+  }
+  return out
+}
+
+// Reads the grammar from its words, one recursive step for each level of the notation.
+type Reader = { words: string[], at: i32 }
+
+function word(r: Reader, ahead: i32 = 0): string { return r.words.get(r.at + ahead) ?? "" }
+
+function readOr(r: Reader): i32 {
+  const kids = [readSeq(r)]
+  while word(r) == "|" {
+    r.at += 1
+    kids.push(readSeq(r))
+  }
+  return if kids.length == 1 { kids[0] } else { add("or", kids) }
+}
+
+function readSeq(r: Reader): i32 {
+  const kids: i32[] = []
+  while !["", "|", ")", "]", "}"].includes(word(r)) && word(r, 1) != "=" { kids.push(readItem(r)) }
+  return if kids.length == 1 { kids[0] } else { add("seq", kids) }
+}
+
+function readItem(r: Reader): i32 {
+  const w = word(r)
+  r.at += 1
+  if w == "&" { return add("and", [readItem(r)]) }
+  if w == "!" { return add("not", [readItem(r)]) }
+  if w is "(" | "[" | "{" {
+    const inner = readOr(r)
+    const closer = if w == "(" { ")" } else if w == "[" { "]" } else { "}" }
+    if word(r) != closer { die("\{PAGE}: expected \{closer} before `\{word(r)}`", 2) }
+    r.at += 1
+    return if w == "(" { inner } else { add(if w == "[" { "maybe" } else { "many" }, [inner]) }
+  }
+  if w[0] == '"' { return add("text", [], w.slice(1, w.length - 1)) }
+  if w == "_" { return add("breaks", []) }
+  if w == "MINUS" { return add("minus", []) }
+  if w == "CLOSE" { return add("close", []) }
+  if TERMINALS.includes(w) { return add("word", [], w) }
+  return add("rule", [], w, ruleOf(w))
+}
+
+function readGrammar(page: string) {
+  const r: Reader = { words: wordsOf(page), at: 0 }
+  while r.at < r.words.length {
+    const name = word(r)
+    if word(r, 1) != "=" { die("\{PAGE}: `\{name}` starts no rule", 2) }
+    r.at += 2
+    const id = ruleOf(name)
+    if bodies[id] >= 0 { die("\{PAGE}: `\{name}` has two rules", 2) }
+    bodies[id] = readOr(r)
+  }
+  for b, i in bodies { if b < 0 { die("\{PAGE}: `\{ruleNames[i]}` has no rule", 2) } }
+}
+
+// ── matching a text ──────────────────────────────────────────────────────────────────────────
+
+// A text's words. Those of `>` and `=` stand one character each, `more` where the next one is of
+// the same symbol, so that a `CLOSE` can take the first part of a longer one.
+type Piece = { word: string, text: string, more: boolean, start: i32, end: i32 }
+
+let pieces: Piece[] = []
+let memo = Map<i32, i32>()
+let far = 0
+
+const isAngles = (t: string) => t != "" && t.length < 5 && (t[0] == '>' || t[0] == '=')
+
+function load(toks: Tok[]) {
+  pieces = []
+  memo = Map()
+  far = 0
+  for t, i in toks {
+    const w = WORDS[t.kind] ?? t.kind
+    if !isAngles(t.text) {
+      pieces.push({ word: w, text: t.text, more: false, start: t.start, end: t.start + t.text.length })
+      continue
+    }
+    const next = toks[i + 1]
+    const arrow = t.text == "=" && next.text == ">" && next.start == t.start + 1
+    for k in 0 until t.text.length {
+      const more = arrow || k + 1 < t.text.length
+      const start = t.start + k
+      pieces.push({ word: w, text: t.text.slice(k, k + 1), more, start, end: start + 1 })
+    }
+  }
+  // Behind the end, so that a look ahead stays inside.
+  for _ in 0 until 5 { pieces.push({ word: "", text: "", more: false, start: 0, end: 0 }) }
+}
+
+// The position after the symbol or word `text` at `at`, or -1.
+function takeText(text: string, at: i32): i32 {
+  if !isAngles(text) { return if pieces[at].text == text { at + 1 } else { -1 } }
+  for k in 0 until text.length {
+    const p = pieces[at + k]
+    const fits = p.text == text.slice(k, k + 1) && p.more == (k + 1 < text.length)
+    if !fits { return -1 }
+  }
+  return at + text.length
+}
+
+function pastBreaks(at: i32): i32 {
+  let i = at
+  while pieces[i].word == "NL" { i += 1 }
+  return i
+}
+
+// Whether a match arm starts at the `-` at `at`.
+function armAt(at: i32): boolean {
+  let i = at
+  while pieces[i].text == "-" || pieces[i].text == "|" || pieces[i].word is "NUMBER" | "STRING" | "NAME" | "NL" { i += 1 }
+  return pieces[at + 1].word == "NUMBER" && takeText("=>", i) >= 0
+}
+
+// `inside` says that the nearest open bracket is no block's (G3).
+function takeMinus(at: i32, inside: boolean): i32 {
+  const i = pastBreaks(at)
+  if pieces[i].text != "-" { return -1 }
+  if i == at { return i + 1 }
+  const spaced = pieces[i + 1].word != "NL" && pieces[i + 1].start > pieces[i].end
+  return if !armAt(i) && (inside || spaced) { i + 1 } else { -1 }
+}
+
+function takeRule(rule: i32, at: i32, inside: boolean): i32 {
+  const key = (at * bodies.length + rule) * 2 + (if inside { 1 } else { 0 })
+  const known = memo[key]
+  if known != null { return known }
+  const name = ruleNames[rule]
+  const now = name != "block" && (inside || name is "group" | "arguments" | "index" | "list" | "record")
+  const to = take(bodies[rule], at, now)
+  memo[key] = to
+  return to
+}
+
+// The position after what node `ix` takes from `at` on, or -1 where it does not fit.
+function take(ix: i32, at: i32, inside: boolean): i32 {
+  const n = nodes[ix]
+  match n.op {
+    "text" => {
+      const to = if pieces[at].word == "STRING" { -1 } else { takeText(n.text, at) }
+      if to > far { far = to }
+      return to
+    }
+    "word" => {
+      const to = if pieces[at].word == n.text { at + 1 } else { -1 }
+      if to > far { far = to }
+      return to
+    }
+    "breaks" => { return pastBreaks(at) }
+    "minus" => { return takeMinus(at, inside) }
+    "close" => { return if pieces[at].text == ">" { at + 1 } else { -1 } }
+    "rule" => { return takeRule(n.rule, at, inside) }
+    "and" => { return if take(n.kids[0], at, inside) >= 0 { at } else { -1 } }
+    "not" => { return if take(n.kids[0], at, inside) >= 0 { -1 } else { at } }
+    "maybe" => {
+      const to = take(n.kids[0], at, inside)
+      return if to < 0 { at } else { to }
+    }
+    "many" => {
+      let i = at
+      while true {
+        const to = take(n.kids[0], i, inside)
+        if to <= i { return i }
+        i = to
+      }
+    }
+    "or" => {
+      for k in n.kids {
+        const to = take(k, at, inside)
+        if to >= 0 { return to }
+      }
+      return -1
+    }
+    "seq" => {
+      let i = at
+      for k in n.kids {
+        i = take(k, i, inside)
+        if i < 0 { return -1 }
+      }
+      return i
+    }
+  }
+}
+
+// ── comparing ────────────────────────────────────────────────────────────────────────────────
+
+let agree = 0
+let refusedByBoth = 0
+let ruled = 0
+let unread = 0
+const differ: string[] = []
+
+function compare(name: string, text: string) {
+  const lexed = tokenize(text)
+  if lexed.diags.length > 0 {
+    unread += 1
+    return
+  }
+  load(lexed.tokens)
+  const fits = takeRule(ruleOf("program"), 0, false) >= 0
+  parserReset()
+  vcLoadToks(text)
+  parseProgram()
+  const said = P.diags.map((d) => d.msg)
+  if fits == (said.length == 0) {
+    agree += 1
+    if !fits { refusedByBoth += 1 }
+  } else if !fits && far < pieces.length && pieces[far].text == "in" {
+    // `a in b`, which the parser reads for the checker to refuse (E16.1).
+    ruled += 1
+  } else if fits && said.every((m) => LEFT_OUT.some((part) => includes(m, part))) {
+    ruled += 1
+  } else {
+    const p = pieces[if far < pieces.length { far } else { pieces.length - 1 }]
+    const line = split(text.slice(0, p.start), "\n").length
+    const what = if fits { "only the grammar takes it: " + said[0] } else { "only the parser takes it, the grammar stops at line \{line} `\{p.text}`" }
+    differ.push("\{name}: \{what}")
+  }
+}
+
+// `text` with one word left out, doubled, swapped with the next one, or put on a new line.
+function edited(text: string, toks: Tok[], rng: Rng): string {
+  const at = rng.nextBelow(toks.length - 1)
+  const a = toks[at].start
+  const aEnd = endOf(toks[at])
+  const b = toks[at + 1].start
+  const bEnd = endOf(toks[at + 1])
+  const mid = match rng.nextBelow(4) {
+    0 => text.slice(aEnd, bEnd)
+    1 => "\{text.slice(a, aEnd)} \{text.slice(a, bEnd)}"
+    2 => "\{text.slice(b, bEnd)} \{text.slice(a, aEnd)}"
+    _ => "\n\{text.slice(a, bEnd)}"
+  }
+  return text.slice(0, a) + mid + text.slice(bEnd, text.length)
+}
+
+function endOf(t: Tok): i32 { return t.start + (if t.kind == "NEWLINE" { 1 } else { t.text.length }) }
+
+function fileText(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { die("spec-grammar: cannot read \{path}: \{t.msg}", 2) }
+  return t
+}
+
+readGrammar(fileText(PAGE))
+const given = programArgs()
+const args = if given is string[] { given } else { die("spec-grammar: an argument is no text", 2) }
+let edits = 0
+const paths: string[] = []
+let i = 0
+while i < args.length {
+  if args[i] == "--edits" {
+    i += 1
+    edits = parseI32(args[i]) ?? 0
+  } else {
+    paths.push(args[i])
+  }
+  i += 1
+}
+const rng = Rng(1)
+for path in if paths.length > 0 { paths } else { ["tests", "std", "compiler", "scripts"] } {
+  const inner = if isDir(path) { vlFilesIn(path) } else { [""] }
+  if inner is IoError { die("spec-grammar: cannot list \{path}: \{inner.msg}", 2) }
+  for f in inner {
+    const name = if f == "" { path } else { "\{path}/\{f}" }
+    const text = fileText(name)
+    compare(name, text)
+    const toks = if edits > 0 { tokenize(text).tokens } else { [] }
+    if toks.length < 3 { continue }
+    for _ in 0 until edits {
+      const copy = edited(text, toks, rng)
+      compare("\{name} as\n\{copy}\n", copy)
+    }
+  }
+}
+for d in differ { print(d) }
+print("\{agree} texts read alike, \{refusedByBoth} of them refused; \{ruled} refused by a rule of G9; \{unread} with a word that cannot be read; \{differ.length} differ")
+if differ.length > 0 { exit(1) }
