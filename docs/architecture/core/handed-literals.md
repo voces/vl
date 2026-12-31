@@ -48,9 +48,13 @@ the same place with the `i32`, and the others as they are. If none is, two may b
 `xs[a + b]`, and each is asked for alone (`solve.vl:blamedOf`). Those to blame are `i32`s, and those that are left are
 asked for again.
 
-In a ring that is still walked nothing is certain. `calls.vl:nearest` notes its numbers there (`Solve.tries`), and once
-the ring has settled, `solve.vl:asksFirm` has it walked anew with all of them as `i64`s, and again after each step
+In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its numbers as `i64`s there and notes them
+(`Solve.tries`). Once the ring has settled, `solve.vl:asksFirm` has it walked anew without those to blame, until none is
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
+
+Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
+numbers of each call. One outermost walk asks for at most `solve.vl:MOST_SINGLE` numbers so (`mayAsk`). The others are
+`i64`s, and refused where that is wrong: never an `i32` that nothing shows to be needed.
 
 The ring may let go of a function that it asked for on the way. If that function is asked for later, it begins without
 the numbers that it kept `i32`s, since it noted those before the ring had settled (`Instance.shorts`, cleared by
@@ -93,5 +97,6 @@ once the program's instances are filled.
   that shares a variable, where the literal's own type does not have it. A direct call builds some of these. It too
   refuses a literal whose only place is a variable, list or field that began with functions made there, while another
   field needs a conversion: `r = v` for `let r = { fs: [() => 1], n: 0.5 as f32 }`.
-- A long chain or ring of functions that hand a literal on takes more than linear time. A ring whose calls each give many whole
-  numbers, some of them refused as `i64`s, can take minutes: 8 functions with 12 numbers in each call do.
+- A long chain or ring of functions that hand a literal on takes more than linear time. A ring whose calls each give many
+  whole numbers, some of them refused as `i64`s, takes long: 12 functions with 8 numbers in each of 3 calls take 20
+  seconds. Past `MOST_SINGLE` numbers it is refused, though an `i32` for some of them would do.

@@ -28,6 +28,9 @@ export type Solve = {
   tries: Map<string, Try>,
   // By `tryKey`: whether the number is an `i64` whatever is wrong with that, or an `i32` since it is to blame.
   firm: Map<string, boolean>,
+  // By `tryKey`: the numbers that the outermost walk asked about one by one. Each may ask for functions whose calls ask
+  // about more, so there are at most `MOST_SINGLE`.
+  single: Set<string>,
   // Whether something is wrong in `wide` that isn't in `own`, asked by `by` (`calls.vl:isBlamed`).
   isBlamed: (by: Instance, wide: Instance, own: Instance) => boolean,
   // What settles while `isBlamed` asks, or null.
@@ -46,6 +49,7 @@ export type Try = {
 }
 
 const MOST_ROUNDS = 5000
+const MOST_SINGLE = 1000
 
 // No open instance: past every place in the stack.
 const NONE = 2147483647
@@ -62,6 +66,7 @@ export function newSolve(ts: Types): Solve {
     grew: false,
     tries: Map(),
     firm: Map(),
+    single: Set(),
     isBlamed: (_by, _wide, _own) => true,
     asked: null,
   }
@@ -96,7 +101,10 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
   i.at = at
   s.stack.push(i)
   // One limit for a ring and those inside it, whose rounds multiply.
-  if at == 0 { s.most = s.rounds + MOST_ROUNDS }
+  if at == 0 {
+    s.most = s.rounds + MOST_ROUNDS
+    if !i.anew { s.single = Set() }
+  }
   let any = false
   let anyGrew = false
   while true {
@@ -203,25 +211,21 @@ function goesFirst(
 }
 
 // In a ring, what is wrong where a number is an `i64` may be the fault of another number in the ring, which then would stay
-// an `i32` for nothing, and wrap. So once `ring` has settled it is walked anew with all such numbers as `i64`s. Those that
+// an `i32` for nothing, and wrap. So the walks of `ring` take all such numbers as `i64`s. Once it has settled, those that
 // are to blame for something are `i32`s in the next walk, which the others are asked for again after, until none is.
 function asksFirm(s: Solve, ring: Instance[], walk: (i: Instance) => void) {
   if s.asked != null || s.tries.length == 0 { return }
   const tries = s.tries.values().filter((t) => ring.some((x) => x === t.by))
   if tries.length == 0 { return }
   for t in tries { s.tries.delete(tryKey(t.by, t.at)) }
-  const fresh = tries.filter((t) => !s.firm.has(tryKey(t.by, t.at)))
-  for t in fresh { s.firm[tryKey(t.by, t.at)] = true }
-  if fresh.length == 0 {
-    const asked: Instance[] = []
-    s.asked = asked
-    const blamed = blamedOf(s, tries)
-    s.asked = null
-    if blamed.length == 0 { return }
-    for t in blamed { s.firm[tryKey(t.by, t.at)] = false }
-    for x in asked {
-      if !ring.some((r) => r === x) { ring.push(x) }
-    }
+  const asked: Instance[] = []
+  s.asked = asked
+  const blamed = blamedOf(s, tries)
+  s.asked = null
+  if blamed.length == 0 { return }
+  for t in blamed { s.firm[tryKey(t.by, t.at)] = false }
+  for x in asked {
+    if !ring.some((r) => r === x) { ring.push(x) }
   }
   walkAnew(s, ring, walk)
 }
@@ -238,6 +242,15 @@ export function blamedOf(s: Solve, tries: Try[]): Try[] {
       && s.isBlamed(t.by, t.wide, none)
       && s.isBlamed(t.by, alone, none)
   })
+}
+
+// Whether the numbers `keys` of one call may be asked about one by one.
+export function mayAsk(s: Solve, keys: string[]): boolean {
+  if s.single.length >= MOST_SINGLE && !keys.every((key) => s.single.has(key)) {
+    return false
+  }
+  for key in keys { s.single.add(key) }
+  return true
 }
 
 export function tryKey(by: Instance, at: string): string {
