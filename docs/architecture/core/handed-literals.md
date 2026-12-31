@@ -89,4 +89,5 @@ once the program's instances are filled.
   that shares a variable, where the literal's own type does not have it. A direct call builds some of these. It too
   refuses a literal whose only place is a variable, list or field that began with functions made there, while another
   field needs a conversion: `r = v` for `let r = { fs: [() => 1], n: 0.5 as f32 }`.
-- A long chain or ring of functions that hand a literal on takes more than linear time.
+- A long chain or ring of functions that hand a literal on takes more than linear time. A ring whose calls each give many whole
+  numbers, some of them refused as `i64`s, can take minutes: 8 functions with 12 numbers in each call do.
