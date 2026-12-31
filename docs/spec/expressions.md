@@ -710,25 +710,17 @@ print((2147483647 + 1) as f64) // prints 2147483648
 print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 ```
 
-**A hex, binary or octal literal, alone or in a calculation,** has a fixed size under `as`, `as?`
-and `as!`, and a calculation with it wraps at that size. The size is:
-- 64 bits if the cast is to `i64` or `f64`, or if [T2.3b](types.md#t2-3b) makes the calculation an
-  `i64` one.
-- 32 bits otherwise.
+**A hex, binary or octal literal** alone or after a minus sign, cast to a float, is the number that its digits spell,
+rounded once. Otherwise it is read as an `i64` for a cast to `i64` or `f64`, and as if no type were asked for in any
+other `as`, `as?` or `as!` ([types.md §T2.3](types.md#t2-3)):
 
 ```vl
+print(0xFFFFFFFF as f32) // prints 4294967300
 print(0xFFFFFFFF as i64) // prints 4294967295
 print((0xFFFFFFFF + 1) as i64) // prints 4294967296
 print((0x7FFFFFFF + 1) as f64) // prints 2147483648
-print((0x7FFFFFFF + 1) as? i32) // prints -2147483648
-print((0x7FFFFFFF + 1) as f32) // prints -2147483600
+print((0x7FFFFFFF + 1) as? i32) // refused: constant 2147483648 overflows i32
 ```
-
-A literal that is only the count of a shift does not make a calculation a hex one: `(1 << 0x4) as i32`
-is a decimal calculation ([types.md §T2.3b](types.md#t2-3b)).
-
-**One such literal alone**, cast to a float, is the number that its digits spell, rounded once
-([T2.3](types.md#t2-3)). So `0xFFFFFFFF as f32` is 4294967300.
 
 **`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as i64`,
 every calculation with literals uses 64 bits. So the same `-1 >>> 10` has two results:
@@ -754,8 +746,7 @@ print(f32bits(b)) // prints 1065353217
 For `as%`, see [E8.4a](#e8-4a).
 
 > Why: A cast converts a value and does not annotate a literal. If it did, `300 as% u8` would be refused,
-> since 300 is no `u8`, but it should give 44. A hex literal stands for bits, so it wraps at the size that
-> the cast names. A decimal one stands for an amount, so it stays exact.
+> since 300 is no `u8`, but it should give 44.
 
 ### <a id="e8-2"></a>**E8.2** What happens when a cast fails
 
@@ -1242,10 +1233,8 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 **A `const` without an annotation** is such a constant, and gets a type at each place that reads it.
 A `const` with an annotation is one value of that type.
 
-**Hex, binary and octal literals** stand for bits or for a number, depending on where they are used
-([types.md §T2.3](types.md#t2-3)), under every operator. As bits, the calculation has a fixed size
-and wraps ([types.md §T2.3b](types.md#t2-3b)). As a number, and under `as%` ([E8.4a](#e8-4a)), it is
-exact.
+**Hex, binary and octal literals** are first read for the type asked for ([types.md
+§T2.3](types.md#t2-3)). The calculation with them is exact too, and is refused if it does not fit.
 
 > Why: A calculation gives the same result written in place or held by a `const`. A result that does not
 > fit is refused, so nothing wraps without you knowing. Floats are rounded at the type where they are used,
@@ -1275,11 +1264,12 @@ function c(): boolean { return true }
 const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
 ```
 
-- The result of a path is the calculation with that path's value in place of the `if`. Only that result
-  must fit, so in an `i32` variable `(if c() { 2147483648 } else { 5 }) - 1` is allowed.
+- The result of a path is the calculation with that path's value in place of the `if`. With decimal numbers, only that
+  result must fit, so in an `i32` variable `(if c() { 2147483648 } else { 5 }) - 1` is allowed.
+- If a branch has a hexadecimal number, the `if` has one size, and each branch must fit it
+  ([types.md §T2.3](types.md#t2-3)).
 - Before that, the branches get a common type ([types.md §T3.6](types.md#t3-6)): beside a float, an
   integer becomes a float.
-- Hex literals and sizes are decided for the whole calculation ([types.md §T2.3b](types.md#t2-3b)).
 - The condition runs once, when the program runs.
 
 **A `const` that holds such a result** is not a constant in the sense of [E9.1](#e9-1), because its
@@ -1299,7 +1289,7 @@ print(y) // prints 2147483648
 ```
 
 > Why: Written without the `if`, each path would be checked in this way, so it is checked with the `if`
-> too. The one difference is where [T2.3b](types.md#t2-3b) takes the size from the widest branch.
+> too.
 
 ## <a id="e10"></a>E10. Evaluation order
 

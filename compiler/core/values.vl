@@ -49,6 +49,7 @@ import {
   isPast,
   isRun,
   partAt,
+  readTree,
   readingIn,
   readingOf,
 } from "./consts"
@@ -1402,10 +1403,6 @@ export function badConstant(
   text: string,
 ): boolean {
   if why == "none" { return false }
-  if why == "past" {
-    fault(w, node, { q: "past", on: ty })
-    return true
-  }
   fault(w, node, { q: why, on: ty, name: text })
   return true
 }
@@ -1432,8 +1429,11 @@ function numberFrom(ts: Types, t: i32): i32 {
 }
 
 // The operand of tree `t` at number type `ty`.
-export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
+export function constOperand(w: Walk, written: Tree, to: i32, node: i32): Opnd {
   const ty = unnamed(w.ts, to)
+  const read = constAt(written, ty)
+  if badConstant(w, read.amiss, node, ty, read.text) { return imm(ty, 0) }
+  const t = if written.float { written } else { readTree(written, ty) }
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
     if isLongChoice(t) {
       const at = exactType(t)
@@ -1451,14 +1451,12 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
     }
     return convert(w, constOperand(w, t, own, node), own, ty)
   }
-  const c = constAt(t, ty)
-  if badConstant(w, c.amiss, node, ty, c.text) { return imm(ty, 0) }
   if isPast(t, ty) {
     fault(w, node, { q: "past", on: ty })
     return imm(ty, 0)
   }
-  if c.run { return computed(w, t, ty, node, null) }
-  const o = imm(ty, c.bits)
+  if read.run { return computed(w, t, ty, node, null) }
+  const o = imm(ty, read.bits)
   if !t.chosen { return o }
   // What reads it takes no more from it than from another choice.
   const out = joinVar(w.b, ty)
@@ -3639,5 +3637,5 @@ export function beside(c: Tree, t: i32): i32 {
   if t == I64 && c.float { return NEVER }
   return if t == I32
     && aloneType(c) == I64
-    && ["range", "pattern", "past"].includes(constAt(c, I32).amiss) { I64 } else { t }
+    && (c.bits || ["range", "pattern"].includes(constAt(c, I32).amiss)) { I64 } else { t }
 }

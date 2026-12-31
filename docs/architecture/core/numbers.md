@@ -20,17 +20,20 @@ the constant alone, so its place decides the type, and a division by one that is
 with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixed`), so a `const` of it has a type of its
 own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
-**The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
-counts with what it comes to (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`. A
-`>>>` of a negative number stays a calculation, since its place says how many bits it reads, and so does one that passes an
-`i64` on its way where wrapping there changes the number, since the radix literal makes it wrap. A way of small numbers that comes to an `i64`
-makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way and a cast read
-64 bits. A larger calculation of constants around the choice still wraps ([T2.3b](../../spec/types.md#t2-3b)).
+**Radix literals.** `readTree` turns each radix literal of a tree into the decimal number that it is at the type asked
+for ([T2.3](../../spec/types.md#t2-3)), and what follows is one path for all numbers. `misread` first refuses what may not
+be read: more bits than the type has, a part that `>>`, `>>>`, `~/` or `%` takes and that doesn't fit, and at several
+types a number whose bits and digits differ there. What it has read is never read again: where no member of a union takes
+it, `literalInto` refuses it.
 
-**One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
-radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
-result (`leaves`, `rangeAt`) and by what writes the code (`partAt`). So a long calculation has the numbers of a short one
-or is refused. `ownWidth` alone says at how many bits a `>>>` works where no type is asked for.
+A choice with a radix literal has one size where no type is asked for. `pickTree` settles it where the branches meet, by
+what each comes to before an operator goes into them, and every branch then has it (`Tree.wide`). It is an `i64` where a
+branch with a number of more than 32 bits needs one.
+
+**One reading.** One `Reading` says how the constants of a calculation are taken: exact, or cut under `as%`. The root's
+use picks it, and every part is then asked with it, by what estimates the result (`leaves`, `rangeAt`) and by what writes
+the code (`partAt`). So a long calculation has the numbers of a short one or is refused. `ownWidth` alone says at how
+many bits a `>>>` works where no type is asked for.
 
 **One type.** A long calculation is computed at one type. Where a `>>>` in it needs 32 bits and a number 64 it has none:
 the operator that brings the two together refuses it (`needsTwoWidths`), and so does a cast of a choice whose ways need
@@ -55,12 +58,10 @@ variable of its own, whose uses say nothing of the first.
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
-- A constant that has the type it has alone, and wraps, because another branch leaves.
+- A constant that has the type it has alone because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
-- A hexadecimal number that is read as an `i64` because of a number inside another branch's calculation, or as an `i32`
-  beside a calculation that comes to an `i64`.
-- One with choices of literals that wraps because it had a type before its place asked for one.
+- A calculation with a hexadecimal number that wraps without `as%`.
 
 ## How it is checked
 
@@ -85,13 +86,6 @@ once the call is.
 - Beside a radix literal in another branch, a sum of more than 256 combinations with a number past 32 bits is an `i64`
   even where its sums all fit an `i32`: `3000000000 - 1500000000` is worked out first, `3000000000 + f - 1500000000` with
   nine choices in `f` is not.
-- Beside a radix literal in another branch, `(-1 >>> 1) + 1` with no type asked for wraps at 32 bits, where a `const` of it
-  is the `i64` 2147483648.
-- There too, a sum of more than 256 combinations that may pass an `i32` is an `i64`, so it is refused beside an `f64`, as
-  it is with decimals alone.
-- There too, a number past an `i64` wraps where such a sum gives it, or a calculation with a number past 32 bits, such as
-  `9223372036854775807 + 1`. A short calculation of small numbers is refused, as it is with decimals alone.
-  A `const` of such a calculation does not wrap.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so

@@ -26,14 +26,11 @@ import {
 } from "./emit_bignum"
 
 // One constant value. `cxErr` non-empty: the expression is a check error saying so. `cxNo`: not
-// a constant this fold computes, left to the ordinary check. `cxPat`: a radix literal, or a
-// negation, bitwise operator or shift over one, a bit pattern of its use's width; arithmetic
-// over one is computed at that width, so it is not folded. `cxDen` is `[1]` for an integer.
+// a constant this fold computes, left to the ordinary check. `cxDen` is `[1]` for an integer.
 export type Cex = {
   cxErr: string,
   cxNo: boolean,
   cxFloat: boolean,
-  cxPat: boolean,
   cxNeg: boolean,
   cxNum: i32[],
   cxDen: i32[],
@@ -141,18 +138,11 @@ function cxI32Str(v: i32): string {
 
 // ── values ──────────────────────────────────────────────────────────────────
 
-function cexMake(
-  f: boolean,
-  pat: boolean,
-  neg: boolean,
-  num: i32[],
-  den: i32[],
-): Cex {
+function cexMake(f: boolean, neg: boolean, num: i32[], den: i32[]): Cex {
   return {
     cxErr: "",
     cxNo: false,
     cxFloat: f,
-    cxPat: pat,
     cxNeg: neg && (f || !bigIsZero(num)),
     cxNum: num,
     cxDen: den,
@@ -164,7 +154,6 @@ export function cexError(msg: string): Cex {
     cxErr: msg,
     cxNo: false,
     cxFloat: false,
-    cxPat: false,
     cxNeg: false,
     cxNum: [0],
     cxDen: [1],
@@ -176,7 +165,6 @@ const CEX_NOT_CONST: Cex = {
   cxErr: "",
   cxNo: true,
   cxFloat: false,
-  cxPat: false,
   cxNeg: false,
   cxNum: [0],
   cxDen: [1],
@@ -187,7 +175,7 @@ export function cexNotConst(): Cex { return CEX_NOT_CONST }
 // Whether `v` is a value rather than a refusal or a decline.
 export function cexOk(v: Cex): boolean { return v.cxErr == "" && !v.cxNo }
 
-function cexInt(neg: boolean, mag: i32[], pat: boolean): Cex {
+function cexInt(neg: boolean, mag: i32[]): Cex {
   if bigBitLen(mag) > CEX_INT_BITS {
     return cexError(
       "constant overflows the "
@@ -195,7 +183,7 @@ function cexInt(neg: boolean, mag: i32[], pat: boolean): Cex {
         + "-bit exact integer range",
     )
   }
-  return cexMake(false, pat, neg, mag, cxmOne())
+  return cexMake(false, neg, mag, cxmOne())
 }
 
 // A fraction reduced to lowest terms; `den` is nonzero.
@@ -249,7 +237,7 @@ function cexFracExact(neg: boolean, num: i32[], den: i32[]): Cex {
         + " bits to hold exactly",
     )
   }
-  return cexMake(true, false, neg, n, d)
+  return cexMake(true, neg, n, d)
 }
 
 // The value of numeric-literal lexeme `t` (no sign): a radix or decimal integer, or a decimal
@@ -258,7 +246,13 @@ export function cexOfLexeme(t: string): Cex {
   const p = numLexParse(t)
   if p.bad || p.neg || p.exp < -1400 || p.exp > 1400 { return cexNotConst() }
   if p.float { return cexScale10(p.mag, p.exp - p.frac) }
-  return cexInt(false, p.mag, p.base != 10)
+  return cexInt(false, p.mag)
+}
+
+// Whether numeric-literal lexeme `t` is a hexadecimal, octal or binary one.
+export function cexIsRadix(t: string): boolean {
+  const p = numLexParse(t)
+  return !p.bad && !p.neg && p.base != 10
 }
 
 function cexScale10(mag: i32[], e: i32): Cex {
@@ -295,20 +289,13 @@ function cexBad(a: Cex, b: Cex): boolean { return !cexOk(a) || !cexOk(b) }
 
 export function cexNeg(a: Cex): Cex {
   if !cexOk(a) { return a }
-  return cexMake(a.cxFloat, a.cxPat, !a.cxNeg, a.cxNum, a.cxDen)
+  return cexMake(a.cxFloat, !a.cxNeg, a.cxNum, a.cxDen)
 }
 
 export function cexAdd(a: Cex, b: Cex, sub: boolean): Cex {
   if cexBad(a, b) { return cexPass(a, b) }
   let bneg = b.cxNeg
   if sub { bneg = !bneg }
-  if a.cxPat || b.cxPat {
-    if !cexPatRingOk(a, b) { return cexNotConst() }
-    return cexPatResult(
-      cxsAddNeg(a.cxNeg, a.cxNum, bneg, b.cxNum),
-      cxsAddMag(a.cxNeg, a.cxNum, bneg, b.cxNum),
-    )
-  }
   if a.cxFloat || b.cxFloat {
     const x = cexToFloat(a)
     const y = cexToFloat(b)
@@ -323,53 +310,27 @@ export function cexAdd(a: Cex, b: Cex, sub: boolean): Cex {
   return cexInt(
     cxsAddNeg(a.cxNeg, a.cxNum, bneg, b.cxNum),
     cxsAddMag(a.cxNeg, a.cxNum, bneg, b.cxNum),
-    false,
   )
 }
 
 export function cexMul(a: Cex, b: Cex): Cex {
   if cexBad(a, b) { return cexPass(a, b) }
   const neg = a.cxNeg != b.cxNeg
-  if a.cxPat || b.cxPat {
-    if !cexPatRingOk(a, b) { return cexNotConst() }
-    return cexPatResult(neg, cxmMul(a.cxNum, b.cxNum))
-  }
   if a.cxFloat || b.cxFloat {
     const x = cexToFloat(a)
     const y = cexToFloat(b)
     if cexBad(x, y) { return cexPass(x, y) }
     return cexFrac(neg, cxmMul(x.cxNum, y.cxNum), cxmMul(x.cxDen, y.cxDen))
   }
-  return cexInt(neg, cxmMul(a.cxNum, b.cxNum), false)
-}
-
-// Whether `+`, `-` or `*` over pattern `a` or `b` folds: both integers, no pattern wider than 32
-// bits and no value outside `i32`. A pattern is its value at `i64` and that value's residue at
-// `i32`, so the exact result is both widths' answer while it fits 32 bits.
-function cexPatRingOk(a: Cex, b: Cex): boolean {
-  if a.cxFloat || b.cxFloat || cexWidePattern(a) || cexWidePattern(b) {
-    return false
-  }
-  if !a.cxPat && bigBitLen(a.cxNum) > 31 { return false }
-  return !(!b.cxPat && bigBitLen(b.cxNum) > 31)
-}
-
-// The pattern of the exact result `neg`, `mag` of a ring operation over a pattern, or no constant
-// when it needs more than 32 bits: such a result is a different bit pattern at each width.
-function cexPatResult(neg: boolean, mag: i32[]): Cex {
-  if bigBitLen(mag) > 32 { return cexNotConst() }
-  return cexInt(neg, mag, true)
+  return cexInt(neg, cxmMul(a.cxNum, b.cxNum))
 }
 
 // Integer division truncates; a float division by zero is left to IEEE at run time.
 export function cexDiv(a: Cex, b: Cex): Cex {
   if cexBad(a, b) { return cexPass(a, b) }
-  // An integer zero divisor is zero at every width, so a radix pattern beside it changes nothing:
-  // the division has no value (D2.3).
   if !a.cxFloat && !b.cxFloat && bigIsZero(b.cxNum) {
     return cexError("division by zero in a constant expression")
   }
-  if a.cxPat || b.cxPat { return cexNotConst() }
   const neg = a.cxNeg != b.cxNeg
   if a.cxFloat || b.cxFloat {
     if bigIsZero(b.cxNum) { return cexNotConst() }
@@ -378,18 +339,15 @@ export function cexDiv(a: Cex, b: Cex): Cex {
     if cexBad(x, y) { return cexPass(x, y) }
     return cexFrac(neg, cxmMul(x.cxNum, y.cxDen), cxmMul(x.cxDen, y.cxNum))
   }
-  return cexInt(neg, cxmDivmod(a.cxNum, b.cxNum)[0], false)
+  return cexInt(neg, cxmDivmod(a.cxNum, b.cxNum)[0])
 }
 
 // The remainder takes the dividend's sign, as a truncating division leaves it.
 export function cexRem(a: Cex, b: Cex): Cex {
   if cexBad(a, b) { return cexPass(a, b) }
-  // An integer zero divisor is zero at every width, so a radix pattern beside it changes nothing:
-  // the division has no value (D2.3).
   if !a.cxFloat && !b.cxFloat && bigIsZero(b.cxNum) {
     return cexError("division by zero in a constant expression")
   }
-  if a.cxPat || b.cxPat { return cexNotConst() }
   if a.cxFloat || b.cxFloat {
     if bigIsZero(b.cxNum) { return cexNotConst() }
     const x = cexToFloat(a)
@@ -400,9 +358,9 @@ export function cexRem(a: Cex, b: Cex): Cex {
     const r = cxmMul(y.cxNum, x.cxDen)
     const m = cxmSub(l, cxmMul(cxmDivmod(l, r)[0], r))
     const f = cexFracExact(false, m, cxmMul(x.cxDen, y.cxDen))
-    return cexMake(true, false, x.cxNeg, f.cxNum, f.cxDen)
+    return cexMake(true, x.cxNeg, f.cxNum, f.cxDen)
   }
-  return cexInt(a.cxNeg, cxmDivmod(a.cxNum, b.cxNum)[1], false)
+  return cexInt(a.cxNeg, cxmDivmod(a.cxNum, b.cxNum)[1])
 }
 
 // The low `n` limbs of `v`'s infinite two's-complement form.
@@ -429,24 +387,22 @@ function cxTwos(v: Cex, n: i32): i32[] {
 // Integer `v` wrapped to a signed `bits`-bit integer, its low bits kept (E8.4); `bits` is a
 // multiple of 16.
 export function cexWrapSigned(v: Cex, bits: i32): Cex {
-  return cxFromTwos(cxTwos(v, bits ~/ 16), false)
+  return cxFromTwos(cxTwos(v, bits ~/ 16))
 }
 
 // The integer whose two's-complement form is `limbs`, its top bit the sign.
-function cxFromTwos(limbs: i32[], pat: boolean): Cex {
+function cxFromTwos(limbs: i32[]): Cex {
   const top = limbs[limbs.length - 1]
-  if (top & 0x8000) == 0 { return cexInt(false, cxmTrim(limbs), pat) }
+  if (top & 0x8000) == 0 { return cexInt(false, cxmTrim(limbs)) }
   const inv: i32[] = []
   for l in limbs { inv.push(~l & 0xffff) }
-  return cexInt(true, cxmAdd(cxmTrim(inv), cxmOne()), pat)
+  return cexInt(true, cxmAdd(cxmTrim(inv), cxmOne()))
 }
 
 // `op` is one of `&`, `|`, `^`; a float operand is not a constant this fold computes.
 export function cexBitwise(a: Cex, b: Cex, op: string): Cex {
   if cexBad(a, b) { return cexPass(a, b) }
-  if a.cxFloat || b.cxFloat || cexWidePattern(a) || cexWidePattern(b) {
-    return cexNotConst()
-  }
+  if a.cxFloat || b.cxFloat { return cexNotConst() }
   let n = a.cxNum.length
   if b.cxNum.length > n { n = b.cxNum.length }
   n = n + 1
@@ -458,31 +414,21 @@ export function cexBitwise(a: Cex, b: Cex, op: string): Cex {
     else if op == "|" { out.push(x[i] | y[i]) }
     else { out.push(x[i] ^ y[i]) }
   }
-  const r = cxFromTwos(out, a.cxPat || b.cxPat)
-  // A pattern result needing more than 32 bits is a different bit pattern at each width, as a
-  // ring operation's is.
-  if r.cxPat { return cexPatResult(r.cxNeg, r.cxNum) }
-  return r
+  return cxFromTwos(out)
 }
 
 export function cexNot(a: Cex): Cex {
   if !cexOk(a) { return a }
-  if a.cxFloat || cexAmbiguous(a) || cexWidePattern(a) { return cexNotConst() }
-  // `-a - 1`, computed on the number the pattern holds.
-  const r = cexAdd(
-    cexMake(false, false, !a.cxNeg, a.cxNum, a.cxDen),
-    cexMake(false, false, false, cxmOne(), cxmOne()),
-    true,
-  )
-  if !cexOk(r) { return r }
-  return cexMake(false, a.cxPat, r.cxNeg, r.cxNum, r.cxDen)
+  if a.cxFloat { return cexNotConst() }
+  // `-a - 1`.
+  return cexAdd(cexNeg(a), cexMake(false, false, cxmOne(), cxmOne()), true)
 }
 
 // `op` is `<<`, `>>` or `>>>`. The count must be a non-negative integer; `>>` floors, and `>>>`
 // of a negative value depends on the destination's width, so it is not folded.
 export function cexShift(a: Cex, b: Cex, op: string): Cex {
   if cexBad(a, b) { return cexPass(a, b) }
-  if a.cxFloat || b.cxFloat || cexWidePattern(a) { return cexNotConst() }
+  if a.cxFloat || b.cxFloat { return cexNotConst() }
   if b.cxNeg {
     return cexError("shift count -" + cxmToDec(b.cxNum) + " is negative")
   }
@@ -498,22 +444,12 @@ export function cexShift(a: Cex, b: Cex, op: string): Cex {
   }
   const k = b.cxNum[0]
   if op == "<<" {
-    if bigIsZero(a.cxNum) {
-      return cexMake(false, a.cxPat, false, [0], cxmOne())
-    }
-    const sh = cxmShl(a.cxNum, k)
-    // A pattern shifted past 32 bits is a different bit pattern at each width, so it is left to
-    // the width of its use.
-    if a.cxPat && bigBitLen(sh) > 32 { return cexNotConst() }
-    return cexInt(a.cxNeg, sh, a.cxPat)
+    return if bigIsZero(a.cxNum) { a } else { cexInt(a.cxNeg, cxmShl(a.cxNum, k)) }
   }
   if a.cxNeg && op == ">>>" { return cexNotConst() }
-  if op == ">>" && (cexAmbiguous(a) || cexNegPatWraps(a)) {
-    return cexNotConst()
-  }
-  if !a.cxNeg { return cexInt(false, cxmShr(a.cxNum, k), a.cxPat) }
+  if !a.cxNeg { return cexInt(false, cxmShr(a.cxNum, k)) }
   const m = cxmAdd(cxmShr(cxmSub(a.cxNum, cxmOne()), k), cxmOne())
-  return cexInt(true, m, a.cxPat)
+  return cexInt(true, m)
 }
 
 // `a >>> b` at a carrier of `bits` (32 or 64) bits under `as%`: the shift acts on `a`'s
@@ -526,30 +462,7 @@ export function cexShrUCarrier(a: Cex, b: Cex, bits: i32): Cex {
     return cexError("shift count -" + cxmToDec(b.cxNum) + " is negative")
   }
   const k = b.cxNum[0] & (bits - 1)
-  return cexInt(false, cxmShr(cxmTrim(cxTwos(a, bits ~/ 16)), k), false)
-}
-
-// Whether `v` is a pattern wider than 32 bits, which an `i32` use does not hold at all: an
-// operation over it is computed at its use's width, where master refused it at `i32`.
-function cexWidePattern(v: Cex): boolean {
-  return v.cxPat && bigBitLen(v.cxNum) > 32
-}
-
-// Whether `v` is a pattern whose top bit is set at its own width, 32 or 64 bits: a negative number
-// at that width and a positive one at a wider, so `>>` and `~` over it depend on where it is read.
-function cexAmbiguous(v: Cex): boolean {
-  if v.cxFloat || !v.cxPat || v.cxNeg { return false }
-  const b = bigBitLen(v.cxNum)
-  return b == 32 || b == 64
-}
-
-// Whether `v` is a negated pattern whose magnitude is above 2^31: `-m` is the positive 2^32 - m
-// at an `i32` use and the negative -m at an `i64`, so `>>` over it depends on where it is read.
-function cexNegPatWraps(v: Cex): boolean {
-  if v.cxFloat || !v.cxPat || !v.cxNeg || bigBitLen(v.cxNum) != 32 {
-    return false
-  }
-  return bigCmp(v.cxNum, cxmShl(cxmOne(), 31)) > 0
+  return cexInt(false, cxmShr(cxmTrim(cxTwos(a, bits ~/ 16)), k))
 }
 
 // ── reading a value back ────────────────────────────────────────────────────
@@ -571,7 +484,7 @@ export function cexPatFits(v: Cex, bits: i32): boolean {
 // The hex literal whose bit pattern at a `bits`-wide integer is `v`, when `v` is a whole
 // non-negative integer whose top bit is that width's sign bit; else "".
 export function cexPatternHex(v: Cex, bits: i32): string {
-  if v.cxFloat || v.cxPat || v.cxNeg || bigBitLen(v.cxNum) != bits { return "" }
+  if v.cxFloat || v.cxNeg || bigBitLen(v.cxNum) != bits { return "" }
   return cxmToHex(v.cxNum)
 }
 
@@ -587,10 +500,7 @@ export function cexIsWhole(v: Cex): boolean { return cxmIsOne(v.cxDen) }
 // integer in decimal, and a float in decimal, exact when it terminates within `CEX_DEC_MAX`
 // characters and otherwise to `CEX_SIG` significant digits.
 export function cexLexeme(v: Cex): string {
-  if !v.cxFloat {
-    if v.cxPat { return cxmToHex(v.cxNum) }
-    return cxmToDec(v.cxNum)
-  }
+  if !v.cxFloat { return cxmToDec(v.cxNum) }
   if bigIsZero(v.cxNum) { return "0.0" }
   const exact = cexFloatExact(v)
   if exact != "" { return exact }
