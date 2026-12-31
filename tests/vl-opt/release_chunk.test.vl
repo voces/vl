@@ -15,7 +15,7 @@ import { NO_CHUNK, logsOf, readText, root, vlRun } from "./support/release"
 
 const DIR = root() + "/tests/fixtures/opt-chunk"
 const FIXTURES = [
-  "long-carried", "exits", "nested", "refs", "floats", "uncounted",
+  "long-carried", "exits", "nested", "refs", "floats", "uncounted", "one-copy",
 ]
 const RUNGS = ["-O", "-O3"]
 
@@ -127,6 +127,51 @@ for rung in RUNGS {
     },
   )
 }
+
+// The text of the function whose name holds `name`.
+function funcText(wat: string, name: string): string {
+  for part in split(wat, "\n (func ") {
+    if has(split(part, "\n")[0], name) { return part }
+  }
+  fail("no function named like " + name)
+}
+
+// A long loop's chunk holds one copy of it, and a short loop's two.
+for rung in RUNGS {
+  it("native-release: a long loop is written once, \{rung}", () => {
+    const loops = (fx: string, name: string): i32 => {
+      return split(funcText(build(fx, rung, true).wat, name), "(loop ").length
+        - 1
+    }
+    const long = loops("one-copy", "long@")
+    if long != 1 { fail("the long loop is written \{long} times") }
+    const short = loops("uncounted", "scan@")
+    if short != 2 { fail("the short loop is written \{short} times") }
+  })
+}
+
+// A function that only a long loop calls stays a call: a chunk that makes few trips keeps its
+// baseline code, and a callee inlined there would keep it too.
+const SOLE_CALLEE = "function work(n: i32): i32 {\n  let s = n\n"
+  + "  for i in 0 until 1000 { s = (s * 31 + i) & 1048575 }\n  return s\n}\n"
+  + "function main() {\n  let a = 1\n  let b = 2\n  let i = 0\n  while i < 20000 {\n"
+  + "    a = (a * 31 + work(i)) & 65535\n    b = (b ^ (a << 3)) & 65535\n"
+  + "    a = (a + (b >>> 2)) & 65535\n    b = (b * 17 + i) & 65535\n"
+  + "    if a == b { b = b + i }\n    a = (a ^ (b >>> 5)) & 65535\n"
+  + "    b = (b + (a & 255) * 3) & 65535\n    i = i + 1\n  }\n  print(a + b)\n}\nmain()\n"
+
+it("native-release: a chunk's only callee stays a call", () => {
+  const dir = scratchDir("release-chunk-callee")
+  const src = writeIn(dir, "p.vl", SOLE_CALLEE)
+  const b = vlRun(
+    ["build", src, "-O", "--names", "--wat", "-o", dir + "/m.wasm"],
+    [],
+  )
+  if b.code != 0 { fail("vl build failed: " + b.err) }
+  if !has(readText(dir + "/m.wat"), "(call $work@") {
+    fail("the callee was copied into the chunk")
+  }
+})
 
 it(
   "native-release: an invalid chunked module stops the build as a compiler bug",

@@ -11,7 +11,8 @@ traps; only which wasm function runs each trip changes.
 "Chunked loops" leaves in place, runs in a chunk whose first `CHUNK_CALLS` calls from its driver
 run a copy of the loop whose every trip passes one counter at the loop head, which returns at
 `CHUNK_TRIPS`; later calls run a copy with no counter, in which every inner loop that holds no
-loop runs in place, and every chunk carries a `--no-inline` mark.
+loop runs in place, except that a long loop has the counted copy alone; and every chunk carries a
+`--no-inline` mark.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -78,10 +79,18 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   and no carried values per entry of an innermost loop. A counter on every trip would cost a tight loop about a third of its
   optimised time. If the optimised code is not ready by the switch, that one call runs at the
   baseline tier, which is the behaviour without the step, never worse.
+- **One copy of a long loop:** a second copy costs the loop's whole size, and saves only the counter.
+  So a chunk holds the counted copy alone when every innermost loop of its loop is long: at least
+  `ONE_COPY_BYTES` (160) when it is the chunk's own loop, and `HELD_BYTES` (256) when it lies further in,
+  where the one copy calls the inner chunk at each entry. The sizes are bytes of the input module, plus
+  `CALL_BYTES` (32) per call of a defined function. Such a chunk has no copy parameter, and its driver counts
+  no calls. A long loop whose usual trip leaves early still pays the counter: 11% more instructions
+  in `bench/games/falling-sand`, 0.4% over all benchmarks, for files 10% smaller.
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
   validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
+  that calls them, every function past a leaf's size whose only call site is in a chunk (`chunkSoleCallees`:
+  a chunk that makes few trips stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **`MOST_COPIES` is 32:** past it a call is smaller than a copy even of a small function, unless the copies'

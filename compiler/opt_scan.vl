@@ -125,6 +125,9 @@ export function optRungArgv(
       if t { hot.push(s.nImports + d) }
     }
     for f in runOnceCopied(s) { hot.push(f) }
+    for f in chunkSoleCallees(s, chunks) {
+      if !hot.includes(f) { hot.push(f) }
+    }
     for f in chunks {
       if !hot.includes(f) { hot.push(f) }
     }
@@ -572,17 +575,43 @@ function runOnceHotCallees(s: ScanState): i32[] {
     if f >= 0 && f < n && s.siteInLoop[k] { looped[f] = true }
   }
   for f in s.nImports until n {
-    const b = f - s.nImports
-    const big = s.bodyLoop[b]
-      || s.bodyCalls[b]
-      || s.bodySize[b] > RUN_ONCE_INLINE_LEAF_BYTES
-    if looped[f] && !outside[f] && big { hot.push(f) }
+    if looped[f] && !outside[f] && isBig(s, f) { hot.push(f) }
   }
   return hot
 }
 
+// Whether function `f` is more than a small leaf that a hot loop may hold a copy of.
+function isBig(s: ScanState, f: i32): boolean {
+  const b = f - s.nImports
+  return s.bodyLoop[b]
+    || s.bodyCalls[b]
+    || s.bodySize[b] > RUN_ONCE_INLINE_LEAF_BYTES
+}
+
 // The most places in run-once code that a function may be copied into.
 const MOST_COPIES = 32
+
+// The functions a chunk calls that no other place does, past a leaf's size. A copy inside the
+// chunk would run at the chunk's tier, which rises only at a call of the chunk.
+function chunkSoleCallees(s: ScanState, chunks: i32[]): i32[] {
+  const n = s.nImports + s.bodySize.length
+  const inChunk: boolean[] = []
+  while inChunk.length < n { inChunk.push(false) }
+  for f in chunks { inChunk[f] = true }
+  const calls: i32[] = inChunk.map((_) => 0)
+  const fromChunk: boolean[] = inChunk.map((_) => false)
+  for f, k in s.siteCallee {
+    if f >= 0 && f < n {
+      calls[f] += 1
+      if inChunk[s.siteCaller[k]] { fromChunk[f] = true }
+    }
+  }
+  const out: i32[] = []
+  for f in s.nImports until n {
+    if fromChunk[f] && calls[f] == 1 && isBig(s, f) { out.push(f) }
+  }
+  return out
+}
 
 // The run-once functions that direct calls name in more places than that.
 function runOnceCopied(s: ScanState): i32[] {
