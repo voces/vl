@@ -1273,6 +1273,141 @@ it(
   },
 )
 
+it(
+  "reads an element or an entry of a nominal type past a test at what it is made of",
+  () => {
+    expect(
+      prints(
+        "new-types-read-past-base-test",
+        [
+          "type P = new { x: i32 }",
+          "type I = new i32",
+          "type N = new (i32 | string)",
+          "const p: P = { x: 1 }",
+          "const i: I = 6",
+          "const n: N = 3",
+          "function f(o: P[]) { if o is { x: i32 }[] { for e in o { print(e.x) }; print(o[0].x) } }",
+          "function g(o: (P | { y: i32 })[]) { if o is { x: i32 }[] { print(o[0].x) } else { print(\"other\") } }",
+          "function h(o: Map<string, I | null>) { if o is Map<string, i32 | null> { print(o[\"k\"]) } }",
+          "function k(o: { a: N }) { if o is { a: i32 } { print(o.a + 1) } }",
+          "f([p])",
+          "g([p])",
+          "g([{ y: 2 }])",
+          "const m: Map<string, I | null> = Map()",
+          "m[\"k\"] = i",
+          "h(m)",
+          "k({ a: n })",
+          // Whatever the other member has there, the field is of the type that the test names.
+          "type S = { a: I, t: i32 } | { a: i32, u: i32 } | { c: i32 }",
+          "function s(o: S): i32 { if o is { a: i32 } { return o.a }; return 0 }",
+          "print(\"\\{s({ a: i, t: 1 })} \\{s({ a: 7, u: 1 })} \\{s({ c: 1 })}\")",
+          "type Q = new { x: i32 | string }",
+          "function q(o: { p: Q }): string { if o is { p: { x: string } } { return o.p.x }; return \"no\" }",
+          "const q1: Q = { x: \"yes\" }",
+          "print(q({ p: q1 }))",
+        ],
+      ),
+    ).toEqual(
+      "1 1 1 other 6 4 6 7 0 yes",
+    )
+    expect(
+      wrong(
+        "type I = new i32\nfunction f(o: { a: I }) { if o is { a: i32 } { const z: I = o.a; print(z) } }",
+      ),
+    ).toEqual(
+      "`z`: expected I, got i32 — `I` is a type of its own: convert into it with `x as I`",
+    )
+  },
+)
+
+it(
+  "takes a part for its nominal type again past the arm of a test at what it is made of",
+  () => {
+    expect(
+      prints(
+        "new-types-past-the-arm-of-a-base-test",
+        [
+          "type Id = new i32",
+          "type K = new string",
+          "function toString(self: Id): string { return \"Id#\\{self as i32}\" }",
+          "const id: Id = 5",
+          "const k: K = \"c\"",
+          "function f(o: { a: Id }): Id { if o is { a: i32 } { print(o.a + 1) }; print(\"\\{o.a}\"); return o.a }",
+          "print(\"\\{f({ a: id })}\")",
+          "function g(o: Id[]): Id { if o is i32[] { print(\"list\") }; return o[0] }",
+          "print(\"\\{g([id])}\")",
+          // Where the other arm leaves, what the test showed goes on.
+          "function l(o: { a: Id }) { if o !is { a: i32 } { return }; const z: i32 = o.a; print(z) }",
+          "l({ a: id })",
+          // A test for a literal leaves a part of its nominal type.
+          "function m(o: { k: K, t: i32 | string }): K { if o is { k: \"c\" } { return o.k }; return \"d\" as K }",
+          "print(m({ k, t: 1 }))",
+          // An earlier guard stands past a second test, and so does a test around one.
+          "function p(o: { a: Id }) { if o !is { a: i32 } { return }; if o is { a: i32 } { print(\"in\") }; const z: i32 = o.a; print(z) }",
+          "p({ a: id })",
+          "function q(o: { a: Id }, c: boolean) { if c { if o !is { a: i32 } { return } } else { if o !is { a: i32 } { return } }; const z: i32 = o.a; print(z) }",
+          "q({ a: id }, true)",
+          "function r(o: { a: Id, b: i32 | string }) { if o is { b: i32 } { if o is { a: i32 } { print(\"x\") }; print(\"\\{o.a} \\{o.b + 1}\") } }",
+          "r({ a: id, b: 1 })",
+          // Part by part, wherever paths meet: a literal inside, a test beside a condition, a guard on another field, `match`.
+          "type S = { a: Id, b: i32 | string }",
+          "function t1(o: { a: Id }) { if o is { a: i32 } { if o is { a: 5 } { print(\"five\") }; print(o.a + 1) } }",
+          "t1({ a: id })",
+          "function t2(o: S, c: boolean): Id { if o is { b: i32 } { if c && o is { a: i32 } { print(\"in\") }; return o.a }; return id }",
+          "print(\"\\{t2({ a: id, b: 1 }, true)}\")",
+          "function t3(o: S): Id { if o is { a: i32 } { if o !is { b: i32 } { return id } }; return o.a }",
+          "print(\"\\{t3({ a: id, b: 1 })}\")",
+          "function t4(o: S): Id { match o { { a: i32 } => { print(\"m\") } }; return o.a }",
+          "print(\"\\{t4({ a: id, b: 1 })}\")",
+          "function t5(o: { a: Id } | string, t: boolean): Id { if o is { a: i32 } || t { print(\"u\") }; if o is string { return id }; return o.a }",
+          "print(\"\\{t5({ a: id }, false)}\")",
+          // A test for a literal and one for the base are both true of one value, in any order.
+          "function u(o: S) { if o is { a: i32 | string } && o is { a: 5 } { print(\"\\{o is { b: i32 }} \\{o is { a: i32, b: i32 }}\") } }",
+          "u({ a: id, b: 1 })",
+          "function u2(o: { a: Id, b: i32 } | { a: string }) { if o is { a: i32 | string } { if o is { a: 5 } { if o.a == 5 { print(\"five\") } else { print(\"other\") }; print(o.a as i32) } } }",
+          "u2({ a: id, b: 1 })",
+          // What one function tests says nothing of another's types.
+          "function u3(o: { a: i32 | string, b: i32 } | { a: boolean }) { if o is { a: i32 | boolean } && o is { a: 5 } { print(o is { a: i32, b: i32 }); print(o.a == 5) } }",
+          "u3({ a: 5, b: 1 })",
+          "type V = new (i32 | string)",
+          "function u4(o: { a: V, b: i32 } | { a: boolean }) { if o is { a: i32 | string | boolean } && o is { a: \"x\" } { print(o is { a: string }) } }",
+          "u4({ a: \"x\" as V, b: 1 })",
+          // What the arm writes ends what was known before the test.
+          "function s(o: { a: Id, b: i32 | string }, t: { a: Id, b: i32 | string }) { let v = o; if v is { b: i32 } { if v is { a: i32 } { v = t }; print(v.b is string) } }",
+          "s({ a: id, b: 1 }, { a: id, b: \"z\" })",
+        ],
+      ),
+    ).toEqual(
+      "6 Id#5 Id#5 list Id#5 5 c in 5 5 x Id#5 2 five 6 in Id#5 Id#5 m Id#5 u Id#5 true true five 5 true true true true",
+    )
+  },
+)
+
+it(
+  "reads the field of a kept record at its own type, since another name may write to it",
+  () => {
+    expect(
+      wrong(
+        [
+          "type Id = new i32",
+          "const id: Id = 5",
+          "type X = { a: Id | null, t: i32 }",
+          "type B = { b: i32 }",
+          "function f(o: { n: X } | B, x: X): i32 { if o is { n: { a: i32 } } { const r = o.n; x.a = null; return r.a }; return 0 }",
+          "const x: X = { a: id, t: 1 }",
+          "print(f({ n: x }, x))",
+          "const h: { b: i32, n: { a: i32 } } = { b: 1, n: { a: 9 } }",
+          "print(f(h, x))",
+        ].join(
+          "\n",
+        ),
+      ),
+    ).toEqual(
+      "return: expected i32, got Id | null",
+    )
+  },
+)
+
 // Types for the two tests below.
 const RIVALS = [
   "type N = new { a: i32 }",

@@ -34,6 +34,12 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a test for a `new` type whose arguments a call left open is false where it holds another with the argument in its name alone, or a function that takes it and may be missing (N2.2) | `mk() is N<i32>` for `type Id<T> = new i32`, `type N<T> = new { v: T[], next: Id<T> }`, or `new { v: T[], f: ((x: T) => i32) \| null }` with a null | `const b: N<i32> = mk()` |
 | the compiler stops with a fault of its own at a call of a choice between a variable of a wider function type and two of one type, where one of the two holds a function known by name ([T9.14](../spec/functions.md#t9-14)): `known/D21178` | `(if a { w } else if b { known } else { s })(1)` for `w: W`, `known: S = str`, `s: S`, where `W` gives a `string \| null` and `S` a `string` | call each in its own branch |
 | a call of a parameter that a test showed not to be null doesn't end what a test showed of a field, where the module exports the function ([N5.1a](../spec/narrowing.md#n5-1a)) | `if o.v != null { if f != null { f(1) }; return o.v }` for an exported `run(o: Rec, f: S \| null): i32` | a parameter `f: S` |
+| a test for a `new` type beside a literal of its base takes the literal for one (T10.2) | `x is Id` for `const x: Id \| "none" = "none"`, `type Id = new string`, is true, and `x == "none"` too | ask `x == "none"` first |
+| a record inside another that passed a test at the base of a `new` type is not known for its own type, where another member may hide a field of that name ([N2.2a](../spec/narrowing.md#n2-2a)) | past `o is { n: { a: i32 } }`, `o.n is Inner` and `o.n == inner` are false for an `o: { n: Inner } \| { b: i32 }`, `type Inner = { a: Id, t: i32 }` | test `o is { n: Inner }` |
+| a value that fits two members of a union, one wider or with fewer fields, is compared as the one whose box it has ([E3.1a](../spec/expressions.md#e3-1a)) | `a == { x: 3, y: 3 }` is false for `const a: { x: i64 \| null } \| { x: i64, y: i64 } = { x: 3, y: 3 }`, and so is `a == t` for a `t: { x: i64, y: i64 }`. So with an `f64` | a field with a literal of its own in each, as `kind: "a"` |
+| a test for a `new` type of several types is false where the value is of another `new` type made of that one and more (T10.2) | `b is NN` for `type NN = new (i32 \| f64)`, `type B = new (NN \| string)`, `const b = n as B` for an `n: NN` | a union that isn't nominal: `NN \| string` |
+| `==` in a function without types takes a literal by its own type, not by the other side's | `eq(x, 3)` for `function eq(a, b) { return a == b }` and `const x: i64 \| string = 3` is false, `x == 3` is true | `const three: i64 = 3`, `eq(x, three)` |
+| a test for a record whose function takes more is false where the record was written at a place whose function takes less (N2.2a) | `x is { f: (x: i32 \| null) => i32 }` for `x: { f: (x: i32) => i32 } \| string`, called with `{ f: (x: i32 \| null) => 1 }`. With a function that has a name the test is refused | a field with a literal, as `kind: "wide"` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -284,6 +290,10 @@ With another message:
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of
   `core/tree.vl:readFrom`. `entry.vl`, which holds the same function, builds.
+- A program stops at `r.a`, which is null, for a `const r = o.n` kept past `o is { n: { a: i32 } }` where a write by another name
+  then put the null there: `o: { n: Wide } | { b: i32 }`, `type Wide = { a: Id | null, t: i32 }`. With `a: i32 | null` it runs.
+- "Internal compiler error" (a retag) at a read of a list that a test showed to have fewer types: `x.a[0]` in `if x is { a:
+  boolean[] }` for `x: { a: (null | boolean)[] } | { zz: i32 }`.
 - A fault in the IR of a program names a type by its shape and not by its name.
 - `vl check --fix` takes away an annotation that a list needs, for a list that a generic call fills and one that a `readonly`
   list of unions views (`FIX_CHANGES` in `scripts/other-builds.vl`).
