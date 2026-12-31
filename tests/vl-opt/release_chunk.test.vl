@@ -127,3 +127,70 @@ for rung in RUNGS {
     },
   )
 }
+
+it(
+  "native-release: an invalid chunked module stops the build as a compiler bug",
+  () => {
+    const dir = scratchDir("release-chunk-invalid")
+    const b = vlRun(
+      ["build", DIR + "/nested.vl", "-O", "-o", dir + "/m.wasm"],
+      [{ name: "VL_TEST_FAULT", value: "chunk-invalid=1" }],
+    )
+    if b.code != 70
+      || !has(b.err, "the loop-chunk step wrote an invalid module") {
+      fail("want exit code 70 and the step named, got \{b.code}: \{b.err}")
+    }
+  },
+)
+
+it(
+  "native-release: --engine=wasmtime leaves the loops whole, and no other engine does",
+  () => {
+    const dir = scratchDir("release-chunk-engine")
+    const wat = (flags: string[]): string => {
+      const args = [
+        "build",
+        DIR + "/nested.vl",
+        "--names",
+        "--wat",
+        "-o",
+        dir + "/m.wasm",
+      ]
+      const b = vlRun(args.concat(flags), [])
+      if b.code != 0 { fail("vl build failed: " + b.err) }
+      return readText(dir + "/m.wat")
+    }
+    for rung in RUNGS {
+      const plain = wat([rung])
+      if !has(plain, ".chunk") { fail(rung + ": no chunk without the flag") }
+      if wat([rung, "--engine=node"]) != plain {
+        fail(rung + ": node changes the module")
+      }
+      if has(wat([rung, "--engine=wasmtime"]), ".chunk") {
+        fail(rung + ": a chunk for wasmtime")
+      }
+    }
+    const refused = [
+      { flags: ["--engine=wasmtime"], says: "neither is given" },
+      {
+        flags: ["-O", "--engine=v8"],
+        says: "takes wasmtime, node, bun, deno or js",
+      },
+      {
+        flags: ["-O", "--engine"],
+        says: "takes its value after `=`",
+      },
+    ]
+    for r in refused {
+      const b = vlRun(
+        ["build", DIR + "/nested.vl", "-o", dir + "/n.wasm"].concat(
+          r.flags,
+        ),
+        [],
+      )
+      if b.code != 2 || !has(b.err, r.says) {
+        fail("want exit code 2 and `\{r.says}`, got \{b.code}: \{b.err}")
+      }
+    }
+  },
+)

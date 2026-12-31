@@ -112,6 +112,7 @@ import {
   XMM0,
   XOR,
   XORPS,
+  alignLoop,
   bind,
   call,
   cmov,
@@ -239,22 +240,11 @@ function spot(m: Mem, size: Size): string {
     "16" => "XMMWORD PTR "
     "lea" => ""
   }
-  if m.base < 0 && m.index < 0 {
-    return kind
-      + "ds:"
-      + hex(m.disp as i64 & if m.disp < 0 { -1 } else { 0xffffffff })
-  }
-  let sum = if m.base < 0 { "" } else { WORD[m.base] }
-  if m.index >= 0 {
-    if sum != "" { sum += "+" }
-    sum += "\{WORD[m.index]}*\{1 << m.scale}"
-  }
-  // rbp, r13 and an index with no base have a displacement even where it is 0.
-  if m.disp < 0 {
-    sum += "-" + hex(-(m.disp as i64))
-  } else if m.disp > 0 || m.base < 0 || (m.base & 7) == RBP {
-    sum += "+" + hex(m.disp as i64)
-  }
+  let sum = WORD[m.base]
+  if m.index >= 0 { sum += "+\{WORD[m.index]}*\{1 << m.scale}" }
+  // rbp and r13 have a displacement even where it is 0.
+  if m.disp < 0 { sum += "-" + hex(-(m.disp as i64)) }
+  else if m.disp > 0 || (m.base & 7) == RBP { sum += "+" + hex(m.disp as i64) }
   return kind + "[" + sum + "]"
 }
 
@@ -263,7 +253,7 @@ function place(p: Place, size: Size): string {
 }
 
 function check(name: string, s: Said) {
-  if !link(s.a, AT) { fail("a label has no place") }
+  if !link(s.a) { fail("a label has no place") }
   const path = scratchDir("native_x64_" + name) + "/code"
   if writeFile(path, s.a.code) != null { fail("could not write " + path) }
   const text = mustRun(
@@ -300,7 +290,6 @@ function check(name: string, s: Said) {
 function open(): Said { return { a: newAsm(), lines: [] } }
 
 const NEAR: Mem[] = [
-  memAt(-1, 0x20000008),
   memAt(RAX, 0),
   memAt(RSP, 8),
   memAt(R11, 4096),
@@ -428,7 +417,7 @@ it("SSE registers", () => {
 it("every form of address", () => {
   const s = open()
   const far = [0, 1, -1, 127, 128, -128, -129, 2147483647, -2147483648]
-  for base in -1 until 16 {
+  for base in 0 until 16 {
     for index in -1 until 16 {
       if index == RSP { continue }
       for scale in 0 until 4 {
@@ -462,7 +451,7 @@ it("constants", () => {
     { name: "xor", code: XOR },
     { name: "cmp", code: CMP },
   ]
-  const places: Place[] = [RCX, R11, memAt(RSP, 8), memAt(-1, 0x20000008)]
+  const places: Place[] = [RCX, R11, memAt(RSP, 8), memAt(R15, 0x20000008)]
   for isWide in [false, true] {
     const size: Size = if isWide { "8" } else { "4" }
     for v in values {
@@ -579,12 +568,17 @@ it("one operand, conditions and the rest", () => {
     "cpuid",
     "ud2",
   )
-  // A table's address is that of the byte behind the jump.
+  // A table stands behind the jump to it, whose last instruction is a byte longer for r8 to r15.
   for { name, code: r } in REGISTERS {
     if r == RSP { continue }
-    jmpTable(a, r, [])
+    const by = if r == R11 { RAX } else { R11 }
+    jmpTable(a, r, by, [])
+    const table = hex((AT + a.code.length) as i64)
     s.lines.push(
-      "jmp QWORD PTR [\{name}*8+\{hex((AT + a.code.length) as i64)}]",
+      "lea \{WORD[by]},[rip+\{if r < R8 { "0x9" } else { "0xa" }}] # \{table}",
+      "movsxd \{name},DWORD PTR [\{WORD[by]}+\{name}*4]",
+      "add \{name},\{WORD[by]}",
+      "jmp \{name}",
     )
   }
   // Branches to both sides: 5 bytes for `jmp` and `call`, and 6 for a condition.
@@ -603,15 +597,31 @@ it("one operand, conditions and the rest", () => {
   check("rest", s)
 })
 
+it("a loop starts at a multiple of 32", () => {
+  const nops: Map<i32, string> = Map()
+  nops[1] = "nop"
+  nops[4] = "nop DWORD PTR [rax+0x0]"
+  nops[8] = "nop DWORD PTR [rax+rax*1+0x0]"
+  const s = open()
+  for k in 0 until 32 {
+    for _n in 0 until k {
+      signToRdx(s.a, false)
+      s.lines.push("cdq")
+    }
+    let gap = (32 - k) % 32
+    while gap > 0 {
+      const n = if gap >= 8 { 8 } else if gap >= 4 { 4 } else { 1 }
+      s.lines.push(nops[n] ?? "")
+      gap -= n
+    }
+    alignLoop(s.a)
+    expect(s.a.code.length % 32).toEqual(0)
+  }
+  check("align", s)
+})
+
 it("a label with no place does not link", () => {
   const a = newAsm()
   jmp(a, newLabel(a))
-  expect(link(a, AT)).toEqual(false)
-})
-
-it("code past 2 GiB does not link", () => {
-  const a = newAsm()
-  ret(a, 0)
-  expect(link(a, 2147483646)).toEqual(true)
-  expect(link(a, 2147483647)).toEqual(false)
+  expect(link(a)).toEqual(false)
 })

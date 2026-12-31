@@ -863,19 +863,53 @@ if p is JsonError { print("\{p.path}: \{p.msg}") }
 ```
 
 **What `T` can be:**
-- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, a string or integer literal, `Json`, and
+- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, a literal, `Json`, and
   lists, maps with `string` keys and records of these;
-- `T | null` for each of these;
-- a union of literals of one type;
-- a union of string literals and members of `Json`, such as `"auto" | f64`.
+- a union of these, such as `string[] | "auto" | null`, if JSON can tell its members apart.
 
-Any other `T` is refused at the call: a `new` type, a small integer, a `Set`, a function, and every
-other union, also one of records that a literal field tells apart.
+Any other `T` is refused at the call: a `new` type, a small integer, a `Set` or a function, also as a part of `T`.
+
+**Unions.** The text decides which member it is. So a union can have only one number type, one list type, and
+either one map type or any number of record types. A literal counts as its type: `1` is an `i32`, so `1 | f64` has
+two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`, and the same type twice counts once.
+
+For any two records, one of these must hold, or the union is refused at the call:
+- **A literal tells them apart.** Both have a field of the same name whose type is a literal or a union of
+  literals, without `null`. The two have no value in common, and at least one of them is a single literal.
+- **Each has a field of its own**, which the other lacks and which can't be `null`.
+
+```vl
+import { JsonError, fromJson } from "std:json"
+
+type Added = { kind: "added", path: string }
+type Renamed = { kind: "renamed", path: string, to: string }
+const r = fromJson<Added | Renamed>(
+  "{\"kind\": \"renamed\", \"path\": \"a\", \"to\": \"b\"}",
+)
+if r is JsonError { print(r.msg) }
+else if r.value is Renamed { print(r.value.to) } // prints b
+const s = fromJson<Added | Renamed>("{\"kind\": \"moved\", \"path\": \"a\"}")
+if s is JsonError { print("\{s.kind} \{s.path}") } // prints mismatch /kind
+```
 
 ```vl
 import { fromJson } from "std:json"
 
-const r = fromJson<string | i32>("1") // refused: `fromJson` reads strings, numbers
+type Person = { name: string, email: string | null }
+type Company = { name: string, website: string | null }
+const r = fromJson<Person | Company>("{\"name\": \"Ann\"}") // refused: JSON can't tell two records
+```
+
+An object is read as the one record whose literals it matches and whose needed members it has. The types of the
+other fields do not count, and a member that is `null` counts as missing. An object that fits more than one record
+is a `"mismatch"`. So is one that fits none, unless exactly one record has a literal that the object matches, none
+that it contradicts, and only lacks members: then the error is `"missing"`.
+
+```vl
+import { JsonError, fromJson } from "std:json"
+
+const r = fromJson<{ a: i32 } | { b: i32 }>("{\"a\": 1, \"b\": 2}")
+if r is JsonError { print(r.msg) } // prints the value fits more than one record that the type lists
 ```
 
 **Numbers:**
@@ -897,8 +931,8 @@ by name: with `strict: true`, a member that the record has no field for is an er
 inside `T`, also one in a list or a map. A map still takes any name and a `Json` any value, and nothing
 else changes: `8080.0` can be an `i32` either way.
 
-**What is shared.** A part that `fromJsonValue` reads as `Json`, or as a union of members of `Json`,
-is that part itself and not a copy. Every other list, map and record is new.
+**What is shared.** A part that `fromJsonValue` reads as `Json`, or as a union of members of `Json` that has both
+`Json[]` and `Map<string, Json>`, is that part itself and not a copy. Every other list, map and record is new.
 
 **The error** is the first one found:
 - **`kind`** is `"mismatch"` for a value that does not fit, `"missing"` for a missing member,
@@ -906,7 +940,7 @@ is that part itself and not a copy. Every other list, map and record is new.
   three, the rest of the text may not even be JSON.
 - **`path`**, for these three, is a JSON Pointer to the value, or to where a missing member would be.
 - **`at`** is the position in bytes of the value, of the unknown member's name, or of the object that
-  lacks a member. From `fromJsonValue` it is 0.
+  lacks a member or is none of a union's records. From `fromJsonValue` it is 0.
 
 If several things are wrong, the two functions may give different errors, because they look in a different
 order:
@@ -915,11 +949,18 @@ order:
   record has no field for. Then it goes through the fields, missing ones included, in the order of a field
   walk ([functions.md §T9.12](functions.md#t9-12)).
 
+For a union of records, both first choose the record, so an error in that choice comes before one inside a field,
+and in `fromJson` before a name that comes twice.
+`fromJson` can choose by the first literal field in the text, and `fromJsonValue` looks at all of them, so the `path`
+can differ if two literal fields disagree.
+
 > Why: JSON numbers have no type, and programs write the same count as `8080`, `8080.0` or `8.08e3`. A missing
 > member is `null` as in a record literal ([records.md §T4.4](records.md#t4-4)). An extra one is refused there but
 > dropped here, because whoever wrote the text may have a newer version of the type. The price is that a
-> misspelled optional member goes unnoticed, unless you pass `strict: true`. A text can fit several records of a union, and reading it as
-> the first would lose the fields of the others.
+> misspelled optional member goes unnoticed, unless you pass `strict: true`. If a text fits several records of a
+> union, reading it as the first would lose the fields of the others.
+
+> Status: partial: a whole-number literal that does not fit an `i32` does not tell two records apart.
 
 ### <a id="std3-10a"></a>**STD3.10a** Writing a value as JSON
 
@@ -943,7 +984,7 @@ if ring is JsonError { print(ring.kind) } // prints depth
 
 **What it takes:**
 - every type that `fromJson` reads ([STD3.10](#std3-10));
-- any union of strings, numbers, booleans and `null` with one list, map or record type, or with `Json`;
+- a union with several number types;
 - a `flat` record that also has small integers.
 
 Any other type is refused at the call:
@@ -951,9 +992,18 @@ Any other type is refused at the call:
 ```vl
 import { toJson } from "std:json"
 
-type Shape = { r: f64 } | { w: f64, h: f64 }
-const s: Shape = { r: 1.0 }
-const t = toJson(s) // refused: `toJson` writes strings, numbers
+type Meters = new f64
+const m = 1.5 as Meters
+const t = toJson(m) // refused: `toJson` writes strings, numbers
+```
+
+```vl
+import { toJson } from "std:json"
+
+type Person = { name: string, email: string | null }
+type Company = { name: string, website: string | null }
+const p: Person | Company = { name: "Ann", email: "a@b.c" }
+const t = toJson(p) // refused: argument 1: JSON can't tell two records
 ```
 
 A literal without records that has an empty list or map, or different ones, can say that it is a `Json`:
@@ -973,10 +1023,11 @@ if t is JsonError { print(t.msg) } else { print(t) } // prints ["a",[1,2],["x"],
 - **An `i64`** is written with all its digits. Some readers, such as JavaScript's, round a number past
   `2^53`.
 - **An `f64` or `f32`** has the fewest digits that tell it from every other number of its type, and `-0.0` is `-0`.
-- **A union** has nothing in the text that tells its member. So test for an error first: in a
-  `string | E`, an `E` is written like any record.
-- **An error** has the `kind` `"nonfinite"` for a NaN or an infinity, and `"depth"` for lists, maps and records
-  nested more than 128 deep, such as a value that contains itself. `path` leads to the value, and `at` is 0.
+- **A union** is written as the member that the value is, and nothing is added to the text. So test for an error
+  first: in a `string | E`, an `E` is written like any record.
+- **An error** has the `kind` `"nonfinite"` for a NaN or an infinity, `"depth"` for lists, maps and records
+  nested more than 128 deep, such as a value that contains itself, and `"mismatch"` for a value that fits more than
+  one record of a union, since it has the fields of both. `path` leads to the value, and `at` is 0.
 
 If `fromJson` reads the text as the type of `x`, it gives a value with the same content, unless a string is not
 valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `fromJson` rounds it from an `f64`.
@@ -985,6 +1036,9 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 > simply follow the order in which a type is written. JSON gives the order no meaning, and a map keeps one that
 > you choose. A `null` field is written because a missing member and a `null` one are different texts. JSON has
 > no way to refer to a value again, so a value that contains itself has no text.
+
+> Status: partial: `toJson` refuses some unions of records that `fromJson` reads: those told apart only by a field
+> of their own, where a field that both have takes more values in one, such as `i32` and `i32 | null`.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 

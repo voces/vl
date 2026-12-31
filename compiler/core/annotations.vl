@@ -195,6 +195,17 @@ function settleLater(ts: Types, scope: Scope) {
   r.faults = []
 }
 
+// Adds `step` to `to`, to be run in the words of the module that is being read now.
+function afterwards(ts: Types, to: (() => void)[], step: () => void) {
+  const at = ts.wordedAt
+  to.push(() => {
+    const worded = ts.wordedAt
+    ts.wordedAt = at
+    step()
+    ts.wordedAt = worded
+  })
+}
+
 // Adds `p` to `to` once. True when `to` lacks it.
 function report(to: Problem[], p: Problem): boolean {
   if to.some((o) => o.at == p.at && o.text == p.text) { return false }
@@ -387,7 +398,7 @@ function union(ts: Types, trees: i32[], at: i32, scope: Scope): i32 {
 
 // Reports members of union `t` that are one type at run time, once every name in it is read.
 function twinsLater(ts: Types, t: i32, at: i32, scope: Scope) {
-  scope.reading.checks.push(() => {
+  afterwards(ts, scope.reading.checks, () => {
     const twins = writtenTwins(ts, t)
     if twins != null { problem(scope, at, twinText(ts, twins)) }
   })
@@ -494,7 +505,7 @@ function keyed(ts: Types, key: i32, value: i32, at: i32, scope: Scope): i32 {
 // Reports a key type without an equality of its own, once every name in it is read.
 function keyLater(ts: Types, key: i32, at: i32, scope: Scope) {
   if key == UNKNOWN { return }
-  scope.reading.checks.push(() => {
+  afterwards(ts, scope.reading.checks, () => {
     if !isKeyType(ts, key) {
       problem(
         scope,
@@ -627,7 +638,11 @@ function declared(
     reading: r,
   }
   r.open.push(t)
+  // What is wrong in it is said, and may be kept, by every module that names it.
+  const worded = ts.wordedAt
+  ts.wordedAt = -1
   const body = bodyType(ts, decl, inner)
+  ts.wordedAt = worded
   r.open.pop()
   setBody(
     ts,
@@ -690,7 +705,7 @@ function bodyType(ts: Types, decl: Decl, scope: Scope): i32 {
       )
     }
     const t = flatOf(ts, decl.key, fields)
-    scope.reading.checks.push(() => {
+    afterwards(ts, scope.reading.checks, () => {
       if holdsItself(ts, t) {
         problem(
           scope,
@@ -715,7 +730,7 @@ function variantsOf(at: i32): i32[] {
 
 function flatFieldType(ts: Types, tree: i32, scope: Scope): i32 {
   const ty = storedType(ts, tree, scope)
-  scope.reading.checks.push(() => {
+  afterwards(ts, scope.reading.checks, () => {
     if !hasWidth(ts, ty) {
       problem(
         scope,
@@ -916,7 +931,7 @@ function whenRead(
   if kids.every((k) => headsOf(ts, k) != null) { return make(scope) }
   const t = aliasOf(ts, op, kids)
   scope.reading.faults.push({ from: t, to: scope.problems, at })
-  scope.reading.later.push(() => {
+  afterwards(ts, scope.reading.later, () => {
     if bodyOf(ts, t) < 0 {
       const inner = within(ts, t, scope)
       const ready = kids.every((k) => headsOf(ts, k) != null)
@@ -987,7 +1002,7 @@ function intersection(ts: Types, at: i32, scope: Scope): i32 {
   }
   if all == NEVER { return problem(scope, at, NO_VALUE) }
   if bodyOf(ts, all) < 0 && typeAt(ts, all).form == "alias" {
-    scope.reading.checks.push(() => {
+    afterwards(ts, scope.reading.checks, () => {
       if shapeOf(ts, all) == NEVER { problem(scope, at, NO_VALUE) }
     })
   }

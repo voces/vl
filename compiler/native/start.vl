@@ -1,0 +1,370 @@
+// What a native program brings along beside its own functions: its entry, the prints of numbers, booleans and literals,
+// and the end by a trap. All of it calls Linux directly.
+import {
+  Gen,
+  HEAP,
+  OUT_BYTES,
+  OUT_DONE,
+  OUT_LEN,
+  Runtime,
+  STACK_LIMIT,
+  blockBytes,
+  fnLabel,
+  globalAt,
+  loadText,
+  mov,
+  outAt,
+} from "./gen"
+import {
+  ADD,
+  AND,
+  Asm,
+  CC_E,
+  CC_G,
+  CC_GE,
+  CC_L,
+  CC_LE,
+  CC_NE,
+  CMP,
+  DIV,
+  LEA,
+  MOV8_TO,
+  MOVSXD,
+  NEG,
+  R10,
+  R14,
+  R15,
+  R8,
+  R9,
+  RAX,
+  RBP,
+  RBX,
+  RCX,
+  RDI,
+  RDX,
+  RSI,
+  RSP,
+  SUB,
+  TEST,
+  XOR,
+  bind,
+  call,
+  cmov,
+  cpuid,
+  ins,
+  insImm,
+  jcc,
+  jmp,
+  leaLabel,
+  memAt,
+  movImm,
+  newLabel,
+  pop,
+  push,
+  repMovsb,
+  ret,
+  storeImm,
+  storeImm8,
+  syscall,
+  unary,
+} from "./x64"
+
+const STACK_BYTES = 536870912
+// What the stack keeps below its limit, for the frames that no check counts in (`code.vl:SMALL_FRAME`) and for the code
+// here, which checks nothing.
+const STACK_SPARE = 65536
+
+const SYS_WRITE = 1
+const SYS_MMAP = 9
+const SYS_EXIT = 60
+const EINTR = 4
+
+function system(a: Asm, n: i32) {
+  movImm(a, RAX, n as i64)
+  syscall(a)
+}
+
+function exit(a: Asm, code: i32) {
+  movImm(a, RDI, code as i64)
+  system(a, SYS_EXIT)
+}
+
+export function newRuntime(a: Asm): Runtime {
+  const prints: Map<string, i32> = Map()
+  for name in ["__print_i32__", "__print_i64__", "__print_bool__"] {
+    prints[name] = newLabel(a)
+  }
+  return {
+    prints,
+    text: newLabel(a),
+    digits: newLabel(a),
+    line: newLabel(a),
+    reason: newLabel(a),
+    flush: newLabel(a),
+    send: newLabel(a),
+  }
+}
+
+// Writes the code of `g.runtime`. It changes the registers that any call may.
+export function writeRuntime(g: Gen) {
+  const a = g.a
+  writeSend(a, g.runtime.send)
+  writeOutput(g)
+  writeText(g)
+  writeDigits(g)
+  writePrints(g)
+}
+
+// Writes the rdx bytes at rsi to file rdi. What the system refuses is lost, as it has no one to tell.
+function writeSend(a: Asm, send: i32) {
+  const done = newLabel(a)
+  const sent = newLabel(a)
+  bind(a, send)
+  ins(a, TEST, true, RDX, RDX)
+  jcc(a, CC_LE, done)
+  system(a, SYS_WRITE)
+  insImm(a, CMP, true, RAX, -EINTR)
+  jcc(a, CC_E, send)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_G, sent)
+  bind(a, done)
+  ret(a, 0)
+  bind(a, sent)
+  ins(a, ADD, true, RSI, RAX)
+  ins(a, SUB, true, RDX, RAX)
+  jmp(a, send)
+}
+
+function writeOutput(g: Gen) {
+  const a = g.a
+  const send = g.runtime.send
+  const out = outAt(g)
+  const empty = newLabel(a)
+  bind(a, g.runtime.flush)
+  movImm(a, RDI, 1)
+  ins(a, LEA, true, RSI, out)
+  mov(a, RDX, OUT_LEN)
+  call(a, send)
+  bind(a, empty)
+  storeImm(a, true, OUT_LEN, 0)
+  storeImm(a, true, OUT_DONE, 0)
+  ret(a, 0)
+  bind(a, g.runtime.reason)
+  movImm(a, RDI, 1)
+  ins(a, LEA, true, RSI, out)
+  mov(a, RDX, OUT_DONE)
+  call(a, send)
+  movImm(a, RDI, 2)
+  mov(a, RCX, OUT_DONE)
+  ins(a, LEA, true, RSI, out)
+  ins(a, ADD, true, RSI, RCX)
+  mov(a, RDX, OUT_LEN)
+  ins(a, SUB, true, RDX, RCX)
+  call(a, send)
+  jmp(a, empty)
+  bind(a, g.runtime.line)
+  mov(a, RAX, OUT_LEN)
+  mov(a, OUT_DONE, RAX)
+  ret(a, 0)
+}
+
+// Where a text finds the buffer full, only what `line` ended goes to stdout, since the rest may be a trap's reason; the
+// rest moves to the front. A text longer than the buffer goes out as it is.
+function writeText(g: Gen) {
+  const a = g.a
+  const out = outAt(g)
+  const room = newLabel(a)
+  const done = newLabel(a)
+  const some = newLabel(a)
+  bind(a, g.runtime.text)
+  ins(a, TEST, true, RDX, RDX)
+  jcc(a, CC_E, done)
+  mov(a, RAX, OUT_LEN)
+  insImm(a, CMP, true, RAX, OUT_BYTES)
+  jcc(a, CC_L, room)
+  push(a, RSI)
+  push(a, RDX)
+  mov(a, RDX, OUT_DONE)
+  ins(a, TEST, true, RDX, RDX)
+  jcc(a, CC_NE, some)
+  mov(a, RDX, OUT_LEN)
+  mov(a, OUT_DONE, RDX)
+  bind(a, some)
+  movImm(a, RDI, 1)
+  ins(a, LEA, true, RSI, out)
+  call(a, g.runtime.send)
+  mov(a, RAX, OUT_DONE)
+  mov(a, RCX, OUT_LEN)
+  ins(a, SUB, true, RCX, RAX)
+  ins(a, LEA, true, RDI, out)
+  ins(a, LEA, true, RSI, { base: RDI, index: RAX, scale: 0, disp: 0 })
+  mov(a, OUT_LEN, RCX)
+  storeImm(a, true, OUT_DONE, 0)
+  repMovsb(a)
+  pop(a, RDX)
+  pop(a, RSI)
+  jmp(a, g.runtime.text)
+  bind(a, room)
+  // As much as fits.
+  movImm(a, RCX, OUT_BYTES as i64)
+  ins(a, SUB, true, RCX, RAX)
+  ins(a, CMP, true, RCX, RDX)
+  cmov(a, CC_G, true, RCX, RDX)
+  ins(a, LEA, true, RDI, out)
+  ins(a, ADD, true, RDI, RAX)
+  ins(a, ADD, true, RAX, RCX)
+  mov(a, OUT_LEN, RAX)
+  ins(a, SUB, true, RDX, RCX)
+  repMovsb(a)
+  jmp(a, g.runtime.text)
+  bind(a, done)
+  ret(a, 0)
+}
+
+function writeDigits(g: Gen) {
+  const a = g.a
+  const plus = newLabel(a)
+  const next = newLabel(a)
+  const all = newLabel(a)
+  // Its digits go on the stack from the end of `size` bytes, which have room for the longest i64 and its sign.
+  const size = 24
+  bind(a, g.runtime.digits)
+  insImm(a, SUB, true, RSP, size)
+  ins(a, LEA, true, RSI, memAt(RSP, size))
+  mov(a, RAX, RDI)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_GE, plus)
+  // The least i64 stays as it is, which without a sign is its size.
+  unary(a, NEG, true, RAX)
+  bind(a, plus)
+  movImm(a, RCX, 10)
+  bind(a, next)
+  ins(a, XOR, false, RDX, RDX)
+  unary(a, DIV, true, RCX)
+  insImm(a, ADD, false, RDX, '0')
+  insImm(a, SUB, true, RSI, 1)
+  ins(a, MOV8_TO, false, RDX, memAt(RSI, 0))
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_NE, next)
+  ins(a, TEST, true, RDI, RDI)
+  jcc(a, CC_GE, all)
+  insImm(a, SUB, true, RSI, 1)
+  storeImm8(a, memAt(RSI, 0), '-')
+  bind(a, all)
+  ins(a, LEA, true, RDX, memAt(RSP, size))
+  ins(a, SUB, true, RDX, RSI)
+  call(a, g.runtime.text)
+  insImm(a, ADD, true, RSP, size)
+  ret(a, 0)
+}
+
+function writePrints(g: Gen) {
+  const a = g.a
+  const at = (name: string) => { bind(a, g.runtime.prints[name] ?? __trap__()) }
+  const end = newLabel(a)
+  const no = newLabel(a)
+  at("__print_i32__")
+  ins(a, MOVSXD, true, RDI, RDI)
+  at("__print_i64__")
+  call(a, g.runtime.digits)
+  loadText(g, "\n")
+  bind(a, end)
+  call(a, g.runtime.text)
+  jmp(a, g.runtime.line)
+  at("__print_bool__")
+  ins(a, TEST, false, RDI, RDI)
+  jcc(a, CC_E, no)
+  loadText(g, "true\n")
+  jmp(a, end)
+  bind(a, no)
+  loadText(g, "false\n")
+  jmp(a, end)
+}
+
+// The first code that runs: it gives the program a stack with the thread's block above it, runs its starts in turn, and
+// ends it.
+export function writeStart(g: Gen, start: i32, first: i32) {
+  const a = g.a
+  bind(a, start)
+  checkProcessor(g)
+  // Private memory of no file, which costs nothing until it is touched: PROT_READ | PROT_WRITE, and MAP_PRIVATE |
+  // MAP_ANONYMOUS | MAP_NORESERVE.
+  movImm(a, RDI, 0)
+  movImm(a, RSI, (STACK_BYTES + blockBytes(g)) as i64)
+  movImm(a, RDX, 3)
+  movImm(a, R10, 0x4022)
+  movImm(a, R8, -1)
+  movImm(a, R9, 0)
+  system(a, SYS_MMAP)
+  const mapped = newLabel(a)
+  // An error is a small number below 0.
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_GE, mapped)
+  stopEarly(g, "no memory for the stack\n")
+  bind(a, mapped)
+  ins(a, LEA, true, R15, memAt(RAX, STACK_BYTES))
+  mov(a, RSP, R15)
+  ins(a, LEA, true, RCX, memAt(RAX, STACK_SPARE))
+  mov(a, STACK_LIMIT, RCX)
+  mov(a, R14, HEAP)
+  leaLabel(a, RSI, first)
+  ins(a, LEA, true, RDI, globalAt(0))
+  movImm(a, RCX, 8 * g.p.globals.length as i64)
+  repMovsb(a)
+  // The first frame has none above it.
+  movImm(a, RBP, 0)
+  for s in g.p.starts { call(a, fnLabel(g, s)) }
+  call(a, g.runtime.flush)
+  exit(a, 0)
+}
+
+// Ends the program with `text` on stderr.
+function stopFor(g: Gen, text: string) {
+  loadText(g, text)
+  call(g.a, g.runtime.text)
+  call(g.a, g.runtime.reason)
+  exit(g.a, 1)
+}
+
+// The same before there is a block.
+function stopEarly(g: Gen, text: string) {
+  loadText(g, text)
+  movImm(g.a, RDI, 2)
+  call(g.a, g.runtime.send)
+  exit(g.a, 1)
+}
+
+// Stops on a processor without the instructions that the code takes for granted. One without LZCNT and TZCNT would run
+// them as other ones, with wrong results.
+function checkProcessor(g: Gen) {
+  const a = g.a
+  const bad = newLabel(a)
+  const fine = newLabel(a)
+  const needs = (leaf: i64, reg: i32, bits: i32) => {
+    movImm(a, RAX, leaf)
+    movImm(a, RCX, 0)
+    cpuid(a)
+    insImm(a, AND, false, reg, bits)
+    insImm(a, CMP, false, reg, bits)
+    jcc(a, CC_NE, bad)
+  }
+  // SSE4.1 and POPCNT, then BMI1, then LZCNT.
+  needs(1, RCX, 1 << 19 | 1 << 23)
+  needs(7, RBX, 1 << 3)
+  needs(0x80000001, RCX, 1 << 5)
+  jmp(a, fine)
+  bind(a, bad)
+  stopEarly(
+    g,
+    "this program needs a processor with SSE4.1, POPCNT, BMI1 and LZCNT\n",
+  )
+  bind(a, fine)
+}
+
+// The code that each of `g.traps` goes to, after all else has asked for its traps.
+export function writeTraps(g: Gen) {
+  for t in g.traps {
+    bind(g.a, t.label)
+    stopFor(g, "trap: " + t.text + "\n")
+  }
+}

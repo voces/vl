@@ -246,12 +246,7 @@ export const optimizeModule = (
         break;
       }
       case 4:
-      case 8:
         answer = 0;
-        break;
-      case 9:
-        stage(exp, runWasmOpt(b, data, argv()));
-        answer = 1;
         break;
       case 10:
         throw new Error(new TextDecoder().decode(data));

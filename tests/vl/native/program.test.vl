@@ -1,0 +1,572 @@
+// Preflight: yes
+// The native backend's code, by running it on Linux: programs of Logical IR built by hand, whose prints must be what the
+// same calculations give here. It holds what a program's own text rarely reaches: every operator with its operands in
+// registers, on the stack and as constants, more live variables than registers, and calls with arguments on the stack.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IrFn, Opnd, PrimOp, oiOf, ovOf, sIf } from "../../../compiler/ir"
+import {
+  REP_BOOL,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  REP_STR,
+} from "../../../compiler/rep_table"
+import {
+  FIRST,
+  VOID,
+  body,
+  br,
+  callOf,
+  count,
+  done,
+  fileOf,
+  global,
+  let_,
+  lines,
+  local,
+  param,
+  prim,
+  print_,
+  ranNative,
+  ret,
+  run,
+  set,
+  setGlobal,
+  start,
+  stmt,
+} from "../support/native_ir"
+
+const SUMS: PrimOp[] = [
+  "add", "sub", "mul", "and", "or", "xor", "shl", "shr", "shru", "div", "rem",
+]
+const TESTS: PrimOp[] = ["eq", "ne", "lt", "le", "gt", "ge"]
+
+function inI32(op: PrimOp, x: i32, y: i32): string {
+  return match op {
+    "add" => "\{x + y}"
+    "sub" => "\{x - y}"
+    "mul" => "\{x * y}"
+    "and" => "\{x & y}"
+    "or" => "\{x | y}"
+    "xor" => "\{x ^ y}"
+    "shl" => "\{x << y}"
+    "shr" => "\{x >> y}"
+    "shru" => "\{x >>> y}"
+    "div" => "\{x ~/ y}"
+    "rem" => "\{x % y}"
+    "eq" => "\{x == y}"
+    "ne" => "\{x != y}"
+    "lt" => "\{x < y}"
+    "le" => "\{x <= y}"
+    "gt" => "\{x > y}"
+    "ge" => "\{x >= y}"
+    _ => fail("no operator " + op)
+  }
+}
+
+function inI64(op: PrimOp, x: i64, y: i64): string {
+  return match op {
+    "add" => "\{x + y}"
+    "sub" => "\{x - y}"
+    "mul" => "\{x * y}"
+    "and" => "\{x & y}"
+    "or" => "\{x | y}"
+    "xor" => "\{x ^ y}"
+    "shl" => "\{x << y}"
+    "shr" => "\{x >> y}"
+    "shru" => "\{x >>> y}"
+    "div" => "\{x ~/ y}"
+    "rem" => "\{x % y}"
+    "eq" => "\{x == y}"
+    "ne" => "\{x != y}"
+    "lt" => "\{x < y}"
+    "le" => "\{x <= y}"
+    "gt" => "\{x > y}"
+    "ge" => "\{x >= y}"
+    _ => fail("no operator " + op)
+  }
+}
+
+// A function that gives `op` over two parameters, or over one and the constant `y` or `x`.
+function over(op: PrimOp, r: i32, x: i64 | null, y: i64 | null): IrFn {
+  const out = if TESTS.includes(op) { REP_BOOL } else { r }
+  start(out)
+  const a = param(r)
+  const b = param(r)
+  ret(
+    prim(
+      out,
+      op,
+      if x == null { a } else { oiOf(r, x) },
+      if y == null { b } else { oiOf(r, y) },
+    ),
+  )
+  return done()
+}
+
+function operators(r: i32, xs: i64[], say: (PrimOp, i64, i64) => string) {
+  const fns: IrFn[] = []
+  const asks: { at: i32, out: i32, x: i64, y: i64 }[] = []
+  const want: string[] = []
+  for op in [...SUMS, ...TESTS] {
+    const out = if TESTS.includes(op) { REP_BOOL } else { r }
+    const both = fns.length
+    fns.push(over(op, r, null, null))
+    for x in xs {
+      for y in xs {
+        if (op == "div" || op == "rem") && (y == 0 || y == -1) { continue }
+        for k in 0 until 3 {
+          asks.push(
+            { at: if k == 0 { both } else { fns.length + k - 1 }, out, x, y },
+          )
+          want.push(say(op, x, y))
+        }
+        fns.push(over(op, r, x, null), over(op, r, null, y))
+      }
+    }
+  }
+  start(VOID)
+  for q in asks {
+    print_(
+      q.out,
+      let_(
+        q.out,
+        callOf(q.out, FIRST + q.at, [r, r], [oiOf(r, q.x), oiOf(r, q.y)]),
+      ),
+    )
+  }
+  fns.push(done())
+  const got = lines(run("operators_\{r}", fns, []))
+  expect(got).toEqual([...want, ""])
+}
+
+it("every operator of i32", () => {
+  const xs: i64[] = [0, 1, -1, 7, -2147483648, 2147483647]
+  operators(REP_I32, xs, (op, x, y) => inI32(op, x as% i32, y as% i32))
+})
+
+it("every operator of i64", () => {
+  const xs: i64[] = [
+    0, 3, -1, 4294967296, -9223372036854775807, 9223372036854775807,
+  ]
+  operators(REP_I64, xs, inI64)
+})
+
+// `n` numbers that all live to the end, each a number of its own kind, then their sum with a loop between.
+it("more live variables than registers", () => {
+  start(REP_I64)
+  const n = param(REP_I64)
+  const ints: Opnd[] = []
+  const floats: Opnd[] = []
+  for i in 0 until 40 {
+    ints.push(
+      let_(REP_I64, { poOp: "mul", poArgs: [n, oiOf(REP_I64, (i + 1) as i64)] }),
+    )
+    const f = let_(REP_F64, { dvV: ints[i], dvOp: { dwSrc: 3, dwDst: 4 } })
+    floats.push(prim(REP_F64, "add", f, f))
+  }
+  const turns = local(REP_I32)
+  const sum = local(REP_I64)
+  set(sum, oiOf(REP_I64, 0))
+  count(turns, 3, () => {
+    for i in 0 until 40 {
+      set(sum, prim(REP_I64, "add", ovOf(sum), ints[i]))
+      const back = prim(REP_BOOL, "eq", floats[i], floats[39 - i])
+      stmt(sIf(back, body(() => set(sum, oiOf(REP_I64, -1))), [], -1, false))
+    }
+  })
+  ret(ovOf(sum))
+  const many = done()
+  start(VOID)
+  print_(
+    REP_I64,
+    let_(REP_I64, callOf(REP_I64, FIRST, [REP_I64], [oiOf(REP_I64, 1000003)])),
+  )
+  expect(lines(run("many", [many, done()], []))[0]).toEqual(
+    "\{1000003 * 820 * 3}",
+  )
+})
+
+// Calls itself in place `n` times, with its other arguments, of two kinds, moved on by one place.
+it("tail calls with arguments on the stack", () => {
+  const kinds = [REP_I32]
+  for i in 0 until 24 { kinds.push(if i % 3 == 2 { REP_F64 } else { REP_I64 }) }
+  start(REP_I64)
+  const ps = kinds.map((r) => param(r))
+  const at = (i: i32, by: i32) => ps[1 + (i + by) % 24]
+  const ends = prim(REP_BOOL, "eq", ps[0], oiOf(REP_I32, 0))
+  const last = body(() => {
+    let sum: Opnd = oiOf(REP_I64, 0)
+    for i in 0 until 24 {
+      const v = if i % 3 == 2 { let_(REP_I64, { dvV: at(i, 0), dvOp: { dwSrc: 4, dwDst: 3 } }) } else { at(i, 0) }
+      sum = prim(REP_I64, "add", prim(REP_I64, "mul", sum, oiOf(REP_I64, 3)), v)
+    }
+    ret(sum)
+  })
+  stmt(sIf(ends, last, [], -1, false))
+  const args = [prim(REP_I32, "sub", ps[0], oiOf(REP_I32, 1))]
+  for i in 0 until 24 { args.push(at(i, 3)) }
+  ret(let_(REP_I64, callOf(REP_I64, FIRST, kinds, args)))
+  const turn = done()
+  start(VOID)
+  const first = [oiOf(REP_I32, 1000001)]
+  for i in 0 until 24 {
+    const v = oiOf(REP_I64, i as i64)
+    first.push(
+      if i % 3 == 2 { let_(REP_F64, { dvV: v, dvOp: { dwSrc: 3, dwDst: 4 } }) } else { v },
+    )
+  }
+  print_(REP_I64, let_(REP_I64, callOf(REP_I64, FIRST, kinds, first)))
+  let want: i64 = 0
+  for i in 0 until 24 { want = want * 3 + ((i + 1000001 * 3) % 24) as i64 }
+  expect(lines(run("tail", [turn, done()], []))[0]).toEqual("\{want}")
+})
+
+// Two functions that end in each other, with 2 arguments and with 16. The first has saved registers of both kinds and slots,
+// which the arguments of the second cover, and so has their caller, whose own values must outlive them.
+it("tail calls between few arguments and many", () => {
+  const i64s = (n: i32): i32[] => {
+    const out: i32[] = []
+    for _i in 0 until n { out.push(REP_I64) }
+    return out
+  }
+  const twice = (x: Opnd, by: i32) => let_(REP_I64, callOf(REP_I64, FIRST + by, i64s(2), [x, x]))
+  // The sum of `k * x` for `k` from 1 to 20 and a call's result, all of which live over the call, half of them as floats.
+  const over = (x: Opnd, r: () => Opnd): Opnd => {
+    const ints: Opnd[] = []
+    const floats: Opnd[] = []
+    const small = prim(REP_I64, "and", x, oiOf(REP_I64, 65535))
+    for k in 1 to 20 {
+      const v = prim(REP_I64, "mul", small, oiOf(REP_I64, k as i64))
+      if k % 2 == 0 {
+        ints.push(v)
+      } else {
+        floats.push(let_(REP_F64, { dvV: v, dvOp: { dwSrc: 3, dwDst: 4 } }))
+      }
+    }
+    let sum = r()
+    for v in ints { sum = prim(REP_I64, "add", sum, v) }
+    for v in floats {
+      sum = prim(
+        REP_I64,
+        "add",
+        sum,
+        let_(REP_I64, { dvV: v, dvOp: { dwSrc: 4, dwDst: 3 } }),
+      )
+    }
+    return sum
+  }
+  const goOn = (n: Opnd, result: Opnd, to: i32, args: () => Opnd[]) => {
+    const ends = prim(REP_BOOL, "eq", n, oiOf(REP_I64, 0))
+    stmt(sIf(ends, body(() => ret(result)), [], -1, false))
+    const all = [prim(REP_I64, "sub", n, oiOf(REP_I64, 1)), ...args()]
+    ret(let_(REP_I64, callOf(REP_I64, FIRST + to, i64s(all.length), all)))
+  }
+
+  start(REP_I64)
+  const n = param(REP_I64)
+  const x = param(REP_I64)
+  const s = over(x, () => twice(x, 2))
+  goOn(n, s, 1, () => {
+    const out: Opnd[] = []
+    for i in 0 until 15 {
+      out.push(prim(REP_I64, "add", s, oiOf(REP_I64, i as i64)))
+    }
+    return out
+  })
+  const few = done()
+
+  start(REP_I64)
+  const m = param(REP_I64)
+  const vs: Opnd[] = []
+  for _i in 0 until 15 { vs.push(param(REP_I64)) }
+  let w: Opnd = oiOf(REP_I64, 0)
+  for v in vs {
+    w = prim(REP_I64, "add", prim(REP_I64, "mul", w, oiOf(REP_I64, 3)), v)
+  }
+  const all = w
+  goOn(m, all, 0, () => [all])
+  const many = done()
+
+  start(REP_I64)
+  const y = param(REP_I64)
+  const z = param(REP_I64)
+  ret(prim(REP_I64, "add", y, z))
+  const add = done()
+
+  start(REP_I64)
+  const c = param(REP_I64)
+  ret(
+    over(
+      c,
+      () => let_(REP_I64, callOf(REP_I64, FIRST, i64s(2), [c, oiOf(REP_I64, 7)])),
+    ),
+  )
+  const keeps = done()
+
+  // Both ends: `few` returns after an even number of turns, `many` after an odd one.
+  const turns: i64[] = [0, 1, 2, 5, 1000000]
+  start(VOID)
+  for t in turns {
+    print_(
+      REP_I64,
+      let_(REP_I64, callOf(REP_I64, FIRST + 3, i64s(1), [oiOf(REP_I64, t)])),
+    )
+  }
+  const sum = (v: i64) => (v & 65535) * 210
+  const want = turns.map((t) => {
+    let v: i64 = 7
+    for k in 0 to t as! i32 {
+      if k % 2 == 0 {
+        v = v * 2 + sum(v)
+      } else {
+        const from = v
+        v = 0
+        for i in 0 until 15 { v = v * 3 + from + i as i64 }
+      }
+    }
+    return "\{v + sum(t)}"
+  })
+  expect(lines(run("unequal", [few, many, add, keeps, done()], []))).toEqual(
+    [...want, ""],
+  )
+})
+
+it("a stack that ends, with what was printed before", () => {
+  start(REP_I32)
+  const n = param(REP_I32)
+  const x = let_(
+    REP_I32,
+    callOf(
+      REP_I32,
+      FIRST,
+      [REP_I32],
+      [prim(REP_I32, "add", n, oiOf(REP_I32, 1))],
+    ),
+  )
+  ret(prim(REP_I32, "add", x, n))
+  const down = done()
+  start(VOID)
+  print_(REP_I32, oiOf(REP_I32, 5))
+  print_(
+    REP_I32,
+    let_(REP_I32, callOf(REP_I32, FIRST, [REP_I32], [oiOf(REP_I32, 0)])),
+  )
+  const r = run("stack", [down, done()], [])
+  expect(lines(r)).toEqual(["5", ""])
+  expect(decodeUtf8Lossy(r.stderr).includes("call stack exhausted")).toEqual(
+    true,
+  )
+  expect(r.code).toEqual(1)
+})
+
+it("what divisions stop at", () => {
+  const cases: { x: i64, y: i64, why: string }[] = [
+    {
+      x: 1,
+      y: 0,
+      why: "integer divide by zero",
+    },
+    {
+      x: -2147483648,
+      y: -1,
+      why: "integer overflow",
+    },
+  ]
+  for { x, y, why } in cases {
+    start(VOID)
+    const v = local(REP_I32)
+    set(v, oiOf(REP_I32, y))
+    print_(REP_I32, prim(REP_I32, "div", oiOf(REP_I32, x), ovOf(v)))
+    const r = run("division", [done()], [])
+    expect(decodeUtf8Lossy(r.stderr).includes(why)).toEqual(true)
+    expect(r.code).toEqual(1)
+  }
+})
+
+it("more prints than wait at once", () => {
+  start(VOID)
+  const i = local(REP_I32)
+  count(i, 30000, () => {
+    print_(REP_I32, ovOf(i))
+    stmt(
+      { efRhs: { pnV: { osRep: REP_STR, osText: "a literal" }, pnFlush: 3 } },
+    )
+  })
+  const got = lines(run("prints", [done()], []))
+  expect(got.length).toEqual(60001)
+  expect(got.slice(59998, 60001)).toEqual(["29999", "a literal", ""])
+})
+
+it("a switch over whole numbers", () => {
+  start(REP_I32)
+  const n = param(REP_I32)
+  const arm = (v: i64) => body(() => ret(oiOf(REP_I32, v)))
+  stmt(
+    {
+      isTail: false,
+      isOut: -1,
+      isOn: n,
+      isWide: false,
+      isLo: -2,
+      isTable: [0, 1, 2, 0],
+      isArms: [arm(10), arm(11)],
+      isElse: arm(12),
+    },
+  )
+  const pick = done()
+  start(VOID)
+  for x in [-2147483648, -3, -2, -1, 0, 1, 2, 2147483647] {
+    print_(
+      REP_I32,
+      let_(REP_I32, callOf(REP_I32, FIRST, [REP_I32], [oiOf(REP_I32, x as i64)])),
+    )
+  }
+  expect(lines(run("switch", [pick, done()], []))).toEqual(
+    ["12", "12", "10", "11", "12", "10", "12", "12", ""],
+  )
+})
+
+// `file` for a system that loads it at `base` and nowhere else: only the headers differ.
+function loadedAt(file: u8[], base: i64): u8[] {
+  const out = file.slice(0, file.length)
+  const move = (at: i32) => {
+    let x: i64 = 0
+    for k in 0 until 8 { x = x | (file[at + k] as i64) << (8 * k) as i64 }
+    for k in 0 until 8 { out[at + k] = ((x + base) >> (8 * k) as i64) as% u8 }
+  }
+  // ET_EXEC, the first instruction, and the two addresses of the first segment.
+  out[16] = 2
+  move(24)
+  move(64 + 16)
+  move(64 + 24)
+  return out
+}
+
+it("one file at two addresses 16 TiB apart", () => {
+  start(REP_I32)
+  const n = param(REP_I32)
+  const arm = (v: i64) => body(() => ret(oiOf(REP_I32, v)))
+  stmt(
+    {
+      isTail: false,
+      isOut: -1,
+      isOn: n,
+      isWide: false,
+      isLo: 0,
+      isTable: [0, 1],
+      isArms: [arm(10), arm(11)],
+      isElse: arm(12),
+    },
+  )
+  const pick = done()
+  start(VOID)
+  for x in [0, 1, 2] {
+    print_(
+      REP_I32,
+      let_(REP_I32, callOf(REP_I32, FIRST, [REP_I32], [oiOf(REP_I32, x)])),
+    )
+  }
+  setGlobal(1, REP_I64, global(0, REP_I64))
+  print_(REP_I64, global(1, REP_I64))
+  print_(REP_BOOL, global(2, REP_BOOL))
+  const file = fileOf([pick, done()], [40, 0, 1])
+  const want = ["10", "11", "12", "40", "true", ""]
+  expect(lines(ranNative("anywhere", file))).toEqual(want)
+  for base, i in [0x10000, 0x100000000000] {
+    expect(lines(ranNative("at\{i}", loadedAt(file, base)))).toEqual(want)
+  }
+})
+
+it("variables of the module", () => {
+  start(VOID)
+  const v = prim(REP_I64, "add", global(0, REP_I64), oiOf(REP_I64, 2))
+  setGlobal(1, REP_I64, v)
+  print_(REP_I64, global(1, REP_I64))
+  print_(REP_BOOL, global(2, REP_BOOL))
+  expect(lines(run("globals", [done()], [40, 0, 1]))).toEqual(
+    ["42", "true", ""],
+  )
+})
+
+it(
+  "a reason that finds the print buffer nearly full stays out of the output",
+  () => {
+    // Each line has 10 bytes, so 65,530 of the 65,536 wait.
+    start(VOID)
+    const i = local(REP_I32)
+    count(i, 6553, () => {
+      stmt(
+        { efRhs: { pnV: { osRep: REP_STR, osText: "aaaaaaaaa" }, pnFlush: 3 } },
+      )
+    })
+    const zero = prim(REP_I32, "sub", ovOf(i), oiOf(REP_I32, 6553))
+    print_(REP_I32, prim(REP_I32, "div", oiOf(REP_I32, 7), zero))
+    const r = run("full", [done()], [])
+    expect(r.stdout.length).toEqual(65530)
+    expect(decodeUtf8Lossy(r.stderr).includes("trap: integer divide by zero")).toEqual(
+      true,
+    )
+  },
+)
+
+it("a loop whose first test starts its next turn", () => {
+  start(VOID)
+  const i = local(REP_I32)
+  set(i, oiOf(REP_I32, 0))
+  const turn = body(() => {
+    const go = prim(REP_BOOL, "ge", ovOf(i), oiOf(REP_I32, 0))
+    stmt(sIf(go, [], body(() => br(1)), -1, true))
+    set(i, prim(REP_I32, "add", ovOf(i), oiOf(REP_I32, 1)))
+    print_(REP_I32, ovOf(i))
+    const ends = prim(REP_BOOL, "gt", ovOf(i), oiOf(REP_I32, 2))
+    stmt(sIf(ends, body(() => br(0)), [], -1, false))
+    br(1)
+  })
+  const turns = body(() => stmt({ lpLabel: 1, lpBody: turn }))
+  stmt({ bkLabel: 0, bkBody: turns, bkOut: -1 })
+  expect(lines(run("turns", [done()], []))).toEqual(["1", "2", "3", ""])
+})
+
+it("comparisons of floats, with one that is no number", () => {
+  const tests: PrimOp[] = ["eq", "ne", "lt", "le", "gt", "ge"]
+  const xs: i64[] = [0, 1, 2]
+  start(VOID)
+  const zero = local(REP_F64)
+  set(
+    zero,
+    let_(REP_F64, { dvV: oiOf(REP_I64, 0), dvOp: { dwSrc: 3, dwDst: 4 } }),
+  )
+  // 0 / 0, 1 and 2.
+  const fs = xs.map((x) => {
+    const v = let_(
+      REP_F64,
+      { dvV: oiOf(REP_I64, x), dvOp: { dwSrc: 3, dwDst: 4 } },
+    )
+    return if x == 0 { prim(REP_F64, "div", v, ovOf(zero)) } else { v }
+  })
+  const want: string[] = []
+  for op in tests {
+    for x, i in fs {
+      for y, j in fs {
+        const isNan = i == 0 || j == 0
+        const says = if isNan { "\{op == "ne"}" } else { inI64(op, xs[i], xs[j]) }
+        const v = prim(REP_BOOL, op, x, y)
+        print_(REP_BOOL, v)
+        stmt(
+          sIf(
+            prim(REP_BOOL, op, x, y),
+            body(() => print_(REP_I32, oiOf(REP_I32, 1))),
+            body(() => print_(REP_I32, oiOf(REP_I32, 0))),
+            -1,
+            true,
+          ),
+        )
+        want.push(says, if says == "true" { "1" } else { "0" })
+      }
+    }
+  }
+  expect(lines(run("nan", [done()], []))).toEqual([...want, ""])
+})

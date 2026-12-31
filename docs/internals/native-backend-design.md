@@ -1,50 +1,169 @@
 # Native backend design
 
-VL compiles its own machine code for the five release targets (`scripts/build-binary.sh`:
-x86-64 and aarch64 Linux, x64 and arm64 macOS, x64 Windows), so `vl` ships with neither Rust nor
-wasmtime. The wasm backend stays: a browser runs only wasm, so native is a second target beside
-it, never a replacement.
+VL compiles its own machine code, so `vl` ships with neither Rust nor wasmtime. The wasm backend stays: a browser runs
+only wasm, so native is a second target beside it, never a replacement.
+
+What works today is in [`native-code`](../architecture/native-code.md). This page holds the decisions for the rest,
+how hard each is to undo, what was rejected, and the order of work.
 
 ## Pipeline
 
 ```
-closed Logical IR ──► MachIR (SSA, virtual registers) ──► register allocation and frame layout
-                 └──► wasm (browser target)          ──► x86-64 / aarch64 encoder
-                                                     ──► ELF / Mach-O / PE writer
+closed Logical IR ──► machine form per function ──► x86-64 / aarch64 encoder ──► ELF / Mach-O / PE writer
+                 └──► wasm (browser target)
 ```
 
-- **Input.** The native backend lowers closed Logical IR directly. WasmGC's physical choices
-  (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, in
-  the wasm backend only, so no operation the native backend reads was shaped by wasm. What each kind of
-  object holds is data (`compiler/heap_types.vl`), from which the wasm backend writes its type
-  section. Those layouts are wasm's; the first native backend uses them as they are, and a layout of
-  its own replaces them type by type.
-- **What the IR gives that wasm hides.** The checker's proved types, so no cast where wasm needs a
-  `ref.cast`; the proved bounds `ir_bce.vl` keeps; a typed code pointer for a function value, so
-  `fnrep`'s Direct and Tag classes need no table and no signature check; and layout freedom: a
-  list as one object with an inline backing, inline aggregates, unboxed unions and interior
-  pointers for zero-copy slices.
-- **MachIR.** A small typed SSA with virtual registers. Linear-scan register allocation across
-  blocks, a frame layout with a stack-limit compare in every prologue, and tail calls in the first
-  stage, because the compiler's own code depends on them.
-- **Writers.** ELF for Linux; Mach-O with an ad-hoc code signature for macOS, calling the system
-  through `libSystem` because Darwin system calls are not a stable ABI; PE/COFF with `kernel32`
-  imports for Windows.
+- **Input.** The native backend lowers closed Logical IR (`compiler/core/closed.vl`) directly. WasmGC's physical
+  choices (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay in the wasm backend. What each kind
+  of object holds is data (`compiler/heap_types.vl`), and so are the starting values of a module.
+- **Machine form.** A small list per function, filled by the walk that chooses instructions: what each instruction
+  reads and writes, which registers a call destroys, where jumps go, which other places it names. It does no
+  optimization. A checker reads it and proves that every value is where its next use expects it, also after a
+  collection. Both processors use it.
+- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR. About six bulk ones
+  (copy, fill, new from parts) stay an instruction of each target, because a loop over `array.get` is much slower in
+  wasm.
+- **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
+  because native code has no `wasm-opt`.
+
+## Decisions
+
+"Trap door" means that programs, or all generated code, come to depend on the choice.
+
+| decision | choice | undo |
+|---|---|---|
+| size of references and header | 4 bytes each, set in one table; 8 can be built | trap door |
+| may objects move | yes, from the first collector | trap door |
+| addresses into the middle of an object | never kept over a call or in an object | trap door |
+| writing a reference into an object | one function of the compiler makes every such write | trap door |
+| module variables | reached through one reserved register | trap door |
+| what threads share | raw memory only; records are copied | trap door |
+| waiting | other work runs only among tasks the program started; the compiler shows which functions may wait | trap door |
+| VL code run by the collector | none | trap door |
+| calls | the caller reserves and frees the space for arguments; every function ends in a plain return | trap door |
+| heap | 16 GB and a start address per thread, made of blocks | medium |
+| collector | two halves, then an area for new objects | medium |
+| raw memory (`std:buffer`) | apart from objects, one budget for both; positions stay `i32` | medium |
+| references over a call | in the frame; numbers may stay in registers | medium |
+| input and output | calls that wait first, an event loop under tasks later | medium |
+| kept build results | whole programs first, then functions with all they depend on | medium |
+| errors | tested in the code, no signal handlers | easy |
+
+Two of them are recommendations that the spec doesn't state yet: the rule for waiting, and what threads share. Neither
+is needed before step 13.
+
+### Size of references and header
+
+```vl
+type Node = { value: i32, next: Node | null }
+```
+
+With 8-byte references and header a `Node` takes 24 bytes, with 4 and 4 it takes 16. A reference is a distance from
+the start of the thread's heap in steps of 8 bytes. That reaches 32 GB, of which half stays free for a collection's
+copies.
+
+| header + reference | allocated in a self-build | most in use |
+|---|---|---|
+| 4 + 4 | 13.5 GB | 456 MB |
+| 8 + 4 | 14.4 to 16.2 GB | 471 to 523 MB |
+| 8 + 8 | 17.6 to 17.8 GB | 585 to 604 MB |
+| 12 + 4 (wasmtime) | 16.3 GB | 523 MB |
+
+One table holds both sizes. The tests build 4 + 4, 8 + 4 and 8 + 8 until step 6 settles the header; afterwards a small
+set of programs still runs with 8 + 8. A public flag for 8-byte references waits until a program needs more than 16
+GB.
+
+The header has 24 bits for the type. One bit each says: has moved (the new place is in the second 4 bytes), was seen,
+is on the list of old objects written to, doesn't move, can never change. Three are free. There is no identity number
+in it: a type used as a key by identity gets a hidden field, which wasm needs too.
+
+### Moving objects
+
+An address says nothing about identity, and C never gets one. At every call the compiler records which frame slots
+hold references. A slot is on that list only if it was written on every way to the call; otherwise it is cleared at
+the start of the function. A test mode moves every object at each allocation and fills the old place with rubbish.
+
+```vl
+for item in items { out.push({ name: item.name }) } // `push` may move `items`
+```
+
+A loop that calls something keeps the list and a position, not an address. Part of a list or text is always the object
+plus a position, also when stored.
+
+### Writes of references
+
+```vl
+const list: Node = { value: 1, next: null }
+function append(n: i32) { list.next = { value: n, next: list.next } }
+```
+
+A collector that looks only at new objects has to hear of this write. One function of the compiler makes all of them
+and is told the object, the place and the value; filling a record that was just made is not such a write. Until step
+10 it adds nothing. `list` is a constant that doesn't move, yet it points to a record that does, so every collection
+starts from the stack, all module variables and all constants.
+
+### Registers and variables
+
+`r15` holds the thread's block (module variables, stack limit, print buffer), `r14` the start of the heap, `rbp` a
+real frame pointer. On ARM `x18` stays unused. Code, constants and jump tables are reached relative to the running
+instruction, so a program loads at any address.
+
+### Threads
+
+Each thread has its own objects, variables and collector. Threads share `std:buffer` memory and send records as
+copies. WebAssembly has no shared objects, so sharing them would split the language. Data that can never change could
+be shared later, by showing the same memory at the same distance from each thread's start. It would be freed only at
+the end of the program, or by a pause of all threads.
+
+### Waiting
+
+```vl
+function addSize(address: string) {
+  const before = total
+  total = before + downloadSize(address) // waits
+}
+```
+
+If another `addSize` runs during the wait, a result is lost. So nothing else runs unless the program started several
+tasks, and then only at a call that waits. Which functions may wait is inferred, shown by `vl type`, and never
+written. Whether a waiting task keeps a stack of its own or its functions are cut into pieces is open; both are tried
+in step 14. In a browser JSPI pauses a call, but not one that JavaScript makes in the ordinary way; the inferred fact
+lets the compiler refuse that.
+
+### Collection and cleanup
+
+The collector never runs VL code. A form that closes something at the end of a block comes before the first `std`
+function that hands out something to close.
+
+### Calls
+
+The compiler's own code depends on calls at the end of a function using no stack, whatever the two functions take. The
+spec doesn't promise it. The caller reserves the largest space that a chain of such calls needs. In the compiler, 368
+of 21,738 functions reserve more than their own arguments take, about three slots each. A function's code therefore
+depends on its callees, which a kept result has to record. Up to four results may come back in registers.
 
 ## Runtime in VL
 
-- **GC.** A precise copying collector (semispace, the same algorithm as the compiler's copying
-  collector under wasmtime) with stack maps at safepoints. A generational collector comes only if
-  measured. Every layout the backend chooses is a scanning rule the collector shares.
-- **Traps.** Explicit checks branching to a trap stub that unwinds with VL's own frame table and
-  prints the `vl-src` line, with no signal handlers.
-- **Memory and stacks.** `mmap` reserve and commit; a large mapped stack, so deep recursion is
-  bounded by a limit VL sets.
-- **Host floor.** The `fs`, `args`, `env` and `proc` rows over raw system calls on Linux
-  (`fork`, `execve`, `pipe`), `libSystem` on macOS and `kernel32` on Windows. Native code keeps
-  the host's no-sandbox contract: full user privileges.
-- **Fuel.** An instrumented build mode counts executed operations for the fuel gates. wasmtime
-  stays in CI as the fuel instrument until that mode exists.
+- **Collector.** Two halves first, made of blocks; it stays as the simple version to compare with. Then an area of
+  about 16 MB for new objects: 7.0% of new bytes survive it, 5.8% survive 64 MB, so a second round for survivors would
+  save little. About 640 MB of the survivors of a self-build die later, so old objects are collected too, by copying
+  or by reusing gaps, whichever keeps a self-build below 1 GB. Large lists and texts get blocks of their own and don't
+  move.
+- **Constants** are copied from the file into a part of the heap that doesn't move, because a 4-byte reference can't
+  point into the file.
+- **Out of memory.** The program ends with the error, never with a heap half moved. Where the system refuses the large
+  stretch of addresses, the program takes a smaller one. A checker makes sure that nothing the allocator and the
+  collector call can allocate.
+- **Deep stacks.** The collector replaces the return address of a frame it has read; until the program comes back
+  through it, everything below is unchanged and is skipped.
+- **Traps.** Explicit checks. The message and the source line are those of the wasm target. A trap ends the program,
+  also from a worker.
+- **Frames.** One set of facts per function gives the collector's lists, the source lines and the system's unwind
+  tables.
+- **System calls.** Direct on Linux, `libSystem` on macOS, `kernel32` on Windows, all through one kind of crossing.
+  Each says whether it may wait and which memory it uses until when. Programs are started without plain `fork`. Native
+  code has the user's full rights.
+- **Counters.** A build that counts executed operations and allocations replaces wasmtime's fuel in the gates.
 
 ## Host tool logic in VL (stage H)
 
@@ -58,7 +177,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/main.vl` is its replacement |
-| `vl test`, `vl check` and `--batch` on several workers | 900 | concurrency in the language |
+| `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
 | finding `std` and a module's root | 500 | a carried copy of `std` as VL source |
@@ -66,7 +185,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 **The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
 `compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
 Rust host. The driver builds itself, byte for byte, on any engine that serves the floor, and is the program the native
-backend compiles at N2:
+backend compiles at step 9:
 
 ```sh
 vl build tools/vl/main.vl -o vlc.wasm
@@ -76,52 +195,100 @@ VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 **Order.** Each step is a PR of its own.
 
 1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
-2. `vl run` and `vl test` in the driver: the program built and started as a process. Tests on several workers wait for
-   concurrency in the language, and stay with the Rust host until then.
-3. The compile cache in the driver, once it starts as fast as a hit answers.
-4. At N3 the driver is `vl` on linux-x64, and the Rust host leaves with the last target at N6.
+2. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
+3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
+4. The compile cache in the driver, once it starts as fast as a hit answers.
+5. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
 
-## Stages
+## Builds and platforms
 
-Each stage ships something a user or a gate runs. "Graded" means against wasmtime or V8 on the
-same program: identical stdout, exit code and trap reason.
+- **Kept results.** A function's own text is not a sufficient key: `ir_flat.vl:flatDecideUnits` stores a list flat or
+  not by what the whole program does. Reuse per function needs a list of everything the code depends on and of the
+  distances to correct. A build with kept results gives the bytes of a clean one.
+- **`vl run`** writes a file and starts it. macOS signs and Windows may scan every new file, so a thousand starts are
+  timed there first; if that is slow, `vl` loads the code itself.
+- **`vl test` on all cores** starts copies of `vl`, each with its share of the files. No threads are needed. A native
+  program can't be asked for a message after it ended, so it writes the message before it stops, and the tests after a
+  failed one run in a new process.
+- **Processors.** x86-64-v2, checked at the start, and all 64-bit ARM, where division by zero and conversions that
+  don't fit are tested in the code.
+- **Files.** ELF; Mach-O with 16 KB pages and a signature that the compiler writes; PE with a table of frames.
+- **C libraries** are not reachable from VL. A Linux program without a system library can't load one, so this would be
+  a second kind of program. Threads start in one place, and the system's thread register is left alone, to keep it
+  possible.
 
-| stage | ships | gate |
+## Order of work
+
+Each step ships as one to three PRs. "Agree" means the same output, trap reason, source line and exit code as under
+wasmtime.
+
+| step | what | done when |
 |---|---|---|
-| N1 | `vl build --target=x86_64-linux` for scalars, control flow, calls and tail calls, globals; ELF; `write`, `exit` and `mmap`; the print family | graded on the integer and control subset of `tests/cases`; anything else is a loud `cannot yet target` naming the IR op |
-| N2 | heap objects, function values, the collector, traps, stack limits; the compiler itself runs native on linux-x64 | the self-compile's output is byte-identical to the wasm seed's; all of `tests/cases` graded |
-| N3 | `vl` on linux-x64 without wasmtime: the host floor over system calls, `vl run` as compile and exec | everything in `scripts/gate.sh` on a native-built `vl`; fuel gates rebaselined once |
-| N4 | linux-aarch64 | as N3, on an arm64 runner |
-| N5 | macOS x64 and arm64 | as N3 |
-| N6 | Windows x64; the release builds `vl` with `vl` | as N3; `Cargo.toml`, `build.rs` and the cargo steps leave CI |
-| N7 | optimizing tier: SIMD, atomics, a sampling profiler over the frame table | self-compile wall time against the wasmtime build |
+| 4b | the reserved registers, the thread's block, code that loads anywhere | one file runs at two addresses far apart; the cost is measured |
+| 4c | the machine form and its checker; the caller reserves argument space | a million calls between functions with few and many arguments; planted mistakes are found; quick builds at most 10% slower |
+| 5a | the table of sizes and places; frame facts | a second calculation gives the same places |
+| 5b | records, boxes, null and type tests, with the lists of references; constants; one function for reference writes | programs agree in all three sizes; a pretended collection that wipes registers and moves objects changes nothing; measured on x86-64 and ARM |
+| 6 | the collector with two halves | programs agree while everything moves at each allocation; the header is settled |
+| review | the code and the measurements of 4b to 6, by reviewers from outside | their points are settled |
+| 7 | lists, text, maps | programs agree in the same test mode; wasm no slower |
+| 8 | files, arguments, clock, processes side by side, counters | the `std` tests pass |
+| 9 | inlining ahead of both targets; the compiler builds itself | the wasm compiler's bytes, twice in a row, with no other tool present |
+| 10 | the area for new objects, old objects, marks for writes, deep stacks | a self-build stays below 1 GB; the default sizes are confirmed |
+| 11 | `vl` on linux-x64 without the Rust host | everything in `scripts/gate.sh` runs on it |
+| 12 | Linux ARM, macOS ARM and x64, Windows x64 and ARM | as step 11, on each |
+| 13 | workers in `std`, native and browser | one program agrees on both |
+| 14 | tasks and network | a proposal of its own |
 
-Stage H runs beside N1 to N6. N1 starts once Logical IR is closed and its
-mid-end passes are in place. The Rust host is gone at N6 plus H.
+The collector comes before lists because a mistake in finding references is easier to repair with ten operations than
+with all. The first program for steps 5b and 6 prints `7` and `true` with a collection forced inside `change`:
+
+```vl
+function change(n: Node) {
+  n.next = { value: 42, next: null }
+  n.value = 7
+}
+const a: Node = { value: 1, next: null }
+const b = a
+change(a)
+print(b.value)
+print(a === b)
+```
+
+## Rejected
+
+| idea | why not |
+|---|---|
+| 8-byte references by default | about 30% more memory; on ARM a 4-byte one costs one more instruction per object used |
+| one stretch of 16 GB for all threads | full at about 17 compilers; threads would have to divide it |
+| the called function removes its arguments | the return address has to move, ARM has no such return, and Windows' unwinder doesn't add the bytes |
+| identity numbers stored when an object moves | the object grows during a collection |
+| a protected area for bounds of raw memory | needs signal handlers |
+| a table of functions, to replace one alone | every call pays; hot reload restarts the program with its state |
+| finalizers | run late, on any thread, or never |
+| counting references | wasmtime's counting collector ran three programs 3 to 15 times slower |
+| guessing which stack values are references | guessed objects can't move |
+| LLVM, Cranelift or C as output | an outside dependency |
+| positions of 64 bits in raw memory | changes a type that programs see, on both targets |
 
 ## Policies
 
-- **Default.** Native is opt-in at any speed. It becomes the default `vl` once its self-compile
-  wall time is close to the wasmtime build's on the same machine (about 1.25×, a guide, not a
-  cutoff).
-- **wasmtime.** After N6 it stays in CI only, as the differential oracle, and for architectures
-  the native backend does not cover. A WASI build of `vl` is not a target.
-- **LSP.** The server's feature logic is VL compiled to wasm and run in Node behind a thin JS
-  interface (VS Code) or a Web Worker (playground). V8 runs VL modules about twice as fast as
-  wasmtime, and a native `vl lsp` would need to beat that.
-- **JS.** The JS a user receives is the loader (generated by `vl build --js`), the LSP and
-  playground interfaces, and the playground's DOM glue.
-- **Native-only APIs.** A capability only native code has (a C ABI, processes and signals, a
-  shared mutable heap) needs a gate so the browser build refuses it; the gate's shape is open.
-  A capability with a browser fallback (weak references through JS, stack switching through JSPI)
-  is a std API whose contract both targets meet.
+- **Default.** Native is opt-in until its self-compile takes about 1.25 times the wasmtime build's time or less, a
+  guide and not a cutoff.
+- **What may differ** from the wasm target: speed, memory limits, how deep a recursion goes, when a collection
+  happens, the bits inside a NaN, and what one target lacks.
+- **Native-only modules** (network, processes): a browser build refuses a program that can reach a call of one
+  ([STD2.7](../spec/std.md#std2-7)). `std:wasm` is refused in native programs, which have no engine.
+- **Bootstrap.** An earlier `vl` builds the next, for every target from any. The wasm build of the compiler stays a
+  second root.
+- **wasmtime** stays in CI, as the second opinion. A WASI build of `vl` is not a target.
+- **LSP and JS.** The server's logic is VL compiled to wasm and run in Node or a Web Worker. The JS a user receives is
+  the loader, the LSP and playground interfaces, and the playground's DOM glue.
 
-## Risks
+## Measurements
 
-| risk | mitigation |
-|---|---|
-| native code slower than wasmtime's Cranelift code | opt-in until the default bar is met; N7 owns the gap; the self-compile is the benchmark from N2 |
-| a miscompile looks like a compiler bug | every graded run diffs against wasmtime on the same program; a disagreement is filed against the native backend until the IR is shown wrong |
-| the fuel gates lose their instrument | wasmtime stays in CI until the counting mode exists |
-| GC pauses on large compiles | semispace first; generational only if measured |
-| an IR that is still changing | N1 waits for closed Logical IR; the IR verifier (`ir-verify`) runs before lowering |
+The self-build is the `-O` compiler building itself (727695f1) under a wasmtime with counters: about 350 million
+objects and 275 million reference writes. Other sizes are worked out from the real objects, not run. Pauses of
+wasmtime's copying collector were 0.28 to 0.41 s at most. A C program that builds and copies trees took 2.49 s with 8
++ 8, 2.09 s with 8 + 4 and 1.93 s with 4 + 4, on x86-64 only; trees are the best case. Marking memory at each write
+costs the compiler 0 to 1%, most benchmarks 0 to 4%, `record-sort` 25%. Taking three registers away changed 14
+benchmarks without records by 0.2%, without the frame pointer's own instructions.

@@ -1,0 +1,160 @@
+// Programs of Logical IR built by hand for the native backend, one function at a time, and what they do on Linux.
+
+import { fail } from "std:test"
+import { writeFile } from "std:fs"
+import { IoError, ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { mustRun, scratchDir } from "./harness"
+import {
+  IrFn,
+  IrNode,
+  Opnd,
+  PrimOp,
+  Rhs,
+  irFnNew,
+  irGlobalNote,
+  irNodeNew,
+  irSigNote,
+  irVarNew,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../../../compiler/ir"
+import {
+  REP_BOOL,
+  REP_I32,
+  REP_I64,
+  repMint,
+  repsNew,
+} from "../../../compiler/rep_table"
+import { Closed } from "../../../compiler/core/closed"
+import { nativeFile } from "../../../compiler/native/program"
+
+const IMPORTS = [
+  "__print_i32__", "__print_i64__", "__print_bool__", "__print_str_flush__",
+]
+export const FIRST = IMPORTS.length
+const reps = repsNew()
+export const VOID = repMint(reps, { nvNever: false })
+
+// ── the function being built, and the body its nodes go to ───────────────────
+
+let f = irFnNew(reps, "")
+let at: i32[] = []
+
+export function start(r: i32) {
+  f = irFnNew(reps, "")
+  f.irRetRep = r
+  at = []
+}
+export function done(): IrFn {
+  f.irBody = at
+  return f
+}
+export function param(r: i32): Opnd {
+  const p = irVarNew(f, r, "param", f.irParams.length)
+  f.irParams.push(p)
+  return ovOf(p)
+}
+export function local(r: i32): i32 { return irVarNew(f, r, "local", -1) }
+export function stmt(n: IrNode) { at.push(irNodeNew(f, n, REP_I32)) }
+export function let_(r: i32, x: Rhs): Opnd {
+  const t = irVarNew(f, r, "temp", -1)
+  at.push(irNodeNew(f, { lDst: t, lRhs: x }, r))
+  return ovOf(t)
+}
+export function body(build: () => void): i32[] {
+  const outer = at
+  at = []
+  build()
+  const b = at
+  at = outer
+  return b
+}
+export function set(d: i32, o: Opnd) { stmt({ asDst: d, asSrc: o }) }
+export function ret(o: Opnd) { stmt({ rtHas: true, rtV: o }) }
+export function br(label: i32) {
+  stmt({ brLabel: label, brHas: false, brVal: oiOf(REP_I32, 0) })
+}
+export function prim(r: i32, o: PrimOp, x: Opnd, y: Opnd): Opnd {
+  return let_(r, { poOp: o, poArgs: [x, y] })
+}
+// Callee `i` of the program, which takes `ps` and gives a value at rep `r`, called with `args`.
+export function callOf(r: i32, i: i32, ps: i32[], args: Opnd[]): Rhs {
+  irSigNote(f, i, ps, r)
+  return { caCallee: i, caArgs: args, caNever: false, caWb: [] }
+}
+// Variable `i` of the module, at rep `r`.
+export function global(i: i32, r: i32): Opnd {
+  irGlobalNote(f, -2 - i, r)
+  return let_(r, { ggSym: -2 - i, ggNonNull: false, ggNn: -1 })
+}
+export function setGlobal(i: i32, r: i32, v: Opnd) {
+  irGlobalNote(f, -2 - i, r)
+  stmt({ gsSym: -2 - i, gsSrc: v })
+}
+// `step` for `i` from 0 up to `to`.
+export function count(i: i32, to: i64, step: () => void) {
+  set(i, oiOf(REP_I32, 0))
+  const all = body(() => {
+    const go = prim(REP_BOOL, "lt", ovOf(i), oiOf(REP_I32, to))
+    stmt(sIf(go, [], body(() => br(0)), -1, true))
+    step()
+    set(i, prim(REP_I32, "add", ovOf(i), oiOf(REP_I32, 1)))
+    br(1)
+  })
+  const turns = body(() => stmt({ lpLabel: 1, lpBody: all }))
+  stmt({ bkLabel: 0, bkBody: turns, bkOut: -1 })
+}
+export function print_(r: i32, v: Opnd) {
+  const how = if r == REP_I32 { 0 } else if r == REP_I64 { 1 } else { 2 }
+  stmt({ efRhs: callOf(VOID, how, [r], [v]) })
+}
+
+// ── running it ───────────────────────────────────────────────────────────────
+
+// What the native program `file` does.
+export function ranNative(name: string, file: u8[]): ProcessOutput {
+  const path = scratchDir("native_program_" + name) + "/program"
+  if writeFile(path, file) != null { fail("could not write " + path) }
+  mustRun("chmod", ["+x", path])
+  const r = runProgram(path, [])
+  if r is IoError { fail(r.msg) }
+  return r
+}
+
+// The program of functions `fns`, the last of them its start. A call has `FIRST + i` for function `i`.
+export function fileOf(fns: IrFn[], globals: (i64 | null)[]): u8[] {
+  const numbers: Map<string, i32> = Map()
+  for x in IMPORTS { numbers[x] = numbers.length }
+  for x, i in fns {
+    x.irName = "f\{i}"
+    numbers[x.irName] = numbers.length
+  }
+  const p: Closed = {
+    fns,
+    numbers,
+    imports: IMPORTS,
+    externs: [],
+    starts: [FIRST + fns.length - 1],
+    globals,
+    helperAt: (_kind) => -1,
+    helper: (_kind) => null,
+  }
+  const made = nativeFile(p)
+  if made.refused.length > 0 { fail(made.refused.join(", ")) }
+  return made.file
+}
+
+// What that program prints.
+export function run(
+  name: string,
+  fns: IrFn[],
+  globals: (i64 | null)[],
+): ProcessOutput {
+  return ranNative(name, fileOf(fns, globals))
+}
+
+export function lines(r: ProcessOutput): string[] {
+  return decodeUtf8Lossy(r.stdout).split("\n")
+}

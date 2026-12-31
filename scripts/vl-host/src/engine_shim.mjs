@@ -296,7 +296,25 @@ function procRun(row, block, cwd, extra) {
 }
 
 const onWindows = process.platform === "win32";
-const real = (p) => fs.realpathSync.native(p, { encoding: "buffer" });
+const nativeReal = (p) => fs.realpathSync.native(p, { encoding: "buffer" });
+// Deno shortens `link/..` and drops a last `/` as text, before it follows the link, so there the
+// path is resolved up to each `.`, `..` and empty part, what stands before it being a directory.
+function real(p) {
+  if (!globalThis.Deno || onWindows) return nativeReal(p);
+  let at = p.startsWith("/") ? "/" : ".";
+  for (const part of p.split("/")) {
+    if (part !== "" && part !== "." && part !== "..") {
+      at = path.join(at, part);
+      continue;
+    }
+    at = nativeReal(at).toString();
+    if (!fs.statSync(at).isDirectory()) {
+      throw Object.assign(new Error("not a directory"), { code: "ENOTDIR" });
+    }
+    if (part === "..") at = path.dirname(at);
+  }
+  return nativeReal(at);
+}
 // The path `find` answers, bytes or text, as a row's list; on Windows `/`-separated.
 function foundPath(row, find) {
   try {
