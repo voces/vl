@@ -435,8 +435,9 @@ print(inc<i32>(3)) // refused: `inc` is not generic, so it takes no type argumen
 Type arguments follow narrowing, but the type of the call's result does not: it counts every function
 the value may hold ([T9.14](#t9-14)).
 
-**`<` can also be a comparison.** What follows the `>` decides:
-- a `(` directly after it: `<…>` is type arguments, as in `f<A>(x)`;
+**`<` can also be a comparison.** It is one if what follows cannot be read as types up to a `>`, as in `a < b + 1`.
+Otherwise the next thing on the line after the `>` decides:
+- a `(`, with or without a space before it: `<…>` is type arguments, as in `f<A>(x)`;
 - the end of the line, `)`, `]`, `}`, `,` or `;`: also type arguments, as in `[f<A>]`. After a call's
   result, such as `mk()<A>`, it is a comparison instead;
 - a `.`: refused;

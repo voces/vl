@@ -565,6 +565,9 @@ const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
 const SUBWORD: Record<string, [number, boolean, number, number]> = {
   u8: [8, false, 0, 255], i8: [8, true, -128, 127], u16: [16, false, 0, 65535], i16: [16, true, -32768, 32767],
 };
+// The low bits of `x` as a value of `SUBWORD` type `k` (E8.4).
+const lowBits = (x: bigint, k: string): number =>
+  Number(SUBWORD[k][1] ? BigInt.asIntN(SUBWORD[k][0], x) : BigInt.asUintN(SUBWORD[k][0], x));
 const NUMERIC = new Set(["i32", "i64", "f64", "f32", "u8", "u16", "u32", "i8", "i16"]);
 // Whether `o` is a list, string or map, which index natively whatever `"[]"` is declared.
 function builtinIndexable(o: Val): boolean {
@@ -5102,11 +5105,11 @@ export class Interp {
   }
 
   cast(e: Extract<Expr, { k: "as" }>, env: Env): Val {
-    if (e.mode === "as%" && e.ty.k === "name" && ["i32", "u8", "i64"].includes(e.ty.name)) {
+    if (e.mode === "as%" && e.ty.k === "name" && (["i32", "i64"].includes(e.ty.name) || e.ty.name in SUBWORD)) {
       const x = this.wrapTree(e.e, env, e.ty.name === "i64" ? 64n : 32n);
       if (x !== null) {
         if (e.ty.name === "i64") return BigInt.asIntN(64, x);
-        if (e.ty.name === "u8") return Number(BigInt.asUintN(8, x));
+        if (e.ty.name in SUBWORD) return lowBits(x, e.ty.name);
         return Number(BigInt.asIntN(32, x));
       }
     }
@@ -5116,7 +5119,7 @@ export class Interp {
     const to64 = e.ty.k === "name" && (e.ty.name === "i64" || e.ty.name === "f64");
     const wide = to64 && (e.mode !== "as%" || (e.ty.k === "name" && e.ty.name === "i64"));
     // `as%` to any integer target applies to a radix tree's exact value, computed at i64.
-    const wrapExact = e.mode === "as%" && e.ty.k === "name" && ["i32", "u8"].includes(e.ty.name) &&
+    const wrapExact = e.mode === "as%" && e.ty.k === "name" && (e.ty.name === "i32" || e.ty.name in SUBWORD) &&
       isConstTree(e.e) && treeHas(e.e, "radix");
     // E8.1: the operand is read at the cast's width, a `>>>` in it included.
     const was = castOperand;
@@ -5140,8 +5143,7 @@ export class Interp {
     const k = t.name;
     // E8.4: `as%` wraps between integer widths; a float on either side is refused.
     if (e.mode === "as%" && (k === "f64" || k === "f32")) throw new TypeFault("as% to a float");
-    // T1.1/T1.3: `u8` is the one narrow width with a value domain; the others are storage only.
-    if (k === "u16" || k === "u32" || k === "i8" || k === "i16") throw new TypeFault(`\`${k}\` is not a value type`);
+    if (k === "u32") throw new TypeFault("no type `u32`");
     if (typeof v === "boolean") v = v ? 1 : 0; // E8.5
     // A literal join tree is no constant: it takes its type before the cast converts it.
     if (v instanceof Lit && v.join && v.derived && v.i !== null) v = litDefault(v);
@@ -5174,9 +5176,9 @@ export class Interp {
         if ((v as Lit).join) return this.castFail(e, "not exact");
         throw new TypeFault(`a constant cast that never succeeds: ${why}`);
       };
-      try { r = litTo(v, k === "u8" ? "i32" : k, true); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
-      // E8.3: `as u8` checks the 0..255 domain; a radix constant is its 32-bit pattern there.
-      if (k === "u8" && ((r as number) < 0 || (r as number) > 255)) return never(`${String(r)} as u8`);
+      try { r = litTo(v, k in SUBWORD ? "i32" : k, true); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
+      // E8.3: a cast to a small integer checks its range; a radix constant is its 32-bit pattern there.
+      if (k in SUBWORD && ((r as number) < SUBWORD[k][2] || (r as number) > SUBWORD[k][3])) return never(`${String(r)} as ${k}`);
       return r;
     }
     // Under `as% i64` a radix literal, or a chain of negations over one, is the
@@ -5187,7 +5189,7 @@ export class Interp {
     }
     if (wrapExact && v instanceof Lit && !v.lone && !negatedRadix(e.e)) {
       const x = v64(v);
-      return k === "u8" ? Number(BigInt.asUintN(8, x)) : wrap32(x);
+      return k in SUBWORD ? lowBits(x, k) : wrap32(x);
     }
     if (v instanceof Lit) v = litDefault(v);
     const src = numKind(v);
@@ -5203,8 +5205,7 @@ export class Interp {
       const x = asBig(v)!;
       if (k === "i32") return wrap32(x);
       if (k === "i64") return wrap64(x);
-      if (k === "u8") return Number(BigInt.asUintN(8, x));
-      if (k === "u16") return Number(BigInt.asUintN(16, x));
+      if (k in SUBWORD) return lowBits(x, k);
       throw new Unsupported("as% to " + k);
     }
     if (k === "f64") return new Flt(v instanceof Flt ? v.v : Number(v), 64);

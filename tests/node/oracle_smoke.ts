@@ -196,10 +196,10 @@ test("oracle: pinned regressions", () => {
     const o = interpret(src + "\n");
     if (o.kind !== "ok" || o.out.join("\n") !== want) throw new Error(`${src}: want ${want}, got ${o.kind} ${JSON.stringify(o.out)} ${o.msg}`);
   }
-  // T1.3: a storage width is no cast target; E8.2: a failed bare `as` at top level has no function to return null
+  // E8.2: a failed bare `as` at top level has no function to return null
   // E8.2: a constant cast that can never succeed; E8.4: `as%` to a float
   // E6.2 and D2.3: a constant shift count out of range, and a constant zero divisor
-  for (const src of ["print(7 as? u16)", "print(300 as u8)", "print(300 as? u8)", "print(3.9 as? i32)", "print(3 as% f64)", "print(9 << 64)", "print(9 << (-1))", "const x: i32 = 5\nprint(x << 40)", "print(7 / (3 - 3))", "print(0xFF / 0)"]) {
+  for (const src of ["print(300 as u8)", "print(300 as? u8)", "print(3.9 as? i32)", "print(3 as% f64)", "print(9 << 64)", "print(9 << (-1))", "const x: i32 = 5\nprint(x << 40)", "print(7 / (3 - 3))", "print(0xFF / 0)"]) {
     const o = interpret(src + "\n");
     if (o.kind !== "fault") throw new Error(`${src}: want fault, got ${o.kind} ${JSON.stringify(o.out)}`);
   }
