@@ -275,7 +275,7 @@ variable of its own, and assign it after the loop.
 **At the top level**, a function may read such a record if it runs only after every field is assigned
 ([S3.2](#s3-2)). A function that assigns a field of one is refused for now.
 
-**A field that holds a function** is not allowed for now, as in a walk that reads one
+**A field that holds a function** is not allowed for now, as in a record that a walk builds
 ([functions.md §T9.12](functions.md#t9-12)):
 
 ```vl

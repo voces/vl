@@ -142,7 +142,7 @@ and a function, and a record or `new` type without a `toString(self: T)` in the 
 it. It also refuses `null`, so for a `T | null` you write `e ?? "null"`. A union without a `toString`
 of its own is refused if one of its members is, and only then.
 
-> Why: VL does not say how a list or a record looks as text, so `print` would have to make something up. You
+> Why: VL has no text for a list or a record that is fit for users, only one for debugging, which may change. You
 > write what you want.
 
 ## <a id="std2"></a>STD2. What std promises
@@ -618,8 +618,8 @@ closed.
 
 ### <a id="std3-6c"></a>**STD3.6c** Showing any value while you debug
 
-`inspect(x)` from `std:debug` gives the text of any value, on one line. `debug(x)` writes that text to standard error,
-with the place and the source text of `x`, and gives `x` back.
+`inspect(x)` from `std:debug` gives the text of any value. `debug(x)` writes that text to standard error, with the
+place and the source text of `x`, and gives `x` back.
 
 ```vl
 import { inspect } from "std:debug"
@@ -627,7 +627,7 @@ import { inspect } from "std:debug"
 type User = { name: string, hp: i32, items: string[] }
 const u: User = { name: "Ann", hp: 3, items: ["bow"] }
 print(inspect(u)) // prints { hp: 3, items: ["bow"], name: "Ann" }
-print(inspect([1.5, 0.0 / 0.0])) // prints [1.5, NaN]
+print(inspect("a\nb")) // prints "a\nb"
 ```
 
 ```vl
@@ -637,19 +637,39 @@ function area(w: i32, h: i32): i32 { return debug(w * h) } // to standard error:
 print(area(3, 4)) // prints 12
 ```
 
-Both take every value, and neither can fail:
+**Both take every value.** Only a `toString` that they call can fail ([STD3.6d](#std3-6d)).
+
+**`debug` writes the source text as it stands**, also a literal in it. A function of your own can pass its caller's
+place on:
+
+```vl
+import { DebugSite, debug } from "std:debug"
+
+function step(n: i32, at: DebugSite = __callsite__) { debug(n, at) }
+step(7) // to standard error: main.vl:4: 7 = 7
+```
+
+**A call of `debug` is a warning** ([diagnostics.md §D3.1](diagnostics.md#d3-1)), so that it is not left in a finished
+program. A call of `inspect` is not.
+
+> Why: `\{x}` and `print` take only values whose text someone has decided on, so a record with a password does not end
+> up in a log by accident. While you look for a bug you want to see everything. That has a name of its own, so a reader
+> sees which of the two is meant.
+
+### <a id="std3-6d"></a>**STD3.6d** How `inspect` writes a value
 
 | value | text |
 | --- | --- |
-| a number, `boolean` or `null` | as in a string, and `null` |
-| a string, also one by itself | in quotes, with escapes: `"a\nb"` |
+| a number, `boolean` or `null` | `3`, `NaN`, `true`, `null` |
+| a string | in quotes, with escapes: `"a\nb"` |
 | a list | `[1, 2]` |
 | a record | `{ hp: 3, name: "Ann" }`, with the fields in the order of a walk ([functions.md §T9.12](functions.md#t9-12)) |
 | a map or a set | `Map { "a": 1 }`, `Set { 1, 2 }`, and so for `IdentityMap` and `IdentitySet` |
 | a value of a `new` type | as the value it holds |
 | a function, or a vector | `<function>`, `<vector>` |
 
-**A type's own `toString` writes its values**, wherever they stand. So what a type hides in a string stays hidden here:
+**A type's own `toString` writes its values** ([lexical.md §L7.3a](lexical.md#l7-3a)), also inside another value. So what
+a type hides in a string is hidden here too:
 
 ```vl
 import { inspect } from "std:debug"
@@ -659,8 +679,14 @@ function toString(self: Password): string { return "***" }
 print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
 ```
 
-Which `toString` that is, is decided as for `\{x}` ([lexical.md §L7.3a](lexical.md#l7-3a)). A `toString(self: T)` that
-calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. A union is known
+  by its members there, whatever name it was written with.
+- A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
+
+**The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
+written as that type.
+
+**The text is one line**, unless a `toString` puts a line end in it.
 
 **A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
 about a million bytes.
@@ -677,12 +703,7 @@ print(inspect(n)) // prints { next: …, v: 1 }
 **The text is for reading.** It may change with any release, so do not read it back or compare it. To store a value,
 use JSON ([STD3.10a](#std3-10a)).
 
-A call of `debug` is reported as a warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)), so that it is not left in a
-finished program. A call of `inspect` is not.
-
-> Why: `\{x}` and `print` take only values whose text someone has decided on, so a record with a password does not end
-> up in a log by accident. While you look for a bug you want to see everything. That has a name of its own, so a reader
-> sees which of the two is meant. A string is in quotes, since `debug` would not show an empty one otherwise.
+> Why: A string is in quotes also by itself, since `debug` would not show an empty one otherwise.
 
 ### <a id="std3-7"></a>**STD3.7** Reading standard input
 

@@ -13,6 +13,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 
 ## Prevents by construction
 
+- A program that passes the check and does not build because one of its record types is never made.
 - A module whose check changes because an unrelated module stores a record somewhere.
 - Two spellings of one type that are told apart, or two answers to "does this fit".
 - A top-level function taken for one inside another because of what its name spells.
@@ -232,7 +233,8 @@ module, that a value of one type goes into a slot written at another, and `teste
 leaves a value known as. `readAs` logs a layout that a read past a test may find, for `layoutsOf` alone. `layoutsOf` closes the logs of all modules: what a slot is given, every
 slot its values are read into is given too, and a record brings the slots inside it. A slot is given a
 record's layout only where the program makes a record with those fields (`storage.vl:isMade`), since a
-test shows a record of two types' fields that mostly no value has. A rep is a
+test shows a record of two types' fields that mostly no value has. Code that hands on a record which the program
+never makes never runs with one, so `unit.vl:castTo` casts it to the layout of its new place. A rep is a
 `RepNode`, the vocabulary of the [IR](../ir-unit.md) ([`rep`](../rep/README.md)).
 
 **Fixed texts.** A text of the program is one global, which code, constant lists and constant records all read. It is a

@@ -2,15 +2,18 @@
 //
 //     import { debug, inspect } from "std:debug"
 //
-// Both show everything a value holds, except where a type has a `toString(self: T)` in its own module: that one
+// Both show all that the type of a value names, except where it has a `toString(self: T)` in its own module: that one
 // writes it, also inside another value, so a `Password` can show `***`. The text may change from one release to
 // the next: compare values with `==` and store them with `std:json`. Text for users is what `"\{x}"` gives.
+// NOT here: more than one line, colours, a depth or length to choose.
 
 import { some } from "std:array"
 import { stderr, writeLine } from "std:io"
+import { max, min } from "std:math"
 import { join } from "std:str"
 
 // Where a `debug` was called and the source text of what it was called on, filled in by the compiler at the call.
+// `debug` doesn't write `col`.
 export type DebugSite = { file: string, line: i32, col: i32, arg: string }
 
 // How deep lists, maps, sets and records are shown inside one another, and after how many bytes no further one is begun.
@@ -42,18 +45,33 @@ function goesOn(s: Shown, i: i32, isWord: boolean): boolean {
   return s.left > 0
 }
 
-function putQuoted(s: Shown, text: string) {
+// The start of `text` that `room` bytes hold, whole characters only.
+function fitting(text: string, room: i32): string {
+  let n = min(text.length, max(room, 0))
+  while n < text.length && n > 0 && (text[n] & 0xC0) == 0x80 { n = n - 1 }
+  return text.slice(0, n)
+}
+
+// The text that a `toString` gave.
+function putOwn(s: Shown, own: string) {
+  const text = fitting(own, s.left)
+  put(s, if text.length < own.length { text + CUT } else { text })
+}
+
+function quoted(whole: string, room: i32): string {
+  const text = fitting(whole, room)
+  let out = "\""
   let from = 0
-  put(s, "\"")
   for i in 0 until text.length {
-    const c = text[i]
-    const escape = escapeOf(c)
+    const escape = escapeOf(text[i])
     if escape != "" {
-      put(s, text.slice(from, i) + escape)
+      out += text.slice(from, i) + escape
       from = i + 1
     }
   }
-  put(s, text.slice(from, text.length) + "\"")
+  return out
+    + text.slice(from, text.length)
+    + (if text.length < whole.length { "\"" + CUT } else { "\"" })
 }
 
 // How byte `c` is written in a string literal, or "" where it stands for itself.
@@ -71,9 +89,9 @@ function putRecord<M, T>(s: Shown, x: T, depth: i32) {
   let n = 0
   if x is M {
     const one: M = x
-    const own = __own_text__(one)
+    const own = __own_text__<T>(one)
     if own != null {
-      put(s, own)
+      putOwn(s, own)
       return
     }
     const me: {} = x
@@ -83,15 +101,19 @@ function putRecord<M, T>(s: Shown, x: T, depth: i32) {
     s.around.push(me)
   }
   for field f: F in M {
-    if x is M {
+    if n >= 0 && x is M {
       const v = x.[f]
-      put(s, (if n > 0 { ", " } else { " " }) + f.name + ": ")
-      n = n + 1
-      putValue(s, v, depth + 1)
+      if goesOn(s, n, true) {
+        n = n + 1
+        put(s, f.name + ": ")
+        putValue(s, v, depth + 1)
+      } else {
+        n = -1
+      }
     }
   }
   s.around.pop()
-  put(s, if n > 0 { " }" } else { "}" })
+  put(s, if n != 0 { " }" } else { "}" })
 }
 
 // The values of list or set `xs`, between `bracket` and `end`.
@@ -150,7 +172,8 @@ function putMember<T>(s: Shown, x: T, depth: i32) {
         return
       }
       _ => if x is M {
-        putValue<M>(s, x, depth)
+        const own = __own_text__<T>(x)
+        if own != null { putOwn(s, own) } else { putValue<M>(s, x, depth) }
         return
       }
     }
@@ -160,15 +183,18 @@ function putMember<T>(s: Shown, x: T, depth: i32) {
 function putValue<T>(s: Shown, x: T, depth: i32) {
   const own = __own_text__(x)
   if own != null {
-    put(s, own)
+    putOwn(s, own)
     return
   }
   match T {
-    string => putQuoted(s, x)
+    string => put(s, quoted(x, s.left))
     boolean => put(s, "\{x}")
     null => put(s, "null")
     i32 | i64 | u32 | u64 | f64 | f32 => put(s, "\{x}")
-    (infer U) | null => if x is null { put(s, "null") } else { putValue<U>(s, x, depth) }
+    (infer U) | null => match U {
+      union => putMember<T>(s, x, depth)
+      _ => if x is null { put(s, "null") } else { putValue<U>(s, x, depth) }
+    }
     (infer _E)[] => putItems(s, x, "[", "]", depth)
     Set<infer _E> => putItems(s, x, "Set {", "}", depth)
     IdentitySet<infer _E> => putItems(s, x, "IdentitySet {", "}", depth)
@@ -184,17 +210,25 @@ function putValue<T>(s: Shown, x: T, depth: i32) {
   }
 }
 
-// `self` as text, on one line: `{ hp: 3, name: "Ann" }`, `[1, 2]`, `Map { "a": 1 }`, `null`, `<function>`. Never fails:
-// a record inside itself is `…`, and so is what is past 100 levels or about a million bytes. In a `toString` of `self`,
-// call it on the fields, since on `self` it would call that `toString` again.
+// `self` as text, on one line but for a line end in a `toString`: `{ hp: 3, name: "Ann" }`, `[1, 2]`, `Map { "a": 1 }`,
+// `null`, `<function>`. It takes every value, and only a `toString` it calls can fail. Cut off with `…` are a record
+// inside itself and what is past 100 levels or about a million bytes. In a `toString` of `self`, call it on the
+// fields, since on `self` it would call that `toString` again.
 export function inspect<T>(self: T): string {
-  const s: Shown = { parts: [], left: MAX_BYTES, around: [] }
-  putValue(s, self, 0)
-  return join(s.parts, "")
+  return match T {
+    string => quoted(self, MAX_BYTES)
+    i32 | i64 | u32 | u64 | f64 | f32 | boolean => "\{self}"
+    _ => {
+      const s: Shown = { parts: [], left: MAX_BYTES, around: [] }
+      putValue(s, self, 0)
+      join(s.parts, "")
+    }
+  }
 }
 
 // Writes `file:line: source text = inspect(self)` to stderr and gives `self` back, so it can go around any expression:
-// `total(debug(xs))` or `xs.debug()`. Leave out `at`. A call that is left in the program is warned about.
+// `total(debug(xs))` or `xs.debug()`. Leave out `at`, or pass on your own `at: DebugSite = __callsite__` to tell your
+// caller's place. A call that is left in the program is warned about.
 export function debug<T>(self: T, at: DebugSite = __callsite__): T {
   stderr.writeLine("\{at.file}:\{at.line}: \{at.arg} = \{inspect(self)}")
   return self
