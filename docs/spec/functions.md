@@ -1723,7 +1723,7 @@ function dflt<T>(): T {
     _ => refuse "dflt takes a string"
   }
 }
-const k: "b" = dflt() // refused: return: expected "b", got string (in `dflt`
+const k: "b" = dflt() // refused: return: expected "b", got "" (in `dflt`
 ```
 
 **Calling a shape function from inside one.** A shape function can call itself, or another shape function,
