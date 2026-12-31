@@ -7,10 +7,9 @@ import { addAssigned, freeNames, isAssigned } from "./free_names"
 import { signatureAt } from "./generics"
 import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
 import { hasParts } from "./nulls"
-import { reachedFrom } from "./place"
-import { Answer, Instance, NEW, asideOf, instanceOf, isStd } from "./record"
+import { openIn, reachedFrom, unknownAt } from "./place"
+import { Answer, Instance, Module, asideOf, isInside, isStd } from "./record"
 import { hasPart, shapeOf } from "./shapes"
-import { settle } from "./solve"
 import { NULL, UNKNOWN, intText } from "./table"
 import { answerOf, functionOf } from "./tops"
 import { nodeAt, statementAt } from "./tree"
@@ -54,7 +53,7 @@ export function notesStirs(run: Run, all: Instance[]) {
   const seen: Set<i32> = Set()
   for f in storedIn(run, all, declsOf(all)) {
     const { key } = f.a.home
-    const s: Stirs = stirs[key] ?? { puts: Set(), names: Set(), cells: false }
+    const s: Stirs = stirs[key] ?? { puts: Set(), cells: false }
     stirs[key] = s
     addStirs(newWalk(run, asideOf(f.a.home)), f.a.node, f.a.around, s, seen)
     run.all.apart.add(key)
@@ -81,8 +80,6 @@ function addStirs(
     s.puts.add(stirKey(top, name))
   }
   for name in freeNames(decl) {
-    s.names.add(stirKey(-1, name))
-    s.names.add(stirKey(top, name))
     const b = around.find((x) => x.name == name)
     if b != null {
       if b.func != null { addStirs(w, b.func.decl, around, s, seen) }
@@ -106,23 +103,28 @@ function stirKey(top: i32, name: string): string {
 }
 
 // Whether a walk for findings can't rely on the type of variable `b`: no type is written for it, and a function that
-// nothing calls may change it, or a value that nothing is known of may be in it.
+// nothing calls may change it, by its name or by another for what it holds, or a value that nothing is known of may be in it.
 export function isUnsaid(w: Walk, b: Binding): boolean {
   if b.written || b.func != null || b.tree != null { return false }
-  const top = if b.cell != "" || b.node < 0 { -1 } else { statementAt(w.m.root, b.node) }
   const s = (w.run.stirs ?? Map())[w.m.key]
-  const key = stirKey(top, b.name)
+  const top = if b.cell != "" || b.node < 0 { -1 } else { statementAt(w.m.root, b.node) }
   if s != null
-    && (s.puts.has(key)
-      || b.cell != "" && s.cells
-      || s.names.has(key) && hasParts(w, b.ty)) {
+    && (hasParts(w, b.ty)
+      || s.puts.has(stirKey(top, b.name))
+      || b.cell != "" && s.cells && restsOnNames(b.node)) {
     return true
   }
   return !b.fixed
     && b.ty >= 0
     && (shapeOf(w.ts, b.ty) == NULL || mayBeNull(w.ts, b.ty))
     && isAssigned(w, if top < 0 { w.m.root } else { top }, b.name)
-    && takesUnknown(w.run, w.i)
+    && (s != null || takesUnknown(w.run, w.i))
+}
+
+// Whether what the variable declared at `node` begins with is worked out from others.
+function restsOnNames(node: i32): boolean {
+  const d = if node < 0 { null } else { nodeAt(node) }
+  return !(d is LetDecl) || d.letInit >= 0 && freeNames(d.letInit).length > 0
 }
 
 // Whether instance `i` is walked at a type that nothing is known of.
@@ -136,78 +138,73 @@ export function takesUnknown(run: Run, i: Instance): boolean {
 // double at every step.
 const MOST_WALKS = 64
 
-// The walks of the functions that the instances `base` store and don't call, and of what those call and store. None are
-// given where one takes more than `MOST_WALKS`, since what is found has to hold in all.
+// The walks of the functions that those among `base` store, called or not, and of what they call and store. The
+// functions around them are walked again, with nothing known of what a caller chooses at any depth. None are
+// given of a statement of the top level where one function takes more than `MOST_WALKS`, since what is found has to hold in all.
 export function walkedStored(run: Run, base: Instance[]): Instance[] {
   const called = declsOf(base)
-  const done: Set<string> = Set()
-  for i in base { done.add(i.key) }
-  const out: Instance[] = []
-  const makers: Set<string> = Set()
+  // The statements with a function whose callers there are don't say all of what is found.
+  const asked: Set<i32> = Set()
+  for f in storedIn(run, base, Set()) {
+    if !called.has(f.a.node)
+      || isInside(f.by.home, f.by.name)
+      || openIn(f.by).length > 0 {
+      asked.add(topOf(f.by.home, f.a.node))
+    }
+  }
+  const full: Set<i32> = Set()
   const walks: Map<i32, i32> = Map()
-  let next = base
+  const done: Set<string> = Set()
+  let next: Instance[] = []
+  const add = (all: Instance[]) => {
+    for j in all {
+      if done.has(j.key) { continue }
+      done.add(j.key)
+      next.push(j)
+    }
+  }
+  for i in base {
+    if isInside(i.home, i.name) || i.stands != null || isStd(i.home) {
+      continue
+    }
+    // The start of a module stores in many statements.
+    if i.decl < 0 {
+      add([i])
+    } else if asked.has(topOf(i.home, i.decl)) {
+      add(reachedFrom(run, [unknownAt(run, i, openIn(i))]))
+    }
+  }
+  const out: Instance[] = []
   while next.length > 0 {
-    const more: Instance[] = []
-    for f in storedIn(run, next, called) {
-      if makers.has(f.by.key) { continue }
-      makers.add(f.by.key)
-      const by = asFound(run, f.by)
-      for g in storedIn(run, reachedFrom(run, [by]).filter((x) => x.decl == by.decl), called) {
-        const many = (walks[g.a.node] ?? 0) + 1
-        if many > MOST_WALKS { return [] }
-        walks[g.a.node] = many
-        const w = newWalk(run, asideOf(g.by.home))
-        // By whom it is asked for says whether its types grow.
-        w.i.asker = g.by
-        const x = valueAt(w, g.a, g.ty, unknownParams(w, g.a))
-        if x == null { continue }
-        const all = reachedFrom(run, [x])
-        // Mistakes at types that nobody knows are not told, and what stands behind one says nothing.
-        if all.some((j) => j.faults.length > 0 && takesUnknown(run, j)) {
-          continue
-        }
-        for j in all {
-          if done.has(j.key) { continue }
-          done.add(j.key)
-          more.push(j)
-        }
+    const from = next
+    next = []
+    for g in storedIn(run, from, Set()) {
+      const top = topOf(g.by.home, g.a.node)
+      if full.has(top) || !asked.has(top) { continue }
+      const many = (walks[g.a.node] ?? 0) + 1
+      walks[g.a.node] = many
+      if many > MOST_WALKS {
+        full.add(top)
+        continue
+      }
+      const w = newWalk(run, asideOf(g.by.home))
+      // By whom it is asked for says whether its types grow.
+      w.i.asker = g.by
+      const x = valueAt(w, g.a, g.ty, unknownParams(w, g.a))
+      if x == null { continue }
+      const all = reachedFrom(run, [x])
+      // Mistakes at types that nobody knows are not told, and what stands behind one says nothing.
+      if !all.some((j) => j.faults.length > 0 && takesUnknown(run, j)) {
+        add(all)
       }
     }
-    out.push(...more)
-    next = more
+    out.push(...next)
   }
-  return out
+  return out.filter((i) => !full.has(topOf(i.home, i.decl)))
 }
 
-// Instance `i` as a walk for findings has it.
-function asFound(run: Run, i: Instance): Instance {
-  if i.decl < 0 || i.stands != null || !run.all.apart.has(i.home.key) {
-    return i
-  }
-  const x = instanceOf(
-    run.ts,
-    run.all,
-    i.home,
-    i.name,
-    i.decl,
-    i.params,
-    i.args,
-    -1,
-    i.asked,
-    i.small,
-    i.shown,
-    i.alone,
-    i.arms,
-  )
-  if x.at == NEW {
-    x.around = i.around
-    x.reach = i.reach
-    x.asker = i.asker
-    x.askedAt = i.askedAt
-    for name, t in i.types { x.types[name] = t }
-  }
-  settle(run.solve, x, null, run.walk)
-  return x
+function topOf(m: Module, node: i32): i32 {
+  return if node < 0 { -1 } else { statementAt(m.root, node) }
 }
 
 // The types of the parameters of function `a`, `UNKNOWN` where its text leaves one open.

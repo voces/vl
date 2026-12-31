@@ -13,14 +13,13 @@ import { nodeLastTok, nodeStartTok, tokKind } from "./tree"
 import { notesStirs, takesUnknown, walkedStored } from "./stored"
 import { Unused, newUnused, unusedIn } from "./unused"
 
-// `open`: a walk of each function whose types a caller chooses. `blank`: what `unknownOf` gave, and `within` what
-// `withinOf` did, by declaration.
-// `stored`: the walks of the functions that only stored ones reach, by declaration, or null while those aren't walked.
+// `open`: a walk of each function whose types a caller chooses. `blank`: what `unknownOf` gave, by declaration.
+// `stored`: the walks of `stored.vl:walkedStored` by declaration, and `only` those that nothing else walks.
 type Chosen = {
   open: Instance[],
   blank: Map<i32, Blank>,
-  within: Map<i32, Blank>,
-  stored: Map<i32, Instance[]> | null,
+  stored: Map<i32, Instance[]>,
+  only: Set<i32>,
 }
 type Blank = { walks: Instance[] }
 
@@ -29,20 +28,21 @@ type Blank = { walks: Instance[] }
 // What the linter asks of strings, and whether a comment cuts off a division, is answered by the callers there are.
 // What the types that `modules` write show is found in any case.
 export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
-  // One that `walkStored` walked as itself has told its mistakes. What it finds is asked with all that are stored.
   const base = reachedFrom(run, from.filter((i) => !run.asSelf.has(i.key)))
   const live = base.filter((i) => !isStd(i.home))
+  // Those that `walkStored` walked as themselves say which annotations are redundant. The rest is asked of `stored`.
+  const selves = from.filter((i) => run.asSelf.has(i.key))
   const count = run.all.list.length
   const known: Map<i32, Map<i32, boolean>> = Map()
   const entry = if modules.length == 0 { null } else { modules[modules.length - 1] }
-  let chosen: Chosen = { open: [], blank: Map(), within: Map(), stored: null }
+  let chosen: Chosen = { open: [], blank: Map(), stored: Map(), only: Set() }
   const decls: Map<i32, boolean> = Map()
   for i in live {
     if openIn(i).length == 0 || decls.has(i.decl) { continue }
     decls[i.decl] = true
     chosen.open.push(i)
   }
-  for i in live {
+  for i in live.concat(selves) {
     if i.home === entry && i.said.some((s) => s.what.q == "written") {
       judgeWritten(run, i, unknownOf(run, chosen, i), known)
     }
@@ -51,21 +51,28 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   run.all.probes = true
   notesStirs(run, base)
   const stored: Map<i32, Instance[]> = Map()
+  const only: Set<i32> = Set()
   const own: Set<i32> = Set()
   for i in live { own.add(i.decl) }
   for i in walkedStored(run, base) {
-    // What a function does for the calls that there are says more than what a stored one makes of it.
-    if isStd(i.home) || i.stands != null || own.has(i.decl) { continue }
-    live.push(i)
+    if isStd(i.home) || i.stands != null { continue }
     const had = stored[i.decl]
     if had == null { stored[i.decl] = [i] } else { had.push(i) }
+    // What a function does for the calls that there are says more than what a stored one makes of it.
+    if own.has(i.decl) { continue }
+    only.add(i.decl)
+    live.push(i)
   }
-  chosen = { open: chosen.open, blank: Map(), within: Map(), stored }
+  chosen = { open: chosen.open, blank: Map(), stored, only }
   // What a call does is asked again in every build: the functions that it runs may be other ones now.
   const u = newUnused(run)
   const says = live.map(
     (i) => if i.home === entry && i.drops.length > 0 { i.said.concat(unusedIn(u, i)) } else { i.said },
   )
+  for i in selves {
+    live.push(i)
+    says.push(i.said.filter((s) => s.what.q == "redundant-type"))
+  }
   // By node, since most nodes have few.
   const no: Map<i32, Said[]> = Map()
   for said in says {
@@ -138,14 +145,15 @@ function unknownOf(run: Run, c: Chosen, i: Instance): Instance[] {
   for x in c.open {
     if isWithin(i, x) && (o == null || isWithin(o, x)) { o = x }
   }
-  const at = (if o == null { [i] } else { withinOf(run, c, o) }).filter(
-    (j) => j.decl == i.decl && j.stands == null,
-  )
-  const out: Instance[] = []
-  const known = c.stored ?? Map()
-  for j in known[i.decl] ?? [] {
-    if takesUnknown(run, j) { out.push(j) }
+  const walks = c.stored[i.decl] ?? []
+  if c.only.has(i.decl) {
+    const all = walks.filter((j) => takesUnknown(run, j))
+    c.blank[i.decl] = { walks: all }
+    return all
   }
+  const near = if o == null { [i] } else { reachedFrom(run, [unknownAt(run, o, openIn(o))]).filter((j) => j.decl == i.decl) }
+  const at = if near.length > 0 { near } else { walks }
+  const out: Instance[] = []
   for j in at {
     const slots = openIn(j)
     if slots.length > 0 { out.push(unknownAt(run, j, slots)) }
@@ -156,16 +164,6 @@ function unknownOf(run: Run, c: Chosen, i: Instance): Instance[] {
   }
   c.blank[i.decl] = { walks: out }
   return out
-}
-
-// What the unknown walk of `o` gets to, with the functions that it stores once those are walked.
-function withinOf(run: Run, c: Chosen, o: Instance): Instance[] {
-  const had = c.within[o.decl]
-  if had != null { return had.walks }
-  const near = reachedFrom(run, [unknownAt(run, o, openIn(o))])
-  const all = if c.stored == null { near } else { near.concat(walkedStored(run, near)) }
-  c.within[o.decl] = { walks: all }
-  return all
 }
 
 // Whether the function of `i` is written inside that of `o`.
