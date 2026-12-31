@@ -200,7 +200,7 @@ choice or a shift that has one of these in it. A sum of constants (`four + 1`) i
 takes what it can, and the rest binds the parameter (`bind.vl:addIn`): a member that names all of a record before one that
 names a part (`sayings`). A value that may pass the test for a narrower member at some type binds it there (`closest`). There
 its type has to pass the test for one of those (`goesNear`), and no other may say another type of it (`saysOther`), but where
-one takes all of it. None is a function's `void` (`typesFrom`). For `T | T[]`, a list is a `T` unless another argument says `T`.
+one takes all of it. An argument whose type is a member at the types bound is never refused. None is a function's `void` (`typesFrom`). For `T | T[]`, a list is a `T` unless another argument says `T`.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Two records that may be of one
 member of both sides are compared by what they hold (`overlaps.vl:membersOfBoth`), unless a `new` type keeps some values of a
