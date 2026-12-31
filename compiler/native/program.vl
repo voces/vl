@@ -1,0 +1,85 @@
+// A program's closed IR as an ELF file for x86-64 Linux: numbers, booleans, control flow, calls and prints of those and of
+// literals. Whatever else a program needs is refused by name.
+import { Closed } from "../core/closed"
+import { HELP_F64_REM } from "../gen_state"
+import { sortStable } from "../listutil"
+import { writeFn } from "./code"
+import { READ, RUN, WRITE, elfFile } from "./elf"
+import { CODE_AT, DATA_AT, Gen, OUT_AT, OUT_BYTES, WORDS } from "./gen"
+import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
+import { link, newAsm, newLabel } from "./x64"
+
+// The file, or with no byte in it what the program needs and has no code here.
+export type Native = { file: u8[], refused: string[] }
+
+export function nativeFile(p: Closed): Native {
+  const a = newAsm()
+  const g: Gen = {
+    a,
+    p,
+    fns: Map(),
+    labels: Map(),
+    todo: [],
+    data: [],
+    texts: Map(),
+    traps: [],
+    refused: Set(),
+    runtime: newRuntime(a),
+  }
+  for f in p.fns {
+    const at = p.numbers[f.irName]
+    if at != null { g.fns[at] = f }
+  }
+  for x in p.externs { g.refused.add("the host's " + x) }
+  for _w in 0 until WORDS { word(g.data, 0) }
+  for x in p.globals { word(g.data, x ?? 0) }
+  const start = newLabel(a)
+  writeStart(g, start)
+  writeRuntime(g)
+  while true {
+    const at = g.todo.pop()
+    if at == null { break }
+    const f = g.fns[at] ?? helperOf(p, at)
+    if f == null { g.refused.add("a shared helper") } else { writeFn(g, at, f) }
+  }
+  writeTraps(g)
+  if g.refused.length > 0 {
+    const refused = g.refused.values()
+    sortStable(refused, (x, y) => x < y)
+    return { file: [], refused }
+  }
+  if !link(a, CODE_AT) { __trap__() }
+  const file = elfFile(
+    (CODE_AT + a.labels[start]) as i64,
+    [
+      {
+        at: CODE_AT as i64,
+        mode: READ | RUN,
+        bytes: a.code,
+        size: a.code.length as i64,
+      },
+      {
+        at: DATA_AT as i64,
+        mode: READ | WRITE,
+        bytes: g.data,
+        size: g.data.length as i64,
+      },
+      {
+        at: OUT_AT as i64,
+        mode: READ | WRITE,
+        bytes: [],
+        size: OUT_BYTES as i64,
+      },
+    ],
+  )
+  return { file, refused: [] }
+}
+
+// The shared helper of number `at`, of those that an operation calls.
+function helperOf(p: Closed, at: i32) {
+  return if at == p.helperAt(HELP_F64_REM) { p.helper(HELP_F64_REM) } else { null }
+}
+
+function word(out: u8[], x: i64) {
+  for k in 0 until 8 { out.push((x >> (8 * k) as i64) as% u8) }
+}
