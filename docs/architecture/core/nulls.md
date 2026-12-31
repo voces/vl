@@ -221,6 +221,12 @@ record that is there is made again.
 writes again, as its type or as not null (`nulls.vl:handedOn`). A test told by a field ends there, since the
 field may change before the call.
 
+**The types that a part passed.** After `x is M` the type of the fact is what is left of `x`'s own type, which can say more or
+less than `M`. A walk over the fields of `M` needs to know that the test held (`hasPassed`), so the fact keeps the record
+types tested for (`Fact.passed`). It ends at what those tests looked at too (`addFact`). The type may stand longer,
+so where only that ends, the fact goes on without them (`unpassed`, in `standing`). Where paths meet, a type
+stays that the part passed on both (`inEither`).
+
 **Where paths part and meet.** `Walk.known` keeps the facts in the order that they were learnt, and `known.vl` finds the
 newest one of a part at once. `paths.vl:forked` marks the place where paths part. `knownSince` gives what a path knows
 otherwise at its end: the parts that it learnt of, those of a variable that it wrote (`Walk.wroteLog`), and those that a

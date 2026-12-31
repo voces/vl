@@ -23,7 +23,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
-| whether a value is the record walked, by its type or by a test | `compiler/core/joins.vl:isByTest` | `walks.vl:walkedField` |
+| whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
 ## How it works
 
@@ -97,6 +97,11 @@ gives a node in a copy a number of its own, and every such table is read and wri
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
 the spec leaves free to change (STD3.10a).
 
+**What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
+`fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type that
+`x` has there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
+A write needs the very type, since what the walked record takes may not go into `x`.
+
 **Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
 write through a value of a type parameter that its function looks at is refused by its text (T9.11e).
 
@@ -111,6 +116,8 @@ write through a value of a type parameter that its function looks at is refused 
 - A kind word taken for a type: `names.vl` accepts `record`, `union` and `function` (`kinds.vl:KINDS`) only as the whole
   pattern of a type match or a type test.
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
+- `x.[f]` of a value that no test showed to be the record walked: a fact keeps the types that its variable passed, and
+  no other function's tests are asked.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -144,4 +151,5 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - In a function that nothing calls, a walk that a path leaves hides a missing `return` anywhere in the function
   (`Walk.doubt`), until a call tells it.
 - An instance walks at most 500 copies.
+- A value that is no variable, as `r.at.[f]` after `r.at is M`, is read as the record walked by its type alone.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).
