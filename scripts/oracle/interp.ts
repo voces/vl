@@ -5917,6 +5917,11 @@ function installMemIntrinsics(env: Env) {
     if (!Array.isArray(xs) || at < 0 || n < 0 || at + n > xs.length) throw new Trap("__str_from_bytes__ out of range");
     return new TextDecoder().decode(new Uint8Array(xs.slice(at, at + n).map((x) => c.asI32(x, "byte") & 0xff)));
   });
+  def("__str_take_bytes__", (a, c) => {
+    const xs = a[0] as Val[], n = c.asI32(a[1], "length");
+    if (!Array.isArray(xs) || n < 0 || n > xs.length) throw new Trap("__str_take_bytes__ out of range");
+    return new TextDecoder().decode(new Uint8Array(xs.slice(0, n).map((x) => c.asI32(x, "byte") & 0xff)));
+  });
   def("__str_index_of__", (a, c) => byteIndexOf(a[0] as string, a[1] as string, c.asI32(a[2], "from")));
   def("__array_new_default__", (a, c) => {
     const n = c.asI32(a[0], "__array_new_default__ count");

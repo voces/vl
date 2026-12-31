@@ -52,7 +52,7 @@ field, a flat-row column); anything else is a method.**
 **std code calls an intrinsic only inside the export that formalizes it.** A floor module
 (`args`, `atomic`, `buffer`, `bytes`, `env`, `fmt`, `fs`, `io`, `process`, `random`, `simd`,
 `stats`, `time`, `utf8`, `wasm`), or a single floor function in a library module (`array:filled`,
-`str:indexOf`),
+`json:toJson`, `str:indexOf`),
 wraps an intrinsic in an export that adds a contract; every other std module is library code,
 written in plain VL, reaching an intrinsic only through those exports (`filled`, `indexOf`, `zeroBytes`,
 `decodeUtf8Unchecked`); a block copy is a plain loop the compiler lowers. `__trap__` is exempt
