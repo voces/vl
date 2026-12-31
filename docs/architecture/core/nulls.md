@@ -180,9 +180,9 @@ count, and any write to a name on it ends it.
 What a test of a whole record showed (`a is B`) stands past a write to a field that the test looked at where the
 value put passes the test there: past `b.x = 4`, an `a` that is a `{ x: i32 }` still is one, and past `b.x = "s"` it
 has its declared type (`passedSince`, by `looked.vl:stillPasses`). `looked.vl:looksOf` lists every place that the test
-looked at with the type that holds it, at each member of a union; the keys of a map and the elements of a set are one
-such place, `KEYS`, which `bumpKey` counts a new key under. `leaves` judges a write at one of them, for the walk
-and for what the whole program writes (`writes.vl:brokenTrusts`). An operand that a later one writes to is asked the
+looked at with the type that holds it, at each member of a union; the keys of a map or
+the elements of a set are one such place, named by their kinds (`keysName`), which `bumpKey` counts a new key under.
+`leaves` judges a write at one of them, for the walk and for what the whole program writes (`writes.vl:brokenTrusts`). An operand that a later one writes to is asked the
 same (`stillKnown`). A write that puts what a place can't hold went elsewhere: a string put into some list says
 nothing of an entry of a `Map<i32, f64>`. `fits.vl:cantHold` says so of values without parts, by their kinds alone and
 with all numbers as one kind. It is asked of the type that the record, list or map around the place says, never of what
@@ -298,7 +298,7 @@ print, or their refusal.
 
 ## Gaps
 
-- The kind of a list's elements tells a list of numbers from one of strings, not a list from a map of the same kind, nor two lists of records: a store into any list or map with elements that have parts ends what a test showed of each other one, and so does a store in the text of a loop. What a test showed of the elements of a part (`r.xs is K[]`) ends at any store: `stepsOf` names kinds for a variable alone.
+- The kind of a list's elements tells a list of numbers from one of strings, not a list from a map of the same kind, nor two lists of records: a store into any list or map with elements that have parts ends what a test showed of each other one, and so does a store in the text of a loop. What a test showed of the elements of a part (`r.xs is K[]`) ends at any store: `stepsOf` names kinds for a variable alone. A new key that is a record, a list or the like ends what a test showed of the keys of every map and set that could hold one.
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
