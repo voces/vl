@@ -50,7 +50,7 @@ runs no test.
 
 | Matcher | Passes when |
 | --- | --- |
-| `.toEqual(y)` | the value has the same content as `y`, to any depth ([STD3.11](../spec/std.md#std3-11)) |
+| `.toEqual(y)` | the value has the same content as `y`, to any depth ([E3.1](../spec/expressions.md#e3-1)) |
 | `.toBeTrue()`, `.toBeFalse()` | the value is that boolean |
 | `.toBeCloseTo(y)` | it is `y` to two decimal places; `.toBeCloseTo(y, 5)` asks for five |
 | `.toBeNear(y, t)` | it differs from `y` by at most `t` |

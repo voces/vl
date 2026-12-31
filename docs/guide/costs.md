@@ -55,6 +55,8 @@ nullable record element, `(P | null)[]`, has no such cost.
 ## Maps — `Map<K, V>`
 
 A map is a hash table. Hashing or comparing a string, record or list key reads its contents.
+Comparing records that several others link to, in a ring or not, is slower if many of them hold the same content: about
+a second for 10,000, and the time grows with the square of their number.
 
 | operation | complexity |
 | --- | --- |
