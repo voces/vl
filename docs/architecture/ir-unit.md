@@ -178,7 +178,7 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 
 | Field | What it stands for |
 |---|---|
-| `unDigest` | the function as the producer wrote it down, before any storage was chosen, with every number the program gives it that isn't an index (a union's tag, a literal's atom) |
+| `unDigest` | the function as the producer wrote it down (under `-O`, its name alone), before any storage was chosen, with every number the program gives it that isn't an index (a union's tag, a literal's atom) |
 | `unParams`, `unRet` | its own signature |
 | `unStorage` | the rep of each type its code is written at; the one for no value needs no row |
 | `unGlobals` | the storage of each global it uses |
