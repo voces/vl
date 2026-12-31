@@ -114,8 +114,7 @@ the nominal type: `split` gives a literal to its own member alone, and the look 
 (`looks.vl:literalsBeside`), or for them alone where the base is asked for (`hasNamedBeside`). The same walk also says where
 such a look takes a value that the types rule out (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type of value that
 the program puts in a slot of a tested type or of a union with one, also of a record with fields that the slot doesn't name.
-Where all those stored alike pass, or none does, the types answer, and where a look would mistake one the test is refused
-(`looks.vl:namesSay`).
+Where all stored alike pass, or none does, the types answer; where a look would mistake one it is refused (`namesSay`).
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
 `types.vl:opened` lists them for every step that reads, fills or compares one. A test for one of them splits it into them
@@ -312,7 +311,7 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 
 **Tests and members**
 
-- A test, pattern or cast for a `new` type is refused where one before it left only what the type is made of
+- A test, pattern or cast for a `new` type is refused where a test before left only what it is made of, also in a part
   (`joins.vl:inParts`): `x is N` past `if x is i32 { … }` for `N` a `new (i32 | f64)`, and `r.b is M` past `r is { b: i32 }`.
 - A test that only a nominal type inside a record, a list or a map decides is refused where some value that the program
   makes asks for that. One such value counts in every slot of its type: a `User` and an `Order` pushed to one `{ name:
@@ -328,7 +327,7 @@ type of the base, and is then refused beside `m`. A value of the type before it,
   two records deep, and `w.t` of a `const w = o` past `o is { a: i32 | null, t: i32 }` where another member has no `t`.
 - Past `o is { a: "d" | null }`, `o is R` doesn't make `o` an `R` where `R` has an `a: K | null` for `K` a `new string` and another
   member of `o` has one too. Nor is a link `o.next`, past two tests, of its own type where another member may hide it.
-- `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so so are `if b is N { b } else { null }`
+- `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so are `if b is N { b } else { null }`
   and the other fields of `r` past `r is { b: N }` or `r is { b: i32 }`.
 - A `match` with arms for `true` and `false` on a `new boolean` is refused as missing it.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
