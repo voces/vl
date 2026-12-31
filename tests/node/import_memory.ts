@@ -190,6 +190,7 @@ const MERGE_FEATURES = [
   "--enable-reference-types",
   "--enable-bulk-memory",
   "--enable-tail-call",
+  "--enable-multivalue",
 ];
 
 /** Link `units` with wasm-merge through the provider recipe, then check the result has

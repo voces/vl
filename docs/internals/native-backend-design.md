@@ -25,10 +25,12 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
   zeros (`array.new_default`), of one value (`array.new`) and of given parts (`array.new_fixed`), and in one that is
   there a copy (`array.copy`), a fill (`array.fill`) and constant bytes (`array.init_data`).
-  What a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
-  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers, and longer
-  ones for the joins, appends, slices and short compares of text (`compiler/emit_str_parts.vl`,
-  `compiler/wasmEmit.vl`). None of them needs an array operation beside the six and reading, writing and measuring one.
+  Joins and appends of text are such helpers too, with up to 5 results. A slice of text and its compare with a literal
+  are written where they are used, from the same form (`compiler/ir_text_help.vl`,
+  `compiler/ir_lower.vl:irLowerInPlace`).
+  What else a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
+  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals, printing and the calls of helpers.
+  None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
 

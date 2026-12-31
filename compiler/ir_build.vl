@@ -1,0 +1,343 @@
+// The builder that writes a runtime helper as IR (`ir_helper.vl`, `ir_text_help.vl`): values are operands, each
+// operation appends its node to the body being built, and a reference the helper holds is a raw rep at its wasm heap
+// type. A loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+import {
+  REP_BOOL,
+  REP_F32,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  repPrim,
+  repRawOf,
+} from "./rep_table"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  PrimOp,
+  RawEff,
+  RawOp,
+  Rhs,
+  irFnNew,
+  irNodeNew,
+  irOpndRep,
+  irVarNew,
+  oiOf,
+  ovOf,
+  sIf,
+} from "./ir"
+import { __f64bits__ as f64bits } from "vl:intrinsics"
+import { Module, aTy, sBackTy, sTy } from "./gen_state"
+
+// A helper being built: its function, the bodies open in it, innermost last, and the locals its number key
+// hash and compare use, null where they are calls.
+export type Build = {
+  gen: Module,
+  fn: IrFn,
+  bodies: i32[][],
+  keyNum: KeyNumLocals | null,
+  locals: i32,
+}
+
+export const I32 = REP_I32
+export const F64 = REP_F64
+
+export const BOOL = REP_BOOL
+export const I64 = REP_I64
+export const F32 = REP_F32
+
+export function begin(gen: Module, ret: i32): Build {
+  const hb: Build = {
+    gen,
+    fn: irFnNew(gen.reps, ""),
+    bodies: [[]],
+    keyNum: null,
+    locals: 0,
+  }
+  hb.fn.irRetRep = ret
+  return hb
+}
+
+export function node(self: Build, n: IrNode, rep: i32): i32 {
+  return irNodeNew(self.fn, n, rep)
+}
+
+export function put(self: Build, n: IrNode) {
+  self.bodies[self.bodies.length - 1].push(self.node(n, I32))
+}
+
+export function param(self: Build, rep: i32): OVar {
+  const v = irVarNew(self.fn, rep, "param", self.fn.irParams.length)
+  self.fn.irParams.push(v)
+  return ovOf(v)
+}
+
+// A local at wasm slot `slot`; -1 for a valued block's out, which stays on the stack.
+export function local(self: Build, rep: i32, slot: i32): OVar {
+  return ovOf(irVarNew(self.fn, rep, "local", slot))
+}
+
+// A temp of rep `rep` defined by `r`, for one later use.
+export function def(self: Build, rep: i32, r: Rhs): Opnd {
+  const t = irVarNew(self.fn, rep, "temp", -1)
+  self.bodies[self.bodies.length - 1].push(self.node({ lDst: t, lRhs: r }, rep))
+  return ovOf(t)
+}
+
+export function op(self: Build, rep: i32, o: PrimOp, a: Opnd, b: Opnd): Opnd {
+  return self.def(rep, { poOp: o, poArgs: [a, b] })
+}
+
+export function test(self: Build, o: PrimOp, a: Opnd, b: Opnd): Opnd {
+  return self.op(BOOL, o, a, b)
+}
+
+export function add(self: Build, a: Opnd, b: Opnd): Opnd {
+  return self.op(I32, "add", a, b)
+}
+
+export function sub(self: Build, a: Opnd, b: Opnd): Opnd {
+  return self.op(I32, "sub", a, b)
+}
+
+// The one instruction `code` over `a`, into rep `rep`.
+export function instr(self: Build, rep: i32, code: i32, a: Opnd[]): Opnd {
+  return self.def(
+    rep,
+    {
+      nxArgs: a,
+      nxOp: code,
+      nxSel: "op",
+      nxPrim: repPrim(irOpndRep(self.fn, a[0])) ?? "",
+    },
+  )
+}
+
+export function raw(
+  self: Build,
+  rep: i32,
+  o: RawOp,
+  heap: i32,
+  a: Opnd[],
+  imm: i32,
+): Opnd {
+  return self.def(rep, { rwOp: o, rwHeap: heap, rwArgs: a, rwImm: imm })
+}
+
+export function eff(self: Build, o: RawEff, heap: i32, a: Opnd[], imm: i32) {
+  self.put({ srOp: o, srHeap: heap, srArgs: a, srImm: imm })
+}
+
+// Field `f` of struct `s` at heap type `heap`, of rep `rep`.
+export function field(self: Build, s: Opnd, heap: i32, f: i32, rep: i32): Opnd {
+  return self.raw(rep, "struct.get", heap, [s], f)
+}
+
+// `v`, written to `d` and kept: wasm's `local.tee`.
+export function tee(self: Build, d: OVar, v: Opnd): Opnd {
+  const r = if d.ov >= 0 && d.ov < self.fn.irVars.length { self.fn.irVars[d.ov].vRep } else { -1 }
+  return self.raw(r, "tee", -1, [v], d.ov)
+}
+
+export function i32(x: i32): Opnd { return oiOf(I32, x) }
+
+export function f64(x: f64): Opnd { return oiOf(F64, f64bits(x)) }
+
+export function set(self: Build, d: OVar, s: Opnd) {
+  self.put({ asDst: d.ov, asSrc: s })
+}
+
+export function ret(self: Build, v: Opnd) { self.put({ rtHas: true, rtV: v }) }
+
+// Opens a nested body, which `close` ends and returns.
+export function open(self: Build) { self.bodies.push([]) }
+
+export function close(self: Build): i32[] {
+  const b = self.bodies[self.bodies.length - 1]
+  self.bodies.pop()
+  return b
+}
+
+export function when(self: Build, c: Opnd, then: i32[]) {
+  self.put(sIf(c, then, [], -1, false))
+}
+
+// `if c {} else { b }`: the hand-written loops' own exit test.
+export function unless(self: Build, c: Opnd, b: i32[]) {
+  self.put(sIf(c, [], b, -1, true))
+}
+
+export function br(self: Build, label: i32): i32 {
+  return self.node({ brLabel: label, brHas: false, brVal: i32(0) }, I32)
+}
+
+// Ends the open body with a branch to `label`.
+export function jump(self: Build, label: i32) {
+  self.bodies[self.bodies.length - 1].push(self.br(label))
+}
+
+// Leaves the block labelled `label` with value `v` when `c` holds.
+export function yieldIf(self: Build, c: Opnd, v: Opnd) {
+  self.when(c, [self.node({ brLabel: 0, brHas: true, brVal: v }, I32)])
+}
+
+// Leaves the frame labelled `label` when `c` holds.
+export function exitIf(self: Build, c: Opnd, label: i32) {
+  self.when(c, [self.br(label)])
+}
+
+export function loop(self: Build, label: i32, b: i32[]) {
+  self.put({ lpLabel: label, lpBody: b })
+}
+
+// A block labelled `label` around a loop labelled `label + 1`, whose body `b` ends by looping.
+export function loopIn(self: Build, label: i32, b: i32[]) {
+  b.push(self.br(label + 1))
+  self.put(
+    {
+      bkLabel: label,
+      bkBody: [self.node({ lpLabel: label + 1, lpBody: b }, I32)],
+      bkOut: -1,
+    },
+  )
+}
+
+// `if c { f }`, or `f` alone where `c` is null.
+export function whenDo(self: Build, c: Opnd | null, f: () => void) {
+  if c == null { return f() }
+  self.open()
+  f()
+  self.when(c, self.close())
+}
+
+// `loop { f }` in a block, left by a branch to `label`; `f` ends by going round again.
+export function loopDo(self: Build, label: i32, f: () => void) {
+  self.open()
+  f()
+  self.loopIn(label, self.close())
+}
+
+// The next free local, of rep `rep`. A helper takes all its locals so, or gives each its slot (`local`), never both.
+export function fresh(self: Build, rep: i32): OVar {
+  self.locals += 1
+  return self.local(rep, self.fn.irParams.length + self.locals - 1)
+}
+
+// A fresh local that holds `v`.
+export function keep(self: Build, v: Opnd): OVar {
+  const x = self.fresh(irOpndRep(self.fn, v))
+  self.set(x, v)
+  return x
+}
+
+// `v` must be a variable or an immediate: a temp would be defined outside the arm.
+export function returnIf(self: Build, c: Opnd, v: Opnd) {
+  self.open()
+  self.ret(v)
+  self.when(c, self.close())
+}
+
+// A string header, and its backing as a local holds it.
+export function str(gen: Module): i32 {
+  return repRawOf(gen.reps, sTy(gen), false)
+}
+export function back(gen: Module): i32 {
+  return repRawOf(gen.reps, sBackTy(gen), true)
+}
+
+export function strBack(self: Build, s: Opnd): Opnd {
+  return self.field(s, sTy(self.gen), 0, back(self.gen))
+}
+export function strStart(self: Build, s: Opnd): Opnd {
+  return self.field(s, sTy(self.gen), 1, I32)
+}
+export function strLen(self: Build, s: Opnd): Opnd {
+  return self.field(s, sTy(self.gen), 2, I32)
+}
+
+// A fresh header over `bk[0 .. n]`, its hash not yet computed.
+export function strNew(self: Build, bk: Opnd, n: Opnd): Opnd {
+  return self.raw(
+    str(self.gen),
+    "struct.new",
+    sTy(self.gen),
+    [bk, i32(0), n, i32(0)],
+    0,
+  )
+}
+
+// Byte `at` of backing `bk`.
+export function byteAt(self: Build, bk: Opnd, at: Opnd): Opnd {
+  return self.raw(I32, "array.get", sBackTy(self.gen), [bk, at], 0)
+}
+
+// `i + k`, or `i` itself for `k` 0.
+export function plus(self: Build, i: Opnd, k: i32): Opnd {
+  return if k == 0 { i } else { self.add(i, i32(k)) }
+}
+
+export function arr(gen: Module, heap: i32, nul: boolean): i32 {
+  return repRawOf(gen.reps, heap, nul)
+}
+
+export function eqz(self: Build, x: Opnd): Opnd {
+  return self.instr(BOOL, 0x45, [x])
+}
+
+// `a <u b`, `a >u b` and `a >=u b` over i32s.
+export function ltU(self: Build, a: Opnd, b: Opnd): Opnd {
+  return self.instr(BOOL, 0x49, [a, b])
+}
+export function gtU(self: Build, a: Opnd, b: Opnd): Opnd {
+  return self.instr(BOOL, 0x4b, [a, b])
+}
+export function geU(self: Build, a: Opnd, b: Opnd): Opnd {
+  return self.instr(BOOL, 0x4f, [a, b])
+}
+
+export function shl(self: Build, x: Opnd, k: i32): Opnd {
+  return self.op(I32, "shl", x, i32(k))
+}
+
+export function alen(self: Build, a: Opnd): Opnd {
+  return self.raw(I32, "array.len", aTy(self.gen), [a], 0)
+}
+
+export function aget(self: Build, heap: i32, a: Opnd, i: Opnd): Opnd {
+  return self.raw(I32, "array.get", heap, [a, i], 0)
+}
+
+// A valued `if c { a } else { b }` whose arms the caller built into `a` and `b`, each ending by
+// writing `o`, a slotless local the value stays on the stack in.
+export function ifValue(
+  self: Build,
+  c: Opnd,
+  o: OVar,
+  a: i32[],
+  b: i32[],
+): Opnd {
+  self.put(sIf(c, a, b, o.ov, true))
+  return o
+}
+
+// Index `at` of a slice of `n` elements: below 0 it counts from the end, and it is kept within `0 .. n`.
+export function clamped(self: Build, at: OVar, n: OVar): Opnd {
+  const o = self.local(I32, -1)
+  self.open()
+  self.set(o, self.atLeast0(self.add(n, at)))
+  const below = self.close()
+  self.open()
+  self.set(o, self.raw(I32, "select", -1, [at, n, self.test("lt", at, n)], 0))
+  const within = self.close()
+  return self.ifValue(self.test("lt", at, i32(0)), o, below, within)
+}
+
+// `v`, or 0 where it is negative.
+export function atLeast0(self: Build, v: Opnd): Opnd {
+  const x = self.keep(v)
+  return self.raw(I32, "select", -1, [x, i32(0), self.test("gt", x, i32(0))], 0)
+}
+
+// The locals an inline number key hash and compare use (`keyNumLocalsAt`).
+export type KeyNumLocals = { kd: OVar, kbits: OVar, ksv: OVar }
