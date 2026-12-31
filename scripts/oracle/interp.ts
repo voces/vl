@@ -1862,8 +1862,28 @@ export class Interp {
   // own type's arm only when the subject has one (T3.3), and an `f32` beside `f64` never (T3.4).
   litOwnArms: Set<string> = new Set();
 
-  // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
-  // members, a record by its fields (width), anything else by its canonical spelling.
+  // Whether `a` and `b` are two empty lists that members of the types of `x` and `y` link, each sharing a value with
+  // the next (E3.1b). Links inside the members are not looked for.
+  linked(a: Val, b: Val, x: Expr, y: Expr, env: Env): boolean {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length || b.length) return false;
+    const from = builtAt.get(a), to = builtAt.get(b);
+    if (!from || !to) return false;
+    let rest: Ty[] = [];
+    for (const e of [x, y]) {
+      try {
+        const t = this.staticTy(e, env), r = t && this.resolve(t, env);
+        if (r) rest = rest.concat(r.k === "union" ? r.arms : [r]);
+      } catch { /* a type that is not known links nothing */ }
+    }
+    for (const near = [from]; near.length;) {
+      const at = near.pop()!;
+      if (this.share(at.t, at.env, to.t, to.env)) return true;
+      const next = rest.filter((t) => this.share(at.t, at.env, t, env));
+      rest = rest.filter((t) => !next.includes(t));
+      near.push(...next.map((t) => ({ t, env })));
+    }
+    return false;
+  }
   // Whether some value is of both `a` and `b` by the pair rules of E3.1a; what is not resolved counts as one.
   share(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
     let ra: Ty, rb: Ty;
@@ -1891,6 +1911,8 @@ export class Interp {
     const x = read(ra), y = read(rb);
     return this.subTy(x, ea, y, eb) || this.subTy(y, eb, x, ea);
   }
+  // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
+  // members, a record by its fields (width), anything else by its canonical spelling.
   subTy(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
     let ra: Ty, rb: Ty;
     try { ra = this.resolve(a, ea); rb = this.resolve(b, eb); } catch { return false; }
@@ -4196,8 +4218,8 @@ export class Interp {
       // A15: referential identity on reference values.
       case "===": return sameRef(l, r);
       case "!==": return !sameRef(l, r);
-      case "==": return equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
-      case "!=": return !equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
+      case "==": return this.linked(l, r, e.l, e.r, env) || equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
+      case "!=": return !this.linked(l, r, e.l, e.r, env) && !equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
       case "+":
         if (typeof l === "string" && typeof r === "string") return l + r;

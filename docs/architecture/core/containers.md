@@ -209,7 +209,8 @@ what a part's storage says too, so a literal or nominal type is its base there a
 b` and `[a] == [b]` would differ. What a test showed of the parts of a list says nothing of the type it was made with,
 so `==` leaves it out where it alone tells the two sides apart (`exprs.vl:haveMadeCommon`). A list written out as `[]`
 beside several list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave a
-type (`exprs.vl:isOpenBeside`): it is equal to every empty one.
+type (`exprs.vl:isOpenBeside`): it is equal to every empty one. A list beside a union in which no list shares a value
+with it is refused (`tests.vl:haveCommon`).
 Two members with numbers of two types in the same part are equal only where that part is null in both
 (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
 parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two

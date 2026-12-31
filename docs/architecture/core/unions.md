@@ -192,16 +192,15 @@ member at some type binds it there (`closest`). At the types bound, its type has
 function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides `T`.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
-never equal, and neither are two lists, maps or sets of types that share no value, also where both are empty
-([E3.1b](../../spec/expressions.md#e3-1b)). A list beside a union in which no list shares a value with it is refused
-(`tests.vl:haveCommon`). A number written out is of the one member that it would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a record
-written out is made at the member that it would be at as the value of a place of the other side's type: of several
-records that have the same types for its fields, the one with just those. Where the types leave several
+never equal, nor are lists of them ([containers.md](containers.md)). A number written out is of the one member that it
+would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or
+a record written out is made at the member that it would be at as the value of a place of the other side's type: of
+several records that have the same types for its fields, the one with just those. Where the types leave several
 (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
 refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
-(`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
-refused. A constant (`values.vl:isOfConstants`: a literal, a name for one, a calculation with numbers of those, or a choice
-of them that no variable holds) is compared as the `new` type beside it: alone by `exprs.vl:nominalFor`, else by
+(`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32`
+is refused. A constant (`values.vl:isOfConstants`: a literal, a name for one, a calculation with numbers of those, or a
+choice of them that no variable holds) is compared as the `new` type beside it: alone by `exprs.vl:nominalFor`, else by
 `beside.vl:besideMade`. A value typed as a literal, `1 | 2`, is one of its base. Two records in unions share a value
 whatever their fields are, but two that only a `new` type in a part keeps apart are refused unless both may be null.
 
