@@ -7,8 +7,7 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
 `intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
-no refusal but one under Gaps depends on it. Two empty lists, maps or sets of one union are compared by the types that
-they were made with, whichever place, test or key asks.
+no refusal but one under Gaps depends on it. `==` tells empty ones of one union apart alike for places, tests and keys.
 
 ## Interface
 
