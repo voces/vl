@@ -102,6 +102,12 @@ read at the type of the first. A record written out for one record type is made 
 type it has there, and any other value goes to the whole type. So the record that std merges by a walk already has the
 right types, and an error is told at its field (STD3.11).
 
+**What a copy remembers** (`repeats.vl:repeatedRecords`): `__copies__` gives `clone` an empty record with one `IdentityMap`
+for each record type whose records the type of the value can hold in two places: below a list, map or set, or where the
+type comes twice. For another type `clone` keeps nothing, and its records get no number. A map's key is the record with
+every field `readonly`, as it is only looked for. The copy is noted before its parts are copied, so `std:copy` alone may
+write `r.[f]` on a finished record, also a `readonly` field (`kind_forms.vl:Look.mayWrite`).
+
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
 that its name gives in `x` there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.

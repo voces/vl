@@ -44,10 +44,10 @@ import {
   baseIn,
   erased,
   isBox,
-  rootOf,
   leftOut,
   literalBase,
   membersOf,
+  rootOf,
   same,
   shapeOf,
   structure,
@@ -67,6 +67,7 @@ import { isRun } from "./consts"
 import { deliver } from "./deliver"
 import { NO, isOtherNumber, knownAs, ownOf, stands } from "./fits"
 import {
+  BY_IDENTITY,
   I32,
   NEVER,
   NULL,
@@ -75,12 +76,14 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  intText,
   keyedNamed,
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
 import { tokOf } from "./record"
-import { recordOf, slotType } from "./types"
+import { repeatedRecords } from "./repeats"
+import { mapOf, recordOf, slotType } from "./types"
 import {
   Value,
   Walk,
@@ -99,6 +102,7 @@ import {
   lasting,
   mayBeNull,
   noValue,
+  nullable,
   numberAt,
   placeName,
   plain,
@@ -333,7 +337,9 @@ export function changesAt(w: Walk, node: i32, t: i32): Value {
   if !known { return noValue() }
   const ty = recordOf(
     w.ts,
-    names.mapIndexed((name, i) => ({ name, ty: types[i], readonly_: false })),
+    names.mapIndexed(
+      (name, i) => ({ name, ty: types[i], readonly_: false }),
+    ),
   )
   const made = recordNode(w, ty)
   if made == null { return noValue() }
@@ -350,9 +356,34 @@ export function changesAt(w: Walk, node: i32, t: i32): Value {
   )
 }
 
+// What `__copies__` gives for a value of type `t`, at `node`.
+export function noCopies(w: Walk, t: i32, node: i32): Value {
+  const of = repeatedRecords(w.ts, t)
+  if of.length == 0 { return nullValue() }
+  const ty = recordOf(
+    w.ts,
+    of.mapIndexed((r, i) => {
+      const n = recordNode(w, r)
+      // The key is only looked for, so it can be a record whose fields hold less than those of `r`.
+      const key = if n == null { r } else { recordOf(
+        w.ts,
+        n.names.mapIndexed((name, k) => ({ name, ty: n.kids[k], readonly_: true })),
+      ) }
+      const copies = mapOf(w.ts, key, r, false, BY_IDENTITY)
+      return { name: "of" + intText(i), ty: nullable(w.ts, copies), readonly_: false }
+    }),
+  )
+  const own = recordNode(w, ty)
+  if own == null { return noValue() }
+  const fields = own.kids.map((k) => intoSlot(w, nullValue(), k, node))
+  w.b.node = node
+  return plain(ty, let_(w.b, ty, newRecord(fields)))
+}
+
 // Whether the changes for a value of type `t` are fields of it, and no whole `t`.
 function isPartly(w: Walk, t: i32): boolean {
-  return membersOf(w.ts, t).length == 1 && recordNode(w, rootOf(w.ts, t)) != null
+  return membersOf(w.ts, t).length == 1
+    && recordNode(w, rootOf(w.ts, t)) != null
 }
 
 // Notes the records written in the literal at `node`, where uses gave that its type.

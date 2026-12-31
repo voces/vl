@@ -1117,14 +1117,31 @@ function unit(changes) { return base.clone(changes) }
 print(unit({ hp: 3 }).hp) // prints 3
 ```
 
-**What `clone` copies:**
-- **Records, lists, maps, sets, and the keys of maps**, also those of an `IdentityMap`, which therefore does not find
-  the original's keys. The copy shares none of them with `x` or with the changes.
-- **A function** is shared, with the variables that it uses.
-- **A record** has the fields that its type names. A field that only the value has is left out, as in `toJson`
-  ([STD3.10a](#std3-10a)).
-- **A value that `x` holds twice** is copied twice.
-- **A value that contains itself** stops the program with an error.
+**What `clone` copies.** Every record, list, map and set in `x`, and the keys of maps. The copy shares none of them with
+`x` or with the changes. A function is shared, with the variables that it uses. A record has the fields that its type
+names: one that only the value has is left out, as in `toJson` ([STD3.10a](#std3-10a)).
+
+**A record that `x` holds in two places** is one record in the copy too, and a value may contain itself. So in a copied
+world, a unit's target is still one of its units:
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { name: string, target: Unit | null }
+const a: Unit = { name: "a", target: null }
+const b: Unit = { name: "b", target: a }
+a.target = b
+const world = { units: [a, b] }
+const copy = world.clone()
+print(copy.units[0].target === copy.units[1]) // prints true
+print(copy.units[1] === b) // prints false
+```
+
+- The changes are made in the copy, so a record that is in two places changes in both.
+- A list, map or set in two places is copied twice: `===` between the two is true in `x` and false in the copy, and `==` is
+  true in both.
+- A record that two places give different types is copied once for each type.
+- An `IdentityMap` or `IdentitySet` finds the copies of its keys, and not the keys of the original.
 
 **`x.patch(changes)`** gives `x` with the same changes and shares what did not change. Only the records on the way to a
 change are new:
@@ -1146,4 +1163,7 @@ the same as `-0.0`.
 > Why: Records are shared and can be written, so a copy of one level would still share what is inside it. `patch` is for
 > state that is replaced and never written, where `===` then finds what changed. Merging stops at a union and at
 > `null`, because there may be no record to merge into. The changes have no type that you could write, since the compiler sees
-> which fields a call names.
+> which fields a call names. Finding a list again would make a copy slow, and two places seldom share one.
+
+> Status: partial: `clone` refuses a union of records without a tag in which a field that both have is narrower in one, such
+> as `{ n: i32 | null }` and `{ n: i32, m: i32 }`.
