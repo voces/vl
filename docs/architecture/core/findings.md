@@ -48,20 +48,9 @@ one that it was asked in. Keys (`typeText`), what a host reads and what is wrong
 names it may keep, have the fields by name. The modules are searched only
 once a message shows such a record.
 
-Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
-written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
-`as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the
+Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
+written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the
 code as written, once every walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
-
-An equality that may have no end (`costs.vl:findsEndless`) is asked of the members of both sides, once for each `==`: one
-of each has to hold its own type (`overlaps.vl:holdsItself`, which also orders the fields of a compare), and the two have
-to share a value. One walk that says yes is enough, since a caller whose values can't contain themselves makes the code
-no safer, but a caller's choice of type still tells nothing. It has the code of the finding about a list,
-`deep-record-compare`, and stands for that at one place (`findings.vl:agreed`). It goes by the types of the two sides:
-
-- Two containers or records that share only values without such a part, as two empty lists, are told of too.
-- A side that is written out in place is not told of, though a part of it may contain itself. Nor is a ring through a
-  field that the type of a place doesn't name, or a compare inside std, as of `xs.indexOf(x)`.
 
 `filled-shares-value` is asked of each call of `filled` and `fill` of `std:array` (`costs.vl:findsShared`), by the types
 of the value and of the slots: something has to be open to change through both, at any depth, so an `i32[]` in the

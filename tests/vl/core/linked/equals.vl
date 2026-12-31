@@ -592,61 +592,96 @@ it("compares deep values through lists, maps, unions and hidden fields", () => {
   )
 })
 
-it("stops at values that contain themselves", () => {
-  const told = "`==` can't compare values that contain themselves; `===` tells whether two are the same object, and `deepEqual` from `std:compare` compares their contents"
+it("compares and hashes values that contain themselves", () => {
   const ring = CHAIN.concat(
     [
       "function ring(n: i32, end: i32): N {",
       "  const last: N = { v: end, next: null }",
       "  let h = last",
-      "  for i in 1 until n { h = { v: i, next: h } }",
+      "  for i in 1 until n { h = { v: 0, next: h } }",
       "  last.next = h",
       "  return h",
       "}",
     ],
   )
-  const both = (n: string) => prints(
-    "equal_ring",
-    ring.concat(
-      [
-        "const a = ring(" + n + ", 0)",
-        "print(a === a)",
-        "print(a == ring(" + n + ", 1))",
-        "print(a == ring(" + n + ", 0))",
-      ],
+  expect(
+    prints(
+      "equal_ring",
+      ring.concat(
+        [
+          "for n in [1, 2, 99, 100, 5000] {",
+          "  const a = ring(n, 0)",
+          "  if a != a || a != ring(n, 0) || a == ring(n, 1) { print(n) }",
+          "}",
+          "print(ring(20011, 0) == ring(20021, 0))",
+          "print(ring(20011, 0) == ring(20021, 1))",
+          "const s: Set<N> = Set()",
+          "for n in 1 until 30 { s.add(ring(n, 0)) }",
+          "for n in 1 until 30 { s.add(ring(n, 1)) }",
+          "print(s.length)",
+          "print(s.has(ring(5000, 0)))",
+        ],
+      ),
     ),
+  ).toEqual(
+    "true false 30 true",
   )
-  for n in ["1", "2", "99", "100", "5000"] {
-    const out = both(n)
-    expect(out.slice(0, 11 + told.length)).toEqual("true false " + told)
-  }
-  const apart = prints(
-    "equal_rings",
-    ring.concat(
+})
+
+it("compares and hashes values whose parts are shared at many levels", () => {
+  expect(
+    prints(
+      "equal_shared",
       [
-        "function same(n: i32): N {",
-        "  const h = ring(n, 0)",
-        "  let at = h",
-        "  for i in 0 until n { at.v = 0; at = at.next ?? h }",
-        "  return h",
+        "type S = { v: i32, l: S | null, by: Map<string, S> }",
+        "function shared(n: i32, end: i32): S {",
+        "  let s: S = { v: end, l: null, by: Map() }",
+        "  for i in 0 until n {",
+        "    const by: Map<string, S> = Map()",
+        "    if i % 2 == 0 { by[\"a\"] = s; by[\"b\"] = s } else { by[\"b\"] = s; by[\"a\"] = s }",
+        "    s = { v: i, l: s, by }",
+        "  }",
+        "  return s",
         "}",
-        "print(same(20011) == same(20021))",
+        "print(shared(2000, 0) == shared(2000, 0))",
+        "print(shared(2000, 0) == shared(2000, 1))",
+        "const m: Map<S, i32> = Map()",
+        "m[shared(60, 0)] = 1",
+        "m[shared(60, 1)] = 2",
+        "print(m.length)",
+        "print(m[shared(60, 1)] ?? 0)",
       ],
     ),
+  ).toEqual(
+    "true false 2 2",
   )
-  expect(apart.slice(0, told.length)).toEqual(told)
-  const key = prints(
-    "equal_ring_key",
-    ring.concat(
+})
+
+it("ends for lists that contain themselves among many plain elements", () => {
+  expect(
+    prints(
+      "equal_list_rings",
       [
-        "const s: Set<N> = Set()",
-        "s.add(ring(3, 0))",
-        "print(s.has(ring(3, 0)))",
+        "type L = i32 | L[]",
+        "function ring(period: i32): L[] {",
+        "  const top: L[] = []",
+        "  let k = top",
+        "  for i in 0 until 1000 { top.push(i) }",
+        "  for _i in 1 until period {",
+        "    const c: L[] = []",
+        "    k.push(c)",
+        "    k = c",
+        "  }",
+        "  k.push(top)",
+        "  return top",
+        "}",
+        "let n = 0",
+        "for p in 1 until 110 { if ring(p) == ring(p) { n += 1 } }",
+        "print(n)",
       ],
     ),
-  )
-  expect(key.slice(0, 54)).toEqual(
-    "a map or set key can't be a value that contains itself",
+  ).toEqual(
+    "109",
   )
 })
 
@@ -1452,7 +1487,7 @@ it(
 const LINKED = [
   "type N = { v: i32, a: N | null, kids: N[], by: Map<string, N>, x: f64 }",
   "function node(v: i32): N { return { v, a: null, kids: [], by: Map(), x: 0.5 } }",
-  "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+  "function same<T>(a: T, b: T): boolean { return a == b }",
   "function ring(n: i32, end: i32): N {",
   "  const last = node(end)",
   "  let x = last",
@@ -1555,7 +1590,7 @@ it(
         [
           "type T = { v: i32, kids: L[] }",
           "type L = { v: i32, up: T }",
-          "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+          "function same<T>(a: T, b: T): boolean { return a == b }",
           "function wide(n: i32, end: i32): T {",
           "  const t: T = { v: 0, kids: [] }",
           "  for i in 0 until n { t.kids.push({ v: i, up: t }) }",
@@ -1593,7 +1628,7 @@ it(
           "const ys: A[] = [w]",
           "const plain: A[] = [{ n: 1 }]",
           "print(zs == ys && ys == zs && zs != plain && plain != ys)",
-          "print(__deep_equal__(zs, ys) && __deep_equal__(ys, zs) && !__deep_equal__(zs, plain))",
+          "print((zs == ys) && (ys == zs) && !(zs == plain))",
           "const m: Map<readonly A[], i32> = Map()",
           "m[zs] = 1",
           "m[plain] = 2",
@@ -1929,7 +1964,7 @@ it(
     const program = [
       "type A = A[] | i32[]",
       "type B = B[] | i64[]",
-      "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+      "function same<T>(a: T, b: T): boolean { return a == b }",
       "const x: A[] = [[1]]",
       "x.push(x)",
       "const y: B[] = [[1]]",
@@ -1938,8 +1973,8 @@ it(
       "print(\"\\{same(f(1), f(1))} \\{same(f(1), f(0))}\")",
       "type T = { a: i64, b: u8[] }",
       "const v: T = { a: 2, b: [1] }",
-      "print(__deep_equal__(v, { a: 2, b: [1] }))",
-      "print(__deep_equal__({ a: 2, b: [2] }, v))",
+      "print((v == { a: 2, b: [1] }))",
+      "print(({ a: 2, b: [2] } == v))",
     ]
     expect(prints("deep_union_and_written", program)).toEqual(
       "true false true false",
@@ -1957,7 +1992,7 @@ it(
           "type A = { a: i32 }",
           "type B = { a: i32, b: i32 }",
           "type N = new f64",
-          "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+          "function same<T>(a: T, b: T): boolean { return a == b }",
           "const wide: B = { a: 1, b: 2 }",
           "const v: A = wide",
           "type U = Map<i32, A> | Map<f64, B>",

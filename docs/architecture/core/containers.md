@@ -210,8 +210,8 @@ field's place in the order of the names, an element's index, or a map's key, so 
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
 its type says.
 
-**Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
-hash and `__deep_equal__` do there.
+**Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==` and a key's
+hash do there.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and after its
 body whether the entries have moved. The questions are written by name, and `compiler/core/map_steps.vl:addReads` turns

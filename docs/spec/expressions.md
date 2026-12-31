@@ -348,25 +348,27 @@ function f(x: i32) {
 f(3)
 ```
 
-**Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
-compare them. VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
-§D3.1](diagnostics.md#d3-1)). Write one of these instead:
+**Values that contain themselves**, such as nodes in a ring, can be compared too. Two values are equal if
+following the same fields, elements and keys through both never leads to a difference. How many objects
+there are does not matter: a node whose `next` is itself equals a ring of two nodes with the same content.
 
-- `===` asks whether two values are the same object.
-- `deepEqual` compares their contents ([std.md §STD3.11](std.md#std3-11)).
-
-An object equals itself, unless it holds a NaN.
+```vl
+type Node = { name: string, next: Node | null }
+const a: Node = { name: "x", next: null }
+a.next = a
+const b: Node = { name: "x", next: { name: "x", next: null } }
+print(a == b) // prints false
+b.next = { name: "x", next: b }
+print(a == b) // prints true
+```
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
 > number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
 > `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
 > it only warns, as an unneeded `??` does.
 
-> Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
-> object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
-> in more than `readonly`, or in two records of one union; an object may be unequal to itself if the two sides show it
-> as records with other fields, or if it holds a function where its type does not say so; one list seen with two number
-> types may be equal to itself.
+> Status: partial: an object may be unequal to itself if the two sides show it as records with other fields, or if it
+> holds a function where its type does not say so; one list seen with two number types may be equal to itself.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 
