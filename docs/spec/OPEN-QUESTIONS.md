@@ -53,7 +53,7 @@ Raised by [functions.md §T10.2](functions.md#t10-2).
 
 **Today.** A literal written at the delivery is admitted directly, and a record literal counts
 as one. Every other value needs `as`, including a `const` whose type is a literal type.
-The `u8` element rule reads a constant the other way: a constant holding a literal is checked
+A small integer ([T1.3a](types.md#t1-3a)) reads a constant the other way: a constant holding a literal is checked
 as that literal at every read, so the two rules disagree on whether a `const` is its literal.
 
 ```vl
@@ -83,38 +83,23 @@ need `30.0<ms>`. It catches `sleep(30)`, and makes every brand over a number noi
 (`const timeout: Seconds = 30`) puts the brand where the meaning is decided. (c) can be weighed
 with [Q17](#q17), since both decide how much a brand over a number inherits.
 
-### <a id="q20"></a>Q20. A range type, and what `u8` is
+### <a id="q20"></a>Q20. A range type
 
 Raised by [types.md §T1.3](types.md#t1-3).
 
 **Today.** No type spells a large closed set of numbers. A union of literals is checked but does
-not scale (`0 | 1 | … | 255`). `u8`, `i8`, `u16` and `i16` are storage types only: a literal stored
-to one must fit, `x as u8` is exact-or-fail as every numeric cast is, and an element reads back as
-`i32`. A computed value stored to one silently keeps its low bits, while an `i64` delivered to an
-`i32` is refused. The reason given for the difference is cost: a range check on every store.
-
-```vl
-function put(bs: u8[], v: i32) { bs[0] = v }
-const bs: u8[] = [0]
-put(bs, 300)
-print(bs[0]) // prints 44
-```
+not scale (`0 | 1 | … | 255`), and `u8`, `i8`, `u16` and `i16` are the only ranges.
 
 **Options.**
-(a) A range type `type Byte = 0..255`: the union of the integer literals it spans, stored as its
+(a) A range type `type Percent = 0..100`: the union of the integer literals it spans, stored as its
 base. Arithmetic on it gives the base type. A value enters by a literal, by `as!`, `as?` or `as`,
-or by narrowing on comparisons (`if x >= 0 && x <= 255`). `u8` becomes the packed storage of
-`0..255`: an element reads back as `0..255`, a store of a value already in range needs no check,
-and any other store is spelled `as! u8` (checked) or `as% u8` (the wrap), as an `i64` into an `i32`
-is. `u8` could then also be a value type, since a value of it is an `i32` in range.
-(b) A range type as in (a), with `u8` unchanged: the storage type that wraps a computed store.
-(c) Today's behaviour: no range type.
+or by narrowing on comparisons (`if x >= 0 && x <= 100`). `u8` is then `0..255`, with an element of
+one byte.
+(b) No range type: a `new` type over an integer, with a function that checks and casts.
 
-**Recommendation: (a), designed before it is built.** It removes the one implicit narrowing in
-the language, and range facts are what make most of the checks static, so a store pays a check
-only where nothing proved the range. The design owes: the narrowing facts (comparisons, `&` with a
-constant, `%` by a constant), the migration of existing computed stores, the cost on hot loops
-measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q19](#q19).
+**Recommendation: (b) until a program needs more.** The four small types cover the sizes that are
+stored, and `new` covers a meaning. A design of (a) owes the narrowing facts (comparisons, `&` with
+a constant, `%` by a constant) and how a range interacts with [Q17](#q17) and [Q19](#q19).
 
 ### <a id="q21"></a>Q21. Giving an expression a type without converting it
 
@@ -316,6 +301,26 @@ print(box(10)[1]) // prints 11
 field in a `type`, and an order between a field and a declared operator.
 
 **Recommendation: (a) for now.** (b) can be added later without breaking a program that uses (a).
+
+### <a id="q29"></a>Q29. The type of arithmetic on two small integers
+
+Raised by [types.md §T1.3](types.md#t1-3).
+
+**Today.** It is an `i32`, whatever the operands are, and storing the result needs a cast if it may not fit.
+
+```vl
+const bs: u8[] = [200]
+print(bs[0] + bs[0]) // prints 400
+```
+
+**Options.**
+(a) An `i32`, as today: `bs[0] = (bs[0] + 1) as! u8`.
+(b) The small type, and the program stops if the result does not fit: `bs[0] += 1`.
+(c) The small type, and the result wraps: the program above prints 144.
+
+**Recommendation: (a).** Our own code has 58 calculations, such as `c << 8` and `c - '0'`, that (c) would change
+silently, and neither (b) nor (c) removes a cast from it. A change from (a) later alters what programs print, so it
+gets harder with time.
 
 ### <a id="q16"></a>Q16. Tuple types
 

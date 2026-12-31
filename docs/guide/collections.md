@@ -275,16 +275,18 @@ only one level deep: the elements themselves are shared.
 
 ## Bytes
 
-A `u8[]` stores one byte per element, and reading one gives an `i32` from 0 to 255. Storing a
-computed value keeps its low byte. A literal that is not a byte is refused, and `v as! u8`
-traps when `v` is not a byte.
+A `u8[]` stores one byte per element, and reading one gives a `u8`, from 0 to 255, which can be used
+wherever an `i32` can. What you store must be shown to fit. Otherwise write `v as! u8`, which stops
+the program where `v` is not a byte, or `v as% u8`, which keeps its low byte.
 
 ```vl
-function store(b: u8[], v: i32): void { b.push(v) }
+function store(b: u8[], v: i32): void { b.push(v as% u8) }
 const b: u8[] = [1, 2]
 store(b, 300)
 print(b[2]) // prints 44
+b.push(b[0] + b[1]) // refused: a `u8` holds 0 to 255: write `as! u8`
 ```
 
+Arithmetic on bytes gives an `i32`, so the last line needs a cast too.
 A list literal of numbers is an `i32[]`, so annotate it to get bytes, as above.
 [Reading binary data](bytes.md) covers the reads `std:bytes` offers.

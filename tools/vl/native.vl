@@ -88,10 +88,21 @@ function behind(name: string): string {
 // The command line, and its `--root=`, which those that compile get too.
 let line: string[] = []
 let roots: string[] = []
+// Whether the program of a `vl run` prints its values in colour, as `--color=` or else the terminal says.
+let inColor = false
+function asksColor(flags: readonly string[]): boolean {
+  let when = "auto"
+  for a in flags {
+    if a == "--" { break }
+    if a.startsWith("--color=") { when = a.slice("--color=".length, a.length) }
+  }
+  return if when == "auto" { colorFlag() == "--color=always" } else { when == "always" }
+}
 
 function source(name: string): string | null {
+  const own = if inColor && "std:\{name}" == FLOATS_MODULE { "\{name}_colored" } else { name }
   for m in carriedNative {
-    if m.name == name { return m.src }
+    if m.name == own { return m.src }
   }
   return null
 }
@@ -107,6 +118,7 @@ function begin(given: string[]) {
     cliTestPoolStage(if compilesTo == "" { 1 } else { 2 })
     if compilesTo == "" { return }
   }
+  inColor = cmd == "run" && compilesTo == "" && asksColor(given)
   setOptimized(1)
   keepClosed()
   setHostModules(
@@ -139,7 +151,7 @@ function unserved(flag: string): never {
 function machineCode(): u8[] | string {
   const p = closedProgram()
   if p == null { return "\0the compiler kept no program" }
-  const n = nativeFile(p, true, PLAIN)
+  const n = nativeFile(p, true, PLAIN, inColor)
   if n.wrong.length > 0 {
     return "\0the compiler made a mistake: " + join(n.wrong, "; ")
   }
@@ -435,10 +447,20 @@ function startCompile(exe: string, err: string, argv: string[]): i64 {
   return startCopy(COMPILES + exe, argv, err)
 }
 
+// The line of `lines` that begins what a trap says (`start.vl:writeTraps`), or -1.
+function trapIn(lines: readonly string[]): i32 {
+  let at = lines.length - 1
+  while at >= 0
+    && lines[at] != "Error: out of memory"
+    && !lines[at].startsWith("Error: wasm trap: ") {
+    at -= 1
+  }
+  return at
+}
+
 // Whether a trap or a signal ended the copy that said `said`, which is a mistake of the compiler.
 function trapped(said: string, code: i32): boolean {
-  const lines = split(trimEnd(said), "\n")
-  return code > 128 || lines[lines.length - 1].startsWith("trap: ")
+  return code > 128 || trapIn(split(said, "\n")) >= 0
 }
 
 // Why there is no program at `exe` for the file at `path`, whose compile ended with `code`, or null.
@@ -496,20 +518,20 @@ function textOf(path: string): string {
 // What ended the program with exit code `code` in a test or in its top level, by what it wrote before it stopped, as the
 // report of `vl test` says it.
 function whyEnded(err: string, code: i32, isTest: boolean): string {
-  const lines = split(trimEnd(textOf(err)), "\n")
-  const last = lines[lines.length - 1]
-  if last == "" {
+  const said = trimEnd(textOf(err))
+  if said == "" {
     return if code > 128 { "the program was ended by signal \{code - 128}" } else { "the program ended with exit code \{code}" }
   }
-  if !last.startsWith("trap: ") { return join(lines, "\n") }
-  lines[lines.length - 1] = "wasm " + last
-  const all = join(lines, "\n")
+  const lines = split(said, "\n")
+  const at = trapIn(lines)
+  if at < 0 { return said }
+  const before = join(lines.slice(0, at), "\n")
   const failed = "test failed: "
-  if !isTest || !all.startsWith(failed) { return all }
-  return join(lines.slice(0, lines.length - 1), "\n").slice(
-    failed.length,
-    all.length,
-  )
+  if isTest && before.startsWith(failed) {
+    return before.slice(failed.length, before.length)
+  }
+  const cause = lines[at].slice("Error: ".length, lines[at].length)
+  return if at == 0 { cause } else { "\{before}\n\{cause}" }
 }
 
 function trimEnd(s: string): string {

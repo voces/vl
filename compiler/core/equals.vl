@@ -38,24 +38,39 @@ import {
   nullOr,
   sharesLayout,
 } from "./by_layout"
-import { hasOwnHash, holdsRecord, kindOf, knownAs, madeAs, ownOf } from "./fits"
+import {
+  hasOwnHash,
+  holdsRecord,
+  kindOf,
+  knownAs,
+  madeAs,
+  madeKind,
+  ownOf,
+} from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { keyFor, viewFunction, viewOf } from "./map_views"
 import {
   Kind,
   Ring,
+  byKind,
+  codeByKind,
+  compareAll,
+  compareFromOutside,
   deepInstance,
   enterDeep,
-  fromOutside,
+  enterHash,
   goDeeper,
+  hashFromOutside,
+  inShares,
   isSame,
   joinedIn,
   orFalse,
   ringOfKinds,
   ringsIn,
-  turnOf,
-  walkOf,
+  takesEach,
+  takesElement,
+  waitsFunction,
   written,
 } from "./deep"
 import {
@@ -89,13 +104,15 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  typeKey,
 } from "./shapes"
 import { Layouts, repType, storageOf } from "./storage"
 import { asPlain, pair, sameObject } from "./tests"
-import { trackedWalk } from "./tracks"
+import { topFunction, trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
   Between,
+  areLinked,
   areOfOne,
   areOtherNumbers,
   areOthers,
@@ -103,6 +120,7 @@ import {
   canBeEqual,
   haveOtherNames,
   haveOtherNumbers,
+  holdersIn,
   holdsItself,
   joining,
   meeting,
@@ -127,6 +145,7 @@ import {
   Types,
   V128,
   isByIdentity,
+  isContainer,
   sortOf,
   typeAt,
 } from "./table"
@@ -147,13 +166,12 @@ import {
 
 // ── the functions ───────────────────────────────────────────────────────────
 
-// How two values that a program compares are, by what they hold; `tracks` for `__deep_equal__`.
-export function valuesOf(tracks: boolean): Mode {
+// How two values that a program compares are, by what they hold.
+export function valuesOf(): Mode {
   return {
     keys: false,
     strict: false,
     whole: false,
-    tracks,
     placed: false,
     alike: false,
     sides: false,
@@ -161,8 +179,8 @@ export function valuesOf(tracks: boolean): Mode {
 }
 
 // The same of the two sides, whose types are `a` and `b`.
-export function sidesOf(ts: Types, a: i32, b: i32, tracks: boolean): Mode {
-  const how = valuesOf(tracks)
+export function sidesOf(ts: Types, a: i32, b: i32): Mode {
+  const how = valuesOf()
   how.placed = haveOtherNames(ts, a, b)
   return how
 }
@@ -214,25 +232,25 @@ function differs(ts: Types, ls: Layouts, t: i32, seen: i32[]): boolean {
 }
 
 // `all` with the functions that its compares, its maps' keys and its reads of maps stored in several ways need, each
-// before those that need it. `g` is of `all`, and then of those too. `tells`: the program can say why it stops.
+// before those that need it. `g` is of `all`, and then of those too.
 export function withEquals(
   run: Run,
   g: Glance,
   all: Instance[],
   ls: Layouts,
-  tells: boolean,
 ): Instance[] {
   const ts = run.ts
   const made: Instance[] = []
   const wanted: Map<string, Wanted> = Map()
-  // What each function asks of parts, by key.
+  // What each function asks of parts, by key: the compares and the hashes.
   const joined: Map<string, string[]> = Map()
+  const mixed: Map<string, string[]> = Map()
   const want = (key: string, x: Wanted) => {
     if wanted.has(key) { return }
     wanted[key] = x
     const i = x.make(null)
     if i == null { return }
-    joined[key] = joinedIn(ts, i.code)
+    if x.asks != null { x.asks[key] = joinedIn(ts, i.code) }
     made.push(i)
     glance(ts, g, i)
   }
@@ -241,9 +259,9 @@ export function withEquals(
       key,
       {
         takes: [t],
-        keys: true,
-        tracks: false,
+        how: null,
         by,
+        asks: null,
         make: (_r): Instance | null => wholeHash(run, key, t, by),
       },
     )
@@ -277,9 +295,9 @@ export function withEquals(
             key,
             {
               takes,
-              keys: true,
-              tracks: false,
+              how: null,
               by: x.by,
+              asks: null,
               make: (_r): Instance | null => make(),
             },
           )
@@ -299,9 +317,9 @@ export function withEquals(
         one,
         {
           takes: [any, any],
-          keys: true,
-          tracks: false,
+          how: KEYS,
           by: x.by,
+          asks: joined,
           make: (r): Instance | null => equalOf(run, ls, one, KEYS, any, any, x.by, r),
         },
       )
@@ -312,9 +330,9 @@ export function withEquals(
         x.key,
         {
           takes: [x.a, x.b],
-          keys: x.how.keys,
-          tracks: x.how.tracks,
+          how: x.how,
           by: x.by,
+          asks: joined,
           make: (r): Instance | null => equalOf(run, ls, x.key, x.how, x.a, x.b, x.by, r),
         },
       )
@@ -330,9 +348,9 @@ export function withEquals(
         key,
         {
           takes: [x.t],
-          keys: true,
-          tracks: false,
+          how: null,
           by: x.by,
+          asks: mixed,
           make: (r): Instance | null => hashOf(run, ls, key, x.t, x.by, r),
         },
       )
@@ -345,16 +363,16 @@ export function withEquals(
           v.key,
           {
             takes: v.takes,
-            keys: false,
-            tracks: false,
+            how: null,
             by: x.by,
+            asks: null,
             make: (_r): Instance | null => viewFunction(
               run,
               ls,
               v,
               x.read,
               x.by,
-              (w, m, key, at) => entryOf(w, ls, m, key, at, false),
+              (w, m, key, at) => entryOf(w, ls, m, key, at),
             ),
           },
         )
@@ -365,14 +383,31 @@ export function withEquals(
   }
   if made.length == 0 { return all }
   const deep: Instance[] = []
-  for keys in ringsIn(joined, (key) => wanted[key]?.tracks == true) {
-    for i in inRing(run, ls, keys, wanted, tells) {
-      deep.push(i)
-      glance(ts, g, i)
+  const again: Set<string> = Set()
+  // A value in a box, or that may be null, is told apart before its parts are, so its compare is no part of a ring.
+  const isWhole = (key: string) => !(wanted[key]?.takes ?? []).some((t) => isParted(ts, openedType(ts, t)))
+  const add = (i: Instance) => {
+    if again.has(i.key) { return }
+    again.add(i.key)
+    deep.push(i)
+    glance(ts, g, i)
+  }
+  const kinds: Kind[] = []
+  for keys in ringsIn(joined, false, isWhole) {
+    kinds.push(...kindsOf(keys, wanted))
+  }
+  for i in inRing(run, ls, kinds, wanted) { add(i) }
+  for keys in ringsIn(mixed, true, (_key) => true) {
+    const all_ = kindsOf(keys, wanted)
+    for k in all_ {
+      const x = wanted[k.key]
+      const i = if x == null { null } else { x.make({ kinds: all_, ring: null }) }
+      if x != null && i != null {
+        add(i)
+        add(hashFromOutside(run, k, x.by))
+      }
     }
   }
-  const again: Set<string> = Set()
-  for i in deep { again.add(i.key) }
   const out = deep
   for k in 0 until made.length {
     const i = made[made.length - 1 - k]
@@ -382,49 +417,170 @@ export function withEquals(
 }
 
 // A function that `withEquals` writes: the types of the values that it takes, the function that asks first, and what
-// makes it, in the form for a ring where one is given.
+// makes it, in the form for a group where that is given.
 type Wanted = {
   takes: i32[],
-  // Whether they are keys of a map.
-  keys: boolean,
-  // Whether it answers for values that contain themselves.
-  tracks: boolean,
+  // How it compares, if it does.
+  how: Mode | null,
   by: Instance,
-  make: (r: Ring | null) => Instance | null,
+  // Where to note what it asks of parts, if it may be in a group.
+  asks: Map<string, string[]> | null,
+  make: (g: Group | null) => Instance | null,
 }
 
-// The functions that stand for those of `keys`, a group of `ringsIn`.
+// The functions of a group, and what their compares share, or null for hashes.
+type Group = { kinds: Kind[], ring: Ring | null }
+
+function kindsOf(keys: string[], wanted: Map<string, Wanted>): Kind[] {
+  const out: Kind[] = []
+  for key in keys {
+    const x = wanted[key]
+    if x != null { out.push({ key, takes: x.takes, as_: key }) }
+  }
+  return out
+}
+
+// What the compare of two `takes` as `how` says depends on, if on nothing but their only layouts, or "". The branch of
+// `equalOf` for only layouts reads nothing else of the two types.
+function byLayout(ts: Types, ls: Layouts, takes: i32[], how: Mode): string {
+  const a = openedType(ts, takes[0])
+  const b = openedType(ts, takes[1])
+  const xs = kindsAt(ts, ls, a)
+  const ys = kindsAt(ts, ls, b)
+  if xs.length != 1 || ys.length != 1 || isShownApart(ts, a, b, how, xs, ys) {
+    return ""
+  }
+  const isOne = isOneWithItself(ts, ls, a, b, how)
+  const one = if isOne { " one" } else { "" }
+  return equalKey(ts, xs[0], ys[0], how) + one
+}
+
+// Whether what an `a` and a `b`, stored as `xs` and `ys`, hold is read by the types and not by the layouts: a `readonly`
+// field is read by the type that shows it, where its number is the one that the type says.
+function isShownApart(
+  ts: Types,
+  a: i32,
+  b: i32,
+  how: Mode,
+  xs: i32[],
+  ys: i32[],
+): boolean {
+  return how.placed
+    || (readsApart(ts, a, []) || readsApart(ts, b, []))
+    && !areAsStored(ts, xs.concat(ys), [a, b])
+}
+
+// Does `each` for every type that values of types `from` hold a part at, with the types that such a part may be of: those
+// that the place says, and those of its layouts.
+function eachBelow(
+  ts: Types,
+  ls: Layouts,
+  from: i32[],
+  each: (t: i32, parts: i32[]) => void,
+) {
+  const done: Set<i32> = Set()
+  const go = (t: i32) => {
+    const s = shapeOf(ts, t)
+    if done.has(s) || s == NOTHING { return }
+    done.add(s)
+    const parts = membersOf(ts, t).concat(kindsAt(ts, ls, t))
+    each(t, parts)
+    for m in parts {
+      for k in kindOf(ts, m).kids { go(heldAt(ts, k)) }
+    }
+  }
+  for t in from { go(t) }
+}
+
+// The list, map and set types of all that values of types `from` may be or hold.
+function holdersBelow(ts: Types, ls: Layouts, from: i32[]): i32[] {
+  const out: i32[] = []
+  eachBelow(ts, ls, from, (_t, parts) => {
+    for m in parts {
+      const own = shapeOf(ts, m)
+      if isContainer(kindOf(ts, m)) && !out.includes(own) { out.push(own) }
+    }
+  })
+  return out
+}
+
+// Whether `==` is not transitive for what `kinds` compare: some field that a place doesn't name may be, or hold, a list,
+// map or set of three types, of which one shares a value with two that share none (E3.1b). Where the places name a
+// field, `overlaps.vl:joining` sees to it.
+function mayLink(ts: Types, ls: Layouts, kinds: Kind[]): boolean {
+  const from: i32[] = []
+  for k in kinds { from.push(...k.takes) }
+  const hidden: Set<string> = Set()
+  const fields: Map<string, i32[]> = Map()
+  eachBelow(ts, ls, from, (t, parts) => {
+    for m in parts {
+      const n = madeKind(ts, m)
+      if n.form != "record" { continue }
+      for name, i in n.names {
+        const all = fields[name] ?? []
+        if !all.some((x) => shapeOf(ts, x) == shapeOf(ts, n.kids[i])) {
+          all.push(n.kids[i])
+        }
+        fields[name] = all
+      }
+      for l in kindsAt(ts, ls, t) {
+        const names = kindOf(ts, l).names
+        if !n.names.every((x) => names.includes(x)) { continue }
+        for name in names {
+          if !n.names.includes(name) { hidden.add(name) }
+        }
+      }
+    }
+  })
+  return hidden
+    .values()
+    .some((name) => {
+      const all = fields[name] ?? []
+      if all.length < 2 { return false }
+      return areLinked(ts, holdersBelow(ts, ls, all))
+    })
+}
+
+// The functions that stand for the compares `kinds`, which are in rings or lead to one.
 function inRing(
   run: Run,
   ls: Layouts,
-  keys: string[],
+  kinds: Kind[],
   wanted: Map<string, Wanted>,
-  tells: boolean,
 ): Instance[] {
-  const kinds: Kind[] = []
-  for key in keys {
-    const x = wanted[key]
-    if x != null { kinds.push({ key, takes: x.takes }) }
+  const first = if kinds.length == 0 { null } else { wanted[kinds[0].key] }
+  if first == null { return [] }
+  const by = first.by
+  const ring = ringOfKinds(run.ts, kinds, mayLink(run.ts, ls, kinds))
+  // Two functions for the same layouts, compared the same way, are one.
+  const had: Map<string, string> = Map()
+  for kind in kinds {
+    const how = wanted[kind.key]?.how ?? null
+    const alike = if how == null { "" } else { byLayout(run.ts, ls, kind.takes, how) }
+    if alike == "" { continue }
+    kind.as_ = had[alike] ?? kind.key
+    had[alike] = kind.as_
   }
-  const first = wanted[keys[0]]
-  // A value in a box, or that may be null, is told apart before its parts are, so it is no part of a ring.
-  if first == null
-    || kinds.some(
-      (k) => k.takes.some((t) => isParted(run.ts, openedType(run.ts, t))),
-    ) {
-    return []
-  }
-  const gives = if kinds[0].takes.length == 1 { I32 } else { BOOL }
-  const r = ringOfKinds(run.ts, kinds, gives, first.keys, tells)
   const out = [
-    if first.tracks { trackedWalk(run, ls, r, first.by, (w, v) => glimpse(w, ls, v, 1)) } else { walkOf(run, ls, r, first.by) },
+    topFunction(run, by),
+    waitsFunction(run, ring, by),
+    byKind(run, ring, by),
+    codeByKind(run, ring, by, (t) => glimpseKey(run.ts, ls, t)),
+    trackedWalk(run, ring, by),
+    compareAll(run, ring, by),
   ]
-  for k in kinds {
-    const x = wanted[k.key]
-    const i = if x == null { null } else { x.make(r) }
+  for kind, k in kinds {
+    if kind.as_ != kind.key {
+      const at = kinds.findIndex((x) => x.key == kind.as_)
+      out.push(compareFromOutside(run, ring, kind, at, by))
+      continue
+    }
+    for t in kind.takes { out.push(glimpseFunction(run, ls, t, by)) }
+    const x = wanted[kind.key]
+    const i = if x == null { null } else { x.make({ kinds, ring }) }
     if x != null && i != null {
       out.push(i)
-      out.push(fromOutside(run, r, k, x.by, first.tracks))
+      out.push(compareFromOutside(run, ring, kind, k, x.by))
     }
   }
   return out
@@ -462,33 +618,35 @@ function equalOf(
   aAt: i32,
   bAt: i32,
   by: Instance,
-  ring: Ring | null,
+  group: Group | null,
 ): Instance {
   const a = openedType(run.ts, aAt)
   const b = openedType(run.ts, bAt)
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  // A `readonly` field is read by the type that shows it, where its number is the one that the type says.
-  const isShown = how.placed
-    || (readsApart(run.ts, a, []) || readsApart(run.ts, b, []))
-    && !haveOneNumber(run.ts, xs.concat(ys))
+  const isShown = isShownApart(run.ts, a, b, how, xs, ys)
   const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
-  const i = if ring == null { newInstance(key, by.home, -1, [p, q], BOOL) } else { deepInstance(ring, key, [p, q], by) }
+  const ring = if group == null { null } else { group.ring }
+  const i = if ring == null { newInstance(key, by.home, -1, [p, q], BOOL) } else { deepInstance(key, [p, q], BOOL, by) }
   const w = settledWalk(run, i)
   const x = plain(p, ovOf(param(w.b, p)))
   const y = plain(q, ovOf(param(w.b, q)))
-  const given = if ring == null { null } else { turnOf(w, ring) }
+  const given = if ring == null { null } else { ovOf(param(w.b, I32)) }
   if isOneWithItself(run.ts, ls, a, b, how) {
     when(w.b, isSame(w, x.op, y.op), () => { give(w, imm(BOOL, 1)) })
   }
-  const turn = if ring == null || given == null { null } else { enterDeep(w, ring, key, [x.op, y.op], null, given) }
+  const depth = if ring == null || given == null { null } else { enterDeep(w, ring, key, [x.op, y.op], given) }
+  const takes = (size: Opnd) => {
+    if ring != null && given != null {
+      takesEach(w, ring, key, [x.op, y.op], given, size)
+    }
+  }
   const each: Mode = {
     keys: how.keys,
     strict: how.strict,
     whole: false,
-    tracks: how.tracks,
     placed: how.placed,
     alike: how.alike,
     sides: false,
@@ -498,13 +656,13 @@ function equalOf(
   } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
-      sameParts(w, ls, x, y, each, null)
+      sameParts(w, ls, x, y, each, null, takes)
     } else {
       give(w, imm(BOOL, 0))
     }
   } else if isShown && [a, b].every((t) => kindOf(run.ts, t).form == "list") {
     // Each element is read by the list's layout, as the type that the place shows.
-    sameParts(w, ls, x, y, how, null)
+    sameParts(w, ls, x, y, how, null, takes)
   } else {
     asEach(w, x, xs, (one) => {
       // What a shown field is stored as rules nothing out.
@@ -513,8 +671,11 @@ function equalOf(
       )
       asEach(w, y, near, (other) => {
         if isShown {
-          // Two maps that are stored alike hold the same numbers whatever their places show.
-          const isAlike = !isRecord && one.ty == other.ty && !how.placed
+          // Two maps that are stored alike hold the same numbers whatever their places show, but maybe not equal empty ones.
+          const isAlike = !isRecord
+            && one.ty == other.ty
+            && !how.placed
+            && !linkEmpty(run.ts, [a, b])
           sameParts(
             w,
             ls,
@@ -522,10 +683,11 @@ function equalOf(
             other,
             each,
             if isAlike { null } else { { x, y, how } },
+            takes,
           )
         } else if equalKey(run.ts, one.ty, other.ty, each) == key {
           // The function for these two layouts is this one.
-          sameParts(w, ls, one, other, each, null)
+          sameParts(w, ls, one, other, each, null, takes)
         } else {
           give(w, bothAre(w, one, other, each))
         }
@@ -534,7 +696,7 @@ function equalOf(
     })
     give(w, imm(BOOL, 0))
   }
-  if ring != null && turn != null { goDeeper(w, ring, turn) }
+  if ring != null && depth != null { goDeeper(w, ring.kinds, BOOL, depth) }
   return written(w, i)
 }
 
@@ -552,16 +714,23 @@ function readsApart(ts: Types, t: i32, seen: i32[]): boolean {
     || n.kids.some((k) => readsApart(ts, k, seen))
 }
 
-// Whether all of `kinds`, types of storages, are maps or sets that hold numbers of one type at most, at any depth. What
-// their places show then changes no number, and they are compared as they are stored.
-function haveOneNumber(ts: Types, kinds: i32[]): boolean {
+// Whether all of `kinds`, types of storages, are maps or sets that hold numbers of one type at most, at any depth, and
+// their places, of types `at`, link no empty ones. What the places show then changes nothing, and they are compared as
+// they are stored.
+function areAsStored(ts: Types, kinds: i32[], at: i32[]): boolean {
   const found: Set<i32> = Set()
   const seen: Set<i32> = Set()
   for k in kinds {
     if !["map", "set"].includes(kindOf(ts, k).form) { return false }
     numbersIn(ts, k, seen, found)
   }
-  return found.length < 2
+  return found.length < 2 && !linkEmpty(ts, at)
+}
+
+// Whether places of types `at` make some empty lists, maps or sets equal that are not by their own types
+// (`overlaps.vl:joining`).
+function linkEmpty(ts: Types, at: i32[]): boolean {
+  return areLinked(ts, holdersIn(ts, at))
 }
 
 function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
@@ -575,15 +744,9 @@ function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
 }
 
 // How the parts of an `a` and a `b` are compared that are two members as `it` says.
-export function modeBy(
-  ts: Types,
-  a: i32,
-  b: i32,
-  it: Between,
-  tracks: boolean,
-): Mode {
-  if it.by == "sides" { return sidesOf(ts, a, b, tracks) }
-  const how = valuesOf(tracks)
+export function modeBy(ts: Types, a: i32, b: i32, it: Between): Mode {
+  if it.by == "sides" { return sidesOf(ts, a, b) }
+  const how = valuesOf()
   how.placed = it.placed
   how.alike = it.alike
   how.strict = it.strict && haveOtherNumbers(ts, a, b)
@@ -592,7 +755,7 @@ export function modeBy(
 
 // The compare of `a` and `b`, the two sides of one, as a call of the function for their types.
 export function bothSides(w: Walk, a: Value, b: Value): Opnd {
-  const how = sidesOf(w.ts, a.ty, b.ty, false)
+  const how = sidesOf(w.ts, a.ty, b.ty)
   how.sides = true
   return let_(
     w.b,
@@ -657,10 +820,7 @@ export function bothAre(
           const isPlaced = () => haveOtherNames(w.ts, all.a, all.b)
           const it = between(w.ts, all.a, all.b, x.ty, y.ty, o, true, isPlaced)
           if it.by == "apart" { return plain(BOOL, imm(BOOL, 0)) }
-          return plain(
-            BOOL,
-            bothAre(w, x, y, modeBy(w.ts, x.ty, y.ty, it, false)),
-          )
+          return plain(BOOL, bothAre(w, x, y, modeBy(w.ts, x.ty, y.ty, it)))
         }
         // Two that are stored apart may both be empty.
         const join = if how.alike { "alike" } else { joining(w.ts, a.ty, b.ty, x.ty, y.ty) }
@@ -677,7 +837,6 @@ export function bothAre(
               keys: how.keys,
               strict: how.strict || isApart,
               whole: how.whole,
-              tracks: how.tracks,
               // Two values of one member of both sides are compared by what they hold.
               placed: how.placed && !areOfOne(w.ts, a.ty, b.ty, x.ty, y.ty),
               alike: join == "alike",
@@ -841,7 +1000,6 @@ function asValues(how: Mode): Mode {
     keys: how.keys,
     strict: how.strict,
     whole: how.whole,
-    tracks: how.tracks,
     placed: false,
     alike: how.alike,
     sides: false,
@@ -891,6 +1049,7 @@ function inPlace(w: Walk, v: Value): Value {
 }
 
 // Compares `x` and `y`, each stored as its type says, part by part. The parts that both of `shown` have are read there.
+// `takes` is told how many elements or entries they have before it begins with them.
 function sameParts(
   w: Walk,
   ls: Layouts,
@@ -898,6 +1057,7 @@ function sameParts(
   y: Value,
   how: Mode,
   shown: Shown | null,
+  takes: (size: Opnd) => void,
 ) {
   const n = kindOf(w.ts, x.ty)
   if n.form == "record" {
@@ -926,7 +1086,6 @@ function sameParts(
           keys: shown.how.keys,
           strict: shown.how.strict || isStrict(a, b),
           whole: shown.how.whole,
-          tracks: shown.how.tracks,
           placed: shown.how.placed,
           alike: shown.how.alike,
           sides: false,
@@ -954,16 +1113,18 @@ function sameParts(
   const isList = n.form == "list"
   const byObject = isByIdentity(n)
   const size = (v: Value) => if isList { lengthOf(w, v.op) } else { sizeOf(w, v.op) }
-  orFalse(w, binary(w.b, BOOL, "eq", size(x), size(y)))
+  const count = lasting(w, size(x))
+  orFalse(w, binary(w.b, BOOL, "eq", count, size(y)))
   const p = if shown == null { null } else { shown.x }
   const q = if shown == null { null } else { shown.y }
   const may = if isList { mayBe(w, readOf(w, x.ty), readOf(w, y.ty))
     && !(how.strict && areOtherNumbers(w.ts, readOf(w, x.ty), readOf(w, y.ty))) } else { (byObject || mayBe(w, kidOf(w, x, p, 0), kidOf(w, y, q, 0)))
     && (n.kids.length == 1 || mayBe(w, kidOf(w, x, p, 1), kidOf(w, y, q, 1))) }
   if !may {
-    give(w, binary(w.b, BOOL, "eq", size(x), imm(I32, 0)))
+    give(w, binary(w.b, BOOL, "eq", count, imm(I32, 0)))
     return
   }
+  takes(count)
   if isList {
     forEach(w, x, "never", (e, k) => {
       orFalse(w, bothAre(w, e, inside(w, y.ty, y.op, k, false), how))
@@ -983,7 +1144,7 @@ function sameParts(
       } else {
         const one = if byObject || shown == null && !how.strict && !how.alike { inPlace(w, keyAt(w, x.ty, x.op, k)) } else { null }
         if one != null && (byObject || holdsRecord(w.ts, one.ty)) {
-          assign(w.b, at, entryOf(w, ls, y, one, -1, how.tracks) ?? imm(I32, 0))
+          assign(w.b, at, entryOf(w, ls, y, one, -1) ?? imm(I32, 0))
         } else {
           findsByAll(w, x, y, k, at, how, p, q)
         }
@@ -1051,7 +1212,6 @@ function findsByAll(
         keys: true,
         strict: how.strict,
         whole: true,
-        tracks: how.tracks,
         placed: how.placed,
         alike: how.alike,
         sides: false,
@@ -1078,7 +1238,6 @@ function entryOf(
   m: Value,
   looked: Value,
   place: i32,
-  tracks: boolean,
 ): Opnd | null {
   const ts = w.ts
   // By what it is stored as: no slot of the type that its place knows it at has to hold it.
@@ -1116,7 +1275,6 @@ function entryOf(
     keys: true,
     strict: false,
     whole: true,
-    tracks,
     placed: false,
     alike: false,
     sides: false,
@@ -1187,30 +1345,34 @@ function hashOf(
   key: string,
   at: i32,
   by: Instance,
-  ring: Ring | null,
+  group: Group | null,
 ): Instance {
   const t = openedType(run.ts, at)
   const xs = kindsAt(run.ts, ls, t)
   const isShown = !isParted(run.ts, t)
     && readsApart(run.ts, t, [])
-    && !haveOneNumber(run.ts, xs)
+    && !areAsStored(run.ts, xs, [t])
   const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
-  const i = if ring == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(ring, key, [p], by) }
+  const i = if group == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(key, [p], I32, by) }
   const w = settledWalk(run, i)
   const v = plain(p, ovOf(param(w.b, p)))
   const code = ovOf(param(w.b, I32))
-  const turn = if ring == null { null } else { enterDeep(w, ring, key, [v.op], code, turnOf(w, ring)) }
+  const given = if group == null { null } else { ovOf(param(w.b, I32)) }
+  const isOpened = isParted(run.ts, t)
+  // One that only tells its value apart looks into nothing.
+  const depth = if given == null || isOpened { given } else { enterHash(w, given) }
+  const counts = group != null
   if isParted(run.ts, t) {
     give(w, hashed(w, v, code))
   } else if isShown && kindOf(run.ts, t).form == "list" {
-    give(w, partsHash(w, v, code, null))
+    give(w, partsHash(w, v, code, null, counts))
   } else {
     asEach(w, v, xs, (one) => {
-      give(w, partsHash(w, one, code, if isShown { v } else { null }))
+      give(w, partsHash(w, one, code, if isShown { v } else { null }, counts))
     })
     if xs.length > 1 || isShown { give(w, imm(I32, 0)) }
   }
-  if ring != null && turn != null { goDeeper(w, ring, turn) }
+  if group != null && depth != null { goDeeper(w, group.kinds, I32, depth) }
   return written(w, i)
 }
 
@@ -1245,8 +1407,34 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   return if leaf { folded(w, code, h) } else { h }
 }
 
-// A number for `v`, 0 only for null and where nothing that it holds leads further: from its size or its plain fields, and from those of
-// the parts that `more` steps lead to. Nothing about what is equal follows from it.
+// The only layout that a `t` has, or `t`.
+function onlyLayout(ts: Types, ls: Layouts, at: i32): i32 {
+  const t = openedType(ts, at)
+  const xs = kindsAt(ts, ls, t)
+  return if xs.length == 1 && !isParted(ts, t) { xs[0] } else { t }
+}
+
+function glimpseKey(ts: Types, ls: Layouts, t: i32): string {
+  return "glimpse " + typeKey(ts, ownOf(ts, onlyLayout(ts, ls, t)))
+}
+
+// The function that gives the glimpse of a `t` and of what is one step from it. It is one for all types that have the same
+// only layout.
+function glimpseFunction(
+  run: Run,
+  ls: Layouts,
+  at: i32,
+  by: Instance,
+): Instance {
+  const p = onlyLayout(run.ts, ls, at)
+  const i = newInstance(glimpseKey(run.ts, ls, at), by.home, -1, [p], I32)
+  const w = settledWalk(run, i)
+  give(w, glimpse(w, ls, plain(p, ovOf(param(w.b, p))), 1))
+  return written(w, i)
+}
+
+// A number for `v`, 0 only for null and where nothing that it holds leads further: from its size or its plain fields, and
+// from those of the parts that `more` steps lead to. Nothing about what is equal follows from it.
 function glimpse(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
   if isNew(w.ts, v.ty) {
     return glimpse(w, ls, plain(rootOf(w.ts, v.ty), v.op), more)
@@ -1350,7 +1538,13 @@ function inOrder(names: string[]): string[] {
 
 // What list, record, map or set `v`, stored as its type says, adds to a hash at a place with code `code`. The fields that
 // `shown` has, the same value as its place knows it, are read there.
-function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
+function partsHash(
+  w: Walk,
+  v: Value,
+  code: Opnd,
+  shown: Value | null,
+  counts: boolean,
+): Opnd {
   const n = kindOf(w.ts, v.ty)
   const h = local(w.b, I32)
   assign(w.b, h, folded(w, code, imm(I32, 0)))
@@ -1367,6 +1561,7 @@ function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
   }
   if n.form == "list" {
     forEach(w, v, "never", (e, k) => {
+      if counts { takesElement(w, () => ovOf(h)) }
       const x = widest(w, e)
       const next = binary(w.b, I32, "add", k, imm(I32, 1))
       add(hashed(w, x, lasting(w, folded(w, code, next))))
@@ -1377,12 +1572,17 @@ function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
   // that is an object adds only that it is there.
   const byObject = isByIdentity(n)
   const partAs = (x: Value, part: i32) => widest(w, seenAt(w, x, shown, part))
-  eachEntry(w, v, (k, _out) => {
-    const key = if byObject { imm(I32, WHOLE) } else { lasting(w, wholeOf(w, partAs(keyAt(w, v.ty, v.op, k), 0))) }
-    add(folded(w, code, key))
-    if n.form == "set" { return }
-    const at = lasting(w, folded(w, key, code))
-    add(hashed(w, partAs(valueAt(w, v.ty, v.op, k, 0), 1), at))
+  inShares(w, counts, () => sizeOf(w, v.op), (one) => {
+    eachEntry(w, v, (k, _out) => {
+      one(() => {
+        const own = if byObject { null } else { partAs(keyAt(w, v.ty, v.op, k), 0) }
+        const key = if own == null { imm(I32, WHOLE) } else { lasting(w, hashed(w, plain(own.ty, lasting(w, own.op)), imm(I32, WHOLE))) }
+        add(folded(w, code, key))
+        if n.form == "set" { return }
+        const at = lasting(w, folded(w, key, code))
+        add(hashed(w, partAs(valueAt(w, v.ty, v.op, k, 0), 1), at))
+      })
+    })
   })
   return ovOf(h)
 }
@@ -1392,18 +1592,4 @@ function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
 function widest(w: Walk, v: Value): Value {
   const s = shapeOf(w.ts, v.ty)
   return if isNum(s) { plain(F64, lasting(w, convert(w, v.op, s, F64))) } else { inPlace(w, v) }
-}
-
-// The hash of `v`, a key of a map that is a part of a key.
-function wholeOf(w: Walk, v: Value): Opnd {
-  const x = plain(v.ty, lasting(w, v.op))
-  const s = shapeOf(w.ts, x.ty)
-  if isBox(w.ts, x.ty) || mayBeNull(w.ts, x.ty) || isKeyLeaf(s) {
-    return hashed(w, x, imm(I32, WHOLE))
-  }
-  return let_(
-    w.b,
-    I32,
-    { rwOp: "call", rwHeap: KEY_HASH, rwArgs: [x.op], rwImm: s },
-  )
 }

@@ -9,7 +9,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 |---|---|---|
 | a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where only a read below a test of its number does | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `if x == 2147483647 { to64(x) }` for a `to64(v: i64)`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
-| a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n is i32` of `w` is true, though `w` is a `B` | a field with a literal of its own in each, as `kind: "a"` |
 | a `let` begun by a number that a generic call makes an `i64` is refused where a function inside, a list of another such call, a named choice or a variable that it was stored in needs an `i32` ([T2.5](../spec/types.md#t2-5)) | `let x = 5`, `l.fill(x)`, `m.fill(x)` for `l: i64[]`, `m: i32[]` | `let x: i32 = 5`, `l.fill(x as i64)` |
 | a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
@@ -33,7 +32,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | `==` of a field, read past a test of a part of it at the base of a `new` type where the record stands beside another, with a record written out is false or refused, and with a union false where the field holds one too ([N2.2a](../spec/narrowing.md#n2-2a)) | `if o is { n: { a: i32 } } { print(o.n == { a: k, t: 2 }) }` for `type R = { a: Id, t: i32 }`, `o: { n: R } \| { b: i32 }`, `k: Id` | `const r: R = { a: k, t: 2 }`, `o.n == r` |
 | `==` of two records in unions is true past a test and false before it, where one has a `new` type in a field in which the other has its base; beside null alone it is refused past the test ([E3.1a](../spec/expressions.md#e3-1a)) | `if x is { v: i32 } { print(x == y) }` for `type A = new (i32 \| string)`, `x: { v: A } \| string`, `y: { v: i32 } \| string` | `x.v as i32 == y.v` |
 
-The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
+The one with a `u8[]` needs one rule for lists of small integers beside lists that began empty.
 
 - Two lists of one storage are equal where their places read them as lists of two number types in a union, such as
   `{ readonly l: readonly i32[] | string }` and the same with `i64` over two `{ l: i32[] }`.

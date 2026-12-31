@@ -53,12 +53,15 @@ import {
   BOOL,
   F32,
   F64,
+  I16,
   I32,
   I64,
+  I8,
   NEVER,
   NULL,
   STR,
   Types,
+  U16,
   U8,
   UNKNOWN,
   V128,
@@ -67,16 +70,18 @@ import {
   typeAt,
 } from "./table"
 import {
+  isSmall,
   isWhole,
   membersOf,
   same,
   shapeOf,
   showType,
+  smallRange,
   structure,
 } from "./shapes"
 import { fieldOf, isIntegerOp, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
-import { bare, placeText } from "./values"
+import { bare, isNum, placeText } from "./values"
 import { namesOf, tornBetween } from "./deliver"
 import { kindOf, knownAs, noObject, ownOf } from "./fits"
 import { unproved } from "./types"
@@ -295,11 +300,6 @@ function ofType(ts: Types, a: AskedType, on: string): string {
     "no default" => "__array_new_default__ fills every slot with the element's default value, and "
       + on
       + " has none — use __array_new__(n, fill)"
-    "small" => "a list literal mixing a `"
-      + on
-      + "[]` spread with other elements has no element type, since `"
-      + on
-      + "` is only an element type; annotate the destination"
     "object key" => noObject(on)
     "key" => "A "
       + on
@@ -320,11 +320,6 @@ function ofType(ts: Types, a: AskedType, on: string): string {
     "bare return" => "this function gives "
       + on
       + ", so `return` needs a value; annotate its result `: void` if it gives none"
-    "stored only" => "`"
-      + on
-      + "` is a storage type, not a value type — it may be a list element (`"
-      + on
-      + "[]`), and a map holds values, which are `i32`"
     "several fit" => "this function fits more than one member of the union "
       + on
       + "; write every parameter with its type, and the type of the result, so one is chosen"
@@ -356,13 +351,14 @@ function ofPart(ts: Types, a: AskedPart, on: string, json: string): string {
       + a.name
       + ".0 to make it a float"
     "range" => "constant " + a.name + " overflows " + on + patternNote(a.name, a.on)
-    "small range" => "the literal "
+    "small range" => "constant "
       + a.name
-      + " does not fit a `"
+      + " does not fit "
+      + article(a.on)
+      + " `"
       + on
-      + "` element ("
-      + (if a.on == U8 { "0..255" } else { "its range" })
-      + ") — a computed value keeps its low bits, but a literal like this is a mistake that the compiler can see"
+      + "`: it holds "
+      + rangeText(a.on)
     "inexact" => "constant "
       + a.name
       + " is not exact at "
@@ -630,7 +626,7 @@ function ofFit(ts: Types, a: AskedFit, to: string, from: string): string {
       + to
       + ", got "
       + from
-      + castNote(a.to, a.from)
+      + castNote(ts, a.to, a.from)
     "not each" => {
       const form = kindOf(ts, a.to).form
       const what = if form == "list" || form == "map" || form == "set" { form } else { "container" }
@@ -688,22 +684,55 @@ function tornWords(ts: Types, a: AskedFit): string {
     + (if a.name == "" { "" } else { ", where it is made" }) })
 }
 
+// The article before the name of small integer type `t`.
+function article(t: i32): string {
+  return if t == I8 || t == I16 { "an" } else { "a" }
+}
+
+// The numbers of small integer type `t`.
+function rangeText(t: i32): string {
+  const all = smallRange(t)
+  return if all == null { "" } else { intText(all.least) + " to " + intText(all.most) }
+}
+
 // How a number, or a `boolean`, that is refused becomes the one that is wanted.
-export function castNote(to: i32, from: i32): string {
+export function castNote(ts: Types, wanted: i32, from: i32): string {
+  // `u8 | null` takes a number by its `u8`.
+  const numbers = membersOf(ts, wanted).filter((t) => isNum(t) || isSmall(t))
+  const to = if numbers.length == 1 && isSmall(numbers[0]) { numbers[0] } else { wanted }
   const name = match to {
     I32 => "i32"
     I64 => "i64"
     F32 => "f32"
     F64 => "f64"
+    U8 => "u8"
+    I8 => "i8"
+    U16 => "u16"
+    I16 => "i16"
     _ => ""
   }
   if name == "" { return "" }
   if from == BOOL {
     return " — a `boolean` is not a number; convert it with `b as " + name + "`"
   }
-  if from != I32 && from != I64 && from != F32 && from != F64 { return "" }
+  const isWhole = from == I32 || from == I64 || isSmall(from)
+  if !isWhole && from != F32 && from != F64 { return "" }
   const lossy = " — the conversion is lossy and must be made explicit with `as` (write `x as"
   if to == F32 || to == F64 { return lossy + " " + name + "`)" }
+  if isSmall(to) && isWhole {
+    return " — "
+      + article(to)
+      + " `"
+      + name
+      + "` holds "
+      + rangeText(to)
+      + ": write `as! "
+      + name
+      + "` to stop the program where the value does not fit, or `as% "
+      + name
+      + "` to keep its low bits"
+      + (if from == I32 || isSmall(from) { ", or test it first with `is " + name + "`" } else { "" })
+  }
   return lossy
     + "! "
     + name
@@ -1371,17 +1400,6 @@ export function ofFinding(ts: Types, a: Finding): string {
         + "`, not whether both sides are the same record — compare a field that identifies the record, or the `"
         + a.name
         + "` fields directly when the element-wise compare is the intent"
-    }
-    "endless compare" => {
-      const n = nodeAt(bare(a.of))
-      const op = if n is BinExpr { n.binOp } else { "==" }
-      "`"
-        + op
-        + "` on `"
-        + ty
-        + "` can stop the program if both values contain themselves, as nodes in a ring do — use `"
-        + op
-        + "=` to ask whether they are the same object, or `deepEqual` from `std:compare` to compare their contents"
     }
     "dead-coalesce-default" => {
       const name = named()

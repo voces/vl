@@ -15,12 +15,10 @@ import {
 } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
-import { OImm, OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
+import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import {
   assign,
-  binary,
   end,
-  imm,
   joinVar,
   let_,
   local,
@@ -28,7 +26,7 @@ import {
   stageAt,
   stmt,
 } from "./code"
-import { Tree, constAt, isRun, withParts } from "./consts"
+import { Tree, isRun, withParts } from "./consts"
 import { waysOf } from "./joints"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
 import { elementOf, keyOf } from "./joins"
@@ -59,18 +57,13 @@ import {
 } from "./fits"
 import {
   BOOL,
-  I16,
   I32,
-  I8,
   NEVER,
   NOTHING,
   NULL,
   TypeNode,
-  U16,
-  U8,
   UNKNOWN,
   VOID,
-  intText,
   isContainer,
   isOneForm,
   pairKey,
@@ -83,6 +76,7 @@ import {
   Walk,
   asDeclared,
   asNamed,
+  asSmall,
   asked,
   atEnd,
   bare,
@@ -173,22 +167,8 @@ export function readOf(w: Walk, t: i32): i32 {
   return givenSoFar(w.opens, elementOf(w.ts, t))
 }
 
-// The bits that small integer type `t` takes, and the least and the most that it holds, or null for any other type.
-export function smallRange(
-  t: i32,
-): { bits: i32, least: i64, most: i64 } | null {
-  return match t {
-    U8 => ({ bits: 8, least: 0, most: 255 })
-    I8 => ({ bits: 8, least: -128, most: 127 })
-    U16 => ({ bits: 16, least: 0, most: 65535 })
-    I16 => ({ bits: 16, least: -32768, most: 32767 })
-    _ => null
-  }
-}
-
 // Puts `v` into a slot stored at type `slot`: the operand to store. `node` is the value's, for
-// whatever is wrong with it. A small integer slot keeps the low bits of an `i32`, but a constant
-// must be in its range.
+// whatever is wrong with it.
 export function intoSlot(w: Walk, got: Value, slot: i32, node: i32): Opnd {
   // One with no type yet takes the type that a new list would (`asTyped`).
   const v = if got.named >= 0 && isOpen(w.opens, slot) { asNamed(w, got) } else { got }
@@ -198,10 +178,11 @@ export function intoSlot(w: Walk, got: Value, slot: i32, node: i32): Opnd {
     || !isOpen(w.opens, v.ty)
     && !same(w.ts, v.ty, madeAlone(w.ts, m.ty))
   const alone = if m == null || placed { v.ty } else { withSets(w.opens, madeOpen(w.ts, m.ty), v.ty) }
+  const own = if mayBeNull(w.ts, v.ty) { nullable(w.ts, alone) } else { alone }
   meets(
     w,
     slot,
-    if mayBeNull(w.ts, v.ty) { nullable(w.ts, alone) } else { alone },
+    if v.tree == null { w.run.wideAt(w, own, node) } else { own },
     if v.tree == null { "write" } else { "number" },
     node,
   )
@@ -210,39 +191,11 @@ export function intoSlot(w: Walk, got: Value, slot: i32, node: i32): Opnd {
     && deliver(w.ts, given(w.opens, v.ty), slot, false).how == "refused" {
     meets(w, v.ty, slot, "slot", node)
   }
-  const s = shapeOf(w.ts, slot)
-  const small = smallRange(s)
-  if small == null {
-    asked(w, v, slot)
-    const wrong = w.faults.length
-    const o = delivered(w, v, slot, node, true)
-    if w.faults.length == wrong && v.tree == null { puts(w, v.ty, slot, node) }
-    return o
-  }
-  if v.tree != null {
-    const past = outside(v.tree, small.least, small.most)
-    if past != null {
-      fault(w, node, { q: "small range", on: s, name: intText(past) })
-      return imm(I32, 0)
-    }
-  }
-  return deliverTo(w, v, I32, node)
-}
-
-// `intoSlot` for a field, which takes the room of an `i32` also where it holds a small integer: the low bits are
-// cut out, as a list's elements cut them by their own width.
-export function intoField(w: Walk, v: Value, slot: i32, node: i32): Opnd {
-  const o = intoSlot(w, v, slot, node)
-  const small = smallRange(shapeOf(w.ts, slot))
-  if small == null || o is OImm { return o }
-  return atEnd(w, v, () => lowOf(w, o, small.bits, small.least < 0))
-}
-
-// The low `bits` of `i32` `o`, the highest of them as the sign if `signed`.
-export function lowOf(w: Walk, o: Opnd, bits: i32, signed: boolean): Opnd {
-  if !signed { return binary(w.b, I32, "and", o, imm(I32, (1 << bits) - 1)) }
-  const top = binary(w.b, I32, "shl", o, imm(I32, 32 - bits))
-  return binary(w.b, I32, "shr", top, imm(I32, 32 - bits))
+  asked(w, v, slot)
+  const wrong = w.faults.length
+  const o = delivered(w, v, slot, node, true)
+  if w.faults.length == wrong && v.tree == null { puts(w, v.ty, slot, node) }
+  return o
 }
 
 // Puts `got` in part `name` ("" for an element) of a value of type `to`, whose place knows that part at
@@ -272,27 +225,26 @@ export function intoPart(
       (x, m) => intoPart(w, x, m, last(m), last(ownOf(w.ts, m)), "", node),
     )
   }
-  const v = namedAt(w, got, slot)
+  const v = asSmall(w.ts, namedAt(w, got, slot), slot)
   const wrong = w.faults.length
-  const into = if name == "" { intoSlot } else { intoField }
   let o = v.op
   // Where nothing gave it a type yet, what the place knows by a test does.
   if shapeOf(w.ts, own) == shapeOf(w.ts, slot) || isOpen(w.opens, own) {
-    o = into(w, v, slot, node)
+    o = intoSlot(w, v, slot, node)
     wrote(w, to, name, plain(landsAs(w.ts, v, slot), v.op), node)
   } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
     const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
-    o = into(w, plain(t, v.op), own, node)
+    o = intoSlot(w, plain(t, v.op), own, node)
   } else if holdsFunc(w.ts, slot) && namesMore(w.ts, own, slot) {
     // The box there says whether it is a function known by its name.
-    o = into(w, v, own, node)
+    o = intoSlot(w, v, own, node)
     wrote(w, to, name, plain(slot, v.op), node)
   } else {
     // What the place itself refuses is said as at any other place.
-    o = into(w, v, slot, node)
+    o = intoSlot(w, v, slot, node)
     if w.faults.length == wrong {
       if v.tree != null && deliver(w.ts, slot, own, false).how != "refused" {
-        o = into(w, v, own, node)
+        o = intoSlot(w, v, own, node)
       } else {
         // The functions that the value's own names know there take one of the written type more, from the next round on.
         if holdsFunc(w.ts, own) && blind(w.ts, own) == blind(w.ts, slot) {
@@ -439,19 +391,6 @@ export function keyRead(w: Walk, t: i32): i32 {
 // The type at which a list of type `t` stores its elements itself, whatever its place says.
 export function ownSlot(w: Walk, t: i32): i32 {
   return slotOf(w, ownOf(w.ts, t))
-}
-
-// A value of constant `t` that isn't from `least` to `most`, in any arm that may be taken, or null.
-function outside(t: Tree, least: i64, most: i64): i64 | null {
-  if t.op == "pick" {
-    for k in t.kids {
-      const past = outside(k, least, most)
-      if past != null { return past }
-    }
-    return null
-  }
-  const c = constAt(t, I32)
-  return if c.amiss != "none" || c.run || c.bits >= least && c.bits <= most { null } else { c.bits }
 }
 
 // ── parts of a new value ────────────────────────────────────────────────────

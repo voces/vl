@@ -33,10 +33,11 @@ types that its text leaves open, and its mistakes there are not told. The functi
 types where a caller chooses them, whether something calls them or not, so no caller there is gives a finding in it or takes
 one away. No such walk relies on the type of a variable with no written type that a stored function may still change
 (`stored.vl:isUnsaid`): one that a stored function assigns, or one that holds parts and that another function may get to,
-which may be by another name, is unknown wherever it is read, and so is all that is computed from it. What is found in other
-functions rests on none of this. A `let` that may be null and is assigned is unknown there, too, and in any walk at unknown
-types, as a path that the walk doesn't follow may store in it. These walks share no instance with the others
-(`Instances.probes`), so they have no part in what is built or refused.
+which may be by another name, is unknown wherever it is read, and so is all that is computed from it. So is a list or map
+that may begin empty, as its type says nothing of an unknown value put in. What is found in other functions rests on none of
+this. A `let` that may be null and is assigned is unknown there, too, and in any walk at unknown types, as a path that the
+walk doesn't follow may store in it. These walks share no instance with the others (`Instances.probes`), so they have no
+part in what is built or refused.
 
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
@@ -58,20 +59,10 @@ one that it was asked in. Keys (`typeText`), what a host reads and what is wrong
 names it may keep, have the fields by name. The modules are searched only
 once a message shows such a record.
 
-Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
-written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
-`as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the
-code as written, once every walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
-
-An equality that may have no end (`costs.vl:findsEndless`) is asked of the members of both sides, once for each `==`: one
-of each has to hold its own type (`overlaps.vl:holdsItself`, which also orders the fields of a compare), and the two have
-to share a value. One walk that says yes is enough, since a caller whose values can't contain themselves makes the code
-no safer, but a caller's choice of type still tells nothing. It has the code of the finding about a list,
-`deep-record-compare`, and stands for that at one place (`findings.vl:agreed`). It goes by the types of the two sides:
-
-- Two containers or records that share only values without such a part, as two empty lists, are told of too.
-- A side that is written out in place is not told of, though a part of it may contain itself. Nor is a ring through a
-  field that the type of a place doesn't name, or a compare inside std, as of `xs.indexOf(x)`.
+Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
+written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last one is given
+only where the float may be a quotient. That is read off the code as written, once every walk is done, by what each
+name means (`quotients.vl`), in the module that declares it for an imported one.
 
 `filled-shares-value` is asked of each call of `filled` and `fill` of `std:array` (`costs.vl:findsShared`), by the types
 of the value and of the slots: something has to be open to change through both, at any depth, so an `i32[]` in the
@@ -254,6 +245,8 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - A function that something calls is judged by its callers, though a stored function that nothing calls may give a variable that
   it reads another type: with `get` called and `set` not, `get: () => d != true` is told beside `set: (v) => { d = v }`.
 - Nothing is found in the stored functions of a statement of the top level where one takes more than 64 walks.
+- In a stored function that nothing calls, nothing is found that rests on a value with parts where any function is written
+  inside the stored one, or on a list or map that a call gives, `Map()` too: neither says that the value stays as it is.
 - Which stored functions nothing calls, and what they may change, is asked in two places: `uncalled.vl:walkStored` tells the
   mistakes and passes over a function by `isSaidWhole`, and `stored.vl` has the findings. `walkStored` could take both from there.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.

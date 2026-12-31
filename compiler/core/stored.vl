@@ -2,7 +2,7 @@
 // leaves open, nor of a variable whose type such a function may still change, so what a walk finds holds whatever
 // calls them.
 
-import { FuncDecl, LetDecl } from "../ast"
+import { ArrayLit, Call, FuncDecl, LetDecl } from "../ast"
 import { addAssigned, freeNames, isAssigned } from "./free_names"
 import { signatureAt } from "./generics"
 import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
@@ -10,7 +10,7 @@ import { hasParts } from "./nulls"
 import { openIn, reachedFrom, unknownAt } from "./place"
 import { Answer, Instance, Module, asideOf, isInside, isStd } from "./record"
 import { hasPart, shapeOf } from "./shapes"
-import { NULL, UNKNOWN, intText } from "./table"
+import { NULL, Types, UNKNOWN, intText, isContainer, typeAt } from "./table"
 import { answerOf, functionOf } from "./tops"
 import {
   nodeAt,
@@ -130,7 +130,8 @@ export function isUnsaid(w: Walk, b: Binding): boolean {
     && (isNear || takesUnknown(w.run, w.i))
 }
 
-// Whether a function other than the one that declares `b` may hold what is in it, as far as the text says: one inside it.
+// Whether more may be in `b` than its type says: a function other than the one that declares it may hold it, as far as the
+// text says one inside it, or it may have a list or map that begins empty, whose type says nothing of an unknown value put in.
 function mayLeave(w: Walk, s: Stirs, b: Binding): boolean {
   const { decl } = w.i
   if decl < 0
@@ -140,11 +141,34 @@ function mayLeave(w: Walk, s: Stirs, b: Binding): boolean {
     || nodeLastTok(b.node) > nodeLastTok(decl) {
     return true
   }
+  if holdsContainer(w.ts, b.ty, Set()) && mayBeginEmpty(b.node) { return true }
   const had = s.makers[decl]
   if had != null { return had }
   const makes = nodeChildren(decl).some(holdsFunction)
   s.makers[decl] = makes
   return makes
+}
+
+// Whether a list, map or set is in type `t`, past the types `seen`.
+function holdsContainer(ts: Types, t: i32, seen: Set<i32>): boolean {
+  if t < 0 || seen.has(t) { return false }
+  seen.add(t)
+  const n = typeAt(ts, t)
+  return isContainer(n) || n.kids.some((k) => holdsContainer(ts, k, seen))
+}
+
+// Whether the text of the variable declared at `node` leaves room for an empty list, map or set in what it begins with.
+function mayBeginEmpty(node: i32): boolean {
+  const d = nodeAt(node)
+  return !(d is LetDecl) || d.letInit < 0 || makesEmpty(d.letInit)
+}
+
+function makesEmpty(node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  return n is Call
+    || n is ArrayLit && n.arrElems.length == 0
+    || nodeChildren(node).some(makesEmpty)
 }
 
 function holdsFunction(node: i32): boolean {
