@@ -3,6 +3,8 @@
 // can't succeed. A nominal type is entered and left by one, at its base (T10.2).
 // A cast that picks a value for what it is, is in `picks.vl`.
 
+import { writesWhole } from "./std_calls"
+import { digitsOf, joinOf } from "./strings"
 import { every, find, includes, some } from "std:array"
 import { f64bits } from "std:math"
 import { AsExpr, typeofOpOfName } from "../ast"
@@ -21,12 +23,12 @@ import {
 } from "./code"
 import { plainly } from "./costs"
 import { deliver } from "./deliver"
-import { knownAs, literalsOf } from "./fits"
+import { knownAs, literalsOf, widens } from "./fits"
 import { named } from "./lists"
 import { based } from "./newtypes"
 import { orNull } from "./nulls"
 import { numbersOnly, picked, picks, spelling, stopsAt } from "./picks"
-import { roomOf, waysOf } from "./joints"
+import { roomOf } from "./joints"
 import {
   ConstAt,
   Tree,
@@ -41,6 +43,7 @@ import {
   lowType,
   radixAt,
   spelled,
+  waysOf,
   wholeFloat,
   withParts,
   wrappedAt,
@@ -69,11 +72,15 @@ import {
   NULL,
   STR,
   U16,
+  U32,
+  U64,
   U8,
   UNKNOWN,
   V128,
   VOID,
+  bitsOf,
   intText,
+  isUnsigned,
 } from "./table"
 import { raw, turned, wholeOf } from "./number_ops"
 import { typeAt } from "./tops"
@@ -108,14 +115,16 @@ import {
 } from "./values"
 
 // A type a cast names: the type its values have, and for a whole one how many bits it keeps, and the least and the
-// most that it holds. The values of a small integer are an `i32`'s.
+// most that it holds, of a `u64` the most that an `i64` does. The values of a small integer are an `i32`'s.
 type Target = { ty: i32, bits: i32, least: i64, most: i64 }
 
 function targetOf(name: string): Target | null {
-  const at = ["i32", "i64", "f32", "f64", "u8", "i8", "u16", "i16"].indexOf(
+  const at = [
+    "i32", "i64", "f32", "f64", "u8", "i8", "u16", "i16", "u32", "u64",
+  ].indexOf(
     name,
   )
-  return if at < 0 { null } else { numberOf([I32, I64, F32, F64, U8, I8, U16, I16][at]) }
+  return if at < 0 { null } else { numberOf([I32, I64, F32, F64, U8, I8, U16, I16, U32, U64][at]) }
 }
 
 // Number type `t` as a target.
@@ -127,6 +136,8 @@ function numberOf(t: i32): Target | null {
   return match t {
     I32 => ({ ty: t, bits: 32, least: -2147483648, most: 2147483647 })
     I64 => ({ ty: t, bits: 64, least: -9223372036854775808, most: 9223372036854775807 })
+    U32 => ({ ty: t, bits: 32, least: 0, most: 4294967295 })
+    U64 => ({ ty: t, bits: 64, least: 0, most: 9223372036854775807 })
     F32 | F64 => ({ ty: t, bits: 0, least: 0, most: 0 })
     _ => null
   }
@@ -190,8 +201,11 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   }
   if to != null && small != null {
     v = asWide(w.ts, based(w, v))
-    if to.ty == I32 && isHeld(small.least, to) && isHeld(small.most, to) {
-      return plain(if own < 0 { I32 } else { own }, v.op)
+    if to.bits > 0 && isHeld(small.least, to) && isHeld(small.most, to) {
+      return plain(
+        if own < 0 { to.ty } else { own },
+        turned(w, v.op, I32, to.ty),
+      )
     }
   }
   const from = rootOf(w.ts, v.ty)
@@ -286,12 +300,13 @@ function renamed(w: Walk, v: Value, to: i32, node: i32, at: i32): Value | null {
   return plain(heldAt(ts, to), deliverTo(w, b, heldAt(ts, root), node))
 }
 
-// The number types of the members of `t`, or none where one is no number.
+// The number types of the members of `t`, small ones too, or none where one is no number.
 function numbersIn(w: Walk, t: i32): i32[] {
   const out: i32[] = []
   for m in membersOf(w.ts, t) {
-    const at = literalBase(w.ts, rootOf(w.ts, m))
-    if !isNum(at) { return [] }
+    const root = rootOf(w.ts, m)
+    const at = if isSmall(root) { root } else { literalBase(w.ts, root) }
+    if !isNum(at) && !isSmall(at) { return [] }
     if !out.includes(at) { out.push(at) }
   }
   return out
@@ -299,9 +314,10 @@ function numbersIn(w: Walk, t: i32): i32[] {
 
 // Whether each number of type `from` is a `to` or rounds to one.
 function isSure(from: i32, to: Target): boolean {
-  return to.bits == 0
-    || (to.bits == 64 || to.bits == 32 && from == I32)
-    && (from == I32 || from == I64)
+  if to.bits == 0 { return true }
+  const small = smallRange(from)
+  if small != null { return isHeld(small.least, to) && isHeld(small.most, to) }
+  return !isNarrow(to) && (from == to.ty || widens(from, to.ty))
 }
 
 // `v`, a number of one of the types `all`, as a `to`: each is converted by itself.
@@ -413,15 +429,20 @@ function refused(w: Walk, node: i32, text: string): Value {
 
 // Whether `to`, a whole type, holds constant `t`, one way of a choice.
 function holds(t: Tree, to: Target, whole: Tree): "yes" | "no" | "run" {
-  const c = if t.float { wholeFloat(t) } else { constAt(t, castFrom(t, to.ty, whole)) }
+  const c = if t.float { wholeFloat(t, to.ty) } else { constAt(t, castFrom(t, to.ty, whole)) }
   if c.run { return "run" }
   return if c.amiss == "float"
     || t.float && c.amiss == "range"
-    || c.amiss == "none" && !isHeld(c.bits, to) { "no" } else { "yes" }
+    || c.amiss == "none" && !isHeldFrom(c.bits, castFrom(t, to.ty, whole), to) { "no" } else { "yes" }
 }
 
 function isHeld(n: i64, to: Target): boolean {
   return n >= to.least && n <= to.most
+}
+
+// Whether `to` holds constant `n`, computed at type `from` or read from a float for a `to`.
+function isHeldFrom(n: i64, from: i32, to: Target): boolean {
+  return to.ty == U64 && (from == U64 || from == F64) || isHeld(n, to)
 }
 
 // Whether the way that choice `t` takes is one that `to` holds.
@@ -466,7 +487,7 @@ function constantTo(
     const r = radixAt(t, to.ty)
     return if r.run { turned(w, numberAt(w, v, from, n.asObj), from, to.ty) } else { taken(w, r, to, node) }
   }
-  const c = if t.float { wholeFloat(t) } else { constAt(t, from) }
+  const c = if t.float { wholeFloat(t, to.ty) } else { constAt(t, from) }
   if c.run {
     if from == to.ty && !isNarrow(to) { return numberAt(w, v, from, n.asObj) }
     const o = numberAt(w, v, from, n.asObj)
@@ -476,7 +497,7 @@ function constantTo(
     }
     return checked(w, named(w, plain(from, o)).op, from, to, "none", n, node).op
   }
-  const fits = isHeld(c.bits, to)
+  const fits = isHeldFrom(c.bits, from, to)
   if c.amiss == "float" || c.amiss == "none" && !fits {
     refused(
       w,
@@ -510,7 +531,7 @@ function lowBits(w: Walk, t: Tree, to: Target, node: i32): Opnd {
   if c.run {
     // A shift by an unknown count works at the size of the cast (E6.2).
     const v = constant(t, false)
-    const at = if to.bits == 64 && !t.float { I64 } else { v.ty }
+    const at = if to.bits == 64 && !t.float { to.ty } else { v.ty }
     return cut(w, numberAt(w, v, at, node), at, to)
   }
   if isNarrow(to) {
@@ -614,6 +635,9 @@ function wholeFits(w: Walk, x: Opnd, from: i32, low: Opnd, to: Target): Opnd {
       },
     )
   }
+  const test = (op: PrimOp, r: i64) => let_(w.b, BOOL, { poOp: op, poArgs: [x, imm(from, r)] })
+  if isUnsigned(from) { return test("leu", to.most) }
+  if isUnsigned(to.ty) && bitsOf(from) <= to.bits { return test("ge", 0) }
   if !isNarrow(to) { return same() }
   return if from == I32 { inRange() } else { choice(w, BOOL, same(), inRange, () => imm(BOOL, 0)) }
 }
@@ -622,14 +646,14 @@ function wholeFits(w: Walk, x: Opnd, from: i32, low: Opnd, to: Target): Opnd {
 // counts. Converting it and back takes V8 twice as long. NaN is within no bounds.
 function floatFits(w: Walk, x: Opnd, to: Target, how: Rounding): Opnd {
   const test = (op: PrimOp, l: Opnd, r: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [l, r] })
-  if to.bits == 32 && how == "whole" {
+  if to.ty == I32 && !isNarrow(to) && how == "whole" {
     // Of whole numbers, those from -2^31 to 2^31 - 1 are as far from -0.5 as -2^31 or nearer: one test.
     const off = let_(w.b, F64, { poOp: "add", poArgs: [x, imm(F64, HALF)] })
     return test("lt", raw(w, off, "f64", ABS_F64, F64), imm(F64, TWO_31_HALF))
   }
-  const past = if to.bits == 64 { TWO_63 } else { f64bits((to.most + 1) as f64) }
+  const past = if to.ty == I64 { TWO_63 } else if to.ty == U64 { TWO_64 } else { f64bits((to.most + 1) as f64) }
   // The greatest whole number below the type, or for an `i64`, which has none as an `f64`, the least in it.
-  const above = if to.bits == 64 { test("ge", x, imm(F64, LOW_63)) } else { test("gt", x, imm(F64, f64bits((to.least - 1) as f64))) }
+  const above = if to.ty == I64 { test("ge", x, imm(F64, LOW_63)) } else { test("gt", x, imm(F64, f64bits((to.least - 1) as f64))) }
   const within = test("and", above, test("lt", x, imm(F64, past)))
   return if how == "none" { test("and", within, test("eq", cutOff(w, x), x)) } else { within }
 }
@@ -663,10 +687,11 @@ function uncut(w: Walk, o: Opnd): Opnd {
   return n.lRhs.nxArgs[0]
 }
 
-// The bits of 0.5, 2^31 + 0.5, 2^63 and -2^63 as an `f64`.
+// The bits of 0.5, 2^31 + 0.5, 2^63, 2^64 and -2^63 as an `f64`.
 const HALF: i64 = 0x3fe0000000000000
 const TWO_31_HALF: i64 = 0x41e0000000100000
 const TWO_63: i64 = 0x43e0000000000000
+const TWO_64: i64 = 0x43f0000000000000
 const LOW_63: i64 = -0x3c20000000000000
 
 // `f64.abs`.
@@ -689,17 +714,21 @@ function failed(
 ) {
   const text: Opnd = { osRep: STR, osText: stopsAt(w, n, node) }
   const float = at == F64
+  if at == U64 {
+    // No `i64` holds one that is out of the range of a type of 64 bits.
+    if !writesWhole(w, node) { return }
+    const start = joinOf(w, [text, digitsOf(w, x, "divu")], [], [false, true])
+    return stopWith(w, [start.op, digitsOf(w, x, "remu")])
+  }
   const bits = if float { let_(w.b, I64, { nxArgs: [x], nxOp: 0xbd, nxSel: "op", nxPrim: "f64" }) } else { turned(w, x, at, I64) }
   const kind = imm(I32, if single { 2 } else { 1 })
-  stmt(
-    w.b,
-    {
-      srOp: "call",
-      srHeap: -1,
-      srArgs: if float { [text, bits, kind] } else { [text, bits] },
-      srImm: if float { 1 } else { 0 },
-    },
-  )
+  stopWith(w, if float { [text, bits, kind] } else { [text, bits] })
+}
+
+// Stops the program with a text, a number and, for a float, what kind it is.
+function stopWith(w: Walk, srArgs: Opnd[]) {
+  const srImm = if srArgs.length == 3 { 1 } else { 0 }
+  stmt(w.b, { srOp: "call", srHeap: -1, srArgs, srImm })
   stmt(w.b, { tpWhy: 0 })
 }
 

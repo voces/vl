@@ -402,7 +402,7 @@ storeI32(rows, 3 * TValue.size + TValue.tt, 7)
 print(loadI32(rows, 56)) // prints 7
 ```
 
-**Which fields are allowed.** `i32`, `i64`, `f32`, `f64`, the small integers `u8`, `i8`, `u16` and
+**Which fields are allowed.** `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, the small integers `u8`, `i8`, `u16` and
 `i16` ([T1.3](types.md#t1-3)), a `new` type over one of these, or another `flat`
 type. Anything else is refused, and so is a field named `size`.
 
@@ -1066,8 +1066,9 @@ const r = { list: a }
 const d: i64[] = r.list // refused: `d`: expected i64[], got i32[]
 ```
 
-- **From one number type to another, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
-  become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)).
+- **From one number type to another, the elements can only get wider:** `i32[]` can become `i64[]`, `u32[]` can
+  become `u64[]` or `i64[]`, and `f32[]` can become `f64[]`. An `i32[]` cannot become an `f64[]` or a `u32[]`
+  ([T2.5](types.md#t2-5)).
 - **The elements can become a union** that has their type, or a wider one of the same kind of number, as in `(i32 | null)[]`.
 - **A list of records** can get wider fields, as a record can ([T4.5](#t4-5)).
 - **Used at two types**, the list takes one of them only if they differ in nothing but wider record

@@ -34,7 +34,17 @@ import {
 import { Opnd, ovOf } from "../ir"
 import { mapIndexed, reduce, some } from "std:array"
 import { floor, max, min } from "std:math"
-import { F32, F64, I32, I64 } from "./table"
+import {
+  F32,
+  F64,
+  I32,
+  I64,
+  U32,
+  U64,
+  bitsOf,
+  isInteger,
+  isUnsigned,
+} from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
 // is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
@@ -322,11 +332,22 @@ function isLong(count: Tree): boolean {
   return cexOk(n) && !n.cxNeg && !cexFitsSigned(n, 6)
 }
 
+// Whether a `~` is in `t`, which has another value for each type.
+function flips(t: Tree): boolean {
+  return t.op == "~" || t.kids.some((k) => flips(k))
+}
+
+// Whether constant `t` is known to be below zero.
+export function isBelowZero(t: Tree): boolean {
+  const v = if isRun(t) { cexNotConst() } else { exact(t) }
+  return cexOk(v) && v.cxNeg
+}
+
 // What a `const` of value `t` stands for: beside a radix literal, its value alone says whether it
 // needs 64 bits.
 export function namedTree(t: Tree): Tree {
   if t.op == "" { return t }
-  if t.bits || t.float || t.long || isRun(t) {
+  if t.bits || t.float || t.long || isRun(t) || flips(t) {
     const n = withParts(t, t.at, t.kids)
     n.kept = nothingKept()
     return n
@@ -349,8 +370,8 @@ export type ConstWhy = "none"
   | "zero" // an integer division by zero
   | "count" // a shift count past the width
 
-// `t` where each radix literal is the decimal number that it is at number type `ty` (T2.3): of an `i32` or `i64` its bits,
-// and of a float its digits.
+// `t` where each radix literal is the decimal number that it is at number type `ty` (T2.3): of a whole one its bits, and of
+// a float its digits.
 export function readTree(t: Tree, ty: i32): Tree {
   if !t.bits { return t }
   if t.whole { return aloneOf(t) }
@@ -366,8 +387,7 @@ function readFresh(t: Tree, ty: i32): Tree {
   let x = t
   if t.op == "" {
     const v = cexOfLexeme(t.text)
-    const width = if ty == I32 { 32 } else { 64 }
-    const n = if (ty == I32 || ty == I64) && cexPatFits(v, width) { cexWrapSigned(v, width) } else { v }
+    const n = if (ty == I32 || ty == I64) && cexPatFits(v, bitsOf(ty)) { cexWrapSigned(v, bitsOf(ty)) } else { v }
     x = literalTree(cexLexeme(n))
     if n.cxNeg { x = opTree("neg", [x]) }
   } else {
@@ -388,7 +408,7 @@ function readFresh(t: Tree, ty: i32): Tree {
 // What keeps radix tree `t` from being read at a place of number types `tys`, but for whether its result fits: one whole
 // type reads the bits, which must be no more than it has, and several read the digits, which must be the same number.
 export function misread(t: Tree, tys: i32[]): ConstAt {
-  const one = tys.length == 1 && (tys[0] == I32 || tys[0] == I64)
+  const one = tys.length == 1 && isInteger(tys[0])
   return if one { partPast(t, tys[0], false) } else { unclear(t, tys) }
 }
 
@@ -404,15 +424,15 @@ function partPast(t: Tree, ty: i32, inWhole: boolean): ConstAt {
   if t.op == "neg" && t.kids[0].op == "" && !t.bits && !t.wide {
     return known(0)
   }
-  if t.whole
-    && !isRun(t)
-    && !cexFitsSigned(exact(t), if ty == I32 { 32 } else { 64 }) {
-    return if t.op == "" { wrong("range", t.text) } else { wrong("wraps", signed(exact(t))) }
+  const own = if t.whole && !isRun(t) { valueOf(t, if isUnsigned(ty) { signless(ty) } else { 0 }) } else { null }
+  if own != null && !isOf(own, ty) {
+    return if t.op == "" { wrong("range", t.text) } else { wrong("wraps", signed(own)) }
   }
   const isWhole = inWhole || t.whole
   if t.op == "" {
     if isWhole { return known(0) }
-    if ty == I32 && literalTree(t.text).wide {
+    if bitsOf(ty) == 32 && (t.bits || ty == I32) && literalTree(t.text).wide
+      || ty == U32 && !cexPatFits(cexOfLexeme(t.text), 32) {
       return wrong(if t.bits { "pattern" } else { "range" }, t.text)
     }
     return if t.bits && !cexPatFits(cexOfLexeme(t.text), 64) { wrong("range", t.text) } else { known(0) }
@@ -512,6 +532,24 @@ const AS_F32 = 1
 // them, and its result is no negative number.
 const CUT_32 = 2
 const CUT_64 = 3
+// Without a sign: a `>>>` and a `~` give the number that those bits spell.
+const AT_U32 = 4
+const AT_U64 = 5
+
+// Whether whole type `ty` holds whole number `v`.
+function isOf(v: Cex, ty: i32): boolean {
+  return if isUnsigned(ty) { !v.cxNeg && cexPatFits(v, bitsOf(ty)) } else { cexFitsSigned(v, bitsOf(ty)) }
+}
+
+// The reading for unsigned type `ty`.
+function signless(ty: i32): i32 {
+  return if ty == U32 { AT_U32 } else { AT_U64 }
+}
+
+// The type without a sign that reading `at` is for, or -1.
+function unsignedOf(at: i32): i32 {
+  return if at == AT_U32 { U32 } else if at == AT_U64 { U64 } else { -1 }
+}
 
 function valueFresh(t: Tree, at: i32): Cex {
   if t.op == "" { return cexOfLexeme(t.text) }
@@ -519,10 +557,12 @@ function valueFresh(t: Tree, at: i32): Cex {
   return match t.op {
     "float" => if cexOk(a) { floatOf(a) } else { a }
     "neg" => cexNeg(a)
-    "~" => cexNot(a)
+    "~" => if unsignedOf(at) >= 0 && cexOk(a) { cexShrUCarrier(cexNot(a), ZERO, bitsOf(unsignedOf(at))) } else { cexNot(a) }
     _ => binary(t, a, at)
   }
 }
+
+const ZERO = cexOfLexeme("0")
 
 function floatOf(v: Cex): Cex {
   return {
@@ -546,6 +586,8 @@ function binary(t: Tree, a: Cex, at: i32): Cex {
     "<<" | ">>" => cexShift(a, b, t.op)
     ">>>" => if at == CUT_32 || at == CUT_64 {
       cexShrUCarrier(a, b, if at == CUT_32 { 32 } else { 64 })
+    } else if unsignedOf(at) >= 0 {
+      cexShrUCarrier(a, b, bitsOf(unsignedOf(at)))
     } else {
       const w = if at == 64 { 64 } else { ownWidth(t) }
       cexWrapSigned(cexShrUCarrier(a, b, w), w)
@@ -559,6 +601,21 @@ function binary(t: Tree, a: Cex, at: i32): Cex {
 function ownWidth(t: Tree): i32 {
   const l = t.kids[0]
   return if isLong(t.kids[1]) || !isRun(l) && (l.long || !cexFitsSigned(exact(l), 32)) { 64 } else { 32 }
+}
+
+// The trees that constant `t` may be: one for each way of a choice.
+export function waysOf(t: Tree): Tree[] {
+  const out: Tree[] = []
+  addWays(t, out)
+  return out
+}
+
+function addWays(t: Tree, out: Tree[]) {
+  if t.op == "pick" {
+    for k in t.kids { addWays(k, out) }
+  } else {
+    out.push(t)
+  }
 }
 
 // The type a tree has where nothing asks for one.
@@ -637,16 +694,15 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   if t.bits && !t.float {
     const bad = misread(t, [ty])
     if bad.amiss != "none" { return bad }
-    if ty == I32 || ty == I64 {
+    if isInteger(ty) {
       const c = constAt(readTree(t, ty), ty)
       return if c.amiss == "range" { wrong("wraps", c.text) } else { c }
     }
   }
   if isRun(t) { return runAt(t, ty, null) }
-  const whole = ty == I32 || ty == I64
   const bad = badPart(t, 64)
   if bad.amiss != "none" { return bad }
-  if whole {
+  if isInteger(ty) {
     if t.float { return wrong("float", spelled(t)) }
     return wholeAt(t, ty, placeReading(t, ty))
   }
@@ -683,13 +739,14 @@ function isLow(r: Reading): boolean { return r == CUT_32 || r == CUT_64 }
 
 // Of calculation `t` at a place of whole type `ty`.
 function placeReading(t: Tree, ty: i32): Reading {
+  if isUnsigned(ty) { return signless(ty) }
   return if t.long || ty != I32 { 64 } else { 32 }
 }
 
 // `r`, or where nothing has said it yet, how the parts of `t` are read at type `ty`; null where each is a calculation of
 // its own, as the ways of a choice and the operands of a shift by a count that isn't known are.
 export function readingIn(t: Tree, ty: i32, r: Reading | null): Reading | null {
-  if r != null || ty != I32 && ty != I64 { return r }
+  if r != null || !isInteger(ty) { return r }
   return if !isRun(t) || t.op != "pick" && isLongChoice(t) { placeReading(t, ty) } else { null }
 }
 
@@ -700,14 +757,13 @@ export function readingOf(t: Tree, i: i32, r: Reading | null): Reading | null {
 
 // Whole tree `t`, known here, at whole type `ty`, which computes with it. Under a cast to low bits it is cut to `ty`.
 function wholeAt(t: Tree, ty: i32, r: Reading): ConstAt {
-  const width = if ty == I32 { 32 } else { 64 }
   const v = valueOf(t, r)
   if !cexOk(v) { return wrong("range", spelled(t)) }
-  if isLow(r) { return known(wholeBits(cexWrapSigned(v, width))) }
-  if !cexFitsSigned(v, width) {
-    return if t.op == "" && !cexFitsSigned(v, 64) { wrong("literal", t.text) } else { wrong("range", signed(v)) }
+  if isLow(r) { return known(wholeBits(cexWrapSigned(v, bitsOf(ty)))) }
+  if !isOf(v, ty) {
+    return if t.op == "" && !cexFitsSigned(v, 64) && !isUnsigned(ty) { wrong("literal", t.text) } else { wrong("range", signed(v)) }
   }
-  if t.long && ty == I32 { return wrong("count", longCount(t)) }
+  if t.long && bitsOf(ty) == 32 { return wrong("count", longCount(t)) }
   return known(wholeBits(v))
 }
 
@@ -767,11 +823,11 @@ function runAt(t: Tree, ty: i32, given: Reading | null): ConstAt {
     const c = partAt(k, ty, readingOf(t, i, r))
     if c.amiss != "none" { return c }
   }
-  const divides = isDivision(t.op) && (ty == I32 || ty == I64)
+  const divides = isDivision(t.op) && isInteger(ty)
   if divides && !t.kids[1].open && partAt(t.kids[1], ty, r).bits == 0 {
     return wrong("zero", t.op)
   }
-  const count = badCount(t, if ty == I32 { 32 } else { 64 })
+  const count = badCount(t, bitsOf(ty))
   if count.amiss != "none" { return count }
   return IN_CODE
 }
@@ -780,6 +836,10 @@ function runAt(t: Tree, ty: i32, given: Reading | null): ConstAt {
 // at the width `to` names, or 64 where some way of `whole`, the choice that it is a way of, needs them.
 export function castFrom(t: Tree, to: i32, whole: Tree): i32 {
   if t.float { return F64 }
+  if isUnsigned(to) {
+    const c = constAt(t, to)
+    if whole.bits || c.amiss == "none" && !c.run { return to }
+  }
   if to == I64 || whole.bits && (aloneType(whole) == I64 || to == F64) {
     return I64
   }
@@ -797,15 +857,15 @@ export function radixAt(t: Tree, ty: i32): ConstAt {
   return known(floatBits(cexLexeme(v), v.cxNeg, ty))
 }
 
-// The whole number that float tree `t` is; `run` where it is rounded to its `f64` first.
-export function wholeFloat(t: Tree): ConstAt {
+// The whole number that float tree `t` is, for a cast to `to`; `run` where it is rounded to its `f64` first.
+export function wholeFloat(t: Tree, to: i32): ConstAt {
   if isRun(t) { return IN_CODE }
   const v = exact(t)
   if !cexOk(v) || !cexIntExactAt(v, 53, 1024) && cexIsWhole(v) {
     return IN_CODE
   }
   if !cexIsWhole(v) { return wrong("float", spelled(t)) }
-  return if cexFitsSigned(v, 64) { known(wholeBits(v)) } else { wrong("range", spelled(t)) }
+  return if isOf(v, if to == U64 { U64 } else { I64 }) { known(wholeBits(cexWrapSigned(v, 64))) } else { wrong("range", spelled(t)) }
 }
 
 // Whole tree `t`, exact but for a `>>>`, cut to the low `width` bits, 32 or 64, as a signed number.
@@ -868,14 +928,19 @@ const LARGE = 9.2e18
 
 function rangeOf(least: f64, most: f64): Range { return { least, most } }
 
-// Whether whole type `ty` holds everything in `r`. Near the end of an `i64` the answer is no.
+// Whether whole type `ty` holds everything in `r`. Near the end of 64 bits the answer is no.
 function isIn(r: Range, ty: i32): boolean {
-  return if ty == I32 { r.least >= -2147483648 && r.most <= 2147483647 } else { r.least >= -LARGE && r.most <= LARGE }
+  return match ty {
+    I32 => r.least >= -2147483648 && r.most <= 2147483647
+    U32 => r.least >= 0 && r.most <= 4294967295
+    U64 => r.least >= 0 && r.most <= 2 * LARGE
+    _ => r.least >= -LARGE && r.most <= LARGE
+  }
 }
 
 // Whether `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't hold.
 export function isPast(t: Tree, ty: i32): boolean {
-  if !t.open || t.ways == 1 || ty != I32 && ty != I64 { return false }
+  if !t.open || t.ways == 1 || !isInteger(ty) { return false }
   return leaves(readTree(t, ty), ty, null)
 }
 
@@ -964,7 +1029,7 @@ function leaves(t: Tree, ty: i32, given: Reading | null): boolean {
   const r = readingIn(t, ty, given)
   if !isRun(t) {
     if r == null || !isLow(r) { return partAt(t, ty, r).amiss == "range" }
-    return !cexFitsSigned(valueOf(t, r), if ty == I32 { 32 } else { 64 })
+    return !cexFitsSigned(valueOf(t, r), bitsOf(ty))
   }
   if t.op == "pick" { return t.kids.some((k) => leaves(k, ty, r)) }
   const all = rangeAt(t, ty, r)
@@ -990,7 +1055,7 @@ function partLeaves(t: Tree, ty: i32, given: Reading | null): boolean {
 // Whether shift count `t` may be one that `ty` has no bit for.
 function countLeaves(t: Tree, ty: i32): boolean {
   const all = rangeAt(t, ty, EXACT)
-  const last = if ty == I32 { 31 } else { 63 }
+  const last = bitsOf(ty) - 1
   return all != null && (all.least < 0 || all.most > last)
     || leaves(t, ty, EXACT)
 }
@@ -1031,7 +1096,10 @@ function rangeAt(t: Tree, ty: i32, given: Reading | null): Range | null {
   if t.kids.length == 1 {
     return match t.op {
       "neg" => rangeOf(-a.most, -a.least)
-      "~" => rangeOf(-a.most - 1, -a.least - 1)
+      "~" => {
+        const all = if isUnsigned(ty) { powerOf(bitsOf(ty)) } else { 0 }
+        rangeOf(all - a.most - 1, all - a.least - 1)
+      }
       _ => a
     }
   }
@@ -1043,7 +1111,7 @@ function rangeAt(t: Tree, ty: i32, given: Reading | null): Range | null {
     "*" => amongProducts(a, b)
     "<<" => amongProducts(a, rangeOf(powerOf(b.least), powerOf(b.most)))
     ">>" => widened(quotients(a, powerOf(b.least), powerOf(b.most)))
-    ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else { unsignedRange(a, b, if ty == I32 { 32 } else { 64 }) }
+    ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else { unsignedRange(a, b, bitsOf(ty)) }
     "&" => if a.least >= 0 && b.least >= 0 { rangeOf(0, min(a.most, b.most)) } else if a.least >= 0 { rangeOf(0, a.most) } else if b.least >= 0 { rangeOf(0, b.most) } else { within(a, bitsOver(max(-a.least - 1, -b.least - 1)), b) }
     "~/" => if b.least > 0 { widened(quotients(a, b.least, b.most)) } else { within(a, max(-a.least, a.most), b) }
     "%" => {

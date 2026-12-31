@@ -326,7 +326,7 @@ print("\{0xFFFFFFFF}") // prints -1
 
 - **A `string`** is put in as it is.
 - **A number or a `boolean`** is written as `std:fmt` writes it, whatever the file imports or
-  declares. This goes for `i32`, `i64`, `f32`, `f64` and `boolean`.
+  declares. This goes for `i32`, `i64`, `u32`, `u64`, `f32`, `f64` and `boolean`.
 - **A declared record, `new` type or union** is written by its own `toString(self: T)`: a function
   with that one parameter, in the module that declares `T`. You need not export or import it.
 - **A union without a `toString` of its own** is written as the member that the value is. Each of its
