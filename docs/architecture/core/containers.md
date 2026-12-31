@@ -6,9 +6,10 @@
 writes, walks, `==`, `===` and the methods of each. Every other operation is refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
-`intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
-no refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or the stop, of calls that take the
-parts one after another, in a stack that doesn't depend on the value.
+`intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and no
+refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or the stop, of calls that take the
+parts one after another, in a stack that doesn't depend on the value. Two empty lists, maps or sets of one union are
+compared by the types that they were made with, whichever place, test or key asks.
 
 ## Interface
 
@@ -22,7 +23,8 @@ parts one after another, in a stack that doesn't depend on the value.
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common. For two places, `haveOtherNames`
   says whether their names keep values apart, `namesPart` whether a `new` type itself does, and `areOfOne` whether one
-  member of both takes the two values.
+  member of both takes the two values. For empty lists, maps and sets, `joining` answers it for two members of a union
+  and `shareNullAlone` for two fields; `fits.vl:madeAs` gives the type that one was made with.
 - `compiler/core/beside.vl`: `besideMade` and `besideAsIs` answer what a value is beside another in a `==`.
 - `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
