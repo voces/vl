@@ -49,6 +49,7 @@ const PIDFD_OPEN = 434
 // How `OPEN` opens: for writing, making the file, emptying it, at its end, only a directory, no link; and always so that
 // a program that is started doesn't get it.
 const O_WRONLY = 1
+const O_RDWR = 2
 const O_CREAT = 64
 const O_TRUNC = 512
 const O_APPEND = 1024
@@ -1103,6 +1104,9 @@ export function programName(): u8[] {
   return if given() < 1 { [] } else { textAt(longAt(__start_address__() + 8)) }
 }
 
+// This program's variables, each `NAME=VALUE`.
+export function variables(): u8[][] { return environment([]) }
+
 // Has the system end this program when the one that started it ends.
 export function endWithStarter() { sys(PRCTL, 1, 9) }
 
@@ -1173,15 +1177,34 @@ export function become(file: u8[], argv: u8[][]): i64 {
 // Starts the program at `path` beside this one, with its name and arguments in `argv`: its process. It reads nothing,
 // and writes to the files `out` and `err`.
 export function startBeside(path: u8[], argv: u8[][], out: i64, err: i64): i64 {
+  const none = openFile("/dev/null".bytes(), 0)
+  if none < 0 { return none }
+  const pid = startOn(path, argv, [none, out, err])
+  close(none)
+  return pid
+}
+
+// Starts it as `startBeside` does, on the standard streams of this program.
+export function startHere(path: u8[], argv: u8[][]): i64 {
+  for fd in 0 until 3 {
+    // One that this program lacks is the lowest free number, so this opens it.
+    if sys(FCNTL, fd as i64, 1) < 0 { openFile("/dev/null".bytes(), O_RDWR) }
+  }
+  return startOn(path, argv, [0, 1, 2])
+}
+
+function startOn(path: u8[], argv: u8[][], streams: i64[]): i64 {
   __send_all__()
   // Where this program was started to ignore the end of others, the system keeps no exit code.
   const usual = zeros(32)
   sys(SIGACTION, 17, __bytes_address__(usual), 0, 8)
-  const none = openFile("/dev/null".bytes(), 0)
-  if none < 0 { return none }
   const block = startBlock([path], [], argv, environment([]))
-  const pid = __start_program__(block, none as% i32, out as% i32, err as% i32)
-  close(none)
+  const pid = __start_program__(
+    block,
+    streams[0] as% i32,
+    streams[1] as% i32,
+    streams[2] as% i32,
+  )
   if pid < 0 { return pid }
   const bad = long(block, 0)
   if bad < 0 {

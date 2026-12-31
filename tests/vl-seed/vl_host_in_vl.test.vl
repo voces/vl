@@ -43,6 +43,9 @@ const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
 const PRINTS = "print(1); print(2.5); print(0.1 as f32); print(true); print(-7 as i64); print(\"a\"); for x in [1, null, \"b\"] { print(x) }"
 const STOPS = "import { pick } from \"./part\"\nfunction outer(n: i32) {\n  const q = pick([1, 2, 3], n)\n  return q\n}\nprint(outer(1))\nprint(outer(7))\n"
 
+// The arguments that a `deno` is started with, less its directory, and its config, for a Deno that only says those.
+const SAYS = "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *=/*) echo \"${a%%=*}\";; /*) ;; *) echo \"$a\"; esac; done\nexit 7\n"
+
 // The vl host as the native host builds it, once for the file.
 let first = ""
 function vlHost(): string {
@@ -220,9 +223,104 @@ function runsPrograms(vl: string) {
   expect(own.startsWith("1\n") && own.includes("`processors` is declared but")).toEqual(
     true,
   )
-  // It has no engine for a module.
-  writeIn(dir, "a.wasm", "\0asm")
-  expect(answer(vl, ["run", "a.wasm"]).startsWith("2\n")).toEqual(true)
+  runsModules(vl, dir)
+}
+
+// It runs a wasm module, and a program for an engine, on Node as the host with an engine does.
+function runsModules(vl: string, dir: string) {
+  const at = (exe: string, edits: string[], argv: string[]) => {
+    const r = runProgram(
+      "env",
+      ["-u", "VL_STD", "NO_COLOR=1", ...edits, exe, ...argv],
+      cwd: dir,
+      stdin: "in é\n".bytes(),
+    )
+    return if r is IoError { r.msg } else { "\{r.code}\n\{decodeUtf8Lossy(r.stdout)}\n\{decodeUtf8Lossy(r.stderr)}" }
+  }
+  const rust = env("VL_BIN")
+  writeIn(
+    dir,
+    "asks.vl",
+    "import { programArgs } from \"std:args\"\nimport { readAll, stdin } from \"std:io\"\nimport { exit } from \"std:process\"\nconst a = programArgs()\nif a is string[] { for x in a { print(x) } }\nprint(stdin.readAll())\nexit(5)\n",
+  )
+  writeIn(
+    dir,
+    "needs.vl",
+    "import { readTextFile, removeTree, writeTextFile } from \"std:fs\"\nimport { runProgram } from \"std:process\"\nprint(readTextFile(\"none\") is string)\nwriteTextFile(\"/none/x\", \"\")\nremoveTree(\"none\")\nrunProgram(\"none\", [])\n",
+  )
+  writeIn(
+    dir,
+    "hosted.vl",
+    "extern function missing(): i32\nprint(missing())\n",
+  )
+  for name in ["asks", "stops", "needs", "hosted"] {
+    built(dir, ["build", "\{name}.vl", "--names"], "\{dir}/\{name}.wasm")
+  }
+  const args = ["a b", "--", "--c", "é\"\\\n", ""]
+  for file in [
+    "asks.wasm",
+    "stops.wasm",
+    "hosted.wasm",
+    "none.wasm",
+    "asks.vl",
+    "stops.vl",
+    "wrong.test.vl",
+  ] {
+    const own = at(vl, [], ["run", "--engine=node", file, ...args])
+    expect(own).toEqual(at(rust, [], ["run", "--engine=node", file, ...args]))
+    if file.endsWith(".wasm") {
+      expect(at(vl, [], ["run", file, ...args])).toEqual(own)
+    }
+  }
+  expect(at(vl, [], ["run", "-e", "print(1.5)", "--engine=node"])).toEqual(
+    "0\n1.5\n\n",
+  )
+  // The flag as the value of another is none.
+  expect(
+    at(vl, ["PATH="], ["run", "-e", "--engine=node"]).includes("no `node`"),
+  ).toEqual(
+    false,
+  )
+  const deno = writeIn(dir, "deno", SAYS)
+  runIn(dir, ["chmod", "+x", deno])
+  for file in ["needs.vl", "asks.vl", "stops.vl"] {
+    for flags in [[], ["VL_DENO_FLAGS="], ["VL_DENO_FLAGS=-A --x"]] {
+      const edits = ["VL_DENO=" + deno, ...flags]
+      const argv = ["run", "--engine=deno", file]
+      const own = at(vl, edits, argv)
+      expect(own.startsWith("7\nrun\n--quiet\n")).toEqual(true)
+      expect(own).toEqual(at(rust, edits, argv))
+    }
+  }
+  // Without an engine it says what to do, and never takes another than the one that is named.
+  const none = at(vl, ["PATH=\{dir}/none"], ["run", "asks.wasm"])
+  expect(
+    none.startsWith("2\n") && none.includes("run the program's `.vl` file"),
+  ).toEqual(
+    true,
+  )
+  const named = ["run", "--engine=wasmtime", "asks.wasm"]
+  expect(at(vl, [], named).startsWith("2\n")).toEqual(true)
+  for edits in [["PATH=\{dir}/none"], ["VL_BUN=\{dir}/none"]] {
+    const argv = ["run", "--engine=bun", "asks.wasm"]
+    expect(at(vl, edits, argv)).toEqual(at(rust, edits, argv))
+  }
+  const batch = ["run", "--batch", "--engine=node", "--out-dir"]
+  const cases = ["asks.vl", "stops.vl", "needs.vl", "none.vl"]
+  for exe, i in [vl, rust] { at(exe, [], [...batch, "engine\{i}", ...cases]) }
+  // A batch takes modules too, with no flag.
+  at(vl, [], ["run", "--batch", "--out-dir", "engine2", "stops.wasm"])
+  const wrote = (path: string) => {
+    const text = readTextFile("\{dir}/\{path}")
+    return if text is string { text.trim() } else { "none" }
+  }
+  for c in cases {
+    for end in ["out", "err"] {
+      expect(wrote("engine0/\{c}.\{end}")).toEqual(wrote("engine1/\{c}.\{end}"))
+    }
+  }
+  expect(wrote("engine0/stops.vl.err").includes("in `pick`")).toEqual(true)
+  expect(wrote("engine2/stops.wasm.err")).toEqual(wrote("engine0/stops.vl.err"))
 }
 
 // It checks several files, and runs a batch.

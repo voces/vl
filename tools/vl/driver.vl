@@ -68,8 +68,10 @@ export type Programs = {
   // The compiler has the command `given`, and has done nothing for it.
   begin: (given: string[]) => void,
   // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, with all arguments of the
-  // program, and `given` is the command line.
-  run: (fields: string[], given: readonly string[]) => never,
+  // program, and `given` is the command line. It comes back where the program is to be a module, for `runModule`.
+  run: (fields: string[], given: readonly string[]) => void,
+  // `vl run`: `module` is the program, from the file at `path`, or compiled where that is "".
+  runModule: (path: string, module: u8[], fields: string[]) => never,
   // Serves command `cmd` for many files: a `CMD_TEST_*`, `CMD_DEFINE`, a `CMD_CHECK_*` or `CMD_RUN_BATCH`.
   serve: (cmd: i32, ask: CliAsk) => void,
   // The command is done, and this program about to end with its exit code.
@@ -280,18 +282,23 @@ function answerVerdict(of: string) {
   cliAnswer(true, "", [])
 }
 
+// The fields of a `vl run`, with all arguments of the program.
+function runFields(run: string): string[] {
+  return [...split(run, "\0"), ...behindDash]
+}
+
 // A compile ended, with `rc` 0 where it went well. The program of a `vl run` runs, and goes unjudged like a module of
 // `vl build`, as with `--no-validate`.
 function answerCompiled(rc: string) {
   const run = cliRunFields()
   if programs != null && run != null && rc == "0" {
-    programs.run([...split(run, "\0"), ...behindDash], ownArgs)
+    programs.run(runFields(run), ownArgs)
   }
   cliAnswer(true, "", [])
 }
 
-// The entry of a `vl run` is no source.
-function refuseEntry(path: string) {
+// The module that a `vl run` was given in place of source.
+function entryModule(path: string): u8[] {
   const bytes = readFile(path)
   if bytes is IoError {
     stderr.writeLine(
@@ -299,11 +306,19 @@ function refuseEntry(path: string) {
     )
     finish(1)
   }
-  const isWasm = bytes.length > 3 && bytes[0] == 0 && bytes[1] == 'a'
-  stop(
-    if isWasm { "`\{path}` is a wasm module, and this build of the compiler has no engine" } else { "`\{path}` is not UTF-8 VL source" },
-    if isWasm { 2 } else { 1 },
-  )
+  if bytes.slice(0, 4) == "\0asm".bytes() { return bytes }
+  stop("`\{path}` is neither UTF-8 VL source nor a wasm module")
+}
+
+function runModule(ask: CliAsk) {
+  const module = if ask.path == "" { ask.bytes } else { entryModule(ask.path) }
+  if programs == null {
+    stop(
+      "`\{ask.path}` is a wasm module, and this build of the compiler has no engine",
+      2,
+    )
+  }
+  programs.runModule(ask.path, module, runFields(cliRunFields() ?? ""))
 }
 
 // Serves command `cmd`, by the numbers of `compiler/cli.vl`'s `CMD_*`.
@@ -325,7 +340,7 @@ function serve(cmd: i32) {
     }
     25 => answerCompiled(ask.data)
     26 => cliAnswer(true, "", [])
-    27 => refuseEntry(ask.path)
+    27 => runModule(ask)
     16 => {
       const bytes = readFile(ask.path)
       if bytes is IoError {

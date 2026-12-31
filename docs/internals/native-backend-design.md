@@ -215,7 +215,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
 | `vl test`, `vl check` and `--batch` on several workers | 900 | native code; the native driver starts copies of itself |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
-| JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
+| JavaScript engines (`--engine=node`) | 450 | nothing: `tools/vl/engine.vl` does it in the native driver |
 | finding `std` and a module's root | 500 | native code; the driver does both |
 
 **The driver.** `tools/vl/driver.vl` is the compiler and a host for it in one VL program, on `std` and one row of the
@@ -246,6 +246,12 @@ compiled, their programs run one after the other in the order given. A case that
 JavaScript engines; under wasmtime it ends the batch. What a program says before a trap stands in its `.err`. Under
 `--case-timeout` one case compiles at a time, and one that is stopped loses what it had printed but not yet sent.
 
+**`vl run app.wasm`** runs the module on a JavaScript engine (`tools/vl/engine.vl`): on the first of Node, Bun and Deno
+that is installed, or the one of `--engine=`, under which a `.vl` file becomes a module too. There is no other engine
+(decided by the owner). With none installed it says to install one or to run the `.vl` file, with exit code 2, as it
+says no to `--engine=wasmtime` for a module. The driver carries the JavaScript that the Rust host gives an engine, and
+waits for the engine to end, to show a trap with its source lines.
+
 **`vl check`** of several files gives them to copies of the driver in shares of up to 32, two copies at once unless
 `$VL_JOBS` says more. A copy checks its files in turn and reports each as it is done, so one that a file ends costs that
 file, and a new copy goes on behind it. Under `--batch` that file's record says so; without it the driver then checks
@@ -269,10 +275,10 @@ but the one of `std:wasm`, with the same results.
 
 | command | lacks | tests |
 |---|---|---|
-| `vl run`, `vl build --engine` | running a `.wasm` file, `--engine=node` and the others | 115 |
 | `build`, `check`, `run` | the caches | 45 |
 | `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
-| `vl run`, `vl test` | `--extern`, a test file that declares a host function, `std:wasm` | 3 |
+| `vl run` | arguments of the program that are not UTF-8 | 1 |
+| `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function, `std:wasm` | 3 |
 | `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
 | all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
 
@@ -285,22 +291,19 @@ A test file can have no function `vltServe` of its own.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. `--engine` and `.wasm` files by an engine on `PATH`. A plain `vl run file.wasm` runs on the first of Node, Bun and
-   Deno that is installed, as `--engine=js` does; with none, it says to install one or to run the `.vl` file. There is no
-   other engine for it (decided by the owner). The driver refuses such a file with exit code 2.
-2. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
+1. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
    a validator in VL or an engine.
-3. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` and `--profile` do natively is
+2. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` and `--profile` do natively is
    the owner's decision.
-4. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+3. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-5. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
+4. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
    `vl test`.
-6. Many small test files, where the driver is slower than the Rust host. A copy takes 100 ms to compile one. The file
+5. Many small test files, where the driver is slower than the Rust host. A copy takes 100 ms to compile one. The file
    itself takes 30, `linux.vl` another 30, as in every program that uses the system, and the rest is `tests.vl` with
    what it needs of `std`. All but the first are the same for each file. A copy that compiles several files in turn saves
    them only if it keeps those modules checked and compiled; starting it takes 2 ms.
-7. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+6. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms

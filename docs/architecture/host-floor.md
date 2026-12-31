@@ -23,7 +23,7 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 
 **The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
-`js_engine.rs`. The host agreement test and the engine test refuse a name only one side holds; the shim's
+`js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
 those, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
 serves the two `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
