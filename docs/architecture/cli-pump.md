@@ -46,6 +46,7 @@ compiler in a worker losing another root's record.
   is its build that runs programs: `driver.vl:Programs` is all that the two builds differ by.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
+  `tools/vl/native.vl` makes machine code instead at the end of the compile, and gets a module only for an engine.
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
   The host (`serve_batch`) drives each as a `vl run` session of its own (`case_module`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
@@ -83,6 +84,8 @@ compiler in a worker losing another root's record.
   compile, check and run at once, `$VL_JOBS`, how many cases compile before they run, and going on behind a test or a
   file that ended the program. The Rust host's copy goes with that host. `native.vl` and `native/tests.vl` also
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
+- `tools/vl/engine.vl` finds an engine, reads what a module needs and starts it as `js_engine.rs` does. The Rust copy
+  goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
   when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
