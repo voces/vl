@@ -1,7 +1,7 @@
 // Functions declared inside others, and lambdas that a `const` names. A call by name runs an instance of
 // the function that takes the variables it reads around it as parameters after its own.
 
-import { every, findIndex, includes, mapIndexed, some } from "std:array"
+import { every, findIndex, includes, mapIndexed, reduce, some } from "std:array"
 import { join as joinText } from "std:str"
 import {
   ArrayLit,
@@ -286,6 +286,9 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
   const own = d.fnParams.length
   const known = knownCount(w, want)
   const funcs = funcsIn(w, want)
+  const most = funcs
+    .map((m) => countOf(w, m))
+    .reduce((x, y) => if x > y { x } else { y }, own)
   const sized = (count: i32): Taken => {
     const found = funcs.filter((m) => countOf(w, m) == count)
     return {
@@ -305,49 +308,36 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
     || membersOf(w.ts, want).some(isOwn) {
     return sized(own)
   }
-  if funcs.length == 1 {
-    const n = countOf(w, funcs[0])
-    return sized(if n > own { n } else { own })
-  }
+  if funcs.length == 1 { return sized(most) }
   const s = holedSignature(newWalk(w.run, w.i), f.key, f.decl, d)
-  const alone: Taken = { count: own, func: -1, isTie: false }
   if s == null || s.params.includes(UNKNOWN) || s.result == UNKNOWN {
-    return alone
+    return { count: own, func: -1, isTie: false }
   }
   // A body that gives nothing may lack a `return`.
   if d.fnRet < 0 { s.result = -1 }
-  let all = funcs.filter((m) => takesWritten(w, s, m))
-  let count = own
-  if all.length == 0 {
-    // It leaves parameters out only where it fits none otherwise.
-    for m in funcs {
-      if countOf(w, m) > count { count = countOf(w, m) }
-    }
-    for _k in own until count {
-      s.params.push(-1)
-      s.defaults.push(0)
-    }
-    all = funcs.filter((m) => countOf(w, m) > own && takesWritten(w, s, m))
-    if all.length == 0 { return alone }
-    count = countOf(w, all[0])
-    if all.some((m) => countOf(w, m) != count) {
-      fault(w, f.decl, { q: "several fit", on: want })
-      return null
-    }
+  for _k in own until most {
+    s.params.push(-1)
+    s.defaults.push(0)
+  }
+  // It leaves parameters out only where it fits none otherwise.
+  const some_ = funcs.filter((m) => takesWritten(w, s, m))
+  const full = some_.filter((m) => countOf(w, m) <= own)
+  const all = if full.length > 0 { full } else { some_ }
+  const count = if full.length > 0 || all.length == 0 { own } else { countOf(w, all[0]) }
+  if count > own && all.some((m) => countOf(w, m) != count) {
+    fault(w, f.decl, { q: "several fit", on: want })
+    return null
   }
   const leaves = s.defaults.map((x) => x >= 0)
   const near = if all.length == 1 { all } else { agreeing(w.ts, s.params.slice(0, count), leaves, all) }
-  const one = if s.result < 0 && all.length > 1 { -1 } else { ofResult(w.ts, near, () => s.result) }
-  if one >= 0 {
-    return {
-      count,
-      func: if countOf(w, one) < own { -1 } else { one },
-      isTie: false,
-    }
+  // Its place says what it gives only where that has no say in which it takes.
+  const isTie = all.length > 1 && s.result < 0
+  const one = if !isTie { ofResult(w.ts, near, () => s.result) } else if near.length > 0 && takeAlike(w.ts, near) { near[0] } else { -1 }
+  return {
+    count,
+    func: if one >= 0 && countOf(w, one) == count { one } else { -1 },
+    isTie,
   }
-  // What it gives has no say of its own once its place says the result, so only what these take is told.
-  const isTie = near.length > 0 && takeAlike(w.ts, near)
-  return { count, func: if isTie { near[0] } else { -1 }, isTie }
 }
 
 // How many parameters each function takes that a place of type `want` holds, where one that the program knows has a
