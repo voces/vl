@@ -5,14 +5,16 @@
 import { expect, it, toEqual } from "std:test"
 import { readFile, readTextFile } from "std:fs"
 import { IoError, runProgram } from "std:process"
-import { includes, join, split, startsWith } from "std:str"
+import { includes, join, replace, split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
 const SRC = "import { join } from \"std:str\"\nimport { part } from \"root:part\"\nprint(join([\"a\", part], \"-\"))\n"
 
 function ran(root: string, argv: string[]) {
-  const all = ["env", "PWD=" + root, "VL_STD=" + root + "/std", env("VL_BIN")]
+  // `$PWD` names another directory, which neither host may trust. With no `$VL_STD`, the vl host reads the
+  // std it carries.
+  const all = ["env", "-u", "VL_STD", "PWD=/", env("VL_BIN")]
   return runIn(root, [...all, ...argv])
 }
 
@@ -89,9 +91,10 @@ function said(argv: string[], env: string[], tty: boolean): string {
     "env",
     "-u",
     "NO_COLOR",
+    "-u",
+    "VL_STD",
     "TERM=xterm",
-    "PWD=" + root,
-    "VL_STD=" + root + "/std",
+    "PWD=/",
     ...env,
     ...argv,
   ]
@@ -107,6 +110,14 @@ it("the vl host answers a command line as the native host does", () => {
     root,
     ["build", "tests/fixtures/source-map/pick.vl", "--source-map"],
     wasm,
+  )
+  // The map's `..` climb from the directory itself, not from a link to it.
+  const link = scratchDir("vl-host-answers/deep/er") + "/link"
+  runIn(root, ["ln", "-s", scratchDir("vl-host-real"), link])
+  built(
+    root,
+    ["build", "tests/fixtures/source-map/pick.vl", "--source-map"],
+    link + "/pick.wasm",
   )
   const script = runProgram("script", ["--version"])
   const hasTty = !(script is IoError) && script.code == 0
@@ -134,6 +145,7 @@ it("the vl host answers a command line as the native host does", () => {
     "addr2line none.wasm 1",
     "addr2line \{wasm} 0x60 200 300",
     "addr2line \{wasm} zz",
+    "addr2line \{link}/pick.wasm 0x60",
   ]
   for line in lines {
     const argv = split(line, " ").filter((a) => a != "")
@@ -175,7 +187,7 @@ it("the vl host answers a command line as the native host does", () => {
   expect(bad(inVl).startsWith("2 ")).toEqual(true)
 })
 
-it("the vl host names no seed, and the std it reads", () => {
+it("the vl host names no seed, and carries std", () => {
   const inVl = [env("VL_BIN"), "run", vlHost(), "--"]
   expect(said([...inVl, "seed", "--path"], [], false)).toEqual(
     "0\nembedded\n\n",
@@ -183,26 +195,31 @@ it("the vl host names no seed, and the std it reads", () => {
   expect(said([...inVl, "seed"], [], false).includes("this vl writes no seed")).toEqual(
     true,
   )
-  // The native host's report, less the line on the copy it carries.
-  const native = split(said([env("VL_BIN"), "std"], [], false), "\n")
-  const want = native.filter((l) => !l.includes("embedded: "))
-  expect(split(said([...inVl, "std"], [], false), "\n")).toEqual(want)
-  // An entry of a std that cannot be read is left out, as the native host leaves it out.
-  const std = scratchDir("vl-host-std")
-  writeIn(std, "a.vl", "export const a = 1\n")
-  runIn(std, ["ln", "-s", "nowhere.vl", "b.vl"])
-  const partly = ["VL_STD=" + std]
-  const all = said([env("VL_BIN"), "std"], partly, false)
-  expect(split(said([...inVl, "std"], partly, false), "\n")).toEqual(
-    split(all, "\n").filter((l) => !l.includes("embedded: ")),
-  )
-  expect(all.includes("1 modules")).toEqual(true)
-  for mode in [["--list"], ["--hash"], ["--dump", "x"]] {
-    const got = said([...inVl, "std", ...mode], [], false)
-    expect(got.startsWith("1\n") && got.includes("carries no std")).toEqual(
-      true,
+  // Both hosts carry the same std, and read another where `$VL_STD` names one, less its entries
+  // that cannot be read.
+  const other = scratchDir("vl-host-std")
+  writeIn(other, "a.vl", "export const a = 1\n")
+  runIn(other, ["ln", "-s", "nowhere.vl", "b.vl"])
+  const report = (host: string[], std: string) => said([...host, "std"], ["VL_STD=" + std], false)
+  for std in [env("VL_STD"), other] {
+    // The vl host says that the std is replaced, as a released `vl` does.
+    const note = "vl: using std from $VL_STD (\{std})\n"
+    const got = report(inVl, std)
+    expect(got.includes(note)).toEqual(true)
+    expect(got.replace(note, "")).toEqual(report([env("VL_BIN")], std))
+  }
+  expect(report(inVl, other).includes("1 modules")).toEqual(true)
+  for mode in ["--list", "--hash"] {
+    expect(said([...inVl, "std", mode], [], false)).toEqual(
+      said([env("VL_BIN"), "std", mode], [], false),
     )
   }
+  const dump = scratchDir("vl-host-dump")
+  const dumped = said([...inVl, "std", "--dump", dump], [], false)
+  expect(dumped.startsWith("0\nwrote ")).toEqual(true)
+  // What it wrote is the std it carries.
+  const hash = split(said([...inVl, "std", "--hash"], [], false), "\n")[1]
+  expect(report(inVl, dump).includes(hash + " (identical)")).toEqual(true)
   for argv in [
     ["run", "a.vl"],
     ["test"],

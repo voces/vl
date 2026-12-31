@@ -20,9 +20,15 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   reads and writes, which registers a call destroys, where jumps go, which other places it names. It does no
   optimization. A checker reads it and proves that every value is where its next use expects it, also after a
   collection. Both processors use it.
-- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR. About six bulk ones
-  (copy, fill, new from parts) stay an instruction of each target, because a loop over `array.get` is much slower in
-  wasm.
+- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR: every runtime helper
+  (`compiler/gen_helpers.vl:tailHelpFnCode`) is an `IrFn` over records, arrays and references. Six operations on
+  arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
+  zeros (`array.new_default`), of one value (`array.new`) and of given parts (`array.new_fixed`), and in one that is
+  there a copy (`array.copy`), a fill (`array.fill`) and constant bytes (`array.init_data`).
+  What a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
+  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers, and longer
+  ones for the joins, appends, slices and short compares of text (`compiler/emit_str_parts.vl`,
+  `compiler/wasmEmit.vl`). None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
 
@@ -180,7 +186,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
-| finding `std` and a module's root | 500 | a carried copy of `std` as VL source |
+| finding `std` and a module's root | 500 | native code; the driver does both |
 
 **The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
 `compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
@@ -189,17 +195,15 @@ backend compiles at step 9:
 
 ```sh
 vl build tools/vl/main.vl -o vlc.wasm
-VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
+vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 ```
 
 **Order.** Each step is a PR of its own.
 
-1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
-2. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child
-   that runs beside others. Each is a row of `FS_FLOOR`; one that becomes a name of `std` needs the owner's approval.
-3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-4. The compile cache in the driver, once it starts as fast as a hit answers.
-5. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
+1. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
+2. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
+3. The compile cache in the driver, once it starts as fast as a hit answers.
+4. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
 
