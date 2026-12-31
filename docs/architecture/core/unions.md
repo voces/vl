@@ -325,6 +325,8 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 - A kept `o` or `o.n` is of its declared type again past such a test, so its `a` is an `M`. Where another member of `o` has an
   `n: { a: i32 }` or hides a nested one, that `a` may be either and is refused. So is a choice of two such, one of three types
   two records deep, and `w.t` of a `const w = o` past `o is { a: i32 | null, t: i32 }` where another member has no `t`.
+- Past `o is { a: "d" | null }`, `o is R` doesn't make `o` an `R` where `R` has an `a: K | null` for `K` a `new string` and another
+  member of `o` has one too. Nor is a link `o.next`, past two tests, of its own type where another member may hide it.
 - `else` of `b is string` for a `new (N | string)` has the types that `N` is made of, and goes to no place of `N`.
 - A `match` with arms for `true` and `false` on a `new boolean` is refused as missing it.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused

@@ -688,15 +688,16 @@ export function pastTest(ts: Types, had: i32, t: i32): i32 {
       return m
     }
     const now = knownAs(ts, m)
-    const known = namedAgain(ts, [], knownAs(ts, from), now)
+    const known = namedAgain(ts, Map(), knownAs(ts, from), now)
     if known == now { return m }
     return if stands(ts, own, known, "value") != NO { own } else { provedAs(ts, own, known) }
   })
   return unionOf(ts, out)
 }
 
-// `known` with each part that is one of `had` but for the name of a nominal type, as `had` says it.
-function namedAgain(ts: Types, done: i64[], had: i32, known: i32): i32 {
+// `known` with each part that is one of `had` but for the name of a nominal type, as `had` says it. `done` has the answer for
+// each pair of the walk, and for one under way `known`: a type that holds itself is as `known` says where it comes round.
+function namedAgain(ts: Types, done: Map<i64, i32>, had: i32, known: i32): i32 {
   if had == known { return known }
   if passedPart(ts, known, had) == had { return had }
   // Whether all of `t`, as what it is made of, is in `known`.
@@ -705,10 +706,10 @@ function namedAgain(ts: Types, done: i64[], had: i32, known: i32): i32 {
     return plain != t && split(ts, plain, known).no == NEVER
   }
   if isAll(had) { return had }
-  // A type that holds itself comes round again.
   const pair = pairKey(had, known)
-  if done.includes(pair) { return known }
-  const inside = done.concat([pair])
+  const found = done[pair]
+  if found != null { return found }
+  done[pair] = known
   const all = membersOf(ts, had)
   const xs = membersOf(ts, known).map((x) => {
     const n = typeAt(ts, structure(ts, x))
@@ -722,13 +723,15 @@ function namedAgain(ts: Types, done: i64[], had: i32, known: i32): i32 {
     let isSame = true
     const kids = n.kids.mapIndexed((k, i) => {
       const at = if n.form == "record" { h.names.indexOf(n.names[i]) } else { i }
-      const now = if at < 0 { k } else { namedAgain(ts, inside, h.kids[at], k) }
+      const now = if at < 0 { k } else { namedAgain(ts, done, h.kids[at], k) }
       isSame = isSame && now == k
       return now
     })
     return if isSame { x } else { node(ts, n.form, "", n.names, n.marks, kids) }
   })
-  return unionOf(ts, xs)
+  const out = unionOf(ts, xs)
+  done[pair] = out
+  return out
 }
 
 // `x` as a value read at type `m` is known: a test of a `readonly` container lets nobody write it.
@@ -775,7 +778,7 @@ function askedOf(ts: Types, m: i32, x: i32): i32 {
   const is_ = provedAs(
     ts,
     n.kids[0],
-    namedAgain(ts, [], recordOf(ts, fields), n.kids[1]),
+    namedAgain(ts, Map(), recordOf(ts, fields), n.kids[1]),
   )
   return if tests(ts, is_, x) == NEVER_FITS { m } else { is_ }
 }
@@ -787,7 +790,7 @@ export function ownAgain(ts: Types, m: i32, x: i32, isIt: boolean): i32 {
   if ts.brands.length == 0 || n.form != "proved" || !holdsName(ts, x) {
     return m
   }
-  const known = namedAgain(ts, [], x, n.kids[1])
+  const known = namedAgain(ts, Map(), x, n.kids[1])
   return if known == n.kids[1] { m } else { provedAs(
     ts,
     n.kids[0],
