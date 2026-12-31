@@ -43,6 +43,7 @@ import {
   oiOf,
   ovOf,
 } from "./ir"
+import { irDce } from "./ir_dce"
 import {
   IrDu,
   irDuDefs,
@@ -678,6 +679,9 @@ function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
 // ── records written more than once ──────────────────────────────────────────────────────────
 
+// The most fields of a member that has references: each copy of it becomes a copy of every field.
+const WEB_FIELDS = 8
+
 // Splits every web of `f`: record variables closed under copies, whose every value is a literal or
 // another member and whose every use is a field read or a copy into a member. No field of one is
 // stored and none is compared, so two members holding one record read as two holding its fields.
@@ -741,7 +745,60 @@ function splitWebs(
     }
   }
   placeAfter(f, after)
+  dropUnread(f, web, hidden, noValue)
   return true
+}
+
+// Ends the copies into `web`'s field locals that nothing reads, and into the locals that only those read, round by
+// round: a record that only they hold may then be split too.
+function dropUnread(
+  f: IrFn,
+  web: Map<i32, i32[]>,
+  hidden: Map<i32, boolean>,
+  noValue: i32,
+) {
+  const held: Map<i32, boolean> = Map()
+  for m in web.keys() {
+    for l in web[m] ?? [] { held[l] = true }
+  }
+  // Only a temp's tree frees reads that the counts of one round don't show.
+  let again = true
+  while again {
+    again = false
+    const d = irDuOf(f)
+    const reads: Map<i32, i32> = Map()
+    const unread: i32[] = []
+    for l in held.keys() {
+      if irDuUses(d, l).length == 0 { unread.push(l) }
+    }
+    while unread.length > 0 {
+      const l = unread.pop()
+      held.delete(l)
+      for u in irDuDefs(d, l) {
+        const o = if u < 0 { null } else { copiedOpnd(f.irNodes[u]) }
+        if o == null { continue }
+        const kind = if o is OVar { f.irVars[o.ov].vKind } else { "" }
+        // A temp must be taken off the stack; to drop another variable would still read it.
+        f.irNodeRep[u] = noValue
+        f.irNodes[u] = {
+          dpV: if kind == "temp" { o } else { oiOf(f.irVars[l].vRep, 0) },
+        }
+        if kind == "temp" { again = true }
+        // The value of an `if` is written in each arm, and what a function gives back beside its result is read
+        // where no use says so.
+        if o is OVar
+          && kind == "local"
+          && !(hidden[o.ov] ?? false)
+          && !f.irRetExtra.includes(o.ov) {
+          held[o.ov] = true
+          const n = (reads[o.ov] ?? irDuUses(d, o.ov).length) - 1
+          reads[o.ov] = n
+          if n == 0 { unread.push(o.ov) }
+        }
+      }
+    }
+    if again { irDce(f) }
+  }
 }
 
 // The member whose field locals `m` shares: where `m` and what it copies are each written once,
@@ -829,22 +886,29 @@ function literalSets(
   return out
 }
 
+// The operand that `n` copies whole into a variable, or null.
+function copiedOpnd(n: IrNode): Opnd | null {
+  if n is SAssign { return n.asSrc }
+  const r = if n is SLet { n.lRhs } else { null }
+  return if r is RCopy { r.cpV } else { null }
+}
+
 // The variable `n` copies whole into another, or -1.
 function copiedVar(n: IrNode): i32 {
-  const r = if n is SLet { n.lRhs } else { null }
-  const o = if n is SAssign { n.asSrc } else { if r is RCopy { r.cpV } else { null } }
+  const o = copiedOpnd(n)
   return if o is OVar { o.ov } else { -1 }
 }
 
-// Whether `v` may join a web, its copies aside (`webClosed`): a record of numbers, not a parameter;
+// Whether `v` may join a web, its copies aside (`webClosed`): a record of fields a local holds, not a parameter;
 // each definition a copy or a literal whose field temps its own body defines for it alone; each use
 // a copy or a field read.
 function webVar(f: IrFn, d: IrDu, v: i32, hidden: Map<i32, boolean>): boolean {
   if f.irVars[v].vKind == "param" || (hidden[v] ?? false) { return false }
   if !(repNodeAt(f.reps, f.irVars[v].vRep) is RRecord) { return false }
   const kids = repNodeKids(f.reps, f.irVars[v].vRep)
+  const wide = kids.length > WEB_FIELDS
   for k in kids {
-    if !repIsScalar(k) { return false }
+    if !heldInLocal(f.reps, k) || wide && !repIsScalar(k) { return false }
   }
   for u in irDuUses(d, v) {
     if u < 0 || u >= f.irNodes.length { return false }

@@ -505,22 +505,41 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
   return all
 }
 
-// What a new list or record of `vs` is made of (`Made.parts`), as for `heldIn`.
-export function partsIn(w: Walk, vs: Value[], names: string[]): Part[] | null {
+// What a new list or record of `vs` is made of (`Made.parts`), as for `heldIn`. `exact` has the `partExact` of each.
+export function partsIn(
+  w: Walk,
+  vs: Value[],
+  names: string[],
+  exact: (i32 | null)[],
+): Part[] | null {
+  // Most literals have nothing to tell apart, and a long one pays for each element.
+  if vs.every((v) => isPlain(w, v)) { return [] }
   const all: Part[] = []
   for v, i in vs {
     const name = if i < names.length { names[i] } else { "" }
-    const own = valuesOf(w, v, name)
+    const own = valuesOf(w, v, name, exact[i] ?? -1)
     if own == null { return null }
     for p in own { all.push(p) }
   }
-  const isPlain = (p: Part) => p.comes == "written" && p.parts.length == 0
-  return if all.every(isPlain) { [] } else { all }
+  const isBare = (p: Part) => p.comes == "written" && p.parts.length == 0
+  return if all.every(isBare) { [] } else { all }
 }
 
-// The values that part `name`, which is `v`, may be, or null where nothing says what one is made of.
-function valuesOf(w: Walk, v: Value, name: string): Part[] | null {
-  const exact = partExact(w, v) ?? -1
+// Whether `v` is written out there with all that is in it, and is no choice.
+function isPlain(w: Walk, v: Value): boolean {
+  if isWritten(v) || v.ty == NULL { return true }
+  const m = v.made
+  return m != null
+    && v.tree == null
+    && v.read == null
+    && m.parts != null
+    && m.parts.length == 0
+    && !isHandedBack(m)
+    && !isShared(w, m)
+}
+
+// The values that part `name`, which is `v` and `exact`ly that, may be, or null where nothing says what one is made of.
+function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   const one = (comes: Origin, ty: i32): Part[] => [{ name, comes, ty, exact, parts: [] }]
   if isWritten(v) || v.ty == NULL { return one("written", v.ty) }
   // A number that is not written out goes where a literal does, but to no nominal type.
@@ -541,7 +560,7 @@ function valuesOf(w: Walk, v: Value, name: string): Part[] | null {
         name,
         comes,
         ty: if isApart || m == null { v.ty } else { m.ty },
-        exact: exactly(w, arm).exact ?? -1,
+        exact: if m != null { exact } else { exactly(w, arm).exact ?? -1 },
         parts,
       },
     )
