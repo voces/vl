@@ -2,34 +2,49 @@
 
 import { Opnd } from "../ir"
 import { let_ } from "./code"
-import { F32, F64, I32, I64 } from "./table"
+import {
+  F32,
+  F64,
+  I32,
+  I64,
+  U32,
+  U64,
+  isInteger,
+  isUnsigned,
+  machineOf,
+} from "./table"
 import { Walk } from "./values"
 
-// The codes of `i32.trunc_f64_s` and `i64.trunc_sat_f64_s`. V8 converts to an `i32` faster with the one that
+// The codes of `i32.trunc_f64_s` and `i64.trunc_sat_f64_s`, and of those without a sign. V8 converts to an `i32` faster with the one that
 // may trap.
 const CUT_I32 = 0xaa
 const CUT_I64 = 0xfc06
+const CUT_U32 = 0xab
+const CUT_U64 = 0xfc07
 
 export function raw(w: Walk, o: Opnd, prim: string, op: i32, to: i32): Opnd {
   return let_(w.b, to, { nxArgs: [o], nxOp: op, nxSel: "op", nxPrim: prim })
 }
 
-// Number `o` of type `from` as one of type `to`: rounded to a float, or the low half of an `i64`.
+// Number `o` of type `from` as one of type `to`: rounded to a float, or the low bits.
 export function turned(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
-  if from == to { return o }
-  return match from {
+  const wide = machineOf(to)
+  if machineOf(from) == wide { return o }
+  // The instruction for a number without a sign is the one after that for a signed one.
+  const more = if isUnsigned(from) { 1 } else { 0 }
+  return match machineOf(from) {
     I32 => raw(
       w,
       o,
       "i32",
-      if to == I64 { 0xac } else if to == F32 { 0xb2 } else { 0xb7 },
+      more + (if wide == I64 { 0xac } else if to == F32 { 0xb2 } else { 0xb7 }),
       to,
     )
     I64 => raw(
       w,
       o,
       "i64",
-      if to == I32 { 0xa7 } else if to == F32 { 0xb4 } else { 0xb9 },
+      if wide == I32 { 0xa7 } else { more + (if to == F32 { 0xb4 } else { 0xb9 }) },
       to,
     )
     F32 => raw(w, o, "f32", 0xbb, to)
@@ -39,7 +54,18 @@ export function turned(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 
 // Number `o` of type `from` as one of whole type `to`, which holds it.
 export function wholeOf(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
-  if from == I32 || from == I64 { return turned(w, o, from, to) }
+  if isInteger(from) { return turned(w, o, from, to) }
   const x = if from == F32 { turned(w, o, F32, F64) } else { o }
-  return raw(w, x, "f64", if to == I64 { CUT_I64 } else { CUT_I32 }, to)
+  return raw(
+    w,
+    x,
+    "f64",
+    match to {
+      I32 => CUT_I32
+      U32 => CUT_U32
+      U64 => CUT_U64
+      _ => CUT_I64
+    },
+    to,
+  )
 }

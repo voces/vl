@@ -14,7 +14,16 @@ import {
 } from "../ast"
 import { OStr, OVar, Opnd, RStrOp, SLet, StrOp, ovOf } from "../ir"
 import { decodeStr, strToCps } from "../strutil"
-import { UNREACHED, assign, isOver, let_, local, stmt } from "./code"
+import {
+  UNREACHED,
+  assign,
+  binary,
+  imm,
+  isOver,
+  let_,
+  local,
+  stmt,
+} from "./code"
 import { literalTree } from "./consts"
 import { rootOf, shapeOf, structure } from "./shapes"
 import {
@@ -24,6 +33,7 @@ import {
   NEVER,
   NOTHING,
   STR,
+  U64,
   U8,
   V128,
   intText,
@@ -47,6 +57,7 @@ import {
   fault,
   goneBy,
   held,
+  inVariable,
   isAll,
   isApart,
   isGone,
@@ -131,7 +142,7 @@ function isEmpty(o: Opnd): boolean { return o is OStr && o.osText == "" }
 // The most numbers that one join writes.
 const MOST_HOLES = 32
 
-function joinOf(
+export function joinOf(
   w: Walk,
   args: Opnd[],
   reads: Value[],
@@ -148,12 +159,33 @@ function joinOf(
 }
 
 // The text of whole number `v`, which the join that it is a part of writes in place.
-export function wholeHole(w: Walk, v: Value, node: i32): Value {
+function wholeHole(w: Walk, v: Value, node: i32): Value {
   // A constant comes to its value at the width of its own type first (L7.3).
   const t = v.tree
   const own = shapeOf(w.ts, v.ty)
   const o = if t == null { numberAt(w, v, I64, node) } else { atEnd(w, v, () => convert(w, constOperand(w, t, own, node), own, I64)) }
   return joinOf(w, [o], if v.read == null { [] } else { [v] }, [true])
+}
+
+// The text of whole number `v`, which the join that it is a part of writes in place; of a `u64` a string of its own.
+export function numberText(w: Walk, v: Value, node: i32): Value {
+  if shapeOf(w.ts, v.ty) != U64 { return wholeHole(w, v, node) }
+  const o = inVariable(w, plain(U64, operand(w, v, node))).op
+  return plain(
+    STR,
+    choice(
+      w,
+      STR,
+      binary(w.b, BOOL, "lt", o, imm(U64, 0)),
+      () => joinOf(w, [digitsOf(w, o, "divu"), digitsOf(w, o, "remu")], [], [true, true]).op,
+      () => joinOf(w, [o], [], [true]).op,
+    ),
+  )
+}
+
+// Some of the digits of `o`, a `u64` of at least 10: all but the last of them as an `i64` by `divu`, the last by `remu`.
+export function digitsOf(w: Walk, o: Opnd, op: "divu" | "remu"): Opnd {
+  return binary(w.b, U64, op, o, imm(U64, 10))
 }
 
 // Drops statement `node` from the open body, unless something has written a variable in `reads`.

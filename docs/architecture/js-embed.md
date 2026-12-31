@@ -113,10 +113,12 @@ names and `memory` are dropped exactly as the section drops them.
 | 8 | any other reference | opaque, branded | not a value this instance handed out |
 | 9 | any other type held as a wasm scalar | a token object | not a token this instance handed out at a position of the same domain key |
 | 10, 11, 12, 13 | `u8`, `i8`, `u16`, `i16` | number | not an integer that the type holds |
+| 14 | `u32` | number | not an integer in [0, 2^32) |
+| 15 | `u64` | bigint | not a bigint in [0, 2^64) |
 
 - `never` is written as `void`.
-- The range of a small integer is checked by the loader alone. A host that calls the raw exports can pass any `i32`.
-- A position with a scalar valtype is kind 1-5 or 10-13 only when its type is exactly that number type or `boolean`.
+- The range of a small integer or a `u32` is checked by the loader alone. A host that calls the raw exports can pass any `i32`.
+- A position with a scalar valtype is kind 1-5 or 10-15 only when its type is exactly that number type or `boolean`.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
   value, is kind 9. A kind-9 byte is followed by its domain key, the position type's canonical id
   ([`core`](core/README.md)),
