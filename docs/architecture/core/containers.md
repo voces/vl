@@ -213,7 +213,7 @@ function compares two records by their layouts (`equals.vl:byLayout`) and asks w
 the same fields that takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of the layouts (`overlaps.vl:equalFits`), or
 by a test where they leave it open, as with an `i64 | null` beside an `i64` (`takenByBoth`). It is made from the types
 that name it alone. So a side that its place knows as another type (`isAsIs`), or that lost a member to a test
-(`leftMembers`), doesn't use it. Such a side, one written out, two members that can't be compared, and `deepEqual` don't either.
+(`leftMembers`), doesn't use it. Nor do a side written out, two members that can't be compared, and `deepEqual`.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
