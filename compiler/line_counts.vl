@@ -4,13 +4,14 @@
 // (`line_report.vl` reads it), and `vl-src` where the code now stands.
 //
 // A runtime helper, and a function of std, stands for the line of the program that called it: a call from the program to one
-// sets the global that their counts go by. Code of std that `wasm-opt` copied into a function of the program stands for the
-// lines around it. `vl-line` has the rows of the code by those lines, with the last of them for a column.
+// sets the global that their counts go by. Code of std that `wasm-opt` copied into a function of the program stands for
+// that function, since nothing says which call it was. `vl-line` has the rows of the code by what they stand for: a line, or
+// for line 0 the name in place of a file.
 import { SrcMap } from "./addr2line"
 import { i32ToStr } from "./ast"
 import { reversed } from "std:array"
 import { SrcRow, srcIsOwn, srcRowsPut } from "./src_rows"
-import { wfRead } from "./wasm_funcs"
+import { shownName, wfRead } from "./wasm_funcs"
 import { copyBytes, putName, putSleb, putUleb } from "./wasm_names"
 import { wcNew, wcOp, wcU32 } from "./wasm_read"
 import { WasmModule, WasmSubType, wmRead, wmWrite } from "./wasm_write"
@@ -53,15 +54,16 @@ export function countLines(
   const rows: Rows = { at: Map(), names: [], places: Map() }
   rowOf(rows, "", "runtime")
   const made = constantsOf(m)
-  // Whether each body is of the program: its name ends with `@file:line`, and std's code that runs at the start stands in
-  // the program's own start function.
+  // What std's code in each body counts for: the function, where the program has it, as its name (`name@file:line`) says, or
+  // "" for one of std. What std runs at the start stands in the program's own start function.
   const funcs = wfRead(b)
-  const own: boolean[] = []
+  const within: string[] = []
   for i in 0 until m.bodies.length {
     const name = funcs.names[imported + i] ?? ""
     const at = name.indexOf("@")
-    own.push(
-      name == "__start__" || at >= 0 && name.slice(at + 1, at + 5) != "std:",
+    const file = name.slice(at + 1, name.length)
+    within.push(
+      if name == "__start__" { "in the top-level code" } else if at < 0 || file.slice(0, 4) == "std:" { "" } else { innerName(shownName(name)) + " (" + file + ")" },
     )
   }
   // Where the code of each body stands, by its bytes from the body's first, and which line it counts for.
@@ -75,26 +77,32 @@ export function countLines(
     lines.push(counted)
     const c = wcNew(f.src, f.from, f.to)
     let k = placeAt(map, f.from)
-    // The line that the code counts for: "" in a function of std for the calling line's, and in one of the program for
-    // code of std that `standsFor` knows nothing of.
+    // What the code counts for: its line of the program, else the function of the program that has it, or "" in a
+    // function of std for the calling line's.
     let line = ""
     const enter = () => {
       placed(here, map, k, out.length)
-      const at = if isOwn(map, k) { { from: k, to: k } } else if own[i] { standsFor(map, k, f.from, f.to) } else { null }
-      line = if at == null { "" } else { lineOf(rows, map, at) }
-      if at != null {
+      ends(counted, out.length)
+      line = if isOwn(map, k) { lineOf(rows, map, k) } else { within[i] }
+      if isOwn(map, k) {
+        placed(counted, map, k, out.length)
+      } else if line != "" {
         counted.push(
-          rowFrom(map, at.from, map.places[at.to].line + 1, out.length),
+          {
+            from: out.length,
+            to: -1,
+            line: 0,
+            col: 0,
+            file: map.sources.length + i,
+          },
         )
-      } else if own[i] {
-        counted.push({ from: out.length, to: -1, line: 0, col: 0, file: 0 })
       }
     }
     enter()
     // The calling line, which a call that runs a function of the program changes.
     let caller = m.types[m.funcTypes[i]].params.length
     for n in f.localCount { caller += n }
-    if !own[i] {
+    if within[i] == "" {
       f.localCount.push(1)
       f.localType.push(0x7f)
       getGlobal(out, g.line)
@@ -106,17 +114,15 @@ export function countLines(
       while k + 1 < map.places.length && map.places[k + 1].off <= c.pos {
         k += 1
       }
-      if k != was {
-        ends(counted, out.length)
-        enter()
-      }
+      if k != was { enter() }
       const at = c.pos
       const op = wcOp(c)
-      const by = if line != "" { rowOf(rows, line, "runtime") } else if own[i] { 0 } else { -1 }
+      const by = if line != "" { rowOf(rows, line, "runtime") } else { -1 }
       const direct = op == 0x10 || op == 0x12
       const through = op == 0x11 || op >= 0x13 && op <= 0x15
       if by >= 0
-        && (through || direct && c.imm >= imported && !own[c.imm - imported]) {
+        && (through
+          || direct && c.imm >= imported && within[c.imm - imported] == "") {
         out.push(0x41)
         putSleb(out, 2 * by)
         setGlobal(out, g.line)
@@ -134,7 +140,7 @@ export function countLines(
         )
       }
       copyBytes(out, f.src, at, c.pos - at)
-      if !own[i] && (op == 0x10 || op == 0x11 || op == 0x14) {
+      if within[i] == "" && (op == 0x10 || op == 0x11 || op == 0x14) {
         out.push(0x20)
         putUleb(out, caller)
         setGlobal(out, g.line)
@@ -176,7 +182,7 @@ export function countLines(
   grow(m, 7, m.exports.length, 1, shown)
   const w = wmWrite(m)
   // `per` with each place from the module's start.
-  const joined = (per: SrcRow[][]) => {
+  const joined = (per: SrcRow[][], files: string[]) => {
     const all: SrcRow[] = []
     for at, i in w.codeAt {
       for r in per[i] {
@@ -191,12 +197,12 @@ export function countLines(
         )
       }
     }
-    return { files: map.sources, rows: all }
+    return { files, rows: all }
   }
   const moved: u8[] = []
-  srcRowsPut(moved, joined(src))
+  srcRowsPut(moved, joined(src, map.sources))
   const lined: u8[] = []
-  srcRowsPut(lined, joined(lines), "vl-line")
+  srcRowsPut(lined, joined(lines, [...map.sources, ...within]), "vl-line")
   const said: u8[] = []
   putName(said, "vl-lines")
   putBytes(
@@ -241,37 +247,18 @@ function ends(here: SrcRow[], at: i32) {
 // Ends the last of `here` at `at`, where the code of place `k` begins.
 function placed(here: SrcRow[], map: SrcMap, k: i32, at: i32) {
   ends(here, at)
-  if k >= 0 { here.push(rowFrom(map, k, map.places[k].col, at)) }
+  if k >= 0 { here.push(rowFrom(map, k, at)) }
 }
 
-function rowFrom(map: SrcMap, k: i32, col: i32, at: i32): SrcRow {
+function rowFrom(map: SrcMap, k: i32, at: i32): SrcRow {
   const p = map.places[k]
   return {
     from: at,
     to: -1,
     line: if p.has { p.line + 1 } else { 0 },
-    col,
+    col: p.col,
     file: p.src,
   }
-}
-
-type Span = { from: i32, to: i32 }
-
-// The places of the program that code of std at place `k` may count for, in the body at `from..to`, of a copy:
-// from the line of the program before it to the next one behind it, or the one there is. Null where they are of two
-// files or none is.
-function standsFor(map: SrcMap, k: i32, from: i32, to: i32): Span | null {
-  let a = k
-  while a >= 0 && map.places[a].off >= from && !isOwn(map, a) { a -= 1 }
-  if a >= 0 && !isOwn(map, a) { a = -1 }
-  let b = k + 1
-  while b < map.places.length && map.places[b].off < to && !isOwn(map, b) {
-    b += 1
-  }
-  if b == map.places.length || map.places[b].off >= to { b = a }
-  if a < 0 { a = b }
-  if a < 0 || map.places[a].src != map.places[b].src { return null }
-  return if map.places[a].line > map.places[b].line { { from: b, to: a } } else { { from: a, to: b } }
 }
 
 // How many objects the first values of `m`'s globals are, and their bytes.
@@ -299,6 +286,12 @@ function constantsOf(m: WasmModule): { count: i32, bytes: i32 } {
   return made
 }
 
+// `name` for the report: `main/` is a function without a name in `main`.
+function innerName(name: string): string {
+  const last = name.length - 1
+  return if last >= 0 && name[last] == '/' { "in a function in `" + name.slice(0, last) + "`" } else { "in `" + name + "`" }
+}
+
 // The last place of `map` at or before byte `off`, or -1.
 function placeAt(map: SrcMap, off: i32): i32 {
   let lo = 0
@@ -317,21 +310,11 @@ function isOwn(map: SrcMap, k: i32): boolean {
   return p.has && srcIsOwn(map.sources[p.src])
 }
 
-// `file:line`, or `file:line-line` for several.
-function lineOf(rows: Rows, map: SrcMap, at: Span): string {
-  const p = map.places[at.from]
+function lineOf(rows: Rows, map: SrcMap, k: i32): string {
+  const p = map.places[k]
   const file = map.sources[p.src]
-  const last = map.places[at.to].line
-  const line = file
-    + ":"
-    + i32ToStr(p.line + 1)
-    + (if last == p.line { "" } else { "-" + i32ToStr(last + 1) })
-  if !rows.places.has(line) {
-    rows.places[line] = {
-      file,
-      line: if last == p.line { last + 1 } else { 0 },
-    }
-  }
+  const line = file + ":" + i32ToStr(p.line + 1)
+  if !rows.places.has(line) { rows.places[line] = { file, line: p.line + 1 } }
   return line
 }
 

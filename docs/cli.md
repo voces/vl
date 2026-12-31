@@ -215,7 +215,8 @@ vl: profile: time is sampled where a loop or a function begins, so a loop's line
   the time of a std function counts for the line that calls it.
 - `bytes` is its share of all bytes that the program put in new objects, those that the collector
   has freed since included. What std makes counts for the line that called it. Where `-O` copied code
-  of std into your function, the row may be a range of lines, as `main.vl:11-13`. The sizes are
+  of std into your function, its row is that function, as ``in `main` (main.vl:8)``; build without
+  `-O` to see the line. The sizes are
   those of wasmtime's default collector.
 - With `-O`, a list of records of numbers that is not stored flat has each reason, with the
   line that causes it where one does. A flat list keeps the numbers side by side in one array.

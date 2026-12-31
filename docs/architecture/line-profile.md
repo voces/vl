@@ -8,8 +8,7 @@ gaps are below.
 **Spec:** none. The program under `vl run --profile=lines` computes the same values with the same traps.
 
 **Invariant.** Every object that a program makes is counted once, for the innermost line of the program's own files on
-the stack that made it, or for the range of lines that this line is in. Each reason that the report gives for a list
-that is not flat is one that decided it.
+the stack that made it, or, where `wasm-opt` copied the code of std that makes it, for the function of the program that has the copy.
 
 ## Prevents by construction
 
@@ -26,7 +25,7 @@ list is flat where it gives none ([`flat-lists`](flat-lists.md)). A write or a c
 - **Std and the runtime.** A call from the program sets the global that their counts go by. A function of std sets
   it again behind each of its calls, since a callback may have changed it.
 - **Code that `wasm-opt` copied.** Whose a function is, its name says (`name@file:line`). Code of std in a function of the program counts for
-  the line before and behind it, or for the range of the two (`compiler/line_counts.vl:standsFor`).
+  that function.
 - **The host** (`scripts/vl-host/src/main.rs:line_report`) samples stacks and reads `vl:counts` when the program ends, by itself, by
   `exit` or by a trap. It gives both to `compiler/line_report.vl:lineInCommit` in a new instance of the seed, which writes the text.
 - **The notes** (`compiler/flat_notes.vl:boxedNotes`) say the reasons at each line that fills such a list.
@@ -40,5 +39,6 @@ reasons a list has.
 
 - The sizes are those of wasmtime's default collector, written by hand in `compiler/line_counts.vl`.
 - Time is sampled only where a loop or a function begins, so a loop's line has the time of the lines in it.
-- A range of lines is as near as copied code of std comes, since a source map has no place for the call that was copied.
+- Copied code of std has no line, since a source map has no place for the call that was copied. A mark at each such call
+  before `wasm-opt` runs would be copied with it.
 - `tools/vl/native.vl` has no `--profile=lines`.
