@@ -214,7 +214,8 @@ the same fields that takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of t
 leave it open, as with an `i64 | null` beside an `i64` (`takenByBoth`). It is made from the types that name it alone, so
 a side that its place knows as another type (`isAsIs`) doesn't use it. Such a side, one written out, two members that
 can't be compared, and `deepEqual`, whose list of what it met takes no value in a box, get code for each pair at each
-place.
+place. There, inside another value, and where a member has a `new` type or a `readonly` field, a record that fits two
+members is the one whose box it has: a gap, since it isn't equal to the same record in the other box.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
@@ -341,6 +342,10 @@ compared, and used as keys, where the answer is known from how they were made.
 - So are two lists written out where one has an element from elsewhere and another with the same fields that is written there,
   if the elements are a union or a part of theirs may be null: `[{ name: "o", id: 1 }, { name: "p", id: 2 }] == [op, { name:
   "p", id: 2 }]` for an `op: { name: string, id: Id | null }`. Most other lists of this form are compared.
+- So is a choice between two records with different fields and a null arm, with `!` or `??` after it, in a list or a record
+  written out, beside a union with a `new` type in it: `[(if a { { id: 1, name: "n" } } else if b { { size: 1 } } else { null
+  })!] == [x]` for an `x: { id: Id, name: string } | { size: i32 }`. The message is mostly that another type was expected.
+  Outside a list or a record it is compared.
 - A wrong answer: a choice inside a list or a record written out, whose arms have different fields and one of which holds a
   named constant, beside a `new` type. For `const ADMIN = "admin"` and an `ns: { n: S }[]` that holds "admin", `type S = new
   string`, `ns == [if c { { n: ADMIN } } else { { size: 1 } }]` is false. With `"admin"` written out it is true.

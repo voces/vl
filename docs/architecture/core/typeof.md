@@ -35,7 +35,7 @@ Also one type for a place whose functions have none of their own, at any depth.
 - One of a module: the type of its cell. A type declared as one `typeof` is read anew at each name of it
   (`annotations.vl:typeofIn`), since only a walk types values.
 
-It reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it. `typeof` of a
+It reads no value: `tops.vl:topValue` logs no read for it, so a start may use it before the value is there. `typeof` of a
 function whose result is not written asks for its instance (`tops.vl:typeOfFunction`).
 
 A variable or a field that holds a generic function has no one type, also with the function in a record or list inside it
