@@ -248,6 +248,7 @@ the program's own object (`fixed_texts.vl:addLookups`, `host_entries.vl` for the
 record that goes to a type without one of its fields hides it (`Hidden`), and a type with it may find it again, unless
 both name literals in one field and none in common. What goes where any value may hides all. Writes that a slot doesn't
 take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls takes any text (`asStored`).
+A compare that reads a record as its layout writes no text to it (`JUST_READ`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).
