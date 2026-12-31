@@ -235,16 +235,23 @@ vl2 run program.vl
 streams, signals and the exit code are the program's own, no file is written, and a small program compiles and ends in
 70 ms.
 
-**`vl test`** starts copies of the driver, one for each file, which write the file's program. The driver then starts
-that program, as many at once as there are processors (`linux.vl:startBeside`, `nextEnded`). The program runs its tests
-and reports each to a file, and one started anew goes on behind a test that ended it. Only a call of `exit` puts that
-into the report, so every other end is the failure of the test that ran. Starting programs beside this one
-belongs to the driver alone: `std` has no name for it, and no row of the floor.
+**Copies.** `vl test` and `vl run --batch` start copies of the driver to write the programs of their files, as many as
+there are processors and as the free memory allows. A copy pauses once it is done with a file, which wakes the driver,
+and goes on with the next that it is given (`native.vl:Copy`). It keeps what it checked of each module as records
+([`core-reuse`](../architecture/core/reuse.md)), so `std`, `linux.vl` and `tests.vl` are checked once in each copy; the
+code of a program is made anew. The bytes are those of a copy that compiled nothing before. A file that ends its copy
+costs that file, and a new copy goes on.
 
-**`vl run --batch`** starts copies of the driver too, each of which writes one case's program. Once 64 have
-compiled, their programs run one after the other in the order given. A case that calls `exit` ends alone, with a `.err` for any code but 0, as under the
+**`vl test`** starts the program of each file once it is written, as many at once as there are processors
+(`linux.vl:startBeside`, `nextEnded`). The program runs its tests and reports each to a file, and one started anew goes
+on behind a test that ended it. Only a call of `exit` puts that into the report, so every other end is the failure of
+the test that ran. What does so is in each program (`tests.vl`), so it takes little of `std`. Starting programs beside
+this one belongs to the driver alone: `std` has no name for it, and no row of the floor.
+
+**`vl run --batch`** has copies write the programs of its cases. Once 64 have compiled, they run one after the other in
+the order given. A case that calls `exit` ends alone, with a `.err` for any code but 0, as under the
 JavaScript engines; under wasmtime it ends the batch. What a program says before a trap stands in its `.err`. Under
-`--case-timeout` one case compiles at a time, and one that is stopped loses what it had printed but not yet sent.
+`--case-timeout` one case compiles at a time, each in a new copy, and one that is stopped loses what it had printed but not yet sent.
 
 **`vl run app.wasm`** runs the module on a JavaScript engine (`tools/vl/engine.vl`): on the first of Node, Bun and Deno
 that is installed, or the one of `--engine=`, under which a `.vl` file becomes a module too. There is no other engine
@@ -265,8 +272,8 @@ median of 5 to 9 runs on 4 cores:
 | `vl run`, one line | 14 ms | 41 ms | 4 ms |
 | `vl run scripts/fuzzgen.vl`, 1,409 lines | 107 ms | 290 ms | 7 ms |
 | `vl run bench/games/rts/main.vl` | 1.33 s | 1.97 s | 1.88 s |
-| `vl test`, 40 files of one small test | 1.34 s | 0.91 s | 0.06 s |
-| `vl run --batch`, the same 40 files | 0.27 s | 0.65 s | 0.05 s |
+| `vl test`, 40 files of one small test | 0.39 s | 0.46 s | 0.04 s |
+| `vl run --batch`, the same 40 files | 0.14 s | 0.41 s | 0.05 s |
 | `vl check tests/cases/maps` | 1.07 s | 1.51 s | 0.02 s |
 
 **What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many
@@ -299,11 +306,7 @@ A test file can have no function `vltServe` of its own.
    keep an engine; the others leave the flag out.
 4. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
    `vl test`.
-5. Many small test files, where the driver is slower than the Rust host. A copy takes 100 ms to compile one. The file
-   itself takes 30, `linux.vl` another 30, as in every program that uses the system, and the rest is `tests.vl` with
-   what it needs of `std`. All but the first are the same for each file. A copy that compiles several files in turn saves
-   them only if it keeps those modules checked and compiled; starting it takes 2 ms.
-6. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+5. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
