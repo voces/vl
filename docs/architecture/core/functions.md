@@ -146,10 +146,10 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 `routes.vl` finds them, by the shortest way. The object keeps its one number, so `===` holds.
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
-what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). In a
-member of a union, as for `T | (() => T)`, a function says the same with and without a written result: `bind.vl:addWritten`
-asks what it gives where none is written. While no walk knows that yet, the parameter by itself says nothing either, and
-waits for a later round (`Shared.waits`). One that gives
+what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). Beside the
+parameter by itself, as in `T | (() => T)`, a function binds the same types with and without a written result:
+`bind.vl:addWritten` asks what it gives where none is written (`Met.asked`). While no walk knows that yet, the parameter by
+itself says nothing either, and waits for a later round (`Shared.waits`). One that gives
 nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). One that several
 functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter `(f: F)` that gives
 it back), alike but for its functions, and all the others go there: it stands for the first such type
@@ -283,6 +283,8 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function of the machine that takes or gives one type by its name and another as a value.
 - A lambda in an argument that is one function in one round and another in the next.
 - A function written through one name of a list, map or record, and called through another that doesn't know of it.
+- A type parameter that binds differently because a function's result is written or not, at `T | (() => T)` (but see
+  [open work](../../internals/core-open-work.md)).
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.

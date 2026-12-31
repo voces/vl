@@ -165,8 +165,10 @@ export type Met = {
   said: boolean,
   // `writtenAs` of it.
   exact: i32 | null,
-  // Whether it is asked of one member of a union alone.
-  inUnion: boolean | null,
+  // Whether it stands beside the type parameter itself in a union, of which it is asked for one member alone.
+  beside: boolean | null,
+  // Whether a function without a written result gives it.
+  asked: boolean | null,
 }
 
 // An argument of type `from`, or a part of one, whose type parameters the members `at` of a union say. `closest`: another
@@ -176,6 +178,9 @@ export type Near = {
   at: i32[],
   closest: boolean,
   key: i64,
+  // Whether a type parameter by itself is another member, and whether a function there gives what no walk knows yet.
+  beside: boolean | null,
+  waits: boolean | null,
 }
 
 // The one member that says the type parameters of a part of an argument, by the `key` of its `Near`.
@@ -192,17 +197,18 @@ export function addMet(
   near: Near[],
   picks: Picks | null = null,
 ) {
-  const inUnion = m.inUnion ?? false
-  addIn(w, p, m, hole, met, { seen: Map(), near, picks, inUnion, waits: false })
+  const beside = m.beside ?? false
+  addIn(w, p, m, hole, met, { seen: Map(), near, picks, beside, waits: false })
 }
 
-// What the steps of one `addMet` share: what met each parameter type at each argument type, and its list `near`. `inUnion`
-// says that the step is in a member of a union, and `waits` that a function there gives what no walk knows yet.
+// What the steps of one `addMet` share: what met each parameter type at each argument type, and its list `near`. `beside`
+// says that the step is in a member of a union that has a type parameter by itself too, and `waits` that a function there
+// gives what no walk knows yet.
 type Shared = {
   seen: Map<i64, Met[]>,
   near: Near[],
   picks: Picks | null,
-  inUnion: boolean,
+  beside: boolean,
   waits: boolean,
 }
 
@@ -250,7 +256,14 @@ export function isOfOne(ts: Types, t: i32, h: i32): boolean {
 
 // `x` where only the members `at` say something.
 export function nearAt(x: Near, at: i32[]): Near {
-  return { from: x.from, at, closest: x.closest, key: x.key }
+  return {
+    from: x.from,
+    at,
+    closest: x.closest,
+    key: x.key,
+    beside: x.beside,
+    waits: x.waits,
+  }
 }
 
 // What the members of `x` say of type parameter `hole`.
@@ -262,7 +275,7 @@ export function saidBy(w: Walk, x: Near, hole: i32): Met[] {
     fixed: false,
     told: false,
     said: false,
-    inUnion: true,
+    beside: x.beside,
   }
   const met: Met[] = []
   for t in x.at { addMet(w, t, m, hole, met, []) }
@@ -303,12 +316,17 @@ export function saysOther(
     || isNumber
     && isNum(shapeOf(w.ts, t))
     && (isNew || same(w.ts, commonNumber(w.ts, t, to), to))
+  // What a function without a written result gives is made at the type decided, if it goes there. A part of it that is open
+  // takes any type, but the whole is a list, a record or the like.
+  const isMade = (o: Met) => o.made >= 0 && deliver(w.ts, o.made, to, true).how != "refused"
+  const mayGo = (o: Met) => if o.asked == true && isOpen(w.opens, o.v.ty) && !w.opens.all.has(o.v.ty) { membersOf(w.ts, to).some(
+    (k) => isOneForm(kindOf(w.ts, k), kindOf(w.ts, o.v.ty)),
+  ) } else { goes(o.v.ty) || o.asked == true && isMade(o) }
   // What a function takes may be wider.
   const takes = (t: i32) => t == VOID || deliver(w.ts, to, t, false).how != "refused"
   for m in x.at {
     const met = saidBy(w, nearAt(x, [m]), hole)
-    if met.length > 0
-      && !met.some((o) => goes(o.v.ty) || o.told && takes(o.v.ty)) {
+    if met.length > 0 && !met.some((o) => mayGo(o) || o.told && takes(o.v.ty)) {
       return m
     }
   }
@@ -358,12 +376,12 @@ function sayings(
   all: Met,
   hole: i32,
   met: Met[],
+  near: Near[],
   shared: Shared,
 ): Met[] {
   const found = met.slice(0, met.length)
   const rankOf = (x: i32) => if !says.includes(x) { 2 } else if t >= 0 && namesAll(w.ts, t, x, says) { 0 } else { 1 }
-  const around = shared.inUnion
-  shared.inUnion = true
+  const waited = shared.waits
   shared.waits = false
   for turn in 0 until 3 {
     const had = found.length
@@ -379,7 +397,8 @@ function sayings(
     const isSaid = own.some((o) => shapeOf(w.ts, o.v.ty) != NULL)
     if isSaid && (turn > 0 || areOne(w, own)) { break }
   }
-  shared.inUnion = around
+  for x in near { x.waits = shared.waits }
+  shared.waits = shared.waits || waited
   return found.slice(met.length, found.length)
 }
 
@@ -442,22 +461,23 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
     const all = membersOf(w.ts, v.ty)
     // A member without a type parameter takes the values that it can, but for those with a closer member.
     const rest: i32[] = []
+    const left: Near[] = []
+    const around = shared.beside
+    shared.beside = around || ms.some((x) => w.ts.params.has(x))
     let says = ms
     for part in all {
       // What a test showed of the value is not what its place holds.
       const t = slotType(w.ts, part)
       const near = closest(w, held, free, t)
       near.key = pairKey(p, t)
+      near.beside = shared.beside
       const one = if all.length == 1 { m } else { partOf(m, t) }
       const pick = if shared.picks == null { null } else { shared.picks[near.key] }
       if pick != null {
         // It alone says the types of this part.
         shared.near.push(nearAt(near, [pick]))
         const found: Met[] = []
-        const around = shared.inUnion
-        shared.inUnion = true
         addIn(w, pick, one, hole, found, shared)
-        shared.inUnion = around
         met.push(...(if near.closest { typesFrom(found, 0) } else { found }))
         continue
       }
@@ -465,16 +485,23 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
       if near.at.length > 1 || at.length > 0 { shared.near.push(near) }
       if at.length > 0 {
         met.push(
-          ...typesFrom(sayings(w, at, at, t, [one], one, hole, met, shared), 0),
+          ...typesFrom(
+            sayings(w, at, at, t, [one], one, hole, met, [near], shared),
+            0,
+          ),
         )
       }
       if !near.closest {
         rest.push(t)
+        left.push(near)
         says = if rest.length == 1 && near.at.length > 0 { near.at } else { ms }
       }
     }
     // Of an argument of several types, only what no other member takes is the type parameter's.
-    if rest.length == 0 { return }
+    if rest.length == 0 {
+      shared.beside = around
+      return
+    }
     const one: Met = if rest.length == all.length { m } else { {
       v: plain(unionOf(w.ts, rest), ovOf(-1)),
       made: m.made,
@@ -494,9 +521,11 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
         one,
         hole,
         met,
+        left,
         shared,
       ),
     )
+    shared.beside = around
     return
   }
   const n = kindOf(w.ts, p)
@@ -623,15 +652,19 @@ function addWritten(
   if s == null || s.holes != null || s.params.length < count { return }
   let result = s.result
   const isAsked = result < 0
-    && shared.inUnion
+    && shared.beside
     && s.params.length == count
     && hasPart(w.ts, n.kids[count], [hole])
     && !n.kids.slice(0, count).some((k) => hasParam(w.ts, k))
+  let given: Value | null = null
   if isAsked {
-    result = w.run
-      .gives(w, plain(known, ovOf(-1)), atUnknown(w.opens, p), w.b.node)
-      ?.ty
-      ?? -1
+    given = w.run.gives(
+      w,
+      plain(known, ovOf(-1)),
+      atUnknown(w.opens, p),
+      w.b.node,
+    )
+    result = given?.ty ?? -1
     if result < 0 { shared.waits = true }
   }
   for t, i in s.params.slice(0, count).concat([result]) {
@@ -641,11 +674,12 @@ function addWritten(
       n.kids[i],
       {
         v: plain(t, ovOf(-1)),
-        made: -1,
+        made: if i == count { given?.made?.ty ?? -1 } else { -1 },
         inner: false,
         fixed: false,
         told: true,
         said: false,
+        asked: isAsked && i == count,
       },
       hole,
       met,
