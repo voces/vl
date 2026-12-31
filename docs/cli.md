@@ -33,6 +33,17 @@ optimized code. `-O` and `-O3` need binaryen (below). Each file is optimized on 
 run without `-O`. Under `-O` and `-O3` a trap names its function only with `--names`, and no source
 line.
 
+## Native programs for Linux
+
+`vl build app.vl --target=linux-x64 -o app` writes a program for Linux on x86-64 instead of a WebAssembly module: one
+file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the Linux machine and run it;
+where it was written on Windows or copied without its rights, `chmod +x app` first.
+
+This is new. A program that behaves differently from `vl run` is a bug worth reporting. A native program has no host, so
+one that uses `std:wasm` or declares an `extern` of its own is refused with a message that names it. So are the flags
+about a module (`--wat`, `--source-map`, `--dts`, the memory layout and others). Native programs are always optimized, so
+`-O` and `-O3` change nothing and need no binaryen.
+
 ## Optimizing: binaryen and `-O3`
 
 `-O` / `-O3` (optimize) and `--wat` (text dump) call binaryen (`wasm-opt` / `wasm-dis`) on the

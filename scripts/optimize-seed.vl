@@ -11,7 +11,8 @@
 // stays off because an inlined seed needs about twice the V8 stack the playground runs it under;
 // the native form is never handed to V8, so it inlines, and every function of up to 21 size units at
 // all its calls, as `vl build -O` does (compiler/opt_scan.vl): the readers of the type and syntax
-// tables are that small and called everywhere.
+// tables are that small and called everywhere. It is also built with native programs
+// (`scripts/lib/native_entry.vl`), which `vl build --target=linux-x64` of the released `vl` makes.
 
 import { programArgs } from "std:args"
 import { stderr, stdout, write, writeLine } from "std:io"
@@ -26,6 +27,7 @@ import {
 import { decodeUtf8Unchecked } from "std:bytes"
 import { join, startsWith } from "std:str"
 import { envOr, isFile, mktempDirArgs, selfCompileGcEnv } from "./lib/common"
+import { writeNativeEntry } from "./lib/native_entry"
 
 // The scratch directory this run made, removed on every way out: VL has no exit trap.
 let own = ""
@@ -182,7 +184,19 @@ const work = own
 const passes = if native { ["--always-inline-max-function-size", "21", "-O3"] } else { ["--no-inline=*", "-O"] }
 print("== wasm-opt \{join(passes, " ")} (\{version}) ==")
 childEnv.push({ name: "BINARYEN_CORES", value: envOr("BINARYEN_CORES", "4") })
-const optArgs = [input]
+// What `wasm-opt` reads: the fixpoint, or under `--native` what it makes of the native entry.
+let plain = input
+if native && !optOnly {
+  print("== the fixpoint compiles the compiler with native programs ==")
+  const entry = writeNativeEntry(root)
+  if entry is IoError {
+    stderr.writeLine("optimize-seed: \{entry.msg}")
+    quit(1)
+  }
+  plain = work + "/plain.wasm"
+  must(vl, ["build", entry, "-o", plain, "--compiler", input])
+}
+const optArgs = [plain]
 for p in passes { optArgs.push(p) }
 for f in [
   "--enable-reference-types",

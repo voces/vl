@@ -1,0 +1,80 @@
+// `vl build --target=linux-x64`: a compiler that imports this module makes native programs. The native driver does, and
+// the compiler inside the `vl` that people download (`scripts/lib/native_entry.vl`); the editor's and the playground's
+// don't, since it makes them larger.
+
+import { join } from "std:str"
+import {
+  SYSTEM_MODULE,
+  nameIsFsIntrinsic,
+} from "../../compiler/check_intrinsics"
+import { NoProgram, setNativeTarget } from "../../compiler/cli_build"
+import { closedProgram } from "../../compiler/core_build"
+import { FLOATS_MODULE } from "../../compiler/core/served"
+import { HostModule } from "../../compiler/driver"
+import { PLAIN } from "../../compiler/native/collect"
+import { nativeFile } from "../../compiler/native/program"
+import { carriedNative } from "./native_carried"
+
+// What a native program is given in place of a host.
+export const servedNatively: readonly HostModule[] = [
+  {
+    key: SYSTEM_MODULE,
+    serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
+  },
+  {
+    key: FLOATS_MODULE,
+    serves: (name) => name == "print",
+  },
+]
+
+// The program that was compiled, or why there is none; `noHost` says it of what only a host has: `extern <name>` for a
+// function, the name alone for a variable or a function of `std`'s own, or null where it has nothing to say of them.
+export function machineCode(
+  inColor: boolean,
+  noHost: (names: string[]) => string | null,
+): u8[] | NoProgram {
+  const p = closedProgram()
+  if p == null { return { why: "the compiler kept no program", isBug: true } }
+  const n = nativeFile(p, true, PLAIN, inColor)
+  if n.wrong.length > 0 {
+    const why = "the compiler made a mistake: " + join(n.wrong, "; ")
+    return { why, isBug: true }
+  }
+  if n.file.length > 0 { return n.file }
+  const host = "the host's "
+  const why = noHost(
+    n.refused
+      .filter((x) => x.startsWith(host))
+      .map((x) => x.slice(host.length, x.length)),
+  )
+  return {
+    why: why
+      ?? "this build of the compiler has no machine code for "
+      + join(n.refused, ", "),
+    isBug: false,
+  }
+}
+
+function refusal(names: string[]): string | null {
+  if names.some((x) => x.startsWith("__wasm_")) {
+    return "`std:wasm` runs modules on the engine of a host, and a native program has none"
+  }
+  const own = names.find((x) => !x.startsWith("__"))
+  if own == null { return null }
+  const name = if own.startsWith("extern ") { own.slice(7, own.length) } else { own }
+  return "`\{name}` is `extern`, so a host gives it, and a native program has none"
+}
+
+function modules(): Map<string, string> {
+  const all: Map<string, string> = Map()
+  for m in carriedNative { all["std:" + m.name] = m.src }
+  return all
+}
+
+setNativeTarget(
+  {
+    hosts: [...servedNatively],
+    modules: modules(),
+    program: () => machineCode(false, refusal),
+  },
+)
