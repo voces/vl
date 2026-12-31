@@ -574,12 +574,17 @@ it(
           "type M = new i64",
           "const u: { f: M[] } = { f: [3] }",
           "print({ f: [3] } == u)",
-          "const l: i64[] = [3]",
-          "print(l == u.f)",
         ],
       ),
     ).toEqual(
-      "true true",
+      "true",
+    )
+    expect(
+      wrong(
+        "type M = new i64\nconst u: M[] = [3]\nconst l: i64[] = [3]\nprint(l == u)",
+      ),
+    ).toEqual(
+      "`==` compares numbers of one type, and this compares i64 with M",
     )
   },
 )
@@ -737,7 +742,7 @@ it("refuses numbers of two types beside null, one of them nominal", () => {
         + "function f(a: { x: M | null }, b: { x: i32 | null }): boolean { return a == b }\nprint(f({ x: 4 }, { x: 4 }))",
     ),
   ).toEqual(
-    "cannot compare {x: M | null} with {x: i32 | null}",
+    "`==` compares numbers of one type, and this compares M with i32",
   )
 })
 
@@ -1156,6 +1161,35 @@ it(
 )
 
 it(
+  "finds nothing in common in values of two nominal types, at any depth",
+  () => {
+    expect(
+      prints(
+        "new-types-apart",
+        [
+          "type A = new i32",
+          "type B = new i32",
+          "type I = new string",
+          "type J = new string",
+          "function lists(x: A[] | string, y: B[] | string): boolean { return x == y }",
+          "print(\"\\{lists([1], [1])} \\{lists([], [])}\")",
+          "function base(x: A[] | string, y: i32[] | string): boolean { return x == y }",
+          "print(base([1], [1]))",
+          "function fields(x: { p: A | null } | string, y: { p: B | null } | string): boolean { return x == y }",
+          "print(\"\\{fields({ p: 1 }, { p: 1 })} \\{fields({ p: null }, { p: null })}\")",
+          "function texts(x: I[], y: J[]): boolean { return x == y }",
+          "print(\"\\{texts([\"a\"], [\"a\"])} \\{texts([], [])}\")",
+          "function shared(x: A[] | string, y: A[] | readonly i32[]): boolean { return x == y }",
+          "print(shared([1], [1]))",
+        ],
+      ),
+    ).toEqual(
+      "false true false false true false true true",
+    )
+  },
+)
+
+it(
   "reads, writes and walks a map or set of a nominal type wherever it is kept",
   () => {
     expect(
@@ -1193,6 +1227,271 @@ it(
       ),
     ).toEqual(
       "1 2 9 true a1 true true 0 4 5 z- 1",
+    )
+  },
+)
+
+it(
+  "refuses a variable of the base, or of another new type, beside a new type or null",
+  () => {
+    const types = "type A = new i32\ntype B = new i32\nfunction mk(): B { return 1 }\n"
+    for body in [
+      "for x, i in xs { print(x == i) }",
+      "let i = 0\n  while i < 2 { print(xs[i] != i); i += 1 }",
+      "const v = mk()\n  print(xs[0] == v)",
+    ] {
+      expect(
+        wrong("\{types}function f(xs: (A | null)[]) {\n  \{body}\n}\nf([1, 2])").includes(
+          "cannot compare A | null with",
+        ),
+      ).toEqual(
+        true,
+      )
+    }
+  },
+)
+
+it(
+  "compares a choice of a constant and null in a part beside a new type over several types",
+  () => {
+    expect(
+      prints(
+        "new-types-part-choices",
+        [
+          "type M = new i32",
+          "type S = new string",
+          "type W = new (i32 | string)",
+          "const four = 1",
+          "const t = \"xy\"",
+          "function m(x: i32): M { return x as M }",
+          "function s(x: string): S { return x as S }",
+          "function yes(x: i32): boolean { return x > 0 }",
+          "function field(u: { a: W | null }, b: boolean): boolean { return { a: if b { null } else { 1 } } == u }",
+          "print(field({ a: 1 }, yes(0)))",
+          "print(field({ a: 1 }, yes(1)))",
+          "print(field({ a: \"1\" }, yes(0)))",
+          "function item(u: (W | null)[], b: boolean): boolean { return u == [if b { null } else { four }] }",
+          "print(item([1], yes(0)))",
+          "print(item([2], yes(0)))",
+          "function deep(u: { a: W | null }[], b: boolean): boolean { return [{ a: if b { null } else { \"a\" } }] == u }",
+          "print(deep([{ a: \"a\" }], yes(0)))",
+        ],
+      ),
+    ).toEqual(
+      "true false false true false true",
+    )
+  },
+)
+
+it("compares a constant written before what makes the other side", () => {
+  expect(
+    prints(
+      "new-types-made-after",
+      [
+        "type M = new i32",
+        "type S = new string",
+        "type W = new (i32 | string)",
+        "const four = 1",
+        "const t = \"xy\"",
+        "function m(x: i32): M { return x as M }",
+        "function s(x: string): S { return x as S }",
+        "function yes(x: i32): boolean { return x > 0 }",
+        "const o = m(1)",
+        "const l: M[] = [1]",
+        "function g(): M[] { return [m(1)] }",
+        "function h(): { a: W | null } { return { a: 1 } }",
+        "print([four] == [o])",
+        "print([four] == [m(2)])",
+        "print([four] == g())",
+        "print([four] == [...l])",
+        "print([if yes(0) { 2 } else { four }] == g())",
+        "print({ a: four } == h())",
+        "print({ a: if yes(0) { null } else { four } } == h())",
+        "print([t, \"z\"] == [s(\"xy\"), s(\"z\")])",
+      ],
+    ),
+  ).toEqual(
+    "true false true true true true true true",
+  )
+})
+
+it(
+  "refuses a variable of a literal type beside a new type, also in a choice with a constant",
+  () => {
+    const start = "type M = new i32\ntype S = new string\nfunction m(x: i32): M { return x as M }\nfunction yes(x: i32): boolean { return x > 0 }\nfunction f(x: 1 | 2, l: M[], o: { a: M }, k: (1 | 2)[], u: (M | null)[]) {\n  "
+    for test in [
+      "(if yes(0) { 3 } else { x }) == m(1)",
+      "[if yes(0) { 3 } else { x }] == l",
+      "{ a: if yes(0) { 3 } else { x } } == o",
+      "[x] == l",
+      "k == l",
+      "k == u",
+    ] {
+      const said = wrong(
+        "\{start}print(\{test})\n}\nf(1, [1], { a: 1 }, [1], [1])",
+      )
+      expect(said.includes("i32 with M") || said.includes("cannot compare")).toEqual(
+        true,
+      )
+    }
+  },
+)
+
+it(
+  "refuses a named constant in one arm where another arm has a type, beside a new type",
+  () => {
+    for t in ["{ a: M | null }", "{ a: S | null }", "{ a: readonly S[] }"] {
+      const part = if t.includes("M") { "four" } else { "word" }
+      const made = if t.includes("[]") { "{ a: [\{part}] }" } else { "{ a: \{part} }" }
+      for choice in [
+        "if b { k } else { \{made} }",
+        "match b { true => k, false => \{made} }",
+        "if b { k } else if !b { null } else { \{made} }",
+      ] {
+        const start = "type M = new i32\ntype S = new string\nconst four = 4\nconst word = \"a\"\n"
+        const said = wrong(
+          "\{start}function f(b: boolean, k: \{t}, u: \{t}): boolean { return (\{choice}) == u }\nprint(f(true, { a: \{if t.includes("[]") { "[]" } else { "null" }} }, { a: \{if t.includes("[]") { "[]" } else { "null" }} }))",
+        )
+        expect(said.includes("cannot compare")).toEqual(true)
+      }
+    }
+  },
+)
+
+it("compares a null written out beside a new type that has null inside", () => {
+  expect(
+    prints(
+      "new-types-null-inside",
+      [
+        "type M = new i32",
+        "type N = new (i32 | null)",
+        "type D = new (string | null)",
+        "type NN = new (M | null)",
+        "type R = new ({ k: i32 } | null)",
+        "type L = new (i32[] | null)",
+        "const four = 4",
+        "function yes(x: i32): boolean { return x > 0 }",
+        "function n(p: N[]): boolean { return [4, null] == p }",
+        "print(n([4, null]))",
+        "print(n([4, 4]))",
+        "function g(): N[] { return [4, null] }",
+        "print([four, null] == g())",
+        "print(g() != [null, four])",
+        "function d(p: { a: D[] }): boolean { return { a: [\"a\", null] } == p }",
+        "print(d({ a: [\"a\", null] }))",
+        "function r(p: R[]): boolean { return p == [{ k: 1 }, null] }",
+        "print(r([{ k: 1 }, null]))",
+        "function l(p: L[]): boolean { return p == [[], null] }",
+        "print(l([[], null]))",
+        "function u(p: (N | string)[]): boolean { return p == [4, null, \"a\"] }",
+        "print(u([4, null, \"a\"]))",
+        "function c(p: { a: N }, b: boolean): boolean { return p == { a: if b { 4 } else { null } } }",
+        "print(c({ a: 4 }, yes(1)))",
+        "print(c({ a: null }, yes(0)))",
+        "print(c({ a: 4 }, yes(0)))",
+        "function nn(p: NN[]): boolean { return p == [if yes(1) { four } else { null }, null] }",
+        "print(nn([4, null]))",
+      ],
+    ),
+  ).toEqual(
+    "true false true true true true true true true true false true",
+  )
+})
+
+it("compares a named constant beside a new type made of another", () => {
+  expect(
+    prints(
+      "new-types-of-new",
+      [
+        "type M = new i32",
+        "type S = new string",
+        "type X = new (M[])",
+        "type R = new ({ m: M, s: S })",
+        "const four = 4",
+        "const w = \"a\"",
+        "function x(p: X[]): boolean { return p == [[four]] }",
+        "print(x([[4]]))",
+        "print(x([[5]]))",
+        "function r(p: { r: R }[]): boolean { return p == [{ r: { m: four, s: w } }] }",
+        "print(r([{ r: { m: 4, s: \"a\" } }]))",
+        "print(r([{ r: { m: 4, s: \"b\" } }]))",
+      ],
+    ),
+  ).toEqual(
+    "true false true false",
+  )
+})
+
+it("compares a choice of constants beside a new type", () => {
+  expect(
+    prints(
+      "new-types-choices",
+      [
+        "type A = new i32",
+        "type S = new string",
+        "type W = new (i32 | string)",
+        "type E = new (\"x\" | \"y\")",
+        "const c = 1",
+        "const t = \"x\"",
+        "function bare(u: A | null, b: boolean): boolean { return u == (if b { 1 } else { null }) }",
+        "print(\"\\{bare(1, true)} \\{bare(1, false)}\")",
+        "function text(u: { a: S } | null, k: i32): boolean { return u == { a: match k { 1 => \"x\", _ => \"y\" } } }",
+        "print(\"\\{text({ a: \"x\" }, 1)} \\{text({ a: \"x\" }, 2)}\")",
+        "function items(u: (A | null)[], b: boolean): boolean { return u == [if b { 1 } else { null }, 2] }",
+        "print(\"\\{items([1, 2], true)} \\{items([1, 2], false)}\")",
+        "function named(u: { a: A } | null, b: boolean): boolean { return u == (if b { { a: c } } else { null }) }",
+        "print(\"\\{named({ a: 1 }, true)} \\{named({ a: 1 }, false)}\")",
+        "function mixed(u: S | { a: A }, b: boolean): boolean { return u == (if b { \"x\" } else { { a: c } }) }",
+        "print(\"\\{mixed(\"x\", true)} \\{mixed({ a: 1 }, false)} \\{mixed({ a: 2 }, false)}\")",
+        "function arm(u: A | S, b: boolean, k: A): boolean { return u == (if b { \"x\" } else { k }) }",
+        "print(\"\\{arm(\"x\", true, 1)} \\{arm(1, false, 1)} \\{arm(1, true, 1)}\")",
+        "function several(u: W[]): boolean { return u == [c] }",
+        "print(\"\\{several([1])} \\{several([\"1\"])}\")",
+        "function literals(u: { a: E } | null): boolean { return u == { a: t } }",
+        "print(\"\\{literals({ a: \"x\" })} \\{literals({ a: \"y\" })}\")",
+      ],
+    ),
+  ).toEqual(
+    "true false true false true false true false true true false true true false true false true false",
+  )
+})
+
+it(
+  "compares a named constant beside a new type, and no variable of its base",
+  () => {
+    const types = "type A = new i32\ntype B = new i32\ntype S = new string\nconst c = 1\nconst t = \"a\"\n"
+    expect(
+      prints(
+        "new-types-constants",
+        [
+          "\{types}function f(u: { a: A, b: B } | null, k: B): boolean { return u == { a: c, b: k } }",
+          "print(\"\\{f({ a: 1, b: 3 }, 3)} \\{f({ a: 2, b: 3 }, 3)}\")",
+          "function g(u: { n: S, l: S[] }): boolean { return u == { n: t, l: [t] } }",
+          "print(g({ n: \"a\", l: [\"a\"] }))",
+          "function h(u: (B | S)[]): boolean { return [t] == u }",
+          "print(h([\"a\"]))",
+          "type X = { p: { q: A } } | { m: i32 }",
+          "type Y = { p: { q: B } } | { m: i32 }",
+          "function j(x: X, y: Y): boolean { return x == y }",
+          "print(\"\\{j({ m: 1 }, { m: 1 })} \\{j({ p: { q: 1 } }, { p: { q: 1 } })}\")",
+        ],
+      ),
+    ).toEqual(
+      "true false true true true false",
+    )
+    expect(
+      wrong(
+        "\{types}function i(u: { a: A } | null, k: i32): boolean { return u == { a: k } }\nprint(i({ a: 1 }, 1))",
+      ),
+    ).toEqual(
+      "`==` compares numbers of one type, and this compares A with i32",
+    )
+    expect(
+      wrong(
+        "\{types}function f(z: A[], k: i32): boolean { return [k] == z }\nprint(f([1], 1))",
+      ),
+    ).toEqual(
+      "`==` compares numbers of one type, and this compares i32 with A",
     )
   },
 )

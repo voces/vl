@@ -310,6 +310,8 @@ export type Value = {
   named: i32,
   // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
   ways: Way[] | null,
+  // Whether it chooses from constants, beside which other arms give nothing of what nominal types are made of.
+  constants: boolean,
   // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
   reads: Binding[] | null,
 }
@@ -1104,6 +1106,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     typed: -1,
     named: -1,
     ways: null,
+    constants: false,
     reads: null,
   }
 }
@@ -1351,6 +1354,7 @@ export function plain(ty: i32, op: Opnd): Value {
     typed: -1,
     named: -1,
     ways: null,
+    constants: false,
     reads: null,
   }
 }
@@ -1388,6 +1392,7 @@ export function constant(t: Tree, called: boolean): Value {
     typed: -1,
     named: -1,
     ways: null,
+    constants: false,
     reads: null,
   }
 }
@@ -1648,6 +1653,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     annotated: v.annotated,
     room: v.room,
     ways: v.ways,
+    constants: v.constants,
     reads: v.reads,
   }
 }
@@ -2875,6 +2881,27 @@ export function isUnnamed(v: Value): boolean {
     && (v.ty == NULL || isWritten(v) || v.made != null && v.read == null)
 }
 
+// Whether a value of type `t` may be a number, a text or a `boolean` of no nominal type.
+function holdsBase(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).some(
+    (m) => !isNew(ts, m)
+      && shapeOf(ts, m) != NULL
+      && kindOf(ts, literalBase(ts, m)).form == "prim",
+  )
+}
+
+// Whether `v` is a constant, also one that a name stands for, or a choice of such; of a list or a record that is written out
+// its own parts say it (`Made.parts`).
+export function isOfConstants(v: Value): boolean {
+  return v.constants
+    || v.called
+    || v.tree != null
+    || v.ty == NULL
+    || isWritten(v)
+    || v.read == null
+    && (v.made != null || v.arms != null && !v.arms.some((m) => m.named))
+}
+
 // What type the meeting of `a` and `b` has by its name, for `Value.named`. Two nominal types that don't mix (T10.2) are
 // a union that `twinsMeet` refuses.
 export function namedAmong(w: Walk, a: Value, b: Value): i32 {
@@ -2901,6 +2928,8 @@ export function namedAmong(w: Walk, a: Value, b: Value): i32 {
 // Gives `v`, the meeting of `arms` at `node`, the type that it has by its name, and what the arms read.
 export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
   if arms.length == 0 || isGone(v.ty) || v.ty == VOID { return }
+  v.constants = arms.some(isOfConstants)
+    && arms.every((x) => isOfConstants(x) || !holdsBase(w.ts, x.ty))
   const reads: Binding[] = []
   for x in arms {
     const r = x.read
@@ -3246,6 +3275,7 @@ export function inVariable(w: Walk, v: Value): Value {
   r.words = v.words
   r.typed = v.typed
   r.named = v.named
+  r.constants = v.constants
   r.made = v.made
   r.tick = v.tick
   return r

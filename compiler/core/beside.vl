@@ -23,6 +23,7 @@ import {
 } from "./shapes"
 import {
   I32,
+  NEVER,
   NOTHING,
   NULL,
   TypeNode,
@@ -37,13 +38,14 @@ import {
 import { Field, recordOf, slotType } from "./types"
 import { mayBeNull } from "./values"
 
-// `at` is the type that the part is made at, and `fits` says that a place of the other side's type holds it as it is, so
-// that the part is made at that one. Two parts are `apart` where they have no value in common. `a` and `b` are the two
-// number types where they are `numbers`; for a number `past` the small integers `a`, `name` is that number. `unbuilt` is a
-// nominal type with small integers beside others, which it would cut, or several members that it could be made as.
+// A part is made at type `at`, which `fits` a place of the other side as it is, and `told` is `at` with the nominal
+// type for each constant that is compared as one. Two are `apart` with no value in common, and `numbers` of types `a`
+// and `b`. A number `name` is `past` the small integers `a`. `unbuilt`: it would be cut, or several members could
+// take it.
 export type Beside = {
   how: "some" | "apart" | "numbers" | "past" | "unbuilt",
   at: i32,
+  told: i32,
   fits: boolean,
   a: i32,
   b: i32,
@@ -51,17 +53,20 @@ export type Beside = {
 }
 
 // Where a part of the written value comes from: it is written there; it has a name, or nothing says which it is, so
-// that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has. What comes from elsewhere
-// stays a `ty`: it is this part, or one of the elements that a list has there. That is -1 where nothing does.
+// that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has, and may be of `constants`,
+// which are compared as the nominal type beside them. What comes from elsewhere stays a `ty`, or one of type `constants`:
+// it is this part, or one of the elements that a list has there. That is -1 where nothing does.
 type From = {
-  how: "written" | "named" | "fixed",
+  how: "written" | "named" | "fixed" | "constants",
   ty: i32,
+  constants: i32,
   kids: Map<string, i32>,
 }
 
 const WRITTEN = 0
 const NAMED = 1
 const FIXED = 2
+const CONSTANTS = 3
 
 // One walk: `froms` are the places of parts that `Made` tells apart, and `known` has the answer for each pair of types
 // at each of them, so that a pair is looked at once however often the types hold it.
@@ -77,9 +82,10 @@ function newBoth(ts: Types): Both {
   return {
     ts,
     froms: [
-      { how: "written", ty: -1, kids: Map() },
-      { how: "named", ty: -1, kids: Map() },
-      { how: "fixed", ty: -1, kids: Map() },
+      { how: "written", ty: -1, constants: -1, kids: Map() },
+      { how: "named", ty: -1, constants: -1, kids: Map() },
+      { how: "fixed", ty: -1, constants: -1, kids: Map() },
+      { how: "constants", ty: -1, constants: -1, kids: Map() },
     ],
     known: Map(),
     wide: false,
@@ -89,6 +95,11 @@ function newBoth(ts: Types): Both {
 // What a value of type `t`, which stays as it is, is beside a `other`.
 export function besideAsIs(ts: Types, t: i32, other: i32): Beside {
   return meet(newBoth(ts), t, other, FIXED)
+}
+
+// The same for a choice of constants.
+export function besideConstants(ts: Types, t: i32, other: i32): Beside {
+  return meet(newBoth(ts), t, other, CONSTANTS)
 }
 
 // What a value of type `t`, which is made as one of `all`, is made at beside a `other`, for each of them.
@@ -119,9 +130,14 @@ function fromOf(w: Both, m: Made): i32 {
   const how: "written" | "named" = if m.parts == null { "named" } else { "written" }
   if parts.length == 0 { return if how == "named" { NAMED } else { WRITTEN } }
   const at = w.froms.length
-  w.froms.push({ how, ty: -1, kids: Map() })
+  w.froms.push({ how, ty: -1, constants: -1, kids: Map() })
   for h in parts { addPart(w, at, h) }
   return at
+}
+
+// `t` with each nominal type in it as what that is made of.
+export function basesIn(ts: Types, t: i32): i32 {
+  return rewrite(ts, Map(), "beside base", t, (k) => rootOf(ts, k))
 }
 
 // `t` with an `i32` for each small integer in it, but for those in nominal types.
@@ -141,7 +157,7 @@ function addPart(w: Both, from: i32, h: Held) {
   for name in h.path {
     const had = w.froms[at].kids[name]
     if had == null {
-      w.froms.push({ how: w.froms[at].how, ty: -1, kids: Map() })
+      w.froms.push({ how: w.froms[at].how, ty: -1, constants: -1, kids: Map() })
       w.froms[at].kids[name] = w.froms.length - 1
       at = w.froms.length - 1
     } else {
@@ -149,11 +165,9 @@ function addPart(w: Both, from: i32, h: Held) {
     }
   }
   const f = w.froms[at]
-  if h.short ?? false {
-    f.how = "named"
-  } else {
-    f.ty = if f.ty >= 0 { unionOf(w.ts, [f.ty, h.ty]) } else { h.ty }
-  }
+  if h.short ?? false { f.how = "named" }
+  else if h.constants ?? false { f.constants = joined(w.ts, f.constants, h.ty) }
+  else { f.ty = joined(w.ts, f.ty, h.ty) }
 }
 
 // The place of part `name`, or for "" of the elements or values, of one at place `from`.
@@ -163,20 +177,40 @@ function partOf(w: Both, from: i32, name: string): i32 {
     ?? (if f.how == "written" { WRITTEN } else if f.how == "named" { NAMED } else { FIXED })
 }
 
-function some_(at: i32, fits: boolean): Beside {
-  return { how: "some", at, fits, a: -1, b: -1, name: "" }
+function some_(at: i32, fits: boolean, told: i32 = NEVER): Beside {
+  return {
+    how: "some",
+    at,
+    told: if told == NEVER { at } else { told },
+    fits,
+    a: -1,
+    b: -1,
+    name: "",
+  }
 }
 
 function apart(at: i32): Beside {
-  return { how: "apart", at, fits: false, a: -1, b: -1, name: "" }
+  return { how: "apart", at, told: at, fits: false, a: -1, b: -1, name: "" }
+}
+
+function joined(ts: Types, a: i32, b: i32): i32 {
+  return if a >= 0 { unionOf(ts, [a, b]) } else { b }
 }
 
 function meet(w: Both, x: i32, t: i32, from: i32): Beside {
-  const kept = keptIn(w.ts, x, w.froms[from].ty)
-  if kept < 0 { return meetHere(w, x, t, from) }
-  const own = meet(w, kept, t, FIXED)
+  const f = w.froms[from]
+  let own: Beside | null = null
+  let all = -1
+  for ty, i in [f.ty, f.constants] {
+    const kept = keptIn(w.ts, x, ty)
+    if kept < 0 { continue }
+    const one = meet(w, kept, t, if i == 0 { FIXED } else { CONSTANTS })
+    own = if own == null { one } else { both(w.ts, own, one) }
+    all = joined(w.ts, all, kept)
+  }
+  if own == null { return meetHere(w, x, t, from) }
   // The others of the same list are written out.
-  return if same(w.ts, exactAlone(w.ts, x), exactAlone(w.ts, kept)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
+  return if same(w.ts, exactAlone(w.ts, x), exactAlone(w.ts, all)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
 }
 
 // What a value of type `x` may be of `kept`, the types that the elements of its list have which come from elsewhere, or
@@ -217,7 +251,8 @@ function meetAll(w: Both, x: i32, t: i32, from: i32): Beside {
   const ks = membersOf(ts, knownAs(ts, t)).filter((k) => shapeOf(ts, k) != NULL)
   let out: Beside | null = null
   for m in membersOf(ts, knownAs(ts, x)) {
-    const one: Beside = if shapeOf(ts, m) != NULL { among(w, m, ks, t, from) } else if mayBeNull(ts, to) || to == NULL { some_(NULL, true) } else { apart(NULL) }
+    // A null goes to the place's own first, else to a nominal type that has one inside, as any other member.
+    const one: Beside = if shapeOf(ts, m) == NULL && (mayBeNull(ts, to) || to == NULL) { some_(NULL, true) } else { among(w, m, ks, t, from) }
     out = if out == null { one } else { both(ts, out, one) }
   }
   return out ?? apart(x)
@@ -229,6 +264,7 @@ function both(ts: Types, a: Beside, b: Beside): Beside {
   return {
     how: first.how,
     at: unionOf(ts, [a.at, b.at]),
+    told: unionOf(ts, [a.told, b.told]),
     fits: a.fits && b.fits,
     a: first.a,
     b: first.b,
@@ -282,7 +318,10 @@ function onlyOne(w: Both, x: i32, all: Beside[], ks: i32[]): Beside {
     const n = typeAt(ts, k)
     return if isContainer(n) && n.marks[0] { node(ts, n.form, "", n.names, [false], n.kids) } else { k }
   })
-  if all.every((o) => same(ts, read(o.at), read(all[0].at))) { return all[0] }
+  if all.every((o) => same(ts, read(o.at), read(all[0].at))) {
+    // A named constant in it is compared with the one that has a nominal type for it.
+    return all.find((o) => !same(ts, o.told, o.at)) ?? all[0]
+  }
   const alone = exactAlone(ts, x)
   if hasPart(ts, x, [NOTHING, NULL])
     && ks.every((k) => !isWrong(one(w, alone, k, FIXED))) {
@@ -296,6 +335,7 @@ function severalAt(ts: Types, x: i32, t: i32): Beside {
   return {
     how: "unbuilt",
     at: exactAlone(ts, x),
+    told: exactAlone(ts, x),
     fits: false,
     a: x,
     b: t,
@@ -317,11 +357,29 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
     const o = meetHere(w, x, rootOf(ts, k), from)
     if isWrong(o) { return o }
     if f.how != "written" {
-      // A name for a constant is compared as what the nominal type is made of.
-      const isNumeral = typeAt(ts, shapeOf(ts, x)).form == "numeral"
-      return if f.how == "named" && isNumeral { some_(o.at, false) } else { apart(o.at) }
+      const own = shapeOf(ts, x)
+      const isConstant = f.how == "constants"
+        || f.how == "named"
+        && (own == NULL
+        || typeAt(ts, own).form == "numeral"
+        || literalBase(ts, own) != own)
+      if !isConstant || o.how != "some" { return apart(o.at) }
+      // One that is stored with its type is made as the nominal type stores it.
+      const isMany = membersOf(ts, rootOf(ts, k)).length > 1
+      return some_(
+        if isMany { basesIn(ts, rootOf(ts, k)) } else { o.at },
+        false,
+        k,
+      )
     }
-    return if o.fits { some_(k, true) } else if o.how == "some" && w.wide { { how: "unbuilt", at: o.at, fits: false, a: k, b: x, name: "" } } else { apart(o.at) }
+    // Made of constants that are compared as what the nominal type is made of, it is compared as one of that type.
+    if !o.fits
+      && o.how == "some"
+      && same(ts, o.told, rootOf(ts, k))
+      && !same(ts, o.told, o.at) {
+      return some_(o.at, false, k)
+    }
+    return if o.fits { some_(k, true) } else if o.how == "some" && w.wide { { how: "unbuilt", at: o.at, told: o.at, fits: false, a: k, b: x, name: "" } } else { apart(o.at) }
   }
   const s = shapeOf(ts, x)
   const q = shapeOf(ts, k)
@@ -355,7 +413,7 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
 }
 
 function numbers(at: i32, a: i32, b: i32): Beside {
-  return { how: "numbers", at, fits: false, a, b, name: "" }
+  return { how: "numbers", at, told: at, fits: false, a, b, name: "" }
 }
 
 // Numeral `n` beside `k`, numbers of type `base` or, where `isOne`, one of them.
@@ -365,7 +423,7 @@ function numeral(
   k: i32,
   base: i32,
   isOne: boolean,
-  from: "written" | "named" | "fixed",
+  from: "written" | "named" | "fixed" | "constants",
 ): Beside {
   const ts = w.ts
   const alone = numeralAlone(n)
@@ -392,7 +450,15 @@ function numeral(
   // A list with a name takes other numbers too.
   if from != "written" { return byValue(w) }
   if v < range.least || v > range.most {
-    return { how: "past", at: I32, fits: false, a: base, b: I32, name: value }
+    return {
+      how: "past",
+      at: I32,
+      told: I32,
+      fits: false,
+      a: base,
+      b: I32,
+      name: value,
+    }
   }
   return some_(k, true)
 }
@@ -420,18 +486,20 @@ function containers(
   }
   const wrong = all.find(isWrong)
   const fits = all.every((o) => o.fits)
-  if w.froms[from].how == "fixed" { return stays(ts, x, k, fits, wrong) }
-  const own = node(
+  if ["fixed", "constants"].includes(w.froms[from].how) {
+    return stays(ts, x, k, fits, wrong)
+  }
+  const of = (part: (o: Beside) => i32) => node(
     ts,
     a.form,
     "",
     [],
     [false],
-    all.mapIndexed(
-      (o, i) => slotType(ts, if o.fits { b.kids[i] } else { o.at }),
-    ),
+    all.mapIndexed((o, i) => slotType(ts, if o.fits { b.kids[i] } else { part(o) })),
   )
-  return if wrong != null { numbersOf(own, wrong) } else { some_(if fits { k } else { own }, fits) }
+  const own = of((o) => o.at)
+  if wrong != null { return numbersOf(own, wrong) }
+  return if fits { some_(k, true) } else { some_(own, false, of((o) => o.told)) }
 }
 
 // `meet` for two records.
@@ -446,6 +514,7 @@ function records(
   const ts = w.ts
   const how = w.froms[from].how
   const fields: Field[] = []
+  const told: Field[] = []
   let isApart = false
   let fits = true
   let wrong: Beside | null = null
@@ -453,16 +522,18 @@ function records(
     const j = b.names.indexOf(name)
     if j < 0 {
       isApart = true
-      fields.push({ name, ty: exactAlone(ts, a.kids[i]), readonly_: false })
+      const f: Field = { name, ty: exactAlone(ts, a.kids[i]), readonly_: false }
+      fields.push(f)
+      told.push(f)
       continue
     }
     const o = meet(w, a.kids[i], b.kids[j], partOf(w, from, name))
     if o.how == "apart" { isApart = true }
     if isWrong(o) { wrong = wrong ?? o }
     fits = fits && o.fits
-    fields.push(
-      { name, ty: if o.fits { b.kids[j] } else { o.at }, readonly_: b.marks[j] },
-    )
+    const at = (t: i32): Field => ({ name, ty: if o.fits { b.kids[j] } else { t }, readonly_: b.marks[j] })
+    fields.push(at(o.at))
+    told.push(at(o.told))
   }
   for name, j in b.names {
     if a.names.includes(name) { continue }
@@ -470,16 +541,16 @@ function records(
     if how != "written" || !mayBeNull(ts, b.kids[j]) { isApart = true }
   }
   fits = fits && !isApart
-  if how == "fixed" {
+  if how == "fixed" || how == "constants" {
     return if isApart { apart(x) } else { stays(ts, x, k, fits, wrong) }
   }
   const own = if fits { k } else { recordOf(ts, fields) }
   // Two records that differ in another field are never compared by this one.
-  return if isApart { apart(own) } else if wrong != null { numbersOf(own, wrong) } else { some_(own, fits) }
+  return if isApart { apart(own) } else if wrong != null { numbersOf(own, wrong) } else if fits { some_(k, true) } else { some_(own, false, recordOf(ts, told)) }
 }
 
 function numbersOf(at: i32, o: Beside): Beside {
-  return { how: o.how, at, fits: false, a: o.a, b: o.b, name: o.name }
+  return { how: o.how, at, told: at, fits: false, a: o.a, b: o.b, name: o.name }
 }
 
 // `x`, which comes from elsewhere, beside `k`, which holds it where its parts and the type itself do.
@@ -496,5 +567,5 @@ function stays(
 
 // The place of the keys of one at place `from`.
 function keyOf(w: Both, from: i32): i32 {
-  return if w.froms[from].how == "fixed" { FIXED } else { NAMED }
+  return if ["fixed", "constants"].includes(w.froms[from].how) { FIXED } else { NAMED }
 }

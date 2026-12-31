@@ -66,6 +66,7 @@ import {
   unnamed,
 } from "./shapes"
 import { openedType, slotType } from "./types"
+import { haveOtherNames, namesPart } from "./overlaps"
 import { literalText } from "./strings"
 import {
   BOOL,
@@ -105,6 +106,7 @@ import {
   isFunction,
   isGone,
   isNum,
+  isOfConstants,
   lasting,
   mayBeNull,
   noValue,
@@ -742,8 +744,9 @@ export function equalSeveral(
     && isNum(v.ty)
     && membersOf(w.ts, t).some((m) => isNum(shapeOf(w.ts, knownAs(w.ts, m))))
   if !haveCommon(w.ts, a, b) && !meets_(l, r.ty) && !meets_(r, l.ty) {
+    // Where no type is written for a variable, the one that its values or the call give it decides.
     const placed = (at: i32, own: i32) => {
-      const t = placeAt(w, at, own)
+      const t = givenAt(w, at, own)
       return if t == UNSAID { t } else { openedType(w.ts, t) }
     }
     const c = placed(lAt, a)
@@ -754,11 +757,20 @@ export function equalSeveral(
       fault(w, node, { q: "disjoint", left: a, right: b, op })
       return noValue()
     }
-    // A nominal type's value may still be the other's, by what both are made of (T10.2).
+    // What a test left of a nominal type's value may still be the other's, by what both are made of (T10.2).
     const base = (t: i32) => nameless(w.ts, openedType(w.ts, t))
     if !haveCommon(w.ts, base(a), base(b)) {
       findsApart(w, node, op, true, a, b, x >= 0 || y >= 0)
       return plain(BOOL, imm(BOOL, 0))
+    }
+    // A variable with no written type has the one that its values give it.
+    const whole = (at: i32, own: i32) => openedType(w.ts, givenAt(w, at, own))
+    if !isNull
+      && !isOfConstants(l)
+      && !isOfConstants(r)
+      && !haveCommon(w.ts, whole(lAt, l.ty), whole(rAt, r.ty)) {
+      fault(w, node, { q: "disjoint", left: a, right: b, op })
+      return noValue()
     }
   }
   findsApart(w, node, op, false, a, b, false)
@@ -770,7 +782,15 @@ export function equalSeveral(
     answersEqual(w, node, op, rAt, r.ty, x)
     return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x))
   }
-  return pair(w, l, r, at, same)
+  return pair(
+    w,
+    l,
+    r,
+    at,
+    same,
+    // A number written out has gone to the type that the other side has for it.
+    (a, b) => a.tree == null && b.tree == null && namesPart(w.ts, a.ty, b.ty),
+  )
 }
 
 // Whether a value may be both an `a` and a `b`, by their members' kinds.
@@ -815,13 +835,14 @@ function asBase(w: Walk, v: Value): Value {
 }
 
 // Whether `l` equals `r`, each member of the one beside each of the other. A constant among them is a number of
-// type `at`, or of any where that is -1.
+// type `at`, or of any where that is -1. `apart` says of two members, by their names, that no value is of both.
 export function pair(
   w: Walk,
   left: Value,
   right: Value,
   at: i32,
   same: (l: Value, r: Value) => Value,
+  apart: ((l: Value, r: Value) => boolean) | null = null,
 ): Value {
   const l = unfolded(w, left)
   const r = unfolded(w, right)
@@ -833,10 +854,19 @@ export function pair(
       lasting(w, if many(l) { r.op } else { l.op }),
     )
     y.tree = if many(l) { r.tree } else { l.tree }
-    return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same).op))
+    return plain(
+      BOOL,
+      eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same, apart).op),
+    )
   }
-  const a = asPlain(w, asBase(w, l))
-  const b = asPlain(w, asBase(w, r))
+  if apart != null && apart(l, r) { return plain(BOOL, imm(BOOL, 0)) }
+  // Two members that a name inside them parts keep their names, by which they are compared.
+  const isNamed = apart != null
+    && l.tree == null
+    && r.tree == null
+    && haveOtherNames(w.ts, l.ty, r.ty)
+  const a = if isNamed { l } else { asPlain(w, asBase(w, l)) }
+  const b = if isNamed { r } else { asPlain(w, asBase(w, r)) }
   const p = shapeOf(w.ts, a.ty)
   const q = shapeOf(w.ts, b.ty)
   if p == NULL && q == NULL { return plain(BOOL, imm(BOOL, 1)) }

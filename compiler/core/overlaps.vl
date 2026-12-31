@@ -2,13 +2,14 @@
 // and a map of its keys' type.
 
 import { every, includes, some } from "std:array"
-import { NO, isAny, kindOf, knownAs, madeKind, stands } from "./fits"
+import { NO, isAny, isRecord, kindOf, knownAs, madeKind, stands } from "./fits"
 import { split } from "./joins"
 import {
   baseIn,
   isNew,
   literalBase,
   membersOf,
+  nameless,
   rootOf,
   shapeMembers,
   shapeOf,
@@ -82,7 +83,7 @@ function overlapIn(
       return if both { said("some") } else { said("apart") }
     }
     const o = overlapIn(ts, p, q, open, byValue)
-    return if both && !isRefused(o) && !areTwoNumbers(ts, o.a, o.b) { said("some") } else { o }
+    return if both && !isRefused(o) { said("some") } else { o }
   }
   if s == NULL || t == NULL {
     return if s == t { said("some") } else { said("apart") }
@@ -90,6 +91,19 @@ function overlapIn(
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
+    // Literals of one number type are numbers of it beside a nominal type.
+    const areOf = (all: i32[]) => isNum(literalBase(ts, all[0]))
+      && all.every((m) => literalBase(ts, m) == literalBase(ts, all[0]))
+    if ms.length == 1 && isNew(ts, s) && areOf(ks)
+      || ks.length == 1 && isNew(ts, t) && areOf(ms) {
+      return overlapIn(
+        ts,
+        literalBase(ts, ms[0]),
+        literalBase(ts, ks[0]),
+        open,
+        byValue,
+      )
+    }
     return overlapOf(ts, ms, ks, open, said("apart"), byValue)
   }
   const l = literalBase(ts, s)
@@ -104,7 +118,13 @@ function overlapIn(
   if isAny(ts, s) || isAny(ts, t) { return said("unbuilt") }
   if x.form == "new" || y.form == "new" {
     // A nominal type's values are equal to those of its own type alone.
-    return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open, byValue) } else { said("apart") }
+    if s == t {
+      return overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open, byValue)
+    }
+    const areNumbers = [s, t].every(
+      (k) => isNum(literalBase(ts, rootOf(ts, k))),
+    )
+    return said(if areNumbers { "numbers" } else { "apart" })
   }
   if !COMPARED.includes(x.form) || !COMPARED.includes(y.form) {
     return said("unbuilt")
@@ -138,13 +158,8 @@ function overlapIn(
     const o = overlapIn(ts, k, y.kids[j], open, byValue && !(hasKeys && i == 0))
     if isRefused(o) { return o }
     if o.how != "apart" { continue }
-    // Two lists whose elements have nothing in common are equal where both are empty. Numbers of two types are
-    // compared nowhere, also where one has a nominal type.
-    const isNumbers = areTwoNumbers(ts, o.a, o.b)
-    if isNumbers && !isRecord { return { how: "numbers", a: o.a, b: o.b } }
-    if isNumbers || worst.how != "apart" {
-      worst = if isNumbers { o } else { said("apart") }
-    }
+    // Two lists whose elements have nothing in common are equal where both are empty.
+    worst = said("apart")
   }
   return if isRecord { worst } else { said("some") }
 }
@@ -193,14 +208,16 @@ export function canBeEqual(
   b: i32,
   isWritten: boolean = false,
 ): boolean {
-  return equalIn(ts, a, b, Map(), isWritten)
+  return equalIn(ts, a, b, false, Map(), isWritten)
 }
 
-// `known` has the answers so far. A pair inside itself adds nothing to its own.
+// `known` has the answers so far. A pair inside itself adds nothing to its own. `byBase`: nominal types keep nothing
+// apart.
 function equalIn(
   ts: Types,
   a: i32,
   b: i32,
+  byBase: boolean,
   known: Map<string, boolean>,
   isWritten: boolean,
 ): boolean {
@@ -212,18 +229,20 @@ function equalIn(
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
-    return ms.some((m) => ks.some((k) => equalIn(ts, m, k, known, isWritten)))
+    return ms.some(
+      (m) => ks.some((k) => equalIn(ts, m, k, byBase, known, isWritten)),
+    )
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
   if l != s && r != t && l == r { return s == t }
-  if l != s || r != t { return equalIn(ts, l, r, known, isWritten) }
+  if l != s || r != t { return equalIn(ts, l, r, byBase, known, isWritten) }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
   if x.form == "new" || y.form == "new" {
     // A storage has no nominal types, so one beside a type without a name is what it is made of.
-    return (s == t || x.form != y.form)
-      && equalIn(ts, rootOf(ts, s), rootOf(ts, t), known, isWritten)
+    return (byBase || s == t || x.form != y.form)
+      && equalIn(ts, rootOf(ts, s), rootOf(ts, t), byBase, known, isWritten)
   }
   if x.form != y.form { return false }
   if x.form == "prim" {
@@ -242,7 +261,7 @@ function equalIn(
   known[key] = true
   for n, i in x.names {
     const j = y.names.indexOf(n)
-    if j >= 0 && !equalIn(ts, x.kids[i], y.kids[j], known, isWritten) {
+    if j >= 0 && !equalIn(ts, x.kids[i], y.kids[j], byBase, known, isWritten) {
       known[key] = false
       return false
     }
@@ -250,8 +269,8 @@ function equalIn(
   return true
 }
 
-// Whether the types `a` and `b` name other fields in two records at one place that can be equal. They are two values of
-// no common type there and so unequal, whatever the records hold (E3.1a).
+// Whether the types `a` and `b` name other fields in two records at one place, or have a nominal type there beside
+// another, where what is stored may be equal. They are two values of no common type and so unequal (E3.1a, T10.2).
 export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
   return partsDiffer(ts, a, b, nameOthers, Set())
 }
@@ -320,6 +339,16 @@ function areTwoNumbers(ts: Types, a: i32, b: i32): boolean {
   return s != t && isNum(s) && isNum(t)
 }
 
+// Whether `a` and `b` are two types of which one is nominal, so that no value is of both (T10.2). A union is told apart
+// by its members first.
+export function namesPart(ts: Types, a: i32, b: i32): boolean {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  return s != t
+    && (isNew(ts, s) || isNew(ts, t))
+    && [s, t].every((k) => shapeMembers(ts, k).length == 1)
+}
+
 // Whether `a` and `b` are two number types that code tells apart.
 export function areOtherNumbers(ts: Types, a: i32, b: i32): boolean {
   return areTwoNumbers(ts, a, b) && !areInts(ts, rootOf(ts, a), rootOf(ts, b))
@@ -337,20 +366,25 @@ function partsDiffer(
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
   const key = typeKey(ts, s) + "," + typeKey(ts, t)
-  if s == t || done.has(key) || !canBeEqual(ts, s, t) { return false }
+  if s == t || done.has(key) || !equalIn(ts, s, t, true, Map(), false) {
+    return false
+  }
   done.add(key)
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
-    // Two values that a member of both sides takes are values of that one.
-    const both = ms.filter((m) => ks.includes(m))
-    const takes = (own: i32, at: i32) => own == at || stands(ts, own, at, "read") != NO
-    return ms.some(
-      (m) => ks.some(
-        (k) => !both.some((c) => takes(m, c) && takes(k, c))
-          && partsDiffer(ts, m, k, differ, done),
-      ),
-    )
+    const both = membersOfBoth(ts, s, t)
+    const others = ks.map((k) => takenAs(ts, k, both))
+    for m in ms {
+      const own = takenAs(ts, m, both)
+      for k, i in ks {
+        if !others[i].some((c) => own.includes(c))
+          && partsDiffer(ts, m, k, differ, done) {
+          return true
+        }
+      }
+    }
+    return false
   }
   if differ(ts, s, t) { return true }
   const x = typeAt(ts, structure(ts, rootOf(ts, s)))
@@ -367,9 +401,41 @@ function partsDiffer(
   return false
 }
 
-// Whether `a` and `b` are records whose types name other fields.
+// Whether two values that `a` and `b` have as their members `m` and `k` may be of one member of both. Several members
+// that nothing stored tells apart are one union.
+export function areOfOne(ts: Types, a: i32, b: i32, m: i32, k: i32): boolean {
+  const both = membersOfBoth(ts, a, b)
+  const own = takenAs(ts, m, both)
+  return own.length > 0 && takenAs(ts, k, both).some((c) => own.includes(c))
+}
+
+function membersOfBoth(ts: Types, a: i32, b: i32): i32[] {
+  const ks = placeMembers(ts, b)
+  return placeMembers(ts, a).filter((c) => ks.includes(c))
+}
+
+// Those of the types `at` that may have a value of type `t`: one that takes each such value, or a record type that `t`
+// takes, since a value read at a type with fewer or wider fields may be of that one too. A literal beside a nominal type
+// of its base is stored as one of that type.
+function takenAs(ts: Types, t: i32, at: i32[]): i32[] {
+  const own = placeMembers(ts, t)
+  return at.filter(
+    (c) => own.some(
+      (m) => m == c
+        || stands(ts, m, c, "read") != NO
+        || isRecord(ts, c) && stands(ts, c, m, "read") != NO
+        || literalBase(ts, m) != m && literalBase(ts, m) == shapeOf(ts, nameless(ts, c)),
+    ),
+  )
+}
+
+function placeMembers(ts: Types, t: i32): i32[] {
+  return shapeMembers(ts, shapeOf(ts, knownAs(ts, t)))
+}
+
+// Whether `a` and `b`, no unions, are records whose types name other fields, or two types of which one is nominal.
 export function nameOthers(ts: Types, a: i32, b: i32): boolean {
-  return otherNames(kindOf(ts, a), kindOf(ts, b))
+  return namesPart(ts, a, b) || otherNames(kindOf(ts, a), kindOf(ts, b))
 }
 
 function otherNames(x: TypeNode, y: TypeNode): boolean {
@@ -423,6 +489,7 @@ export function clash(
     )
     return if never { "never" } else { "unbuilt" }
   }
+  if namesPart(ts, ms[0], ks[0]) { return "never" }
   const x = typeAt(ts, structure(ts, literalBase(ts, ms[0])))
   const y = typeAt(ts, structure(ts, literalBase(ts, ks[0])))
   const pair = typeKey(ts, a) + "," + typeKey(ts, b)
