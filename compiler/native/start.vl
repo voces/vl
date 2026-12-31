@@ -6,6 +6,7 @@ import {
   OUT_BYTES,
   OUT_DONE,
   OUT_LEN,
+  QUIET,
   Runtime,
   STACK_LIMIT,
   blockBytes,
@@ -16,9 +17,12 @@ import {
   outAt,
   refuse,
 } from "./gen"
+import { IO_WINDOW_BYTES } from "../host_memory"
 import { max } from "std:math"
 import { writeArrays } from "./arrays"
 import { mostRoom } from "./chains"
+import { RAW_BYTES, firstMemory, rawAt, writeMemory } from "./memory"
+import { setPipes, writeStartProgram } from "./system"
 import {
   CODE_AT,
   CONSTANTS_END_AT,
@@ -33,6 +37,7 @@ import {
   SEARCH_AT,
   SITES_AT,
   SITES_END_AT,
+  START_AT,
   TYPES_AT,
   WALKED_END_AT,
 } from "./collect"
@@ -41,15 +46,18 @@ import {
   ADD,
   AND,
   Asm,
+  CC_A,
   CC_E,
   CC_G,
   CC_GE,
   CC_L,
   CC_LE,
   CC_NE,
+  CC_NS,
   CMP,
   DIV,
   LEA,
+  MOV,
   MOV8_TO,
   MOVSXD,
   NEG,
@@ -92,7 +100,7 @@ import {
   shift,
   storeImm,
   storeImm8,
-  syscall,
+  system,
   unary,
 } from "./x64"
 
@@ -107,11 +115,10 @@ const SYS_EXIT = 60
 // The fewest blocks of a heap that a program starts with.
 const LEAST_BLOCKS = 64
 const EINTR = 4
-
-function system(a: Asm, n: i32) {
-  movImm(a, RAX, n as i64)
-  syscall(a)
-}
+const EIO = 5
+const EPIPE = 32
+// The most that `std:io` holds back (`std/io.vl:OUT`).
+const HELD_BYTES = IO_WINDOW_BYTES - 8 - 16384
 
 function exit(a: Asm, code: i32) {
   movImm(a, RDI, code as i64)
@@ -130,10 +137,15 @@ export function newRuntime(a: Asm): Runtime {
     line: newLabel(a),
     reason: newLabel(a),
     flush: newLabel(a),
+    sendAll: newLabel(a),
+    startProgram: newLabel(a),
     send: newLabel(a),
+    sent: newLabel(a),
     more: newLabel(a),
     index: newLabel(a),
     copy: newLabel(a),
+    grow: newLabel(a),
+    fill: newLabel(a),
     arrays: [0, 1, 2, 3].map((_) => newLabel(a)),
     fills: [0, 1, 2, 3].map((_) => newLabel(a)),
   }
@@ -144,6 +156,8 @@ export function writeRuntime(g: Gen) {
   const a = g.a
   writeSend(a, g.runtime.send)
   writeOutput(g)
+  writeSent(g)
+  writeSendAll(g)
   writeText(g)
   writeDigits(g)
   writePrints(g)
@@ -152,6 +166,8 @@ export function writeRuntime(g: Gen) {
   writeMore(g)
   writeIndex(g)
   writeArrays(g)
+  writeMemory(g)
+  writeStartProgram(g)
 }
 
 // Says that index rdi is none of a length rsi, and ends the program.
@@ -162,6 +178,7 @@ function writeIndex(g: Gen) {
     call(a, g.runtime.text, 0)
   }
   bind(a, g.runtime.index)
+  storeImm(a, true, QUIET, 1)
   ins(a, MOVSXD, true, RBX, RSI)
   ins(a, MOVSXD, true, R12, RDI)
   say("index ")
@@ -194,8 +211,9 @@ function writeMore(g: Gen) {
   ret(a)
 }
 
-// Writes the rdx bytes at rsi to file rdi. What the system refuses is lost, as it has no one to tell.
+// Writes the rdx bytes at rsi to file rdi: 0 in rax, or below 0 what the system says against it.
 function writeSend(a: Asm, send: i32) {
+  const bad = newLabel(a)
   const done = newLabel(a)
   const sent = newLabel(a)
   bind(a, send)
@@ -206,7 +224,13 @@ function writeSend(a: Asm, send: i32) {
   jcc(a, CC_E, send)
   ins(a, TEST, true, RAX, RAX)
   jcc(a, CC_G, sent)
+  jcc(a, CC_NE, bad)
+  // It takes nothing and doesn't say why.
+  movImm(a, RAX, -EIO)
+  bind(a, bad)
+  ret(a)
   bind(a, done)
+  movImm(a, RAX, 0)
   ret(a)
   bind(a, sent)
   ins(a, ADD, true, RSI, RAX)
@@ -218,16 +242,17 @@ function writeOutput(g: Gen) {
   const a = g.a
   const send = g.runtime.send
   const out = outAt(g)
-  const empty = newLabel(a)
+  const clear = () => {
+    storeImm(a, true, OUT_LEN, 0)
+    storeImm(a, true, OUT_DONE, 0)
+  }
   bind(a, g.runtime.flush)
   movImm(a, RDI, 1)
   ins(a, LEA, true, RSI, out)
   mov(a, RDX, OUT_LEN)
   call(a, send, 0)
-  bind(a, empty)
-  storeImm(a, true, OUT_LEN, 0)
-  storeImm(a, true, OUT_DONE, 0)
-  ret(a)
+  clear()
+  jmp(a, g.runtime.sent)
   bind(a, g.runtime.reason)
   movImm(a, RDI, 1)
   ins(a, LEA, true, RSI, out)
@@ -240,10 +265,84 @@ function writeOutput(g: Gen) {
   mov(a, RDX, OUT_LEN)
   ins(a, SUB, true, RDX, RCX)
   call(a, send, 0)
-  jmp(a, empty)
+  clear()
+  ret(a)
   bind(a, g.runtime.line)
   mov(a, RAX, OUT_LEN)
   mov(a, OUT_DONE, RAX)
+  ret(a)
+}
+
+// Output that can't be written ends the program (STD3.6b): without a word where its reader has gone, or else with why.
+function writeSent(g: Gen) {
+  const a = g.a
+  const bad = newLabel(a)
+  const fine = newLabel(a)
+  const other = newLabel(a)
+  const none = newLabel(a)
+  bind(a, g.runtime.sent)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_NS, fine)
+  insImm(a, CMP, true, QUIET, 0)
+  jcc(a, CC_E, bad)
+  bind(a, fine)
+  ret(a)
+  bind(a, bad)
+  insImm(a, CMP, true, RAX, -EPIPE)
+  jcc(a, CC_NE, other)
+  exit(a, 141)
+  bind(a, other)
+  mov(a, RBX, RAX)
+  unary(a, NEG, true, RBX)
+  storeImm(a, true, QUIET, 1)
+  storeImm(a, true, OUT_LEN, 0)
+  storeImm(a, true, OUT_DONE, 0)
+  if windowIn(g, RAX, none) { storeImm(a, false, rawAt(RAX, 0), 0) }
+  bind(a, none)
+  loadText(g, "vl: cannot write the program's standard output: os error ")
+  call(a, g.runtime.text, 0)
+  mov(a, RDI, RBX)
+  call(a, g.runtime.digits, 0)
+  stopFor(g, "\n")
+}
+
+// Puts the position of what `std:io` holds back (`std/io.vl:win`) in register `r`, or goes to `none` where there is nothing
+// yet; false where the program has no such thing.
+function windowIn(g: Gen, r: i32, none: i32): boolean {
+  const at = g.p.window
+  if at == null || g.p.memory == null { return false }
+  ins(g.a, MOV, false, r, globalAt(at))
+  ins(g.a, TEST, false, r, r)
+  jcc(g.a, CC_E, none)
+  return true
+}
+
+// Sends the prints that wait, and then what `std:io` holds back: how many bytes, which stream they are for, and they. The
+// program can write anything there, so more bytes than it has room for, or another stream, are none.
+function writeSendAll(g: Gen) {
+  const a = g.a
+  const done = newLabel(a)
+  const errors = newLabel(a)
+  bind(a, g.runtime.sendAll)
+  call(a, g.runtime.flush, 0)
+  if windowIn(g, RAX, done) {
+    ins(a, LEA, true, RSI, rawAt(RAX, 0))
+    ins(a, MOVSXD, true, RDX, memAt(RSI, 0))
+    ins(a, MOV, false, RDI, memAt(RSI, 4))
+    storeImm(a, false, memAt(RSI, 0), 0)
+    insImm(a, CMP, true, RDX, HELD_BYTES)
+    jcc(a, CC_A, done)
+    insImm(a, ADD, true, RSI, 8)
+    insImm(a, CMP, false, RDI, 1)
+    jcc(a, CC_NE, errors)
+    call(a, g.runtime.send, 0)
+    jmp(a, g.runtime.sent)
+    bind(a, errors)
+    insImm(a, CMP, false, RDI, 2)
+    jcc(a, CC_NE, done)
+    call(a, g.runtime.send, 0)
+  }
+  bind(a, done)
   ret(a)
 }
 
@@ -255,7 +354,19 @@ function writeText(g: Gen) {
   const room = newLabel(a)
   const done = newLabel(a)
   const some = newLabel(a)
+  const empty = newLabel(a)
   bind(a, g.runtime.text)
+  // What `std:io` holds back comes before it.
+  if windowIn(g, RAX, empty) {
+    insImm(a, CMP, false, rawAt(RAX, 0), 0)
+    jcc(a, CC_E, empty)
+    push(a, RSI)
+    push(a, RDX)
+    call(a, g.runtime.sendAll, 0)
+    pop(a, RDX)
+    pop(a, RSI)
+  }
+  bind(a, empty)
   ins(a, TEST, true, RDX, RDX)
   jcc(a, CC_E, done)
   mov(a, RAX, OUT_LEN)
@@ -272,6 +383,7 @@ function writeText(g: Gen) {
   movImm(a, RDI, 1)
   ins(a, LEA, true, RSI, out)
   call(a, g.runtime.send, 0)
+  call(a, g.runtime.sent, 0)
   mov(a, RAX, OUT_DONE)
   mov(a, RCX, OUT_LEN)
   ins(a, SUB, true, RCX, RAX)
@@ -383,6 +495,7 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   stopEarly(g, "no memory for the stack\n")
   bind(a, mapped)
   ins(a, LEA, true, R15, memAt(RAX, STACK_BYTES))
+  mov(a, memAt(R15, START_AT), RSP)
   mov(a, RSP, R15)
   ins(a, LEA, true, RCX, memAt(RAX, STACK_SPARE))
   mov(a, STACK_LIMIT, RCX)
@@ -391,13 +504,24 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   movImm(a, RCX, 8 * g.p.globals.length as i64)
   repMovsb(a)
   makeHeap(g)
+  ignorePipes(a)
   // The first frame has none above it.
   movImm(a, RBP, 0)
   const room = mostRoom(g, g.p.starts)
   if room > 0 { insImm(a, SUB, true, RSP, room) }
   for s in g.p.starts { call(a, fnLabel(g, s), room) }
-  call(a, g.runtime.flush, 0)
+  call(a, g.runtime.sendAll, 0)
   exit(a, 0)
+}
+
+// Has a write that nobody reads be an error, and not end the program: `SIG_IGN` with no flags and no mask.
+function ignorePipes(a: Asm) {
+  movImm(a, RAX, 0)
+  for _i in 0 until 3 { push(a, RAX) }
+  movImm(a, RAX, 1)
+  push(a, RAX)
+  setPipes(a)
+  insImm(a, ADD, true, RSP, 32)
 }
 
 // Maps the rsi bytes of a stack or a heap: private memory of no file, which costs nothing until it is touched. That is
@@ -412,7 +536,7 @@ function mapMemory(a: Asm) {
 }
 
 // Maps the heap and copies the program's first objects there from rsi, behind the first step, which no
-// reference names. Where the system has too few addresses, it takes a half, and again.
+// reference names, and raw memory in front of it. Where the system has too few addresses, the heap takes a half, and again.
 function makeHeap(g: Gen) {
   const a = g.a
   const ask = newLabel(a)
@@ -420,7 +544,9 @@ function makeHeap(g: Gen) {
   mov(a, R12, RSI)
   movImm(a, RBX, g.shape.most as i64 * (BLOCK * STEP) as i64)
   bind(a, ask)
-  mov(a, RSI, RBX)
+  const hasRaw = g.p.memory != null
+  movImm(a, RSI, if hasRaw { RAW_BYTES } else { 0 })
+  ins(a, ADD, true, RSI, RBX)
   mapMemory(a)
   ins(a, TEST, true, RAX, RAX)
   jcc(a, CC_GE, mapped)
@@ -429,6 +555,11 @@ function makeHeap(g: Gen) {
   jcc(a, CC_GE, ask)
   stopEarly(g, "no memory for the heap\n")
   bind(a, mapped)
+  if hasRaw {
+    movImm(a, RCX, RAW_BYTES)
+    ins(a, ADD, true, RAX, RCX)
+    firstMemory(g)
+  }
   mov(a, HEAP, RAX)
   mov(a, R14, RAX)
   const walked = g.constants.walked.length
@@ -474,6 +605,7 @@ function makeHeap(g: Gen) {
 
 // Ends the program with `text` on stderr.
 function stopFor(g: Gen, text: string) {
+  storeImm(g.a, true, QUIET, 1)
   loadText(g, text)
   call(g.a, g.runtime.text, 0)
   call(g.a, g.runtime.reason, 0)

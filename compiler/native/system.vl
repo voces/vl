@@ -1,0 +1,207 @@
+// Linux as the generated code reaches it: the calls that `linux.vl` is written on (`machine_sigs.vl:SYSTEM_CALLS`).
+import { mapIndexed } from "std:array"
+import { RCall } from "../ir"
+import { START_AT } from "./collect"
+import { Fn, Gen, inReg, mov, moveAll, moveOf, refuse } from "./gen"
+import { getPart, inObject } from "./objects"
+import { Place } from "./machine"
+import { rawAt } from "./memory"
+import {
+  ADD,
+  Asm,
+  CC_E,
+  CC_NE,
+  CC_S,
+  CMP,
+  LEA,
+  MOV,
+  MOVZX8,
+  R10,
+  R12,
+  R13,
+  R15,
+  R8,
+  R9,
+  RAX,
+  RBX,
+  RCX,
+  RDI,
+  RDX,
+  RSI,
+  RSP,
+  SUB,
+  TEST,
+  bind,
+  call as callTo,
+  ins,
+  insImm,
+  jcc,
+  jmp,
+  memAt,
+  movImm,
+  newLabel,
+  pop,
+  push,
+  ret,
+  storeImm,
+  syscall,
+  system,
+} from "./x64"
+
+// Clone, wait until the child has started its program or ended, and tell when it ends: `CLONE_VM`, `CLONE_VFORK`, `SIGCHLD`.
+const AS_VFORK = 0x4111
+const SYS_SIGACTION = 13
+const SYS_DUP2 = 33
+const SYS_CLONE = 56
+const SYS_EXECVE = 59
+const SYS_EXIT = 60
+const SYS_CHDIR = 80
+
+// Writes the call `r` of the system's `name`, whose value goes to `to`; false where it is none of these.
+export function systemCall(
+  g: Gen,
+  fn: Fn,
+  name: string,
+  r: RCall,
+  to: Place | null,
+): boolean {
+  const a = g.a
+  const x = r.caArgs
+  match name {
+    "__system__" => {
+      const at = [RAX, RDI, RSI, RDX, R10, R8, R9]
+      moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+      syscall(a)
+    }
+    "__bytes_address__" => bytesAddress(g, fn, r)
+    "__memory_address__" => {
+      // A program without raw memory has no position to ask for.
+      if g.p.memory == null {
+        movImm(a, RAX, 0)
+      } else {
+        ins(a, MOV, false, RAX, inReg(g, fn, x[0], RAX))
+        ins(a, LEA, true, RAX, rawAt(RAX, 0))
+      }
+    }
+    "__byte_at__" => ins(a, MOVZX8, false, RAX, memAt(inReg(g, fn, x[0], RAX), 0))
+    "__start_address__" => mov(a, RAX, memAt(R15, START_AT))
+    "__send_prints__" => callTo(a, g.runtime.flush, 0)
+    "__send_all__" => callTo(a, g.runtime.sendAll, 0)
+    "__start_program__" => {
+      bytesAddress(g, fn, r)
+      push(a, RAX)
+      const at = [RSI, RDX, R8]
+      moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i + 1])))
+      pop(a, RDI)
+      callTo(a, g.runtime.startProgram, 0)
+    }
+    _ => {
+      return false
+    }
+  }
+  if to != null { mov(a, to, RAX) }
+  return true
+}
+
+// Puts the address of the first of the bytes that `r` is given in rax.
+function bytesAddress(g: Gen, fn: Fn, r: RCall) {
+  const s = g.p.strings
+  const l = if s == null { null } else { g.table.layouts[s.bytes] }
+  if l == null { return refuse(g, "a list of bytes") }
+  getPart(g, fn, r.caArgs[0], null, 0, RAX)
+  ins(g.a, LEA, true, RAX, inObject(RAX, l.size))
+}
+
+// Does with a write to a pipe that nobody reads what the four words on the stack say (`struct sigaction`). It loses r10.
+export function setPipes(a: Asm) {
+  movImm(a, RDI, 13)
+  mov(a, RSI, RSP)
+  movImm(a, RDX, 0)
+  movImm(a, R10, 8)
+  system(a, SYS_SIGACTION)
+}
+
+// Writes the code of `Runtime.startProgram`: rdi is the address of the block (`linux.vl:startBlock`), and rsi, rdx and r8
+// the files that the program gets as its standard streams. The child runs on this program's memory and stack until its
+// own program starts, so it writes only below it, and says in the block's first word why it can't start one.
+export function writeStartProgram(g: Gen) {
+  const a = g.a
+  const top = newLabel(a)
+  const ready = newLabel(a)
+  const child = newLabel(a)
+  const inDir = newLabel(a)
+  const next = newLabel(a)
+  const none = newLabel(a)
+  const failed = newLabel(a)
+  bind(a, g.runtime.startProgram)
+  push(a, RBX)
+  mov(a, RBX, RDI)
+  mov(a, R9, RSI)
+  mov(a, R10, RDX)
+  // Each word but the first becomes an address.
+  mov(a, RCX, memAt(RBX, 0))
+  bind(a, top)
+  insImm(a, SUB, true, RCX, 1)
+  jcc(a, CC_E, ready)
+  const at: Place = { base: RBX, index: RCX, scale: 3, disp: 0 }
+  mov(a, RAX, at)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_E, top)
+  ins(a, ADD, true, RAX, RBX)
+  mov(a, at, RAX)
+  jmp(a, top)
+  bind(a, ready)
+  storeImm(a, true, memAt(RBX, 0), 0)
+  movImm(a, RDI, AS_VFORK)
+  movImm(a, RSI, 0)
+  system(a, SYS_CLONE)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_E, child)
+  pop(a, RBX)
+  ret(a)
+  bind(a, child)
+  mov(a, R12, R10)
+  // Below this program's stack, which it leaves alone until the child is gone.
+  movImm(a, RAX, 0)
+  for _i in 0 until 4 { push(a, RAX) }
+  setPipes(a)
+  for fd, i in [R9, R12, R8] {
+    mov(a, RDI, fd)
+    movImm(a, RSI, i as i64)
+    system(a, SYS_DUP2)
+    ins(a, TEST, true, RAX, RAX)
+    jcc(a, CC_S, failed)
+  }
+  mov(a, RDI, memAt(RBX, 8))
+  ins(a, TEST, true, RDI, RDI)
+  jcc(a, CC_E, inDir)
+  system(a, SYS_CHDIR)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_S, failed)
+  bind(a, inDir)
+  ins(a, LEA, true, R12, memAt(RBX, 32))
+  // Where no file is there, that is why; or else that one may not be run.
+  movImm(a, R13, -2)
+  bind(a, next)
+  mov(a, RDI, memAt(R12, 0))
+  ins(a, TEST, true, RDI, RDI)
+  jcc(a, CC_E, none)
+  mov(a, RSI, memAt(RBX, 16))
+  mov(a, RDX, memAt(RBX, 24))
+  system(a, SYS_EXECVE)
+  insImm(a, ADD, true, R12, 8)
+  for no in [-2, -20] {
+    insImm(a, CMP, true, RAX, no)
+    jcc(a, CC_E, next)
+  }
+  insImm(a, CMP, true, RAX, -13)
+  jcc(a, CC_NE, failed)
+  mov(a, R13, RAX)
+  jmp(a, next)
+  bind(a, none)
+  mov(a, RAX, R13)
+  bind(a, failed)
+  mov(a, memAt(RBX, 0), RAX)
+  movImm(a, RDI, 127)
+  system(a, SYS_EXIT)
+}

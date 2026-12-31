@@ -56,6 +56,7 @@ import {
   Gen,
   Move,
   NOWHERE,
+  QUIET,
   RegKind,
   STACK_LIMIT,
   Test,
@@ -95,10 +96,11 @@ import {
 import { FULL } from "./collect"
 import { isRare, makes, readsOf, rhsOf } from "./frames"
 import { effArray, rawArray } from "./arrays"
+import { systemCall } from "./system"
+import { getMemory, memoryBulk, memorySize, setMemory } from "./memory"
 import {
   behind,
   getGlobal,
-  getMemory,
   getPart,
   inObject,
   makeRecord,
@@ -107,7 +109,6 @@ import {
   rareCall,
   rawRef,
   refTest,
-  setMemory,
   setPart,
   writeSlow,
 } from "./objects"
@@ -144,6 +145,7 @@ import {
   pop,
   push,
   ret,
+  storeImm,
   ud2,
 } from "./x64"
 
@@ -214,7 +216,7 @@ function call(
   tail: boolean,
 ) {
   const a = g.a
-  if r.caCallee < g.p.imports.length { return hostCall(g, fn, r) }
+  if r.caCallee < g.p.imports.length { return hostCall(g, fn, r, to) }
   if !g.fns.has(r.caCallee) && !g.labels.has(r.caCallee) {
     return refuse(g, "a call of a shared helper")
   }
@@ -284,8 +286,9 @@ function jumpTo(g: Gen, fn: Fn, r: RCall, homes: i32[]) {
   goOnIn(g, fn, r.caCallee)
 }
 
-function hostCall(g: Gen, fn: Fn, r: RCall) {
+function hostCall(g: Gen, fn: Fn, r: RCall, to: Place | null) {
   const name = g.p.imports[r.caCallee]
+  if systemCall(g, fn, name, r, to) { return }
   const l = g.runtime.prints[name]
   if l == null { return refuse(g, "the host's " + name) }
   load(g, fn, RDI, r.caArgs[0])
@@ -353,6 +356,7 @@ function rare(g: Gen, fn: Fn, n: SRawOp) {
 function castFails(g: Gen, fn: Fn, n: SRawOp) {
   const text = n.srArgs[0]
   const isInt = n.srImm == g.p.helperAt(HELP_INT_FAIL)
+  storeImm(g.a, true, QUIET, 1)
   if !(text is OStr) {
     return refuse(g, "a failed cast whose text is no literal")
   }
@@ -388,7 +392,8 @@ function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind, rep: i32) {
     RRecMember => getPart(g, fn, r.rmbV, r.rmbHeap, r.rmbField, to)
     RRawOp => raw(g, fn, r, to)
     RSimd => refuse(g, "a vector")
-    RAtomic | RMemOp => refuse(g, "raw memory")
+    RMemOp => memorySize(g, fn, r, to)
+    RAtomic => refuse(g, "an atomic operation")
     _ => refuse(g, "a list, a text or a map that isn't spelled out")
   }
 }
@@ -396,7 +401,9 @@ function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind, rep: i32) {
 // The place of the module's variable `sym`, which the IR numbers from -2 down.
 function globalOf(g: Gen, sym: i32, kind: RegKind): Place {
   const i = -2 - sym
-  if kind == "none" || i >= g.firsts.length || g.firsts[i] == null {
+  if i < g.p.globals.length && g.p.globals[i] == null {
+    refuse(g, "a variable of the host's")
+  } else if kind == "none" || i >= g.firsts.length || g.firsts[i] == null {
     refuse(g, "a module variable that begins as a list or a text")
   }
   if kind == "ref" { g.roots.add(i) }
@@ -607,6 +614,7 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
         RCall => call(g, fn, r, null, "none", false)
         RPrint => printText(g, fn, r)
         RMemAccess => setMemory(g, fn, r)
+        RMemOp => memoryBulk(g, fn, r)
         _ => refuse(g, "an effect on memory")
       }
     }
