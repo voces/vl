@@ -35,7 +35,8 @@ empty.
   the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
-  and only where `compiler/core_build.vl:keepClosed` was called.
+  and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. Small functions are
+  copied into their callers before the generator sees them ([`ir-loops`](ir-loops.md), "Calls").
 - **Lists, texts and maps.** `compiler/native/raw.vl:rawClosed` rewrites every function first, so that the generator
   finds only records, arrays and calls: a list is a record of its array, its length and its room, a text a stretch of an
   array of bytes, and a map or set a record of its arrays, which only the shared helpers search and write. What both
@@ -142,7 +143,9 @@ empty.
   and `machine.test.vl` plants mistakes for the checker. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
-  host of the test, and compares every line on files, links, trees, programs and clocks. A change to
+  host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
+  compile itself twice, the second time as the native program, to the same file, and build the wasm compiler with no tool in
+  reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
 
