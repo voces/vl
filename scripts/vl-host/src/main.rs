@@ -6285,7 +6285,8 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// Writes file `path` as a program. One that runs can't be written over, but its name can go to a new file.
+/// Writes file `path` as a program. One that runs can't be written over, but its name can go to a new file, also
+/// where the name is a link: what it led to stays as it is.
 fn write_program(path: &str, bytes: &[u8]) -> Result<()> {
     if let Err(e) = write_file(path, bytes) {
         let busy = e
