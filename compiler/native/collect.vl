@@ -59,7 +59,7 @@ export const HEAP_AT = 24
 export const NEXT_AT = 32
 export const ROOM_END_AT = 40
 const PLAIN_AT = 64
-// A bit for each place of a reference in the heap, 64 to a word: set where a reference to a new object was written.
+// A bit for each place of a reference in the heap, 64 to a word: set where a reference to a new object may stand.
 export const MARKS_AT = 48
 // The start of the list of words with a mark, and its end.
 export const NOTED_AT = 56
@@ -68,7 +68,7 @@ const MAIN_AT = 272
 // Which references a collection follows: the ones from the first of these on, as many as the second says.
 const LEAST_AT = 304
 const SPAN_AT = 312
-// Whether the last collection was a whole one.
+// Whether the last collection moved all objects.
 const WHOLE_AT = 320
 // The first page of the last large object.
 const LARGE_AT = 96
@@ -277,7 +277,9 @@ export function youngEnd(s: Shape): i32 { return s.young * AREA * BLOCK }
 export function constantsFrom(s: Shape): i32 { return youngEnd(s) + 1 }
 // The blocks that a collection may need beside those of old objects: for what it copies there from new ones, twice, since a
 // collection of all may follow, and once more for the copies of that. A block may be left an eighth empty.
-export function spareBlocks(s: Shape): i32 { return 2 + 3 * (s.young * 8 ~/ 7 + 2) }
+export function spareBlocks(s: Shape): i32 {
+  return 2 + 3 * (s.young * 8 ~/ 7 + 2)
+}
 
 // The blocks that a heap has where nobody says otherwise, which is as far as a reference of the small size reaches; and
 // the most that it may have: 4 TiB with the large size, whose table takes 2 GiB of addresses.
@@ -470,7 +472,15 @@ export function collector(
   })
 
   // Gives the reference at address `at` its object's new place, if a collection of this kind moves it.
-  const moveOne = (w: Write, t: OVar, at: OVar, least: OVar, span: OVar, how: i32, back: i32) => {
+  const moveOne = (
+  w: Write,
+  t: OVar,
+  at: OVar,
+  least: OVar,
+  span: OVar,
+  how: i32,
+  back: i32,
+) => {
     const ref = let_(w, load(w, at, 0, how))
     if_(w, asks(w, "ne", ref, 0), () => {
       if_(
@@ -583,14 +593,12 @@ export function collector(
       }
       store(w, t, COUNT_AT, 0)
     })
-    if_(
-      w,
-      asks(w, "eq", load(w, main, LAST), 0),
-      () => { call(w, NEW_BLOCK, [t, main], false) },
-    )
+    if_(w, asks(w, "eq", load(w, main, LAST), 0), () => { call(w, NEW_BLOCK, [t, main], false) })
     // The steps that old objects take, less a number that a collection of new ones doesn't change.
     const taken = () => {
-      const rest = [main, plain].map((c) => op(w, "sub", load(w, c, END), load(w, c, NEXT)))
+      const rest = [main, plain].map(
+        (c) => op(w, "sub", load(w, c, END), load(w, c, NEXT)),
+      )
       const all = times(w, load(w, t, COUNT_AT), PAGE)
       return op(w, "sub", all, plus(w, rest[0], rest[1]))
     }
@@ -631,7 +639,10 @@ export function collector(
       store(w, mark, 0, 0)
       set(w, noted, plus(w, noted, 8))
       if_(w, isWhole(), () => set(w, bits, 0))
-      const from = let_(w, plus(w, load(w, t, HEAP_AT), times(w, n, 64 * s.sizes.ref)))
+      const from = let_(
+        w,
+        plus(w, load(w, t, HEAP_AT), times(w, n, 64 * s.sizes.ref)),
+      )
       while_(w, () => asks(w, "ne", bits, 0), () => {
         const slot = let_(w, plus(w, from, times(w, ctz(w, bits), s.sizes.ref)))
         const least = let_(w, 1)
@@ -742,25 +753,35 @@ export function collector(
     const frame = x[1]
     const back = x[2]
     const steps = x[3]
-    const collect = (whole: Val) => { call(w, COLLECT, [t, frame, back, whole], false) }
+    const collect = (whole: Val) => {
+      call(w, COLLECT, [t, frame, back, whole], false)
+    }
     const isLarge = () => asks(w, "gt", steps, LARGEST ~/ STEP)
     if s.moves {
       collect(op(w, "sub", 1, load(w, t, WHOLE_AT)))
     } else {
       const most = load(w, t, LIMIT_AT)
       const few = () => if_(w, isLarge(), () => {}, () => collect(0))
-      if_(w, asks(w, "ge", load(w, t, COUNT_AT), most), () => {
-        collect(1)
-        const next = let_(w, op(w, "shru", times(w, load(w, t, COUNT_AT), 3), 1))
-        if_(
-          w,
-          asks(w, "lt", next, FIRST_LIMIT),
-          () => set(w, next, FIRST_LIMIT),
-        )
-        const half = let_(w, load(w, t, HALF_AT))
-        if_(w, asks(w, "gt", next, half), () => set(w, next, half))
-        store(w, t, LIMIT_AT, next)
-      }, few)
+      if_(
+        w,
+        asks(w, "ge", load(w, t, COUNT_AT), most),
+        () => {
+          collect(1)
+          const next = let_(
+            w,
+            op(w, "shru", times(w, load(w, t, COUNT_AT), 3), 1),
+          )
+          if_(
+            w,
+            asks(w, "lt", next, FIRST_LIMIT),
+            () => set(w, next, FIRST_LIMIT),
+          )
+          const half = let_(w, load(w, t, HALF_AT))
+          if_(w, asks(w, "gt", next, half), () => set(w, next, half))
+          store(w, t, LIMIT_AT, next)
+        },
+        few,
+      )
     }
     // The next object is to find no room again.
     const fill = () => {
@@ -768,8 +789,11 @@ export function collector(
     }
     if !s.moves {
       if_(w, isLarge(), () => {}, () => {
-        // Four times the stack or eight times what was kept, half of what old objects may still take, and the area at most.
-        const room = let_(w, op(w, "shru", op(w, "sub", t, frame), STEP_BITS - 2))
+        // Four times the stack or eight times what the last one copied, half of what old objects may still take, and the area at most.
+        const room = let_(
+          w,
+          op(w, "shru", op(w, "sub", t, frame), STEP_BITS - 2),
+        )
         const kept = let_(w, times(w, load(w, t, KEPT_AT), 8))
         if_(w, asks(w, "lt", room, kept), () => set(w, room, kept))
         const left = op(w, "sub", load(w, t, HALF_AT), load(w, t, COUNT_AT))
