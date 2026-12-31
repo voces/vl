@@ -225,12 +225,10 @@ helpers are its own. Two keys are one where `tests.vl:sameObject` says so: in th
 never asked (`table.vl:isObjectKey`), so it may be a function, and the hash of such a map counts its keys and not
 what they hold.
 The hash of a record is a number that it gets the first time it is asked for (`identity_keys.vl:identityHash`).
-`countRecords` puts the layouts that such a key may have in `Layouts.counted`, before anything asks for one. A record of
-these, and no other, has the number as one more field: `unit.vl:mintedRecord` adds it, last, so that no place of
-another field moves, and `addCount` and `objectOf` give it 0 in a new record. No name leads to it. The runtime's own
-compare would see it, so a `Map` whose keys may hold such a record has functions of the program (`equals.vl:differs`).
-Lists, maps, sets, functions and `flat` records have no such field. They all have one hash, so a look for one goes
-through all entries.
+`countRecords` puts the layouts that such a key may have in `Layouts.counted`. A record of these, and no other, has the
+number as one more field, which `unit.vl:mintedRecord` adds last and no name leads to. The runtime's own compare would see
+it, so a `Map` whose keys may hold such a record has functions of the program (`equals.vl:differs`). Lists, maps, sets,
+functions and `flat` records all have one hash, so a look for one goes through all entries.
 
 **Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
 hash and `__deep_equal__` do there.

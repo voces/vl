@@ -1153,13 +1153,14 @@ An unannotated empty `Map()` or `Set()` gets its type from how it is used, as an
 
 ### <a id="t7-3"></a>**T7.3** What can be a key
 
-A key of a `Map` or an element of a `Set` can have any type that `==` can compare. That is every primitive type
-except the ones below, records, lists, maps, sets, and unions of these or with `null`, as long as
-each part can be a key too.
+A key of a `Map` or an element of a `Set` can have any type that `==` can compare. That is every
+primitive type except the ones below, records, lists, maps, sets, and unions of these or with
+`null`, as long as each part can be a key too.
 
 **These cannot be keys:** `u8`, `i8`, `u16` and `i16` ([§T1.3](types.md#t1-3)), `void`, `never`,
-`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)). For `u8`, `i8`,
-`u16` and `i16` the error says that it is a storage type, and for `never` that it has no values. For
+`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)), except as a key of
+an `IdentityMap` or an element of an `IdentitySet` ([§T7.6](#t7-6)). For `u8`, `i8`, `u16` and
+`i16` the error says that it is a storage type, and for `never` that it has no values. For
 the others it is "… is refused — a `Map`/`Set` key must be a value type `==` compares".
 
 ```vl
