@@ -248,6 +248,16 @@ export function argsTest(cl: CmdLine): string {
 // What `vl run` reads the same way with and without `--batch`.
 type ArgsRunFlags = { engine: string, color: string, program: ArgsProgram }
 
+const ENGINE_BARE = "`--engine` takes its value after `=`: `--engine=node` (wasmtime, node, bun, deno or js)"
+
+// The refusal of `--engine=<name>` flag `a`, or `""`.
+function argsEngineErr(a: string): string {
+  const known = ["wasmtime", "node", "bun", "deno", "js"].includes(
+    a.slice(9, a.length),
+  )
+  return if known { "" } else { "`" + a + "` — --engine takes wasmtime, node, bun, deno or js" }
+}
+
 // Reads argument `i` of the `n` before `--` into `f` when it is `--engine=`, `--color=`, `--root=`
 // or one every command that runs a program takes, as `argsProgramFlag` does.
 function argsRunFlag(cl: CmdLine, i: i32, n: i32, f: ArgsRunFlags): i32 {
@@ -259,9 +269,7 @@ function argsRunFlag(cl: CmdLine, i: i32, n: i32, f: ArgsRunFlags): i32 {
   }
   if startsWith(a, "--engine=") {
     f.engine = a.slice(9, a.length)
-    if !["wasmtime", "node", "bun", "deno", "js"].includes(f.engine) {
-      cl.msg = "`" + a + "` — --engine takes wasmtime, node, bun, deno or js"
-    }
+    cl.msg = argsEngineErr(a)
     return 1
   }
   if startsWith(a, "--color=") {
@@ -343,10 +351,7 @@ function argsRun(cl: CmdLine): i32 {
         "`--import-memory` builds a module whose memory the HOST supplies, and `vl run` supplies none — build it with `vl build --import-memory` and instantiate it from a host that provides `env.memory`",
       )
     } else if a == "--engine" {
-      return argsRunErr(
-        cl,
-        "`--engine` takes its value after `=`: `--engine=node` (wasmtime, node, bun, deno or js)",
-      )
+      return argsRunErr(cl, ENGINE_BARE)
     } else if startsWith(a, "--heap-base=") || startsWith(a, "--heap-limit=") {
       return argsRunErr(
         cl,
@@ -589,7 +594,7 @@ function argsIsWasm(bytes: u8[]): boolean {
 const BUILD_FLAGS = [
   "--wat", "--source-map", "--low-memory-unused", "--concise",
 ]
-const BUILD_EQ_FLAGS = ["--low-memory-unused=", "--root="]
+const BUILD_EQ_FLAGS = ["--low-memory-unused=", "--root=", "--engine="]
 // `--root=` with no directory: the host reads the flag's value (modules.md M3.7).
 export const ROOT_EMPTY = "`--root=` takes a directory, e.g. `--root=.`"
 // The prefixes of the layout flags, which the layout pass reads, and refuses misspelled in its
@@ -639,6 +644,7 @@ function argsBuild(cl: CmdLine): i32 {
         for p in LAYOUT_PREFIXES {
           if startsWith(a, p) { known = true }
         }
+        if a == "--engine" { return argsBuildErr(cl, ENGINE_BARE, a) }
         if !known { return argsBuildErr(cl, "unknown flag `" + a + "`", a) }
         if a == "--root=" { return argsBuildErr(cl, ROOT_EMPTY, a) }
       } else if hasInput {
@@ -711,6 +717,22 @@ function argsBuild(cl: CmdLine): i32 {
     }
   }
   const optimizing = argsGet(cl, "opt") != ""
+  // `--engine=`, the last one given, which only an optimizing rung reads.
+  let engine = ""
+  for a in cl.args {
+    if startsWith(a, "--engine=") {
+      const err = argsEngineErr(a)
+      if err != "" { return argsUsage(cl, err) }
+      engine = a.slice(9, a.length)
+    }
+  }
+  if engine != "" && !optimizing {
+    return argsUsage(
+      cl,
+      "`--engine` names the engine that `-O` / `-O3` optimize for, and neither is given — add one, or drop the flag",
+    )
+  }
+  argsPutIf(cl, engine != "", "engine", engine)
   // `--low-memory-unused[=<bytes>]`, which only an optimizing rung reads.
   let low: i64 = -1
   for a in cl.args {
@@ -883,7 +905,7 @@ function argsBuildErr(cl: CmdLine, msg: string, token: string = ""): i32 {
   lines.push(
     "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, "
       + argsSharedUsage()
-      + ", --wat, --keep-invalid <path>, --source-map, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
+      + ", --wat, --keep-invalid <path>, --source-map, --engine=<name>, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
   )
   return argsEnd(cl, lines)
 }
