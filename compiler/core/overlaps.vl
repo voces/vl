@@ -2,7 +2,18 @@
 // and a map of its keys' type.
 
 import { every, includes, some } from "std:array"
-import { NO, isAny, kindOf, knownAs, madeKind, stands } from "./fits"
+import {
+  NEVER_FITS,
+  NO,
+  holdsName,
+  isAny,
+  isRecord,
+  kindOf,
+  knownAs,
+  madeKind,
+  stands,
+  tests,
+} from "./fits"
 import { split } from "./joins"
 import {
   baseIn,
@@ -418,9 +429,9 @@ function partsDiffer(
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
     const both = membersOfBoth(ts, s, t)
-    const others = ks.map((k) => takenAs(ts, k, both))
+    const others = ks.map((k) => takenAs(ts, k, both.r))
     for m in ms {
-      const own = takenAs(ts, m, both)
+      const own = takenAs(ts, m, both.l)
       for k, i in ks {
         if !others[i].some((c) => own.includes(c))
           && partsDiffer(ts, m, k, differ, done) {
@@ -449,27 +460,77 @@ function partsDiffer(
 // that nothing stored tells apart are one union.
 export function areOfOne(ts: Types, a: i32, b: i32, m: i32, k: i32): boolean {
   const both = membersOfBoth(ts, a, b)
-  const own = takenAs(ts, m, both)
-  return own.length > 0 && takenAs(ts, k, both).some((c) => own.includes(c))
+  const own = takenAs(ts, m, both.l)
+  return own.length > 0 && takenAs(ts, k, both.r).some((c) => own.includes(c))
 }
 
-function membersOfBoth(ts: Types, a: i32, b: i32): i32[] {
+// The members `l` of `a` that `b` has too, each with its own in `r`: the same type, or a record type with the same
+// fields, each of which may have one value in both.
+function membersOfBoth(ts: Types, a: i32, b: i32): { l: i32[], r: i32[] } {
+  const out: { l: i32[], r: i32[] } = { l: [], r: [] }
   const ks = placeMembers(ts, b)
-  return placeMembers(ts, a).filter((c) => ks.includes(c))
+  for m in placeMembers(ts, a) {
+    for k in ks {
+      if m == k || haveSameFields(ts, m, k) {
+        out.l.push(m)
+        out.r.push(k)
+      }
+    }
+  }
+  return out
 }
 
-// Those of the types `at` that take a value of type `t`. A literal beside a nominal type of its base is stored as one of
-// that type.
+function haveSameFields(ts: Types, a: i32, b: i32): boolean {
+  if !isRecord(ts, a) || !isRecord(ts, b) { return false }
+  const x = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  if otherNames(x, y) || nameApart(ts, a, b) { return false }
+  for k, i in x.kids {
+    const ms = shapeMembers(ts, shapeOf(ts, k))
+    const own = shapeOf(ts, y.kids[y.names.indexOf(x.names[i])])
+    if !shapeMembers(ts, own).some((m) => ms.includes(m)) { return false }
+  }
+  return true
+}
+
+// Whether only a `new` type keeps some values of a field of records `a` and `b` apart: comparing them by content would
+// take one for the other (T10.2).
+function nameApart(ts: Types, a: i32, b: i32): boolean {
+  const x = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  return x.names.some((name) => {
+    const j = y.names.indexOf(name)
+    if j < 0 { return false }
+    const ms = placeMembers(ts, x.kids[x.names.indexOf(name)])
+    const ks = placeMembers(ts, y.kids[j])
+    return ms.some(
+      (m) => !ks.includes(m)
+        && ks.some(
+        (k) => !ms.includes(k)
+          && (holdsName(ts, m) || holdsName(ts, k))
+          && tests(ts, nameless(ts, m), nameless(ts, k)) != NEVER_FITS,
+      ),
+    )
+  })
+}
+
+// Where in `at` the types are that may have a value of type `t`: one that takes each such value, or a record type of
+// which some value passes for a `t`, since what is read at a type with fewer or wider fields may be of that one too. A
+// literal beside a nominal type of its base is stored as one of that type.
 function takenAs(ts: Types, t: i32, at: i32[]): i32[] {
   if at.length == 0 { return at }
   const own = placeMembers(ts, t)
-  return at.filter(
-    (c) => own.some(
+  const out: i32[] = []
+  for c, i in at {
+    const isTaken = own.some(
       (m) => m == c
         || stands(ts, m, c, "read") != NO
+        || isRecord(ts, c) && tests(ts, c, m) != NEVER_FITS && !nameApart(ts, c, m)
         || literalBase(ts, m) != m && literalBase(ts, m) == shapeOf(ts, nameless(ts, c)),
-    ),
-  )
+    )
+    if isTaken { out.push(i) }
+  }
+  return out
 }
 
 function placeMembers(ts: Types, t: i32): i32[] {
