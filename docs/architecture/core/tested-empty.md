@@ -40,7 +40,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
    (`calls.vl:callTo`). A built-in method that writes is a use as well, and a new one has to call `goesOn`
    (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides. To stand beside null
-   or a value of another kind is no use (`values.vl:used`): they say no type.
+   or a value made of another kind is no use (`values.vl:used`): they say no type.
    The receiver of a std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
    `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
@@ -115,6 +115,9 @@ in records, are compared with outputs worked out from the rule.
 - Of two records in one field, `{ u: [], n: 1 }` or `{ u: [], s: "s" }`, a use after a test for the first gives the list of
   the second the same type, so a later test for `{ u: string[], s: string }` is refused. The step that removes it: what a
   test shows is told to the tested member alone.
+- A record with none of the open fields counts as a use of the one beside it: with `{ v: [] }` or `{ k: "s" }`,
+  `if b is { v: i32[] } { b.v }` isn't reached. So does a text or a number beside an open nominal type, `mk()` or `"s"` for
+  `mk<T>(): N<T>`. The step that removes it: a use names the open parts that it meets, and one that meets none is no use.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
   and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
