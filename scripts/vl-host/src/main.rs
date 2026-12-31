@@ -2975,13 +2975,14 @@ fn js_layout(neg: bool, sci: &str) -> String {
 
 /// A trap's text, rendered by the seed's `build` export (compiler/trap_report.vl) from raw facts:
 /// `facts` are the engine's text, the error's root cause, a JavaScript engine's name (empty for
-/// wasmtime) and the trap's own text; each of `frames` is a module offset, located against
-/// `module`'s `vl-src` rows. `None` when the seed does not load; a seed without the renderer is
+/// wasmtime), the trap's own text and the directory of the program's files, when they are to be named from
+/// here; each of `frames` is a module offset, located against
+/// `module`'s `vl-src` rows, or the source map it names beside `MODULE_PATH`. `None` when the seed does not load; a seed without the renderer is
 /// named on stderr first.
 fn trap_render(
     build: &str,
     module: Option<&[u8]>,
-    facts: [&str; 4],
+    facts: &[&str],
     frames: &[u32],
 ) -> Option<String> {
     let mut g = load_compiler(&copying_seed_engine().ok()?, &report_seed()).ok()?.0;
@@ -2993,6 +2994,12 @@ fn trap_render(
         g.call("trapReset", ())?;
         let rows = module.is_some_and(|b| src_rows_load(&mut g, b).unwrap_or(false));
         g.call("trapRowsSet", i32::from(rows))?;
+        if let Some((dir, map)) = (!rows).then(|| map_beside(&mut g)).flatten() {
+            for (field, text) in [(4, dir), (5, map)] {
+                g.send("trapIn", &text)?;
+                g.call("trapInCommit", field)?;
+            }
+        }
         for (field, text) in (0..).zip(facts) {
             g.send("trapIn", text)?;
             g.call("trapInCommit", field)?;
@@ -3006,7 +3013,18 @@ fn trap_render(
     render().ok()
 }
 
-/// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
+/// The source map that the module staged in `g` names, and its directory, when the program is a
+/// module read from a file (`MODULE_PATH`) and the map can be read.
+fn map_beside(g: &mut Guest) -> Option<(String, String)> {
+    let path = MODULE_PATH.lock().ok()?.clone()?;
+    // A seed without the export reads no map.
+    let url = g.has("srcMapUrlLen").then(|| g.text("srcMapUrl").ok()).flatten()?;
+    let dir = std::path::Path::new(&path).parent()?;
+    let map = if url.is_empty() { None } else { std::fs::read_to_string(dir.join(&url)).ok() }?;
+    Some((dir.to_string_lossy().into_owned(), map))
+}
+
+/// Reads the places `bytes` carries into the compiler's `src_rows.vl`; false when it has none.
 fn src_rows_load(g: &mut Guest, bytes: &[u8]) -> Result<bool> {
     g.stage("srcIn", bytes)?;
     Ok(g.call("srcRowsLoad", ())? == 1)
@@ -5193,7 +5211,11 @@ fn serve_batch(
                     run_compiled(&run_engine, &bytes, module, sink.clone(), Palette::OFF)
                 }),
             };
-            ran.map_err(|e| format!("{}\n", error_text(&e)))
+            ran.map_err(|e| {
+                let trapped = e.chain().any(|c| c.is::<Trap>());
+                let said = trapped.then(|| run_error_report(&e, Some(&bytes), &wasm_frames(&e)));
+                said.flatten().unwrap_or_else(|| format!("{}\n", error_text(&e)))
+            })
         });
         CASE_DEADLINE.with(|c| c.set(None));
         write_file(&format!("{out_dir}/{name}.out"), &captured.lock().unwrap())?;
@@ -5229,6 +5251,8 @@ type TestedFile = (TestRegistry, Vec<(usize, TestOutcome)>);
 #[derive(Default)]
 struct TestRegistry {
     path: String,
+    /// The module's bytes, which say where a trap stopped.
+    bytes: Vec<u8>,
     /// The module and its `boolean` extern globals (`extern_bool_names`); `None` with an `error`.
     module: Option<(Module, Vec<String>)>,
     /// Each test's name, and 1 when it is skipped.
@@ -5253,14 +5277,15 @@ impl TestRegistry {
         self.sink.open();
         self.sink.announce(&format!("{} ({what})", self.path));
         instantiate_program(engine, module, ext_bools, self.sink.writer(), Palette::OFF)
-            .map_err(|e| trap_text_with_reason(&e))
+            .map_err(|e| trap_text_with_reason(&e, self))
     }
 
     /// Loads `bytes`, runs its top level and reads the tests it registered. A module without the
     /// protocol's exports registered none.
     fn collect(&mut self, engine: &Engine, bytes: &[u8]) -> std::result::Result<(), String> {
+        self.bytes = bytes.to_vec();
         let module = user_module(engine, bytes).map_err(|e| {
-            format!("`{}` emitted a module the engine rejected: {}", self.path, trap_text(&e))
+            format!("`{}` emitted a module the engine rejected: {}", self.path, trap_text(&e, self))
         })?;
         self.module = Some((module, extern_bool_names(bytes)));
         let mut g = self.instantiate(engine, "top level")?;
@@ -5272,7 +5297,7 @@ impl TestRegistry {
             (0..n).map(|i| Ok((g.row("vltName", i)?, g.call("vltSkipped", i)?))).collect()
         };
         self.tests =
-            read().map_err(|e| format!("reading the test registry: {}", trap_text(&e)))?;
+            read().map_err(|e| format!("reading the test registry: {}", trap_text(&e, self)))?;
         self.live = Mutex::new(test_keep_instance().then_some(g));
         Ok(())
     }
@@ -5502,25 +5527,28 @@ impl Drop for TrapKeepGuard {
 }
 
 /// `trap_text`, after the reason the guest handed `__trap_flush__` (diagnostics.md D6.1), taken.
-fn trap_text_with_reason(e: &Error) -> String {
+fn trap_text_with_reason(e: &Error, reg: &TestRegistry) -> String {
     let reason = TRAP_REASON.with(|r| std::mem::take(&mut *r.borrow_mut()));
     if reason.is_empty() {
-        trap_text(e)
+        trap_text(e, reg)
     } else {
-        format!("{reason}\n{}", trap_text(e))
+        format!("{reason}\n{}", trap_text(e, reg))
     }
 }
 
-/// The one-line cause of an execution failure, for a test report, rendered by the seed
-/// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
-fn trap_text(e: &Error) -> String {
+/// The one-line cause of an execution failure in the file of `reg` and its places in source, for a test
+/// report, rendered by the seed (`trapCauseBuild`) from the error's facts: its text, its root
+/// cause's and a trap's kind.
+fn trap_text(e: &Error, reg: &TestRegistry) -> String {
+    let dir = std::path::Path::new(&reg.path).parent().map_or("".into(), |d| d.to_string_lossy());
     let trap = e.downcast_ref::<Trap>();
     let head = trap.map_or_else(
         || error_text(e).lines().next().unwrap_or_default().to_string(),
         Trap::to_string,
     );
     let root = e.chain().last().map_or_else(String::new, |c| c.to_string());
-    trap_render("trapCauseBuild", None, [&head, &root, "", ""], &[]).unwrap_or(head)
+    trap_render("trapCauseBuild", Some(&reg.bytes), &[&head, &root, "", "", &dir], &wasm_frames(e))
+        .unwrap_or(head)
 }
 
 /// The memory a kept collection instance must leave free: every file's stays live until its run,
@@ -5584,7 +5612,7 @@ fn run_test_file(
                 if let Some((name, _)) = reg.tests.get(local as usize) {
                     reg.sink.announce(&format!("{}: {name}", reg.path));
                 }
-                let (outcome, trapped) = run_one_test(g, &reg.sink, local);
+                let (outcome, trapped) = run_one_test(g, reg, local);
                 if trapped {
                     live = None;
                 }
@@ -5599,11 +5627,12 @@ fn run_test_file(
 
 /// Runs test `local` on `g`: its outcome, and whether it trapped. A trapped test's message is the
 /// one its matcher recorded, else the trap's.
-fn run_one_test(g: &mut Guest, sink: &TestSink, local: i32) -> (TestOutcome, bool) {
+fn run_one_test(g: &mut Guest, reg: &TestRegistry, local: i32) -> (TestOutcome, bool) {
+    let sink = &reg.sink;
     let run = match g.func::<i32>("vltRun") {
         Ok(f) => f,
         Err(e) => {
-            return (TestOutcome::failed(format!("no `vltRun` export: {}", trap_text(&e))), false)
+            return (TestOutcome::failed(format!("no `vltRun` export: {}", trap_text(&e, reg))), false)
         }
     };
     let result = run.call(&mut g.store, local);
@@ -5625,7 +5654,7 @@ fn run_one_test(g: &mut Guest, sink: &TestSink, local: i32) -> (TestOutcome, boo
             }
             let mut message = g.text("vltFail").unwrap_or_default();
             if message.is_empty() {
-                message = trap_text_with_reason(&e);
+                message = trap_text_with_reason(&e, reg);
             }
             TRAP_REASON.with(|r| r.borrow_mut().clear());
             TestOutcome { output, ..TestOutcome::failed(message) }
@@ -7027,7 +7056,10 @@ fn pump_session(
                 let raw = run_entry.take().filter(|_| !path.is_empty());
                 let given = raw.is_some();
                 req.bytes = match raw {
-                    Some(raw) => prebuilt(&path, raw)?,
+                    Some(raw) => {
+                        *MODULE_PATH.lock().unwrap() = Some(path.clone());
+                        prebuilt(&path, raw)?
+                    }
                     None => g.bytes("buildBytes")?,
                 };
                 // The transcript holds no bytes that are not text.
@@ -7077,6 +7109,9 @@ fn engine_verdict(
 /// `vl-src` rows. Set where the module's bytes are in hand and cleared nowhere: a process runs
 /// one user program, and `vl test`'s many modules each overwrite it before their own call.
 static SRC_MODULE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// The file that a `vl run <file.wasm>` read its program from.
+static MODULE_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 fn note_src_map(bytes: &[u8]) {
     if let Ok(mut slot) = SRC_MODULE.lock() {
@@ -7206,6 +7241,14 @@ fn attribute<T>(r: Result<T>, compiler: bool) -> Result<T> {
     r
 }
 
+/// What `vl run` says of `err` from the program `module`, whose `frames` are module offsets. `None`
+/// when the seed cannot render it.
+fn run_error_report(err: &Error, module: Option<&[u8]>, frames: &[u32]) -> Option<String> {
+    let trap = err.chain().find_map(|c| c.downcast_ref::<Trap>());
+    let message = trap.map(|t| t.to_string()).unwrap_or_default();
+    trap_render("trapReportBuild", module, &[&error_text(err), "", "", &message], frames)
+}
+
 /// Print a failed run as the seed renders it and exit. A trap in the compiler gets a banner and
 /// `EXIT_COMPILER_BUG`; the trap is required beside the attribution, which is only as fresh as the
 /// last wasm call.
@@ -7241,12 +7284,9 @@ fn report(err: Error) -> ! {
     // The compiler's own frames are no line of the program's.
     let frames = if compiler_bug { Vec::new() } else { wasm_frames(&err) };
     let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
-    let message = trap.map(|t| t.to_string()).unwrap_or_default();
-    let text = error_text(&err);
-    let facts = [text.as_str(), "", "", &message];
-    match trap_render("trapReportBuild", module.as_deref(), facts, &frames) {
+    match run_error_report(&err, module.as_deref(), &frames) {
         Some(text) => eprint!("{text}"),
-        None => eprintln!("Error: {text}"),
+        None => eprintln!("Error: {}", error_text(&err)),
     }
     // No automatic retry under copying: docs/internals/profiling-the-compiler.md says why.
     // The escape is named instead.

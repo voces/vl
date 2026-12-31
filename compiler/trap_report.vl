@@ -13,8 +13,8 @@ import {
   cpAccReset,
   cpAccTake,
 } from "./strutil"
-import { a2lHex } from "./addr2line"
-import { srcFunctionNameOf, srcPlaceOf } from "./src_rows"
+import { a2lHex, srcFilesFrom, srcMapUse } from "./addr2line"
+import { srcFunctionNameOf, srcPlaceOf, srcStagedMapped } from "./src_rows"
 
 const trAcc = cpAccNew()
 // The engine's whole error text (wasmtime), or its one-line trap text (a JavaScript engine).
@@ -28,8 +28,10 @@ let trEngine = ""
 let trMessage = ""
 // The frames' module byte offsets, innermost first.
 let trOff: i32[] = []
-// Whether the module has `vl-src` rows to locate frames against.
+// Whether the module has places to locate frames against.
 let trRows = false
+// The directory that the files of the places are relative to.
+let trDir = ""
 let trOut = ""
 
 // Clears every staged fact.
@@ -42,6 +44,7 @@ export function trapReset(): i32 {
   trMessage = ""
   trOff = []
   trRows = false
+  trDir = ""
   trOut = ""
   return 0
 }
@@ -57,13 +60,19 @@ export function trapInLoad(count: i32): i32 {
 }
 
 // Takes the staged string as fact `field`: 0 the head, 1 the error's root cause, 2 the engine, 3
-// the trap's message, its whitespace runs one space each.
+// the trap's message, its whitespace runs one space each, 4 the directory that the
+// files of the places are relative to, 5 the text of the source map to locate frames by.
 export function trapInCommit(field: i32): i32 {
   const s = cpAccTake(trAcc)
   if field == 0 { trHead = s }
   if field == 1 { trRoot = s }
   if field == 2 { trEngine = s }
   if field == 3 { trMessage = trapOneLine(s) }
+  if field == 4 {
+    trDir = s
+    srcFilesFrom(s)
+  }
+  if field == 5 { trRows = srcMapUse(s, trDir) != 0 }
   return 0
 }
 
@@ -220,19 +229,17 @@ function trapKindOf(m: string): string {
   return "other"
 }
 
-// The `    at <file>:<line>:<col>  in \`<name>\`` lines of the frames the rows cover.
-function trapFrames(): string {
-  let out = ""
+// `at <file>:<line>:<col>  in \`<name>\`` for each frame the rows cover.
+function trapFrames(): string[] {
+  const out: string[] = []
   if !trRows { return out }
   for off in trOff {
     const at = srcPlaceOf(off)
     if at != "" {
       const name = srcFunctionNameOf(off)
-      if name == "" {
-        out = out + "    at " + at + "\n"
-      } else {
-        out = out + "    at " + at + "  in `" + name + "`\n"
-      }
+      out.push(
+        "at " + at + (if name == "" { "" } else { "  in `" + name + "`" }),
+      )
     }
   }
   return out
@@ -250,8 +257,13 @@ export function trapReportBuild(): i32 {
     out = "Error: " + head + "\n    (" + trEngine + ": " + trMessage + ")\n"
   }
   const frames = trapFrames()
-  if frames != "" {
-    out = out + "\n" + TRAP_FRAMES + frames
+  if frames.length > 0 {
+    out = out + "\n" + TRAP_FRAMES
+    for f in frames { out = out + "    " + f + "\n" }
+    if srcStagedMapped() {
+      out = out
+        + "\nnote: in an -O build, a call that was inlined shows only its innermost line, and checks that were merged\n      show one of their lines.\n"
+    }
   } else if trEngine != "" && trRows {
     // JavaScriptCore (Bun) names every wasm frame `unknown`, with no offset to map.
     out = out
@@ -260,10 +272,9 @@ export function trapReportBuild(): i32 {
       + " reports no wasm frame offsets, so no source line is shown\n"
   } else if !trRows && trOff.length > 0 {
     out = out
-      + "\nnote: this module carries no source lines, as with every -O build. Build it with the same flags and\n      `--source-map`, and `vl addr2line <module.wasm> 0x"
+      + "\nnote: this module carries no source lines. Build it with the same flags and `--source-map`, keep the\n      `.map` file beside it, and `vl run` or `vl addr2line <module.wasm> 0x"
       + a2lHex(trOff[0])
-      + "` names the line.\n      Where the optimizer merged several checks of one function, it names one of them."
-      + "\n"
+      + "` names the line.\n"
   }
   out = out + trapNoteOf(trMessage)
   trOut = out
@@ -272,7 +283,8 @@ export function trapReportBuild(): i32 {
 
 // Builds the one-line cause `vl test` prints for a failure that stopped a test, into
 // `trapReportLen`/`trapReportAt`: the first line of the error (the head), or of its root cause (the
-// root cause) when the head is the engine's wrapper that names nothing.
+// root cause) when the head is the engine's wrapper that names nothing. Below it are the places in
+// source, without those of `std:test`, which called the test.
 export function trapCauseBuild(): i32 {
   const wrapped = trHead.indexOf("error while executing") == 0
   const text = if wrapped { trRoot } else { trHead }
@@ -288,6 +300,9 @@ export function trapCauseBuild(): i32 {
     b = b - 1
   }
   trOut = if b > a { text.slice(a, b) } else { "execution failed" }
+  for f in trapFrames() {
+    if f.indexOf("at std:test:") != 0 { trOut = trOut + "\n  " + f }
+  }
   return 0
 }
 

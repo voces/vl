@@ -1,7 +1,7 @@
 // The build flags of `vl build` on the commands that run many programs: `vl test` and
 // `vl run --batch` run the module those flags write, and refuse what `vl run` refuses.
 
-import { fail, it } from "std:test"
+import { expect, fail, it, toEqual } from "std:test"
 import { ProcessOutput } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
@@ -53,8 +53,9 @@ it("vl test: each file runs as the module its build flags write", () => {
   const path = writeIn(dir, "a.test.vl", TESTS)
   // Binaryen's bounds check of a list read is a branch to `unreachable`, where the emitter's is
   // the engine's own.
-  const opt = "wasm trap: wasm `unreachable` instruction executed"
-  const plain = "wasm trap: out of bounds array access"
+  const at = "\n         at \{path}:"
+  const opt = "wasm trap: wasm `unreachable` instruction executed\{at}"
+  const plain = "wasm trap: out of bounds array access\{at}"
   const two = "1 file · 2 passed · 1 failed"
   const runs = [
     { flags: [], wants: [plain, two] },
@@ -121,4 +122,54 @@ it("vl run --batch: takes the build flags `vl run` takes", () => {
     2,
     ["`--shared-memory` builds a module that runs on wasmtime only"],
   )
+})
+
+// The lines of `r`'s stderr that name a place in source.
+function places(r: ProcessOutput): string[] {
+  const lines = decodeUtf8Lossy(r.stderr).split("\n")
+  return lines.filter((l) => l.startsWith("    at ")).map((l) => l.trim())
+}
+
+const STOPS = "function pick(xs: i32[], i: i32) {\n  return xs[i * 2]\n}\nprint(pick([1, 2, 3], 5))\n"
+
+it("vl run -O: a trap names its source line", () => {
+  const dir = scratchDir("opt-trap-lines")
+  const path = writeIn(dir, "a.vl", STOPS)
+  for level in ["-O", "-O3"] {
+    for more in ["--names", "--engine=wasmtime", "--engine=node"] {
+      const r = vlOpt(
+        [
+          "run",
+          path,
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+          level,
+          more,
+        ],
+      )
+      expect(places(r)).toEqual(["at a.vl:2:10"])
+    }
+  }
+})
+
+it("vl run of a module: a trap is placed by the source map it names", () => {
+  const dir = scratchDir("module-trap-lines")
+  const path = writeIn(dir, "a.vl", STOPS)
+  const build = (more: string[]) => {
+    const out = dir + "/a.wasm"
+    const args = [
+      "build",
+      path,
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-O",
+    ]
+    expectRan("build", vlOpt([...args, ...more]), 0, [])
+    return places(vlOpt(["run", out, "--compiler", env("VL_COMPILER_WASM")]))
+  }
+  expect(build(["--source-map"])).toEqual(["at \{dir}/a.vl:2:10"])
+  // The map of the earlier build is still there, but this module names none.
+  expect(build([])).toEqual([])
 })

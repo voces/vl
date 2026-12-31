@@ -1,8 +1,8 @@
 // The `vl-src` rows of a module the emitter wrote, for three readers: the source map
 // `vl build --source-map` writes, the source frames under a trap, and `vl addr2line`'s
 // fallback for a module with no map. `srcRowsMove` carries the rows through a `-O` step that
-// moved code. The host stages the module of a trap with `srcInLoad` and calls `srcRowsLoad`;
-// `srcPlaceOf` and `srcFunctionNameOf` answer about that one.
+// moved code. The host stages the module of a trap with `srcInLoad` and calls
+// `addr2line.vl:srcRowsLoad`; `srcPlaceOf` and `srcFunctionNameOf` answer about that one.
 import { u8ListLoadStaged } from "./listutil"
 import { i32ToStr } from "./ast"
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
@@ -15,14 +15,23 @@ type SrcRow = { from: i32, to: i32, line: i32, col: i32, file: i32 }
 
 export type SrcRows = { files: string[], rows: SrcRow[] }
 
+// The section that holds the source map of a module that `vl run -O` made, whose code binaryen moved.
+export const MAP_SECTION = "vl-map"
+
 export function srcNoRows(): SrcRows { return { files: [], rows: [] } }
 
 // The module the host staged, which it asks about in later calls, and its functions once one
-// is asked for.
-type Staged = { bytes: u8[], src: SrcRows, funcs: WasmFuncs | null }
+// is asked for. Rows from a source map are `mapped`: the code may be a function's that was inlined
+// into the one that holds it, so no function is named.
+type Staged = {
+  bytes: u8[],
+  src: SrcRows,
+  mapped: boolean,
+  funcs: WasmFuncs | null,
+}
 
 function newStaged(): Staged {
-  return { bytes: [], src: srcNoRows(), funcs: null }
+  return { bytes: [], src: srcNoRows(), mapped: false, funcs: null }
 }
 let staged = newStaged()
 
@@ -38,16 +47,26 @@ export function srcInLoad(count: i32): i32 {
   return 0
 }
 
-// Reads the staged module's rows. Returns 1, or 0 when it has none.
-export function srcRowsLoad(): i32 {
-  const src = srcRowsRead(staged.bytes)
-  staged.src = src ?? srcNoRows()
-  return if src == null { 0 } else { 1 }
+export function srcStagedBytes(): u8[] { return staged.bytes }
+
+// Has the staged module's places answered from `src`, which are `mapped` when a source map gave them.
+export function srcStagedUse(src: SrcRows, mapped: boolean) {
+  staged.src = src
+  staged.mapped = mapped
 }
+
+export function srcStagedRows(): SrcRows { return staged.src }
+export function srcStagedMapped(): boolean { return staged.mapped }
 
 // The rows of module `b`'s `vl-src` section, or null when it has no such section or it does
 // not decode.
 export function srcRowsRead(b: u8[]): SrcRows | null {
+  const c = srcSectionOf(b, "vl-src")
+  return if c == null { null } else { srReadRows(c, c.end) }
+}
+
+// The bytes of module `b`'s custom section `name`, or null when it has none.
+export function srcSectionOf(b: u8[], name: string): WasmCursor | null {
   if b.length < 8 || b[0] != 0 || b[1] != 0x61 || b[2] != 0x73 || b[3] != 0x6d {
     return null
   }
@@ -57,7 +76,7 @@ export function srcRowsRead(b: u8[]): SrcRows | null {
     const size = wcU32(c)
     if c.failed || size < 0 || size > c.end - c.pos { return null }
     const end = c.pos + size
-    if id == 0 && srReadName(c, end) == "vl-src" { return srReadRows(c, end) }
+    if id == 0 && srReadName(c, end) == name { return wcNew(b, c.pos, end) }
     c.pos = end
   }
   return null
@@ -120,8 +139,9 @@ export function srcPlaceOf(off: i32): string {
 }
 
 // The name of the staged module's function whose body holds byte offset `off`, without its
-// `@file:line` suffix; "" when no named function does.
+// `@file:line` suffix; "" when no named function does, or the places are `mapped`.
 export function srcFunctionNameOf(off: i32): string {
+  if staged.mapped { return "" }
   const funcs = staged.funcs ?? wfRead(staged.bytes)
   staged.funcs = funcs
   const f = wfAt(funcs, off)

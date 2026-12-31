@@ -6,7 +6,17 @@
 
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { WasmFuncs, wfAt, wfEmpty, wfName, wfNamed, wfRead } from "./wasm_funcs"
-import { srcMapText, srcRowsRead } from "./src_rows"
+import {
+  MAP_SECTION,
+  SrcRows,
+  srcMapText,
+  srcRowsRead,
+  srcSectionOf,
+  srcStagedBytes,
+  srcStagedMapped,
+  srcStagedRows,
+  srcStagedUse,
+} from "./src_rows"
 import { i32ToStr } from "./ast"
 import {
   spFileStem,
@@ -137,7 +147,7 @@ export function a2lResume(found: i32, text: string, bytes: u8[]): i32 {
     }
     q.bytes = bytes
     q.funcs = wfRead(bytes)
-    const url = a2lMapUrl(q)
+    const url = a2lMapUrl(bytes)
     if url != "" { q.cands.push(spJoin(spParent(q.module), url)) }
     q.cands.push(q.module + ".map")
     return a2lNextMap(q)
@@ -234,8 +244,13 @@ function a2lResolveFrom(q: Query, dir: string, wait: i32): i32 {
 }
 
 function a2lResolveSources(q: Query, dir: string) {
+  q.map.sources = a2lFilesFrom(q.map.sources, dir)
+}
+
+// The files of `sources`, which are relative to directory `dir`.
+function a2lFilesFrom(sources: readonly string[], dir: string): string[] {
   const from = (s: string) => if spIsFile(s) && !spIsAbsolute(s) { spFold(spJoin(dir, s)) } else { s }
-  q.map.sources = q.map.sources.map(from)
+  return sources.map(from)
 }
 
 // Answers the locations on argv, or asks for stdin for `-`.
@@ -329,8 +344,8 @@ function a2lLine(q: Query, off: i32): string {
   if file != "" { pos = file + ":" + pos }
   // An unnamed function gets no index label: engines disagree on one (whether imported
   // functions count).
-  if wfNamed(q.funcs, f) { return pos + "  in `" + wfName(q.funcs, f) + "`" }
-  return pos
+  const name = if wfNamed(q.funcs, f) { wfName(q.funcs, f) } else { "" }
+  return if name == "" { pos } else { pos + "  in `" + name + "`" }
 }
 
 export function a2lHex(v: i32): string {
@@ -404,22 +419,59 @@ function a2lSpace(c: i32): boolean {
 
 // ── the module ───────────────────────────────────────────────────────────────
 
-// The `sourceMappingURL` the module names, or `""`.
-function a2lMapUrl(q: Query): string {
-  const b = q.bytes
-  const c = wcNew(b, 8, b.length)
-  while c.pos < c.end {
-    const id = wcByte(c)
-    const size = wcU32(c)
-    if c.failed || size < 0 || size > c.end - c.pos { return "" }
-    const end = c.pos + size
-    if id == 0 {
-      const name = a2lName(c, end)
-      if name == "sourceMappingURL" { return a2lName(c, end) }
-    }
-    c.pos = end
+// The `sourceMappingURL` that module `b` names, or `""`.
+function a2lMapUrl(b: u8[]): string {
+  const c = srcSectionOf(b, "sourceMappingURL")
+  return if c == null { "" } else { a2lName(c, c.end) }
+}
+
+// Reads the places of the module the host staged (`srcInLoad`): its `vl-src` rows, or the source map
+// that a run with `-O` put into it. Returns 1, or 0 when it has neither.
+export function srcRowsLoad(): i32 {
+  const b = srcStagedBytes()
+  const src = srcRowsRead(b)
+  if src != null {
+    srcStagedUse(src, false)
+    return 1
   }
-  return ""
+  const c = srcSectionOf(b, MAP_SECTION)
+  if c == null { return 0 }
+  return srcMapUse(__str_from_bytes__(c.b, c.pos, c.end - c.pos), "")
+}
+
+// Has the staged module's places answered from source map `text`, which stands in directory `dir`.
+// Returns 1, or 0 when it does not read.
+export function srcMapUse(text: string, dir: string): i32 {
+  const map = a2lParseMap(text)
+  if map == null { return 0 }
+  const rows: SrcRows = { files: a2lFilesFrom(map.sources, dir), rows: [] }
+  for p, i in map.places {
+    const to = if i + 1 < map.places.length { map.places[i + 1].off } else { 0x7fffffff }
+    if p.has {
+      rows.rows.push(
+        { from: p.off, to, line: p.line + 1, col: p.col, file: p.src },
+      )
+    }
+  }
+  srcStagedUse(rows, true)
+  return 1
+}
+
+// Has the files of the staged module's places, which are relative to directory `dir`, named from there.
+export function srcFilesFrom(dir: string) {
+  const src = srcStagedRows()
+  srcStagedUse(
+    { files: a2lFilesFrom(src.files, dir), rows: src.rows },
+    srcStagedMapped(),
+  )
+}
+
+// The file of the source map that the staged module names, relative to the module's directory, or "".
+export function srcMapUrlLen(): i32 {
+  return a2lMapUrl(srcStagedBytes()).length
+}
+export function srcMapUrlAt(j: i32): i32 {
+  return a2lMapUrl(srcStagedBytes())[j]
 }
 
 function a2lName(c: WasmCursor, end: i32): string {

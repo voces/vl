@@ -30,8 +30,18 @@ report by default, one line each under `--concise`.
 `--no-validate`, `--shared-memory=<pages>`, `--initial-memory=<size>` and `--max-memory=<size>`. The
 program is then compiled as `vl build` compiles it with the same flags, so `vl test -O` tests the
 optimized code. `-O` and `-O3` need binaryen (below). Each file is optimized on its own, which takes several times as long as a
-run without `-O`. Under `-O` and `-O3` a trap names its function only with `--names`, and no source
-line.
+run without `-O`.
+
+## Source lines of a trap
+
+`vl run` and `vl test` name the file, line and column where a program stopped, and those of its
+callers. Under `-O` and `-O3` a call that was inlined shows only its innermost line, checks that were
+merged show one of their lines, and no function is named.
+
+A module that `vl build` wrote carries no lines, so that it stays small. `vl build --source-map` writes
+them to a `.map` file, which `vl run app.wasm` reads from where the module names it. For a module that
+is already in use, build again with the same flags and `--source-map`, which moves no code, and give
+the trap's offset to `vl addr2line`.
 
 ## Optimizing: binaryen and `-O3`
 
