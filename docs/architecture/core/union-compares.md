@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-union-compares`
 
-**Status:** implemented.
+**Status:** partial: see the gap below.
 
 **Invariant.** `==` of two unions gives one answer, whether its code stands in its place or in a function that all
 places share.
@@ -16,9 +16,11 @@ places share.
 A compare of two unions asks for each member of the one beside each of the other. In place that is much code, so where
 both sides are in boxes with over nine pairs of what they store, one function for the two types does it. `between` says
 for each pair whether a member of both unions takes the two, and whether empty lists are linked
-([E3.1b](../../spec/expressions.md#e3-1b)). The function is written once the storage is known, so two members whose
-stored records all have other fields need no code (`equals.vl:neverMeet`), nor does an arm that is never equal, unless a
-record may be of two arms (`by_layout.vl:sharesLayout`).
+([E3.1b](../../spec/expressions.md#e3-1b)). The code in place and the function ask it with the types of the whole sides,
+null included, and read lists, maps or sets that are stored alike as one type (`lists.vl:oneTypeOf`). The function is
+written once the storage is known, so two members whose stored records all have other fields need no code
+(`equals.vl:neverMeet`), nor does an arm that is never equal, unless a record may be of two arms
+(`by_layout.vl:sharesLayout`).
 
 A record that fits two members is taken as the first one, so the order of the members is a part of the function's name,
 as are the own type of each side and, where it differs, the type that its place knows it as (`glance.vl:equalKey`).
@@ -29,14 +31,15 @@ members that can't be compared, and `deepEqual`.
 
 ## Prevents by construction
 
-- A `==` of two unions that answers one thing in its place and another as a call: `between` alone decides
-  about two members.
+- A `==` of two unions that answers one thing in its place and another as a call: `between` alone decides about two
+  members.
 - A function that one compare names and that another one, whose sides are read another way, calls.
 
 ## How it is checked
 
-`tests/cases/equality` has a case for each rule above, and `scripts/oracle` works out the answers.
-`tests/vl-scaling/scaling_shape.test.vl` holds the work for many members at many places.
+`tests/cases/equality` has a case for each rule above, `lists-of-new-type-in-unions.vl` for lists stored alike, and
+`scripts/oracle` works out the answers. `tests/vl-scaling/scaling_shape.test.vl` holds the work for many members at many
+places.
 
 ## Gaps
 

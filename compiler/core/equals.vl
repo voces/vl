@@ -27,7 +27,7 @@ import { forEach } from "./build_lists"
 import { asEach, give, kindsAt, sharesLayout } from "./by_layout"
 import { hasOwnHash, holdsRecord, kindOf, knownAs, madeAs, ownOf } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
-import { inside, lengthOf, readOf } from "./lists"
+import { inside, lengthOf, oneTypeOf, readOf } from "./lists"
 import { keyFor, viewFunction, viewOf } from "./map_views"
 import {
   Kind,
@@ -447,7 +447,7 @@ function equalOf(
     sides: false,
   }
   if isParted(run.ts, a) || isParted(run.ts, b) {
-    give(w, bothAre(w, x, y, how, if how.sides { ls } else { null }))
+    give(w, bothAre(w, x, y, how, if how.sides { { ls, a, b } } else { null }))
   } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
@@ -557,17 +557,20 @@ export function bothSides(w: Walk, a: Value, b: Value): Opnd {
 // Whether nothing shows a value of type `t`, or a member of that union, as another type than its own.
 export function isAsIs(ts: Types, t: i32): boolean { return ownOf(ts, t) == t }
 
-// Whether `a` and `b`, two parts, are equal, or are one key where `how` says so. `ls` has what
-// is stored where they are the two sides of a compare.
+// The types of the two sides of a compare, with their null, and what is stored.
+type Sides = { ls: Layouts, a: i32, b: i32 }
+
+// Whether `a` and `b`, two parts, are equal, or are one key where `how` says so. `all` has the two sides of a compare
+// where they are those.
 export function bothAre(
   w: Walk,
   a: Value,
   b: Value,
   how: Mode,
-  ls: Layouts | null = null,
+  all: Sides | null = null,
 ): Opnd {
   if !mayBe(w, a.ty, b.ty) { return imm(BOOL, 0) }
-  if how.placed && ls == null {
+  if how.placed && all == null {
     if !haveOtherNames(w.ts, a.ty, b.ty) {
       return bothAre(w, a, b, asValues(how))
     }
@@ -589,27 +592,35 @@ export function bothAre(
     )
   }
   if mayBeNull(w.ts, a.ty) || mayBeNull(w.ts, b.ty) {
-    return bothOrNeither(w, a, b, how, ls)
+    return bothOrNeither(w, a, b, how, all)
   }
   if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
-    const apart = (x: Value, y: Value) => (how.placed || ls != null) && namesPart(w.ts, x.ty, y.ty)
+    const apart = (x: Value, y: Value) => (how.placed || all != null) && namesPart(w.ts, x.ty, y.ty)
     return pair(
       w,
       a,
       b,
       -1,
       (x, y) => {
-        if ls != null {
-          if neverMeet(w.ts, ls, x.ty, y.ty) {
+        if all != null {
+          if neverMeet(w.ts, all.ls, x.ty, y.ty) {
             return plain(BOOL, imm(BOOL, 0))
           }
-          const o = overlap(w.ts, x.ty, y.ty)
-          const isPlaced = () => haveOtherNames(w.ts, a.ty, b.ty)
-          const it = between(w.ts, a.ty, b.ty, x.ty, y.ty, o, true, isPlaced)
+          // As in place, lists that are stored alike are read as one type.
+          const one = plain(oneTypeOf(w, x.ty), x.op)
+          const other = plain(oneTypeOf(w, y.ty), y.op)
+          const o = overlap(w.ts, one.ty, other.ty)
+          const isPlaced = () => haveOtherNames(w.ts, all.a, all.b)
+          const it = between(w.ts, all.a, all.b, x.ty, y.ty, o, true, isPlaced)
           if it.by == "apart" { return plain(BOOL, imm(BOOL, 0)) }
           return plain(
             BOOL,
-            bothAre(w, x, y, modeBy(w.ts, x.ty, y.ty, it, false)),
+            bothAre(
+              w,
+              one,
+              other,
+              modeBy(w.ts, one.ty, other.ty, it, false),
+            ),
           )
         }
         // Two that are stored apart may both be empty.
@@ -637,7 +648,7 @@ export function bothAre(
         )
       },
       apart,
-      ls != null && ![a, b].some((v) => sharesLayout(w.ts, ls, v.ty)),
+      all != null && ![a, b].some((v) => sharesLayout(w.ts, all.ls, v.ty)),
     ).op
   }
   const one = alikeBase(w.ts, a.ty)
@@ -725,7 +736,7 @@ function bothOrNeither(
   a: Value,
   b: Value,
   how: Mode,
-  ls: Layouts | null,
+  all: Sides | null,
 ): Opnd {
   const out = local(w.b, BOOL)
   assign(w.b, out, imm(BOOL, 0))
@@ -742,7 +753,7 @@ function bothOrNeither(
     && t != NEVER
     && canBeEqual(w.ts, s, t)
     && !(how.strict && areOtherNumbers(w.ts, s, t)) {
-    assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how, ls))
+    assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how, all))
   }
   const neither = closeBody(w.b, outer)
   openBody(w.b)
