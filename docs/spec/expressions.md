@@ -841,12 +841,13 @@ print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 
 ### <a id="e8-3"></a>**E8.3** Casting to a small integer
 
-`x as u8` is the same cast, with the range 0 to 255. The result is an `i32` in that range
-([types.md §T1.3](types.md#t1-3)).
+`x as u8` is the same cast, with the range 0 to 255. So are `as i8`, `as u16` and `as i16`, each with the
+range of its type ([types.md §T1.3](types.md#t1-3)). The result is an `i32` in that range.
 
 ```vl
 const v: i32 = 300
 print(v as? u8) // prints null
+print(v as? i16) // prints 300
 print(200 as! u8) // prints 200
 ```
 
@@ -862,6 +863,7 @@ that works with bits, such as a hash or a packed format.
 print(0xb81a1aaa as% i32) // prints -1206248790
 print(300 as% u8) // prints 44
 print(-1 as% u8) // prints 255
+print(200 as% i8) // prints -56
 ```
 
 A float is refused:
