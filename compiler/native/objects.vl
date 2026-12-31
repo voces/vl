@@ -15,7 +15,7 @@ import {
   irOpndRep,
 } from "../ir"
 import { repIsNonNull, repStoreHeap } from "../ir_rep_store"
-import { callAt, keptAt } from "./chains"
+import { callAt, keptAt, laterAt } from "./chains"
 import { makes, rhsOf } from "./frames"
 import {
   Fn,
@@ -236,7 +236,7 @@ export function makeRecord(
   if l == null { return refuse(g, "an object of no type") }
   const again = newLabel(a)
   const slow = newLabel(a)
-  const live = fn.later(fn.now)
+  const live = laterAt(g, fn, fn.now)
   const saves = savesOf(fn, live)
   fn.slow.push(
     {
@@ -271,10 +271,12 @@ function savesOf(fn: Fn, live: i32[]): i32[] {
 }
 
 // Keeps slots in the frame for the registers that any new object of `fn` has to save.
-export function makeSpill(fn: Fn) {
+export function makeSpill(g: Gen, fn: Fn) {
   let most = 0
   for n, id in fn.f.irNodes {
-    if makes(rhsOf(n)) { most = max(most, savesOf(fn, fn.later(id)).length) }
+    if makes(rhsOf(n)) {
+      most = max(most, savesOf(fn, laterAt(g, fn, id)).length)
+    }
   }
   fn.spill = SLOTS + fn.slots
   fn.slots += most
@@ -327,18 +329,14 @@ function isA(g: Gen, r: i32, heap: i32): Test {
 // Sets the flags for the boolean that `r` gives of references, or answers null where it is no test.
 export function refTest(g: Gen, fn: Fn, r: RRawOp): Test | null {
   const x = r.rwArgs
-  match r.rwOp {
-    "ref.eq" => ins(g.a, CMP, true, inReg(g, fn, x[0], RAX), inPlace(g, fn, x[1], RCX))
-    "ref.is_null" => {
-      const o = inReg(g, fn, x[0], RAX)
-      ins(g.a, TEST, true, o, o)
-    }
-    "ref.test" => {
-      return isA(g, inReg(g, fn, x[0], RAX), r.rwHeap)
-    }
-    _ => {
-      return null
-    }
+  if r.rwOp == "ref.test" { return isA(g, inReg(g, fn, x[0], RAX), r.rwHeap) }
+  if r.rwOp == "ref.eq" {
+    ins(g.a, CMP, true, inReg(g, fn, x[0], RAX), inPlace(g, fn, x[1], RCX))
+  } else if r.rwOp == "ref.is_null" {
+    const o = inReg(g, fn, x[0], RAX)
+    ins(g.a, TEST, true, o, o)
+  } else {
+    return null
   }
   return { cc: CC_E, nan: null }
 }

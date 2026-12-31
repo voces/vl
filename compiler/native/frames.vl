@@ -9,6 +9,8 @@ import {
   OVar,
   RCall,
   RMakeRec,
+  RPrimOp,
+  RPrint,
   RRawOp,
   Rhs,
   SAssign,
@@ -19,10 +21,14 @@ import {
   SIntSwitch,
   SLet,
   SLoop,
+  SRawOp,
   SReturn,
   STrap,
   irNodeOpnds,
+  irOpndRep,
 } from "../ir"
+import { HELP_F64_REM } from "../gen_state"
+import { isFloat, kindOf } from "./gen"
 
 // Whether `r` makes an object.
 export function makes(r: Rhs | null): boolean {
@@ -33,12 +39,28 @@ export function rhsOf(n: IrNode): Rhs | null {
   return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
 }
 
+// The shared helper (`gen_state.vl`) that calculates `r`, or null where the operation has code of its own.
+export function helperOf(f: IrFn, r: Rhs): i32 | null {
+  const isRem = r is RPrimOp
+    && r.poOp == "rem"
+    && isFloat(kindOf(f, irOpndRep(f, r.poArgs[0])))
+  return if isRem { HELP_F64_REM } else { null }
+}
+
+// Whether `n` runs a call, after which only the registers that a function gives back hold what they did.
+export function calls(f: IrFn, n: IrNode): boolean {
+  const r = rhsOf(n)
+  return n is SRawOp
+    || r is RCall | RPrint
+    || r != null && helperOf(f, r) != null
+}
+
 // A set of the function's variables, 32 to a word.
 type Vars = i32[]
 
 type Live = {
   f: IrFn,
-  // By label, what is read after a branch to it, and by loop what was found so far.
+  // By label, what is read after a branch to it, and by loop what is found so far.
   labels: Map<i32, Vars>,
   loops: Map<i32, Vars>,
   // By statement, what is read after its call, or from where it makes an object on.
@@ -130,7 +152,7 @@ function beforeOne(l: Live, id: i32, n: IrNode, now: Vars): Vars {
     if r.caNever { out = none(l.f) }
   }
   if r is RRawOp && r.rwOp == "tee" { put(out, r.rwImm, false) }
-  if r is RCall { l.at[id] = out.slice(0, out.length) }
+  if calls(l.f, n) { l.at[id] = out.slice(0, out.length) }
   for o in irNodeOpnds(n) {
     if o is OVar { put(out, o.ov, true) }
   }
@@ -139,14 +161,14 @@ function beforeOne(l: Live, id: i32, n: IrNode, now: Vars): Vars {
 }
 
 // By statement of `f` that calls or makes an object, the variables with a value that is still read: behind a call, and
-// before an object is made, whose parts are read once there is room for it.
-export function readLater(f: IrFn): (id: i32) => i32[] {
+// before an object is made, whose parts are read once there is room for it. Null for any other statement.
+export function readLater(f: IrFn): (id: i32) => i32[] | null {
   const l: Live = { f, labels: Map(), loops: Map(), at: Map() }
   before(l, f.irBody, given(f))
   return (id) => {
     const at = l.at[id]
     const out: i32[] = []
-    if at == null { return out }
+    if at == null { return null }
     for v in 0 until f.irVars.length {
       if at[v >> 5] == 0 { continue }
       if has(at, v) { out.push(v) }

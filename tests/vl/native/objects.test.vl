@@ -2,6 +2,7 @@
 // Objects in native code: where their parts stand, and programs of IR built by hand that make, read, change and tell apart
 // objects of every kind, in each size of header and reference, also while every object moves whenever one is made.
 
+import { MOST_BLOCKS, shapeOf } from "../../../compiler/native/collect"
 import { expect, fail, it, toEqual } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { IrFn, Opnd, RCall, oiOf, ovOf } from "../../../compiler/ir"
@@ -24,6 +25,7 @@ import {
   repRawOf,
 } from "../../../compiler/rep_table"
 import {
+  SMALL_SIZES,
   Sizes,
   layoutMistake,
   layoutOf,
@@ -186,7 +188,7 @@ function printed(name: string, fns: IrFn[], globals: Variable[]): string {
   const all: string[] = []
   for sizes in SIZES {
     for moves in [false, true] {
-      const r = ranNative(name, fileOfAll(fns, globals, { sizes, moves }))
+      const r = ranNative(name, fileOfAll(fns, globals, shapeOf(sizes, moves)))
       all.push(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr))
     }
   }
@@ -476,6 +478,54 @@ it("a place that a call is about to fill is no reference yet", () => {
   expect(printed("filled", fns, [])).toEqual("\{LONG * 13 + 66}\n8\n")
 })
 
+// Prints the sum of four lists of `n` objects each, made in turn, with `k` objects that nothing keeps made behind them.
+function kept(n: i64, k: i64): IrFn[] {
+  start(VOID)
+  const i = local(REP_I32)
+  const sum = local(REP_I32)
+  const all = [local(maybe), local(maybe), local(maybe), local(maybe)]
+  for v in all { set(v, nothing()) }
+  count(i, n, () => {
+    for v in all { set(v, made(maybe, NODE, parts(i32_(1), ovOf(v)))) }
+  })
+  count(i, k, () => { made(node, NODE, parts(i32_(2), nothing())) })
+  set(sum, i32_(0))
+  count(i, n, () => {
+    for v in all {
+      set(sum, prim(REP_I32, "add", ovOf(sum), part(REP_I32, ovOf(v), 0)))
+      set(v, part(maybe, ovOf(v), 4))
+    }
+  })
+  print_(REP_I32, ovOf(sum))
+  return [done()]
+}
+
+it("a heap is right up to its last block", () => {
+  // The first 64 blocks are used up before the collection, whose copies fill the last ones there are.
+  for blocks in 1 to 4 {
+    const shape = shapeOf(
+      SMALL_SIZES,
+      false,
+      MOST_BLOCKS,
+      MOST_BLOCKS - 64 - blocks,
+    )
+    const r = ranNative("end", fileOfAll(kept(24000, 2200000), [], shape))
+    expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
+      if blocks < 3 { "out of memory\n" } else { "96000\n" },
+    )
+  }
+})
+
+it("a small heap is collected in time, and can be half full", () => {
+  for n, i in [100, 200000, 300000] {
+    const shape = shapeOf(SMALL_SIZES, false, 64)
+    const r = ranNative("small", fileOfAll(kept(n, 6000000), [], shape))
+    expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
+      ["400\n", "800000\n", "out of memory\n"][i],
+    )
+  }
+})
+
 it("a null, a wrong cast and a null cast stop the program", () => {
   const stops = [
     () => print_(REP_I32, part(REP_I32, nothing(), 0)),
@@ -563,7 +613,7 @@ it("memory that nothing refers to is used again", () => {
   fns.push(done())
   const r = ranNative(
     "again",
-    fileOfAll(fns, [], { sizes: SIZES[0], moves: false }),
+    fileOfAll(fns, [], shapeOf(SIZES[0], false)),
   )
   expect(decodeUtf8Lossy(r.stdout)).toEqual(
     "\{((LONG >> 20) + 2) * 107 + 4972}\n",

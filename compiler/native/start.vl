@@ -3,7 +3,6 @@
 import {
   Gen,
   HEAP,
-  HEAP_BYTES,
   OUT_BYTES,
   OUT_DONE,
   OUT_LEN,
@@ -17,6 +16,7 @@ import {
   outAt,
   refuse,
 } from "./gen"
+import { max } from "std:math"
 import { mostRoom } from "./chains"
 import {
   BLOCK,
@@ -26,6 +26,7 @@ import {
   FIRST_LIMIT,
   FRESH_AT,
   FULL,
+  HALF_AT,
   LIMIT_AT,
   LISTS_AT,
   ROOM,
@@ -374,14 +375,14 @@ function mapMemory(a: Asm) {
   system(a, SYS_MMAP)
 }
 
-// Maps the heap and copies the program's first objects there from rsi, behind the 8 bytes that no reference names. Where
-// the system has too few addresses, it takes a half, and again.
+// Maps the heap and copies the program's first objects there from rsi, behind the first step, which no
+// reference names. Where the system has too few addresses, it takes a half, and again.
 function makeHeap(g: Gen) {
   const a = g.a
   const ask = newLabel(a)
   const mapped = newLabel(a)
   mov(a, R12, RSI)
-  movImm(a, RBX, HEAP_BYTES)
+  movImm(a, RBX, g.shape.most as i64 * (BLOCK * STEP) as i64)
   bind(a, ask)
   mov(a, RSI, RBX)
   mapMemory(a)
@@ -400,10 +401,17 @@ function makeHeap(g: Gen) {
   // The constants have the first blocks for themselves.
   const fresh = (end + BLOCK - 1) ~/ BLOCK
   if fresh > LEAST_BLOCKS - 2 { return refuse(g, "so many constants") }
-  storeImm(a, true, memAt(R15, FRESH_AT), fresh)
-  storeImm(a, true, memAt(R15, LIMIT_AT), FIRST_LIMIT)
+  storeImm(a, true, memAt(R15, FRESH_AT), max(fresh, g.shape.skips))
   shift(a, SHR, true, RBX, STEP_BITS + 17)
   mov(a, memAt(R15, BLOCKS_AT), RBX)
+  // Half of them for a collection's copies, which may stand less closely.
+  insImm(a, SUB, true, RBX, fresh + 2)
+  shift(a, SHR, true, RBX, 1)
+  mov(a, memAt(R15, HALF_AT), RBX)
+  movImm(a, RAX, FIRST_LIMIT)
+  ins(a, CMP, true, RAX, RBX)
+  cmov(a, CC_G, true, RAX, RBX)
+  mov(a, memAt(R15, LIMIT_AT), RAX)
   const t = g.tables
   const tables = [
     { at: TYPES_AT, label: t.types },
