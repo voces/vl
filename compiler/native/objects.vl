@@ -1,7 +1,7 @@
 // Objects: making records, reading and writing their parts, and telling them apart by type.
 //
-// An object is reached as `r14 + 8 * reference`. The reference stays in its register or in the frame, so no address into
-// an object outlives the instruction that uses it.
+// An object is reached as `r14 + 8 * reference`. An address into one (`lea` from r14) is good until the next call or new
+// object, and the checker forgets it there.
 import { includes } from "std:array"
 import { max } from "std:math"
 import { HeapPart } from "../heap_types"
@@ -39,7 +39,15 @@ import {
   trapTo,
 } from "./gen"
 import { FLOAT_SAVED, SAVED } from "./homes"
-import { HEAD_BITS, STEP, STEP_BITS, numbersOf, partBytes } from "./layout"
+import {
+  HEAD_BITS,
+  LARGEST,
+  STEP,
+  STEP_BITS,
+  headOf,
+  numbersOf,
+  partBytes,
+} from "./layout"
 import { Mem, Place, tagPlace } from "./machine"
 import {
   CC_A,
@@ -163,10 +171,13 @@ function putPart(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd) {
   ins(a, code, false, inReg(g, fn, o, XMM1), to)
 }
 
-// Writes the reference `o` to part `p` of an object that the program had before. Every such write is made here, for the
-// day a collector has to hear of it.
-function putRef(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd) {
-  putPart(g, fn, p, to, o)
+// Writes the reference `o` to part `p` of the object that register `r` refers to, one that the program had before. Every
+// such write is made here, for the day a collector has to hear of the object.
+function putRef(g: Gen, fn: Fn, r: i32, p: Part, o: Opnd) {
+  if !p.of.hpMut {
+    g.wrong.push(fn.f.irName + ": a write to a fixed reference")
+  }
+  putPart(g, fn, p.of, inObject(r, p.at), o)
 }
 
 // Writes `v` to part `i` of the object `o`, as `getPart` reads it.
@@ -180,11 +191,11 @@ export function setPart(
 ) {
   const p = partOf(g, heap ?? heapOf(fn, o), i)
   if p == null { return }
-  const to = inObject(objectIn(g, fn, o), p.at)
+  const r = objectIn(g, fn, o)
   if p.of.hpAs == "ref" {
-    putRef(g, fn, p.of, to, v)
+    putRef(g, fn, r, p, v)
   } else {
-    putPart(g, fn, p.of, to, v)
+    putPart(g, fn, p.of, inObject(r, p.at), v)
   }
 }
 
@@ -233,7 +244,9 @@ export function makeRecord(
 ) {
   const a = g.a
   const l = if heap < 0 { null } else { g.table.layouts[heap] }
-  if l == null { return refuse(g, "an object of no type") }
+  const head = headOf(g.table, heap)
+  if l == null || head == null { return refuse(g, "an object of no type") }
+  if l.size > LARGEST { return refuse(g, "an object so large") }
   const again = newLabel(a)
   const slow = newLabel(a)
   const live = laterAt(g, fn, fn.now)
@@ -252,7 +265,6 @@ export function makeRecord(
   ins(a, CMP, true, RCX, ROOM_END)
   jcc(a, CC_A, slow)
   mov(a, NEXT, RCX)
-  const head = g.table.first[heap] << HEAD_BITS
   storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
   for o, i in parts {
     const p = partOf(g, heap, i)

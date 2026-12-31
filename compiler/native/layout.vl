@@ -20,6 +20,17 @@ export const STEP_BITS = 3
 export const HEAD_MOVED = 1
 export const HEAD_STAYS = 16
 export const HEAD_BITS = 8
+// What fills an old object while everything moves: as a header it hasn't moved, and has a number that no type gets.
+export const OLD = 0x7bad7bac
+// A type's number stays below this, so a header is no negative `i32`.
+const MOST_NUMBERS = OLD >> HEAD_BITS
+
+// The steps in a block of the heap, a mebibyte.
+export const BLOCK = 131072
+
+// The largest object that a collection copies, an eighth of a block. A block then ends with less than that left over, so
+// the copies of what fills seven blocks fit in eight.
+export const LARGEST = BLOCK * STEP ~/ 8
 
 // An object's size in bytes, by part its distance from the object's start, and the distances of the references. An array
 // has one part, its first element, `each` bytes from the next, and its length, an `i32`, at `count`; `size` is what it
@@ -170,6 +181,12 @@ export function tableOf(types: (HeapType | null)[], sizes: Sizes): Table {
   return x
 }
 
+// The header of a new object of type `heap`, or null where a header can't say its number.
+export function headOf(x: Table, heap: i32): i32 | null {
+  const n = if heap < 0 { 0 } else { x.first[heap] }
+  return if n <= 0 || n >= MOST_NUMBERS { null } else { n << HEAD_BITS }
+}
+
 // The least and the greatest number of a type that is a `heap`, or null for a kind that no object here can be told by.
 export function numbersOf(x: Table, heap: i32): i32[] | null {
   if heap == HEAP_STRUCT { return [1, x.records] }
@@ -194,11 +211,14 @@ export function layoutMistake(x: Table): string | null {
       }
       return at % (if n > 8 { 8 } else { n }) == 0
     }
+    // By width, where the lowest place for such a part can be at best.
+    const lowest: Map<i32, i32> = Map()
     const put = (at: i32, n: i32): string | null => {
       if !fits(at, n) { return name + " has two parts at one place" }
-      for lower in 0 until at {
+      for lower in lowest[n] ?? 0 until at {
         if fits(lower, n) { return name + " has a part too high" }
       }
+      lowest[n] = at
       while taken.length < at + n { taken.push(false) }
       for k in at until at + n { taken[k] = true }
       return null
