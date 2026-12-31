@@ -33,7 +33,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | `==` beside a choice of three or more new records in a list or a field takes a number as its base type, not as the `new` type beside it, where another record of the choice has a named constant in a field of that name and one is no member of the other side ([E3.1](../spec/expressions.md#e3-1)) | `[x] == [if a { { k: 2.5, v: 2.5 } } else if b { { k: "a", v: half } } else { { id: 9 } }]` is false for `type D = new f64`, `type S = new string`, `const half = 1.5`, `x: { k: D, v: D } \| { k: S, v: f64 }` that holds the first record | `x == …` without the list, or `1.5` for `half` |
 | a read of a list or map in a record past a test for another element type stops the program, where the record stands beside another ([N2.2a](../spec/narrowing.md#n2-2a)) | `if x is { l: i32[] } { print(x.l.length) }` for an `x: { l: (i32 \| string)[] } \| { b: i32 }`; for a `Map` too | read it before the test |
 | `==` of a field, read past a test of a part of it at the base of a `new` type where the record stands beside another, with a record written out is false or refused ([N2.2a](../spec/narrowing.md#n2-2a)) | `if o is { n: { a: i32 } } { print(o.n == { a: k, t: 2 }) }` for `type R = { a: Id, t: i32 }`, `o: { n: R } \| { b: i32 }`, `k: Id` | `const r: R = { a: k, t: 2 }`, `o.n == r` |
-| `==` of two records in unions is true past a test and false before it, where one has a `new` type in a field in which the other has its base ([E3.1a](../spec/expressions.md#e3-1a)) | `if x is { v: i32 } { print(x == y) }` for `type A = new (i32 \| string)`, `x: { v: A } \| string`, `y: { v: i32 } \| string` | `x.v as i32 == y.v` |
+| `==` of two records in unions is true past a test and false before it, where one has a `new` type in a field in which the other has its base; beside null alone it is refused past the test ([E3.1a](../spec/expressions.md#e3-1a)) | `if x is { v: i32 } { print(x == y) }` for `type A = new (i32 \| string)`, `x: { v: A } \| string`, `y: { v: i32 } \| string` | `x.v as i32 == y.v` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -65,6 +65,9 @@ the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
+- `==` of a field of a `new` type over one type, read past a test of its record at the base, with a value of the `new` type:
+  `x.a == k` and `x == { a: x.a, t: 2 }` past `x is { a: i32 }`, for `x: { a: Id, t: i32 }`, `k: Id`. The read gives an
+  `i32`. `const a = x.a` before the test works.
 - A `u8`, `i8`, `u16` or `i16` field of a record built field by field, set where the record may be made already, as in a
   loop: `for i in 0 until 2 { r.b = i }` on a `let r: V` for `flat type V = { b: u8 }`
   (`compiler/core/build_records.vl:isWider` takes the `i32` of its variable for a second type). `std:json`'s `fromJson`
