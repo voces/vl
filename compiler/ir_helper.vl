@@ -161,17 +161,17 @@ import {
 import { textHelp } from "./ir_text_help"
 
 // Lowers helper `hb` onto `out`; its function, or null where it is refused (`lowered`).
-function finish(self: Build, name: string, out: u8[]): IrFn | null {
+function finish(self: Build, out: u8[]): IrFn | null {
   self.fn.irBody = self.close()
-  return lowered(self.gen, self.fn, name, out)
+  return lowered(self.gen, self.fn, out)
 }
 
-// Lowers `f`, helper `name`, onto `out`; `f`, or null, with the refusal recorded, when the verifier or the lowering
+// Lowers helper `f` onto `out`; `f`, or null, with the refusal recorded, when the verifier or the lowering
 // refuses it.
-function lowered(gen: Module, f: IrFn, name: string, out: u8[]): IrFn | null {
+function lowered(gen: Module, f: IrFn, out: u8[]): IrFn | null {
   const vd = irVerify(f)
   const why = if vd.vfRule != 0 { vd.vfMsg } else { irLowerHelper(gen, f, out) }
-  return if why == "" { f } else { refused(gen, "helper " + name + ": " + why) }
+  return if why == "" { f } else { refused(gen, "helper " + f.irName + ": " + why) }
 }
 
 // Records that no helper is built, for `why`.
@@ -202,7 +202,7 @@ function keepKeyNums(self: Build, e: i32) {
 // repeated subtraction: double `b` up to the largest `b * 2^k <= a`, then halve back down,
 // subtracting where it fits, each step exact.
 export function irF64RemFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, F64)
+  const hb = begin(gen, F64, "__f64_rem__")
   const x = hb.param(F64)
   const y = hb.param(F64)
   const a = hb.local(F64, 2)
@@ -237,7 +237,7 @@ export function irF64RemFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.set(t, hb.op(F64, "mul", t, f64(0.5)))
   hb.loopIn(2, hb.close())
   hb.ret(hb.instr(F64, 0xa6, [a, x]))
-  return hb.finish("__f64_rem__", out)
+  return hb.finish(out)
 }
 
 // FNV-1a: where the hash of a string starts, what each byte multiplies it by, and the bits that are kept.
@@ -248,7 +248,7 @@ const HASH_BITS = 2147483647
 // `__str_hash__(s) -> i32`: the masked non-negative FNV-1a hash, memoised in the header's one
 // mutable field; 0 means not yet computed, so a string whose hash is 0 walks again. `strHashOf` gives the same.
 export function irStrHashFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__str_hash__")
   const s = hb.param(str(gen))
   const h = hb.keep(hb.field(s, sTy(gen), 3, I32))
   hb.returnIf(hb.truthy(h), h)
@@ -274,7 +274,7 @@ export function irStrHashFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.set(h, hb.and(h, HASH_BITS))
   hb.eff("struct.set", sTy(gen), [s, h], 3)
   hb.ret(h)
-  return hb.finish("__str_hash__", out)
+  return hb.finish(out)
 }
 
 // The hash that `__str_hash__` gives for `text`.
@@ -287,7 +287,7 @@ export function strHashOf(text: string): i32 {
 // `__str_eq__(a, b) -> i32`: 1 when the two strings hold the same bytes, else 0: identity, then
 // length, then the bytes (`eqBytes`).
 export function irStrEqFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__str_eq__")
   const a = hb.param(str(gen))
   const b = hb.param(str(gen))
   hb.returnIf(hb.raw(BOOL, "ref.eq", -1, [a, b], 0), i32(1))
@@ -295,20 +295,20 @@ export function irStrEqFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.returnIf(hb.test("ne", n, hb.strLen(b)), i32(0))
   const ab = hb.keep(hb.strBack(a))
   hb.eqBytes(ab, hb.keep(hb.strStart(a)), b, n)
-  return hb.finish("__str_eq__", out)
+  return hb.finish(out)
 }
 
 // `__str_eq_view__(ab, as, n, b) -> i32`: `__str_eq__` of a view held as its fields (a split
 // view's locals, `strViewSlots`), backing `ab` from `as` for `n` bytes, and string `b`.
 export function irStrEqViewFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__str_eq_view__")
   const ab = hb.param(arr(gen, sBackTy(gen), false))
   const as = hb.param(I32)
   const n = hb.param(I32)
   const b = hb.param(str(gen))
   hb.returnIf(hb.test("ne", n, hb.strLen(b)), i32(0))
   hb.eqBytes(ab, as, b, n)
-  return hb.finish("__str_eq_view__", out)
+  return hb.finish(out)
 }
 
 // Ends both equalities: whether the `n` bytes of `ab` from `i` on are those of string `b`, as long. Eight
@@ -344,7 +344,7 @@ function eqBytes(self: Build, ab: OVar, i: OVar, b: OVar, n: OVar) {
 // `__str_order__(a, b) -> i32`: below 0 when `a` orders before `b` by its bytes, unsigned, a prefix
 // ahead of what it starts; 0 when they are equal; else above 0. The cursor `i` walks `ab` and reads `bb` at the one-time offset `d`.
 export function irStrOrderFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__str_order__")
   const a = hb.param(str(gen))
   const b = hb.param(str(gen))
   const i = hb.local(I32, 2)
@@ -377,7 +377,7 @@ export function irStrOrderFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.loop(1, hb.close())
   hb.when(some, hb.close())
   hb.ret(hb.sub(na, nb))
-  return hb.finish("__str_order__", out)
+  return hb.finish(out)
 }
 
 // `__str_index_of__(s, sub, from) -> i32`: the first byte index of `sub` in `s` at or after `from`
@@ -385,7 +385,7 @@ export function irStrOrderFnCode(gen: Module, out: u8[]): IrFn | null {
 // byte after it is absent from `sub`'s 64-bit byte filter, `len(sub) + 1` starts are skipped, and a
 // failed verify shifts to the last byte's previous occurrence in `sub`.
 export function irStrIndexOfFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__str_index_of__")
   const s = hb.param(str(gen))
   const p = hb.param(str(gen))
   const from = hb.param(I32)
@@ -489,7 +489,7 @@ export function irStrIndexOfFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.set(o, i32(-1))
   hb.put({ bkLabel: 0, bkBody: hb.close(), bkOut: o.ov })
   hb.ret(o)
-  return hb.finish("__str_index_of__", out)
+  return hb.finish(out)
 }
 
 // The helper of text shape `shape` (`ir_text_help.vl:textHelp`).
@@ -498,13 +498,13 @@ export function irTextFnCode(
   out: u8[],
   shape: string,
 ): IrFn | null {
-  return lowered(gen, textHelp(gen, shape), "text " + shape, out)
+  return lowered(gen, textHelp(gen, shape), out)
 }
 
 // `__str_bytes__(s) -> u8[]`: a copy of the string's bytes in an exact-fit list. A copy, not a
 // view: a `u8[]` has no `start` to carry a slice's offset.
 export function irStrBytesFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, arr(gen, bl8Ty(gen), false))
+  const hb = begin(gen, arr(gen, bl8Ty(gen), false), "__str_bytes__")
   const s = hb.param(str(gen))
   const bk = hb.local(arr(gen, ba8Ty(gen), false), 1)
   hb.set(
@@ -532,13 +532,13 @@ export function irStrBytesFnCode(gen: Module, out: u8[]): IrFn | null {
       0,
     ),
   )
-  return hb.finish("__str_bytes__", out)
+  return hb.finish(out)
 }
 
 // `__str_from_bytes__(src, at, count) -> (ref str)`: a fresh string over `src[at .. at + count]`,
 // which the caller guarantees is UTF-8. A range outside `src`'s live length traps.
 export function irStrFromBytesFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, str(gen))
+  const hb = begin(gen, str(gen), "__str_from_bytes__")
   const src = hb.param(arr(gen, bl8Ty(gen), false))
   const at = hb.param(I32)
   const count = hb.param(I32)
@@ -571,13 +571,13 @@ export function irStrFromBytesFnCode(gen: Module, out: u8[]): IrFn | null {
   const from = hb.field(src, bl8Ty(gen), 0, arr(gen, ba8Ty(gen), true))
   hb.eff("array.copy", sBackTy(gen), [bk, i32(0), from, at, count], ba8Ty(gen))
   hb.ret(hb.strNew(bk, count))
-  return hb.finish("__str_from_bytes__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_new__(n) -> (ref u8[])`: a fresh zeroed `u8[]` of length and capacity `n`, the one
 // allocator of the values the host hands in.
 export function irU8NewFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, arr(gen, bl8Ty(gen), false))
+  const hb = begin(gen, arr(gen, bl8Ty(gen), false), "__vl_u8_new__")
   const n = hb.param(I32)
   const bk = hb.raw(
     arr(gen, ba8Ty(gen), false),
@@ -589,12 +589,12 @@ export function irU8NewFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.ret(
     hb.raw(arr(gen, bl8Ty(gen), false), "struct.new", bl8Ty(gen), [bk, n, n], 0),
   )
-  return hb.finish("__vl_u8_new__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_set__(l, i, b) -> b`: stores byte `b` at `l[i]`; an `i` past the backing traps.
 export function irU8SetFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__vl_u8_set__")
   const l = hb.param(arr(gen, bl8Ty(gen), false))
   const i = hb.param(I32)
   const b = hb.param(I32)
@@ -605,14 +605,14 @@ export function irU8SetFnCode(gen: Module, out: u8[]): IrFn | null {
     0,
   )
   hb.ret(b)
-  return hb.finish("__vl_u8_set__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_from__(src) -> (ref u8[])`: a fresh `u8[]` holding a copy of the byte array `src`,
 // the host's bulk constructor. The list and its backing are the module's own; `src` is read
 // once by `array.copy` and not kept.
 export function irU8FromFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, arr(gen, bl8Ty(gen), false))
+  const hb = begin(gen, arr(gen, bl8Ty(gen), false), "__vl_u8_from__")
   const src = hb.param(arr(gen, ba8Ty(gen), false))
   const n = hb.local(I32, 1)
   hb.set(n, hb.raw(I32, "array.len", ba8Ty(gen), [src], 0))
@@ -625,20 +625,20 @@ export function irU8FromFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.ret(
     hb.raw(arr(gen, bl8Ty(gen), false), "struct.new", bl8Ty(gen), [bk, n, n], 0),
   )
-  return hb.finish("__vl_u8_from__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_len__(l) -> i32`: the length of `u8[]` `l`, for a host reading one.
 export function irU8LenFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__vl_u8_len__")
   const l = hb.param(arr(gen, bl8Ty(gen), false))
   hb.ret(hb.field(l, bl8Ty(gen), 1, I32))
-  return hb.finish("__vl_u8_len__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_get__(l, i) -> byte`: byte `l[i]`; an `i` past the backing traps.
 export function irU8GetFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__vl_u8_get__")
   const l = hb.param(arr(gen, bl8Ty(gen), false))
   const i = hb.param(I32)
   hb.ret(
@@ -650,7 +650,7 @@ export function irU8GetFnCode(gen: Module, out: u8[]): IrFn | null {
       0,
     ),
   )
-  return hb.finish("__vl_u8_get__", out)
+  return hb.finish(out)
 }
 
 // Any reference as a host's, `eqref`: the one parameter type of the word helpers, so that a module
@@ -672,7 +672,7 @@ function hostBytes(self: Build, x: Opnd): Opnd {
 // `__vl_u8_load8__(l, i) -> i64`: the eight bytes of `u8[]` `l` from `i`, the first the lowest; an `i`
 // whose eighth byte lies past the backing traps.
 export function irU8Load8FnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I64)
+  const hb = begin(gen, I64, "__vl_u8_load8__")
   const l = hb.param(hostRef(gen))
   const i = hb.param(I32)
   const bk = hb.local(arr(gen, ba8Ty(gen), true), 2)
@@ -687,12 +687,12 @@ export function irU8Load8FnCode(gen: Module, out: u8[]): IrFn | null {
   }
   const low = half(0)
   hb.ret(hb.op(I64, "or", low, hb.op(I64, "shl", half(4), oiOf(I64, 32))))
-  return hb.finish("__vl_u8_load8__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_store8__(l, i, w) -> i`: stores `w` as `__vl_u8_load8__` reads it.
 export function irU8Store8FnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__vl_u8_store8__")
   const l = hb.param(hostRef(gen))
   const i = hb.param(I32)
   const w = hb.param(I64)
@@ -712,13 +712,13 @@ export function irU8Store8FnCode(gen: Module, out: u8[]): IrFn | null {
     )
   }
   hb.ret(i)
-  return hb.finish("__vl_u8_store8__", out)
+  return hb.finish(out)
 }
 
 // `__vl_str_of_u8__(l) -> (ref str)`: a fresh string holding a copy of `l`'s live bytes, which
 // the host guarantees is UTF-8.
 export function irStrOfU8FnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, str(gen))
+  const hb = begin(gen, str(gen), "__vl_str_of_u8__")
   const l = hb.param(arr(gen, bl8Ty(gen), false))
   const n = hb.local(I32, 1)
   hb.set(n, hb.field(l, bl8Ty(gen), 1, I32))
@@ -736,12 +736,12 @@ export function irStrOfU8FnCode(gen: Module, out: u8[]): IrFn | null {
   const from = hb.field(l, bl8Ty(gen), 0, arr(gen, ba8Ty(gen), true))
   hb.eff("array.copy", sBackTy(gen), [bk, i32(0), from, i32(0), n], ba8Ty(gen))
   hb.ret(hb.strNew(bk, n))
-  return hb.finish("__vl_str_of_u8__", out)
+  return hb.finish(out)
 }
 
 // `__vl_u8_of_str__(s) -> (ref u8[])`: a fresh `u8[]` holding a copy of string `s`'s bytes.
 export function irU8OfStrFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, arr(gen, bl8Ty(gen), false))
+  const hb = begin(gen, arr(gen, bl8Ty(gen), false), "__vl_u8_of_str__")
   const s = hb.param(str(gen))
   const n = hb.local(I32, 1)
   hb.set(n, hb.strLen(s))
@@ -759,7 +759,7 @@ export function irU8OfStrFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.ret(
     hb.raw(arr(gen, bl8Ty(gen), false), "struct.new", bl8Ty(gen), [bk, n, n], 0),
   )
-  return hb.finish("__vl_u8_of_str__", out)
+  return hb.finish(out)
 }
 
 function shru(self: Build, a: Opnd, k: i32): Opnd {
@@ -803,7 +803,7 @@ function decBadIf(self: Build, c: Opnd) { self.returnIf(c, i32(16842749)) }
 // sequence decodes to U+FFFD: a stray continuation, a bad lead, a truncation one byte, an
 // overlong, surrogate or out-of-range value its whole width.
 export function irUtf8DecFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__utf8_dec__")
   const bk = hb.param(arr(gen, sBackTy(gen), false))
   const i = hb.param(I32)
   const end = hb.param(I32)
@@ -834,7 +834,7 @@ export function irUtf8DecFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.whenDo(hb.test("eq", n, i32(4)), () => hb.set(lo, i32(65536)))
   hb.sanitize(cp, lo)
   hb.ret(hb.or(hb.op(I32, "shl", n, i32(24)), cp))
-  return hb.finish("__utf8_dec__", out)
+  return hb.finish(out)
 }
 
 // Code point `i` of `__utf8_enc__`'s source, sanitized, into `cp`.
@@ -894,7 +894,7 @@ function encArms(self: Build, o: Opnd, w: OVar, cp: OVar, width: i32) {
 // `back[start ..]`, in a fresh exact-fit string. A wasm array is fixed-length, so one pass sums
 // the widths and a second writes; both read through `encRead`, so they agree on each width.
 export function irUtf8EncFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, str(gen))
+  const hb = begin(gen, str(gen), "__utf8_enc__")
   const bk = hb.param(arr(gen, aTy(gen), false))
   const start = hb.param(I32)
   const len = hb.param(I32)
@@ -937,13 +937,13 @@ export function irUtf8EncFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.set(i, hb.add(i, i32(1)))
   hb.loopIn(0, hb.close())
   hb.ret(hb.strNew(o, n))
-  return hb.finish("__utf8_enc__", out)
+  return hb.finish(out)
 }
 
 // `__utf8_cplen__(s) -> i32`: the code point count of a string, driven by `__utf8_dec__`'s width,
 // so malformed input counts as the decoder walks it.
 export function irUtf8CpLenFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__utf8_cplen__")
   const s = hb.param(str(gen))
   const bk = hb.keep(hb.field(s, sTy(gen), 0, arr(gen, sBackTy(gen), false)))
   const i = hb.keep(hb.strStart(s))
@@ -956,7 +956,7 @@ export function irUtf8CpLenFnCode(gen: Module, out: u8[]): IrFn | null {
     hb.set(i, hb.add(i, hb.shru(cp, 24)))
   })
   hb.ret(n)
-  return hb.finish("__utf8_cplen__", out)
+  return hb.finish(out)
 }
 
 // Nonzero `v` read as the bool an `if` takes.
@@ -1212,7 +1212,7 @@ function printNumber(
 
 // `__print_text__(s)`: the bytes of `s` streamed through `__print_char__` (import 2), unflushed.
 export function irPrintTextFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(gen, REP_NEVER, "__print_text__")
   const s = hb.param(str(gen))
   const bk = hb.keep(hb.strBack(s))
   const at = hb.keep(hb.strStart(s))
@@ -1222,7 +1222,7 @@ export function irPrintTextFnCode(gen: Module, out: u8[]): IrFn | null {
     hb.eff("call", -1, [hb.byteAt(bk, at)], 2)
     hb.set(at, hb.add(at, i32(1)))
   })
-  return hb.finish("__print_text__", out)
+  return hb.finish(out)
 }
 
 // `__int_fail__(text, v)` and, with `floats`, `__num_fail__(text, v, kind)`: `text`, which says where, then
@@ -1232,7 +1232,11 @@ export function irNumFailFnCode(
   out: u8[],
   floats: boolean,
 ): IrFn | null {
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(
+    gen,
+    REP_NEVER,
+    if floats { "__num_fail__" } else { "__int_fail__" },
+  )
   const text = hb.param(str(gen))
   const v = hb.param(I64)
   const kind = if floats { hb.param(I32) } else { hb.local(I32, 2) }
@@ -1255,7 +1259,7 @@ export function irNumFailFnCode(
     hb.printText(" is " + AS_FAIL_RANGE)
   }
   hb.eff("call", -1, [], hb.gen.unit.umFuncs.indexOf(TRAP_FLUSH))
-  return hb.finish(if floats { "__num_fail__" } else { "__int_fail__" }, out)
+  return hb.finish(out)
 }
 
 // —— the map index: probes, get, resize, resync ——
@@ -1436,8 +1440,12 @@ function search(self: Build, m: Search, find: boolean) {
 // `__map_probe__(h, index, count, live, keys, key)` for string keys of hash `h`, and `(index, key, keys, count, live)`
 // for the others: the slot of the key.
 export function mapProbeFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
-  const hb = begin(gen, I32)
   const text = kind == MAP_KEY_STR
+  const hb = begin(
+    gen,
+    I32,
+    if text { "__map_probe__" } else if kind == MAP_KEY_I32 { "__map_probe_i32__" } else { "__map_probe_val__" },
+  )
   const vi = kind - MAP_KEY_VAL
   const back = if text { mkArrTy(gen) } else if vi >= 0 { repKeyBack(gen.reps, vi) } else { aTy(gen) }
   const int = arr(gen, aTy(gen), false)
@@ -1456,10 +1464,7 @@ export function mapProbeFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
     { ix, kb: () => kb, count: () => count, lv: () => lv, back, kind, key, hash },
     false,
   )
-  return hb.finish(
-    if text { "__map_probe__" } else if vi >= 0 { "__map_probe_val__" } else { "__map_probe_i32__" },
-    out,
-  )
+  return hb.finish(out)
 }
 
 // An i64 key's pair tag: the top 32 bits of `key * 2^64/phi`. Two keys that differ only in their high 32 bits
@@ -1656,7 +1661,7 @@ export function irMapSetFnCode(gen: Module, out: u8[], row: i32): IrFn | null {
   const mapTy = t.mapTy
   const kk = t.keyKind
   const vi = kk - MAP_KEY_VAL
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(gen, REP_NEVER, "__map_set__")
   const m = hb.param(arr(gen, mapTy, false))
   const key = hb.param(mapSetKeyRep(gen, kk))
   const v = hb.param(valRep)
@@ -1789,7 +1794,7 @@ export function irMapSetFnCode(gen: Module, out: u8[], row: i32): IrFn | null {
   hb.eff("struct.set", mapTy, [m, ni], MF_INDEX)
   const miss = hb.close()
   hb.put(sIf(hb.truthy(ent), hit, miss, -1, true))
-  return hb.finish("__map_set__", out)
+  return hb.finish(out)
 }
 
 // The body of map operation `op`'s helper over shape tys `t`, one producer per operation.
@@ -1813,7 +1818,7 @@ function mapListWrap(op: i32, t: MapCompactTys): i32 {
 // `__map_find_<row>__(m, key)`: key `key`'s entry in map `m`, its position plus one, or 0 when
 // the map holds no such key; a read or a `has` takes its answer from there.
 function mapFindFnCode(gen: Module, out: u8[], t: MapCompactTys): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__map_find__")
   const m = hb.param(arr(gen, t.mapTy, false))
   const key = hb.param(mapSetKeyRep(gen, t.keyKind))
   const kind = t.keyKind
@@ -1835,7 +1840,7 @@ function mapFindFnCode(gen: Module, out: u8[], t: MapCompactTys): IrFn | null {
     },
     true,
   )
-  return hb.finish("__map_find__", out)
+  return hb.finish(out)
 }
 
 // `__map_keys_<row>__(m)` and `__map_vals_<row>__(m)`: a fresh list of map `m`'s live keys or
@@ -1855,7 +1860,7 @@ function mapListFnCode(
   // A unit's list of booleans has them in bytes, and its map as numbers.
   const bytes = back == aTy(gen) && pkRowOf(gen, TSK_U8_LIST, wrap) == PK_U8
   const to = if bytes { ba8Ty(gen) } else { back }
-  const hb = begin(gen, arr(gen, wrap, false))
+  const hb = begin(gen, arr(gen, wrap, false), "__map_list__")
   const m = hb.param(arr(gen, mapTy, false))
   const count = hb.local(I32, 1)
   const j = hb.local(I32, 2)
@@ -1883,7 +1888,7 @@ function mapListFnCode(
     hb.set(j, count)
   }
   hb.ret(hb.raw(arr(gen, wrap, false), "struct.new", wrap, [nb, j, count], 0))
-  return hb.finish("__map_list__", out)
+  return hb.finish(out)
 }
 
 // `__map_delete_<row>__(m, key)`: a map's or Set's `delete`, answering whether it removed the
@@ -1897,7 +1902,7 @@ function mapDeleteFnCode(
 ): IrFn | null {
   const mapTy = t.mapTy
   const kk = t.keyKind
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__map_delete__")
   const m = hb.param(arr(gen, mapTy, false))
   const key = hb.param(mapSetKeyRep(gen, kk))
   const slot = hb.local(I32, 2)
@@ -1954,7 +1959,7 @@ function mapDeleteFnCode(
   hb.set(o, i32(0))
   const miss = hb.close()
   hb.ret(hb.ifValue(hb.truthy(ent), o, hit, miss))
-  return hb.finish("__map_delete__", out)
+  return hb.finish(out)
 }
 
 // Fills map `m`'s array field `f`, of heap `heap`, over its whole length with constant `c`, or
@@ -1986,7 +1991,7 @@ function fillField(
 // visits the entries inserted after the clear.
 function mapClearFnCode(gen: Module, out: u8[], t: MapCompactTys): IrFn | null {
   const mapTy = t.mapTy
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(gen, REP_NEVER, "__map_clear__")
   const m = hb.param(arr(gen, mapTy, false))
   hb.fillField(m, mapTy, MF_INDEX, aTy(gen), -1, i32(0))
   if t.keyNull >= 0 {
@@ -2000,7 +2005,7 @@ function mapClearFnCode(gen: Module, out: u8[], t: MapCompactTys): IrFn | null {
   if mapDeletes(gen) {
     hb.fillField(m, mapTy, MF_SEQS, ia64Ty(gen), -1, oiOf(I64, -1))
   }
-  return hb.finish("__map_clear__", out)
+  return hb.finish(out)
 }
 
 // Stores `entry` at the first free slot of index `idx` from `slot`, advancing `slot`; with a
@@ -2093,7 +2098,7 @@ function grownLen(self: Build, ix: Opnd, pairs: boolean): Opnd {
 // placed again from its key's hash; else `index` itself. A dead entry stays a probe marker until
 // then.
 export function irMapResizeFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, arr(gen, aTy(gen), false))
+  const hb = begin(gen, arr(gen, aTy(gen), false), "__map_resize__")
   const ix = hb.param(arr(gen, aTy(gen), false))
   const kb = hb.param(arr(gen, mkArrTy(gen), false))
   const lv = hb.param(arr(gen, aTy(gen), false))
@@ -2136,7 +2141,7 @@ export function irMapResizeFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.ret(nx)
   hb.when(grow, hb.close())
   hb.ret(ix)
-  return hb.finish("__map_resize__", out)
+  return hb.finish(out)
 }
 
 // `__map_resize_<kind>__(index, keys, live, count)`: the integer-keyed twin over the (tag, entry)
@@ -2147,7 +2152,11 @@ export function irMapResizeIntFnCode(
   out: u8[],
   keyKind: i32,
 ): IrFn | null {
-  const hb = begin(gen, arr(gen, aTy(gen), false))
+  const hb = begin(
+    gen,
+    arr(gen, aTy(gen), false),
+    if keyKind == 0 { "__map_resize_i32__" } else { "__map_resize_val__" },
+  )
   const back = if keyKind == 0 { aTy(gen) } else { repKeyBack(gen.reps, keyKind - 3) }
   const ix = hb.param(arr(gen, aTy(gen), false))
   const kb = hb.param(arr(gen, back, false))
@@ -2194,17 +2203,14 @@ export function irMapResizeIntFnCode(
   hb.ret(nx)
   hb.when(grow, hb.close())
   hb.ret(ix)
-  return hb.finish(
-    if keyKind == 0 { "__map_resize_i32__" } else { "__map_resize_val__" },
-    out,
-  )
+  return hb.finish(out)
 }
 
 // `__map_resync__(seqs, count, seq)`: one before the first entry whose sequence is later than
 // `seq`, or `count - 1`, for a map walk whose entry a compaction moved. Without `seqs` a clear emptied it, and
 // every entry is later.
 export function irMapResyncFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__map_resync__")
   const seqs = hb.param(arr(gen, ia64Ty(gen), false))
   const count = hb.param(I32)
   const seq = hb.param(I64)
@@ -2219,7 +2225,7 @@ export function irMapResyncFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.set(i, hb.add(i, i32(1)))
   hb.loopIn(0, hb.close())
   hb.ret(hb.sub(i, i32(1)))
-  return hb.finish("__map_resync__", out)
+  return hb.finish(out)
 }
 
 // —— map compaction and list growth ——
@@ -2303,16 +2309,16 @@ function numberEntries(self: Build, m: Opnd, mapTy: i32, i: OVar, count: OVar) {
 
 // `__map_live__(flags, at)`: whether entry `at` of a map with these flags is live.
 export function irMapLiveFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, BOOL)
+  const hb = begin(gen, BOOL, "__map_live__")
   const flags = hb.param(arr(gen, aTy(gen), false))
   const at = hb.param(I32)
   hb.ret(hb.isLive(flags, at))
-  return hb.finish("__map_live__", out)
+  return hb.finish(out)
 }
 
 // `__map_seq__(seqs, count, at, next)`: the sequence of entry `at` of a map that gives `next` to the next one.
 export function irMapSeqFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, I64)
+  const hb = begin(gen, I64, "__map_seq__")
   const seqs = hb.param(arr(gen, ia64Ty(gen), false))
   const count = hb.param(I32)
   const at = hb.param(I32)
@@ -2322,7 +2328,7 @@ export function irMapSeqFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.ret(hb.rowSeq(count, at, next))
   hb.when(none, hb.close())
   hb.ret(hb.raw(I64, "array.get", ia64Ty(gen), [seqs, at], 0))
-  return hb.finish("__map_seq__", out)
+  return hb.finish(out)
 }
 
 // The same of a map with no `seqs`.
@@ -2339,7 +2345,7 @@ export function irMapCompactFnCode(
   t: MapCompactTys,
 ): IrFn | null {
   const mapTy = t.mapTy
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(gen, REP_NEVER, "__map_compact__")
   const m = hb.param(arr(gen, mapTy, false))
   const i = hb.local(I32, 1)
   const j = hb.local(I32, 2)
@@ -2480,7 +2486,7 @@ export function irMapCompactFnCode(
     [m, hb.raw(arr(gen, aTy(gen), false), "ref.as_non_null", aTy(gen), [idx], 0)],
     MF_INDEX,
   )
-  return hb.finish("__map_compact__", out)
+  return hb.finish(out)
 }
 
 // `__grow_<row>__(L)`: the backing a `push` at full capacity replaces: 4 slots when its capacity is
@@ -2492,7 +2498,7 @@ export function irListGrowFnCode(
   shape: ListShape,
 ): IrFn | null {
   const { lsWrap: lTy, lsBack: bTy } = shape
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(gen, REP_NEVER, "__grow__")
   const l = hb.param(arr(gen, lTy, true))
   const cap = hb.local(I32, 1)
   const bk = hb.local(arr(gen, bTy, false), 2)
@@ -2519,20 +2525,24 @@ export function irListGrowFnCode(
   )
   hb.eff("struct.set", lTy, [l, bk], 0)
   hb.eff("struct.set", lTy, [l, cap], 2)
-  return hb.finish("__grow__", out)
+  return hb.finish(out)
 }
 
 // `__index_fail__(index, length)`: both into the pair of globals that the host reads. A plain build's answers 0,
 // which its guards index with.
 export function irIdxFailFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, if isOpt(gen) { REP_NEVER } else { I32 })
+  const hb = begin(
+    gen,
+    if isOpt(gen) { REP_NEVER } else { I32 },
+    "__index_fail__",
+  )
   for k in 0 until 2 {
     const g = -2 - idxFailAt(gen) - k
     irGlobalNote(hb.fn, g, I32)
     hb.put({ gsSym: g, gsSrc: hb.param(I32) })
   }
   if !isOpt(gen) { hb.ret(i32(0)) }
-  return hb.finish("__index_fail__", out)
+  return hb.finish(out)
 }
 
 // The most records a zeroed flat backing takes: 8 numbers each still count in an `i32`.
@@ -2546,7 +2556,11 @@ export function irFlatFnCode(gen: Module, out: u8[], h: FlatHelp): IrFn | null {
   const num = if frNum == VT_I32 { I32 } else if frNum == VT_I64 { I64 } else if frNum == VT_F32 { F32 } else { F64 }
   const made = arr(gen, bTy, false)
   const gives = h.fhOp == "default" || h.fhOp == "fixed"
-  const hb = begin(gen, if gives { made } else { REP_NEVER })
+  const hb = begin(
+    gen,
+    if gives { made } else { REP_NEVER },
+    "__flat_" + h.fhOp + "__",
+  )
   hb.fn.irLanes = true
   const from = (x: Opnd) => if frLanes == 1 { x } else { hb.op(I32, "mul", x, i32(frLanes)) }
   const back = () => hb.param(arr(gen, bTy, true))
@@ -2592,7 +2606,7 @@ export function irFlatFnCode(gen: Module, out: u8[], h: FlatHelp): IrFn | null {
       hb.ret(hb.raw(made, "array.new_fixed", bTy, nums, 0))
     }
   }
-  return hb.finish("flat " + h.fhOp, out)
+  return hb.finish(out)
 }
 
 // `__list_slice_<row>__(l, from, to) -> backing`: a new backing of `l`'s elements from `from` up to `to`. The caller
@@ -2603,7 +2617,7 @@ export function irListSliceFnCode(
   shape: ListShape,
 ): IrFn | null {
   const { lsWrap: lTy, lsBack: bTy } = shape
-  const hb = begin(gen, arr(gen, bTy, false))
+  const hb = begin(gen, arr(gen, bTy, false), "__list_slice__")
   const l = hb.param(arr(gen, lTy, true))
   const from = hb.param(I32)
   const to = hb.param(I32)
@@ -2621,7 +2635,7 @@ export function irListSliceFnCode(
     bTy,
   )
   hb.ret(bk)
-  return hb.finish("__list_slice__", out)
+  return hb.finish(out)
 }
 
 // `__list_join_<row>__(...[backing, length], more) -> backing`: a new backing of the elements of `count` lists, each
@@ -2634,7 +2648,7 @@ export function irListJoinFnCode(
 ): IrFn | null {
   const bTy = shape.lsBack
   const made = arr(gen, bTy, false)
-  const hb = begin(gen, made)
+  const hb = begin(gen, made, "__list_join__")
   const ls: { from: OVar, n: OVar }[] = []
   for _ in 0 until count {
     const from = hb.param(arr(gen, bTy, true))
@@ -2654,7 +2668,7 @@ export function irListJoinFnCode(
     if i > 0 && i + 1 < count { hb.set(at, hb.add(at, l.n)) }
   }
   hb.ret(bk)
-  return hb.finish("__list_join__", out)
+  return hb.finish(out)
 }
 
 // `__list_append_<row>__(run, l)`: `run`'s elements after `l`'s. `l` grows to twice its room where that holds
@@ -2666,7 +2680,7 @@ export function irListAppendFnCode(
 ): IrFn | null {
   const { lsWrap: lTy, lsBack: bTy } = shape
   const back = arr(gen, bTy, true)
-  const hb = begin(gen, REP_NEVER)
+  const hb = begin(gen, REP_NEVER, "__list_append__")
   const run = hb.param(arr(gen, lTy, true))
   const l = hb.param(arr(gen, lTy, true))
   const n = hb.keep(hb.field(l, lTy, 1, I32))
@@ -2698,7 +2712,7 @@ export function irListAppendFnCode(
     bTy,
   )
   hb.eff("struct.set", lTy, [l, all], 1)
-  return hb.finish("__list_append__", out)
+  return hb.finish(out)
 }
 
 // `__list_copy_<row>__(dst, d, src, s, n, down) -> i32`, a copy loop's block copy (`irCopyFact`):
@@ -2711,7 +2725,7 @@ export function irListCopyFnCode(
   shape: ListShape,
 ): IrFn | null {
   const { lsWrap: lTy, lsBack: bTy } = shape
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__list_copy__")
   const dst = hb.param(arr(gen, lTy, true))
   const d = hb.param(I32)
   const src = hb.param(arr(gen, lTy, true))
@@ -2765,7 +2779,7 @@ export function irListCopyFnCode(
   hb.when(same, hb.close())
   hb.eff("array.copy", bTy, [bd, d, bs, s, n], bTy)
   hb.ret(i32(1))
-  return hb.finish("__list_copy__", out)
+  return hb.finish(out)
 }
 
 // —— key compares ——
@@ -2815,7 +2829,7 @@ function eqListFnCode(gen: Module, out: u8[], l: i32): IrFn | null {
   const w = repStoreHeap(gen.reps, l)
   const back = repStoreBack(gen.reps, l)
   const e = eqRepElem(gen.reps, l)
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__equals__")
   const a = hb.param(arr(gen, w, true))
   const b = hb.param(arr(gen, w, true))
   const n = hb.local(I32, 2)
@@ -2845,12 +2859,12 @@ function eqListFnCode(gen: Module, out: u8[], l: i32): IrFn | null {
   hb.set(o, i32(1))
   hb.put({ bkLabel: 0, bkBody: hb.close(), bkOut: o.ov })
   hb.ret(o)
-  return hb.finish("$eq", out)
+  return hb.finish(out)
 }
 
 function eqRecFnCode(gen: Module, out: u8[], r: i32): IrFn | null {
   const h = repStoreHeap(gen.reps, r)
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__equals__")
   const a = hb.param(arr(gen, h, true))
   const b = hb.param(arr(gen, h, true))
   const sa = hb.local(arr(gen, sTy(gen), true), 2)
@@ -2871,7 +2885,7 @@ function eqRecFnCode(gen: Module, out: u8[], r: i32): IrFn | null {
   hb.set(o, i32(1))
   hb.put({ bkLabel: 0, bkBody: hb.close(), bkOut: o.ov })
   hb.ret(o)
-  return hb.finish("$eq", out)
+  return hb.finish(out)
 }
 
 // The reps of the fields of record rep `r`, in the order its heap type has them.
@@ -3098,11 +3112,11 @@ export function irKeyHelpFnCode(gen: Module, out: u8[], row: i32): IrFn | null {
 
 // SameValueZero over two floats of number kind `w`: `==`, or both NaN.
 function keyFeqFnCode(gen: Module, out: u8[], w: i32): IrFn | null {
-  const hb = begin(gen, BOOL)
+  const hb = begin(gen, BOOL, "__key_feq__")
   const a = hb.param(numRep(w))
   const b = hb.param(numRep(w))
   hb.ret(hb.keyFeq(a, b))
-  return hb.finish("__key_feq__", out)
+  return hb.finish(out)
 }
 
 // SameValueZero over floats `a` and `b`, inline: `==`, or both NaN.
@@ -3117,7 +3131,7 @@ function keyFeq(self: Build, a: Opnd, b: Opnd): Opnd {
 
 // The hash of a number of kind `k`, as `keyHashBare` writes it inline.
 function keyHashNumFnCode(gen: Module, out: u8[], k: i32): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__key_hash_num__")
   const v = hb.param(numRep(k))
   hb.ret(
     hb.keyHashBare(
@@ -3126,7 +3140,7 @@ function keyHashNumFnCode(gen: Module, out: u8[], k: i32): IrFn | null {
       { kd: hb.local(F64, 1), kbits: hb.local(I64, 2), ksv: ovOf(-1) },
     ),
   )
-  return hb.finish("__key_hash_num__", out)
+  return hb.finish(out)
 }
 
 // A composite key's running hash `h` rotated, set back ahead of reading the next leaf (`keyMix`).
@@ -3170,12 +3184,12 @@ function keyLeafHash(self: Build, e: i32, rd: EqRead, bits: OVar): Opnd {
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their
 // elements and fields.
 function keyHashFnCode(gen: Module, out: u8[], e: i32): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__key_hash__")
   const v = hb.param(eqReadRep(gen, e))
   const k = eqRepNumKind(gen.reps, e)
   if k >= 0 {
     hb.ret(if k == 6 { i32(KEY_NULL_HASH) } else { hb.keyHashOf(e, v) })
-    return hb.finish("__key_hash__", out)
+    return hb.finish(out)
   }
   if eqRepIsStr(gen.reps, e)
     || eqRepList(gen.reps, e) >= 0
@@ -3195,7 +3209,7 @@ function keyHashFnCode(gen: Module, out: u8[], e: i32): IrFn | null {
         helpFn(gen, HELP_STR_HASH),
       ),
     )
-    return hb.finish("__key_hash__", out)
+    return hb.finish(out)
   }
   const h = hb.local(I32, 1)
   const l = eqRepList(gen.reps, e)
@@ -3219,7 +3233,7 @@ function keyHashFnCode(gen: Module, out: u8[], e: i32): IrFn | null {
     hb.set(i, hb.add(i, i32(1)))
     hb.loopIn(0, hb.close())
     hb.ret(h)
-    return hb.finish("__key_hash__", out)
+    return hb.finish(out)
   }
   const rc = eqRepRec(gen.reps, e)
   if rc < 0 { return refused(gen, "map key helper: a key it cannot hash") }
@@ -3233,7 +3247,7 @@ function keyHashFnCode(gen: Module, out: u8[], e: i32): IrFn | null {
     hb.set(h, hb.keyMix(h, hb.keyLeafHash(fields[i], x, rbits)))
   }
   hb.ret(h)
-  return hb.finish("__key_hash__", out)
+  return hb.finish(out)
 }
 
 // The numbers of a record's `n` fields in the order a hash takes them: that of their texts.
@@ -3253,7 +3267,7 @@ function fieldOrder(n: i32): i32[] {
 
 // Whether two keys of rep `e` are one key (T7.3).
 function keySameFnCode(gen: Module, out: u8[], e: i32): IrFn | null {
-  const hb = begin(gen, I32)
+  const hb = begin(gen, I32, "__key_same__")
   const a = hb.param(eqReadRep(gen, e))
   const b = hb.param(eqReadRep(gen, e))
   const sn = arr(gen, sTy(gen), true)
@@ -3271,5 +3285,5 @@ function keySameFnCode(gen: Module, out: u8[], e: i32): IrFn | null {
   hb.set(o, i32(1))
   hb.put({ bkLabel: 0, bkBody: hb.close(), bkOut: o.ov })
   hb.ret(o)
-  return hb.finish("__key_same__", out)
+  return hb.finish(out)
 }
