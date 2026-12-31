@@ -195,26 +195,26 @@ or a `new` type there beside another type, those are unequal ([E3.1a](../../spec
 stored says: such a compare reads both sides at the types of their places (`Mode.placed`). Two parts that one member of
 both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked again at each union on the way down. A
 field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say. So
-are numbers in a part of several types, which is compared member by member (`tests.vl:pair`). Nothing stored says of what
-type an empty list is, but its place or the box of a union does. `overlaps.vl:areOthers` says it of two places, and
-`joining` of two members of one union, also for keys (`equals.vl:bothAre`), by the types of the places whatever a test
-showed. Members that share a value link others, as `==` has to be transitive for keys. Where only their parts together do,
-any two empty ones in them are equal (`Mode.alike`). A field that no place shows is compared by its own two types
-(`overlaps.vl:shareNullAlone`), so a record compares alike everywhere. `joining` takes a literal or nominal type as its
-base and leaves out field names, as storage does, else `a == b` and `[a] == [b]` would differ; also for a value beside a
-member's own type (`areInOne`). [What tests showed](tested-empty.md) changes none of this. A list beside a union in which
-no list shares a value with it is refused (`tests.vl:haveCommon`). Two members with numbers of two types in the same part
-are equal only where that part is null in both (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its
-place names it. Two maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are
-compared as they are stored. A value written out beside one that has a type is made at that type first.
-`beside.vl:besideMade` is one walk over the two, which says for each part the type to make it at, or why the two can't be
-compared: numbers of two types, a number that the narrow width does not have, or several members of a union that it could
-be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name or in a choice is made
-at the base, and compared as the `new` type that is beside it (`Beside.told`): only that member becomes its base, and the
-others are as the place has them (`beside.vl:placed`). Beside a `new` type and another number type, a number is of the
-other type, as when it is stored. The round that makes the value notes what it is compared at (`Walked.compared`), and
-where the two are stored differently the program is refused. Beside a small integer, one that isn't written out makes the
-compare go by value (`byValue` in `overlap`).
+are numbers in a part of several types, which is compared member by member (`tests.vl:pair`). Only its place or the box of
+a union says of what type an empty list is. `overlaps.vl:areOthers` says it of two places, and `joining` of two members of
+one union, also for keys (`equals.vl:bothAre`), by the types of the places whatever a test showed. Members that share a
+value link others, as `==` has to be transitive for keys. Where only their parts together do, any two empty ones in them
+are equal (`Mode.alike`). A field that no place shows is compared by its own two types (`overlaps.vl:shareNullAlone`).
+`joining` takes a literal or nominal type as its base and leaves out field names, as storage does, else `a == b` and `[a]
+== [b]` would differ; also for a value beside a member's own type (`areInOne`). [What tests showed](tested-empty.md)
+changes none of this. A list beside a union in which no list shares a value with it is refused (`tests.vl:haveCommon`).
+Two members with numbers of two types in the same part are equal only where that part is null in both
+(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two maps that are stored
+alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A value
+written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one walk over the two, which
+says for each part the type to make it at, or why the two can't be compared: numbers of two types, a number that the
+narrow width does not have, or several members of a union that it could be. What comes from elsewhere keeps its type
+(`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and compared as the `new` type
+that is beside it (`Beside.told`): only that member becomes its base, and the others are as the place has them
+(`beside.vl:placed`). Beside a `new` type and another number type, a number is of the other type, as when it is stored.
+The round that makes the value notes what it is compared at (`Walked.compared`), and where the two are stored differently
+the program is refused. Beside a small integer, one that isn't written out makes the compare go by value (`byValue` in
+`overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
