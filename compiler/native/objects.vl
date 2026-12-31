@@ -2,7 +2,7 @@
 //
 // An object is reached as `r14 + 8 * reference`. An address into one (`lea` from r14) is good until the next call or new
 // object, and the checker forgets it there.
-import { includes, mapIndexed } from "std:array"
+import { includes, mapIndexed, reduce } from "std:array"
 import { max } from "std:math"
 import { HeapPart } from "../heap_types"
 import { OStr, OVar, Opnd, RGlobalGet, RRawOp, irOpndRep } from "../ir"
@@ -14,6 +14,7 @@ import {
   Gen,
   NEXT,
   ROOM_END,
+  RegKind,
   SLOTS,
   Test,
   XMM1,
@@ -21,22 +22,24 @@ import {
   handsOver,
   inPlace,
   inReg,
-  isFloat,
+  inSse,
   isReg,
   isSse,
   kindIn,
   mov,
   movBits,
+  movKind,
   moveAll,
   moveOf,
   placeAt,
   placeOf,
   refuse,
+  slotsOf,
   textBits,
   trapTo,
 } from "./gen"
 import { youngEnd } from "./collect"
-import { FLOAT_SAVED, SAVED, argHomes } from "./homes"
+import { FLOAT_SAVED, SAVED, argHomes, lastsIn } from "./homes"
 import {
   HEAD_BITS,
   LARGEST,
@@ -64,6 +67,8 @@ import {
   MOVSS_TO,
   MOVSX16,
   MOVSX8,
+  MOVUPS,
+  MOVUPS_TO,
   MOVZX16,
   MOVZX8,
   MOV_TO,
@@ -112,12 +117,7 @@ function partOf(g: Gen, heap: i32, i: i32): Part | null {
     refuse(g, "a part of no record")
     return null
   }
-  const of = t.htParts[i]
-  if of.hpAs == "v128" {
-    refuse(g, "a part of a record as v128")
-    return null
-  }
-  return { of, at: l.at[i] }
+  return { of: t.htParts[i], at: l.at[i] }
 }
 
 // The type of the objects that `o` refers to.
@@ -161,7 +161,11 @@ export function loadPart(
 ) {
   const a = g.a
   const wide = partBytes(p, g.table.sizes) == 8
-  if p.hpAs == "f32" || p.hpAs == "f64" {
+  if p.hpAs == "v128" {
+    const t = if to is i32 { to } else { XMM1 }
+    ins(a, MOVUPS, false, t, from)
+    movKind(a, to, t, "v128")
+  } else if p.hpAs == "f32" || p.hpAs == "f64" {
     const t = if isSse(to) && to is i32 { to } else { XMM1 }
     ins(a, if wide { MOVSD } else { MOVSS }, false, t, from)
     if !isSse(to) { mov(a, to, t) }
@@ -193,6 +197,9 @@ export function putPart(
     g.wrong.push(fn.f.irName + ": a write of a reference without a mark")
   }
   const a = g.a
+  if p.hpAs == "v128" {
+    return ins(a, MOVUPS_TO, false, inReg(g, fn, o, XMM1), to)
+  }
   const bytes = partBytes(p, g.table.sizes)
   const wide = bytes == 8
   if !(o is OVar) {
@@ -210,7 +217,7 @@ export function putPart(
     return ins(a, MOV_TO, wide, t, to)
   }
   const kind = kindIn(g, fn, o, "a part")
-  if !isFloat(kind) {
+  if !inSse(kind) {
     const code = match bytes {
       1 => MOV8_TO
       2 => MOV16_TO
@@ -283,8 +290,14 @@ export function setPart(
 }
 
 // Reads a module variable from `from`.
-export function getGlobal(g: Gen, r: RGlobalGet, from: Place, to: Place) {
-  if !r.ggNonNull { return mov(g.a, to, from) }
+export function getGlobal(
+  g: Gen,
+  r: RGlobalGet,
+  from: Place,
+  to: Place,
+  kind: RegKind,
+) {
+  if !r.ggNonNull { return movKind(g.a, to, from, kind) }
   mov(g.a, RAX, from)
   trapNull(g, RAX)
   mov(g.a, to, RAX)
@@ -355,14 +368,25 @@ function keeping(g: Gen, fn: Fn, id: i32, run: (kept: i32[]) => void) {
   const live = laterAt(g, fn, id)
   const saves = savesOf(fn, live)
   const kept = keptAt(g, fn, live.filter((v) => !saves.includes(v)))
+  // A place is the lowest of its slots.
+  let slots = 0
+  const spills = saves.map((v) => {
+    slots += slotsOf(fn.varKinds[v])
+    return placeAt(fn, fn.spill + slots - 1)
+  })
   for v, i in saves {
-    const at = placeAt(fn, fn.spill + i)
-    mov(a, at, placeOf(g, fn, v))
+    const at = spills[i]
+    movKind(a, at, placeOf(g, fn, v), fn.varKinds[v])
     if fn.varKinds[v] == "ref" && !(at is i32) { kept.push(at.disp) }
   }
   run(kept)
   for v, i in saves {
-    mov(a, placeAt(fn, fn.homes[v]), tagPlace(placeAt(fn, fn.spill + i), 2 * v))
+    movKind(
+      a,
+      placeAt(fn, fn.homes[v]),
+      tagPlace(spills[i], 2 * v),
+      fn.varKinds[v],
+    )
   }
 }
 
@@ -388,7 +412,7 @@ function savesOf(fn: Fn, live: i32[]): i32[] {
   return live.filter((v) => {
     const h = fn.homes[v]
     const lasts = SAVED.includes(h) || FLOAT_SAVED.includes(h)
-    return h >= 0 && h < SLOTS && (!lasts || fn.varKinds[v] == "ref")
+    return h >= 0 && h < SLOTS && !(lasts && lastsIn(fn.varKinds[v]))
   })
 }
 
@@ -399,7 +423,12 @@ export function makeSpill(fn: Fn) {
     // A pass may leave a statement here that the body doesn't name.
     const live = fn.later(id)
     if live != null && (makes(rhsOf(n)) || isRare(n)) {
-      most = max(most, savesOf(fn, live).length)
+      most = max(
+        most,
+        savesOf(fn, live)
+          .map((v) => slotsOf(fn.varKinds[v]))
+          .reduce((x, y) => x + y, 0),
+      )
     }
   }
   fn.spill = SLOTS + fn.slots
