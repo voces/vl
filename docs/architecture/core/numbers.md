@@ -89,6 +89,8 @@ once the call is.
   is the `i64` 2147483648.
 - There too, a sum of more than 256 combinations that may pass an `i32` is an `i64`, so it is refused beside an `f64`, as
   it is with decimals alone.
+- There too, a number past an `i64` wraps where such a sum gives it, or a calculation with a number past 32 bits, such as
+  `9223372036854775807 + 1`. A short calculation of small numbers is refused, as it is with decimals alone.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
