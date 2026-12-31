@@ -86,14 +86,13 @@ import {
   canBeEqual,
   haveOtherNames,
   haveOtherNumbers,
-  hidesHolder,
-  holdsContainer,
   holdsItself,
   joining,
   meeting,
   nameOthers,
   namesPart,
   overlap,
+  shareNullAlone,
   showAlike,
   somethingOf,
 } from "./overlaps"
@@ -435,7 +434,6 @@ function equalOf(
     when(w.b, isSame(w, x.op, y.op), () => { give(w, imm(BOOL, 1)) })
   }
   const turn = if ring == null || given == null { null } else { enterDeep(w, ring, key, [x.op, y.op], null, given) }
-  const isSeen = (name: string) => showsField(run.ts, a, name) && showsField(run.ts, b, name)
   const each: Mode = {
     keys: how.keys,
     strict: how.strict,
@@ -449,13 +447,13 @@ function equalOf(
   } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
-      sameParts(w, ls, x, y, each, null, isSeen)
+      sameParts(w, ls, x, y, each, null)
     } else {
       give(w, imm(BOOL, 0))
     }
   } else if isShown && [a, b].every((t) => kindOf(run.ts, t).form == "list") {
     // Each element is read by the list's layout, as the type that the place shows.
-    sameParts(w, ls, x, y, how, null, isSeen)
+    sameParts(w, ls, x, y, how, null)
   } else {
     asEach(w, x, xs, (one) => {
       // What a shown field is stored as rules nothing out.
@@ -473,14 +471,10 @@ function equalOf(
             other,
             each,
             if isAlike { null } else { { x, y, how } },
-            isSeen,
           )
-        } else if equalKey(run.ts, one.ty, other.ty, each) == key
-          || !how.alike
-            && (hidesHolder(run.ts, one.ty, a, Set())
-            || hidesHolder(run.ts, other.ty, b, Set())) {
-          // The function for these two layouts is this one, or would not know which fields the places show.
-          sameParts(w, ls, one, other, each, null, isSeen)
+        } else if equalKey(run.ts, one.ty, other.ty, each) == key {
+          // The function for these two layouts is this one.
+          sameParts(w, ls, one, other, each, null)
         } else {
           give(w, bothAre(w, one, other, each))
         }
@@ -491,17 +485,6 @@ function equalOf(
   }
   if ring != null && turn != null { goDeeper(w, ring, turn) }
   return written(w, i)
-}
-
-// Whether a place of type `t` shows field `name` of any record there that has it. One of its members may hide what the
-// others show, and equal them.
-function showsField(ts: Types, t: i32, name: string): boolean {
-  const ms = shapeMembers(ts, shapeOf(ts, knownAs(ts, t)))
-  const has = ms.filter((m) => kindOf(ts, m).names.includes(name))
-  return has.length > 0
-    && ms.every(
-    (m) => has.includes(m) || !has.some((k) => canBeEqual(ts, m, k)),
-  )
 }
 
 // Two records, maps or sets as their places know them, and how the parts are compared that both places show.
@@ -664,15 +647,13 @@ function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
 }
 
 // The type that a value of type `t` is compared at: the one its place knows it at, where the compare is `placed` or that
-// one has a `readonly` field, which the value may store as another type, or hides a list, map or set. A function that is written `settled` puts nothing
+// one has a `readonly` field, which the value may store as another type. A function that is written `settled` puts nothing
 // in a slot, and takes such a value as its place knows it.
 function shownAs(ts: Types, t: i32, placed: boolean, settled: boolean): i32 {
   const known = knownAs(ts, t)
   const isOther = known != t
     && !settled
-    && (placed
-    || readsApart(ts, known, [])
-    || hidesHolder(ts, t, known, Set()))
+    && (placed || readsApart(ts, known, []))
   return if isOther { heldAt(ts, known) } else { t }
 }
 
@@ -709,6 +690,15 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   const has = closeBody(w.b, inner)
   stmt(w.b, sIf(p, one, has, -1, true))
   return ovOf(out)
+}
+
+// Whether `a` and `b`, which are equal as nothing else, are both null.
+function bothNull(w: Walk, a: Value, b: Value): Opnd {
+  if !mayBeNull(w.ts, a.ty) || !mayBeNull(w.ts, b.ty) { return imm(BOOL, 0) }
+  const x = lasting(w, a.op)
+  const y = lasting(w, b.op)
+  const p = lasting(w, isNull(w, x, a.ty))
+  return binary(w.b, BOOL, "and", p, isNull(w, y, b.ty))
 }
 
 // Whether a value of type `a` and one of type `b` can be equal: there are such values.
@@ -772,7 +762,6 @@ function inPlace(w: Walk, v: Value): Value {
 }
 
 // Compares `x` and `y`, each stored as its type says, part by part. The parts that both of `shown` have are read there.
-// `isSeen` tells the fields that both places show.
 function sameParts(
   w: Walk,
   ls: Layouts,
@@ -780,7 +769,6 @@ function sameParts(
   y: Value,
   how: Mode,
   shown: Shown | null,
-  isSeen: (name: string) => boolean,
 ) {
   const n = kindOf(w.ts, x.ty)
   if n.form == "record" {
@@ -819,10 +807,11 @@ function sameParts(
         const other = readField(w, y, name, -1)
         const as_ = asValues(how)
         as_.strict = how.strict || isStrict(one, other)
-        as_.alike = how.alike
-          || [one, other].some((v) => holdsContainer(w.ts, v.ty))
-          && !isSeen(name)
-        orFalse(w, bothAre(w, one, other, as_))
+        const isApart = !how.alike && shareNullAlone(w.ts, one.ty, other.ty)
+        orFalse(
+          w,
+          if isApart { bothNull(w, one, other) } else { bothAre(w, one, other, as_) },
+        )
       }
       const body = closeBody(w.b, outer)
       const to = if isLink { last } else { w.b.at }

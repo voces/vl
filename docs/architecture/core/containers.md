@@ -200,10 +200,9 @@ are numbers in a part of several types, which is compared member by member (`tes
 Nothing stored says of what type an empty list is, but its place or the box of a union does. `overlaps.vl:areOthers` says
 it of two places, and `joining` of two members of one union, also for keys (`equals.vl:bothAre`). Members that share a
 value make those that they link one, since `==` has to be transitive for keys. If the parts of linked members are linked
-only when taken together, or one of them hides a list that another shows (`overlaps.vl:hidesHolder`), any two empty ones in
-them are equal (`Mode.alike`), also at another part than the one that is linked. So are two in a field that no place
-shows, which `equals.vl:showsField` tells: a layout alone doesn't, so a compare of records at such a place reads their
-layouts itself. `joining` tells two types apart by what a part's storage says too, so a literal or nominal type is its
+only when taken together, any two empty ones in them are equal (`Mode.alike`), also at another part than the one that is
+linked. A field that no place shows is compared by its own two types (`overlaps.vl:shareNullAlone`), so a record compares
+alike at every place, and one function per pair of layouts is enough. `joining` tells two types apart by what a part's storage says too, so a literal or nominal type is its
 base there and field names say nothing; else `a == b` and `[a] == [b]` would differ. A list written out
 as `[]` beside several list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave
 a type (`exprs.vl:isOpenBeside`): it is equal to every empty one.
