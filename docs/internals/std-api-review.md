@@ -52,12 +52,12 @@ field, a flat-row column); anything else is a method.**
 **std code calls an intrinsic only inside the export that formalizes it.** A floor module
 (`args`, `atomic`, `buffer`, `bytes`, `env`, `fmt`, `fs`, `io`, `process`, `random`, `simd`,
 `stats`, `time`, `utf8`, `wasm`), or a single floor function in a library module (`array:filled`,
-`json:toJson`, which gives its own buffer to the text, `str:indexOf`),
+`json:toJson` (it gives its own buffer to the text; an export for that would be unsafe), `str:indexOf`),
 wraps an intrinsic in an export that adds a contract; every other std module is library code,
 written in plain VL, reaching an intrinsic only through those exports (`filled`, `indexOf`, `zeroBytes`,
 `decodeUtf8Unchecked`); a block copy is a plain loop the compiler lowers. `__trap__` is exempt
-so precondition traps report the caller's line. `buffer`, `fmt` and `stats` reach numeric intrinsics from
-`vl:intrinsics` directly. `std-intrinsic-wrapper` (`compiler/lint.vl`) enforces this with no
+so precondition traps report the caller's line. `buffer`, `compress`, `fmt` and `stats` reach numeric
+intrinsics from `vl:intrinsics` directly. `std-intrinsic-wrapper` (`compiler/lint.vl`) enforces this with no
 baseline.
 
 ---

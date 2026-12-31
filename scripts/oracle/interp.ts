@@ -2783,7 +2783,7 @@ export class Interp {
     for (const n of s.names) {
       // `vl:intrinsics` spells a numeric builtin `__abs__`, which installBuiltins binds bare.
       const bare = /^__(\w+)__$/.exec(n.name)?.[1];
-      if (s.from === "vl:intrinsics" && bare && NUM_HOME.has(bare)) {
+      if (s.from === "vl:intrinsics" && bare && (NUM_HOME.has(bare) || UNSIGNED.has(bare))) {
         env.vars.set(n.as, topEnv(env).vars.get(bare)!);
         continue;
       }
@@ -5277,7 +5277,7 @@ export class Interp {
     const k = t.name;
     // E8.4: `as%` wraps between integer widths; a float on either side is refused.
     if (e.mode === "as%" && (k === "f64" || k === "f32")) throw new TypeFault("as% to a float");
-    if (k === "u32") throw new TypeFault("no type `u32`");
+    if (k === "u32") throw new Unsupported("no type `u32`");
     if (typeof v === "boolean") v = v ? 1 : 0; // E8.5
     // A literal join tree is no constant: it takes its type before the cast converts it.
     if (v instanceof Lit && v.join && v.derived && v.i !== null) v = litDefault(v);
@@ -5707,7 +5707,9 @@ const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
 const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
 // The std:math intrinsics a number receiver's method names (E11.4 step 3, home module std:math).
-const NUM_HOME = new Set(["abs", "ceil", "copysign", "floor", "max", "min", "nearest", "sqrt", "trunc", "clz", "ctz", "divU", "geU", "gtU", "leU", "ltU", "popcnt", "remU", "rotl", "rotr", "f32bits", "f32fromBits", "f64bits", "f64fromBits"]);
+const NUM_HOME = new Set(["abs", "ceil", "copysign", "floor", "max", "min", "nearest", "sqrt", "trunc", "clz", "ctz", "popcnt", "rotl", "rotr", "f32bits", "f32fromBits", "f64bits", "f64fromBits"]);
+// The other intrinsics of `vl:intrinsics`, which std:math does not export.
+const UNSIGNED = new Set(["divU", "geU", "gtU", "leU", "ltU", "remU"]);
 // The module a std home module re-exports `name` from (`export { join } from "std:str"` in
 // std:array), read off its source; undefined when it does not re-export the name.
 const homeReExports = new Map<string, Map<string, string>>();

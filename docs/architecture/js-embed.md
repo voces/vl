@@ -85,7 +85,7 @@ code-offset delta to the trap renderer.
   stages the release through npm trusted publishing, so no CI job holds a token; it goes live when
   a maintainer approves it with 2FA. The first version is published by hand (`runtime/README.md`,
   "Publishing").
-- **The `vl` binary embeds the same file** (`include_str!`) for `engine_shim.mjs`. So
+- **The `vl` binary embeds the same file** (`include_str!`, and `tools/vl/native_carried.vl` in the native one) for `engine_shim.mjs`. So
   `vl run --engine=node` and an npm user run the same bytes.
 
 ## How it works
