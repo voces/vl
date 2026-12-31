@@ -225,6 +225,11 @@ function hexDigit(d: i32) {
   return fromCodePoint('A' + (d - 10))
 }
 
+// `n` in uppercase hex digits.
+function hexText(n: i32): string {
+  return if n < 16 { hexDigit(n) } else { hexText(n >> 4) + hexDigit(n & 15) }
+}
+
 // Describe a char code for a diagnostic: quoted verbatim when printable,
 // `U+XXXX` (4+ uppercase hex digits) for controls and other unprintables.
 function charDesc(c: i32) {
@@ -232,12 +237,7 @@ function charDesc(c: i32) {
     return "U+FEFF (a byte order mark; save the file as UTF-8 without one)"
   }
   if c >= ' ' && c != 127 { return "'" + fromCodePoint(c) + "'" }
-  let hex = ""
-  let m = c
-  while m > 0 {
-    hex = hexDigit(m % 16) + hex
-    m = m ~/ 16
-  }
+  let hex = hexText(c)
   while hex.length < 4 { hex = "0" + hex }
   return "U+" + hex
 }
@@ -705,6 +705,53 @@ function scanRadix(lx: Lexer, base: i32, baseName: string, prefixChar: i32) {
   return lx.diags.length
 }
 
+// Refuses the `\u` escape before the cursor if its number `cp` is a surrogate, one of the two halves in
+// which JavaScript and JSON write a character above U+FFFF. A second half right after it is read too, so the
+// error can name the character. `inString` is false in a char literal.
+function refuseHalf(
+  lx: Lexer,
+  cp: i32,
+  inString: boolean,
+  escLine: i32,
+  escCol: i32,
+) {
+  if cp < 0xD800 || cp > 0xDFFF { return }
+  let msg = "a surrogate (0xD800 to 0xDFFF) is half of a character"
+  const low = if cp < 0xDC00 { lowHalf(lx) } else { -1 }
+  if low >= 0 {
+    const whole = 0x10000 + (cp - 0xD800) * 0x400 + low - 0xDC00
+    msg = msg + " — write this pair as `\\u{" + hexText(whole) + "}`"
+  } else if inString {
+    msg = msg
+      + " — write the whole character as one escape, such as `\\u{1F600}`"
+  } else {
+    msg = msg + " — write the number `0x" + hexText(cp) + "`"
+  }
+  diagAt(lx, msg, escLine, escCol)
+}
+
+// The number of the `\u` escape at the cursor if it is a second half, which is then read; else -1.
+function lowHalf(lx: Lexer): i32 {
+  if peek(lx) != '\\' || peek2(lx) != 'u' { return -1 }
+  const braced = peekN(lx, 2) == '{'
+  const from = if braced { 3 } else { 2 }
+  const most = if braced { 6 } else { 4 }
+  let cp = 0
+  let n = 0
+  while n < most && isHex(peekN(lx, from + n)) {
+    cp = cp * 16 + hexVal(peekN(lx, from + n))
+    n += 1
+  }
+  if cp < 0xDC00 || cp > 0xDFFF { return -1 }
+  let len = from + n
+  if braced {
+    if peekN(lx, len) != '}' { return -1 }
+    len += 1
+  }
+  for _ in 0 until len { advance(lx) }
+  return cp
+}
+
 // Scan a quoted literal, the cursor on the opening quote; `quote` is the quote char code.
 // Returns the decoded code-point count — one per escape plus each escape-free run
 // `[runStart, lx.pos)` — which is all a caller needs (the char literal's "exactly one
@@ -789,6 +836,7 @@ function scanQuoted(lx: Lexer, quote: i32) {
           }
           if peek(lx) == '}' && n >= 1 && n <= 6 && cp <= 1114111 {
             advance(lx) // }
+            refuseHalf(lx, cp, holes, escLine, escCol)
           } else {
             diagAt(
               lx,
@@ -810,10 +858,9 @@ function scanQuoted(lx: Lexer, quote: i32) {
           && isHex(peekN(lx, 4))
         ) {
           advance(lx) // u
-          advance(lx) // the four hex digits
-          advance(lx)
-          advance(lx)
-          advance(lx)
+          let cp = 0
+          for _ in 0 until 4 { cp = cp * 16 + hexVal(advance(lx)) }
+          refuseHalf(lx, cp, holes, escLine, escCol)
         } else {
           advance(lx) // u
           diagAt(

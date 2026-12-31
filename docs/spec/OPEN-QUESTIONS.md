@@ -317,30 +317,6 @@ field in a `type`, and an order between a field and a declared operator.
 
 **Recommendation: (a) for now.** (b) can be added later without breaking a program that uses (a).
 
-### <a id="q29"></a>Q29. An escape for a surrogate
-
-Raised by [lexical.md §L7.2](lexical.md#l7-2).
-
-**Today.** The numbers `0xD800` to `0xDFFF` stand for no character. JavaScript and JSON use two of them together for
-one character above `0xFFFF`. In a string, VL silently puts U+FFFD for each one. In a char literal it gives the
-number.
-
-```vl
-print("\uD83D\uDE00".cpLen()) // prints 2
-print("\uD83D\uDE00" == "\u{1F600}") // prints false
-print('\u{D800}') // prints 55296
-```
-
-**Options.**
-(a) Refuse such an escape, in strings and char literals. For a pair, the error names the one escape that means
-the character: `\u{1F600}`.
-(b) Read a pair as one character, as JavaScript does, and refuse one alone. There are then two ways to write
-the character.
-(c) Today's behaviour.
-
-**Recommendation: (a).** Text copied from JavaScript or JSON loses its character today without a message. (b) can
-be added later without breaking a program that uses (a).
-
 ### <a id="q16"></a>Q16. Tuple types
 
 Raised by [records.md §T6.3](records.md#t6-3).
