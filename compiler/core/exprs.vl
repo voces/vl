@@ -214,6 +214,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  isContainer,
   sortOf,
 } from "./table"
 import {
@@ -2365,11 +2366,10 @@ function madeNext(
   node: i32,
 ): { v: Value, o: Beside | null, isNext: boolean } {
   // Made by a round before, it has the types of the other side in it, which hide the parts that are constants.
-  const key = (t: i32) => intText(factAt(w, node)) + "," + intText(t) + "," + intText(other.ty)
-  const known = w.run.besides[key(v.ty)]
-  if known != null {
-    puts(w, v.ty, known, node)
-    return { v: plain(known, v.op), o: null, isNext: false }
+  const known = w.i.compared[factAt(w, node)]
+  if known != null && known[0] == v.ty && known[1] == other.ty {
+    puts(w, v.ty, known[2], node)
+    return { v: plain(known[2], v.op), o: null, isNext: false }
   }
   const all = (v.arms ?? (if v.made == null { [] } else { [v.made] })).map(
     (m) => exactly(w, m),
@@ -2398,15 +2398,20 @@ function madeNext(
   const stored = (t: i32) => shapeOf(w.ts, erased(w.ts, slotType(w.ts, t)))
   const toldAs = (t: i32) => if stored(told) == stored(t) { told } else { t }
   // Whether a constant in it would be compared as its base, for want of code that stores it as the other side does.
-  const loses = (t: i32) => !same(w.ts, told, unionOf(w.ts, [met].concat(parts)))
-    && !same(w.ts, told, t)
-    && stored(told) != stored(t)
+  const loses = (t: i32) => !same(w.ts, told, t) && stored(told) != stored(t)
   const lost = severalAt(w.ts, v.ty, other.ty)
+  // Two arms that are lists of one type join as one, which can't be made as one type here and as another there.
+  const lists = (t: i32) => membersOf(w.ts, t).filter((m) => isContainer(kindOf(w.ts, m))).length
+  if all
+      .mapIndexed((m, i) => lists(m.ty) == 1 && lists(os[i].at) > 1)
+      .includes(true) {
+    return { v, o: lost, isNext: false }
+  }
   // The next round makes it so.
   if !same(w.ts, to, v.ty) && loses(to) { return { v, o: lost, isNext: false } }
   if !same(w.ts, to, v.ty) && madeInstead(w, each, node) {
     const at = toldAs(to)
-    if at != to { w.run.besides[key(to)] = at }
+    if at != to { w.i.compared[factAt(w, node)] = [to, other.ty, at] }
     return { v: plain(at, v.op), o: null, isNext: true }
   }
   // It stays what it is, and may have a number of another type in a part.
@@ -2425,9 +2430,9 @@ function madeNext(
 function besideConstant(w: Walk, v: Value, other: Value): Value {
   const isConstant = other.tree != null || literalOf(w.ts, other) >= 0
   // What is written out has no name yet either, or that of one of those types from the round before.
-  const ms = membersOf(w.ts, openedType(w.ts, v.ty))
+  const ms = membersOf(w.ts, knownAs(w.ts, openedType(w.ts, v.ty)))
   const isNameless = isMadeHere(other)
-    && membersOf(w.ts, other.ty).every(
+    && membersOf(w.ts, knownAs(w.ts, other.ty)).every(
     (m) => !isNew(w.ts, m) || ms.some((k) => same(w.ts, k, m)),
   )
   const x = if isConstant || isNameless { unfolded(w, v) } else { v }
