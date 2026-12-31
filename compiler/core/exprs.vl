@@ -78,8 +78,8 @@ import {
   asTyped,
   byNumber,
   eachNumber,
+  isHidden,
   isNull,
-  isShownAlone,
   landsAs,
   literalOf,
   present,
@@ -94,6 +94,7 @@ import {
   holdsAny,
   holdsAnyValue,
   holdsFunc,
+  holdsName,
   isAllKnown,
   isAny,
   isApart,
@@ -1313,6 +1314,20 @@ function part(w: Walk, n: Member, node: i32, want: i32): Value {
   return partIn(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node, want)
 }
 
+// Whether a record of type `t`, the value of `of`, may have a field by what a test alone says. The type of a variable alone
+// says so in a function that takes it along past the test: a record type that nothing declared there is read as is the test's.
+function isShownAlone(w: Walk, t: i32, of: i32): boolean {
+  const { ts } = w
+  const ms = membersOf(ts, t)
+  if ms.length < 2 { return false }
+  if ms.some((m) => isHidden(ts, m)) { return true }
+  const whole = wholeAt(w, of, t)
+  if isGone(whole) || whole == t { return false }
+  const recordOf = (m: i32) => knownAs(ts, ownOf(ts, m))
+  const own = membersOf(ts, whole).map(recordOf)
+  return ms.some((m) => !own.some((k) => same(ts, k, recordOf(m))))
+}
+
 // Part `name` of `x`, the value of `of`, as what a test showed at `node`.
 function partIn(
   w: Walk,
@@ -1322,9 +1337,12 @@ function partIn(
   node: i32,
   want: i32,
 ): Value {
-  const within = x.within || isShownAlone(w.ts, x.ty, wholeAt(w, of, x.ty))
+  const { ty: from, within } = x
   const v = asKnown(w, boundPart(w, x, name, of, node, want), node)
-  v.within = within
+  // Only a nominal type in it makes `unions.vl:asKeptAlone` ask.
+  if w.ts.brands.length > 0 && !isGone(from) && !isGone(v.ty) {
+    v.within = holdsName(w.ts, v.ty) && (within || isShownAlone(w, from, of))
+  }
   return v
 }
 
@@ -2030,6 +2048,20 @@ function mayMeet(w: Walk, a: i32, b: i32): boolean {
   return x == null && y == null && (mayFit(w.ts, a, b) || mayFit(w.ts, b, a))
 }
 
+// `l` and `r`, the sides of a `==`, at their own types where only those have a value in common: a test passed one by its
+// base.
+function besideBase(w: Walk, l: Value, r: Value) {
+  const { ts } = w
+  const isPassed = (v: Value) => membersOf(ts, v.ty).some((m) => isByBase(ts, m))
+  if !isPassed(l) && !isPassed(r) || overlap(ts, l.ty, r.ty).how != "apart" {
+    return
+  }
+  const own = (v: Value) => unionOf(ts, membersOf(ts, v.ty).map((m) => ownOf(ts, m)))
+  if overlap(ts, own(l), own(r)).how == "apart" { return }
+  asDeclared(w, l)
+  asDeclared(w, r)
+}
+
 function equal(
   w: Walk,
   op: string,
@@ -2040,15 +2072,7 @@ function equal(
 ): Value {
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
-  // One that a test passed by its base has a value in common with those of its own type too.
-  const own = (v: Value) => unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
-  if [left_, right_].some(
-      (v) => membersOf(w.ts, v.ty).some((m) => isByBase(w.ts, m)),
-    )
-    && overlap(w.ts, left_.ty, right_.ty).how == "apart"
-    && overlap(w.ts, own(left_), own(right_)).how != "apart" {
-    for v in [left_, right_] { asDeclared(w, v) }
-  }
+  if w.ts.brands.length > 0 { besideBase(w, left_, right_) }
   const left = readBeside(w, bareNull(left_), typeTaken(right_))
   const right = readBeside(w, bareNull(right_), typeTaken(left_))
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
