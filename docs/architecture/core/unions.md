@@ -18,6 +18,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
 | which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
+| whether two types can hold one value | `compiler/core/tests.vl:haveCommon`, by what a place knows each as | `equalSeveral`, `exprs.vl:namesApart`, `areShownApart` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -217,6 +218,8 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
+- A `==` that is always false because a place knows one member of a value as several types: `haveCommon` and
+  `equals.vl:oneOf` ask each of them.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
@@ -270,8 +273,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the null.
 - The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
   null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g() ?? {
-  a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a: 2, b: [1]
-  }` goes to either.
+  a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused: the last goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other side's
   type, so its numbers get that type. `v == x` is refused there.
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the program
@@ -293,8 +295,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   it. `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
   and `is M` is then true for the literal, and `== 4` is false. So it is in a part: `{ k: M } | { k: 4 }`. The same holds
-  for an `i32` that a test showed to be `4`, but a new variable, field or element that begins as one of the two is refused
-  (`asTyped`).
+  for an `i32` that a test showed to be `4`, but a new variable, field or element that begins as either is refused (`asTyped`).
 - A type parameter that is both is refused also where the function never looks at the value, as `run<T>(f: () => T)` that
   drops it. `() => void` takes both functions.
 - A constant in a record that leaves a loop or a labelled block before the value of the `new` type is of its base there, so
@@ -329,8 +330,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So `{
   x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a literal
   beside it or to an `{ x: i64, y: i64 }`.
-- A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there, so
-  it is refused. A choice of numbers runs.
+- A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is refused. One of numbers runs.
 - Values meet two at a time: results `"a"`, `"b"`, then `id` are refused, and run with `id` first. A list takes constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one written without
