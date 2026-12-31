@@ -1832,9 +1832,11 @@ function total<T>(x: T): i32 {
 }
 ```
 
-**Reading from a wider type.** `x` can also be a record whose type fits `T`, or a variable that a test shows to be a
-`T`. `x.[f]` then has the type that the field has in `x`. That can be wider than `F`, because a test shows a record
-only for reading ([narrowing.md §N1.2](narrowing.md#n1-2)).
+**Reading after a test.** `x` can also be a record whose type fits `T`, or a variable that a test shows to be a `T`.
+`x.[f]` then has the type that naming the field gives there, as in `x.n`: `F` where the test narrows the field to it.
+Where a list, map or record of a narrower type passes the test too, it is a union with that type, and is for reading
+only ([narrowing.md §N1.2](narrowing.md#n1-2)). After a write or a call that may change what the test showed, `x.[f]`
+is refused.
 
 ```vl
 type A = { n: i32, a: i32 }
@@ -1845,7 +1847,7 @@ function sum<M, T>(x: T): i32 {
     for field f: F in M {
       match F {
         i32 => {
-          n = n + (x.[f] ?? 0)
+          n = n + x.[f]
         }
         _ => {}
       }

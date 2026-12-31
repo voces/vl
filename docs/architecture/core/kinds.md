@@ -98,8 +98,8 @@ gets one field from each copy. `std:json`'s `toJson` is such a walk, so it write
 the spec leaves free to change (STD3.10a).
 
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
-`fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type that
-`x` has there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
+`fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
+that its name gives in `x` there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
 A write needs the very type, since what the walked record takes may not go into `x`.
 
 **Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
