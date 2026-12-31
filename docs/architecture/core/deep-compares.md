@@ -80,7 +80,7 @@ compare goes through the list and every hash is cut.
 ## Gaps
 
 - Objects that are linked in rings and whose plain fields are all alike share a bucket, so a compare takes time that
-  grows with the square of their number: about a second for 10,000 with three links each.
+  grows with the square of their number: about 70 ms for 3,000 with three links each, and a second for 10,000.
 - Keys that differ only past what a hash looks into are found one after another.
 - A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal
   to itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are
