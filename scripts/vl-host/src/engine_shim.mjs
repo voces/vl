@@ -116,6 +116,9 @@ const NEEDS = {
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
   __fs_unlink__: "--allow-read and --allow-write",
   __fs_rename__: "--allow-read and --allow-write",
+  __proc_cwd__: "--allow-read",
+  __fs_real__: "--allow-read",
+  __fs_temp_dir__: "--allow-read, --allow-write and --allow-env",
 };
 function errnoOf(row, e) {
   // The module trapped while it built the answer: a trap, not the row's failure.
@@ -290,6 +293,38 @@ function procRun(row, block, cwd, extra) {
   procIo = [r.stdout ?? EMPTY, r.stderr ?? EMPTY];
   if (r.status !== null) return r.status;
   return r.signal ? 128 + sigNum(r.signal) : 128;
+}
+
+const onWindows = process.platform === "win32";
+const nativeReal = (p) => fs.realpathSync.native(p, { encoding: "buffer" });
+// Deno shortens `link/..` and drops a last `/` as text, before it follows the link, so there the
+// path is resolved up to each `.`, `..` and empty part, what stands before it being a directory.
+function real(p) {
+  if (!globalThis.Deno || onWindows) return nativeReal(p);
+  let at = p.startsWith("/") ? "/" : ".";
+  for (const part of p.split("/")) {
+    if (part !== "" && part !== "." && part !== "..") {
+      at = path.join(at, part);
+      continue;
+    }
+    at = nativeReal(at).toString();
+    if (!fs.statSync(at).isDirectory()) {
+      throw Object.assign(new Error("not a directory"), { code: "ENOTDIR" });
+    }
+    if (part === "..") at = path.dirname(at);
+  }
+  return nativeReal(at);
+}
+// The path `find` answers, bytes or text, as a row's list; on Windows `/`-separated.
+function foundPath(row, find) {
+  try {
+    const p = Buffer.from(find());
+    errno = 0;
+    return listOf(onWindows ? Buffer.from(p.toString().replaceAll("\\", "/")) : p);
+  } catch (e) {
+    errno = errnoOf(row, e);
+    return listOf(EMPTY);
+  }
 }
 
 const floor = {
@@ -550,6 +585,20 @@ const floor = {
     return -errno;
   },
   __proc_id__: () => process.pid,
+  __proc_cwd__: () => foundPath("__proc_cwd__", () => real(".")),
+  __fs_real__: (p) => foundPath("__fs_real__", () => real(pathOf(p))),
+  // `os.tmpdir` reads `$TMP` and `$TEMP` too, which the native host reads only on Windows.
+  __fs_temp_dir__: (p) =>
+    foundPath("__fs_temp_dir__", () => {
+      const dir = onWindows ? os.tmpdir() : process.env.TMPDIR || "/tmp";
+      // As text, so nothing is made that the program could not name.
+      const at = text(Buffer.from(real(dir)));
+      const sep = Buffer.from(at.endsWith(path.sep) ? "" : path.sep);
+      const prefix = Buffer.concat([Buffer.from(at), sep, bytesOf(p)]);
+      return fs.mkdtempSync(globalThis.Deno ? text(prefix) : prefix, {
+        encoding: "buffer",
+      });
+    }),
   __proc_out__: () => listOf(procIo[0]),
   __proc_err__: () => listOf(procIo[1]),
   __proc_exit__: (code) => {
