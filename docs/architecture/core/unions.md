@@ -26,8 +26,8 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
 | the members of a parameter's union that say its type parameters | `compiler/core/bind.vl:closest` | `addIn`, `generics.vl:goesNear` |
-| the types that numbers meet at, and how a radix constant beside them is read | `compiler/core/joints.vl`, at a place of one number type `exprs.vl:chosen` | choices, `match` and new lists |
-| how a union reads a radix constant ([T2.3a](../../spec/types.md#t2-3a)) | `compiler/core/unions.vl:readFor` | `landsAs`, `literalInto`, `tests.vl:readBeside`, `matches.vl:numberFor`, `joints.vl:readAt` |
+| the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
+| how the types asked for read a radix constant ([T2.3](../../spec/types.md#t2-3)) | `compiler/core/unions.vl:readNumber` | `literalInto`, `byNumber`, `tests.vl:readBeside`, `matches.vl:numberFor`, `joints.vl:armValue` and `readAmong`, `exprs.vl:chosen` |
 
 ## How it works
 
@@ -275,7 +275,7 @@ What gives a wrong answer without a message is in [core-open-work.md](../../inte
 **Numbers and constants**
 
 - A radix constant is read with no place in a record at a union of records, in `[x] == [0xFF]`, left of a `??` and for a
-  type parameter; an `f32` reads one with a float literal, and one literal type none.
+  type parameter ([rows](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an open argument, as `[]`; and a list of a union type (`calls.vl:unseenAt`).
 - A choice with `null` in an arm, a chain of `??`, and a loop with many `break`s of numbers keep variables for each link.

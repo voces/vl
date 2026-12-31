@@ -4,16 +4,7 @@
 import { concat, every, includes, some } from "std:array"
 import { max, min } from "std:math"
 import { BinExpr, IfStmt, MatchExpr } from "../ast"
-import {
-  Tree,
-  aloneType,
-  constAt,
-  isPastI64,
-  isRun,
-  isWideLeaf,
-  narrowTree,
-  spelledTree,
-} from "./consts"
+import { Tree, aloneType, constAt, isPastI64, isRun, misread } from "./consts"
 import { deliver } from "./deliver"
 import { knownAs } from "./fits"
 import { join, settle } from "./joins"
@@ -31,14 +22,7 @@ import {
   VOID,
   typeAt,
 } from "./table"
-import {
-  landsAs,
-  literalInto,
-  literalOf,
-  noMember,
-  numberTypes,
-  readFor,
-} from "./unions"
+import { literalOf, numberTypes, readNumber } from "./unions"
 import {
   Value,
   Walk,
@@ -47,7 +31,6 @@ import {
   factAt,
   isGone,
   isNum,
-  noValue,
   numberAt,
   plain,
 } from "./values"
@@ -112,12 +95,10 @@ export function addNumbers(ts: Types, v: Value, all: i32[]): boolean {
   return all.length > was
 }
 
-// Adds `i64` to `all`, the number types that constant `v` meets, where it is a decimal one that needs it.
+// Adds `i64` to `all`, the number types that constant `v` meets, where it needs it.
 export function addWide(v: Value, all: i32[]): boolean {
   const t = v.tree
-  if t == null || t.bits || aloneType(t) != I64 || all.includes(I64) {
-    return false
-  }
+  if t == null || aloneType(t) != I64 || all.includes(I64) { return false }
   all.push(I64)
   return true
 }
@@ -143,27 +124,12 @@ export function isMixed(t: Tree): boolean {
   return all.some((k) => aloneType(k) != aloneType(all[0]))
 }
 
-// Whether constants `a` and `b` are an integer and a float, and one is computed from radix ones whose bits
-// are below zero as an `i64` where the number they spell is not (T2.3).
-export function readsApart(a: Tree, b: Tree): boolean {
-  if !a.float && !b.float || !a.bits && !b.bits { return false }
-  const all = waysOf(a).concat(waysOf(b))
-  return all.some((k) => k.float)
-    && all.some(
-    (k) => k.bits
-      && k.op != ""
-      && k.op != "neg"
-      && constAt(k, I64).bits < 0
-      && constAt(k, F64).bits >= 0,
-  )
-}
-
 // Whether a value of choice `v` is held as the bits of a radix constant that spells another number.
 export function holdsBits(v: Value): boolean {
   if v.tree == null { return v.bits }
   if !v.tree.bits { return false }
   return waysOf(v.tree).some(
-    (k) => k.bits && constAt(k, I32).bits != constAt(k, I64).bits,
+    (k) => k.bits && !k.whole && constAt(k, I32).bits != constAt(k, I64).bits,
   )
 }
 
@@ -298,24 +264,16 @@ export function besideNumbers(
   const written = v.tree
   // Unlike constants of one choice each go there by themselves.
   if written == null || others.length == 0 || isMixed(written) { return v }
-  const reads = written.bits
-    && !written.float
-    && others.length == 1
-    && others[0] == I32
-    && constAt(written, I32).amiss != "none"
-  const t = if reads { narrowTree(written) } else { written }
   const own = literalOf(w.ts, v)
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
   }
-  const at = typeBeside(w.ts, t, others)
+  const at = typeBeside(w.ts, written, others)
   // A place of one number type takes the constant as it is, except that an `f32` has rounded it.
   if at < 0 || !takesNumbers(w.ts, to) && at != F32 { return v }
   if deliver(w.ts, at, to, false).how == "refused" { return v }
-  const c = constant(t, v.called)
-  c.end = v.end
-  const x = plain(at, numberAt(w, c, at, node))
-  x.end = c.end
+  const x = plain(at, numberAt(w, v, at, node))
+  x.end = v.end
   return x
 }
 
@@ -332,16 +290,6 @@ export function asDecimal(w: Walk, v: Value, others: i32[], node: i32): Value {
 }
 
 function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
-  // A radix constant is the number that it spells where an `i64` is (T2.3).
-  if t.bits && !t.float && others.includes(I64) { return I64 }
-  // Written alone beside an `f64` it is that number, which an `i32` can't hold.
-  if t.bits
-    && t.kids.length == 0
-    && !t.float
-    && others.includes(F64)
-    && constAt(t, I32).bits != constAt(t, I64).bits {
-    return F64
-  }
   // An `i32` and an `f64` meet at `f64`, though each typed one keeps its own type.
   if others.includes(I32)
     && others.includes(F64)
@@ -356,64 +304,73 @@ function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
   return if isPastI64(t) { I64 } else { -1 }
 }
 
-// The value of `node`, which meets others on its way to a place of type `want`. A choice among them that is
-// one of several radix numbers is made first, and is then of the type it has alone.
+// The value of `node`, which meets others on its way to a place of type `want`. A radix constant is read for that place by
+// itself, whatever it meets (T3.6).
 export function armValue(w: Walk, node: i32, want: i32): Value {
   const at = bare(node)
-  if !isChoice(at) { return readAt(w, w.run.expr(w, node, want), want, node) }
-  if !takesNumbers(w.ts, want) { return w.run.expr(w, node, want) }
+  const isInner = isChoice(at) && takesNumbers(w.ts, want)
+  if !isInner {
+    const v = w.run.expr(w, node, want)
+    // A place of one number type reads it where it is put.
+    return if want < 0 || v.tree == null || membersOf(w.ts, want).length < 2 { v } else { readNumber(w, v, numberTypes(w.ts, want), want, node) }
+  }
   w.nested.push(at)
   const v = w.run.expr(w, node, want)
   w.nested.pop()
-  // Decimal ones each go to the place by themselves.
-  return if v.tree == null || !v.tree.bits { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
+  return v
 }
 
-// Constant `v` as union `to` reads it (T2.3a), so that it goes there by itself, whatever meets it.
-function readAt(w: Walk, v: Value, to: i32, node: i32): Value {
-  const t = v.tree
-  if to < 0 || t == null || !t.bits || membersOf(w.ts, to).length < 2 {
-    return v
-  }
-  const read = readFor(w.ts, v, to)
-  const x = likewise(v, if read == null { t } else { read.tree ?? t })
-  if x.tree != null
-    && isWideLeaf(x.tree)
-    && numberTypes(w.ts, to).includes(I64) {
-    // More than 32 bits are an `i64` for all that they meet.
-    const at = landsAs(w.ts, x, to)
-    const o = literalInto(w, x, at, node)
-    return if o == null { v } else { plain(at, o) }
-  }
-  return if read == null { v } else if noMember(w, v, x, to, node) { noValue() } else { x }
-}
-
-// The parts `vs` of a list whose place asks for no type, each radix constant as `asSpelled` reads it.
-export function allSpelled(ts: Types, vs: Value[]): void {
+// The parts `vs` of a list at `nodes` whose place asks for no type, each as `readAmong` reads it.
+export function allRead(w: Walk, vs: Value[], nodes: i32[]): void {
   const typed: i32[] = []
-  for v in vs { addNumbers(ts, v, typed) }
-  for v, k in vs { vs[k] = asSpelled(v, typed) }
-}
-
-// `v`, whose place asks for no type, beside typed numbers of types `others`: beside several types, or an `f32`, a
-// radix constant is the number that its digits spell (T3.6). One beside an `f64` is read by `typeBeside`.
-export function asSpelled(v: Value, others: i32[]): Value {
-  const t = v.tree
-  if t == null
-    || !t.bits
-    || others.length == 0
-    || others.length == 1 && others[0] != F32 {
-    return v
+  for v in vs { addNumbers(w.ts, v, typed) }
+  if typed.length == 0 { return }
+  // Beside a float, a radix constant has only its digits to be read by.
+  const byDigits = typed.includes(F32) || typed.includes(F64)
+  for v in vs {
+    if !(byDigits && v.tree != null && v.tree.bits) { addAlone(v, typed) }
   }
-  return likewise(v, spelledTree(t, others.includes(I64)))
+  for v, k in vs { vs[k] = readAmong(w, v, typed, nodes[k]) }
 }
 
-// Constant `t` in place of `v`.
-function likewise(v: Value, t: Tree): Value {
-  const x = constant(t, v.called)
-  x.end = v.end
-  x.joint = v.joint
-  return x
+// Adds to `all`, the number types that constant `v` meets, the one it has alone where that is no `i32`.
+function addAlone(v: Value, all: i32[]) {
+  if v.tree == null { return }
+  for k in waysOf(v.tree) {
+    const at = aloneType(k)
+    if at != I32 && !all.includes(at) { all.push(at) }
+  }
+}
+
+// The number types `others` of the typed values that meet at choice `node`, and those of the constants of a `match`.
+export function metBy(w: Walk, node: i32, others: i32[]): i32[] {
+  const all = others.concat([])
+  for t in w.i.joins[-2 - factAt(w, node)] ?? [] {
+    const { name } = typeAt(w.ts, shapeOf(w.ts, t))
+    const at = if name == "i64" { I64 } else if name == "f64" { F64 } else { I32 }
+    if at != I32 && !all.includes(at) { all.push(at) }
+  }
+  return all
+}
+
+// `v`, whose place asks for no type, beside numbers of types `others`: a radix constant is read for them (T3.6). One that
+// no `i32` holds is an `i64` there.
+export function readAmong(w: Walk, v: Value, others: i32[], node: i32): Value {
+  if v.tree == null || others.length == 0 { return v }
+  if others.includes(I32)
+    && others.every((t) => t == I32 || t == I64)
+    && v.tree.bits
+    && aloneType(v.tree) == I64
+    && misread(v.tree, others).amiss != "sign" {
+    return plain(I64, numberAt(w, v, I64, node))
+  }
+  return readNumber(
+    w,
+    v,
+    others,
+    if others.length == 1 { others[0] } else { unionOf(w.ts, others) },
+    node,
+  )
 }
 
 // Whether `node` chooses one of several values.
