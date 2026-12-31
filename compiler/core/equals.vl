@@ -3,6 +3,12 @@
 // every type is known: a value that came out of a slot is compared as what it is, not as what its place
 // says. There is one for each pair of types, and it calls those of the parts.
 
+import {
+  countRecords,
+  identityHash,
+  identitySame,
+  isCounted,
+} from "./identity_keys"
 import { concat, every, includes, some } from "std:array"
 import { MAP_OP_FIND, OVar, Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
@@ -24,7 +30,13 @@ import {
   when,
 } from "./code"
 import { forEach } from "./build_lists"
-import { asEach, give, kindsAt } from "./by_layout"
+import {
+  asEach,
+  folded,
+  give,
+  kindsAt,
+  nullOr,
+} from "./by_layout"
 import { hasOwnHash, holdsRecord, kindOf, knownAs, ownOf } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
@@ -55,7 +67,9 @@ import {
   hashPartKey,
   isKeyLeaf,
   markOf,
+  objectHashKey,
   sameKey,
+  sameObjectKey,
 } from "./glance"
 import { keyAt, sizeOf, valueAt, walked } from "./maps"
 import { WALK_COUNT, WALK_LIVE } from "./code"
@@ -106,6 +120,7 @@ import {
   STR,
   Types,
   V128,
+  isByIdentity,
   sortOf,
   typeAt,
 } from "./table"
@@ -143,6 +158,9 @@ export function ownKeyAt(ts: Types, ls: Layouts, r: i32): i32 {
   const n = typeAt(ts, structure(ts, repType(ls, r)))
   if n.form != "map" && n.form != "set" { return -1 }
   const k = n.kids[0]
+  if isByIdentity(n) {
+    return if [NOTHING, NULL].includes(shapeOf(ts, k)) { -1 } else { k }
+  }
   return if hasOwnHash(ts, k)
     || differs(ts, ls, heldAt(ts, k), [])
     || holdsItself(ts, heldAt(ts, k), (x) => kindsAt(ts, ls, x), [], Set()) { k } else { -1 }
@@ -167,13 +185,13 @@ function holdsFloat(ts: Types, ls: Layouts, t: i32, done: Set<i32>): boolean {
 }
 
 // Whether a slot of type `t`, or one in a `t`, holds records of several layouts, which are equal by the fields of each
-// (T4.3).
+// (T4.3), or one with a number beside its fields, which the runtime would compare too.
 function differs(ts: Types, ls: Layouts, t: i32, seen: i32[]): boolean {
   const s = shapeOf(ts, t)
   if seen.includes(s) || s == NOTHING { return false }
   seen.push(s)
   const kinds = kindsAt(ts, ls, t)
-  if kinds.length > 1 { return true }
+  if kinds.length > 1 || kinds.some((k) => isCounted(ts, ls, k)) { return true }
   return [t]
     .concat(kinds)
     .some(
@@ -216,6 +234,11 @@ export function withEquals(
       },
     )
   }
+  // Which records have a number is known before any map is asked how it compares its keys.
+  for x in g.maps {
+    const n = kindOf(ts, x.t)
+    if isByIdentity(n) { countRecords(ts, ls, asStored(ts, heldAt(ts, n.kids[0]))) }
+  }
   let maps = 0
   let compares = 0
   let hashes = 0
@@ -227,7 +250,28 @@ export function withEquals(
       maps += 1
       const at = ownKeyAt(ts, ls, storageOf(ts, ls, x.t))
       if at < 0 { continue }
-      const k = heldAt(ts, kindOf(ts, x.t).kids[0])
+      const n = kindOf(ts, x.t)
+      const k = heldAt(ts, n.kids[0])
+      if isByIdentity(n) {
+        const any = asStored(ts, k)
+        const hash = objectHashKey(ts, at)
+        const same = sameObjectKey(ts, at)
+        const each = (key: string, takes: i32[], make: () => Instance) => {
+          want(
+            key,
+            {
+              takes,
+              keys: true,
+              tracks: false,
+              by: x.by,
+              make: (_r): Instance | null => make(),
+            },
+          )
+        }
+        each(hash, [any], () => identityHash(run, ls, hash, any, x.by))
+        each(same, [any, any], () => identitySame(run, same, any, x.by))
+        continue
+      }
       // The build refuses a map whose keys have no functions.
       if overlap(ts, k, k).how != "some" { continue }
       const one = sameKey(ts, at)
@@ -1034,25 +1078,6 @@ function hashOf(
   return written(w, i)
 }
 
-// The number that `none` gives where `v` is null, and else what `some_` gives of it.
-function nullOr(
-  w: Walk,
-  v: Value,
-  none: () => Opnd,
-  some_: (x: Value) => Opnd,
-): Opnd {
-  const o = lasting(w, v.op)
-  const out = local(w.b, I32)
-  const test = isNull(w, o, v.ty)
-  const outer = openBody(w.b)
-  assign(w.b, out, none())
-  const then = closeBody(w.b, outer)
-  const other = openBody(w.b)
-  assign(w.b, out, some_(present(w, o, v.ty)))
-  stmt(w.b, sIf(test, then, closeBody(w.b, other), -1, true))
-  return ovOf(out)
-}
-
 // What `v`, a key or a part of one, adds to the hash at a place with code `code`, which is in a variable.
 function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   if isNew(w.ts, v.ty) {
@@ -1170,17 +1195,6 @@ function glimpseOfParts(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
     assign(w.b, out, binary(w.b, I32, "or", ovOf(sum), imm(I32, 1)))
   })
   return ovOf(out)
-}
-
-// `x` mixed with the code `h`. Its high bits go into the low ones, so that the sum of several depends on which value has
-// which code.
-function folded(w: Walk, h: Opnd, x: Opnd): Opnd {
-  const up = binary(w.b, I32, "mul", h, imm(I32, 31))
-  const both = binary(w.b, I32, "xor", x, up)
-  const wide = lasting(w, binary(w.b, I32, "mul", both, imm(I32, -1640531527)))
-  const high = binary(w.b, I32, "shru", wide, imm(I32, 15))
-  const mixed = binary(w.b, I32, "xor", high, wide)
-  return binary(w.b, I32, "mul", mixed, imm(I32, -2048144789))
 }
 
 // `names` in ascending order: two records with the same fields may have them in any.
