@@ -2,7 +2,16 @@
 // leaves open, nor of a variable whose type such a function may still change, so what a walk finds holds whatever
 // calls them.
 
-import { ArrayLit, Call, FuncDecl, LetDecl } from "../ast"
+import {
+  ArrayLit,
+  BoolLit,
+  FieldInit,
+  FuncDecl,
+  LetDecl,
+  NumLit,
+  ObjLit,
+  StrLit,
+} from "../ast"
 import { addAssigned, freeNames, isAssigned } from "./free_names"
 import { signatureAt } from "./generics"
 import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
@@ -10,7 +19,15 @@ import { hasParts } from "./nulls"
 import { openIn, reachedFrom, unknownAt } from "./place"
 import { Answer, Instance, Module, asideOf, isInside, isStd } from "./record"
 import { hasPart, shapeOf } from "./shapes"
-import { NULL, Types, UNKNOWN, intText, isContainer, typeAt } from "./table"
+import {
+  NEVER,
+  NULL,
+  Types,
+  UNKNOWN,
+  intText,
+  isContainer,
+  typeAt,
+} from "./table"
 import { answerOf, functionOf } from "./tops"
 import {
   nodeAt,
@@ -110,16 +127,23 @@ function stirKey(top: i32, name: string): string {
   return if top < 0 { name } else { intText(top) + " " + name }
 }
 
-// Whether a walk for findings can't rely on the type of variable `b`: no type is written for it, and a function that
-// nothing calls may change it, by its name or by another for what it holds, or a value that nothing is known of may be in it.
-export function isUnsaid(w: Walk, b: Binding): boolean {
+// Whether a walk for findings can't rely on the type of variable `b`, or on `now`, what it is known to be here, unless -1.
+// No type is written for it, and a function that nothing calls may change it, by its name or by another for what it holds,
+// or a value that nothing is known of may be in it. What it is known to be says enough of all but its parts.
+export function isUnsaid(w: Walk, b: Binding, now: i32): boolean {
   if b.written || b.func != null || b.tree != null { return false }
   const s = (w.run.stirs ?? Map())[w.m.key]
   const top = if b.cell != "" || b.node < 0 { -1 } else { statementAt(w.m.root, b.node) }
   const isNear = s != null && (top < 0 || s.tops.has(top))
+  const ty = if now < 0 { b.ty } else { now }
   if s != null
-    && (isNear && hasParts(w, b.ty) && mayLeave(w, s, b)
-      || s.puts.has(stirKey(top, b.name))
+    && isNear
+    && (ty == NEVER || hasParts(w, ty) && mayLeave(w, s, b, ty)) {
+    return true
+  }
+  if now >= 0 { return false }
+  if s != null
+    && (s.puts.has(stirKey(top, b.name))
       || b.cell != "" && s.cells && restsOnNames(b.node)) {
     return true
   }
@@ -130,9 +154,9 @@ export function isUnsaid(w: Walk, b: Binding): boolean {
     && (isNear || takesUnknown(w.run, w.i))
 }
 
-// Whether more may be in `b` than its type says: a function other than the one that declares it may hold it, as far as the
-// text says one inside it, or it may have a list or map that begins empty, whose type says nothing of an unknown value put in.
-function mayLeave(w: Walk, s: Stirs, b: Binding): boolean {
+// Whether more may be in `b` than its type `ty` says: a function inside the one that declares it may hold it, or it has a list or
+// map that isn't one written out whole. The type of one that begins empty says nothing of an unknown value put in.
+function mayLeave(w: Walk, s: Stirs, b: Binding, ty: i32): boolean {
   const { decl } = w.i
   if decl < 0
     || b.cell != ""
@@ -141,7 +165,11 @@ function mayLeave(w: Walk, s: Stirs, b: Binding): boolean {
     || nodeLastTok(b.node) > nodeLastTok(decl) {
     return true
   }
-  if holdsContainer(w.ts, b.ty, Set()) && mayBeginEmpty(b.node) { return true }
+  if holdsContainer(w.ts, ty, Set())
+    && !(beginsWhole(b.node)
+      && (b.fixed || !isAssigned(w, statementAt(w.m.root, b.node), b.name))) {
+    return true
+  }
   const had = s.makers[decl]
   if had != null { return had }
   const makes = nodeChildren(decl).some(holdsFunction)
@@ -157,18 +185,19 @@ function holdsContainer(ts: Types, t: i32, seen: Set<i32>): boolean {
   return isContainer(n) || n.kids.some((k) => holdsContainer(ts, k, seen))
 }
 
-// Whether the text of the variable declared at `node` leaves room for an empty list, map or set in what it begins with.
-function mayBeginEmpty(node: i32): boolean {
+// Whether all that the variable declared at `node` begins with is written out there, with no list left empty.
+function beginsWhole(node: i32): boolean {
   const d = nodeAt(node)
-  return !(d is LetDecl) || d.letInit < 0 || makesEmpty(d.letInit)
+  return d is LetDecl && isWhole(d.letInit)
 }
 
-function makesEmpty(node: i32): boolean {
+function isWhole(node: i32): boolean {
   if node < 0 { return false }
   const n = nodeAt(node)
-  return n is Call
-    || n is ArrayLit && n.arrElems.length == 0
-    || nodeChildren(node).some(makesEmpty)
+  if n is ArrayLit { return n.arrElems.length > 0 && n.arrElems.every(isWhole) }
+  if n is ObjLit { return n.objFields.every(isWhole) }
+  if n is FieldInit { return isWhole(n.fiValue) }
+  return n is NumLit || n is StrLit || n is BoolLit
 }
 
 function holdsFunction(node: i32): boolean {
