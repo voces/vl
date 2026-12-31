@@ -1036,8 +1036,8 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 > you choose. A `null` field is written because a missing member and a `null` one are different texts. JSON has
 > no way to refer to a value again, so a value that contains itself has no text.
 
-> Status: partial: `toJson` refuses some unions of records that `fromJson` reads: those told apart only by a field
-> of their own, where a field that both have takes more values in one, such as `i32` and `i32 | null`.
+> Status: partial: `toJson` refuses a few unions of records that `fromJson` reads: those told apart only by a field
+> of their own, where a field that both have holds records with a whole number in one and an `f32` in the other.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 

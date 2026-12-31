@@ -308,37 +308,6 @@ function writeWhole(r: Rend, x: i64): boolean {
   return true
 }
 
-function writeList<E>(r: Rend, xs: readonly E[], depth: i32): boolean {
-  if !open(r, depth, 91) { return false }
-  for i in 0 until xs.length {
-    if i > 0 { putByte(r, 44) }
-    if !write<E>(r, xs[i], depth + 1) {
-      underSeg(r, toString(i))
-      return false
-    }
-  }
-  putByte(r, 93)
-  return true
-}
-
-function writeMap<V>(r: Rend, m: readonly Map<string, V>, depth: i32): boolean {
-  if !open(r, depth, 123) { return false }
-  let first = true
-  for k in m {
-    if !first { putByte(r, 44) }
-    first = false
-    putQuoted(r, k)
-    putByte(r, 58)
-    const v = m[k]
-    if v is V && !write<V>(r, v, depth + 1) {
-      underSeg(r, ptrSeg(k))
-      return false
-    }
-  }
-  putByte(r, 125)
-  return true
-}
-
 // The name of a record's field with its `:`, and the comma before all but the first. A field's name
 // is an identifier, which needs no escape.
 function putName(r: Rend, index: i32, name: string) {
@@ -359,19 +328,6 @@ function putName(r: Rend, index: i32, name: string) {
   r.n = p + 2
 }
 
-function writeRecord<T>(r: Rend, x: T, depth: i32): boolean {
-  if !open(r, depth, 123) { return false }
-  for field f: F in T {
-    putName(r, f.index, f.name)
-    if !write<F>(r, x.[f], depth + 1) {
-      underSeg(r, ptrSeg(f.name))
-      return false
-    }
-  }
-  putByte(r, 125)
-  return true
-}
-
 function writeNull(r: Rend): boolean {
   putText(r, "null")
   return true
@@ -379,29 +335,113 @@ function writeNull(r: Rend): boolean {
 
 const FITS_TWO = "the value fits more than one record that the type lists"
 
-// A union. A record is written once no other one fits too: a reader could not tell which it was.
-function writeUnion<T>(r: Rend, x: T, depth: i32): boolean {
-  // No text is shorter than nothing: this is only for the compiler, whatever members `T` has.
-  if r.n < 0 { allApart<T, null, string, i32, boolean>() }
+// Union `M`, which `x` is one of. A record is written once no other one fits too: a reader could not tell which it was.
+function writeUnion<M, T>(r: Rend, x: T, depth: i32): boolean {
+  // No text is shorter than nothing: this is only for the compiler, whatever members `M` has.
+  if r.n < 0 { allApart<M, null, string, i32, boolean>() }
+  // A test may show `x` as a type that can't be handed on as a `T`.
+  const whole = x
   let records = 0
-  for member M in T {
-    match M {
+  for member N in M {
+    match N {
       string => if x is string { return writeText(r, x) }
-      record => if x is M { records = records + 1 }
-      _ => if x is M { return write<M>(r, x, depth) }
+      record => if x is N { records = records + 1 }
+      _ => if x is N { return writeAs<N, T>(r, whole, depth) }
     }
   }
   if records > 1 {
     rendFail(r, "mismatch", FITS_TWO)
     return false
   }
-  for member M in T {
-    match M {
-      record => if x is M { return writeRecord<M>(r, x, depth) }
+  for member N in M {
+    match N {
+      record => if x is N { return writeAs<N, T>(r, whole, depth) }
       _ => {}
     }
   }
   return false
+}
+
+// `x`, which is an `M`, as `write<M>` writes it. An `x` that may also be another member of `T` can be read as an `M` but
+// not handed on as one, so its parts are read here.
+function writeAs<M, T>(r: Rend, x: T, depth: i32): boolean {
+  return match M {
+    string | boolean | null | f64 | i32 | i64 | f32 => if x is M { write<M>(r, x, depth) } else { false }
+    (infer U) | null => if x is null { writeNull(r) } else { writeAs<U, T>(r, x, depth) }
+    (infer E)[] => match T {
+      (infer _D)[] => write<T>(r, x, depth)
+      _ => {
+        if x is M {
+          const all = [...x]
+          return writeList<E, typeof all>(r, all, depth)
+        }
+        return false
+      }
+    }
+    Map<string, infer V> => match T {
+      Map<string, infer _D> => write<T>(r, x, depth)
+      _ => {
+        if x is M {
+          const all = Map()
+          for k, v in x { all[k] = v }
+          return writeMap<V, typeof all>(r, all, depth)
+        }
+        return false
+      }
+    }
+    record => writeRecord<M, T>(r, x, depth)
+    union => writeUnion<M, T>(r, x, depth)
+    _ => if x is M { write<M>(r, x, depth) } else { false }
+  }
+}
+
+// List `xs`, whose elements are each an `E`.
+function writeList<E, L>(r: Rend, xs: L, depth: i32): boolean {
+  if !open(r, depth, 91) { return false }
+  for i in 0 until xs.length {
+    if i > 0 { putByte(r, 44) }
+    const v = xs[i]
+    if !writeAs<E, typeof v>(r, v, depth + 1) {
+      underSeg(r, toString(i))
+      return false
+    }
+  }
+  putByte(r, 93)
+  return true
+}
+
+// Map `m`, whose values are each a `V`.
+function writeMap<V, D>(r: Rend, m: D, depth: i32): boolean {
+  if !open(r, depth, 123) { return false }
+  let first = true
+  for k, v in m {
+    if !first { putByte(r, 44) }
+    first = false
+    putQuoted(r, k)
+    putByte(r, 58)
+    if !writeAs<V, typeof v>(r, v, depth + 1) {
+      underSeg(r, ptrSeg(k))
+      return false
+    }
+  }
+  putByte(r, 125)
+  return true
+}
+
+// Record `M`, which `x` is one of. Each field has its own test, since a call may end one.
+function writeRecord<M, T>(r: Rend, x: T, depth: i32): boolean {
+  if !open(r, depth, 123) { return false }
+  for field f: F in M {
+    if x !is M { return false }
+    const v = x.[f]
+    putName(r, f.index, f.name)
+    if !writeAs<F, typeof v>(r, v, depth + 1) {
+      underSeg(r, ptrSeg(f.name))
+      return false
+    }
+  }
+  putByte(r, 125)
+  return true
 }
 
 // Refuses a union with two members that one text could be read as. It has work only for the compiler,
@@ -515,10 +555,10 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
     f32 => writeF32(r, x)
     (infer U) | null => if x is null { writeNull(r) } else { write<U>(r, x, depth) }
     u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: copy the list into an `i32[]`"
-    (infer E)[] => writeList<E>(r, x, depth)
-    Map<string, infer V> => writeMap<V>(r, x, depth)
-    record => writeRecord<T>(r, x, depth)
-    union => writeUnion<T>(r, x, depth)
+    (infer E)[] => writeList<E, T>(r, x, depth)
+    Map<string, infer V> => writeMap<V, T>(r, x, depth)
+    record => writeRecord<T, T>(r, x, depth)
+    union => writeUnion<T, T>(r, x, depth)
     _ => refuse "`toJson` writes strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; for a literal of mixed lists, write `toJson<Json>(…)`"
   }
 }
