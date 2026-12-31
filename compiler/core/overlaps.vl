@@ -11,14 +11,12 @@ import {
   kindOf,
   knownAs,
   madeKind,
-  mayFit,
   stands,
   tests,
 } from "./fits"
 import { split } from "./joins"
 import {
   baseIn,
-  blind,
   isNew,
   literalBase,
   membersOf,
@@ -175,7 +173,7 @@ function overlapIn(
   let worst = said("some")
   for k, i in x.kids {
     if isObjectKey(x, i) {
-      if !mayBeOne(ts, k, y.kids[i]) { worst = said("apart") }
+      if !mayBeOne(ts, k, y.kids[i], Map()) { worst = said("apart") }
       continue
     }
     const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
@@ -197,17 +195,15 @@ function overlapIn(
   return worst
 }
 
-// Whether one object, or null, may be both an `a` and a `b`, the key types of two maps that find keys with `===`. Which
-// functions it holds doesn't matter.
-function mayBeOne(ts: Types, a: i32, b: i32): boolean {
-  if [a, b].some((t) => [NOTHING, UNKNOWN].includes(shapeOf(ts, t))) {
-    return true
-  }
-  const fit = (m: i32, k: i32) => mayFit(ts, blind(ts, m), blind(ts, k)) || stands(ts, m, k, "read") != NO
-  const ks = placeMembers(ts, b)
-  return placeMembers(ts, a).some(
-    (m) => ks.some((k) => m == k || fit(m, k) || fit(k, m)),
-  )
+// Whether one object, or null, may be both an `a` and a `b`, the key types of two maps that find keys with `===`: a record
+// may have the fields of both, and a list may be read at two number types. `known` is as for `equalIn`, of such questions.
+function mayBeOne(
+  ts: Types,
+  a: i32,
+  b: i32,
+  known: Map<string, boolean>,
+): boolean {
+  return equalIn(ts, a, b, true, known, "object")
 }
 
 // The same for members `ms` and `ks` of two unions, each beside each: numbers of two types there are no fault, and
@@ -264,14 +260,15 @@ export function canBeEqual(
 
 // `known` has the answers so far. A pair inside itself adds nothing to its own. `byBase`: nominal types keep nothing
 // apart. By "text" and as "kept", an empty list, map or set has its own type; as "kept", so has each
-// number, and a literal type is its base, as what is stored in a part says no more.
+// number, and a literal type is its base, as what is stored in a part says no more. As an "object", what both types may
+// show of one object: any two number types, and any two functions.
 function equalIn(
   ts: Types,
   a: i32,
   b: i32,
   byBase: boolean,
   known: Map<string, boolean>,
-  by: "text" | "storage" | "kept",
+  by: "text" | "storage" | "kept" | "object",
 ): boolean {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
@@ -285,7 +282,9 @@ function equalIn(
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
-  if by != "kept" && l != s && r != t && l == r { return s == t }
+  if by != "kept" && by != "object" && l != s && r != t && l == r {
+    return s == t
+  }
   if l != s || r != t { return equalIn(ts, l, r, byBase, known, by) }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
@@ -294,6 +293,7 @@ function equalIn(
     return (byBase || s == t || !isOneForm(x, y))
       && equalIn(ts, rootOf(ts, s), rootOf(ts, t), byBase, known, by)
   }
+  if by == "object" && isFunction(ts, s) && isFunction(ts, t) { return true }
   if !isOneForm(x, y) { return false }
   if x.form == "prim" {
     // No place reads both an `i64` and a float as one type.
@@ -304,7 +304,7 @@ function equalIn(
       || by != "kept"
       && isNumber(s)
       && isNumber(t)
-      && (by == "text" || !isApart)
+      && (by != "storage" || !isApart)
   }
   const isRecord = x.form == "record"
   if !isRecord && !["list", "map", "set"].includes(x.form) { return false }
@@ -317,7 +317,7 @@ function equalIn(
   known[key] = true
   for kid, i in x.kids {
     const j = if isRecord { y.names.indexOf(x.names[i]) } else { i }
-    const meets = () => if isObjectKey(x, i) { mayBeOne(ts, kid, y.kids[i]) } else { equalIn(ts, kid, y.kids[j], byBase, known, by) }
+    const meets = () => if isObjectKey(x, i) { mayBeOne(ts, kid, y.kids[i], if by == "object" { known } else { Map() }) } else { equalIn(ts, kid, y.kids[j], byBase, known, by) }
     if j >= 0 && !meets() {
       known[key] = false
       return false

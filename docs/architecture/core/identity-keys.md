@@ -20,8 +20,9 @@ says so, for every reader of the map. What a key holds is never asked.
    (`compiler/ir_eq.vl:identityKeyRep`), so the runtime's helpers for it are its own.
 2. **One key.** `tests.vl:sameObject` decides in the map's own compare, in a `==` of two maps and in a read of a view
    (`equals.vl:entryOf`). The hash of a map that is itself a key counts its keys and not what they hold.
-3. **Two key types** have a key in common where one object may be of both (`overlaps.vl:mayBeOne`). Else the maps are of no
-   common type, as two maps are whose keys share no value ([E3.1b](../../spec/expressions.md#e3-1b)).
+3. **Two key types** have a key in common where one object may be of both (`overlaps.vl:mayBeOne`), as an `{ a, b }` is an
+   `{ a }` and a `{ b }`. Then `sameObject` decides. Else the maps are of no common type, as two maps are whose keys share
+   no value ([E3.1b](../../spec/expressions.md#e3-1b)).
 4. **The number.** A record's hash is a number that it gets when first asked. It is one more field, last and with no name,
    of the layouts in `Layouts.counted` alone (`unit.vl:mintedRecord`). A new record has 0 there (`unit.vl:addCount`,
    `objectOf`). The runtime's compare would see it, so a `Map` with such a record in its keys has functions of the program
