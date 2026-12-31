@@ -20,6 +20,13 @@ the constant alone, so its place decides the type, and a division by one that is
 with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixed`), so a `const` of it has a type of its
 own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
+**The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
+counts with what it comes to (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`. A
+`>>>` of a negative number stays a calculation, since its place says how many bits it reads, and so does one that passes an
+`i64` on its way where wrapping there changes the number, since the radix literal makes it wrap. A way of small numbers that comes to an `i64`
+makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way and a cast read
+64 bits. A larger calculation of constants around the choice still wraps ([T2.3b](../../spec/types.md#t2-3b)).
+
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
 result (`leaves`, `rangeAt`) and by what writes the code (`partAt`). So a long calculation has the numbers of a short one
@@ -51,6 +58,8 @@ variable of its own, whose uses say nothing of the first.
 - A constant that has the type it has alone, and wraps, because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
+- A hexadecimal number that is read as an `i64` because of a number inside another branch's calculation, or as an `i32`
+  beside a calculation that comes to an `i64`.
 - One with choices of literals that wraps because it had a type before its place asked for one.
 
 ## How it is checked
@@ -58,6 +67,7 @@ variable of its own, whose uses say nothing of the first.
 `tests/cases/numerics/long-choice-reads-its-literals-as-a-short-one.vl` and `tests/vl/core/linked/walk.vl` put long and short
 forms of the same calculations side by side.
 `tests/cases/numerics/choice-whose-other-branch-leaves-is-its-constant.vl` has each way to leave a branch.
+`tests/cases/literals/radix-number-beside-a-calculation-in-another-branch.vl` has calculations of both sizes beside one.
 `tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
@@ -72,6 +82,16 @@ once the call is.
   does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
   of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
 - A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
+- Beside a radix literal in another branch, a sum of more than 256 combinations with a number past 32 bits is an `i64`
+  even where its sums all fit an `i32`: `3000000000 - 1500000000` is worked out first, `3000000000 + f - 1500000000` with
+  nine choices in `f` is not.
+- Beside a radix literal in another branch, `(-1 >>> 1) + 1` with no type asked for wraps at 32 bits, where a `const` of it
+  is the `i64` 2147483648.
+- There too, a sum of more than 256 combinations that may pass an `i32` is an `i64`, so it is refused beside an `f64`, as
+  it is with decimals alone.
+- There too, a number past an `i64` wraps where such a sum gives it, or a calculation with a number past 32 bits, such as
+  `9223372036854775807 + 1`. A short calculation of small numbers is refused, as it is with decimals alone.
+  A `const` of such a calculation does not wrap.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
