@@ -22,10 +22,10 @@ own. `constOperand` hands it over in a variable, so the end of a range reads no 
 
 **The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
 counts with what it comes to (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`. A
-`>>>` of a negative number stays a calculation, since its place says how many bits it reads. A way of small numbers that
-comes to an `i64` makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way
-and a cast read 64 bits.
-A larger calculation of constants around the choice still wraps ([T2.3b](../../spec/types.md#t2-3b)).
+`>>>` of a negative number stays a calculation, since its place says how many bits it reads, and so does one that passes an
+`i64` on its way to a smaller number, since the radix literal makes it wrap. A way of small numbers that comes to an `i64`
+makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way and a cast read
+64 bits. A larger calculation of constants around the choice still wraps ([T2.3b](../../spec/types.md#t2-3b)).
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
