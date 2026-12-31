@@ -134,7 +134,7 @@ The first command builds the `vl` tool, and the second fetches the compiler it r
 |---|---|
 | `vl run <file.vl>` | Compile and run a program. |
 | `vl build <file.vl> -o out.wasm` | Compile to a WebAssembly module. `-O3` optimizes for release. |
-| `vl build <file.vl> --target=linux-x64 -o out` | Compile to a native program for Linux on x86-64 (new). |
+| `vl build <file.vl> --target=linux-x64 -o out` | Compile to a native program for Linux on x86-64. |
 | `vl check [path]` | Type-check and lint a file or directory. |
 | `vl fmt <path>` | Format source. `-w` writes in place, `--check` fails on drift. |
 | `vl test [path]` | Run the `*.test.vl` files under a path. |
