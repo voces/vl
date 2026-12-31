@@ -122,7 +122,6 @@ line says how much.
 | [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
-| [`type-query`](type-query.md) | hover and `vl type` take a name's type from one function over one checked program, so they print the same text | partial |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`held-headers`](held-headers.md) | a loop reads a list's or string's header once only where nothing in it can change the header, by reads that cannot trap | built |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |

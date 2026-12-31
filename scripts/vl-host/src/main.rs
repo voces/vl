@@ -4937,12 +4937,12 @@ fn opt_pipe_options() -> Result<i32> {
 /// for a build or run (a run's `--root`, whether stdin is a terminal and `tests` too), the resolved seed's
 /// path for `seed` ("" when it is embedded), or [`std_facts`]. A bare `vl`, a help screen and an
 /// unknown command go to the seed's `args` entry, with no such facts. The commands that ask the
-/// host as they go (`fmt`, `check`, `test`, `type`, `addr2line`) take their argv as it is.
+/// host as they go (`fmt`, `check`, `test`, `addr2line`) take their argv as it is.
 fn host_argv(args: &[String], compiler: Option<String>, tests: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
     let cmd = args.first().map_or("", String::as_str);
     let facts = match cmd {
-        "fmt" | "check" | "test" | "type" | "addr2line" => return Ok(args.to_vec()),
+        "fmt" | "check" | "test" | "addr2line" => return Ok(args.to_vec()),
         "build" | "run" => Some(build_facts(cmd == "run", tests)?),
         // Not the native form a compile may take: these bytes go to V8, which its inlining would
         // overflow (`native_seed_for`).
@@ -6018,11 +6018,10 @@ const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
 const CMD_READ_STDIN_BYTES: i32 = 18;
 const CMD_DEFINE: i32 = 19;
-// The guest's own cache lookup: `cliCmdPath` names the action kind and `cliCmdData` its key;
-// the reply is staged like a file read. On a miss the host records the module reads until
-// CMD_CACHE_PUT hands over `cliCmdData` to store under them. Kind `opt` (`vl build`'s `-O`
-// chain) also keys on the bytes in `optOut`, and its value is bytes: a hit is staged in
-// `cliBytesIn`, and the PUT stores `optOut`.
+// The guest's own cache lookup: `cliCmdPath` names the action kind (`opt`, `vl build`'s `-O`
+// chain), and `cliCmdData` with the bytes in `optOut` is its key. A hit is staged in `cliBytesIn`.
+// On a miss the host records the module reads until CMD_CACHE_PUT hands over `optOut` to store
+// under them.
 const CMD_CACHE_GET: i32 = 20;
 const CMD_CACHE_PUT: i32 = 21;
 // `vl build`'s requests. CMD_SPAWN runs tool `cliCmdPath` with the `\n`-separated argv
@@ -6729,18 +6728,12 @@ fn pump_session(
                 if let Some((_, before)) = guest_pending.take() {
                     sink.side_effect |= before;
                 }
-                let opt = kind == "opt";
-                let input = if opt { g.bytes("buildBytes")? } else { Vec::new() };
+                let input = g.bytes("buildBytes")?;
                 let action = compile_cache::Action::new(&kind, || {
                     action_key(compiler, vec![key.into_bytes(), sha256(&input).to_vec()])
                 });
                 match action.map(|a| a.guest_get(&read_module_key)) {
-                    Some(compile_cache::GuestGet::Hit(bytes)) if opt => {
-                        g.reply_bytes(Some(&bytes))?;
-                    }
-                    Some(compile_cache::GuestGet::Hit(bytes)) => {
-                        g.reply(Some(&String::from_utf8_lossy(&bytes)))?;
-                    }
+                    Some(compile_cache::GuestGet::Hit(bytes)) => g.reply_bytes(Some(&bytes))?,
                     miss => {
                         // The flag restarts so the entry sees only the effects after its lookup.
                         if let Some(compile_cache::GuestGet::Miss(p)) = miss {
@@ -6751,11 +6744,7 @@ fn pump_session(
                 }
             }
             CMD_CACHE_PUT => {
-                let data = if g.text("cliCmdPath")? == "opt" {
-                    g.bytes("buildBytes")?
-                } else {
-                    g.text("cliCmdData")?.into_bytes()
-                };
+                let data = g.bytes("buildBytes")?;
                 if let Some((p, before)) = guest_pending.take() {
                     if !sink.side_effect {
                         p.put(&data);
