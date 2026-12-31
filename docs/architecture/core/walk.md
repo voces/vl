@@ -247,6 +247,7 @@ its function writes is never taken as known.
 - A call on a union that runs another function than one on its member, but where `self` writes that member out.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
+- A cast whose constant, whole-number, float and low-bit forms disagree on the range of its target.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.

@@ -347,8 +347,8 @@ print(roundHalfUp(2.5) as! i32) // prints 3
 
 `x as u8` is the same cast with the range 0 to 255, and `as i8`, `as u16` and `as i16` have
 the ranges of those types. The result is an ordinary `i32` in that range: `u8` names a range,
-and an element type for byte lists, not a type of local or parameter. Any number can fail it, an `i32` included, because 300 is a fine `i32` but not a
-byte:
+and an element type for byte lists, not a type of local or parameter. Any
+number can fail it, an `i32` included, because 300 is a fine `i32` but not a byte:
 
 ```vl
 const v: i32 = 300
