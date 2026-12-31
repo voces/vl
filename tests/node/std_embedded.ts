@@ -6,7 +6,8 @@
 //   scripts/vl-host/src/std_embedded.rs  the `vl` binary's own std, so a pinned
 //                                        toolchain is ONE file
 //   tools/vl/std_carried.vl              the same for the host in vl (tools/vl/driver.vl)
-//   tools/vl/native_carried.vl           what it gives a program without a host
+//   tools/vl/native_carried.vl           what it gives a program without a host, and a
+//                                        wasm module on an engine
 //   compiler/std_receivers.vl            std's receiver-style exports, which the
 //                                        missing-import hint names
 //
