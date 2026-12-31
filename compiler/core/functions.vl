@@ -107,10 +107,24 @@ import {
 import { DISCARD, nodeAt, nodeChildren } from "./tree"
 import { ofLiteral } from "./unions"
 
+// In the name of a lambda whose place has a function type, which says what its parameters are.
+export const PLACED = "!"
+
+// Whether what `w` walks is a lambda whose place has a function type (T8.3). Any other takes its types from its calls
+// (T9.5).
+export function isPlaced(w: Walk): boolean {
+  return w.i.name.includes("@" + placeName(w, w.i.decl) + PLACED)
+}
+
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
 // `want` it gives what a function there does, with that as its written result (T8.3).
 export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
-  const b = localFunction(w, "", decl)
+  const b = localFunction(
+    w,
+    "",
+    decl,
+    funcsIn(w, want).length > 0 && !mayTake(w, want),
+  )
   const d = funcAt(decl)
   const f = b.func
   if d == null || f == null { return calledLocal(w, b, decl) }
@@ -247,6 +261,15 @@ function mayBeHole(w: Walk, to: i32): boolean {
   )
 }
 
+// Whether a type parameter at a place of type `want` may take a lambda as it is, or did in the round before.
+function mayTake(w: Walk, want: i32): boolean {
+  return mayBeHole(w, want)
+    || membersOf(w.ts, want).some(
+    (m) => isKnown(w.ts, m)
+      || isOpen(w.opens, m) && typeAt(w.ts, structure(w.ts, m)).form != "func",
+  )
+}
+
 // The function types in `want`.
 function funcsIn(w: Walk, want: i32): i32[] {
   if want < 0 { return [] }
@@ -294,14 +317,10 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
     return { count, func: if found.length == 1 { found[0] } else { -1 } }
   }
   if known > own && d.fnParams.every(isAsked) { return sized(known) }
-  // A type parameter there may take the lambda as it is, or did in the round before.
-  const isOwn = (m: i32) => isKnown(w.ts, m)
-    || isOpen(w.opens, m) && typeAt(w.ts, structure(w.ts, m)).form != "func"
   const last = if own == 0 { null } else { nodeAt(d.fnParams[own - 1]) }
   if last is Param && last.parRest != 0
     || funcs.length == 0
-    || mayBeHole(w, want)
-    || membersOf(w.ts, want).some(isOwn) {
+    || mayTake(w, want) {
     return sized(own)
   }
   if funcs.length == 1 { return sized(most) }
@@ -383,8 +402,13 @@ function lacksPart(ts: Types, t: i32, seen: Map<i32, boolean>): boolean {
   return false
 }
 
-// Makes `name` mean function `decl` in the block being walked.
-export function localFunction(w: Walk, name: string, decl: i32): Binding {
+// Makes `name` mean function `decl` in the block being walked, whose place has a function type where it is `placed`.
+export function localFunction(
+  w: Walk,
+  name: string,
+  decl: i32,
+  placed: boolean = false,
+): Binding {
   const b = binding(name, decl, NEVER, -1, true, -1)
   // What a variable of the module begins with is walked for its type too, and is the same function there.
   // The constants that a call passed on to the function around it are no part of what this one is.
@@ -396,6 +420,7 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
       + name
       + "@"
       + placeName(w, decl)
+      + (if placed { PLACED } else { "" })
       + (if says.length == 0 { "" } else { "~" + saysKey(w, says) }),
     decl,
     depth: w.depth,

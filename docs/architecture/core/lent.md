@@ -147,12 +147,13 @@ its own, and a function value that does what another module than the one that na
   module below has a public name, whatever that takes.
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where a type argument
   that is a union may have made the value one and the text leaves that open (`handsBack`): after a test or an assignment
-  of the value, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the
-  text has. So is
-  one of a value of which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
-- `says.vl:getsLambda` tells by the syntax around it whether a lambda without parameter types has them from its calls,
-  and misses some, listed in [Open work](../../internals/core-open-work.md). A note of the walk that a place gave a
-  lambda its types would replace it.
+  of the value, where a test removed a type parameter from the union that the text wrote and what is left is no other member
+  written there, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the text
+  has. So is one of a value of which nothing is said in a lambda inside a function or lambda that has a parameter without a
+  type.
+- A lambda without parameter types whose place says no function type or has a type parameter that may take it has them
+  from its calls, so such an `as` in it is refused too, though each call may give one type. The key of an instance says
+  that its place had one (`functions.vl:PLACED`).
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result
