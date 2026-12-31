@@ -204,8 +204,8 @@ function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Two records that may be of one
 member of both sides are compared by what they hold (`overlaps.vl:membersOfBoth`), unless a `new` type keeps some values of a
-field apart (`nameApart`). Numbers of two types are never equal, and lists of them only where both are empty. A number written
-out is of the one member that it would be put in as, so `==` and `is` agree where no member is a `new` type
+field apart (`nameApart`). Numbers of two types are never equal, nor are lists of them ([containers.md](containers.md)). A
+number written out is of the one member that it would be put in as, so `==` and `is` agree where no member is a `new` type
 ([T3.4](../../spec/types.md#t3-4)). A list or a record written out is made at the member that it would be at as the value of a
 place of the other side's type: of several records that have the same types for its fields, the one with just those. Where the
 types leave several (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside

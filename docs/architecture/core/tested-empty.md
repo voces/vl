@@ -61,6 +61,11 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    (`joins.vl:filledAs`). It passes none for another declaration or another decided argument. An argument that is in the
    name alone, as in `type Id<T> = new i32`, is told by no use, so there `mk() is Id<string>` is false, as a place for
    an `Id<string>` refuses it.
+10. **What `==` makes of it.** An empty list passes every test of its elements, so such a test says nothing of how it was
+    made, and `exprs.vl:asMade` leaves it out. Two sides that only tests tell apart (`areTold`) are compared as members of
+    the types of their places ([containers](containers.md)), and are never equal only where no two such members are
+    (`areNeverLinked`). A `[]` beside several list types (`beside.vl:undecided`), or in a variable that no other use gave
+    a type (`exprs.vl:isOpenBeside`), has none, and equals every empty one.
 
 ## Prevents by construction
 

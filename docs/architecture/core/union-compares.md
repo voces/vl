@@ -1,0 +1,44 @@
+# Comparing two large unions (`core-union-compares`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-union-compares`
+
+**Status:** implemented.
+
+**Invariant.** `==` of two unions gives one answer, whether its code stands in its place or in a function that all
+places share.
+
+- `compiler/core/exprs.vl:pooled`: which compares call the function.
+- `compiler/core/overlaps.vl:between`: how two members are compared, in place and in the function.
+- `compiler/core/equals.vl`: the function (`bothAre`), with the other compares of [containers](containers.md).
+
+## How it works
+
+A compare of two unions asks for each member of the one beside each of the other. In place that is much code, so where
+both sides are in boxes with over nine pairs of what they store, one function for the two types does it. `between` says
+for each pair whether a member of both unions takes the two, and whether empty lists are linked
+([E3.1b](../../spec/expressions.md#e3-1b)). The function is written once the storage is known, so two members whose
+stored records all have other fields need no code (`equals.vl:neverMeet`), nor does an arm that is never equal, unless a
+record may be of two arms (`by_layout.vl:sharesLayout`).
+
+A record that fits two members is taken as the first one, so the order of the members is a part of the function's name,
+as are the own type of each side and, where it differs, the type that its place knows it as (`glance.vl:equalKey`).
+
+These stay in place: a side that its place, its variable or a test knows as another type or in another order, or whose
+parts a test told something of (`isAsIs`), one written out, one of a `new` type or of one that is still open, two
+members that can't be compared, and `deepEqual`.
+
+## Prevents by construction
+
+- A `==` of two unions that answers one thing in its place and another as a call: `between` alone decides
+  about two members.
+- A function that one compare names and that another one, whose sides are read another way, calls.
+
+## How it is checked
+
+`tests/cases/equality` has a case for each rule above, and `scripts/oracle` works out the answers.
+`tests/vl-scaling/scaling_shape.test.vl` holds the work for many members at many places.
+
+## Gaps
+
+- A record that fits two members of a union goes by its box, which names one: `{ x: 3, y: 4 }` that went in as an
+  `{ x: i64 | null }` is unequal to itself in a union that has only the other member for it.
