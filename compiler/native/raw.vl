@@ -10,6 +10,7 @@ import { First, firstNum, numKind } from "../first_value"
 import { VT_F32, VT_I32, VT_I64 } from "../emit_bytes"
 import { listRepHeaps } from "../ir_eq"
 import { flatRowOf } from "../ir_flat_rows"
+import { FLAT_MAX_RECORDS } from "../ir_helper"
 import { tailHelpFnCode } from "../gen_helpers"
 import { synthVariable } from "../gen_open"
 import { listLitCap } from "../gen_ops"
@@ -137,9 +138,6 @@ type Spell = {
 // A text's bytes, where in them it starts, and its length; or a list's array, 0 and its length.
 type Text = { bytes: Opnd, from: Opnd, n: Opnd }
 
-// The most records that a new array of their numbers takes.
-const FLAT_MOST = 1 << 27
-
 // ── the program ──────────────────────────────────────────────────────────────
 
 // `p` with every function spelled out, the shared helpers that they call among them.
@@ -265,13 +263,18 @@ function one(self: Spell, id: i32) {
       const v = self.views[n.lDst]
       const r = self.whole(n.lRhs)
       if v != null {
-        if r is RStrOp && r.soOp == "slice" { return self.hold(v, self.slice(r)) }
+        if r is RStrOp && r.soOp == "slice" {
+          return self.hold(v, self.slice(r))
+        }
         const t = b.fresh(b.fn.irVars[n.lDst].vRep)
         b.set(t, b.def(b.fn.irVars[t.ov].vRep, self.value(r, t.ov) ?? r))
         return self.hold(v, self.textOf(t))
       }
       b.bodies[b.bodies.length - 1].push(
-        b.node({ lDst: n.lDst, lRhs: self.value(r, n.lDst) ?? r }, b.fn.irNodeRep[id]),
+        b.node(
+          { lDst: n.lDst, lRhs: self.value(r, n.lDst) ?? r },
+          b.fn.irNodeRep[id],
+        ),
       )
       return
     }
@@ -280,8 +283,12 @@ function one(self: Spell, id: i32) {
       if !self.effect(r) { b.put({ efRhs: r }) }
       return
     }
-    SListSet => { return self.listSet(n) }
-    SRawOp => { return self.rawEff(n) }
+    SListSet => {
+      return self.listSet(n)
+    }
+    SRawOp => {
+      return self.rawEff(n)
+    }
     _ => {}
   }
   // A string held as its parts is made whole for a statement that wants one.
@@ -317,7 +324,9 @@ function newText(self: Spell, t: Text): Opnd {
 function hold(self: Spell, v: Text, t: Text) {
   const b = self.b
   // Each may be read by the next.
-  const parts = [t.bytes, t.from, t.n].map((o) => if o is OImm { o } else { b.keep(o) })
+  const parts = [t.bytes, t.from, t.n].map(
+    (o) => if o is OImm { o } else { b.keep(o) },
+  )
   for x, i in [v.bytes, v.from, v.n] {
     if x is OVar { b.set(x, parts[i]) }
   }
@@ -330,7 +339,10 @@ function toView(self: Spell, to: i32, from: Opnd): boolean {
     self.hold(v, self.textOf(from))
   } else {
     const h = self.heapsOn(from)
-    self.hold(v, { bytes: self.backOf(h, from), from: i32(0), n: self.countOf(h, from) })
+    self.hold(
+      v,
+      { bytes: self.backOf(h, from), from: i32(0), n: self.countOf(h, from) },
+    )
   }
   return true
 }
@@ -338,7 +350,8 @@ function toView(self: Spell, to: i32, from: Opnd): boolean {
 function textOf(self: Spell, o: Opnd): Text {
   const b = self.b
   const v = if o is OVar { self.views[o.ov] } else { null }
-  return v ?? {
+  return v
+    ?? {
     bytes: b.field(o, sTy(b.gen), 0, arr(b.gen, sBackTy(b.gen), true)),
     from: b.field(o, sTy(b.gen), 1, I32),
     n: b.field(o, sTy(b.gen), 2, I32),
@@ -363,7 +376,12 @@ function callOf(at: i32, args: Opnd[]): RCall {
 
 // Calls function `at`, which gives a value for each of `to`.
 function callInto(self: Spell, to: OVar[], at: i32, args: Opnd[]) {
-  const r = { caCallee: at, caArgs: args, caNever: false, caWb: to.map((v) => v.ov) }
+  const r = {
+    caCallee: at,
+    caArgs: args,
+    caNever: false,
+    caWb: to.map((v) => v.ov),
+  }
   self.b.put({ efRhs: r })
 }
 
@@ -450,7 +468,12 @@ function element(
       if (mask >> l & 1) == 0 { oiOf(rep, 0) } else { self.b.raw(rep, "array.get", back, [from, self.b.plus(first, l)], 0) },
     )
   }
-  return { rwOp: "struct.new", rwHeap: gen.flat[flat].frRec, rwArgs: parts, rwImm: 0 }
+  return {
+    rwOp: "struct.new",
+    rwHeap: gen.flat[flat].frRec,
+    rwArgs: parts,
+    rwImm: 0,
+  }
 }
 
 function setElement(
@@ -475,7 +498,9 @@ function setElement(
 function rawValue(self: Spell, r: RRawOp): Rhs | null {
   const b = self.b
   if r.rwOp == "call" { return callOf(r.rwImm, r.rwArgs) }
-  if !["array.get", "array.new_default", "array.new_fixed", "array.len"].includes(r.rwOp) {
+  if !["array.get", "array.new_default", "array.new_fixed", "array.len"].includes(
+      r.rwOp,
+    ) {
     return null
   }
   const flat = if b.fn.irLanes { -1 } else { flatRowOf(b.gen, r.rwHeap) }
@@ -494,11 +519,16 @@ function newArray(self: Spell, back: i32, flat: i32, r: RRawOp): Rhs {
   const rwArgs: Opnd[] = []
   if r.rwOp == "array.new_default" {
     // As many numbers as that still count in an `i32`.
-    b.whenDo(b.test("gtu", r.rwArgs[0], i32(FLAT_MOST)), () => b.put({ tpWhy: 0 }))
+    b.whenDo(
+      b.test("gtu", r.rwArgs[0], i32(FLAT_MAX_RECORDS)),
+      () => b.put({ tpWhy: 0 }),
+    )
     rwArgs.push(self.times(r.rwArgs[0], n))
   } else {
     for x in r.rwArgs {
-      for l in 0 until n { rwArgs.push(b.field(x, b.gen.flat[flat].frRec, l, rep)) }
+      for l in 0 until n {
+        rwArgs.push(b.field(x, b.gen.flat[flat].frRec, l, rep))
+      }
     }
   }
   return { rwOp: r.rwOp, rwHeap: back, rwArgs, rwImm: 0 }
@@ -508,15 +538,21 @@ function rawEff(self: Spell, n: SRawOp) {
   const b = self.b
   const flat = if b.fn.irLanes || n.srOp == "call" || n.srOp == "struct.set" { -1 } else { flatRowOf(b.gen, n.srHeap) }
   const x = n.srArgs.map((o) => self.wholeOf(o))
-  if flat < 0 { return b.put({ srOp: n.srOp, srHeap: n.srHeap, srArgs: x, srImm: n.srImm }) }
-  if n.srOp == "array.set" { return self.setElement(n.srHeap, flat, x[0], x[1], x[2]) }
+  if flat < 0 {
+    return b.put({ srOp: n.srOp, srHeap: n.srHeap, srArgs: x, srImm: n.srImm })
+  }
+  if n.srOp == "array.set" {
+    return self.setElement(n.srHeap, flat, x[0], x[1], x[2])
+  }
   self.copyElements(n.srHeap, flat, x)
 }
 
 // Copies as `array.copy` does: to array `x[0]` from `x[1]` on, `x[4]` elements of array `x[2]` from `x[3]` on.
 function copyElements(self: Spell, back: i32, flat: i32, x: Opnd[]) {
   const n = if flat < 0 { 1 } else { lanesOf(self.b.gen, flat).n }
-  const all = x.mapIndexed((o, i) => if i == 0 || i == 2 { o } else { self.times(o, n) })
+  const all = x.mapIndexed(
+    (o, i) => if i == 0 || i == 2 { o } else { self.times(o, n) },
+  )
   self.b.eff("array.copy", back, all, back)
 }
 
@@ -578,12 +614,7 @@ function push(self: Spell, r: RListPush): Opnd {
   // A list that never grows says a capacity below its length.
   b.whenDo(
     b.test("ge", n, b.field(l, h.list, 2, I32)),
-    () => b.eff(
-      "call",
-      -1,
-      [l],
-      helpListFn(b.gen, HELP_LIST_GROW, h.list, h.back),
-    ),
+    () => b.eff("call", -1, [l], helpListFn(b.gen, HELP_LIST_GROW, h.list, h.back)),
   )
   self.setElement(h.back, h.flat, self.backOf(h, l), n, x)
   const more = b.add(n, i32(1))
@@ -608,17 +639,38 @@ function listElem(self: Spell, r: RListElem): Rhs {
 }
 
 // The list over the new array `back`, with room for `more` elements behind its last.
-function listOver(self: Spell, h: ListHeaps, back: Opnd, more: Opnd | null): Rhs {
+function listOver(
+  self: Spell,
+  h: ListHeaps,
+  back: Opnd,
+  more: Opnd | null,
+): Rhs {
   const b = self.b
   const bk = b.keep(back)
   let n = b.raw(I32, "array.len", h.back, [bk], 0)
   if h.flat >= 0 { n = b.op(I32, "divu", n, i32(lanesOf(b.gen, h.flat).n)) }
   const room = b.keep(n)
-  return self.newList(h, bk, if more == null { room } else { b.sub(room, more) }, room)
+  return self.newList(
+    h,
+    bk,
+    if more == null { room } else { b.sub(room, more) },
+    room,
+  )
 }
 
-function newList(self: Spell, h: ListHeaps, back: Opnd, n: Opnd, room: Opnd): Rhs {
-  return { rwOp: "struct.new", rwHeap: h.list, rwArgs: [back, n, room], rwImm: 0 }
+function newList(
+  self: Spell,
+  h: ListHeaps,
+  back: Opnd,
+  n: Opnd,
+  room: Opnd,
+): Rhs {
+  return {
+    rwOp: "struct.new",
+    rwHeap: h.list,
+    rwArgs: [back, n, room],
+    rwImm: 0,
+  }
 }
 
 function arrayRep(self: Spell, h: ListHeaps): i32 {
@@ -672,13 +724,20 @@ function makeList(self: Spell, r: RMakeList, rep: i32): Rhs {
     const c = self.constantList(r, h)
     if c != null { return c }
   }
-  if n <= listLitCap(false) {
+  // An array of records' numbers has several for each, and only one of zeros may be larger than what a collection copies.
+  const lanes = if h.flat < 0 { 1 } else { lanesOf(b.gen, h.flat).n }
+  if n * lanes <= listLitCap(false) {
     const back = b.def(
       self.arrayRep(h),
       self.newArray(
         h.back,
         h.flat,
-        { rwOp: "array.new_fixed", rwHeap: h.back, rwArgs: r.mlElems, rwImm: 0 },
+        {
+          rwOp: "array.new_fixed",
+          rwHeap: h.back,
+          rwArgs: r.mlElems,
+          rwImm: 0,
+        },
       ),
     )
     return self.newList(h, back, i32(n), i32(n))
@@ -716,7 +775,9 @@ function join(self: Spell, r: RListJoin, rep: i32): Rhs {
   const h = self.heapsOf(rep)
   const first = if r.jnSrcs.length < LIST_JOIN_MAX { r.jnSrcs.length } else { LIST_JOIN_MAX }
   const args: Opnd[] = []
-  for l in r.jnSrcs.slice(0, first) { args.push(self.backOf(h, l), self.countOf(h, l)) }
+  for l in r.jnSrcs.slice(0, first) {
+    args.push(self.backOf(h, l), self.countOf(h, l))
+  }
   const rest = r.jnSrcs.slice(first, r.jnSrcs.length)
   let more: Opnd = i32(0)
   for l in rest { more = b.add(more, self.countOf(h, l)) }
@@ -767,7 +828,10 @@ function textJoin(self: Spell, r: RStrOp): Opnd {
   for a, i in r.soArgs {
     if held == JOIN_PARTS && i != own {
       const last = args.length - widthOf(kinds.slice(-held, kinds.length))
-      const some = self.joined(kinds.slice(-held, kinds.length), args.slice(last, args.length))
+      const some = self.joined(
+        kinds.slice(-held, kinds.length),
+        args.slice(last, args.length),
+      )
       args = [...args.slice(0, last), some]
       kinds = kinds.slice(0, -held) + "s"
       held = 1
@@ -797,7 +861,11 @@ function widthOf(kinds: string): i32 {
 
 function parts(self: Spell): OVar[] {
   const b = self.b
-  return [b.fresh(arr(b.gen, sBackTy(b.gen), false)), b.fresh(I32), b.fresh(I32)]
+  return [
+    b.fresh(arr(b.gen, sBackTy(b.gen), false)),
+    b.fresh(I32),
+    b.fresh(I32),
+  ]
 }
 
 function joined(self: Spell, kinds: string, args: Opnd[]): Opnd {
@@ -830,7 +898,10 @@ function grown(self: Spell, g: StrGrow, kinds: string, args: Opnd[]): Opnd {
   const first = synthSitePairIdx(b.gen, key)
   irGlobalNote(b.fn, -2 - first, bytes)
   irGlobalNote(b.fn, -3 - first, I32)
-  const own = [b.keep(b.def(bytes, self.globalAt(first))), b.keep(b.def(I32, self.globalAt(first + 1)))]
+  const own = [
+    b.keep(b.def(bytes, self.globalAt(first))),
+    b.keep(b.def(I32, self.globalAt(first + 1))),
+  ]
   self.callInto([...t, ...own], at, [...args, ...own])
   b.put({ gsSym: -2 - first, gsSrc: own[0] })
   b.put({ gsSym: -3 - first, gsSrc: own[1] })
@@ -874,7 +945,13 @@ function startsChar(self: Spell, s: Opnd, at: Opnd): Opnd {
   const t = self.textOf(s)
   const out = b.keep(b.test("eq", at, t.n))
   b.whenDo(b.test("ltu", at, t.n), () => {
-    const c = b.raw(I32, "array.get", sBackTy(b.gen), [t.bytes, b.add(t.from, at)], 0)
+    const c = b.raw(
+      I32,
+      "array.get",
+      sBackTy(b.gen),
+      [t.bytes, b.add(t.from, at)],
+      0,
+    )
     b.set(out, b.test("ne", b.op(I32, "and", c, i32(192)), i32(128)))
   })
   return out
@@ -950,7 +1027,10 @@ function value(self: Spell, r: Rhs, to: i32): Rhs | null {
 
 function checkedCopy(self: Spell, r: RListCopy): Rhs {
   const h = self.heapsOn(r.lcArgs[0])
-  return callOf(helpListFn(self.b.gen, HELP_LIST_COPY, h.list, h.back), r.lcArgs)
+  return callOf(
+    helpListFn(self.b.gen, HELP_LIST_COPY, h.list, h.back),
+    r.lcArgs,
+  )
 }
 
 // Writes `r` where nothing wants its value; false where `r` does itself.

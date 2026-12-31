@@ -2,8 +2,27 @@
 // width. Whoever reads or writes one element has asked for its bounds, which `Shape.moves` asks for again.
 import { HeapPart } from "../heap_types"
 import { OImm, Opnd, RRawOp, SRawOp } from "../ir"
-import { behind, findRoom, inObject, loadPart, newObject, objectIn, putPart, putRef } from "./objects"
-import { Fn, Gen, NEXT, ROOM_END, XMM1, inReg, mov, refuse, trapTo } from "./gen"
+import {
+  behind,
+  findRoom,
+  inObject,
+  loadPart,
+  newObject,
+  objectIn,
+  putPart,
+  putRef,
+} from "./objects"
+import {
+  Fn,
+  Gen,
+  NEXT,
+  ROOM_END,
+  XMM1,
+  inReg,
+  mov,
+  refuse,
+  trapTo,
+} from "./gen"
 import {
   HEAD_STAYS,
   LARGEST,
@@ -14,6 +33,7 @@ import {
   headOf,
   wideOf,
 } from "./layout"
+import { FULL } from "./collect"
 import { Mem, Place } from "./machine"
 import {
   ADD,
@@ -25,9 +45,11 @@ import {
   CC_E,
   CC_L,
   CC_NE,
+  CC_S,
   CMP,
   LEA,
   MOV,
+  MOV8_TO,
   MOVD,
   MOVD_TO,
   MOVSD,
@@ -35,7 +57,6 @@ import {
   MOVUPS,
   MOVUPS_TO,
   MOVZX8,
-  MOV8_TO,
   MOV_TO,
   OR,
   R11,
@@ -137,7 +158,11 @@ export function effArray(g: Gen, fn: Fn, n: SRawOp) {
   match n.srOp {
     "array.set" => {
       const to = elementOf(g, fn, k, x[0], x[1])
-      if k.of.hpAs == "ref" { putRef(g, fn, x[0], k.of, to, x[2], RDX) } else { putPart(g, fn, k.of, to, x[2], RDX) }
+      if k.of.hpAs == "ref" {
+        putRef(g, fn, x[0], k.of, to, x[2], RDX)
+      } else {
+        putPart(g, fn, k.of, to, x[2], RDX)
+      }
     }
     "array.copy" => copyArray(g, fn, k, x)
     "array.fill" => fillArray(g, fn, k, x)
@@ -146,8 +171,16 @@ export function effArray(g: Gen, fn: Fn, n: SRawOp) {
 }
 
 // The address of element `at` of array `o` in scratch register `t`, where `n` elements from there on are meant. It uses rcx.
-// The helpers that join count on being stopped here where the length of a result passed what an `i32` says.
-function addressIn(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd, t: i32) {
+// The helpers that join count on being stopped here where the length of a result wrapped to a smaller one above 0.
+function addressIn(
+  g: Gen,
+  fn: Fn,
+  k: Kind,
+  o: Opnd,
+  at: Opnd,
+  n: Opnd,
+  t: i32,
+) {
   const a = g.a
   const r = objectIn(g, fn, o, t)
   ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
@@ -170,7 +203,12 @@ function copyArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   addressIn(g, fn, k, x[2], x[3], x[4], RAX)
   ins(a, MOV, false, RCX, inReg(g, fn, x[4], RCX))
   if k.wide > 0 { shift(a, SHL, true, RCX, k.wide) }
-  callSmall(a, g.runtime.copy, [RAX, RDX, RCX], [RAX, RCX, RDX, R11, XMM0, XMM1])
+  callSmall(
+    a,
+    g.runtime.copy,
+    [RAX, RDX, RCX],
+    [RAX, RCX, RDX, R11, XMM0, XMM1],
+  )
 }
 
 // Puts `x[2]` in `x[3]` elements of array `x[0]` from `x[1]` on.
@@ -185,7 +223,11 @@ function fillArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   ins(a, CMP, true, RAX, RCX)
   jcc(a, CC_AE, done)
   const to = memAt(RAX, 0)
-  if k.of.hpAs == "ref" { putRef(g, fn, x[0], k.of, to, x[2], RDX) } else { putPart(g, fn, k.of, to, x[2], RDX) }
+  if k.of.hpAs == "ref" {
+    putRef(g, fn, x[0], k.of, to, x[2], RDX)
+  } else {
+    putPart(g, fn, k.of, to, x[2], RDX)
+  }
   insImm(a, ADD, true, RAX, k.l.each)
   jmp(a, top)
   bind(a, done)
@@ -258,6 +300,9 @@ function writeNew(g: Gen, wide: i32) {
   bind(a, full)
   ins(a, SUB, true, R11, RDX)
   bind(a, none)
+  // A length is an `i32`, and one below 0 is what a sum too large for it wraps to.
+  ins(a, TEST, false, RAX, RAX)
+  jcc(a, CC_S, g.labels[FULL] ?? __trap__())
   mov(a, RCX, R11)
   movImm(a, RAX, 0)
   ret(a)

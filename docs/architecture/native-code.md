@@ -63,10 +63,11 @@ empty.
   is room for it, not before.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
   array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
-  among, asks itself, since a length past what an `i32` holds is found there. The new array and the copy are routines of
+  among, asks itself. A sum of lengths too large for an `i32` wraps: to less than 0, and the new array ends the program as
+  one without room, or to more, and the copy into it stops. The new array and the copy are routines of
   their own that change scratch registers alone, so neither ends what a function has in its registers.
-- **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied from the
-  file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
+- **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
+  from the file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
 - **What a frame holds.** Objects may move at a call and where a new one finds no room. For each such place
   `compiler/native/frames.vl:readsOf` says what is read afterwards, and `Gen.sites` lists the references among it by
@@ -79,8 +80,8 @@ empty.
   pages for itself and doesn't move: a collection marks it, and it wastes less than one page. A collection runs when twice
   as many pages are in use as the last one left, and 64 blocks at least, but at half the heap at the latest, which leaves
   room for the copies. So 7/16 of the heap can be alive whatever the sizes of what moves, less a few blocks and the
-  constants: almost 14 GB, and almost 16 GB of small objects. Large arrays that lie scattered can leave no place for
-  another, or for a block, before that. Where the system has fewer addresses the heap is smaller, and 64 blocks at least.
+  constants: almost 14 GB, and almost 16 GB of small objects. Large arrays that lie scattered, dead or alive, can leave
+  no place for a block before that, which ends the program. Where the system has fewer addresses the heap is smaller, and 64 blocks at least.
   It finds a frame's list by its return address,
   the frames by rbp, and the variables by what the code reads or writes there as references.
 - **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, the rest on the stack, and results in rax or

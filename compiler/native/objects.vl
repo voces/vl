@@ -62,6 +62,8 @@ import {
   CMP,
   LEA,
   MOV,
+  MOV16_TO,
+  MOV8_TO,
   MOVSD,
   MOVSD_TO,
   MOVSS,
@@ -71,8 +73,6 @@ import {
   MOVSXD,
   MOVZX16,
   MOVZX8,
-  MOV16_TO,
-  MOV8_TO,
   MOV_TO,
   R14,
   RAX,
@@ -156,7 +156,13 @@ export function getPart(
 }
 
 // Reads a part `p` at `from`, one of one or two bytes with its sign where `signed`.
-export function loadPart(g: Gen, p: HeapPart, from: Mem, to: Place, signed: boolean) {
+export function loadPart(
+  g: Gen,
+  p: HeapPart,
+  from: Mem,
+  to: Place,
+  signed: boolean,
+) {
   const a = g.a
   const wide = partBytes(p, g.table.sizes) == 8
   if p.hpAs == "f32" || p.hpAs == "f64" {
@@ -177,7 +183,14 @@ export function loadPart(g: Gen, p: HeapPart, from: Mem, to: Place, signed: bool
 }
 
 // Writes `o` to the place `to` of a part `p`. It uses xmm1 and `t`, a scratch register.
-export function putPart(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd, t: i32 = RCX) {
+export function putPart(
+  g: Gen,
+  fn: Fn,
+  p: HeapPart,
+  to: Mem,
+  o: Opnd,
+  t: i32 = RCX,
+) {
   const a = g.a
   const bytes = partBytes(p, g.table.sizes)
   const wide = bytes == 8
@@ -210,10 +223,16 @@ export function putPart(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd, t: i32 = 
 
 // Writes the reference `o` to part `p` at `to`, in the object `_of`, one that the program had before. Every such write is
 // made here, for the day a collector has to hear of the object; `arrays.vl:copyArray` makes several at once.
-export function putRef(g: Gen, fn: Fn, _of: Opnd, p: HeapPart, to: Mem, o: Opnd, t: i32 = RCX) {
-  if !p.hpMut {
-    g.wrong.push(fn.f.irName + ": a write to a fixed reference")
-  }
+export function putRef(
+  g: Gen,
+  fn: Fn,
+  _of: Opnd,
+  p: HeapPart,
+  to: Mem,
+  o: Opnd,
+  t: i32 = RCX,
+) {
+  if !p.hpMut { g.wrong.push(fn.f.irName + ": a write to a fixed reference") }
   putPart(g, fn, p, to, o, t)
 }
 
@@ -230,7 +249,11 @@ export function setPart(
   if p == null { return }
   const r = objectIn(g, fn, o)
   const to = inObject(r, p.at)
-  if p.of.hpAs == "ref" { putRef(g, fn, o, p.of, to, v) } else { putPart(g, fn, p.of, to, v) }
+  if p.of.hpAs == "ref" {
+    putRef(g, fn, o, p.of, to, v)
+  } else {
+    putPart(g, fn, p.of, to, v)
+  }
 }
 
 // Reads a module variable from `from`.
@@ -298,11 +321,15 @@ export function newObject(g: Gen, fn: Fn, heap: i32, size: i32) {
   ins(a, LEA, true, RCX, memAt(RAX, size ~/ STEP))
   ins(a, CMP, true, RCX, ROOM_END)
   const id = fn.now
-  jcc(a, CC_A, behind(fn, a, () => {
-    movImm(a, RCX, (size ~/ STEP) as i64)
-    findRoom(g, fn, id)
-    jmp(a, have)
-  }))
+  jcc(
+    a,
+    CC_A,
+    behind(fn, a, () => {
+      movImm(a, RCX, (size ~/ STEP) as i64)
+      findRoom(g, fn, id)
+      jmp(a, have)
+    }),
+  )
   mov(a, NEXT, RCX)
   bind(a, have)
   storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
@@ -334,11 +361,7 @@ function keeping(g: Gen, fn: Fn, id: i32, run: (kept: i32[]) => void) {
   }
   run(kept)
   for v, i in saves {
-    mov(
-      a,
-      placeAt(fn, fn.homes[v]),
-      tagPlace(placeAt(fn, fn.spill + i), 2 * v),
-    )
+    mov(a, placeAt(fn, fn.homes[v]), tagPlace(placeAt(fn, fn.spill + i), 2 * v))
   }
 }
 
@@ -347,17 +370,15 @@ export function rareCall(g: Gen, fn: Fn, at: i32, args: Opnd[]) {
   const a = g.a
   keeping(g, fn, fn.now, (kept) => {
     const homes = argHomes(args.map((o) => kindIn(g, fn, o, "an argument")))
-    const to = homes.map((h): Place => if h >= 0 { h } else { memAt(RSP, 8 * (-1 - h)) })
+    const to = homes.map(
+      (h): Place => if h >= 0 { h } else { memAt(RSP, 8 * (-1 - h)) },
+    )
     moveAll(a, to.mapIndexed((p, i) => moveOf(g, fn, p, args[i])))
     for p, i in to { handsOver(g, p, args[i]) }
     const print_ = if at < g.p.imports.length { g.runtime.prints[g.p.imports[at]] } else { null }
-    if print_ != null {
-      callTo(a, print_, 0)
-    } else if g.fns.has(at) {
-      callAt(g, fnLabel(g, at), fn.room, kept)
-    } else {
-      refuse(g, "a rare call")
-    }
+    if print_ != null { callTo(a, print_, 0) }
+    else if g.fns.has(at) { callAt(g, fnLabel(g, at), fn.room, kept) }
+    else { refuse(g, "a rare call") }
   })
 }
 
