@@ -224,6 +224,116 @@ it("tail calls with arguments on the stack", () => {
   expect(lines(run("tail", [turn, done()], []))[0]).toEqual("\{want}")
 })
 
+// Two functions that end in each other, with 2 arguments and with 16. The first has saved registers of both kinds and slots,
+// which the arguments of the second cover, and so has their caller, whose own values must outlive them.
+it("tail calls between few arguments and many", () => {
+  const i64s = (n: i32): i32[] => {
+    const out: i32[] = []
+    for _i in 0 until n { out.push(REP_I64) }
+    return out
+  }
+  const twice = (x: Opnd, by: i32) => let_(REP_I64, callOf(REP_I64, FIRST + by, i64s(2), [x, x]))
+  // The sum of `k * x` for `k` from 1 to 20 and a call's result, all of which live over the call, half of them as floats.
+  const over = (x: Opnd, r: () => Opnd): Opnd => {
+    const ints: Opnd[] = []
+    const floats: Opnd[] = []
+    const small = prim(REP_I64, "and", x, oiOf(REP_I64, 65535))
+    for k in 1 to 20 {
+      const v = prim(REP_I64, "mul", small, oiOf(REP_I64, k as i64))
+      if k % 2 == 0 {
+        ints.push(v)
+      } else {
+        floats.push(let_(REP_F64, { dvV: v, dvOp: { dwSrc: 3, dwDst: 4 } }))
+      }
+    }
+    let sum = r()
+    for v in ints { sum = prim(REP_I64, "add", sum, v) }
+    for v in floats {
+      sum = prim(
+        REP_I64,
+        "add",
+        sum,
+        let_(REP_I64, { dvV: v, dvOp: { dwSrc: 4, dwDst: 3 } }),
+      )
+    }
+    return sum
+  }
+  const goOn = (n: Opnd, result: Opnd, to: i32, args: () => Opnd[]) => {
+    const ends = prim(REP_BOOL, "eq", n, oiOf(REP_I64, 0))
+    stmt(sIf(ends, body(() => ret(result)), [], -1, false))
+    const all = [prim(REP_I64, "sub", n, oiOf(REP_I64, 1)), ...args()]
+    ret(let_(REP_I64, callOf(REP_I64, FIRST + to, i64s(all.length), all)))
+  }
+
+  start(REP_I64)
+  const n = param(REP_I64)
+  const x = param(REP_I64)
+  const s = over(x, () => twice(x, 2))
+  goOn(n, s, 1, () => {
+    const out: Opnd[] = []
+    for i in 0 until 15 {
+      out.push(prim(REP_I64, "add", s, oiOf(REP_I64, i as i64)))
+    }
+    return out
+  })
+  const few = done()
+
+  start(REP_I64)
+  const m = param(REP_I64)
+  const vs: Opnd[] = []
+  for _i in 0 until 15 { vs.push(param(REP_I64)) }
+  let w: Opnd = oiOf(REP_I64, 0)
+  for v in vs {
+    w = prim(REP_I64, "add", prim(REP_I64, "mul", w, oiOf(REP_I64, 3)), v)
+  }
+  const all = w
+  goOn(m, all, 0, () => [all])
+  const many = done()
+
+  start(REP_I64)
+  const y = param(REP_I64)
+  const z = param(REP_I64)
+  ret(prim(REP_I64, "add", y, z))
+  const add = done()
+
+  start(REP_I64)
+  const c = param(REP_I64)
+  ret(
+    over(
+      c,
+      () => let_(REP_I64, callOf(REP_I64, FIRST, i64s(2), [c, oiOf(REP_I64, 7)])),
+    ),
+  )
+  const keeps = done()
+
+  // Both ends: `few` returns after an even number of turns, `many` after an odd one.
+  const turns: i64[] = [0, 1, 2, 5, 1000000]
+  start(VOID)
+  for t in turns {
+    print_(
+      REP_I64,
+      let_(REP_I64, callOf(REP_I64, FIRST + 3, i64s(1), [oiOf(REP_I64, t)])),
+    )
+  }
+  const sum = (v: i64) => (v & 65535) * 210
+  const want = turns.map((t) => {
+    let v: i64 = 7
+    for k in 0 to t as! i32 {
+      if k % 2 == 0 {
+        v = v * 2 + sum(v)
+      } else {
+        const from = v
+        v = 0
+        for i in 0 until 15 { v = v * 3 + from + i as i64 }
+      }
+    }
+    return "\{v + sum(t)}"
+  })
+  expect(lines(run("unequal", [few, many, add, keeps, done()], []))).toEqual(
+    [...want, ""],
+  )
+})
+
 it("a stack that ends, with what was printed before", () => {
   start(REP_I32)
   const n = param(REP_I32)
