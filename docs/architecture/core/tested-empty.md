@@ -75,8 +75,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A test without a use that decides a type for the code past its arm.
 - An argument whose open parts go by what the body of the function does and not by the written type of the parameter
   (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
-  (`opens.vl:saidByText`). Where it has a bound, `generics.vl:asBounds` binds it to what that says, and the argument is
-  told the type that the call has for the parameter.
+  (`opens.vl:saidByText`). Where it has a bound, that says what a written type would
+  (`generics.vl:tellsBounds`), but nothing of the type parameter itself.
 - A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
 
 ## How it is checked
@@ -104,7 +104,8 @@ in records, are compared with outputs worked out from the rule.
   `if r is { l: { v: string[] }[] } { }`, `r.l[0].n` may be null again. The step that removes it: `joins.vl:filledAs`
   goes into the elements of a container.
 - A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
-  for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
+  for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. So with
+  two arguments for one `X: { v: string[] }`, of which one has a typed list and the other an empty one. The
   step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
 - Of two records that differ in one field, an open container in one and null or a text in the other, a test decides
   nothing: `if b is { v: i32[] } { b.v }` for `const b = if q { { v: [] } } else { { v: null } }` is "not built yet: a list
