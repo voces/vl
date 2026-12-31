@@ -77,7 +77,7 @@ build is keyed on the std bytes it actually saw.
 **The LSP and the playground** resolve `std:` from `std/embedded.ts` through one reader wrapper in
 `lsp/src/editorText.ts`, one root for a whole compilation.
 
-**The host in VL** (`tools/vl/main.vl`) resolves as a distribution build does: `$VL_STD`, if set and not
+**The host in VL** (`tools/vl/driver.vl`) resolves as a distribution build does: `$VL_STD`, if set and not
 empty, which it announces, else the copy it carries. So a checkout's `std/` files are program modules
 to it unless `$VL_STD` names them.
 
@@ -97,8 +97,8 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
   (`scripts/vl-host/src/main.rs:dev_tree` finds a development checkout).
 - `scripts/vl-host/src/main.rs:read_module_key`: the host's one reply to every module read;
   `scripts/vl-host/src/main.rs:read_std_module` turns a `std:` key into source.
-- `tools/vl/main.vl:stdDir`: the std of the host in VL, `$VL_STD`, or "" for `carriedStd`;
-  `tools/vl/main.vl:answerFile` reads from either.
+- `tools/vl/driver.vl:stdDir`: the std of the host in VL, `$VL_STD`, or "" for `carriedStd`;
+  `tools/vl/driver.vl:answerFile` reads from either.
 - `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor`: a file's root.
 - `compiler/driver.vl:modResolve`: a specifier's key or refusal, read by the import scan, the import
   diagnostic and the LSP's `WasmChecker.resolveSpecifier`. `compiler/driver.vl:modResolveSpecifier`
