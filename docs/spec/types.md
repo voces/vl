@@ -389,6 +389,7 @@ A number written as `0x…`, `0b…` or `0o…` is read for the type asked for:
 | type asked for | how it is read |
 | --- | --- |
 | `i32`, `i64` | the integer with those bits; missing high bits are 0 |
+| `u8`, `i8`, `u16`, `i16` | the number that the digits spell, which must fit: `0xFF` is no `i8` |
 | `f32`, `f64` | the number that the digits spell |
 | nothing | as for an `i32`; if a number in the calculation does not fit one, or it shifts by 32 or more, as for an `i64` |
 
@@ -430,6 +431,8 @@ print(l) // prints -2147483648
 - **Each decimal number** in it must fit the integer type asked for, so `2147483648 - 0x1` is refused at an `i32`. So
   must both sides of `~/` and `%`, and the left side of a shift. A `const` made from decimal numbers counts as the one
   number that it holds.
+- **At a small integer type** ([T1.3a](#t1-3a)) a calculation is worked out as for an `i32`, and its result must fit:
+  `256 - 0x1` is a `u8`. Beside a small integer, a number is read as beside an `i32`.
 - **The count of a shift** is a number of its own, so `1 << 0x1F` is a decimal calculation.
 - **`>>>` of a negative number** needs a size. In a calculation with a hexadecimal number, such as `(-1 >>> 1) + 0x1`, it
   is refused where a float, several number types or only literal types are asked for. Write `(-0x1 as i32) >>> 1`.

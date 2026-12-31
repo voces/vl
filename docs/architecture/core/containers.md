@@ -173,11 +173,10 @@ test of its length (`compiler/core/nonempty.vl:givesEmpty`) and a `push` that is
 `nulls.vl:taken` ends the fact by that count.
 
 **Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the keys alone
-(`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are the exception: a `boolean[]` is on
-the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`), and a map has them as `i32`s, which `keys()`
-and `values()` copy into bytes. So what a map stores is answered by the rules of lists, and a value goes into one
+(`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans and small integers are the exception: a list packs them
+(`compiler/core/unit.vl:mintedList`), and a map has them as `i32`s, which `keys()` and `values()` copy into the list. So what a map stores is answered by the rules of lists, and a value goes into one
 through `intoSlot`. The list that `values()` or `keys()` gives of a tested map is shown to hold what the test showed of
-the map. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`). What a container of a nominal type is made of is what its base is: the walk
+the map; where that is small integers, it is a new packed one. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`). What a container of a nominal type is made of is what its base is: the walk
 asks `fits.vl:madeKind`, and a search through all parts of a type goes on into the base (`glance.vl:mapsIn`,
 `equals.vl:readsApart`).
 

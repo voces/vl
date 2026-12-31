@@ -392,7 +392,8 @@ You can compare two types if some value belongs to both. The declared types deci
 narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagnostics.md
 §D3.1](diagnostics.md#d3-1)).
 
-- **Two different number types** share no value.
+- **Two different number types** share no value. A small integer counts as an `i32` here
+  ([types.md §T1.3](types.md#t1-3)), so a `u8[]` can equal an `i32[]`.
 - **Two list types** share a value if their element types do. This goes for empty lists too
   ([E3.1b](#e3-1b)). Two set types share a value if their element types do, and two map types if both their
   keys and their values do.

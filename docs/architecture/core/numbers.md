@@ -111,5 +111,12 @@ once the call is.
 - At a union with an `i64`, a decimal calculation with a `>>>` of a negative number picks its member at 32 bits and is
   worked out at 64: `const x: i32 | i64 = 4294967296 + (-1 >>> 4)`. So is one that is a whole branch beside a
   hexadecimal number.
+- A type parameter bounded by a small integer type (`<T: u8>`) can't be called with a `u8`, which binds it to an `i32`
+  (`generics.vl:smallOrWide`). A type argument that is written, or a `u8[]` beside it, works.
+- `const K = 65` is an `i32` in what a generic call gives: `const c: u8 = id(K)` is refused, where `id(65)` is not.
+- A function declared in a generic body, or a named lambda, keeps a `u8` parameter where the call hands it one and the
+  type parameter is a `u8`, so `c += 1000` in it is then refused.
+- `x as? i8` for a `u8 | null`, and `x as? u8` for a `u8 | i64`, are refused. A test, or a cast to `i32` first, works.
+- The message for `const v: u8 = 0xFFFFFFFF` names -1.
 - A long calculation in a `u8[]` needs a cast, as any computed value, where a short one that fits needs none.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
