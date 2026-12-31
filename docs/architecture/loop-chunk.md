@@ -68,7 +68,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 - **Non-null references:** every carried local and every result slot of non-null reference type
   travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
   read, and the parent casts it after the driver only on the statuses that define it.
-- **Two copies:** the chunk of a short loop holds it twice, chosen by its last parameter. The counted copy
+- **Two copies:** the chunk of a loop that is not long holds it twice, chosen by its last parameter. The counted copy
   has one counter at the loop head, so every trip passes it whichever branch reached the head; at
   `CHUNK_TRIPS` (2^16) it returns status 0 with the carried locals. The driver counts its calls
   and asks for the counted copy for the first `CHUNK_CALLS` (64); by then V8 has optimised the
@@ -82,7 +82,8 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   So a chunk holds the counted copy alone when its loop is long. A loop that is neither in another nor holds
   one is long from `ONE_COPY_BYTES` (160). A loop that holds loops is long when each innermost one has at least
   `HELD_BYTES` (256), since the one copy calls the inner chunk at each entry. The innermost loop of a nest
-  runs most and always has two copies. The sizes are bytes of the code that holds the loop when it moves, plus
+  runs most and always has two copies; entered at most `CHUNK_CALLS` times per call of the chunk around it,
+  it stays in the counted one. The sizes are bytes of the code that holds the loop when it moves, plus
   `CALL_BYTES` (32) per call of a defined function. Such a chunk has no copy parameter, and its driver counts
   no calls. Over all benchmarks, files are 8% smaller for 0.1% more instructions.
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
@@ -138,6 +139,8 @@ program's own trap reporter as calls. A suite that pins `wasm-opt`'s own choices
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 - Only a chunked module has unique names, so elsewhere a mark can reach another instance of a generic function.
+- At `-O`, a looping helper of 22 to 26 ops that `wasm-opt` does not always inline, and that has one call site,
+  is copied into its chunk and runs at that chunk's tier.
 - `runOnceCopied` counts call sites, not size or nesting. A function that a loop, an export or a table also
   reaches is left to binaryen however often the start calls it, since a mark would keep it out of hot code too.
   Many functions that each stay under `MOST_COPIES` still add up, and multiply when they call each other.
