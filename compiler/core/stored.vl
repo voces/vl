@@ -2,26 +2,18 @@
 // leaves open, nor of a variable whose type such a function may still change, so what a walk finds holds whatever
 // calls them.
 
-import { FuncDecl } from "../ast"
-import { addAssigned, freeNames } from "./free_names"
+import { LetDecl } from "../ast"
+import { addAssigned, freeNames, isAssigned } from "./free_names"
 import { signatureAt } from "./generics"
 import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
 import { hasParts } from "./nulls"
 import { reachedFrom } from "./place"
-import {
-  Answer,
-  Instance,
-  Module,
-  NEW,
-  asideOf,
-  instanceOf,
-  isStd,
-} from "./record"
+import { Answer, Instance, NEW, asideOf, instanceOf, isStd } from "./record"
 import { hasPart, shapeOf } from "./shapes"
 import { settle } from "./solve"
-import { NULL, UNKNOWN } from "./table"
+import { NULL, UNKNOWN, intText } from "./table"
 import { answerOf, functionOf } from "./tops"
-import { nodeAt } from "./tree"
+import { nodeAt, statementAt } from "./tree"
 import { valueAt } from "./uncalled"
 
 // Function value `ty` that instance `by` makes.
@@ -59,68 +51,77 @@ function declsOf(all: Instance[]): Set<i32> {
 // Has the walks from here on know nothing of what the functions that `all` store and don't call may change.
 export function notesStirs(run: Run, all: Instance[]) {
   const stirs: Map<string, Stirs> = Map()
-  const homes: Map<string, Module> = Map()
-  for i in all {
-    if !isStd(i.home) { homes[i.home.key] = i.home }
-  }
-  for key, m in homes {
-    const assigned: Set<string> = Set()
-    addAssigned(m.root, assigned)
-    stirs[key] = { puts: Set(), names: Set(), cells: false, assigned }
-  }
   const seen: Set<i32> = Set()
   for f in storedIn(run, all, declsOf(all)) {
-    const s = stirs[f.a.home.key]
-    if s != null { addStirs(newWalk(run, asideOf(f.a.home)), f.a, s, seen) }
+    const { key } = f.a.home
+    const s: Stirs = stirs[key] ?? { puts: Set(), names: Set(), cells: false }
+    stirs[key] = s
+    addStirs(newWalk(run, asideOf(f.a.home)), f.a.node, f.a.around, s, seen)
+    run.all.apart.add(key)
   }
   run.stirs = stirs
-  for key, s in stirs {
-    if s.puts.length + s.names.length > 0 { run.all.apart.add(key) }
+}
+
+// Adds to `s` what function `decl` may change, by itself or by a function of its module that it names. `around` has the
+// variables of the functions around it.
+function addStirs(
+  w: Walk,
+  decl: i32,
+  around: Binding[],
+  s: Stirs,
+  seen: Set<i32>,
+) {
+  if seen.has(decl) { return }
+  seen.add(decl)
+  const top = statementAt(w.m.root, decl)
+  const assigned: Set<string> = Set()
+  addAssigned(decl, assigned)
+  for name in assigned {
+    s.puts.add(stirKey(-1, name))
+    s.puts.add(stirKey(top, name))
+  }
+  for name in freeNames(decl) {
+    s.names.add(stirKey(-1, name))
+    s.names.add(stirKey(top, name))
+    const b = around.find((x) => x.name == name)
+    if b != null {
+      if b.func != null { addStirs(w, b.func.decl, around, s, seen) }
+      continue
+    }
+    const a = answerOf(w, w.m, name)
+    if a.means == "function" && a.home === w.m {
+      addStirs(w, a.node, [], s, seen)
+    }
+    const d = if a.node < 0 { null } else { nodeAt(a.node) }
+    const isSaid = d is LetDecl && d.letType >= 0
+    if a.cell != null && !isSaid && hasParts(w, a.cell.result) {
+      s.cells = true
+    }
   }
 }
 
-// Adds to `s` what function `a` may change, by itself or by a function of its module that it names.
-function addStirs(w: Walk, a: Answer, s: Stirs, seen: Set<i32>) {
-  if seen.has(a.node) { return }
-  seen.add(a.node)
-  addAssigned(a.node, s.puts)
-  const inner = (name: string, at: i32) => {
-    addAssigned(at, s.puts)
-    for x in freeNames(at) { s.names.add(x) }
-  }
-  for name in freeNames(a.node) {
-    s.names.add(name)
-    const b = a.around.find((x) => x.name == name)
-    if b != null {
-      if b.func != null && !seen.has(b.func.decl) {
-        seen.add(b.func.decl)
-        inner(name, b.func.decl)
-      }
-      continue
-    }
-    const top = answerOf(w, a.home, name)
-    if top.means == "function" && top.home === a.home {
-      addStirs(w, top, s, seen)
-    }
-    const c = top.cell
-    if c != null && hasParts(w, c.result) { s.cells = true }
-  }
+// How `Stirs` has variable `name` of the module, or of a function in the statement `top` of its top level.
+function stirKey(top: i32, name: string): string {
+  return if top < 0 { name } else { intText(top) + " " + name }
 }
 
 // Whether a walk for findings can't rely on the type of variable `b`: no type is written for it, and a function that
 // nothing calls may change it, or a value that nothing is known of may be in it.
 export function isUnsaid(w: Walk, b: Binding): boolean {
+  if b.written || b.func != null || b.tree != null { return false }
+  const top = if b.cell != "" || b.node < 0 { -1 } else { statementAt(w.m.root, b.node) }
   const s = (w.run.stirs ?? Map())[w.m.key]
-  if s == null || b.written || b.func != null || b.tree != null { return false }
-  if s.puts.has(b.name)
-    || b.cell != "" && s.cells
-    || s.names.has(b.name) && hasParts(w, b.ty) {
+  const key = stirKey(top, b.name)
+  if s != null
+    && (s.puts.has(key)
+      || b.cell != "" && s.cells
+      || s.names.has(key) && hasParts(w, b.ty)) {
     return true
   }
   return !b.fixed
-    && s.assigned.has(b.name)
     && b.ty >= 0
     && (shapeOf(w.ts, b.ty) == NULL || mayBeNull(w.ts, b.ty))
+    && isAssigned(w, if top < 0 { w.m.root } else { top }, b.name)
     && takesUnknown(w.run, w.i)
 }
 
