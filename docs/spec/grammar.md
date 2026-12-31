@@ -59,8 +59,8 @@ If a statement can go on after a line break, it does. The grammar has a `_` at e
   record literal or of a named argument.
 - **Around** the parts of a list, a record literal, a call's arguments, a parameter list, a type
   argument list, a record type, a pattern and the names of an `import`, and around the arms of a `match`.
-  A type argument list after a value needs a line break right after its `<` to have others, and the
-  `{` of a `for` pattern has none after it.
+  A type argument list after a value may span lines only if a line break directly follows its `<`.
+  The `{` of a `for` pattern has none after it.
 - **Before** `else`.
 
 There is none after the `=` of a `let` or `const`, after the `=>` of a lambda, or before the `{` of a
