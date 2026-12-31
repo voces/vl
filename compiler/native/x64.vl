@@ -1,5 +1,6 @@
 // x86-64 machine code: each instruction is a named constant, and each function here writes one shape of instruction.
-// The bytes go to `Asm.code`; a branch names a label, whose distance `link` fills in at the end.
+// The bytes go to `Asm.code`; a branch or a constant names a label, whose distance `link` fills in at the end. No
+// instruction here can name a fixed address, so the code runs wherever it is loaded.
 //
 // A register is one number, 0-15 for the general ones and 16-31 for the SSE ones, so that one table of a register
 // allocator can hold both. An instruction takes a register and a place, and reads as Intel's syntax does: the
@@ -24,7 +25,7 @@ export const R15 = 15
 // The first SSE register.
 export const XMM0 = 16
 
-// The memory at `base + index * 2^scale + disp`; a `base` or an `index` of -1 is left out, and `rsp` is no index.
+// The memory at `base + index * 2^scale + disp`; an `index` of -1 is left out, and `rsp` is none.
 export type Mem = { base: i32, index: i32, scale: i32, disp: i32 }
 export type Place = i32 | Mem
 
@@ -142,8 +143,8 @@ export const CC_GE = 13
 export const CC_LE = 14
 export const CC_G = 15
 
-// A use of a label in the code: its distance from the next instruction, or its address in four or eight bytes.
-type Fix = { at: i32, label: i32, form: "near" | "addr32" | "addr64" }
+// Four bytes of the code, at `at`, that hold the distance to a label from the place `from`.
+type Fix = { at: i32, label: i32, from: i32 }
 
 // `labels[l]` is where label `l` stands in `code`, or -1.
 export type Asm = { code: u8[], labels: i32[], fixes: Fix[] }
@@ -157,15 +158,12 @@ export function newLabel(a: Asm): i32 {
 
 export function bind(a: Asm, label: i32) { a.labels[label] = a.code.length }
 
-// Fills in every use of a label, for code that is loaded at address `base`. False where a used label has no place, or
-// where the code ends past the 2 GiB that an address in four bytes reaches.
-export function link(a: Asm, base: i32): boolean {
-  if base > 2147483647 - a.code.length { return false }
+// Fills in every use of a label. False where a used label has no place.
+export function link(a: Asm): boolean {
   for f in a.fixes {
     const to = a.labels[f.label]
     if to < 0 { return false }
-    const x = if f.form == "near" { to - f.at - 4 } else { base + to }
-    for k in 0 until 4 { a.code[f.at + k] = (x >> (8 * k)) as% u8 }
+    for k in 0 until 4 { a.code[f.at + k] = ((to - f.from) >> (8 * k)) as% u8 }
   }
   return true
 }
@@ -181,10 +179,10 @@ function dword(a: Asm, x: i32) {
   for k in 0 until 4 { byte(a, x >> (8 * k)) }
 }
 
-function use(a: Asm, label: i32, form: "near" | "addr32" | "addr64") {
-  a.fixes.push({ at: a.code.length, label, form })
+// Ends an instruction with the distance from its end to `label`.
+function near(a: Asm, label: i32) {
+  a.fixes.push({ at: a.code.length, label, from: a.code.length + 4 })
   dword(a, 0)
-  if form == "addr64" { dword(a, 0) }
 }
 
 function isSmall(x: i32): boolean { return x >= -128 && x < 128 }
@@ -197,13 +195,8 @@ function modrm(a: Asm, mod: i32, reg: i32, low: i32) {
 function operands(a: Asm, reg: i32, place: Place) {
   if place is i32 { return modrm(a, 3, reg, place) }
   const { base, index, scale, disp } = place
-  must(index != RSP && base < XMM0 && index < XMM0)
-  if base < 0 {
-    // No base: a SIB byte that names rbp under mod 0, and four bytes of displacement.
-    modrm(a, 0, reg, RSP)
-    modrm(a, scale, if index < 0 { RSP } else { index }, RBP)
-    return dword(a, disp)
-  }
+  mustBeGeneral(base)
+  must(index != RSP && index < XMM0)
   // rbp and r13 under mod 0 would mean no base, so they always have a displacement.
   const mod = if disp == 0 && (base & 7) != RBP { 0 } else if isSmall(disp) { 1 } else { 2 }
   if index >= 0 || (base & 7) == RSP {
@@ -324,26 +317,42 @@ export function pop(a: Asm, r: i32) {
 
 export function jmp(a: Asm, label: i32) {
   byte(a, 0xe9)
-  use(a, label, "near")
+  near(a, label)
 }
 export function jcc(a: Asm, cc: i32, label: i32) {
   byte(a, 0x0f)
   byte(a, 0x80 | cc)
-  use(a, label, "near")
+  near(a, label)
 }
 export function call(a: Asm, label: i32) {
   byte(a, 0xe8)
-  use(a, label, "near")
+  near(a, label)
 }
 
-// Jumps to `to[r]`, whose addresses stand behind the jump. The bound is the caller's to check.
-export function jmpTable(a: Asm, r: i32, to: i32[]) {
+// Puts the address of `label` in register `r`.
+export function leaLabel(a: Asm, r: i32, label: i32) {
+  mustBeGeneral(r)
+  byte(a, 0x48 | high(r, 2))
+  byte(a, LEA)
+  // rbp under mod 0 stands for the next instruction's address.
+  modrm(a, 0, r, RBP)
+  near(a, label)
+}
+
+// Jumps to `to[r]`, whose distances from the table stand behind the jump. The bound of `r`, which fills its register, is
+// the caller's to check. `r` and `t` are changed.
+export function jmpTable(a: Asm, r: i32, t: i32, to: i32[]) {
   const table = newLabel(a)
-  ins(a, 0xff, false, 4, { base: -1, index: r, scale: 3, disp: 0 })
-  // The displacement just written is the table's address.
-  a.fixes.push({ at: a.code.length - 4, label: table, form: "addr32" })
+  leaLabel(a, t, table)
+  ins(a, MOVSXD, true, r, { base: t, index: r, scale: 2, disp: 0 })
+  ins(a, ADD, true, r, t)
+  ins(a, 0xff, false, 4, r)
   bind(a, table)
-  for l in to { use(a, l, "addr64") }
+  const from = a.code.length
+  for l in to {
+    a.fixes.push({ at: a.code.length, label: l, from })
+    dword(a, 0)
+  }
 }
 
 // Returns, and takes `drop` bytes of arguments off the stack.

@@ -9,9 +9,11 @@ import { decodeUtf8Lossy } from "std:utf8"
 import { mustRun, scratchDir } from "../support/harness"
 import {
   ADD,
+  LEA,
   MOV,
   MOV_TO,
   RAX,
+  RBX,
   RCX,
   RDI,
   RDX,
@@ -20,6 +22,7 @@ import {
   call,
   ins,
   jmpTable,
+  leaLabel,
   link,
   memAt,
   movImm,
@@ -37,7 +40,6 @@ import {
   elfFile,
 } from "../../../compiler/native/elf"
 
-const CODE = 0x400000
 const TEXT = 0x10000000
 const SPACE = 0x20000000
 const LAST = 0x30000000
@@ -53,20 +55,22 @@ function program(text: string, pick: i32): u8[] {
   ret(a, 0)
   const start = newLabel(a)
   bind(a, start)
-  movImm(a, RSI, TEXT as i64)
+  // The other parts keep their distance from the code, which starts with `write`.
+  leaLabel(a, RBX, write)
+  ins(a, LEA, true, RSI, memAt(RBX, TEXT))
   movImm(a, RDX, text.length as i64)
   call(a, write)
   // The last page of the zeros, to which the letter behind `text` in the file is added.
   const at = SPACE + 99999
-  ins(a, MOV, false, RCX, memAt(-1, LAST))
-  ins(a, ADD, false, RCX, memAt(-1, at))
-  ins(a, MOV_TO, false, RCX, memAt(-1, at))
-  movImm(a, RSI, at as i64)
+  ins(a, MOV, false, RCX, memAt(RBX, LAST))
+  ins(a, ADD, false, RCX, memAt(RBX, at))
+  ins(a, MOV_TO, false, RCX, memAt(RBX, at))
+  ins(a, LEA, true, RSI, memAt(RBX, at))
   movImm(a, RDX, 1)
   call(a, write)
   const arms = [newLabel(a), newLabel(a), newLabel(a)]
   movImm(a, RAX, pick as i64)
-  jmpTable(a, RAX, arms)
+  jmpTable(a, RAX, RCX, arms)
   for l, i in arms {
     bind(a, l)
     movImm(a, RDI, (40 + i) as i64)
@@ -74,10 +78,10 @@ function program(text: string, pick: i32): u8[] {
     syscall(a)
     ud2(a)
   }
-  if !link(a, CODE) { fail("a label has no place") }
+  if !link(a) { fail("a label has no place") }
   const parts: Segment[] = [
     {
-      at: CODE as i64,
+      at: 0,
       mode: READ | RUN,
       bytes: a.code,
       size: a.code.length as i64,
@@ -101,7 +105,7 @@ function program(text: string, pick: i32): u8[] {
       size: 4,
     },
   ]
-  return elfFile((CODE + a.labels[start]) as i64, parts)
+  return elfFile(a.labels[start] as i64, parts)
 }
 
 function written(name: string, file: u8[]): string {
@@ -134,7 +138,7 @@ it("the headers", () => {
   const has = (l: string): boolean => text.split("\n").some((x) => x.split(" ").filter((w) => w != "").join(" ") == l)
   for l in [
     "Class: ELF64",
-    "Type: EXEC (Executable file)",
+    "Type: DYN (Shared object file)",
     "Machine: Advanced Micro Devices X86-64",
     "Number of program headers: 5",
     "Number of section headers: 0",
