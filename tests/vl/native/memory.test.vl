@@ -1,0 +1,239 @@
+// Preflight: yes
+// The native backend's raw memory, run on Linux: every width at both ends of what the program has, behind growth, and
+// fills and copies beside a model.
+
+import { expect, it, toEqual } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Opnd, oiOf } from "../../../compiler/ir"
+import {
+  REP_F32,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+} from "../../../compiler/rep_table"
+import {
+  VOID,
+  done,
+  let_,
+  lines,
+  param,
+  prim,
+  print_,
+  run,
+  start,
+  stmt,
+} from "../support/native_ir"
+import { FIRST, callOf } from "../support/native_ir"
+
+const PAGE = 65536
+
+function n(x: i64): Opnd { return oiOf(REP_I32, x) }
+
+function load(at: Opnd, op: i32, rep: i32, off: i64 = 0): Opnd {
+  const mmPrim = if rep == REP_I32 { "i32" } else if rep == REP_I64 { "i64" } else if rep == REP_F32 { "f32" } else { "f64" }
+  return let_(rep, { mmArgs: [at], mmOp: op, mmAlign: 0, mmPrim, mmOff: off })
+}
+function store(at: Opnd, op: i32, v: Opnd, off: i64 = 0) {
+  stmt(
+    { efRhs: { mmArgs: [at, v], mmOp: op, mmAlign: 0, mmPrim: "i64", mmOff: off } },
+  )
+}
+
+// A read of `bytes` bytes by instruction `op`, and what `x`, the eight bytes at its place, are by it.
+type Read = { op: i32, rep: i32, bytes: i32, want: (x: i64) => i64 }
+
+const READS: Read[] = [
+  { op: 0x28, rep: REP_I32, bytes: 4, want: (x) => x << 32 >> 32 },
+  { op: 0x29, rep: REP_I64, bytes: 8, want: (x) => x },
+  { op: 0x2c, rep: REP_I32, bytes: 1, want: (x) => x << 56 >> 56 },
+  { op: 0x2d, rep: REP_I32, bytes: 1, want: (x) => x & 0xff },
+  { op: 0x2e, rep: REP_I32, bytes: 2, want: (x) => x << 48 >> 48 },
+  { op: 0x2f, rep: REP_I32, bytes: 2, want: (x) => x & 0xffff },
+  { op: 0x30, rep: REP_I64, bytes: 1, want: (x) => x << 56 >> 56 },
+  { op: 0x31, rep: REP_I64, bytes: 1, want: (x) => x & 0xff },
+  { op: 0x32, rep: REP_I64, bytes: 2, want: (x) => x << 48 >> 48 },
+  { op: 0x33, rep: REP_I64, bytes: 2, want: (x) => x & 0xffff },
+  { op: 0x34, rep: REP_I64, bytes: 4, want: (x) => x << 32 >> 32 },
+  { op: 0x35, rep: REP_I64, bytes: 4, want: (x) => x & 0xffffffff },
+]
+const BITS: i64 = -8613303245920329199
+
+// A function that is given the position, so that nothing is known of it.
+function reader(r: Read, off: i64) {
+  start(VOID)
+  const at = param(REP_I32)
+  print_(r.rep, load(at, r.op, r.rep, off))
+  return done()
+}
+
+it("reads every width at the end of what the program has", () => {
+  for r in READS {
+    for off in [0, 7, 4096] {
+      const last = PAGE - r.bytes
+      const f = reader(r, off)
+      start(VOID)
+      store(n(PAGE - 8), 0x37, oiOf(REP_I64, BITS))
+      stmt({ efRhs: callOf(VOID, FIRST, [REP_I32], [n(last - off)]) })
+      stmt({ efRhs: callOf(VOID, FIRST, [REP_I32], [n(last - off + 1)]) })
+      const got = run("memory_read", [f, done()], [])
+      // The last bytes of the eight, from the least up.
+      const want = r.want(BITS >> (64 - 8 * r.bytes))
+      expect(decodeUtf8Lossy(got.stdout)).toEqual("\{want}\n")
+      expect(decodeUtf8Lossy(got.stderr))
+        .toEqual("trap: out of bounds memory access\n")
+      expect(got.code).toEqual(1)
+    }
+  }
+})
+
+it("stops at a position below 0, and at one that its offset wraps", () => {
+  for off in [0, 1, 2147483648, 4294967295] {
+    for at in [-1, -4, -2147483648] {
+      const f = reader(READS[0], off)
+      start(VOID)
+      stmt({ efRhs: callOf(VOID, FIRST, [REP_I32], [n(at)]) })
+      const got = run("memory_wrap", [f, done()], [])
+      expect(decodeUtf8Lossy(got.stderr))
+        .toEqual("trap: out of bounds memory access\n")
+    }
+  }
+})
+
+type Write = { op: i32, rep: i32, bytes: i32 }
+const WRITES: Write[] = [
+  { op: 0x36, rep: REP_I32, bytes: 4 },
+  { op: 0x37, rep: REP_I64, bytes: 8 },
+  { op: 0x3a, rep: REP_I32, bytes: 1 },
+  { op: 0x3b, rep: REP_I32, bytes: 2 },
+  { op: 0x3c, rep: REP_I64, bytes: 1 },
+  { op: 0x3d, rep: REP_I64, bytes: 2 },
+  { op: 0x3e, rep: REP_I64, bytes: 4 },
+]
+
+it("writes every width and nothing beside it", () => {
+  for w in WRITES {
+    for known in [true, false] {
+      start(VOID)
+      const at = param(REP_I32)
+      const v = param(w.rep)
+      store(at, w.op, if known { oiOf(w.rep, BITS) } else { v })
+      const f = done()
+      start(VOID)
+      store(n(16), 0x37, oiOf(REP_I64, -1))
+      store(n(24), 0x37, oiOf(REP_I64, -1))
+      stmt(
+        { efRhs: callOf(VOID, FIRST, [REP_I32, w.rep], [n(20), oiOf(w.rep, BITS)]) },
+      )
+      print_(REP_I64, load(n(16), 0x29, REP_I64))
+      print_(REP_I64, load(n(24), 0x29, REP_I64))
+      stmt(
+        {
+          efRhs: callOf(
+            VOID,
+            FIRST,
+            [REP_I32, w.rep],
+            [n(PAGE - w.bytes + 1), oiOf(w.rep, BITS)],
+          ),
+        },
+      )
+      const got = run("memory_write", [f, done()], [])
+      const mask = if w.bytes == 8 { -1 } else { (1 as i64 << (8 * w.bytes)) - 1 }
+      const low = 0xffffffff | (BITS & mask) << 32 | (if w.bytes >= 4 { 0 } else { -1 << (32 + 8 * w.bytes) })
+      const high = if w.bytes == 8 { (BITS >> 32 & 0xffffffff) | -1 << 32 } else { -1 }
+      expect(decodeUtf8Lossy(got.stdout)).toEqual("\{low}\n\{high}\n")
+      expect(got.code).toEqual(1)
+    }
+  }
+})
+
+it("keeps floats by their bits", () => {
+  start(VOID)
+  store(n(0), 0x37, oiOf(REP_I64, 0x7ff4dead00000001))
+  store(n(9), 0x39, load(n(0), 0x2b, REP_F64))
+  store(n(20), 0x38, load(n(4), 0x2a, REP_F32))
+  store(prim(REP_I32, "add", n(32), n(0)), 0x39, oiOf(REP_F64, 0x3ff8000000000000))
+  for at in [9, 32] { print_(REP_I64, load(n(at), 0x29, REP_I64)) }
+  print_(REP_I32, load(n(20), 0x28, REP_I32))
+  expect(lines(run("memory_floats", [done()], [])))
+    .toEqual(
+      [
+        "\{0x7ff4dead00000001}",
+        "\{0x3ff8000000000000}",
+        "\{0x7ff4dead}",
+        "",
+      ],
+    )
+})
+
+it("grows to the most it may have, with zeros", () => {
+  start(VOID)
+  const size = () => print_(REP_I32, let_(REP_I32, { moArgs: [], moArm: "size" }))
+  const grow = (by: i64) => print_(
+    REP_I32,
+    let_(REP_I32, { moArgs: [prim(REP_I32, "add", n(by), n(0))], moArm: "grow" }),
+  )
+  size()
+  grow(0)
+  grow(1)
+  size()
+  print_(REP_I32, load(n(2 * PAGE - 4), 0x28, REP_I32))
+  grow(2)
+  grow(-1)
+  size()
+  grow(1)
+  size()
+  store(n(3 * PAGE - 1), 0x3a, n(7))
+  print_(REP_I32, load(n(3 * PAGE - 1), 0x2d, REP_I32))
+  print_(REP_I32, load(n(3 * PAGE - 3), 0x28, REP_I32))
+  const got = run("memory_grow", [done()], [])
+  expect(lines(got))
+    .toEqual(["1", "1", "1", "2", "0", "-1", "-1", "2", "2", "3", "7", ""])
+  expect(got.code).toEqual(1)
+})
+
+// Fills or copies `len` bytes at each end, and gives a sum of what every byte of the first 400 is after it.
+it("fills and copies as a model does", () => {
+  type Bulk = { arm: "fill" | "copy", to: i32, by: i32, len: i32 }
+  const all: Bulk[] = []
+  for len in [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 33, 64, 100] {
+    all.push({ arm: "fill", to: 100 + len, by: 0x1a3, len })
+    for by in [100, 101, 93, 140] { all.push({ arm: "copy", to: 100, by, len }) }
+  }
+  const bytes: i32[] = []
+  for i in 0 until 400 { bytes.push(i * 7 & 255) }
+  start(VOID)
+  for x, i in bytes { store(n(i), 0x3a, n(x)) }
+  const want: string[] = []
+  for x in all {
+    stmt({ efRhs: { moArgs: [n(x.to), n(x.by), n(x.len)], moArm: x.arm } })
+    const was = bytes.slice(0, bytes.length)
+    for k in 0 until x.len {
+      bytes[x.to + k] = if x.arm == "fill" { x.by & 255 } else { was[x.by + k] }
+    }
+    for at in 88 until 256 step 8 {
+      print_(REP_I64, load(n(at), 0x29, REP_I64))
+      let sum: i64 = 0
+      for k in 0 until 8 { sum = sum | bytes[at + k] as i64 << (8 * k) }
+      want.push("\{sum}")
+    }
+  }
+  expect(lines(run("memory_bulk", [done()], []))).toEqual([...want, ""])
+})
+
+it("stops a fill or a copy that leaves what the program has", () => {
+  const go = (args: i64[], arm: "fill" | "copy"): i32 => {
+    start(VOID)
+    stmt({ efRhs: { moArgs: args.map((x) => n(x)), moArm: arm } })
+    return run("memory_ends", [done()], []).code
+  }
+  for arm in ["fill", "copy"] {
+    expect(go([PAGE, 0, 0], arm)).toEqual(0)
+    expect(go([PAGE - 9, 0, 9], arm)).toEqual(0)
+    expect(go([PAGE + 1, 0, 0], arm)).toEqual(1)
+    expect(go([PAGE - 9, 0, 10], arm)).toEqual(1)
+    expect(go([0, 0, -1], arm)).toEqual(1)
+    expect(go([-1, 0, 1], arm)).toEqual(1)
+  }
+  expect(go([0, PAGE - 9, 10], "copy")).toEqual(1)
+  expect(go([0, PAGE - 9, 9], "copy")).toEqual(0)
+})
