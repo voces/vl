@@ -354,8 +354,8 @@ export function boundBy(
 ): i32[] | null {
   // Whether the result has none of type parameter `k` in it: as it is written, or else as `hidden` says.
   const unseen = (k: i32) => if s.result < 0 { hidden != null && hidden[k] } else { !hasPart(w.ts, s.result, [h.types[k]]) }
-  let near: Near[][] = vs.map((_v) => [])
-  let met = metBySaid(w, h, s, vs, nodes, near)
+  const own: Near[][] = vs.map((_v) => [])
+  const first = metBySaid(w, h, s, vs, nodes, own)
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
   const hasBound = h.names
@@ -381,47 +381,22 @@ export function boundBy(
   }
   const names = parametersOf(w, a, h, nodes, vs, node)
   // Where the types that the members of a union say first don't fit the whole call, others that they say may (T9.6).
-  const first = near.map((of) => of.filter((x) => x.at.length > 1))
-  if first.some((of) => of.length > 0) {
-    const typesOf = (found: Met[][]) => atPlace(
-      w,
-      a,
-      s,
-      h.types,
-      vs,
-      found,
-      found
-        .mapIndexed(bound)
-        .mapIndexed(
-          (t, k) => if hasBound { t } else { atWrittenType(w, found[k], t, -1) },
-        ),
-      want,
-      node,
-    )
-    const fits = (args: i32[], at: Near[][]) => {
-      const types = args.map((t) => if t < 0 { UNKNOWN } else { t })
-      const sig = signatureAt(w, a, types, node)
-      const had = w.faults.length
-      const goes = sig != null
-        && areTaken(w, a, vs, types, node, true)
-        && (want < 0
-        || sig.result < 0
-        || deliver(w.ts, sig.result, want, false).how != "refused")
-        && goesNear(w, h, vs, at, types, nodes, node)
-        && (!hasBound
-        || args.some((t) => t < 0)
-        || atBounds(w, a, h, args, names, node) != null)
-      while w.faults.length > had { w.faults.pop() }
-      return goes
-    }
-    if !fits(typesOf(met), near) {
-      const other = pickedFor(w, h, s, vs, nodes, first, met, typesOf, fits)
-      if other != null {
-        near = other.near
-        met = other.met
-      }
-    }
-  }
+  const other = if own.some((of) => of.some((x) => x.at.length > 1)) { pickedFor(
+    w,
+    a,
+    h,
+    s,
+    vs,
+    nodes,
+    want,
+    node,
+    if hasBound { names } else { null },
+    own,
+    first,
+    bound,
+  ) } else { null }
+  const near = other?.near ?? own
+  const met = other?.met ?? first
   const placeOfHole = (k: i32) => "of " + placeName(w, node) + " " + h.names[k]
   for found, k in met {
     const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
@@ -590,24 +565,51 @@ export function boundBy(
 // What the arguments of a call say where one member of each union says it, and the types that gives.
 type Picked = { met: Met[][], near: Near[][], types: i32[], ranks: i32[] }
 
-// What the arguments say at types that fit the call, of those that a member of a union says for one of `parts` or an
-// argument in `met` (T9.6): of several, those of the members that name all fields of each record, or null where none comes
-// first.
+// What the arguments say at types that fit the call of `a`, of those that a member of a union says for one of `parts` or
+// an argument in `met` (T9.6): of several, those of the members that name all fields of each record. Null where `met` fits
+// it or none comes first. `bound` decides a type from what is said, and `names` are for the bounds, if there are any.
 function pickedFor(
   w: Walk,
+  a: Answer,
   h: Holes,
   s: Signature,
   vs: Value[],
   nodes: i32[],
+  want: i32,
+  node: i32,
+  names: string[] | null,
   parts: Near[][],
   met: Met[][],
-  typesOf: (found: Met[][]) => i32[],
-  fits: (args: i32[], at: Near[][]) => boolean,
+  bound: (found: Met[], k: i32) => i32,
 ): Picked | null {
+  const typesOf = (found: Met[][]) => {
+    const own = found.mapIndexed((of, k) => {
+      const t = bound(of, k)
+      return if names != null { t } else { atWrittenType(w, of, t, -1) }
+    })
+    return atPlace(w, a, s, h.types, vs, found, own, want, node)
+  }
+  const fits = (args: i32[], at: Near[][]) => {
+    const types = args.map((t) => if t < 0 { UNKNOWN } else { t })
+    const had = w.faults.length
+    const sig = signatureAt(w, a, types, node)
+    const goes = sig != null
+      && areTaken(w, a, vs, types, node, true)
+      && (want < 0
+      || sig.result < 0
+      || deliver(w.ts, sig.result, want, false).how != "refused")
+      && goesNear(w, h, vs, at, types, nodes, node)
+      && (names == null
+      || args.some((t) => t < 0)
+      || atBounds(w, a, h, args, names, node) != null)
+    while w.faults.length > had { w.faults.pop() }
+    return goes
+  }
+  if fits(typesOf(met), parts) { return null }
   const asked: Near[] = []
   for of in parts {
     for x in of {
-      if !asked.some((o) => o.key == x.key) { asked.push(x) }
+      if x.at.length > 1 && !asked.some((o) => o.key == x.key) { asked.push(x) }
     }
   }
   let ways: i32[][] = [[]]
