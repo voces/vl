@@ -2,6 +2,7 @@
 
 import {
   SYSTEM_MODULE,
+  nameIsDunder,
   nameIsFsIntrinsic,
   systemName,
 } from "../check_intrinsics"
@@ -58,8 +59,6 @@ export function stdFunction(
 function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
   if w.m.key == SYSTEM_MODULE { return false }
   const own = systemName(name)
-  // An `extern` of the program's own that is only called like one of the floor's.
-  if own == name && nameIsFsIntrinsic("__" + name + "__") { return false }
   const m = w.run.modules[servingModule(name)]
   const s = if m == null || !m.exports.has(own) { null } else { answerOf(w, m, own).sig }
   return s != null
@@ -68,11 +67,19 @@ function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
     && (s.result == result || s.result == NEVER && result == VOID)
 }
 
+// Whether function `name` that a module declares `extern` may be served: one that is only called like the compiler's own
+// calls of the host, or like one of the floor's, is another.
+function mayServe(name: string): boolean {
+  return !nameIsDunder(name) && !nameIsFsIntrinsic("__" + name + "__")
+}
+
 // The names of `hosts` that the program has no function for.
 export function unserved(w: Walk, hosts: Host[]): string[] {
   return hosts
     .filter(
-      (h) => h.kind != "function" || !isServed(w, h.name, h.params, h.result),
+      (h) => h.kind != "function"
+        || !mayServe(h.name)
+        || !isServed(w, h.name, h.params, h.result),
     )
     .map((h) => h.name)
 }
@@ -111,4 +118,16 @@ export function servedHere(
     stmt(w.b, { tpWhy: 0 })
   }
   return plain(own, ovOf(-1))
+}
+
+// The same for function `name` that a module declares `extern`.
+export function externServed(
+  w: Walk,
+  name: string,
+  params: i32[],
+  result: i32,
+  args: Opnd[],
+  node: i32,
+): Value | null {
+  return if mayServe(name) { servedHere(w, name, params, result, args, node) } else { null }
 }

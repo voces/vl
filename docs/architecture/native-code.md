@@ -124,15 +124,15 @@ empty.
   checked and inlined like any other. A function that the module lacks, or has at other types, stays the host's, and the
   file is refused.
 - **Floats.** `compiler/native/floats.vl` is the module `std:native/floats`, which prints an `f64` or `f32` as the text that
-  `std:fmt` gives it, so the digits have one writer. `driver.vl:setHostModules` adds it to each module that says `print`,
-  and `servedHere` calls it where a print of the host's would stand. The number in the reason of a failed cast comes from
-  the helper that the wasm output has too.
+  `std:fmt` gives it, so what is printed has one writer. Types are not known when `driver.vl:setHostModules` adds modules,
+  so each module that says `print`, which has no other name, gets it, and `servedHere` calls it where a print of the host's would stand. The reason of a failed cast rounds its
+  number in the helper that the wasm output has too (`ir_helper.vl:irNumFailFnCode`).
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
   program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
-  before it adds to its own, and `servedHere` sends both before every other call of the host
+  before it adds to its own, and `servedHere` sends both before every other call of the host but a print of a float, which waits as a text
   (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not while it stops for
   another reason. A write to a pipe that nobody reads is an error here; a program that this one
   starts has the system's default, which ends it.
