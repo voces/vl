@@ -46,6 +46,7 @@ import {
 import {
   IrDu,
   irDuDefs,
+  irDuNodeAbove,
   irDuOf,
   irDuParent,
   irDuSetFirst,
@@ -133,7 +134,6 @@ export function irMeltingCalls(
     }
   }
   if !holdsRecord(f) { return out }
-  let order: WalkOrder | null = null
   for v in 0 until f.irVars.length {
     if !isRec(v) || fillsField(f, d, v) >= 0 { continue }
     const calls: i32[] = []
@@ -143,9 +143,7 @@ export function irMeltingCalls(
       || calls.length == 0 {
       continue
     }
-    const o = order ?? walkOrder(f)
-    order = o
-    if treeSettable(no, f, d, o, tree, hidden) && fits(calls) {
+    if treeSettable(no, f, d, tree, hidden) && fits(calls) {
       for c in calls { out.add(c) }
     }
   }
@@ -164,10 +162,9 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
     if !holdsRecord(f) { return rows }
     d = irDuOf(f)
   }
-  // One def-use and one walk serve every split: a split changes a record variable's uses only in
+  // One def-use serves every split: a split changes a record variable's uses only in
   // its own tree, moves a field temp's one use, and puts new nodes after old ones of the same body.
   // Each key of `after` is a literal or the `let` of a temp one literal alone uses, so none repeats.
-  const order = walkOrder(f)
   const after: Map<i32, i32[]> = Map()
   const gone: Map<i32, boolean> = Map()
   const nv = f.irVars.length
@@ -179,7 +176,7 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
       const t = recTree(no, f, d, v, [], -1, hidden, tree, NOT_PASSED)
       if (
         t >= 0
-        && treeSettable(no, f, d, order, tree, hidden)
+        && treeSettable(no, f, d, tree, hidden)
         && splitTree(f, d, tree, noValue, after, gone)
       ) {
         rows.push("rec sroa: split")
@@ -494,7 +491,6 @@ function treeSettable(
   no: Refused,
   f: IrFn,
   d: IrDu,
-  order: WalkOrder,
   tree: RecNode[],
   hidden: Map<i32, boolean>,
 ): boolean {
@@ -502,7 +498,7 @@ function treeSettable(
     if !fieldsSettable(f, d, t.rnMk, hidden) {
       return why(no, "a field no local can take")
     }
-    if !setDominates(d, order, t) {
+    if !setDominates(f, d, t) {
       return why(no, "a use the literal's set does not dominate")
     }
   }
@@ -643,49 +639,13 @@ function rewriteUse(
   }
 }
 
-// Each node's place in a walk of the bodies, from 1, and the last place in the body that lists it;
-// 0 for a node no body lists.
-type WalkOrder = { woAt: i32[], woEnd: i32[] }
-
-function walkOrder(f: IrFn): WalkOrder {
-  const o: WalkOrder = { woAt: [], woEnd: [] }
-  for _n in f.irNodes {
-    o.woAt.push(0)
-    o.woEnd.push(0)
-  }
-  const bodies: i32[][] = [f.irBody]
-  const pos: i32[] = [0]
-  let n = 0
-  while bodies.length > 0 {
-    const top = bodies.length - 1
-    const b = bodies[top]
-    const k = pos[top]
-    if k >= b.length {
-      for id in b { o.woEnd[id] = n }
-      bodies.pop()
-      pos.pop()
-      continue
-    }
-    pos[top] = k + 1
-    n = n + 1
-    o.woAt[b[k]] = n
-    irPushBodies(f, b[k], bodies, pos)
-  }
-  return o
-}
-
 // Whether every use of a member of `t` stands after its literal in the literal's body or in a body
 // nested under such a statement, so the field locals set where the literal stood are set before
 // each read in wasm's block structure, which a local declared non-null at its rep needs.
-function setDominates(d: IrDu, o: WalkOrder, t: RecNode): boolean {
-  for m in t.rnCls {
-    for u in irDuUses(d, m) {
-      if o.woAt[u] <= o.woAt[t.rnMk] || o.woAt[u] > o.woEnd[t.rnMk] {
-        return false
-      }
-    }
-  }
-  return true
+function setDominates(f: IrFn, d: IrDu, t: RecNode): boolean {
+  return t.rnCls.every(
+    (m) => irDuUses(d, m).every((u) => irDuNodeAbove(f, d, t.rnMk, u)),
+  )
 }
 
 // Every source span that closed at `mk` closes at `last` instead, so it still covers the fields.
@@ -798,7 +758,7 @@ function webOwner(f: IrFn, d: IrDu, m: i32): i32 {
 
 // Rewrites definition `u` of a split record as `sets`, the first in its own node and the rest queued
 // in `after`; as `drop` where there are none.
-function defineBy(
+export function defineBy(
   f: IrFn,
   u: i32,
   sets: IrNode[],
@@ -817,7 +777,7 @@ function defineBy(
 }
 
 // Puts the statements `after` names by node just after that node, in every body.
-function placeAfter(f: IrFn, after: Map<i32, i32[]>) {
+export function placeAfter(f: IrFn, after: Map<i32, i32[]>) {
   const bodies: i32[][] = [f.irBody]
   const pos: i32[] = [0]
   while bodies.length > 0 {

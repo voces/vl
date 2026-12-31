@@ -7,14 +7,8 @@
 import { includes, mapIndexed } from "std:array"
 import { i32ToStr } from "../ast"
 import { Closed } from "../core/closed"
-import {
-  First,
-  FirstNum,
-  Variable,
-  firstNum,
-  numKind,
-  zeroVariable,
-} from "../first_value"
+import { melt } from "./melt"
+import { FirstNum, Variable, zeroVariable } from "../first_value"
 import { VT_F32, VT_I32, VT_I64, mapSetFnOf } from "../emit_bytes"
 import { listRepHeaps } from "../ir_eq"
 import { MF_SIZE, MF_VALS, repMapAt, repMapSlot } from "../ir_rep_store"
@@ -24,7 +18,11 @@ import { FLAT_MAX_RECORDS, irMapSetFnCode } from "../ir_helper"
 import { tailHelpFnCode } from "../gen_helpers"
 import { synthVariable } from "../gen_open"
 import { listLitCap } from "../gen_ops"
-import { synthConstRefIdx } from "../emit_state"
+import {
+  constantBoxIdx,
+  constantParts,
+  synthConstRefIdx,
+} from "../gen_constants"
 import { literalHelp, textHelp } from "../ir_text_help"
 import { idxFailFn } from "../ir_index_trap"
 import { RunCopy, copyRun } from "../ir_copy"
@@ -191,6 +189,7 @@ export function rawClosed(p: Closed): { closed: Closed, wides: Map<i32, i32> } {
   let i = 0
   while i < fns.length {
     spell(gen, fns[i])
+    melt(fns[i])
     for at in calledIn(fns[i]) {
       if known.has(at) || at < p.imports.length { continue }
       known.add(at)
@@ -552,6 +551,10 @@ function setElement(
 function rawValue(self: Spell, r: RRawOp): Rhs | null {
   const b = self.b
   if r.rwOp == "call" { return callOf(r.rwImm, r.rwArgs) }
+  if r.rwOp == "struct.new" {
+    const g = constantBoxIdx(b.gen, b.fn, r.rwHeap, r.rwArgs)
+    return if g < 0 { null } else { self.globalAt(g) }
+  }
   if !["array.get", "array.new_default", "array.new_fixed", "array.len"].includes(
       r.rwOp,
     ) {
@@ -743,17 +746,8 @@ function newZeros(self: Spell, h: ListHeaps, n: Opnd): Opnd {
 
 // `r` as a constant of the module where all its elements are, for a loop that only reads it.
 function constantList(self: Spell, r: RMakeList, h: ListHeaps): Rhs | null {
-  const flElems: First[] = []
-  for e in r.mlElems {
-    const p = if e is OImm { repPrim(e.oiRep) } else { null }
-    if e is OStr && repPrim(e.osRep) == "str" {
-      flElems.push({ ftText: e.osText, ftFilled: false })
-    } else if e is OImm && p != null && p != "str" && p != "null" {
-      flElems.push(firstNum(numKind(p), e.oiBits))
-    } else {
-      return null
-    }
-  }
+  const flElems = constantParts(r.mlElems)
+  if flElems == null { return null }
   const at = synthConstRefIdx(
     self.b.gen,
     { flHeap: h.list, flBack: h.back, flElems },
