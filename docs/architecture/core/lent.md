@@ -151,9 +151,9 @@ its own, and a function value that does what another module than the one that na
   written there, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the text
   has. So is one of a value of which nothing is said in a lambda inside a function or lambda that has a parameter without a
   type.
-- A lambda without parameter types whose place says no function type has them from its calls, so such an `as` in it is
-  refused too, though each call may give one type. The key of an instance says that its place had one
-  (`functions.vl:PLACED`).
+- A lambda without parameter types whose place says no function type or has a type parameter that may take it has them
+  from its calls, so such an `as` in it is refused too, though each call may give one type. The key of an instance says
+  that its place had one (`functions.vl:PLACED`).
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result
