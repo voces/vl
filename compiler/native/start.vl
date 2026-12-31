@@ -18,9 +18,11 @@ import {
   mov,
   outAt,
   refuse,
+  trapLabel,
 } from "./gen"
 import { IO_WINDOW_BYTES } from "../host_memory"
 import { TRAP_FLUSH } from "../trap_flush"
+import { TRAP_FRAMES, trapNoteOf } from "../trap_report"
 import { max } from "std:math"
 import { writeArrays } from "./arrays"
 import { mostRoom } from "./chains"
@@ -31,7 +33,6 @@ import {
   CONSTANTS_END_AT,
   FIRST_LIMIT,
   FRESH_AT,
-  FULL,
   HALF_AT,
   LIMIT_AT,
   LISTS_AT,
@@ -55,6 +56,8 @@ import {
   AND,
   Asm,
   CC_A,
+  CC_AE,
+  CC_B,
   CC_E,
   CC_G,
   CC_GE,
@@ -72,6 +75,7 @@ import {
   R10,
   R11,
   R12,
+  R13,
   R14,
   R15,
   R8,
@@ -84,6 +88,7 @@ import {
   RDX,
   RSI,
   RSP,
+  SHL,
   SHR,
   SUB,
   TEST,
@@ -123,6 +128,10 @@ const SYS_EXIT = 60
 // The fewest blocks of a heap that a program starts with.
 const LEAST_BLOCKS = 160
 const EINTR = 4
+// The most functions that a trap names, as many as wasmtime does.
+const MOST_FRAMES = 20
+// What ends a program that has no room for an object.
+export const NO_ROOM = "out of memory"
 const EIO = 5
 const EPIPE = 32
 // The most that `std:io` holds back (`std/io.vl:OUT`).
@@ -157,6 +166,7 @@ export function newRuntime(a: Asm): Runtime {
     sent: newLabel(a),
     more: newLabel(a),
     index: newLabel(a),
+    stopped: newLabel(a),
     copy: newLabel(a),
     grow: newLabel(a),
     fill: newLabel(a),
@@ -169,6 +179,8 @@ export function newRuntime(a: Asm): Runtime {
 // Writes the code of `g.runtime`. It changes the registers that any call may.
 export function writeRuntime(g: Gen) {
   const a = g.a
+  // None of it makes a frame, and what fails here is a mistake of its caller.
+  g.a.place = 1
   writeSend(a, g.runtime.send)
   writeOutput(g)
   writeSent(g)
@@ -176,8 +188,6 @@ export function writeRuntime(g: Gen) {
   writeText(g)
   writeDigits(g)
   writePrints(g)
-  bind(a, g.labels[FULL] ?? __trap__())
-  stopFor(g, "out of memory\n")
   writeMore(g)
   writeIndex(g)
   writeArrays(g)
@@ -204,7 +214,7 @@ function writeIndex(g: Gen) {
   call(a, g.runtime.digits, 0)
   say("\n")
   call(a, g.runtime.reason, 0)
-  stopFor(g, "trap: out of bounds array access\n")
+  jmp(a, trapLabel(g, "out of bounds array access"))
 }
 
 // Asks the collector for room for an object of rcx steps, of the function whose frame is rbp: its place in rax.
@@ -464,16 +474,28 @@ function writeDigits(g: Gen) {
   ret(a)
 }
 
+// What stands before and behind a printed number or boolean where values are coloured.
+const COLOR = "\x1b[33m"
+const COLOR_END = "\x1b[39m"
+
 function writePrints(g: Gen) {
   const a = g.a
+  const open_ = if g.colors { COLOR } else { "" }
+  const close = if g.colors { COLOR_END + "\n" } else { "\n" }
   const at = (name: string) => { bind(a, g.runtime.prints[name] ?? __trap__()) }
   const end = newLabel(a)
   const no = newLabel(a)
   at("__print_i32__")
   ins(a, MOVSXD, true, RDI, RDI)
   at("__print_i64__")
+  if g.colors {
+    push(a, RDI)
+    loadText(g, open_)
+    call(a, g.runtime.text, 0)
+    pop(a, RDI)
+  }
   call(a, g.runtime.digits, 0)
-  loadText(g, "\n")
+  loadText(g, close)
   bind(a, end)
   call(a, g.runtime.text, 0)
   jmp(a, g.runtime.line)
@@ -488,10 +510,10 @@ function writePrints(g: Gen) {
   at("__print_bool__")
   ins(a, TEST, false, RDI, RDI)
   jcc(a, CC_E, no)
-  loadText(g, "true\n")
+  loadText(g, open_ + "true" + close)
   jmp(a, end)
   bind(a, no)
-  loadText(g, "false\n")
+  loadText(g, open_ + "false" + close)
   jmp(a, end)
   at(TRAP_FLUSH)
   loadText(g, "\n")
@@ -503,6 +525,7 @@ function writePrints(g: Gen) {
 // ends it.
 export function writeStart(g: Gen, start: i32, first: i32) {
   const a = g.a
+  g.a.place = 0
   bind(a, start)
   checkProcessor(g)
   movImm(a, RSI, STACK_BYTES as i64 + blockBytes(g))
@@ -686,8 +709,135 @@ function checkProcessor(g: Gen) {
 
 // The code that each of `g.traps` goes to, after all else has asked for its traps.
 export function writeTraps(g: Gen) {
+  const a = g.a
   for t in g.traps {
-    bind(g.a, t.label)
-    stopFor(g, "trap: " + t.text + "\n")
+    bind(a, t.label)
+    const own = if t.text == NO_ROOM { "" } else { "wasm trap: " }
+    const note = if t.text == NO_ROOM { "" } else { trapNoteOf(t.text) }
+    loadText(g, note)
+    mov(a, RDI, RSI)
+    mov(a, RCX, RDX)
+    loadText(g, "Error: " + own + t.text + "\n")
+    jmp(a, g.runtime.stopped)
   }
+  writeStopped(g)
+}
+
+// The code of `Runtime.stopped`. The stack's top is an address in the code that failed, and rbp the frame of that function,
+// or of its caller where `Asm.rows` says so. It goes from each function to the one that called it.
+function writeStopped(g: Gen) {
+  const a = g.a
+  // rbx has the address, r12 the stack's top behind it, r13 the frame, and rbp counts the functions. On the stack are the
+  // place to say next, whether r13 is no frame of this function, whether a place has been said, and the note.
+  const t = g.tables
+  const top = newLabel(a)
+  const next = newLabel(a)
+  const found = newLabel(a)
+  const line = newLabel(a)
+  const has = newLabel(a)
+  const around = newLabel(a)
+  const back = newLabel(a)
+  const framed = newLabel(a)
+  const done = newLabel(a)
+  const place = memAt(RSP, 0)
+  const bare = memAt(RSP, 8)
+  const said = memAt(RSP, 16)
+  const put = (reg: i32, at: i32) => {
+    // One of the table's numbers fills the register.
+    mov(a, RAX, place)
+    ins(a, MOV, false, reg, memAt(RAX, at))
+  }
+  const sayText = (text: string) => {
+    loadText(g, text)
+    call(a, g.runtime.text, 0)
+  }
+  const sayName = (at: i32) => {
+    put(RCX, 8)
+    shift(a, SHL, true, RCX, 4)
+    leaLabel(a, RDX, t.placeTexts)
+    ins(a, ADD, true, RCX, RDX)
+    leaLabel(a, RSI, t.names)
+    ins(a, MOV, false, RAX, memAt(RCX, at))
+    ins(a, ADD, true, RSI, RAX)
+    ins(a, MOV, false, RDX, memAt(RCX, at + 4))
+    call(a, g.runtime.text, 0)
+  }
+  bind(a, g.runtime.stopped)
+  storeImm(a, true, QUIET, 1)
+  pop(a, RBX)
+  mov(a, R12, RSP)
+  mov(a, R13, RBP)
+  push(a, RCX)
+  push(a, RDI)
+  movImm(a, RBP, 0)
+  for _i in 0 until 3 { push(a, RBP) }
+  call(a, g.runtime.text, 0)
+  bind(a, top)
+  insImm(a, CMP, true, RBP, MOST_FRAMES)
+  jcc(a, CC_GE, done)
+  insImm(a, ADD, true, RBP, 1)
+  // The last row that begins before the address, which stands behind a call.
+  leaLabel(a, RAX, t.code)
+  mov(a, RCX, RBX)
+  ins(a, SUB, true, RCX, RAX)
+  insImm(a, SUB, true, RCX, 1)
+  leaLabel(a, RSI, t.rows)
+  leaLabel(a, RDX, t.places)
+  movImm(a, RAX, 0)
+  bind(a, next)
+  ins(a, CMP, true, RSI, RDX)
+  jcc(a, CC_AE, found)
+  ins(a, CMP, false, RCX, memAt(RSI, 0))
+  jcc(a, CC_B, found)
+  ins(a, MOV, false, RAX, memAt(RSI, 4))
+  insImm(a, ADD, true, RSI, 8)
+  jmp(a, next)
+  bind(a, found)
+  mov(a, RCX, RAX)
+  insImm(a, AND, true, RCX, 1)
+  mov(a, bare, RCX)
+  shift(a, SHR, true, RAX, 1)
+  bind(a, line)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_E, back)
+  shift(a, SHL, true, RAX, 4)
+  leaLabel(a, RCX, t.places)
+  ins(a, ADD, true, RAX, RCX)
+  mov(a, place, RAX)
+  insImm(a, CMP, false, memAt(RAX, 0), 0)
+  jcc(a, CC_E, around)
+  insImm(a, CMP, true, said, 0)
+  jcc(a, CC_NE, has)
+  storeImm(a, true, said, 1)
+  sayText("\n" + TRAP_FRAMES)
+  bind(a, has)
+  sayName(0)
+  put(RDI, 0)
+  call(a, g.runtime.digits, 0)
+  sayText(":")
+  put(RDI, 4)
+  call(a, g.runtime.digits, 0)
+  sayName(8)
+  bind(a, around)
+  put(RAX, 12)
+  jmp(a, line)
+  bind(a, back)
+  insImm(a, CMP, true, bare, 0)
+  jcc(a, CC_E, framed)
+  mov(a, RBX, memAt(R12, 0))
+  insImm(a, ADD, true, R12, 8)
+  jmp(a, top)
+  bind(a, framed)
+  ins(a, TEST, true, R13, R13)
+  jcc(a, CC_E, done)
+  mov(a, RBX, memAt(R13, 8))
+  ins(a, LEA, true, R12, memAt(R13, 16))
+  mov(a, R13, memAt(R13, 0))
+  jmp(a, top)
+  bind(a, done)
+  mov(a, RSI, memAt(RSP, 24))
+  mov(a, RDX, memAt(RSP, 32))
+  call(a, g.runtime.text, 0)
+  call(a, g.runtime.reason, 0)
+  exit(a, 1)
 }

@@ -69,23 +69,42 @@ function compiled(file: string): Native | null {
   return if p == null { null } else { nativeFile(p, true, shape) }
 }
 
-type Ran = { out: string, code: i32, trap: string }
+// `frames`: the places that a trap names, without their columns: wasm puts a call into the statement that reads what it
+// gives, and there the frame has the statement's.
+type Ran = { out: string, code: i32, trap: string, frames: string[] }
+
+// Whether `own` has all of `theirs`, in that order. Under wasmtime a small function copied into its caller has no frame.
+function hasAll(own: string[], theirs: string[]): boolean {
+  let n = 0
+  for x in own {
+    if n < theirs.length && x == theirs[n] { n += 1 }
+  }
+  return n == theirs.length
+}
 
 // `argv` with 10 seconds to run in.
 function ran(argv: string[]): Ran {
   const r = runProgram("timeout", ["10", ...argv])
   if r is IoError { die("native: could not start \{argv[0]}: \{r.msg}", 2) }
   let trap = ""
+  const frames: string[] = []
   for l in decodeUtf8Lossy(r.stderr).split("\n") {
     // Where wasmtime has more to say of one, it numbers its lines.
+    const words = l.trim().split(" ")
+    if l.startsWith("    at ") && words.length > 1 {
+      words[1] = words[1].slice(0, words[1].lastIndexOf(":"))
+      frames.push(words.join(" "))
+    }
     const head = "trap: "
     const at = l.indexOf(head)
     const before = l.slice(0, if at < 0 { 0 } else { at }).trim()
-    if trap == "" && at >= 0 && ["", "wasm", "1: wasm"].includes(before) {
+    if trap == ""
+      && at >= 0
+      && ["Error: wasm", "wasm", "1: wasm"].includes(before) {
       trap = l.slice(at + head.length, l.length).trim()
     }
   }
-  return { out: decodeUtf8Lossy(r.stdout), code: r.code, trap }
+  return { out: decodeUtf8Lossy(r.stdout), code: r.code, trap, frames }
 }
 
 function makeRunnable(path: string, file: u8[]) {
@@ -131,7 +150,7 @@ function grade(files: string[]) {
     writeFile(exe, n.file)
     const own = ran([exe])
     const theirs = ran([VL, "run", f, "--compiler", seed])
-    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else { "" }
+    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else if !hasAll(own.frames, theirs.frames) { "frames `\{own.frames.join(", ")}`, not `\{theirs.frames.join(", ")}`" } else { "" }
     if what != "" {
       print("differs: \{f}: \{what}")
       differ += 1

@@ -7,6 +7,7 @@ import { expect, fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { RCall, irPushBodies, irRhsOf } from "../../../../compiler/ir"
 import { compileCore } from "../../../../compiler/core/program"
+import { nodeTokOf, tokLine } from "../../../../compiler/core/tree"
 import { PLAIN, Shape, shapeOf } from "../../../../compiler/native/collect"
 import { Native, nativeFile } from "../../../../compiler/native/program"
 import { parseCaseDirectives } from "../../../../scripts/lib/directives"
@@ -119,3 +120,91 @@ it(
     expect(decodeUtf8Lossy(r.stdout)).toEqual("0\n2\n4\n3\ntrue\n")
   },
 )
+
+// What the program of `src`, file `m.vl`, says when it stops, with 5 for every column.
+function stopOf(src: string): string {
+  const all: string[] = []
+  for shape in SHAPES {
+    // `nativeFile` spells the functions out in place, so each file starts from the source.
+    forgetTexts()
+    const a = compileCore(
+      sourcesOf([{ key: "m", src, uses: [] }]),
+      null,
+      false,
+      true,
+      true,
+      native: true,
+    )
+    const p = (a.closed ?? __trap__())()
+    p.placesOf = (nodes) => nodes.map((n) => {
+      const t = nodeTokOf(n)
+      return if t < 0 { { file: "", line: 0, col: 0 } } else { { file: "m.vl", line: tokLine(t), col: 5 } }
+    })
+    const n = nativeFile(p, true, shape)
+    if n.wrong.length > 0 { fail(n.wrong.join("\n")) }
+    all.push(decodeUtf8Lossy(ranNative("stop", n.file).stderr))
+  }
+  for x in all { expect(x).toEqual(all[0]) }
+  return all[0]
+}
+
+const FRAMES = "\nvl source frames (innermost first):\n"
+
+it(
+  "a trap names each function on the way to it, also those copied into their callers",
+  () => {
+    // `at` is copied into `two`, once behind its first `return`, and `two` is called.
+    const src = "function at(xs: i32[], i: i32): i32 {\n  if i < 0 { return 0 }\n  return xs[i]\n}\n"
+      + "function two(xs: i32[], i: i32): i32 {\n  const a = at(xs, i)\n  const b = at(xs, i + 1)\n"
+      + "  return if a == 0 { b } else { two(xs, i + 1) + a }\n}\nconst xs = [1, 2]\nprint(two(xs, 0))\n"
+    expect(stopOf(src)).toEqual(
+      "index 2 is out of range for length 2\nError: wasm trap: out of bounds array access\n"
+        + FRAMES
+        + "    at m.vl:3:5  in `at`\n    at m.vl:7:5  in `two`\n    at m.vl:8:5  in `two`\n    at m.vl:11:5  in `__start__`\n"
+        + "\nnote: an index outside the bounds of a list or string.\n",
+    )
+  },
+)
+
+it("a full stack names its last functions", () => {
+  const deep = stopOf(
+    "function deep(n: i32): i32 {\n  return deep(n + 1) + 1\n}\nprint(deep(0))\n",
+  )
+  const head = "Error: wasm trap: call stack exhausted\n" + FRAMES
+  // The function that found no room for its frame is no place of the source yet.
+  expect(deep).toEqual(
+    head
+      + "    at m.vl:2:5  in `deep`\n".repeat(19)
+      + "\nnote: the call stack was exhausted — most often unbounded recursion.\n",
+  )
+})
+
+it(
+  "a trap in a loop that is written out names its statement, not the loop",
+  () => {
+    const said = stopOf(
+      "const xs = [1, 2, 3]\nfunction f(p: i32): i32 {\n  let v = p\n  for i in 0 until 5 {\n    v = xs[v]\n  }\n  return v\n}\nprint(f(0))\n",
+    )
+    if !said.includes(
+        FRAMES + "    at m.vl:5:5  in `f`\n    at m.vl:9:5  in `__start__`\n",
+      ) {
+      fail(said)
+    }
+  },
+)
+
+it("a function handed on at another type is named once", () => {
+  const said = stopOf(
+    "type H = { f: (n: i32) => i32 }\nconst xs = [1, 2, 3]\nfunction build(d: i32): H {\n  return {\n    f: (n) => {\n      let s = d\n"
+      + "      for i in 0 until n { s += xs[i] }\n      return s\n    },\n  }\n}\nfunction run(h: H, n: i32): i32 {\n  const r = h.f(n)\n  return r + 1\n}\n"
+      + "const hs = [build(5), build(2)]\nprint(run(hs[0], 2))\nprint(run(hs[1], 4))\n",
+  )
+  expect(
+    said.split("\n").filter((l) => l.startsWith("    at ")).map((l) => l.trim()),
+  ).toEqual(
+    [
+      "at m.vl:7:5  in `build/`", "at m.vl:13:5  in `run`",
+      "at m.vl:18:5  in `__start__`",
+    ],
+  )
+})

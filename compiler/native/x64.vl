@@ -226,10 +226,11 @@ export const TO_LEFT = 6
 export const ROUNDSD = 0x0f3a0b | P66 | INTO
 export const ROUNDSS = 0x0f3a0a | P66 | INTO
 
-// Of `unary`: on rdx:rax for the last three.
+// Of `unary`: on rdx:rax from `MUL` on.
 export const NOT = 2
 export const NEG = 3
 export const MUL = 4
+export const IMUL_WIDE = 5
 export const DIV = 6
 export const IDIV = 7
 
@@ -267,11 +268,21 @@ export const CC_G = 15
 // Four bytes of the code, at `at`, that hold the distance to a label from the place `from`.
 type Fix = { at: i32, label: i32, from: i32 }
 
+// A stretch of code that stands at one place of the source, and goes to the next: from byte `from`, at `at`.
+export type Row = { from: i32, at: i32 }
 // `labels[l]` is where label `l` stands in `code`, or -1.
-export type Asm = { code: u8[], labels: i32[], fixes: Fix[], steps: Step[] }
+// `place` is where the next code stands (`lines.vl:Lines`), and `rows` has it for every call.
+export type Asm = {
+  code: u8[],
+  labels: i32[],
+  fixes: Fix[],
+  steps: Step[],
+  place: i32,
+  rows: Row[],
+}
 
 export function newAsm(): Asm {
-  return { code: [], labels: [], fixes: [], steps: [] }
+  return { code: [], labels: [], fixes: [], steps: [], place: 0, rows: [] }
 }
 
 export function does(
@@ -446,7 +457,7 @@ export function shiftLanes(a: Asm, lanes: i32, op: i32, r: i32, by: i32) {
 export function unary(a: Asm, op: i32, wide: boolean, place: Place) {
   encode(a, 0xf7, wide, op, place)
   if op < MUL { return does(a, "change", place, NONE, 0) }
-  does(a, "ask", if op == MUL { NONE } else { RDX }, NONE, 0)
+  does(a, "ask", if op < DIV { NONE } else { RDX }, NONE, 0)
   does(a, "change", RAX, place, 0)
   does(a, "into", RDX, RAX, 0)
 }
@@ -527,17 +538,24 @@ export function jcc(a: Asm, cc: i32, label: i32) {
   near(a, label)
   does(a, "branch", NONE, NONE, label)
 }
+// Writes a call, and where it stands.
+function callNear(a: Asm, label: i32) {
+  if a.rows.length == 0 || a.rows[a.rows.length - 1].at != a.place {
+    a.rows.push({ from: a.code.length, at: a.place })
+  }
+  byte(a, 0xe8)
+  near(a, label)
+}
+
 // Calls `label`, which may change the `room` bytes above the stack pointer, and the references that are `kept` in the
 // frame (`machine.vl:Step`).
 export function call(a: Asm, label: i32, room: i32, kept: i32[] | null = null) {
-  byte(a, 0xe8)
-  near(a, label)
+  callNear(a, label)
   does(a, "call", NONE, NONE, room, kept)
 }
 // Calls `label`, code that reads `reads` and changes only the scratch registers `lost`.
 export function callSmall(a: Asm, label: i32, reads: i32[], lost: i32[]) {
-  byte(a, 0xe8)
-  near(a, label)
+  callNear(a, label)
   for r in reads { does(a, "ask", NONE, r, 0) }
   for r in lost { does(a, "into", r, NONE, 0) }
 }

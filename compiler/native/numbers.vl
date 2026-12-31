@@ -66,6 +66,7 @@ import {
   DOWN,
   IDIV,
   IMUL,
+  IMUL_WIDE,
   LEA,
   LZCNT,
   MAXSD,
@@ -462,7 +463,8 @@ function divide(
 ) {
   const a = g.a
   const k = small(y, wide)
-  if k != null && k > 1 && k <= MOST_BY && !wide && signed {
+  if k != null && k > 1 && k <= MOST_BY && signed {
+    if wide { return divideWide(g, fn, x, k, rem, to) }
     return divideByConst(g, fn, x, k, rem, to)
   }
   const bit = powerOf(k ?? 0)
@@ -534,6 +536,36 @@ function divideByConst(
   if !rem { return mov(a, to, RAX) }
   imulImm(a, false, RAX, RAX, k)
   ins(a, SUB, false, RCX, RAX)
+  mov(a, to, RCX)
+}
+
+// An `i64` by the constant `k`, as `divideByConst`: `m` is `2^(64 + s) / k` cut down plus 1, with the least `s` where
+// `2^(s + 1) >= k`. It has 64 bits with the highest set, which the signed product reads as 2^64 less, so `x` is added.
+function divideWide(g: Gen, fn: Fn, x: Opnd, k: i32, rem: boolean, to: Place) {
+  const a = g.a
+  let s = 0
+  while (1 << (s + 1)) < k { s += 1 }
+  let m: i64 = 1
+  let left = ((1 << (s + 1)) - k) as i64
+  for _i in 0 until 63 {
+    left = left * 2
+    m = m << 1
+    if left >= k as i64 {
+      left -= k as i64
+      m = m | 1
+    }
+  }
+  load(g, fn, RCX, x)
+  movImm(a, RAX, m + 1)
+  unary(a, IMUL_WIDE, true, RCX)
+  ins(a, ADD, true, RDX, RCX)
+  if s > 0 { shift(a, SAR, true, RDX, s) }
+  mov(a, RAX, RCX)
+  shift(a, SAR, true, RAX, 63)
+  ins(a, SUB, true, RDX, RAX)
+  if !rem { return mov(a, to, RDX) }
+  imulImm(a, true, RAX, RDX, k)
+  ins(a, SUB, true, RCX, RAX)
   mov(a, to, RCX)
 }
 
