@@ -45,7 +45,8 @@ into an instance.
 
 **Why the helpers are program exports and not a host-built companion.** `--closed-world`
 assumes the module allocated every GC value of its own types, so the constructors
-(`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`) must be in the program. With the readers
+(`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`) must be in the program. `__vl_u8_from__` makes its list over an array that the host
+allocated, whose type its export names. With the readers
 exported beside them, no second module holds the program's types and the loader needs no type-section parser
 (JS engine executors).
 
