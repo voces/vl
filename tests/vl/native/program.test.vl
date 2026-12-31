@@ -3,6 +3,7 @@
 // same calculations give here. It holds what a program's own text rarely reaches: every operator with its operands in
 // registers, on the stack and as constants, more live variables than registers, and calls with arguments on the stack.
 
+import { mapIndexed } from "std:array"
 import { expect, fail, it, toEqual } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { IrFn, Opnd, PrimOp, oiOf, ovOf, sIf } from "../../../compiler/ir"
@@ -87,6 +88,12 @@ function inI64(op: PrimOp, x: i64, y: i64): string {
     "ge" => "\{x >= y}"
     _ => fail("no operator " + op)
   }
+}
+
+function i64s(n: i32): i32[] {
+  const out: i32[] = []
+  for _k in 0 until n { out.push(REP_I64) }
+  return out
 }
 
 // A function that gives `op` over two parameters, or over one and the constant `y` or `x`.
@@ -227,11 +234,6 @@ it("tail calls with arguments on the stack", () => {
 // Two functions that end in each other, with 2 arguments and with 16. The first has saved registers of both kinds and slots,
 // which the arguments of the second cover, and so has their caller, whose own values must outlive them.
 it("tail calls between few arguments and many", () => {
-  const i64s = (n: i32): i32[] => {
-    const out: i32[] = []
-    for _i in 0 until n { out.push(REP_I64) }
-    return out
-  }
   const twice = (x: Opnd, by: i32) => let_(REP_I64, callOf(REP_I64, FIRST + by, i64s(2), [x, x]))
   // The sum of `k * x` for `k` from 1 to 20 and a call's result, all of which live over the call, half of them as floats.
   const over = (x: Opnd, r: () => Opnd): Opnd => {
@@ -570,3 +572,106 @@ it("comparisons of floats, with one that is no number", () => {
   }
   expect(lines(run("nan", [done()], []))).toEqual([...want, ""])
 })
+
+it("an operation whose target holds what is still to be read", () => {
+  const spoils = (r: i32) => {
+    start(REP_BOOL)
+    const x = param(r)
+    const y = local(r)
+    set(y, param(r))
+    // Both go on being variables, so `y = x - y` has one of its operands where it writes.
+    set(y, prim(r, "sub", x, ovOf(y)))
+    set(y, prim(r, "sub", x, ovOf(y)))
+    set(y, prim(r, "sub", x, ovOf(y)))
+    ret(prim(REP_BOOL, "lt", ovOf(y), x))
+    return done()
+  }
+  const ask = (r: i32, i: i32, x: i64, y: i64) => {
+    print_(
+      REP_BOOL,
+      let_(
+        REP_BOOL,
+        callOf(REP_BOOL, FIRST + i, [r, r], [oiOf(r, x), oiOf(r, y)]),
+      ),
+    )
+  }
+  const fns = [spoils(REP_I32), spoils(REP_F64)]
+  start(VOID)
+  ask(REP_I32, 0, 10, 3)
+  ask(REP_I32, 0, 10, -3)
+  // The bits of 10, 3 and -3.
+  ask(REP_F64, 1, 0x4024000000000000, 0x4008000000000000)
+  ask(REP_F64, 1, 0x4024000000000000, -4609434218613702656)
+  fns.push(done())
+  expect(lines(run("spoils", fns, []))).toEqual(
+    ["true", "false", "true", "false", ""],
+  )
+})
+
+it(
+  "a loop reads again what stood before it, and a local that nothing wrote is 0",
+  () => {
+    start(VOID)
+    const k = param(REP_I32)
+    const i = local(REP_I32)
+    const unset = local(REP_I32)
+    count(i, 3, () => {
+      print_(REP_I32, prim(REP_I32, "add", k, ovOf(unset)))
+      // More temps than registers, all behind the last mention of `k`.
+      let xs: Opnd[] = []
+      for j in 0 until 12 {
+        xs.push(prim(REP_I32, "mul", ovOf(i), oiOf(REP_I32, (j + 2) as i64)))
+      }
+      let sum: Opnd = xs[0]
+      for x in xs.slice(1, 12) { sum = prim(REP_I32, "add", sum, x) }
+      print_(REP_I32, sum)
+    })
+    const f = done()
+    start(VOID)
+    stmt({ efRhs: callOf(VOID, FIRST, [REP_I32], [oiOf(REP_I32, 7)]) })
+    expect(lines(run("loop_life", [f, done()], []))).toEqual(
+      ["7", "0", "7", "90", "7", "180", ""],
+    )
+  },
+)
+
+it(
+  "a call of itself that swaps its arguments, in registers and on the stack",
+  () => {
+    const n = 16
+    const want: string[] = []
+    const kinds = i64s(n + 1)
+    start(REP_I64)
+    const left = param(REP_I64)
+    const ps: Opnd[] = []
+    for _k in 0 until n { ps.push(param(REP_I64)) }
+    let sum: Opnd = oiOf(REP_I64, 0)
+    const stop = prim(REP_BOOL, "eq", left, oiOf(REP_I64, 0))
+    const end = body(() => {
+      for p in ps {
+        sum = prim(
+          REP_I64,
+          "add",
+          prim(REP_I64, "mul", sum, oiOf(REP_I64, 3)),
+          p,
+        )
+      }
+      ret(sum)
+    })
+    stmt(sIf(stop, end, [], -1, false))
+    const next = prim(REP_I64, "sub", left, oiOf(REP_I64, 1))
+    const swapped = [next, ...ps.mapIndexed((_, k) => ps[k ^ 1])]
+    ret(let_(REP_I64, callOf(REP_I64, FIRST, kinds, swapped)))
+    const f = done()
+    start(VOID)
+    for turns in [0, 1, 1000001] {
+      const args = [oiOf(REP_I64, turns as i64)]
+      for k in 1 to n { args.push(oiOf(REP_I64, k as i64)) }
+      let all: i64 = 0
+      for k in 0 until n { all = all * 3 + ((k ^ (turns & 1)) + 1) as i64 }
+      want.push("\{all}")
+      print_(REP_I64, let_(REP_I64, callOf(REP_I64, FIRST, kinds, args)))
+    }
+    expect(lines(run("swapped", [f, done()], []))).toEqual([...want, ""])
+  },
+)
