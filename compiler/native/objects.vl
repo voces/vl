@@ -38,6 +38,7 @@ import {
   textBits,
   trapTo,
 } from "./gen"
+import { youngEnd } from "./collect"
 import { FLOAT_SAVED, SAVED, argHomes, lastsIn } from "./homes"
 import {
   HEAD_BITS,
@@ -52,6 +53,7 @@ import { Mem, Place, tagPlace } from "./machine"
 import {
   Asm,
   CC_A,
+  CC_AE,
   CC_BE,
   CC_E,
   CMP,
@@ -70,15 +72,18 @@ import {
   MOVZX16,
   MOVZX8,
   MOV_TO,
+  R11,
   R14,
   RAX,
   RCX,
+  RDX,
   RSP,
   SHR,
   SUB,
   TEST,
   bind,
   call as callTo,
+  callSmall,
   ins,
   insImm,
   jcc,
@@ -177,7 +182,8 @@ export function loadPart(
   }
 }
 
-// Writes `o` to the place `to` of a part `p`. It uses xmm1 and `t`, a scratch register.
+// Writes `o` to the place `to` of a part `p`. It uses xmm1 and `t`, a scratch register. For a reference the caller says by
+// `isHeard` that the object is a new one, or that it makes the marks itself.
 export function putPart(
   g: Gen,
   fn: Fn,
@@ -185,7 +191,11 @@ export function putPart(
   to: Mem,
   o: Opnd,
   t: i32 = RCX,
+  isHeard: boolean = false,
 ) {
+  if p.hpAs == "ref" && !isHeard {
+    g.wrong.push(fn.f.irName + ": a write of a reference without a mark")
+  }
   const a = g.a
   if p.hpAs == "v128" {
     return ins(a, MOVUPS_TO, false, inReg(g, fn, o, XMM1), to)
@@ -219,19 +229,44 @@ export function putPart(
   ins(a, code, false, inReg(g, fn, o, XMM1), to)
 }
 
-// Writes the reference `o` to part `p` at `to`, in the object `_of`, one that the program had before. Every such write is
-// made here, for the day a collector has to hear of the object; `arrays.vl:copyArray` makes several at once.
+// Writes the reference `o` to part `p` at `to`, in the object `of`, one that the program had before. Every such write is
+// made here, or by `arrays.vl:noteSeveral` where it is several, since a collection of new objects has to hear of it.
 export function putRef(
   g: Gen,
   fn: Fn,
-  _of: Opnd,
+  of: Opnd,
   p: HeapPart,
   to: Mem,
   o: Opnd,
   t: i32 = RCX,
 ) {
   if !p.hpMut { g.wrong.push(fn.f.irName + ": a write to a fixed reference") }
-  putPart(g, fn, p, to, o, t)
+  putPart(g, fn, p, to, o, t, true)
+  if !(o is OVar) { return }
+  const a = g.a
+  const done = newLabel(a)
+  isYoung(g, inReg(g, fn, o, t), t)
+  jcc(a, CC_AE, done)
+  insImm(a, CMP, true, inReg(g, fn, of, t), youngEnd(g.shape))
+  jcc(
+    a,
+    CC_AE,
+    behind(fn, a, () => {
+      ins(a, LEA, true, RAX, to)
+      ins(a, LEA, true, RCX, memAt(RAX, g.table.sizes.ref))
+      callSmall(a, g.runtime.note, [RAX, RCX], NOTE_LOSES)
+      jmp(a, done)
+    }),
+  )
+  bind(a, done)
+}
+
+export const NOTE_LOSES = [RAX, RCX, RDX, R11]
+
+// Sets the flags so that the reference in `r` is one to a new object where it is below: neither null nor an old one.
+export function isYoung(g: Gen, r: i32, t: i32) {
+  ins(g.a, LEA, true, t, memAt(r, -1))
+  insImm(g.a, CMP, true, t, youngEnd(g.shape) - 1)
 }
 
 // Writes `v` to part `i` of the object `o`, as `getPart` reads it.
@@ -284,7 +319,7 @@ export function makeRecord(
   newObject(g, fn, heap, l.size)
   for o, i in parts {
     const p = partOf(g, heap, i)
-    if p != null { putPart(g, fn, p.of, inObject(RAX, p.at), o) }
+    if p != null { putPart(g, fn, p.of, inObject(RAX, p.at), o, RCX, true) }
   }
   mov(g.a, to, RAX)
 }
