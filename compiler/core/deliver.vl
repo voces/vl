@@ -12,6 +12,7 @@ import {
   I8,
   NEVER,
   NOTHING,
+  NULL,
   Refusal,
   TypeNode,
   Types,
@@ -751,24 +752,37 @@ function mostFields(ts: Types, ms: i32[]): i32 {
   return best
 }
 
-// Its own parameters, which a call then passes as they are, else as many as it has.
 function pickFunc(ts: Types, n: TypeNode, fits: i32[]): i32 {
-  const full = fits.filter(
-    (x) => typeAt(ts, structure(ts, x)).marks.length == n.marks.length,
-  )
-  const exact = full.filter(
-    (x) => sameParams(ts, n, typeAt(ts, structure(ts, x))),
-  )
-  if exact.length == 1 { return exact[0] }
-  return if full.length == 1 { full[0] } else { -1 }
+  const last = n.kids.length - 1
+  const params = n.kids.slice(0, last)
+  return agreed(ts, params, n.marks, -1, fits, () => n.kids[last])
 }
 
-// Whether two functions of as many parameters take the same types.
-function sameParams(ts: Types, x: TypeNode, y: TypeNode): boolean {
-  for _m, i in x.marks {
-    if !same(ts, x.kids[i], y.kids[i]) { return false }
-  }
-  return true
+// The one of function types `to` that agrees with a function (T8.3), or -1. `params` and `result` are the types that it is
+// written with, -1 where none is, and `leaves` says which arguments a call may leave out. Where several agree, `gives`
+// tells them apart by what the function gives, or is -1 where that depends on the one it takes.
+export function agreed(
+  ts: Types,
+  params: i32[],
+  leaves: boolean[],
+  result: i32,
+  to: i32[],
+  gives: () => i32,
+): i32 {
+  const near = to.filter((t) => {
+    const kids = typeAt(ts, structure(ts, t)).kids
+    return kids.length == params.length + 1
+      && params
+      .mapIndexed((p, i) => p < 0
+        || same(ts, p, kids[i])
+        || leaves[i] && same(ts, p, unionOf(ts, [kids[i], NULL])))
+      .every((x) => x)
+      && (result < 0 || same(ts, result, kids[params.length]))
+  })
+  if near.length < 2 { return if near.length == 1 { near[0] } else { -1 } }
+  const own = gives()
+  const exact = if own < 0 { [] } else { near.filter((t) => same(ts, own, lastKid(ts, t))) }
+  return if exact.length == 1 { exact[0] } else { -1 }
 }
 
 // Whether `t` is the type of a container with nothing in it, which has no storage before its place

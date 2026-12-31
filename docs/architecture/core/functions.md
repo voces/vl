@@ -134,7 +134,7 @@ place of type `F` is delivered there once (`stood`): an instance of its own (`In
 `F`'s types, calls the function, and gives the result at `F`'s type. That walk checks that the function fits, so its
 faults are told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if
 that were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
-(`functions.vl:lambdaHere`). `countAt` alone decides that: not where its own number fits a type there, or a `T` may. Where
+(`functions.vl:lambdaHere`). `placeFor` alone decides that, by what the lambda is written with: not where a `T` may take it. Where
 a place holds only functions that take one number of parameters, and one known by name has a type for each, `knownCount` gives that number; what a function got from its caller doesn't name them. One
 known at `F` may go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
@@ -187,9 +187,10 @@ is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes 
 **A union of function types.** Members that only their function types tell apart have the one storage, so each has a
 numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read
 which box it is. An arm belongs to one union: a value that goes to another gets the box it has there. The function that goes
-to `F | G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose
-parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the
-first counts ([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came
+to `F | G` is put at the one it fits. Where it fits both, it takes the one that
+agrees with what it is written with, and then the one whose result it has (`deliver.vl:agreed`). One with an unwritten
+parameter is judged by what is written alone, and is refused where that picks another than the one it stands at
+(`stands.vl:fitsSeveral`, [T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came
 as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of several function
 types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such as `map` too, and
 a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or

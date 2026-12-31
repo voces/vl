@@ -9,7 +9,7 @@ import { bumpThrough } from "./nulls"
 import { step } from "./unions"
 import { aloneType } from "./consts"
 import { plainly } from "./costs"
-import { deliver } from "./deliver"
+import { agreed, deliver } from "./deliver"
 import { every, findIndex, includes, mapIndexed, some } from "std:array"
 import { FuncDecl } from "../ast"
 import { Opnd, ovOf } from "../ir"
@@ -62,7 +62,7 @@ import {
 } from "./shapes"
 import { atUnknown, given, isOpen, isOurs } from "./opens"
 import { THROUGH, isAsIs, passesBy } from "./routes"
-import { isSaid } from "./functions"
+import { isSaid, takesWritten } from "./functions"
 import { metByNames } from "./bind"
 import { isNamedIn } from "./lent"
 import { differInNumbers } from "./overlaps"
@@ -290,58 +290,32 @@ export function isOthersEnd(w: Walk, known: i32, func: i32): boolean {
   return gives >= 0 && differInNumbers(w.ts, gives, f.kids[last])
 }
 
-// The one that function `own` takes of the function types `to`, at all of which it stands, or -1 (T8.3): the one with as
-// many parameters as it has, else of those the one with the parameters that it is written with, and the result it gives
-// where several have those. A parameter with no written type picks none.
+// The one that function `own` takes of the function types `to`, at each of which it stands, or -1 (T8.3).
 export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
-  const a = functionOf(w, own)
-  const s = if a == null { null } else { a.sig }
+  const s = functionOf(w, own)?.sig
   if s == null { return -1 }
-  // It stands at one with fewer because a call may leave out the rest.
-  const full = to.filter((t) => partsOf(w, t).length == s.params.length + 1)
-  if full.length == 1 { return full[0] }
-  if s.params.some((p) => p < 0) { return -1 }
-  const alike = (t: i32, all: i32[]) => {
-    const kids = partsOf(w, t)
-    return all.mapIndexed((p, i) => same(w.ts, p, kids[i])).every((x) => x)
-  }
-  const near = full.filter((t) => alike(t, s.params))
-  if near.length == 1 { return near[0] }
-  if near.length == 0 { return -1 }
-  const result = if s.result < 0 { resultAt(w, own, near[0]) } else { s.result }
-  const exact = if result < 0 { [] } else { near.filter((t) => alike(t, s.params.concat([result]))) }
-  return if exact.length == 1 { exact[0] } else { -1 }
+  const isTyped = s.params.every((p) => p >= 0) && s.result < 0
+  return agreed(
+    w.ts,
+    s.params,
+    s.defaults.map((d) => d >= 0),
+    s.result,
+    to,
+    () => if isTyped { resultAt(w, own, to[0]) } else { -1 },
+  )
 }
 
-// Whether function `own`, the value of `node`, has a parameter with no written type and fits several of the function
-// types `to`, of which it takes none. A lambda written there is typed by the one it is built at, so only what it writes
-// picks one (T8.3).
-export function fitsSeveral(w: Walk, own: i32, to: i32[], node: i32): boolean {
-  const a = functionOf(w, own)
-  const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
-  if a == null
-    || a.sig == null
-    || !(d is FuncDecl)
-    || !a.sig.params.some((p) => p < 0) {
-    return false
-  }
-  const parts = a.sig.params.concat([a.sig.result])
-  const isWritten = lambdaAt(node) >= 0
-  const all = to.filter((t) => {
-    if !isWritten { return standsAt(w, own, t) }
-    const kids = partsOf(w, t)
-    return kids.length == parts.length
-      && parts
-      .mapIndexed((p, i) => p < 0 || same(w.ts, p, kids[i]))
-      .every((x) => x)
-  })
-  return all.length > 1 && pickedBy(w, own, all) < 0
+// Whether function `own` has a parameter with no written type and what it is written with doesn't say that it goes to `at`
+// of the function types `to`. Its body has no types before it goes to one, so it has no say (T8.3).
+export function fitsSeveral(w: Walk, own: i32, at: i32, to: i32[]): boolean {
+  const s = functionOf(w, own)?.sig
+  if s == null || s.params.every((p) => p >= 0) { return false }
+  const all = to.filter((t) => takesWritten(w, s, t, false))
+  if all.length < 2 { return false }
+  const picked = pickedBy(w, own, all)
+  return picked < 0 || !same(w.ts, picked, at)
 }
 
-function partsOf(w: Walk, t: i32): i32[] {
-  const f = funcAt(w.ts, t)
-  return if f == null { [] } else { f.kids }
-}
 
 // What of a function of type `from` can't be built yet as one of written type `func`, or "" where that is not
 // what refuses it.

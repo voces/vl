@@ -1620,10 +1620,8 @@ The first of these that exists is called:
 1. **A field** `f` of `x`. The function it holds is called, and if it holds none, the call is refused.
 2. **A function with `self`** that is in scope or in the module of `x`'s named type
    ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts the kind of `x`, as described below.
-3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)).
-4. **A function from a std module** ([E11.4](#e11-4), step 3).
-
-No type has both a field and a built-in method, so 1 and 3 never compete.
+3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)), or **a function from a std module**
+   ([E11.4](#e11-4), step 3). No name is both.
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -1643,8 +1641,7 @@ print(xs.slice(1))         // prints 101
 print("hello".slice(1, 3)) // prints el
 ```
 
-Below, the function takes all three calls, the one in `f` too. The built-in `slice` would give a
-string there, which cannot be added to 1.
+Below, the function takes all three calls, the one in `f` too:
 
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
@@ -1663,8 +1660,8 @@ map, set, `boolean`, function, and each record or `new` type ([modules.md §M5.1
 - A function takes values of every kind if its `self` has no annotation, or is a type parameter, such as `T` or
   `T | null`.
 - A `self` that is a record type without a name takes only records.
-- `null` is no kind of its own. So a `self: i32[] | null` takes lists, and leaves a string to its own methods.
-  Whether two functions can share a name follows a stricter rule ([M5.1a](modules.md#m5-1a)).
+- `null` is no kind. So a `self: i32[] | null` takes lists, and leaves a string to its own methods. Whether two
+  functions can share a name follows a stricter rule ([M5.1a](modules.md#m5-1a)).
 
 ```vl
 function slice(self: i32[] | null, a: i32): i32 { return a + 100 }
@@ -1703,9 +1700,8 @@ q.show()
 
 If several functions accept `x`, [modules.md §M5.1a](modules.md#m5-1a) chooses.
 
-**In a module where a function hides a built-in method**, you cannot reach the built-in with a dot
-on values that the function accepts, not even inside the function itself: `self.push(x)` inside
-`push(self: i32[], x: i32)` calls itself. Give such a wrapper another name.
+**A hidden built-in method** cannot be reached with a dot on values that the function accepts, not even inside
+the function: `self.push(x)` inside `push(self: i32[], x: i32)` calls itself. Give such a wrapper another name.
 
 **In a generic function**, a call on a value whose type contains a type parameter is decided for
 each call of the function, in the same order. If a field or a built-in method takes it, that must
@@ -1715,18 +1711,14 @@ type of the result.
 **A bound** `<T: { f(): R }>` accepts what `x.f()` would call in this order, built-in methods included
 ([functions.md §T9.2](functions.md#t9-2)).
 
-**What VL knows about a built-in method** holds only when that method is the one called. Examples
-are that the first `pop()` of a list that is not empty gives an element ([narrowing.md
-§N3.5](narrowing.md#n3-5)), and what is still known after a `push` or `clear` ([narrowing.md
-§N5.1](narrowing.md#n5-1)).
+**What VL knows about a built-in method**, such as that the first `pop()` of a list that is not empty gives an
+element ([narrowing.md §N3.5](narrowing.md#n3-5)), holds only when that method is the one called.
 
-> Why: With one order, a call has one answer that a reader can find, and a generic function does what the
-> same call does with the types written out. A function that you brought into reach hides a built-in method,
-> as an inner name hides an outer one. If the built-in came first, `s.slice` and `u.slice` above would call
-> different functions on the same string. A std module hides nothing, because no import or named type in
-> your file asked for it. A field is part of the value itself, so nothing hides it. The declared `self`
-> decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
-> function is called ([functions.md §T9.5](functions.md#t9-5)).
+> Why: With one order, a generic function does what the same call does with the types written out. A function
+> that you brought into reach hides a built-in method, as an inner name hides an outer one. A std module hides
+> nothing, because no import or named type in your file asked for it. The declared `self` decides and never the
+> function's body, so editing the body, or deleting `<T>`, never changes which function is called
+> ([functions.md §T9.5](functions.md#t9-5)).
 
 > Status: partial: a built-in method does not satisfy a bound. A `self` that is a union with a type
 > parameter inside a member, such as `T[] | null`, takes values of every kind and not only lists.
