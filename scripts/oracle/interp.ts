@@ -14,11 +14,7 @@ export class TypeFault extends Error {}
 // A constant that cannot take the width the oracle gave it. The checker types a literal
 // from its later uses (T2.5), which a dynamic oracle cannot see, so this is no verdict.
 export class LitFault extends Unsupported {}
-// S3.6: a declaration a read needs earlier moves above the statement of its block that holds the
-// read. The run that finds one ends here, and the next runs the declarations in `movedAbove` order.
-export class Moved extends Error {}
 type LetStmt = Extract<Stmt, { k: "let" }>;
-const movedAbove = new WeakMap<Stmt, LetStmt[]>();
 
 // ── values ─────────────────────────────────────────────────────────────────────────
 // i32 = JS number, i64 = bigint, f64/f32 = Flt, exact constant (E9.1, T2.4) = Lit.
@@ -279,6 +275,8 @@ const held = new WeakSet<object>();
 const boundList = new WeakSet<object>();
 // The function type each function value was last delivered at, canonical: its box's signature tag.
 const deliveredFn = new WeakMap<object, string>();
+// That type itself, with the scope it is read in.
+const deliveredTy = new WeakMap<object, { t: Extract<Ty, { k: "fn" }>; env: Env }>();
 // The empty `[]`, `Map()` or `Set()` a container was built from: the program's writes into it fix
 // its element. A map's write is its key and value, as a `KV`.
 const siteOf = new WeakMap<object, object>();
@@ -409,6 +407,7 @@ export function writeSig(v: Val | KV): string {
   if (v instanceof Lit) return v.i !== null ? "int" : "float";
   return numKind(v) ?? (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "object" ? v.constructor.name : typeof v);
 }
+type FnTy = Extract<Ty, { k: "fn" }>;
 export class Fn { decl: FnDecl; env: Env; constructor(decl: FnDecl, env: Env) { this.decl = decl; this.env = env; } }
 export class Bi { name: string; call: (args: Val[], ctx: Interp) => Val; constructor(name: string, call: (args: Val[], ctx: Interp) => Val) { this.name = name; this.call = call; } }
 export const VOID = Symbol("void");
@@ -532,10 +531,6 @@ export class Env {
   // The bindings this scope's body declares further down, not yet run: a read of one before its
   // declaration traps, except a literal `const`, which is its value wherever it stands.
   pending = new Map<string, LetStmt>();
-  // The statement of this scope's body that is running, and the declarations tried above it.
-  at: Stmt | null = null;
-  tried = new Set<LetStmt>();
-  moved = new Set<Stmt>();
   // Block-local functions whose declaration has not run yet.
   pendingFns = new Set<string>();
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
@@ -1702,7 +1697,13 @@ export class Interp {
           if (!exact || t.k !== "fn" || v.decl.tparams.length > 0) return true;
           return this.sigFits(v, t, env);
         }
-        try { return this.canonTy(t, env) === tag; } catch { return true; }
+        try {
+          if (this.canonTy(t, env) === tag) return true;
+          // T3.4: `is` asks whether the function fits, as one that gives an `i32` fits `=> i32 | null`.
+          const at = deliveredTy.get(v);
+          return !!at && at.t.params.length === t.params.length && this.subTy(at.t.ret, at.env, t.ret, env)
+            && t.params.every((p, i) => this.subTy(p, env, at.t.params[i], at.env));
+        } catch { return true; }
       }
     }
   }
@@ -2293,6 +2294,84 @@ export class Interp {
     }
   }
 
+  // The arm of a union of function types that function value `v` takes (T8.3): of those it fits, the one with the
+  // same parameters, then the one with its result, else the only one. Null where that isn't known here.
+  fnArm(v: Fn, arms: FnTy[], env: Env): FnTy | null {
+    const d = v.decl, own = d.params.length;
+    const written = (t: Ty | null) => t && !d.tparams.some((p) => mentions(t, p)) ? t : null;
+    const ret = written(d.ret);
+    const isVoid = (t: Ty) => { const x = this.resolve(t, env); return x.k === "name" && x.name === "void"; };
+    const allowed = arms.filter((a) =>
+      d.params.every((p, i) => {
+        const t = written(p.ty);
+        return i < a.params.length ? p.rest || !t || this.goes(a.params[i], env, t, v.env) : p.opt || !!p.def || p.rest;
+      }) && (!ret || isVoid(a.ret) || this.goes(ret, v.env, a.ret, env)));
+    // Parameters are left out, as if written `_`, only where what is written fits no arm otherwise.
+    const full = allowed.filter((a) => a.params.length <= own);
+    const left = full.length ? full : allowed;
+    if (left.length < 2) return left[0] ?? null;
+    const gives = left.map((a) => d.ret ? ret : this.bodyTy(d, a, v.env, env));
+    const known = gives.every((g) => g !== null);
+    const fit = left.filter((a, i) => !known || isVoid(a.ret) || this.goes(gives[i]!, v.env, a.ret, env));
+    const same = (x: Ty, ex: Env, y: Ty, ey: Env) => { try { return this.canonTy(x, ex) === this.canonTy(y, ey); } catch { return false; } };
+    // `a?: i32` has the type `i32 | null`, or `i32` if only that agrees.
+    const near = (bare: boolean) => fit.filter((a) => (!full.length || a.params.length === own) && d.params.every((p, i) => {
+      const t = written(p.ty);
+      if (!t || i >= a.params.length) return true;
+      if (same(t, v.env, a.params[i], env)) return true;
+      try { return bare && p.opt && this.canonNoNull(t, v.env) === this.canonTy(a.params[i], env); } catch { return false; }
+    }));
+    const exact = near(false), agree = exact.length ? exact : near(true);
+    if (agree.length === 1) return agree[0];
+    if (!known) return null;
+    const by = agree.filter((a) => same(gives[left.indexOf(a)]!, v.env, a.ret, env));
+    return by.length === 1 ? by[0] : agree.length === 0 && fit.length === 1 ? fit[0] : null;
+  }
+
+  // Whether every value of `a` converts to `b`: a subtype, or a number that widens exactly (T3.6).
+  goes(a: Ty, ea: Env, b: Ty, eb: Env): boolean {
+    if (this.subTy(a, ea, b, eb)) return true;
+    try {
+      const to = this.unionArms(b, eb).map((x) => this.canonTy(x, eb));
+      return this.unionArms(a, ea).every((x) => {
+        const n = this.canonTy(x, ea);
+        return this.subTy(x, ea, b, eb) || n === "i32" && (to.includes("i64") || to.includes("f64")) || n === "f32" && to.includes("f64");
+      });
+    } catch { return false; }
+  }
+
+  // The type of what `d` gives where its unwritten parameters are arm `a`'s, read off a body that is one
+  // expression. Null for any other body, and where the expression's type isn't plain.
+  bodyTy(d: FnDecl, a: FnTy, own: Env, env: Env): Ty | null {
+    let e: Expr | null = null;
+    if (!Array.isArray(d.body)) e = d.body;
+    else if (d.body.length === 1) { const s = d.body[0]; if (s.k === "return" || s.k === "expr") e = s.e; }
+    if (!e) return null;
+    const inner = new Env(own);
+    d.params.forEach((p, i) => inner.vars.set(p.name, { v: null, ty: p.ty ?? (i < a.params.length ? this.closeTy(a.params[i], env, []) : null), mut: false }));
+    return this.plainTy(e, inner);
+  }
+  plainTy(e: Expr, env: Env): Ty | null {
+    const name = (n: string): Ty => ({ k: "name", name: n, args: [] });
+    switch (e.k) {
+      case "int": return !e.radix && e.v <= BigInt(I32_MAX) ? name("i32") : null;
+      case "float": return name("f64");
+      case "str": case "interp": return name("string");
+      case "bool": case "is": return name("boolean");
+      case "null": return { k: "null" };
+      case "bin": {
+        if (["==", "!=", "===", "!==", "<", "<=", ">", ">=", "&&", "||"].includes(e.op)) return name("boolean");
+        const l = this.plainTy(e.l, env), r = this.plainTy(e.r, env);
+        if (!l || !r || !["+", "-", "*"].includes(e.op)) return null;
+        const [x, y] = [this.canonTy(l, env), this.canonTy(r, env)];
+        if (x === y && (["i32", "f64"].includes(x) || x === "string" && e.op === "+")) return l;
+        return [x, y].every((n) => n === "i32" || n === "f64") ? name("f64") : null;
+      }
+      case "id": case "member": case "index": return this.staticTy(e, env);
+      default: return null;
+    }
+  }
+
   // Whether function value `v`'s own signature fits function type `t`: the arity, and each written
   // parameter and result equal to `t`'s; an unwritten one is a hole that adapts, and `null` of an optional one is left out.
   sigFits(v: Fn, t: Extract<Ty, { k: "fn" }>, env: Env): boolean {
@@ -2494,32 +2573,16 @@ export class Interp {
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
-    // A function with an unwritten parameter takes the arm its body checks at, which is the
-    // checker's to decide: it stays untagged.
-    // With one function arm (a `F | null`) there is nothing to decide: the unwritten parameters
-    // take that arm's types, so an empty literal handed through it takes them too.
-    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty) && !mentionsParam(r, env)) {
-      let arms: Ty[] = [];
-      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
-      if (arms.length === 1) return this.convert(v, arms[0], env, depth + 1);
-    }
-    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => p.opt || p.def) && !mentionsParam(r, env)) {
-      // T8.3: of several arms that only a parameter left out lets it fit, the one with all its parameters.
-      const fv = v;
-      const all = this.unionArms(r, env).filter((a) => a.k === "fn" && a.params.length === fv.decl.params.length);
-      const fit = all.filter((a) => this.sigFits(fv, a as Extract<Ty, { k: "fn" }>, env));
-      if (fit.length === 1) return this.convert(v, fit[0], env, depth + 1);
+    // T8.3: a function at a union takes one arm, at that arm's type. One whose result decides and can't be
+    // read here stays untagged.
+    if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
+      let arms: FnTy[] = [];
+      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn") as FnTy[]; } catch { /* none */ }
+      const arm = arms.length === 1 ? arms[0] : this.fnArm(v, arms, env);
+      if (arm) return this.convert(v, arm, env, depth + 1);
+      if (arms.length) return v;
     }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
-    if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
-      let arms: Ty[] = [];
-      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
-      const fv = v;
-      const fit = arms.filter((a) => this.sigFits(fv, a as Extract<Ty, { k: "fn" }>, env));
-      // An unwritten result fitting two arms takes the one its body checks at: the checker's.
-      if (fit.length > 1 && !fv.decl.ret) return fv;
-      if (fit.length) return this.convert(v, fit[0], env, depth + 1);
-    }
     if (r.k === "union") {
       // T8.3: a function lands in the one function arm, at that arm's type.
       const fns = v instanceof Fn ? r.arms.filter((a) => this.resolve(a, env).k === "fn") : [];
@@ -2576,6 +2639,7 @@ export class Interp {
             fnOrigin.set(w, fnOrigin.get(v) ?? v);
           }
           deliveredFn.set(w, tag);
+          deliveredTy.set(w, { t: rf, env });
           if (instanceLog.on) { const seen = deliveredAs.get(v) ?? new Set<string>(); seen.add(tag); deliveredAs.set(v, seen); }
         } catch { /* untagged */ }
       }
@@ -2650,29 +2714,9 @@ export class Interp {
       // A `const` whose initializer is a call of a function returning the `null` type holds that one
       // value too, so it reads null before its call has run.
       if (s.kind === "const" && !s.ty && this.callsNullFn(s.e, e)) return null;
-      if (s.e && e.at && !e.tried.has(s)) {
-        const above = movedAbove.get(e.at) ?? [];
-        // One already moved here is needed by another moved here, so it goes first.
-        movedAbove.set(e.at, [s, ...above.filter((x) => x !== s)]);
-        if (above[0] !== s) throw new Moved();
-      }
       throw new Trap(`'${name}' is read before its declaration`);
     }
     return undefined;
-  }
-
-  // Runs the declarations S3.6 moves above `s`. One whose initialiser prints or fails to run there
-  // stays where it is written, so the read of it traps.
-  runMoved(s: Stmt, env: Env) {
-    env.at = s;
-    for (const d of movedAbove.get(s) ?? []) {
-      if (!env.pending.has(d.name)) continue;
-      env.tried.add(d);
-      const n = this.out.length;
-      this.exec(d, env);
-      if (this.out.length !== n) throw new Trap(`'${d.name}' is read before its declaration`);
-      env.moved.add(d);
-    }
   }
 
   hoist(body: Stmt[], env: Env) {
@@ -2735,8 +2779,6 @@ export class Interp {
   // A sibling module of a multi-file case: its top level runs once per run, in its own scope,
   // before the importer's next statement; its lines are offset as a std module's are.
   fileMods = new Map<string, Env | null>();
-  // The parsed modules, one tree for every run of a case, since `movedAbove` is kept by statement.
-  progs = new Map<string, Stmt[]>();
   importFile(s: Extract<Stmt, { k: "import" }>, env: Env) {
     const from = env.lookupDir() + "/" + s.from.replace(/^\.\//, "");
     const path = new URL(from.endsWith(".vl") ? from : from + ".vl").pathname;
@@ -2746,8 +2788,7 @@ export class Interp {
       this.fileMods.set(path, null);
       const src = readFileSync(path, "utf8");
       const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
-      const prog = this.progs.get(path) ?? new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
-      this.progs.set(path, prog);
+      const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
       const ambient = new Env(null);
       installBuiltins(ambient);
       m = new Env(ambient);
@@ -2804,8 +2845,6 @@ export class Interp {
     for (let i = 0; i < body.length; i++) {
       const s = body[i];
       last = VOID;
-      if (env.moved.has(s)) continue;
-      this.runMoved(s, env);
       if (s.k === "expr") last = this.eval(s.e, env, i === body.length - 1 ? expLast : null);
       // A loop ending a block is the block's value, as a loop expression is (S6.4).
       else if (i === body.length - 1 && (s.k === "while" || s.k === "forIn" || s.k === "forRange")) {

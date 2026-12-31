@@ -31,6 +31,12 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a test for a `new` type whose arguments a call left open is false where it holds another with the argument in its name alone, or a function that takes it and may be missing (N2.2) | `mk() is N<i32>` for `type Id<T> = new i32`, `type N<T> = new { v: T[], next: Id<T> }`, or `new { v: T[], f: ((x: T) => i32) \| null }` with a null | `const b: N<i32> = mk()` |
 | the compiler stops with a fault of its own at a call of a choice between a variable of a wider function type and two of one type, where one of the two holds a function known by name ([T9.14](../spec/functions.md#t9-14)): `known/D21178` | `(if a { w } else if b { known } else { s })(1)` for `w: W`, `known: S = str`, `s: S`, where `W` gives a `string \| null` and `S` a `string` | call each in its own branch |
 | a call of a parameter that a test showed not to be null doesn't end what a test showed of a field, where the module exports the function ([N5.1a](../spec/narrowing.md#n5-1a)) | `if o.v != null { if f != null { f(1) }; return o.v }` for an exported `run(o: Rec, f: S \| null): i32` | a parameter `f: S` |
+| a test for a `new` type beside a literal of its base takes the literal for one (T10.2) | `x is Id` for `const x: Id \| "none" = "none"`, `type Id = new string`, is true, and `x == "none"` too | ask `x == "none"` first |
+| a record that passed a test at the base of a `new` type is not known for its own type, itself or inside another, where another member may hide a field of that name or the part is of several types ([N2.2a](../spec/narrowing.md#n2-2a)) | for `type Inner = { a: Id, t: i32 }`: past `o is { n: { a: i32 } }`, `o.n is Inner` and `o.n == inner` are false for an `o: { n: Inner } \| { b: i32 }`; past `o is { a: i32 }`, `q == o` is false for `const q = o` and an `o: Inner \| { b: i32 }`, with a warning that it always is; past `o is { a: i32 \| string }`, `o is { a: Id }` is false for an `o: { a: Id \| string, t: i32 } \| string` | ask for the `new` type first, or compare before the test |
+| a value that fits two members of a union, one wider or with fewer fields, is compared as the one whose box it has ([E3.1a](../spec/expressions.md#e3-1a)) | `a == { x: 3, y: 3 }` is false for `const a: { x: i64 \| null } \| { x: i64, y: i64 } = { x: 3, y: 3 }`, and so is `a == t` for a `t: { x: i64, y: i64 }`. So with an `f64` | a field with a literal of its own in each, as `kind: "a"` |
+| a test for a `new` type of several types is false where the value is of another `new` type made of that one and more (T10.2) | `b is NN` for `type NN = new (i32 \| f64)`, `type B = new (NN \| string)`, `const b = n as B` for an `n: NN` | a union that isn't nominal: `NN \| string` |
+| `==` in a function without types takes a literal by its own type, not by the other side's | `eq(x, 3)` for `function eq(a, b) { return a == b }` and `const x: i64 \| string = 3` is false, `x == 3` is true | `const three: i64 = 3`, `eq(x, three)` |
+| a test for a record whose function takes more is false where the record was written at a place whose function takes less (N2.2a) | `x is { f: (x: i32 \| null) => i32 }` for `x: { f: (x: i32) => i32 } \| string`, called with `{ f: (x: i32 \| null) => 1 }`. With a function that has a name the test is refused | a field with a literal, as `kind: "wide"` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -223,7 +229,7 @@ With another message:
 
 - Two functions that only ever call each other, one of them generic, stop the compiler with "internal compiler error: … an
   arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends:
-  `function getU(n: i32): U { return match n { 0 => get<A>(n); 1 => get<A>(n); _ => get<C>(n) } }`, where
+  `function getU(n: i32): U { return match n { 0 => get<A>(n), 1 => get<A>(n), _ => get<C>(n) } }`, where
   `get<T>` gives `getU(n)` for a `T` that fits `type U = A | C`.
 - `type T = A & {` with a line break after the brace doesn't parse: "expected an identifier but found end of line". A
   name for each side works.
@@ -268,8 +274,6 @@ With another message:
   `function g() { return x }`. So is a lambda, if the variable may be assigned after it or the lambda assigns it.
 - A variable that starts as null doesn't take a union from where it is used (S2.2): `let x = null`,
   `if c { x = 1 } else { x = "a" }`, `return x` under `: i32 | string | null`.
-- A declaration whose value calls a function value moves up, not refused (S3.6): `let h = () => 1`, `h = () => 2`,
-  `const n = h()` below a function that reads `n`.
 - `typeof` of a record, list or map that holds a function, and whose own type isn't written (T11.3), as the type of a parameter or a result:
   `function k(o: typeof o1)` for `const o1 = { f: (a: i32) => a }` is "not built yet: a value of this type". Elsewhere such a
   type takes a function of another type: `const l = [(a: i32) => a]`, `const k: typeof l = [(a: boolean) => a]`.
@@ -281,6 +285,10 @@ With another message:
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of
   `core/tree.vl:readFrom`. `entry.vl`, which holds the same function, builds.
+- A program stops at `r.a`, which is null, for a `const r = o.n` kept past `o is { n: { a: i32 } }` where a write by another name
+  then put the null there: `o: { n: Wide } | { b: i32 }`, `type Wide = { a: Id | null, t: i32 }`. With `a: i32 | null` it runs.
+- "Internal compiler error" (a retag) at a read of a list that a test showed to have fewer types: `x.a[0]` in `if x is { a:
+  boolean[] }` for `x: { a: (null | boolean)[] } | { zz: i32 }`.
 - A fault in the IR of a program names a type by its shape and not by its name.
 - `vl check --fix` takes away an annotation that a list needs, for a list that a generic call fills and one that a `readonly`
   list of unions views (`FIX_CHANGES` in `scripts/other-builds.vl`).
@@ -364,5 +372,5 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [E3.1](../spec/expressions.md#e3-1), a choice of numbers beside a map value of a `new` type over `i64` | `m[k] == if c { 1 } else { 2 }` for a `Map<string, Id>` with `type Id = new i64` | compares at `Id`, as `m[k] == 1` | refused: "cannot compare Id \| null with i32" |
 | [E3.1](../spec/expressions.md#e3-1), a number beside a union that holds a `new` union with another one inside | `v == 5` for `const v: P \| null = 5`, `type P = new (M \| N)`, `type M = new i32`, `type N = new (string \| f64)`; also `P \| boolean` and `new (P \| boolean)` | true, as for a `P` alone | false |
 | [E3.1](../spec/expressions.md#e3-1), a map whose keys are of a `new` union with a list or a record inside | `m.has(["a"])` for keys of `new (readonly S[] \| S)` | looks the key up | the compiler stops |
-| [E3.1](../spec/expressions.md#e3-1), a choice of three equal records beside a choice of two | `(if a { { c: "a" } } else if b { { c: "a" } } else { { c: "a" } }) == (if d { { c: null } } else { { c: "a" } })` in a program with a `new string` | compares | the compiler says that the types "do not settle" |
+| [E3.1](../spec/expressions.md#e3-1), a record written out, left of a choice of two records of which one has null in a field and the other a value | `{ c: null } == (if a { { c: null } } else { { c: 4 } })`, also with `{ c: 4 }` on the left; with the sides swapped it is compared | compares | the compiler says that the types "do not settle" |
 | [E3.1](../spec/expressions.md#e3-1), a named number in a record of a list written out, beside a union of records | `l == [v, { b: "b", a: c4, z: 1 }]` for `const c4 = 4`, an `l: X[]` and a `v: X`, `X = { b: boolean, a: M } \| { b: string, a: M \| null, z: i32 }`, `type M = new i32` | compares, as with `4` | refused as a type error |
