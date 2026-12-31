@@ -28,10 +28,10 @@ against each key of another map asks for its answer at once (`glance.vl:Mode`).
 
 What does not depend on a type is there once for the whole program: the list, the walk, the count of a compare from its
 beginning (`deep.vl:compareAll`), and what puts a pair in the list. A pair is a number for its kind, which is the
-compare that it waits for, and two objects of any type. Two functions lead from the number to the types:
-`deep.vl:byKind` calls the compare of the kind, and `codeByKind` the glimpse of its type. So a type adds only what reads
-its own parts. Two compares of the same layouts in the same way are one function (`equals.vl:byLayout`), whatever their
-types are called.
+compare that it waits for, and two objects of any type, in slots that hold a plain reference. Two functions lead from
+the number to the types: `deep.vl:byKind` calls the compare of the kind, and `codeByKind` the glimpse of its type. So a
+type adds only what reads its own parts. Two compares of the same layouts in the same way are one function
+(`equals.vl:byLayout`), whatever their types are called.
 
 ## A compare
 
@@ -47,6 +47,11 @@ is only joined to those of the others. A value of ordinary size is done before t
   two values are already known to be: it joins the values of each pair into one class, so it keeps at most as many pairs
   as there are values, whatever the rings' lengths. An object that is compared as two kinds is two values here, as a
   NaN is equal to itself only in a key.
+
+Classes need a `==` that is transitive, and in a field that no type names it isn't: an empty `(i32 | string)[]` equals
+an empty `i32[]` and an empty `string[]`, and those two differ. Maps and sets do the same. Where the values of a
+program's rings can hold three such types (`equals.vl:holdersBelow`, `overlaps.vl:areLinked`), the walk joins nothing
+and takes a pair as equal only where it has kept that very pair (`Ring.linked`).
 
 Some steps between the calls are enough to end (Adams and Dybvig, 2008). A list that nothing else waits for gives calls
 for each of its parts, for the item that it is alone, and takes some for its length (`deep.vl:takesItem`), or the
@@ -106,9 +111,8 @@ compare goes through the list and every hash is cut.
 - A text takes one from the count of a hash, whatever its length.
 - A type that is a key of its own map, as in `type K = { s: Set<K> }`, has no functions here and is refused. Its keys
   would be compared inside one another, each with a new depth.
-- The classes of the walk take `==` to be transitive. Empty lists of three types in a field that the type of a place
-  doesn't name are not: an empty `(i32 | string)[]` equals an empty `i32[]` and an empty `string[]` there, and those two
-  differ. A compare of more than `FREE` calls may take two such values as equal where a shorter one doesn't.
+- In a linked ring, two equal rings of 10,000 and 10,001 values have a hundred million pairs, which may be more than the
+  memory holds. Two rings of one length have only as many pairs as values.
 - Keys that differ only past what a hash looks into are found one after another.
 - A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal to
   itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are

@@ -351,7 +351,7 @@ f(3)
 **Values that contain themselves**, such as nodes in a ring, can be compared and can be map keys. Two are equal if
 following the same fields, elements and keys through both never leads to a difference. How many objects
 there are does not matter: a node whose `next` is itself equals a ring of two nodes with the same content. As
-keys, they are the same by [T7.3](records.md#t7-3), so a NaN in them does not keep them apart. `==` ends for every
+map keys they follow [T7.3](records.md#t7-3), so a NaN inside does not keep two of them apart. `==` ends for every
 value, however deep it is.
 
 ```vl

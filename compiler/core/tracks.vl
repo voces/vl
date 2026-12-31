@@ -67,9 +67,11 @@ const MOST = 262144
 // How many buckets there are at first, a power of two.
 const BUCKETS = 64
 
-// The variables that hold what the walk has met. Item `m` of `items` has the values 2m and 2m + 1, its two sides. A
-// value has a `code`, the `next` one of its bucket, and one that it is equal to, or itself (`up`). `heads` has the first
-// of each bucket, and `next` and `heads` count from 1.
+// The variables that hold what the walk has met. Where `==` is transitive, equal values are joined: item `m` of `items`
+// has the values 2m and 2m + 1, its two sides, so few are kept. In a linked ring item `m` is the one value `m`: a pair is
+// met only as itself, `up` is unused, and there may be as many pairs as one side has values times the other. A value has
+// a `code`, the `next` one of its bucket, and one that it is equal to, or itself (`up`). `heads` has the first of each
+// bucket, and `next` and `heads` count from 1.
 type Met = {
   items: i32,
   codes: i32,
@@ -134,7 +136,6 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
   assign(w.b, isGraph, imm(BOOL, 0))
   assign(w.b, met.steps, imm(I32, 0))
   assign(w.b, seed, imm(I32, 1))
-  const not = (o: Opnd) => lasting(w, let_(w.b, BOOL, { poOp: "not", poArgs: [o] }))
   const isOver = (o: Opnd) => holds(w, "lt", o, imm(I32, 1))
   let last: Opnd = list
   const isLeft = () => {
@@ -154,7 +155,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
         const some_ = calc(w, "rem", high, imm(I32, FREE))
         const free = local(w.b, I32)
         assign(w.b, free, calc(w, "add", some_, imm(I32, FREE)))
-        when(w.b, not(ovOf(isGraph)), () => {
+        when(w.b, not(w, ovOf(isGraph)), () => {
           const more = local(w.b, I32)
           assign(w.b, more, calc(w, "mul", ovOf(met.steps), imm(I32, STEPS)))
           when(w.b, holds(w, "lt", imm(I32, MOST), ovOf(more)), () => {
@@ -166,7 +167,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
         assign(w.b, met.steps, imm(I32, 0))
       })
     })
-    when(w.b, not(wasKept), () => {
+    when(w.b, not(w, wasKept), () => {
       when(w.b, isOver(readGlobal(w.b, LEFT, I32)), () => {
         assign(w.b, keeps, imm(BOOL, 1))
         assign(w.b, left, imm(I32, KEPT))
@@ -201,7 +202,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
     })
     takesItem(w, (end) => {
       orFalse(w, compareItem(w, r, item))
-      when(w.b, not(ovOf(keeps)), () => {
+      when(w.b, not(w, ovOf(keeps)), () => {
         end()
         const more = calc(w, "sub", lengthOf(w, list), last)
         assign(w.b, owed, calc(w, "add", ovOf(owed), more))
@@ -219,6 +220,20 @@ function hasParts(w: Walk, code: Opnd): Opnd {
 
 // Whether the two values of `item`, with their codes, are known to be equal. If not, they are from here on.
 function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
+  if r.linked {
+    const code = calc(w, "xor", calc(w, "mul", own[0], imm(I32, 31)), own[1])
+    const found = findIn(w, r, met, item, code, 0)
+    const isMet = holds(w, "le", imm(I32, 0), ovOf(found))
+    when(w.b, not(w, isMet), () => {
+      const count = lasting(w, lengthOf(w, ovOf(met.items)))
+      push(w, met.items, item.op)
+      push(w, met.codes, code)
+      push(w, met.next, imm(I32, 0))
+      putIn(w, met, count, code)
+      growsAt(w, met, count)
+    })
+    return isMet
+  }
   // The two sides are in different buckets.
   const codes = [own[0], calc(w, "xor", own[1], imm(I32, 0x5bd1e995))]
   const found = codes.mapIndexed((c, j): i32 => findIn(w, r, met, item, c, j))
@@ -238,10 +253,7 @@ function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
       })
       push(w, met.up, ovOf(found[j]))
     }
-    const size = lasting(w, lengthOf(w, ovOf(met.heads)))
-    when(w.b, holds(w, "lt", size, count), () => {
-      grow(w, met, size)
-    })
+    growsAt(w, met, count)
   })
   const tops = found.map((x) => {
     const args = [ovOf(met.up), ovOf(x)]
@@ -250,6 +262,10 @@ function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
   const same = holds(w, "eq", tops[0], tops[1])
   setNumber(w, met.up, tops[0], tops[1])
   return same
+}
+
+function not(w: Walk, o: Opnd): Opnd {
+  return lasting(w, let_(w.b, BOOL, { poOp: "not", poArgs: [o] }))
 }
 
 // A variable with the number of value `j` of `item`, whose code is `code`, or -1 where it is not kept.
@@ -271,15 +287,20 @@ function findIn(
     const x = calc(w, "sub", ovOf(at), imm(I32, 1))
     assign(w.b, at, numberAt(w, met.next, x))
     const isLike = holds(w, "eq", numberAt(w, met.codes, x), code)
-    const isSide = holds(w, "eq", calc(w, "and", x, imm(I32, 1)), imm(I32, j))
+    const isSide = if r.linked { imm(BOOL, 1) } else { holds(w, "eq", calc(w, "and", x, imm(I32, 1)), imm(I32, j)) }
     when(w.b, isSide, () => {
       when(w.b, isLike, () => {
-        const m = calc(w, "shru", x, imm(I32, 1))
+        const m = if r.linked { x } else { calc(w, "shru", x, imm(I32, 1)) }
         const other = itemAt(w, r, ovOf(met.items), m, false)
-        when(w.b, isKept(w, item, other, j), () => {
-          assign(w.b, out, x)
-          assign(w.b, at, imm(I32, 0))
-        })
+        const is_ = isKept(w, item, other, j)
+        when(
+          w.b,
+          if r.linked { holds(w, "and", is_, isKept(w, item, other, 1)) } else { is_ },
+          () => {
+            assign(w.b, out, x)
+            assign(w.b, at, imm(I32, 0))
+          },
+        )
       })
     })
   })
@@ -303,6 +324,12 @@ function putIn(w: Walk, met: Met, x: Opnd, code: Opnd) {
   const at = bucketOf(w, met, code)
   setNumber(w, met.next, x, numberAt(w, met.heads, at))
   setNumber(w, met.heads, at, calc(w, "add", x, imm(I32, 1)))
+}
+
+// Has more buckets once there are fewer than `count`.
+function growsAt(w: Walk, met: Met, count: Opnd) {
+  const size = lasting(w, lengthOf(w, ovOf(met.heads)))
+  when(w.b, holds(w, "lt", size, count), () => { grow(w, met, size) })
 }
 
 // Puts all values in twice as many buckets as `size`. One that has two numbers is known to be equal under both.

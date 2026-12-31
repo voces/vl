@@ -89,6 +89,7 @@ import { topFunction, trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
   Between,
+  areLinked,
   areOfOne,
   areOtherNumbers,
   areOthers,
@@ -119,6 +120,7 @@ import {
   STR,
   Types,
   V128,
+  isContainer,
   sortOf,
   typeAt,
 } from "./table"
@@ -382,7 +384,8 @@ function kindsOf(keys: string[], wanted: Map<string, Wanted>): Kind[] {
   return out
 }
 
-// What the compare of two `takes` as `how` says depends on, if on nothing but their only layouts, or "".
+// What the compare of two `takes` as `how` says depends on, if on nothing but their only layouts, or "". The branch of
+// `equalOf` for only layouts reads nothing else of the two types.
 function byLayout(ts: Types, ls: Layouts, takes: i32[], how: Mode): string {
   const a = openedType(ts, takes[0])
   const b = openedType(ts, takes[1])
@@ -410,6 +413,27 @@ function isShownApart(
     && !haveOneNumber(ts, xs.concat(ys))
 }
 
+// The list, map and set types of all that the values of `kinds` may hold, also in fields that no type names.
+function holdersBelow(ts: Types, ls: Layouts, kinds: Kind[]): i32[] {
+  const out: i32[] = []
+  const done: Set<i32> = Set()
+  const add = (t: i32) => {
+    const s = shapeOf(ts, t)
+    if done.has(s) || s == NOTHING { return }
+    done.add(s)
+    for m in membersOf(ts, t).concat(kindsAt(ts, ls, t)) {
+      const n = kindOf(ts, m)
+      const own = shapeOf(ts, m)
+      if isContainer(n) && !out.includes(own) { out.push(own) }
+      for k in n.kids { add(heldAt(ts, k)) }
+    }
+  }
+  for kind in kinds {
+    for t in kind.takes { add(t) }
+  }
+  return out
+}
+
 // The functions that stand for the compares `kinds`, which are in rings or lead to one.
 function inRing(
   run: Run,
@@ -420,7 +444,11 @@ function inRing(
   const first = if kinds.length == 0 { null } else { wanted[kinds[0].key] }
   if first == null { return [] }
   const by = first.by
-  const ring = ringOfKinds(run.ts, kinds)
+  const ring = ringOfKinds(
+    run.ts,
+    kinds,
+    areLinked(run.ts, holdersBelow(run.ts, ls, kinds)),
+  )
   // Two functions for the same layouts, compared the same way, are one.
   const had: Map<string, string> = Map()
   for kind in kinds {
