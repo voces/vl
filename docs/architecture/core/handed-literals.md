@@ -79,7 +79,8 @@ once the program's instances are filled.
 
 - A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`, and
   where the result of the call goes to an unannotated one, which has the result of the walk at an `i32` first.
-- Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the number in stays an `i64`.
+- Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
+  number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
   too early.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
