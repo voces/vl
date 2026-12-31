@@ -3,8 +3,9 @@
 // `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the engine's name, the
 // trap's one-line message (wasmtime's `Trap` text, or a JavaScript engine's), and each frame's module
 // offset; the trap's kind is named from the message. `trapReportBuild` writes the report
-// to `trapReportLen`/`trapReportAt`. The module's `vl-src` rows are loaded beforehand through
-// `srcRowsLoad`; a frame they do not cover is left out, and a frame's name is its function's.
+// to `trapReportLen`/`trapReportAt`. The places that the module carries are loaded beforehand through
+// `srcRowsLoad`; a frame they do not cover is left out, and a frame's name is its function's. For a
+// module read from a file the host tries `trapMapAt`, until one is read or none is left.
 
 import {
   cpAccLoad,
@@ -13,8 +14,15 @@ import {
   cpAccReset,
   cpAccTake,
 } from "./strutil"
-import { a2lHex, srcFilesFrom, srcMapUse } from "./addr2line"
-import { srcFunctionNameOf, srcPlaceOf, srcStagedMapped } from "./src_rows"
+import { a2lHex, srcFilesFrom, srcMapFiles, srcPlacesUse } from "./addr2line"
+import {
+  srcFunctionNameOf,
+  srcPlaceOf,
+  srcStage,
+  srcStagedBytes,
+  srcStagedMoved,
+} from "./src_rows"
+import { spParent } from "./src_paths"
 
 const trAcc = cpAccNew()
 // The engine's whole error text (wasmtime), or its one-line trap text (a JavaScript engine).
@@ -30,8 +38,10 @@ let trMessage = ""
 let trOff: i32[] = []
 // Whether the module has places to locate frames against.
 let trRows = false
-// The directory that the files of the places are relative to.
-let trDir = ""
+// The files that may hold the module's source map, still to be tried, and whether the one read is of
+// other code.
+let trMaps: string[] = []
+let trOther = false
 let trOut = ""
 
 // Clears every staged fact.
@@ -44,7 +54,8 @@ export function trapReset(): i32 {
   trMessage = ""
   trOff = []
   trRows = false
-  trDir = ""
+  trMaps = []
+  trOther = false
   trOut = ""
   return 0
 }
@@ -61,19 +72,28 @@ export function trapInLoad(count: i32): i32 {
 
 // Takes the staged string as fact `field`: 0 the head, 1 the error's root cause, 2 the engine, 3
 // the trap's message, its whitespace runs one space each, 4 the directory that the
-// files of the places are relative to, 5 the text of the source map to locate frames by.
+// files of the places are relative to, 5 the file that the module was read from, 6 the text of the
+// source map `trapMapAt` names.
 export function trapInCommit(field: i32): i32 {
   const s = cpAccTake(trAcc)
   if field == 0 { trHead = s }
   if field == 1 { trRoot = s }
   if field == 2 { trEngine = s }
   if field == 3 { trMessage = trapOneLine(s) }
-  if field == 4 {
-    trDir = s
-    srcFilesFrom(s)
+  if field == 4 { srcFilesFrom(s) }
+  if field == 5 { trMaps = srcMapFiles(srcStagedBytes(), s) }
+  if field == 6 {
+    trapUseMap(s, trMaps[0])
+    trMaps = []
   }
-  if field == 5 { trRows = srcMapUse(s, trDir) != 0 }
   return 0
+}
+
+// Locates the frames by source map `text`, read from `file`.
+function trapUseMap(text: string, file: string) {
+  const at = srcPlacesUse(text, spParent(file))
+  trRows = at.fault == ""
+  trOther = at.fault == "other"
 }
 
 // `s` with each run of spaces, tabs, carriage returns and newlines one space, trimmed.
@@ -103,6 +123,16 @@ function trapOneLine(s: string): string {
 // Adds a frame at module byte offset `off`.
 export function trapFrameAdd(off: i32): i32 {
   trOff.push(off)
+  return 0
+}
+
+// The file to try for the module's source map, "" for none, and the answer that it can't be read.
+export function trapMapLen(): i32 {
+  return if trMaps.length == 0 { 0 } else { trMaps[0].length }
+}
+export function trapMapAt(j: i32): i32 { return trMaps[0][j] }
+export function trapMapSkip(): i32 {
+  trMaps = trMaps.slice(1, trMaps.length)
   return 0
 }
 
@@ -245,6 +275,8 @@ function trapFrames(): string[] {
   return out
 }
 
+const MOVED = "note: in an -O build, a call that was inlined shows only its innermost line, and checks that were merged\n      show one of their lines.\n"
+
 // Builds the report into `trapReportLen`/`trapReportAt`.
 export function trapReportBuild(): i32 {
   let out = ""
@@ -260,10 +292,7 @@ export function trapReportBuild(): i32 {
   if frames.length > 0 {
     out = out + "\n" + TRAP_FRAMES
     for f in frames { out = out + "    " + f + "\n" }
-    if srcStagedMapped() {
-      out = out
-        + "\nnote: in an -O build, a call that was inlined shows only its innermost line, and checks that were merged\n      show one of their lines.\n"
-    }
+    if srcStagedMoved() { out = out + "\n" + MOVED }
   } else if trEngine != "" && trRows {
     // JavaScriptCore (Bun) names every wasm frame `unknown`, with no offset to map.
     out = out
@@ -272,13 +301,41 @@ export function trapReportBuild(): i32 {
       + " reports no wasm frame offsets, so no source line is shown\n"
   } else if !trRows && trOff.length > 0 {
     out = out
-      + "\nnote: this module carries no source lines. Build it with the same flags and `--source-map`, keep the\n      `.map` file beside it, and `vl run` or `vl addr2line <module.wasm> 0x"
+      + (if trOther { "\nnote: the source map of this module was made for other code, of another build or before a tool changed it." } else { "\nnote: this module carries no source lines." })
+      + " Build it with the same flags and `--source-map`, keep the\n      `.map` file beside it, and `vl run` or `vl addr2line <module.wasm> 0x"
       + a2lHex(trOff[0])
       + "` names the line.\n"
   }
   out = out + trapNoteOf(trMessage)
   trOut = out
   return 0
+}
+
+// The report of the trap that JavaScript engine `engine` stopped module `bytes` with, its frames at `offsets`.
+// The module was read from `path`, and `read` gives a file's text, or null.
+export function trapReportOf(
+  bytes: u8[],
+  path: string,
+  read: (file: string) => string | null,
+  engine: string,
+  message: string,
+  offsets: i32[],
+): string {
+  trapReset()
+  trEngine = engine
+  trMessage = trapOneLine(message)
+  trOff = offsets
+  srcStage(bytes)
+  trRows = srcPlacesUse(null, "").fault == ""
+  for file in srcMapFiles(bytes, path) {
+    const text = read(file)
+    if text != null {
+      trapUseMap(text, file)
+      break
+    }
+  }
+  trapReportBuild()
+  return trOut
 }
 
 // Builds the one-line cause `vl test` prints for a failure that stopped a test, into
@@ -300,8 +357,11 @@ export function trapCauseBuild(): i32 {
     b = b - 1
   }
   trOut = if b > a { text.slice(a, b) } else { "execution failed" }
-  for f in trapFrames() {
-    if f.indexOf("at std:test:") != 0 { trOut = trOut + "\n  " + f }
+  const frames = trapFrames().filter((f) => f.indexOf("at std:test:") != 0)
+  for f in frames { trOut = trOut + "\n  " + f }
+  if frames.length > 0 && srcStagedMoved() {
+    trOut = trOut
+      + "\n  (in an -O build, checks that were merged show one of their lines)"
   }
   return 0
 }

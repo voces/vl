@@ -2976,8 +2976,8 @@ fn js_layout(neg: bool, sci: &str) -> String {
 /// A trap's text, rendered by the seed's `build` export (compiler/trap_report.vl) from raw facts:
 /// `facts` are the engine's text, the error's root cause, a JavaScript engine's name (empty for
 /// wasmtime), the trap's own text and the directory of the program's files, when they are to be named from
-/// here; each of `frames` is a module offset, located against
-/// `module`'s `vl-src` rows, or the source map it names beside `MODULE_PATH`. `None` when the seed does not load; a seed without the renderer is
+/// here; each of `frames` is a module offset, located against the places `module` carries, or those of
+/// the source map of `MODULE_PATH`. `None` when the seed does not load; a seed without the renderer is
 /// named on stderr first.
 fn trap_render(
     build: &str,
@@ -2994,10 +2994,23 @@ fn trap_render(
         g.call("trapReset", ())?;
         let rows = module.is_some_and(|b| src_rows_load(&mut g, b).unwrap_or(false));
         g.call("trapRowsSet", i32::from(rows))?;
-        if let Some((dir, map)) = (!rows).then(|| map_beside(&mut g)).flatten() {
-            for (field, text) in [(4, dir), (5, map)] {
-                g.send("trapIn", &text)?;
-                g.call("trapInCommit", field)?;
+        // A seed without the export reads no map.
+        let path = MODULE_PATH.lock().unwrap().clone().filter(|_| g.has("trapMapLen"));
+        if let Some(path) = path {
+            g.send("trapIn", &path)?;
+            g.call("trapInCommit", 5)?;
+            loop {
+                let file = g.text("trapMap")?;
+                if file.is_empty() {
+                    break;
+                }
+                match std::fs::read_to_string(&file) {
+                    Ok(map) => {
+                        g.send("trapIn", &map)?;
+                        g.call("trapInCommit", 6)?;
+                    }
+                    Err(_) => drop(g.call("trapMapSkip", ())?),
+                }
             }
         }
         for (field, text) in (0..).zip(facts) {
@@ -3011,17 +3024,6 @@ fn trap_render(
         g.text("trapReport")
     };
     render().ok()
-}
-
-/// The source map that the module staged in `g` names, and its directory, when the program is a
-/// module read from a file (`MODULE_PATH`) and the map can be read.
-fn map_beside(g: &mut Guest) -> Option<(String, String)> {
-    let path = MODULE_PATH.lock().ok()?.clone()?;
-    // A seed without the export reads no map.
-    let url = g.has("srcMapUrlLen").then(|| g.text("srcMapUrl").ok()).flatten()?;
-    let dir = std::path::Path::new(&path).parent()?;
-    let map = if url.is_empty() { None } else { std::fs::read_to_string(dir.join(&url)).ok() }?;
-    Some((dir.to_string_lossy().into_owned(), map))
 }
 
 /// Reads the places `bytes` carries into the compiler's `src_rows.vl`; false when it has none.

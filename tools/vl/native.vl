@@ -38,11 +38,7 @@ import {
   nameIsFsIntrinsic,
 } from "../../compiler/check_intrinsics"
 import { closedProgram, keepClosed } from "../../compiler/core_build"
-import {
-  FLOATS_MODULE,
-  SERVED_EXTERNS,
-  TESTS_MODULE,
-} from "../../compiler/core/served"
+import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
 import { setHostModules, setOptimized } from "../../compiler/driver"
 import { PLAIN } from "../../compiler/native/collect"
 import {
@@ -59,6 +55,7 @@ import {
   programName,
   sharedErrors,
   startBeside,
+  startHere,
 } from "../../compiler/native/linux"
 import { nativeFile } from "../../compiler/native/program"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
@@ -71,6 +68,7 @@ import {
   serveCommand,
   stop,
 } from "./driver"
+import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
 import { carriedNative } from "./native_carried"
 
 // The name that this program starts itself by to compile one file, before the path of what it writes: the program
@@ -91,14 +89,6 @@ let line: string[] = []
 let roots: string[] = []
 // Whether the program of a `vl run` prints its values in colour, as `--color=` or else the terminal says.
 let inColor = false
-function asksColor(flags: readonly string[]): boolean {
-  let when = "auto"
-  for a in flags {
-    if a == "--" { break }
-    if a.startsWith("--color=") { when = a.slice("--color=".length, a.length) }
-  }
-  return if when == "auto" { colorFlag() == "--color=always" } else { when == "always" }
-}
 
 function source(name: string): string | null {
   const own = if inColor && "std:\{name}" == FLOATS_MODULE { "\{name}_colored" } else { name }
@@ -114,12 +104,27 @@ function begin(given: string[]) {
   roots = given.filter((a) => a.startsWith("--root="))
   if compilesTo != "" || checksSome != "" { endWithStarter() }
   if cmd == "check" { beginCheck() }
-  if cmd != "run" && cmd != "test" { return }
-  if cmd == "test" {
-    cliTestPoolStage(if compilesTo == "" { 1 } else { 2 })
-    if compilesTo == "" { return }
-  }
-  inColor = cmd == "run" && compilesTo == "" && asksColor(given)
+  if cmd != "test" { return }
+  cliTestPoolStage(if compilesTo == "" { 1 } else { 2 })
+  if compilesTo == "" { return }
+  serveSystem(true)
+}
+
+function compiles(fields: string[]) {
+  // For an engine it makes a module, as `vl build` does.
+  if !isNative(fields[0]) { return }
+  inColor = compilesTo == ""
+    && (if fields[1] == "auto" { colorFlag() == "--color=always" } else { fields[1] == "always" })
+  serveSystem(false)
+}
+
+// Whether a `vl run` for the engine `asks` of its fields, "" where it names none, makes machine code of a program.
+function isNative(asks: string): boolean {
+  return asks == "" || asks == "wasmtime"
+}
+
+// Has the compiler keep the program for the native backend, with the modules that stand in for a host.
+function serveSystem(isTest: boolean) {
   setOptimized(1)
   keepClosed()
   setHostModules(
@@ -129,7 +134,7 @@ function begin(given: string[]) {
         serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
       },
       { key: FLOATS_MODULE, serves: (name) => name == "print" },
-      { key: TESTS_MODULE, serves: (name) => cmd == "test" && name == "vltServe" },
+      { key: TESTS_MODULE, serves: (name) => isTest && name == "vltServe" },
     ],
   )
 }
@@ -159,7 +164,7 @@ function machineCode(): u8[] | string {
   const host = "the host's extern "
   const unknown = n.refused.find((x) => x.startsWith(host))
   if unknown != null {
-    return "extern function `\{unknown.slice(host.length, unknown.length)}` is declared but this host does not provide it (`vl` implements: \{join(SERVED_EXTERNS, ", ")})"
+    return notProvided(unknown.slice(host.length, unknown.length))
   }
   if n.file.length == 0 {
     return "this build of the compiler has no machine code for "
@@ -170,14 +175,14 @@ function machineCode(): u8[] | string {
 
 // Stops a `vl run` or a `--batch` for what its fields ask that no machine code serves.
 function refuseFields(fields: string[]) {
-  if fields[0] != "wasmtime" { unserved("--engine") }
   if fields[2] != "" { unserved("--profile") }
   if fields[4] != "0" { unserved("--extern") }
 }
 
 // The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
-function run(fields: string[], given: readonly string[]): never {
+function run(fields: string[], given: readonly string[]) {
   refuseFields(fields)
+  if !isNative(fields[0]) { return }
   refuseMemory(given)
   if compilesTo != "" { compiled() }
   const file = machineCode()
@@ -195,6 +200,50 @@ function run(fields: string[], given: readonly string[]): never {
   stop("cannot start the program: os error \{-bad}")
 }
 
+// ── wasm modules ─────────────────────────────────────────────────────────────
+
+// The JavaScript engine that the module of a `vl run` runs on, or why there is none. `asks` is the engine of its fields,
+// which is "" where the command line names none.
+function engineFor(asks: string, path: string): Engine | string {
+  if !isNative(asks) { return engineOf(asks) }
+  if asks != "" {
+    return "vl run --engine=wasmtime: `\{path}` is a wasm module, which this `vl` runs on `node`, `bun` or `deno` only"
+  }
+  const e = engineOf("js")
+  if !(e is string) { return e }
+  return "vl run: `\{path}` is a wasm module, and none of `node`, `bun` or `deno`, one of which this `vl` needs to run it, is on PATH (install one, set $VL_NODE, $VL_BUN or $VL_DENO to its path, or run the program's `.vl` file)"
+}
+
+function runModule(path: string, module: u8[], fields: string[]): never {
+  refuseFields(fields)
+  if compilesTo != "" {
+    const bad = writeFile(compilesTo + ".wasm", module)
+    if bad != null { stop(bad.msg) }
+    finish(0)
+  }
+  const engine = engineFor(fields[0], path)
+  if engine is string {
+    stderr.writeLine(engine)
+    finish(2)
+  }
+  const dir = scratchFile() + ".engine"
+  const argv = commandOf(engine, module, fields.slice(5, fields.length), dir)
+  if !(argv is string[]) {
+    stderr.writeLine(
+      if argv.code == 2 { argv.why } else { "Error: " + argv.why },
+    )
+    finish(argv.code)
+  }
+  const pid = startHere(engine.exe.bytes(), argv.map((a) => a.bytes()))
+  if pid < 0 { stop("cannot start \{engine.exe}: os error \{-pid}") }
+  let code = 0
+  running[pid] = (c) => { code = c }
+  while running.length > 0 { awaitOne() }
+  const trap = trapOf(engine, module, path, dir)
+  if trap != null { stderr.write(trap) }
+  finish(if trap == null { code } else { 1 })
+}
+
 // ── programs beside this one ─────────────────────────────────────────────────
 
 // The programs that this one started and that run now, by their process: what to do once each has ended, with its exit
@@ -204,7 +253,7 @@ function leave() {
   for process, _then in running { endBeside(process) }
 }
 
-// Waits for the end of one of them.
+// Waits for the end of one of them, or of a program that this one was given by the one it took the place of.
 function awaitOne() {
   const e = nextEnded()
   if e.process < 0 { stop("cannot wait for a program: os error \{-e.process}") }
@@ -422,11 +471,23 @@ function start(
   err: i64,
   more: i64[],
 ): i64 {
+  const pid = startOr(exe, argv, out, err, more)
+  if pid < 0 { stop("cannot start \{exe}: os error \{-pid}") }
+  return pid
+}
+
+// The same, or the number of the error below 0.
+function startOr(
+  exe: string,
+  argv: string[],
+  out: i64,
+  err: i64,
+  more: i64[],
+): i64 {
   const pid = startBeside(exe.bytes(), argv.map((a) => a.bytes()), out, err)
   for fd in [out, err, ...more] {
     if fd != 1 { closeFile(fd) }
   }
-  if pid < 0 { stop("cannot start \{exe}: os error \{-pid}") }
   return pid
 }
 
@@ -671,7 +732,15 @@ const BATCH_CHUNK = 64
 // is wall time, one compiles at a time.
 function runBatch(fields: string[]) {
   refuseFields(fields)
-  refuseMemory(line)
+  if isNative(fields[0]) {
+    refuseMemory(line)
+  } else {
+    const engine = engineOf(fields[0])
+    if engine is string {
+      stderr.writeLine(engine)
+      finish(2)
+    }
+  }
   const rest = fields.slice(5, fields.length)
   const dir = rest[0]
   const seconds = parseI64(rest[1])
@@ -704,7 +773,7 @@ function runBatch(fields: string[]) {
     }
     while running.length > 0 { awaitOne() }
     for c in some {
-      runCase(c, seconds != null)
+      runCase(c, seconds != null, fields[0])
       while running.length > 0 { awaitOne() }
     }
   }
@@ -725,7 +794,7 @@ function awaitCase(
   if ended < 0 { stop("cannot wait for a program: os error \{-ended}") }
   c.left -= monotonicNanos() - start
   if ended > 0 && c.left > 0 {
-    awaitOne()
+    while running.has(process) { awaitOne() }
     return
   }
   running.delete(process)
@@ -760,7 +829,7 @@ function whyNoCase(c: Case, err: string, code: i32): string | null {
 }
 
 // Runs the program of case `c`, and writes its `.out` and, where it failed, its `.err`.
-function runCase(c: Case, isTimed: boolean) {
+function runCase(c: Case, isTimed: boolean, asks: string) {
   const out = c.to + ".out"
   const told = (why: string | null) => {
     // One that an earlier run left would say that this case failed.
@@ -776,6 +845,36 @@ function runCase(c: Case, isTimed: boolean) {
     return
   }
   const err = scratchFile()
+  const module = readFile(c.exe + ".wasm")
+  if module is u8[] {
+    removeFile(c.exe + ".wasm")
+    const engine = engineFor(asks, c.path)
+    if engine is string {
+      closeFile(fd)
+      told(engine)
+      return
+    }
+    const dir = c.exe + ".engine"
+    const argv = commandOf(engine, module, [], dir)
+    if !(argv is string[]) {
+      closeFile(fd)
+      told(argv.why)
+      return
+    }
+    const pid = startOr(engine.exe, argv, fd, made(err), [])
+    if pid < 0 {
+      told("cannot start \{engine.exe}: os error \{-pid}")
+      return
+    }
+    awaitCase(c, isTimed, pid, (code, isLate) => {
+      const trap = trapOf(engine, module, c.path, dir)
+      const why = if isLate { TOO_LONG } else if trap != null { trap } else if code == 0 { null } else { "the program exited with code \{code}\n\{textOf(err)}" }
+      removeFile(err)
+      removeTree(dir)
+      told(why)
+    })
+    return
+  }
   const report = scratchFile()
   const errors = sharedErrors()
   const name = reportsTo(errors, "0 0", [out, report, c.path], "")
@@ -926,4 +1025,4 @@ function whyUnchecked(said: string, err: string, code: i32): Checked {
   return { status: 2, text: whyEnded("", err, code, false) }
 }
 
-serveCommand({ source, begin, run, serve, done, leave })
+serveCommand({ source, begin, compiles, run, runModule, serve, done, leave })

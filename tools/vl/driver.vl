@@ -67,9 +67,13 @@ export type Programs = {
   source: (name: string) => string | null,
   // The compiler has the command `given`, and has done nothing for it.
   begin: (given: string[]) => void,
+  // The compiler has read the command line of a `vl run`, and nothing of the program yet.
+  compiles: (fields: string[]) => void,
   // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, with all arguments of the
-  // program, and `given` is the command line.
-  run: (fields: string[], given: readonly string[]) => never,
+  // program, and `given` is the command line. It comes back where the program is to be a module, for `runModule`.
+  run: (fields: string[], given: readonly string[]) => void,
+  // `vl run`: `module` is the program, from the file at `path`, or compiled where that is "".
+  runModule: (path: string, module: u8[], fields: string[]) => never,
   // Serves command `cmd` for many files: a `CMD_TEST_*`, `CMD_DEFINE`, a `CMD_CHECK_*` or `CMD_RUN_BATCH`.
   serve: (cmd: i32, ask: CliAsk) => void,
   // The command is done, and this program about to end with its exit code.
@@ -201,12 +205,18 @@ function answerFile(key: string) {
 }
 
 function answerText(path: string) {
-  const text = readTextFile(path)
+  const bytes = readFile(path)
+  lastRead = bytes
+  const text = if bytes is IoError { bytes } else { decodeUtf8(bytes) }
   if text is string {
     cliAnswer(true, text, [])
-  } else {
-    cliAnswer(false, osError(text), [])
+    return
   }
+  cliAnswer(
+    false,
+    if text is IoError { osError(text) } else { "fs.readTextFile \{path}: \{text.msg}" },
+    [],
+  )
 }
 
 // Why a file can't be read or made, as the native host says it.
@@ -280,30 +290,46 @@ function answerVerdict(of: string) {
   cliAnswer(true, "", [])
 }
 
+// The fields of a `vl run`, with all arguments of the program.
+function runFields(run: string): string[] {
+  return [...split(run, "\0"), ...behindDash]
+}
+
 // A compile ended, with `rc` 0 where it went well. The program of a `vl run` runs, and goes unjudged like a module of
 // `vl build`, as with `--no-validate`.
 function answerCompiled(rc: string) {
   const run = cliRunFields()
   if programs != null && run != null && rc == "0" {
-    programs.run([...split(run, "\0"), ...behindDash], ownArgs)
+    programs.run(runFields(run), ownArgs)
   }
   cliAnswer(true, "", [])
 }
 
-// The entry of a `vl run` is no source.
-function refuseEntry(path: string) {
-  const bytes = readFile(path)
+// The bytes of the last file that the compiler read, or why there are none: a pipe can be read once.
+let lastRead: u8[] | IoError = []
+
+// The module that a `vl run` was given in place of source.
+function entryModule(path: string): u8[] {
+  const bytes = lastRead
   if bytes is IoError {
     stderr.writeLine(
       "Error: reading `\{path}`\n\nCaused by:\n    \{osError(bytes)}\n",
     )
     finish(1)
   }
-  const isWasm = bytes.length > 3 && bytes[0] == 0 && bytes[1] == 'a'
-  stop(
-    if isWasm { "`\{path}` is a wasm module, and this build of the compiler has no engine" } else { "`\{path}` is not UTF-8 VL source" },
-    if isWasm { 2 } else { 1 },
-  )
+  if bytes.slice(0, 4) == "\0asm".bytes() { return bytes }
+  stop("`\{path}` is neither UTF-8 VL source nor a wasm module")
+}
+
+function runModule(ask: CliAsk) {
+  const module = if ask.path == "" { ask.bytes } else { entryModule(ask.path) }
+  if programs == null {
+    stop(
+      "`\{ask.path}` is a wasm module, and this build of the compiler has no engine",
+      2,
+    )
+  }
+  programs.runModule(ask.path, module, runFields(cliRunFields() ?? ""))
 }
 
 // Serves command `cmd`, by the numbers of `compiler/cli.vl`'s `CMD_*`.
@@ -325,7 +351,7 @@ function serve(cmd: i32) {
     }
     25 => answerCompiled(ask.data)
     26 => cliAnswer(true, "", [])
-    27 => refuseEntry(ask.path)
+    27 => runModule(ask)
     16 => {
       const bytes = readFile(ask.path)
       if bytes is IoError {
@@ -395,9 +421,7 @@ function stdFacts(): string[] {
 function argvOf(given: string[]): string[] {
   const cmd = if given.length == 0 { "" } else { given[0] }
   const rest = given.slice(1, given.length)
-  if ["check", "fmt", "type", "test", "addr2line"].includes(cmd) {
-    return given
-  }
+  if ["check", "fmt", "test", "addr2line"].includes(cmd) { return given }
   const facts = match cmd {
     "build" => ["0"]
     // The facts of a build that a run has none of are empty; then `--root` and whether stdin is a terminal.
@@ -448,9 +472,7 @@ function refuse(given: string[]) {
     }
   }
   // `vl std`, a help screen and an unknown command take no `--compiler`: the parser refuses it.
-  const served = [
-    "build", "check", "fmt", "type", "seed", "addr2line", "run", "test",
-  ]
+  const served = ["build", "check", "fmt", "seed", "addr2line", "run", "test"]
   if !served.includes(cmd) { return }
   for a in rest {
     if a == "--compiler" {
@@ -480,8 +502,14 @@ export function serveCommand(by: Programs | null) {
   vlRootCommit()
   for c in cwd { cwdPush(c) }
   cwdCommit()
+  let isRead = false
   while true {
     const next = cliNext()
+    const run = cliRunFields()
+    if by != null && run != null && !isRead {
+      isRead = true
+      by.compiles(runFields(run))
+    }
     if next == 0 {
       if by != null { by.done() }
       finish(cliExitCode())

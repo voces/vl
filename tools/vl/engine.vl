@@ -1,0 +1,314 @@
+// How the native `vl` runs a wasm module: on Node, Bun or Deno, whichever is asked for or installed. The module goes
+// into a directory with the JavaScript that serves it (`scripts/vl-host/src/engine_shim.mjs`, `runtime/loader.js`) and
+// what that is told, `config.json`. A trap comes back as `trap.txt` there.
+
+import { getEnv } from "std:env"
+import { ensureDir, readTextFile, stat, writeFile } from "std:fs"
+import { IoError } from "std:process"
+import { dirname, joinPath } from "std:path"
+import { join, split } from "std:str"
+import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
+import { parseI32 } from "std:fmt"
+import { SERVED_EXTERNS } from "../../compiler/core/served"
+import { variables } from "../../compiler/native/linux"
+import { trapReportOf } from "../../compiler/trap_report"
+import {
+  WasmCursor,
+  wcByte,
+  wcLimits,
+  wcNew,
+  wcPreamble,
+  wcU32,
+  wcValType,
+} from "../../compiler/wasm_read"
+import { carriedEngine } from "./native_carried"
+
+type Kind = { name: string, variable: string, shown: string }
+const KINDS: readonly Kind[] = [
+  {
+    name: "node",
+    variable: "VL_NODE",
+    shown: "Node",
+  },
+  { name: "bun", variable: "VL_BUN", shown: "Bun" },
+  {
+    name: "deno",
+    variable: "VL_DENO",
+    shown: "Deno",
+  },
+]
+
+export type Engine = { name: string, exe: string }
+
+// The engine that `--engine=` names, `js` for the first that is installed, or why there is none.
+export function engineOf(asked: string): Engine | string {
+  for k in KINDS {
+    if asked != "js" && asked != k.name { continue }
+    const own = getEnv(k.variable)
+    const exe = if own == null { onPath(k.name) } else if own is string && canRun(own) { own } else { null }
+    if exe != null { return { name: k.name, exe } }
+    if asked == "js" { continue }
+    if own == null {
+      return "vl run --engine=\{k.name}: no `\{k.name}` on PATH (install \{k.shown}, or set $\{k.variable} to its path)"
+    }
+    const path = if own is string { own } else { own.msg }
+    return "vl run --engine=\{k.name}: $\{k.variable} is `\{path}`, which is not an executable file"
+  }
+  return "vl run --engine=js: none of `node`, `bun` or `deno` is on PATH (install one, or set $VL_NODE, $VL_BUN or $VL_DENO to its path)"
+}
+
+function onPath(name: string): string | null {
+  const dirs = getEnv("PATH")
+  if !(dirs is string) { return null }
+  for dir in split(dirs, ":") {
+    const path = (if dir == "" { "." } else { dir }).joinPath(name)
+    if canRun(path) { return path }
+  }
+  return null
+}
+
+function canRun(path: string): boolean {
+  const s = stat(path)
+  return !(s is IoError) && s.kind == "file" && (s.mode & 0o111) != 0
+}
+
+// ── what a module asks of its host ───────────────────────────────────────────
+
+// Its functions of the floor, its `extern` functions and globals, and whether it has a memory that threads share.
+type Needs = {
+  floor: string[],
+  functions: string[],
+  globals: string[],
+  isShared: boolean,
+}
+
+// Null for a module that does not read.
+function needsOf(module: u8[]): Needs | null {
+  const needs: Needs = {
+    floor: [],
+    functions: [],
+    globals: [],
+    isShared: false,
+  }
+  const c = wcNew(module, 0, module.length)
+  wcPreamble(c)
+  if c.failed { return null }
+  while c.pos < c.end {
+    const id = wcByte(c)
+    const size = wcU32(c)
+    if c.failed || size < 0 || size > c.end - c.pos { return null }
+    const end = c.pos + size
+    const part = wcNew(module, c.pos, end)
+    if id == 2 { readImports(part, needs) }
+    if id == 5 {
+      for _i in 0 until wcU32(part) {
+        if part.failed { break }
+        readMemory(part, needs)
+      }
+    }
+    if part.failed { return null }
+    c.pos = end
+  }
+  return needs
+}
+
+function readImports(c: WasmCursor, needs: Needs) {
+  for _i in 0 until wcU32(c) {
+    const from = readName(c)
+    const name = readName(c)
+    if c.failed { return }
+    const isExtern = from == "extern"
+    match wcByte(c) {
+      0 | 0x20 => {
+        wcU32(c)
+        if isExtern { needs.functions.push(name) }
+        else if from == "imports" { needs.floor.push(name) }
+      }
+      1 => {
+        wcValType(c)
+        wcLimits(c)
+      }
+      2 => readMemory(c, needs)
+      3 => {
+        wcValType(c)
+        wcByte(c)
+        if isExtern { needs.globals.push(name) }
+      }
+      4 => {
+        wcByte(c)
+        wcU32(c)
+      }
+      _ => {
+        c.failed = true
+      }
+    }
+  }
+}
+
+function readName(c: WasmCursor): string {
+  const size = wcU32(c)
+  if c.failed || size < 0 || size > c.end - c.pos {
+    c.failed = true
+    return ""
+  }
+  c.pos += size
+  return decodeUtf8Lossy(c.b.slice(c.pos - size, c.pos))
+}
+
+function readMemory(c: WasmCursor, needs: Needs) {
+  if c.pos < c.end && (c.b[c.pos] & 2) != 0 { needs.isShared = true }
+  wcLimits(c)
+}
+
+// ── a run ────────────────────────────────────────────────────────────────────
+
+// The arguments of Deno that let a module use its functions `floor` of the system, and no more.
+function denoAllows(floor: readonly string[]): string[] {
+  const any = (names: string) => split(names, " ").some((n) => floor.includes("__\{n}__"))
+  const out: string[] = []
+  if any(
+      "fs_read fs_read_range fs_read_into fs_list fs_stat fs_size fs_meta fs_real fs_temp_dir proc_cwd fs_rmtree fs_unlink fs_rename proc_spawn",
+    ) {
+    out.push("--allow-read")
+  }
+  if any(
+      "fs_write fs_write_at fs_write_from fs_mkdirs fs_rmtree fs_unlink fs_rename fs_temp_dir",
+    ) {
+    out.push("--allow-write")
+  }
+  // The home directory is never removed, so it has to be known.
+  if any("fs_rmtree") { out.push("--allow-sys=homedir") }
+  if any("env_get fs_temp_dir proc_spawn") { out.push("--allow-env") }
+  if any("proc_spawn") { out.push("--allow-run") }
+  return out
+}
+
+// `bytes` as a JSON string of one character for each byte, which also holds those that are not UTF-8.
+function jsonBytes(bytes: readonly u8[]): string {
+  const hex = "0123456789abcdef"
+  const out: u8[] = ['"']
+  for b in bytes {
+    if b < 0x20 || b > 0x7e || b == '"' || b == '\\' {
+      out.push('\\', 'u', '0', '0', hex[b >> 4], hex[b & 15])
+    } else {
+      out.push(b)
+    }
+  }
+  out.push('"')
+  return decodeUtf8Lossy(out)
+}
+
+// The variables that are not UTF-8, which an engine doesn't hand on as they are.
+function rawVariables(): string {
+  const out: string[] = []
+  for v in variables() {
+    const at = v.indexOf('=' as u8)
+    if at < 1 || decodeUtf8(v) is string { continue }
+    out.push(
+      "[\{jsonBytes(v.slice(0, at))},\{jsonBytes(v.slice(at + 1, v.length))}]",
+    )
+  }
+  return join(out, ",")
+}
+
+// Why a module can't run, and the exit code of a `vl run` of it: 2 where the command line asks for what can't be.
+export type Refusal = { why: string, code: i32 }
+
+// Writes what `engine` needs to run `module` with arguments `args` into the new directory `dir`: the command line that
+// starts it, or why it can't run.
+export function commandOf(
+  engine: Engine,
+  module: u8[],
+  args: readonly string[],
+  dir: string,
+): string[] | Refusal {
+  const needs = needsOf(module)
+  if needs == null { return { why: "the module does not decode", code: 1 } }
+  if needs.isShared {
+    return {
+      why: "vl run --engine=\{engine.name}: a --shared-memory module runs on wasmtime only",
+      code: 2,
+    }
+  }
+  const unknown = needs.functions.find((f) => !SERVED_EXTERNS.includes(f))
+  if unknown != null { return { why: notProvided(unknown), code: 1 } }
+  if needs.globals.length > 0 {
+    return {
+      why: "extern `\{needs.globals[0]}` is not supplied, and `--extern` is not served by this build of the compiler",
+      code: 1,
+    }
+  }
+  const allows = getEnv("VL_DENO_FLAGS")
+  const config = "{\"engine\":\"\{engine.name}\",\"denoFlagsOverridden\":\{allows != null},\"args\":[\{join(args.map((a) => jsonBytes(a.bytes())), ",")}],\"rawEnv\":[\{rawVariables()}],\"externs\":[]}\n"
+  const files = [
+    { name: "program.wasm", bytes: module },
+    { name: "config.json", bytes: config.bytes() },
+    // Bun would run the `bunfig.toml` of the working directory.
+    { name: "vl-bunfig.toml", bytes: [] },
+    ...carriedEngine.map((m) => ({ name: m.name, bytes: m.src.bytes() })),
+  ]
+  let bad = ensureDir(dir)
+  for f in files { bad = bad ?? writeFile(dir.joinPath(f.name), f.bytes) }
+  if bad != null { return { why: bad.msg, code: 1 } }
+  return [
+    engine.exe,
+    ...flagsOf(engine.name, needs, allows, dir),
+    dir.joinPath("shim.mjs"),
+    dir,
+  ]
+}
+
+export function notProvided(name: string): string {
+  return "extern function `\{name}` is declared but this host does not provide it (`vl` implements: \{join(SERVED_EXTERNS, ", ")})"
+}
+
+function flagsOf(
+  name: string,
+  needs: Needs,
+  allows: string | IoError | null,
+  dir: string,
+): string[] {
+  if name == "node" { return ["--no-warnings"] }
+  if name == "bun" {
+    // It would add the `.env` of the working directory to the variables.
+    return ["--no-env-file", "--config=" + dir.joinPath("vl-bunfig.toml")]
+  }
+  const given = if allows is string { split(allows.replaceAll("\t", " ").replaceAll("\n", " "), " ").filter(
+    (a) => a != "",
+  ) } else { denoAllows(needs.floor) }
+  const isOpen = (flag: string) => given.some((g) => [flag, "--allow-all", "-A"].includes(g))
+  return [
+    "run",
+    "--quiet",
+    "--no-prompt",
+    "--no-config",
+    "--no-lock",
+    // Its own directory, which it reads, and writes a trap to.
+    ...["--allow-read", "--allow-write"]
+      .filter((f) => !isOpen(f))
+      .map((f) => "\{f}=\{dir}"),
+    ...given,
+  ]
+}
+
+// The report of the trap that ended the run of `module`, read from `path`, in `dir`, or null where none did.
+export function trapOf(
+  engine: Engine,
+  module: u8[],
+  path: string,
+  dir: string,
+): string | null {
+  const text = readTextFile(dir.joinPath("trap.txt"))
+  if text is IoError { return null }
+  const lines = split(text, "\n")
+  const at: i32[] = []
+  for l in lines.slice(1, lines.length) {
+    const offset = parseI32(l)
+    if offset != null && offset >= 0 { at.push(offset) }
+  }
+  const read = (file: string): string | null => {
+    const map = readTextFile(file)
+    return if map is IoError { null } else { map }
+  }
+  return trapReportOf(module, path, read, engine.name, lines[0], at)
+}

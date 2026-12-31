@@ -37,10 +37,11 @@ run without `-O`.
 callers. Under `-O` and `-O3` a call that was inlined shows only its innermost line, checks that were
 merged show one of their lines, and no function is named.
 
-A module that `vl build` wrote carries no lines, so that it stays small. `vl build --source-map` writes
-them to a `.map` file, which `vl run app.wasm` reads from where the module names it. For a module that
-is already in use, build again with the same flags and `--source-map`, which moves no code, and give
-the trap's offset to `vl addr2line`.
+A module that `vl build` wrote carries no lines, so that it stays small; `--names` without `-O` adds them to
+it. `vl build --source-map` writes them to a `.map` file, which `vl run app.wasm` and `vl addr2line` read from
+where the module names it, or else from `app.wasm.map`. The map has a mark of the code it belongs to, so
+that of another build gives no lines instead of wrong ones. For a module that is already in use, build again
+with the same flags and `--source-map`, which moves no code, and give the trap's offset to `vl addr2line`.
 
 ## Optimizing: binaryen and `-O3`
 

@@ -1,23 +1,23 @@
 // `vl addr2line <module.wasm> <location>...`: the source position of a module byte offset. The
 // CLI pump (`cli.vl`) drives it: `a2lBegin` and each `a2lResume` return the next request
 // (`A2L_*`) for the host to serve, until `A2L_DONE` leaves the answer in `a2lStdout`,
-// `a2lStderr` and `a2lExitCode`. It answers from the map the module's `sourceMappingURL` names,
-// then `<module>.map`, then the module's own `vl-src` rows; it never opens a URL map.
+// `a2lStderr` and `a2lExitCode`. `srcPlacesOf` says which places a module has, here and under a trap.
 
 import { WasmCursor, wcU32 } from "./wasm_read"
 import { WasmFuncs, wfAt, wfEmpty, wfName, wfNamed, wfRead } from "./wasm_funcs"
 import {
   MAP_SECTION,
   SrcRows,
-  srcMapText,
+  srcMapMark,
+  srcNoRows,
+  srcPlaceIn,
   srcRowsRead,
   srcSectionOf,
   srcStagedBytes,
-  srcStagedMapped,
+  srcStagedMoved,
   srcStagedRows,
   srcStagedUse,
 } from "./src_rows"
-import { i32ToStr } from "./ast"
 import {
   spFileStem,
   spFold,
@@ -47,8 +47,16 @@ const AW_STDIN = 5
 // column, or no position where `has` is false.
 type Place = { off: i32, has: boolean, src: i32, line: i32, col: i32 }
 
-// A source map read back, its places by offset.
-type SrcMap = { sources: string[], places: Place[] }
+// A source map read back, its places by offset, and what its `x_vl` says ("" for none).
+type SrcMap = { sources: string[], places: Place[], mark: string }
+
+// Where a module's code comes from. `fault` tells why there are no places: the module names `none`, its
+// map is `unread`able, or that map is of `other` code. `moved`: an optimizer moved the code.
+export type Places = {
+  src: SrcRows,
+  moved: boolean,
+  fault: "" | "none" | "unread" | "other",
+}
 
 // One `vl addr2line`, across the requests it makes.
 type Query = {
@@ -60,7 +68,7 @@ type Query = {
   // The maps to try, and the one asked for.
   cands: string[],
   cand: i32,
-  map: SrcMap,
+  src: SrcRows,
   // What the last request awaits (`AW_*`), and the path it names.
   wait: i32,
   path: string,
@@ -77,7 +85,7 @@ function newQuery(module: string, locs: string[]): Query {
     funcs: wfEmpty(),
     cands: [],
     cand: 0,
-    map: { sources: [], places: [] },
+    src: srcNoRows(),
     wait: AW_MODULE,
     path: module,
     out: [],
@@ -147,9 +155,7 @@ export function a2lResume(found: i32, text: string, bytes: u8[]): i32 {
     }
     q.bytes = bytes
     q.funcs = wfRead(bytes)
-    const url = a2lMapUrl(bytes)
-    if url != "" { q.cands.push(spJoin(spParent(q.module), url)) }
-    q.cands.push(q.module + ".map")
+    q.cands = srcMapFiles(bytes, q.module)
     return a2lNextMap(q)
   }
   if w == AW_MAP {
@@ -157,16 +163,18 @@ export function a2lResume(found: i32, text: string, bytes: u8[]): i32 {
       q.cand = q.cand + 1
       return a2lNextMap(q)
     }
-    const map = a2lParseMap(text)
-    if map == null {
+    const at = srcPlacesOf(q.bytes, text)
+    const file = "vl addr2line: `" + q.cands[q.cand]
+    if at.fault == "other" {
       return a2lFail(
         q,
-        "vl addr2line: `"
-          + q.cands[q.cand]
-          + "` is not a source map this can read",
+        file + "` was made for other code than `" + q.module + "` has",
       )
     }
-    q.map = map
+    if at.fault == "unread" {
+      return a2lFail(q, file + "` is not a source map this can read")
+    }
+    q.src = at.src
     return a2lResolveFrom(q, spParent(q.cands[q.cand]), AW_MAP_DIR)
   }
   if w == AW_MAP_DIR || w == AW_ENTRY_DIR {
@@ -210,8 +218,8 @@ function a2lNextMap(q: Query): i32 {
   // section does not record the entry, so it is taken to be `<stem>.vl`, the name `vl build`'s
   // default output implies; when that file sits beside the module, every path is resolved
   // from there, as a map's are.
-  const src = srcRowsRead(q.bytes)
-  if src == null {
+  const at = srcPlacesOf(q.bytes, null)
+  if at.fault != "" {
     return a2lFail(
       q,
       "vl addr2line: `"
@@ -225,7 +233,10 @@ function a2lNextMap(q: Query): i32 {
   let stem = spFileStem(q.module)
   if stem == "" { stem = "entry" }
   const entry = stem + ".vl"
-  q.map = a2lParseMap(srcMapText(src, "", entry)) ?? q.map
+  q.src = {
+    files: at.src.files.map((f) => if f == "" { entry } else { f }),
+    rows: at.src.rows,
+  }
   q.path = spJoin(spParent(q.module), entry)
   q.wait = AW_ENTRY
   return A2L_READ_TEXT
@@ -244,13 +255,13 @@ function a2lResolveFrom(q: Query, dir: string, wait: i32): i32 {
 }
 
 function a2lResolveSources(q: Query, dir: string) {
-  q.map.sources = a2lFilesFrom(q.map.sources, dir)
+  q.src = a2lRowsFrom(q.src, dir)
 }
 
-// The files of `sources`, which are relative to directory `dir`.
-function a2lFilesFrom(sources: readonly string[], dir: string): string[] {
+// `src`, whose files are relative to directory `dir`.
+function a2lRowsFrom(src: SrcRows, dir: string): SrcRows {
   const from = (s: string) => if spIsFile(s) && !spIsAbsolute(s) { spFold(spJoin(dir, s)) } else { s }
-  return sources.map(from)
+  return { files: src.files.map(from), rows: src.rows }
 }
 
 // Answers the locations on argv, or asks for stdin for `-`.
@@ -332,16 +343,8 @@ function a2lFind(s: string, sub: string): i32 {
 function a2lLine(q: Query, off: i32): string {
   const f = wfAt(q.funcs, off)
   if f < 0 { return "" }
-  let at: Place | null = null
-  for p in q.map.places {
-    if p.off > off { break }
-    at = p
-  }
-  if at == null || !at.has { return "" }
-  const src = at.src
-  const file = if src >= 0 && src < q.map.sources.length { q.map.sources[src] } else { "" }
-  let pos = i32ToStr(at.line + 1) + ":" + i32ToStr(at.col + 1)
-  if file != "" { pos = file + ":" + pos }
+  const pos = srcPlaceIn(q.src, off)
+  if pos == "" { return "" }
   // An unnamed function gets no index label: engines disagree on one (whether imported
   // functions count).
   const name = if wfNamed(q.funcs, f) { wfName(q.funcs, f) } else { "" }
@@ -425,53 +428,60 @@ function a2lMapUrl(b: u8[]): string {
   return if c == null { "" } else { a2lName(c, c.end) }
 }
 
-// Reads the places of the module the host staged (`srcInLoad`): its `vl-src` rows, or the source map
-// that a run with `-O` put into it. Returns 1, or 0 when it has neither.
-export function srcRowsLoad(): i32 {
-  const b = srcStagedBytes()
-  const src = srcRowsRead(b)
-  if src != null {
-    srcStagedUse(src, false)
-    return 1
-  }
-  const c = srcSectionOf(b, MAP_SECTION)
-  if c == null { return 0 }
-  return srcMapUse(__str_from_bytes__(c.b, c.pos, c.end - c.pos), "")
+// The files that may hold the source map of module `b`, itself read from `path`, in the order to try
+// them: the one that it names, then `<path>.map`.
+export function srcMapFiles(b: u8[], path: string): string[] {
+  const url = a2lMapUrl(b)
+  const beside = path + ".map"
+  return if url == "" { [beside] } else { [spJoin(spParent(path), url), beside] }
 }
 
-// Has the staged module's places answered from source map `text`, which stands in directory `dir`.
-// Returns 1, or 0 when it does not read.
-export function srcMapUse(text: string, dir: string): i32 {
-  const map = a2lParseMap(text)
-  if map == null { return 0 }
-  const rows: SrcRows = { files: a2lFilesFrom(map.sources, dir), rows: [] }
-  for p, i in map.places {
-    const to = if i + 1 < map.places.length { map.places[i + 1].off } else { 0x7fffffff }
+// The places of module `b`: those of `map`, the text of the first of its `srcMapFiles` that can be read;
+// where that is null, of the map that a run with `-O` put into the module, or its `vl-src` rows. A map
+// marked for other code gives none. One without a mark is another tool's, so its code has moved.
+export function srcPlacesOf(b: u8[], map: string | null): Places {
+  const none = (fault: "none" | "unread" | "other"): Places => ({ src: srcNoRows(), moved: false, fault })
+  const c = if map == null { srcSectionOf(b, MAP_SECTION) } else { null }
+  const text = if c == null { map } else { __str_from_bytes__(c.b, c.pos, c.end - c.pos) }
+  if text == null {
+    const own = srcRowsRead(b)
+    return if own == null { none("none") } else { { src: own, moved: false, fault: "" } }
+  }
+  const read = a2lParseMap(text)
+  if read == null { return none("unread") }
+  if read.places.length == 0 { return none("none") }
+  const still = srcMapMark(b, false)
+  const moved = read.mark != still
+  if read.mark != "" && moved && read.mark != still + " moved" {
+    return none("other")
+  }
+  const src: SrcRows = { files: read.sources, rows: [] }
+  for p, i in read.places {
+    const to = if i + 1 < read.places.length { read.places[i + 1].off } else { 0x7fffffff }
     if p.has {
-      rows.rows.push(
+      src.rows.push(
         { from: p.off, to, line: p.line + 1, col: p.col, file: p.src },
       )
     }
   }
-  srcStagedUse(rows, true)
-  return 1
+  return { src, moved, fault: "" }
+}
+
+// Has the staged module's places answered as `srcPlacesOf` says, their files named from directory `dir`.
+export function srcPlacesUse(map: string | null, dir: string): Places {
+  const at = srcPlacesOf(srcStagedBytes(), map)
+  srcStagedUse(a2lRowsFrom(at.src, dir), at.moved)
+  return at
+}
+
+// Reads the places that the staged module (`srcInLoad`) carries. Returns 1, or 0 when it has none.
+export function srcRowsLoad(): i32 {
+  return if srcPlacesUse(null, "").fault == "" { 1 } else { 0 }
 }
 
 // Has the files of the staged module's places, which are relative to directory `dir`, named from there.
 export function srcFilesFrom(dir: string) {
-  const src = srcStagedRows()
-  srcStagedUse(
-    { files: a2lFilesFrom(src.files, dir), rows: src.rows },
-    srcStagedMapped(),
-  )
-}
-
-// The file of the source map that the staged module names, relative to the module's directory, or "".
-export function srcMapUrlLen(): i32 {
-  return a2lMapUrl(srcStagedBytes()).length
-}
-export function srcMapUrlAt(j: i32): i32 {
-  return a2lMapUrl(srcStagedBytes())[j]
+  srcStagedUse(a2lRowsFrom(srcStagedRows(), dir), srcStagedMoved())
 }
 
 function a2lName(c: WasmCursor, end: i32): string {
@@ -494,6 +504,7 @@ function a2lParseMap(text: string): SrcMap | null {
   const sources: string[] = []
   let root = ""
   let mappings = ""
+  let mark = ""
   if !jEat(j, '{') { return null }
   if !jEat(j, '}') {
     let more = true
@@ -531,6 +542,11 @@ function a2lParseMap(text: string): SrcMap | null {
         const said = if jIsQuote(j) { jString(j) } else { null }
         if said == null { return null }
         mappings = said
+      } else if key == "x_vl" {
+        jWs(j)
+        const said = if jIsQuote(j) { jString(j) } else { null }
+        if said == null { return null }
+        mark = said
       } else if !jSkip(j) {
         return null
       }
@@ -544,6 +560,7 @@ function a2lParseMap(text: string): SrcMap | null {
   return {
     sources: sources.map((s) => if spIsFile(s) { root + s } else { s }),
     places,
+    mark,
   }
 }
 

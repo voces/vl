@@ -290,6 +290,8 @@ function total(ps: Point[]) {
   for p in ps { sum = sum + p.x }
   return sum
 }
+const ages: Map<string, i32> = Map()
+for who, age in ages { print(age + who.length) }
 print(inc(first([1])) + total([{ x: 1, y: 2 }]))
 `;
   for (const [mark, want] of [
@@ -299,10 +301,14 @@ print(inc(first([1])) + total([{ x: 1, y: 2 }]))
     ["total(ps:", "total: (ps: Point[]) => i32"],
     ["sum = 0", "sum: i32"],
     ["p in", "p: Point"],
+    ["who, age in", "who: string"],
+    ["age in", "age: i32"],
     ["first([1])", "first: (xs: i32[]) => i32"],
   ]) await says(text.replace(mark, `|${mark}`), want);
   await says("function g<T>(r: T): T {\n  const |f = () => r\n  return f()\n}\nprint(g(1))\n", "f: () => i32");
   await says('function |same<T>(x: T) { return x }\nprint(same(1))\nprint(same("s"))\n', "same: <T>(x: T) => T");
+  // A type error elsewhere leaves the answers standing.
+  await says('let |n = 1\nconst s: string = 2\nprint(n)\n', "n: i32");
   // The names of a pattern, and a type that a function declares.
   const places = `type Move = { plain: i32, type: i32 }
 function f(m: Move | null): i32 {
