@@ -2101,11 +2101,34 @@ function equal(
     const r_ = asMade(w, written.r)
     return equalNow(w, op, l_, r_, at, node, n, written.byValue)
   }
-  if areShownApart(w, written.l, written.r, n) {
+  if areShownApart(w, written.l, written.r, n)
+    && !areLinkedAt(w, written.l, written.r, n) {
     findsApart(w, node, op, true, written.l.ty, written.r.ty, false)
     return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
   }
   return equalNow(w, op, written.l, written.r, at, node, n, written.byValue)
+}
+
+// What `joining` says of `m` and `k`, members of the two sides `l` and `r` of `n`, by the types of their places: a test
+// doesn't change which empty lists are equal (E3.1b).
+function joinAt(
+  w: Walk,
+  l: Value,
+  r: Value,
+  m: i32,
+  k: i32,
+  n: BinExpr,
+): "apart" | "parts" | "alike" {
+  const a = if l.tree == null { givenAt(w, n.binLeft, l.ty) } else { l.ty }
+  const b = if r.tree == null { givenAt(w, n.binRight, r.ty) } else { r.ty }
+  return joining(w.ts, a, b, m, k)
+}
+
+// Whether a member of `l` and one of `r` are equal as empty ones, though they have no value in common.
+function areLinkedAt(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
+  return membersOf(w.ts, l.ty).some(
+    (m) => membersOf(w.ts, r.ty).some((k) => joinAt(w, l, r, m, k, n) == "alike"),
+  )
 }
 
 // Whether `l` and `r` have two members that only tests of what is in them tell apart. An empty list passes every such
@@ -2164,7 +2187,9 @@ function equalNow(
   byValue: boolean,
 ): Value {
   let isPlaced: boolean | null = null
-  const e = equalSeveral(
+  const isLinked = overlap(w.ts, l.ty, r.ty, byValue).how == "apart"
+    && areLinkedAt(w, l, r, n)
+  const e = if isLinked && !isSeveral(w.ts, l.ty) && !isSeveral(w.ts, r.ty) { alikeOnes(w, asOne(w, l), asOne(w, r), n) } else { equalSeveral(
     w,
     l,
     r,
@@ -2185,12 +2210,8 @@ function equalNow(
       if o.how == "some" && isUntold {
         return plain(BOOL, bothAre(w, a, b, valuesOf(n.binTpl == TRACKS)))
       }
-      const join = joining(w.ts, l.ty, r.ty, l_.ty, r_.ty)
-      if o.how == "some" && join == "alike" {
-        const how = valuesOf(n.binTpl == TRACKS)
-        how.alike = true
-        return plain(BOOL, bothAre(w, a, b, how))
-      }
+      const join = joinAt(w, l, r, l_.ty, r_.ty, n)
+      if join == "alike" && ["some", "apart"].includes(o.how) { return alikeOnes(w, a, b, n) }
       if haveOtherNames(w.ts, l_.ty, r_.ty) {
         const placed = isPlaced ?? haveOtherNames(w.ts, l.ty, r.ty)
         isPlaced = placed
@@ -2209,10 +2230,18 @@ function equalNow(
       if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
       return if o.how == "numbers" && typed { unlike(w, a, b, node, n.binTpl == TRACKS) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
     },
-  )
+  ) }
   if e == null { return equalAtBase(w, op, l, r, node, n, byValue) }
   if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
+}
+
+// `a == b`, whose empty lists, maps and sets are equal whatever their types.
+function alikeOnes(w: Walk, a: Value, b: Value, n: BinExpr): Value {
+  const how = valuesOf(n.binTpl == TRACKS)
+  how.alike = true
+  how.strict = haveOtherNumbers(w.ts, a.ty, b.ty)
+  return plain(BOOL, bothAre(w, a, b, how))
 }
 
 // Whether a value of type `t` has a part that no use gave a type yet, and several members of `other` may tell it one, so
