@@ -1,0 +1,131 @@
+// Which calls take the place of their function's own frame, and the space for arguments that each caller keeps for a
+// whole chain of such calls: one function goes on in another without touching what lies above its own frame.
+import { max } from "std:math"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RCall,
+  Rhs,
+  SBlock,
+  SEffect,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SLoop,
+  SReturn,
+  irSigOf,
+} from "../ir"
+import { RNoValue } from "../rep_node"
+import { repNodeAt } from "../rep_table"
+import { Chain, Gen, kindOf } from "./gen"
+import { argHomes, remOf } from "./homes"
+
+export function isVar(o: Opnd, v: i32): boolean {
+  return o is OVar && o.ov == v
+}
+
+function isVoid(f: IrFn): boolean {
+  return repNodeAt(f.reps, f.irRetRep) is RNoValue
+}
+
+// Whether function `at` gives nothing, as `f` knows it.
+function givesNothing(f: IrFn, at: i32): boolean {
+  const s = irSigOf(f, at)
+  return s >= 0 && repNodeAt(f.reps, f.irSigRet[s]) is RNoValue
+}
+
+// Whether `n` is a call with nothing to do behind it: its value is returned, or both give none. `last`: with nothing of the
+// function behind it.
+function isEnd(
+  f: IrFn,
+  n: IrNode,
+  r: RCall,
+  next: IrNode | null,
+  last: boolean,
+): boolean {
+  if r.caNever { return false }
+  if n is SLet {
+    return next is SReturn && next.rtHas && isVar(next.rtV, n.lDst)
+  }
+  const ends = last || next is SReturn && !next.rtHas
+  return ends && isVoid(f) && givesNothing(f, r.caCallee)
+}
+
+function walk(g: Gen, f: IrFn, c: Chain, ids: i32[], isLast: boolean) {
+  const called = (id: i32, n: IrNode, r: Rhs, i: i32) => {
+    const rem = remOf(g.p, f, r)
+    if rem >= 0 { c.others.push(rem) }
+    if !(r is RCall) || r.caCallee < g.p.imports.length { return }
+    const next = if i + 1 < ids.length { f.irNodes[ids[i + 1]] } else { null }
+    if isEnd(f, n, r, next, isLast && next == null) {
+      c.tails.add(id)
+      c.ends.push(r.caCallee)
+    } else {
+      c.others.push(r.caCallee)
+    }
+  }
+  for id, i in ids {
+    const n = f.irNodes[id]
+    const last = isLast && i + 1 == ids.length
+    if n is SLet { called(id, n, n.lRhs, i) }
+    if n is SEffect { called(id, n, n.efRhs, i) }
+    if n is SBlock { walk(g, f, c, n.bkBody, false) }
+    if n is SLoop { walk(g, f, c, n.lpBody, false) }
+    if n is SIf {
+      walk(g, f, c, n.siThen, last)
+      walk(g, f, c, n.siElse, last)
+    }
+    if n is SIntSwitch {
+      for b in n.isArms { walk(g, f, c, b, last) }
+      walk(g, f, c, n.isElse, last)
+    }
+  }
+}
+
+// Fills in `g.chains`.
+export function findChains(g: Gen) {
+  const from: Map<i32, i32[]> = Map()
+  const todo: i32[] = []
+  for at in g.fns.keys() {
+    const f = g.fns[at] ?? __trap__()
+    const own = argHomes(f.irParams.map((v) => kindOf(f, f.irVars[v].vRep)))
+    const c: Chain = {
+      tails: Set(),
+      ends: [],
+      others: [],
+      room: 8 * own.filter((h) => h < 0).length,
+    }
+    walk(g, f, c, f.irBody, true)
+    g.chains[at] = c
+    for e in c.ends {
+      const xs = from[e] ?? []
+      xs.push(at)
+      from[e] = xs
+    }
+    if c.room > 0 { todo.push(at) }
+  }
+  // Each function that needs more tells those that go on in it.
+  while true {
+    const at = todo.pop()
+    if at == null { return }
+    const room = roomOf(g, at)
+    for x in from[at] ?? [] {
+      const c = g.chains[x]
+      if c != null && c.room < room {
+        c.room = room
+        todo.push(x)
+      }
+    }
+  }
+}
+
+// The bytes that a caller of function `at` keeps for arguments.
+export function roomOf(g: Gen, at: i32): i32 { return g.chains[at]?.room ?? 0 }
+
+export function mostRoom(g: Gen, fns: i32[]): i32 {
+  let most = 0
+  for at in fns { most = max(most, roomOf(g, at)) }
+  return most
+}

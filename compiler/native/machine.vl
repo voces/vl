@@ -1,0 +1,329 @@
+// The machine form of a function: a small list of what its instructions do to registers and to the frame, which the
+// functions that write the bytes fill in as they go, and the checker that reads it.
+//
+// A register's number can say whose value it stands for (`tagged`). The checker follows every way through the function and
+// finds each read of a place that doesn't hold the value that the reader wants there. It knows a processor only by the
+// `Saves` it is given.
+import { includes } from "std:array"
+import { i32ToStr } from "../ast"
+
+// The memory at `base + index * 2^scale + disp`; an `index` of -1 is left out.
+export type Mem = { base: i32, index: i32, scale: i32, disp: i32 }
+export type Place = i32 | Mem
+
+// No place.
+export const NONE = -1
+
+// A register is five bits, and above them stands the value it is read for or written with, plus one. Variable `v` of the
+// function is value `2 * v`, and `2 * v + 1` while the operation that gives it a new one is being written: what the
+// operation still reads is the old one. On the base of a place in the frame, the tag is that of the memory.
+export function tagged(r: i32, value: i32): i32 {
+  return (r & 31) | ((value + 1) << 5)
+}
+export function regOf(r: i32): i32 { return r & 31 }
+function valueOf(r: i32): i32 { return (r >> 5) - 1 }
+
+export function tagPlace(p: Place, value: i32): Place {
+  if p is i32 { return tagged(p, value) }
+  return {
+    base: tagged(p.base, value),
+    index: p.index,
+    scale: p.scale,
+    disp: p.disp,
+  }
+}
+
+// What an instruction does. `copy`: `to` gets all of what `from` holds. `into`: `to` gets something made of `from`.
+// `address`: the same of the registers in `from`, not of the memory. `change`: `to` gets something made of both. `ask`: both
+// are read. `stack`: the stack pointer moves by `arg` bytes. `jump` and `branch` go to label `arg`, `bind` is its place.
+// `call` leaves only what a function gives back as it was, and loses the `arg` bytes above the stack pointer. `stop`:
+// what follows isn't reached from here. `leave`: the function ends, with all given back.
+//
+// Two write no bytes. `name`: what `to` holds is the value of its tag. `settle`: variable `arg` has its new value.
+export type Does = "copy"
+  | "into"
+  | "address"
+  | "change"
+  | "ask"
+  | "stack"
+  | "jump"
+  | "branch"
+  | "bind"
+  | "call"
+  | "stop"
+  | "leave"
+  | "name"
+  | "settle"
+export type Step = { does: Does, to: Place, from: Place, arg: i32 }
+
+// The registers that a function gives back, all it may count on as it starts, and those of the stack and the frame.
+export type Saves = { saved: i32[], always: i32[], stack: i32, frame: i32 }
+
+// Where a place of the frame stands among the places of a state, by its distance from the frame pointer.
+const FRAME = 16777216
+// The stack pointer as a function starts, seen from its frame pointer, with the return address there.
+const ENTRY = 8
+
+// What is known at one point: the values that each written place holds, and where the stack pointer is. The value of saved
+// register `r` as the function started is `-1 - r`.
+type State = { holds: Map<i32, i32[]>, top: i32 }
+
+type Check = {
+  of: Saves,
+  // Where what the caller keeps for arguments ends in the frame.
+  end: i32,
+  now: State | null,
+  labels: Map<i32, State>,
+  passed: Set<i32>,
+  again: boolean,
+  wrong: string | null,
+}
+
+function copyOf(s: State): State {
+  const holds: Map<i32, i32[]> = Map()
+  for k in s.holds.keys() { holds[k] = s.holds[k] ?? [] }
+  return { holds, top: s.top }
+}
+
+function meet(x: State, y: State): State {
+  const holds: Map<i32, i32[]> = Map()
+  for k in x.holds.keys() {
+    const ws = y.holds[k]
+    if ws != null {
+      holds[k] = (x.holds[k] ?? []).filter((v) => ws.includes(v))
+    }
+  }
+  return { holds, top: x.top }
+}
+
+function count(s: State): i32 {
+  let n = 0
+  for vs in s.holds.values() { n += 1 + vs.length }
+  return n
+}
+
+function find(c: Check, what: string) {
+  if c.wrong == null { c.wrong = what }
+}
+
+function said(value: i32): string {
+  if value < 0 { return "anything" }
+  return (if value % 2 == 1 { "new " } else { "" }) + "v" + i32ToStr(value ~/ 2)
+}
+
+function placed(k: i32): string {
+  return if k >= 32 { "frame " + i32ToStr(k - FRAME) } else { "register " + i32ToStr(k) }
+}
+
+// The place that `p` is in a state, or -1 for memory outside the frame.
+function keyOf(c: Check, s: State, p: Place): i32 {
+  if p is i32 { return regOf(p) }
+  const b = regOf(p.base)
+  if p.index >= 0 { return -1 }
+  if b == c.of.stack { return FRAME + s.top + p.disp }
+  if b != c.of.frame { return -1 }
+  if (s.holds[b] ?? []).includes(-1 - b) {
+    find(c, "the caller's frame is used")
+  }
+  return FRAME + p.disp
+}
+
+function readReg(c: Check, s: State, r: i32) {
+  if !c.of.always.includes(regOf(r)) { holdsIt(c, s, regOf(r), valueOf(r)) }
+}
+
+function holdsIt(c: Check, s: State, k: i32, value: i32) {
+  const vs = s.holds[k]
+  if vs == null || value >= 0 && !vs.includes(value) {
+    find(c, placed(k) + " does not hold " + said(value))
+  }
+}
+
+// Reads the registers that `p` names as an address.
+function readAddress(c: Check, s: State, p: Mem) {
+  const b = regOf(p.base)
+  if b != c.of.stack && b != c.of.frame { readReg(c, s, p.base) }
+  if p.index >= 0 { readReg(c, s, p.index) }
+}
+
+function read(c: Check, s: State, p: Place) {
+  if p is i32 {
+    if p >= 0 { readReg(c, s, p) }
+    return
+  }
+  readAddress(c, s, p)
+  const k = keyOf(c, s, p)
+  if k >= 0 { holdsIt(c, s, k, valueOf(p.base)) }
+}
+
+function write(c: Check, s: State, p: Place, values: i32[]) {
+  if !(p is i32) { readAddress(c, s, p) }
+  const k = keyOf(c, s, p)
+  if k < 0 { return }
+  if k >= FRAME && k < FRAME + s.top { find(c, "a write below the stack") }
+  if k >= FRAME + c.end || k == FRAME + ENTRY {
+    find(c, "a write to the caller's frame")
+  }
+  const own = valueOf(if p is i32 { p } else { p.base })
+  // What names an old value as its target would lose that value for those still to read it.
+  if own >= 0 && own % 2 == 0 { find(c, "a write to " + said(own)) }
+  s.holds[k] = if own < 0 || values.includes(own) { values } else { [...values, own] }
+}
+
+function go(c: Check, s: State, label: i32) {
+  const had = c.labels[label]
+  if had == null {
+    c.labels[label] = copyOf(s)
+    if c.passed.has(label) { c.again = true }
+    return
+  }
+  if had.top != s.top { find(c, "two heights of the stack at a label") }
+  const both = meet(had, s)
+  if count(both) < count(had) {
+    c.labels[label] = both
+    if c.passed.has(label) { c.again = true }
+  }
+}
+
+function settle(c: Check, s: State, v: i32) {
+  let found = false
+  for k in s.holds.keys() {
+    const vs = s.holds[k] ?? []
+    if vs.includes(2 * v + 1) { found = true }
+    if vs.includes(2 * v) || vs.includes(2 * v + 1) {
+      s.holds[k] = vs
+        .filter((x) => x != 2 * v)
+        .map((x) => if x == 2 * v + 1 { 2 * v } else { x })
+    }
+  }
+  if !found { find(c, "nothing is written to v" + i32ToStr(v)) }
+}
+
+function call(c: Check, s: State, bytes: i32) {
+  for k in s.holds.keys() {
+    const lost = if k < 32 { !c.of.saved.includes(k) } else { k < FRAME + s.top + bytes }
+    if lost { s.holds.delete(k) }
+  }
+}
+
+function leave(c: Check, s: State) {
+  if s.top != ENTRY { find(c, "the stack is not as it was") }
+  for r in c.of.saved {
+    if !(s.holds[r] ?? []).includes(-1 - r) {
+      find(c, "register " + i32ToStr(r) + " is not given back")
+    }
+  }
+}
+
+function copy(c: Check, s: State, x: Step) {
+  const to = x.to
+  const from = x.from
+  if to is i32 && regOf(to) == c.of.stack {
+    s.top = 0
+  } else if from is i32 && regOf(from) == c.of.stack {
+    if s.top != 0 { find(c, "the frame starts at another place") }
+    write(c, s, to, [])
+  } else {
+    read(c, s, from)
+    write(c, s, to, s.holds[keyOf(c, s, from)] ?? [])
+  }
+}
+
+function step(c: Check, s: State, x: Step) {
+  match x.does {
+    "copy" => copy(c, s, x)
+    "into" => {
+      read(c, s, x.from)
+      write(c, s, x.to, [])
+    }
+    "address" => {
+      if !(x.from is i32) { readAddress(c, s, x.from) }
+      write(c, s, x.to, [])
+    }
+    "change" => {
+      read(c, s, x.from)
+      read(c, s, x.to)
+      write(c, s, x.to, [])
+    }
+    "ask" => {
+      read(c, s, x.to)
+      read(c, s, x.from)
+    }
+    "stack" => {
+      s.top += x.arg
+    }
+    "jump" => {
+      go(c, s, x.arg)
+      c.now = null
+    }
+    "branch" => go(c, s, x.arg)
+    "bind" => {}
+    "call" => {
+      call(c, s, x.arg)
+      // What it gives.
+      for r in [0, 16] { s.holds[r] = [] }
+    }
+    "stop" => {
+      c.now = null
+    }
+    "leave" => {
+      leave(c, s)
+      c.now = null
+    }
+    "name" => {
+      const k = keyOf(c, s, x.to)
+      holdsIt(c, s, k, -1)
+      write(c, s, x.to, s.holds[k] ?? [])
+    }
+    "settle" => settle(c, s, x.arg)
+  }
+}
+
+// The first mistake in `steps`, a whole function that starts with its parameters in `came`, some of them in the `room` bytes
+// that its caller keeps for it; or null where every read finds what it wants.
+export function mistakeIn(
+  steps: Step[],
+  of: Saves,
+  came: Place[],
+  room: i32,
+): string | null {
+  const c: Check = {
+    of,
+    end: ENTRY + 8 + room,
+    now: null,
+    labels: Map(),
+    passed: Set(),
+    again: true,
+    wrong: null,
+  }
+  while c.again {
+    c.again = false
+    c.wrong = null
+    c.passed.clear()
+    const s: State = { holds: Map(), top: ENTRY }
+    for r in of.saved { s.holds[r] = [-1 - r] }
+    for p in came {
+      s.holds[if p is i32 { regOf(p) } else { FRAME + p.disp }] = []
+    }
+    c.now = s
+    for x, i in steps {
+      if x.does == "bind" {
+        const at = c.now
+        if at != null { go(c, at, x.arg) }
+        const known = c.labels[x.arg]
+        c.now = if known == null { null } else { copyOf(known) }
+        c.passed.add(x.arg)
+      }
+      const at = c.now
+      if at != null {
+        const before = c.wrong
+        step(c, at, x)
+        const found = c.wrong
+        if before == null && found != null {
+          c.wrong = "step " + i32ToStr(i) + ", " + x.does + ": " + found
+        }
+      }
+    }
+  }
+  return c.wrong
+}

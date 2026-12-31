@@ -30,14 +30,16 @@ import {
   irOpndRep,
 } from "../ir"
 import { Fn, NOWHERE, RegKind, SLOTS, isFloat, kindOf } from "./gen"
+import { Closed } from "../core/closed"
+import { HELP_F64_REM } from "../gen_state"
 import { R10, R12, R13, R8, R9, RBX, RDI, RSI } from "./x64"
 
 // The registers of arguments, which a call may change, and those that a function gives back as it found them. rbp, r14 and
 // r15 are no variable's: the frame, the heap and the thread's block.
 export const ARGS = [RDI, RSI, R8, R9, R10]
-const SAVED = [RBX, R12, R13]
+export const SAVED = [RBX, R12, R13]
 export const FLOAT_ARGS = [18, 19, 20, 21, 22, 23]
-const FLOAT_SAVED = [24, 25, 26, 27, 28, 29, 30]
+export const FLOAT_SAVED = [24, 25, 26, 27, 28, 29, 30]
 
 // The homes that arguments of `kinds` come in, in order: a register while one of its kind is left, then the stack.
 export function argHomes(kinds: RegKind[]): i32[] {
@@ -102,6 +104,11 @@ function rhsOf(n: IrNode): Rhs | null {
   return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
 }
 
+// The helper that `r` calls where it is a `%` of floats, or -1.
+export function remOf(p: Closed, f: IrFn, r: Rhs): i32 {
+  return if r is RPrimOp && r.poOp == "rem" && isFloat(kindOf(f, irOpndRep(f, r.poArgs[0]))) { p.helperAt(HELP_F64_REM) } else { -1 }
+}
+
 // Whether `n` runs a call, after which only the registers that a function gives back hold what they did.
 function calls(f: IrFn, n: IrNode): boolean {
   const r = rhsOf(n)
@@ -122,7 +129,7 @@ function scan(s: Scan, body: i32[], around: Loop[]) {
       // A temp that goes straight into a variable has no place of its own.
       if o is OVar && !s.fn.into.has(o.ov) { touch(s, o.ov, at, around) }
     }
-    if calls(f, n) { s.calls.push(at) }
+    if calls(f, n) && !s.fn.tails.has(id) { s.calls.push(at) }
     const r = rhsOf(n)
     if r is RRawOp && r.rwOp == "tee" { touch(s, r.rwImm, at + 1, around) }
     match n {
@@ -188,7 +195,7 @@ function hasCall(calls: i32[], from: i32, to: i32): boolean {
   return lo < calls.length && calls[lo] < to
 }
 
-// Fills in `fn.homes`, `fn.into`, `fn.saved`, `fn.slots` and `fn.stackArgs`. Gives the locals that a read may find before
+// Fills in `fn.homes`, `fn.into`, `fn.saved`, `fn.slots` and `fn.calls`. Gives the locals that a read may find before
 // anything is written to them, which start as zero.
 export function giveHomes(fn: Fn): i32[] {
   const f = fn.f
@@ -206,9 +213,9 @@ export function giveHomes(fn: Fn): i32[] {
     x.from = 0
     x.to = 0
     x.came = h
-    if h < 0 { fn.stackArgs += 1 }
   }
   scan(s, f.irBody, [])
+  fn.calls = s.calls.length > 0
   const zeros: i32[] = []
   for x in s.spans {
     if f.irVars[x.v].vKind == "local" && x.from >= 0 && !f.irHeld.has(x.v) {

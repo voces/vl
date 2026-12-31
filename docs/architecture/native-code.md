@@ -41,11 +41,20 @@ where that is empty.
 - **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
   hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last.
 - **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, the rest on the stack, and results in rax or
-  xmm0. The callee takes the stack arguments off, so a call at a function's end is a jump whatever the two take
-  (`compiler/native/code.vl`). rbx, r12, r13 and xmm8 to xmm14 are kept over a call.
-- **Frames.** Every function of the program pushes rbp and points it there, so the return address is at `rbp + 8`, and
-  rbp leads to the frame of each caller up to a 0. Below it are the saved registers and then the slots, all reached from
-  rbp. The code of `compiler/native/start.vl` makes no frame, and the stack's check runs before a function has its own.
+  xmm0. rbx, r12, r13 and xmm8 to xmm14 are kept over a call. A caller keeps the space for stack arguments at the end of
+  its frame, as much as the function and all that may take its place need (`compiler/native/chains.vl:findChains`), and
+  every function ends in a plain return. So a call at a function's end is a jump whatever the two take, and one of the
+  function itself goes behind the opening of its frame.
+- **Frames.** A function that calls nothing and keeps nothing on the stack has none. Every other pushes rbp and points it
+  there, so the return address is at `rbp + 8`, and rbp leads to the frame of each caller up to a 0. Below it are the
+  saved registers, the slots, and the space for arguments, all reached from rbp but the last. The code of
+  `compiler/native/start.vl` makes no frame, and the stack's check runs before a function has its own.
+- **Machine form.** Each instruction adds to `Asm.steps` what it reads and writes, where it goes and what a call loses, in
+  words that name no processor (`compiler/native/machine.vl:Step`). A variable's place carries the variable
+  (`gen.vl:placeOf`), or its next value where an operation writes one (`newPlaceOf`, up to `settle`).
+  `machine.vl:mistakeIn` follows every way through a function and finds a read of a place that doesn't hold what the
+  reader wants, a saved register or a stack pointer that isn't given back, and a write outside the frame. It doesn't know
+  what an operation calculates, which constant a place holds, or the flags. Every test and `grade` check each function.
 - **Stack.** The program runs on 512 MiB of its own. Every function compares its stack pointer with the limit before it
   makes its frame, and counts the frame in where that is over 16 KiB; the 64 KiB below the limit are for the others.
 - **Prints and traps.** `compiler/native/start.vl` has the first code, the prints, which wait in a buffer of 64 KiB, and
@@ -53,7 +62,8 @@ where that is empty.
 - **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
 - **Proof.** `tests/vl/native/x64.test.vl` reads every instruction back with GNU objdump, over all registers and forms
-  of address. `tests/vl/native/program.test.vl` and `numbers.test.vl` run programs of IR built by hand.
+  of address. `tests/vl/native/program.test.vl` and `numbers.test.vl` run programs of IR built by hand,
+  and `machine.test.vl` plants mistakes for the checker.
   `tests/vl/core/linked/native.vl` runs a fixed set of cases, with every operation that `tests/cases` reaches without an
   import, against their own `@log` and `@trap` lines; one that is refused fails. A change to `compiler/native/` also
   runs `vl run scripts/native.vl -- grade` by hand, which compares every program of `tests/cases` that has native code

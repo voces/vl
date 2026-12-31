@@ -1,13 +1,13 @@
 // The functions of a program as x86-64 code: their frames, statements and calls.
 //
-// Arguments come in registers and on the stack (`homes.vl:argHomes`), a result in rax or xmm0. A function takes its stack
-// arguments off as it returns, so that one can end by jumping to another with any number of them.
-import { mapIndexed, some } from "std:array"
+// Arguments come in registers and on the stack (`homes.vl:argHomes`), a result in rax or xmm0. A caller keeps space for
+// the stack arguments of all that may take the place of what it calls (`chains.vl`), so that one function can end by
+// jumping to another with more of them.
+import { includes, mapIndexed, some } from "std:array"
 import {
   IrFn,
   IrNode,
   OStr,
-  OVar,
   Opnd,
   RCall,
   RCopy,
@@ -36,11 +36,8 @@ import {
   SSetField,
   STrap,
   irBodyLeaves,
-  irSigOf,
 } from "../ir"
 import { irDuHeld, irDuOf, irDuUses } from "../ir_defuse"
-import { RNoValue } from "../rep_node"
-import { repNodeAt } from "../rep_table"
 import { HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
 import { AS_FAIL_RANGE } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
@@ -55,6 +52,7 @@ import {
   Turn,
   fnLabel,
   globalAt,
+  handsOver,
   isFloat,
   isSse,
   kindIn,
@@ -65,12 +63,16 @@ import {
   movBits,
   moveAll,
   moveOf,
+  newPlaceOf,
   placeAt,
   placeOf,
   refuse,
+  settle,
   trapTo,
 } from "./gen"
-import { argHomes, giveHomes } from "./homes"
+import { FLOAT_SAVED, SAVED, argHomes, giveHomes } from "./homes"
+import { isVar, mostRoom } from "./chains"
+import { Mem, NONE, Place, Saves, mistakeIn, tagPlace } from "./machine"
 import {
   Test,
   branch,
@@ -82,19 +84,16 @@ import {
   testOf,
 } from "./numbers"
 import {
+  ADD,
   CC_AE,
   CC_B,
   CMP,
   LEA,
-  MOV,
-  MOVSD,
-  MOVSD_TO,
-  MOV_TO,
-  Place,
   R11,
+  R14,
+  R15,
   RAX,
   RBP,
-  RCX,
   RDI,
   RSP,
   SUB,
@@ -102,10 +101,12 @@ import {
   alignLoop,
   bind,
   call as callTo,
+  does,
   ins,
   insImm,
   jcc,
   jmp,
+  jmpOut,
   jmpTable,
   memAt,
   newLabel,
@@ -122,22 +123,16 @@ const SMALL_FRAME = 16384
 
 // ── frames ───────────────────────────────────────────────────────────────────
 
-// Whether the frame is saved registers alone, which are pushed and popped.
+// Whether the frame's saved registers are pushed and popped.
 function isPushed(fn: Fn): boolean {
   return fn.slots == 0 && !fn.saved.some((r) => isSse(r))
 }
 
-function savedAt(i: i32): Place { return memAt(RBP, -8 * (i + 1)) }
-
-// Gives the saved registers back, all but rbp.
-function restore(g: Gen, fn: Fn) {
-  for r, i in fn.saved {
-    ins(g.a, if isSse(r) { MOVSD } else { MOV }, !isSse(r), r, savedAt(i))
-  }
-}
+function savedAt(i: i32): Mem { return memAt(RBP, -8 * (i + 1)) }
 
 function openFrame(g: Gen, fn: Fn) {
   const a = g.a
+  if !fn.hasFrame { return }
   if fn.frame <= SMALL_FRAME {
     ins(a, CMP, true, RSP, STACK_LIMIT)
   } else {
@@ -149,32 +144,32 @@ function openFrame(g: Gen, fn: Fn) {
   mov(a, RBP, RSP)
   if isPushed(fn) {
     for r in fn.saved { push(a, r) }
+    if fn.room > 0 { insImm(a, SUB, true, RSP, fn.room) }
     return
   }
   insImm(a, SUB, true, RSP, fn.frame)
-  for r, i in fn.saved {
-    ins(a, if isSse(r) { MOVSD_TO } else { MOV_TO }, !isSse(r), r, savedAt(i))
-  }
+  for r, i in fn.saved { mov(a, savedAt(i), r) }
 }
 
 // Takes the frame down, to the return address.
 function closeFrame(g: Gen, fn: Fn) {
+  const a = g.a
+  if !fn.hasFrame { return }
   if isPushed(fn) {
+    if fn.room > 0 { insImm(a, ADD, true, RSP, fn.room) }
     const n = fn.saved.length
-    for k in 1 to n { pop(g.a, fn.saved[n - k]) }
+    for k in 1 to n { pop(a, fn.saved[n - k]) }
   } else {
-    restore(g, fn)
-    mov(g.a, RSP, RBP)
+    for r, i in fn.saved { mov(a, r, savedAt(i)) }
+    mov(a, RSP, RBP)
   }
-  pop(g.a, RBP)
-}
-
-function giveBack(g: Gen, fn: Fn) {
-  closeFrame(g, fn)
-  ret(g.a, 8 * fn.stackArgs)
+  pop(a, RBP)
 }
 
 // ── calls ────────────────────────────────────────────────────────────────────
+
+// Where argument `n` on the stack is, seen from the stack pointer as its function starts.
+function stackArg(n: i32): Mem { return memAt(RSP, 8 + 8 * n) }
 
 // Calls `r` and puts what it gives, a value of `kind`, at `to`. As a `tail` it takes the place of this function's own frame.
 function call(
@@ -190,47 +185,30 @@ function call(
   if !g.fns.has(r.caCallee) { return refuse(g, "a call of a shared helper") }
   if r.caWb.length > 0 { return refuse(g, "a record given as its fields") }
   const kinds = r.caArgs.map((o) => kindIn(g, fn, o, "an argument"))
+  // Where the frame ends, or where this function's own arguments came.
   const homes = argHomes(kinds)
-  const room = 8 * homes.filter((h) => h < 0).length
-  if room > 0 {
-    insImm(a, SUB, true, RSP, room)
-    for h, i in homes {
-      if h < 0 { load(g, fn, memAt(RSP, 8 * (-1 - h)), r.caArgs[i]) }
-    }
-  }
-  const ms: Move[] = []
-  for h, i in homes {
-    if h >= 0 { ms.push(moveOf(g, fn, h, r.caArgs[i])) }
-  }
-  moveAll(a, ms)
-  if tail { return jumpTo(g, fn, r.caCallee, room) }
-  callTo(a, fnLabel(g, r.caCallee))
+  const at = homes.map(
+    (h): Place => if h >= 0 { h } else if tail { placeAt(fn, h) } else { memAt(RSP, 8 * (-1 - h)) },
+  )
+  moveAll(a, at.mapIndexed((to_, i) => moveOf(g, fn, to_, r.caArgs[i])))
+  if tail { return jumpTo(g, fn, r, homes) }
+  for p, i in at { handsOver(g, p, r.caArgs[i]) }
+  callTo(a, fnLabel(g, r.caCallee), fn.room)
   if r.caNever { return ud2(a) }
   if to != null { mov(a, to, if isFloat(kind) { XMM0 } else { RAX }) }
 }
 
-// Leaves this function for function `at`, whose arguments are in their registers and in the `room` bytes on the stack.
-function jumpTo(g: Gen, fn: Fn, at: i32, room: i32) {
-  const a = g.a
-  if room == 0 && fn.stackArgs == 0 {
-    closeFrame(g, fn)
-    return jmp(a, fnLabel(g, at))
+// Leaves this function for the one that `r` calls, whose arguments are where it wants them.
+function jumpTo(g: Gen, fn: Fn, r: RCall, homes: i32[]) {
+  if r.caCallee == fn.at {
+    for h, i in homes { handsOver(g, placeAt(fn, h), r.caArgs[i]) }
+    return jmp(g.a, fn.again)
   }
-  // The new arguments end where this function's own do, with the return address below them. They move up, so the highest
-  // goes first, after all that they may cover is read.
-  const top = 16 + 8 * fn.stackArgs
-  const back = memAt(RBP, top - room - 8)
-  mov(a, R11, memAt(RBP, 8))
-  mov(a, RCX, memAt(RBP, 0))
-  restore(g, fn)
-  for k in 1 to room ~/ 8 {
-    mov(a, RAX, memAt(RSP, room - 8 * k))
-    mov(a, memAt(RBP, top - 8 * k), RAX)
+  closeFrame(g, fn)
+  for h, i in homes {
+    handsOver(g, if h >= 0 { h } else { stackArg(-1 - h) }, r.caArgs[i])
   }
-  mov(a, back, R11)
-  ins(a, LEA, true, RSP, back)
-  mov(a, RBP, RCX)
-  jmp(a, fnLabel(g, at))
+  jmpOut(g.a, fnLabel(g, r.caCallee))
 }
 
 function hostCall(g: Gen, fn: Fn, r: RCall) {
@@ -238,13 +216,14 @@ function hostCall(g: Gen, fn: Fn, r: RCall) {
   const l = g.runtime.prints[name]
   if l == null { return refuse(g, "the host's " + name) }
   load(g, fn, RDI, r.caArgs[0])
-  callTo(g.a, l)
+  handsOver(g, RDI, r.caArgs[0])
+  callTo(g.a, l, 0)
 }
 
 // Adds `text` to what waits to be printed.
 function sayText(g: Gen, text: string) {
   loadText(g, text)
-  callTo(g.a, g.runtime.text)
+  callTo(g.a, g.runtime.text, 0)
 }
 
 function printText(g: Gen, r: RPrint) {
@@ -253,8 +232,8 @@ function printText(g: Gen, r: RPrint) {
   if r.pnFlush < 0 { return sayText(g, o.osText) }
   sayText(g, o.osText + "\n")
   match g.p.imports[r.pnFlush] {
-    "__print_str_flush__" => callTo(g.a, g.runtime.line)
-    TRAP_FLUSH => callTo(g.a, g.runtime.reason)
+    "__print_str_flush__" => callTo(g.a, g.runtime.line, 0)
+    TRAP_FLUSH => callTo(g.a, g.runtime.reason, 0)
     _ => refuse(g, "a print to " + g.p.imports[r.pnFlush])
   }
 }
@@ -274,12 +253,12 @@ function castFails(g: Gen, fn: Fn, n: SRawOp) {
     push(g.a, RDI)
     sayText(g, text.osText)
     pop(g.a, RDI)
-    callTo(g.a, g.runtime.digits)
+    callTo(g.a, g.runtime.digits, 0)
     sayText(g, " is " + AS_FAIL_RANGE + "\n")
   } else {
     sayText(g, text.osText + "a float does not fit\n")
   }
-  callTo(g.a, g.runtime.reason)
+  callTo(g.a, g.runtime.reason, 0)
 }
 
 // ── values ───────────────────────────────────────────────────────────────────
@@ -322,9 +301,9 @@ function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
     }
     "test" => setTest(g, testNonZero(g, fn, r.rwArgs[0]), to)
     "tee" => {
-      const v = placeOf(g, fn, r.rwImm)
-      load(g, fn, v, r.rwArgs[0])
-      mov(g.a, to, v)
+      load(g, fn, newPlaceOf(g, fn, r.rwImm), r.rwArgs[0])
+      settle(g, r.rwImm)
+      mov(g.a, to, placeOf(g, fn, r.rwImm))
     }
     "bits64" => load(g, fn, to, r.rwArgs[0])
     _ => refuse(g, "RRawOp " + r.rwOp)
@@ -332,8 +311,6 @@ function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
 }
 
 // ── statements ───────────────────────────────────────────────────────────────
-
-function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
 // The open frame of `label`, or null.
 function openAt(fn: Fn, label: i32): Frame | null {
@@ -365,36 +342,36 @@ function turnOf(g: Gen, fn: Fn, n: SLoop): Turn | null {
   return { asks: x.lRhs, inside: newLabel(g.a), leave }
 }
 
-function ifElse(g: Gen, fn: Fn, n: SIf, t: Test, last: boolean) {
+function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
   const a = g.a
   const onThen = onlyBranch(fn, n.siThen)
   if onThen != null {
     branch(g, t, true, onThen)
-    return body(g, fn, n.siElse, last)
+    return body(g, fn, n.siElse)
   }
   const onElse = onlyBranch(fn, n.siElse)
   if onElse != null {
     branch(g, t, false, onElse)
-    return body(g, fn, n.siThen, last)
+    return body(g, fn, n.siThen)
   }
   const past = newLabel(a)
   if n.siThen.length == 0 {
     branch(g, t, true, past)
   } else if n.siElse.length == 0 {
     branch(g, t, false, past)
-    body(g, fn, n.siThen, last)
+    body(g, fn, n.siThen)
   } else {
     const other = newLabel(a)
     branch(g, t, false, other)
-    body(g, fn, n.siThen, last)
+    body(g, fn, n.siThen)
     if !irBodyLeaves(fn.f, n.siThen) { jmp(a, past) }
     bind(a, other)
   }
-  body(g, fn, n.siElse, last)
+  body(g, fn, n.siElse)
   bind(a, past)
 }
 
-function switchOn(g: Gen, fn: Fn, n: SIntSwitch, last: boolean) {
+function switchOn(g: Gen, fn: Fn, n: SIntSwitch) {
   const a = g.a
   load(g, fn, RAX, n.isOn)
   // An i32 fills the register by this, whose upper half is then 0.
@@ -412,98 +389,61 @@ function switchOn(g: Gen, fn: Fn, n: SIntSwitch, last: boolean) {
   )
   for b, k in n.isArms {
     bind(a, arms[k])
-    body(g, fn, b, last)
+    body(g, fn, b)
     if !irBodyLeaves(fn.f, b) { jmp(a, past) }
   }
   bind(a, other)
-  body(g, fn, n.isElse, last)
+  body(g, fn, n.isElse)
   bind(a, past)
 }
 
-function isVoid(f: IrFn): boolean {
-  return repNodeAt(f.reps, f.irRetRep) is RNoValue
-}
-
-// Whether function `at` gives nothing, as `f` knows it.
-function givesNothing(f: IrFn, at: i32): boolean {
-  const s = irSigOf(f, at)
-  return s >= 0 && repNodeAt(f.reps, f.irSigRet[s]) is RNoValue
-}
-
-// Whether call `r` can take the place of this function's own frame.
-function canJump(g: Gen, r: RCall): boolean {
-  return !r.caNever && r.caCallee >= g.p.imports.length
-}
-
-// The statements `ids`; `last`: with nothing of the function behind them.
-function body(g: Gen, fn: Fn, ids: i32[], last: boolean) {
+function body(g: Gen, fn: Fn, ids: i32[]) {
   let i = 0
   while i < ids.length {
     const next = if i + 1 < ids.length { fn.f.irNodes[ids[i + 1]] } else { null }
     const n = fn.f.irNodes[ids[i]]
-    const both = n is SLet
-      && letAndNext(g, fn, n, next, last && i + 2 == ids.length)
-      || n is SEffect
-      && effectAndNext(g, fn, n, next, last && next == null)
-    if both {
-      i += 2
-      continue
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RCall && fn.tails.has(ids[i]) {
+      // The return behind it, if any, is the other function's.
+      return call(g, fn, r, null, "none", true)
     }
-    statement(g, fn, n, last && next == null)
-    i += 1
+    i += if n is SLet && next != null && letAndNext(g, fn, n, next) {
+      2
+    } else {
+      statement(g, fn, n)
+      1
+    }
   }
 }
 
-// `n` and the statement behind it as one, where they go together: a test and its `if`, a call and the return of what it
-// gives, or a temp and the variable that it is for. False, with nothing written, where they don't.
-function letAndNext(
-  g: Gen,
-  fn: Fn,
-  n: SLet,
-  next: IrNode | null,
-  last: boolean,
-): boolean {
-  if next == null || fn.uses[n.lDst] != 1 { return false }
-  const r = n.lRhs
+// `n` and the statement behind it as one, where they go together: a test and its `if`, or a temp and the variable that it
+// is for. False, with nothing written, where they don't.
+function letAndNext(g: Gen, fn: Fn, n: SLet, next: IrNode): boolean {
+  if fn.uses[n.lDst] != 1 { return false }
   if next is SIf && isVar(next.siCond, n.lDst) {
-    const t = testOf(g, fn, r)
+    const t = testOf(g, fn, n.lRhs)
     if t == null { return false }
-    ifElse(g, fn, next, t, last)
-    return true
-  }
-  if next is SReturn && next.rtHas && isVar(next.rtV, n.lDst) && r is RCall {
-    if !canJump(g, r) { return false }
-    call(g, fn, r, null, "none", true)
+    ifElse(g, fn, next, t)
     return true
   }
   const v = fn.into[n.lDst]
   if v == null { return false }
-  value(g, fn, r, placeOf(g, fn, v), fn.varKinds[v])
+  gives(g, fn, n.lRhs, v)
   return true
 }
 
-// The same for a call that gives nothing, at the end of a function that gives nothing.
-function effectAndNext(
-  g: Gen,
-  fn: Fn,
-  n: SEffect,
-  next: IrNode | null,
-  last: boolean,
-): boolean {
-  const r = n.efRhs
-  const ends = last || next is SReturn && !next.rtHas
-  if !(r is RCall)
-    || !ends
-    || !canJump(g, r)
-    || !isVoid(fn.f)
-    || !givesNothing(fn.f, r.caCallee) {
-    return false
-  }
-  call(g, fn, r, null, "none", true)
-  return true
+// Gives variable `v` the value of `r`.
+function gives(g: Gen, fn: Fn, r: Rhs, v: i32) {
+  value(g, fn, r, newPlaceOf(g, fn, v), fn.varKinds[v])
+  settle(g, v)
 }
 
-function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
+function assign(g: Gen, fn: Fn, v: i32, o: Opnd) {
+  load(g, fn, newPlaceOf(g, fn, v), o)
+  settle(g, v)
+}
+
+function statement(g: Gen, fn: Fn, n: IrNode) {
   const a = g.a
   match n {
     SLet => {
@@ -516,9 +456,9 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
         }
         return refuse(g, "a value on the heap")
       }
-      value(g, fn, r, placeOf(g, fn, n.lDst), kind)
+      gives(g, fn, r, n.lDst)
     }
-    SAssign => load(g, fn, placeOf(g, fn, n.asDst), n.asSrc)
+    SAssign => assign(g, fn, n.asDst, n.asSrc)
     SGlobalSet => {
       const kind = kindIn(g, fn, n.gsSrc, "a module variable")
       load(g, fn, globalOf(g, n.gsSym, kind), n.gsSrc)
@@ -533,11 +473,11 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
     }
     // Its operand is a variable or a constant, which does nothing.
     SDrop => {}
-    SIf => ifElse(g, fn, n, testNonZero(g, fn, n.siCond), last)
+    SIf => ifElse(g, fn, n, testNonZero(g, fn, n.siCond))
     SBlock => {
       const past = newLabel(a)
       fn.open.push({ of: n.bkLabel, to: past, out: n.bkOut, turn: null })
-      body(g, fn, n.bkBody, false)
+      body(g, fn, n.bkBody)
       fn.open.pop()
       bind(a, past)
     }
@@ -548,19 +488,19 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
       bind(a, top)
       fn.open.push({ of: n.lpLabel, to: top, out: -1, turn })
       if turn == null {
-        body(g, fn, n.lpBody, false)
+        body(g, fn, n.lpBody)
       } else {
-        body(g, fn, n.lpBody.slice(0, 2), false)
+        body(g, fn, n.lpBody.slice(0, 2))
         alignLoop(a)
         bind(a, turn.inside)
-        body(g, fn, n.lpBody.slice(2, n.lpBody.length), false)
+        body(g, fn, n.lpBody.slice(2, n.lpBody.length))
       }
       fn.open.pop()
     }
     SBr => {
       const x = openAt(fn, n.brLabel)
       if x == null { return refuse(g, "a branch out of its frames") }
-      if n.brHas { load(g, fn, placeOf(g, fn, x.out), n.brVal) }
+      if n.brHas { assign(g, fn, x.out, n.brVal) }
       const t = if x.turn == null { null } else { testOf(g, fn, x.turn.asks) }
       if x.turn == null || t == null { return jmp(a, x.to) }
       branch(g, t, true, x.turn.inside)
@@ -569,12 +509,17 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
     SReturn => {
       if n.rtHas {
         const kind = kindIn(g, fn, n.rtV, "a result")
-        load(g, fn, if isFloat(kind) { XMM0 } else { RAX }, n.rtV)
+        const at = if isFloat(kind) { XMM0 } else { RAX }
+        load(g, fn, at, n.rtV)
+        closeFrame(g, fn)
+        handsOver(g, at, n.rtV)
+      } else {
+        closeFrame(g, fn)
       }
-      giveBack(g, fn)
+      ret(a)
     }
     STrap => jmp(a, trapTo(g, UNREACHABLE))
-    SIntSwitch => switchOn(g, fn, n, last)
+    SIntSwitch => switchOn(g, fn, n)
     SRawOp => castFails(g, fn, n)
     // An index is of a list, which is refused where it is made.
     SBoundsCheck => {}
@@ -584,13 +529,22 @@ function statement(g: Gen, fn: Fn, n: IrNode, last: boolean) {
 
 // ── functions ────────────────────────────────────────────────────────────────
 
+const SAVES: Saves = {
+  saved: [...SAVED, ...FLOAT_SAVED, RBP],
+  always: [RSP, R14, R15],
+  stack: RSP,
+  frame: RBP,
+}
+
 // Writes function `f` of number `at`.
 export function writeFn(g: Gen, at: i32, f: IrFn) {
   const a = g.a
   const d = irDuOf(f)
   irDuHeld(f, d)
+  const chain = g.chains[at] ?? __trap__()
   const fn: Fn = {
     f,
+    at,
     varKinds: f.irVars.map((v) => kindOf(f, v.vRep)),
     homes: f.irVars.map((_) => NOWHERE),
     uses: f.irVars.mapIndexed((_, v) => irDuUses(d, v).length),
@@ -598,25 +552,37 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     open: [],
     saved: [],
     slots: 0,
-    stackArgs: 0,
     frame: 0,
+    tails: chain.tails,
+    room: mostRoom(g, chain.others),
+    calls: false,
+    hasFrame: false,
+    again: newLabel(a),
   }
+  a.steps = []
   if f.irRetExtra.length > 0 { refuse(g, "a record given as its fields") }
   const zeros = giveHomes(fn)
-  fn.frame = 8 * (fn.slots + fn.saved.length)
+  fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
+  fn.hasFrame = fn.calls || fn.frame > 0 || chain.room > 0
   bind(a, fnLabel(g, at))
   openFrame(g, fn)
   const kinds = f.irParams.map((v) => fn.varKinds[v])
+  if kinds.includes("none") { refuse(g, "a parameter on the heap") }
+  const came = argHomes(kinds).map((h) => placeAt(fn, h))
+  // What stands there, also when the function starts itself again, are the parameters' values.
+  bind(a, fn.again)
+  for p, i in came {
+    does(a, "name", tagPlace(p, 2 * f.irParams[i] + 1), NONE, 0)
+    settle(g, f.irParams[i])
+  }
   const ms: Move[] = []
-  for h, i in argHomes(kinds) {
+  for p, i in came {
     const v = f.irParams[i]
-    if kinds[i] == "none" {
-      refuse(g, "a parameter on the heap")
-    } else if fn.homes[v] != NOWHERE {
+    if fn.homes[v] != NOWHERE {
       ms.push(
         {
-          mvTo: placeOf(g, fn, v),
-          mvFrom: placeAt(fn, h),
+          mvTo: newPlaceOf(g, fn, v),
+          mvFrom: tagPlace(p, 2 * v),
           mvBits: 0,
           mvKind: kinds[i],
         },
@@ -624,11 +590,22 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     }
   }
   moveAll(a, ms)
+  for v in f.irParams {
+    if fn.homes[v] != NOWHERE { settle(g, v) }
+  }
   for v in zeros {
     if fn.varKinds[v] != "none" {
-      movBits(a, placeOf(g, fn, v), fn.varKinds[v], 0)
+      movBits(a, newPlaceOf(g, fn, v), fn.varKinds[v], 0)
+      settle(g, v)
     }
   }
-  body(g, fn, f.irBody, true)
-  if !irBodyLeaves(f, f.irBody) { giveBack(g, fn) }
+  body(g, fn, f.irBody)
+  if !irBodyLeaves(f, f.irBody) {
+    closeFrame(g, fn)
+    ret(a)
+  }
+  if g.checks {
+    const wrong = mistakeIn(a.steps, SAVES, came, chain.room)
+    if wrong != null { g.wrong.push(f.irName + ": " + wrong) }
+  }
 }
