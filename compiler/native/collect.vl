@@ -21,17 +21,17 @@ import {
 } from "../ir"
 import { REP_BOOL, REP_I32, REP_I64, Reps, repMint } from "../rep_table"
 import {
+  BLOCK,
   HEAD_BITS,
   HEAD_MOVED,
+  OLD,
   SMALL_SIZES,
   STEP,
   STEP_BITS,
   Sizes,
 } from "./layout"
 
-// The steps in a block, a mebibyte, and the blocks that a program fills before its first collection. After each it may
-// fill as many again as that left.
-export const BLOCK = 131072
+// The blocks that a program fills before its first collection. After each it may fill as many again as that left.
 export const FIRST_LIMIT = 64
 
 // The collector's part of the thread's block, as distances from its start: the start of the heap, the place of the next
@@ -56,7 +56,9 @@ export const CODE_AT = 136
 export const CONSTANTS_END_AT = 144
 // The most that `LIMIT_AT` may say, so that a collection has room for its copies.
 export const HALF_AT = 152
-export const AFTER_WORDS = 160
+// The end of the constants that can refer to an object that moves; the others stand behind them.
+export const WALKED_END_AT = 160
+export const AFTER_WORDS = 168
 
 // The numbers of its functions, above any of a program's. `FULL` ends the program (`start.vl`).
 export const FULL = 1000000000
@@ -191,7 +193,7 @@ function ret(w: Write, v: Val) { stmt(w, { rtHas: true, rtV: val(v) }) }
 
 // What the program is built with: the sizes in its objects, and `moves`, by which every object moves whenever a new one is
 // made, as a test of the lists of references. `most` is how many blocks it asks the system for, and `skips` how many of
-// them it leaves out, as a test of what happens at the heap's end.
+// them it never uses, as a test of what happens at the heap's end: a collection's limit doesn't know of them.
 export type Shape = {
   sizes: Sizes,
   moves: boolean,
@@ -199,8 +201,12 @@ export type Shape = {
   skips: i32,
 }
 
-// The blocks that a heap may have, which is as far as a reference of the small size reaches.
+// The blocks that a heap has where nobody says otherwise, which is as far as a reference of the small size reaches; and
+// the most that it may have, with the large size about half of what Linux has addresses for.
 export const MOST_BLOCKS = 32768
+export function mostBlocks(sizes: Sizes): i32 {
+  return if sizes.ref == 4 { MOST_BLOCKS } else { 1 << 26 }
+}
 
 export function shapeOf(
   sizes: Sizes,
@@ -214,7 +220,13 @@ export const PLAIN: Shape = shapeOf(SMALL_SIZES, false)
 
 // The functions by number. `table` is how far into the thread's block the blocks have their entries: the
 // number of the next in the chain, 0 for none, and in the other half of the eight bytes how many steps its objects take.
-export function collector(reps: Reps, s: Shape, table: i32): Map<i32, IrFn> {
+// `types` is the greatest type number.
+export function collector(
+  reps: Reps,
+  s: Shape,
+  table: i32,
+  types: i32,
+): Map<i32, IrFn> {
   const out: Map<i32, IrFn> = Map()
   const none = repMint(reps, { nvNever: false })
   const write = (
@@ -296,6 +308,11 @@ export function collector(reps: Reps, s: Shape, table: i32): Map<i32, IrFn> {
     const head = let_(w, load(w, old, 0, LOAD_U32))
     const moved = asks(w, "ne", op(w, "and", head, HEAD_MOVED), 0)
     if_(w, moved, () => ret(w, load(w, old, s.sizes.header, loadRef)))
+    if s.moves {
+      // No type has number 0, and what a collection overwrote is above them all.
+      const n = op(w, "sub", op(w, "shru", head, HEAD_BITS), 1)
+      if_(w, asks(w, "ltu", n, types), () => {}, () => stmt(w, { tpWhy: 0 }))
+    }
     const size = let_(w, load(w, typeAt(w, t, head), 0, LOAD_U32))
     const steps = let_(w, op(w, "shru", size, STEP_BITS))
     const to = let_(w, load(w, t, NEXT_AT))
@@ -390,7 +407,7 @@ export function collector(reps: Reps, s: Shape, table: i32): Map<i32, IrFn> {
     const at = let_(w, 1)
     while_(
       w,
-      () => asks(w, "lt", at, load(w, t, CONSTANTS_END_AT)),
+      () => asks(w, "lt", at, load(w, t, WALKED_END_AT)),
       () => set(w, at, call(w, SCAN, [t, at], true)),
     )
     const b = let_(w, load(w, t, USED_AT))
@@ -425,7 +442,7 @@ export function collector(reps: Reps, s: Shape, table: i32): Map<i32, IrFn> {
           ),
         )
         while_(w, () => asks(w, "lt", x, end), () => {
-          store(w, x, 0, oiOf(REP_I64, 0x7bad7bad7bad7bad))
+          store(w, x, 0, oiOf(REP_I64, OLD as i64 << 32 | OLD as i64))
           set(w, x, plus(w, x, 8))
         })
       }

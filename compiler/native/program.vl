@@ -6,9 +6,8 @@ import { sortStable } from "../listutil"
 import { writeFn } from "./code"
 import { findChains } from "./chains"
 import { READ, RUN, Segment, elfFile } from "./elf"
-import { FULL, PLAIN, Shape, collector } from "./collect"
-import { FirstNum } from "../first_value"
-import { BLOCK_TABLE, Gen, globalAt } from "./gen"
+import { FULL, PLAIN, Shape, collector, mostBlocks } from "./collect"
+import { Gen, blockTable, globalAt } from "./gen"
 import { constantsOf, putBits } from "./constants"
 import { layoutMistake, listsOf, tableOf } from "./layout"
 import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
@@ -25,7 +24,7 @@ export function nativeFile(
 ): Native {
   const a = newAsm()
   const table = tableOf(p.reps.types, shape.sizes)
-  const { firsts, constants } = constantsOf(table, p.globals)
+  const { firsts, constants, walked } = constantsOf(table, p.globals)
   const g: Gen = {
     a,
     p,
@@ -48,9 +47,14 @@ export function nativeFile(
     table,
     firsts,
     constants,
+    walked,
+    roots: Set(),
     sites: [],
     checks,
     wrong: [],
+  }
+  if shape.most > mostBlocks(shape.sizes) {
+    g.refused.add("a heap of so many blocks")
   }
   if checks {
     const wrong = layoutMistake(table)
@@ -62,7 +66,7 @@ export function nativeFile(
   }
   const rem = p.helper(HELP_F64_REM)
   if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
-  const own = collector(p.reps, shape, BLOCK_TABLE)
+  const own = collector(p.reps, shape, blockTable(p.globals.length), table.all)
   for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
   g.labels[FULL] = newLabel(a)
   findChains(g)
@@ -109,13 +113,11 @@ export function nativeFile(
 
 // Writes what the collector reads of the program (`layout.vl:Lists`).
 function writeTables(g: Gen) {
-  const variables: i32[] = []
-  for v, i in g.p.globals {
-    if v != null && g.firsts[i] != null && !(v.vrFirst is FirstNum) {
-      variables.push(globalAt(i).disp)
-    }
-  }
-  const x = listsOf(g.table, g.sites, variables)
+  const x = listsOf(
+    g.table,
+    g.sites,
+    g.roots.values().map((i) => globalAt(i).disp),
+  )
   const put = (label: i32, words: i32[]) => {
     bind(g.a, label)
     for w in words { putBits(g.a.code, w as i64, 4) }

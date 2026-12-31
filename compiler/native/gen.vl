@@ -7,14 +7,7 @@ import { findIndex, some } from "std:array"
 import { Closed } from "../core/closed"
 import { repPart } from "../ir_rep_store"
 import { IrFn, OImm, OStr, OVar, Opnd, Rhs, irOpndRep } from "../ir"
-import {
-  AFTER_WORDS,
-  HEAP_AT,
-  MOST_BLOCKS,
-  NEXT_AT,
-  ROOM_END_AT,
-  Shape,
-} from "./collect"
+import { AFTER_WORDS, HEAP_AT, NEXT_AT, ROOM_END_AT, Shape } from "./collect"
 import { Site, Table } from "./layout"
 import {
   Asm,
@@ -61,19 +54,23 @@ export const NOWHERE = -2147483648
 
 // The thread's block, whose address r15 always holds: how many bytes wait to be printed, how many of them belong to prints
 // that have ended, the lowest address of the stack pointer, and the words of the heap (`collect.vl`), whose start r14 holds
-// too. The entries of the heap's blocks follow, then the module's variables, eight bytes each, and then the bytes that wait.
+// too. The module's variables follow, eight bytes each, then the bytes that wait, and then the entries of the heap's blocks.
 export const OUT_LEN = memAt(R15, 0)
 export const OUT_DONE = memAt(R15, 8)
 export const STACK_LIMIT = memAt(R15, 16)
 export const HEAP = memAt(R15, HEAP_AT)
 export const NEXT = memAt(R15, NEXT_AT)
 export const ROOM_END = memAt(R15, ROOM_END_AT)
-export const BLOCK_TABLE = AFTER_WORDS
-const VARIABLES = BLOCK_TABLE + 8 * MOST_BLOCKS
 export const OUT_BYTES = 65536
-export function globalAt(i: i32): Mem { return memAt(R15, VARIABLES + 8 * i) }
+export function globalAt(i: i32): Mem { return memAt(R15, AFTER_WORDS + 8 * i) }
 export function outAt(g: Gen): Mem { return globalAt(g.p.globals.length) }
-export function blockBytes(g: Gen): i32 { return outAt(g).disp + OUT_BYTES }
+// How far into the block the entries of the blocks stand, in a program of `globals` variables.
+export function blockTable(globals: i32): i32 {
+  return globalAt(globals).disp + OUT_BYTES
+}
+export function blockBytes(g: Gen): i32 {
+  return blockTable(g.p.globals.length) + 8 * g.shape.most
+}
 
 // What the flags say: `cc` holds. After a compare of floats `nan` says what a NaN, which sets the parity flag, answers
 // where `cc` alone would say otherwise.
@@ -99,10 +96,13 @@ export type Gen = {
   tables: { types: i32, sites: i32, sitesEnd: i32, lists: i32, code: i32 },
   chains: Map<i32, Chain>,
   // The types of its objects; by module variable the bits that it begins with, null for what has no code; and the objects
-  // that it begins with, which stand at the start of the heap.
+  // that it begins with, which stand at the start of the heap, those that a collection reads in the first `walked` bytes.
   table: Table,
   firsts: (i64 | null)[],
   constants: u8[],
+  walked: i32,
+  // The variables that the code reads or writes as references, whatever they begin with.
+  roots: Set<i32>,
   // Where the program may be when objects move.
   sites: Site[],
   // Whether each function's machine form is checked, and what is wrong with it.
@@ -158,7 +158,7 @@ export type Fn = {
   room: i32,
   calls: boolean,
   hasFrame: boolean,
-  // The statement being written, and by statement what is read after its call (`frames.vl:readLater`).
+  // The statement being written, and by statement what is read after its call (`frames.vl:readsOf`).
   now: i32,
   later: (id: i32) => i32[] | null,
   slow: Slow[],
