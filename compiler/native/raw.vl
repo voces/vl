@@ -28,6 +28,7 @@ import { synthConstRefIdx } from "../emit_state"
 import { literalHelp, textHelp } from "../ir_text_help"
 import { idxFailFn } from "../ir_index_trap"
 import { RunCopy, copyRun } from "../ir_copy"
+import { Lines, placesIn } from "./lines"
 import {
   HELP_LIST_APPEND,
   HELP_LIST_COPY,
@@ -166,6 +167,8 @@ type Spell = {
   views: Map<i32, Text>,
   buffers: Map<i32, OVar[]>,
   labels: i32,
+  // By statement, its place in the source (`lines.vl:placesIn`), which what it is spelled out as gets too.
+  at: i32[],
 }
 
 // A text's bytes, where in them it starts, and its length; or a list's array, 0 and its length.
@@ -176,9 +179,13 @@ type Text = { bytes: Opnd, from: Opnd, n: Opnd }
 // `p` with every function spelled out, the shared helpers that they call among them.
 //
 // Each vector has two cells behind all the others, and its own stays empty: `wides` has the first by its number.
-export function rawClosed(p: Closed): { closed: Closed, wides: Map<i32, i32> } {
+// `ats`: by function, the place of each of its statements.
+export function rawClosed(
+  p: Closed,
+  lines: Lines,
+): { closed: Closed, wides: Map<i32, i32>, ats: Map<string, i32[]> } {
   const gen = p.gen
-  if gen == null { return { closed: p, wides: Map() } }
+  if gen == null { return { closed: p, wides: Map(), ats: Map() } }
   const fns: IrFn[] = [...p.fns]
   const known: Set<i32> = Set()
   for f in fns {
@@ -188,9 +195,13 @@ export function rawClosed(p: Closed): { closed: Closed, wides: Map<i32, i32> } {
   const numbers: Map<string, i32> = Map()
   for x in p.numbers.keys() { numbers[x] = p.numbers[x] ?? -1 }
   // Grows as it is walked.
+  const ats: Map<string, i32[]> = Map()
   let i = 0
   while i < fns.length {
-    spell(gen, fns[i])
+    const own = numbers[fns[i].irName]
+    const places = placesIn(lines, p.sources, fns[i], own ?? -1)
+    ats[fns[i].irName] = places
+    spell(gen, fns[i], places)
     for at in calledIn(fns[i]) {
       if known.has(at) || at < p.imports.length { continue }
       known.add(at)
@@ -228,9 +239,11 @@ export function rawClosed(p: Closed): { closed: Closed, wides: Map<i32, i32> } {
     memory: p.memory,
     window: p.window,
     strings: p.strings,
+    sources: p.sources,
+    placesOf: p.placesOf,
     gen,
   }
-  return { closed, wides }
+  return { closed, wides, ats }
 }
 
 // Whether `x` holds a vector.
@@ -260,12 +273,13 @@ function calledIn(f: IrFn): i32[] {
 
 // ── statements ───────────────────────────────────────────────────────────────
 
-function spell(gen: Module, f: IrFn) {
+function spell(gen: Module, f: IrFn, at: i32[]) {
   const s: Spell = {
     b: { gen, fn: f, bodies: [], keyNum: null, locals: 0 },
     views: Map(),
     buffers: Map(),
     labels: 1000000,
+    at,
   }
   for v in f.irStrViews.keys() {
     if f.irStrViews[v] ?? false {
@@ -285,7 +299,16 @@ function spell(gen: Module, f: IrFn) {
 
 function list(self: Spell, ids: i32[]): i32[] {
   self.b.open()
-  for id in ids { self.one(id) }
+  const nodes = self.b.fn.irNodes
+  for id in ids {
+    const from = nodes.length
+    self.one(id)
+    // What a statement inside it made has a place by now.
+    while self.at.length < nodes.length { self.at.push(-1) }
+    for k in from until nodes.length {
+      if self.at[k] < 0 { self.at[k] = self.at[id] }
+    }
+  }
   return self.b.close()
 }
 
@@ -460,6 +483,7 @@ function inPlace(self: Spell, f: IrFn, args: Opnd[]): Opnd[] {
     },
     cpTail: false,
     cpRes: -1,
+    cpTwins: [],
   }
   const own: i32[] = []
   copyRun(b.fn, cp, f.irBody, own)
