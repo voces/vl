@@ -925,10 +925,10 @@ print(fs[0]) // prints 0.5
 ```
 
 **When members of a union say different types.** `T` has to fit the whole call: every argument, its bound, and
-the place where the result goes. If several types do, the record whose fields cover those of the other members
-decides. If there is none, as with `T[] | T[][]`, the call is refused. A lambda without written types has no say.
-Below, `Many<T>` covers the fields of `One<T>`, so `T` is an `i32` unless another argument needs the `i32[]`
-that `One<T>` says:
+the place where the result goes. If several types do, the member whose fields cover those of the others decides,
+and any other member comes before a `T` by itself. If none comes first, as with `T[] | T[][]`, the call is
+refused. A lambda without written types has no say. Below, `Many<T>` covers the fields of `One<T>`, so `T` is an
+`i32` unless another argument needs the `i32[]` that `One<T>` says:
 
 ```vl
 type One<T> = { v: T }
@@ -941,6 +941,12 @@ print(pick(r, [6])[0]) // prints 6
 const ns = only(r) // an i32[]
 ns.push(7)
 print(ns[0]) // prints 7
+```
+
+```vl
+function toList<T>(x: T | T[]): T[] { return if x is T[] { x } else { [x] } }
+print(toList([1, 2]).length) // prints 2
+print(toList(3).length) // prints 1
 ```
 
 ```vl
