@@ -1,0 +1,392 @@
+// Preflight: yes
+// Arrays in native code: programs of IR built by hand that make, fill, copy and read arrays of every width and size, in
+// each size of header and reference, also while every object moves whenever one is made.
+
+import { shapeOf } from "../../../compiler/native/collect"
+import { expect, it, toEqual } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IrFn, Opnd, oiOf, ovOf, sIf } from "../../../compiler/ir"
+import { HEAP_STRUCT, HeapPart, heapArray, heapNum, heapRecord, heapRef } from "../../../compiler/heap_types"
+import { Variable } from "../../../compiler/first_value"
+import {
+  REP_BOOL,
+  REP_F32,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  repRawOf,
+} from "../../../compiler/rep_table"
+import { LARGEST, SMALL_SIZES } from "../../../compiler/native/layout"
+import {
+  FIRST,
+  VOID,
+  body,
+  count,
+  done,
+  fileOfAll,
+  global,
+  let_,
+  local,
+  param,
+  prim,
+  print_,
+  printed,
+  ranNative,
+  reps,
+  set,
+  setGlobal,
+  start,
+  stmt,
+} from "../support/native_ir"
+
+// The heap types: an array of each kind of element, and a record with a number in it.
+type Elements = { heap: i32, rep: i32, of: HeapPart, bytes: i32 }
+const KINDS: Elements[] = [
+  { heap: 0, rep: REP_I32, of: heapNum("i8"), bytes: 1 },
+  { heap: 1, rep: REP_I32, of: heapNum("i16"), bytes: 2 },
+  { heap: 2, rep: REP_I32, of: heapNum("i32"), bytes: 4 },
+  { heap: 3, rep: REP_I64, of: heapNum("i64"), bytes: 8 },
+  { heap: 4, rep: REP_F32, of: heapNum("f32"), bytes: 4 },
+  { heap: 5, rep: REP_F64, of: heapNum("f64"), bytes: 8 },
+]
+const REFS = 6
+const CELL = 7
+for k in KINDS { reps.types.push(heapArray(k.of)) }
+reps.types.push(
+  heapArray(heapRef(HEAP_STRUCT, true)),
+  heapRecord([heapNum("i32"), heapRef(REFS, true)]),
+)
+const cell = repRawOf(reps, CELL, false)
+const any = repRawOf(reps, HEAP_STRUCT, true)
+const refs = repRawOf(reps, REFS, true)
+const NULLS: Variable = { vrFirst: { nuHeap: REFS }, vrFixed: false }
+
+function i32_(x: i32): Opnd { return oiOf(REP_I32, x as i64) }
+function plus(x: Opnd, y: Opnd): Opnd { return prim(REP_I32, "add", x, y) }
+function zeros(heap: i32, n: Opnd): Opnd {
+  return let_(
+    repRawOf(reps, heap, true),
+    { rwOp: "array.new_default", rwHeap: heap, rwArgs: [n], rwImm: 0 },
+  )
+}
+function get(heap: i32, rep: i32, a: Opnd, i: Opnd, signed: i32 = 0): Opnd {
+  return let_(rep, { rwOp: "array.get", rwHeap: heap, rwArgs: [a, i], rwImm: signed })
+}
+function put(heap: i32, a: Opnd, i: Opnd, x: Opnd) {
+  stmt({ srOp: "array.set", srHeap: heap, srArgs: [a, i, x], srImm: 0 })
+}
+function copy(heap: i32, to: Opnd, i: Opnd, from: Opnd, k: Opnd, n: Opnd) {
+  stmt({ srOp: "array.copy", srHeap: heap, srArgs: [to, i, from, k, n], srImm: heap })
+}
+function lengthOf(heap: i32, a: Opnd): Opnd {
+  return let_(REP_I32, { rwOp: "array.len", rwHeap: heap, rwArgs: [a], rwImm: 0 })
+}
+function newCell(n: Opnd, a: Opnd): Opnd {
+  return let_(cell, { rwOp: "struct.new", rwHeap: CELL, rwArgs: [n, a], rwImm: 0 })
+}
+function noRefs(): Opnd {
+  return let_(refs, { rwOp: "ref.null", rwHeap: REFS, rwArgs: [], rwImm: 0 })
+}
+function numberIn(o: Opnd): Opnd {
+  const c = let_(cell, { rwOp: "ref.cast", rwHeap: CELL, rwArgs: [o], rwImm: 0 })
+  return let_(REP_I32, { rwOp: "struct.get", rwHeap: CELL, rwArgs: [c], rwImm: 0 })
+}
+// `h` times 31 and `x`, into `h`.
+function mix(h: i32, x: Opnd) {
+  set(h, plus(prim(REP_I32, "mul", ovOf(h), i32_(31)), x))
+}
+function converted(rep: i32, op: i32, x: Opnd): Opnd {
+  return let_(rep, { nxArgs: [x], nxOp: op, nxSel: "op", nxPrim: "" })
+}
+// Whole number `x` at the rep of the elements of `k`, and back.
+function given(k: Elements, x: Opnd): Opnd {
+  return match k.rep {
+    REP_I64 => let_(k.rep, { dvV: x, dvOp: { dwSrc: 1, dwDst: 3 } })
+    REP_F32 => converted(k.rep, 0xb2, x)
+    REP_F64 => converted(k.rep, 0xb7, x)
+    _ => x
+  }
+}
+function whole(k: Elements, x: Opnd): Opnd {
+  return match k.rep {
+    REP_I64 => converted(REP_I32, 0xa7, x)
+    REP_F32 => converted(REP_I32, 0xa8, x)
+    REP_F64 => converted(REP_I32, 0xaa, x)
+    _ => x
+  }
+}
+
+function mixedIn(h: i32, x: i32): i32 { return ((h as i64) * 31 + (x as i64)) as% i32 }
+// What `h` ends as after `mix` with each of `xs`.
+function mixed(xs: i32[]): i32 {
+  let h = 0
+  for x in xs { h = mixedIn(h, x) }
+  return h
+}
+
+it("elements of every width keep their numbers", () => {
+  start(VOID)
+  const want: i32[] = []
+  for k in KINDS {
+    const h = local(REP_I32)
+    const i = local(REP_I32)
+    set(h, i32_(0))
+    const a = zeros(k.heap, i32_(41))
+    // The element before and the one behind stay zeros.
+    count(i, 39, () => {
+      const x = plus(prim(REP_I32, "mul", ovOf(i), i32_(777)), i32_(-15000))
+      put(k.heap, a, plus(ovOf(i), i32_(1)), given(k, x))
+    })
+    put(k.heap, a, i32_(7), given(k, i32_(-2)))
+    zeros(k.heap, i32_(3))
+    count(i, 41, () => {
+      for signed in [0, 1] { mix(h, whole(k, get(k.heap, k.rep, a, ovOf(i), signed))) }
+    })
+    mix(h, whole(k, get(k.heap, k.rep, a, i32_(7), 1)))
+    mix(h, lengthOf(k.heap, a))
+    print_(REP_I32, ovOf(h))
+    const bits = if k.bytes < 4 { k.bytes * 8 } else { 32 }
+    const all: i32[] = []
+    for n in 0 until 41 {
+      const x = if n == 0 || n == 40 { 0 } else if n == 7 { -2 } else { (n - 1) * 777 - 15000 }
+      const up = x << 32 - bits
+      all.push(if bits < 32 { up >>> 32 - bits } else { x }, up >> 32 - bits)
+    }
+    want.push(mixed([...all, -2, 41]))
+  }
+  expect(printed("widths", [done()], [])).toEqual(want.map((x) => "\{x}\n").join(""))
+})
+
+it("a new array is all zeros, whatever lay there", () => {
+  // Every length up to 40, and those at the edge of what a collection copies, over blocks that were full of ones.
+  start(VOID)
+  const i = local(REP_I32)
+  const j = local(REP_I32)
+  const h = local(REP_I32)
+  set(h, i32_(0))
+  const over: i32[] = []
+  for k in KINDS.slice(0, 4) {
+    const most = LARGEST ~/ k.bytes
+    over.push(...[-17, -9, -8, -7, -4, -3, -2, -1, 0, 1, 2, 9].map((x) => most + x))
+  }
+  const check = (k: Elements, n: Opnd) => {
+    const a = zeros(k.heap, n)
+    const last = prim(REP_I32, "sub", n, i32_(1))
+    set(j, i32_(0))
+    const all = body(() => {
+      const more = prim(REP_BOOL, "lt", ovOf(j), n)
+      stmt(sIf(more, [], body(() => stmt({ brLabel: 8, brHas: false, brVal: i32_(0) })), -1, true))
+      set(h, plus(ovOf(h), whole(k, get(k.heap, k.rep, a, ovOf(j)))))
+      put(k.heap, a, ovOf(j), given(k, i32_(-1)))
+      set(j, plus(ovOf(j), i32_(1)))
+      stmt({ brLabel: 9, brHas: false, brVal: i32_(0) })
+    })
+    stmt({ bkLabel: 8, bkBody: body(() => stmt({ lpLabel: 9, lpBody: all })), bkOut: -1 })
+    set(h, plus(ovOf(h), prim(REP_I32, "sub", lengthOf(k.heap, a), plus(last, i32_(1)))))
+  }
+  for k in KINDS.slice(0, 4) {
+    count(i, 40, () => check(k, plus(ovOf(i), i32_(0))))
+  }
+  for k in KINDS.slice(0, 4) {
+    for n in over.slice(k.heap * 12, k.heap * 12 + 12) { check(k, i32_(n)) }
+  }
+  print_(REP_I32, ovOf(h))
+  const f = done()
+  for sizes in [SMALL_SIZES, { header: 8, ref: 8 }] {
+    const r = ranNative("zeros", fileOfAll([f], [], shapeOf(sizes, false, 24)))
+    expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual("0\n")
+  }
+})
+
+it("a copy is right in every length and overlap", () => {
+  const MOST = 140
+  start(VOID)
+  const n = local(REP_I32)
+  const i = local(REP_I32)
+  const h = local(REP_I32)
+  set(h, i32_(0))
+  const shifts = [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 40, 64, 100]
+  const a = zeros(0, i32_(MOST + 100))
+  const b = zeros(0, i32_(MOST + 100))
+  const moves: { to: i32, from: i32 }[] = []
+  for s in shifts { moves.push({ to: s, from: 0 }, { to: 0, from: s }) }
+  for m, k in moves {
+    const { to, from } = m
+    count(n, MOST as i64, () => {
+      count(i, (MOST + 100) as i64, () => put(0, a, ovOf(i), prim(REP_I32, "mul", ovOf(i), i32_(7))))
+      copy(0, a, i32_(to), a, i32_(from), ovOf(n))
+      if k == 0 {
+        copy(0, b, i32_(3), a, i32_(5), ovOf(n))
+        mix(h, get(0, REP_I32, b, plus(ovOf(n), i32_(2))))
+      }
+      // The ends, and one step of 13 between them.
+      for at in 0 until 18 { mix(h, get(0, REP_I32, a, i32_(at * 13))) }
+      mix(h, get(0, REP_I32, a, plus(ovOf(n), i32_(to))))
+      const last = plus(ovOf(n), i32_(to + 99))
+      mix(h, get(0, REP_I32, a, prim(REP_I32, "rem", last, i32_(MOST + 100))))
+    })
+    print_(REP_I32, ovOf(h))
+  }
+  let want = ""
+  let all = 0
+  const add = (x: i32) => { all = mixedIn(all, x) }
+  let other = filled(MOST + 100)
+  for m, k in moves {
+    const { to, from } = m
+    for len in 0 until MOST {
+      const x: i32[] = []
+      for q in 0 until MOST + 100 { x.push(q * 7 & 255) }
+      const old = x.slice(0, x.length)
+      for q in 0 until len { x[to + q] = old[from + q] }
+      if k == 0 {
+        for q in 0 until len { other[3 + q] = x[5 + q] }
+        add(other[len + 2])
+      }
+      for at in 0 until 18 { add(x[at * 13]) }
+      add(x[len + to])
+      add(x[(len + to + 99) % (MOST + 100)])
+    }
+    want += "\{all}\n"
+  }
+  const f = done()
+  expect(printed("copies", [f], [])).toEqual(want)
+})
+function filled(n: i32): i32[] {
+  const out: i32[] = []
+  for _i in 0 until n { out.push(0) }
+  return out
+}
+
+it("references in arrays move with what they refer to", () => {
+  start(VOID)
+  const i = local(REP_I32)
+  const h = local(REP_I32)
+  set(h, i32_(0))
+  const a = zeros(REFS, i32_(20))
+  count(i, 18, () => put(REFS, a, ovOf(i), newCell(ovOf(i), noRefs())))
+  const b = zeros(REFS, i32_(30))
+  copy(REFS, b, i32_(4), a, i32_(0), i32_(18))
+  copy(REFS, b, i32_(6), b, i32_(4), i32_(18))
+  const one = newCell(i32_(500), a)
+  stmt({ srOp: "array.fill", srHeap: REFS, srArgs: [b, i32_(24), one, i32_(5)], srImm: 0 })
+  const c = let_(refs, { rwOp: "array.new_fixed", rwHeap: REFS, rwArgs: [one, b, a, newCell(i32_(9), b)], rwImm: 0 })
+  zeros(REFS, i32_(1))
+  count(i, 25, () => mix(h, numberIn(get(REFS, any, b, plus(ovOf(i), i32_(4))))))
+  mix(h, numberIn(get(REFS, any, c, i32_(3))))
+  mix(h, lengthOf(REFS, c))
+  print_(REP_I32, ovOf(h))
+  print_(REP_BOOL, let_(REP_BOOL, { rwOp: "ref.eq", rwHeap: 0, rwArgs: [get(REFS, any, c, i32_(1)), b], rwImm: 0 }))
+  print_(REP_BOOL, let_(REP_BOOL, { rwOp: "ref.is_null", rwHeap: 0, rwArgs: [get(REFS, any, a, i32_(18))], rwImm: 0 }))
+  const want = [0, 1]
+  for x in 0 until 18 { want.push(x) }
+  for _i in 0 until 5 { want.push(500) }
+  expect(printed("refs", [done()], [])).toEqual("\{mixed([...want, 9, 4])}\ntrue\ntrue\n")
+})
+
+// Keeps `n` arrays of references in a chain, the length of each by `lengthAt`, with an array of numbers of the same length
+// in its first element and a cell in its last; then makes `k` more that nothing keeps. Prints how many are right.
+function chain(n: i32, k: i32, long: i32): IrFn[] {
+  start(VOID)
+  const i = local(REP_I32)
+  const at = local(refs)
+  const right = local(REP_I32)
+  const lengthAt = (x: Opnd): Opnd => plus(
+    i32_(3),
+    prim(REP_I32, "rem", prim(REP_I32, "mul", x, i32_(7919)), i32_(long)),
+  )
+  setGlobal(0, refs, noRefs())
+  const make = (keep: boolean) => {
+    const size = lengthAt(ovOf(i))
+    const a = zeros(REFS, size)
+    const numbers = zeros(3, size)
+    put(3, numbers, prim(REP_I32, "sub", size, i32_(1)), given(KINDS[3], ovOf(i)))
+    put(REFS, a, i32_(0), numbers)
+    put(REFS, a, prim(REP_I32, "sub", size, i32_(1)), newCell(ovOf(i), global(0, refs)))
+    if keep { setGlobal(0, refs, a) }
+  }
+  count(i, n as i64, () => make(true))
+  count(i, k as i64, () => make(false))
+  set(at, global(0, refs))
+  set(right, i32_(0))
+  count(i, n as i64, () => {
+    const was = prim(REP_I32, "sub", i32_(n - 1), ovOf(i))
+    const size = lengthAt(was)
+    const numbers = let_(
+      repRawOf(reps, 3, false),
+      { rwOp: "ref.cast", rwHeap: 3, rwArgs: [get(REFS, any, ovOf(at), i32_(0))], rwImm: 0 },
+    )
+    const last = prim(REP_I32, "sub", size, i32_(1))
+    const c = get(REFS, any, ovOf(at), last)
+    for same in [
+      prim(REP_BOOL, "eq", lengthOf(REFS, ovOf(at)), size),
+      prim(REP_BOOL, "eq", numberIn(c), was),
+      prim(REP_BOOL, "eq", whole(KINDS[3], get(3, REP_I64, numbers, last)), was),
+    ] { stmt(sIf(same, body(() => set(right, plus(ovOf(right), i32_(1)))), [], -1, true)) }
+    const own = let_(cell, { rwOp: "ref.cast", rwHeap: CELL, rwArgs: [c], rwImm: 0 })
+    set(at, let_(refs, { rwOp: "struct.get", rwHeap: CELL, rwArgs: [own], rwImm: 1 }))
+  })
+  print_(REP_I32, ovOf(right))
+  return [done()]
+}
+
+it("arrays of all sizes live through collections", () => {
+  // Small ones, those around the largest that is copied, and some of several blocks, nearly as much as the heap takes.
+  for x in [
+    { n: 3000, k: 200000, long: 90, blocks: 64 },
+    { n: 150, k: 4000, long: 32000, blocks: 100 },
+    { n: 20, k: 800, long: 500000, blocks: 200 },
+  ] {
+    const { n, k, long, blocks } = x
+    const f = chain(n, k, long)
+    for sizes in [SMALL_SIZES, { header: 8, ref: 8 }] {
+      const r = ranNative("chain", fileOfAll(f, [NULLS], shapeOf(sizes, false, blocks)))
+      expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual("\{3 * n}\n")
+    }
+  }
+  expect(printed("moved", chain(12, 9, 40000), [NULLS])).toEqual("36\n")
+})
+
+it("a call that is rarely made keeps what is read behind it", () => {
+  // Function 0 puts a larger array in a cell, as a list grows; the other calls it where its array is full.
+  start(VOID)
+  const own = param(cell)
+  const old = let_(refs, { rwOp: "struct.get", rwHeap: CELL, rwArgs: [own], rwImm: 1 })
+  const n = lengthOf(REFS, old)
+  const more = zeros(REFS, plus(n, plus(n, i32_(1))))
+  copy(REFS, more, i32_(0), old, i32_(0), n)
+  stmt({ srOp: "struct.set", srHeap: CELL, srArgs: [own, more], srImm: 1 })
+  const grow = done()
+  start(VOID)
+  const i = local(REP_I32)
+  const h = local(REP_I32)
+  set(h, i32_(0))
+  const list = newCell(i32_(5), zeros(REFS, i32_(0)))
+  const beside = newCell(i32_(6), noRefs())
+  const back = () => let_(refs, { rwOp: "struct.get", rwHeap: CELL, rwArgs: [list], rwImm: 1 })
+  count(i, 100, () => {
+    const x = newCell(ovOf(i), noRefs())
+    const twice = plus(ovOf(i), ovOf(i))
+    const full = prim(REP_BOOL, "ge", ovOf(i), lengthOf(REFS, back()))
+    const call = () => stmt({ srOp: "call", srHeap: -1, srArgs: [list], srImm: FIRST })
+    stmt(sIf(full, body(call), [], -1, true))
+    put(REFS, back(), ovOf(i), x)
+    mix(h, plus(twice, numberIn(x)))
+  })
+  count(i, 100, () => mix(h, numberIn(get(REFS, any, back(), ovOf(i)))))
+  mix(h, plus(numberIn(list), numberIn(beside)))
+  print_(REP_I32, ovOf(h))
+  const want: i32[] = []
+  for x in 0 until 100 { want.push(3 * x) }
+  for x in 0 until 100 { want.push(x) }
+  expect(printed("rare", [grow, done()], [])).toEqual("\{mixed([...want, 11])}\n")
+})
+
+it("an array that has no room ends the program", () => {
+  for n in [16000000, 2147483647, -1] {
+    start(VOID)
+    setGlobal(0, refs, zeros(REFS, i32_(n)))
+    print_(REP_I32, i32_(1))
+    const r = ranNative("full", fileOfAll([done()], [NULLS], shapeOf(SMALL_SIZES, false, 48)))
+    expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual("out of memory\n")
+  }
+})

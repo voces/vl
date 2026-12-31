@@ -36,6 +36,15 @@ empty.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
   and only where `compiler/core_build.vl:keepClosed` was called.
+- **Lists and texts.** `compiler/native/raw.vl:rawClosed` rewrites every function first, so that the generator finds only
+  records, arrays and calls: a list is a record of its array, its length and its room, a text a stretch of an array of
+  bytes. What both backends share stays shared: it calls the same helpers as the wasm output, adds each that is called
+  to the program, and copies those that are written in place. A list or text that a loop holds as its parts
+  (`IrFn.irStrViews`) is in variables of its own there. An array of records that is stored as their numbers is an array of
+  numbers from here on.
+- **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
+  Its code stands behind the function and saves the registers itself, so what surrounds it is written as if nothing were
+  called.
 - **Homes.** `compiler/native/homes.vl:giveHomes` gives every variable one place for its whole life, a register or a
   slot of the frame, by a linear scan over the statement tree. One that some way through the function reads before it
   writes it, which `compiler/native/frames.vl:readsOf` alone says, starts as zero. A variable that lives over a call
@@ -52,7 +61,11 @@ empty.
   header, and null fails it because the heap begins with a 0. `compiler/native/objects.vl:putRef` makes every write of a
   reference into an object that the program had before, and is told that object. An object's parts are read when there
   is room for it, not before.
-- **Constants.** The objects that the module's variables begin with (`compiler/native/constants.vl`) are copied from the
+- **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
+  array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
+  among, asks itself, since a length past what an `i32` holds is found there. The new array and the copy are routines of
+  their own that change scratch registers alone, so neither ends what a function has in its registers.
+- **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied from the
   file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
 - **What a frame holds.** Objects may move at a call and where a new one finds no room. For each such place
@@ -60,11 +73,15 @@ empty.
   their distance from rbp. A reference that lives over a call has a slot. Where there is no room, code behind the
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
-  function. The heap is up to 32 GB in blocks of 1 MiB. A collection copies all that the frames, the variables and the
-  constants reach to new blocks and frees the old ones; it runs when twice as many blocks are in use as the last one
-  left, and 64 at least, but at half the heap at the latest, which leaves room for the copies. No object is larger than
-  an eighth of a block, so 7/16 of the heap can be alive whatever the sizes, less a few blocks and the constants: almost 14 GB, and almost 16 GB of small objects. Where the
-  system has fewer addresses the heap is smaller, and 64 blocks at least. It finds a frame's list by its return address,
+  function. The heap is up to 32 GB in pages of 32 KiB, and objects fill blocks of 32 pages. A collection copies all that
+  the frames, the variables and the constants reach to new blocks and frees the old ones; arrays without references go to
+  blocks that nothing reads for references. An object of more than an eighth of a block, which only an array can be, has
+  pages for itself and doesn't move: a collection marks it, and it wastes less than one page. A collection runs when twice
+  as many pages are in use as the last one left, and 64 blocks at least, but at half the heap at the latest, which leaves
+  room for the copies. So 7/16 of the heap can be alive whatever the sizes of what moves, less a few blocks and the
+  constants: almost 14 GB, and almost 16 GB of small objects. Large arrays that lie scattered can leave no place for
+  another, or for a block, before that. Where the system has fewer addresses the heap is smaller, and 64 blocks at least.
+  It finds a frame's list by its return address,
   the frames by rbp, and the variables by what the code reads or writes there as references.
 - **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, the rest on the stack, and results in rax or
   xmm0, or, for a record given back as its fields, in up to six and seven registers (`homes.vl:resultHomes`). rbx, r12,
@@ -96,9 +113,10 @@ empty.
   object begins with, which a collection stops at, and so are the registers that a call may change.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
-  and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` does the same with objects in every size,
+  and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
+  and arrays of every size,
   and `machine.test.vl` plants mistakes for the checker. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
-  with every operation that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
+  with every operation, on lists and texts also with every kind of element, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
@@ -106,8 +124,8 @@ empty.
 ## Status and gaps
 
 It compiles numbers, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, and prints of whole numbers, booleans and literals. A program has one thread. It refuses
-lists, maps and texts, a record of more than 128 KiB, one given back of more numbers than there are registers for
+several types, function values, lists, texts, and prints of whole numbers, booleans and texts. A program has one thread. It
+refuses maps and sets, vectors, `std:buffer`, a record of more than 128 KiB, one given back of more numbers than there are registers for
 results (`homes.vl:resultHomes`), prints of floats and everything of the host's beside prints. Memory that a collection
 freed is kept for the program and not given back to the system. A failed cast of a float says that it doesn't fit,
 without its value, and a recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The

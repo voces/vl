@@ -9,19 +9,27 @@ import {
   IrNode,
   OStr,
   Opnd,
+  RAtomic,
   RCall,
   RCopy,
   RDeliver,
   RGetField,
   RGlobalGet,
   RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
   RMemAccess,
+  RMemOp,
   RNumIntr,
   RPrimOp,
   RPrint,
   RRawOp,
   RRecMember,
   RRel,
+  RSimd,
   Rhs,
   SAssign,
   SBlock,
@@ -44,7 +52,7 @@ import {
 } from "../ir"
 import { irDuOf, irDuUses } from "../ir_defuse"
 import { repStoreHeap } from "../ir_rep_store"
-import { HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
+import { HELP_IDX_FAIL, HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
 import { AS_FAIL_RANGE } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
 import {
@@ -90,13 +98,18 @@ import {
   testOf,
 } from "./numbers"
 import { FULL } from "./collect"
-import { makes, readsOf, rhsOf } from "./frames"
+import { isRare, makes, readsOf, rhsOf } from "./frames"
+import { effArray, rawArray } from "./arrays"
 import {
+  behind,
   getGlobal,
   getMemory,
   getPart,
+  inObject,
   makeRecord,
   makeSpill,
+  objectIn,
+  rareCall,
   rawRef,
   refTest,
   setMemory,
@@ -109,12 +122,16 @@ import {
   CC_B,
   CMP,
   LEA,
+  MOV,
   R11,
   R14,
   R15,
   RAX,
   RBP,
+  RCX,
   RDI,
+  RDX,
+  RSI,
   RSP,
   SUB,
   XMM0,
@@ -287,11 +304,15 @@ function sayText(g: Gen, text: string) {
   callTo(g.a, g.runtime.text, 0)
 }
 
-function printText(g: Gen, r: RPrint) {
+function printText(g: Gen, fn: Fn, r: RPrint) {
   const o = r.pnV
-  if !(o is OStr) { return refuse(g, "a print of a string that is no literal") }
-  if r.pnFlush < 0 { return sayText(g, o.osText) }
-  sayText(g, o.osText + "\n")
+  if !(o is OStr) {
+    if !textIn(g, fn, o) { return }
+    callTo(g.a, g.runtime.text, 0)
+  }
+  const text = if o is OStr { o.osText } else { "" }
+  if r.pnFlush < 0 { return if o is OStr { sayText(g, text) } }
+  sayText(g, text + "\n")
   match g.p.imports[r.pnFlush] {
     "__print_str_flush__" => callTo(g.a, g.runtime.line, 0)
     TRAP_FLUSH => callTo(g.a, g.runtime.reason, 0)
@@ -299,15 +320,44 @@ function printText(g: Gen, r: RPrint) {
   }
 }
 
-// Says why a cast fails; the trap follows.
+// Puts the address of the bytes of string `o` in rsi and their number in rdx; false where the program has no strings.
+function textIn(g: Gen, fn: Fn, o: Opnd): boolean {
+  const a = g.a
+  const s = g.p.strings
+  const text = if s == null { null } else { g.table.layouts[s.text] }
+  const bytes = if s == null { null } else { g.table.layouts[s.bytes] }
+  if text == null || bytes == null {
+    refuse(g, "a print of a string")
+    return false
+  }
+  const r = objectIn(g, fn, o)
+  ins(a, MOV, false, RDX, inObject(r, text.at[2]))
+  ins(a, MOV, false, RCX, inObject(r, text.at[1]))
+  getPart(g, fn, o, null, 0, RAX)
+  ins(a, LEA, true, RSI, inObject(RAX, bytes.size))
+  ins(a, ADD, true, RSI, RCX)
+  return true
+}
+
+// A call that runs rarely. After one that says why the program fails, the trap follows.
+function rare(g: Gen, fn: Fn, n: SRawOp) {
+  if n.srImm == g.p.helperAt(HELP_IDX_FAIL) {
+    moveAll(
+      g.a,
+      [moveOf(g, fn, RDI, n.srArgs[0]), moveOf(g, fn, RSI, n.srArgs[1])],
+    )
+    callTo(g.a, g.runtime.index, 0)
+  } else if n.srImm == g.p.helperAt(HELP_INT_FAIL) || n.srImm == g.p.helperAt(HELP_NUM_FAIL) {
+    castFails(g, fn, n)
+  } else {
+    rareCall(g, fn, n.srImm, n.srArgs)
+  }
+}
+
 function castFails(g: Gen, fn: Fn, n: SRawOp) {
   const text = n.srArgs[0]
   const isInt = n.srImm == g.p.helperAt(HELP_INT_FAIL)
-  if n.srOp != "call"
-    || !isInt && n.srImm != g.p.helperAt(HELP_NUM_FAIL)
-    || !(text is OStr) {
-    return refuse(g, "SRawOp " + n.srOp)
-  }
+  if !(text is OStr) { return refuse(g, "a failed cast whose text is no literal") }
   if isInt {
     // The number first, since the text may take its register.
     load(g, fn, RDI, n.srArgs[1])
@@ -339,7 +389,10 @@ function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind, rep: i32) {
     RMemAccess => getMemory(g, fn, r, to)
     RRecMember => getPart(g, fn, r.rmbV, r.rmbHeap, r.rmbField, to)
     RRawOp => raw(g, fn, r, to)
-    _ => refuse(g, "a list, a map, a text or memory")
+    RMapEntryRead | RMapHelperOp | RMapNew | RMapOp | RMapSet => refuse(g, "a map")
+    RSimd => refuse(g, "a vector")
+    RAtomic | RMemOp => refuse(g, "raw memory")
+    _ => refuse(g, "a list or a text that isn't spelled out")
   }
 }
 
@@ -372,6 +425,7 @@ function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
       mov(g.a, to, placeOf(g, fn, r.rwImm))
     }
     "bits64" => load(g, fn, to, r.rwArgs[0])
+    "array.get" | "array.len" | "array.new_default" | "array.new_fixed" => rawArray(g, fn, r, to)
     _ => {
       const t = refTest(g, fn, r)
       if t == null { rawRef(g, fn, r, to) } else { setTest(g, t, to) }
@@ -424,6 +478,15 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
     return body(g, fn, n.siThen)
   }
   const past = newLabel(a)
+  if n.siElse.length == 0 && n.siThen.length > 0 && isRare(fn.f.irNodes[n.siThen[0]]) {
+    const open = [...fn.open]
+    branch(g, t, true, behind(fn, a, () => {
+      fn.open = open
+      body(g, fn, n.siThen)
+      if !irBodyLeaves(fn.f, n.siThen) { jmp(a, past) }
+    }))
+    return bind(a, past)
+  }
   if n.siThen.length == 0 {
     branch(g, t, true, past)
   } else if n.siElse.length == 0 {
@@ -538,9 +601,10 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       const r = n.efRhs
       match r {
         RCall => call(g, fn, r, null, "none", false)
-        RPrint => printText(g, r)
+        RPrint => printText(g, fn, r)
         RMemAccess => setMemory(g, fn, r)
-        _ => refuse(g, "an effect on a list, a map, a text or memory")
+        RMapHelperOp | RMapSet => refuse(g, "a map")
+        _ => refuse(g, "an effect on memory")
       }
     }
     // Its operand is a variable or a constant, which does nothing.
@@ -592,11 +656,13 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
     }
     STrap => jmp(a, trapTo(g, UNREACHABLE))
     SIntSwitch => switchOn(g, fn, n)
-    SRawOp => if n.srOp == "struct.set" { setPart(g, fn, n.srArgs[0], n.srHeap, n.srImm, n.srArgs[1]) } else { castFails(g, fn, n) }
+    SRawOp => match n.srOp {
+      "struct.set" => setPart(g, fn, n.srArgs[0], n.srHeap, n.srImm, n.srArgs[1])
+      "call" => rare(g, fn, n)
+      _ => effArray(g, fn, n)
+    }
     SSetField => setPart(g, fn, n.sfV, null, n.sfIx, n.sfSrc)
-    // An index is of a list, which is refused where it is made.
-    SBoundsCheck => {}
-    SListSet => refuse(g, "a write to a list")
+    SBoundsCheck | SListSet => refuse(g, "a list that isn't spelled out")
   }
 }
 
@@ -639,7 +705,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   }
   a.steps = []
   giveHomes(fn, reads.unset)
-  const isMaker = f.irNodes.some((n) => makes(rhsOf(n)))
+  const isMaker = f.irNodes.some((n) => makes(rhsOf(n)) || isRare(n))
   if isMaker { makeSpill(fn) }
   fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
   fn.hasFrame = fn.calls || isMaker || fn.frame > 0 || chain.room > 0

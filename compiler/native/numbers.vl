@@ -8,7 +8,9 @@ import {
   RPrimOp,
   RRawOp,
   Rhs,
+  oiOf,
 } from "../ir"
+import { REP_I32, REP_I64 } from "../rep_table"
 import { i32ToStr } from "../ast"
 import { HELP_F64_REM } from "../gen_state"
 import {
@@ -185,6 +187,10 @@ function small(o: Opnd, wide: boolean): i32 | null {
 export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
   if r is RRawOp && r.rwOp == "test" { return testNonZero(g, fn, r.rwArgs[0]) }
   if r is RRawOp { return refTest(g, fn, r) }
+  if r is RNumIntr {
+    const same = plainOf(r)
+    return if same == null { null } else { testOf(g, fn, same) }
+  }
   if !(r is RPrimOp) { return null }
   if r.poOp == "not" {
     testNonZero(g, fn, r.poArgs[0])
@@ -653,7 +659,33 @@ function cut(g: Gen, from: i32, src: RegKind, wide: boolean) {
   bind(a, fits)
 }
 
-// The same, but the nearest whole number where it does not fit, and 0 for a NaN.
+// Float `x` cut to a whole number without a sign in 64 bits.
+function cutUnsigned(g: Gen, fn: Fn, x: Opnd, src: RegKind, to: Place) {
+  const a = g.a
+  const high = newLabel(a)
+  const done = newLabel(a)
+  load(g, fn, XMM0, x)
+  // 2 to the power 63: from there on, the rest is cut and the top bit set.
+  movBits(a, XMM1, src, if src == "f64" { 0x43e0000000000000 } else { 0x5f000000 })
+  ins(a, form(src, UCOMISD, UCOMISS), false, XMM0, XMM1)
+  jcc(a, CC_P, trapTo(g, BAD_INT))
+  jcc(a, CC_AE, high)
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, XMM0)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_S, trapTo(g, OVERFLOW))
+  jmp(a, done)
+  bind(a, high)
+  ins(a, form(src, SUBSD, SUBSS), false, XMM0, XMM1)
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, XMM0)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_S, trapTo(g, OVERFLOW))
+  movImm(a, RCX, LEAST_I64)
+  ins(a, OR, true, RAX, RCX)
+  bind(a, done)
+  mov(a, to, RAX)
+}
+
+// The same as `cut`, but the nearest whole number where it does not fit, and 0 for a NaN.
 function saturate(g: Gen, fn: Fn, x: Opnd, wide: boolean, to: Place) {
   const a = g.a
   const src = kindIn(g, fn, x, "a conversion")
@@ -682,8 +714,8 @@ export function intrinsic(g: Gen, fn: Fn, r: RNumIntr, to: Place) {
   if kind == "none" { return }
   const wide = kind == "i64"
   if r.nxSel != "op" { return select(g, fn, r, wide, to) }
-  const same = primOf(r.nxOp)
-  if same != null { return prim(g, fn, { poOp: same, poArgs: r.nxArgs }, to) }
+  const same = plainOf(r)
+  if same != null { return prim(g, fn, same, to) }
   match r.nxOp {
     // clz, ctz, popcnt
     0x67 | 0x79 => single(g, fn, LZCNT, x, wide, to)
@@ -721,6 +753,7 @@ export function intrinsic(g: Gen, fn: Fn, r: RNumIntr, to: Place) {
     0xac | 0xae | 0xb0 => convert(g, fn, x, "i64", to)
     0xb2 | 0xb4 | 0xb6 => convert(g, fn, x, "f32", to)
     0xb7 | 0xb9 | 0xbb => convert(g, fn, x, "f64", to)
+    0xaf | 0xb1 => cutUnsigned(g, fn, x, kind, to)
     // An i32 as an i64 above 0.
     0xad => {
       ins(a, MOV, false, RAX, inPlace(g, fn, x, RAX))
@@ -736,6 +769,16 @@ export function intrinsic(g: Gen, fn: Fn, r: RNumIntr, to: Place) {
     0xfc04 | 0xfc06 => saturate(g, fn, x, true, to)
     _ => refuse(g, "wasm instruction " + i32ToStr(r.nxOp))
   }
+}
+
+// The plain operation that `r` is, or null.
+function plainOf(r: RNumIntr): RPrimOp | null {
+  if r.nxSel != "op" { return null }
+  const zero = r.nxOp == 0x45 || r.nxOp == 0x50
+  const op = if zero { "eq" } else { primOf(r.nxOp) }
+  if op == null { return null }
+  if !zero { return { poOp: op, poArgs: r.nxArgs } }
+  return { poOp: op, poArgs: [r.nxArgs[0], oiOf(if r.nxOp == 0x45 { REP_I32 } else { REP_I64 }, 0)] }
 }
 
 // The plain operation that wasm instruction `op` is, or null.
@@ -759,6 +802,7 @@ function primOf(op: i32): PrimOp | null {
     0x71 | 0x83 => "and"
     0x72 | 0x84 => "or"
     0x73 | 0x85 => "xor"
+    0x8c | 0x9a => "neg"
     _ => null
   }
 }

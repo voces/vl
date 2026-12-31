@@ -12,72 +12,107 @@ import {
   Variable,
 } from "../first_value"
 import { some } from "std:array"
-import { HEAD_STAYS, STEP, Table, headOf, partBytes } from "./layout"
+import {
+  HEAD_STAYS,
+  STEP,
+  Table,
+  arrayBytes,
+  headOf,
+  partBytes,
+} from "./layout"
 
-// By variable the bits, null where no code here makes the value: a list, a text, or a variable of the host's. Of the
-// objects, only those in the first `walked` bytes have a reference that the program can change. The others refer to
-// constants for good, so a collection needn't read them.
+// The objects, by their bytes. Of those in `walked` the program can change a reference. The others, in `fixed`, refer to
+// constants for good, so a collection needn't read them; they stand behind the first `from` bytes, which `walked` takes.
+// `texts` has the string of each text, and more join `fixed` as the code names them.
 export type Constants = {
-  firsts: (i64 | null)[],
-  constants: u8[],
-  walked: i32,
+  walked: u8[],
+  fixed: u8[],
+  from: i32,
+  texts: Map<string, i64>,
+  strings: { text: i32, bytes: i32 } | null,
 }
 
-// The bytes of both kinds of objects. `from` is where the second kind begins.
-type Parts = { walked: u8[], fixed: u8[], from: i32 }
-
+// What `variables` begin with, as bits, null where no code here makes the value: a variable of the host's.
 export function constantsOf(
   t: Table,
   variables: (Variable | null)[],
-): Constants {
+  strings: { text: i32, bytes: i32 } | null,
+): { firsts: (i64 | null)[], constants: Constants } {
   const all = (from: i32) => {
-    const out: Parts = { walked: [], fixed: [], from }
+    const constants: Constants = {
+      walked: [],
+      fixed: [],
+      from,
+      texts: Map(),
+      strings,
+    }
     const firsts = variables.map(
-      (v): i64 | null => if v == null { null } else { bitsOf(t, out, v.vrFirst) },
+      (v): i64 | null => if v == null { null } else { bitsOf(t, constants, v.vrFirst) },
     )
-    return { firsts, out }
+    return { firsts, constants }
   }
   // The first time only says how much there is of the first kind.
-  const { firsts, out } = all(all(0).out.walked.length)
-  return {
-    firsts,
-    constants: [...out.walked, ...out.fixed],
-    walked: out.walked.length,
-  }
+  return all(all(0).constants.walked.length)
 }
 
-function bitsOf(t: Table, out: Parts, x: First): i64 | null {
+function bitsOf(t: Table, to: Constants, x: First): i64 | null {
   return match x {
     FirstNum => x.fnBits
     FirstNull => 0
-    FirstRecord => objectOf(t, out, x.rcHeap, x.rcFields.map((f) => bitsOf(t, out, f)))
-    FirstFunction => objectOf(t, out, x.fuHeap, [x.fuNumber as i64])
-    FirstText | FirstList | FirstZeros => null
+    FirstRecord => objectOf(t, to, x.rcHeap, -1, x.rcFields.map((y) => bitsOf(t, to, y)))
+    FirstFunction => objectOf(t, to, x.fuHeap, -1, [x.fuNumber as i64])
+    FirstText => textRef(t, to, x.ftText)
+    FirstList => {
+      const n = x.flElems.length
+      const back = objectOf(t, to, x.flBack, n, x.flElems.map((y) => bitsOf(t, to, y)))
+      objectOf(t, to, x.flHeap, -1, [back, n as i64, n as i64])
+    }
+    FirstZeros => objectOf(t, to, x.zrHeap, x.zrCount, [])
   }
 }
 
-// Adds the object of `parts` to `to`: its reference.
+// The string of `text`, which all that name it share.
+export function textRef(t: Table, to: Constants, text: string): i64 | null {
+  const had = to.texts[text]
+  const s = to.strings
+  if had != null || s == null { return had }
+  const n = text.length
+  const bytes = objectOf(t, to, s.bytes, n, text.bytes().map((x): i64 | null => x as i64))
+  const at = objectOf(t, to, s.text, -1, [bytes, 0, n as i64, 0])
+  if at != null { to.texts[text] = at }
+  return at
+}
+
+// Adds an object of `parts`, or an array of `count` elements where that is not -1, those without a part zeros: its
+// reference.
 function objectOf(
   t: Table,
-  to: Parts,
+  to: Constants,
   heap: i32,
+  count: i32,
   parts: (i64 | null)[],
 ): i64 | null {
   const head = headOf(t, heap)
   if head == null { return null }
   const type_ = t.types[heap]
   const l = t.layouts[heap]
-  if type_ == null || l == null { return null }
+  if type_ == null || l == null || type_.htArray != (count >= 0) { return null }
   const isWalked = type_.htParts.some((p) => p.hpAs == "ref" && p.hpMut)
   const out = if isWalked { to.walked } else { to.fixed }
   const from = out.length
-  putBits(out, (head | HEAD_STAYS) as i64, l.size)
+  putBits(
+    out,
+    (head | HEAD_STAYS) as i64,
+    if count < 0 { l.size } else { arrayBytes(l, count) },
+  )
+  const put = (bits: i64, at: i32, n: i32) => {
+    for k in 0 until n { out[from + at + k] = (bits >> (8 * k) as i64) as% u8 }
+  }
+  if count >= 0 { put(count as i64, l.count, 4) }
   for bits, i in parts {
     if bits == null { return null }
-    const at = from + l.at[i]
-    for k in 0 until partBytes(type_.htParts[i], t.sizes) {
-      out[at + k] = (bits >> (8 * k) as i64) as% u8
-    }
+    const at = if count < 0 { l.at[i] } else { l.size + i * l.each }
+    put(bits, at, partBytes(type_.htParts[if count < 0 { i } else { 0 }], t.sizes))
   }
   return (1 + (if isWalked { from } else { to.from + from }) ~/ STEP) as i64
 }

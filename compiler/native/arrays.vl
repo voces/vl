@@ -1,0 +1,382 @@
+// Arrays: what lists and texts keep their elements in. One is a header, its length and the elements, which are all of one
+// width. Whoever reads or writes one element has asked for its bounds, which `Shape.moves` asks for again.
+import { HeapPart } from "../heap_types"
+import { OImm, Opnd, RRawOp, SRawOp } from "../ir"
+import { behind, findRoom, inObject, loadPart, newObject, objectIn, putPart, putRef } from "./objects"
+import { Fn, Gen, NEXT, ROOM_END, XMM1, inReg, mov, refuse, trapTo } from "./gen"
+import {
+  HEAD_STAYS,
+  LARGEST,
+  Layout,
+  STEP,
+  STEP_BITS,
+  arrayBytes,
+  headOf,
+  wideOf,
+} from "./layout"
+import { Mem, Place } from "./machine"
+import {
+  ADD,
+  AND,
+  CC_A,
+  CC_AE,
+  CC_B,
+  CC_BE,
+  CC_E,
+  CC_L,
+  CC_NE,
+  CMP,
+  LEA,
+  MOV,
+  MOVD,
+  MOVD_TO,
+  MOVSD,
+  MOVSD_TO,
+  MOVUPS,
+  MOVUPS_TO,
+  MOVZX8,
+  MOV8_TO,
+  MOV_TO,
+  OR,
+  R11,
+  R14,
+  RAX,
+  RCX,
+  RDX,
+  SHL,
+  SHR,
+  SUB,
+  TEST,
+  XMM0,
+  XORPS,
+  bind,
+  callSmall,
+  ins,
+  insImm,
+  jcc,
+  jmp,
+  memAt,
+  movImm,
+  newLabel,
+  ret,
+  shift,
+  storeImm,
+} from "./x64"
+
+const OUT_OF_BOUNDS = "out of bounds array access"
+
+// The arrays of heap type `heap`: their elements, and how they are laid out.
+type Kind = { of: HeapPart, l: Layout, wide: i32 }
+
+function kindOfArray(g: Gen, heap: i32): Kind | null {
+  const t = if heap < 0 { null } else { g.table.types[heap] }
+  const l = if heap < 0 { null } else { g.table.layouts[heap] }
+  if t == null || l == null || !t.htArray || l.each > 8 {
+    refuse(g, "an array of such elements")
+    return null
+  }
+  return { of: t.htParts[0], l, wide: wideOf(l) }
+}
+
+// ── elements ─────────────────────────────────────────────────────────────────
+
+// Stops the program where element `at` isn't one of the `n` in front of the end of the array in register `r`.
+function mustHave(g: Gen, fn: Fn, k: Kind, r: i32, at: Opnd) {
+  if !g.shape.moves { return }
+  const a = g.a
+  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
+  ins(a, CMP, false, RCX, inObject(r, k.l.count))
+  jcc(a, CC_AE, trapTo(g, OUT_OF_BOUNDS))
+}
+
+// The place of element `at` of array `o`, by way of rax and rcx.
+function elementOf(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd): Mem {
+  const a = g.a
+  const r = objectIn(g, fn, o)
+  mustHave(g, fn, k, r, at)
+  if at is OImm {
+    const n = at.oiBits as% i32
+    if n >= 0 && n < 1 << 27 { return inObject(r, k.l.size + n * k.l.each) }
+  }
+  ins(a, LEA, true, RAX, inObject(r, k.l.size))
+  // An `i32` may have anything in the other half of its register.
+  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
+  return { base: RAX, index: RCX, scale: k.wide, disp: 0 }
+}
+
+// The operation `r` on an array, whose value goes to `to`.
+export function rawArray(g: Gen, fn: Fn, r: RRawOp, to: Place) {
+  const k = kindOfArray(g, r.rwHeap)
+  if k == null { return }
+  const x = r.rwArgs
+  if r.rwOp == "array.get" {
+    loadPart(g, k.of, elementOf(g, fn, k, x[0], x[1]), to, r.rwImm == 1)
+  } else if r.rwOp == "array.len" {
+    ins(g.a, MOV, false, RAX, inObject(objectIn(g, fn, x[0]), k.l.count))
+    mov(g.a, to, RAX)
+  } else if r.rwOp == "array.new_default" {
+    newZeros(g, fn, k, r.rwHeap, x[0])
+    mov(g.a, to, RAX)
+  } else {
+    const size = arrayBytes(k.l, x.length)
+    if size > LARGEST { return refuse(g, "an array of so many given elements") }
+    newObject(g, fn, r.rwHeap, size)
+    storeImm(g.a, false, inObject(RAX, k.l.count), x.length)
+    for o, i in x {
+      putPart(g, fn, k.of, inObject(RAX, k.l.size + i * k.l.each), o)
+    }
+    mov(g.a, to, RAX)
+  }
+}
+
+// The operation `n` on an array, which has no value.
+export function effArray(g: Gen, fn: Fn, n: SRawOp) {
+  const k = kindOfArray(g, n.srHeap)
+  if k == null { return }
+  const x = n.srArgs
+  match n.srOp {
+    "array.set" => {
+      const to = elementOf(g, fn, k, x[0], x[1])
+      if k.of.hpAs == "ref" { putRef(g, fn, x[0], k.of, to, x[2], RDX) } else { putPart(g, fn, k.of, to, x[2], RDX) }
+    }
+    "array.copy" => copyArray(g, fn, k, x)
+    "array.fill" => fillArray(g, fn, k, x)
+    "array.init_data" | "call" | "struct.set" => refuse(g, "SRawOp " + n.srOp)
+  }
+}
+
+// The address of element `at` of array `o` in scratch register `t`, where `n` elements from there on are meant. It uses rcx.
+// The helpers that join count on being stopped here where the length of a result passed what an `i32` says.
+function addressIn(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd, t: i32) {
+  const a = g.a
+  const r = objectIn(g, fn, o, t)
+  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
+  ins(a, MOV, false, R11, inReg(g, fn, n, R11))
+  ins(a, ADD, true, RCX, R11)
+  ins(a, MOV, false, R11, inObject(r, k.l.count))
+  ins(a, CMP, true, RCX, R11)
+  jcc(a, CC_A, trapTo(g, OUT_OF_BOUNDS))
+  ins(a, LEA, true, t, inObject(r, k.l.size))
+  if at is OImm && at.oiBits == 0 { return }
+  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
+  ins(a, LEA, true, t, { base: t, index: RCX, scale: k.wide, disp: 0 })
+}
+
+// Copies as wasm's `array.copy` does: to array `x[0]` from element `x[1]` on, `x[4]` elements of array `x[2]` from `x[3]` on.
+// Where they are references, that is one write of several to `x[0]`.
+function copyArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
+  const a = g.a
+  addressIn(g, fn, k, x[0], x[1], x[4], RDX)
+  addressIn(g, fn, k, x[2], x[3], x[4], RAX)
+  ins(a, MOV, false, RCX, inReg(g, fn, x[4], RCX))
+  if k.wide > 0 { shift(a, SHL, true, RCX, k.wide) }
+  callSmall(a, g.runtime.copy, [RAX, RDX, RCX], [RAX, RCX, RDX, R11, XMM0, XMM1])
+}
+
+// Puts `x[2]` in `x[3]` elements of array `x[0]` from `x[1]` on.
+function fillArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
+  const a = g.a
+  const top = newLabel(a)
+  const done = newLabel(a)
+  addressIn(g, fn, k, x[0], x[1], x[3], RAX)
+  ins(a, MOV, false, RCX, inReg(g, fn, x[3], RCX))
+  ins(a, LEA, true, RCX, { base: RAX, index: RCX, scale: k.wide, disp: 0 })
+  bind(a, top)
+  ins(a, CMP, true, RAX, RCX)
+  jcc(a, CC_AE, done)
+  const to = memAt(RAX, 0)
+  if k.of.hpAs == "ref" { putRef(g, fn, x[0], k.of, to, x[2], RDX) } else { putPart(g, fn, k.of, to, x[2], RDX) }
+  insImm(a, ADD, true, RAX, k.l.each)
+  jmp(a, top)
+  bind(a, done)
+}
+
+// ── new arrays ───────────────────────────────────────────────────────────────
+
+const SMALL = [RAX, RCX, RDX, R11, XMM0]
+
+// Puts a new array of `n` zeros in rax.
+function newZeros(g: Gen, fn: Fn, k: Kind, heap: i32, n: Opnd) {
+  const a = g.a
+  const head = headOf(g.table, heap)
+  if head == null { return refuse(g, "an object of no type") }
+  const have = newLabel(a)
+  const id = fn.now
+  const ready = () => {
+    ins(a, MOV, false, RAX, inReg(g, fn, n, RAX))
+    movImm(a, RCX, head as i64)
+  }
+  ready()
+  callSmall(a, g.runtime.arrays[k.wide], [RAX, RCX], SMALL)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(
+    a,
+    CC_E,
+    behind(fn, a, () => {
+      findRoom(g, fn, id)
+      mov(a, RDX, RAX)
+      ready()
+      callSmall(a, g.runtime.fills[k.wide], [RAX, RCX, RDX], SMALL)
+      jmp(a, have)
+    }),
+  )
+  bind(a, have)
+}
+
+// Writes the code of `Runtime.arrays`, `fills` and `copy`.
+export function writeArrays(g: Gen) {
+  for wide in 0 until 4 { writeNew(g, wide) }
+  writeCopy(g)
+}
+
+function writeNew(g: Gen, wide: i32) {
+  const a = g.a
+  const sizes = g.table.sizes
+  const each = 1 << wide
+  const count = sizes.header
+  const first = (count + 4 + each - 1) & -each
+  const most = (LARGEST - first) ~/ each
+  const none = newLabel(a)
+  const full = newLabel(a)
+  const fill = newLabel(a)
+  const top = newLabel(a)
+  const last = newLabel(a)
+  const done = newLabel(a)
+  bind(a, g.runtime.arrays[wide])
+  mov(a, R11, RAX)
+  if wide > 0 { shift(a, SHL, true, R11, wide) }
+  insImm(a, ADD, true, R11, first + STEP - 1)
+  shift(a, SHR, true, R11, STEP_BITS)
+  insImm(a, CMP, true, RAX, most)
+  jcc(a, CC_A, none)
+  mov(a, RDX, NEXT)
+  ins(a, ADD, true, R11, RDX)
+  ins(a, CMP, true, R11, ROOM_END)
+  jcc(a, CC_A, full)
+  mov(a, NEXT, R11)
+  jmp(a, fill)
+  bind(a, full)
+  ins(a, SUB, true, R11, RDX)
+  bind(a, none)
+  mov(a, RCX, R11)
+  movImm(a, RAX, 0)
+  ret(a)
+  bind(a, g.runtime.fills[wide])
+  insImm(a, CMP, true, RAX, most)
+  jcc(a, CC_BE, fill)
+  insImm(a, OR, false, RCX, HEAD_STAYS)
+  bind(a, fill)
+  ins(a, LEA, true, RDX, { base: R14, index: RDX, scale: STEP_BITS, disp: 0 })
+  ins(a, MOV_TO, sizes.header == 8, RCX, memAt(RDX, 0))
+  // Zeros from behind the first eight bytes to the end, from the end down, and then the length, which may stand there.
+  mov(a, RCX, RAX)
+  if wide > 0 { shift(a, SHL, true, RCX, wide) }
+  insImm(a, ADD, true, RCX, first - 1)
+  insImm(a, AND, true, RCX, -STEP)
+  ins(a, LEA, true, R11, memAt(RDX, STEP))
+  ins(a, XORPS, false, XMM0, XMM0)
+  bind(a, top)
+  insImm(a, SUB, true, RCX, 16)
+  jcc(a, CC_L, last)
+  ins(a, MOVUPS_TO, false, XMM0, { base: R11, index: RCX, scale: 0, disp: 0 })
+  jmp(a, top)
+  bind(a, last)
+  insImm(a, CMP, true, RCX, -STEP)
+  jcc(a, CC_NE, done)
+  ins(a, MOVSD_TO, false, XMM0, memAt(R11, 0))
+  bind(a, done)
+  ins(a, MOV_TO, false, RAX, memAt(RDX, count))
+  mov(a, RAX, RDX)
+  ins(a, SUB, true, RAX, R14)
+  shift(a, SHR, true, RAX, STEP_BITS)
+  ret(a)
+}
+
+// The two ends are read before anything is written, so it is right for places that overlap. What is longer goes from the
+// end that the copy doesn't reach first.
+function writeCopy(g: Gen) {
+  const a = g.a
+  const under16 = newLabel(a)
+  const under8 = newLabel(a)
+  const under4 = newLabel(a)
+  const over32 = newLabel(a)
+  const done = newLabel(a)
+  bind(a, g.runtime.copy)
+  const at = (r: i32, disp: i32): Mem => memAt(r, disp)
+  const end = (r: i32, disp: i32): Mem => ({ base: r, index: RCX, scale: 0, disp })
+  insImm(a, CMP, true, RCX, 16)
+  jcc(a, CC_B, under16)
+  insImm(a, CMP, true, RCX, 32)
+  jcc(a, CC_A, over32)
+  ins(a, MOVUPS, false, XMM0, at(RAX, 0))
+  ins(a, MOVUPS, false, XMM1, end(RAX, -16))
+  ins(a, MOVUPS_TO, false, XMM0, at(RDX, 0))
+  ins(a, MOVUPS_TO, false, XMM1, end(RDX, -16))
+  ret(a)
+  bind(a, under16)
+  insImm(a, CMP, true, RCX, 8)
+  jcc(a, CC_B, under8)
+  ins(a, MOVSD, false, XMM0, at(RAX, 0))
+  ins(a, MOVSD, false, XMM1, end(RAX, -8))
+  ins(a, MOVSD_TO, false, XMM0, at(RDX, 0))
+  ins(a, MOVSD_TO, false, XMM1, end(RDX, -8))
+  ret(a)
+  bind(a, under8)
+  insImm(a, CMP, true, RCX, 4)
+  jcc(a, CC_B, under4)
+  ins(a, MOV, false, R11, at(RAX, 0))
+  ins(a, MOV, false, RAX, end(RAX, -4))
+  ins(a, MOV_TO, false, R11, at(RDX, 0))
+  ins(a, MOV_TO, false, RAX, end(RDX, -4))
+  ret(a)
+  bind(a, under4)
+  ins(a, TEST, true, RCX, RCX)
+  jcc(a, CC_E, done)
+  // One to three bytes: the first, the last and the one between.
+  const two = newLabel(a)
+  insImm(a, CMP, true, RCX, 3)
+  jcc(a, CC_B, two)
+  ins(a, MOVZX8, false, R11, at(RAX, 1))
+  ins(a, MOVD, true, XMM0, R11)
+  bind(a, two)
+  ins(a, MOVZX8, false, R11, at(RAX, 0))
+  ins(a, MOVZX8, false, RAX, end(RAX, -1))
+  ins(a, MOV8_TO, false, R11, at(RDX, 0))
+  ins(a, MOV8_TO, false, RAX, end(RDX, -1))
+  insImm(a, CMP, true, RCX, 3)
+  jcc(a, CC_B, done)
+  ins(a, MOVD_TO, true, XMM0, R11)
+  ins(a, MOV8_TO, false, R11, at(RDX, 1))
+  bind(a, done)
+  ret(a)
+  bind(a, over32)
+  const back = newLabel(a)
+  const up = newLabel(a)
+  const down = newLabel(a)
+  // The target begins inside the source: from its end down.
+  mov(a, R11, RDX)
+  ins(a, SUB, true, R11, RAX)
+  ins(a, CMP, true, R11, RCX)
+  jcc(a, CC_B, back)
+  ins(a, MOVUPS, false, XMM1, end(RAX, -16))
+  ins(a, LEA, true, R11, end(RDX, -16))
+  ins(a, SUB, true, RAX, RDX)
+  bind(a, up)
+  ins(a, MOVUPS, false, XMM0, { base: RAX, index: RDX, scale: 0, disp: 0 })
+  ins(a, MOVUPS_TO, false, XMM0, at(RDX, 0))
+  insImm(a, ADD, true, RDX, 16)
+  ins(a, CMP, true, RDX, R11)
+  jcc(a, CC_B, up)
+  ins(a, MOVUPS_TO, false, XMM1, at(R11, 0))
+  ret(a)
+  bind(a, back)
+  ins(a, MOVUPS, false, XMM1, at(RAX, 0))
+  bind(a, down)
+  ins(a, MOVUPS, false, XMM0, end(RAX, -16))
+  ins(a, MOVUPS_TO, false, XMM0, end(RDX, -16))
+  insImm(a, SUB, true, RCX, 16)
+  insImm(a, CMP, true, RCX, 16)
+  jcc(a, CC_A, down)
+  ins(a, MOVUPS_TO, false, XMM1, at(RDX, 0))
+  ret(a)
+}

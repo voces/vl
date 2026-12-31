@@ -1,0 +1,976 @@
+// Spells out what a program does with lists and texts as steps over records and arrays, so that the code generator has
+// only those to write. What the shared helpers do (`gen_helpers.vl`) is called as elsewhere, and each one that the program
+// needs joins its functions here, spelled out too.
+//
+// A call left as an `SRawOp` or beside a trap is a rare one: the generator writes it behind the function
+// (`objects.vl:writeSlow`), so that it costs the usual way no register.
+import { includes, mapIndexed } from "std:array"
+import { Closed } from "../core/closed"
+import { First, firstNum, numKind } from "../first_value"
+import { VT_F32, VT_I32, VT_I64 } from "../emit_bytes"
+import { listRepHeaps } from "../ir_eq"
+import { flatRowOf } from "../ir_flat_rows"
+import { tailHelpFnCode } from "../gen_helpers"
+import { synthVariable } from "../gen_open"
+import { listLitCap } from "../gen_ops"
+import { synthConstRefIdx } from "../emit_state"
+import { literalHelp, textHelp } from "../ir_text_help"
+import { idxFailFn } from "../ir_index_trap"
+import { RunCopy, copyRun } from "../ir_copy"
+import {
+  HELP_LIST_APPEND,
+  HELP_LIST_COPY,
+  HELP_LIST_GROW,
+  HELP_LIST_JOIN,
+  HELP_LIST_SLICE,
+  HELP_STR_BYTES,
+  HELP_STR_EQ,
+  HELP_STR_FROM_BYTES,
+  HELP_STR_HASH,
+  HELP_STR_INDEX_OF,
+  HELP_STR_ORDER,
+  HELP_UTF8_CPLEN,
+  HELP_UTF8_DEC,
+  HELP_UTF8_ENC,
+  LIST_JOIN_MAX,
+  LIST_JOIN_STEP,
+  LIST_OPEN_CAP,
+  Module,
+  PK_I16,
+  PK_I8,
+  SYNTH_EMPTY_BACKING,
+  TAIL_HELP,
+  TSK_U8_ARRAY,
+  aTy,
+  helpFn,
+  helpListFn,
+  pkRowOf,
+  sBackTy,
+  sTy,
+  synthGlobalIdx,
+  synthNameKey,
+  synthSitePairIdx,
+  textFn,
+} from "../gen_state"
+import {
+  IrFn,
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  PrimOp,
+  RCall,
+  RListCopy,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RRawOp,
+  RStrOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SEffect,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  StrGrow,
+  irGlobalNote,
+  irNodeWith,
+  irOpndRep,
+  irRhsWith,
+  oiOf,
+} from "../ir"
+import {
+  BOOL,
+  Build,
+  F32,
+  F64,
+  I32,
+  I64,
+  add,
+  arr,
+  close,
+  def,
+  eff,
+  field,
+  fresh,
+  i32,
+  keep,
+  op,
+  open,
+  plus,
+  put,
+  raw,
+  set,
+  str,
+  sub,
+  test,
+  whenDo,
+} from "../ir_build"
+import { RNullable } from "../rep_node"
+import { repNodeAt, repPrim } from "../rep_table"
+
+// The heap types of a list and of the array it keeps its elements in, and that array's row where it holds the numbers of
+// records side by side, or -1.
+type ListHeaps = { list: i32, back: i32, flat: i32 }
+
+// The function being spelled out. A string or list that its loops hold as its parts (`IrFn.irStrViews`) is in the
+// variables of `views`, and an append site's buffer and edge are in those of `buffers`.
+type Spell = {
+  b: Build,
+  views: Map<i32, Text>,
+  buffers: Map<i32, OVar[]>,
+  labels: i32,
+}
+
+// A text's bytes, where in them it starts, and its length; or a list's array, 0 and its length.
+type Text = { bytes: Opnd, from: Opnd, n: Opnd }
+
+// The most records that a new array of their numbers takes.
+const FLAT_MOST = 1 << 27
+
+// ── the program ──────────────────────────────────────────────────────────────
+
+// `p` with every function spelled out, the shared helpers that they call among them.
+export function rawClosed(p: Closed): Closed {
+  const gen = p.gen
+  if gen == null { return p }
+  const fns: IrFn[] = [...p.fns]
+  const known: Set<i32> = Set()
+  for f in fns {
+    const at = p.numbers[f.irName]
+    if at != null { known.add(at) }
+  }
+  const numbers: Map<string, i32> = Map()
+  for x in p.numbers.keys() { numbers[x] = p.numbers[x] ?? -1 }
+  // Grows as it is walked.
+  let i = 0
+  while i < fns.length {
+    spell(gen, fns[i])
+    for at in calledIn(fns[i]) {
+      if known.has(at) || at < p.imports.length { continue }
+      known.add(at)
+      const f = helperAt(gen, at)
+      if f == null { continue }
+      f.irName = "helper \{at}"
+      numbers[f.irName] = at
+      fns.push(f)
+    }
+    i += 1
+  }
+  const own = gen.unit.umGlobals.length
+  return {
+    reps: p.reps,
+    fns,
+    numbers,
+    imports: p.imports,
+    externs: p.externs,
+    starts: p.starts,
+    globals: [
+      ...p.globals.slice(0, own),
+      ...gen.synths.mapIndexed((_, k) => synthVariable(gen, k)),
+    ],
+    helperAt: p.helperAt,
+    helper: p.helper,
+    strings: p.strings,
+    gen,
+  }
+}
+
+// The shared helper of number `at`, or null where that is none.
+function helperAt(gen: Module, at: i32): IrFn | null {
+  const row = at - gen.unit.umFuncs.length
+  if row < 0 || row >= gen.helpRows.length { return null }
+  return tailHelpFnCode(gen, [], gen.helpRows[row] - TAIL_HELP)
+}
+
+// The numbers of the functions that `f` calls.
+function calledIn(f: IrFn): i32[] {
+  const out: i32[] = []
+  for n in f.irNodes {
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RCall { out.push(r.caCallee) }
+    if n is SRawOp && n.srOp == "call" { out.push(n.srImm) }
+  }
+  return out
+}
+
+// ── statements ───────────────────────────────────────────────────────────────
+
+function spell(gen: Module, f: IrFn) {
+  const s: Spell = {
+    b: { gen, fn: f, bodies: [], keyNum: null, locals: 0 },
+    views: Map(),
+    buffers: Map(),
+    labels: 1000000,
+  }
+  for v in f.irStrViews.keys() {
+    if f.irStrViews[v] ?? false {
+      const text = s.isText({ ov: v })
+      const back = if text { sBackTy(gen) } else { s.heapsOf(f.irVars[v].vRep).back }
+      s.views[v] = {
+        bytes: s.b.fresh(arr(gen, back, false)),
+        from: if text { s.b.fresh(I32) } else { i32(0) },
+        n: s.b.fresh(I32),
+      }
+    }
+  }
+  f.irBody = s.list(f.irBody)
+  f.irLanes = true
+  f.irStrViews.clear()
+}
+
+function list(self: Spell, ids: i32[]): i32[] {
+  self.b.open()
+  for id in ids { self.one(id) }
+  return self.b.close()
+}
+
+function one(self: Spell, id: i32) {
+  const b = self.b
+  const n = b.fn.irNodes[id]
+  match n {
+    SBlock => {
+      n.bkBody = self.list(n.bkBody)
+    }
+    SLoop => {
+      n.lpBody = self.list(n.lpBody)
+    }
+    SIf => {
+      n.siThen = self.list(n.siThen)
+      n.siElse = self.list(n.siElse)
+    }
+    SIntSwitch => {
+      n.isArms = n.isArms.map((x) => self.list(x))
+      n.isElse = self.list(n.isElse)
+    }
+    SBoundsCheck => {
+      return
+    }
+    SAssign => {
+      if self.toView(n.asDst, n.asSrc) { return }
+    }
+    SLet => {
+      const v = self.views[n.lDst]
+      const r = self.whole(n.lRhs)
+      if v != null {
+        if r is RStrOp && r.soOp == "slice" { return self.hold(v, self.slice(r)) }
+        const t = b.fresh(b.fn.irVars[n.lDst].vRep)
+        b.set(t, b.def(b.fn.irVars[t.ov].vRep, self.value(r, t.ov) ?? r))
+        return self.hold(v, self.textOf(t))
+      }
+      b.bodies[b.bodies.length - 1].push(
+        b.node({ lDst: n.lDst, lRhs: self.value(r, n.lDst) ?? r }, b.fn.irNodeRep[id]),
+      )
+      return
+    }
+    SEffect => {
+      const r = self.whole(n.efRhs)
+      if !self.effect(r) { b.put({ efRhs: r }) }
+      return
+    }
+    SListSet => { return self.listSet(n) }
+    SRawOp => { return self.rawEff(n) }
+    _ => {}
+  }
+  // A string held as its parts is made whole for a statement that wants one.
+  const w = if self.views.length > 0 { irNodeWith(n, { omAt: (o) => self.wholeOf(o) }) } else { null }
+  b.bodies[b.bodies.length - 1].push(
+    if w == null { id } else { b.node(w, b.fn.irNodeRep[id]) },
+  )
+}
+
+// Whether `r` reads the parts of a string, wherever they are.
+function readsParts(r: Rhs): boolean {
+  return r is RStrOp || r is RListLen || r is RListGet
+}
+
+function whole(self: Spell, r: Rhs): Rhs {
+  if self.views.length == 0 || readsParts(r) { return r }
+  return irRhsWith(r, { omAt: (o) => self.wholeOf(o) }) ?? r
+}
+
+// Operand `o`, as an object where it is a string held as its parts.
+function wholeOf(self: Spell, o: Opnd): Opnd {
+  const v = if o is OVar { self.views[o.ov] } else { null }
+  return if v == null { o } else { self.newText(v) }
+}
+
+function newText(self: Spell, t: Text): Opnd {
+  const gen = self.b.gen
+  const parts = [t.bytes, t.from, t.n, i32(0)]
+  return self.b.raw(str(gen), "struct.new", sTy(gen), parts, 0)
+}
+
+// Gives the string held in `v` the parts of `t`.
+function hold(self: Spell, v: Text, t: Text) {
+  const b = self.b
+  // Each may be read by the next.
+  const parts = [t.bytes, t.from, t.n].map((o) => if o is OImm { o } else { b.keep(o) })
+  for x, i in [v.bytes, v.from, v.n] {
+    if x is OVar { b.set(x, parts[i]) }
+  }
+}
+
+function toView(self: Spell, to: i32, from: Opnd): boolean {
+  const v = self.views[to]
+  if v == null { return false }
+  if self.isText(from) {
+    self.hold(v, self.textOf(from))
+  } else {
+    const h = self.heapsOn(from)
+    self.hold(v, { bytes: self.backOf(h, from), from: i32(0), n: self.countOf(h, from) })
+  }
+  return true
+}
+
+function textOf(self: Spell, o: Opnd): Text {
+  const b = self.b
+  const v = if o is OVar { self.views[o.ov] } else { null }
+  return v ?? {
+    bytes: b.field(o, sTy(b.gen), 0, arr(b.gen, sBackTy(b.gen), true)),
+    from: b.field(o, sTy(b.gen), 1, I32),
+    n: b.field(o, sTy(b.gen), 2, I32),
+  }
+}
+
+function lengthOf(self: Spell, o: Opnd): Opnd {
+  const v = if o is OVar { self.views[o.ov] } else { null }
+  return v?.n ?? self.b.field(o, sTy(self.b.gen), 2, I32)
+}
+
+// ── calls ────────────────────────────────────────────────────────────────────
+
+// Calls function `at` for its value, of rep `rep`.
+function call(self: Spell, rep: i32, at: i32, args: Opnd[]): Opnd {
+  return self.b.def(rep, callOf(at, args))
+}
+
+function callOf(at: i32, args: Opnd[]): RCall {
+  return { caCallee: at, caArgs: args, caNever: false, caWb: [] }
+}
+
+// Calls function `at`, which gives a value for each of `to`.
+function callInto(self: Spell, to: OVar[], at: i32, args: Opnd[]) {
+  const r = { caCallee: at, caArgs: args, caNever: false, caWb: to.map((v) => v.ov) }
+  self.b.put({ efRhs: r })
+}
+
+// Copies helper `f`, a straight run, here: what it gives. It may write its parameters.
+function inPlace(self: Spell, f: IrFn, args: Opnd[]): Opnd[] {
+  const b = self.b
+  const cpVar: Map<i32, Opnd> = Map()
+  for p, i in f.irParams { cpVar[p] = b.keep(args[i]) }
+  const cp: RunCopy = {
+    cpFrom: f,
+    cpLocals: true,
+    cpOwn: Map(),
+    cpV: -1,
+    cpAs: null,
+    cpK: 0,
+    cpVar,
+    cpLab: Map(),
+    cpNode: Map(),
+    cpLabNew: () => {
+      self.labels += 1
+      return self.labels
+    },
+    cpTail: false,
+    cpRes: -1,
+  }
+  const own: i32[] = []
+  copyRun(b.fn, cp, f.irBody, own)
+  for id in own { self.one(id) }
+  return f.irRetExtra.map((v) => cpVar[v] ?? __trap__())
+}
+
+// Stops the program where index `at` is none of the first `n`.
+function checkIndex(self: Spell, at: Opnd, n: Opnd) {
+  const b = self.b
+  b.whenDo(b.test("geu", at, n), () => {
+    b.eff("call", -1, [at, n], idxFailFn(b.gen))
+    b.put({ tpWhy: 0 })
+  })
+}
+
+// ── arrays ───────────────────────────────────────────────────────────────────
+
+// The numbers that a record of flat row `row` is stored as: their rep, and how many.
+function lanesOf(gen: Module, row: i32): { rep: i32, n: i32 } {
+  const r = gen.flat[row]
+  const rep = match r.frNum {
+    VT_I32 => I32
+    VT_I64 => I64
+    VT_F32 => F32
+    _ => F64
+  }
+  return { rep, n: r.frLanes }
+}
+
+function times(self: Spell, x: Opnd, n: i32): Opnd {
+  return if n == 1 { x } else if x is OImm { i32((x.oiBits as% i32) * n) } else { self.b.op(I32, "mul", x, i32(n)) }
+}
+
+// Element `at` of the array `from` of heap type `back`, which list row `flat` stores as numbers: those of `mask` are read.
+function element(
+  self: Spell,
+  back: i32,
+  flat: i32,
+  from: Opnd,
+  at: Opnd,
+  mask: i32,
+): Rhs {
+  const gen = self.b.gen
+  if flat < 0 {
+    const row = pkRowOf(gen, TSK_U8_ARRAY, back)
+    const signed = row == PK_I8 || row == PK_I16
+    return {
+      rwOp: "array.get",
+      rwHeap: back,
+      rwArgs: [from, at],
+      rwImm: if signed { 1 } else { 0 },
+    }
+  }
+  const { rep, n } = lanesOf(gen, flat)
+  const first = self.times(at, n)
+  const parts: Opnd[] = []
+  for l in 0 until n {
+    parts.push(
+      if (mask >> l & 1) == 0 { oiOf(rep, 0) } else { self.b.raw(rep, "array.get", back, [from, self.b.plus(first, l)], 0) },
+    )
+  }
+  return { rwOp: "struct.new", rwHeap: gen.flat[flat].frRec, rwArgs: parts, rwImm: 0 }
+}
+
+function setElement(
+  self: Spell,
+  back: i32,
+  flat: i32,
+  to: Opnd,
+  at: Opnd,
+  x: Opnd,
+) {
+  const b = self.b
+  if flat < 0 { return b.eff("array.set", back, [to, at, x], 0) }
+  const { rep, n } = lanesOf(b.gen, flat)
+  const first = self.times(at, n)
+  for l in 0 until n {
+    const v = b.field(x, b.gen.flat[flat].frRec, l, rep)
+    b.eff("array.set", back, [to, b.plus(first, l), v], 0)
+  }
+}
+
+// An array operation of a helper that counts in records, on an array that stores their numbers.
+function rawValue(self: Spell, r: RRawOp): Rhs | null {
+  const b = self.b
+  if r.rwOp == "call" { return callOf(r.rwImm, r.rwArgs) }
+  if !["array.get", "array.new_default", "array.new_fixed", "array.len"].includes(r.rwOp) {
+    return null
+  }
+  const flat = if b.fn.irLanes { -1 } else { flatRowOf(b.gen, r.rwHeap) }
+  if r.rwOp == "array.get" {
+    return self.element(r.rwHeap, flat, r.rwArgs[0], r.rwArgs[1], -1)
+  }
+  if flat < 0 { return null }
+  if r.rwOp == "array.len" { return null }
+  return self.newArray(r.rwHeap, flat, r)
+}
+
+function newArray(self: Spell, back: i32, flat: i32, r: RRawOp): Rhs {
+  const b = self.b
+  if flat < 0 { return r }
+  const { rep, n } = lanesOf(b.gen, flat)
+  const rwArgs: Opnd[] = []
+  if r.rwOp == "array.new_default" {
+    // As many numbers as that still count in an `i32`.
+    b.whenDo(b.test("gtu", r.rwArgs[0], i32(FLAT_MOST)), () => b.put({ tpWhy: 0 }))
+    rwArgs.push(self.times(r.rwArgs[0], n))
+  } else {
+    for x in r.rwArgs {
+      for l in 0 until n { rwArgs.push(b.field(x, b.gen.flat[flat].frRec, l, rep)) }
+    }
+  }
+  return { rwOp: r.rwOp, rwHeap: back, rwArgs, rwImm: 0 }
+}
+
+function rawEff(self: Spell, n: SRawOp) {
+  const b = self.b
+  const flat = if b.fn.irLanes || n.srOp == "call" || n.srOp == "struct.set" { -1 } else { flatRowOf(b.gen, n.srHeap) }
+  const x = n.srArgs.map((o) => self.wholeOf(o))
+  if flat < 0 { return b.put({ srOp: n.srOp, srHeap: n.srHeap, srArgs: x, srImm: n.srImm }) }
+  if n.srOp == "array.set" { return self.setElement(n.srHeap, flat, x[0], x[1], x[2]) }
+  self.copyElements(n.srHeap, flat, x)
+}
+
+// Copies as `array.copy` does: to array `x[0]` from `x[1]` on, `x[4]` elements of array `x[2]` from `x[3]` on.
+function copyElements(self: Spell, back: i32, flat: i32, x: Opnd[]) {
+  const n = if flat < 0 { 1 } else { lanesOf(self.b.gen, flat).n }
+  const all = x.mapIndexed((o, i) => if i == 0 || i == 2 { o } else { self.times(o, n) })
+  self.b.eff("array.copy", back, all, back)
+}
+
+// ── lists ────────────────────────────────────────────────────────────────────
+
+function heapsOf(self: Spell, rep: i32): ListHeaps {
+  const gen = self.b.gen
+  const n = repNodeAt(gen.reps, rep)
+  const h = listRepHeaps(gen, if n is RNullable { n.rnInner } else { rep })
+  if h.length != 2 { return { list: -1, back: -1, flat: -1 } }
+  return { list: h[0], back: h[1], flat: flatRowOf(gen, h[1]) }
+}
+function heapsOn(self: Spell, o: Opnd): ListHeaps {
+  return self.heapsOf(irOpndRep(self.b.fn, o))
+}
+
+function backOf(self: Spell, h: ListHeaps, l: Opnd): Opnd {
+  const v = if l is OVar { self.views[l.ov] } else { null }
+  return v?.bytes ?? self.b.field(l, h.list, 0, arr(self.b.gen, h.back, false))
+}
+function countOf(self: Spell, h: ListHeaps, l: Opnd): Opnd {
+  const v = if l is OVar { self.views[l.ov] } else { null }
+  return v?.n ?? self.b.field(l, h.list, 1, I32)
+}
+
+function isText(self: Spell, o: Opnd): boolean {
+  return repPrim(irOpndRep(self.b.fn, o)) == "str"
+}
+
+function listGet(self: Spell, r: RListGet): Rhs {
+  if self.isText(r.lgV) { return self.byteOf(r.lgV, r.lgIx, r.lgProven) }
+  const h = self.heapsOn(r.lgV)
+  if !r.lgProven { self.checkIndex(r.lgIx, self.countOf(h, r.lgV)) }
+  return self.element(h.back, h.flat, self.backOf(h, r.lgV), r.lgIx, r.lgSlots)
+}
+
+function byteOf(self: Spell, s: Opnd, at: Opnd, proven: boolean): Rhs {
+  const b = self.b
+  const t = self.textOf(s)
+  if !proven { self.checkIndex(at, t.n) }
+  const heap = sBackTy(b.gen)
+  return self.element(heap, -1, t.bytes, b.add(t.from, at), -1)
+}
+
+function listSet(self: Spell, n: SListSet) {
+  const h = self.heapsOn(n.lsV)
+  if !n.lsProven { self.checkIndex(n.lsIx, self.countOf(h, n.lsV)) }
+  const x = self.wholeOf(n.lsSrc)
+  self.setElement(h.back, h.flat, self.backOf(h, n.lsV), n.lsIx, x)
+}
+
+// Appends `r.lpX`: the new length.
+function push(self: Spell, r: RListPush): Opnd {
+  const b = self.b
+  const h = self.heapsOn(r.lpV)
+  const l = r.lpV
+  const x = self.wholeOf(r.lpX)
+  const n = b.keep(self.countOf(h, l))
+  // A list that never grows says a capacity below its length.
+  b.whenDo(
+    b.test("ge", n, b.field(l, h.list, 2, I32)),
+    () => b.eff(
+      "call",
+      -1,
+      [l],
+      helpListFn(b.gen, HELP_LIST_GROW, h.list, h.back),
+    ),
+  )
+  self.setElement(h.back, h.flat, self.backOf(h, l), n, x)
+  const more = b.add(n, i32(1))
+  b.eff("struct.set", h.list, [l, more], 1)
+  return more
+}
+
+function pushMany(self: Spell, r: RListPushMany) {
+  const h = self.heapsOn(r.pmV)
+  const f = helpListFn(self.b.gen, HELP_LIST_APPEND, h.list, h.back)
+  self.b.put({ efRhs: callOf(f, [r.pmL, r.pmV]) })
+}
+
+function cut(self: Spell, l: Opnd, n: Opnd) {
+  self.b.eff("struct.set", self.heapsOn(l).list, [l, n], 1)
+}
+
+function listElem(self: Spell, r: RListElem): Rhs {
+  const h = self.heapsOn(r.elV)
+  if r.elTake { self.cut(r.elV, r.elIx) }
+  return self.element(h.back, h.flat, self.backOf(h, r.elV), r.elIx, -1)
+}
+
+// The list over the new array `back`, with room for `more` elements behind its last.
+function listOver(self: Spell, h: ListHeaps, back: Opnd, more: Opnd | null): Rhs {
+  const b = self.b
+  const bk = b.keep(back)
+  let n = b.raw(I32, "array.len", h.back, [bk], 0)
+  if h.flat >= 0 { n = b.op(I32, "divu", n, i32(lanesOf(b.gen, h.flat).n)) }
+  const room = b.keep(n)
+  return self.newList(h, bk, if more == null { room } else { b.sub(room, more) }, room)
+}
+
+function newList(self: Spell, h: ListHeaps, back: Opnd, n: Opnd, room: Opnd): Rhs {
+  return { rwOp: "struct.new", rwHeap: h.list, rwArgs: [back, n, room], rwImm: 0 }
+}
+
+function arrayRep(self: Spell, h: ListHeaps): i32 {
+  return arr(self.b.gen, h.back, false)
+}
+
+function newZeros(self: Spell, h: ListHeaps, n: Opnd): Opnd {
+  const r: RRawOp = {
+    rwOp: "array.new_default",
+    rwHeap: h.back,
+    rwArgs: [n],
+    rwImm: 0,
+  }
+  return self.b.def(self.arrayRep(h), self.newArray(h.back, h.flat, r))
+}
+
+// `r` as a constant of the module where all its elements are, for a loop that only reads it.
+function constantList(self: Spell, r: RMakeList, h: ListHeaps): Rhs | null {
+  const flElems: First[] = []
+  for e in r.mlElems {
+    const p = if e is OImm { repPrim(e.oiRep) } else { null }
+    if e is OStr && repPrim(e.osRep) == "str" {
+      flElems.push({ ftText: e.osText, ftFilled: false })
+    } else if e is OImm && p != null && p != "str" && p != "null" {
+      flElems.push(firstNum(numKind(p), e.oiBits))
+    } else {
+      return null
+    }
+  }
+  const at = synthConstRefIdx(
+    self.b.gen,
+    { flHeap: h.list, flBack: h.back, flElems },
+  )
+  return self.globalAt(at)
+}
+
+function globalAt(self: Spell, at: i32): Rhs {
+  return { ggSym: -2 - at, ggNonNull: false, ggNn: -1 }
+}
+
+function makeList(self: Spell, r: RMakeList, rep: i32): Rhs {
+  const b = self.b
+  const h = self.heapsOf(rep)
+  const n = r.mlElems.length
+  if n == 0 {
+    const g = synthGlobalIdx(b.gen, SYNTH_EMPTY_BACKING, h.back)
+    const none = b.def(self.arrayRep(h), self.globalAt(g))
+    return self.newList(h, none, i32(0), i32(LIST_OPEN_CAP))
+  }
+  if r.mlIter {
+    const c = self.constantList(r, h)
+    if c != null { return c }
+  }
+  if n <= listLitCap(false) {
+    const back = b.def(
+      self.arrayRep(h),
+      self.newArray(
+        h.back,
+        h.flat,
+        { rwOp: "array.new_fixed", rwHeap: h.back, rwArgs: r.mlElems, rwImm: 0 },
+      ),
+    )
+    return self.newList(h, back, i32(n), i32(n))
+  }
+  const back = b.keep(self.newZeros(h, i32(n)))
+  for x, i in r.mlElems { self.setElement(h.back, h.flat, back, i32(i), x) }
+  return self.newList(h, back, i32(n), i32(n))
+}
+
+function listNew(self: Spell, r: RListNew, rep: i32): Rhs {
+  const b = self.b
+  const h = self.heapsOf(rep)
+  const back = b.keep(self.newZeros(h, r.lnLen))
+  const x = if r.lnFill.length > 0 { r.lnFill[0] } else { i32(0) }
+  // Zeros are there already.
+  if !(x is OImm) || x.oiBits != 0 {
+    if h.flat < 0 {
+      b.eff("array.fill", h.back, [back, i32(0), x, r.lnLen], 0)
+    } else {
+      const i = b.keep(i32(0))
+      self.labels += 2
+      const label = self.labels
+      b.loopDo(label - 1, () => {
+        b.exitIf(b.test("ge", i, r.lnLen), label - 1)
+        self.setElement(h.back, h.flat, back, i, x)
+        b.set(i, b.add(i, i32(1)))
+      })
+    }
+  }
+  return self.newList(h, back, r.lnLen, r.lnLen)
+}
+
+function join(self: Spell, r: RListJoin, rep: i32): Rhs {
+  const b = self.b
+  const h = self.heapsOf(rep)
+  const first = if r.jnSrcs.length < LIST_JOIN_MAX { r.jnSrcs.length } else { LIST_JOIN_MAX }
+  const args: Opnd[] = []
+  for l in r.jnSrcs.slice(0, first) { args.push(self.backOf(h, l), self.countOf(h, l)) }
+  const rest = r.jnSrcs.slice(first, r.jnSrcs.length)
+  let more: Opnd = i32(0)
+  for l in rest { more = b.add(more, self.countOf(h, l)) }
+  const room = if rest.length == 0 { null } else { b.keep(more) }
+  const at = helpListFn(
+    b.gen,
+    HELP_LIST_JOIN + (first - 1) * LIST_JOIN_STEP,
+    h.list,
+    h.back,
+  )
+  const back = self.call(self.arrayRep(h), at, [...args, room ?? i32(0)])
+  const made = self.listOver(h, back, room)
+  if rest.length == 0 { return made }
+  const out = b.keep(b.def(arr(b.gen, h.list, false), made))
+  for l in rest {
+    const f = helpListFn(b.gen, HELP_LIST_APPEND, h.list, h.back)
+    b.put({ efRhs: callOf(f, [l, out]) })
+  }
+  return { cpV: out }
+}
+
+function listSlice(self: Spell, r: RListSlice): Rhs {
+  const h = self.heapsOn(r.scV)
+  const at = helpListFn(self.b.gen, HELP_LIST_SLICE, h.list, h.back)
+  const to = if r.scArgs.length > 1 { r.scArgs[1] } else { i32(2147483647) }
+  const args = [r.scV, r.scArgs[0], to]
+  return self.listOver(h, self.call(self.arrayRep(h), at, args), null)
+}
+
+// ── texts ────────────────────────────────────────────────────────────────────
+
+function slice(self: Spell, r: RStrOp): Text {
+  const t = self.textOf(r.soArgs[0])
+  const args = [t.bytes, t.from, t.n, r.soArgs[1], r.soArgs[2]]
+  const x = self.inPlace(textHelp(self.b.gen, "cv"), args)
+  return { bytes: x[0], from: x[1], n: x[2] }
+}
+
+// The most parts that one helper joins.
+const JOIN_PARTS = 256
+
+function textJoin(self: Spell, r: RStrOp): Opnd {
+  const g = r.soGrow
+  const own = if g == null { -1 } else if g.sgMode == 2 { r.soArgs.length - 1 } else { 0 }
+  let kinds = ""
+  let args: Opnd[] = []
+  let held = 0
+  for a, i in r.soArgs {
+    if held == JOIN_PARTS && i != own {
+      const last = args.length - widthOf(kinds.slice(-held, kinds.length))
+      const some = self.joined(kinds.slice(-held, kinds.length), args.slice(last, args.length))
+      args = [...args.slice(0, last), some]
+      kinds = kinds.slice(0, -held) + "s"
+      held = 1
+    }
+    const v = if a is OVar && i != own { self.views[a.ov] } else { null }
+    if i < r.soHoles.length && r.soHoles[i] {
+      kinds += "n"
+      args.push(a)
+    } else if v == null {
+      kinds += "s"
+      args.push(self.wholeOf(a))
+    } else {
+      kinds += "v"
+      args.push(v.bytes, v.from, v.n)
+    }
+    if i != own { held += 1 }
+  }
+  return if g == null { self.joined(kinds, args) } else { self.grown(g, kinds, args) }
+}
+
+// How many arguments parts of `kinds` take.
+function widthOf(kinds: string): i32 {
+  let n = 0
+  for k in kinds.bytes() { n += if k == 'v' { 3 } else { 1 } }
+  return n
+}
+
+function parts(self: Spell): OVar[] {
+  const b = self.b
+  return [b.fresh(arr(b.gen, sBackTy(b.gen), false)), b.fresh(I32), b.fresh(I32)]
+}
+
+function joined(self: Spell, kinds: string, args: Opnd[]): Opnd {
+  const t = self.parts()
+  self.callInto(t, textFn(self.b.gen, "j" + kinds), args)
+  return self.newText({ bytes: t[0], from: t[1], n: t[2] })
+}
+
+function grown(self: Spell, g: StrGrow, kinds: string, args: Opnd[]): Opnd {
+  const b = self.b
+  const t = self.parts()
+  const text = { bytes: t[0], from: t[1], n: t[2] }
+  if g.sgMode != 1 && g.sgMode != 2 {
+    self.callInto(t, textFn(b.gen, "g" + kinds), args)
+    return self.newText(text)
+  }
+  // One buffer never grows at both ends.
+  const key = synthNameKey(
+    b.gen,
+    (if g.sgMode == 2 { "last " } else { "first " }) + g.sgName,
+  )
+  const at = textFn(b.gen, (if g.sgMode == 2 { "b" } else { "a" }) + kinds)
+  const bytes = arr(b.gen, sBackTy(b.gen), true)
+  if !g.sgShared {
+    const own = self.buffers[key] ?? [b.fresh(bytes), b.fresh(I32)]
+    self.buffers[key] = own
+    self.callInto([...t, ...own], at, [...args, ...own])
+    return self.newText(text)
+  }
+  const first = synthSitePairIdx(b.gen, key)
+  irGlobalNote(b.fn, -2 - first, bytes)
+  irGlobalNote(b.fn, -3 - first, I32)
+  const own = [b.keep(b.def(bytes, self.globalAt(first))), b.keep(b.def(I32, self.globalAt(first + 1)))]
+  self.callInto([...t, ...own], at, [...args, ...own])
+  b.put({ gsSym: -2 - first, gsSrc: own[0] })
+  b.put({ gsSym: -3 - first, gsSrc: own[1] })
+  return self.newText(text)
+}
+
+function textEquals(self: Spell, r: RStrOp): Opnd {
+  const b = self.b
+  const x = r.soArgs[0]
+  const y = r.soArgs[1]
+  const lit = if y is OStr { y } else if x is OStr { x } else { null }
+  if lit != null {
+    const t = self.textOf(if y is OStr { x } else { y })
+    const f = literalHelp(b.gen, true, lit, r.soTells)
+    return self.inPlace(f, [t.bytes, t.from, t.n])[0]
+  }
+  return self.call(
+    BOOL,
+    helpFn(b.gen, HELP_STR_EQ),
+    [self.wholeOf(x), self.wholeOf(y)],
+  )
+}
+
+// Code point `at` of a string: its number, or with `step` also how many bytes it takes.
+function codePoint(self: Spell, s: Opnd, at: Opnd, step: boolean): Opnd {
+  const b = self.b
+  const t = self.textOf(s)
+  self.checkIndex(at, t.n)
+  const end = b.add(t.from, t.n)
+  const both = self.call(
+    I32,
+    helpFn(b.gen, HELP_UTF8_DEC),
+    [t.bytes, b.add(t.from, at), end],
+  )
+  return if step { both } else { b.op(I32, "and", both, i32(16777215)) }
+}
+
+// Whether byte `at` of a string starts a character, or is its end.
+function startsChar(self: Spell, s: Opnd, at: Opnd): Opnd {
+  const b = self.b
+  const t = self.textOf(s)
+  const out = b.keep(b.test("eq", at, t.n))
+  b.whenDo(b.test("ltu", at, t.n), () => {
+    const c = b.raw(I32, "array.get", sBackTy(b.gen), [t.bytes, b.add(t.from, at)], 0)
+    b.set(out, b.test("ne", b.op(I32, "and", c, i32(192)), i32(128)))
+  })
+  return out
+}
+
+function ofOrder(self: Spell, args: Opnd[], o: PrimOp): Opnd {
+  const b = self.b
+  return b.test(o, self.call(I32, helpFn(b.gen, HELP_STR_ORDER), args), i32(0))
+}
+
+function textOp(self: Spell, r: RStrOp): Rhs | null {
+  const b = self.b
+  const gen = b.gen
+  const x = r.soArgs
+  const by = (kind: i32): Rhs => callOf(helpFn(gen, kind), x.map((o) => self.wholeOf(o)))
+  const order = (o: PrimOp): Rhs => ({ cpV: self.ofOrder(x.map((o) => self.wholeOf(o)), o) })
+  return match r.soOp {
+    "concat" | "site" => { cpV: self.textJoin(r) }
+    "slice" => { cpV: self.newText(self.slice(r)) }
+    "eq" => { cpV: self.textEquals(r) }
+    "len" => { cpV: self.lengthOf(x[0]) }
+    "charcode" => self.byteOf(x[0], x[1], false)
+    "cpat" => { cpV: self.codePoint(x[0], x[1], false) }
+    "cpstep" => { cpV: self.codePoint(x[0], x[1], true) }
+    "charbound" => { cpV: self.startsChar(x[0], x[1]) }
+    "lt" => order("lt")
+    "gt" => order("gt")
+    "le" => order("le")
+    "ge" => order("ge")
+    "cplen" => by(HELP_UTF8_CPLEN)
+    "bytes" => by(HELP_STR_BYTES)
+    "hash" => by(HELP_STR_HASH)
+    "indexof" => by(HELP_STR_INDEX_OF)
+    "frombytes" => by(HELP_STR_FROM_BYTES)
+    "fromcp" => {
+      const heap = aTy(gen)
+      const one = b.raw(arr(gen, heap, false), "array.new_fixed", heap, x, 0)
+      callOf(helpFn(gen, HELP_UTF8_ENC), [one, i32(0), i32(1)])
+    }
+    "fromcps" => {
+      const h = self.heapsOn(x[0])
+      const args = [self.backOf(h, x[0]), i32(0), self.countOf(h, x[0])]
+      callOf(helpFn(gen, HELP_UTF8_ENC), args)
+    }
+    "at" => null
+  }
+}
+
+// ── each operation ───────────────────────────────────────────────────────────
+
+// What stands for `r`, the value of variable `to`, after the statements that it needs; null where `r` does itself.
+function value(self: Spell, r: Rhs, to: i32): Rhs | null {
+  const rep = self.b.fn.irVars[to].vRep
+  return match r {
+    RListGet => self.listGet(r)
+    RListLen => if self.isText(r.llV) { { cpV: self.lengthOf(r.llV) } } else { { cpV: self.countOf(self.heapsOn(r.llV), r.llV) } }
+    RListPush => { cpV: self.push(r) }
+    RListPushMany => {
+      self.pushMany(r)
+      { cpV: self.countOf(self.heapsOn(r.pmV), r.pmV) }
+    }
+    RListElem => self.listElem(r)
+    RListSlice => self.listSlice(r)
+    RListNew => self.listNew(r, rep)
+    RListJoin => self.join(r, rep)
+    RMakeList => self.makeList(r, rep)
+    RListCopy => self.checkedCopy(r)
+    RStrOp => self.textOp(r)
+    RRawOp => self.rawValue(r)
+    _ => null
+  }
+}
+
+function checkedCopy(self: Spell, r: RListCopy): Rhs {
+  const h = self.heapsOn(r.lcArgs[0])
+  return callOf(helpListFn(self.b.gen, HELP_LIST_COPY, h.list, h.back), r.lcArgs)
+}
+
+// Writes `r` where nothing wants its value; false where `r` does itself.
+function effect(self: Spell, r: Rhs): boolean {
+  if r is RListPush {
+    self.push(r)
+  } else if r is RListPushMany {
+    self.pushMany(r)
+  } else if r is RListCut {
+    self.cut(r.lkV, r.lkN)
+  } else if r is RListCopy {
+    const h = self.heapsOn(r.lcArgs[0])
+    const x = r.lcArgs
+    self.copyElements(
+      h.back,
+      h.flat,
+      [self.backOf(h, x[0]), x[1], self.backOf(h, x[2]), x[3], x[4]],
+    )
+  } else {
+    return false
+  }
+  return true
+}
