@@ -213,7 +213,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
-| `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
+| `vl test`, `vl check` and `--batch` on several workers | 900 | native code; the native driver starts copies of itself |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
 | finding `std` and a module's root | 500 | native code; the driver does both |
@@ -241,6 +241,28 @@ and reports each to a file, and one started anew goes on behind a test that ende
 into the report, so every other end is the failure of the test that ran. Starting programs beside this one
 belongs to the driver alone: `std` has no name for it, and no row of the floor.
 
+**`vl run --batch`** starts copies of the driver too, each of which writes one case's program. Once 64 have
+compiled, their programs run one after the other in the order given. A case that calls `exit` ends alone, with a `.err` for any code but 0, as under the
+JavaScript engines; under wasmtime it ends the batch. What a program says before a trap stands in its `.err`. Under
+`--case-timeout` one case compiles at a time, and one that is stopped loses what it had printed but not yet sent.
+
+**`vl check`** of several files gives them to copies of the driver in shares of up to 32, two copies at once unless
+`$VL_JOBS` says more. A copy checks its files in turn and reports each as it is done, so one that a file ends costs that
+file, and a new copy goes on behind it. Under `--batch` that file's record says so; without it the driver then checks
+the file itself, and ends as it does for that file alone.
+
+**Times**, native against the Rust host with its compile cache off (`VL_NO_CACHE=1`) and with the program cached, the
+median of 5 to 9 runs on 4 cores:
+
+| command | native | Rust host, no cache | Rust host, cached |
+|---|---|---|---|
+| `vl run`, one line | 14 ms | 41 ms | 4 ms |
+| `vl run scripts/fuzzgen.vl`, 1,409 lines | 107 ms | 290 ms | 7 ms |
+| `vl run bench/games/rts/main.vl` | 1.33 s | 1.97 s | 1.88 s |
+| `vl test`, 40 files of one small test | 1.34 s | 0.91 s | 0.06 s |
+| `vl run --batch`, the same 40 files | 0.27 s | 0.65 s | 0.05 s |
+| `vl check tests/cases/maps` | 1.07 s | 1.51 s | 0.02 s |
+
 **What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many
 tests under `tests/vl` fail when they start the driver in its place. As their runner, the driver runs all of those files
 but the one of `std:wasm`, with the same results.
@@ -251,30 +273,34 @@ but the one of `std:wasm`, with the same results.
 | `build`, `check`, `run` | the caches | 45 |
 | `vl run`, `vl test` | after a trap, the source lines and the note; colours of printed values | 35 |
 | `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
-| `vl run --batch` | all of it | 15 |
-| `check` | several files at once (`--jobs`); one record for a file that ends the compiler | 2 |
 | `vl run`, `vl test` | `--extern`, a test file that declares a host function, `std:wasm` | 3 |
 | `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
 | all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
 
 `-O` and `-O3` change nothing for a program that runs as machine code, which is always optimized. `--no-capture` runs
 the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
-goes while it shows output as it comes, leaves its directory of temporary files.
+goes while it shows output as it comes, leaves its directory of temporary files, and a case of a batch that uses nothing
+of the system runs on. A `vl.json` that says anything stops each case of a batch, not the batch.
 A test file can have no function `vltServe` of its own.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. `vl run --batch`, and `vl check` of several files, by copies of the driver. The corpus tests need both.
-2. What a program says when it traps, from the facts of its frames, and the colours.
-3. `--engine` and `.wasm` files by an engine on `PATH`. What a plain `vl run file.wasm` does without one is the owner's
-   decision; the driver refuses it with exit code 2.
-4. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
+1. What a program says when it traps, from the facts of its frames, and the colours.
+2. `--engine` and `.wasm` files by an engine on `PATH`. A plain `vl run file.wasm` runs on the first of Node, Bun and
+   Deno that is installed, as `--engine=js` does; with none, it says to install one or to run the `.vl` file. There is no
+   other engine for it (decided by the owner). The driver refuses such a file with exit code 2.
+3. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
    a validator in VL or an engine.
-5. `--extern`, functions that a host doesn't have, and the memory flags.
-6. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+4. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` and `--profile` do natively is
+   the owner's decision.
+5. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-7. The compile cache. A hit under the Rust host takes 3 ms, and starting the driver 2 ms; what a small program gains is
-   measured first.
+6. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
+   `vl test`.
+7. Many small test files, where the driver is slower than the Rust host. A copy takes 100 ms to compile one. The file
+   itself takes 30, `linux.vl` another 30, as in every program that uses the system, and the rest is `tests.vl` with
+   what it needs of `std`. All but the first are the same for each file. A copy that compiles several files in turn saves
+   them only if it keeps those modules checked and compiled; starting it takes 2 ms.
 8. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
