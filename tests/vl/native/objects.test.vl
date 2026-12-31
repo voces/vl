@@ -585,18 +585,49 @@ function kept(n: i64, k: i64): IrFn[] {
   return [done()]
 }
 
-it("a heap is right up to its last block", () => {
-  // The first collection comes after 64 blocks and copies to the last ones, which a later one has to fill once more.
-  for blocks in 1 to 4 {
-    const shape = shapeOf(
-      SMALL_SIZES,
-      false,
-      MOST_BLOCKS,
-      MOST_BLOCKS - 64 - blocks,
+// Prints how many of a list of `n` objects there are, once it was made anew `k` times.
+function rebuilt(n: i64, k: i64): IrFn[] {
+  start(VOID)
+  const i = local(REP_I32)
+  const j = local(REP_I32)
+  const sum = local(REP_I32)
+  const l = local(maybe)
+  set(l, nothing())
+  set(j, i32_(0))
+  count(i, n * k, () => {
+    const isLast = prim(REP_BOOL, "eq", ovOf(j), i32_(n as% i32))
+    stmt(
+      sIf(
+        isLast,
+        body(() => {
+          set(l, nothing())
+          set(j, i32_(0))
+        }),
+        [],
+        -1,
+        true,
+      ),
     )
-    const r = ranNative("end", fileOfAll(kept(24000, 8800000), [], shape))
+    set(j, prim(REP_I32, "add", ovOf(j), i32_(1)))
+    set(l, made(maybe, NODE, parts(i32_(1), ovOf(l))))
+  })
+  set(sum, i32_(0))
+  count(i, n, () => {
+    set(sum, prim(REP_I32, "add", ovOf(sum), part(REP_I32, ovOf(l), 0)))
+    set(l, part(maybe, ovOf(l), 4))
+  })
+  print_(REP_I32, ovOf(sum))
+  return [done()]
+}
+
+it("a heap is right up to its last block", () => {
+  // Old objects fill 16 blocks before a collection copies what is left of them to the last ones, which later ones fill
+  // once more.
+  for blocks in 27 to 30 {
+    const shape = shapeOf(SMALL_SIZES, false, MOST_BLOCKS, MOST_BLOCKS - blocks)
+    const r = ranNative("end", fileOfAll(rebuilt(400000, 30), [], shape))
     expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
-      if blocks < 3 { "out of memory\n" } else { "96000\n" },
+      if blocks < 29 { "out of memory\n" } else { "400000\n" },
     )
   }
 })
@@ -693,13 +724,13 @@ it("objects of all sizes fill a heap nearly to seven sixteenths", () => {
     { vrFirst: { nuHeap: HEAP_STRUCT }, vrFixed: false },
   ]
   for moves in [false, true] {
-    const n = if moves { 3 } else { 210 }
+    const n = if moves { 3 } else { 250 }
     const r = ranNative(
       "mixed",
       fileOfAll(
         mixed(n as i64, if moves { 3 } else { 1500 }),
         nulls,
-        shapeOf(SMALL_SIZES, moves, 64),
+        shapeOf(SMALL_SIZES, moves, 128),
       ),
     )
     expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
@@ -716,13 +747,59 @@ it("objects of all sizes fill a heap nearly to seven sixteenths", () => {
 })
 
 it("a small heap is collected in time, and can be half full", () => {
-  for n, i in [100, 200000, 300000] {
-    const shape = shapeOf(SMALL_SIZES, false, 64)
+  for n, i in [100, 240000, 420000] {
+    const shape = shapeOf(SMALL_SIZES, false, 128)
     const r = ranNative("small", fileOfAll(kept(n, 6000000), [], shape))
     expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
-      ["400\n", "800000\n", "out of memory\n"][i],
+      ["400\n", "960000\n", "out of memory\n"][i],
     )
   }
+})
+
+it("a deep stack gives new objects more room", () => {
+  // `depth` calls keep an object each; the innermost makes `n`, puts each `each`-th in an old one, and reads that part at
+  // every turn, behind the collections that happen between.
+  const depth = 300000
+  const n = 5000000
+  // More than the area has room for, so that an object left behind there is overwritten.
+  const each = 1000000
+  start(REP_I32)
+  const d = param(REP_I32)
+  const keep = param(node)
+  const i = local(REP_I32)
+  const sum = local(REP_I32)
+  const add = (x: Opnd) => set(sum, prim(REP_I32, "add", ovOf(sum), x))
+  set(sum, i32_(0))
+  const deepest = body(() => {
+    count(i, n as i64, () => {
+      add(part(REP_I32, part(maybe, keep, 4), 0))
+      const x = made(node, NODE, parts(ovOf(i), nothing()))
+      const nth = prim(REP_I32, "rem", ovOf(i), i32_(each as i64))
+      const isOne = prim(REP_BOOL, "eq", nth, i32_(0))
+      stmt(sIf(isOne, body(() => setPart(keep, 4, x)), [], -1, true))
+    })
+  })
+  const further = body(() => {
+    const own = made(node, NODE, parts(d, nothing()))
+    const next = prim(REP_I32, "sub", d, i32_(1))
+    add(let_(REP_I32, callOf(REP_I32, FIRST, [REP_I32, node], [next, keep])))
+    add(part(REP_I32, own, 0))
+  })
+  stmt(sIf(prim(REP_BOOL, "eq", d, i32_(0)), deepest, further, -1, true))
+  ret(ovOf(sum))
+  const down = done()
+  start(VOID)
+  const old = made(node, NODE, parts(i32_(0), nothing()))
+  setPart(old, 4, made(node, NODE, parts(i32_(0), nothing())))
+  const args = [i32_(depth as i64), old]
+  print_(REP_I32, let_(REP_I32, callOf(REP_I32, FIRST, [REP_I32, node], args)))
+  const file = fileOfAll([down, done()], [], shapeOf(SMALL_SIZES, false))
+  const r = ranNative("deep", file)
+  let all = (depth + 1) as i64 * depth as i64 ~/ 2
+  for k in 1 until n { all += ((k - 1) ~/ each * each) as i64 }
+  expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
+    "\{all as% i32}\n",
+  )
 })
 
 it("a null, a wrong cast and a null cast stop the program", () => {
@@ -810,7 +887,12 @@ it("constants stay and keep what they are given", () => {
   ]
   // A collection reads the two whose reference can change.
   const table = tableOf(reps.types, SMALL_SIZES)
-  const c2 = constantsOf(table, variables.map((v): Variable | null => v), null).constants
+  const c2 = constantsOf(
+    table,
+    variables.map((v): Variable | null => v),
+    null,
+    1,
+  ).constants
   const size = table.layouts[NODE]?.size ?? 0
   expect([c2.walked.length, c2.fixed.length]).toEqual([3 * size, 16])
   expect(printed("constants", [done()], variables)).toEqual(

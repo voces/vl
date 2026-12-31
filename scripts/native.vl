@@ -17,13 +17,20 @@ import { getEnv } from "std:env"
 import { sorted } from "std:array"
 import {
   compileSrc,
+  diagCount,
+  diagLine,
+  diagModule,
   modCommitStr,
   modPendingCount,
   modPendingKeyAt,
   modReset,
+  setHostModules,
   setOptimized,
   srcReset,
+  vcDiagMsg,
 } from "../compiler/driver"
+import { SYSTEM_MODULE, nameIsFsIntrinsic } from "../compiler/check_intrinsics"
+import { FLOATS_MODULE } from "../compiler/core/served"
 import { closedProgram, keepClosed } from "../compiler/core_build"
 import { Shape, shapeOf } from "../compiler/native/collect"
 import { SMALL_SIZES } from "../compiler/native/layout"
@@ -54,7 +61,7 @@ function compiled(file: string): Native | null {
     const key = modPendingKeyAt(0)
     commit(
       key,
-      if key.startsWith("std:") { "std/" + key.slice(4, key.length) + ".vl" } else { key },
+      if key == SYSTEM_MODULE { "compiler/native/linux.vl" } else if key == FLOATS_MODULE { "compiler/native/floats.vl" } else if key.startsWith("std:") { "std/" + key.slice(4, key.length) + ".vl" } else { key },
     )
   }
   if compileSrc() != 0 { return null }
@@ -70,11 +77,12 @@ function ran(argv: string[]): Ran {
   if r is IoError { die("native: could not start \{argv[0]}: \{r.msg}", 2) }
   let trap = ""
   for l in decodeUtf8Lossy(r.stderr).split("\n") {
-    for head in ["wasm trap: ", "trap: "] {
-      const t = l.trim()
-      if trap == "" && t.startsWith(head) {
-        trap = t.slice(head.length, t.length)
-      }
+    // Where wasmtime has more to say of one, it numbers its lines.
+    const head = "trap: "
+    const at = l.indexOf(head)
+    const before = l.slice(0, if at < 0 { 0 } else { at }).trim()
+    if trap == "" && at >= 0 && ["", "wasm", "1: wasm"].includes(before) {
+      trap = l.slice(at + head.length, l.length).trim()
     }
   }
   return { out: decodeUtf8Lossy(r.stdout), code: r.code, trap }
@@ -99,7 +107,15 @@ function grade(files: string[]) {
   for f in files {
     const n = compiled(f)
     if n == null {
-      unbuilt += 1
+      // A program that is wrong isn't built by either. One that only the native build fails on is a mistake here.
+      const failed = diagCount() > 0
+        && vcDiagMsg(0).includes("internal compiler error")
+      if failed && ran([VL, "run", f, "--compiler", seed]).code != 70 {
+        print("differs: \{f}: \{vcDiagMsg(0)}")
+        differ += 1
+      } else {
+        unbuilt += 1
+      }
       continue
     }
     if n.file.length == 0 {
@@ -146,10 +162,22 @@ if args.length > 1 && args[0] == "--sizes" {
 }
 setOptimized(1)
 keepClosed()
+setHostModules(
+  [
+    {
+      key: SYSTEM_MODULE,
+      serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
+    },
+    { key: FLOATS_MODULE, serves: (name) => name == "print" },
+  ],
+)
 if args.length == 3 && args[0] == "build" {
   const n = compiled(args[1])
   if n == null {
-    die("native: \{args[1]} does not compile; `vl check` says why", 2)
+    for i in 0 until diagCount() {
+      print("\{diagModule(i)}:\{diagLine(i)}: \{vcDiagMsg(i)}")
+    }
+    die("native: \{args[1]} does not compile", 2)
   }
   if n.file.length == 0 {
     die("native: no code yet for " + n.refused.join(", "), 2)

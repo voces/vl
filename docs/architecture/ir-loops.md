@@ -70,9 +70,17 @@ Every build does this, `-O` included, because `wasm-opt` inlines by size alone a
 except those of a record that didn't fit, and leaves the rest to `wasm-opt`. The total bounds the size of the code: past
 it an `-O` build allocates where copying every call would not.
 
+**Machine code.** No optimizer follows there (`compiler/gen_state.vl:isNative`), so every small callee is copied whatever it
+is passed, and it may hold more: calls, reads and writes of variables, lists, maps and texts, and statements that give a
+value (`ir_inline.vl:movable`). A copied call is not copied into again, so functions that call each other in a ring end. The
+caller learns what its copy names (`noteNames`). A call that may take the place of its caller's frame stays one where the
+callee ends in a call itself (`loosens`): in a copy that call would keep the frame, and a million of them the stack. For
+that, `ir_inline.vl:mayEnd` is true of every call that `native/chains.vl:isEnd` takes. Values wait in places of their own
+there, so none has to leave its place for a copy.
+
 **Early returns.** A callee may return before its end where each `return` ends its body or an arm of an `if` that does
-(`compiler/ir_copy.vl:irTailReturns`): what follows the `if` becomes its other arm, and each value goes to one local.
-Where the test is a constant, only the arm it takes is copied, with what follows if that arm doesn't return.
+and gives no value (`compiler/ir_copy.vl:irTailReturns`): what follows the `if` becomes its other arm, and each value goes
+to one local. Where the test is a constant, only the arm it takes is copied, with what follows if that arm doesn't return.
 
 A copied right side is one whose lowering reads only its operands and its own fields. A copy may stand while an
 earlier value waits for its reader only where the callee is lets, sets of its own locals and a last `return`: each let is

@@ -5,6 +5,7 @@
 import { IoError, readTextFile } from "std:fs"
 import { expect, fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
+import { RCall, irPushBodies, irRhsOf } from "../../../../compiler/ir"
 import { compileCore } from "../../../../compiler/core/program"
 import { PLAIN, Shape, shapeOf } from "../../../../compiler/native/collect"
 import { Native, nativeFile } from "../../../../compiler/native/program"
@@ -34,6 +35,7 @@ function wrongIn(name: string): string {
     false,
     true,
     true,
+    native: true,
   )
   const closed = a.closed
   if closed == null { return "does not compile" }
@@ -75,3 +77,45 @@ it("cases do natively what they say", () => {
   expect(wrong.join("\n")).toEqual("")
   expect(names.length > 100).toEqual(true)
 })
+
+it(
+  "small functions are copied into their callers, but not a call that takes its caller's place",
+  () => {
+    // Each call that isn't the function's last would keep 16 bytes of the 512 MiB of stack.
+    const src = "type P = { x: i32 }\nconst seen: i32[] = []\n"
+      + "function even(n: i32): boolean { return if n == 0 { true } else { odd(n - 1) } }\n"
+      + "function odd(n: i32): boolean { return if n == 0 { false } else { even(n - 1) } }\n"
+      + "function note(x: i32) { seen.push(x) }\nfunction last(): i32 { return seen[seen.length - 1] }\n"
+      + "function made(x: i32): P { note(x); return { x: x + last() } }\n"
+      + "for i in 0 until 3 { print(made(i).x) }\nprint(seen.length)\nprint(even(100000000))\n"
+    forgetTexts()
+    const a = compileCore(
+      sourcesOf([{ key: "m", src, uses: [] }]),
+      null,
+      false,
+      true,
+      true,
+      native: true,
+    )
+    const p = (a.closed ?? __trap__())()
+    const called: Set<i32> = Set()
+    for f in p.fns {
+      const bodies: i32[][] = [f.irBody]
+      while bodies.length > 0 {
+        for id in bodies.pop() ?? [] {
+          const r = irRhsOf(f.irNodes[id])
+          if r is RCall { called.add(r.caCallee) }
+          irPushBodies(f, id, bodies, [])
+        }
+      }
+    }
+    const names = p.fns
+      .map((f) => f.irName)
+      .filter((x) => called.has(p.numbers[x] ?? -1))
+    expect(names.map((x) => x.slice(0, x.indexOf("(")))).toEqual(
+      ["m#odd", "m#even"],
+    )
+    const r = ranNative("small", nativeFile(p, true).file)
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("0\n2\n4\n3\ntrue\n")
+  },
+)

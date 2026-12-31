@@ -1,0 +1,238 @@
+// What `compiler/native/linux.vl` serves of a host, beside what the host of this test does.
+
+import { IoError, readTextFile } from "std:fs"
+import { expect, fail, it, toEqual } from "std:test"
+import { includes } from "std:array"
+import { startsWith } from "std:str"
+import { ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  SYSTEM_MODULE,
+  fsIntrinsicCount,
+  fsIntrinsicNameAt,
+  systemName,
+} from "../../../../compiler/check_intrinsics"
+import { compileCore } from "../../../../compiler/core/program"
+import { Import } from "../../../../compiler/core/record"
+import { FLOATS_MODULE } from "../../../../compiler/core/served"
+import { PLAIN, shapeOf } from "../../../../compiler/native/collect"
+import { nativeFile } from "../../../../compiler/native/program"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+import { hostLines } from "../../support/host_use"
+import { ranNative } from "../../support/native_ir"
+
+function read(path: string): string {
+  const text = readTextFile(path)
+  if text is IoError || !(text is string) { fail("cannot read " + path) }
+  return text
+}
+
+const CLOCKS = "export extern function nowMillis(): i64\nexport extern function monotonicNanos(): i64"
+
+// The system's module asks only whether bytes are UTF-8.
+const UTF8 = "export type Utf8Error = { offset: i32 }\n"
+  + "export function decodeUtf8(b: u8[]): string | Utf8Error { return \"\" }"
+
+const FILE = "compiler/native/linux.vl"
+
+// The system's module as module `key`, behind those it imports.
+function systemAs(key: string): Text[] {
+  return [
+    { key: "std:array", src: read("std/array.vl"), uses: [] },
+    { key: "std:utf8", src: UTF8, uses: [] },
+    {
+      key,
+      src: read(FILE),
+      uses: [
+        use("reversed", "std:array"),
+        use("Utf8Error", "std:utf8"),
+        use("decodeUtf8", "std:utf8"),
+      ],
+    },
+  ]
+}
+
+// The module that prints floats, behind those it imports.
+function floats(): Text[] {
+  const instruction = (local: string, name: string): Import => ({ local, key: "vl:intrinsics", name })
+  return [
+    { key: "std:bytes", src: read("std/bytes.vl"), uses: [] },
+    {
+      key: "std:str",
+      src: read("std/str.vl"),
+      uses: [
+        use("decodeUtf8Unchecked", "std:bytes"),
+        use("zeroBytes", "std:bytes"),
+      ],
+    },
+    {
+      key: "std:fmt",
+      src: read("std/fmt.vl"),
+      uses: [
+        use("padStart", "std:str"),
+        use("decodeUtf8Unchecked", "std:bytes"),
+        instruction("abs", "__abs__"),
+        instruction("clz", "__clz__"),
+        instruction("f64bits", "__f64bits__"),
+        instruction("f64fromBits", "__f64fromBits__"),
+        instruction("floor", "__floor__"),
+      ],
+    },
+    {
+      key: FLOATS_MODULE,
+      src: read("compiler/native/floats.vl"),
+      uses: [use("toString", "std:fmt")],
+    },
+  ]
+}
+
+// The modules of a program that has the clocks and the native modules, with `src` for its text.
+function programOf(src: string): Text[] {
+  return [
+    ...floats(),
+    ...systemAs(SYSTEM_MODULE),
+    { key: "std:time", src: CLOCKS, uses: [] },
+    {
+      key: "m",
+      src,
+      uses: [use("nowMillis", "std:time"), use("monotonicNanos", "std:time")],
+    },
+  ]
+}
+
+function ran(src: string, moves: boolean, args: string[]): string {
+  const p = result(src, moves, args)
+  expect(decodeUtf8Lossy(p.stderr)).toEqual("")
+  return decodeUtf8Lossy(p.stdout) + "\{p.code}"
+}
+
+function result(src: string, moves: boolean, args: string[]): ProcessOutput {
+  forgetTexts()
+  const r = compileCore(
+    sourcesOf(programOf(src)),
+    null,
+    false,
+    true,
+    true,
+    native: true,
+  )
+  const closed = r.closed
+  if closed == null {
+    fail("does not compile: " + r.wrong.map((w) => w.text).join("\n"))
+  }
+  const n = nativeFile(closed(), true, shapeOf(PLAIN.sizes, moves))
+  if n.file.length == 0 {
+    fail("has no native code for " + n.refused.join(", "))
+  }
+  expect(n.wrong.join("\n")).toEqual("")
+  return ranNative("host", n.file, args)
+}
+
+it("the system's module has no error, which a build of std doesn't say", () => {
+  forgetTexts()
+  const r = compileCore(
+    sourcesOf(systemAs(FILE)),
+    null,
+    false,
+    true,
+    true,
+    native: true,
+  )
+  expect(r.wrong.map((w) => w.text).join("\n")).toEqual("")
+})
+
+it(
+  "the system's module has each function of the host's but those of `std:wasm`",
+  () => {
+    const has = sourcesOf(systemAs(FILE))[2].exports.map((x) => x.name)
+    const none: string[] = []
+    for k in 0 until fsIntrinsicCount() {
+      const name = fsIntrinsicNameAt(k)
+      if !name.startsWith("__wasm_") && !has.includes(systemName(name)) {
+        none.push(name)
+      }
+    }
+    expect(none).toEqual([])
+  },
+)
+
+it("files, programs, trees and clocks are the host's", () => {
+  const src = read("tests/vl/support/host_use.vl")
+    + "\nfor l in hostLines() { print(l) }\n"
+  const want = hostLines().map((l) => l + "\n").join("") + "0"
+  expect(want.length > 2000).toEqual(true)
+  for moves in [false, true] { expect(ran(src, moves, [])).toEqual(want) }
+})
+
+it(
+  "a program has its arguments, and ends as it says with all it printed",
+  () => {
+    const src = "print(__args_count__())\n"
+      + "for i in 0 until __args_count__() { print(__args_get__(i).length) }\n"
+      + "print(__args_get__(9).length); print(__fs_errno__() != 0)\n"
+      + "__proc_exit__(7)\nprint(1)\n"
+    expect(ran(src, false, ["ab", "", "c d"])).toEqual("3\n2\n0\n3\n0\ntrue\n7")
+  },
+)
+
+it(
+  "what waits is sent before the host does anything, in the program's order",
+  () => {
+    // `hold` does what `std:io` does with a byte.
+    const src = "const base = __memory_grow__(1) << 16\n__io_window_set__(base)\n"
+    + "function hold(fd: i32, c: i32) {\n  const n = __load_i32__(base)\n"
+    + "  __store_i32__(base + 4, fd); __store_i8__(base + 8 + n, c)\n  __store_i32__(base, n + 1)\n}\n"
+    + "function file(s: string) { __fs_write_at__(\"/dev/stdout\".bytes(), 0, s.bytes(), 2) }\n"
+    + "hold(1, 'a'); file(\"b\"); print(\"c\"); file(\"d\"); hold(1, 'e'); print(\"f\")\n"
+    + "__store_i8__(base + 100, 'g'); __io_write__(1, base + 100, 1)\n"
+    // More than there is room for, and a stream that is none.
+    + "__store_i32__(base, 1000000); print(__io_write__(3, base, 1)); hold(7, 'h'); print(\"i\")\n"
+    + "hold(1, 'j')\n"
+    expect(ran(src, false, [])).toEqual("abc\ndef\ng-8\ni\nj0")
+  },
+)
+
+it(
+  "an `extern` that is only called like one of the host's functions is refused",
+  () => {
+    for name in ["proc_id", "__proc_id__", "__print_f64__"] {
+      const x = if name == "__print_f64__" { "x: f64" } else { "" }
+      const src = if x == "" { "extern function \{name}(): i32\nprint(\{name}())\n" } else { "extern function \{name}(\{x}): void\nprint(1.5)\n\{name}(2.5)\n" }
+      forgetTexts()
+      const r = compileCore(
+        sourcesOf(programOf(src)),
+        null,
+        false,
+        true,
+        true,
+        native: true,
+      )
+      const n = nativeFile((r.closed ?? __trap__())(), true)
+      expect(n.file.length).toEqual(0)
+      expect(n.refused.includes("the host's " + name)).toEqual(true)
+    }
+  },
+)
+
+it("floats have the digits that the hosts print, among other prints", () => {
+  const src = "print(-0.0); print(0.1 + 0.2); print(\"a\"); print(1); print(0.1 as f32)\n"
+    + "const n = 0.0\nfor x in [n / n, 1.0 / n, -1.0 / n, 5e-324, 1.7976931348623157e308, 1e21, 1e-7, 123456789.0] { print(x) }\n"
+    + "for x in [3.4028235e38 as f32, 1e-45 as f32, 16777216.0 as f32, 0.3 as f32] { print(x) }\n"
+    + "const some: (f64 | string | null)[] = [2.5, \"b\", null]\nfor x in some { print(x) }\n"
+  const want = "0\n0.30000000000000004\na\n1\n0.1\n"
+    + "NaN\nInfinity\n-Infinity\n5e-324\n1.7976931348623157e+308\n1e+21\n1e-7\n123456789\n"
+    + "3.4028235e+38\n1e-45\n16777216\n0.3\n2.5\nb\nnull\n0"
+  for moves in [false, true] { expect(ran(src, moves, [])).toEqual(want) }
+})
+
+it("a cast that fails says which number it had", () => {
+  const cast = "function whole(x: f64): i32 { return x as! i32 }\nprint(whole(3.0)); "
+  const end = "\ntrap: wasm `unreachable` instruction executed\n"
+  for w in [["2.75", "2.75 is not a whole number"], ["-1e300", "-1e+300 is out of range"]] {
+    const r = result(cast + "print(whole(\{w[0]}))\n", false, [])
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("3\n")
+    const said = decodeUtf8Lossy(r.stderr)
+    if !said.endsWith(w[1] + end) { fail(said) }
+    expect(r.code).toEqual(1)
+  }
+})
