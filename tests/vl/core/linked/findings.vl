@@ -1365,3 +1365,53 @@ it("takes an arm for a literal that a test ruled out", () => {
     ["7 dead-test"],
   )
 })
+
+it("finds a dead test in a stored function that nothing calls", () => {
+  const board = (lambda: string) => [
+    "export const makeBoard = () => {", "  const data = null",
+    "  return " + lambda, "}",
+  ]
+  for lambda in [
+    "() => data != true", "(_) => data != true", "(x) => x == 1 || data != true",
+    "(_) => (_) => data != true", "(_) => () => data != true",
+    "{ f: (_) => data != true }",
+  ] {
+    expect(found(board(lambda))).toEqual(["3 dead-test"])
+  }
+  // A function around it whose types a caller chooses, and one with a type parameter.
+  expect(
+    found(
+      [
+        "const mk = (q) => {",
+        "  const d = null",
+        "  function g<T>(x: T) { return x == q || d == true }",
+        "  return { g }",
+        "}",
+        "const _r = mk(3)",
+      ],
+    ),
+  ).toEqual(["3 dead-test"])
+})
+
+it("finds nothing there that a caller, or a store that nothing calls, may change", () => {
+  for body in [
+    "  return (x) => x == null",
+    "  return (x) => (x ?? 1) == 1",
+    "  return (x) => () => x != true",
+    "  function g<T>(x: T) { return x == null }\n  return { g }",
+    "  const h = (y) => y ?? 1\n  return (x) => h(x) + h(3)",
+    "  let d = null\n  const set = (_) => { d = true }\n  const get = (_) => d != true\n  return { set, get }",
+    "  let d = null\n  const set = (v) => { d = v }\n  const get = () => d != true\n  return { set, get }",
+  ] {
+    expect(found(["export const mk = () => {", body, "}"])).toEqual([])
+  }
+  expect(
+    found(
+      [
+        "let d = null",
+        "const mk = () => ({ set: () => { d = true }, get: () => d != true })",
+        "const _r = mk()",
+      ],
+    ),
+  ).toEqual([])
+})

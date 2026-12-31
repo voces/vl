@@ -5,15 +5,18 @@ import { FindingQ, Said } from "./asked"
 import { plainly } from "./costs"
 import { letGo } from "./growth"
 import { Instance, Module, isStd, newInstance } from "./record"
-import { intText } from "./table"
+import { hasPart } from "./shapes"
+import { UNKNOWN, intText } from "./table"
 import { Run, bare } from "./values"
 import { judgeWritten } from "./redundant"
-import { openIn, reachedFrom, unknownAt } from "./place"
+import { openIn, unknownAt } from "./place"
 import { nodeLastTok, nodeStartTok, tokKind } from "./tree"
+import { reachedWithStored } from "./uncalled"
 import { Unused, newUnused, unusedIn } from "./unused"
 
 // `open`: a walk of each function whose types a caller chooses. `blank`: what `unknownOf` gave, by declaration.
-type Chosen = { open: Instance[], blank: Map<i32, Blank> }
+// `stored`: the walks at unknown types behind a function value that nothing calls, by declaration.
+type Chosen = { open: Instance[], blank: Map<i32, Blank>, stored: Map<i32, Instance[]> }
 type Blank = { walks: Instance[] }
 
 // What every walk agrees on that `from` reaches. Where a caller chooses types of the body, the walk with
@@ -21,11 +24,18 @@ type Blank = { walks: Instance[] }
 // What the linter asks of strings, and whether a comment cuts off a division, is answered by the callers there are.
 // What the types that `modules` write show is found in any case.
 export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
-  const live = reachedFrom(run, from).filter((i) => !isStd(i.home))
   const count = run.all.list.length
+  const reached = reachedWithStored(run, from)
+  const live = reached.all.filter((i) => !isStd(i.home))
   const known: Map<i32, Map<i32, boolean>> = Map()
   const entry = if modules.length == 0 { null } else { modules[modules.length - 1] }
-  const chosen: Chosen = { open: [], blank: Map() }
+  const chosen: Chosen = { open: [], blank: Map(), stored: Map() }
+  for i in reached.all.slice(reached.count, reached.all.length) {
+    if i.params.concat(i.args).some((t) => t >= 0 && hasPart(run.ts, t, [UNKNOWN])) {
+      const had = chosen.stored[i.decl]
+      if had == null { chosen.stored[i.decl] = [i] } else { had.push(i) }
+    }
+  }
   const decls: Map<i32, boolean> = Map()
   for i in live {
     if openIn(i).length == 0 || decls.has(i.decl) { continue }
@@ -109,8 +119,9 @@ function unknownOf(run: Run, c: Chosen, i: Instance): Instance[] {
   for x in c.open {
     if isWithin(i, x) && (o == null || isWithin(o, x)) { o = x }
   }
-  const at = if o == null { [i] } else { reachedFrom(run, [unknownAt(run, o, openIn(o))]).filter((j) => j.decl == i.decl) }
+  const at = if o == null { [i] } else { reachedWithStored(run, [unknownAt(run, o, openIn(o))]).all.filter((j) => j.decl == i.decl) }
   const out: Instance[] = []
+  for j in c.stored[i.decl] ?? [] { out.push(j) }
   for j in at {
     const slots = openIn(j)
     if slots.length > 0 { out.push(unknownAt(run, j, slots)) }

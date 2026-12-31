@@ -28,6 +28,11 @@ function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`. 
 of its walk inside that walk, since the outer function's types may be in its body (`findings.vl:agreed`). A `match` on
 an unknown type runs an arm that nobody knows, so what stands before it may be written there (`kinds.vl:lookedAt`).
 
+A function value that nothing calls is walked for its findings too, with nothing known of the types that its text leaves
+open (`uncalled.vl:reachedWithStored`). What it calls at such a type has to agree in that walk. Its mistakes are not told there,
+and one that makes any is passed over. So is one that uses a variable with no written type that some function assigns or that holds
+parts, since a call of another function may give that another type.
+
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
 defaults behind it. A default that is never used is not walked, so the core gives no finding in it; in one that can
