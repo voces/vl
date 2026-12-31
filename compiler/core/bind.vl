@@ -165,9 +165,8 @@ export type Met = {
   said: boolean,
   // `writtenAs` of it.
   exact: i32 | null,
-  // For a function without a written result, the members beside the type parameter that it goes to: what it gives there says
-  // the type, and the function itself only where that says nothing.
-  gives: i32[] | null,
+  // Whether it is asked of one member of a union alone.
+  inUnion: boolean | null,
 }
 
 // An argument of type `from`, or a part of one, whose type parameters the members `at` of a union say. `closest`: another
@@ -193,11 +192,19 @@ export function addMet(
   near: Near[],
   picks: Picks | null = null,
 ) {
-  addIn(w, p, m, hole, met, { seen: Map(), near, picks })
+  const inUnion = m.inUnion ?? false
+  addIn(w, p, m, hole, met, { seen: Map(), near, picks, inUnion, waits: false })
 }
 
-// What the steps of one `addMet` share: what met each parameter type at each argument type, and its list `near`.
-type Shared = { seen: Map<i64, Met[]>, near: Near[], picks: Picks | null }
+// What the steps of one `addMet` share: what met each parameter type at each argument type, and its list `near`. `inUnion`
+// says that the step is in a member of a union, and `waits` that a function there gives what no walk knows yet.
+type Shared = {
+  seen: Map<i64, Met[]>,
+  near: Near[],
+  picks: Picks | null,
+  inUnion: boolean,
+  waits: boolean,
+}
 
 // Whether `a` and `b`, two of one type, say the same: neither is a value, of which more is known.
 function saysSame(a: Met, b: Met): boolean {
@@ -255,6 +262,7 @@ export function saidBy(w: Walk, x: Near, hole: i32): Met[] {
     fixed: false,
     told: false,
     said: false,
+    inUnion: true,
   }
   const met: Met[] = []
   for t in x.at { addMet(w, t, m, hole, met, []) }
@@ -353,52 +361,26 @@ function sayings(
   shared: Shared,
 ): Met[] {
   const found = met.slice(0, met.length)
+  const rankOf = (x: i32) => if !says.includes(x) { 2 } else if t >= 0 && namesAll(w.ts, t, x, says) { 0 } else { 1 }
+  const around = shared.inUnion
+  shared.inUnion = true
+  shared.waits = false
   for turn in 0 until 3 {
     const had = found.length
     for x in ms {
-      const rank = if !says.includes(x) { 2 } else if t >= 0 && namesAll(w.ts, t, x, says) { 0 } else { 1 }
-      if rank != turn { continue }
-      if x == hole {
-        addIn(w, x, wholeBeside(w, says, all, hole), hole, found, shared)
-        continue
-      }
+      if rankOf(x) != turn || x == hole { continue }
       for part in parts { addIn(w, x, part, hole, found, shared) }
+    }
+    // A function whose result isn't known yet may say it by that, in a later round.
+    if ms.includes(hole) && !shared.waits && rankOf(hole) == turn {
+      addIn(w, hole, all, hole, found, shared)
     }
     const own = found.slice(had, found.length)
     const isSaid = own.some((o) => shapeOf(w.ts, o.v.ty) != NULL)
     if isSaid && (turn > 0 || areOne(w, own)) { break }
   }
+  shared.inUnion = around
   return found.slice(met.length, found.length)
-}
-
-// `m` for type parameter `hole` itself, beside the others of `ms`, the members of a union.
-function wholeBeside(w: Walk, ms: i32[], m: Met, hole: i32): Met {
-  if !isFunction(w.ts, m.v.ty) { return m }
-  const all = functionsIn(w.ts, m.v.ty)
-  // A written result, or one of the function's own type parameter, is said by `addWritten` alone.
-  const isUnsaid = all.some((f) => {
-    const s = functionOf(w, f)?.sig
-    return s != null && s.holes == null && s.result < 0
-  })
-  if !isUnsaid { return m }
-  const gives = ms.filter((x) => {
-    const n = kindOf(w.ts, x)
-    return n.form == "func"
-      && hasPart(w.ts, n.kids[n.kids.length - 1], [hole])
-      && all.some(
-      (f) => testsAtSome(w.ts, f, atUnknown(w.opens, x)) != NEVER_FITS,
-    )
-  })
-  return if gives.length == 0 { m } else { {
-    v: m.v,
-    made: m.made,
-    inner: m.inner,
-    fixed: m.fixed,
-    told: m.told,
-    said: m.said,
-    exact: m.exact,
-    gives,
-  } }
 }
 
 // `addMet` in the walk that has `shared`.
@@ -526,7 +508,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
     const one = calledAs(w.ts, knownAs(w.ts, v.ty))
     if one < 0 || kindOf(w.ts, one).form != "func" {
       for f in functionsIn(w.ts, v.ty) {
-        addWritten(w, n, f, hole, met, shared)
+        addWritten(w, p, n, f, hole, met, shared)
       }
     }
     const own = kindOf(w.ts, if one < 0 { v.ty } else { one })
@@ -620,10 +602,11 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   }
 }
 
-// Adds what function type `n` has of `hole` where the function of type `known` has a type written. One with type
-// parameters of its own says nothing.
+// Adds what function type `p`, whose node is `n`, has of `hole` where the function of type `known` has a type written, or in
+// a member of a union what it gives there (T9.6). One with type parameters of its own says nothing.
 function addWritten(
   w: Walk,
+  p: i32,
   n: TypeNode,
   known: i32,
   hole: i32,
@@ -635,7 +618,20 @@ function addWritten(
   const count = n.kids.length - 1
   // It may have more parameters, which a call leaves out.
   if s == null || s.holes != null || s.params.length < count { return }
-  for t, i in s.params.slice(0, count).concat([s.result]) {
+  let result = s.result
+  const isAsked = result < 0
+    && shared.inUnion
+    && s.params.length == count
+    && hasPart(w.ts, n.kids[count], [hole])
+    && !n.kids.slice(0, count).some((k) => hasParam(w.ts, k))
+  if isAsked {
+    result = w.run
+      .gives(w, plain(known, ovOf(-1)), atUnknown(w.opens, p), w.b.node)
+      ?.ty
+      ?? -1
+    if result < 0 { shared.waits = true }
+  }
+  for t, i in s.params.slice(0, count).concat([result]) {
     if t < 0 { continue }
     addIn(
       w,

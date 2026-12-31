@@ -146,9 +146,7 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 `routes.vl` finds them, by the shortest way. The object keeps its one number, so `===` holds.
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
-what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). At a union with
-the parameter itself and function types that give it, `T | (() => T)`, a function without a written result says `T` by what it
-gives at those of them that take it (`bind.vl:Met.gives`), and is a `T` as a whole only where that says nothing. One that gives
+what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). One that gives
 nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). One that several
 functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter `(f: F)` that gives
 it back), alike but for its functions, and all the others go there: it stands for the first such type
