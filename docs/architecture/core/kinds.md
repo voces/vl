@@ -116,8 +116,8 @@ write through a value of a type parameter that its function looks at is refused 
 - A kind word taken for a type: `names.vl` accepts `record`, `union` and `function` (`kinds.vl:KINDS`) only as the whole
   pattern of a type match or a type test.
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
-- `x.[f]` of a value that no test showed to be the record walked: a fact keeps the types that its variable passed, and
-  no other function's tests are asked.
+- `x.[f]` of a value that no test showed to be the record walked, or that no longer is it: `hasPassed` reads a fact, which
+  ends as any other.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -151,5 +151,6 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - In a function that nothing calls, a walk that a path leaves hides a missing `return` anywhere in the function
   (`Walk.doubt`), until a call tells it.
 - An instance walks at most 500 copies.
-- A value that is no variable, as `r.at.[f]` after `r.at is M`, is read as the record walked by its type alone.
+- Only a variable that the walk names itself is read as the record walked by a test. `r.at.[f]` after `r.at is M`, `(x).[f]`,
+  a copy of `x`, `x.[f]` past a call of a function that tests it, and one in a function inside the test go by the type alone.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).
