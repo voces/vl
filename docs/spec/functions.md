@@ -1548,8 +1548,8 @@ walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowi
 - A value does not fit a `new` type unless it already has that type ([T10.2](#t10-2)).
 - If every value of `x` fits in that call, or none does, the answer is a constant.
 - In a function with type parameters, `P` can also be `typeof v`, where `v` is a variable of the function and has no
-  written type. Each call gives `v` its type, so a test that never holds in one call is `false` there, with no error
-  or warning.
+  written type. If the type of `v` depends on the call, a test that never holds in one call is `false` there, with no
+  error or warning.
 - In a branch for `(infer U) | null`, a value of type `T` that is not `null` is a `U`.
 
 ```vl
@@ -1832,6 +1832,33 @@ function total<T>(x: T): i32 {
 }
 ```
 
+**Reading after a test.** `x` can also be a record whose type fits `T`, or a variable that a test shows to be a `T`.
+`x.[f]` then has the type that naming the field gives there, as in `x.n`: `F` where the test narrows the field to it.
+Where a list, map or record of a narrower type passes the test too, it is a union with that type, and is for reading
+only ([narrowing.md §N1.2](narrowing.md#n1-2)). After a write or a call that may change what the test showed, `x.[f]`
+is refused.
+
+```vl
+type A = { n: i32, a: i32 }
+type B = { n: i32 | null, b: i32 }
+function sum<M, T>(x: T): i32 {
+  let n = 0
+  if x is M {
+    for field f: F in M {
+      match F {
+        i32 => {
+          n = n + x.[f]
+        }
+        _ => {}
+      }
+    }
+  }
+  return n
+}
+const x: A | B = { n: 3, a: 1 }
+print(sum<A, A | B>(x)) // prints 4
+```
+
 `f` is not a value and has no other use. In `x.[e]`, `e` must be the walk's own `f`, because this is
 not a way to read a field by a computed name. A field of a finished value is never assigned this way.
 
@@ -1924,7 +1951,9 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > value is only read, so a walk cannot change a `readonly` field
 > ([records.md §T4.9](records.md#t4-9)).
 
-> Status: partial: a walk body that uses `F` with no match is checked at each call, not at the declaration.
+> Status: partial: a walk body that uses `F` with no match is checked at each call, not at the declaration. For `x.[f]`,
+> a test counts only for a parameter or a variable of the same function, not for a variable of the module, a field, or
+> a function inside the test.
 
 ### <a id="t9-12a"></a>**T9.12a** Walking a union's members
 
