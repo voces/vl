@@ -23,7 +23,7 @@ own. `constOperand` hands it over in a variable, so the end of a range reads no 
 **The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
 counts with what it comes to (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`. A
 `>>>` of a negative number stays a calculation, since its place says how many bits it reads, and so does one that passes an
-`i64` on its way to a smaller number, since the radix literal makes it wrap. A way of small numbers that comes to an `i64`
+`i64` on its way where wrapping there changes the number, since the radix literal makes it wrap. A way of small numbers that comes to an `i64`
 makes the choice one: `Tree.own` says so, is copied with the tree, and has an `i32` place refuse the way and a cast read
 64 bits. A larger calculation of constants around the choice still wraps ([T2.3b](../../spec/types.md#t2-3b)).
 
@@ -91,6 +91,7 @@ once the call is.
   it is with decimals alone.
 - There too, a number past an `i64` wraps where such a sum gives it, or a calculation with a number past 32 bits, such as
   `9223372036854775807 + 1`. A short calculation of small numbers is refused, as it is with decimals alone.
+  A `const` of such a calculation does not wrap.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
