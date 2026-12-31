@@ -62,6 +62,13 @@ function both(x: Vars, y: Vars): Vars {
   return x.mapIndexed((w, i) => w | y[i])
 }
 
+// The variables that `f` gives back at its end, when that is a record as its fields.
+function given(f: IrFn): Vars {
+  const out = none(f)
+  for v in f.irRetExtra { put(out, v, true) }
+  return out
+}
+
 // What is read from the start of `ids` on, where `after` is read behind them.
 function before(l: Live, ids: i32[], after: Vars): Vars {
   let now = after.slice(0, after.length)
@@ -82,7 +89,10 @@ function beforeOne(l: Live, id: i32, n: IrNode, now: Vars): Vars {
     SBr => {
       out = (l.labels[n.brLabel] ?? none(l.f)).slice(0, out.length)
     }
-    SReturn | STrap => {
+    SReturn => {
+      out = given(l.f)
+    }
+    STrap => {
       out = none(l.f)
     }
     SBlock => {
@@ -113,7 +123,10 @@ function beforeOne(l: Live, id: i32, n: IrNode, now: Vars): Vars {
     _ => {}
   }
   const r = rhsOf(n)
-  if r is RCall && r.caNever { out = none(l.f) }
+  if r is RCall {
+    for v in r.caWb { put(out, v, false) }
+    if r.caNever { out = none(l.f) }
+  }
   if r is RRawOp && r.rwOp == "tee" { put(out, r.rwImm, false) }
   if r is RCall { l.at[id] = out.slice(0, out.length) }
   for o in irNodeOpnds(n) {
@@ -127,7 +140,7 @@ function beforeOne(l: Live, id: i32, n: IrNode, now: Vars): Vars {
 // before an object is made, whose parts are read once there is room for it.
 export function readLater(f: IrFn): (id: i32) => i32[] {
   const l: Live = { f, labels: Map(), loops: Map(), at: Map() }
-  before(l, f.irBody, none(f))
+  before(l, f.irBody, given(f))
   return (id) => {
     const at = l.at[id]
     const out: i32[] = []
