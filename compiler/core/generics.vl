@@ -24,6 +24,7 @@ import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
   FITS,
+  NEVER_FITS,
   funcAt,
   holdsAny,
   holdsFunc,
@@ -146,9 +147,10 @@ import {
   atWrittenType,
   hasParam,
   metBySaid,
+  namesAll,
+  saysOther,
   typeOf,
   typesFrom,
-  saysOther,
 } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
@@ -509,7 +511,24 @@ export function boundBy(
     const all = if hasBound { asBounds(w, a, h, s, args, vs, names, node) } else { args }
     for t in all { twinsMeet(w, t, node) }
     const bound = atBounds(w, a, h, all, names, node)
-    return if bound == null || !goesNear(w, h, vs, close, bound, nodes, node) { null } else { bound }
+    if bound == null || goesNear(w, h, vs, close, bound, nodes, node) {
+      return bound
+    }
+    // Where the arguments leave no type, the place says one (T9.6b).
+    const said = bound.mapIndexed((t, k) => {
+      const asked = if want < 0 || s.result < 0 { -1 } else { placeSays(w, s.result, h.types[k], want) }
+      return if asked < 0 { t } else { asked }
+    })
+    if said.mapIndexed((t, k) => t == bound[k]).every((x) => x) { return null }
+    const first = w.faults.pop()
+    const wrong = w.faults.length
+    const placed = atBounds(w, a, h, said, names, node)
+    if placed != null && goesNear(w, h, vs, close, placed, nodes, node) {
+      return placed
+    }
+    while w.faults.length > wrong { w.faults.pop() }
+    if first != null { w.faults.push(first) }
+    return null
   }
   if !hasBound || !w.i.reaches.has(factAt(w, node)) { return ends(out) }
   // A place says nothing of a type parameter whose bound its type doesn't meet.
@@ -545,15 +564,21 @@ function goesNear(
       const at = x.at.map((m) => atArgs(w, h, m, least))
       const all = unionOf(w.ts, at)
       // A part whose type isn't known is right with every member, and what is new is made at one.
-      if isOpen(w.opens, x.from) || holdsAny(w.ts, x.from, [UNKNOWN]) { continue }
+      if isOpen(w.opens, x.from) || holdsAny(w.ts, x.from, [UNKNOWN]) {
+        continue
+      }
       const goes = !x.closest
         || at.some((m) => tests(w.ts, x.from, m) == FITS)
         || x.from == slotType(w.ts, v.ty) && remade(w, v, all)
-      const other = h.types
+      // A member that names every field of a record takes it whole, whatever another would say.
+      const isWhole = at.some(
+        (m) => namesAll(w.ts, x.from, m, at) && tests(w.ts, x.from, m) != NEVER_FITS,
+      )
+      const other = if isWhole { null } else { h.types
         .mapIndexed(
           (hole, k) => if args[k] < 0 || isOpen(w.opens, args[k]) { -1 } else { saysOther(w, x, hole, args[k], v.made != null) },
         )
-        .find((m) => m >= 0)
+        .find((m) => m >= 0) }
       if !goes || other != null {
         const where = if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }
         const to = if other == null { all } else { atArgs(w, h, other, least) }
