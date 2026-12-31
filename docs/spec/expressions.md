@@ -1256,8 +1256,8 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 **A `const` without an annotation** is such a constant, and gets a type at each place that reads it.
 A `const` with an annotation is one value of that type.
 
-**Hex, binary and octal literals** are first read for the type asked for ([types.md
-§T2.3](types.md#t2-3)). The calculation with them is exact too, and is refused if it does not fit.
+**With hex, binary and octal literals**, each is first read for the type asked for ([types.md
+§T2.3](types.md#t2-3)).
 
 > Why: A calculation gives the same result written in place or held by a `const`. A result that does not
 > fit is refused, so nothing wraps without you knowing. Floats are rounded at the type where they are used,
@@ -1287,10 +1287,10 @@ function c(): boolean { return true }
 const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
 ```
 
-- The result of a path is the calculation with that path's value in place of the `if`. With decimal numbers, only that
-  result must fit, so in an `i32` variable `(if c() { 2147483648 } else { 5 }) - 1` is allowed.
-- If a branch has a hexadecimal number, the `if` has one size, and each branch must fit it
-  ([types.md §T2.3](types.md#t2-3)).
+- The result of a path is the calculation with that path's value in place of the `if`. Only that result must fit, so
+  in an `i32` variable `(if c() { 2147483648 } else { 5 }) - 1` is allowed.
+- With a hexadecimal number anywhere in the calculation, also in another branch, [types.md §T2.3](types.md#t2-3) holds
+  for every path, so `- 0x1` is refused there. A branch with only decimal numbers counts as the number that it gives.
 - Before that, the branches get a common type ([types.md §T3.6](types.md#t3-6)): beside a float, an
   integer becomes a float.
 - The condition runs once, when the program runs.

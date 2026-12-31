@@ -26,9 +26,11 @@ be read: more bits than the type has, a part that `>>`, `>>>`, `~/` or `%` takes
 types a number whose bits and digits differ there. What it has read is never read again: where no member of a union takes
 it, `literalInto` refuses it.
 
-A choice with a radix literal has one size where no type is asked for. `pickTree` settles it where the branches meet, by
-what each comes to before an operator goes into them, and every branch then has it (`Tree.wide`). It is an `i64` where a
-branch with a number of more than 32 bits needs one.
+A choice with a radix literal is one calculation with it on each branch. `pickTree` marks every branch where they meet,
+before an operator goes into them: with the one size that the choice has where no type is asked for (`Tree.wide`), and a
+decimal one as `Tree.whole`, which counts with what it comes to. `opTree` hands the mark on, so that `partPast` checks a
+decimal branch as it does the hexadecimal one. The size is an `i64` where a branch with a number of more than 32 bits
+needs one.
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact, or cut under `as%`. The root's
 use picks it, and every part is then asked with it, by what estimates the result (`leaves`, `rangeAt`) and by what writes
@@ -62,6 +64,8 @@ variable of its own, whose uses say nothing of the first.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
 - A calculation with a hexadecimal number that wraps without `as%`.
+- A decimal branch beside a hexadecimal one that is checked by another size than the choice has, before or after an
+  operator.
 
 ## How it is checked
 
