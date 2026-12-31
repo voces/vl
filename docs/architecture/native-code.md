@@ -18,7 +18,8 @@ into an object. A new object lost because only an old one refers to it: a write 
 neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
-empty. A trap that names a line that its code doesn't come from: a call takes its place from the statement being written.
+empty. A call without the place
+of the statement being written.
 
 ## Interface
 
@@ -217,8 +218,9 @@ results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap's
-report comes also where stdout is full. A frame's column is that of the call, where wasm's is that of the statement
-around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
+report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement
+around it, and a function that only hands another on has no frame here. Nothing checks that a pass moves its spans; where
+one doesn't, a trap names the statement around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
