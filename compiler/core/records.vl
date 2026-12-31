@@ -63,7 +63,7 @@ import {
 } from "./unions"
 import { isRun } from "./consts"
 import { deliver } from "./deliver"
-import { NO, isOtherNumber, knownAs, ownOf, stands } from "./fits"
+import { NO, isOtherNumber, knownAs, numeralAlone, ownOf, stands } from "./fits"
 import {
   I32,
   NEVER,
@@ -164,9 +164,9 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   loosen(w, node)
   const place = raisedTo(w, node) ?? want
   const alone = builtAt(w, place, "record")
-  const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made"]) } else { alone }
+  const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made", "wider"]) } else { alone }
   // Once that is refused, it is one of the member that takes it when uses have said what is open there.
-  const taker = if one == NEVER { onlyOne(w, n, place, ["open"]) } else { NEVER }
+  const taker = if one == NEVER { onlyOne(w, n, place, ["open", "wider"]) } else { NEVER }
   if taker > NEVER { w.opens.takes.wanted = true }
   const open = if w.opens.takes.on { taker } else { NEVER }
   const to = if one != NEVER { one } else if open != NEVER { open } else { -1 }
@@ -370,30 +370,31 @@ function onlyOne(w: Walk, n: ObjLit, t: i32, ways: OneBy[]): i32 {
     said[init.fiName] = saidAt(w, init.fiValue)
     if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
-  const find = () => {
-    for by in ways {
-      const one = oneFor(w, t, said, filled, by)
-      if one != NEVER { return one }
-    }
-    return NEVER
+  for by in ways {
+    const one = oneFor(w, t, said, filled, by)
+    if one != NEVER { return one }
   }
-  const one = find()
-  const numbers = said
-    .keys()
-    .filter((name) => holdsNumeral(w.ts, said[name] ?? -1))
-  if one != NEVER || numbers.length == 0 { return one }
-  // A number may still give its place a wider type.
-  for name in numbers { said[name] = -1 }
-  return find()
+  return NEVER
 }
 
-// How a literal may be of the type that a field has: as it is, made at a nominal type or a wider one, or made where a
-// part that has no type yet may be of any.
-type OneBy = "asIs" | "made" | "open"
+// How a literal may be of the type that a field has: as it is, made at a nominal type or a wider one, a number that may
+// still give the field a wider type, or made where a part that has no type yet may be of any.
+type OneBy = "asIs" | "made" | "wider" | "open"
 
-// Whether `lit` holds a number whose type its place says.
+// Whether `lit` holds a number that no literal type names.
 function holdsNumeral(ts: Types, lit: i32): boolean {
-  return lit >= 0 && membersOf(ts, lit).some((k) => sortOf(ts, k) == "numeral")
+  return membersOf(ts, lit).some((k) => sortOf(ts, k) == "numeral")
+}
+
+// `lit` with the type that each number in it has by itself.
+function aloneIn(ts: Types, lit: i32): i32 {
+  return unionOf(
+    ts,
+    membersOf(ts, lit).map((k) => {
+      const n = typeAt(ts, k)
+      return if n.form == "numeral" { numeralAlone(n) } else { k }
+    }),
+  )
 }
 
 // The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them.
@@ -412,7 +413,7 @@ function oneFor(
       const lit = said[name]
       const at = if by == "open" { asAny(w.opens, y.kids[i]) } else { y.kids[i] }
       return if lit == null { isNullable(w.ts, at) } else { lit < 0
-        || (if by == "asIs" && !holdsNumeral(w.ts, lit) { stands(w.ts, lit, at, "value") != NO } else { deliver(w.ts, lit, at, true).how != "refused" }) }
+        || (if by == "asIs" { stands(w.ts, aloneIn(w.ts, lit), at, "value") != NO } else if by == "wider" && holdsNumeral(w.ts, lit) { true } else { deliver(w.ts, lit, at, true).how != "refused" }) }
     })
     if !may.includes(false) { all.push(m) }
   }

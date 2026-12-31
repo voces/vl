@@ -28,7 +28,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a failed plain `as` hands back `null` where a test for the type that a call gives left the written member of a union (E8.6) | `if x is string { return 0 }`, `return x as i32` for `x: T \| f64`, called with a `string` for `T` and the value 2.5 | `x as? i32` and a test for `null` |
 | the compiler stops with a fault of its own at a test for `T[]` where a call gives only a `null` and so leaves `T` open (T6.1a) | `h(null)` for `function h<T>(x: T \| T[] \| null): string { return if x is T[] { "l" } else { "o" } }` | test for `null` first |
 | the compiler stops with a fault of its own at an `as?` to a `new i64` from a union with a literal of more than 32 bits and an `i32` ([E8.6](../spec/expressions.md#e8-6)) | `x as? Id` for `type Id = new i64`, `x: Id \| 5000000000 \| i32` | test for the literal first |
-| `==` beside a new list or record with a choice of new records in it takes a constant by its name at its base, not as the `new` type beside it, where another record of the choice has other fields ([E3.1](../spec/expressions.md#e3-1)) | `[if c { { v: one } } else { { id: 9 } }] == [r]` is false for `const one = 1`, `r: { v: Id }` that holds 1, `type Id = new i32` | the choice without the list, or `1` for `one` |
+| `==` beside a new list or record with a choice of new records in it takes a constant by its name at its base, not as the `new` type beside it, where another record of the choice has other fields, also fewer ([E3.1](../spec/expressions.md#e3-1)). Where another element has such a constant it may be refused as "expected …, got …" | `[if c { { v: one } } else { { id: 9 } }] == [r]` is false for `const one = 1`, `r: { v: Id }` that holds 1, `type Id = new i32` | the choice without the list, or `1` for `one` |
 | the compiler stops with a fault of its own at `==` of a choice of two new records and a union whose records have a number and a text in one field ([E3.1](../spec/expressions.md#e3-1)) | `(if c { { k: 2.5, v: 2 } } else { { k: "a", v: 1 } }) == x` for `x: { k: f64, v: i32 } \| { k: string, v: i32 }` | `const y: X = if …`, `y == x` |
 | a read of a list or map in a record past a test for another element type stops the program, where the record stands beside another ([N2.2a](../spec/narrowing.md#n2-2a)) | `if x is { l: i32[] } { print(x.l.length) }` for an `x: { l: (i32 \| string)[] } \| { b: i32 }`; for a `Map` too | read it before the test |
 | `==` of a field, read past a test of a part of it at the base of a `new` type where the record stands beside another, with a record written out is false or refused, and with a union false where the field holds one too ([N2.2a](../spec/narrowing.md#n2-2a)) | `if o is { n: { a: i32 } } { print(o.n == { a: k, t: 2 }) }` for `type R = { a: Id, t: i32 }`, `o: { n: R } \| { b: i32 }`, `k: Id` | `const r: R = { a: k, t: 2 }`, `o.n == r` |
@@ -51,6 +51,7 @@ the owner, who may change the rule instead.
 
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
+| [T8.3](../spec/functions.md#t8-3), a function in a union that names the tested type, put there as another | `u is S` for `u: W \| S` that got a `w: W`, where `w` holds a function that gives a `string`, `S` gives a `string` and `W` a `string \| null` | true, as `w is S` is | false; a second such test is refused |
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
 | [T9.5b](../spec/functions.md#t9-5b), a list literal with literals inside a list that isn't one kind | `sum([["a", null], { w: 3 }])` for `function sum(a) { const n: (("a" \| "b" \| null)[] \| { w: i32 })[] \| null = a }` | takes it | refused: got `((string \| null)[] \| { w: i32 })[]`. With `["a", null]` alone at `("a" \| "b" \| null)[] \| null` it works |
@@ -83,6 +84,8 @@ the owner, who may change the rule instead.
   some of its values, as `{ v: i32, t: i32[] | null }` for `t: T[]`, or `{ v: i32, f: (() => void) | null }` for `f: (()
   => T) | null`. At `P | A<T> | B<T>`, with `a: T` in one and `b: T` in the other, a `{ v: i32, a: i32, b: string }`
   says the `T` of `A`, so another argument can't be a `string`. `f<i32>(x)` takes each that the types allow.
+- A new record finds its member of a union by a number written in a field, not by one in a list or a record there, or in a
+  sum: `const x: X = { k: [2.5], v: "b" }` for `X = { k: f64[], v: S } | { k: string[], v: string }`.
 - A generic function whose own type parameter would be `void`, in a record beside a smaller one: for `f: (g: () => void)
   => T` in `F<T>` and `function run<A>(g: () => A): i32`, `get({ v: 1, f: run })` at `P | F<T>` takes the record for a
   `P`. `get<i32>(…)` works.
