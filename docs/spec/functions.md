@@ -195,60 +195,28 @@ print(f(1)) // refused: wrong number of arguments: expected 0, got 1
 > that is no function, where the list, map or record came through a parameter, and, inside a function, in a
 > field, list or map of the function around it.
 
-**A union of function types.** A function used where such a union is expected takes one of its
-members ([types.md §T3.1a](types.md#t3-1a)).
-- If all its parameters are annotated, it takes the member of its own type. If there is none, it takes
-  the one member it fits, and is refused if it fits several, except as described below for optional
-  parameters. A lambda that leaves parameters out follows its own rule, further below.
-- If a parameter is unannotated, it must fit exactly one member. If it fits several, it is refused,
-  with the same exception.
-- If it fits none, it is refused.
+**A union of function types.** Of the members it fits, a function takes the one with the same parameters: as many,
+and the same type wherever one is written ([types.md §T3.1a](types.md#t3-1a)). If there are several, it takes the one
+with its result. If no member has the same parameters, it takes the only member it fits. If it fits several, or none,
+it is refused.
+A parameter `a?: i32` has the type `i32 | null`, or `i32` if only that agrees.
 
 ```vl
-function str(_a) { return "s" }
 type F = ((a: i32) => string) | ((a: i32) => boolean)
-const k: F = str
-print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
+const f: F = (_a) => "s"
+print(f is (a: i32) => string) // prints true
+type G = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
+const g: G = (a: i32, b?: i32) => a
+print(g is (a: i32, b: i32) => i32) // prints true
 ```
+
+A result that is not written counts if it is the same at every member that what is written allows, as that of
+`(_a) => "s"` is. Otherwise a function with an unannotated parameter is refused. Below, `x + 1` is an `i32` at one
+member and an `f64` at the other:
 
 ```vl
 function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
-```
-
-A function such as `(a: i32, b?: i32) => i32` fits a member with one parameter and a member with two.
-When a function fits several members only for this reason, it takes the one that has all of its
-parameters, and is refused if there is none.
-
-**A lambda with an unannotated parameter** is matched only by what it shows, because its body has no
-types until a member is chosen:
-1. Look at the members that take as many parameters as the lambda. A parameter that a call can leave
-   out need not be counted. If there is no such member, the lambda may leave parameters out, as
-   described below.
-2. Keep the members that agree with the types written on its parameters and its result.
-3. If one member is left, the lambda takes it. If several are left only because a call can leave a
-   parameter out, it takes the one that has all of the lambda's parameters. Otherwise it is refused,
-   whatever the order of the members.
-
-```vl
-const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
-```
-
-```vl
-const u: ((x: f64) => f64) | ((x: i32) => i32) = (x) => x + 1 // refused: this function fits more than one member of the union
-```
-
-```vl
-type F = ((a: i32) => string) | ((a: i32) => boolean)
-const k: F = (_a) => "s" // refused: this function fits more than one member of the union
-```
-
-Annotating the result, or the parameter, chooses the member:
-
-```vl
-type F = ((a: i32) => string) | ((a: i32) => boolean)
-const k: F = (_a): string => "s"
-print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
 ```
 
 ```vl
@@ -256,28 +224,14 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
-**A lambda in a union leaves parameters out** only if no member takes as many as it has. Below, a member
-with no parameters exists, so `() => 1` takes that one:
+A lambda leaves parameters out only if what is written of it fits no member otherwise. Here `f` can, and `g` could be either:
 
 ```vl
-const u: (() => i32) | ((a: i32) => i32) = () => 1
-print(u is () => i32) // prints true
-```
-
-Otherwise look at the members that take more parameters, and choose among them as in steps 2 and 3.
-Below, no member takes one parameter, so the lambda takes the member with two:
-
-```vl
-type F = (() => i32) | ((a: i32, b: i32) => i32)
-const f: F = (_a) => 3
-print(f is (a: i32, b: i32) => i32) // prints true
-```
-
-If the members that take more don't all take the same number, the lambda is refused:
-
-```vl
-type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
-const f: F = () => 1 // refused: this function fits more than one member of the union
+type F = ((a: i32) => i32) | ((a: string, b: i32) => i32)
+const f: F = (a: string) => a.length
+print(f is (a: string, b: i32) => i32) // prints true
+type G = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
+const g: G = () => 1 // refused: this function fits more than one member of the union
 ```
 
 **Branches that give different functions.** If no type is written, the branches of an `if`, a `match` or
@@ -302,8 +256,7 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 ```
 
 > Why: A lambda written in place shows which parameters it takes, and a name does not. A value in a
-> union holds one function, so choosing among several members it fits would be arbitrary. A lambda's
-> body does not choose, because the choice would then depend on where the body happens to check.
+> union holds one function, so choosing among several members it fits would be arbitrary.
 
 > Status: partial: a call through a union of annotated function types whose parameters differ is refused as
 > "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
@@ -312,6 +265,8 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
 > test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
+> A lambda that leaves parameters out is refused if only its unwritten result tells apart members of a union that take
+> different numbers of parameters. A written result picks one: `(): string => "s"`.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 

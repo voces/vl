@@ -12,6 +12,7 @@ import {
   I8,
   NEVER,
   NOTHING,
+  NULL,
   Refusal,
   TypeNode,
   Types,
@@ -53,6 +54,7 @@ import {
   asWritten,
   hides,
   holdsExactly,
+  holdsName,
   inStorage,
   isKnown,
   isNumber,
@@ -325,6 +327,18 @@ function landRecord(
       )
     }
     if why != "none" { return landNew(ts, own, qs, why) }
+  }
+  // What a test says of a nominal type by its base takes nothing from the value: it still is of its own type.
+  if why != "none"
+    && shown
+    && back
+    && ts.brands.length > 0
+    && holdsName(ts, own) {
+    const its = knownMembers(ts, m).map((d) => shapeOf(ts, d))
+    return done(
+      "asIs",
+      unionOf(ts, qs.filter((x) => its.includes(shapeOf(ts, x)))),
+    )
   }
   if why != "none" { return refused(why) }
   return {
@@ -752,24 +766,41 @@ function mostFields(ts: Types, ms: i32[]): i32 {
   return best
 }
 
-// Its own parameters, which a call then passes as they are, else as many as it has.
 function pickFunc(ts: Types, n: TypeNode, fits: i32[]): i32 {
-  const full = fits.filter(
-    (x) => typeAt(ts, structure(ts, x)).marks.length == n.marks.length,
-  )
-  const exact = full.filter(
-    (x) => sameParams(ts, n, typeAt(ts, structure(ts, x))),
-  )
-  if exact.length == 1 { return exact[0] }
-  return if full.length == 1 { full[0] } else { -1 }
+  const last = n.marks.length
+  const near = agreeing(ts, n.kids.slice(0, last), n.marks, fits)
+  return ofResult(ts, near, () => n.kids[last])
 }
 
-// Whether two functions of as many parameters take the same types.
-function sameParams(ts: Types, x: TypeNode, y: TypeNode): boolean {
-  for _m, i in x.marks {
-    if !same(ts, x.kids[i], y.kids[i]) { return false }
-  }
-  return true
+// Those of function types `to` that agree with a function written with parameters `params`, each a type or -1: they take as
+// many, of the same types (T8.3). Where none does, one that a call may leave out, which `leaves` says, counts without null.
+export function agreeing(
+  ts: Types,
+  params: i32[],
+  leaves: boolean[],
+  to: i32[],
+): i32[] {
+  const by = (isLoose: boolean) => to.filter((t) => {
+    const kids = typeAt(ts, structure(ts, t)).kids
+    return kids.length == params.length + 1
+      && params
+      .mapIndexed(
+        (p, i) => p < 0
+          || same(ts, p, kids[i])
+          || isLoose && leaves[i] && same(ts, p, unionOf(ts, [kids[i], NULL])),
+      )
+      .every((x) => x)
+  })
+  const near = by(false)
+  return if near.length > 0 { near } else { by(true) }
+}
+
+// The one of `near` where it is alone, else the one whose result is what `gives` says, or -1.
+export function ofResult(ts: Types, near: i32[], gives: () => i32): i32 {
+  if near.length < 2 { return if near.length == 1 { near[0] } else { -1 } }
+  const own = gives()
+  const exact = if own < 0 { [] } else { near.filter((t) => same(ts, own, lastKid(ts, t))) }
+  return if exact.length == 1 { exact[0] } else { -1 }
 }
 
 // Whether `t` is the type of a container with nothing in it, which has no storage before its place
