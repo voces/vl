@@ -260,6 +260,7 @@ but the one of `std:wasm`, with the same results.
 `-O` and `-O3` change nothing for a program that runs as machine code, which is always optimized. `--no-capture` runs
 the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
 goes while it shows output as it comes, leaves its directory of temporary files.
+A test file can have no function `vltServe` of its own.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
