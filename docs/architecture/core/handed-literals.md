@@ -60,7 +60,7 @@ once the program's instances are filled.
 
 - A call tries its literals at other types (`calls.vl:nearest`), and what a try that it drops stores in a variable
   that functions share gives that variable a type. A store of another type is then refused. What it calls through a
-  function type counts in the order of the start.
+  function type counts as run in the check of what a start reads too early.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
 - A literal that is handed on is not built at a type that needs the name of a function made inside another, or of one

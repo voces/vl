@@ -40,6 +40,7 @@ import {
   allMembers,
   bare,
   baseIn,
+  baseOf,
   compareShapes,
   holdsLeft,
   isNew,
@@ -65,13 +66,17 @@ import {
   holdsAny,
   holdsExactly,
   holdsHole,
+  holdsName,
   isKnown,
+  isLiteralMember,
   isNumber,
   isOtherNumber,
   isRecord,
   isUndecidedOf,
+  knownAs,
   knownMembers,
   literalAt,
+  literalsOf,
   madeKind,
   mayFit,
   numeralAlone,
@@ -83,6 +88,7 @@ import {
   stands,
   storageBase,
   tests,
+  unnamed,
   widens,
 } from "./fits"
 import { deliver, mayGo } from "./deliver"
@@ -95,12 +101,15 @@ import {
   heldAt,
   isByCalls,
   isView,
+  isWide,
   numeralOf,
+  openedBut,
   openedType,
   provedAs,
   recordOf,
   seenAs,
   slotType,
+  unproved,
   writtenUnion,
 } from "./types"
 
@@ -481,6 +490,31 @@ export function split(ts: Types, t: i32, target: i32): Split {
   return keep(ts, ts.splits, key, s, around)
 }
 
+// Why a test for `x` can't be told where tests before it left `left` of a value of type `whole`: a nominal type, of the
+// value or of a part of it, is then known by what it is made of. "" where it can.
+export function inParts(ts: Types, whole: i32, left: i32, x: i32): string {
+  if ts.brands.length == 0 || !holdsName(ts, x) { return "" }
+  const all = unproved(ts, whole)
+  const own = membersOf(ts, all)
+  const isLost = (k: i32) => {
+    if !holdsName(ts, k)
+      || split(ts, left, k).yes != NEVER
+      || split(ts, all, k).yes == NEVER {
+      return false
+    }
+    // Another member of the value's type, which is no `k` by that type, has lost no name.
+    const parts = membersOf(ts, left).filter((m) => {
+      const o = unproved(ts, m)
+      return !own.some((t) => same(ts, t, o)) || split(ts, o, k).yes != NEVER
+    })
+    const rest = unionOf(ts, parts)
+    return [openedType(ts, k), nameless(ts, k)].some(
+      (o) => split(ts, rest, o).yes != NEVER,
+    )
+  }
+  return if membersOf(ts, x).some(isLost) { "a test for a `new` type after a test for a part of what it is made of" } else { "" }
+}
+
 function splitFresh(ts: Types, t: i32, target: i32): Split {
   const yes: i32[] = []
   const no: i32[] = []
@@ -497,6 +531,9 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       ms.push(m)
     }
   }
+  const hasNames = ms.some((m) => isNew(ts, m))
+  // A value equal to a literal member of `t` is that member, also beside a nominal type of its base (T10.2).
+  const isMember = (x: i32) => hasNames && isLiteralMember(ts, ms, x)
   const named: i32[] = []
   for m in ms {
     for k in knownMembers(ts, m) { named.push(shapeOf(ts, k)) }
@@ -505,7 +542,7 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
     (x) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x),
   )
   const isLiteral = (x: i32) => hasLiteral && literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
-  const roots = if ms.some((m) => isNew(ts, m)) { ms.map((m) => rootOf(ts, m)) } else { ms }
+  const roots = if hasNames { ms.map((m) => rootOf(ts, m)) } else { ms }
   let at = if opened.length == membersOf(ts, t).length { t } else { NEVER }
   const looked: i32[] = []
   for m, i in ms {
@@ -514,6 +551,7 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
     const named_ = isNew(ts, m)
     let isTaken = false
     for x in qs {
+      if named_ && isMember(x) { continue }
       const lit = literalAt(ts, roots, roots[i], x)
       if lit != -1 {
         if lit >= 0 {
@@ -526,7 +564,9 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       const isOut = sortOf(ts, m) == "seen"
         && isRecord(ts, x)
         && tests(ts, ownOf(ts, m), x) == NEVER_FITS
-      const r = if isOut { NEVER_FITS } else { tests(ts, if named_ && isLiteral(x) { roots[i] } else { m }, x) }
+      const of = askedOf(ts, m, x)
+      // What a test before this one showed takes nothing from a value whose own type is an `x`.
+      const r = if isOut { NEVER_FITS } else if isOwn(ts, m, x) { FITS } else { tests(ts, if named_ && isLiteral(x) { roots[i] } else { of }, x) }
       if r == NEVER_FITS { continue }
       if named_ && isLiteral(x) {
         sure = sure || r == FITS
@@ -535,16 +575,19 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
         continue
       }
       const record = isRecord(ts, x) && isRecordArm(ts, m)
-      const is_ = if record { recordIs(ts, m, x, named.includes(shapeOf(ts, x))) } else if r == FITS { fitted(ts, m, x) } else { narrowed(ts, m, x) }
-      // What a test before this one showed takes nothing from a value whose own type is an `x`.
-      const as_ = if is_ == NEVER && r == FITS && isOwn(ts, m, x) { m } else { is_ }
+      const is_ = if record { recordIs(ts, of, x, named.includes(shapeOf(ts, x))) } else if r == FITS { fitted(ts, m, x) } else { narrowed(ts, m, x) }
+      const isIt = r == FITS && isOwn(ts, m, x)
+      const as_ = if record || isIt { ownAgain(ts, if is_ == NEVER && isIt { m } else { is_ }, x, isIt) } else { is_ }
       // A record whose own functions fit `x` is none where its place gives them another type: it is left on the other side.
       if as_ == NEVER { continue }
       sure = sure || r == FITS
       yes.push(as_)
     }
-    looked.push(if isTaken { roots[i] } else { m })
-    if isTaken { at = NEVER }
+    // Beside a literal of its base, the value is looked at as it is: the base has the literal too.
+    const isBeside = isTaken && literalsOf(ts, ms, roots[i]).length > 0
+    const isOpened = isTaken && !isBeside
+    looked.push(if isOpened { roots[i] } else { m })
+    if isOpened { at = NEVER }
     if !sure { no.push(besides(ts, m, qs)) }
   }
   const legal = qs.every((x) => {
@@ -565,18 +608,37 @@ function openedFor(ts: Types, t: i32, qs: i32[]): i32[] {
   const all = membersOf(ts, whole)
   const roots = all.map((m) => rootOf(ts, m))
   const out: i32[] = []
+  const takes = (p: i32, x: i32) => {
+    const lit = literalAt(ts, roots, rootOf(ts, p), x)
+    return if lit == -1 { tests(ts, p, x) != NEVER_FITS } else { lit >= 0 }
+  }
+  // One that `m` is made of stays whole where `qs` name it, or take no part of it: a later test may name it.
+  const stays = (p: i32) => qs.some((x) => tests(ts, p, x) == FITS)
+    || !madeOf(ts, p).some((k) => qs.some((x) => takes(k, x)))
   for m in membersOf(ts, t) {
     const own = openedType(ts, m)
-    const parts = membersOf(ts, own)
-    const takes = (p: i32, x: i32) => {
-      const lit = literalAt(ts, roots, rootOf(ts, p), x)
-      return if lit == -1 { tests(ts, p, x) != NEVER_FITS } else { lit >= 0 }
-    }
+    const kept = openedBut(
+      ts,
+      m,
+      (p) => p != shapeOf(ts, m) && isNew(ts, p) && stays(p),
+    )
+    const parts = if kept.some((p) => isNew(ts, p)) { kept } else { membersOf(ts, own) }
     const opens = allMembers(ts, own).length > 1
       && membersOf(ts, m).length == 1
       && !qs.some((x) => tests(ts, m, x) == FITS)
       && parts.some((p) => qs.some((x) => takes(p, x)))
     for p in if opens { parts } else { [m] } { out.push(p) }
+  }
+  return out
+}
+
+// What nominal type `p` is made of, at any depth: the nominal types on the way, and their members.
+function madeOf(ts: Types, p: i32): i32[] {
+  const out: i32[] = []
+  for k in membersOf(ts, baseOf(ts, p)) {
+    out.push(k)
+    const own = slotType(ts, k)
+    if isWide(ts, own) { out.push(...madeOf(ts, own)) }
   }
   return out
 }
@@ -661,6 +723,72 @@ function fitted(ts: Types, m: i32, x: i32): i32 {
   return if within(ts, m, x) { m } else { provedAs(ts, m, readBy(ts, m, x)) }
 }
 
+// Whether `pastTest` may change type `t`: a record or a container with a nominal type in it. Asked of every fact.
+export function maySayBase(ts: Types, t: i32): boolean {
+  return ts.brands.length > 0
+    && membersOf(ts, t).some(
+    (m) => !isNew(ts, m) && holdsName(ts, unproved(ts, m)),
+  )
+}
+
+// Type `t`, which a test showed a value of type `had` to be, once that test guards nothing: a part that only reads
+// otherwise since the test didn't name its nominal type is as in `had`, and what else the test showed stays.
+export function pastTest(ts: Types, had: i32, t: i32): i32 {
+  const ms = membersOf(ts, t)
+  const out = ms.map((m) => {
+    const own = unproved(ts, m)
+    const hads = membersOf(ts, had).filter((h) => unproved(ts, h) == own)
+    const from = if hads.length == 1 { hads[0] } else { own }
+    if from == m || !holdsName(ts, own) && !holdsName(ts, knownAs(ts, from)) {
+      return m
+    }
+    const now = knownAs(ts, m)
+    const known = namedAgain(ts, Map(), knownAs(ts, from), now)
+    if known == now { return m }
+    return if stands(ts, own, known, "value") != NO { own } else { provedAs(ts, own, known) }
+  })
+  return unionOf(ts, out)
+}
+
+// `known` with each part that is one of `had` but for the name of a nominal type, as `had` says it. `done` has the answer for
+// each pair of the walk, and for one under way `known`: a type that holds itself is as `known` says where it comes round.
+function namedAgain(ts: Types, done: Map<i64, i32>, had: i32, known: i32): i32 {
+  if had == known { return known }
+  if passedPart(ts, known, had) == had { return had }
+  // Whether all of `t`, as what it is made of, is in `known`.
+  const isAll = (t: i32) => {
+    const plain = passedPart(ts, t, known)
+    return plain != t && split(ts, plain, known).no == NEVER
+  }
+  if isAll(had) { return had }
+  const pair = pairKey(had, known)
+  const found = done[pair]
+  if found != null { return found }
+  done[pair] = known
+  const all = membersOf(ts, had)
+  const xs = membersOf(ts, known).map((x) => {
+    const n = typeAt(ts, structure(ts, x))
+    if isNew(ts, x) { return x }
+    // A test before may have left out the others of several types.
+    const name = all.find((t) => passedPart(ts, t, x) != t && isAll(t))
+    if name != null { return name }
+    const same_ = all.filter((t) => typeAt(ts, structure(ts, t)).form == n.form)
+    if same_.length != 1 || n.form != "record" && !isContainer(n) { return x }
+    const h = typeAt(ts, structure(ts, same_[0]))
+    let isSame = true
+    const kids = n.kids.mapIndexed((k, i) => {
+      const at = if n.form == "record" { h.names.indexOf(n.names[i]) } else { i }
+      const now = if at < 0 { k } else { namedAgain(ts, done, h.kids[at], k) }
+      isSame = isSame && now == k
+      return now
+    })
+    return if isSame { x } else { node(ts, n.form, "", n.names, n.marks, kids) }
+  })
+  const out = unionOf(ts, xs)
+  done[pair] = out
+  return out
+}
+
 // `x` as a value read at type `m` is known: a test of a `readonly` container lets nobody write it.
 function readBy(ts: Types, m: i32, x: i32): i32 {
   const n = typeAt(ts, structure(ts, m))
@@ -679,6 +807,102 @@ function isOwn(ts: Types, m: i32, x: i32): boolean {
     && tests(ts, n.kids[0], x) == FITS
 }
 
+// `m`, which tests showed more of, as a test for `x` asks it: each field that `x` says is of a nominal type is of the ones
+// that the type of `m` says, where another test took it for what that is made of.
+function askedOf(ts: Types, m: i32, x: i32): i32 {
+  const n = typeAt(ts, m)
+  if ts.brands.length == 0 || n.form != "proved" || !holdsName(ts, x) {
+    return m
+  }
+  const own = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  const y = typeAt(ts, structure(ts, x))
+  if own.form != "record" || y.form != "record" { return m }
+  const fields = askedFields(ts, own, y, Set())
+  if fields.length == 0 { return m }
+  const is_ = provedAs(
+    ts,
+    n.kids[0],
+    namedAgain(ts, Map(), recordOf(ts, fields), n.kids[1]),
+  )
+  return if tests(ts, is_, x) == NEVER_FITS { m } else { is_ }
+}
+
+// The fields of record `own` that record `y` says are of nominal types, as `askedPart` gives them.
+function askedFields(
+  ts: Types,
+  own: TypeNode,
+  y: TypeNode,
+  met: Set<i64>,
+): Field[] {
+  const fields: Field[] = []
+  for f, i in own.names {
+    const at = y.names.indexOf(f)
+    if at >= 0 && holdsName(ts, y.kids[at]) {
+      fields.push(
+        {
+          name: f,
+          ty: askedPart(ts, own.kids[i], y.kids[at], met),
+          readonly_: own.marks[i],
+        },
+      )
+    }
+  }
+  return fields
+}
+
+// Whether nominal type `t` is one of `xs` or made of one, at any depth.
+function comesFrom(ts: Types, t: i32, xs: i32[]): boolean {
+  return xs.some((x) => same(ts, t, x))
+    || membersOf(ts, baseOf(ts, t)).some(
+    (m) => isNew(ts, slotType(ts, m)) && comesFrom(ts, slotType(ts, m), xs),
+  )
+}
+
+// Part type `t` with the nominal types that `x` names, at any depth: another one is what it is made of. `met` has the pairs
+// of records under way.
+function askedPart(ts: Types, t: i32, x: i32, met: Set<i64>): i32 {
+  const asked = membersOf(ts, x)
+  const out: i32[] = []
+  for m in membersOf(ts, t) {
+    const k = slotType(ts, m)
+    if isNew(ts, k) && !asked.some((q) => same(ts, k, q)) {
+      out.push(
+        if comesFrom(ts, k, asked) { askedPart(ts, baseOf(ts, k), x, met) } else { nameless(ts, k) },
+      )
+      continue
+    }
+    const n = typeAt(ts, structure(ts, k))
+    const ys = asked.filter(
+      (q) => typeAt(ts, structure(ts, q)).form == "record",
+    )
+    const pair = if ys.length == 1 { pairKey(k, ys[0]) } else { 0 }
+    if isNew(ts, k) || n.form != "record" || ys.length != 1 || met.has(pair) {
+      out.push(m)
+      continue
+    }
+    met.add(pair)
+    const fields = askedFields(ts, n, typeAt(ts, structure(ts, ys[0])), met)
+    met.delete(pair)
+    out.push(if fields.length == 0 { m } else { recordOf(ts, fields) })
+  }
+  return unionOf(ts, out)
+}
+
+// `m`, which tests showed more of, once one of them for `x` passed: a part that `x` says is of a nominal type is that
+// again, where another test took it for what that is made of. All that its own type `x` says is known then.
+export function ownAgain(ts: Types, m: i32, x: i32, isIt: boolean): i32 {
+  const n = typeAt(ts, m)
+  if ts.brands.length == 0 || n.form != "proved" || !holdsName(ts, x) {
+    return m
+  }
+  const known = namedAgain(ts, Map(), x, n.kids[1])
+  return if known == n.kids[1] { m } else { provedAs(
+    ts,
+    n.kids[0],
+    if isIt { withFields(ts, known, x, NEVER) } else { known },
+  ) }
+}
+
 // What record `m` is known to be once a test for `x` held, beside what tests before it showed.
 // Where a member of its union is `x`, or its own type goes where an `x` is asked for, it can be
 // delivered as one.
@@ -690,17 +914,44 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
     return if all == m || all == ks[0] { m } else { provedAs(ts, m, all) }
   }
   // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
+  const isNamed = ts.brands.length > 0 && (holdsName(ts, m) || holdsName(ts, x))
   const known = unionOf(
     ts,
     ks.map((k) => {
-      const both = bothRecords(ts, k, x, goes)
-      if both == NEVER && tests(ts, k, x) != NEVER_FITS { return x }
+      const plain = bothRecords(ts, k, x, goes, false)
+      if plain == NEVER && tests(ts, k, x) != NEVER_FITS {
+        return withEarlier(ts, m, k, x)
+      }
+      const both = if isNamed && plain != NEVER { bothRecords(ts, k, x, goes, true) } else { plain }
       const is_ = filledAs(ts, both, x)
       // All that `x` says and no more is an `x`, by its name too: a call then finds what is declared for it.
       return if goes && shapeOf(ts, is_) == shapeOf(ts, x) { x } else { is_ }
     }),
   )
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
+}
+
+// Record type `x`, which a test showed `m` to be, with the fields that it doesn't name and that tests before showed more
+// of: `m` is known as `k` since those.
+function withEarlier(ts: Types, m: i32, k: i32, x: i32): i32 {
+  if typeAt(ts, m).form != "proved" { return x }
+  return withFields(ts, x, k, ownOf(ts, m))
+}
+
+// Record type `a` with each field of record type `b` that it lacks, but one that is as in type `had`.
+function withFields(ts: Types, a: i32, b: i32, had: i32): i32 {
+  const n = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, b))
+  if n.form != "record" || y.form != "record" { return a }
+  const fields = n.names.mapIndexed(
+    (f, i): Field => ({ name: f, ty: n.kids[i], readonly_: n.marks[i] }),
+  )
+  for f, i in y.names {
+    if !n.names.includes(f) && fieldOf(ts, had, f) != y.kids[i] {
+      fields.push({ name: f, ty: y.kids[i], readonly_: y.marks[i] })
+    }
+  }
+  return if fields.length == n.names.length { a } else { recordOf(ts, fields) }
 }
 
 // Record type `a` with what `x` says of each field whose value is a container that nothing gave a type yet: a test
@@ -733,8 +984,14 @@ function filledAs(ts: Types, a: i32, x: i32): i32 {
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
 // what both say of it. `goes` says that the value can be delivered as an `x`, and so be written
 // where `x` says; otherwise a test gives no field a write that `a` keeps from it.
-function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
-  const met = meet(ts, [a, x], { made: [], of: [] })
+function bothRecords(
+  ts: Types,
+  a: i32,
+  x: i32,
+  goes: boolean,
+  byBase: boolean,
+): i32 {
+  const met = meet(ts, [a, x], { made: [], of: [], byBase })
   if met == NEVER || goes { return met }
   const n = typeAt(ts, structure(ts, met))
   const has = typeAt(ts, structure(ts, a))
@@ -753,7 +1010,8 @@ function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
 
 // The types being met: a name for each set, which a recursive type meets again, and the record of
 // each choice of members, beside the types it is made of.
-type Overlap = { made: i32[], of: i32[][] }
+// `byBase` says that a member which a test lets pass by what its nominal types are made of is kept, as what the test asked for.
+type Overlap = { made: i32[], of: i32[][], byBase: boolean }
 
 // The type of a value that tests found to be every one of `types`, or `never`. A type made here
 // stands for the types that made it, so one test more adds to a set of the program's own types,
@@ -768,7 +1026,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
   }
   if ops.length == 1 { return ops[0] }
   ops.orderBy((a, b) => compareShapes(ts, a, b) < 0)
-  const self = aliasOf(ts, "met", ops)
+  const self = aliasOf(ts, if w.byBase { "met by base" } else { "met" }, ops)
   if ts.bodies[self] >= 0 { return ts.bodies[self] }
   if w.made.includes(self) { return self }
   w.made.push(self)
@@ -776,7 +1034,8 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
   const out: i32[] = []
   for c in choicesOf(ops.map((t) => shapeMembers(ts, t))) {
     c.orderBy((a, b) => compareShapes(ts, a, b) < 0)
-    const m = meetOne(ts, c, w)
+    const both = meetOne(ts, c, w)
+    const m = if both == NEVER && w.byBase { passedAs(ts, c) } else { both }
     if m == NEVER || out.includes(m) { continue }
     out.push(m)
     w.made.push(m)
@@ -784,16 +1043,31 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
   }
   setBody(ts, self, if out.length == 0 { NEVER } else { writtenUnion(ts, out) })
   // The first name is closed last, and with it every type inside is.
-  if w.made[0] == self {
+  if w.made[0] == self && !w.byBase {
     for t, i in w.made {
       const s = shapeOf(ts, t)
-      // One with an empty container stands for itself: what made it may say more of that container than it does.
-      if !w.of[i].includes(s) && !ts.met.has(s) && !holdsAny(ts, s, [NOTHING]) {
+      // One with an empty container stands for itself: what made it may say more of that container than it does. So does
+      // one made of types with a nominal type inside, which met by base say more.
+      const isWhole = !holdsAny(ts, s, [NOTHING])
+        && !(ts.brands.length > 0
+        && w.of[i].some((k) => holdsName(ts, k)))
+      if isWhole && !w.of[i].includes(s) && !ts.met.has(s) {
         ts.met[s] = w.of[i]
       }
     }
   }
   return ts.bodies[self]
+}
+
+// Which of `ms`, none of them a union, a value is that a test for the others lets pass by what its nominal types are made
+// of, or `never`.
+function passedAs(ts: Types, ms: i32[]): i32 {
+  const passes = (own: i32, x: i32) => tests(ts, own, x) != NEVER_FITS || passesByBase(ts, own, x)
+  let at = ms[0]
+  for m in ms {
+    if passes(at, m) { at = m } else if !passes(m, at) { return NEVER }
+  }
+  return at
 }
 
 // `meet` of types that are not unions.
@@ -946,8 +1220,10 @@ export function keyOf(ts: Types, t: i32): i32 {
 
 function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   const out: i32[] = []
+  let isTested = false
   for m in membersOf(ts, t) {
     const n = typeAt(ts, m)
+    isTested = isTested || n.form == "proved"
     if n.form == "seen" || n.form == "proved" {
       const own = partOf(ts, n.kids[0], part)
       const known = partOf(ts, n.kids[1], part)
@@ -973,14 +1249,27 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
     if p < 0 { return -1 }
     out.push(heldAt(ts, storageBase(p)))
   }
-  return if out.length == 1 { out[0] } else { unionOf(ts, out) }
+  if out.length == 1 { return out[0] }
+  const all = unionOf(ts, out)
+  return if isTested { readAlike(ts, all) } else { all }
+}
+
+// Part type `t` of a value that is one of several, of which a test showed at least one: where that test took a part for
+// what its nominal type is made of, the others are read as that too.
+export function readAlike(ts: Types, t: i32): i32 {
+  if ts.brands.length == 0 { return t }
+  const plain = membersOf(ts, t).filter((m) => !isNew(ts, m))
+  if plain.length == membersOf(ts, t).length || twinsIn(ts, t) == null {
+    return t
+  }
+  return passedPart(ts, t, unionOf(ts, plain))
 }
 
 // A part of type `own` in a value that a test showed to have a `known` there. A number that no number type
 // of `known` holds is one of its whole numbers, whatever type stores it: `K` in an `i64[]` that is a `K[]`. Where those
 // are of two number types it stays the number that is stored.
 function shownPart(ts: Types, own: i32, known: i32): i32 {
-  const yes = split(ts, own, known).yes
+  const yes = split(ts, passedPart(ts, own, known), known).yes
   const isNumeric = (m: i32) => isNumber(storageBase(shapeOf(ts, m)))
   const all = membersOf(ts, known)
   const whole = all.filter((m) => typeAt(ts, shapeOf(ts, m)).form == "intLit")
@@ -991,6 +1280,35 @@ function shownPart(ts: Types, own: i32, known: i32): i32 {
     if isNumeric(m) { out.push(...whole) } else { out.push(m) }
   }
   return unionOf(ts, out)
+}
+
+// Whether a value of nominal type `t` may be an `x` by what `t` is made of (T10.2).
+function passesByBase(ts: Types, t: i32, x: i32): boolean {
+  return isNew(ts, t) && unnamed(ts, t).some((k) => mayFit(ts, k, x))
+}
+
+// Part type `t` as a test for `known` takes it: a nominal type that the test doesn't name is what it is made of
+// (T10.2), where that may pass. A test for a literal leaves the value its nominal type, as `splitFresh` does.
+function passedPart(ts: Types, t: i32, known: i32): i32 {
+  const ms = membersOf(ts, t)
+  if ts.brands.length == 0 || !ms.some((m) => isNew(ts, slotType(ts, m))) {
+    return t
+  }
+  const asked = membersOf(ts, known)
+  const isLit = (x: i32) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
+  const passes = (m: i32) => {
+    const own = slotType(ts, m)
+    return isNew(ts, own)
+      && !asked.some((x) => same(ts, own, x))
+      && asked.some((x) => !isLit(x) && passesByBase(ts, own, x))
+  }
+  if !ms.some(passes) { return t }
+  return unionOf(
+    ts,
+    ms.map(
+      (m) => if passes(m) { passedPart(ts, baseOf(ts, slotType(ts, m)), known) } else { m },
+    ),
+  )
 }
 
 // A part of type `own` in a value whose place says it is a `known`. One that can be no `known` by

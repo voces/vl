@@ -1,8 +1,8 @@
 // `tools/vl/main.vl`, the compiler and its host as one vl program, builds what the native host builds: a small
-// program, and itself, and answers a command line as the native host does. Each build of the compiler takes
-// about a minute.
+// program, and itself, and answers a command line as the native host does. As machine code it does the same with no
+// engine. Each build of the compiler takes about a minute.
 
-import { expect, it, toEqual } from "std:test"
+import { expect, fail, it, toEqual } from "std:test"
 import { readFile, readTextFile } from "std:fs"
 import { IoError, runProgram } from "std:process"
 import { includes, join, replace, split, startsWith } from "std:str"
@@ -83,6 +83,35 @@ it("the vl host builds a program, and itself, as the native host does", () => {
   const second = dir + "/second.wasm"
   expect(built(root, [...inVl, "build", main], second) == own).toEqual(true)
 })
+
+// What `argv` writes to `out`, with no tool in reach, as a file that can be run.
+function byItself(argv: string[], out: string): u8[] {
+  const r = runIn(root, ["env", "-i", "PATH=/nowhere", ...argv, out])
+  if r.code != 0 { fail(decodeUtf8Lossy(r.stderr)) }
+  runIn(root, ["chmod", "+x", out])
+  const bytes = readFile(out)
+  return if bytes is u8[] { bytes } else { [] }
+}
+
+it(
+  "the compiler as machine code compiles itself, and builds the same wasm, with no other tool",
+  () => {
+    const dir = scratchDir("vl-native-self")
+    const tool = "scripts/native.vl"
+    const wasm = dir + "/native.wasm"
+    built(root, ["build", tool, "--no-validate"], wasm)
+    // Under an engine, then by the program that this gave: the same file, so each one after it is the same too.
+    const one = dir + "/one"
+    expect(ran(root, ["run", wasm, "--", "build", tool, one]).code).toEqual(0)
+    const own = readFile(one)
+    expect(byItself([one, "build", tool], dir + "/two") == own).toEqual(true)
+    const vl = dir + "/vl"
+    const main = "tools/vl/main.vl"
+    expect(byItself([one, "build", main], vl).length > 0).toEqual(true)
+    const made = byItself([vl, "build", main, "-o"], dir + "/self.wasm")
+    expect(made == readFile(vlHost())).toEqual(true)
+  },
+)
 
 // What `argv` answers from the checkout's root: exit code, stdout and stderr in one
 // text. `tty` runs it on a terminal, whose two streams are one.

@@ -338,8 +338,8 @@ print(1 == "1") // refused: cannot compare i32 with string
 
 **`null`** can be compared with a value of any type. If the value cannot be `null` at that point,
 the answer is always the same, and VL warns (`dead-null-test`, [diagnostics.md
-§D3.1b](diagnostics.md#d3-1b)). Inside a generic function, there is no warning for a value whose
-type comes from the caller.
+§D3.1b](diagnostics.md#d3-1b)): such a test is unneeded code, not a mistake. Inside a generic function, there is
+no warning for a value whose type comes from the caller.
 
 ```vl
 function f(x: i32) {
@@ -375,10 +375,10 @@ A map key or set element that is or holds such a value can stop the program in t
 
 An object equals itself, unless it holds a NaN.
 
-> Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
-> number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
-> `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
-> it only warns, as an unneeded `??` does.
+> Why: `==` compares values, and the order in which a map was filled is not part of its value. Among values of one
+> declared type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. So the keys of a map do not depend on
+> the order in which they are added. Only empty lists in fields that the type does not show can break this
+> ([E3.1b](#e3-1b)).
 
 > Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
 > object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
@@ -393,14 +393,14 @@ narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagn
 §D3.1](diagnostics.md#d3-1)).
 
 - **Two different number types** share no value.
-- **Two list types** share the empty list, even if their elements share nothing. Such lists are
-  equal only when both are empty. Two lists of different number types are still refused when you compare
-  them directly, by [E3.1](#e3-1).
+- **Two list types** share a value if their element types do. This goes for empty lists too
+  ([E3.1b](#e3-1b)). Two set types share a value if their element types do, and two map types if both their
+  keys and their values do.
 
 ```vl
 const a: i32[] = []
 const b: string[] = []
-print(a == b) // prints true
+print(a == b) // refused: cannot compare i32[] with string[]
 ```
 
 - **Two record types** can be compared only if they have the same field names and the types of each
@@ -418,26 +418,23 @@ print(p == q) // refused: cannot compare P with Q
 - **With a union**, each member of one side is compared with each member of the other. If one pair
   shares a value, the comparison is allowed. The other pairs are then not refused, only not equal, even
   where comparing the two types directly is refused. Two values are equal when they are one value that
-  belongs to both members.
+  belongs to both members. For empty lists, see [E3.1b](#e3-1b).
 
 ```vl
 function u(k: i32): i32[] | string[] | string {
-  if k == 0 { const e: i32[] = []; return e }
-  if k == 1 { const e: string[] = []; return e }
-  return "s"
+  if k == 0 { return [1] }
+  if k == 1 { return ["1"] }
+  return "1"
 }
-print(u(0) == u(1)) // prints true
-const x: i32[] | string[] | string = [1]
-const y: i32[] | string[] | string = ["1"]
-print(x == y)       // prints false
-print(u(0) == u(2)) // prints false
+print(u(0) == u(0)) // prints true
+print(u(0) == u(1)) // prints false
+print(u(1) == u(2)) // prints false
 ```
 
-In this example, both lists in the first comparison are empty. A number never equals a string, and a
-list never equals a string.
+A number never equals a string, and a list never equals a string.
 
 Numbers of two types are not equal inside a union either. Here the `i32[]` pair makes the comparison
-allowed, and an `i32[]` with an `f32[]` gives `false`, unless both are empty:
+allowed, and an `i32[]` with an `f32[]` gives `false`, even if both are empty:
 
 ```vl
 function w(k: i32): i32[] | f32[] {
@@ -452,11 +449,69 @@ print(w(0) == w(0)) // prints true
 These rules apply at every depth. Fields that a type does not show are compared as
 [records.md §T4.3](records.md#t4-3) says.
 
-> Why: A comparison of types that share no value is always false, so it is a mistake. The empty list
-> belongs to every list type, as `is` treats it too. A union is a set of values, so `==` asks whether two
-> values are the same, not which member they came from, and it answers the same with and without the union.
-> Records with other field names are refused by choice, so that `==` only compares fields that both types
-> show.
+> Why: A comparison of types that share no value is always false, so it is a mistake. A union is a set of
+> values, so `==` asks whether two values are the same, not which member they came from. Records with other
+> field names are refused by choice, so that `==` only compares fields that both types show.
+
+> Status: partial: a record, or a list, map or set of numbers, beside a union in which no member of its kind shares a value
+> with it gives `false` and is not refused.
+
+### <a id="e3-1b"></a>**E3.1b** Comparing empty lists, maps and sets
+
+An empty list keeps its element type, and `==` looks at it. Two empty lists are equal if some value could
+belong to both element types:
+
+```vl
+type K = 0 | 1
+const a: i32[] = []
+const k: K[] = []
+print(a == k) // prints true
+```
+
+Maps and sets follow the same rules as lists here.
+
+- **In one union**, two empty lists whose element types share no value are not equal:
+
+```vl
+type U = i32[] | string[]
+const n: i32[] = []
+const s: string[] = []
+const a: U = n
+const b: U = s
+print(a == a) // prints true
+print(a == b) // prints false
+```
+
+- **Close types in one union** do not keep empty lists apart. An empty `(1 | 2)[]` and an empty `(3 | 4)[]`
+  are equal there, although you cannot compare them directly. The same goes for lists of records with other
+  field names, and for a `new` type beside a type that includes its base.
+- **If nothing has decided the element type** ([records.md §T6.1a](records.md#t6-1a)), an empty list equals
+  every empty list. So for any list `x`, `x == []` asks whether `x` is empty.
+- **A test of the elements** does not change the type that a list was made with. So `==` gives the same answer
+  before `if x is K[]` and inside it.
+- **Through a `readonly` type**, a list is compared by the element type that you read it at.
+- **Other members of a union can link two empty lists.** The two are then equal, although their own types share
+  no value. Below, an empty `(i32 | string)[]` equals both of the others, so these are equal as well:
+
+```vl
+type L = i32[] | string[] | (i32 | string)[]
+const n: i32[] = []
+const s: string[] = []
+const a: L = n
+const b: L = s
+print(a == b) // prints true
+```
+
+A link can go through several members, each sharing a value with the next. It can also be inside the members,
+such as in a field. Then all empty lists in the two linked members are equal, also those in other fields.
+
+Between variables of different types, `==` on empty lists is not always transitive: an empty `(i32 | string)[]`
+equals an empty `i32[]` and an empty `string[]`, which cannot be compared. The same goes for records that hold
+such lists in a field that their common type does not show ([records.md §T4.3](records.md#t4-3)).
+
+> Why: `==` tells an empty `i32[]` from an empty `string[]`, as `is` does
+> ([narrowing.md §N2.2b](narrowing.md#n2-2b)). Close types are not told apart, so that two values compare alike
+> alone and inside a list or record. A link makes two empty lists equal so that `==` stays transitive in one union.
 
 ### <a id="e3-2"></a>**E3.2** Comparing floats
 
@@ -1648,10 +1703,8 @@ The first of these that exists is called:
 1. **A field** `f` of `x`. The function it holds is called, and if it holds none, the call is refused.
 2. **A function with `self`** that is in scope or in the module of `x`'s named type
    ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts the kind of `x`, as described below.
-3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)).
+3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)). No type with fields has any.
 4. **A function from a std module** ([E11.4](#e11-4), step 3).
-
-No type has both a field and a built-in method, so 1 and 3 never compete.
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -1671,8 +1724,7 @@ print(xs.slice(1))         // prints 101
 print("hello".slice(1, 3)) // prints el
 ```
 
-Below, the function takes all three calls, the one in `f` too. The built-in `slice` would give a
-string there, which cannot be added to 1.
+Below, the function takes all three calls, the one in `f` too:
 
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
@@ -1691,8 +1743,8 @@ map, set, `boolean`, function, and each record or `new` type ([modules.md §M5.1
 - A function takes values of every kind if its `self` has no annotation, or is a type parameter, such as `T` or
   `T | null`.
 - A `self` that is a record type without a name takes only records.
-- `null` is no kind of its own. So a `self: i32[] | null` takes lists, and leaves a string to its own methods.
-  Whether two functions can share a name follows a stricter rule ([M5.1a](modules.md#m5-1a)).
+- `null` is no kind. So a `self: i32[] | null` takes lists, and leaves a string to its own methods. Whether two
+  functions can share a name follows a stricter rule ([M5.1a](modules.md#m5-1a)).
 
 ```vl
 function slice(self: i32[] | null, a: i32): i32 { return a + 100 }
@@ -1731,9 +1783,8 @@ q.show()
 
 If several functions accept `x`, [modules.md §M5.1a](modules.md#m5-1a) chooses.
 
-**In a module where a function hides a built-in method**, you cannot reach the built-in with a dot
-on values that the function accepts, not even inside the function itself: `self.push(x)` inside
-`push(self: i32[], x: i32)` calls itself. Give such a wrapper another name.
+**A hidden built-in method** cannot be reached with a dot on values that the function accepts, not even inside
+the function: `self.push(x)` inside `push(self: i32[], x: i32)` calls itself. Give such a wrapper another name.
 
 **In a generic function**, a call on a value whose type contains a type parameter is decided for
 each call of the function, in the same order. If a field or a built-in method takes it, that must
@@ -1743,18 +1794,15 @@ type of the result.
 **A bound** `<T: { f(): R }>` accepts what `x.f()` would call in this order, built-in methods included
 ([functions.md §T9.2](functions.md#t9-2)).
 
-**What VL knows about a built-in method** holds only when that method is the one called. Examples
-are that the first `pop()` of a list that is not empty gives an element ([narrowing.md
-§N3.5](narrowing.md#n3-5)), and what is still known after a `push` or `clear` ([narrowing.md
-§N5.1](narrowing.md#n5-1)).
+**What VL knows about a built-in method** holds only when that method is the one called: that the first `pop()` of
+a list that is not empty gives an element ([narrowing.md §N3.5](narrowing.md#n3-5)), or what is still known after a
+`push` or `clear` ([narrowing.md §N5.1](narrowing.md#n5-1)).
 
-> Why: With one order, a call has one answer that a reader can find, and a generic function does what the
-> same call does with the types written out. A function that you brought into reach hides a built-in method,
-> as an inner name hides an outer one. If the built-in came first, `s.slice` and `u.slice` above would call
-> different functions on the same string. A std module hides nothing, because no import or named type in
-> your file asked for it. A field is part of the value itself, so nothing hides it. The declared `self`
-> decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
-> function is called ([functions.md §T9.5](functions.md#t9-5)).
+> Why: With one order, a generic function does what the same call does with the types written out. A function
+> that you brought into reach hides a built-in method, as an inner name hides an outer one. A std module hides
+> nothing, because no import or named type in your file asked for it. The declared `self` decides and never the
+> function's body, so editing the body, or deleting `<T>`, never changes which function is called
+> ([functions.md §T9.5](functions.md#t9-5)).
 
 > Status: partial: a built-in method does not satisfy a bound. A `self` that is a union with a type
 > parameter inside a member, such as `T[] | null`, takes values of every kind and not only lists.

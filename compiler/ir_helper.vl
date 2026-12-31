@@ -7,6 +7,7 @@ import {
   MapCompactTys,
   REP_NEVER,
   Reps,
+  repMint,
   repNodeAt,
   repRawOf,
 } from "./rep_table"
@@ -20,6 +21,7 @@ import {
   MF_SEQS,
   MF_SIZE,
   MF_VALS,
+  repHeapType,
   repKeyAt,
   repKeyBack,
   repMapAt,
@@ -1459,9 +1461,11 @@ export function mapProbeFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
   )
 }
 
-// An i64 key variable's pair tag, as `fbMapTagOfI64` computes it.
+// An i64 key's pair tag: the top 32 bits of `key * 2^64/phi`. Two keys that differ only in their high 32 bits
+// always get different tags (the constant's low half is odd), and the tag is then placed like an i32 key (`slotOf`).
 function tagOfI64(self: Build, key: OVar): Opnd {
-  return self.raw(I32, "tag64", -1, [key], 0)
+  const x = self.op(I64, "mul", key, oiOf(I64, 0x9e3779b97f4a7c15))
+  return self.instr(I32, 0xa7, [self.op(I64, "shru", x, oiOf(I64, 32))])
 }
 
 // Float `d`'s pair tag through `bits`: its bits folded high into low first, so a short mantissa's
@@ -1866,7 +1870,7 @@ function mapListFnCode(
     const live = if mapDeletes(gen) { hb.isLive(flags, i) } else { hb.truthy(i32(1)) }
     hb.open()
     const src = hb.field(m, mapTy, f, arr(gen, back, true))
-    const v = hb.raw(arr(gen, -1, true), "array.get", back, [src, i], 0)
+    const v = hb.raw(storedRep(gen, back), "array.get", back, [src, i], 0)
     hb.eff("array.set", to, [nb, j, v], 0)
     hb.set(j, hb.add(j, i32(1)))
     hb.when(live, hb.close())
@@ -2237,9 +2241,19 @@ export function mapCompactTysOf(gen: Module, sh: i32): MapCompactTys {
   }
 }
 
-// `arr[j] = arr[i]` for map field `f`, an entry-parallel array of heap type `back`. The moved
-// element is untracked (a raw rep at heap -1), which rule 10 keeps a stack temp from its
-// `array.get` to its `array.set`.
+// The rep of what an array of heap type `back` holds, for a helper that only moves it.
+function storedRep(gen: Module, back: i32): i32 {
+  const t = repHeapType(gen.reps, back)
+  if t == null { __trap__() }
+  const e = t.htParts[0]
+  return match e.hpAs {
+    "ref" => arr(gen, e.hpHeap, e.hpNull)
+    "i8" | "i16" => I32
+    "i32" | "i64" | "f32" | "f64" | "v128" => repMint(gen.reps, { rpK: e.hpAs, rpPacked: 0 })
+  }
+}
+
+// `arr[j] = arr[i]` for map field `f`, an entry-parallel array of heap type `back`.
 function compactMove(
   self: Build,
   m: Opnd,
@@ -2251,7 +2265,7 @@ function compactMove(
 ) {
   const dst = self.field(m, mapTy, f, arr(self.gen, back, true))
   const src = self.field(m, mapTy, f, arr(self.gen, back, true))
-  const v = self.raw(arr(self.gen, -1, true), "array.get", back, [src, i], 0)
+  const v = self.raw(storedRep(self.gen, back), "array.get", back, [src, i], 0)
   self.eff("array.set", back, [dst, j, v], 0)
 }
 

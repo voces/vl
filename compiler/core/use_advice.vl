@@ -20,7 +20,15 @@ import { Around, freshName, holderOf, nodeOr, written } from "./around"
 import { AskedEarly, AskedPair } from "./asked"
 import { F32, F64, STR, Types, intText } from "./table"
 import { beganWhole, declOf, fieldStartNote } from "./advice"
-import { nodeChildren, nodeStartTok, nodeTokOf, tokCol, tokLine } from "./tree"
+import { freeNames } from "./free_names"
+import {
+  isUnder,
+  nodeChildren,
+  nodeStartTok,
+  nodeTokOf,
+  tokCol,
+  tokLine,
+} from "./tree"
 import { kindShown, lineOf, listed } from "./words"
 import { showType } from "./shapes"
 
@@ -169,8 +177,8 @@ export function inPlaceNote(ix: i32, a: Around): string {
     + "` gives a changed copy"
 }
 
-// Where to put a call whose run reads a variable too early: a statement of the top level can go below it. A function
-// that is stored or passed counts as called there (S3.2a), so the declaration has to go above it.
+// Where to put the declaration of what a run reads too early, or the call: a statement of the top level can go below
+// it. A function that is stored or passed counts as called there (S3.2a), so the declaration has to go above it.
 export function laterNote(e: AskedEarly, ix: i32, a: Around): string {
   // No place for a declaration helps one that is not assigned yet.
   if e.also.some((x) => x.bare) { return "" }
@@ -180,16 +188,52 @@ export function laterNote(e: AskedEarly, ix: i32, a: Around): string {
     if nodeTokOf(x.decl) > nodeTokOf(decl) { decl = x.decl }
   }
   const line = lineOf(decl)
+  if e.run != "here"
+    || e.bare
+    || line == ""
+    || isUnder(ix, e.decl)
+    || topOf(a, e.decl) != topOf(a, ix) {
+    return ""
+  }
+  // Nor does one help where its value needs what the statement of the call declares.
+  const top = nodeOr(statementOf(a, ix))
+  if top is LetDecl
+    && e.also
+      .map((x) => x.decl)
+      .concat([e.decl])
+      .some((d) => freeNames(d).includes(top.letName)) {
+    return ""
+  }
+  const all = listed(
+    [e.name]
+      .concat(e.also.map((x) => x.name))
+      .map((s) => "`" + s + "`"),
+  )
   const n = nodeOr(ix)
-  if e.run != "here" || e.bare || line == "" { return "" }
   if n is FuncDecl || n is Ident {
     return " — a function may be called from where it is stored or passed: declare "
-      + listed(
-      [e.name].concat(e.also.map((x) => x.name)).map((s) => "`" + s + "`"),
-    )
+      + all
       + " above that"
   }
-  if !(n is Call) || !(nodeOr(holderOf(a, ix)) is Program) { return "" }
-  const name = written(n.callFn)
-  return if name == "" { "" } else { " — call `" + name + "` below the declaration" + line }
+  const name = if n is Call && nodeOr(holderOf(a, ix)) is Program { written(n.callFn) } else { "" }
+  return " — declare "
+    + all
+    + " above this"
+    + (if name == "" { "" } else { ", or call `" + name + "` below" + line.slice(" at".length, line.length) })
+}
+
+// The statement of the top level around node `ix`.
+function statementOf(a: Around, ix: i32): i32 {
+  let at = ix
+  while holderOf(a, at) >= 0 && !(nodeOr(holderOf(a, at)) is Program) {
+    at = holderOf(a, at)
+  }
+  return at
+}
+
+// The module around node `ix`.
+function topOf(a: Around, ix: i32): i32 {
+  let top = ix
+  while holderOf(a, top) >= 0 { top = holderOf(a, top) }
+  return top
 }
