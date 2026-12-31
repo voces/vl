@@ -78,6 +78,7 @@ import {
   placeOf,
   refuse,
   settle,
+  trapLabel,
   trapTo,
   variableAt,
 } from "./gen"
@@ -101,6 +102,7 @@ import {
   testOf,
 } from "./numbers"
 import { FULL } from "./collect"
+import { wholePlace } from "./lines"
 import { isRare, makes, readsOf, rhsOf } from "./frames"
 import { effArray, rawArray } from "./arrays"
 import { systemCall } from "./system"
@@ -480,7 +482,7 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
       g,
       t,
       true,
-      behind(fn, a, () => {
+      behind(g, fn, () => {
         fn.open = open
         body(g, fn, n.siThen)
         if !irBodyLeaves(fn.f, n.siThen) { jmp(a, past) }
@@ -536,6 +538,8 @@ function body(g: Gen, fn: Fn, ids: i32[]) {
     const next = if i + 1 < ids.length { fn.f.irNodes[ids[i + 1]] } else { null }
     const n = fn.f.irNodes[ids[i]]
     fn.now = ids[i]
+    // A statement that a later pass made stands where the one before it does.
+    if ids[i] < fn.ats.length { g.a.place = 2 * fn.ats[ids[i]] + fn.whole % 2 }
     const r = rhsOf(n)
     if r is RCall && fn.tails.has(ids[i]) {
       // The return behind it, if any, is the other function's.
@@ -678,6 +682,17 @@ const SAVES: Saves = {
   heap: R14,
 }
 
+// Writes the calls that `trapTo` gave labels to, behind the function.
+function writeStops(g: Gen) {
+  const stops = g.stops ?? []
+  g.stops = null
+  for s in stops {
+    g.a.place = s.at
+    bind(g.a, s.label)
+    callTo(g.a, trapLabel(g, s.text), 0)
+  }
+}
+
 // Writes function `f` of number `at`.
 export function writeFn(g: Gen, at: i32, f: IrFn) {
   const a = g.a
@@ -702,6 +717,8 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     now: -1,
     later: reads.later,
     slow: [],
+    ats: g.ats[f.irName] ?? [],
+    whole: 0,
     spill: 0,
     again: newLabel(a),
   }
@@ -712,7 +729,13 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
   fn.hasFrame = fn.calls || isMaker || fn.frame > 0 || chain.room > 0
   bind(a, fnLabel(g, at))
+  g.stops = []
+  // Before it has its frame, the function is not on the way back that the stack tells.
+  g.a.place = 1
   openFrame(g, fn)
+  fn.whole = 2 * wholePlace(g.lines, g.p.sources, at)
+    + (if fn.hasFrame { 0 } else { 1 })
+  g.a.place = fn.whole
   const kinds = f.irParams.map((v) => fn.varKinds[v])
   if kinds.includes("none") { refuse(g, "a parameter of no register") }
   const homes = argHomes(kinds)
@@ -759,4 +782,5 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     const wrong = mistakeIn(a.steps, SAVES, came, chain.room, refs, lost)
     if wrong != null { g.wrong.push(f.irName + ": " + wrong) }
   }
+  writeStops(g)
 }

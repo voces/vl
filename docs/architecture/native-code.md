@@ -6,7 +6,8 @@
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
 `compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
-or a constant that refers to a new one has its mark.
+or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
+that copies, replaces or drops a statement moves its spans.
 
 ## Prevents by construction
 
@@ -17,7 +18,8 @@ into an object. A new object lost because only an old one refers to it: a write 
 neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
-empty.
+empty. A call without the place
+of the statement being written.
 
 ## Interface
 
@@ -151,7 +153,19 @@ empty.
   limit before it makes its frame, and counts the frame in where that is over 16 KiB; the 64 KiB below the limit are for
   the others.
 - **Prints and traps.** `compiler/native/start.vl` has the first code, the prints, which wait in a buffer of 64 KiB, and
-  the traps, which send what waits, give wasm's reason on stderr and exit with 1.
+  the traps, which send what waits, give wasm's reason on stderr and exit with 1. A build for coloured output
+  (`nativeFile`'s `colors`) has the colours of numbers and booleans in its code, and takes `floats_colored.vl` for
+  `floats.vl`.
+- **Places.** A trap names the source line of each frame on the way to it, up to 20, and those of the functions that were
+  copied into each. A function that ended in a call of another has no frame. A function made to hand another on at some
+  type is not named (`compiler/native/lines.vl`). The IR's spans say which syntax node each statement comes from,
+  and the inliner notes a span of kind `IR_COPIED` around a copy, with the callee's own spans inside
+  (`ir_copy.vl:noteCopied`). `lines.vl:placesIn` turns them into a place for each statement before `raw.vl` spells it
+  out. `x64.vl:Asm.place` is where the code being written stands, and every call adds a row to `Asm.rows` where that
+  changed. A check that fails jumps to a call of its own behind the function (`gen.vl:trapTo`), so what stopped the
+  program always stands behind a call too. `start.vl:writeStopped` goes over the frames by rbp. The last bit of a row
+  says that rbp is not that function's frame, and then the caller's address is at the stack's top. It makes no object, since
+  the heap or the stack may be full. The tables are a third of the size of the code, and are read only by a trap.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
   `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
@@ -204,8 +218,10 @@ refuses a function with more than six parameters of 16 bytes, a record of more t
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
-reason of output that can't be written is the system's number. A trap has wasm's reason and
-no backtrace, also where stdout is full. Where the text of a `__trap__` finds output waiting that
+reason of output that can't be written is the system's number. A trap's
+report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement
+around it, and a function that only hands another on has no frame here. Nothing checks that a pass moves its spans; where
+one doesn't, a trap names the statement around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The

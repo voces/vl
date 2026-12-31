@@ -1,6 +1,7 @@
 // Copies of a run of an IR body, each with temps and labels of its own, its loop's variable read as
 // a constant or as the variable plus an offset. The loop writers (`ir_loops.vl`) place them.
 import {
+  IR_COPIED,
   IrFn,
   IrNode,
   OImm,
@@ -37,6 +38,7 @@ import {
   sIf,
 } from "./ir"
 import { immCmpFold, immFold } from "./ir_fold"
+import { sortStable } from "./listutil"
 
 // One copy: variable `cpV` read as `cpAs`, or where that is null as `cpV + cpK`; what each
 // variable, label and node of the run is in the copy; and what gives an unused label.
@@ -57,6 +59,8 @@ export type RunCopy = {
   // what they give, -1 for nothing. An `if` that returns gets what follows it as its other arm.
   cpTail: boolean,
   cpRes: i32,
+  // `cpNode` before a statement gets another copy, by copy; null where nobody asks.
+  cpTwins: Map<i32, i32>[] | null,
 }
 
 function returnsLast(e: IrFn, b: i32[]): boolean {
@@ -160,6 +164,12 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
         const yes: i32[] = []
         const no: i32[] = []
         copyRun(f, cp, arm(n.siThen), yes)
+        const twins = cp.cpTwins
+        if twins != null && after.length > 0 {
+          const had: Map<i32, i32> = Map()
+          for of, to in cp.cpNode { had[of] = to }
+          twins.push(had)
+        }
         copyRun(f, cp, arm(n.siElse), no)
         out.push(irNodeNew(f, sIf(q, yes, no, -1, true), e.irNodeRep[id]))
         return
@@ -168,7 +178,9 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
     if n is SReturn && cp.cpTail {
       if n.rtHas {
         const a: IrNode = { asDst: cp.cpRes, asSrc: g(n.rtV) }
-        out.push(irNodeNew(f, a, e.irNodeRep[id]))
+        const to = irNodeNew(f, a, e.irNodeRep[id])
+        cp.cpNode[id] = to
+        out.push(to)
       }
       return
     }
@@ -323,27 +335,65 @@ function treeStart(f: IrFn, o: Opnd, out: i32[], to: i32): i32 {
   return to
 }
 
-// The source spans `from` until `to` over the nodes copy `cp` took, over their copies.
-export function copySpans(f: IrFn, cp: RunCopy, from: i32, to: i32) {
-  // Those of the nodes that have a copy, in their order.
-  const all: i32[] = []
-  for k in cp.cpNode.keys() {
-    for i in f.irSpansAt[k] ?? [] {
-      if i < from || i >= to { continue }
-      let j = all.length
-      all.push(i)
-      while j > 0 && all[j - 1] > i {
-        all[j] = all[j - 1]
-        j = j - 1
+// The spans `from` until `to` of `cp.cpFrom` over what copy `cp` took, statements `ids`, noted over their copies in `f`. One
+// that ends in a statement without a copy ends with the last before it that has one.
+export function copySpans(
+  f: IrFn,
+  cp: RunCopy,
+  ids: i32[],
+  from: i32,
+  to: i32,
+) {
+  const g = cp.cpFrom
+  const spans: i32[] = []
+  // Where each of those spans opens: a body, and the statement's place in it.
+  const at: Map<i32, { body: i32[], i: i32 }> = Map()
+  const bodies = [ids]
+  while bodies.length > 0 {
+    const body = bodies.pop() ?? []
+    for id, i in body {
+      for k in g.irSpansAt[id] ?? [] {
+        if k < from || k >= to { continue }
+        spans.push(k)
+        at[k] = { body, i }
       }
-      all[j] = i
+      irPushBodies(g, id, bodies, [])
     }
   }
-  for i in all {
-    const a = cp.cpNode[f.irSpanFirst[i]] ?? -1
-    const b = cp.cpNode[f.irSpanLast[i]] ?? -1
-    if a >= 0 && b >= 0 {
-      irSpanNoteKind(f, f.irSpanAst[i], a, b, f.irSpanKind[i])
+  // An outer span has the lower number.
+  sortStable(spans, (x, y) => x < y)
+  const copies = [...cp.cpTwins ?? [], cp.cpNode]
+  for k in spans {
+    const o = at[k]
+    if o == null { continue }
+    let last = o.body.indexOf(g.irSpanLast[k])
+    if last < 0 { last = o.body.length - 1 }
+    const had: Set<i32> = Set()
+    for made in copies {
+      const a = made[o.body[o.i]]
+      if a == null || had.has(a) { continue }
+      had.add(a)
+      let end = last
+      while end > o.i && !made.has(o.body[end]) { end = end - 1 }
+      irSpanNoteKind(
+        f,
+        g.irSpanAst[k],
+        a,
+        made[o.body[end]] ?? a,
+        g.irSpanKind[k],
+      )
     }
   }
+}
+
+// Notes that nodes `first` to `last` of `f` are copy `cp` of function `callee`, with the spans that it has there.
+export function noteCopied(
+  f: IrFn,
+  cp: RunCopy,
+  callee: i32,
+  first: i32,
+  last: i32,
+) {
+  irSpanNoteKind(f, callee, first, last, IR_COPIED)
+  copySpans(f, cp, cp.cpFrom.irBody, 0, cp.cpFrom.irSpanAst.length)
 }

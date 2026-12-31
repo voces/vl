@@ -13,15 +13,23 @@ import {
   constantsFrom,
   mostBlocks,
 } from "./collect"
-import { Gen, blockTable, fnLabel, globalAt } from "./gen"
+import { Gen, blockTable, fnLabel, globalAt, trapLabel } from "./gen"
+import { newLines, tablesOf } from "./lines"
 import { constantsOf, putBits } from "./constants"
 import { layoutMistake, listsOf, tableOf } from "./layout"
 import { MOST_PAGES } from "./memory"
-import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
+import {
+  NO_ROOM,
+  newRuntime,
+  writeRuntime,
+  writeStart,
+  writeTraps,
+} from "./start"
 import { rawClosed } from "./raw"
 import { bind, link, newAsm, newLabel } from "./x64"
 
 // The file, or with no byte in it what the program needs and has no code here.
+// `colors`: whether the values that it prints are coloured, which `floats_colored.vl` does for floats.
 // `wrong`: what the checker of the machine form finds, a mistake of the compiler in every case.
 export type Native = { file: u8[], refused: string[], wrong: string[] }
 
@@ -29,8 +37,10 @@ export function nativeFile(
   closed: Closed,
   checks: boolean,
   shape: Shape = PLAIN,
+  colors: boolean = false,
 ): Native {
-  const { closed: p, wides } = rawClosed(closed)
+  const lines = newLines()
+  const { closed: p, wides, ats } = rawClosed(closed, lines)
   const a = newAsm()
   const table = tableOf(p.reps.types, shape.sizes)
   const { firsts, constants } = constantsOf(
@@ -47,6 +57,9 @@ export function nativeFile(
     todo: [],
     texts: Map(),
     traps: [],
+    stops: null,
+    lines,
+    ats,
     refused: Set(),
     runtime: newRuntime(a),
     shape,
@@ -56,6 +69,10 @@ export function nativeFile(
       sitesEnd: newLabel(a),
       lists: newLabel(a),
       code: newLabel(a),
+      rows: newLabel(a),
+      places: newLabel(a),
+      placeTexts: newLabel(a),
+      names: newLabel(a),
     },
     chains: Map(),
     table,
@@ -66,6 +83,7 @@ export function nativeFile(
     sites: [],
     checks,
     wrong: [],
+    colors,
   }
   if shape.most > mostBlocks(shape.sizes) {
     g.refused.add("a heap of so many blocks")
@@ -82,7 +100,7 @@ export function nativeFile(
   if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
   const own = collector(p.reps, shape, blockTable(p.globals.length), table.all)
   for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
-  g.labels[FULL] = newLabel(a)
+  g.labels[FULL] = trapLabel(g, NO_ROOM)
   findChains(g)
   for x in p.externs { g.refused.add("the host's " + x) }
   if (p.memory?.first ?? 0) > MOST_PAGES { g.refused.add("so much raw memory") }
@@ -129,7 +147,7 @@ export function nativeFile(
   }
 }
 
-// Writes what the collector reads of the program (`layout.vl:Lists`).
+// Writes what the collector reads of the program (`layout.vl:Lists`), and what a trap says of its places.
 function writeTables(g: Gen) {
   const x = listsOf(
     g.table,
@@ -144,4 +162,10 @@ function writeTables(g: Gen) {
   put(g.tables.sites, x.sites)
   put(g.tables.sitesEnd, [])
   put(g.tables.lists, x.lists)
+  const l = tablesOf(g.lines, g.a.rows, g.p.sources, g.p.placesOf)
+  put(g.tables.rows, l.rows)
+  put(g.tables.places, l.places)
+  put(g.tables.placeTexts, l.texts)
+  bind(g.a, g.tables.names)
+  for b in l.names { g.a.code.push(b) }
 }

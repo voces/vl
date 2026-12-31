@@ -3,6 +3,7 @@
 //
 // rax, rcx, rdx, r11, xmm0, xmm1 and xmm15 are scratch: an operation may use them, and none holds a variable. The code of
 // an operation reads its operands before it writes its target, which may be the place of one of them.
+import { Lines } from "./lines"
 import { findIndex, some } from "std:array"
 import { Closed } from "../core/closed"
 import { repPart } from "../ir_rep_store"
@@ -98,6 +99,8 @@ export function blockBytes(g: Gen): i64 {
 export type Test = { cc: i32, nan: boolean | null }
 
 export type Trap = { text: string, label: i32 }
+// The code of a function that calls the one of trap `text` from a place (`Asm.place`), so that it is known there.
+export type Stop = { text: string, at: i32, label: i32 }
 
 export type Gen = {
   a: Asm,
@@ -109,12 +112,28 @@ export type Gen = {
   // The label of each text, whose bytes stand behind the code.
   texts: Map<string, i32>,
   traps: Trap[],
+  // Those of the function that is written now, or null for the code of `start.vl`, which its callers stand for.
+  stops: Stop[] | null,
+  lines: Lines,
+  // By function, the place of each of its statements.
+  ats: Map<string, i32[]>,
   // What the program needs and nothing here writes.
   refused: Set<string>,
   runtime: Runtime,
   shape: Shape,
-  // The label of each of the collector's tables, and of the start of the code (`start.vl:tellTables`).
-  tables: { types: i32, sites: i32, sitesEnd: i32, lists: i32, code: i32 },
+  // The label of each of the collector's tables, of the start of the code, and of the tables of its places
+  // (`lines.vl:LineTables`).
+  tables: {
+    types: i32,
+    sites: i32,
+    sitesEnd: i32,
+    lists: i32,
+    code: i32,
+    rows: i32,
+    places: i32,
+    placeTexts: i32,
+    names: i32,
+  },
   chains: Map<i32, Chain>,
   // The types of its objects; by module variable the bits that it begins with, null for what has no code; and the objects
   // that the program begins with.
@@ -130,6 +149,8 @@ export type Gen = {
   // Whether each function's machine form is checked, and what is wrong with it.
   checks: boolean,
   wrong: string[],
+  // Whether numbers and booleans are printed in colour.
+  colors: boolean,
 }
 
 // How function `f` calls: the statements whose call takes the place of its frame, the functions of those, and those of all
@@ -162,6 +183,8 @@ export type Runtime = {
   more: i32,
   // Ends the program where index rdi is none of a list or text of length rsi.
   index: i32,
+  // Ends the program with the rdx bytes at rsi, the places on the way to it, and the rcx bytes at rdi (`start.vl:writeStopped`).
+  stopped: i32,
   // Copy rcx bytes from address rax to rdx, which may overlap. They change scratch registers only.
   copy: i32,
   // Raw memory: grows by eax pages, with what `memory.grow` gives in rax; and fills rcx bytes from address rdx on with the
@@ -177,7 +200,7 @@ export type Runtime = {
 }
 
 // Code behind the function, for what is rare there: `write` writes it at `label`.
-export type Slow = { label: i32, write: () => void }
+export type Slow = { label: i32, at: i32, write: () => void }
 
 // The function being written. `frame` is the size of its saved registers and, below them, its slots and `room`.
 export type Fn = {
@@ -202,6 +225,9 @@ export type Fn = {
   now: i32,
   later: (id: i32) => i32[] | null,
   slow: Slow[],
+  // The place of each of its statements, and of all else in it, as `Asm.place` has them.
+  ats: i32[],
+  whole: i32,
   // The first of the slots that `slow` uses.
   spill: i32,
   // Behind the opening of its frame, where a call of itself in that place goes.
@@ -245,8 +271,21 @@ export function fnLabel(g: Gen, at: i32): i32 {
   return l
 }
 
-// The label of the code that stops the program for `text`.
+// The label of the code that stops the program for `text`, for a jump from where the code is now.
 export function trapTo(g: Gen, text: string): i32 {
+  const stops = g.stops
+  if stops == null { return trapLabel(g, text) }
+  const at = g.a.place
+  for s in stops {
+    if s.text == text && s.at == at { return s.label }
+  }
+  const label = newLabel(g.a)
+  stops.push({ text, at, label })
+  return label
+}
+
+// The label of that code itself. The stack's top is an address in the code that failed.
+export function trapLabel(g: Gen, text: string): i32 {
   for t in g.traps {
     if t.text == text { return t.label }
   }

@@ -271,13 +271,13 @@ but the one of `std:wasm`, with the same results.
 |---|---|---|
 | `vl run`, `vl build --engine` | running a `.wasm` file, `--engine=node` and the others | 115 |
 | `build`, `check`, `run` | the caches | 45 |
-| `vl run`, `vl test` | after a trap, the source lines and the note; colours of printed values | 35 |
 | `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
 | `vl run`, `vl test` | `--extern`, a test file that declares a host function, `std:wasm` | 3 |
 | `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
 | all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
 
-`-O` and `-O3` change nothing for a program that runs as machine code, which is always optimized. `--no-capture` runs
+A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
+runs as machine code, which is always optimized. `--no-capture` runs
 the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
 goes while it shows output as it comes, leaves its directory of temporary files, and a case of a batch that uses nothing
 of the system runs on. A `vl.json` that says anything stops each case of a batch, not the batch.
@@ -285,23 +285,22 @@ A test file can have no function `vltServe` of its own.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. What a program says when it traps, from the facts of its frames, and the colours.
-2. `--engine` and `.wasm` files by an engine on `PATH`. A plain `vl run file.wasm` runs on the first of Node, Bun and
+1. `--engine` and `.wasm` files by an engine on `PATH`. A plain `vl run file.wasm` runs on the first of Node, Bun and
    Deno that is installed, as `--engine=js` does; with none, it says to install one or to run the `.vl` file. There is no
    other engine for it (decided by the owner). The driver refuses such a file with exit code 2.
-3. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
+2. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
    a validator in VL or an engine.
-4. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` and `--profile` do natively is
+3. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` and `--profile` do natively is
    the owner's decision.
-5. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+4. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-6. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
+5. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
    `vl test`.
-7. Many small test files, where the driver is slower than the Rust host. A copy takes 100 ms to compile one. The file
+6. Many small test files, where the driver is slower than the Rust host. A copy takes 100 ms to compile one. The file
    itself takes 30, `linux.vl` another 30, as in every program that uses the system, and the rest is `tests.vl` with
    what it needs of `std`. All but the first are the same for each file. A copy that compiles several files in turn saves
    them only if it keeps those modules checked and compiled; starting it takes 2 ms.
-8. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+7. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
