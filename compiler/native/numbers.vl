@@ -21,7 +21,7 @@ import {
   XMM1,
   inPlace,
   inReg,
-  isFloat,
+  inSse,
   isReg,
   isSame,
   isSse,
@@ -201,7 +201,7 @@ export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
   const x = r.poArgs[0]
   const y = r.poArgs[1]
   const kind = kindIn(g, fn, x, "a compare")
-  return if isFloat(kind) { floatTest(g, fn, cc, x, y, kind) } else { intTest(g, fn, cc, x, y, kind != "i32") }
+  return if inSse(kind) { floatTest(g, fn, cc, x, y, kind) } else { intTest(g, fn, cc, x, y, kind != "i32") }
 }
 
 export function testNonZero(g: Gen, fn: Fn, o: Opnd): Test {
@@ -302,7 +302,7 @@ export function prim(g: Gen, fn: Fn, r: RPrimOp, to: Place) {
   const x = r.poArgs[0]
   const kind = kindIn(g, fn, x, r.poOp)
   if kind == "none" { return }
-  if isFloat(kind) { return floatPrim(g, fn, r, kind, to) }
+  if inSse(kind) { return floatPrim(g, fn, r, kind, to) }
   const wide = kind == "i64"
   if r.poOp == "neg" {
     load(g, fn, RAX, x)
@@ -604,11 +604,11 @@ function convert(g: Gen, fn: Fn, v: Opnd, dst: RegKind, to: Place) {
   const src = kindIn(g, fn, v, "a conversion")
   // Low bits are the same register.
   if src == dst || src == "i64" && dst == "i32" { return load(g, fn, to, v) }
-  if isFloat(src) && !isFloat(dst) {
+  if inSse(src) && !inSse(dst) {
     cut(g, inReg(g, fn, v, XMM0), src, dst == "i64")
     return mov(a, to, RAX)
   }
-  if isFloat(src) {
+  if inSse(src) {
     ins(a, form(src, CVTSD2SS, CVTSS2SD), false, XMM0, inReg(g, fn, v, XMM0))
     return mov(a, to, XMM0)
   }
@@ -659,19 +659,19 @@ function cut(g: Gen, from: i32, src: RegKind, wide: boolean) {
   bind(a, fits)
 }
 
+// The bits of 2 to the power 63 as a float of kind `src`.
+function twoTo63(src: RegKind): i64 {
+  return if src == "f64" { 0x43e0000000000000 } else { 0x5f000000 }
+}
+
 // Float `x` cut to a whole number without a sign in 64 bits.
 function cutUnsigned(g: Gen, fn: Fn, x: Opnd, src: RegKind, to: Place) {
   const a = g.a
   const high = newLabel(a)
   const done = newLabel(a)
   load(g, fn, XMM0, x)
-  // 2 to the power 63: from there on, the rest is cut and the top bit set.
-  movBits(
-    a,
-    XMM1,
-    src,
-    if src == "f64" { 0x43e0000000000000 } else { 0x5f000000 },
-  )
+  // From there on, the rest is cut and the top bit set.
+  movBits(a, XMM1, src, twoTo63(src))
   ins(a, form(src, UCOMISD, UCOMISS), false, XMM0, XMM1)
   jcc(a, CC_P, trapTo(g, BAD_INT))
   jcc(a, CC_AE, high)
@@ -705,6 +705,47 @@ function saturate(g: Gen, fn: Fn, x: Opnd, wide: boolean, to: Place) {
   movImm(a, RAX, least)
   jcc(a, CC_B, done)
   movImm(a, RAX, if wide { 9223372036854775807 } else { 2147483647 })
+  bind(a, done)
+  mov(a, to, RAX)
+}
+
+// The same for a whole number without a sign.
+function saturateUnsigned(
+  g: Gen,
+  fn: Fn,
+  x: Opnd,
+  src: RegKind,
+  wide: boolean,
+  to: Place,
+) {
+  const a = g.a
+  const compare = form(src, UCOMISD, UCOMISS)
+  const cutNow = form(src, CVTTSD2SI, CVTTSS2SI)
+  const done = newLabel(a)
+  load(g, fn, XMM0, x)
+  movImm(a, RAX, 0)
+  ins(a, XORPS, false, XMM1, XMM1)
+  ins(a, compare, false, XMM0, XMM1)
+  // Below 0, 0 and a NaN.
+  jcc(a, CC_BE, done)
+  if wide {
+    movBits(a, XMM1, src, twoTo63(src))
+    ins(a, compare, false, XMM0, XMM1)
+    ins(a, cutNow, true, RAX, XMM0)
+    jcc(a, CC_B, done)
+    ins(a, form(src, SUBSD, SUBSS), false, XMM0, XMM1)
+    ins(a, cutNow, true, RCX, XMM0)
+    ins(a, OR, true, RAX, RCX)
+    ins(a, TEST, true, RCX, RCX)
+    movImm(a, RCX, -1)
+    cmov(a, CC_S, true, RAX, RCX)
+  } else {
+    // What has no room for 64 bits gives the least `i64`, which is large without a sign.
+    ins(a, cutNow, true, RAX, XMM0)
+    movImm(a, RCX, 0xffffffff)
+    ins(a, CMP, true, RAX, RCX)
+    cmov(a, CC_A, true, RAX, RCX)
+  }
   bind(a, done)
   mov(a, to, RAX)
 }
@@ -772,6 +813,8 @@ export function intrinsic(g: Gen, fn: Fn, r: RNumIntr, to: Place) {
     0xc4 => single(g, fn, MOVSXD, x, wide, to)
     0xfc00 | 0xfc02 => saturate(g, fn, x, false, to)
     0xfc04 | 0xfc06 => saturate(g, fn, x, true, to)
+    0xfc01 | 0xfc03 => saturateUnsigned(g, fn, x, kind, false, to)
+    0xfc05 | 0xfc07 => saturateUnsigned(g, fn, x, kind, true, to)
     _ => refuse(g, "wasm instruction " + i32ToStr(r.nxOp))
   }
 }

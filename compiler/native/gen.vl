@@ -26,6 +26,8 @@ import {
   MOVD_TO,
   MOVSD,
   MOVSD_TO,
+  MOVUPS,
+  MOVUPS_TO,
   MOV_TO,
   R11,
   R15,
@@ -46,12 +48,20 @@ import {
 } from "./x64"
 import { Mem, NONE, Place, regOf, tagPlace } from "./machine"
 
-// The register that a value of a rep needs: a general one for four or eight bytes, or an SSE one for four or eight. A
+// The register that a value of a rep needs: a general one for four or eight bytes, or an SSE one for four, eight or 16. A
 // `ref` is a reference to an object, all 64 bits of it whatever it takes in one (`layout.vl`). `none` is what no
 // register here holds.
-export type RegKind = "none" | "i32" | "i64" | "f32" | "f64" | "ref"
+export type RegKind = "none" | "i32" | "i64" | "f32" | "f64" | "v128" | "ref"
 
-export function isFloat(k: RegKind): boolean { return k == "f32" || k == "f64" }
+// Whether that is an SSE register.
+export function inSse(k: RegKind): boolean {
+  return k == "f32" || k == "f64" || k == "v128"
+}
+
+// How many slots of the frame a value of kind `k` takes.
+export function slotsOf(k: RegKind): i32 {
+  return if k == "v128" { 2 } else { 1 }
+}
 
 export const XMM1 = XMM0 + 1
 export const XMM15 = XMM0 + 15
@@ -63,7 +73,7 @@ export const NOWHERE = -2147483648
 
 // The thread's block, whose address r15 always holds: how many bytes wait to be printed, how many of them belong to prints
 // that have ended, the lowest address of the stack pointer, and the words of the heap (`collect.vl`), whose start r14 holds
-// too. The module's variables follow, eight bytes each, then the bytes that wait, and then the entries of the heap's blocks.
+// too. The module's variables follow, in cells of eight bytes, then the bytes that wait, and then the entries of the heap's blocks.
 export const OUT_LEN = memAt(R15, 0)
 export const OUT_DONE = memAt(R15, 8)
 export const STACK_LIMIT = memAt(R15, 16)
@@ -113,6 +123,8 @@ export type Gen = {
   constants: Constants,
   // The variables that the code reads or writes as references, whatever they begin with.
   roots: Set<i32>,
+  // By module variable, where one of 16 bytes stands: the number of the first of two cells behind the others.
+  wides: Map<i32, i32>,
   // Where the program may be when objects move.
   sites: Site[],
   // Whether each function's machine form is checked, and what is wrong with it.
@@ -201,13 +213,17 @@ export type Turn = { asks: Rhs, inside: i32, leave: i32 }
 
 export function refuse(g: Gen, what: string) { g.refused.add(what) }
 
+// Where module variable `i` of kind `kind` stands.
+export function variableAt(g: Gen, i: i32, kind: RegKind): Mem {
+  return globalAt(if kind == "v128" { g.wides[i] ?? __trap__() } else { i })
+}
+
 export function kindOf(f: IrFn, rep: i32): RegKind {
   const p = repPart(f.reps, rep)
   if p == null { return "none" }
   return match p.hpAs {
     "i8" | "i16" | "i32" => "i32"
-    "i64" | "f32" | "f64" | "ref" => p.hpAs
-    "v128" => "none"
+    "i64" | "f32" | "f64" | "v128" | "ref" => p.hpAs
   }
 }
 
@@ -288,6 +304,30 @@ export function handsOver(g: Gen, at: Place, o: Opnd) {
   does(g.a, "ask", NONE, if o is OVar { tagPlace(at, 2 * o.ov) } else { at }, 0)
 }
 
+// The upper half of place `p` in the frame, for a value of 16 bytes.
+function upper(p: Mem): Mem {
+  return { base: p.base, index: p.index, scale: p.scale, disp: p.disp + 8 }
+}
+
+// Copies a value of kind `kind`. `mov` does it for those of up to eight bytes, the others go by way of xmm1 from memory to
+// memory.
+export function movKind(a: Asm, to: Place, from: Place, kind: RegKind) {
+  if kind != "v128" || to is i32 && from is i32 { return mov(a, to, from) }
+  if !(to is i32) && !(from is i32) && isSame(to, from) {
+    does(a, "copy", to, from, 0)
+    return does(a, "copy", upper(to), upper(from), 0)
+  }
+  const r = if to is i32 { to } else if from is i32 { from } else { XMM1 }
+  if !(from is i32) {
+    does(a, "ask", NONE, upper(from), 0)
+    ins(a, MOVUPS, false, r, from)
+  }
+  if !(to is i32) {
+    ins(a, MOVUPS_TO, false, r, to)
+    does(a, "copy", upper(to), r, 0)
+  }
+}
+
 // Copies all of a value, whose upper bytes mean nothing where it has four.
 export function mov(a: Asm, to: Place, from: Place) {
   // Nothing to write, but the value has its place.
@@ -323,6 +363,13 @@ export function mov(a: Asm, to: Place, from: Place) {
 
 // Puts the bits `v` of a value of kind `kind` at `to`.
 export function movBits(a: Asm, to: Place, kind: RegKind, v: i64) {
+  if kind == "v128" {
+    // The only constant of the kind.
+    if v != 0 { __trap__() }
+    const r = if to is i32 { to } else { XMM1 }
+    ins(a, XORPS, false, r, r)
+    return movKind(a, to, r, kind)
+  }
   const bits = if kind == "i32" || kind == "f32" { v & 0xffffffff } else { v }
   if !(to is i32) {
     if bits >= -2147483648 && bits <= 2147483647 {
@@ -365,7 +412,7 @@ export function run(a: Asm, m: Move) {
   if m.mvFrom == null {
     movBits(a, m.mvTo, m.mvKind, m.mvBits)
   } else {
-    mov(a, m.mvTo, m.mvFrom)
+    movKind(a, m.mvTo, m.mvFrom, m.mvKind)
   }
 }
 
@@ -390,8 +437,8 @@ export function moveAll(a: Asm, ms: Move[]) {
     // Only rings are left: one value waits in a scratch register that no copy from memory to memory uses.
     const first = left[0]
     const cut = first.mvFrom ?? RAX
-    const wait = if isFloat(first.mvKind) { XMM15 } else { RCX }
-    mov(a, wait, cut)
+    const wait = if inSse(first.mvKind) { XMM15 } else { RCX }
+    movKind(a, wait, cut, first.mvKind)
     left = left.map(
       (x) => if x.mvFrom != null && isSame(x.mvFrom, cut) { { mvTo: x.mvTo, mvFrom: wait, mvBits: x.mvBits, mvKind: x.mvKind } } else { x },
     )

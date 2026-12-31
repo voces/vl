@@ -61,9 +61,8 @@ import {
   Test,
   Turn,
   fnLabel,
-  globalAt,
   handsOver,
-  isFloat,
+  inSse,
   isSse,
   kindIn,
   kindOf,
@@ -71,6 +70,7 @@ import {
   loadText,
   mov,
   movBits,
+  movKind,
   moveAll,
   moveOf,
   newPlaceOf,
@@ -79,8 +79,16 @@ import {
   refuse,
   settle,
   trapTo,
+  variableAt,
 } from "./gen"
-import { FLOAT_SAVED, SAVED, argHomes, giveHomes, resultHomes } from "./homes"
+import {
+  FLOAT_SAVED,
+  SAVED,
+  argHomes,
+  giveHomes,
+  lastsIn,
+  resultHomes,
+} from "./homes"
 import { callFn, goOnIn, isVar, mostRoom } from "./chains"
 import { Mem, NONE, Place, Saves, mistakeIn, tagPlace } from "./machine"
 import {
@@ -96,6 +104,8 @@ import { FULL } from "./collect"
 import { isRare, makes, readsOf, rhsOf } from "./frames"
 import { effArray, rawArray } from "./arrays"
 import { systemCall } from "./system"
+import { vector } from "./vectors"
+import { atomic } from "./atomics"
 import { getMemory, memoryBulk, memorySize, setMemory } from "./memory"
 import {
   behind,
@@ -231,7 +241,7 @@ function call(
   callFn(g, fn, r.caCallee)
   if r.caNever { return ud2(a) }
   if r.caWb.length > 0 { return takeResults(g, fn, r.caWb) }
-  if to != null { mov(a, to, if isFloat(kind) { XMM0 } else { RAX }) }
+  if to != null { movKind(a, to, if inSse(kind) { XMM0 } else { RAX }, kind) }
 }
 
 // Puts what a call has given in its registers in variables `vs`.
@@ -365,15 +375,15 @@ function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind, rep: i32) {
     RDeliver => deliver(g, fn, r, to)
     RNumIntr => intrinsic(g, fn, r, to)
     RRel => movBits(g.a, to, "i32", r.rlVal as i64)
-    RGlobalGet => getGlobal(g, r, globalOf(g, r.ggSym, kind), to)
+    RGlobalGet => getGlobal(g, r, globalOf(g, r.ggSym, kind), to, kind)
     RMakeRec => makeRecord(g, fn, repStoreHeap(fn.f.reps, rep), r.mrFields, to)
     RGetField => getPart(g, fn, r.gfV, null, r.gfIx, to)
     RMemAccess => getMemory(g, fn, r, to)
     RRecMember => getPart(g, fn, r.rmbV, r.rmbHeap, r.rmbField, to)
-    RRawOp => raw(g, fn, r, to)
-    RSimd => refuse(g, "a vector")
+    RRawOp => raw(g, fn, r, to, kind)
+    RSimd => vector(g, fn, r, to)
     RMemOp => memorySize(g, fn, r, to)
-    RAtomic => refuse(g, "an atomic operation")
+    RAtomic => atomic(g, fn, r, to)
     _ => refuse(g, "a list, a text or a map that isn't spelled out")
   }
 }
@@ -387,10 +397,10 @@ function globalOf(g: Gen, sym: i32, kind: RegKind): Place {
     refuse(g, "a module variable that begins as a list or a text")
   }
   if kind == "ref" { g.roots.add(i) }
-  return globalAt(i)
+  return variableAt(g, i, kind)
 }
 
-function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
+function raw(g: Gen, fn: Fn, r: RRawOp, to: Place, kind: RegKind) {
   match r.rwOp {
     "select" => {
       const other = newLabel(g.a)
@@ -406,7 +416,7 @@ function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
     "tee" => {
       load(g, fn, newPlaceOf(g, fn, r.rwImm), r.rwArgs[0])
       settle(g, r.rwImm)
-      mov(g.a, to, placeOf(g, fn, r.rwImm))
+      movKind(g.a, to, placeOf(g, fn, r.rwImm), kind)
     }
     "bits64" => load(g, fn, to, r.rwArgs[0])
     "array.get" | "array.len" | "array.new_default" | "array.new_fixed" => rawArray(g, fn, r, to)
@@ -595,6 +605,7 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
         RPrint => printText(g, fn, r)
         RMemAccess => setMemory(g, fn, r)
         RMemOp => memoryBulk(g, fn, r)
+        RAtomic => atomic(g, fn, r, null)
         _ => refuse(g, "an effect on memory")
       }
     }
@@ -636,7 +647,7 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
     SReturn => {
       if n.rtHas {
         const kind = kindIn(g, fn, n.rtV, "a result")
-        const at = if isFloat(kind) { XMM0 } else { RAX }
+        const at = if inSse(kind) { XMM0 } else { RAX }
         load(g, fn, at, n.rtV)
         closeFrame(g, fn)
         handsOver(g, at, n.rtV)
@@ -704,7 +715,11 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   openFrame(g, fn)
   const kinds = f.irParams.map((v) => fn.varKinds[v])
   if kinds.includes("none") { refuse(g, "a parameter of no register") }
-  const came = argHomes(kinds).map((h) => placeAt(fn, h))
+  const homes = argHomes(kinds)
+  if homes.mapIndexed((h, i) => h < 0 && kinds[i] == "v128").includes(true) {
+    refuse(g, "so many parameters of 16 bytes")
+  }
+  const came = homes.map((h) => placeAt(fn, h))
   // What stands there, also when the function starts itself again, are the parameters' values.
   bind(a, fn.again)
   for p, i in came {
@@ -740,7 +755,8 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   writeSlow(g, fn)
   if g.checks {
     const refs = fn.varKinds.map((k) => k == "ref")
-    const wrong = mistakeIn(a.steps, SAVES, came, chain.room, refs)
+    const lost = fn.varKinds.map((k) => !lastsIn(k))
+    const wrong = mistakeIn(a.steps, SAVES, came, chain.room, refs, lost)
     if wrong != null { g.wrong.push(f.irName + ": " + wrong) }
   }
 }

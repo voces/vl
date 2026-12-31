@@ -38,6 +38,7 @@ import { Mem, Place } from "./machine"
 import {
   ADD,
   AND,
+  Asm,
   CC_A,
   CC_AE,
   CC_B,
@@ -91,7 +92,7 @@ type Kind = { of: HeapPart, l: Layout, wide: i32 }
 function kindOfArray(g: Gen, heap: i32): Kind | null {
   const t = if heap < 0 { null } else { g.table.types[heap] }
   const l = if heap < 0 { null } else { g.table.layouts[heap] }
-  if t == null || l == null || !t.htArray || l.each > 8 {
+  if t == null || l == null || !t.htArray {
     refuse(g, "an array of such elements")
     return null
   }
@@ -109,6 +110,13 @@ function mustHave(g: Gen, fn: Fn, k: Kind, r: i32, at: Opnd) {
   jcc(a, CC_AE, trapTo(g, OUT_OF_BOUNDS))
 }
 
+// The place `rcx` elements behind register `r`. It changes rcx.
+function stepped(a: Asm, k: Kind, r: i32): Mem {
+  if k.wide <= 3 { return { base: r, index: RCX, scale: k.wide, disp: 0 } }
+  ins(a, ADD, true, RCX, RCX)
+  return { base: r, index: RCX, scale: 3, disp: 0 }
+}
+
 // The place of element `at` of array `o`, by way of rax and rcx.
 function elementOf(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd): Mem {
   const a = g.a
@@ -116,12 +124,14 @@ function elementOf(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd): Mem {
   mustHave(g, fn, k, r, at)
   if at is OImm {
     const n = at.oiBits as% i32
-    if n >= 0 && n < 1 << 27 { return inObject(r, k.l.size + n * k.l.each) }
+    if n >= 0 && n < 1 << (30 - k.wide) {
+      return inObject(r, k.l.size + n * k.l.each)
+    }
   }
   ins(a, LEA, true, RAX, inObject(r, k.l.size))
   // An `i32` may have anything in the other half of its register.
   ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  return { base: RAX, index: RCX, scale: k.wide, disp: 0 }
+  return stepped(a, k, RAX)
 }
 
 // The operation `r` on an array, whose value goes to `to`.
@@ -191,7 +201,7 @@ function addressIn(
   ins(a, LEA, true, t, inObject(r, k.l.size))
   if at is OImm && at.oiBits == 0 { return }
   ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  ins(a, LEA, true, t, { base: t, index: RCX, scale: k.wide, disp: 0 })
+  ins(a, LEA, true, t, stepped(a, k, t))
 }
 
 // Copies as wasm's `array.copy` does: to array `x[0]` from element `x[1]` on, `x[4]` elements of array `x[2]` from `x[3]` on.
@@ -217,7 +227,7 @@ function fillArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   const done = newLabel(a)
   addressIn(g, fn, k, x[0], x[1], x[3], RAX)
   ins(a, MOV, false, RCX, inReg(g, fn, x[3], RCX))
-  ins(a, LEA, true, RCX, { base: RAX, index: RCX, scale: k.wide, disp: 0 })
+  ins(a, LEA, true, RCX, stepped(a, k, RAX))
   bind(a, top)
   ins(a, CMP, true, RAX, RCX)
   jcc(a, CC_AE, done)
@@ -266,7 +276,7 @@ function newZeros(g: Gen, fn: Fn, k: Kind, heap: i32, n: Opnd) {
 
 // Writes the code of `Runtime.arrays`, `fills` and `copy`.
 export function writeArrays(g: Gen) {
-  for wide in 0 until 4 { writeNew(g, wide) }
+  for wide in 0 to 4 { writeNew(g, wide) }
   writeCopy(g)
 }
 
@@ -275,7 +285,9 @@ function writeNew(g: Gen, wide: i32) {
   const sizes = g.table.sizes
   const each = 1 << wide
   const count = sizes.header
-  const first = (count + 4 + each - 1) & -each
+  // No part is aligned to more than eight bytes.
+  const align = if each > 8 { 8 } else { each }
+  const first = (count + 4 + align - 1) & -align
   const most = (LARGEST - first) ~/ each
   const none = newLabel(a)
   const full = newLabel(a)
