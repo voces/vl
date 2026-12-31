@@ -265,6 +265,8 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
 > test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
+> A lambda that leaves parameters out is refused if only its unwritten result tells apart members of a union that take
+> different numbers of parameters. A written result picks one: `(): string => "s"`.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 
