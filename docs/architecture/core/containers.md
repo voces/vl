@@ -205,7 +205,10 @@ are stored. A value written out beside one that has a type is made at that type 
 walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
 types, a number that the narrow width does not have, or several members of a union that it could be. What comes from
 elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and
-compared as the `new` type that is beside it (`Beside.told`). Beside a small integer, one that isn't written out makes the
+compared as the `new` type that is beside it (`Beside.told`): only that member becomes its base, and the others are as the
+place has them (`beside.vl:placed`). Beside a `new` type and another number type, a number is of the other type, as when
+it is stored. The round that makes the value notes what it is compared at (`Run.besides`), and where the two are stored
+differently the program is refused. Beside a small integer, one that isn't written out makes the
 compare go by value (`byValue` in `overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
@@ -319,4 +322,5 @@ compared, and used as keys, where the answer is known from how they were made.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
-  one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`.
+  one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`; and a text beside `{ a: S | null } | { a: string
+  | f64 }`.
