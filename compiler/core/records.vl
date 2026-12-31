@@ -1,7 +1,7 @@
 // Records: literals, field reads and field writes. A value's type says which record it is and at which
 // type its place knows it; only the second decides which fields the text may name.
 
-import { asAny, givenAlone, givenSoFar, openFunctions } from "./opens"
+import { asAny, givenAlone, givenSoFar, isOpen, openFunctions } from "./opens"
 import {
   ArrayLit,
   BinExpr,
@@ -303,13 +303,23 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   return v
 }
 
-// The value of `node`, the changes that a call of `std:copy` writes for a value of type `t`. A record written out for one
+// The changes `node` that a call of `std:copy` has for a value of type `t`.
+export function changesFor(w: Walk, node: i32, t: i32): Value {
+  const v = changesAt(w, node, t)
+  if isPartly(w, t) || !saysType(w, v.ty) || v.ty == VOID { return v }
+  return plain(t, intoSlot(w, v, t, node))
+}
+
+// The same, or a part of them. A record written out for one
 // record type sets some of its fields, each at that field's type (STD2.16). Any other value goes to a whole `t`.
-export function changesAt(w: Walk, node: i32, t: i32): Value {
+function changesAt(w: Walk, node: i32, t: i32): Value {
   const n = nodeAt(bare(node))
   const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
   if own == null { return w.run.expr(w, node, t) }
-  if !(n is ObjLit) { return w.run.expr(w, node, -1) }
+  if !(n is ObjLit) {
+    const v = w.run.expr(w, node, -1)
+    return if saysType(w, v.ty) && !areChanges(w, node, v.ty, t, "") { noValue() } else { v }
+  }
   const names: string[] = []
   const nodes: i32[] = []
   const vs: Value[] = []
@@ -354,6 +364,30 @@ export function changesAt(w: Walk, node: i32, t: i32): Value {
       newRecord(made.names.map((name) => taken[names.indexOf(name)])),
     ),
   )
+}
+
+// Whether changes of type `got`, the value of `node`, go to a `t`, which is what field `name` holds, or "" for the whole
+// value. Tells of each part that does not.
+function areChanges(w: Walk, node: i32, got: i32, t: i32, name: string): boolean {
+  const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
+  const n = if isPartly(w, got) { recordNode(w, rootOf(w.ts, got)) } else { null }
+  if own == null || n == null {
+    if deliver(w.ts, got, t, false).how != "refused" { return true }
+    fault(w, node, { q: "expected", to: t, from: got, name: if name == "" { "" } else { "field `" + name + "`" } })
+    return false
+  }
+  let ok = true
+  for x, i in n.names {
+    const at = own.names.indexOf(x)
+    if at < 0 { fault(w, node, { q: "member", on: t, name: x }) }
+    if at < 0 || !areChanges(w, node, n.kids[i], own.kids[at], x) { ok = false }
+  }
+  return ok
+}
+
+// Whether `t` is known.
+export function saysType(w: Walk, t: i32): boolean {
+  return !isGone(t) && t != UNKNOWN && !isOpen(w.opens, t)
 }
 
 // What `__copies__` gives for a value of type `t`, at `node`.

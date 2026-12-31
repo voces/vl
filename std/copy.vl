@@ -1,121 +1,78 @@
 // `std:copy` — a copy of a value, as it is or with changes.
 //
-//     import { clone, patch } from "std:copy"
+//     import { clone, with } from "std:copy"
 //
-// `clone` is for a copy to change freely, and for tests that start from one complete value. `patch` is for state that is
-// replaced and never written: what didn't change stays the same object, so `===` finds what did. A copy has the
-// fields that its type names. NOT here: a copy of one level, which `xs.slice(0)` gives for a list.
+// `clone` is for a copy to change freely, and for tests that start from one complete value. `with` is for state that is
+// replaced and never written: it copies only what is on the way to a change. A copy has the fields that its type names.
+// Both walk a value as deep as it goes, so a chain of many thousand records stops the program. NOT here: a copy of one
+// level, which `xs.slice(0)` gives for a list.
 
 import { panic } from "std:panic"
 
-// `self` copied all the way down, then `changes` made in the copy: `unit.clone({ hp: 0, pos: { x: 5 } })`. Records are
-// merged, any other value is replaced. Only functions are shared with `self` and `changes`. A record in two places, or one
-// that contains itself, is one record in the copy too; a list, map or set in two places is copied twice.
-export function clone<T, P>(self: T, changes: P = null): T {
-  return cloned(self, changes, __copies__(self))
+type NoChanges = new {}
+const NO_CHANGES = {} as NoChanges
+
+// In the place of what `__copies__` gives: nothing is copied but the records that changes are for.
+type Sharing = new {}
+const SHARING = {} as Sharing
+
+// `self` copied all the way down, with `changes`: `unit.clone({ hp: 0, pos: { x: 5 } })`. Records are merged, any other
+// value is replaced by the given one, which is not copied: `unit.clone({ target: unit.target })` keeps the target. What
+// is in `self` twice, or contains itself, is one record in the copy too, but a list, map or set in two places is copied
+// twice. Functions are shared, and a `Buf` is an address: its bytes are shared.
+export function clone<T, P>(self: T, changes: P = NO_CHANGES): T {
+  return match P {
+    NoChanges => copy(self, __copies__(self))
+    _ => merged(self, changes, __copies__(self))
+  }
 }
 
-// `self` with `changes`, merged as `clone` does, but not copied: only the records on the way to a change are new, and the
-// rest is shared. Gives `self` back where no field gets another value, which `===` says, and for numbers and text `==`
-// (a NaN stays a NaN, and `0.0` becomes `-0.0`).
-export function patch<T, P>(self: T, changes: P): T {
-  return patched<T, P>(self, changes)
+// `self` with `changes`, merged as `clone` does, and `self` isn't written. Only the records on the way to a change are
+// new, and all else is shared with `self`: `state.with({ player: { hp: 0 } })`.
+export function with<T, P>(self: T, changes: P): T {
+  return merged(self, changes, SHARING)
 }
 
-// `x`, which is a copy already, with the changes `p` made in it.
-function changed<T, P, Met>(x: T, p: P, met: Met): T {
+// `x` with the changes `p`, and copied where `met` isn't `SHARING`.
+function merged<T, P, Met>(x: T, p: P, met: Met): T {
   return match P {
     record => match T {
       record => {
         allKnown<T, P>()
-        for field f: F in T {
-          const name = f.name
-          x.[f] = changedField<F, P, typeof name, Met>(x.[f], p, name, met)
-        }
-        x
+        copyRecord<T, T, P, Met>(x, p, met)
       }
       _ => {
         const base = __without_new__(x)
-        if base is T {
-          copy<T, Met>(p, met)
-        } else {
-          changed(base, p, met) as T
-        }
-      }
-    }
-    _ => copy<T, Met>(p, met)
-  }
-}
-
-// What field `name`, which holds `x`, gets from `p`: `x` itself where that does not name it.
-function changedField<F, P, Name, Met>(x: F, p: P, name: Name, met: Met): F {
-  for field g: G in P {
-    const other = g.name
-    const same: Name = name
-    if same is typeof other { return changed<F, G, Met>(x, p.[g], met) } else {}
-  }
-  return x
-}
-
-function patched<T, P>(x: T, p: P): T {
-  return match P {
-    record => match T {
-      record => {
-        allKnown<T, P>()
-        const r: T = { for field f: F in T: match F {
-          _ => {
-            const name = f.name
-            patchedField<F, P, typeof name>(x.[f], p, name)
-          }
-        } }
-        let isSame = true
-        for field f: F in T { isSame = isSame && stays<F>(x.[f], r.[f]) }
-        if isSame { x } else { r }
-      }
-      _ => {
-        const base = __without_new__(x)
-        if base is T { p } else { patched(base, p) as T }
+        if base is T { p } else { merged(base, p, met) as T }
       }
     }
     _ => p
   }
 }
 
-function patchedField<F, P, Name>(x: F, p: P, name: Name): F {
+// What field `name`, which holds `x`, has in the copy.
+function mergedField<F, P, Name, Met>(x: F, p: P, name: Name, met: Met): F {
   for field g: G in P {
     const other = g.name
     const same: Name = name
-    if same is typeof other { return patched<F, G>(x, p.[g]) } else {}
+    if same is typeof other { return merged<F, G, Met>(x, p.[g], met) } else {}
   }
-  return x
+  return copy<F, Met>(x, met)
 }
 
-// Whether `b` in the place of `a` changes nothing.
-function stays<T>(a: T, b: T): boolean {
-  return match T {
-    string | boolean | null | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => a == b
-    f64 | f32 => if a == b { a != 0.0 || 1.0 / a == 1.0 / b } else { a != a && b != b }
-    (infer U) | null => if a == null || b == null { a == null && b == null } else { stays<U>(a, b) }
-    union => {
-      for member M in T {
-        if a is M {
-          if b is M { return stays<M>(a, b) }
-          return false
-        }
-      }
-    }
-    (infer _E)[] => a === b
-    Map<infer _K, infer _V> => a === b
-    Set<infer _E> => a === b
-    IdentityMap<infer _K, infer _V> => a === b
-    IdentitySet<infer _E> => a === b
-    record => a === b
-    function => a === b
-    _ => {
-      const from = __without_new__(a)
-      if from is T { a == b } else { stays(from, __without_new__(b)) }
-    }
+// Whether changes `P` name the field `name`.
+function isNamed<P, Name>(name: Name): boolean {
+  for field g: _G in P {
+    const other = g.name
+    const same: Name = name
+    if same is typeof other { return true } else {}
   }
+  return false
+}
+
+function hasFields<P>(): boolean {
+  for field _g: _G in P { return true }
+  return false
 }
 
 // Refuses changes `P` with a field that `T` does not have.
@@ -141,22 +98,21 @@ function noField<T>() {
   }
 }
 
-// `Met` is what `__copies__` gives: null where no record can be reached twice, or a record of maps.
-function cloned<T, P, Met>(x: T, p: P, met: Met): T {
-  return match P {
-    null => copy<T, Met>(x, met)
-    _ => changed<T, P, Met>(copy<T, Met>(x, met), p, met)
-  }
-}
-
-// `x` copied.
+// `x` copied. `Met` is what `__copies__` gives, which is null where no record can be reached twice, or `Sharing`.
 function copy<T, Met>(x: T, met: Met): T {
+  match Met {
+    Sharing => { return x }
+    _ => {}
+  }
   return match T {
     string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => x
     (infer U) | null => if x == null { null } else { copy<U, Met>(x, met) }
     (infer E)[] => {
-      const out: E[] = []
-      for v in x { out.push(copy<E, Met>(v, met)) }
+      const out = x.slice(0)
+      match E {
+        string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
+        _ => { for i in 0 until out.length { out[i] = copy<E, Met>(out[i], met) } }
+      }
       out
     }
     Map<infer K, infer V> => {
@@ -179,11 +135,11 @@ function copy<T, Met>(x: T, met: Met): T {
       for v in x { out.add(copy<E, Met>(v, met)) }
       out
     }
-    record => copyRecord<T, T, Met>(x, met)
+    record => copyRecord<T, T, {}, Met>(x, {}, met)
     union => {
       for member M in T {
         match M {
-          record => if x is M && !isMore<M, T>(x) { return copyRecord<M, T, Met>(x, met) }
+          record => if x is M && !isMore<M, T>(x) { return copyRecord<M, T, {}, Met>(x, {}, met) }
           _ => if x is M { return copy<M, Met>(x, met) }
         }
       }
@@ -198,10 +154,12 @@ function copy<T, Met>(x: T, met: Met): T {
   }
 }
 
-// `x` copied as the record `R`, or the copy that there is of it already. `T` is `R`, or a union in which `x` is an `R`.
-function copyRecord<R, T, Met>(x: T, met: Met): R {
+// `x` copied as the record `R` with the changes `p`, or the copy that there is of it already, changed. `T` is `R`, or a
+// union in which `x` is an `R`.
+function copyRecord<R, T, P, Met>(x: T, p: P, met: Met): R {
   match Met {
     null => {}
+    Sharing => {}
     _ => {
       for field f: Copies in Met {
         match Copies {
@@ -210,9 +168,8 @@ function copyRecord<R, T, Met>(x: T, met: Met): R {
               if R is V {
                 const copies: Has = met.[f] ?? IdentityMap()
                 met.[f] = copies
-                return copyOnce<R, T, Has, Met>(x, copies, met)
-              } else {
-              }
+                return copyOnce<R, T, P, Has, Met>(x, p, copies, met)
+              } else {}
             } else {}
             _ => {}
           }
@@ -221,26 +178,53 @@ function copyRecord<R, T, Met>(x: T, met: Met): R {
       }
     }
   }
-  const r = shallow<R, T>(x)
-  return { for field f: F in R: copy<F, Met>(r.[f], met) }
+  const r: R = asRecord<R, T>(x)
+  return { for field f: F in R: match F {
+    _ => {
+      const name = f.name
+      mergedField<F, P, typeof name, Met>(r.[f], p, name, met)
+    }
+  } }
 }
 
-// The copy is noted before what it holds is copied, so a record that contains itself finds it.
-function copyOnce<R, T, Copies, Met>(x: T, copies: Copies, met: Met): R {
+// The copy is noted before what it holds is copied, so a record that contains itself finds it. What the changes don't
+// name comes first: the changes may lead to this record again. They are made from what `x` holds, never from the copy.
+function copyOnce<R, T, P, Copies, Met>(x: T, p: P, copies: Copies, met: Met): R {
   const had = if x is R { copies[x] } else { null }
-  if had != null { return had }
-  const r: R = shallow<R, T>(x)
-  if x is R { copies[x] = r }
-  for field f: F in R {
-    match F {
-      string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
-      function => {}
-      _ => {
-        r.[f] = copy<F, Met>(r.[f], met)
+  const old: R = asRecord<R, T>(x)
+  const r: R = had ?? shallow<R, T>(x)
+  if had == null {
+    if x is R { copies[x] = r }
+    for field f: F in R {
+      match F {
+        string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
+        function => {}
+        _ => {
+          const name = f.name
+          if !isNamed<P, typeof name>(name) { r.[f] = copy<F, Met>(old.[f], met) }
+        }
+      }
+    }
+  }
+  if hasFields<P>() {
+    for field f: F in R {
+      match F {
+        _ => {
+          const name = f.name
+          if isNamed<P, typeof name>(name) { r.[f] = mergedField<F, P, typeof name, Met>(old.[f], p, name, met) }
+        }
       }
     }
   }
   return r
+}
+
+// `x` itself where `T` is the record `R`, else a new `R` with what its fields hold.
+function asRecord<R, T>(x: T): R {
+  return match T {
+    record => x
+    _ => shallow<R, T>(x)
+  }
 }
 
 // A new record with what the fields of `x` hold. In a union, `x` may be another member too, so each field has its own test.
