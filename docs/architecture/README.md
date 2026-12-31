@@ -40,7 +40,8 @@ Memory safety comes from the target, not from the compiler. Heap values are Wasm
 arrays, so the engine's collector manages memory and the wasm validator proves memory safety. There
 is no second, self-managed object model: a linear-memory heap would need a hand-written collector
 and a shadow stack, and would lose the validator as the memory-safety proof. Linear memory is an
-opt-in tier, and byte-level work uses the scoped `Buffer` tier.
+opt-in tier, and byte-level work uses the scoped `Buffer` tier. Native code has objects and a collector of its own, with
+checks in place of the validator ([`native-code`](native-code.md)).
 
 ## 2. The pipeline
 
