@@ -1223,6 +1223,9 @@ and `is` give it ([types.md §T3.4](types.md#t3-4)). If a `Map<f32 | f64, i32>` 
 > Why: With plain `==`, a NaN key could never be found again, and a set used to remove duplicates would keep
 > growing. VL never copies or rewrites a key, so the map holds the same record or list that you gave it.
 
+> Status: partial: a set or map whose keys can hold that same type of set or map, such as `type S = { s: Set<S> }`, is
+> refused.
+
 ### <a id="t7-4"></a>**T7.4** `.length`
 
 `.length` is the number of elements in a list, entries in a map or members in a set. It is an `i32`.

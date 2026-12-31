@@ -1,119 +1,128 @@
 // `==` and hashes on values that hold others of their own type, as the records of a chain do. The functions for the parts
-// of such a value call each other in a ring. Each has a form that knows how deep it is: past `DEEP` calls, one
-// function takes the parts from a list instead, so the stack doesn't grow with the value. A value that is a part of
-// itself is found there and stops the program.
+// of such a value call each other in a ring. Each has a form that counts its calls: a compare that makes too
+// many, or goes too deep, leaves its pairs in a list for `tracks.vl`, and a hash looks no further. So both end for a value
+// that contains itself, or whose parts are shared, and the stack doesn't grow with the value.
 
 import { Opnd, PrimOp, RRawOp, RValEq, Rhs, SLet, ovOf, sIf } from "../ir"
 import { find, includes } from "std:array"
-import { TRAP_FLUSH } from "../trap_flush"
 import { give } from "./by_layout"
 import {
+  Callee,
   Code,
   KEY_HASH,
-  TRAP_END,
   assign,
   binary,
-  branch,
   call,
   closeBody,
   imm,
   let_,
   local,
-  loop,
   openBody,
   param,
-  stepOn,
+  readGlobal,
   stmt,
   unless,
-  uses,
   when,
+  writeGlobal,
 } from "./code"
 import { madeOf } from "./common_records"
 import { kindOf } from "./fits"
 import { equalKey, hashPartKey, isKeyLeaf, modeOf, typesOf } from "./glance"
-import { inside, lengthOf } from "./lists"
+import { inside } from "./lists"
 import { Instance, newInstance } from "./record"
 import { readField } from "./records"
 import { unionOf } from "./shapes"
-import { Layouts, storageOf } from "./storage"
-import { BOOL, I32, NULL, STR, Types, VOID, intText } from "./table"
-import { Field, heldAt, listOf, recordOf, slotType } from "./types"
+import { BOOL, F64, I32, NULL, Types } from "./table"
+import { listOf, recordOf } from "./types"
 import { isNull, present } from "./unions"
 import { Run, Value, Walk, heldAs, lasting, newWalk, plain } from "./values"
 
-// How many calls of a ring may be open before the list takes over: few enough for any stack, and more than a value has
-// whose depth doesn't grow with its size.
+// How many calls of a group may be open: few enough for any stack.
 const DEEP = 100
 
-// A function of a ring by its key, and the types of the values that it takes.
-export type Kind = { key: string, takes: i32[] }
+// How many calls one compare makes before it looks for pairs that come again. A tree of so many parts costs no more than
+// its calls.
+const FREE = 20000
 
-// The functions that call each other. An `item` is what one of them still has to do: the values, the code of their
-// place in a hash, and how deep they are. A `list` has the item that a later one is held against, then the one that is
-// being done, and then those that are left. `state` is a list or null, and `gives` the type of what each function gives.
+// How many calls a pair takes that is too deep and has to wait, which costs more than a call.
+const DEFERRED = 32
+
+// How many calls more a list, map or set gives for each of its parts where nothing else waits for it: they are all
+// looked at in any case.
+const GIVEN = 8
+
+// How many calls at most the compare of a key takes from the compare around it. That one would else have none left after
+// each key, and keep every pair.
+const KEY_TAKES = 1000
+
+// How many parts of such a one take as long as a call.
+const PARTS = 16
+
+// How many parts one hash looks at. The rest tells no keys apart.
+const HASHED = 10000
+
+// The variables of the file that hold how many calls are left to the compare and to the hash that is being done.
+export const LEFT = "compare left"
+const HASH_LEFT = "hash left"
+
+// The one that holds how many parts the last compare had that gave calls for them.
+const LOOKED = "compare looked"
+
+// A function of a group by its key, the types of the values that it takes, and the key of the one that does its work.
+export type Kind = { key: string, takes: i32[], as_: string }
+
+// All compares of the program that call each other, with those that lead to them. An `item` is a pair that one of them
+// left for later, by the number of its kind, and a `list` has those. `state` is the type of the variable that holds it: a
+// list or null. `any` is a type whose slots hold each object as it is. `linked`: a value may equal two that differ.
 export type Ring = {
   kinds: Kind[],
+  linked: boolean,
+  any: i32,
   item: i32,
   list: i32,
   state: i32,
-  gives: i32,
-  // Whether the values are a map's keys.
-  keys: boolean,
-  // Whether the program can say why it stops.
-  tells: boolean,
 }
 
-// How deep a function of a ring is, and the list or null: what it is given, and what it hands to those that it calls.
-type Turn = { depth: Opnd, state: Opnd }
+const LATER = "compare later"
 
 export const KIND = "kind"
-const DEPTH = "depth"
-const CODE = "code"
 
-// The field of an item for value `j` of kind `k`: no name of a program's own field.
-function valueName(k: i32, j: i32): string {
-  return "value " + intText(k) + " " + intText(j)
-}
+const ONE = "one"
+const OTHER = "other"
 
 function deepKey(key: string): string { return "deep " + key }
 
-export function walkKey(r: Ring): string {
-  return "deep walk " + r.kinds[0].key
+// The functions that are there once for all kinds.
+const WALK = "compare walk"
+const ALL = "compare all"
+const WAITS = "compare waits"
+const BY_KIND = "compare kind"
+const CODE = "compare code"
+
+export const WALK_KEY = WALK
+
+// The group of `kinds`. The slots for any object are of a union of two records, which is stored as a plain reference, so
+// `ref.eq` sees the object itself.
+export function ringOfKinds(ts: Types, kinds: Kind[], linked: boolean): Ring {
+  const of_ = (name: string, ty: i32) => recordOf(ts, [{ name, ty, readonly_: false }])
+  const any = unionOf(
+    ts,
+    [of_("any object", I32), of_("any other object", F64)],
+  )
+  const item = recordOf(
+    ts,
+    [
+      { name: KIND, ty: I32, readonly_: false },
+      { name: ONE, ty: any, readonly_: false },
+      { name: OTHER, ty: any, readonly_: false },
+    ],
+  )
+  const list = listOf(ts, item, false)
+  return { kinds, linked, any, item, list, state: unionOf(ts, [list, NULL]) }
 }
 
-// The ring of `kinds`, of functions that give a `gives`.
-export function ringOfKinds(
-  ts: Types,
-  kinds: Kind[],
-  gives: i32,
-  keys: boolean,
-  tells: boolean,
-): Ring {
-  const fields: Field[] = [KIND, DEPTH, CODE].map(
-    (name): Field => ({ name, ty: I32, readonly_: false }),
-  )
-  for kind, k in kinds {
-    for t, j in kind.takes {
-      fields.push(
-        {
-          name: valueName(k, j),
-          ty: unionOf(ts, [slotType(ts, t), NULL]),
-          readonly_: false,
-        },
-      )
-    }
-  }
-  const item = recordOf(ts, fields)
-  const list = listOf(ts, item, false)
-  return {
-    kinds,
-    item,
-    list,
-    state: unionOf(ts, [list, NULL]),
-    gives,
-    keys,
-    tells,
-  }
+function callee(key: string, params: i32[], result: i32): Callee {
+  return { key, host: false, back: false, params, result }
 }
 
 // ── which functions are a ring ──────────────────────────────────────────────
@@ -144,13 +153,12 @@ export function joinedIn(ts: Types, c: Code): string[] {
   return out
 }
 
-// The groups of functions whose calls have to go through one list, by their keys: `next` has the keys that each asks. In
-// them is every key on a way that begins in keys that reach each other and ends in such keys. So what one of them asks
-// for ends without a list, or waits in the same one, and the order of calls is kept. Of those that keep what they met
-// (`tracks`), all that lead to a ring are in the group, so that one compare has one list.
+// The groups of functions that share one count and one list, by their keys: `next` has the keys that each asks. Of those
+// that `isIn` takes, a group has all that lead to a ring, and with `below` all that these ask for too.
 export function ringsIn(
   next: Map<string, string[]>,
-  tracks: (key: string) => boolean,
+  below: boolean,
+  isIn: (key: string) => boolean,
 ): string[][] {
   const s: Search = { next, at: Map(), open: [], round: [] }
   for key in next.keys() {
@@ -164,16 +172,16 @@ export function ringsIn(
       back[x] = from
     }
   }
-  const below = reachedFrom(s.round, (key) => next[key] ?? [])
   const above = reachedFrom(s.round, (key) => back[key] ?? [])
-  const isIn = (key: string) => above.has(key) && (below.has(key) || tracks(key))
+  const all = if below { reachedFrom(above.values(), (key) => next[key] ?? []) } else { above }
+  const isOne = (key: string) => all.has(key) && isIn(key)
   const done: Set<string> = Set()
   const out: string[][] = []
   for key in next.keys() {
-    if done.has(key) || !isIn(key) { continue }
+    if done.has(key) || !isOne(key) { continue }
     const group = reachedFrom(
       [key],
-      (x) => (next[x] ?? []).concat(back[x] ?? []).filter(isIn),
+      (x) => (next[x] ?? []).concat(back[x] ?? []).filter(isOne),
     )
     for x in group { done.add(x) }
     out.push(next.keys().filter((x) => group.has(x)))
@@ -255,70 +263,15 @@ export function written(w: Walk, i: Instance): Instance {
   return i
 }
 
-// Calls function `key`, whose parameters are `params`.
-function calls(
-  w: Walk,
-  key: string,
-  params: i32[],
-  result: i32,
-  args: Opnd[],
-): Opnd {
-  return let_(
-    w.b,
-    result,
-    call(w.b, { key, host: false, back: false, params, result }, args),
-  )
-}
-
-// The parameters of the form of `kind` that knows how deep it is.
-function deepParams(r: Ring, kind: Kind): i32[] {
-  const code = if r.gives == I32 { [I32] } else { [] }
-  return kind.takes.concat(code).concat([I32, r.state])
-}
-
-function isItsKind(r: Ring, key: string): Kind | null {
-  return r.kinds.find((k) => k.key == key)
-}
-
-// The new instance of kind `key` that knows how deep it is, for values of types `takes`.
+// The new instance of kind `key` that knows how deep it is, for values of types `takes`, which gives a `gives`.
 export function deepInstance(
-  r: Ring,
   key: string,
   takes: i32[],
+  gives: i32,
   by: Instance,
 ): Instance {
-  const more = if r.gives == I32 { [I32, I32, r.state] } else { [I32, r.state] }
-  return newInstance(deepKey(key), by.home, -1, takes.concat(more), r.gives)
-}
-
-// What a function gives that leaves its values for later: the one that changes no answer.
-function nothingYet(r: Ring): Opnd {
-  return if r.gives == BOOL { imm(BOOL, 1) } else { imm(I32, 0) }
-}
-
-// The item of kind `k` for `vals`, whose place has the code `code`.
-function itemOf(
-  w: Walk,
-  r: Ring,
-  k: i32,
-  vals: Opnd[],
-  code: Opnd,
-  depth: Opnd,
-): Opnd {
-  const n = kindOf(w.ts, r.item)
-  const os = n.names.mapIndexed((name, at): Opnd => {
-    if name == KIND { return imm(I32, k) }
-    if name == DEPTH { return depth }
-    if name == CODE { return code }
-    const to = heldAt(w.ts, n.kids[at])
-    for o, j in vals {
-      if name == valueName(k, j) {
-        return heldAs(w, o, r.kinds[k].takes[j], to)
-      }
-    }
-    return heldAs(w, imm(NULL, 0), NULL, to)
-  })
-  return madeOf(w, r.item, os)
+  const more = if gives == I32 { [I32, I32] } else { [I32] }
+  return newInstance(deepKey(key), by.home, -1, takes.concat(more), gives)
 }
 
 export function itemAt(
@@ -336,283 +289,350 @@ export function numberIn(w: Walk, item: Value, name: string): Opnd {
   return lasting(w, readField(w, item, name, -1).op)
 }
 
-export function setItem(w: Walk, list: Opnd, at: Opnd, item: Value) {
-  stmt(w.b, { bcV: list, bcIx: at })
-  stmt(w.b, { lsV: list, lsIx: at, lsSrc: item.op, lsProven: false })
+// Leaves a function that is `depth` deep, with `stop`, where no call is left or it is too deep. Else it takes one, and
+// this gives the depth of the functions that it calls.
+function takesCall(w: Walk, left: string, depth: Opnd, stop: () => void): Opnd {
+  const had = lasting(w, readGlobal(w.b, left, I32))
+  const none = binary(w.b, BOOL, "lt", had, imm(I32, 1))
+  const far = binary(w.b, BOOL, "lt", imm(I32, DEEP), depth)
+  when(w.b, binary(w.b, BOOL, "or", none, far), () => { stop() })
+  writeGlobal(w.b, left, I32, calc(w, "sub", had, imm(I32, 1)))
+  return calc(w, "add", depth, imm(I32, 1))
 }
 
-// Adds the last parameters of a function of `r`, before any of its code.
-export function turnOf(w: Walk, r: Ring): Turn {
-  return { depth: ovOf(param(w.b, I32)), state: ovOf(param(w.b, r.state)) }
-}
-
-// Leaves a function of kind `key` where its values `vals`, with their `code` where it is a hash, wait or the list takes
-// over. `turn` is what it is given.
+// Begins the compare `key` of `vals`, which is `depth` deep. Where it may not go on, the pair waits in the list. Gives
+// the depth of what it calls.
 export function enterDeep(
   w: Walk,
   r: Ring,
   key: string,
   vals: Opnd[],
-  code: Opnd | null,
-  turn: Turn,
-): Turn {
-  const k = r.kinds.findIndex((x) => x.key == key)
-  const depth = turn.depth
-  const state = turn.state
-  const place = code ?? imm(I32, 0)
-  const none = isNull(w, state, r.state)
-  const outer = openBody(w.b)
-  // Called from a function that isn't in the list's hands.
-  const far = binary(w.b, BOOL, "lt", imm(I32, DEEP), depth)
-  when(w.b, far, () => {
-    const item = lasting(w, itemOf(w, r, k, vals, place, imm(I32, 0)))
-    const list = let_(
-      w.b,
-      r.list,
-      { mlElems: [item, item, item], mlIter: false },
-    )
-    give(w, calls(w, walkKey(r), [r.list], r.gives, [list]))
+  depth: Opnd,
+): Opnd {
+  return takesCall(w, LEFT, depth, () => {
+    waits(w, r, key, vals)
   })
-  const alone = closeBody(w.b, outer)
-  const inner = openBody(w.b)
-  const later = binary(w.b, BOOL, "lt", imm(I32, 0), depth)
-  when(w.b, later, () => {
-    const to = lasting(w, present(w, state, r.state).op)
-    const above = numberIn(w, itemAt(w, r, to, imm(I32, 1), false), DEPTH)
-    const below = calc(w, "add", above, imm(I32, 1))
-    const x = itemOf(w, r, k, vals, place, below)
-    stmt(w.b, { efRhs: { lpV: to, lpX: x } })
-    give(w, nothingYet(r))
-  })
-  stmt(w.b, sIf(none, alone, closeBody(w.b, inner), -1, true))
-  return { depth: calc(w, "add", depth, imm(I32, 1)), state }
 }
 
-// Has the code of `w` call the functions of `r` in the form that knows how deep it is.
-export function goDeeper(w: Walk, r: Ring, t: Turn) {
+// Has the compare `key` of `vals`, which is `depth` deep, take a call for each of its `size` elements or entries before
+// it begins with them, or wait where that many aren't left. So what is open when none is left puts no more in the list
+// than it has paid for. One that nothing else waits for goes on in any case.
+export function takesEach(
+  w: Walk,
+  r: Ring,
+  key: string,
+  vals: Opnd[],
+  depth: Opnd,
+  size: Opnd,
+) {
+  const had = lasting(w, readGlobal(w.b, LEFT, I32))
+  const outer = openBody(w.b)
+  when(w.b, holds(w, "lt", had, size), () => { waits(w, r, key, vals) })
+  writeGlobal(w.b, LEFT, I32, calc(w, "sub", had, size))
+  const part = closeBody(w.b, outer)
+  const inner = openBody(w.b)
+  const more = calc(w, "mul", size, imm(I32, GIVEN))
+  writeGlobal(w.b, LEFT, I32, calc(w, "add", had, more))
+  writeGlobal(w.b, LOOKED, I32, size)
+  const whole = closeBody(w.b, inner)
+  stmt(w.b, sIf(holds(w, "lt", imm(I32, 0), depth), part, whole, -1, true))
+}
+
+// Does `then`, which compares one item of the list, and has it take from the count at its end.
+export function takesItem(w: Walk, then: (end: () => void) => void) {
+  const had = lasting(w, readGlobal(w.b, LEFT, I32))
+  writeGlobal(w.b, LOOKED, I32, imm(I32, 0))
+  then(() => { takesLooked(w, had) })
+}
+
+// Ends a compare that began with a count of `had`. What it gives for its parts is for them alone, and it takes at least
+// one call and some for the parts that it looked at, or the calls would never end.
+function takesLooked(w: Walk, had: Opnd) {
+  const looked = lasting(w, readGlobal(w.b, LOOKED, I32))
+  const some_ = calc(w, "div", looked, imm(I32, PARTS))
+  const most = calc(w, "sub", calc(w, "sub", had, some_), imm(I32, 1))
+  const now = lasting(w, readGlobal(w.b, LEFT, I32))
+  when(w.b, holds(w, "lt", most, now), () => {
+    writeGlobal(w.b, LEFT, I32, most)
+  })
+}
+
+// Has the compare `key` of `vals` wait and says that they are equal, which changes no answer.
+function waits(w: Walk, r: Ring, key: string, vals: Opnd[]) {
+  const k = r.kinds.findIndex((x) => x.key == key)
+  const to = callee(WAITS, [I32, r.any, r.any], BOOL)
+  give(w, let_(w.b, BOOL, call(w.b, to, [imm(I32, k), vals[0], vals[1]])))
+}
+
+// The function that puts a pair in the list, by the number of its kind.
+export function waitsFunction(run: Run, r: Ring, by: Instance): Instance {
+  const i = newInstance(WAITS, by.home, -1, [I32, r.any, r.any], BOOL)
+  const w = newWalk(run, i)
+  const vals = i.params.map((t): Opnd => ovOf(param(w.b, t)))
+  const left = readGlobal(w.b, LEFT, I32)
+  writeGlobal(w.b, LEFT, I32, calc(w, "sub", left, imm(I32, DEFERRED)))
+  const names = kindOf(w.ts, r.item).names
+  const x = lasting(
+    w,
+    madeOf(
+      w,
+      r.item,
+      names.map((n) => vals[[KIND, ONE, OTHER].indexOf(n)]),
+    ),
+  )
+  const later = lasting(w, readGlobal(w.b, LATER, r.state))
+  const none = isNull(w, later, r.state)
+  const outer = openBody(w.b)
+  const list = let_(w.b, r.list, { mlElems: [x], mlIter: false })
+  writeGlobal(w.b, LATER, r.state, heldAs(w, list, r.list, r.state))
+  const first = closeBody(w.b, outer)
+  const inner = openBody(w.b)
+  const to = present(w, later, r.state).op
+  stmt(w.b, { efRhs: { lpV: to, lpX: x } })
+  stmt(w.b, sIf(none, first, closeBody(w.b, inner), -1, true))
+  give(w, imm(BOOL, 1))
+  return written(w, i)
+}
+
+// Object `o` of a slot for any as kind `kind` takes its value `j`.
+function asTaken(w: Walk, kind: Kind, j: i32, o: Opnd): Opnd {
+  const t = kind.takes[j]
+  return lasting(
+    w,
+    let_(w.b, t, { rwOp: "ref.cast", rwHeap: t, rwArgs: [o], rwImm: 0 }),
+  )
+}
+
+// The function that does the compare of a kind, by its number, for two objects at a depth.
+export function byKind(run: Run, r: Ring, by: Instance): Instance {
+  const i = newInstance(BY_KIND, by.home, -1, [I32, r.any, r.any, I32], BOOL)
+  const w = newWalk(run, i)
+  const args = i.params.map((t): Opnd => ovOf(param(w.b, t)))
+  for kind, k in r.kinds {
+    if kind.as_ != kind.key { continue }
+    when(w.b, binary(w.b, BOOL, "eq", args[0], imm(I32, k)), () => {
+      const vals = [0, 1].map((j) => asTaken(w, kind, j, args[j + 1]))
+      give(
+        w,
+        let_(w.b, BOOL, deepCall(w, kind, BOOL, [vals[0], vals[1], args[3]])),
+      )
+    })
+  }
+  give(w, imm(BOOL, 1))
+  return written(w, i)
+}
+
+// The function that gives the code of value `j` of a pair of a kind, by its number: what function `code` of the type says.
+export function codeByKind(
+  run: Run,
+  r: Ring,
+  by: Instance,
+  code: (t: i32) => string,
+): Instance {
+  const i = newInstance(CODE, by.home, -1, [I32, r.any, I32], I32)
+  const w = newWalk(run, i)
+  const args = i.params.map((t): Opnd => ovOf(param(w.b, t)))
+  for kind, k in r.kinds {
+    if kind.as_ != kind.key { continue }
+    when(w.b, binary(w.b, BOOL, "eq", args[0], imm(I32, k)), () => {
+      const asks = (j: i32) => {
+        const t = kind.takes[j]
+        const x = asTaken(w, kind, j, args[1])
+        give(w, let_(w.b, I32, call(w.b, callee(code(t), [t], I32), [x])))
+      }
+      if code(kind.takes[0]) != code(kind.takes[1]) {
+        when(w.b, binary(w.b, BOOL, "eq", args[2], imm(I32, 1)), () => { asks(1) })
+      }
+      asks(0)
+    })
+  }
+  give(w, imm(I32, 0))
+  return written(w, i)
+}
+
+// The same of a hash, to which a part adds nothing where it may not go on. So its time is bounded for a value whose parts
+// are shared or that contains itself, and it depends on nothing but what a reader of the value finds.
+export function enterHash(w: Walk, depth: Opnd): Opnd {
+  return takesCall(w, HASH_LEFT, depth, () => { give(w, imm(I32, 0)) })
+}
+
+// Has the next element of a list take one of what is left to the hash, or leaves the function with `sum`, what it has.
+export function takesElement(w: Walk, sum: () => Opnd) {
+  const had = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
+  when(w.b, binary(w.b, BOOL, "lt", had, imm(I32, 1)), () => { give(w, sum()) })
+  writeGlobal(w.b, HASH_LEFT, I32, calc(w, "sub", had, imm(I32, 1)))
+}
+
+// Has the entries of a map or a set, of which there are `size`, take one each of what is left to the hash, and the same
+// share of the rest: they come in any order. `each` does all entries, each within what it is given. Where there are too
+// many, none is looked at. `counts`: the hash counts its parts.
+export function inShares(
+  w: Walk,
+  counts: boolean,
+  size: () => Opnd,
+  each: (one: (go: () => void) => void) => void,
+) {
+  if !counts { return each((go) => { go() }) }
+  const count = lasting(w, size())
+  const left = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
+  const had = calc(w, "sub", left, count)
+  const outer = openBody(w.b)
+  const rest = local(w.b, I32)
+  assign(w.b, rest, had)
+  const most = lasting(w, binary(w.b, I32, "or", count, imm(I32, 1)))
+  const share = calc(w, "div", had, most)
+  each((go) => {
+    writeGlobal(w.b, HASH_LEFT, I32, share)
+    go()
+    const now = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
+    const used = calc(w, "sub", share, now)
+    assign(w.b, rest, binary(w.b, I32, "sub", ovOf(rest), used))
+  })
+  writeGlobal(w.b, HASH_LEFT, I32, ovOf(rest))
+  const looks = closeBody(w.b, outer)
+  const inner = openBody(w.b)
+  writeGlobal(w.b, HASH_LEFT, I32, imm(I32, 0))
+  const stops = closeBody(w.b, inner)
+  stmt(w.b, sIf(holds(w, "le", imm(I32, 0), had), looks, stops, -1, true))
+}
+
+// Has the code of `w` call those of `kinds`, which give a `gives`, in the form that knows how deep it is, at `depth`.
+export function goDeeper(w: Walk, kinds: Kind[], gives: i32, depth: Opnd) {
   const c = w.b.code
   for n, i in c.stmts {
     if !(n is SLet) { continue }
-    const kind = isItsKind(r, joinedKey(w.ts, c, n.lRhs))
+    const key = joinedKey(w.ts, c, n.lRhs)
+    const kind = kinds.find((k) => k.key == key)
     if kind == null { continue }
     const q = n.lRhs
     const args = if q is RValEq { [q.veL, q.veR] } else if q is RRawOp { q.rwArgs } else { [] }
-    const deep = call(
-      w.b,
-      {
-        key: deepKey(kind.key),
-        host: false,
-        back: false,
-        params: deepParams(r, kind),
-        result: r.gives,
-      },
-      args.concat([t.depth, t.state]),
-    )
+    const deep = deepCall(w, kind, gives, args.concat([depth]))
     c.stmts[i] = { lDst: n.lDst, lRhs: deep }
   }
 }
 
-// The function `kind.key` as others call it, which begins at no depth, or with the list where it `tracks`.
-export function fromOutside(
+function deepCall(w: Walk, kind: Kind, gives: i32, args: Opnd[]): Rhs {
+  const more = if gives == I32 { [I32, I32] } else { [I32] }
+  return call(
+    w.b,
+    {
+      key: deepKey(kind.as_),
+      host: false,
+      back: false,
+      params: kind.takes.concat(more),
+      result: gives,
+    },
+    args,
+  )
+}
+
+// The compare `kind.key`, the one with number `k`, as others call it.
+export function compareFromOutside(
   run: Run,
   r: Ring,
   kind: Kind,
+  k: i32,
   by: Instance,
-  tracks: boolean,
 ): Instance {
-  const isHash = r.gives == I32
-  const takes = if isHash { kind.takes.concat([I32]) } else { kind.takes }
-  const i = newInstance(kind.key, by.home, -1, takes, r.gives)
+  const i = newInstance(kind.key, by.home, -1, kind.takes, BOOL)
   const w = newWalk(run, i)
-  const args = takes.map((t): Opnd => ovOf(param(w.b, t)))
-  args.push(imm(I32, if tracks { DEEP + 1 } else { 0 }))
-  args.push(heldAs(w, imm(NULL, 0), NULL, r.state))
-  give(w, calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
+  const args = kind.takes.map((t): Opnd => ovOf(param(w.b, t)))
+  const to = callee(ALL, [I32, r.any, r.any], BOOL)
+  give(w, let_(w.b, BOOL, call(w.b, to, [imm(I32, k), args[0], args[1]])))
   return written(w, i)
 }
 
-// The function that does all items of a list, in the order in which calls would: an item's parts, from the first to the
-// last, before what comes after it. So it stops only where calls would never end. It holds an item above the one that is
-// being done, at half its depth or less, against those below. A value that is a part of itself is met again there.
-export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
-  const i = newInstance(walkKey(r), by.home, -1, [r.list], r.gives)
+// The function that does a compare from its beginning, by the number of its kind. It may be asked for a key while another
+// compare is being done, whose list it puts back, and which it takes its own calls from: else that one could ask for the
+// same key over and over.
+export function compareAll(run: Run, r: Ring, by: Instance): Instance {
+  const i = newInstance(ALL, by.home, -1, [I32, r.any, r.any], BOOL)
   const w = newWalk(run, i)
-  const list = ovOf(param(w.b, r.list))
-  const sum = local(w.b, I32)
-  assign(w.b, sum, imm(I32, 0))
-  const met = r.kinds[0].takes.map((_t) => local(w.b, BOOL))
-  for m in met { assign(w.b, m, imm(BOOL, 0)) }
-  eachItem(w, r, list, (item, last, again) => {
-    const above = itemAt(w, r, list, imm(I32, 0), false)
-    const depth = numberIn(w, item, DEPTH)
-    const from = numberIn(w, above, DEPTH)
-    // Whether each side is the one that is held, and whether both are.
-    const isBelow = holds(w, "lt", from, depth)
-    const sides = r.kinds[0].takes.mapIndexed(
-      (_t, j): Opnd => holds(w, "and", isBelow, sameIn(w, r, item, above, j)),
+  const args = i.params.map((t): Opnd => ovOf(param(w.b, t)))
+  const left = lasting(w, readGlobal(w.b, LEFT, I32))
+  const looked = lasting(w, readGlobal(w.b, LOOKED, I32))
+  const later = lasting(w, readGlobal(w.b, LATER, r.state))
+  writeGlobal(w.b, LEFT, I32, imm(I32, FREE))
+  writeGlobal(w.b, LOOKED, I32, imm(I32, 0))
+  writeGlobal(w.b, LATER, r.state, heldAs(w, imm(NULL, 0), NULL, r.state))
+  const is_ = local(w.b, BOOL)
+  assign(
+    w.b,
+    is_,
+    let_(w.b, BOOL, call(w.b, kindCall(r), args.concat([imm(I32, 0)]))),
+  )
+  takesLooked(w, imm(I32, FREE))
+  const rest = local(w.b, I32)
+  assign(w.b, rest, readGlobal(w.b, LEFT, I32))
+  when(w.b, ovOf(is_), () => {
+    const list = lasting(w, readGlobal(w.b, LATER, r.state))
+    const some_ = let_(
+      w.b,
+      BOOL,
+      { poOp: "not", poArgs: [isNull(w, list, r.state)] },
     )
-    let all = sides[0]
-    for s in sides.slice(1, sides.length) {
-      all = binary(w.b, BOOL, "and", all, s)
-    }
-    when(w.b, all, () => { stops(w, r) })
-    const way = calc(w, "sub", depth, from)
-    const isFar = holds(w, "le", from, way)
-    if sides.length > 1 { eachMet(w, r, sides, met, from, way, isFar) }
-    const isOut = binary(w.b, BOOL, "le", depth, from)
-    when(w.b, binary(w.b, BOOL, "or", isOut, isFar), () => {
-      setItem(w, list, imm(I32, 0), item)
-      for m in met { assign(w.b, m, imm(BOOL, 0)) }
-    })
-    eachKind(w, ls, r, list, item, (got) => {
-      if r.gives == BOOL {
-        orFalse(w, got)
-        turned(w, r, list, last)
-      } else {
-        assign(w.b, sum, binary(w.b, I32, "add", got, ovOf(sum)))
-      }
-      branch(w.b, again)
+    when(w.b, lasting(w, some_), () => {
+      const walk = callee(WALK, [r.list], BOOL)
+      const from = present(w, list, r.state).op
+      assign(w.b, is_, let_(w.b, BOOL, call(w.b, walk, [from])))
+      assign(w.b, rest, imm(I32, 0))
     })
   })
-  give(w, if r.gives == BOOL { imm(BOOL, 1) } else { ovOf(sum) })
+  writeGlobal(w.b, LATER, r.state, later)
+  // Never less than nothing: a number that gets ever smaller would come out as a large one.
+  const all = calc(w, "sub", imm(I32, FREE), ovOf(rest))
+  const isMost = holds(w, "lt", imm(I32, KEY_TAKES), all)
+  const own = local(w.b, I32)
+  assign(w.b, own, all)
+  when(w.b, isMost, () => { assign(w.b, own, imm(I32, KEY_TAKES)) })
+  const after = calc(w, "sub", left, ovOf(own))
+  writeGlobal(w.b, LEFT, I32, imm(I32, 0))
+  when(w.b, holds(w, "lt", ovOf(own), left), () => {
+    writeGlobal(w.b, LEFT, I32, after)
+  })
+  writeGlobal(w.b, LOOKED, I32, looked)
+  give(w, ovOf(is_))
   return written(w, i)
 }
 
-// Does `turn` with the last item of `list` until only the first two are left, which hold no pair of their own. It has the
-// place of the item, which is the second one too by then, and the label that goes on with the next.
-export function eachItem(
-  w: Walk,
-  r: Ring,
-  list: Opnd,
-  turn: (item: Value, last: Opnd, again: i32) => void,
-) {
-  let last = list
-  const isLeft = () => {
-    last = calc(w, "sub", lengthOf(w, list), imm(I32, 1))
-    return binary(w.b, BOOL, "lt", imm(I32, 1), last)
-  }
-  loop(w.b, isLeft, (again, _out) => {
-    const item = itemAt(w, r, list, last, true)
-    setItem(w, list, imm(I32, 1), item)
-    turn(item, last, again)
-  })
+// The hash `kind.key` as others call it. No other hash is being done, as a hash asks for its parts at once.
+export function hashFromOutside(run: Run, kind: Kind, by: Instance): Instance {
+  const i = newInstance(kind.key, by.home, -1, kind.takes.concat([I32]), I32)
+  const w = newWalk(run, i)
+  const args = i.params.map((t): Opnd => ovOf(param(w.b, t)))
+  writeGlobal(w.b, HASH_LEFT, I32, imm(I32, HASHED))
+  give(w, let_(w.b, I32, deepCall(w, kind, I32, args.concat([imm(I32, 0)]))))
+  return written(w, i)
 }
 
-// Whether value `j` of item `x` is the very same object as that of `y`, and both are of one kind.
-export function sameIn(w: Walk, r: Ring, x: Value, y: Value, j: i32): Opnd {
-  let is_ = imm(BOOL, 1)
-  for _k, k in r.kinds {
-    const a = lasting(w, readField(w, x, valueName(k, j), -1).op)
-    const b = lasting(w, readField(w, y, valueName(k, j), -1).op)
-    const one = isSame(w, a, b)
-    is_ = if k == 0 { lasting(w, one) } else { holds(w, "and", is_, one) }
-  }
-  return is_
+function kindCall(r: Ring): Callee {
+  return callee(BY_KIND, [I32, r.any, r.any, I32], BOOL)
+}
+
+// Object `j` of `item`.
+export function objectIn(w: Walk, item: Value, j: i32): Opnd {
+  return numberIn(w, item, if j == 0 { ONE } else { OTHER })
+}
+
+// Asks the function of `item`'s kind about its values.
+export function compareItem(w: Walk, r: Ring, item: Value): Opnd {
+  const args = [
+    numberIn(w, item, KIND),
+    objectIn(w, item, 0),
+    objectIn(w, item, 1),
+    imm(I32, 0),
+  ]
+  return let_(w.b, BOOL, call(w.b, kindCall(r), args))
+}
+
+// The code of object `j` of `item`.
+export function codeIn(w: Walk, r: Ring, item: Value, j: i32): Opnd {
+  const args = [numberIn(w, item, KIND), objectIn(w, item, j), imm(I32, j)]
+  const to = callee(CODE, [I32, r.any, I32], I32)
+  return lasting(w, let_(w.b, I32, call(w.b, to, args)))
 }
 
 // Gives false unless `got`.
 export function orFalse(w: Walk, got: Opnd) {
   unless(w.b, got, () => { give(w, imm(BOOL, 0)) })
-}
-
-// Asks the function of `item`'s kind about its values, whose parts then wait in `list`, and does `then` with what it
-// gives.
-export function eachKind(
-  w: Walk,
-  ls: Layouts,
-  r: Ring,
-  list: Opnd,
-  item: Value,
-  then: (got: Opnd) => void,
-) {
-  const no = numberIn(w, item, KIND)
-  for kind, k in r.kinds {
-    when(w.b, binary(w.b, BOOL, "eq", no, imm(I32, k)), () => {
-      const args = kind.takes.mapIndexed(
-        (_t, j): Opnd => valueIn(w, ls, r, item, k, j),
-      )
-      if r.gives == I32 { args.push(numberIn(w, item, CODE)) }
-      args.push(imm(I32, 0))
-      args.push(heldAs(w, list, r.list, r.state))
-      then(calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
-    })
-  }
-}
-
-// Value `j` of `item`, which is of kind `k`, as the kind's function takes it.
-export function valueIn(
-  w: Walk,
-  ls: Layouts,
-  r: Ring,
-  item: Value,
-  k: i32,
-  j: i32,
-): Opnd {
-  const t = r.kinds[k].takes[j]
-  const v = readField(w, item, valueName(k, j), -1)
-  const x = present(w, lasting(w, v.op), v.ty)
-  if storageOf(w.ts, ls, x.ty) == storageOf(w.ts, ls, t) {
-    return lasting(w, x.op)
-  }
-  // The field takes whatever a slot does, and this function one layout.
-  const own = let_(
-    w.b,
-    t,
-    { rwOp: "ref.cast", rwHeap: t, rwArgs: [x.op], rwImm: 0 },
-  )
-  return lasting(w, own)
-}
-
-// Turns around the items of `list` from `from` on, which one item has just added: the last is done first.
-function turned(w: Walk, r: Ring, list: Opnd, from: Opnd) {
-  const lo = local(w.b, I32)
-  const hi = local(w.b, I32)
-  assign(w.b, lo, from)
-  assign(w.b, hi, binary(w.b, I32, "sub", lengthOf(w, list), imm(I32, 1)))
-  const isLeft = () => binary(w.b, BOOL, "lt", ovOf(lo), ovOf(hi))
-  loop(w.b, isLeft, (_again, _out) => {
-    const x = itemAt(w, r, list, ovOf(lo), false)
-    const y = itemAt(w, r, list, ovOf(hi), false)
-    setItem(w, list, ovOf(lo), y)
-    setItem(w, list, ovOf(hi), x)
-    stepOn(w.b, lo, imm(I32, 1))
-    stepOn(w.b, hi, imm(I32, -1))
-  })
-}
-
-// Stops at two values that contain themselves over ways of different lengths, whose pairs come again only after the
-// product of both. `sides` says which value is the held one again, `met` one that came within half the depth `from` of the
-// held one. Two such ways that agree for as long as both together agree for ever.
-function eachMet(
-  w: Walk,
-  r: Ring,
-  sides: Opnd[],
-  met: i32[],
-  from: Opnd,
-  way: Opnd,
-  isFar: Opnd,
-) {
-  const twice = binary(w.b, I32, "add", way, way)
-  const isNear = holds(w, "le", twice, from)
-  for s, j in sides {
-    const now = binary(w.b, BOOL, "and", s, isNear)
-    assign(w.b, met[j], binary(w.b, BOOL, "or", now, ovOf(met[j])))
-  }
-  let never = isFar
-  for m in met { never = holds(w, "and", never, ovOf(m)) }
-  when(w.b, never, () => { stops(w, r) })
-}
-
-// Stops the program at a value that is a part of itself.
-function stops(w: Walk, r: Ring) {
-  if r.tells {
-    uses(
-      w.b,
-      { key: TRAP_FLUSH, host: true, back: false, params: [], result: VOID },
-    )
-    const osText = if r.keys { "a map or set key can't be a value that contains itself; `===` tells whether two values are the same object" } else { "`==` can't compare values that contain themselves; `===` tells whether two are the same object, and `deepEqual` from `std:compare` compares their contents" }
-    const pnV: Opnd = { osRep: STR, osText }
-    stmt(w.b, { efRhs: { pnV, pnFlush: TRAP_END } })
-  }
-  stmt(w.b, { tpWhy: 0 })
 }

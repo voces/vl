@@ -26,8 +26,8 @@ as are the own type of each side and, where it differs, the type that its place 
 
 These stay in place: a side that its place, its variable or a test knows as another type or in another order, or whose
 parts a test told something of (`isAsIs`), one written out, one of a `new` type or of one that is still open, two
-members that can't be compared, a union with two lists, maps or sets that are stored alike (`lists.vl:isOneStored`), as
-a compare reads those as one type, and `deepEqual`.
+members that can't be compared, and a union with two lists, maps or sets that are stored alike (`lists.vl:isOneStored`), as
+a compare reads those as one type.
 
 ## Prevents by construction
 
