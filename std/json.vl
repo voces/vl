@@ -335,6 +335,20 @@ function writeNull(r: Rend): boolean {
 
 const FITS_TWO = "the value fits more than one record that the type lists"
 
+// A union. Its members but the records tell each other apart, so one is handed on as it is.
+function writeMember<T>(r: Rend, x: T, depth: i32): boolean {
+  // No text is shorter than nothing: this is only for the compiler, whatever members `T` has.
+  if r.n < 0 { allApart<T, null, string, i32, boolean>() }
+  for member M in T {
+    match M {
+      record => {}
+      string => if x is string { return writeText(r, x) }
+      _ => if x is M { return write<M>(r, x, depth) }
+    }
+  }
+  return writeUnion<T, T>(r, x, depth)
+}
+
 // Union `M`, which `x` is one of. A record is written once no other one fits too: a reader could not tell which it was.
 function writeUnion<M, T>(r: Rend, x: T, depth: i32): boolean {
   // No text is shorter than nothing: this is only for the compiler, whatever members `M` has.
@@ -374,7 +388,7 @@ function writeAs<M, T>(r: Rend, x: T, depth: i32): boolean {
       _ => {
         if x is M {
           const all = [...x]
-          return writeList<E, typeof all>(r, all, depth)
+          return writeList<E, typeof all, true>(r, all, depth)
         }
         return false
       }
@@ -385,24 +399,32 @@ function writeAs<M, T>(r: Rend, x: T, depth: i32): boolean {
         if x is M {
           const all = Map()
           for k, v in x { all[k] = v }
-          return writeMap<V, typeof all>(r, all, depth)
+          return writeMap<V, typeof all, true>(r, all, depth)
         }
         return false
       }
     }
-    record => writeRecord<M, T>(r, x, depth)
+    record => writeRecord<M, T, true>(r, x, depth)
     union => writeUnion<M, T>(r, x, depth)
     _ => if x is M { write<M>(r, x, depth) } else { false }
   }
 }
 
-// List `xs`, whose elements are each an `E`.
-function writeList<E, L>(r: Rend, xs: L, depth: i32): boolean {
+// `x` as an `M`: handed on where `Own` is null, which says that `x` was not read by a test, and else by its parts.
+function writePart<M, T, Own>(r: Rend, x: T, depth: i32): boolean {
+  return match Own {
+    null => write<M>(r, x, depth)
+    _ => writeAs<M, T>(r, x, depth)
+  }
+}
+
+// List `xs`, whose elements are each an `E`. `Own` is as in `writePart`.
+function writeList<E, L, Own>(r: Rend, xs: L, depth: i32): boolean {
   if !open(r, depth, 91) { return false }
   for i in 0 until xs.length {
     if i > 0 { putByte(r, 44) }
     const v = xs[i]
-    if !writeAs<E, typeof v>(r, v, depth + 1) {
+    if !writePart<E, typeof v, Own>(r, v, depth + 1) {
       underSeg(r, toString(i))
       return false
     }
@@ -412,15 +434,20 @@ function writeList<E, L>(r: Rend, xs: L, depth: i32): boolean {
 }
 
 // Map `m`, whose values are each a `V`.
-function writeMap<V, D>(r: Rend, m: D, depth: i32): boolean {
+function writeMap<V, D, Own>(r: Rend, m: D, depth: i32): boolean {
   if !open(r, depth, 123) { return false }
   let first = true
-  for k, v in m {
+  for k in m {
     if !first { putByte(r, 44) }
     first = false
     putQuoted(r, k)
     putByte(r, 58)
-    if !writeAs<V, typeof v>(r, v, depth + 1) {
+    const v = m[k]
+    const isWritten = match Own {
+      null => if v is V { write<V>(r, v, depth + 1) } else { true }
+      _ => writeAs<V, typeof v>(r, v, depth + 1)
+    }
+    if !isWritten {
       underSeg(r, ptrSeg(k))
       return false
     }
@@ -430,14 +457,14 @@ function writeMap<V, D>(r: Rend, m: D, depth: i32): boolean {
 }
 
 // Record `M`, which `x` is one of. Each field has its own test, since a call may end one.
-function writeRecord<M, T>(r: Rend, x: T, depth: i32): boolean {
+function writeRecord<M, T, Own>(r: Rend, x: T, depth: i32): boolean {
   if !open(r, depth, 123) { return false }
   let isWhole = true
   for field f: F in M {
     if x is M {
       const v = x.[f]
       putName(r, f.index, f.name)
-      if !writeAs<F, typeof v>(r, v, depth + 1) {
+      if !writePart<F, typeof v, Own>(r, v, depth + 1) {
         underSeg(r, ptrSeg(f.name))
         return false
       }
@@ -560,10 +587,10 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
     f32 => writeF32(r, x)
     (infer U) | null => if x is null { writeNull(r) } else { write<U>(r, x, depth) }
     u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: copy the list into an `i32[]`"
-    (infer E)[] => writeList<E, T>(r, x, depth)
-    Map<string, infer V> => writeMap<V, T>(r, x, depth)
-    record => writeRecord<T, T>(r, x, depth)
-    union => writeUnion<T, T>(r, x, depth)
+    (infer E)[] => writeList<E, T, null>(r, x, depth)
+    Map<string, infer V> => writeMap<V, T, null>(r, x, depth)
+    record => writeRecord<T, T, null>(r, x, depth)
+    union => writeMember<T>(r, x, depth)
     _ => refuse "`toJson` writes strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; for a literal of mixed lists, write `toJson<Json>(…)`"
   }
 }
