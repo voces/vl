@@ -215,6 +215,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  isContainer,
   sortOf,
 } from "./table"
 import {
@@ -331,7 +332,7 @@ import {
 } from "./values"
 import { onlyCalled } from "./machine_sigs"
 import { machineAnswer } from "./numbers"
-import { Answer } from "./record"
+import { Answer, noteCompared } from "./record"
 import { answerOf, functionOf, sharedNamed, topConst, variableAt } from "./tops"
 import {
   asOne,
@@ -368,6 +369,8 @@ import {
   besideConstants,
   besideMade,
   isWrong,
+  madeOne,
+  severalAt,
 } from "./beside"
 import { getterOf } from "./overloads"
 import { readGetter } from "./getters"
@@ -2066,8 +2069,26 @@ function equal(
   const at = if left.tree == null { landsOn(w, right, left.ty) } else { landsOn(w, left, right.ty) }
   const lhs = besideConstant(w, left, right)
   const rhs = besideConstant(w, right, left)
-  const l = besideNumber(w, besideSeveral(w, lhs, rhs.ty, n.binLeft), rhs)
-  const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
+  const l = besideNumber(
+    w,
+    besideSeveral(
+      w,
+      lhs,
+      insideFor(w, lhs, right.ty, rhs.ty),
+      n.binLeft,
+    ),
+    rhs,
+  )
+  const r = besideNumber(
+    w,
+    besideSeveral(
+      w,
+      rhs,
+      insideFor(w, rhs, left.ty, lhs.ty),
+      n.binRight,
+    ),
+    lhs,
+  )
   const written = besideWritten(w, op, l, r, node, n)
   if written == null { return noValue() }
   if haveMadeCommon(w, written.l, written.r) {
@@ -2414,6 +2435,12 @@ function madeNext(
   other: Value,
   node: i32,
 ): { v: Value, o: Beside | null, isNext: boolean } {
+  // Made by a round before, it has the types of the other side in it, which hide the parts that are constants.
+  const known = w.i.compared[factAt(w, node)]
+  if known != null && known[0] == v.ty && known[1] == other.ty {
+    puts(w, v.ty, known[2], node)
+    return { v: plain(known[2], v.op), o: null, isNext: false }
+  }
   const all = (v.arms ?? (if v.made == null { [] } else { [v.made] })).map(
     (m) => exactly(w, m),
   )
@@ -2427,7 +2454,11 @@ function madeNext(
   const others = if rest.length == 0 { NEVER } else if v.constants { besideConstants(w.ts, unionOf(w.ts, rest), other.ty).told } else { unionOf(w.ts, rest) }
   const met = unionOf(w.ts, os.map((o) => o.at).concat(rest))
   // Beside a value of its base, one of a nominal type is made as that.
-  const madeAt = (t: i32) => if holdsTwins(w.ts, met) { basesIn(w.ts, t) } else { t }
+  const hasTwins = holdsTwins(w.ts, met)
+  const one = if hasTwins { madeOne(w.ts, [met], Set()) } else { met }
+  const isBase = hasTwins
+    && (holdsTwins(w.ts, one) || membersOf(w.ts, one).length > 1)
+  const madeAt = (t: i32) => if !hasTwins { t } else if isBase { basesIn(w.ts, t) } else { one }
   const to = if os.length > 0 { madeAt(met) } else { v.ty }
   const each = all.mapIndexed((m, i) => ({ m, t: madeAt(os[i].at) }))
   // Where nothing says what a list or a record is made of, it stays as it is.
@@ -2439,18 +2470,31 @@ function madeNext(
   // One made as a `t`, as the type that it is compared at.
   const stored = (t: i32) => shapeOf(w.ts, erased(w.ts, slotType(w.ts, t)))
   const toldAs = (t: i32) => if stored(told) == stored(t) { told } else { t }
+  // Whether a constant in it would be compared as its base, for want of code that stores it as the other side does.
+  const loses = (t: i32) => !same(w.ts, told, t) && stored(told) != stored(t)
+  const lost = severalAt(w.ts, v.ty, other.ty)
+  // Two arms that are lists of one type join as one, which can't be made as one type here and as another there.
+  const lists = (t: i32) => membersOf(w.ts, t).filter((m) => isContainer(kindOf(w.ts, m))).length
+  if all
+      .mapIndexed((m, i) => lists(m.ty) == 1 && lists(os[i].at) > 1)
+      .includes(true) {
+    return { v, o: lost, isNext: false }
+  }
   // The next round makes it so.
+  if !same(w.ts, to, v.ty) && loses(to) { return { v, o: lost, isNext: false } }
   if !same(w.ts, to, v.ty) && madeInstead(w, each, node) {
-    return { v: plain(toldAs(to), v.op), o: null, isNext: true }
+    const at = toldAs(to)
+    if at != to { noteCompared(w.i, factAt(w, node), [to, other.ty, at]) }
+    return { v: plain(at, v.op), o: null, isNext: true }
   }
   // It stays what it is, and may have a number of another type in a part.
-  const own = besideAsIs(w.ts, v.ty, other.ty)
   const at = toldAs(v.ty)
+  const own = besideAsIs(w.ts, at, other.ty)
   puts(w, v.ty, at, node)
   return {
     // Both are stored alike. Code for it would run after that of the other side.
     v: if same(w.ts, at, v.ty) { v } else { plain(at, v.op) },
-    o: if isWrong(own) { own } else { null },
+    o: if isWrong(own) { own } else if loses(v.ty) { lost } else { null },
     isNext: false,
   }
 }
@@ -2458,9 +2502,12 @@ function madeNext(
 // `v` compared with `other`: a nominal type over several types takes what is written out as the one of those that it is.
 function besideConstant(w: Walk, v: Value, other: Value): Value {
   const isConstant = other.tree != null || literalOf(w.ts, other) >= 0
-  // What is written out has no name yet either, if none of its arms gives a nominal type.
+  // What is written out has no name yet either, or that of one of those types from the round before.
+  const ms = membersOf(w.ts, knownAs(w.ts, openedType(w.ts, v.ty)))
   const isNameless = isMadeHere(other)
-    && !membersOf(w.ts, other.ty).some((m) => isNew(w.ts, m))
+    && membersOf(w.ts, knownAs(w.ts, other.ty)).every(
+    (m) => !isNew(w.ts, m) || ms.some((k) => same(w.ts, k, m)),
+  )
   const x = if isConstant || isNameless { unfolded(w, v) } else { v }
   if x.ty == v.ty || x.tree != null { return x }
   // A test asks its variable what the value may be.
@@ -2478,6 +2525,17 @@ export function nominalFor(w: Walk, v: Value, t: i32): i32 {
   if own < 0 { return -1 }
   const d = deliver(w.ts, own, t, true)
   return if d.how != "refused" && isNew(w.ts, d.at) { d.at } else { -1 }
+}
+
+// What constant `v` is beside of a value of nominal type `t`, which is `opened` for it: the one of the types inside that it
+// goes to where `t` holds others of several types, as those are opened too.
+function insideFor(w: Walk, v: Value, t: i32, opened: i32): i32 {
+  if opened == t || literalOf(w.ts, v) < 0 { return opened }
+  const all = shapeMembers(w.ts, t)
+  if all.length != 1 || !isNew(w.ts, all[0]) { return opened }
+  const inside = rootOf(w.ts, all[0])
+  const at = nominalFor(w, v, inside)
+  return if at < 0 || membersOf(w.ts, rootOf(w.ts, at)).length > 1 { opened } else { inside }
 }
 
 // Constant `v` beside a value of type `t`: the nominal member that it goes to there (E3.1), or the number that all

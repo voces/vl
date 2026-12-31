@@ -1,0 +1,357 @@
+// The helpers that join and cut strings (docs/architecture/strings.md), one for each shape a module asks for.
+import { REP_NEVER } from "./rep_table"
+import { IrFn, OStr, OVar, Opnd, irGlobalNote, oiOf, sIf } from "./ir"
+import {
+  HELP_STR_EQ,
+  HELP_STR_EQ_VIEW,
+  Module,
+  ba8Ty,
+  bl8Ty,
+  helpFn,
+  sBackTy,
+  sTy,
+  synthFmtScratchIdx,
+} from "./gen_state"
+import {
+  BOOL,
+  Build,
+  I32,
+  I64,
+  add,
+  arr,
+  atLeast0,
+  back,
+  begin,
+  byteAt,
+  clamped,
+  close,
+  def,
+  eff,
+  eqz,
+  field,
+  fresh,
+  i32,
+  ifValue,
+  instr,
+  keep,
+  local,
+  op,
+  open,
+  param,
+  plus,
+  put,
+  raw,
+  set,
+  str,
+  strBack,
+  strLen,
+  strStart,
+  sub,
+  test,
+  whenDo,
+} from "./ir_build"
+
+// A string that a text helper reads: its length, held, and where its bytes are.
+type TextPart = {
+  heap: i32,
+  back: () => Opnd,
+  start: () => Opnd,
+  n: OVar,
+}
+
+// The parameters of a text helper's part of kind `kind` (`gen_state.vl:textFn`), then what reads the part, for once
+// every parameter is made.
+function textParam(self: Build, kind: i32): () => TextPart {
+  const heap = sBackTy(self.gen)
+  if kind == 's' {
+    const s = self.param(str(self.gen))
+    return () => {
+      heap,
+      back: () => self.field(s, sTy(self.gen), 0, arr(self.gen, heap, false)),
+      start: () => self.strStart(s),
+      n: self.keep(self.strLen(s)),
+    }
+  }
+  const bk = self.param(arr(self.gen, heap, false))
+  const start = self.param(I32)
+  const n = self.param(I32)
+  return () => { heap, back: () => bk, start: () => start, n }
+}
+
+// The text of each integer of `nums`, written one after another by the module's `toStringI64Into` into its scratch
+// bytes. No other join writes there before the helper has copied them.
+function numberTexts(self: Build, nums: OVar[]): TextPart[] {
+  if nums.length == 0 { return [] }
+  const gen = self.gen
+  const list = arr(gen, bl8Ty(gen), false)
+  const g = -2 - synthFmtScratchIdx(gen)
+  irGlobalNote(self.fn, g, list)
+  const scratch = () => self.def(list, { ggSym: g, ggNonNull: false, ggNn: -1 })
+  let from: Opnd = i32(0)
+  const out: TextPart[] = []
+  for x in nums {
+    const at = from
+    const end = self.keep(
+      self.raw(
+        I32,
+        "call",
+        -1,
+        [x, scratch(), at],
+        gen.unit.umIntText,
+      ),
+    )
+    out.push(
+      {
+        heap: ba8Ty(gen),
+        back: () => self.field(scratch(), bl8Ty(gen), 0, arr(gen, ba8Ty(gen), false)),
+        start: () => at,
+        n: if out.length == 0 { end } else { self.keep(self.sub(end, at)) },
+      },
+    )
+    from = end
+  }
+  return out
+}
+
+// Copies string `p` to `bk` from `at` on. One byte, as of a separator, takes no call of the engine's copy.
+function putText(self: Build, bk: OVar, at: Opnd, p: TextPart) {
+  const heap = sBackTy(self.gen)
+  self.open()
+  self.eff(
+    "array.set",
+    heap,
+    [bk, at, self.raw(I32, "array.get", p.heap, [p.back(), p.start()], 0)],
+    0,
+  )
+  const one = self.close()
+  self.open()
+  self.eff("array.copy", heap, [bk, at, p.back(), p.start(), p.n], p.heap)
+  const more = self.close()
+  self.put(sIf(self.test("eq", p.n, i32(1)), one, more, -1, false))
+}
+
+// The helper of text shape `shape` (`gen_state.vl:textFn`): `(...parts) -> (backing, start, length)`, of which the
+// caller makes the string, so one that stays in its function needs no object. An append with a buffer takes the
+// buffer and its edge too, and gives both back: it writes in place only where the string it grows ends (or, before its
+// start, begins) at that edge of that buffer, so no other string's bytes change.
+export function textHelp(gen: Module, shape: string): IrFn {
+  const hb = begin(gen, REP_NEVER)
+  const nums: OVar[] = []
+  let texts: TextPart[] = []
+  const read: (() => TextPart)[] = []
+  for i in 1 until shape.length {
+    if shape[i] == 'n' {
+      const at = nums.length
+      nums.push(hb.param(I64))
+      read.push(() => texts[at])
+    } else {
+      read.push(hb.textParam(shape[i]))
+    }
+  }
+  const how = shape[0]
+  if how == 'c' {
+    hb.sliceText(read[0])
+  } else {
+    const buf = if how == 'g' || how == 'j' { null } else { hb.param(back(gen)) }
+    const edge = if buf == null { null } else { hb.param(I32) }
+    texts = hb.numberTexts(nums)
+    const ps = read.map((f) => f())
+    if how == 'j' {
+      hb.joinTexts(ps)
+    } else {
+      hb.growText(ps, buf, edge, how == 'b')
+    }
+  }
+  hb.fn.irBody = hb.close()
+  return hb.fn
+}
+
+// Gives the values that `vs` hold, at the helper's end.
+function retAll(self: Build, vs: OVar[]) {
+  self.fn.irRetExtra = vs.map((v) => v.ov)
+}
+
+// A slice of string `s` shares its bytes: the bounds are the next two parameters.
+function sliceText(self: Build, s: () => TextPart) {
+  const from = self.param(I32)
+  const to = self.param(I32)
+  const p = s()
+  const n = self.keep(p.n)
+  self.set(from, self.clamped(from, n))
+  self.set(to, self.clamped(to, n))
+  self.set(n, self.atLeast0(self.sub(to, from)))
+  const bk = self.keep(p.back())
+  self.set(from, self.add(p.start(), from))
+  self.retAll([bk, from, n])
+}
+
+// The strings `ps`, one after another in new bytes that hold no more.
+function joinTexts(self: Build, ps: TextPart[]) {
+  const made = arr(self.gen, sBackTy(self.gen), false)
+  const all = self.keep(sumOf(self, ps))
+  const bk = self.keep(
+    self.raw(made, "array.new_default", sBackTy(self.gen), [all], 0),
+  )
+  const zero = self.keep(i32(0))
+  self.putTexts(bk, i32(0), ps)
+  self.retAll([bk, zero, all])
+}
+
+function sumOf(self: Build, ps: TextPart[]): Opnd {
+  let all: Opnd = ps[0].n
+  for i in 1 until ps.length { all = self.add(all, ps[i].n) }
+  return all
+}
+
+// Copies `ps` one after another to `bk` from `from` on.
+function putTexts(self: Build, bk: OVar, from: Opnd, ps: TextPart[]) {
+  self.putText(bk, from, ps[0])
+  if ps.length == 1 { return }
+  const at = self.keep(self.add(from, ps[0].n))
+  for i in 1 until ps.length {
+    self.putText(bk, at, ps[i])
+    if i + 1 < ps.length { self.set(at, self.add(at, ps[i].n)) }
+  }
+}
+
+// String `ps[0]` with the others after it, or, `before`, the last with the others before it. It grows in place where
+// its bytes have room on that side and, given `buf`, it is at `edge` of that buffer. Where it isn't, a new buffer has no
+// room to spare; where only room is missing, the new one is twice as large.
+function growText(
+  self: Build,
+  ps: TextPart[],
+  buf: OVar | null,
+  edge: OVar | null,
+  before: boolean,
+) {
+  const heap = sBackTy(self.gen)
+  const made = arr(self.gen, heap, false)
+  const own = if before { ps[ps.length - 1] } else { ps[0] }
+  const added = if before { ps.slice(0, -1) } else { ps.slice(1) }
+  const more = if added.length == 1 { added[0].n } else { self.keep(sumOf(self, added)) }
+  const all = self.keep(self.add(own.n, more))
+  const start = self.keep(own.start())
+  const bk = self.keep(own.back())
+  const old = self.fresh(made)
+  const sizeOf = () => self.raw(I32, "array.len", heap, [bk], 0)
+  const room = () => if before { self.instr(BOOL, 0x4e, [start, more]) } else { self.instr(BOOL, 0x4c, [self.add(start, all), sizeOf()]) }
+  const twice = () => self.add(self.op(I32, "mul", all, i32(2)), i32(16))
+  // The bytes of `own` in new ones of `size`.
+  const move = (size: Opnd) => {
+    self.set(old, bk)
+    const at = self.fresh(I32)
+    self.set(bk, self.raw(made, "array.new_default", heap, [size], 0))
+    self.set(at, if before { self.sub(sizeOf(), own.n) } else { i32(0) })
+    self.eff("array.copy", heap, [bk, at, old, start, own.n], heap)
+    self.set(start, at)
+  }
+  if buf == null || edge == null {
+    self.whenDo(self.eqz(room()), () => { move(twice()) })
+  } else {
+    const ours = self.keep(
+      self.instr(
+        BOOL,
+        0x71,
+        [
+          self.raw(BOOL, "ref.eq", -1, [bk, buf], 0),
+          self.instr(
+            BOOL,
+            0x46,
+            [if before { start } else { self.add(start, own.n) }, edge],
+          ),
+        ],
+      ),
+    )
+    self.whenDo(self.eqz(self.instr(BOOL, 0x71, [ours, room()])), () => {
+      move(self.raw(I32, "select", -1, [twice(), all, ours], 0))
+    })
+  }
+  if before { self.set(start, self.sub(start, more)) }
+  const from = self.keep(if before { start } else { self.add(start, own.n) })
+  self.putTexts(bk, from, added)
+  if buf == null || edge == null { return self.retAll([bk, start, all]) }
+  self.set(edge, if before { start } else { self.add(start, all) })
+  self.retAll([bk, start, all, bk, edge])
+}
+
+// Whether a compare with `lit` calls the general one: past a few bytes, unless `tells` names the bytes to test.
+export function comparesByCall(
+  viewed: boolean,
+  lit: OStr,
+  tells: i32[] | null,
+): boolean {
+  return tells == null
+    && lit.osText.length > (if viewed { TEST_VIEW_BYTES } else { TEST_BYTES })
+}
+
+// The longest literal compared byte by byte, not by a call: with a string, whose identity the call tests first, and
+// with one held as its fields, which is never the literal's own object.
+const TEST_BYTES = 2
+const TEST_VIEW_BYTES = 8
+
+// Whether the operand, a string or, `viewed`, its fields, is literal `lit`; written where it is asked. A string of
+// another length is told by that alone. Given `tells`, only the bytes at these places are compared.
+export function literalHelp(
+  gen: Module,
+  viewed: boolean,
+  lit: OStr,
+  tells: i32[] | null,
+): IrFn {
+  const hb = begin(gen, REP_NEVER)
+  const text = lit.osText
+  const read: { start: () => Opnd, n: () => Opnd, back: () => Opnd, given: Opnd[] } = if viewed {
+    const bk = hb.param(arr(gen, sBackTy(gen), false))
+    const start = hb.param(I32)
+    const n = hb.param(I32)
+    {
+      start: () => start,
+      n: () => n,
+      back: () => bk,
+      given: [bk, start, n, lit],
+    }
+  } else {
+    const s = hb.param(str(gen))
+    {
+      start: () => hb.strStart(s),
+      n: () => hb.strLen(s),
+      back: () => hb.strBack(s),
+      given: [s, lit],
+    }
+  }
+  let same: Opnd = i32(0)
+  if text.length == 0 {
+    same = hb.eqz(read.n())
+  } else {
+    const out = hb.local(BOOL, -1)
+    hb.open()
+    if comparesByCall(viewed, lit, tells) {
+      const f = helpFn(gen, if viewed { HELP_STR_EQ_VIEW } else { HELP_STR_EQ })
+      hb.set(out, hb.raw(BOOL, "call", -1, read.given, f))
+    } else {
+      const byteIs = (k: i32) => {
+        const bk = read.back()
+        const byte = hb.byteAt(bk, hb.plus(read.start(), k))
+        return hb.instr(BOOL, 0x46, [byte, i32(text[k])])
+      }
+      const ks: i32[] = []
+      if tells == null {
+        for k in 0 until text.length { ks.push(k) }
+      } else {
+        ks.push(...tells)
+      }
+      let all = byteIs(ks[0])
+      for k in ks.slice(1, ks.length) {
+        all = hb.instr(BOOL, 0x71, [all, byteIs(k)])
+      }
+      hb.set(out, all)
+    }
+    const told = hb.close()
+    hb.open()
+    hb.set(out, oiOf(BOOL, 0))
+    const no = hb.close()
+    same = hb.ifValue(hb.test("eq", read.n(), i32(text.length)), out, told, no)
+  }
+  if same is OVar { hb.fn.irRetExtra = [same.ov] }
+  hb.fn.irBody = hb.close()
+  return hb.fn
+}

@@ -128,6 +128,8 @@ the owner, who may change the rule instead.
 
 With "expected …, got …":
 
+- A list or a record in a variable that holds a new record, at a union with a `new` type inside: `const l = [{ a: 1 }]` at an
+  `(N | M)[]` for `type N = new { a: i32 }` and `type M = { a: i32, w: i32 | null }`. `usualIn` asks only the outermost type.
 - A decimal by its name in a call at a place of another number type: `generics/destination-binds-literal-type-param.vl`. So is one whose place
   is that of the result of a function it is passed on to: `function two(x): f64[] { return id(x) }` with `two([3])`.
 - A new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
@@ -357,3 +359,5 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [T3.6](../spec/types.md#t3-6), a literal in a list beside a typed value and a float literal | `const xs: (i32 \| f64)[] = [n, 2.5, 7]` for an `i32` `n` | 7 is an `f64` | an `i32`, the type of `n` |
 | [T6.2a](../spec/records.md#t6-2a), a list literal used at an `f64[]` | `const xs = [1]`, `const f = () => xs`, `const ys: f64[] = xs` | refused, as without the lambda | takes it, and `xs` is an `f64[]` |
 | [T6.2a](../spec/records.md#t6-2a), an element that holds a list literal, used at an `i64[]` | `const a = [1]`, `const m = [a]`, `const c: i64[] = m[0]` | refused, as for a field `r.list` | takes it, and all have an `i64[]` |
+| [E3.1](../spec/expressions.md#e3-1), a choice of numbers beside a map value of a `new` type over `i64` | `m[k] == if c { 1 } else { 2 }` for a `Map<string, Id>` with `type Id = new i64` | compares at `Id`, as `m[k] == 1` | refused: "cannot compare Id \| null with i32" |
+| [E3.1](../spec/expressions.md#e3-1), a map whose keys are of a `new` type made of a list and a text | `m.has(["a"])` for keys of `new (readonly S[] \| S)` | looks the key up | the compiler stops |

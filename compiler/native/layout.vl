@@ -1,0 +1,232 @@
+// Where each part of an object stands in memory. This table alone knows how wide a header and a reference are.
+//
+// A reference is the object's distance from the start of the heap in steps of eight bytes, and 0 is null. An object is
+// its header and then its parts. The low byte of a header is the collector's, and the three above it say the type.
+import { includes } from "std:array"
+import { max } from "std:math"
+import { i32ToStr } from "../ast"
+import { HEAP_ARRAY, HEAP_STRUCT, HeapPart, HeapType } from "../heap_types"
+
+// The bytes of a header and of a reference in an object, each 4 or 8. A reference is never the wider one.
+export type Sizes = { header: i32, ref: i32 }
+export const SMALL_SIZES: Sizes = { header: 4, ref: 4 }
+
+// The steps in which objects stand, in bytes, and as a power of 2.
+export const STEP = 8
+export const STEP_BITS = 3
+
+// The bits of a header: set where the object has moved, to the place that stands behind its header, and in one that never
+// does.
+export const HEAD_MOVED = 1
+export const HEAD_STAYS = 16
+export const HEAD_BITS = 8
+
+// An object's size in bytes, by part its distance from the object's start, and the distances of the references. An array
+// has one part, its first element, `each` bytes from the next, and its length, an `i32`, at `count`; `size` is what it
+// takes with no element. For a record `each` is 0.
+export type Layout = {
+  size: i32,
+  at: i32[],
+  refs: i32[],
+  each: i32,
+  count: i32,
+}
+
+// The types of a program, by heap index: the layout of each, and the numbers that its own and those of the types that
+// extend it have, from `first` to `last`. Every record's number is below every array's, and none is 0.
+export type Table = {
+  sizes: Sizes,
+  types: (HeapType | null)[],
+  layouts: (Layout | null)[],
+  first: i32[],
+  last: i32[],
+  records: i32,
+  all: i32,
+}
+
+// The place `at` in the code behind a call, and the distances from rbp of the references that the frame there holds.
+export type Site = { at: i32, refs: i32[] }
+
+// The tables that the collector reads, each number an `i32`. `lists` has one for each kind of object, its size, how many
+// references it has and where, and one for each kind of site, how many and where; `types` and `sites` say by type number
+// and by place in the code where in `lists` theirs begins. The first list is that of the module's variables.
+export type Lists = { types: i32[], sites: i32[], lists: i32[] }
+
+export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
+  const lists: i32[] = [variables.length, ...variables]
+  const types: i32[] = [0]
+  for i in 0 until x.layouts.length {
+    const l = x.layouts[i]
+    if l == null { continue }
+    while types.length <= x.first[i] { types.push(0) }
+    types[x.first[i]] = lists.length
+    lists.push(l.size, l.refs.length, ...l.refs)
+  }
+  // Many places hold references at the same distances.
+  const had: Map<string, i32> = Map()
+  const at: i32[] = []
+  for s in sites {
+    const key = s.refs.map((r) => i32ToStr(r)).join(" ")
+    const known = had[key] ?? lists.length
+    if known == lists.length {
+      had[key] = known
+      lists.push(s.refs.length, ...s.refs)
+    }
+    at.push(s.at, known)
+  }
+  return { types, sites: at, lists }
+}
+
+export function partBytes(p: HeapPart, sizes: Sizes): i32 {
+  return match p.hpAs {
+    "i8" => 1
+    "i16" => 2
+    "i32" | "f32" => 4
+    "i64" | "f64" => 8
+    "v128" => 16
+    "ref" => sizes.ref
+  }
+}
+
+// `at` or the next multiple of `n`, a power of 2.
+function up(at: i32, n: i32): i32 { return (at + n - 1) & -n }
+
+type Hole = { from: i32, to: i32 }
+
+// Each part goes to the lowest place that is free and fits it. That depends only on the parts before it, so a type has
+// the parts of the one that it extends where that has them.
+export function layoutOf(t: HeapType, sizes: Sizes): Layout {
+  let holes: Hole[] = []
+  let end = sizes.header
+  const take = (n: i32): i32 => {
+    const align = if n > 8 { 8 } else { n }
+    for h, i in holes {
+      const at = up(h.from, align)
+      if at + n <= h.to {
+        const rest = [{ from: h.from, to: at }, { from: at + n, to: h.to }]
+        holes = [
+          ...holes.slice(0, i),
+          ...rest.filter((r) => r.from < r.to),
+          ...holes.slice(i + 1, holes.length),
+        ]
+        return at
+      }
+    }
+    const at = up(end, align)
+    if at > end { holes.push({ from: end, to: at }) }
+    end = at + n
+    return at
+  }
+  const count = if t.htArray { take(4) } else { 0 }
+  const at: i32[] = []
+  const refs: i32[] = []
+  for p in t.htParts {
+    const n = partBytes(p, sizes)
+    const k = take(n)
+    at.push(k)
+    if p.hpAs == "ref" { refs.push(k) }
+  }
+  if t.htArray {
+    const each = partBytes(t.htParts[0], sizes)
+    return { size: at[0], at, refs, each, count }
+  }
+  // A moved object says its new place behind its header.
+  const size = up(max(end, sizes.header + sizes.ref), STEP)
+  return { size, at, refs, each: 0, count }
+}
+
+export function tableOf(types: (HeapType | null)[], sizes: Sizes): Table {
+  const x: Table = {
+    sizes,
+    types,
+    layouts: types.map(
+      (t) => if t == null { null } else { layoutOf(t, sizes) },
+    ),
+    first: types.map((_) => 0),
+    last: types.map((_) => -1),
+    records: 0,
+    all: 0,
+  }
+  const kinds: Map<i32, i32[]> = Map()
+  for t, i in types {
+    if t != null && t.htOver >= 0 {
+      const own = kinds[t.htOver] ?? []
+      own.push(i)
+      kinds[t.htOver] = own
+    }
+  }
+  function number(i: i32) {
+    x.all += 1
+    x.first[i] = x.all
+    for k in kinds[i] ?? [] { number(k) }
+    x.last[i] = x.all
+  }
+  for arrays in [false, true] {
+    for t, i in types {
+      if t != null && t.htArray == arrays && t.htOver < 0 { number(i) }
+    }
+    if !arrays { x.records = x.all }
+  }
+  return x
+}
+
+// The least and the greatest number of a type that is a `heap`, or null for a kind that no object here can be told by.
+export function numbersOf(x: Table, heap: i32): i32[] | null {
+  if heap == HEAP_STRUCT { return [1, x.records] }
+  if heap == HEAP_ARRAY { return [x.records + 1, x.all] }
+  if heap < 0 || x.first[heap] == 0 { return null }
+  return [x.first[heap], x.last[heap]]
+}
+
+// ── the second calculation ───────────────────────────────────────────────────
+
+// What is wrong with the layouts of `x`, or null: byte by byte, no two parts share one, none stands across its own width,
+// none could stand lower, and a type agrees with the one it extends.
+export function layoutMistake(x: Table): string | null {
+  for t, i in x.types {
+    const l = x.layouts[i]
+    if t == null || l == null { continue }
+    const name = "heap type " + i32ToStr(i)
+    const taken: boolean[] = []
+    const fits = (at: i32, n: i32): boolean => {
+      for k in at until at + n {
+        if k < taken.length && taken[k] { return false }
+      }
+      return at % (if n > 8 { 8 } else { n }) == 0
+    }
+    const put = (at: i32, n: i32): string | null => {
+      if !fits(at, n) { return name + " has two parts at one place" }
+      for lower in 0 until at {
+        if fits(lower, n) { return name + " has a part too high" }
+      }
+      while taken.length < at + n { taken.push(false) }
+      for k in at until at + n { taken[k] = true }
+      return null
+    }
+    let wrong = put(0, x.sizes.header)
+    if t.htArray { wrong = wrong ?? put(l.count, 4) }
+    let refs = 0
+    for p, k in t.htParts {
+      wrong = wrong ?? put(l.at[k], partBytes(p, x.sizes))
+      if p.hpAs == "ref" {
+        refs += 1
+        if !l.refs.includes(l.at[k]) { wrong = name + " misses a reference" }
+      }
+    }
+    if refs != l.refs.length { wrong = name + " has too many references" }
+    if !t.htArray
+      && (l.size % STEP != 0
+        || l.size < taken.length
+        || l.size >= max(taken.length, x.sizes.header + x.sizes.ref) + STEP) {
+      wrong = name + " has a wrong size"
+    }
+    const over = if t.htOver >= 0 { x.layouts[t.htOver] } else { null }
+    if over != null {
+      for at, k in over.at {
+        if l.at[k] != at { wrong = name + " differs from what it extends" }
+      }
+    }
+    if wrong != null { return wrong }
+  }
+  return null
+}

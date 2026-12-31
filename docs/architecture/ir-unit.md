@@ -167,7 +167,8 @@ has that index, so a name that a unit holds can always be asked for in a later m
 named by its text, by what a constant list or box holds, by its append's place and end, by the type of an empty block, or as the digits' scratch
 or one of a failing index's two. A map's heap type is named by its kind of key and its lists,
 and a map's helper by that type. A helper that compares or hashes is named by the content of the rep it works on,
-with heap types by name: reps of one content are stored alike, and one's helper serves the other. The module's
+with heap types by name: reps of one content are stored alike, and one's helper serves the other. A text helper is
+named by its shape (`gen_state.vl:textFn`), which is all that its code follows from. The module's
 `toStringI64Into` is named by that part (`i`), so kept code calls the one this module has, and a module with none stops; where a unit also calls that function itself,
 the key says so. An index with no name refuses the unit.
 
