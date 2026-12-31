@@ -156,8 +156,9 @@ print(make().v) // prints 4
 ### <a id="m2-5"></a>**M2.5** What the host sees
 
 What the entry module exports, the built WASM module exports too. Other modules' exports are only
-for the VL modules that import them. `docs/guide/extern.md` says how the host calls an export. [M8](#m8) is the
-other direction: what a program uses of the host.
+for the VL modules that import them. `docs/guide/extern.md` says how the host calls an export. An
+`export extern function` is not exported to the host ([M8.1](#m8-1)). [M8](#m8) is the other direction: what a
+program uses of the host.
 
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
 > would keep code that nobody calls. A number crosses to the host as it is. A string, list or record crosses
@@ -1030,6 +1031,7 @@ export function step() { counter += width as i64 }
 - **An `extern let`** can change at any time. Each read gives its value at that moment, and an assignment changes it
   for its owner too.
 - **An `extern const`** can only be read.
+- **An `export extern let`** or `export extern const` in the entry module is exported to the host as well.
 - **The rules of [M8.1](#m8-1)** hold here too: the host must provide the variable, and two modules that declare one
   name must agree, also on `let` or `const`. A function and a variable cannot share a name.
 

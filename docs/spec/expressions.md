@@ -350,8 +350,8 @@ f(3)
 
 **Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
 compare them. This happens only if both sides are, or hold, such a value. If VL comes to a difference before it goes
-round, the answer is `false`. Otherwise the program stops, even if there is a difference elsewhere. The order in
-which the parts are compared is not fixed. Values without a ring never stop the program, however deep they are.
+round, the answer is `false`. Otherwise the program stops, even if there is a difference elsewhere, unless both
+sides hold the same object there. The order in which the parts are compared is not fixed. Values without a ring never stop the program, however deep they are.
 
 ```vl
 type Node = { v: i32, next: Node | null }
