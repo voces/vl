@@ -8,10 +8,10 @@
 traps; only which wasm function runs each trip changes.
 
 **Invariant.** Every loop of the input module that lies in run-once code, other than those
-"Chunked loops" leaves in place, runs in a chunk whose first `CHUNK_CALLS` calls from its driver
-run a copy of the loop whose every trip passes one counter at the loop head, which returns at
-`CHUNK_TRIPS`; later calls run a copy with no counter, in which every inner loop that holds no
-loop runs in place, and every chunk carries a `--no-inline` mark.
+"Chunked loops" leaves in place, runs in a chunk that carries a `--no-inline` mark. Every trip of it
+passes one counter at the loop head, which returns at `CHUNK_TRIPS`, except in the second copy that a
+loop that is not long ("One copy of a long loop") also has: calls past the first `CHUNK_CALLS` run it, and
+every inner loop that holds no loop runs in place there.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -68,7 +68,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 - **Non-null references:** every carried local and every result slot of non-null reference type
   travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
   read, and the parent casts it after the driver only on the statuses that define it.
-- **Two copies:** the chunk holds the loop twice, chosen by its last parameter. The counted copy
+- **Two copies:** the chunk of a loop that is not long holds it twice, chosen by its last parameter. The counted copy
   has one counter at the loop head, so every trip passes it whichever branch reached the head; at
   `CHUNK_TRIPS` (2^16) it returns status 0 with the carried locals. The driver counts its calls
   and asks for the counted copy for the first `CHUNK_CALLS` (64); by then V8 has optimised the
@@ -78,10 +78,21 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   and no carried values per entry of an innermost loop. A counter on every trip would cost a tight loop about a third of its
   optimised time. If the optimised code is not ready by the switch, that one call runs at the
   baseline tier, which is the behaviour without the step, never worse.
+- **One copy of a long loop:** a second copy costs the loop's whole size, and saves only the counter.
+  So a chunk holds the counted copy alone when its loop is long. A loop that is neither in another nor holds
+  one is long from `ONE_COPY_BYTES` (160). A loop that holds loops is long when each innermost one has at least
+  `HELD_BYTES` (256), since the one copy calls the inner chunk at each entry. The innermost loop of a nest
+  runs most and always has two copies; entered at most `CHUNK_CALLS` times per call of the chunk around it,
+  it stays in the counted one. The sizes are bytes of the code that holds the loop when it moves, plus
+  `CALL_BYTES` (32) per call of a defined function. Such a chunk has no copy parameter, and its driver counts
+  no calls. Over all benchmarks, files are 8% smaller for 0.1% more instructions.
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
   validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
+  that calls them, every function that loops or is past a leaf's size and that a chunk reaches through calls of lighter ones,
+  other than one of at most `ALWAYS_INLINED_OPS` (26) ops at `-O`, which stands in for the 21 size units that rung
+  always inlines (`chunkHeavyCallees`: a chunk that makes few trips
+  stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **`MOST_COPIES` is 32:** past it a call is smaller than a copy even of a small function, unless the copies'
@@ -89,6 +100,8 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   would leave out functions whose copies cost both time and size.
 - **Place in the chain:** first, before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
+- **Unique names:** a mark names a function, and the instances of a generic function share a name. So a
+  chunked module gives each later one its index as a suffix, `work@a.vl:1_7`.
 - **Types and names:** a chunk's function type reuses an existing singleton function type or is
   appended as its own implicit rec group, so no existing group changes identity. A chunk is
   appended after every function and named from its parent with a suffix holding no `*` or `?`, so
@@ -125,6 +138,9 @@ program's own trap reporter as calls. A suite that pins `wasm-opt`'s own choices
   when a chunk is an IR unit (below), which carries a melted record's fields and keeps each local's type.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
+- Only a chunked module has unique names, so elsewhere a mark can reach another instance of a generic function.
+- At `-O`, a looping helper of 22 to 26 ops that `wasm-opt` does not always inline, and that has one call site,
+  is copied into its chunk and runs at that chunk's tier.
 - `runOnceCopied` counts call sites, not size or nesting. A function that a loop, an export or a table also
   reaches is left to binaryen however often the start calls it, since a mark would keep it out of hot code too.
   Many functions that each stay under `MOST_COPIES` still add up, and multiply when they call each other.
