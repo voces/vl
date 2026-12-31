@@ -55,6 +55,9 @@ These words cannot be used as names:
     await break const continue else export extern false for function if
     import is let match null return true type while
 
+A label may still use one, as in `@for` ([L8.1](#l8-1)), and `type`, `is` and `match` may name a field
+([grammar.md G7](grammar.md#g7)).
+
 ```vl
 let match = 1 // refused: `match` is a keyword and can't name a variable — rename it
 ```
@@ -380,7 +383,8 @@ A backtick does not start a string, and is refused.
 ### <a id="l8-1"></a>**L8.1** `@name`
 
 `@name` is a label. It stands before a loop or block, and after `break` or `continue`
-([statements.md](statements.md)). An `@` by itself is refused.
+([statements.md](statements.md)). The name may be a keyword, as in `@for while …`, because
+the `@` already marks it as a label. An `@` by itself is refused.
 
 ```vl
 let n = 0
