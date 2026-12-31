@@ -5,14 +5,16 @@
 **Status:** partial
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
-`compiler/native/x64.vl` alone writes the bytes, each operand exactly.
+`compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
+or a constant that refers to a new one has its mark.
 
 ## Prevents by construction
 
 An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
-into an object. A raw access that reaches an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
+into an object. A new object lost because only an old one refers to it: a write of a reference that
+neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
 empty.
 
@@ -84,7 +86,8 @@ empty.
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
   function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
-  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied. Then come the constants, and
+  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied,
+  but never more than half of what old objects may still take. Then come the constants, and
   then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
   to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks. One of all
   objects runs when old ones take half as many pages again as the last such collection left, and 16 blocks at least,
@@ -94,12 +97,13 @@ empty.
   counts as old and doesn't move: a collection of all marks it, and it wastes less than one page. So 7/16 of the heap can be
   alive whatever the sizes of what moves, less some 60 blocks and the constants: almost 14 GB, and almost 16 GB of small
   objects. Large arrays that lie scattered, dead or alive, can leave no place for a block before that, which ends the
-  program. Where the system has fewer addresses the heap is smaller, and 128 blocks at least.
+  program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
   It finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
   there as references.
-- **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`,
-  and `arrays.vl:noteSeveral` for a copy or a fill, ask behind each write whether the reference is one to a new object and
-  the object written to an old one or a constant: two compares with constants, since the area's place is fixed. Only then
+- **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
+  asks behind each write whether the reference is one to a new object and the object written to an old one or a constant:
+  two compares with constants, since the area's place is fixed. `arrays.vl:noteSeveral` does so for a copy or a fill, first
+  of the array and then of each reference. Only then
   `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
   counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
   length. Bits and list lie behind the heap and take a sixteenth of its addresses, and memory only where they are used.
@@ -144,7 +148,7 @@ empty.
   starts has the system's default, which ends it.
 - **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
-- **Proof.** With `Shape.moves` there is a collection whenever an object is made, in turn of new objects and of all, the old ones are overwritten with what no
+- **Proof.** With `Shape.moves` a collection of new objects and one of all run whenever an object is made, the old ones are overwritten with what no
   object begins with, which a collection stops at, and so are the registers that a call may change.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`

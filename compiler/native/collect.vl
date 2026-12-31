@@ -68,13 +68,11 @@ const MAIN_AT = 272
 // Which references a collection follows: the ones from the first of these on, as many as the second says.
 const LEAST_AT = 304
 const SPAN_AT = 312
-// Whether the last collection moved all objects.
-const WHOLE_AT = 320
 // The first page of the last large object.
 const LARGE_AT = 96
 // Where to look for room for a block.
 export const SEARCH_AT = 104
-// The first page that isn't the constants'.
+// The first page behind the area for new objects and the constants.
 export const FRESH_AT = 112
 export const PAGES_AT = 120
 const COUNT_AT = 128
@@ -97,8 +95,8 @@ export const START_AT = 248
 // Whether the program is stopping, so that output which can't be written is dropped.
 export const QUIET_AT = 256
 // How many steps the last collection of new objects copied.
-const KEPT_AT = 328
-export const AFTER_WORDS = 336
+const KEPT_AT = 320
+export const AFTER_WORDS = 328
 
 // A chain by the address of its four words.
 const NEXT = 0
@@ -263,7 +261,7 @@ function ret(w: Write, v: Val) { stmt(w, { rtHas: true, rtV: val(v) }) }
 // What the program is built with: the sizes in its objects, and `moves`, by which every object moves whenever a new one is
 // made, as a test of the lists of references. `most` is how many blocks it asks the system for, and `skips` how many of
 // them it never uses, as a test of what happens at the heap's end: a collection's limit doesn't know of them.
-// New objects fill `young` blocks before a collection. A heap needs 64 blocks for the area and the copies.
+// New objects fill `young` blocks before a collection. A heap needs `spareBlocks` beside the area and the constants.
 export type Shape = {
   sizes: Sizes,
   moves: boolean,
@@ -276,7 +274,8 @@ export function youngEnd(s: Shape): i32 { return s.young * AREA * BLOCK }
 // The first constant's step. The one before it stays empty, so that not every number is one of an object that may move.
 export function constantsFrom(s: Shape): i32 { return youngEnd(s) + 1 }
 // The blocks that a collection may need beside those of old objects: for what it copies there from new ones, twice, since a
-// collection of all may follow, and once more for the copies of that. A block may be left an eighth empty.
+// collection of all may follow, and once more for the copies of that. A block may be left an eighth empty. Where new
+// objects have more room than `young`, it is at most half of what old ones may still take (`ROOM`), which covers that.
 export function spareBlocks(s: Shape): i32 {
   return 2 + 3 * (s.young * 8 ~/ 7 + 2)
 }
@@ -576,7 +575,6 @@ export function collector(
     const old = let_(w, 0)
     const oldPlain = let_(w, 0)
     const end_ = youngEnd(s)
-    store(w, t, WHOLE_AT, whole)
     store(w, t, LEAST_AT, 1)
     store(w, t, SPAN_AT, end_ - 1)
     if_(w, isWhole(), () => {
@@ -645,8 +643,8 @@ export function collector(
       )
       while_(w, () => asks(w, "ne", bits, 0), () => {
         const slot = let_(w, plus(w, from, times(w, ctz(w, bits), s.sizes.ref)))
-        const least = let_(w, 1)
-        const span = let_(w, end_ - 1)
+        const least = let_(w, load(w, t, LEAST_AT))
+        const span = let_(w, load(w, t, SPAN_AT))
         moveOne(w, t, slot, least, span, loadRef, storeRef)
         set(w, bits, op(w, "and", bits, op(w, "sub", bits, 1)))
       })
@@ -758,7 +756,9 @@ export function collector(
     }
     const isLarge = () => asks(w, "gt", steps, LARGEST ~/ STEP)
     if s.moves {
-      collect(op(w, "sub", 1, load(w, t, WHOLE_AT)))
+      // The first asks for each mark, and the second for each reference.
+      collect(0)
+      collect(1)
     } else {
       const most = load(w, t, LIMIT_AT)
       const few = () => if_(w, isLarge(), () => {}, () => collect(0))
@@ -789,7 +789,8 @@ export function collector(
     }
     if !s.moves {
       if_(w, isLarge(), () => {}, () => {
-        // Four times the stack or eight times what the last one copied, half of what old objects may still take, and the area at most.
+        // Four times the stack or eight times what the last one copied, but half of what old objects may still take, and the
+        // area, at most.
         const room = let_(
           w,
           op(w, "shru", op(w, "sub", t, frame), STEP_BITS - 2),
