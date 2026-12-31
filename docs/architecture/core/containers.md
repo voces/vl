@@ -35,7 +35,7 @@ no refusal but one under Gaps depends on it.
 **Into a slot.** `compiler/core/lists.vl:intoSlot` takes each value that a literal, an assignment or a `push` puts in
 a list or a record. It delivers the value, which is where a mistake is reported, at the value's own node, and logs the
 put (`compiler/core/storage.vl:putInto`). What a list stores (`slotOf`) and what reading it gives (`readOf`) are two
-questions: a `u8[]` stores a byte and gives an `i32`, and a `K[]` stores a `K` and gives "a `K`, or any narrower value
+questions: a `K[]` stores a `K` and gives "a `K`, or any narrower value
 put there".
 
 **What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w` itself, whose type may
@@ -79,11 +79,14 @@ twice, one that the host sees, and a list of records are set by the start.
 could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the index and stores. `xs[i] op=
 e` computes the place once.
 
-**Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
-stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
-so what goes into it is cut first (`compiler/core/lists.vl:intoField`), or as it goes into the variable that keeps it
-until the record is made (`build_records.vl:asKept`). A list literal at a union of such lists is
-the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
+**Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) is a type of its own that has the
+room of an `i32` everywhere but in a list, which stores each element in one or two bytes. Since only a number that is
+shown to fit becomes one (`fits.vl:isWithin`, and `values.vl:asSmall` by the bits that `joints.vl:roomOf` counts), no
+store cuts anything. A list of them is stored apart from every other list, and `fits.vl:isPackedApart` keeps the two
+from standing in for each other. What makes an `i32` of one is asked in two places: `values.vl:asWide` for operators,
+and `asTaken` for a place that has no written type and can be written later. A list literal at a union of lists of small
+integers is the one that holds each number written in it, and is refused where none or several do
+(`build_lists.vl:smallIn`).
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
@@ -255,7 +258,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 ## Prevents by construction
 
 - A value that is put in a slot and that the program's layouts don't know of.
-- A small integer field that holds more than its low bits, whichever way the record was built or written.
+- A small integer that holds a number outside its type, whichever way it was stored.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.

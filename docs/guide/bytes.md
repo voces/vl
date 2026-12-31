@@ -144,13 +144,13 @@ as a parser does anyway.
 ## Single bytes
 
 There is no 8-bit read, because indexing already is one. A `u8[]` element reads as 0 to 255, so
-an unsigned byte needs no function. For a signed byte, shift left by 24 and back:
+an unsigned byte needs no function. For a signed byte, take the same bits as an `i8`:
 
 ```vl
 const b: u8[] = [0xFF, 0x80, 0x7F]
 print(b[0]) // prints 255
-print((b[0] << 24) >> 24) // prints -1
-print((b[1] << 24) >> 24) // prints -128
+print(b[0] as% i8) // prints -1
+print(b[1] as% i8) // prints -128
 ```
 
 ## Hex
@@ -179,8 +179,8 @@ if d is HexError { print(d.kind) } else { print(d.length) } // prints character
 is easy to write on top of them. `std:buffer`'s `Buf` is for bytes that go to a host rather than
 stay in VL ([costs.md](costs.md#the-linear-memory-tier--u8-buf-and-views)).
 
-**General list helpers.** `std:array`'s generic helpers do not take a `u8[]`, because `u8` is a
-storage type and a type parameter never stands for it. `std:utf8` decodes a `u8[]` to text,
+**General list helpers.** `std:array`'s generic helpers take a `u8[]` too, as in
+`b.indexOf(0)` or `b.sort((x, y) => x < y)`. `std:utf8` decodes a `u8[]` to text,
 `std:base64` encodes one, and this module reads integers from one. To make a `u8[]` of a length
 known only at run time, use `zeroBytes(n)`: it allocates once, where a `push(0)` loop grows the
 list again and again. Then fill it by index (`b[i] = v`).

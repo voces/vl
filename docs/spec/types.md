@@ -26,7 +26,7 @@ in [functions.md](functions.md).
 | `void` | the result of a function that returns nothing ([T1.4](#t1-4)) |
 | `null` | the absence of a value ([T5](records.md#t5)) |
 | `never` | no values ([T1.5](#t1-5)) |
-| `u8`, `i8`, `u16`, `i16` | 8- and 16-bit integers, only inside lists and `flat` records ([T1.3](#t1-3)) |
+| `u8`, `i8`, `u16`, `i16` | 8- and 16-bit integers ([T1.3](#t1-3)) |
 | `v128` | a 128-bit SIMD vector, built with `std:simd` |
 
 **Unsigned integers** **[planned]**. VL gets `u32` and `u64`.
@@ -47,49 +47,97 @@ in [expressions.md §E2.3](expressions.md#e2-3).
 
 ### <a id="t1-3"></a>**T1.3** Small integers: `u8`, `i8`, `u16`, `i16`
 
-Use these types for the elements of a list (`u8[]`) or the fields of a `flat` record, so that each
-number takes one or two bytes. They cannot be used anywhere else. When you read one, you get an
-`i32`.
+| type | holds |
+| --- | --- |
+| `u8` | 0 to 255 |
+| `i8` | -128 to 127 |
+| `u16` | 0 to 65535 |
+| `i16` | -32768 to 32767 |
+
+They can be used wherever a type can. In a list and in a `flat` record each number takes one or two bytes.
+Anywhere else it takes as much room as an `i32`.
+
+**A small integer can be used wherever an `i32` can.** An operator works on it as on an `i32`, and gives
+an `i32`:
 
 ```vl
-const bs: u8[] = [255]
-print(bs[0] + 1) // prints 256
+function twice(b: u8): i32 { return b * 2 }
+const bs: u8[] = [200]
+print(twice(bs[0])) // prints 400
+print(bs[0] + bs[0]) // prints 400
 ```
 
-A variable, a parameter, a return, an ordinary field, a map value or a type argument cannot have such a
-type. Use `i32` there:
+> Open question: whether arithmetic on two values of one small type should give that type.
+
+A `u8[]` is not an `i32[]`, not even a `readonly` one, since its elements take another size. `.map((x) => x)`
+makes an `i32[]` of it.
+
+**A number can be stored in a small type if its type or the code that gives it shows that it fits.** These do:
+
+- a value of a type that has no other numbers, such as a `u8` for an `i16`, or a `1 | 2` for a `u8`
+- a constant in the range
+- `x & y`, `x | y`, `x ^ y`, `x % n` or `x >>> n` that can have no bits past the type, by the constants and small
+  integers in it: `x & 255`, or `128 | (x & 63)`
+- an `if`, `match` or `??` that gives one of these in each branch
 
 ```vl
-let b: u8 = 1 // refused: `u8` is a storage type
+function low(x: i32): u8 { return x & 255 }
+print(low(300)) // prints 44
+const n: i8 = 128 // refused: constant 128 does not fit an `i8`: it holds -128 to 127
 ```
 
-**Storing a number that is too large.** A literal must be in range: `0..255` for `u8`, `-128..127`
-for `i8`, `0..65535` for `u16` and `-32768..32767` for `i16`. A computed value keeps only its low 8
-or 16 bits:
+Any other number is refused. Say with a cast what happens if it does not fit: `as!` stops the program
+([expressions.md §E8.3](expressions.md#e8-3)), and `as%` keeps the low bits ([§E8.4](expressions.md#e8-4)):
 
 ```vl
-function put(bs: u8[], v: i32) { bs[0] = v }
+function put(bs: u8[], v: i32) { bs[0] = v } // refused: a `u8` holds 0 to 255: write `as! u8`
+const bs: u8[] = [0]
+put(bs, 300)
+```
+
+```vl
+function put(bs: u8[], v: i32) { bs[0] = v as% u8 }
 const bs: u8[] = [0]
 put(bs, 300)
 print(bs[0]) // prints 44
+bs[0] += 1 // refused: a `u8` holds 0 to 255: write `as! u8`
 ```
 
-Reading the bits back gives a positive number for `u8` and `u16`, and a signed one for `i8` and `i16`:
+**Without a written type, a place that can be written later takes an `i32`:** a `let`, and an element, value or
+field of a new list, map or record. A `const`, a loop variable and an inferred result keep the small type.
 
 ```vl
-function put(a: i8[], b: u16[], v: i32) {
-  a[0] = v
-  b[0] = v
-}
-const a: i8[] = [0]
-const b: u16[] = [0]
-put(a, b, 70200)
-print(a[0]) // prints 56
-print(b[0]) // prints 4664
+const bs: u8[] = [200]
+let sum = bs[0]
+sum += 100
+print(sum) // prints 300
+const both = [bs[0], bs[0]]
+both[0] = 1000
+print(both[0]) // prints 1000
 ```
 
-> Why: VL can see that a literal is out of range, so it says so. Checking every computed value while the
-> program runs would cost too much.
+**Generic functions.** For a `u8[]`, the `T` of a `T[]` is `u8`, and the function works on bytes. A `T` that only
+a single number decides is an `i32`, as in `id(bs[0])` for `function id<T>(x: T): T`. A type written at the call
+decides otherwise: `id<u8>(bs[0])`.
+
+**Testing.** For an `i32`, `x is u8` tests the range, and `x` is a `u8` where it holds:
+
+```vl
+function f(x: i32) {
+  if x is u8 {
+    const b: u8 = x
+    print(b)
+  } else {
+    print("no byte")
+  }
+}
+f(7) // prints 7
+f(256) // prints no byte
+```
+
+> Why: A store that silently drops bits hides a mistake, and an `i64` is not cut to an `i32` either. Which of the
+> two you want can't be guessed, so the cast says it. Places without a written type take an `i32`, so that a sum
+> begun with a byte can grow past 255.
 
 ### <a id="t1-4"></a>**T1.4** `void`: functions that return nothing
 
@@ -189,7 +237,7 @@ print(s.cpLen()) // prints 5
 | expression | gives |
 | --- | --- |
 | `s.length` | the number of bytes |
-| `s[i]` | the byte at index `i`, as an `i32` |
+| `s[i]` | the byte at index `i`, a `u8` |
 | `s.slice(a, b)` | the text from byte `a` up to, but not including, byte `b` |
 | `s.bytes()` | a new `u8[]` with the bytes |
 | `s.cpLen()` | the number of code points; `codePoints` in `std:str` lists them |
@@ -590,7 +638,7 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 
 VL converts a number for you only when no information can be lost. There are three such conversions,
 and they work everywhere a value goes to a typed place and in arithmetic: `i32` to `i64`, `i32` to
-`f64`, and `f32` to `f64`.
+`f64`, and `f32` to `f64`. A small integer converts as the `i32` that it is ([T1.3](#t1-3)).
 
 ```vl
 const a: i32 = 3
@@ -1024,6 +1072,8 @@ Records join by [records.md §T4.10](records.md#t4-10).
 | `i32`, `i64` | `i64` | `i64` holds every `i32` |
 | `i64`, `f64` | `i64 \| f64` | neither converts to the other exactly |
 | `i32`, `f32` | `i32 \| f32` | neither converts to the other exactly |
+| `u8`, `i16` | `i16` | `i16` holds every `u8` |
+| `u8`, `7` | `u8` | the literal fits a `u8`; `300` gives an `i32` |
 | `f32`, `0.1` | `f32` | the literal takes the `f32`, rounded as in `let x: f32 = 0.1` ([T2.2](#t2-2)) |
 | `i32`, `2.5` | `f64` | `2.5` does not fit `i32`, so it is an `f64`, and `i32` converts to that |
 | `f32`, `9000000000` | `i64 \| f32` | the literal does not fit `f32` exactly, so it is an `i64` |

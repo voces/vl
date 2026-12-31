@@ -2400,13 +2400,6 @@ export class Interp {
       if (arm) builtAt.set(v, { t: arm, env });
     }
     const r = this.resolve(t, env);
-    // A computed value stored at a `u8` keeps its low 8 bits.
-    // A sub-word storage type (u8, i8, u16, i16) keeps a stored value's low bits, read back
-    // zero- or sign-extended (T1.3).
-    if (r.k === "name" && r.name in SUBWORD && typeof v === "number") {
-      const [w, signed] = SUBWORD[r.name];
-      return signed ? (v << (32 - w)) >> (32 - w) : v & ((1 << w) - 1);
-    }
     // An integer constant delivered at a union holding its own literal type stays in that arm,
     // not the union's float member, through a nested or alias union too (T3.1).
     const lm = v instanceof Lit ? this.litMemberOf(v, r, env) : null;

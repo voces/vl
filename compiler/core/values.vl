@@ -189,10 +189,13 @@ import {
   same,
   shapeMembers,
   shapeOf,
+  smallRange,
   structure,
   typeKey,
   unionOf,
   unnamed,
+  wideOf,
+  wideTaken,
 } from "./shapes"
 import { givingAny, split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
@@ -2350,6 +2353,60 @@ function deliverFrom(w: Walk, v: Value, to: i32, node: i32, text: i32): Opnd {
   )
 }
 
+// `v` as the small integer type of a place of type `to` that holds all it may be, by what wrote it: `x & 255` as a `u8`.
+export function asSmall(ts: Types, v: Value, to: i32): Value {
+  if v.tree != null || v.room < 0 || v.ty != I32 || isGone(to) { return v }
+  const all = shapeMembers(ts, rootOf(ts, to))
+  const at = all.find((t) => {
+    const r = smallRange(t)
+    return r != null && (1 as i64) << v.room <= r.most + 1
+  })
+  if at == null || all.includes(I32) { return v }
+  const out = plain(at, v.op)
+  out.end = v.end
+  return out
+}
+
+// Makes `v` an `i32` where it is a small integer, as operators work on it.
+export function asWide(ts: Types, v: Value): Value {
+  return widenedTo(ts, v, wideOf(ts, v.ty))
+}
+
+// Gives `v` the type that a new place without a type takes from it: a `let`, or a part of a new list, map or record.
+export function asTaken(w: Walk, v: Value): Value {
+  return widenedTo(w.ts, v, wideHere(w, v.ty))
+}
+
+// Type `t` as such a place takes it.
+export function wideHere(w: Walk, t: i32): i32 {
+  return wideTaken(w.ts, t, w.i.types.values())
+}
+
+function widenedTo(ts: Types, v: Value, to: i32): Value {
+  if to == v.ty { return v }
+  const small = smallRange(shapeOf(ts, v.ty))
+  if v.room < 0 && small != null && small.least == 0 {
+    v.room = if small.most == 255 { 8 } else { 16 }
+  }
+  v.ty = to
+  return v
+}
+
+// A value of constant `t`, in any arm that may be taken, that is no number of small integer type `to`, or null.
+function pastSmall(t: Tree, to: i32): i64 | null {
+  const r = smallRange(to)
+  if r == null { return null }
+  if t.op == "pick" {
+    for k in t.kids {
+      const past = pastSmall(k, to)
+      if past != null { return past }
+    }
+    return null
+  }
+  const c = constAt(t, I32)
+  return if c.amiss != "none" || c.run || c.bits >= r.least && c.bits <= r.most { null } else { c.bits }
+}
+
 // Whether each of `all`, of which there is one, is a value of type `t`, which names whole numbers.
 function isEachOf(ts: Types, all: i32[], t: i32): boolean {
   const ms = shapeMembers(ts, shapeOf(ts, t))
@@ -2406,9 +2463,14 @@ function deliveredNow(
     && deliver(w.ts, v.words, to, slot).how != "refused" {
     return deliveredNow(w, plain(v.words, v.op), to, node, slot, text)
   }
-  const one = namedAt(w, v, to)
+  const one = asSmall(w.ts, namedAt(w, v, to), to)
   if one.ty != v.ty { return deliveredNow(w, one, to, node, slot, text) }
   const root = rootOf(w.ts, to)
+  const past = if v.tree == null { null } else { pastSmall(v.tree, root) }
+  if past != null {
+    fault(w, node, { q: "small range", on: root, name: intText(past) })
+    return v.op
+  }
   const named = isNew(w.ts, to) && v.tree != null && !isWritten(v)
   if v.tree != null && isNum(root) && !named {
     return numberAt(w, v, root, node)

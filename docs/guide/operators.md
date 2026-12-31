@@ -346,8 +346,7 @@ print(roundHalfUp(2.5) as! i32) // prints 3
 ```
 
 `x as u8` is the same cast with the range 0 to 255, and `as i8`, `as u16` and `as i16` have
-the ranges of those types. The result is an ordinary `i32` in that range: `u8` names a range,
-and an element type for byte lists, not a type of local or parameter. Any
+the ranges of those types. The result is a `u8`, which can be used wherever an `i32` can. Any
 number can fail it, an `i32` included, because 300 is a fine `i32` but not a byte:
 
 ```vl
@@ -356,9 +355,8 @@ print(v as? u8) // prints null
 print(200 as! u8) // prints 200
 ```
 
-A store into a `u8[]` without the cast keeps the low byte of a computed value: pushing a
-computed 300 stores 44. A literal that does not fit, such as `bytes.push(300)`, is refused. The
-cast is the range check the store does not make; [Lists, maps and sets](collections.md#bytes)
+A place for a `u8` takes a number only if it is shown to fit, as `x & 255` is. Any other needs
+`as!` or `as%`, and the error names both; [Lists, maps and sets](collections.md#bytes)
 covers byte lists.
 
 A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0, for every
@@ -389,8 +387,8 @@ from the enclosing function, which makes it the way to pass an error value up to
 | spelling | result |
 | --- | --- |
 | `i64 as% i32` | the low 32 bits, two's complement |
-| `i32 as% u8`, `i64 as% u8` | the low 8 bits, an `i32` in 0 to 255 |
-| the same `as% i8`, `as% u16`, `as% i16` | the low 8 or 16 bits, an `i32` in the range of the type |
+| `i32 as% u8`, `i64 as% u8` | the low 8 bits, a `u8` |
+| the same `as% i8`, `as% u16`, `as% i16` | the low 8 or 16 bits, as that type |
 | `i32 as% i64` | sign-extended, the same as `as` |
 | `i32 as% i32`, `i64 as% i64` | unchanged |
 

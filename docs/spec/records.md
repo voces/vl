@@ -389,7 +389,7 @@ print(loadI32(rows, 56)) // prints 7
 ```
 
 **Which fields are allowed.** `i32`, `i64`, `f32`, `f64`, the small integers `u8`, `i8`, `u16` and
-`i16` ([T1.3](types.md#t1-3)), a `new` type over `i32`, `i64`, `f32` or `f64`, or another `flat`
+`i16` ([T1.3](types.md#t1-3)), a `new` type over one of these, or another `flat`
 type. Anything else is refused, and so is a field named `size`.
 
 ```vl
@@ -1157,14 +1157,9 @@ A map key or a set element can have any type that `==` can compare. That is ever
 except the ones below, records, lists, maps, sets, and unions of these or with `null`, as long as
 each part can be a key too.
 
-**These cannot be keys:** `u8`, `i8`, `u16` and `i16` ([§T1.3](types.md#t1-3)), `void`, `never`,
-`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)). For `u8`, `i8`,
-`u16` and `i16` the error says that it is a storage type, and for `never` that it has no values. For
-the others it is "… is refused — a `Map`/`Set` key must be a value type `==` compares".
-
-```vl
-const m = Map<u8, i32>() // refused: `u8` is a storage type
-```
+**These cannot be keys:** `void`, `never`, `v128`, and a function or anything that holds one
+([§T8.4](functions.md#t8-4)). For `never` the error says that it has no values. For the others it is
+"… is refused — a `Map`/`Set` key must be a value type `==` compares".
 
 If the key type is a type parameter, each call is checked ([functions.md §T9.1](functions.md#t9-1)).
 

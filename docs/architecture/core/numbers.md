@@ -97,5 +97,5 @@ once the call is.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
-- A long calculation that a `u8` doesn't hold is cut in a `u8[]`, as any computed value, and a short one is refused.
+- A long calculation in a `u8[]` needs a cast, as any computed value, where a short one that fits needs none.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.

@@ -42,7 +42,9 @@ import {
   baseIn,
   compareShapes,
   holdsLeft,
+  isLiteral,
   isNew,
+  isSmall,
   leftOut,
   literalBase,
   membersOf,
@@ -53,15 +55,18 @@ import {
   shapeMembers,
   shapeOf,
   showType,
+  smallsWith,
   structure,
   unionOf,
   untyped,
+  wholeOf,
   withoutName,
 } from "./shapes"
 import {
   FITS,
   NEVER_FITS,
   NO,
+  YES,
   holdsAny,
   holdsExactly,
   holdsHole,
@@ -81,7 +86,6 @@ import {
   readAt,
   readsAs,
   stands,
-  storageBase,
   tests,
   widens,
 } from "./fits"
@@ -117,6 +121,8 @@ export function openLiteral(ts: Types, lit: i32): i32 {
     holdsExactly(text, F32),
     holdsExactly(text, F64),
     "",
+    false,
+    if literalBase(ts, lit) == I32 { smallsWith(wholeOf(text)) } else { [] },
   )
 }
 
@@ -371,7 +377,7 @@ export function givingAny(ts: Types, all: i32[]): i32 {
 
 // Whether `t` is made of literal types, so that a field of it tells records apart.
 function isTag(ts: Types, t: i32): boolean {
-  return shapeMembers(ts, t).every((m) => literalBase(ts, m) != m)
+  return shapeMembers(ts, t).every((m) => isLiteral(ts, m))
 }
 
 function joinGroup(ts: Types, q: Joining, group: i32[]): i32 {
@@ -418,11 +424,12 @@ function settleOne(ts: Types, s: i32): i32 {
   const ms = shapeMembers(ts, s)
   const open = ms.filter((m) => sortOf(ts, m) == "numeral")
   if open.length == 0 { return s }
-  // The literal types that a numeral meets are values of their base.
+  // The literal types that a numeral meets are values of their base, and so is a small integer that doesn't hold them all.
+  const stays = (m: i32) => isSmall(m) && open.every((o) => numeralFits(typeAt(ts, o), m) == YES)
   let out = ms
     .filter((m) => sortOf(ts, m) != "numeral")
     .map(
-      (m) => if isNumber(literalBase(ts, m)) { literalBase(ts, m) } else { m },
+      (m) => if isNumber(literalBase(ts, m)) && !stays(m) { literalBase(ts, m) } else { m },
     )
   for alone in [F64, I64, I32] {
     for m in open {
@@ -501,10 +508,8 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
   for m in ms {
     for k in knownMembers(ts, m) { named.push(shapeOf(ts, k)) }
   }
-  const hasLiteral = qs.some(
-    (x) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x),
-  )
-  const isLiteral = (x: i32) => hasLiteral && literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
+  const isSome = (x: i32) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
+  const hasSome = qs.some(isSome)
   const roots = if ms.some((m) => isNew(ts, m)) { ms.map((m) => rootOf(ts, m)) } else { ms }
   let at = if opened.length == membersOf(ts, t).length { t } else { NEVER }
   const looked: i32[] = []
@@ -526,9 +531,9 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       const isOut = sortOf(ts, m) == "seen"
         && isRecord(ts, x)
         && tests(ts, ownOf(ts, m), x) == NEVER_FITS
-      const r = if isOut { NEVER_FITS } else { tests(ts, if named_ && isLiteral(x) { roots[i] } else { m }, x) }
+      const r = if isOut { NEVER_FITS } else { tests(ts, if named_ && hasSome && isSome(x) { roots[i] } else { m }, x) }
       if r == NEVER_FITS { continue }
-      if named_ && isLiteral(x) {
+      if named_ && hasSome && isSome(x) {
         sure = sure || r == FITS
         isTaken = true
         yes.push(m)
@@ -823,7 +828,7 @@ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
 function literalOfBoth(ts: Types, a: i32, b: i32): i32 {
   const isIn = (lit: i32, t: i32) => {
     const n = typeAt(ts, shapeOf(ts, lit))
-    const own = storageBase(shapeOf(ts, t))
+    const own = shapeOf(ts, t)
     return n.form == "intLit"
       && (own == I64
       || own == literalBase(ts, shapeOf(ts, lit))
@@ -971,7 +976,7 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
     }
     const p = part(madeKind(ts, m))
     if p < 0 { return -1 }
-    out.push(heldAt(ts, storageBase(p)))
+    out.push(heldAt(ts, p))
   }
   return if out.length == 1 { out[0] } else { unionOf(ts, out) }
 }
@@ -981,7 +986,7 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
 // are of two number types it stays the number that is stored.
 function shownPart(ts: Types, own: i32, known: i32): i32 {
   const yes = split(ts, own, known).yes
-  const isNumeric = (m: i32) => isNumber(storageBase(shapeOf(ts, m)))
+  const isNumeric = (m: i32) => isNumber(shapeOf(ts, m))
   const all = membersOf(ts, known)
   const whole = all.filter((m) => typeAt(ts, shapeOf(ts, m)).form == "intLit")
   const base = baseIn(ts, unionOf(ts, whole))

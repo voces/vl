@@ -10,6 +10,7 @@ import { wrapFloatText } from "../refusal_text"
 import { OVar, Opnd, PrimOp, RNumIntr, SLet, ovOf, sIf } from "../ir"
 import {
   assign,
+  binary,
   closeBody,
   imm,
   lastStmt,
@@ -21,7 +22,8 @@ import {
 import { plainly } from "./costs"
 import { deliver } from "./deliver"
 import { knownAs } from "./fits"
-import { lowOf, named, smallRange } from "./lists"
+import { named } from "./lists"
+import { based } from "./newtypes"
 import { orNull } from "./nulls"
 import { numbersOnly, picked, picks, spelling, stopsAt } from "./picks"
 import { roomOf, waysOf } from "./joints"
@@ -51,6 +53,7 @@ import {
   rootOf,
   same,
   showType,
+  smallRange,
   unionOf,
 } from "./shapes"
 import {
@@ -79,6 +82,7 @@ import {
   Value,
   Walk,
   asNamed,
+  asWide,
   badConstant,
   besideFact,
   choice,
@@ -128,7 +132,7 @@ function numberOf(t: i32): Target | null {
 }
 
 // Whether `to` is a small integer type, whose numbers take less than an `i32`.
-function isSmall(to: Target): boolean { return to.bits == 8 || to.bits == 16 }
+function isNarrow(to: Target): boolean { return to.bits == 8 || to.bits == 16 }
 
 // What a message calls the type that cast `n` names: `typeof x` by the type it stands for.
 function castName(w: Walk, n: AsExpr, to: Target): string {
@@ -138,14 +142,14 @@ function castName(w: Walk, n: AsExpr, to: Target): string {
 export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   // An earlier round found that the operand is a choice of radix constants which an `i32` holds by their bits.
   const inWide = besideFact(factAt(w, node))
-  const v = w.run.expr(w, n.asObj, raisedTo(w, inWide) ?? -1)
+  let v = w.run.expr(w, n.asObj, raisedTo(w, inWide) ?? -1)
   if v.ty == VOID {
     fault(w, n.asObj, { q: "novalue" })
     return noValue()
   }
   if isGone(v.ty) { return v }
   const scalar = targetOf(n.asTy)
-  const own = if scalar != null { -1 } else if n.asTy == "v128" { V128 } else { typeAt(w, node) }
+  const own = if scalar != null && !isNarrow(scalar) { -1 } else if n.asTy == "v128" { V128 } else { typeAt(w, node) }
   if own == NEVER || own == UNKNOWN { return noValue() }
   if own == NULL {
     return refused(
@@ -159,10 +163,17 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   const root = if own < 0 { -1 } else { rootOf(w.ts, own) }
   if root == V128 && rootOf(w.ts, v.ty) == V128 { return plain(own, v.op) }
   const to = if root < 0 { scalar } else { numberOf(root) }
+  const small = smallRange(rootOf(w.ts, v.ty))
   // A number of a literal type, or that a test showed to be one literal, converts as any number of its type.
   if to != null && !ofLiteral(w, v, -1) && v.tree == null {
     const base = baseIn(w.ts, v.ty)
     if isNum(base) { v.ty = base }
+  }
+  if to != null && small != null {
+    v = asWide(w.ts, based(w, v))
+    if to.ty == I32 && isHeld(small.least, to) && isHeld(small.most, to) {
+      return plain(if own < 0 { I32 } else { own }, v.op)
+    }
   }
   const from = rootOf(w.ts, v.ty)
   if v.bits && (to == null || to.ty != I32 && to.ty != from) {
@@ -181,7 +192,7 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
       && (n.asMode == "wrap" || all.every((m) => isSure(m, to))) {
       return eachNumber(w, n, v, all, to, own, node)
     }
-    if isSmall(to) && v.ty != STR {
+    if isNarrow(to) && v.ty != STR {
       return refused(
         w,
         node,
@@ -430,7 +441,7 @@ function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
   }
   const c = if t.float { wholeFloat(t) } else { constAt(t, from) }
   if c.run {
-    if from == to.ty && !isSmall(to) { return numberAt(w, v, from, n.asObj) }
+    if from == to.ty && !isNarrow(to) { return numberAt(w, v, from, n.asObj) }
     const o = numberAt(w, v, from, n.asObj)
     if n.asMode != "trap" {
       unbuilt(w, node, "a cast of this constant that gives null")
@@ -448,7 +459,7 @@ function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
         + (if fits { " is not a whole number, so `" + castName(w, n, to) + "` cannot hold it" } else { " does not fit `"
         + castName(w, n, to)
         + "`"
-        + (if isSmall(to) { " (" + intText(to.least) + "..=" + intText(to.most) + ")" } else { "" })
+        + (if isNarrow(to) { " (" + intText(to.least) + "..=" + intText(to.most) + ")" } else { "" })
         + " — write `as%` to keep its low bits" }),
     )
   }
@@ -475,7 +486,7 @@ function lowBits(w: Walk, t: Tree, to: Target, node: i32): Opnd {
     const at = if to.bits == 64 && !t.float { I64 } else { v.ty }
     return cut(w, numberAt(w, v, at, node), at, to)
   }
-  if isSmall(to) {
+  if isNarrow(to) {
     const size = to.most - to.least + 1
     c.bits = c.bits & (size - 1)
     if c.bits > to.most { c.bits = c.bits - size }
@@ -576,7 +587,7 @@ function wholeFits(w: Walk, x: Opnd, from: i32, low: Opnd, to: Target): Opnd {
       },
     )
   }
-  if !isSmall(to) { return same() }
+  if !isNarrow(to) { return same() }
   return if from == I32 { inRange() } else { choice(w, BOOL, same(), inRange, () => imm(BOOL, 0)) }
 }
 
@@ -667,8 +678,15 @@ function failed(
 
 // ── the instructions ────────────────────────────────────────────────────────
 
+// The low `bits` of `i32` `o`, the highest of them as the sign if `signed`.
+function lowOf(w: Walk, o: Opnd, bits: i32, signed: boolean): Opnd {
+  if !signed { return binary(w.b, I32, "and", o, imm(I32, (1 << bits) - 1)) }
+  const top = binary(w.b, I32, "shl", o, imm(I32, 32 - bits))
+  return binary(w.b, I32, "shr", top, imm(I32, 32 - bits))
+}
+
 // Whole number `o` cut to the low bits of `to`.
 function cut(w: Walk, o: Opnd, from: i32, to: Target): Opnd {
   const a = turned(w, o, from, to.ty)
-  return if isSmall(to) { lowOf(w, a, to.bits, to.least < 0) } else { a }
+  return if isNarrow(to) { lowOf(w, a, to.bits, to.least < 0) } else { a }
 }

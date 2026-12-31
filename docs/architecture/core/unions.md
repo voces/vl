@@ -270,9 +270,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)`
   isn't. Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
 - Two `new` types over the same several types, each beside null or another member, are compared by what they are made of.
-- The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
-  null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g() ?? {
-  a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused: the last goes to either.
+- A list of numbers that do not all fit beside a list of small integers keeps its own type: `f() ?? [1000]` for `f():
+  u8[] | null` is an `i32[] | u8[]`, and `f() ?? [1]` a `u8[]`.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other side's
   type, so its numbers get that type. `v == x` is refused there.
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the program
