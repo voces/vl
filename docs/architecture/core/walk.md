@@ -122,7 +122,7 @@ entry module's public functions, each as an instance at its written types, and i
 booleans; any other variable is not exported. A parameter with no written type takes the type of the
 program's first call of the function, then the first typed place that the body puts it in, and else the
 export is refused. An `extern` function may run every export, which the
-[order of the start](start-order.md) takes into account.
+check of [what a start reads too early](start-order.md) takes into account.
 
 **The machine's functions.** A `__name__` that `std` calls is found by `compiler/core/machine.vl:machineCall` in the
 tables of `check_intrinsics.vl`: linear memory, atomics, vectors, and the host's files, processes and streams. A lane
@@ -183,7 +183,7 @@ call's types are part of the instance's key (`record.vl:givenKey`), at any depth
 written type, or a type parameter, then finds what the call's own types bring
 ([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
 
-**On pages of their own:** the [order of the start](start-order.md), [calculations over written numbers](numbers.md),
+**On pages of their own:** [what a start reads too early](start-order.md), [calculations over written numbers](numbers.md),
 [functions as values](functions.md), [methods that a bound asks for](lent.md) and [functions at a bound](bounds.md),
 [`typeof`](typeof.md), [null and what a test shows](nulls.md), [what a call ends of that](calls.md),
 [values of several types](unions.md), [`match T` and walks over fields](kinds.md),

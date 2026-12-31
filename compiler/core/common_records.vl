@@ -7,6 +7,7 @@ import { ArrayLit, FieldInit, FuncDecl, Ident, ObjLit } from "../ast"
 import { Opnd } from "../ir"
 import { assign, imm, let_, local } from "./code"
 import { isKnown } from "./fits"
+import { freeNames } from "./free_names"
 import { given } from "./opens"
 import { noteAsk } from "./record"
 import { hasPart, typeKey, unionOf } from "./shapes"
@@ -27,16 +28,18 @@ import {
   Walk,
   bare,
   binding,
+  bindingOf,
   commonHolder,
   commonPlace,
   constantsIn,
+  fault,
   heldAs,
   isByName,
   isCommonRecord,
   noteFrom,
   placeName,
 } from "./values"
-import { nodeAt, nodeChildren } from "./tree"
+import { isUnder, nodeAt, nodeChildren } from "./tree"
 
 // The name of the variable that `node` declares here with a first value of type `ty`, for what its uses
 // give it, the same one in every build. The types that the function is called at are in it, and what it is handed
@@ -83,16 +86,33 @@ export function commonRaised(w: Walk, name: string, node: i32): i32 | null {
   return if t == null { null } else { given(w.opens, t) }
 }
 
-// What reads such a function too early.
-export const EARLY = "a function in a variable, used before what it reads has a value"
+// Refuses reading a value of type `t` at `node` that holds a function whose variable has no value yet, or says that there
+// is none.
+export function refusesLate(w: Walk, t: i32, node: i32): boolean {
+  if t < 0 { return false }
+  for x in w.late {
+    if (x.ahead || w.unset.includes(x.slot)) && hasPart(w.ts, t, [x.common]) {
+      fault(
+        w,
+        node,
+        { q: "reaches", name: "", param: x.name, below: isBelow(w, x, node) },
+      )
+      return true
+    }
+  }
+  return false
+}
 
-// Whether type `t` holds a function that uses a variable which has no value yet.
-export function holdsLate(w: Walk, t: i32): boolean {
-  return w.late.length > 0
-    && t >= 0
-    && w.late.some(
-    (x) => (x.ahead || w.unset.includes(x.slot)) && hasPart(w.ts, t, [x.common]),
-  )
+// Whether variable `x`, which has no value yet, is declared with one below `node`, and could be declared above it: its
+// value names no variable whose declaration holds `node`.
+export function isBelow(w: Walk, x: Binding, node: i32): boolean {
+  return x.ahead
+    && !x.bare
+    && !isUnder(node, x.node)
+    && !freeNames(x.node).some((name) => {
+    const b = bindingOf(w, name)
+    return b != null && isUnder(node, b.node)
+  })
 }
 
 // ── a variable whose value holds functions that use it ──────────────────────

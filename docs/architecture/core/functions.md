@@ -19,8 +19,7 @@ walk of the call, gives its types.
 - `values.vl:isAt` and `values.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
   `storage.vl:allBroken`: what a write through one reaches, for `writes.vl` and `export_slots.vl:takeWritten`.
 - What a call through a written type may write is "anything" where a module is walked, since one above may put a function
-  there: `nulls.vl:bumpCall` ends what tests showed, and `unused.vl:isLoud` keeps the call. While the start of a module runs, it is what the functions do that stand at the type
-  by then (`effects.vl:runBy`, for [start order](start-order.md)).
+  there: `nulls.vl:bumpCall` ends what tests showed, and `unused.vl:isLoud` keeps the call.
 
 ## How it works
 
@@ -98,14 +97,11 @@ stands where it is declared (`Walk.declared`). A function that reads another as 
 that too (`functions.vl:sinceFacts`), also where nothing calls it (`walkAlone`). A read that may come before the
 declaration leaves nothing to hand over.
 
-**A declaration that a function uses above its line** (`late.vl`, [S9.1](../../spec/statements.md#s9-1)). Before each
-statement of a block, `readied` looks at the functions that the statement says. A `const` below that one of them uses
-is walked there where its value does nothing else and nothing from there to its line can change what it gives (`moves`):
-an expression over numbers, texts and variables that aren't written between, over parts of a list or record that is
-only read, and over calls of functions of one such expression. What writes a variable, or gives a list or record another
-name, is looked for in the whole of the outermost function: a function beside this one may do it while this one runs. A declaration that can't move, whose function
-only gets another name, has its record made there, empty, as for a value that holds its own functions. The function may be
-called by that name and nothing else until the value is there (`Walk.kept`, `common_records.vl:holdsLate`).
+**A declaration that a function uses above its line** (`late.vl`, [S9.1](../../spec/statements.md#s9-1)). A function
+may get another name there (`const g = f`) before the variable has its value. Before each statement of a block, `readied`
+makes the records of the variables below that such a function uses, empty, as for a value that holds its own functions.
+Until the value is there, a call of the function or a use of it as a value is refused
+(`common_records.vl:refusesLate`).
 
 **A variable whose value holds functions that use it** (`common_records.vl`), as in `const st = { count: 0, inc: () => {
 st.count += 1 } }`. None of those functions runs before the variable has its value (S3.2a), so the walk makes the variable's

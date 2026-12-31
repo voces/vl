@@ -268,8 +268,6 @@ With another message:
   `function g() { return x }`. So is a lambda, if the variable may be assigned after it or the lambda assigns it.
 - A variable that starts as null doesn't take a union from where it is used (S2.2): `let x = null`,
   `if c { x = 1 } else { x = "a" }`, `return x` under `: i32 | string | null`.
-- A declaration whose value calls a function value moves up, not refused (S3.6): `let h = () => 1`, `h = () => 2`,
-  `const n = h()` below a function that reads `n`.
 - `typeof` of a record, list or map that holds a function, and whose own type isn't written (T11.3), as the type of a parameter or a result:
   `function k(o: typeof o1)` for `const o1 = { f: (a: i32) => a }` is "not built yet: a value of this type". Elsewhere such a
   type takes a function of another type: `const l = [(a: i32) => a]`, `const k: typeof l = [(a: boolean) => a]`.
