@@ -118,11 +118,12 @@ bs[0] += 1 // refused: a `u8` holds 0 to 255: write `as! u8`
 
 A place without a written type that can be written later takes an `i32` from a small integer:
 
-- a `let`, and a parameter or loop variable that the code assigns to
+- a `let`, and an unannotated parameter or a loop variable that the code assigns to
 - an element, value or field of a new list, map or record
 
-A `const`, another parameter or loop variable, and an inferred result keep the small type. So does a copy of a whole
-list: `[...bs]` and `bs.slice(0, 2)` are `u8[]`s, and `[...bs, 7]` is an `i32[]`.
+A `const`, another parameter or loop variable, and an inferred result keep the small type. So does a list made only of
+whole lists of one small type: `[...bs]`, `[...bs, ...bs]` and `bs.slice(0, 2)` are `u8[]`s, and `[...bs, 7]` is an
+`i32[]`.
 
 ```vl
 const bs: u8[] = [200]
@@ -138,7 +139,8 @@ print(both[0]) // prints 1000
 a single number decides is an `i32`, as in `id(bs[0])` for `function id<T>(x: T): T`. A type written at the call, or
 at the place that takes the result, decides otherwise: `id<u8>(bs[0])`, or `const a: u8 = id(bs[0])`.
 
-Inside such a function a variable that begins with a `T` holds `T`s, also a `let`. So a sum needs a type that you name:
+Inside such a function a variable that begins with a `T` holds `T`s, also a `let` or a loop variable. So a sum needs a
+type that you name. Without the `<T>`, as `function sum(xs)`, `t` is an `i32` and the sum is 300.
 
 ```vl
 function sum<T>(xs: T[]): T {
@@ -159,21 +161,31 @@ print(sum(bs)) // refused: `t`: expected u8, got i32
 For an `i32`, `x is u8` tests the range, and `x` is a `u8` where it holds:
 
 ```vl
-function f(x: i32) {
-  if x is u8 {
-    const b: u8 = x
-    print(b)
-  } else {
-    print("no byte")
-  }
+const bs: u8[] = [0]
+function put(x: i32) {
+  if x is u8 { bs[0] = x }
+  print(bs[0])
 }
-f(7) // prints 7
-f(256) // prints no byte
+put(7) // prints 7
+put(256) // prints 7
 ```
 
 A small integer is also an `i32`, and any other small type that holds its value. An `i64` or a float is never a `u8`:
 cast it with `as?` ([expressions.md §E8.3](expressions.md#e8-3)). In a `match` on types, put the `u8` arm before the
-`i32` arm, which takes a `u8` too.
+`i32` arm, which takes a `u8` too:
+
+```vl
+function name<T>(_xs: T[]): string {
+  return match T {
+    u8 => "u8"
+    i32 => "i32"
+    _ => "other"
+  }
+}
+const bs: u8[] = [1]
+print(name(bs)) // prints u8
+print(name([1])) // prints i32
+```
 
 ### <a id="t1-4"></a>**T1.4** `void`: functions that return nothing
 
@@ -786,7 +798,8 @@ print(v is i64) // prints true
 ```
 
 **Any value** takes the member with its own type. For `0.5` that is `f64`. If there is none, a number
-takes the nearest type it converts to without loss ([T2.6](#t2-6)), with `i64` before `f64`.
+takes the nearest type it converts to without loss ([T2.6](#t2-6)), with `i64` before `f64`. A value of a
+`new` type takes a literal of its base that it is equal to ([T10.2](functions.md#t10-2)).
 
 **A whole number written in the code**, such as `1` or `-1`, takes the member that is that very literal,
 if there is one. Otherwise it takes a number type, as above. An unannotated constant counts as the

@@ -88,8 +88,9 @@ shown to fit becomes one (`shapes.vl:isWithin`, and `values.vl:asSmall` by the b
 store cuts anything. A list of them is stored apart from every other list, and `fits.vl:isPackedApart` keeps the two
 from standing in for each other. `values.vl:asWide` makes an `i32` of one for an operator. `says.vl:wideAt` answers
 what a place without a written type that may be written later takes: an `i32`, but for a value that the program's text
-says is of a type parameter ([lent](lent.md)). `unions.vl:asTaken` gives a value that type for a `let` or a part of a new
-container, and `lists.vl:intoSlot` for a write to one that began empty. A list literal at a union of lists of small
+says is of a type parameter, or may be of one ([lent](lent.md)). `unions.vl:asTaken` gives a value that type for a `let`
+or a part of a new container, `lists.vl:intoSlot` for a write to one that began empty, `stmts.vl:turnVar` for a loop
+variable, and `stmts.vl:functionBody` an `i32` for any assigned parameter without a type. A list literal at a union of lists of small
 integers is the one that holds each number written in it, and is refused where none or several do
 (`build_lists.vl:smallIn`).
 

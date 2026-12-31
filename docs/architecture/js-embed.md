@@ -115,6 +115,7 @@ names and `memory` are dropped exactly as the section drops them.
 | 10, 11, 12, 13 | `u8`, `i8`, `u16`, `i16` | number | not an integer that the type holds |
 
 - `never` is written as `void`.
+- The range of a small integer is checked by the loader alone. A host that calls the raw exports can pass any `i32`.
 - A position with a scalar valtype is kind 1-5 or 10-13 only when its type is exactly that number type or `boolean`.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
   value, is kind 9. A kind-9 byte is followed by its domain key, the position type's canonical id

@@ -594,7 +594,8 @@ A function that chooses a branch by type is an exception ([T9.11g](#t9-11g)).
 
 **The parameter keeps its argument's type.** Assigning the parameter to a variable of another type
 converts the value there and does not change the parameter, as for a variable that holds a literal
-([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed.
+([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed. A small integer is the
+exception: a parameter that the function assigns to is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
 
 ```vl
 function half(x) {
@@ -635,7 +636,8 @@ calls, too.
 - Otherwise `T` is found as [T9.6](#t9-6) says. An existing `{ x: i32 }` never becomes
   an `{ x: f64 }`.
 
-> Why: Deleting a `<T>` that only one parameter uses never changes a program. A `T` that several
+> Why: Deleting a `<T>` that only one parameter uses changes a program only for small integers
+> ([types.md §T1.3b](types.md#t1-3b)). A `T` that several
 > parameters share also says that they agree. An assignment on one line must not turn an integer
 > on another line into a float, so it converts the value and leaves the parameter alone.
 
@@ -2385,8 +2387,30 @@ type PlayerSlot = new i32
 type Either = EntityId | PlayerSlot // refused: `EntityId` and `PlayerSlot` are the same at run time
 ```
 
+A `new` type over one type can stand beside literals of that type. A value equal to one of those
+literals is the literal, even if it was of the `new` type before ([T3.1a](types.md#t3-1a)). Tests, `match`
+and casts then never find the `new` type in it:
+
+```vl
+type Id = new string
+function f(x: Id | "none"): string {
+  return if x is Id { "an id" } else { "none" }
+}
+print(f("a7")) // prints an id
+print(f("none")) // prints none
+print(f("none" as Id)) // prints none
+```
+
+A `new` type over several types cannot:
+
+```vl
+type N = new (i32 | string)
+type U = N | "none" // refused: `"none"` and `N` are the same at run time
+```
+
 > Why: Passing one kind of id where another is expected is the mistake a `new` type exists to catch.
-> A literal needs no `as` because it has no earlier meaning to confuse.
+> A literal needs no `as` because it has no earlier meaning to confuse. A `new` type leaves no mark on
+> a value, so beside a literal only the value itself can decide.
 
 ## <a id="t11"></a>T11. `typeof` in a type
 

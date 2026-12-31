@@ -158,12 +158,9 @@ function inLocal(w: Walk, o: Opnd, t: i32): Opnd {
   if o is OVar && o.ov >= 0 {
     const own = w.b.code.vars[o.ov].ty
     if own == t { return o }
-    const isNamed = membersOf(w.ts, openedType(w.ts, own)).length
-      != membersOf(w.ts, own).length
-      || membersOf(w.ts, own).some(
-      (m) => rootOf(w.ts, m) != shapeOf(w.ts, m),
-    )
-    if !isNamed || same(w.ts, own, t) { return o }
+    const hasNames = (k: i32) => openedType(w.ts, k) != k
+      || membersOf(w.ts, k).some((m) => rootOf(w.ts, m) != shapeOf(w.ts, m))
+    if !hasNames(own) && !hasNames(t) || same(w.ts, own, t) { return o }
   }
   const x = local(w.b, t)
   assign(w.b, x, o)
@@ -332,6 +329,11 @@ export function givenAt(w: Walk, node: i32, own: i32): i32 {
 export function wholeAt(w: Walk, node: i32, own: i32): i32 {
   const t = wholeIn(w, node)
   return if t < 0 { w.raw[bare(node)] ?? own } else { t }
+}
+
+// The type of value `v` of `node` before any test of it, as `joins.vl:inParts` asks for it.
+export function untested(w: Walk, v: Value, node: i32): i32 {
+  return if v.named >= 0 { v.named } else { wholeAt(w, node, v.ty) }
 }
 
 function wholeIn(w: Walk, node: i32): i32 {
@@ -772,6 +774,17 @@ export function equalSeveral(
     // What is null by its type is a test for null that never holds (E3.1).
     const isNull = l.ty == NULL || r.ty == NULL
     if !isNull && c != UNSAID && d != UNSAID && !haveCommon(w.ts, c, d) {
+      fault(w, node, { q: "disjoint", left: a, right: b, op })
+      return noValue()
+    }
+    // A call gave a variable its type: numbers of two types are never equal, though they may read the same (E3.1).
+    const given = [givenAt(w, lAt, a), givenAt(w, rAt, b)].map(
+      (t) => openedType(w.ts, t),
+    )
+    if !isNull
+      && (c == UNSAID || d == UNSAID)
+      && given.every((t) => numberTypes(w.ts, t).length > 0)
+      && !haveCommon(w.ts, given[0], given[1]) {
       fault(w, node, { q: "disjoint", left: a, right: b, op })
       return noValue()
     }
