@@ -1,0 +1,75 @@
+// What a program's module variables begin with, as bits, and the objects that they begin with, as the bytes that stand at
+// the start of the heap. Those objects never move.
+import {
+  First,
+  FirstFunction,
+  FirstList,
+  FirstNull,
+  FirstNum,
+  FirstRecord,
+  FirstText,
+  FirstZeros,
+  Variable,
+} from "../first_value"
+import {
+  HEAD_BITS,
+  HEAD_IS,
+  HEAD_STAYS,
+  STEP,
+  Table,
+  partBytes,
+} from "./layout"
+
+// By variable the bits, null where no code here makes the value: a list, a text, or a variable of the host's.
+export type Constants = { firsts: (i64 | null)[], constants: u8[] }
+
+export function constantsOf(
+  t: Table,
+  variables: (Variable | null)[],
+): Constants {
+  const constants: u8[] = []
+  const firsts = variables.map(
+    (v): i64 | null => if v == null { null } else { bitsOf(t, constants, v.vrFirst) },
+  )
+  return { firsts, constants }
+}
+
+function bitsOf(t: Table, out: u8[], x: First): i64 | null {
+  return match x {
+    FirstNum => x.fnBits
+    FirstNull => 0
+    FirstRecord => objectOf(t, out, x.rcHeap, x.rcFields.map((f) => bitsOf(t, out, f)))
+    FirstFunction => objectOf(t, out, x.fuHeap, [x.fuNumber as i64])
+    FirstText | FirstList | FirstZeros => null
+  }
+}
+
+// Adds the object of `parts` to `out`: its reference.
+function objectOf(
+  t: Table,
+  out: u8[],
+  heap: i32,
+  parts: (i64 | null)[],
+): i64 | null {
+  const type_ = t.types[heap]
+  const l = t.layouts[heap]
+  if type_ == null || l == null { return null }
+  const from = out.length
+  const head = t.first[heap] << HEAD_BITS | HEAD_IS | HEAD_STAYS
+  putBits(out, head as i64, l.size)
+  for bits, i in parts {
+    if bits == null { return null }
+    const at = from + l.at[i]
+    for k in 0 until partBytes(type_.htParts[i], t.sizes) {
+      out[at + k] = (bits >> (8 * k) as i64) as% u8
+    }
+  }
+  return (1 + from ~/ STEP) as i64
+}
+
+// Adds the lowest `n` bytes of `bits`, the least first, and zeros behind the eighth.
+export function putBits(out: u8[], bits: i64, n: i32) {
+  for k in 0 until n {
+    out.push(if k < 8 { (bits >> (8 * k) as i64) as% u8 } else { 0 })
+  }
+}

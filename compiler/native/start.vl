@@ -3,9 +3,11 @@
 import {
   Gen,
   HEAP,
+  NEXT,
   OUT_BYTES,
   OUT_DONE,
   OUT_LEN,
+  ROOM_END,
   Runtime,
   STACK_LIMIT,
   blockBytes,
@@ -16,6 +18,7 @@ import {
   outAt,
 } from "./gen"
 import { mostRoom } from "./chains"
+import { STEP, STEP_BITS } from "./layout"
 import {
   ADD,
   AND,
@@ -33,6 +36,7 @@ import {
   MOVSXD,
   NEG,
   R10,
+  R12,
   R14,
   R15,
   R8,
@@ -45,6 +49,7 @@ import {
   RDX,
   RSI,
   RSP,
+  SHR,
   SUB,
   TEST,
   XOR,
@@ -64,6 +69,7 @@ import {
   push,
   repMovsb,
   ret,
+  shift,
   storeImm,
   storeImm8,
   syscall,
@@ -78,6 +84,9 @@ const STACK_SPARE = 65536
 const SYS_WRITE = 1
 const SYS_MMAP = 9
 const SYS_EXIT = 60
+// The addresses that the program asks for as its heap. Where the system has fewer, it takes a half, and again.
+const HEAP_BYTES: i64 = 1 << 34
+const LEAST_HEAP = 1048576
 const EINTR = 4
 
 function system(a: Asm, n: i32) {
@@ -103,6 +112,7 @@ export function newRuntime(a: Asm): Runtime {
     reason: newLabel(a),
     flush: newLabel(a),
     send: newLabel(a),
+    more: newLabel(a),
   }
 }
 
@@ -114,6 +124,8 @@ export function writeRuntime(g: Gen) {
   writeText(g)
   writeDigits(g)
   writePrints(g)
+  bind(a, g.runtime.more)
+  stopFor(g, "out of memory\n")
 }
 
 // Writes the rdx bytes at rsi to file rdi. What the system refuses is lost, as it has no one to tell.
@@ -288,15 +300,8 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   const a = g.a
   bind(a, start)
   checkProcessor(g)
-  // Private memory of no file, which costs nothing until it is touched: PROT_READ | PROT_WRITE, and MAP_PRIVATE |
-  // MAP_ANONYMOUS | MAP_NORESERVE.
-  movImm(a, RDI, 0)
   movImm(a, RSI, (STACK_BYTES + blockBytes(g)) as i64)
-  movImm(a, RDX, 3)
-  movImm(a, R10, 0x4022)
-  movImm(a, R8, -1)
-  movImm(a, R9, 0)
-  system(a, SYS_MMAP)
+  mapMemory(a)
   const mapped = newLabel(a)
   // An error is a small number below 0.
   ins(a, TEST, true, RAX, RAX)
@@ -307,11 +312,11 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   mov(a, RSP, R15)
   ins(a, LEA, true, RCX, memAt(RAX, STACK_SPARE))
   mov(a, STACK_LIMIT, RCX)
-  mov(a, R14, HEAP)
   leaLabel(a, RSI, first)
   ins(a, LEA, true, RDI, globalAt(0))
   movImm(a, RCX, 8 * g.p.globals.length as i64)
   repMovsb(a)
+  makeHeap(g)
   // The first frame has none above it.
   movImm(a, RBP, 0)
   const room = mostRoom(g, g.p.starts)
@@ -319,6 +324,46 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   for s in g.p.starts { call(a, fnLabel(g, s), room) }
   call(a, g.runtime.flush, 0)
   exit(a, 0)
+}
+
+// Maps the rsi bytes of a stack or a heap: private memory of no file, which costs nothing until it is touched. That is
+// PROT_READ | PROT_WRITE, and MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE.
+function mapMemory(a: Asm) {
+  movImm(a, RDI, 0)
+  movImm(a, RDX, 3)
+  movImm(a, R10, 0x4022)
+  movImm(a, R8, -1)
+  movImm(a, R9, 0)
+  system(a, SYS_MMAP)
+}
+
+// Maps the heap and copies the program's first objects there from rsi, behind the 8 bytes that no reference names.
+function makeHeap(g: Gen) {
+  const a = g.a
+  const ask = newLabel(a)
+  const mapped = newLabel(a)
+  mov(a, R12, RSI)
+  movImm(a, RBX, HEAP_BYTES)
+  bind(a, ask)
+  mov(a, RSI, RBX)
+  mapMemory(a)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_GE, mapped)
+  shift(a, SHR, true, RBX, 1)
+  insImm(a, CMP, true, RBX, LEAST_HEAP)
+  jcc(a, CC_GE, ask)
+  stopEarly(g, "no memory for the heap\n")
+  bind(a, mapped)
+  mov(a, HEAP, RAX)
+  mov(a, R14, RAX)
+  const n = g.constants.length
+  storeImm(a, true, NEXT, 1 + n ~/ STEP)
+  shift(a, SHR, true, RBX, STEP_BITS)
+  mov(a, ROOM_END, RBX)
+  mov(a, RSI, R12)
+  ins(a, LEA, true, RDI, memAt(R14, STEP))
+  movImm(a, RCX, n as i64)
+  repMovsb(a)
 }
 
 // Ends the program with `text` on stderr.

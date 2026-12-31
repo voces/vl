@@ -1,0 +1,141 @@
+// What a frame holds at each place where a collection can happen: at a call, and where a new object finds no room.
+//
+// The collector may move every object there, so it is told each reference that the function reads afterwards, and finds
+// it in the frame. A register holds none over a call (`homes.vl`).
+import { mapIndexed, some } from "std:array"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  RCall,
+  RMakeRec,
+  RRawOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBr,
+  SEffect,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SLoop,
+  SReturn,
+  STrap,
+  irNodeOpnds,
+} from "../ir"
+
+// Whether `r` makes an object.
+export function makes(r: Rhs | null): boolean {
+  return r is RMakeRec || r is RRawOp && r.rwOp == "struct.new"
+}
+
+export function rhsOf(n: IrNode): Rhs | null {
+  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+}
+
+// A set of the function's variables, 32 to a word.
+type Vars = i32[]
+
+type Live = {
+  f: IrFn,
+  // By label, what is read after a branch to it, and by loop what was found so far.
+  labels: Map<i32, Vars>,
+  loops: Map<i32, Vars>,
+  // By statement, what is read after its call, or from where it makes an object on.
+  at: Map<i32, Vars>,
+}
+
+function none(f: IrFn): Vars {
+  const out: Vars = []
+  for _i in 0 until f.irVars.length step 32 { out.push(0) }
+  return out
+}
+
+function has(x: Vars, v: i32): boolean { return (x[v >> 5] >> (v & 31) & 1) != 0 }
+
+function put(x: Vars, v: i32, on: boolean) {
+  const bit = 1 << (v & 31)
+  x[v >> 5] = if on { x[v >> 5] | bit } else { x[v >> 5] & ~bit }
+}
+
+function both(x: Vars, y: Vars): Vars {
+  return x.mapIndexed((w, i) => w | y[i])
+}
+
+// What is read from the start of `ids` on, where `after` is read behind them.
+function before(l: Live, ids: i32[], after: Vars): Vars {
+  let now = after.slice(0, after.length)
+  const n = ids.length
+  for k in 1 to n {
+    const id = ids[n - k]
+    now = beforeOne(l, id, l.f.irNodes[id], now)
+  }
+  return now
+}
+
+// The same for statement `id`, which may change `now`.
+function beforeOne(l: Live, id: i32, n: IrNode, now: Vars): Vars {
+  let out = now
+  match n {
+    SLet => put(out, n.lDst, false)
+    SAssign => put(out, n.asDst, false)
+    SBr => {
+      out = (l.labels[n.brLabel] ?? none(l.f)).slice(0, out.length)
+    }
+    SReturn | STrap => {
+      out = none(l.f)
+    }
+    SBlock => {
+      if n.bkOut >= 0 { put(out, n.bkOut, false) }
+      // A branch says nothing of what it puts in the block's variable, which is read behind it.
+      l.labels[n.bkLabel] = out
+      out = before(l, n.bkBody, out)
+    }
+    SLoop => {
+      // The end of a loop's body goes on behind the loop.
+      let top = l.loops[id] ?? none(l.f)
+      while true {
+        l.labels[n.lpLabel] = top
+        const next = both(top, before(l, n.lpBody, now))
+        const more = next.mapIndexed((w, i) => w != top[i]).some((x) => x)
+        top = next
+        if !more { break }
+      }
+      l.loops[id] = top
+      out = top.slice(0, top.length)
+    }
+    SIf => out = both(before(l, n.siThen, out), before(l, n.siElse, out))
+    SIntSwitch => {
+      let any = before(l, n.isElse, out)
+      for b in n.isArms { any = both(any, before(l, b, out)) }
+      out = any
+    }
+    _ => {}
+  }
+  const r = rhsOf(n)
+  if r is RCall && r.caNever { out = none(l.f) }
+  if r is RRawOp && r.rwOp == "tee" { put(out, r.rwImm, false) }
+  if r is RCall { l.at[id] = out.slice(0, out.length) }
+  for o in irNodeOpnds(n) {
+    if o is OVar { put(out, o.ov, true) }
+  }
+  if makes(r) { l.at[id] = out.slice(0, out.length) }
+  return out
+}
+
+// By statement of `f` that calls or makes an object, the variables with a value that is still read: behind a call, and
+// before an object is made, whose parts are read once there is room for it.
+export function readLater(f: IrFn): (id: i32) => i32[] {
+  const l: Live = { f, labels: Map(), loops: Map(), at: Map() }
+  before(l, f.irBody, none(f))
+  return (id) => {
+    const at = l.at[id]
+    const out: i32[] = []
+    if at == null { return out }
+    for v in 0 until f.irVars.length {
+      if at[v >> 5] == 0 { continue }
+      if has(at, v) { out.push(v) }
+    }
+    return out
+  }
+}

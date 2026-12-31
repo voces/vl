@@ -4,7 +4,7 @@
 // A register's number can say whose value it stands for (`tagged`). The checker follows every way through the function and
 // finds each read of a place that doesn't hold the value that the reader wants there. It knows a processor only by the
 // `Saves` it is given.
-import { includes } from "std:array"
+import { includes, some } from "std:array"
 import { i32ToStr } from "../ast"
 
 // The memory at `base + index * 2^scale + disp`; an `index` of -1 is left out.
@@ -53,8 +53,15 @@ export type Does = "copy"
   | "settle"
 
 // `arg`: the bytes by which `stack` moves the stack pointer, or that a `call` may write above it; the label of a `jump`, a
-// `branch` or a `bind`; the variable of a `settle`. A store of one or two bytes counts as one of the whole place.
-export type Step = { doing: Does, target: Place, source: Place, arg: i32 }
+// `branch` or a `bind`; the variable of a `settle`. `kept`: the distances from the frame pointer of the references that a
+// `call` may change because their objects move, or null where none does. A store of one or two bytes counts as one of the whole place.
+export type Step = {
+  doing: Does,
+  target: Place,
+  source: Place,
+  arg: i32,
+  kept: i32[] | null,
+}
 
 // The registers that a function gives back, all it may count on as it starts, and those of the stack and the frame.
 export type Saves = { saved: i32[], always: i32[], stack: i32, frame: i32 }
@@ -70,6 +77,8 @@ type State = { holds: Map<i32, i32[]>, top: i32, framed: boolean }
 
 type Check = {
   of: Saves,
+  // By variable, whether it is a reference.
+  refs: boolean[],
   // Where what the caller keeps for arguments ends in the frame.
   end: i32,
   now: State | null,
@@ -203,6 +212,17 @@ function settle(c: Check, s: State, v: i32) {
   if !found { find(c, "nothing is written to v" + i32ToStr(v)) }
 }
 
+// Forgets each reference that isn't in one of the places `kept`, since its object may have moved.
+function move(c: Check, s: State, kept: i32[]) {
+  const isRef = (k: i32): boolean => (s.holds[k] ?? []).some((v) => v >= 0 && c.refs[v >> 1])
+  for at in kept {
+    if !isRef(FRAME + at) { find(c, placed(FRAME + at) + " holds no reference") }
+  }
+  for k in s.holds.keys() {
+    if isRef(k) && !kept.includes(k - FRAME) { s.holds.delete(k) }
+  }
+}
+
 function call(c: Check, s: State, bytes: i32) {
   for k in s.holds.keys() {
     const lost = if k < 32 { !c.of.saved.includes(k) } else { k < FRAME + s.top + bytes }
@@ -269,6 +289,7 @@ function step(c: Check, s: State, x: Step) {
     "bind" => {}
     "call" => {
       call(c, s, x.arg)
+      if x.kept != null { move(c, s, x.kept) }
       // What it gives.
       for r in [0, 16] { s.holds[r] = [] }
     }
@@ -295,9 +316,11 @@ export function mistakeIn(
   of: Saves,
   came: Place[],
   room: i32,
+  refs: boolean[],
 ): string | null {
   const c: Check = {
     of,
+    refs,
     end: ENTRY + 8 + room,
     now: null,
     labels: Map(),

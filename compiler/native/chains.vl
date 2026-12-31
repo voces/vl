@@ -19,7 +19,7 @@ import {
 } from "../ir"
 import { RNoValue } from "../rep_node"
 import { repNodeAt } from "../rep_table"
-import { Chain, Fn, Gen, fnLabel, kindOf } from "./gen"
+import { Chain, Fn, Gen, fnLabel, kindOf, placeOf } from "./gen"
 import { argHomes, isRem } from "./homes"
 import { HELP_F64_REM } from "../gen_state"
 import { call, jmpOut } from "./x64"
@@ -128,7 +128,7 @@ export function roomOf(g: Gen, at: i32): i32 { return g.chains[at]?.room ?? 0 }
 // Calls function `at` from `fn`, or goes on in it, with its arguments in place. Both hold it to the space kept for them.
 export function callFn(g: Gen, fn: Fn, at: i32) {
   mustFit(g, fn, at, fn.room)
-  call(g.a, fnLabel(g, at), fn.room)
+  callAt(g, fnLabel(g, at), fn.room, keptAt(g, fn, fn.later(fn.now)))
 }
 export function goOnIn(g: Gen, fn: Fn, at: i32) {
   mustFit(g, fn, at, roomOf(g, fn.at))
@@ -139,6 +139,27 @@ function mustFit(g: Gen, fn: Fn, at: i32, room: i32) {
   if roomOf(g, at) > room {
     g.wrong.push(fn.f.irName + ": too little space for the arguments of a call")
   }
+}
+
+// Calls `label`, behind which the frame holds references at `kept`.
+export function callAt(g: Gen, label: i32, room: i32, kept: i32[]) {
+  call(g.a, label, room, kept)
+  g.sites.push({ at: g.a.code.length, refs: kept })
+}
+
+// The distances from rbp of the references among the variables `vs`, which the frame holds.
+export function keptAt(g: Gen, fn: Fn, vs: i32[]): i32[] {
+  const out: i32[] = []
+  for v in vs {
+    if fn.varKinds[v] != "ref" { continue }
+    const at = placeOf(g, fn, v)
+    if at is i32 {
+      g.wrong.push(fn.f.irName + ": a reference in a register over a call")
+    } else {
+      out.push(at.disp)
+    }
+  }
+  return out
 }
 
 export function mostRoom(g: Gen, fns: i32[]): i32 {

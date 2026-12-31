@@ -7,6 +7,8 @@ import { writeFn } from "./code"
 import { findChains } from "./chains"
 import { READ, RUN, Segment, elfFile } from "./elf"
 import { Gen } from "./gen"
+import { constantsOf, putBits } from "./constants"
+import { SMALL_SIZES, Sizes, layoutMistake, tableOf } from "./layout"
 import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
 import { bind, link, newAsm, newLabel } from "./x64"
 
@@ -14,8 +16,14 @@ import { bind, link, newAsm, newLabel } from "./x64"
 // `wrong`: what the checker of the machine form finds, a mistake of the compiler in every case.
 export type Native = { file: u8[], refused: string[], wrong: string[] }
 
-export function nativeFile(p: Closed, checks: boolean): Native {
+export function nativeFile(
+  p: Closed,
+  checks: boolean,
+  sizes: Sizes = SMALL_SIZES,
+): Native {
   const a = newAsm()
+  const table = tableOf(p.reps.types, sizes)
+  const { firsts, constants } = constantsOf(table, p.globals)
   const g: Gen = {
     a,
     p,
@@ -27,8 +35,16 @@ export function nativeFile(p: Closed, checks: boolean): Native {
     refused: Set(),
     runtime: newRuntime(a),
     chains: Map(),
+    table,
+    firsts,
+    constants,
+    sites: [],
     checks,
     wrong: [],
+  }
+  if checks {
+    const wrong = layoutMistake(table)
+    if wrong != null { g.wrong.push(wrong) }
   }
   for f in p.fns {
     const at = p.numbers[f.irName]
@@ -54,9 +70,10 @@ export function nativeFile(p: Closed, checks: boolean): Native {
     sortStable(refused, (x, y) => x < y)
     return { file: [], refused, wrong: [] }
   }
-  // What the module's variables begin with, then the texts.
+  // What the module's variables begin with, then the heap's first objects, then the texts.
   bind(a, first)
-  for x in p.globals { word(a.code, x ?? 0) }
+  for x in firsts { putBits(a.code, x ?? 0, 8) }
+  for x in constants { a.code.push(x) }
   for text in g.texts.keys() {
     bind(a, g.texts[text] ?? __trap__())
     for x in text.bytes() { a.code.push(x) }
@@ -73,8 +90,4 @@ export function nativeFile(p: Closed, checks: boolean): Native {
     refused: [],
     wrong: g.wrong,
   }
-}
-
-function word(out: u8[], x: i64) {
-  for k in 0 until 8 { out.push((x >> (8 * k) as i64) as% u8) }
 }
