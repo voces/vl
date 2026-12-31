@@ -285,6 +285,9 @@ Any other character after a `\` is refused:
 print("a\qb") // refused: Unknown escape sequence
 ```
 
+> Open question: what an escape for a surrogate means, `0xD800` to `0xDFFF` ([Q29](OPEN-QUESTIONS.md#q29)). These
+> numbers stand for no character. Today `"\u{D800}"` is U+FFFD, and `'\u{D800}'` is 55296.
+
 ### <a id="l7-3"></a>**L7.3** Values in a string
 
 `\{expr}` puts the value of `expr` into the string:

@@ -170,13 +170,15 @@ export function readOf(w: Walk, t: i32): i32 {
   return givenSoFar(w.opens, elementOf(w.ts, t))
 }
 
-// The least and the most that small integer type `t` holds, or null for any other type.
-export function smallRange(t: i32): { least: i64, most: i64 } | null {
+// The bits that small integer type `t` takes, and the least and the most that it holds, or null for any other type.
+export function smallRange(
+  t: i32,
+): { bits: i32, least: i64, most: i64 } | null {
   return match t {
-    U8 => ({ least: 0, most: 255 })
-    I8 => ({ least: -128, most: 127 })
-    U16 => ({ least: 0, most: 65535 })
-    I16 => ({ least: -32768, most: 32767 })
+    U8 => ({ bits: 8, least: 0, most: 255 })
+    I8 => ({ bits: 8, least: -128, most: 127 })
+    U16 => ({ bits: 16, least: 0, most: 65535 })
+    I16 => ({ bits: 16, least: -32768, most: 32767 })
     _ => null
   }
 }
@@ -228,20 +230,16 @@ export function intoSlot(w: Walk, got: Value, slot: i32, node: i32): Opnd {
 // cut out, as a list's elements cut them by their own width.
 export function intoField(w: Walk, v: Value, slot: i32, node: i32): Opnd {
   const o = intoSlot(w, v, slot, node)
-  const cut = (gone: i32, back: "shr" | "shru"): Opnd => {
-    if o is OImm { return o }
-    return atEnd(w, v, () => {
-      const top = binary(w.b, I32, "shl", o, imm(I32, gone))
-      return binary(w.b, I32, back, top, imm(I32, gone))
-    })
-  }
-  return match shapeOf(w.ts, slot) {
-    U8 => cut(24, "shru")
-    I8 => cut(24, "shr")
-    U16 => cut(16, "shru")
-    I16 => cut(16, "shr")
-    _ => o
-  }
+  const small = smallRange(shapeOf(w.ts, slot))
+  if small == null || o is OImm { return o }
+  return atEnd(w, v, () => lowOf(w, o, small.bits, small.least < 0))
+}
+
+// The low `bits` of `i32` `o`, the highest of them as the sign if `signed`.
+export function lowOf(w: Walk, o: Opnd, bits: i32, signed: boolean): Opnd {
+  if !signed { return binary(w.b, I32, "and", o, imm(I32, (1 << bits) - 1)) }
+  const top = binary(w.b, I32, "shl", o, imm(I32, 32 - bits))
+  return binary(w.b, I32, "shr", top, imm(I32, 32 - bits))
 }
 
 // Puts `got` in part `name` ("" for an element) of a value of type `to`, whose place knows that part at

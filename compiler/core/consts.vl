@@ -37,7 +37,8 @@ import { F32, F64, I32, I64, intText } from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
 // is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
-// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more.
+// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more. `own` says that a decimal way
+// beside a radix literal comes to an `i64`, though no number in it needs one: a calculation around the choice wraps (T2.3b).
 
 // `op` "pick" is `kids[0]` where boolean `at` is true, or where `by` says that number `at` is one of its ways, else
 // `kids[1]`, and is in no other tree.
@@ -54,6 +55,7 @@ export type Tree = {
   bits: boolean,
   wide: boolean,
   long: boolean,
+  own: boolean,
   at: Opnd,
   atTy: i32,
   by: Ways | null,
@@ -95,6 +97,7 @@ export function literalTree(text: string): Tree {
     bits: v.cxPat,
     wide,
     long: false,
+    own: false,
     at: NOTHING_AT,
     atTy: -1,
     by: null,
@@ -113,9 +116,11 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
   // One way that is a float makes the other one, whole as it is, the float it equals. The width and
   // the reading of radix literals are the whole choice's.
   const bits = a.bits || b.bits
-  const wide = a.wide || b.wide
-  const x = readAs(if b.float { floated(a) } else { a }, bits, wide)
-  const y = readAs(if a.float { floated(b) } else { b }, bits, wide)
+  const l = if bits && !a.bits { sizedWay(a) } else { a }
+  const r = if bits && !b.bits { sizedWay(b) } else { b }
+  const wide = l.wide || r.wide
+  const x = readAs(if b.float { floated(l) } else { l }, bits, wide)
+  const y = readAs(if a.float { floated(r) } else { r }, bits, wide)
   return {
     op: "pick",
     text: "",
@@ -124,6 +129,7 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
     bits,
     wide,
     long: x.long || y.long,
+    own: x.own || y.own,
     at: cond,
     atTy: -1,
     by,
@@ -135,6 +141,30 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
     said: "",
     kept: null,
   }
+}
+
+// Decimal way `t` beside a radix literal, where it holds a number that needs 64 bits: what it comes to says whether it does
+// too, as for a `const` of it (T3.6).
+function sizedWay(t: Tree): Tree {
+  return eachWay(
+    t,
+    (x) => if x.wide && !x.float { asChosen(foldedTree(x), x) } else { x },
+  )
+}
+
+// Whole decimal tree `t` with each part as its number, where that is one at 32 and at 64 bits and no `i64` in it
+// wraps.
+function foldedTree(t: Tree): Tree {
+  if t.op == "" || t.op == "count" || t.long { return t }
+  if !isRun(t) {
+    const v = exact(t)
+    const w = valueOf(t, 64, 64)
+    if cexOk(v) && cexOk(w) && signed(v) == signed(w) { return namedTree(t) }
+  }
+  if t.op != "computed" { return opTree(t.op, t.kids.map(foldedTree)) }
+  const r = withParts(t, t.at, [eachWay(t.kids[0], foldedTree)])
+  r.wide = r.kids[0].wide
+  return r
 }
 
 // `t` as what a choice gives whose other ways all leave: a calculation takes it as `t`, and what holds it, casts it with
@@ -167,6 +197,7 @@ function readAs(t: Tree, bits: boolean, wide: boolean): Tree {
   )
   r.bits = bits
   r.wide = wide
+  r.own = if t.op == "pick" { r.kids.some((k) => k.own) } else { t.own || !t.bits && !t.wide && !readsSign(t) && aloneType(t) == I64 }
   return r
 }
 
@@ -183,6 +214,7 @@ export function countTree(count: Opnd, ty: i32): Tree {
     bits: false,
     wide: false,
     long: false,
+    own: false,
     at: count,
     atTy: ty,
     by: null,
@@ -216,6 +248,7 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     bits: t.bits,
     wide: t.wide,
     long: t.long,
+    own: t.own,
     at,
     atTy: t.atTy,
     by: t.by,
@@ -264,6 +297,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
     bits: op != "float" && deciding.some((k) => k.bits),
     wide: long || !least && deciding.some((k) => k.wide),
     long,
+    own: false,
     at: NOTHING_AT,
     atTy: -1,
     by: null,
@@ -310,6 +344,7 @@ export type ConstWhy = "none"
   | "inexact" // a whole number that the float type does not hold
   | "zero" // an integer division by zero
   | "count" // a shift count past the width
+  | "past" // a calculation that the program works out, past the integer type
 
 // Whether `t` is a radix literal alone, or negated, that needs 64 bits, or a choice with a way that is. A way has the
 // `bits` and `wide` of its choice.
@@ -508,7 +543,7 @@ export function aloneType(t: Tree): i32 {
 
 function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
-  if t.long { return I64 }
+  if t.long || t.own { return I64 }
   if isRun(t) {
     // Beside a radix literal it wraps at the width of the literals, as one that is known here does. A shift that needs
     // more is refused there (`isPast`).
@@ -577,6 +612,9 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   if bad.amiss != "none" { return bad }
   if whole {
     if t.float { return wrong("float", spelled(t)) }
+    if t.own && !cexFitsSigned(exact(t), width) {
+      return wrong("range", signed(exact(t)))
+    }
     return wholeAt(t, ty, placeReading(t, ty))
   }
   if ty == F32 { cexAtF32(true) }
@@ -731,14 +769,14 @@ function runAt(t: Tree, ty: i32, given: Reading | null): ConstAt {
   }
   const count = badCount(t, if ty == I32 { 32 } else { 64 })
   if count.amiss != "none" { return count }
-  return IN_CODE
+  return if t.own && ty == I32 && given == null { wrong("past", "") } else { IN_CODE }
 }
 
 // The type that the operand of a cast to number type `to` is computed at: a tree with a radix literal
 // at the width `to` names.
 export function castFrom(t: Tree, to: i32): i32 {
   if t.float { return F64 }
-  if to == I64 || t.bits && (t.wide || to == F64) { return I64 }
+  if to == I64 || t.bits && (t.wide || t.own || to == F64) { return I64 }
   return if t.bits { I32 } else { aloneType(t) }
 }
 
