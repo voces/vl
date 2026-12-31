@@ -2783,7 +2783,7 @@ export class Interp {
     for (const n of s.names) {
       // `vl:intrinsics` spells a numeric builtin `__abs__`, which installBuiltins binds bare.
       const bare = /^__(\w+)__$/.exec(n.name)?.[1];
-      if (s.from === "vl:intrinsics" && bare && NUM_HOME.has(bare)) {
+      if (s.from === "vl:intrinsics" && bare && (NUM_HOME.has(bare) || UNSIGNED.has(bare))) {
         env.vars.set(n.as, topEnv(env).vars.get(bare)!);
         continue;
       }
@@ -5707,7 +5707,9 @@ const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
 const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
 // The std:math intrinsics a number receiver's method names (E11.4 step 3, home module std:math).
-const NUM_HOME = new Set(["abs", "ceil", "copysign", "floor", "max", "min", "nearest", "sqrt", "trunc", "clz", "ctz", "divU", "geU", "gtU", "leU", "ltU", "popcnt", "remU", "rotl", "rotr", "f32bits", "f32fromBits", "f64bits", "f64fromBits"]);
+const NUM_HOME = new Set(["abs", "ceil", "copysign", "floor", "max", "min", "nearest", "sqrt", "trunc", "clz", "ctz", "popcnt", "rotl", "rotr", "f32bits", "f32fromBits", "f64bits", "f64fromBits"]);
+// The other intrinsics of `vl:intrinsics`, which std:math does not export.
+const UNSIGNED = new Set(["divU", "geU", "gtU", "leU", "ltU", "remU"]);
 // The module a std home module re-exports `name` from (`export { join } from "std:str"` in
 // std:array), read off its source; undefined when it does not re-export the name.
 const homeReExports = new Map<string, Map<string, string>>();
