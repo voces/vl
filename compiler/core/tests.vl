@@ -85,6 +85,7 @@ import {
 } from "./table"
 import { answerOf, typeAt, valueOf, variableAt } from "./tops"
 import {
+  anyWay,
   eachWay,
   isNull,
   landsAs,
@@ -740,8 +741,9 @@ export function equalTells(
 }
 
 // Whether `l`, the value of `lAt`, equals `r`, the value of `rAt`, where one is of several types or of literals;
-// null where neither is. A constant among them is a number of type `at`, as `landsOn` says. `same` compares two values of one type each.
-// Two that are `told` are compared as they are, one type or several.
+// null where neither is. A constant among them is a number of type `at`, as `landsOn` says. `same` compares two values of
+// one type each, and `shared` the two as they are, or gives null where each pair of members is told apart here. Two that
+// are `told` are compared as they are, one type or several.
 export function equalSeveral(
   w: Walk,
   l: Value,
@@ -753,6 +755,7 @@ export function equalSeveral(
   at: i32,
   same: (l: Value, r: Value) => Value,
   told: boolean,
+  shared: () => Value | null,
 ): Value | null {
   // A number written out has gone to the type that the other side has for it.
   const apart = (a: Value, b: Value) => a.tree == null && b.tree == null && namesPart(w.ts, a.ty, b.ty)
@@ -816,7 +819,7 @@ export function equalSeveral(
     answersEqual(w, node, op, rAt, r.ty, x)
     return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x))
   }
-  return pair(w, l, r, at, same, apart)
+  return shared() ?? pair(w, l, r, at, same, apart)
 }
 
 // Whether a value may be both an `a` and a `b`, by their members' kinds, and two lists, maps or sets by their parts.
@@ -857,15 +860,22 @@ function isMade(form: string): boolean {
 
 // `v` by what each nominal type in its type is made of, which is stored alike.
 function asBase(w: Walk, v: Value): Value {
-  const base = nameless(w.ts, v.ty)
-  if same(w.ts, base, v.ty) { return v }
+  const base = baseOfAll(w.ts, v.ty)
+  if base == v.ty { return v }
   const out = plain(base, v.op)
   out.tree = v.tree
   return out
 }
 
+// Type `t` by what each nominal type in it is made of, or itself, with its name, where it has none.
+export function baseOfAll(ts: Types, t: i32): i32 {
+  const base = nameless(ts, t)
+  return if same(ts, base, t) { t } else { base }
+}
+
 // Whether `l` equals `r`, each member of the one beside each of the other. A constant among them is a number of
 // type `at`, or of any where that is -1. `apart` says of two members, by their names, that no value is of both.
+// `isAlone` says that a value is of one arm of its box alone, so that pairs which are never equal need no code.
 export function pair(
   w: Walk,
   left: Value,
@@ -873,6 +883,7 @@ export function pair(
   at: i32,
   same: (l: Value, r: Value) => Value,
   apart: ((l: Value, r: Value) => boolean) | null = null,
+  isAlone: boolean = false,
 ): Value {
   const l = unfolded(w, left)
   const r = unfolded(w, right)
@@ -884,9 +895,10 @@ export function pair(
       lasting(w, if many(l) { r.op } else { l.op }),
     )
     y.tree = if many(l) { r.tree } else { l.tree }
+    const one = (k: Value) => pair(w, k, y, at, same, apart, isAlone).op
     return plain(
       BOOL,
-      eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same, apart).op),
+      if isAlone { anyWay(w, x, one) } else { eachWay(w, x, BOOL, one) },
     )
   }
   if apart != null && apart(l, r) { return plain(BOOL, imm(BOOL, 0)) }

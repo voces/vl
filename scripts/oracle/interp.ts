@@ -1356,6 +1356,14 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
+function holdsNaN(v: Val, seen: Set<Val> = new Set()): boolean {
+  if (v instanceof Flt) return Number.isNaN(v.v);
+  if (seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) return v.some((x) => holdsNaN(x, seen));
+  return v instanceof Rec && [...v.f.values()].some((x) => holdsNaN(x, seen));
+}
+
 // E3.1: `==` on lists and records compares contents, whatever types the fields are declared at (T4.3). A pattern (`wide`, S7.6) meets two numbers
 // of different types at the wider one. `seen` holds the pairs that `deepEqual` met (STD3.11), which count as equal.
 function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = null): boolean {
@@ -1378,6 +1386,8 @@ function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = n
     if (met.has(b)) return true;
     seen.set(a, met.add(b));
   }
+  // An object equals itself unless it holds a NaN (E3.1), also with a function in a hidden field.
+  if (a === b && !holdsNaN(a)) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length === 0 && b.length === 0) return builtShare(a, b);
     return a.length === b.length && a.every((x, i) => equal(x, b[i], wide, seen));

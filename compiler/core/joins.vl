@@ -965,28 +965,49 @@ function withFields(ts: Types, a: i32, b: i32, had: i32): i32 {
 // Record type `a` with what `x` says of each field whose value is a container that nothing gave a type yet: a test
 // decides that one (T6.1a), and says nothing of the others. A `new` type that nothing gave its arguments is an `x` whole.
 function filledAs(ts: Types, a: i32, x: i32): i32 {
-  if isUndecidedOf(ts, a, x) { return x }
-  const n = typeAt(ts, structure(ts, a))
-  const y = typeAt(ts, structure(ts, x))
-  if n.form != "record"
-    || n.name != ""
-    || y.form != "record"
-    || !holdsAny(ts, a, [NOTHING]) {
-    return a
+  return if isUndecidedOf(ts, a, x) { x } else if holdsAny(ts, a, [NOTHING]) { memberFilled(ts, a, x, Map()) } else { a }
+}
+
+// Type `own` with what `x` says of the open containers in it, each member by itself.
+function partFilled(ts: Types, own: i32, x: i32, done: Map<i64, i32>): i32 {
+  if !holdsAny(ts, own, [NOTHING]) { return own }
+  const asked = membersOf(ts, x)
+  const out: i32[] = []
+  let isFilled = false
+  for m in membersOf(ts, own) {
+    const n = typeAt(ts, structure(ts, slotType(ts, m)))
+    const at = asked.filter((k) => mayFit(ts, slotType(ts, m), k))
+    const isOpenList = isContainer(n) && holdsAny(ts, m, [NOTHING])
+    const ks = if at.length == 0 { [m] } else if isOpenList { at } else if at.length == 1 { [memberFilled(ts, m, at[0], done)] } else { [m] }
+    if ks.length != 1 || ks[0] != m { isFilled = true }
+    out.push(...ks)
   }
+  return if isFilled { unionOf(ts, out) } else { own }
+}
+
+// `partFilled` of a type that is no union. `done` has the answer for each pair of the walk, and for one under way the type
+// as it is, where a type that holds itself comes round.
+function memberFilled(ts: Types, a: i32, x: i32, done: Map<i64, i32>): i32 {
+  if isUndecidedOf(ts, a, x) { return x }
+  const n = typeAt(ts, structure(ts, slotType(ts, a)))
+  const y = typeAt(ts, structure(ts, slotType(ts, x)))
+  if n.form != "record" || n.name != "" || y.form != "record" { return a }
+  const pair = pairKey(a, x)
+  const had = done[pair]
+  if had != null { return had }
+  done[pair] = a
   const fields: Field[] = []
   let isFilled = false
   for f, i in n.names {
     const at = y.names.indexOf(f)
     const own = n.kids[i]
-    let ty = own
-    if at >= 0 && holdsAny(ts, own, [NOTHING]) {
-      ty = if isContainer(typeAt(ts, structure(ts, own))) { y.kids[at] } else { filledAs(ts, own, y.kids[at]) }
-    }
+    const ty = if at < 0 { own } else { partFilled(ts, own, y.kids[at], done) }
     if ty != own { isFilled = true }
     fields.push({ name: f, ty, readonly_: n.marks[i] })
   }
-  return if isFilled { recordOf(ts, fields) } else { a }
+  const out = if isFilled { recordOf(ts, fields) } else { a }
+  done[pair] = out
+  return out
 }
 
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
