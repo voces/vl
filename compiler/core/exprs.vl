@@ -361,6 +361,7 @@ import {
 } from "./overlaps"
 import {
   Beside,
+  areFromElsewhere,
   basesIn,
   besideAsIs,
   besideConstants,
@@ -2269,17 +2270,25 @@ function besideWritten(
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return null
   }
-  const right = if isNewR { madeNext(w, r, l, n.binRight) } else { null }
+  // One whose parts all come from elsewhere has a type, at which the other is made.
+  const areNew = isNewL && isNewR
+  const isTypedL = areNew && isOfOthers(w, l)
+  const isTypedR = areNew && !isTypedL && isOfOthers(w, r)
+  let right = if isNewR && !isTypedR { madeNext(w, r, l, n.binRight) } else { null }
   if right != null && right.isNext { return { l, r: right.v, byValue: true } }
-  const left = if isNewL { madeNext(w, l, r, n.binLeft) } else { null }
+  let left = if isNewL && !isTypedL { madeNext(w, l, r, n.binLeft) } else { null }
   if left != null && left.isNext { return { l: left.v, r, byValue: true } }
+  if isTypedL { left = { v: l, o: right?.o, isNext: false } }
+  if isTypedR { right = { v: r, o: left?.o, isNext: false } }
   // One that is made as the other side has it says enough.
   if left != null && left.o == null || right != null && right.o == null {
     const one = left?.v ?? l
     const other = right?.v ?? r
     return if refusedByNames(w, op, one, other, node) { null } else { { l: one, r: other, byValue: true } }
   }
-  if left != null && right != null {
+  if left != null
+    && right != null
+    && !((isTypedL || isTypedR) && holdsNew(w.ts, l.ty, r.ty)) {
     // Both are written out: they are made at the type that takes both.
     const t = armType(w, l, r, node)
     if t != NEVER && overlap(w.ts, t, t).how != "unbuilt" {
@@ -2354,10 +2363,21 @@ function refusedByNames(
 
 // Whether `v` is written out there: something new, or a choice of such or of constants, that no name has.
 function isMadeHere(v: Value): boolean {
-  const all = (v.arms ?? (if v.made == null { [] } else { [v.made] }))
-  return v.read == null
-    && (all.length > 0 || v.constants)
-    && !all.some((m) => m.named)
+  if v.read != null { return false }
+  if v.arms != null { return !v.arms.some((m) => m.named) }
+  return if v.made == null { v.constants } else { !v.made.named }
+}
+
+// Whether `a` or `b` has a nominal type in it.
+function holdsNew(ts: Types, a: i32, b: i32): boolean {
+  return [a, b].some((t) => !same(ts, basesIn(ts, t), t))
+}
+
+// Whether all that `v`, which is written out, has in it comes from elsewhere.
+function isOfOthers(w: Walk, v: Value): boolean {
+  const all = v.arms ?? (if v.made == null { [] } else { [v.made] })
+  return all.length > 0
+    && all.every((m) => areFromElsewhere(w.ts, exactly(w, m)))
 }
 
 // Whether `v` is a choice that has its type from an arm that comes from elsewhere, and another arm holds a constant that
@@ -2421,12 +2441,17 @@ function madeNext(
   // Whether a constant in it would be compared as its base, for want of code that stores it as the other side does.
   const loses = (t: i32) => !same(w.ts, told, t) && stored(told) != stored(t)
   const lost = severalAt(w.ts, v.ty, other.ty)
-  // One that is of a nominal type in one arm and of its base in another has no single type to be compared at.
-  const takers = membersOf(w.ts, told)
-  const isParted = takers.mapIndexed(
-    (m, i) => takers.slice(i + 1, takers.length).some((k) => nominalPartsDiffer(w.ts, m, k)),
-  )
-  if holdsTwins(w.ts, told) || isParted.includes(true) {
+  // One that is of a nominal type in one arm and of its base in another has no single type to be compared at. Arms that are
+  // two members of the other side each keep their own.
+  const isParted = (o: Beside) => {
+    const ms = membersOf(w.ts, o.told)
+    return ms
+      .mapIndexed(
+        (m, i) => ms.slice(i + 1, ms.length).some((k) => nominalPartsDiffer(w.ts, m, k)),
+      )
+      .includes(true)
+  }
+  if holdsTwins(w.ts, told) || os.some(isParted) {
     return { v, o: lost, isNext: false }
   }
   // The next round makes it so.
@@ -3445,12 +3470,17 @@ function chosen(
       const m = arm.value.made
       if m != null { all.push(m) }
       for one in arm.value.arms ?? [] { all.push(one) }
-      // One arm that comes from elsewhere keeps the choice from being written out there.
-      if m == null && arm.value.arms == null && !isOfConstants(arm.value) {
-        all.push(elsewhere(arm.value.ty))
-      }
     }
-    if all.some((m) => !m.named) { v.arms = all }
+    if all.some((m) => !m.named) {
+      // One arm that comes from elsewhere keeps the choice from being written out there.
+      for arm in given {
+        const x = arm.value
+        if x.made == null && x.arms == null && !isOfConstants(x) {
+          all.push(elsewhere(x.ty))
+        }
+      }
+      v.arms = all
+    }
   }
   return v
 }

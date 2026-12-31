@@ -324,5 +324,8 @@ compared, and used as keys, where the answer is known from how they were made.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
   one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`; a text beside
   `{ a: S | null } | { a: string | f64 }`; a null and a number for `(M[][] | N[] | f64)[]` with `N` as `new (M | null)`.
-- So is a choice of two records or lists written out beside a `new` type where one part is a constant in one arm and a variable
-  of the base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`.
+- So is a choice of two records written out beside a `new` type where a part is a constant in one arm and a variable of the
+  base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`. Two lists of such records are refused
+  too; two lists of plain values have the type of the variable and are unequal.
+- And a choice between two records whose types name the same fields, one with whole numbers and one with an `f64` where the
+  other side has a `new` type, as `x == if c { { k: 1 } } else { { k: 2.5 } }` for `{ k: Id } | { k: f64 }`: the arms are one record.

@@ -82,14 +82,18 @@ type Both = {
   wide: boolean,
 }
 
+function placeOf(how: "written" | "named" | "fixed" | "constants"): From {
+  return { how, ty: -1, constants: -1, loose: false, kids: Map() }
+}
+
 function newBoth(ts: Types): Both {
   return {
     ts,
     froms: [
-      { how: "written", ty: -1, constants: -1, loose: false, kids: Map() },
-      { how: "named", ty: -1, constants: -1, loose: false, kids: Map() },
-      { how: "fixed", ty: -1, constants: -1, loose: false, kids: Map() },
-      { how: "constants", ty: -1, constants: -1, loose: false, kids: Map() },
+      placeOf("written"),
+      placeOf("named"),
+      placeOf("fixed"),
+      placeOf("constants"),
     ],
     known: Map(),
     wide: false,
@@ -134,13 +138,45 @@ function fromOf(w: Both, m: Made): i32 {
   const how: "written" | "named" = if m.parts == null { "named" } else { "written" }
   if parts.length == 0 { return if how == "named" { NAMED } else { WRITTEN } }
   const at = w.froms.length
-  w.froms.push({ how, ty: -1, constants: -1, loose: false, kids: Map() })
+  w.froms.push(placeOf(how))
   for h in parts { addPart(w, at, h) }
   return at
 }
 
+// Whether all parts of `m` come from elsewhere, so that nothing in it is made as the other side has it.
+export function areFromElsewhere(ts: Types, m: Made): boolean {
+  const exact = m.exact
+  if exact == null || m.parts == null { return false }
+  const w = newBoth(ts)
+  return isElsewhere(w, exact, fromOf(w, m))
+}
+
+// The same for a part of type `t` at place `from`.
+function isElsewhere(w: Both, t: i32, from: i32): boolean {
+  const f = w.froms[from]
+  // The members of a union with a name are those of one without.
+  const flat = (k: i32) => unionOf(w.ts, membersOf(w.ts, knownAs(w.ts, k)))
+  if f.ty >= 0 && (same(w.ts, f.ty, t) || same(w.ts, flat(f.ty), flat(t))) {
+    return true
+  }
+  const n = kindOf(w.ts, t)
+  return ["list", "record"].includes(n.form)
+    && f.kids.length > 0
+    && !n.kids
+    .mapIndexed(
+      (k, i) => isElsewhere(
+        w,
+        k,
+        partOf(w, from, if n.form == "list" { "" } else { n.names[i] }),
+      ),
+    )
+    .includes(false)
+}
+
 // `t` with each nominal type in it as what that is made of.
 export function basesIn(ts: Types, t: i32): i32 {
+  const s = shapeOf(ts, t)
+  if !isNew(ts, s) && typeAt(ts, structure(ts, s)).kids.length == 0 { return s }
   return rewrite(ts, Map(), "beside base", t, (k) => rootOf(ts, k))
 }
 
@@ -162,13 +198,7 @@ function addPart(w: Both, from: i32, h: Held) {
     const had = w.froms[at].kids[name]
     if had == null {
       w.froms.push(
-        {
-          how: if w.froms[at].loose { "written" } else { w.froms[at].how },
-          ty: -1,
-          constants: -1,
-          loose: false,
-          kids: Map(),
-        },
+        placeOf(if w.froms[at].loose { "written" } else { w.froms[at].how }),
       )
       w.froms[at].kids[name] = w.froms.length - 1
       at = w.froms.length - 1

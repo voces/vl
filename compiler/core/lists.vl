@@ -490,11 +490,33 @@ export function partMade(w: Walk, v: Value): i32 {
   return if own < 0 { v.ty } else { own }
 }
 
+// The arms of `v` where it is a choice of new lists and records that are written out there, or of such and null; else null.
+function armsMade(w: Walk, v: Value): Made[] | null {
+  const arms = v.arms
+  if v.read != null
+    || v.tree != null
+    || v.made != null
+    || arms == null
+    || arms.some((m) => m.named || m.parts == null) {
+    return null
+  }
+  const isOther = (m: i32) => shapeOf(w.ts, m) != NULL
+    && kindOf(w.ts, m).form != "record"
+    && !isContainer(kindOf(w.ts, m))
+  return if membersOf(w.ts, v.ty).some(isOther) { null } else { arms }
+}
+
 // The type of the literal that `v` is, or of what `v` has in it (`Made.exact`), or null.
 export function partExact(w: Walk, v: Value): i32 | null {
   if holdsFunc(w.ts, v.ty) { return null }
   if v.tree == null && v.made != null { return exactly(w, v.made).exact }
   if v.tree == null && v.words >= 0 { return v.words }
+  const arms = armsMade(w, v)
+  if arms != null {
+    let out: i32 | null = if mayBeNull(w.ts, v.ty) { NULL } else { NOTHING }
+    for m in arms { out = eitherExact(w.ts, out, exactly(w, m).exact) }
+    return out
+  }
   // A choice between literals is each of them.
   const ways = if v.tree == null { [] } else { waysOf(v.tree) }
   let all: i32 | null = NOTHING
@@ -527,16 +549,7 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
     if isShared(w, m) {
       all.push({ path: [name], ty: v.ty })
     } else {
-      for h in m.held {
-        all.push(
-          {
-            path: [name].concat(h.path),
-            ty: h.ty,
-            short: h.short,
-            constants: h.constants,
-          },
-        )
-      }
+      addHeld(all, name, m.held)
     }
   }
   return all
@@ -554,6 +567,11 @@ export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
       all.push({ path: [name], ty: partMade(w, v), short: true })
       continue
     }
+    const arms = armsMade(w, v)
+    if arms != null {
+      for m in arms { addHeld(all, name, m.parts ?? []) }
+      continue
+    }
     if m == null {
       all.push(
         {
@@ -567,18 +585,23 @@ export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
     const parts = m.parts
     if parts == null { return null }
     if v.read != null { all.push({ path: [name], ty: m.ty, short: true }) }
-    for h in parts {
-      all.push(
-        {
-          path: [name].concat(h.path),
-          ty: h.ty,
-          short: h.short,
-          constants: h.constants,
-        },
-      )
-    }
+    addHeld(all, name, parts)
   }
   return all
+}
+
+// Adds `parts`, those of what is at `name`, to `all`.
+function addHeld(all: Held[], name: string, parts: Held[]) {
+  for h in parts {
+    all.push(
+      {
+        path: [name].concat(h.path),
+        ty: h.ty,
+        short: h.short,
+        constants: h.constants,
+      },
+    )
+  }
 }
 
 // The operands that `give` makes of `vs`, each value as it is where its code ends: `marks` are
