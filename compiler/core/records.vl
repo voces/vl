@@ -1,7 +1,7 @@
 // Records: literals, field reads and field writes. A value's type says which record it is and at which
 // type its place knows it; only the second decides which fields the text may name.
 
-import { asAny, givenAlone, givenSoFar, openFunctions } from "./opens"
+import { asAny, given, givenAlone, givenSoFar, openFunctions } from "./opens"
 import {
   ArrayLit,
   BinExpr,
@@ -49,12 +49,14 @@ import {
   structure,
   unionOf,
 } from "./shapes"
+import { foundAs } from "./storage"
 import { growsPart } from "./strings"
 import {
   asOwn,
   asSeen,
   asTyped,
   eachWay,
+  isWithin,
   landsAs,
   narrowedTo,
   putAs,
@@ -72,6 +74,7 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  sortOf,
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
@@ -542,6 +545,29 @@ function partOfAll(
   return { at: all.at, own: unionOf(w.ts, own), seen: fieldOf(w.ts, t, name) }
 }
 
+// `f`, a field of one of several records, as a place that reads it from all of them at type `seen` holds it. A record that a
+// test found to be of a wider type of `seen` is read as that in the layout that it has.
+function amongAll(w: Walk, f: Value, seen: i32, node: i32): Opnd {
+  const ts = w.ts
+  if f.ty == NEVER { return f.op }
+  const all = membersOf(ts, seen)
+  for m in membersOf(ts, f.ty) {
+    if sortOf(ts, m) != "proved" || all.includes(m) { continue }
+    for k in all {
+      if isWithin(ts, m, k) {
+        foundAs(
+          ts,
+          w.puts,
+          given(w.opens, m),
+          given(w.opens, k),
+          { module: w.puts.module, at: node },
+        )
+      }
+    }
+  }
+  return w.run.restored(w, f.op, f.ty, seen)
+}
+
 // Field `name` of `v`, which is in a box, read from each type that it may hold.
 function readInBox(w: Walk, v: Value, name: string, node: i32): Value {
   const seen = fieldOf(w.ts, v.ty, name)
@@ -551,7 +577,7 @@ function readInBox(w: Walk, v: Value, name: string, node: i32): Value {
   }
   const o = eachWay(w, v, seen, (x) => {
     const f = readField(w, x, name, node)
-    return if f.ty == NEVER { f.op } else { w.run.restored(w, f.op, f.ty, seen) }
+    return amongAll(w, f, seen, node)
   })
   return plain(seen, o)
 }
@@ -586,7 +612,7 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
     const both = split(w.ts, v.ty, one)
     const read = (t: i32) => {
       const f = readField(w, plain(t, narrowedTo(w, o, v.ty, t)), name, node)
-      return if f.ty == NEVER { f.op } else { w.run.restored(w, f.op, f.ty, seen) }
+      return amongAll(w, f, seen, node)
     }
     const is_ = lasting(w, testOf(w, o, v.ty, one))
     return plain(

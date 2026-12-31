@@ -1071,8 +1071,11 @@ export function keyOf(ts: Types, t: i32): i32 {
 
 function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   const out: i32[] = []
+  // What a test asked of each of `out`, or `NEVER`.
+  const asked: i32[] = []
   let isTested = false
   for m in membersOf(ts, t) {
+    while asked.length < out.length { asked.push(NEVER) }
     const n = typeAt(ts, m)
     isTested = isTested || n.form == "proved"
     if n.form == "seen" || n.form == "proved" {
@@ -1086,6 +1089,7 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
         out.push(seenPart(ts, own, known))
       } else {
         const at = slotOf(ts, known)
+        asked.push(at)
         const yes = shownPart(ts, own, at)
         // A number stored as one of another type is read as the tested one. An element of a list that nothing writes
         // has no type, and stays so.
@@ -1101,7 +1105,13 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
     out.push(heldAt(ts, storageBase(p)))
   }
   if out.length == 1 { return out[0] }
-  const all = unionOf(ts, out)
+  while asked.length < out.length { asked.push(NEVER) }
+  let each = out
+  if ts.brands.length > 0 && isTested {
+    each = []
+    for at, i in asked { each.push(withinOthers(ts, out[i], at, out)) }
+  }
+  const all = unionOf(ts, each)
   // Where one path read it as what its nominal type is made of, so do all.
   if !isTested
     || ts.brands.length == 0
@@ -1111,6 +1121,27 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   }
   const plain = membersOf(ts, all).filter((m) => !isNew(ts, m))
   return passedPart(ts, all, unionOf(ts, plain))
+}
+
+// Part type `t`, which a test for `asked` left, without the records that pass it by what a nominal type in them is made
+// of, where another path, one of `out`, gives a record type that each of them is a value of: all are read as that.
+function withinOthers(ts: Types, t: i32, asked: i32, out: i32[]): i32 {
+  if asked == NEVER { return t }
+  const ks = membersOf(ts, asked).filter((k) => isRecord(ts, slotType(ts, k)))
+  const isGiven = (k: i32) => out.some(
+    (o) => membersOf(ts, o).some(
+      (m) => typeAt(ts, m).form != "proved"
+        && isRecord(ts, slotType(ts, m))
+        && tests(ts, slotType(ts, k), slotType(ts, m)) == FITS,
+    ),
+  )
+  if ks.length == 0 || !ks.every(isGiven) { return t }
+  return unionOf(
+    ts,
+    membersOf(ts, t).filter(
+      (m) => typeAt(ts, m).form != "proved" || !passesByBase(ts, Set(), ownOf(ts, m), asked),
+    ),
+  )
 }
 
 // A part of type `own` in a value that a test showed to have a `known` there. A number that no number type

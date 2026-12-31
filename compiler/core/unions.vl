@@ -24,6 +24,7 @@ import {
 } from "./code"
 import { agrees, arrive, deliver } from "./deliver"
 import {
+  FITS,
   NO,
   holdsFunc,
   isAny,
@@ -38,6 +39,7 @@ import {
   stands,
   storageBase,
   storesWhole,
+  tests,
 } from "./fits"
 import {
   armName,
@@ -194,7 +196,7 @@ function partedBy(ts: Types, from: i32, to: i32): i32 {
   const place = (m: i32): i32 => {
     const had = places[m]
     if had != null { return had }
-    const at = layoutOf(ts, arrive(ts, m, to).at, to)
+    const at = layoutOf(ts, heldIn(ts, m, to), to)
     places[m] = at
     return at
   }
@@ -341,10 +343,30 @@ function written(ts: Types, t: i32): i32 {
   return if ["list", "map", "set"].includes(n.form) { node(ts, n.form, "", [], [false], n.kids) } else { -1 }
 }
 
+// What `to` holds a value of type `t` as. A union that already names what a test showed holds it as just that, or as what
+// the test asked for, also where no place could keep it at that type.
+function heldIn(ts: Types, t: i32, to: i32): i32 {
+  const d = arrive(ts, t, to)
+  if d.how != "refused" { return d.at }
+  const all = membersOf(ts, to)
+  const ms = membersOf(ts, t)
+  if ms.every((m) => all.includes(m)) { return t }
+  const into = all.filter((x) => ms.every((m) => isWithin(ts, m, x)))
+  return if into.length == 0 { d.at } else { unionOf(ts, into) }
+}
+
+// Whether `m`, a record that a test found, is read as an `x`, a record type with fewer fields.
+export function isWithin(ts: Types, m: i32, x: i32): boolean {
+  const k = slotType(ts, x)
+  return sortOf(ts, m) == "proved"
+    && isRecord(ts, k)
+    && readAt(ts, m).every((o) => isRecord(ts, o) && tests(ts, o, k) == FITS)
+}
+
 function waysTo(ts: Types, from: i32, to: i32): Way[] {
   const out = waysIn(ts, from)
   for x in out {
-    const at = arrive(ts, x.ty, to).at
+    const at = heldIn(ts, x.ty, to)
     x.num = numberOf(ts, x.ty)
     x.as_ = if x.num < 0 { -1 } else { numberOf(ts, at) }
     x.to = if x.from == NEVER { NEVER } else { layoutOf(ts, at, to) }
@@ -479,7 +501,7 @@ const FUNCTIONS_ALONE = "a value in a union that only function types tell apart"
 // its number tells a function, and says nothing of the type that one came as. So each goes there as what `from` says.
 function byFunction(w: Walk, o: Opnd, from: i32, ms: i32[], to: i32): Opnd {
   const ts = w.ts
-  const place = (m: i32) => layoutOf(ts, arrive(ts, m, to).at, to)
+  const place = (m: i32) => layoutOf(ts, heldIn(ts, m, to), to)
   const as_ = (m: i32) => restored(w, narrowedTo(w, o, from, m), m, to)
   if ms.every((m) => place(m) == place(ms[0])) { return as_(ms[0]) }
   const known = (m: i32) => isKnown(ts, ownOf(ts, m))
