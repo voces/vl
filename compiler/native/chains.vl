@@ -1,5 +1,5 @@
 // Which calls take the place of their function's own frame, and the space for arguments that each caller keeps for a
-// whole chain of such calls: one function goes on in another without touching what lies above its own frame.
+// whole chain of such calls: one function goes on in another and touches nothing above its own frame but that space.
 import { max } from "std:math"
 import {
   IrFn,
@@ -19,8 +19,10 @@ import {
 } from "../ir"
 import { RNoValue } from "../rep_node"
 import { repNodeAt } from "../rep_table"
-import { Chain, Gen, kindOf } from "./gen"
-import { argHomes, remOf } from "./homes"
+import { Chain, Fn, Gen, fnLabel, kindOf } from "./gen"
+import { argHomes, isRem } from "./homes"
+import { HELP_F64_REM } from "../gen_state"
+import { call, jmpOut } from "./x64"
 
 export function isVar(o: Opnd, v: i32): boolean {
   return o is OVar && o.ov == v
@@ -55,8 +57,7 @@ function isEnd(
 
 function walk(g: Gen, f: IrFn, c: Chain, ids: i32[], isLast: boolean) {
   const called = (id: i32, n: IrNode, r: Rhs, i: i32) => {
-    const rem = remOf(g.p, f, r)
-    if rem >= 0 { c.others.push(rem) }
+    if isRem(f, r) { c.others.push(g.p.helperAt(HELP_F64_REM)) }
     if !(r is RCall) || r.caCallee < g.p.imports.length { return }
     const next = if i + 1 < ids.length { f.irNodes[ids[i + 1]] } else { null }
     if isEnd(f, n, r, next, isLast && next == null) {
@@ -123,6 +124,22 @@ export function findChains(g: Gen) {
 
 // The bytes that a caller of function `at` keeps for arguments.
 export function roomOf(g: Gen, at: i32): i32 { return g.chains[at]?.room ?? 0 }
+
+// Calls function `at` from `fn`, or goes on in it, with its arguments in place. Both hold it to the space that was kept.
+export function callFn(g: Gen, fn: Fn, at: i32) {
+  mustFit(g, fn, at, fn.room)
+  call(g.a, fnLabel(g, at), fn.room)
+}
+export function goOnIn(g: Gen, fn: Fn, at: i32) {
+  mustFit(g, fn, at, roomOf(g, fn.at))
+  jmpOut(g.a, fnLabel(g, at))
+}
+
+function mustFit(g: Gen, fn: Fn, at: i32, room: i32) {
+  if roomOf(g, at) > room {
+    g.wrong.push(fn.f.irName + ": too little space for the arguments of a call")
+  }
+}
 
 export function mostRoom(g: Gen, fns: i32[]): i32 {
   let most = 0

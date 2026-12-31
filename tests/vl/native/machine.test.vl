@@ -21,6 +21,7 @@ import {
   MOV,
   MOV_TO,
   R12,
+  R14,
   RAX,
   RBP,
   RBX,
@@ -44,7 +45,7 @@ import {
 
 const SAVES: Saves = {
   saved: [RBX, R12, RBP],
-  always: [RSP],
+  always: [RSP, R14],
   stack: RSP,
   frame: RBP,
 }
@@ -110,25 +111,24 @@ it("a right function has no mistake", () => {
   expect(check(right().steps)).toEqual("right")
 })
 
-// Four can't be missed: two variables stay where they came too, the value that `SUB` starts from has no name, and
-// nothing follows the return.
+// Three can't be missed: two variables stay where they came too, and the value that `SUB` starts from has no name.
 it(
   "each step that writes, names or moves the stack is missed where it is left out",
   () => {
     const steps = right().steps
     const missed: string[] = []
     for x, i in steps {
-      if x.does == "ask"
-        || x.does == "branch"
-        || x.does == "change"
-        || x.does == "bind" {
+      if x.doing == "ask"
+        || x.doing == "branch"
+        || x.doing == "change"
+        || x.doing == "bind" {
         continue
       }
       if check(steps.filter((y) => y !== x)) == "right" {
-        missed.push("\{i} \{x.does}")
+        missed.push("\{i} \{x.doing}")
       }
     }
-    expect(missed.join(", ")).toEqual("13 settle, 15 settle, 26 copy, 41 leave")
+    expect(missed.join(", ")).toEqual("13 settle, 15 settle, 26 copy")
   },
 )
 
@@ -184,6 +184,16 @@ it("says what is wrong", () => {
     short((a) => ins(a, MOV, true, RBX, RDI)),
     short((a) => ins(a, MOV, true, RAX, memAt(RBP, -8))),
     short((a) => push(a, RDI)),
+    // The heap's register, a scratch value as the frame pointer, and a store over half of two places.
+    short((a) => ins(a, MOV, true, R14, RDI)),
+    short((a) => {
+      push(a, RBP)
+      ins(a, MOV, true, RBP, RSP)
+      ins(a, MOV, true, RBP, RDI)
+      ins(a, MOV_TO, true, RDI, memAt(RBP, 0))
+    }),
+    short((a) => ins(a, MOV_TO, true, RDI, memAt(RSP, 4))),
+    short((a) => ins(a, ADD, true, RSP, RDI)),
     // An operation that writes nothing, and one that writes to what others still read.
     short((a) => settle(a, 1)),
     short((a) => ins(a, MOV, true, old(RSI, 1), RDI)),
@@ -197,8 +207,12 @@ it("says what is wrong", () => {
       "step 4, copy: a write below the stack",
       "step 5, copy: a write to the caller's frame",
       "step 5, leave: register 3 is not given back",
-      "step 4, copy: the caller's frame is used",
+      "step 4, copy: there is no frame",
       "step 6, leave: the stack is not as it was",
+      "step 4, copy: register 14 is written",
+      "step 8, copy: there is no frame",
+      "step 4, copy: a place across two others",
+      "step 4, change: register 4 is written",
       "step 4, settle: nothing is written to v1",
       "step 4, copy: a write to v1",
     ],

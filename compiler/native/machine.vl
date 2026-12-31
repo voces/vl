@@ -33,13 +33,14 @@ export function tagPlace(p: Place, value: i32): Place {
   }
 }
 
-// What an instruction does. `copy`: `to` gets all of what `from` holds. `into`: `to` gets something made of `from`.
-// `address`: the same of the registers in `from`, not of the memory. `change`: `to` gets something made of both. `ask`: both
+// What an instruction does. `copy`: `target` gets all of what `source` holds. `into`: `target` gets something made of `source`.
+// `address`: the same of the registers in `source`, not of the memory. `change`: `target` gets something made of both. `ask`: both
 // are read. `stack`: the stack pointer moves by `arg` bytes. `jump` and `branch` go to label `arg`, `bind` is its place.
-// `call` leaves only what a function gives back as it was, and loses the `arg` bytes above the stack pointer. `stop`:
+// A store of one
+// or two bytes counts as one of the whole place. `call` leaves only what a function gives back as it was, and loses the `arg` bytes above the stack pointer. `stop`:
 // what follows isn't reached from here. `leave`: the function ends, with all given back.
 //
-// Two write no bytes. `name`: what `to` holds is the value of its tag. `settle`: variable `arg` has its new value.
+// Two write no bytes. `name`: what `target` holds is the value of its tag. `settle`: variable `arg` has its new value.
 export type Does = "copy"
   | "into"
   | "address"
@@ -54,7 +55,7 @@ export type Does = "copy"
   | "leave"
   | "name"
   | "settle"
-export type Step = { does: Does, to: Place, from: Place, arg: i32 }
+export type Step = { doing: Does, target: Place, source: Place, arg: i32 }
 
 // The registers that a function gives back, all it may count on as it starts, and those of the stack and the frame.
 export type Saves = { saved: i32[], always: i32[], stack: i32, frame: i32 }
@@ -64,9 +65,9 @@ const FRAME = 16777216
 // The stack pointer as a function starts, seen from its frame pointer, with the return address there.
 const ENTRY = 8
 
-// What is known at one point: the values that each written place holds, and where the stack pointer is. The value of saved
+// What is known at one point: the values that each written place holds, where the stack pointer is, and whether the frame pointer stands. The value of saved
 // register `r` as the function started is `-1 - r`.
-type State = { holds: Map<i32, i32[]>, top: i32 }
+type State = { holds: Map<i32, i32[]>, top: i32, framed: boolean }
 
 type Check = {
   of: Saves,
@@ -82,7 +83,7 @@ type Check = {
 function copyOf(s: State): State {
   const holds: Map<i32, i32[]> = Map()
   for k in s.holds.keys() { holds[k] = s.holds[k] ?? [] }
-  return { holds, top: s.top }
+  return { holds, top: s.top, framed: s.framed }
 }
 
 function meet(x: State, y: State): State {
@@ -93,7 +94,7 @@ function meet(x: State, y: State): State {
       holds[k] = (x.holds[k] ?? []).filter((v) => ws.includes(v))
     }
   }
-  return { holds, top: x.top }
+  return { holds, top: x.top, framed: x.framed }
 }
 
 function count(s: State): i32 {
@@ -120,12 +121,11 @@ function keyOf(c: Check, s: State, p: Place): i32 {
   if p is i32 { return regOf(p) }
   const b = regOf(p.base)
   if p.index >= 0 { return -1 }
-  if b == c.of.stack { return FRAME + s.top + p.disp }
-  if b != c.of.frame { return -1 }
-  if (s.holds[b] ?? []).includes(-1 - b) {
-    find(c, "the caller's frame is used")
-  }
-  return FRAME + p.disp
+  if b != c.of.stack && b != c.of.frame { return -1 }
+  if b == c.of.frame && !s.framed { find(c, "there is no frame") }
+  const at = p.disp + (if b == c.of.stack { s.top } else { 0 })
+  if at % 8 != 0 { find(c, "a place across two others") }
+  return FRAME + at
 }
 
 function readReg(c: Check, s: State, r: i32) {
@@ -160,6 +160,9 @@ function write(c: Check, s: State, p: Place, values: i32[]) {
   if !(p is i32) { readAddress(c, s, p) }
   const k = keyOf(c, s, p)
   if k < 0 { return }
+  if c.of.always.includes(k) { find(c, placed(k) + " is written") }
+  // A pop ends the frame; what else the register holds is no frame's place.
+  if k == c.of.frame { s.framed = false }
   if k >= FRAME && k < FRAME + s.top { find(c, "a write below the stack") }
   if k >= FRAME + c.end || k == FRAME + ENTRY {
     find(c, "a write to the caller's frame")
@@ -177,7 +180,9 @@ function go(c: Check, s: State, label: i32) {
     if c.passed.has(label) { c.again = true }
     return
   }
-  if had.top != s.top { find(c, "two heights of the stack at a label") }
+  if had.top != s.top || had.framed != s.framed {
+    find(c, "two frames at a label")
+  }
   const both = meet(had, s)
   if count(both) < count(had) {
     c.labels[label] = both
@@ -216,13 +221,18 @@ function leave(c: Check, s: State) {
 }
 
 function copy(c: Check, s: State, x: Step) {
-  const to = x.to
-  const from = x.from
-  if to is i32 && regOf(to) == c.of.stack {
+  const to = x.target
+  const from = x.source
+  if to is i32
+    && regOf(to) == c.of.stack
+    && from is i32
+    && regOf(from) == c.of.frame {
+    if !s.framed { find(c, "there is no frame") }
     s.top = 0
   } else if from is i32 && regOf(from) == c.of.stack {
     if s.top != 0 { find(c, "the frame starts at another place") }
     write(c, s, to, [])
+    if to is i32 && regOf(to) == c.of.frame { s.framed = true }
   } else {
     read(c, s, from)
     write(c, s, to, s.holds[keyOf(c, s, from)] ?? [])
@@ -230,24 +240,24 @@ function copy(c: Check, s: State, x: Step) {
 }
 
 function step(c: Check, s: State, x: Step) {
-  match x.does {
+  match x.doing {
     "copy" => copy(c, s, x)
     "into" => {
-      read(c, s, x.from)
-      write(c, s, x.to, [])
+      read(c, s, x.source)
+      write(c, s, x.target, [])
     }
     "address" => {
-      if !(x.from is i32) { readAddress(c, s, x.from) }
-      write(c, s, x.to, [])
+      if !(x.source is i32) { readAddress(c, s, x.source) }
+      write(c, s, x.target, [])
     }
     "change" => {
-      read(c, s, x.from)
-      read(c, s, x.to)
-      write(c, s, x.to, [])
+      read(c, s, x.source)
+      read(c, s, x.target)
+      write(c, s, x.target, [])
     }
     "ask" => {
-      read(c, s, x.to)
-      read(c, s, x.from)
+      read(c, s, x.target)
+      read(c, s, x.source)
     }
     "stack" => {
       s.top += x.arg
@@ -271,9 +281,9 @@ function step(c: Check, s: State, x: Step) {
       c.now = null
     }
     "name" => {
-      const k = keyOf(c, s, x.to)
+      const k = keyOf(c, s, x.target)
       holdsIt(c, s, k, -1)
-      write(c, s, x.to, s.holds[k] ?? [])
+      write(c, s, x.target, s.holds[k] ?? [])
     }
     "settle" => settle(c, s, x.arg)
   }
@@ -300,14 +310,14 @@ export function mistakeIn(
     c.again = false
     c.wrong = null
     c.passed.clear()
-    const s: State = { holds: Map(), top: ENTRY }
+    const s: State = { holds: Map(), top: ENTRY, framed: false }
     for r in of.saved { s.holds[r] = [-1 - r] }
     for p in came {
       s.holds[if p is i32 { regOf(p) } else { FRAME + p.disp }] = []
     }
     c.now = s
     for x, i in steps {
-      if x.does == "bind" {
+      if x.doing == "bind" {
         const at = c.now
         if at != null { go(c, at, x.arg) }
         const known = c.labels[x.arg]
@@ -320,10 +330,11 @@ export function mistakeIn(
         step(c, at, x)
         const found = c.wrong
         if before == null && found != null {
-          c.wrong = "step " + i32ToStr(i) + ", " + x.does + ": " + found
+          c.wrong = "step " + i32ToStr(i) + ", " + x.doing + ": " + found
         }
       }
     }
+    if c.now != null { find(c, "the end is reached without a return") }
   }
   return c.wrong
 }
