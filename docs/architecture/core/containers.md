@@ -198,19 +198,18 @@ field that no place shows is unequal to one with numbers of another type (`Mode.
 are numbers in a part of several types, which is compared member by member (`tests.vl:pair`).
 Nothing stored says of what type an empty list is, but its place or the box of a union does. `overlaps.vl:areOthers` says
 it of two places, and `joining` of two members of one union, also for keys (`equals.vl:bothAre`), by the types of the
-places whatever a test showed (`exprs.vl:joinAt`). Members that share a value make those that they link one, since `==` has
+places whatever a test showed (`exprs.vl:placeBeside`). Members that share a value make those that they link one, since `==` has
 to be transitive for keys. Where the parts of linked members are linked only together, any two empty ones in them are equal
 (`Mode.alike`). A field that no place shows is compared by its own two types (`overlaps.vl:shareNullAlone`), so a record
 compares alike at every place. `joining` tells types apart by what a part's storage says too: a literal or nominal type is
 its base there and field names say nothing, else `a == b` and `[a] == [b]` would differ. What a test showed of the parts of
-a list says nothing of the type it was made with (`exprs.vl:haveMadeCommon`). A list written out as `[]` beside several
-list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave a type
+a list says nothing of the type it was made with (`exprs.vl:asMade`), and two sides that only tests tell apart are compared
+as members of their places' types (`exprs.vl:areTold`). A list written out as `[]` beside several list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave a type
 (`exprs.vl:isOpenBeside`): it is equal to every empty one. A list beside a union in which no list shares a value with it is
 refused (`tests.vl:haveCommon`). Two members with numbers of two types in the same part are equal only where that part is
 null in both (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two maps that are
 stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A
-value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
-walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
+value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
 types, a number that the narrow width does not have, or several members of a union that it could be. What comes from
 elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and
 compared as the `new` type that is beside it (`Beside.told`): only that member becomes its base, and the others are as the
