@@ -67,7 +67,8 @@ empty.
   operation calls a shared helper. The homes, the space for arguments and the lists of references all ask them, and a
   call that they don't name is a mistake where it is written (`callFn`).
 - **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
-  hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last.
+  hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. A signed
+  division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
 - **Objects.** `compiler/native/layout.vl` alone knows how wide a header and a reference are, 4 bytes each or 8, and
   where each part of an object stands: at the lowest free place that fits, so that a type agrees with the one it
   extends. A reference is the object's distance from the heap's start in steps of 8 bytes, with 0 for null, and fills
