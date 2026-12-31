@@ -942,8 +942,8 @@ A test inside the loop narrows in each round.
 
 ### <a id="n5-3"></a>**N5.3** Inside a closure
 
-A function that is only used by its name, in the place where it was written, can rely on what was
-known there.
+A function inside another one, or in a block, can use what a test showed about the variables around it.
+The test must hold at every call of the function.
 
 ```vl
 type O = { v: i32 | null }
@@ -957,8 +957,34 @@ function f(o: O): i32 {
 print(f({ v: 1 })) // prints 2
 ```
 
-If the function gets out, because it is returned, stored, or passed to another function, it can no
-longer rely on what was known about:
+If the test may no longer hold at one of the calls, the function is refused:
+
+```vl
+type O = { v: i32 | null }
+function f(o: O): i32 {
+  if o.v != null {
+    const g = () => o.v + 1 // refused: operator '+' is not defined for null and i32
+    o.v = null
+    return g()
+  }
+  return 0
+}
+```
+
+What counts is the calls, and not where the function is written:
+
+```vl
+type O = { v: i32 | null }
+function f(o: O): i32 {
+  const g = () => o.v + 1
+  if o.v == null { return 0 }
+  return g()
+}
+print(f({ v: 1 })) // prints 2
+```
+
+If the function gets out, because it is returned, stored, or passed to another function, its calls are not
+all known. It can then no longer rely on what was known about:
 - a field, an element or a map value;
 - a variable that is assigned anywhere;
 - a record, list or map narrowed by `is` ([N1.2](#n1-2)), however the two types are stored.

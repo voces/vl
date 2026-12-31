@@ -348,12 +348,34 @@ function f(x: i32) {
 f(3)
 ```
 
+**Records in records** and lists in lists are compared to any depth. A value that does not contain itself always
+gets an answer, however deep it is.
+
 **Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
-compare them. VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
+compare them. This happens only if both sides contain themselves:
+- If VL comes to a difference first, the answer is `false`.
+- If it comes to no difference and would go round for ever, the program stops. This can also happen to two values
+  that do differ. The order in which the parts are compared is not fixed, so do not rely on it.
+
+```vl
+type Node = { v: i32, next: Node | null }
+function ring(v: i32): Node {
+  const n: Node = { v, next: null }
+  n.next = n
+  return n
+}
+print(ring(1) == ring(2)) // prints false
+print(ring(1) == { v: 1, next: null }) // prints false
+print(ring(1) == ring(1)) // traps
+```
+
+VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
 §D3.1](diagnostics.md#d3-1)). Write one of these instead:
 
 - `===` asks whether two values are the same object.
 - `deepEqual` compares their contents ([std.md §STD3.11](std.md#std3-11)).
+
+A map key or set element that contains itself can stop the program in the same way.
 
 An object equals itself, unless it holds a NaN.
 
@@ -453,8 +475,9 @@ print(-0.0 == 0.0) // prints true
 
 ### <a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=`
 
-These compare two numbers or two strings. Strings are compared by code point. A string may also be a
-literal type or a union of them.
+These compare two numbers or two strings. Strings are compared byte by byte, and if one starts with the
+other, the shorter one comes first. For valid UTF-8 this is the order of the code points. A string may also
+be a literal type or a union of them.
 
 ```vl
 print("Z" < "a") // prints true
@@ -1388,6 +1411,18 @@ print(xs.length) // prints 1
 If two operands have no side effects and both would stop the program, either one may be the one that
 does.
 
+An operand has a side effect if working it out does something that the rest of the program or the host can see:
+it prints, calls another function of the host, or writes to a variable, field, element or map entry. If one of the
+two has one, the order of [E10.1](#e10-1) holds:
+
+```vl
+function t(n: i32): i32 { print(n); return n }
+const xs: i32[] = []
+print(t(1) + xs[0] + t(2)) // traps: index 0 is out of range for length 0
+```
+
+This prints 1 before it stops, and never 2.
+
 > Why: Fixing the order of error messages would make every record and list literal slower.
 
 ## <a id="e11"></a>E11. Calls
@@ -2101,8 +2136,12 @@ There is no `? :`. Write `if c { a } else { b }`.
 const await = 1 // refused: `await` is a keyword and can't name a constant — rename it
 ```
 
-> Why: In VL a function that waits is called like any other, so no call needs a mark. The word is reserved so
-> that a program written with it out of habit is refused, and not read as a name.
+A function may have to wait for something outside the program, such as a read of `stdin` for the next line or
+`runProgram` for the other program to end. It is called like any other function. The call returns when the
+result is there, and the code after it runs then.
+
+> Why: No call needs a mark, as each one returns its result. The word is reserved so that a program written with
+> it out of habit is refused, and not read as a name.
 
 > Status: partial: `await f()` is refused as a plain parse error that does not say `await` is reserved.
 

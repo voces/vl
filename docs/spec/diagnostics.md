@@ -805,10 +805,11 @@ If it can fail for a reason, the result is a union with an error.
 | an integer `~/` or `%` by zero, and `~/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
-| `==` or `!=` on two values that contain themselves, unless it finds a difference first | [expressions.md §E3.1](expressions.md#e3-1) |
+| `==` or `!=` on two values that contain themselves, unless it finds a difference first, or a map key that contains itself | [expressions.md §E3.1](expressions.md#e3-1) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
-| `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
+| `panic(msg)` and `__trap__(msg)`; another `never` function may also end the program with `exit`, or run for ever | [statements.md §S8.2](statements.md#s8-2) |
 | a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
+| calls that are nested too deep, or more memory than the host gives | [D6.6](#d6-6) |
 
 ### <a id="d6-3"></a>**D6.3** Dividing a float by zero
 
@@ -862,6 +863,25 @@ After a call fails, a host reads them and then sets the length back to -1. The m
 > every host would have to provide one. An export costs nothing to a host that ignores it.
 
 > Status: partial: `std:wasm` gives no reason for a guest whose start function fails.
+
+### <a id="d6-6"></a>**D6.6** Running out of stack or memory
+
+A program stops, as at any trap, if its calls are nested too deep or if it needs more memory than the host
+gives it:
+
+```vl
+function depth(n: i32): i32 { return 1 + depth(n + 1) }
+print(depth(0)) // traps: call stack exhausted
+```
+
+How deep calls can go, and how much memory there is, is not fixed. It depends on the host, on the function and on how
+the program was built. So use a loop for something that can have any length: a function that calls itself for
+each element works on a short list, and may stop on a long one.
+
+`==` is not limited in this way ([expressions.md §E3.1](expressions.md#e3-1)).
+
+> Why: Almost any call or literal could run out, so a value for it would be in the type of nearly every
+> function. The limits are the host's, and VL cannot promise what each host gives.
 
 ## <a id="d7"></a>D7. Silencing findings
 

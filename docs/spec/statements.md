@@ -677,7 +677,26 @@ function f() {
 }
 ```
 
-Where a value is expected, `{}` is an empty block too. Write the empty record as `({})`.
+The body of a function, a lambda, an `if` or a loop may be empty.
+
+**Where a value is expected,** the place decides what `{}` is:
+
+- **After `=`, `return` or `??`**, and as an argument, an element or a field, it is a record literal that leaves
+  out every field ([records.md §T4.4](records.md#t4-4)).
+- **After `=>`, and as a branch of an `if` or `match`**, it is an empty block, which gives no value. Write the empty record as
+  `({})` there.
+
+```vl
+type O = { a: i32 | null }
+const o: O = {}
+const f = (): O => ({})
+print(o.a == null && f().a == null) // prints true
+```
+
+```vl
+type O = { a: i32 | null }
+function f(c: boolean): O { return if c {} else { a: 1 } } // refused: this gives no value
+```
 
 > Why: An empty block does nothing, so it is a mistake. Often an empty record was meant.
 
@@ -950,7 +969,8 @@ print(m.length) // prints 2
 
 ### <a id="s5-7"></a>**S5.7** Walking a string
 
-`for c in s` walks the code points of a string. Each is an `i32`.
+`for c in s` walks the code points of a string. Each is an `i32`. Bytes that are not valid UTF-8 give 65533
+([types.md §T1.7](types.md#t1-7)).
 
 ```vl
 for c in "ab" { print(c) } // prints 97, 98
@@ -1530,8 +1550,8 @@ print(f()) // prints 1
 
 ### <a id="s8-2"></a>**S8.2** Code that never returns
 
-A function whose return type is `never` does not come back. A path that ends in a call to one needs
-no `return`, and code after the call never runs:
+A function whose return type is `never` does not come back: it stops the program, ends it as `exit` does, or runs
+for ever. A path that ends in a call to one needs no `return`, and code after the call never runs:
 
 ```vl
 import { panic } from "std:panic"

@@ -156,7 +156,8 @@ print(make().v) // prints 4
 ### <a id="m2-5"></a>**M2.5** What the host sees
 
 What the entry module exports, the built WASM module exports too. Other modules' exports are only
-for the VL modules that import them. `docs/guide/extern.md` says how the host calls an export.
+for the VL modules that import them. `docs/guide/extern.md` says how the host calls an export. [M8](#m8) is the
+other direction: what a program uses of the host.
 
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
 > would keep code that nobody calls. A number crosses to the host as it is. A string, list or record crosses
@@ -947,3 +948,88 @@ print(half()) // prints 0
 
 > Why: A module then means something by itself. Compiling modules one at a time and answering an editor's
 > questions need that.
+
+## <a id="m8"></a>M8. Functions and variables of the host
+
+### <a id="m8-1"></a>**M8.1** `extern function`
+
+An `extern function` is one that the host provides: the web page, script or runner that loads the program. You write
+its parameters and its result, and no body. Then you can use it like any other function:
+
+```vl
+extern function canvasWidth(): i32
+extern function drawRect(x: i32, y: i32, w: i32, h: i32): void
+
+export function clear() { drawRect(0, 0, canvasWidth(), 10) }
+```
+
+- **You must write the result.** It is `void` if the function returns nothing, and `never` if it does not come back
+  ([statements.md §S8.2](statements.md#s8-2)).
+- **It stands at the top level** of a module. It has no type parameters, defaults or rest parameter.
+- **`export extern function`** lets other modules import it.
+
+```vl
+extern function log(code: i32) // refused: extern `log` has no return type
+```
+
+**The host must provide it** if a module of the program declares it, called or not. Otherwise the program is
+refused when it is loaded, and the error names the function. `vl run` provides only those that std declares
+([std.md §STD2.7](std.md#std2-7)).
+
+**Two modules can declare the same name.** They then mean the same function of the host, so the types must be the
+same:
+
+```vl
+// file: a.vl
+extern function log(code: i64): void
+export function a() { log(1) }
+// file: main.vl
+import { a } from "./a"
+
+extern function log(code: i32): void // refused: extern `log` is declared
+log(1)
+a()
+```
+
+The host's function may call what the entry module exports before it returns ([statements.md
+§S3.2a](statements.md#s3-2a)).
+
+> Why: There is no body from which VL could work out the result. A name stands for one thing that the host
+> provides, so two declarations with different types cannot both be right.
+
+### <a id="m8-2"></a>**M8.2** What can cross
+
+The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64` or `boolean`. No other type
+is accepted, also none that is made from these, such as `i32 | null`, `1 | 2` or a `new` type:
+
+```vl
+extern function show(s: string): void // refused: extern `show` takes `string`, which cannot cross a host boundary
+```
+
+To give the host bytes, put them in a buffer and pass its `base` and `length` ([std.md §STD3.3](std.md#std3-3)).
+
+> Why: Every host has these five types. It cannot read or build a string, a list or a record of VL.
+
+### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
+
+These are variables that the host or another program owns. You write the type, one of those in [M8.2](#m8-2), and
+no value:
+
+```vl
+extern let counter: i64
+extern const width: i32
+
+export function step() { counter += width as i64 }
+```
+
+- **An `extern let`** can change at any time. Each read gives its value at that moment, and an assignment changes it
+  for its owner too.
+- **An `extern const`** can only be read.
+- **The rules of [M8.1](#m8-1)** hold here too: the host must provide the variable, and two modules that declare one
+  name must agree, also on `let` or `const`. A function and a variable cannot share a name.
+
+```vl
+extern let counter: i64 = 0 // refused: `extern let counter` has no initializer
+```
+
+`vl run` takes the values from `--extern counter=5`.
