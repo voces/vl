@@ -215,7 +215,7 @@ test("wasm-builtins: the compiler's builtin surface (types + functions)", { skip
   // both the LSP and the playground show.
   assertEquals(
     byName.get("print")?.detail,
-    "(i32 | i64 | f32 | f64 | boolean | string) => void",
+    "(i32 | i64 | u32 | u64 | f32 | f64 | boolean | string) => void",
     "print signature",
   );
 });

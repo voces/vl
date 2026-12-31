@@ -4,19 +4,33 @@
 import { mapIndexed } from "std:array"
 import { Call } from "../ast"
 import { NumIntrSel } from "../ir"
-import { let_ } from "./code"
+import { binary, let_ } from "./code"
 import { floorSigOf, onlyCalled } from "./machine_sigs"
 import { Answer } from "./record"
 import { baseIn, shapeOf } from "./shapes"
-import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  VOID,
+  intText,
+  isUnsigned,
+  machineOf,
+} from "./table"
 import {
   Value,
   Walk,
   argumentsAt,
+  asWide,
+  choice,
   fault,
   goneBy,
   isGone,
   isNum,
+  lasting,
   meeting,
   narrowed,
   noValue,
@@ -162,6 +176,7 @@ export function numberOver(
   if op == null { return noValue() }
   const wrong = w.faults.length
   for v, i in vs {
+    asWide(w.ts, v)
     // A literal type works as the number type that it is of (T3.7).
     const base = if isGone(v.ty) { NEVER } else { baseIn(w.ts, v.ty) }
     if base != NEVER { v.ty = base }
@@ -191,7 +206,23 @@ export function numberOver(
     vs,
     marks,
   )
-  const code = op.ops[NUMBERS.indexOf(at)]
+  if isUnsigned(at) && (name == "min" || name == "max") {
+    // The second one is on top of the stack.
+    const b = lasting(w, args[1])
+    const a = lasting(w, args[0])
+    const first = binary(
+      w.b,
+      BOOL,
+      if name == "min" { "ltu" } else { "gtu" },
+      a,
+      b,
+    )
+    return plain(at, choice(w, at, first, () => a, () => b))
+  }
+  // An unsigned number is its own absolute value.
+  if isUnsigned(at) && name == "abs" { return plain(at, args[0]) }
+  const number = NUMBERS.indexOf(machineOf(at))
+  const code = op.ops[number]
   const sel: NumIntrSel = if code != 0 { "op" } else if name == "abs" { "abs" } else if name == "min" { "min" } else { "max" }
   const ty = if op.gives < 0 { at } else { op.gives }
   return plain(
@@ -199,12 +230,7 @@ export function numberOver(
     let_(
       w.b,
       ty,
-      {
-        nxArgs: args,
-        nxOp: code,
-        nxSel: sel,
-        nxPrim: PRIMS[NUMBERS.indexOf(at)],
-      },
+      { nxArgs: args, nxOp: code, nxSel: sel, nxPrim: PRIMS[number] },
     ),
   )
 }

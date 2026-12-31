@@ -85,27 +85,23 @@ const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
 print(b.u16le(0)) // prints 65535
 print(b.i16le(0)) // prints -1
 print(b.i32le(0)) // prints -1
-print((b.i32le(0) as i64) & 0xffffffff) // prints 4294967295
+print(b.i32le(0) as% u32) // prints 4294967295
 ```
 
 The last line is how to read a 32-bit field as an unsigned number, such as a file offset, a size
-or an address. **Widen first, then mask.** The order matters, and getting it wrong gives no
-error:
+or an address: `as% u32` keeps the bits and reads them without a sign
+([types.md §T1.8](../spec/types.md#t1-8)). For a 64-bit field, write `b.i64le(0) as% u64`.
+
+A mask at `i32` doesn't do it, and gives no error:
 
 ```vl
 import { i32le } from "std:bytes"
 
 const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
 print(b.i32le(0) & 0xffffffff) // prints -1
-print((b.i32le(0) as i64) & 0xffffffff) // prints 4294967295
 ```
 
-At `i32`, `0xffffffff` is all ones, so masking an `i32` with it changes nothing. The mask only
-works once the value is in an `i64`. There it clears the copies of the sign bit that the cast
-added.
-
-There is nothing wider than `i64`, so a 64-bit field at or above 2^63 always reads negative.
-`i64le` gives you the bits; compare them as unsigned when that is what the field means.
+At `i32`, `0xffffffff` is all ones, so masking an `i32` with it changes nothing.
 
 ## Floats
 

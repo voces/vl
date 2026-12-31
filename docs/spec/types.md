@@ -19,6 +19,7 @@ in [functions.md](functions.md).
 | --- | --- |
 | `i32` | 32-bit signed integers |
 | `i64` | 64-bit signed integers |
+| `u32`, `u64` | 32- and 64-bit unsigned integers: 0 to 4294967295, and 0 to 18446744073709551615 ([T1.8](#t1-8)) |
 | `f32` | 32-bit floating-point numbers (IEEE 754 single precision) |
 | `f64` | 64-bit floating-point numbers (IEEE 754 double precision) |
 | `boolean` | `true`, `false` |
@@ -29,17 +30,10 @@ in [functions.md](functions.md).
 | `u8`, `i8`, `u16`, `i16` | 8- and 16-bit integers ([T1.3](#t1-3)) |
 | `v128` | a 128-bit SIMD vector, built with `std:simd` |
 
-**Unsigned integers** **[planned]**. VL gets `u32` and `u64`.
-
-> Why: Without them, programs build unsigned arithmetic by hand and get it wrong. Mixing signed and
-> unsigned numbers will be refused, since neither `i32` nor `u32` can hold every value of the other.
-
-> Status: planned.
-
 ### <a id="t1-2"></a>**T1.2** Integer overflow
 
 Integer arithmetic wraps around when a result does not fit. Dividing an integer by zero stops the program,
-and so does dividing the smallest integer by `-1`, because the result does not fit. Division is described
+and so does dividing the smallest `i32` or `i64` by `-1`, because the result does not fit. Division is described
 in [expressions.md §E2.3](expressions.md#e2-3).
 
 > Why: Wrapping is what the hardware does and what systems languages do. A program that needs to detect or
@@ -81,9 +75,9 @@ A number can be stored in a small type if its type or the code that gives it sho
 
 - a value of a type that has no other numbers, such as a `u8` for an `i16`, or a `1 | 2` for a `u8`
 - a constant in the range
-- `x & y`, `x | y`, `x ^ y`, `x % n` or `x >>> n` on `i32`s, if the constants and types in it show that the result is
-  not negative and not too large: `x & 255`, `x >>> 24`, or `128 | (x & 63)`. `x % 256` is not enough for an `i32`
-  `x`, since it can be negative.
+- on 32-bit integers, `x & y`, `x | y`, `x ^ y`, `x % n` and `x >>> n`, and for a `u32` also `x >> n`, if the constants
+  and types in it show that the result fits: `x & 255`, `x >>> 24`, or `128 | (x & 63)`. `x % 256` is enough for a
+  `u32`, but not for an `i32`, which can be negative.
 - an `if`, `match` or `??` that gives one of these in each branch
 
 ```vl
@@ -172,7 +166,7 @@ put(7) // prints 7
 put(256) // prints 7
 ```
 
-A small integer is also an `i32`, and any other small type that holds its value. An `i64` or a float is never a `u8`:
+A small integer is also an `i32`, and any other small type that holds its value. An `i64`, a `u32`, a `u64` or a float is never a `u8`:
 cast it with `as?` ([expressions.md §E8.3](expressions.md#e8-3)). In a `match` on a type, put the `u8` arm before the
 `i32` arm, which takes a `u8` too:
 
@@ -331,12 +325,85 @@ for c in cut { print(c) } // prints 65533
 > Why: Programs read text from start to end, or measure from its length, and rarely ask for the tenth
 > character. Counting characters would make a loop over the indexes of non-English text very slow.
 
+### <a id="t1-8"></a>**T1.8** Unsigned integers: `u32` and `u64`
+
+Use these for numbers that are never negative and may be past the largest `i32` or `i64`, such as hashes, checksums
+and sizes in a file format. The operators are the ordinary ones, and work without a sign:
+
+```vl
+const a: u32 = 4000000000
+print(a > 5) // prints true
+print(a ~/ 3) // prints 1333333333
+print(a + 500000000) // prints 205032704
+print(a >> 4) // prints 250000000
+print(~a) // prints 294967295
+```
+
+- **Arithmetic wraps**, and dividing by zero stops the program, as for the other integers ([T1.2](#t1-2)).
+- **`>>` and `>>>`** give the same, since there is no sign to keep.
+- **`~a`** flips all 32 or 64 bits.
+- **`-a` is refused.** Write `0 - a` for the number that wraps around.
+- **A number written in the code** takes the unsigned type that is asked for, and has to be in its range. Beside a `u32`
+  or a `u64` it takes that type too. A negative number is refused there, and one that is too large for a `u32` makes the
+  calculation one of `i64`s, as `a + 5000000000` is.
+
+```vl
+const n: u32 = -1 // refused: constant -1 overflows u32
+```
+
+**Beside a signed integer**, arithmetic, `&`, `|`, `^` and `<` work only if one of the two converts to the type of the other
+([T2.6](#t2-6)): a `u32` and an `i64` are computed as `i64`s. Any other such pair is refused, and a cast says what is
+meant. `==` compares numbers of one type only, as always ([expressions.md §E3.1](expressions.md#e3-1)). A `u8` or a
+`u16` beside a `u32` or a `u64` counts as one of these, also for `==`.
+
+```vl
+function f(u: u32, i: i32) {
+  print(u < i) // refused: operator '<' mixes u32 and i32 — both fit an `i64`: convert one side with `as i64`
+}
+f(1, 2)
+```
+
+```vl
+function f(u: u32, i: i32) {
+  print(u as i64 < i) // prints false
+  print(u < i as% u32) // prints true
+}
+f(1, -1)
+```
+
+**A calculation that shows the number to fit**, such as a mask or a shift, needs no cast to the other sign. It is shown as for small integers ([T1.3a](#t1-3a)). For a `u64` and an `i64` this works too, but a 64-bit number never
+becomes a 32-bit one without a cast:
+
+```vl
+const table = [10, 20]
+function at(u: u32): i32 { return table[u & 1] }
+print(at(4000000001)) // prints 20
+```
+
+**An `i32` is never a `u32`** for `is`, and a `u32` never an `i32`, whatever the number is. So `u32 | i32` is a union
+like any other, and a `u32[]` is not an `i32[]`:
+
+```vl
+function name(x: u32 | i32): string {
+  return if x is u32 { "u32" } else { "i32" }
+}
+print(name(5)) // prints i32
+print(name(5 as u32)) // prints u32
+```
+
+> Why: Without these types, programs build unsigned arithmetic by hand and get it wrong. Neither `i32` nor `u32` holds
+> every number of the other, so a mix that converted by itself would change some of them.
+
+> Status: partial: a number past the largest `i64` can't be a literal type, a pattern in a `match`, or stand after
+> `is`.
+
 ## <a id="t2"></a>T2. Literals and inference
 
 ### <a id="t2-1"></a>**T2.1** Whole numbers
 
 A whole number is an `i32`, unless the place it goes to asks for another type. If it is too large for
-`i32` but fits `i64`, it is an `i64`. If it does not fit `i64`, it is refused.
+`i32` but fits `i64`, it is an `i64`. If it does not fit `i64`, it is refused, unless the place asks for a `u64` that
+holds it.
 
 ```vl
 let a = 0
@@ -388,7 +455,7 @@ A number written as `0x…`, `0b…` or `0o…` is read for the type asked for:
 
 | type asked for | how it is read |
 | --- | --- |
-| `i32`, `i64` | the integer with those bits; missing high bits are 0 |
+| `i32`, `i64`, `u32`, `u64` | the integer with those bits; missing high bits are 0 |
 | `u8`, `i8`, `u16`, `i16` | the number that the digits spell, which must fit: `0xFF` is no `i8` |
 | `f32`, `f64` | the number that the digits spell |
 | nothing | as for an `i32`; if a number in the calculation does not fit one, or it shifts by 32 or more, as for an `i64` |
@@ -402,6 +469,11 @@ const f: f64 = 0xFFFFFFFF
 print(f) // prints 4294967295
 print(0xFFFFFFFF) // prints -1
 print(0x1_0000_0000) // prints 4294967296
+```
+
+```vl
+const u: u32 = 0xFFFFFFFF
+print(u) // prints 4294967295
 ```
 
 A number with more bits than the integer type, or that a float does not hold exactly, is refused. One of more than
@@ -534,6 +606,16 @@ let n = 1
 n = 2.5 // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
+- **No use makes it unsigned.** Write the type. (A literal passed to an unannotated parameter differs: [functions.md
+  §T9.5a](functions.md#t9-5a).)
+
+```vl
+function put(u: u32) { print(u) }
+let i = 0
+i += 1
+put(i) // refused: `i` is an `i32` (from `0`); write `let i: u32 = 0`
+```
+
 The same holds in a generic function. A call can make such a variable larger, but cannot turn an integer
 into a float:
 
@@ -552,10 +634,15 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 
-VL converts a number for you only when no information can be lost. There are three such conversions,
-and they work everywhere a value goes to a typed place and in arithmetic: `i32` to `i64`, `i32` to
-`f64`, and `f32` to `f64`. A small integer converts as the `i32` that it is ([T1.3](#t1-3)), so not
-to an `f32`.
+VL converts a number for you only when no information can be lost. These conversions work everywhere a value goes to a
+typed place and in arithmetic:
+
+- `i32` to `i64` or `f64`
+- `u32` to `u64`, `i64` or `f64`
+- `f32` to `f64`
+
+A small integer converts as the `i32` that it is ([T1.3](#t1-3)), so not to an `f32`. A `u8` or a `u16` also converts
+to `u32` and `u64`.
 
 ```vl
 const a: i32 = 3
@@ -666,7 +753,7 @@ print(v is i64) // prints true
 ```
 
 **Any value** takes the member with its own type. For `0.5` that is `f64`. If there is none, a number
-takes the nearest type it converts to without loss ([T2.6](#t2-6)), with `i64` before `f64`. A value of a
+takes the first of `i64`, `u32`, `u64` and `f64` that it converts to without loss ([T2.6](#t2-6)). A value of a
 `new` type takes a literal of its base that it is equal to ([T10.2](functions.md#t10-2)).
 
 **A whole number written in the code**, such as `1` or `-1`, takes the member that is that very literal,
@@ -989,6 +1076,11 @@ Records join by [records.md §T4.10](records.md#t4-10).
 | `i32`, `f64` | `f64` | `f64` holds every `i32` |
 | `i32`, `i64` | `i64` | `i64` holds every `i32` |
 | `i64`, `f64` | `i64 \| f64` | neither converts to the other exactly |
+| `u32`, `i64` | `i64` | `i64` holds every `u32` |
+| `u32`, `u64` | `u64` | `u64` holds every `u32` |
+| `u32`, `i32` | `u32 \| i32` | neither holds every value of the other |
+| `u32`, `u8` | `u32` | `u32` holds every `u8` |
+| `u32`, `-1` | `u32 \| i32` | `-1` does not fit `u32`, so it is an `i32` |
 | `i32`, `f32` | `i32 \| f32` | neither converts to the other exactly |
 | `u8`, `i16` | `i16` | `i16` holds every `u8` |
 | `u8`, `7` | `u8` | the literal fits a `u8`; `300` gives an `i32` |
@@ -1073,6 +1165,9 @@ run(null, 3)
   1. the member that is that very literal, as `1` does;
   2. the type that the whole join would have if no type were asked for, as `7` does. An `f64` and a
      `7` join as `f64`, so `7` is an `f64` here too, although `i32` is a member.
+
+Where the place has only one number type, a whole number is read for that type, whatever stands beside it. For a `u32`
+`u`, `if c { ~0 } else { u }` is -1 as an `i64` and 18446744073709551615 as a `u64`.
 
 A float is never a literal type ([T3.3](#t3-3)), so only the second line can apply to it. `0.1` beside
 an `f32` is an `f32`, even where an `f64` is asked for. Write `0.1 as f64` to keep it exact.

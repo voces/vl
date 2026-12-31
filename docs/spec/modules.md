@@ -161,7 +161,8 @@ for the VL modules that import them. `docs/guide/extern.md` says how the host ca
 program uses of the host.
 
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
-> would keep code that nobody calls. A number crosses to the host as it is. A string, list or record crosses
+> would keep code that nobody calls. A number crosses to the host as it is, a `u32` or a `u64` as
+> its bits, which JavaScript reads as signed. A string, list or record crosses
 > as a reference that the host cannot read or build itself. The module has helper functions for that, for a
 > loader that asks for them.
 
@@ -640,7 +641,7 @@ Only these are there from the start. Everything else you declare or import:
 
 | kind | names |
 | --- | --- |
-| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `i8`, `u16`, `i16`, `v128` ([types.md §T1.1](types.md#t1-1)) |
+| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `i8`, `u16`, `i16`, `u32`, `u64`, `v128` ([types.md §T1.1](types.md#t1-1)) |
 | functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set`, `IdentityMap`, `IdentitySet` |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
