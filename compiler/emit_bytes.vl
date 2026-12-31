@@ -21,7 +21,6 @@ import {
   Module,
   PK_I16,
   PK_I8,
-  STR_FRAME,
   SYNTH_EMPTY_BACKING,
   TSK_I32_LIST,
   TSK_STRLIST_WRAP,
@@ -831,27 +830,9 @@ function fbOnceRun(wr: Writer, k: i32) {
 }
 // One (count=1) run header, which every `fb*Run` opens with.
 export function fbRun(wr: Writer) { wU8(wr, 1) }
-// One string-op slot: the string header (or, with `back`, its backing), nullable with `nul`. A
-// body that touches no string has minted no string type, and the slot holds an i32 instead.
-function fbStrSlotRun(gen: Module, back: boolean, nul: boolean) {
-  fbRefRun(gen, if back { sBackTy(gen) } else { sTy(gen) }, nul)
-}
-
-// Slot `j` of the string-op frame (`strScr`): a string header ref, another live only between a
-// literal equality's length test and its call, the backing under construction, four i32
-// temporaries and a hoisted operand backing.
-function fbStrFrameSlotRun(gen: Module, j: i32) {
-  if j == 0 || j == 1 { return fbStrSlotRun(gen, false, false) }
-  if j == 2 { return fbStrSlotRun(gen, true, false) }
-  if j == 7 { return fbStrSlotRun(gen, true, true) }
-  return fbNumRun(gen.wr, VT_I32)
-}
 
 // The run of a scratch slot of `code` for `key`.
 function fbLazySlotRun(gen: Module, code: i32, key: i32) {
-  if code >= STR_FRAME && code < STR_FRAME + 8 {
-    return fbStrFrameSlotRun(gen, code - STR_FRAME)
-  }
   match code {
     // An index, a length and an edge.
     4 | 25 => fbNumRun(gen.wr, VT_I32)
@@ -1158,35 +1139,36 @@ export function njConvert(wr: Writer, from: i32, to: i32) {
   )
 }
 
-// Stream the string header already parked in `sb + 0` through `__print_char__`, then call `flush`.
-export function emitPrintStrFromScratch(gen: Module, sb: i32, flush: i32) {
-  fbLocalGet(gen.wr, sb)
+// Streams string `s` through `__print_char__`, then calls `flush`; `bk` holds its backing, and `ns` its start, its length
+// and an index. All are locals.
+export function emitPrintStr(gen: Module, s: i32, bk: i32, ns: i32[], flush: i32) {
+  fbLocalGet(gen.wr, s)
   fbStrBack(gen)
-  fbLocalSet(gen.wr, sb + 7)
-  fbLocalGet(gen.wr, sb)
+  fbLocalSet(gen.wr, bk)
+  fbLocalGet(gen.wr, s)
   fbStrStart(gen)
-  fbLocalSet(gen.wr, sb + 5)
+  fbLocalSet(gen.wr, ns[0])
   fbI32Const(gen.wr, 0)
-  fbLocalSet(gen.wr, sb + 3)
-  fbLocalGet(gen.wr, sb)
+  fbLocalSet(gen.wr, ns[2])
+  fbLocalGet(gen.wr, s)
   fbStrLen(gen)
-  fbLocalSet(gen.wr, sb + 4)
+  fbLocalSet(gen.wr, ns[1])
   fbBlock(gen.wr, 64)
   fbLoop(gen.wr)
-  fbLocalGet(gen.wr, sb + 3)
-  fbLocalGet(gen.wr, sb + 4)
+  fbLocalGet(gen.wr, ns[2])
+  fbLocalGet(gen.wr, ns[1])
   fbI32Bin(gen.wr, 78)
   fbBrIf(gen.wr, 1)
-  fbLocalGet(gen.wr, sb + 7)
-  fbLocalGet(gen.wr, sb + 5)
-  fbLocalGet(gen.wr, sb + 3)
+  fbLocalGet(gen.wr, bk)
+  fbLocalGet(gen.wr, ns[0])
+  fbLocalGet(gen.wr, ns[2])
   fbI32Bin(gen.wr, 106)
   fbArrayGet(gen, sBackTy(gen))
   fbCall(gen.wr, 2)
-  fbLocalGet(gen.wr, sb + 3)
+  fbLocalGet(gen.wr, ns[2])
   fbI32Const(gen.wr, 1)
   fbI32Bin(gen.wr, 106)
-  fbLocalSet(gen.wr, sb + 3)
+  fbLocalSet(gen.wr, ns[2])
   fbBr(gen.wr, 0)
   fbEnd(gen.wr)
   fbEnd(gen.wr)
