@@ -927,7 +927,7 @@ function pipe(): i64[] | i64 {
 }
 
 // Writes `input` to one pipe and reads the two others to their ends, whichever is ready first.
-function exchange(to: i64, input: u8[], from: i64[]): u8[][] {
+function exchange(to: i64, input: u8[], from: i64[]): u8[][] | i64 {
   const got: u8[][] = [[], []]
   const open = [to, from[0], from[1]]
   const buf = zeros(65536)
@@ -946,7 +946,13 @@ function exchange(to: i64, input: u8[], from: i64[]): u8[][] {
         fd & 0xffffffff | (if i == 0 { 4 } else { 1 }) as i64 << 32,
       )
     }
-    const _ = sys(POLL, __bytes_address__(asks), 3, -1)
+    const ready = sys(POLL, __bytes_address__(asks), 3, -1)
+    if ready < 0 {
+      for fd in open {
+        if fd >= 0 { close(fd) }
+      }
+      return ready
+    }
     for fd, i in open {
       if fd < 0 || (asks[8 * i + 6] | asks[8 * i + 7]) == 0 { continue }
       let r: i64 = 0
@@ -1013,6 +1019,7 @@ export function proc_spawn(
   }
   sys(FCNTL, pipes[1], 4, (O_WRONLY | O_NONBLOCK) as i64)
   const got = exchange(pipes[1], input, [pipes[2], pipes[4]])
+  if got is i64 { return answerOf(got) }
   const r = sys(
     WAIT4,
     pid,
