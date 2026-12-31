@@ -20,6 +20,9 @@ the constant alone, so its place decides the type, and a division by one that is
 with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixed`), so a `const` of it has a type of its
 own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
+**The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
+counts with its value there (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`.
+
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
 result (`leaves`, `rangeAt`) and by what writes the code (`partAt`). So a long calculation has the numbers of a short one
@@ -51,6 +54,8 @@ variable of its own, whose uses say nothing of the first.
 - A constant that has the type it has alone, and wraps, because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
+- A hexadecimal number that is read as an `i64` because of a number inside another branch's calculation, or as an `i32`
+  beside a calculation that comes to an `i64`.
 - One with choices of literals that wraps because it had a type before its place asked for one.
 
 ## How it is checked
@@ -58,6 +63,7 @@ variable of its own, whose uses say nothing of the first.
 `tests/cases/numerics/long-choice-reads-its-literals-as-a-short-one.vl` and `tests/vl/core/linked/walk.vl` put long and short
 forms of the same calculations side by side.
 `tests/cases/numerics/choice-whose-other-branch-leaves-is-its-constant.vl` has each way to leave a branch.
+`tests/cases/literals/radix-number-beside-a-calculation-in-another-branch.vl` has calculations of both sizes beside one.
 `tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only

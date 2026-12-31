@@ -205,6 +205,30 @@ test("oracle: pinned regressions", () => {
   }
 });
 
+// The size at which a constant is read: a shift by 32 or more is an `i64` (E6.2), and so is a constant shifted by a
+// variable count beside an `i64` (E3.3); values with a type that meet in an operand are asked for no type (T3.6); two
+// typed numbers that meet take the wider type; a calculation beside an `f32` is worked out in `f32`, through its `if`s (E9.1a).
+test("oracle: the size a constant is read at", () => {
+  for (const [src, want] of [
+    ["print((0 >> 45) >= 0xFFFFFFFF)", "false"],
+    ["const c = 0 >> 45\nconst xs = [c + 1, 0xFFFFFFFF]\nprint(xs[1])", "4294967295"],
+    ["print((3000000000 - 3000000000) >= 0xFFFFFFFF)", "true"],
+    ["print((-1) == ((-9000000003) >> 40))", "true"],
+    ["const n: i32 = 0\nconst w: i64 = 5\nprint((0xFFFFFFFF << n) < w)", "false"],
+    ["const n: i32 = 0\nlet w: i64 = 0\nw ^= (0xFFFFFFFF << n) + 1\nprint(w)", "4294967296"],
+    ["const n: i32 = 3\nprint(n > (0x7fffffff + (-9000000003)))", "true"],
+    ["const n: i32 = 1\nconst b: i64 = (if n > 5 { n } else { 0xFFFFFFFF }) + 0\nprint(b)", "-1"],
+    ["const n: i32 = 1\nconst b: i64 = if n > 5 { n } else { 0xFFFFFFFF }\nprint(b)", "4294967295"],
+    ["function g(): f64 { return 1.0 }\nconst s: f32 = 0.1\nprint(if s > 1.0 { g() } else { s })", "0.10000000149011612"],
+    ["const s: f32 = 0.25\nprint(if s > 0.0 { (16777217.0 - 1.5) + (if s > 0.0 { 0.5 } else { 2.5 }) } else { s })", "16777214"],
+    ["const n: i32 = 1\nprint((if n == 0 { 0 } else { -9223372036854775807 }) | (if n == 0 { 1 } else { 0xFFFFFFFF }))", "-9223372032559808513"],
+    ["print(((-1 >>> 3) ~/ 9000000002) as i64)", "256204778"],
+  ]) {
+    const o = interpret(src + "\n");
+    if (o.kind !== "ok" || o.out.join("\n") !== want) throw new Error(`${src}: want ${want}, got ${o.kind} ${JSON.stringify(o.out)} ${o.msg}`);
+  }
+});
+
 // Spec T3.6: the oracle gives every cell of the join grid the type the rule gives.
 test("oracle: the T3.6 join grid", () => {
   for (const c of grid()) {
