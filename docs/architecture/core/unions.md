@@ -193,7 +193,8 @@ function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and neither are two lists, maps or sets of types that share no value, also where both are empty
-([E3.1a](../../spec/expressions.md#e3-1a)). A number written out is of the one member that it would be put
+([E3.1b](../../spec/expressions.md#e3-1b)). A list beside a union in which no list shares a value with it is refused
+(`tests.vl:haveCommon`). A number written out is of the one member that it would be put
 in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a record
 written out is made at the member that it would be at as the value of a place of the other side's type: of several
 records that have the same types for its fields, the one with just those. Where the types leave several
