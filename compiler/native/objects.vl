@@ -2,12 +2,12 @@
 //
 // An object is reached as `r14 + 8 * reference`. An address into one (`lea` from r14) is good until the next call or new
 // object, and the checker forgets it there.
-import { includes } from "std:array"
+import { includes, mapIndexed } from "std:array"
 import { max } from "std:math"
 import { HeapPart } from "../heap_types"
 import {
-  OImm,
   OStr,
+  OVar,
   Opnd,
   RGlobalGet,
   RMemAccess,
@@ -16,7 +16,7 @@ import {
 } from "../ir"
 import { repIsNonNull, repStoreHeap } from "../ir_rep_store"
 import { callAt, keptAt, laterAt } from "./chains"
-import { makes, rhsOf } from "./frames"
+import { isRare, makes, rhsOf } from "./frames"
 import {
   Fn,
   Gen,
@@ -25,6 +25,8 @@ import {
   SLOTS,
   Test,
   XMM1,
+  fnLabel,
+  handsOver,
   inPlace,
   inReg,
   isFloat,
@@ -33,12 +35,15 @@ import {
   kindIn,
   mov,
   movBits,
+  moveAll,
+  moveOf,
   placeAt,
   placeOf,
   refuse,
+  textBits,
   trapTo,
 } from "./gen"
-import { FLOAT_SAVED, SAVED } from "./homes"
+import { FLOAT_SAVED, SAVED, argHomes } from "./homes"
 import {
   HEAD_BITS,
   LARGEST,
@@ -50,25 +55,34 @@ import {
 } from "./layout"
 import { Mem, Place, tagPlace } from "./machine"
 import {
+  Asm,
   CC_A,
   CC_BE,
   CC_E,
   CMP,
   LEA,
   MOV,
+  MOV16_TO,
+  MOV8_TO,
   MOVSD,
   MOVSD_TO,
   MOVSS,
   MOVSS_TO,
+  MOVSX16,
+  MOVSX8,
   MOVSXD,
+  MOVZX16,
+  MOVZX8,
   MOV_TO,
   R14,
   RAX,
   RCX,
+  RSP,
   SHR,
   SUB,
   TEST,
   bind,
+  call as callTo,
   ins,
   insImm,
   jcc,
@@ -78,6 +92,7 @@ import {
   newLabel,
   shift,
   storeImm,
+  storeImm8,
 } from "./x64"
 
 const NO_OBJECT = "null reference"
@@ -86,7 +101,7 @@ const BAD_CAST = "cast failure"
 // ── parts ────────────────────────────────────────────────────────────────────
 
 // The place `disp` bytes into the object that register `r` refers to.
-function inObject(r: i32, disp: i32): Mem {
+export function inObject(r: i32, disp: i32): Mem {
   return { base: R14, index: r, scale: STEP_BITS, disp }
 }
 
@@ -102,8 +117,8 @@ function partOf(g: Gen, heap: i32, i: i32): Part | null {
     return null
   }
   const of = t.htParts[i]
-  if ["i8", "i16", "v128"].includes(of.hpAs) {
-    refuse(g, "a part of a record as " + of.hpAs)
+  if of.hpAs == "v128" {
+    refuse(g, "a part of a record as v128")
     return null
   }
   return { of, at: l.at[i] }
@@ -119,9 +134,9 @@ function trapNull(g: Gen, r: i32) {
   jcc(g.a, CC_E, trapTo(g, NO_OBJECT))
 }
 
-// The register that has the reference `o`, or rax once it is there; the program stops where it is null.
-function objectIn(g: Gen, fn: Fn, o: Opnd): i32 {
-  const r = inReg(g, fn, o, RAX)
+// The register that has the reference `o`, or `t` once it is there; the program stops where it is null.
+export function objectIn(g: Gen, fn: Fn, o: Opnd, t: i32 = RAX): i32 {
+  const r = inReg(g, fn, o, t)
   if !repIsNonNull(fn.f.reps, irOpndRep(fn.f, o)) { trapNull(g, r) }
   return r
 }
@@ -137,47 +152,88 @@ export function getPart(
 ) {
   const p = partOf(g, heap ?? heapOf(fn, o), i)
   if p == null { return }
+  loadPart(g, p.of, inObject(objectIn(g, fn, o), p.at), to, false)
+}
+
+// Reads a part `p` at `from`, one of one or two bytes with its sign where `signed`.
+export function loadPart(
+  g: Gen,
+  p: HeapPart,
+  from: Mem,
+  to: Place,
+  signed: boolean,
+) {
   const a = g.a
-  const from = inObject(objectIn(g, fn, o), p.at)
-  const wide = partBytes(p.of, g.table.sizes) == 8
-  if p.of.hpAs == "f32" || p.of.hpAs == "f64" {
+  const wide = partBytes(p, g.table.sizes) == 8
+  if p.hpAs == "f32" || p.hpAs == "f64" {
     const t = if isSse(to) && to is i32 { to } else { XMM1 }
     ins(a, if wide { MOVSD } else { MOVSS }, false, t, from)
     if !isSse(to) { mov(a, to, t) }
   } else {
     // Four bytes clear the other half of the register, which a reference needs.
+    const code = match p.hpAs {
+      "i8" => if signed { MOVSX8 } else { MOVZX8 }
+      "i16" => if signed { MOVSX16 } else { MOVZX16 }
+      _ => MOV
+    }
     const t = if isReg(to) && to is i32 { to } else { RAX }
-    ins(a, MOV, wide, t, from)
+    ins(a, code, wide, t, from)
     if !isReg(to) { mov(a, to, t) }
   }
 }
 
-// Writes `o` to the place `to` of a part `p`. It uses rcx and xmm1.
-function putPart(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd) {
+// Writes `o` to the place `to` of a part `p`. It uses xmm1 and `t`, a scratch register.
+export function putPart(
+  g: Gen,
+  fn: Fn,
+  p: HeapPart,
+  to: Mem,
+  o: Opnd,
+  t: i32 = RCX,
+) {
   const a = g.a
-  const wide = partBytes(p, g.table.sizes) == 8
-  if o is OStr { return refuse(g, "a text") }
-  if o is OImm {
-    const v = if wide { o.oiBits } else { (o.oiBits as% i32) as i64 }
+  const bytes = partBytes(p, g.table.sizes)
+  const wide = bytes == 8
+  if !(o is OVar) {
+    const bits = if o is OStr { textBits(g, o) } else { o.oiBits }
+    if bytes == 1 { return storeImm8(a, to, (bits as% i32) & 255) }
+    const v = if wide { bits } else { (bits as% i32) as i64 }
+    if bytes == 2 {
+      movImm(a, t, v & 65535)
+      return ins(a, MOV16_TO, false, t, to)
+    }
     if v >= -2147483648 && v <= 2147483647 {
       return storeImm(a, wide, to, v as% i32)
     }
-    movImm(a, RCX, v)
-    return ins(a, MOV_TO, wide, RCX, to)
+    movImm(a, t, v)
+    return ins(a, MOV_TO, wide, t, to)
   }
   const kind = kindIn(g, fn, o, "a part")
-  if !isFloat(kind) { return ins(a, MOV_TO, wide, inReg(g, fn, o, RCX), to) }
+  if !isFloat(kind) {
+    const code = match bytes {
+      1 => MOV8_TO
+      2 => MOV16_TO
+      _ => MOV_TO
+    }
+    return ins(a, code, wide, inReg(g, fn, o, t), to)
+  }
   const code = if wide { MOVSD_TO } else { MOVSS_TO }
   ins(a, code, false, inReg(g, fn, o, XMM1), to)
 }
 
-// Writes the reference `o` to part `p` of the object that register `r` refers to, one that the program had before. Every
-// such write is made here, for the day a collector has to hear of the object.
-function putRef(g: Gen, fn: Fn, r: i32, p: Part, o: Opnd) {
-  if !p.of.hpMut {
-    g.wrong.push(fn.f.irName + ": a write to a fixed reference")
-  }
-  putPart(g, fn, p.of, inObject(r, p.at), o)
+// Writes the reference `o` to part `p` at `to`, in the object `_of`, one that the program had before. Every such write is
+// made here, for the day a collector has to hear of the object; `arrays.vl:copyArray` makes several at once.
+export function putRef(
+  g: Gen,
+  fn: Fn,
+  _of: Opnd,
+  p: HeapPart,
+  to: Mem,
+  o: Opnd,
+  t: i32 = RCX,
+) {
+  if !p.hpMut { g.wrong.push(fn.f.irName + ": a write to a fixed reference") }
+  putPart(g, fn, p, to, o, t)
 }
 
 // Writes `v` to part `i` of the object `o`, as `getPart` reads it.
@@ -192,10 +248,11 @@ export function setPart(
   const p = partOf(g, heap ?? heapOf(fn, o), i)
   if p == null { return }
   const r = objectIn(g, fn, o)
+  const to = inObject(r, p.at)
   if p.of.hpAs == "ref" {
-    putRef(g, fn, r, p, v)
+    putRef(g, fn, o, p.of, to, v)
   } else {
-    putPart(g, fn, p.of, inObject(r, p.at), v)
+    putPart(g, fn, p.of, to, v)
   }
 }
 
@@ -234,7 +291,7 @@ export function setMemory(g: Gen, fn: Fn, r: RMemAccess) {
 
 // ── new objects ──────────────────────────────────────────────────────────────
 
-// Makes an object of type `heap` from its parts. They are read once there is room, since the ones before may move.
+// Makes an object of type `heap` from its parts.
 export function makeRecord(
   g: Gen,
   fn: Fn,
@@ -242,35 +299,87 @@ export function makeRecord(
   parts: Opnd[],
   to: Place,
 ) {
-  const a = g.a
   const l = if heap < 0 { null } else { g.table.layouts[heap] }
-  const head = headOf(g.table, heap)
-  if l == null || head == null { return refuse(g, "an object of no type") }
+  if l == null { return refuse(g, "an object of no type") }
   if l.size > LARGEST { return refuse(g, "an object so large") }
-  const again = newLabel(a)
-  const slow = newLabel(a)
-  const live = laterAt(g, fn, fn.now)
-  const saves = savesOf(fn, live)
-  fn.slow.push(
-    {
-      label: slow,
-      again,
-      saves,
-      kept: keptAt(g, fn, live.filter((v) => !saves.includes(v))),
-    },
-  )
-  bind(a, again)
-  mov(a, RAX, NEXT)
-  ins(a, LEA, true, RCX, memAt(RAX, l.size ~/ STEP))
-  ins(a, CMP, true, RCX, ROOM_END)
-  jcc(a, CC_A, slow)
-  mov(a, NEXT, RCX)
-  storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
+  newObject(g, fn, heap, l.size)
   for o, i in parts {
     const p = partOf(g, heap, i)
     if p != null { putPart(g, fn, p.of, inObject(RAX, p.at), o) }
   }
-  mov(a, to, RAX)
+  mov(g.a, to, RAX)
+}
+
+// Puts a reference to a new object of `size` bytes in rax, with its header. Its parts are to be read behind that, since the
+// objects before it may move.
+export function newObject(g: Gen, fn: Fn, heap: i32, size: i32) {
+  const a = g.a
+  const head = headOf(g.table, heap)
+  if head == null { return refuse(g, "an object of no type") }
+  const have = newLabel(a)
+  mov(a, RAX, NEXT)
+  ins(a, LEA, true, RCX, memAt(RAX, size ~/ STEP))
+  ins(a, CMP, true, RCX, ROOM_END)
+  const id = fn.now
+  jcc(
+    a,
+    CC_A,
+    behind(fn, a, () => {
+      movImm(a, RCX, (size ~/ STEP) as i64)
+      findRoom(g, fn, id)
+      jmp(a, have)
+    }),
+  )
+  mov(a, NEXT, RCX)
+  bind(a, have)
+  storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
+}
+
+// The label of code that `write` writes behind the function.
+export function behind(fn: Fn, a: Asm, write: () => void): i32 {
+  const label = newLabel(a)
+  fn.slow.push({ label, write })
+  return label
+}
+
+// Finds room for an object of rcx steps that statement `id` makes: its place in rax.
+export function findRoom(g: Gen, fn: Fn, id: i32) {
+  keeping(g, fn, id, (kept) => callAt(g, g.runtime.more, 0, kept))
+}
+
+// Saves the registers that hold what is read behind statement `id` in slots of the frame while `run` calls something,
+// which is told where the frame holds references.
+function keeping(g: Gen, fn: Fn, id: i32, run: (kept: i32[]) => void) {
+  const a = g.a
+  const live = laterAt(g, fn, id)
+  const saves = savesOf(fn, live)
+  const kept = keptAt(g, fn, live.filter((v) => !saves.includes(v)))
+  for v, i in saves {
+    const at = placeAt(fn, fn.spill + i)
+    mov(a, at, placeOf(g, fn, v))
+    if fn.varKinds[v] == "ref" && !(at is i32) { kept.push(at.disp) }
+  }
+  run(kept)
+  for v, i in saves {
+    mov(a, placeAt(fn, fn.homes[v]), tagPlace(placeAt(fn, fn.spill + i), 2 * v))
+  }
+}
+
+// Calls function `at`, or a print of the host's, which gives nothing, and leaves the registers as they are.
+export function rareCall(g: Gen, fn: Fn, at: i32, args: Opnd[]) {
+  const a = g.a
+  keeping(g, fn, fn.now, (kept) => {
+    const homes = argHomes(args.map((o) => kindIn(g, fn, o, "an argument")))
+    const to = homes.map(
+      (h): Place => if h >= 0 { h } else { memAt(RSP, 8 * (-1 - h)) },
+    )
+    moveAll(a, to.mapIndexed((p, i) => moveOf(g, fn, p, args[i])))
+    for p, i in to { handsOver(g, p, args[i]) }
+    const print_ = if at < g.p.imports.length { g.runtime.prints[g.p.imports[at]] } else { null }
+    if print_ != null { callTo(a, print_, 0) }
+    else if g.fns.has(at) { callAt(g, fnLabel(g, at), fn.room, kept) }
+    else { refuse(g, "a rare call") }
+  })
 }
 
 // Those of `live` whose registers don't outlast the call that finds room.
@@ -282,13 +391,13 @@ function savesOf(fn: Fn, live: i32[]): i32[] {
   })
 }
 
-// Keeps slots in the frame for the registers that any new object of `fn` has to save.
+// Keeps slots in the frame for the registers that any new object or rare call of `fn` has to save.
 export function makeSpill(fn: Fn) {
   let most = 0
   for n, id in fn.f.irNodes {
     // A pass may leave a statement here that the body doesn't name.
     const live = fn.later(id)
-    if live != null && makes(rhsOf(n)) {
+    if live != null && (makes(rhsOf(n)) || isRare(n)) {
       most = max(most, savesOf(fn, live).length)
     }
   }
@@ -296,26 +405,13 @@ export function makeSpill(fn: Fn) {
   fn.slots += most
 }
 
-// Writes the code behind the function where its new objects find no room.
+// Writes the code that is to stand behind the function, which may add more.
 export function writeSlow(g: Gen, fn: Fn) {
-  const a = g.a
-  for s in fn.slow {
-    bind(a, s.label)
-    const kept = s.kept.slice(0, s.kept.length)
-    for v, i in s.saves {
-      const at = placeAt(fn, fn.spill + i)
-      mov(a, at, placeOf(g, fn, v))
-      if fn.varKinds[v] == "ref" && !(at is i32) { kept.push(at.disp) }
-    }
-    callAt(g, g.runtime.more, 0, kept)
-    for v, i in s.saves {
-      mov(
-        a,
-        placeAt(fn, fn.homes[v]),
-        tagPlace(placeAt(fn, fn.spill + i), 2 * v),
-      )
-    }
-    jmp(a, s.again)
+  let i = 0
+  while i < fn.slow.length {
+    bind(g.a, fn.slow[i].label)
+    fn.slow[i].write()
+    i += 1
   }
 }
 

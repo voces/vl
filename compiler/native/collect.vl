@@ -1,10 +1,12 @@
 // The collector: it copies each object that is still reachable to other blocks of the heap, and everything it leaves is
 // free. It is written as functions of Logical IR over addresses, so every processor gets it from its own code generator.
 //
-// The heap is blocks of `BLOCK` steps. Those in use are a chain; objects fill the last of them. A collection begins a new
-// chain, copies there what the frames, the module's variables and the constants refer to, then what those copies refer to,
-// in the order they stand, and puts the blocks of the old chain with the free ones. An old object that has moved says so in
-// its header, and its new place stands behind that. Nothing here makes an object.
+// The heap is pages, and objects fill blocks of `BLOCK_PAGES` side by side. The blocks in use are a chain, and its last one
+// takes the next object. A collection begins a new chain, copies there what the frames, the module's variables and the
+// constants refer to, then what those copies refer to, in the order they stand, and frees the old chain. Arrays without
+// references go to a chain that nothing reads for references. An old object that has moved says so in its header, and its
+// new place stands behind that. An object larger than `LARGEST` has pages for itself and stays there: a collection marks
+// the first, and frees those without a mark. Nothing here makes an object.
 import {
   IrFn,
   IrNode,
@@ -22,43 +24,73 @@ import {
 import { REP_BOOL, REP_I32, REP_I64, Reps, repMint } from "../rep_table"
 import {
   BLOCK,
+  BLOCK_PAGES,
   HEAD_BITS,
   HEAD_MOVED,
+  HEAD_STAYS,
+  LARGEST,
   OLD,
+  PAGE,
+  PAGE_BITS,
   SMALL_SIZES,
   STEP,
   STEP_BITS,
   Sizes,
+  WORD_FIRST,
+  WORD_REFS,
+  WORD_WIDE,
 } from "./layout"
 
-// The blocks that a program fills before its first collection. After each it may fill as many again as that left.
-export const FIRST_LIMIT = 64
+// The pages that a program fills before its first collection. After each it may fill as many again as that left.
+export const FIRST_LIMIT = 64 * BLOCK_PAGES
 
-// The collector's part of the thread's block, as distances from its start: the start of the heap, the place of the next
-// object, and the end of the room for it; the first and the last block in use, the first free one, the first that no object
-// has stood in, how many there are, how many are in use, and how many are to be before a collection; the addresses of the
-// tables in the file and of the code, and the end of the constants.
+// The collector's part of the thread's block, as distances from its start. Four words say of the chain in use the place of
+// the next object, the end of the room for it, and the first and the last block; from `PLAIN_AT` on the same of the chain
+// of arrays without references, while a collection runs. Of the pages, `PAGES_AT` says how many there are, `COUNT_AT` how
+// many are in use, and `LIMIT_AT` how many are to be before a collection; `SEARCH_AT` where to look for room for a block.
 export const HEAP_AT = 24
 export const NEXT_AT = 32
 export const ROOM_END_AT = 40
-const USED_AT = 48
-const LAST_AT = 56
-const FREE_AT = 64
-export const FRESH_AT = 72
-export const BLOCKS_AT = 80
-const COUNT_AT = 88
-export const LIMIT_AT = 96
-export const TYPES_AT = 104
-export const SITES_AT = 112
-export const SITES_END_AT = 120
-export const LISTS_AT = 128
-export const CODE_AT = 136
-export const CONSTANTS_END_AT = 144
+const PLAIN_AT = 64
+// The first page of the last large object.
+const LARGE_AT = 96
+export const SEARCH_AT = 104
+// The first page that isn't the constants'.
+export const FRESH_AT = 112
+export const PAGES_AT = 120
+const COUNT_AT = 128
+export const LIMIT_AT = 136
+// The addresses of the tables in the file and of the code.
+export const TYPES_AT = 144
+export const SITES_AT = 152
+export const SITES_END_AT = 160
+export const LISTS_AT = 168
+export const CODE_AT = 176
+export const CONSTANTS_END_AT = 184
 // The most that `LIMIT_AT` may say, so that a collection has room for its copies.
-export const HALF_AT = 152
+export const HALF_AT = 192
 // The end of the constants that can refer to an object that moves; the others stand behind them.
-export const WALKED_END_AT = 160
-export const AFTER_WORDS = 168
+export const WALKED_END_AT = 200
+export const AFTER_WORDS = 208
+
+// A chain by the address of its four words.
+const NEXT = 0
+const END = 8
+const FIRST = 16
+const LAST = 24
+
+// The entry in the table of the first page of a block or of a large object: the first page of the next in its chain, 0 for
+// none; how many steps its objects take; its pages; and whether it is free, in use, or a large object's that this collection
+// reached or has read for references. The entries of its other pages say that they are free, and nobody asks them.
+export const ENTRY = 16
+const LINK = 0
+const STEPS = 4
+const PAGES = 8
+const STATE = 12
+const FREE = 0
+const USED = 1
+const REACHED = 2
+const READ = 3
 
 // The numbers of its functions, above any of a program's. `FULL` ends the program (`start.vl`).
 export const FULL = 1000000000
@@ -68,6 +100,8 @@ const SCAN = FULL + 3
 const MOVE_ALL = FULL + 4
 const COLLECT = FULL + 5
 export const ROOM = FULL + 6
+const TAKE = FULL + 7
+const FREE_ALL = FULL + 8
 
 // ── how its functions are written ────────────────────────────────────────────
 
@@ -202,10 +236,10 @@ export type Shape = {
 }
 
 // The blocks that a heap has where nobody says otherwise, which is as far as a reference of the small size reaches; and
-// the most that it may have, with the large size about half of what Linux has addresses for.
+// the most that it may have: 4 TiB with the large size, whose table takes 2 GiB of addresses.
 export const MOST_BLOCKS = 32768
 export function mostBlocks(sizes: Sizes): i32 {
-  return if sizes.ref == 4 { MOST_BLOCKS } else { 1 << 26 }
+  return if sizes.ref == 4 { MOST_BLOCKS } else { 1 << 22 }
 }
 
 export function shapeOf(
@@ -218,9 +252,8 @@ export function shapeOf(
 }
 export const PLAIN: Shape = shapeOf(SMALL_SIZES, false)
 
-// The functions by number. `table` is how far into the thread's block the blocks have their entries: the
-// number of the next in the chain, 0 for none, and in the other half of the eight bytes how many steps its objects take.
-// `types` is the greatest type number.
+// The functions by number. `table` is how far into the thread's block the blocks have their entries, and `types` the
+// greatest type number.
 export function collector(
   reps: Reps,
   s: Shape,
@@ -249,55 +282,100 @@ export function collector(
     f.irBody = w.at
     out[at] = f
   }
-  const entry = (w: Write, t: OVar, b: Val): Opnd => plus(w, t, times(w, b, 8))
+  // The address of page `b`'s entry.
+  const entry = (w: Write, t: OVar, b: Val): Opnd => plus(w, plus(w, t, table), times(w, b, ENTRY))
   const address = (w: Write, t: OVar, ref: Val): Opnd => plus(w, load(w, t, HEAP_AT), op(w, "shl", ref, STEP_BITS))
   const loadRef = if s.sizes.ref == 8 { LOAD } else { LOAD_U32 }
   const storeRef = if s.sizes.ref == 8 { STORE } else { STORE_U32 }
 
-  // The steps that the objects of `last`, the last block, take.
-  const taken = (w: Write, t: OVar, last: Opnd) => {
-    return op(w, "sub", load(w, t, NEXT_AT), times(w, last, BLOCK))
+  // Says in its entry how many steps the objects of the last block of chain `c` take.
+  const closeLast = (w: Write, t: OVar, c: Val) => {
+    const last = let_(w, load(w, c, LAST))
+    const steps = op(w, "sub", load(w, c, NEXT), times(w, last, PAGE))
+    store(w, entry(w, t, last), STEPS, steps, STORE_U32)
   }
 
-  // Puts a free block at the end of the chain.
-  write(NEW_BLOCK, "new block", 1, false, (w, x) => {
+  // Takes `n` free pages side by side: the first, or 0 where there are none.
+  write(TAKE, "take", 2, true, (w, x) => {
     const t = x[0]
-    const b = let_(w, load(w, t, FREE_AT))
-    if_(
-      w,
-      asks(w, "ne", b, 0),
-      () => store(w, t, FREE_AT, load(w, entry(w, t, b), table, LOAD_U32)),
-      () => {
-        set(w, b, load(w, t, FRESH_AT))
-        const full = asks(w, "ge", b, load(w, t, BLOCKS_AT))
-        if_(w, full, () => { call(w, FULL, [], false) })
-        store(w, t, FRESH_AT, plus(w, b, 1))
-      },
-    )
-    const last = let_(w, load(w, t, LAST_AT))
+    const n = x[1]
+    const isBlock = () => asks(w, "eq", n, BLOCK_PAGES)
+    const b = let_(w, load(w, t, FRESH_AT))
+    if_(w, isBlock(), () => set(w, b, load(w, t, SEARCH_AT)))
+    const run = let_(w, 0)
+    while_(w, () => asks(w, "ne", run, n), () => {
+      if_(w, asks(w, "ge", b, load(w, t, PAGES_AT)), () => ret(w, 0))
+      const e = let_(w, entry(w, t, b))
+      if_(
+        w,
+        asks(w, "eq", load(w, e, STATE, LOAD_U32), FREE),
+        () => {
+          set(w, run, plus(w, run, 1))
+          set(w, b, plus(w, b, 1))
+        },
+        () => {
+          set(w, run, 0)
+          set(w, b, plus(w, b, load(w, e, PAGES, LOAD_U32)))
+        },
+      )
+    })
+    // Before it a block finds no room.
+    if_(w, isBlock(), () => store(w, t, SEARCH_AT, b))
+    const first = let_(w, op(w, "sub", b, n))
+    const e = let_(w, entry(w, t, first))
+    store(w, e, STATE, USED, STORE_U32)
+    store(w, e, PAGES, n, STORE_U32)
+    store(w, t, COUNT_AT, plus(w, load(w, t, COUNT_AT), n))
+    ret(w, first)
+  })
+
+  // Puts a free block at the end of the chain `c`.
+  write(NEW_BLOCK, "new block", 2, false, (w, x) => {
+    const t = x[0]
+    const c = x[1]
+    const b = let_(w, call(w, TAKE, [t, BLOCK_PAGES], true))
+    if_(w, asks(w, "eq", b, 0), () => { call(w, FULL, [], false) })
+    const last = let_(w, load(w, c, LAST))
     if_(
       w,
       asks(w, "ne", last, 0),
       () => {
-        const e = let_(w, entry(w, t, last))
-        store(w, e, table, b, STORE_U32)
-        store(w, e, table + 4, taken(w, t, last), STORE_U32)
+        closeLast(w, t, c)
+        store(w, entry(w, t, last), LINK, b, STORE_U32)
       },
-      () => store(w, t, USED_AT, b),
+      () => store(w, c, FIRST, b),
     )
-    store(w, entry(w, t, b), table, 0, STORE_U32)
-    store(w, t, LAST_AT, b)
-    store(w, t, COUNT_AT, plus(w, load(w, t, COUNT_AT), 1))
-    const from = let_(w, times(w, b, BLOCK))
-    store(w, t, NEXT_AT, from)
-    store(w, t, ROOM_END_AT, plus(w, from, BLOCK))
+    store(w, entry(w, t, b), LINK, 0, STORE_U32)
+    store(w, c, LAST, b)
+    const from = let_(w, times(w, b, PAGE))
+    store(w, c, NEXT, from)
+    store(w, c, END, plus(w, from, BLOCK))
   })
 
-  // Where the table says how large the objects of type number `n` are, how many references each has, and where.
+  // Where the table says what an object of header `head` is.
   const typeAt = (w: Write, t: OVar, head: Opnd): Opnd => {
     const n = op(w, "shru", head, HEAD_BITS)
     const at = plus(w, load(w, t, TYPES_AT), times(w, n, 4))
     return plus(w, load(w, t, LISTS_AT), times(w, load(w, at, 0, LOAD_U32), 4))
+  }
+  // Whether bit `bit` of `word` is set.
+  const hasBit = (w: Write, word: Val, bit: i32): Opnd => asks(w, "ne", op(w, "and", word, bit), 0)
+  // Of an array of kind `word`: how far from its start element `n` stands.
+  const elementAt = (w: Write, word: Val, n: Val): Opnd => {
+    const wide = op(w, "and", op(w, "shru", word, WORD_WIDE), 7)
+    return plus(w, op(w, "shru", word, WORD_FIRST), op(w, "shl", n, wide))
+  }
+  const lengthOf = (w: Write, at: OVar, type_: Val): Opnd => {
+    return load(w, plus(w, at, load(w, type_, 4, LOAD_U32)), 0, LOAD_U32)
+  }
+  // The bytes that the object at address `at` takes, whose type is said at `type_` to be `word`.
+  const bytesOf = (w: Write, at: OVar, type_: OVar, word: OVar): OVar => {
+    const size = let_(w, word)
+    if_(w, hasBit(w, word, 1), () => {
+      const end = elementAt(w, word, lengthOf(w, at, type_))
+      set(w, size, op(w, "and", plus(w, end, STEP - 1), -STEP))
+    })
+    return size
   }
 
   // The new place of the object at `ref`, which it is copied to if that wasn't done.
@@ -306,21 +384,35 @@ export function collector(
     const ref = x[1]
     const old = let_(w, address(w, t, ref))
     const head = let_(w, load(w, old, 0, LOAD_U32))
-    const moved = asks(w, "ne", op(w, "and", head, HEAD_MOVED), 0)
+    const moved = hasBit(w, head, HEAD_MOVED)
     if_(w, moved, () => ret(w, load(w, old, s.sizes.header, loadRef)))
     if s.moves {
       // No type has number 0, and what a collection overwrote is above them all.
       const n = op(w, "sub", op(w, "shru", head, HEAD_BITS), 1)
       if_(w, asks(w, "ltu", n, types), () => {}, () => stmt(w, { tpWhy: 0 }))
     }
-    const size = let_(w, load(w, typeAt(w, t, head), 0, LOAD_U32))
-    const steps = let_(w, op(w, "shru", size, STEP_BITS))
-    const to = let_(w, load(w, t, NEXT_AT))
-    if_(w, asks(w, "gt", plus(w, to, steps), load(w, t, ROOM_END_AT)), () => {
-      call(w, NEW_BLOCK, [t], false)
-      set(w, to, load(w, t, NEXT_AT))
+    if_(w, hasBit(w, head, HEAD_STAYS), () => {
+      const e = let_(w, entry(w, t, op(w, "shru", ref, PAGE_BITS)))
+      if_(
+        w,
+        asks(w, "eq", load(w, e, STATE, LOAD_U32), USED),
+        () => store(w, e, STATE, REACHED, STORE_U32),
+      )
+      ret(w, ref)
     })
-    store(w, t, NEXT_AT, plus(w, to, steps))
+    const type_ = let_(w, typeAt(w, t, head))
+    const word = let_(w, load(w, type_, 0, LOAD_U32))
+    const size = bytesOf(w, old, type_, word)
+    const steps = let_(w, op(w, "shru", size, STEP_BITS))
+    const c = let_(w, plus(w, t, NEXT_AT))
+    const kind = op(w, "and", word, 1 | WORD_REFS)
+    if_(w, asks(w, "eq", kind, 1), () => set(w, c, plus(w, t, PLAIN_AT)))
+    const to = let_(w, load(w, c, NEXT))
+    if_(w, asks(w, "gt", plus(w, to, steps), load(w, c, END)), () => {
+      call(w, NEW_BLOCK, [t, c], false)
+      set(w, to, load(w, c, NEXT))
+    })
+    store(w, c, NEXT, plus(w, to, steps))
     const new_ = let_(w, address(w, t, to))
     const k = let_(w, 0)
     while_(w, () => asks(w, "lt", k, size), () => {
@@ -332,20 +424,25 @@ export function collector(
     ret(w, to)
   })
 
-  // Gives each reference at `list`, a count and distances from `base`, its object's new place. A null and a constant stand
-  // below all that move.
+  // Gives the reference at address `at` its object's new place. A null and a constant stand below all that move, which
+  // begin at `least`.
+  const moveOne = (w: Write, t: OVar, at: OVar, least: OVar, how: i32, back: i32) => {
+    const ref = let_(w, load(w, at, 0, how))
+    if_(
+      w,
+      asks(w, "ge", ref, least),
+      () => store(w, at, 0, call(w, COPY, [t, ref], true), back),
+    )
+  }
+
+  // The same for each reference at `list`, a count and distances from `base`.
   const move = (w: Write, t: OVar, base: OVar, list: OVar, how: i32, back: i32) => {
     const end = let_(w, plus(w, list, times(w, load(w, list, 0, LOAD_U32), 4)))
     const least = let_(w, load(w, t, CONSTANTS_END_AT))
     while_(w, () => asks(w, "lt", list, end), () => {
       set(w, list, plus(w, list, 4))
       const at = let_(w, plus(w, base, load(w, list, 0, LOAD_I32)))
-      const ref = let_(w, load(w, at, 0, how))
-      if_(
-        w,
-        asks(w, "ge", ref, least),
-        () => store(w, at, 0, call(w, COPY, [t, ref], true), back),
-      )
+      moveOne(w, t, at, least, how, back)
     })
   }
 
@@ -355,9 +452,28 @@ export function collector(
     const ref = x[1]
     const at = let_(w, address(w, t, ref))
     const type_ = let_(w, typeAt(w, t, load(w, at, 0, LOAD_U32)))
-    const steps = op(w, "shru", load(w, type_, 0, LOAD_U32), STEP_BITS)
-    const next = let_(w, plus(w, ref, steps))
-    move(w, t, at, let_(w, plus(w, type_, 4)), loadRef, storeRef)
+    const word = let_(w, load(w, type_, 0, LOAD_U32))
+    const size = bytesOf(w, at, type_, word)
+    const next = let_(w, plus(w, ref, op(w, "shru", size, STEP_BITS)))
+    if_(
+      w,
+      hasBit(w, word, 1),
+      () => {
+        if_(w, hasBit(w, word, WORD_REFS), () => {
+          const end = let_(
+            w,
+            plus(w, at, elementAt(w, word, lengthOf(w, at, type_))),
+          )
+          const each = let_(w, plus(w, at, elementAt(w, word, 0)))
+          const least = let_(w, load(w, t, CONSTANTS_END_AT))
+          while_(w, () => asks(w, "lt", each, end), () => {
+            moveOne(w, t, each, least, loadRef, storeRef)
+            set(w, each, plus(w, each, s.sizes.ref))
+          })
+        })
+      },
+      () => move(w, t, at, let_(w, plus(w, type_, 4)), loadRef, storeRef),
+    )
     ret(w, next)
   })
   // And for the list at place `list` of the table, whose references each take a whole word: a frame's, or the variables'.
@@ -369,18 +485,39 @@ export function collector(
     move(w, t, base, let_(w, at), LOAD, STORE)
   })
 
+  // Frees the block or large object at page `b`, whose objects take `steps`.
+  write(FREE_ALL, "free", 3, false, (w, x) => {
+    const t = x[0]
+    const b = x[1]
+    const steps = x[2]
+    if s.moves {
+      // Whoever still reads an old object is to find nothing in it.
+      const from = let_(w, times(w, b, PAGE))
+      const at = let_(w, address(w, t, from))
+      const end = let_(w, address(w, t, plus(w, from, steps)))
+      while_(w, () => asks(w, "lt", at, end), () => {
+        store(w, at, 0, oiOf(REP_I64, OLD as i64 << 32 | OLD as i64))
+        set(w, at, plus(w, at, 8))
+      })
+    }
+    store(w, entry(w, t, b), STATE, FREE, STORE_U32)
+  })
+
   // Moves all that is reachable. The innermost frame stands at `frame`, and goes on at `back`.
   write(COLLECT, "collect", 3, false, (w, x) => {
     const t = x[0]
     const frame = x[1]
     const back = x[2]
-    const old = let_(w, load(w, t, USED_AT))
-    if s.moves {
-      const last = let_(w, load(w, t, LAST_AT))
-      store(w, entry(w, t, last), table + 4, taken(w, t, last), STORE_U32)
+    const main = let_(w, plus(w, t, NEXT_AT))
+    const plain = let_(w, plus(w, t, PLAIN_AT))
+    const old = let_(w, load(w, main, FIRST))
+    if_(w, asks(w, "ne", old, 0), () => closeLast(w, t, main))
+    for at in [NEXT, END, FIRST, LAST] {
+      store(w, main, at, 0)
+      store(w, plain, at, 0)
     }
-    for at in [USED_AT, LAST_AT, COUNT_AT] { store(w, t, at, 0) }
-    call(w, NEW_BLOCK, [t], false)
+    store(w, t, COUNT_AT, 0)
+    call(w, NEW_BLOCK, [t, main], false)
     while_(w, () => asks(w, "ne", frame, 0), () => {
       const code = let_(w, op(w, "sub", back, load(w, t, CODE_AT)))
       const lo = let_(w, load(w, t, SITES_AT))
@@ -410,57 +547,103 @@ export function collector(
       () => asks(w, "lt", at, load(w, t, WALKED_END_AT)),
       () => set(w, at, call(w, SCAN, [t, at], true)),
     )
-    const b = let_(w, load(w, t, USED_AT))
-    while_(w, () => asks(w, "ne", b, 0), () => {
-      const from = let_(w, times(w, b, BLOCK))
-      set(w, at, from)
-      const end = () => {
-        const x = let_(w, load(w, t, NEXT_AT))
+    const b = let_(w, load(w, main, FIRST))
+    set(w, at, times(w, b, PAGE))
+    const more = let_(w, 1)
+    while_(w, () => asks(w, "ne", more, 0), () => {
+      set(w, more, 0)
+      while_(w, () => asks(w, "ne", b, 0), () => {
+        const end = () => {
+          const x = let_(w, load(w, main, NEXT))
+          if_(w, asks(w, "ne", b, load(w, main, LAST)), () => {
+            const steps = load(w, entry(w, t, b), STEPS, LOAD_U32)
+            set(w, x, plus(w, times(w, b, PAGE), steps))
+          })
+          return asks(w, "lt", at, x)
+        }
+        while_(w, end, () => set(w, at, call(w, SCAN, [t, at], true)))
+        // It goes on in the last block once there is more in it.
+        const next = let_(w, load(w, entry(w, t, b), LINK, LOAD_U32))
         if_(
           w,
-          asks(w, "ne", b, load(w, t, LAST_AT)),
-          () => set(w, x, plus(w, from, load(w, entry(w, t, b), table + 4, LOAD_U32))),
+          asks(w, "ne", next, 0),
+          () => set(w, at, times(w, next, PAGE)),
+          () => {
+            const large = let_(w, load(w, t, LARGE_AT))
+            while_(w, () => asks(w, "ne", large, 0), () => {
+              const e = let_(w, entry(w, t, large))
+              if_(
+                w,
+                asks(w, "eq", load(w, e, STATE, LOAD_U32), REACHED),
+                () => {
+                  store(w, e, STATE, READ, STORE_U32)
+                  call(w, SCAN, [t, times(w, large, PAGE)], true)
+                  set(w, more, 1)
+                },
+              )
+              set(w, large, load(w, e, LINK, LOAD_U32))
+            })
+            if_(w, asks(w, "ne", more, 0), () => {
+              set(w, more, 0)
+              set(w, next, b)
+            })
+          },
         )
-        return asks(w, "lt", at, x)
-      }
-      while_(w, end, () => set(w, at, call(w, SCAN, [t, at], true)))
-      set(w, b, load(w, entry(w, t, b), table, LOAD_U32))
+        set(w, b, next)
+      })
+    })
+    // The arrays without references go before the rest, whose last block is the one to fill.
+    const first = let_(w, load(w, plain, FIRST))
+    if_(w, asks(w, "ne", first, 0), () => {
+      closeLast(w, t, plain)
+      const last = entry(w, t, load(w, plain, LAST))
+      store(w, last, LINK, load(w, main, FIRST), STORE_U32)
+      store(w, main, FIRST, first)
     })
     while_(w, () => asks(w, "ne", old, 0), () => {
       const e = let_(w, entry(w, t, old))
-      const next = let_(w, load(w, e, table, LOAD_U32))
-      if s.moves {
-        // Whoever still reads an old object is to find nothing in it.
-        const from = let_(w, times(w, old, BLOCK))
-        const x = let_(w, address(w, t, from))
-        const end = let_(
-          w,
-          address(
-            w,
-            t,
-            plus(w, from, load(w, e, table + 4, LOAD_U32)),
-          ),
-        )
-        while_(w, () => asks(w, "lt", x, end), () => {
-          store(w, x, 0, oiOf(REP_I64, OLD as i64 << 32 | OLD as i64))
-          set(w, x, plus(w, x, 8))
-        })
-      }
-      store(w, e, table, load(w, t, FREE_AT), STORE_U32)
-      store(w, t, FREE_AT, old)
+      const next = let_(w, load(w, e, LINK, LOAD_U32))
+      call(w, FREE_ALL, [t, old, load(w, e, STEPS, LOAD_U32)], false)
       set(w, old, next)
     })
+    // Of the large objects, those that nothing reached.
+    set(w, old, load(w, t, LARGE_AT))
+    store(w, t, LARGE_AT, 0)
+    while_(w, () => asks(w, "ne", old, 0), () => {
+      const e = let_(w, entry(w, t, old))
+      const next = let_(w, load(w, e, LINK, LOAD_U32))
+      if_(
+        w,
+        asks(w, "eq", load(w, e, STATE, LOAD_U32), USED),
+        () => {
+          call(w, FREE_ALL, [t, old, load(w, e, STEPS, LOAD_U32)], false)
+        },
+        () => {
+          store(w, e, STATE, USED, STORE_U32)
+          store(w, e, LINK, load(w, t, LARGE_AT), STORE_U32)
+          store(w, t, LARGE_AT, old)
+          store(
+            w,
+            t,
+            COUNT_AT,
+            plus(w, load(w, t, COUNT_AT), load(w, e, PAGES, LOAD_U32)),
+          )
+        },
+      )
+      set(w, old, next)
+    })
+    store(w, t, SEARCH_AT, load(w, t, FRESH_AT))
   })
 
-  // Makes room for an object of `steps`, called from the frame `frame`, which goes on at `back`.
-  write(ROOM, "room", 4, false, (w, x) => {
+  // Makes room for an object of `steps`, called from the frame `frame`, which goes on at `back`: its place.
+  write(ROOM, "room", 4, true, (w, x) => {
     const t = x[0]
     const frame = x[1]
     const back = x[2]
     const steps = x[3]
     const collect = () => { call(w, COLLECT, [t, frame, back], false) }
     if s.moves {
-      if_(w, asks(w, "ne", load(w, t, USED_AT), 0), collect)
+      if_(w, asks(w, "ne", load(w, t, COUNT_AT), 0), collect)
     } else {
       const most = load(w, t, LIMIT_AT)
       if_(w, asks(w, "ge", load(w, t, COUNT_AT), most), () => {
@@ -476,10 +659,32 @@ export function collector(
         store(w, t, LIMIT_AT, twice)
       })
     }
-    const end = () => plus(w, load(w, t, NEXT_AT), steps)
-    if_(w, asks(w, "gt", end(), load(w, t, ROOM_END_AT)), () => { call(w, NEW_BLOCK, [t], false) })
+    const main = let_(w, plus(w, t, NEXT_AT))
     // The next object is to find no room again.
-    if s.moves { store(w, t, ROOM_END_AT, end()) }
+    const fill = () => {
+      if s.moves { store(w, main, END, load(w, main, NEXT)) }
+    }
+    if_(w, asks(w, "gt", steps, LARGEST ~/ STEP), () => {
+      const n = let_(w, op(w, "shru", plus(w, steps, PAGE - 1), PAGE_BITS))
+      const b = let_(w, call(w, TAKE, [t, n], true))
+      if_(w, asks(w, "eq", b, 0), () => {
+        collect()
+        set(w, b, call(w, TAKE, [t, n], true))
+        if_(w, asks(w, "eq", b, 0), () => { call(w, FULL, [], false) })
+      })
+      const e = let_(w, entry(w, t, b))
+      store(w, e, LINK, load(w, t, LARGE_AT), STORE_U32)
+      store(w, e, STEPS, steps, STORE_U32)
+      store(w, t, LARGE_AT, b)
+      fill()
+      ret(w, times(w, b, PAGE))
+    })
+    const end = plus(w, load(w, main, NEXT), steps)
+    if_(w, asks(w, "gt", end, load(w, main, END)), () => { call(w, NEW_BLOCK, [t, main], false) })
+    const at = let_(w, load(w, main, NEXT))
+    store(w, main, NEXT, plus(w, at, steps))
+    fill()
+    ret(w, at)
   })
   return out
 }

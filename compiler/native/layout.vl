@@ -25,11 +25,14 @@ export const OLD = 0x7bad7bac
 // A type's number stays below this, so a header is no negative `i32`.
 const MOST_NUMBERS = OLD >> HEAD_BITS
 
-// The steps in a block of the heap, a mebibyte.
-export const BLOCK = 131072
+// The steps in a page of the heap, 32 KiB, and that as a power of 2; and in a block, a mebibyte, with its pages.
+export const PAGE = 4096
+export const PAGE_BITS = 12
+export const BLOCK_PAGES = 32
+export const BLOCK = PAGE * BLOCK_PAGES
 
-// The largest object that a collection copies, an eighth of a block. A block then ends with less than that left over, so
-// the copies of what fills seven blocks fit in eight.
+// The largest object that a collection copies; a larger one has pages of its own. It is an eighth of a block, so a
+// block ends with less than that left over, and the copies of what fills seven blocks fit in eight.
 export const LARGEST = BLOCK * STEP ~/ 8
 
 // An object's size in bytes, by part its distance from the object's start, and the distances of the references. An array
@@ -58,9 +61,10 @@ export type Table = {
 // The place `at` in the code behind a call, and the distances from rbp of the references that the frame there holds.
 export type Site = { at: i32, refs: i32[] }
 
-// The tables that the collector reads, each number an `i32`. `lists` has one for each kind of object, its size, how many
-// references it has and where, and one for each kind of site, how many and where; `types` and `sites` say by type number
-// and by place in the code where in `lists` theirs begins. The first list is that of the module's variables.
+// The tables that the collector reads, each number an `i32`. `lists` has one for each kind of object, for a record its
+// size, how many references it has and where, for an array `arrayWord` and where its length is; and one for each kind of
+// site, how many references and where. `types` and `sites` say by type number and by place in the code where in `lists`
+// theirs begins. The first list is that of the module's variables.
 export type Lists = { types: i32[], sites: i32[], lists: i32[] }
 
 export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
@@ -71,7 +75,11 @@ export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
     if l == null { continue }
     while types.length <= x.first[i] { types.push(0) }
     types[x.first[i]] = lists.length
-    lists.push(l.size, l.refs.length, ...l.refs)
+    if l.each > 0 {
+      lists.push(arrayWord(l), l.count)
+    } else {
+      lists.push(l.size, l.refs.length, ...l.refs)
+    }
   }
   // Many places hold references at the same distances.
   const had: Map<string, i32> = Map()
@@ -86,6 +94,32 @@ export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
     at.push(s.at, known)
   }
   return { types, sites: at, lists }
+}
+
+// What the collector is told of an array instead of a size, which is even: whether its elements are references, how wide
+// one is, as a power of 2, and where the first one stands.
+export const WORD_REFS = 2
+export const WORD_WIDE = 3
+export const WORD_FIRST = 8
+function arrayWord(l: Layout): i32 {
+  const refs = if l.refs.length > 0 { WORD_REFS } else { 0 }
+  return 1 | refs | wideOf(l) << WORD_WIDE | l.size << WORD_FIRST
+}
+
+// The width of an array's elements as a power of 2.
+export function wideOf(l: Layout): i32 {
+  return match l.each {
+    1 => 0
+    2 => 1
+    4 => 2
+    8 => 3
+    _ => 4
+  }
+}
+
+// The bytes that an array with `n` elements takes.
+export function arrayBytes(l: Layout, n: i32): i32 {
+  return up(l.size + n * l.each, STEP)
 }
 
 export function partBytes(p: HeapPart, sizes: Sizes): i32 {
