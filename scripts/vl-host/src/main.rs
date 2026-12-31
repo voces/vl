@@ -6239,14 +6239,14 @@ impl PumpOut {
         if path == "-" {
             return self.emit(Event::Out(bytes));
         }
-        write_file(&path, &bytes)?;
         if program {
-            let_run(&path)?;
+            write_program(&path, &bytes)?;
             if let Some(events) = self.capture.as_mut() {
                 events.push(Event::WriteProgram(path, bytes));
             }
             return Ok(());
         }
+        write_file(&path, &bytes)?;
         if let (false, Some(events)) = (self.scratch.0.contains(&path), self.capture.as_mut()) {
             events.push(Event::Write(path, bytes));
         }
@@ -6285,15 +6285,34 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// Lets everyone who may read file `path` run it. A system without such a right needs none.
+/// Writes file `path` as a program. One that runs can't be written over, but its name can go to a new file.
+fn write_program(path: &str, bytes: &[u8]) -> Result<()> {
+    if let Err(e) = write_file(path, bytes) {
+        let busy = e
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy);
+        if !busy {
+            return Err(e);
+        }
+        std::fs::remove_file(path)?;
+        write_file(path, bytes)?;
+    }
+    let_run(path)
+}
+
+/// Lets everyone who may read file `path` run it. A device stays as it is, and so does a file with that right.
 fn let_run(path: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let set = || {
-            let mode = std::fs::metadata(path)?.permissions().mode();
-            let to = std::fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
-            std::fs::set_permissions(path, to)
+            let about = std::fs::metadata(path)?;
+            let mode = about.permissions().mode();
+            let to = mode | (mode & 0o444) >> 2;
+            if !about.is_file() || to == mode {
+                return Ok(());
+            }
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(to))
         };
         set().map_err(|e: std::io::Error| Error::from(e).context(format!("making `{path}` a program")))?;
     }
@@ -6321,8 +6340,7 @@ fn play(events: &[Event], writes: bool) -> Result<()> {
             }
             Event::Write(path, bytes) if writes => write_file(path, bytes)?,
             Event::WriteProgram(path, bytes) if writes => {
-                write_file(path, bytes)?;
-                let_run(path)?;
+                write_program(path, bytes)?;
             }
             Event::Write(..) | Event::WriteProgram(..) => {}
         }

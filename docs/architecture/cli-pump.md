@@ -37,7 +37,7 @@ compiler in a worker losing another root's record.
   file, `-e` and stdin alike. The seed sets its own build flags (`compiler/cli.vl:cliArm`), and the
   host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
 - **A native program.** `vl build --target=linux-x64` compiles with the modules that `compiler/cli_build.vl:setNativeTarget`
-  was given (`buildArmTarget`), and asks it for the file. `tools/vl/linux_target.vl` alone gives them, so a compiler that
+  was given (`NativeTarget.arm`), and asks it for the file. No program can import those modules. `tools/vl/linux_target.vl` alone gives them, so a compiler that
   doesn't import it refuses the flag. Such a build neither reads nor leaves the kept records of its modules
   (`compiler/core_build.vl:keepClosed`). The host marks the file it writes as one that can be run.
 - **A second host.** `tools/vl/driver.vl` serves `vl build`, `check`, `fmt`, `type`, `seed`, `std`, `addr2line` and
@@ -72,6 +72,8 @@ compiler in a worker losing another root's record.
 
 ## Gaps
 
+- Both hosts mark a native program as one that can be run, each by its own code (`write_program`, `driver.vl:letRun`).
+  The Rust host's goes with that host.
 - `tools/vl/driver.vl` writes the `CMD_*` numbers by hand, builds a module that no engine has judged (it stops where a
   check asks for a verdict), and has a copy of the rule for a module's root. The numbers end when `compiler/cli.vl`
   exports them, the verdict with a validator in VL, and the copy when the compiler finds a module's root itself.
