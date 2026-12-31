@@ -6,7 +6,8 @@
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
 `compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
-or a constant that refers to a new one has its mark.
+or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
+that copies, replaces or drops a statement moves its spans.
 
 ## Prevents by construction
 
@@ -14,9 +15,10 @@ An operand written as a different one: a register numbered past its kind, `ah` f
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
 into an object. A new object lost because only an old one refers to it: a write of a reference that
-neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
+neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
+holds only an object whose every use it knows and that is made above each. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
-empty.
+empty. A trap that names a line that its code doesn't come from: a call takes its place from the statement being written.
 
 ## Interface
 
@@ -47,6 +49,14 @@ empty.
   variables of its own there. An array of records that is stored as their numbers is an array of numbers from here on.
   A map's value is read only where a find or a test for a live entry has passed, so it is there and not null, and nothing
   asks. A map's index is its longest array and stops at 4 GB, before the 2^29 entries at which a size would wrap.
+- **Objects held as their parts.** Once a function is spelled out, `compiler/native/melt.vl:melt` puts the parts of an object
+  in variables where the function only reads and writes them: a record read out of an array of numbers, a text's header, a
+  box. Every use stands behind the statement that makes the object, in its body or one inside, so none sees an object of an
+  earlier turn of a loop. `compiler/ir_rec_sroa.vl` has done so before for the records that the program itself makes, and
+  `wasm-opt` does both for a wasm file. One that goes to a call, into another object that stays, or is one of several that a
+  variable holds, stays an object, and so does one with a part of 1, 2 or 16 bytes. An object of nothing or of one constant is
+  a constant of the module, in a function of up to 2,000 statements, as in the wasm output
+  (`compiler/gen_constants.vl:constantBoxIdx`).
 - **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
   Its code stands behind the function and saves the registers itself, so what surrounds it is written as if nothing were
   called.
@@ -144,8 +154,9 @@ empty.
   the traps, which send what waits, give wasm's reason on stderr and exit with 1. A build for coloured output
   (`nativeFile`'s `colors`) has the colours of numbers and booleans in its code, and takes `floats_colored.vl` for
   `floats.vl`.
-- **Places.** A trap names the source line of each function on the way to it, up to 20 functions, and those that were
-  copied into others too (`compiler/native/lines.vl`). The IR's spans say which syntax node each statement comes from,
+- **Places.** A trap names the source line of each frame on the way to it, up to 20, and those of the functions that were
+  copied into each. A function that ended in a call of another has no frame. A function made to hand another on at some
+  type is not named (`compiler/native/lines.vl`). The IR's spans say which syntax node each statement comes from,
   and the inliner notes a span of kind `IR_COPIED` around a copy, with the callee's own spans inside
   (`ir_copy.vl:noteCopied`). `lines.vl:placesIn` turns them into a place for each statement before `raw.vl` spells it
   out. `x64.vl:Asm.place` is where the code being written stands, and every call adds a row to `Asm.rows` where that
@@ -188,7 +199,7 @@ empty.
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
   and arrays of every size,
-  and `machine.test.vl` plants mistakes for the checker. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
+  and `machine.test.vl` plants mistakes for the checker, and `melt.test.vl` counts the objects left. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
   host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler

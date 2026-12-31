@@ -1,0 +1,61 @@
+// The module globals that hold a constant object, and what may be one.
+
+import { First, firstNum } from "./first_value"
+import { Module, SYNTH_CONST_REF, synthAdd } from "./gen_state"
+import { IrFn, OImm, OStr, Opnd } from "./ir"
+import { repPrim } from "./rep_table"
+
+// The global that holds constant object `x`, shared with an earlier one that is the same.
+export function synthConstRefIdx(gen: Module, x: First): i32 {
+  for y, i in gen.synths {
+    if y.syKind == SYNTH_CONST_REF && y.syFirst == x {
+      return gen.unit.umGlobals.length + i
+    }
+  }
+  return synthAdd(gen, SYNTH_CONST_REF, 0, x)
+}
+
+// What a constant object that is made of `parts` holds, or null where one of them is no constant number or text.
+export function constantParts(parts: Opnd[]): First[] | null {
+  const out: First[] = []
+  for o in parts {
+    const x = constantPart(o)
+    if x == null { return null }
+    out.push(x)
+  }
+  return out
+}
+
+function constantPart(o: Opnd): First | null {
+  if o is OStr {
+    return if repPrim(o.osRep) == "str" { { ftText: o.osText, ftFilled: false } } else { null }
+  }
+  const p = if o is OImm { repPrim(o.oiRep) } else { null }
+  if !(o is OImm) || p == null { return null }
+  return match p {
+    "i32" | "bool" => firstNum("i32", o.oiBits)
+    "i64" | "f32" | "f64" => firstNum(p, o.oiBits)
+    "str" | "u8" | "null" | "v128" => null
+  }
+}
+
+// The most statements of a function whose constant objects are the module's: a table of them is smaller in place.
+const SHARED_BOXES_IN = 2000
+
+// The global of the object of heap `h` that unit `f` makes of nothing or one immediate, or -1. Nothing writes in one or
+// asks which one it is, so every read may share it.
+export function constantBoxIdx(
+  gen: Module,
+  f: IrFn,
+  h: i32,
+  parts: Opnd[],
+): i32 {
+  if !f.irUnit
+    || f.irNodes.length > SHARED_BOXES_IN
+    || parts.length > 1
+    || parts.length == 1 && !(parts[0] is OImm) {
+    return -1
+  }
+  const own = constantParts(parts)
+  return if own == null { -1 } else { synthConstRefIdx(gen, { rcHeap: h, rcFields: own }) }
+}
