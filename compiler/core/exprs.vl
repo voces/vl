@@ -40,7 +40,6 @@ import {
 import { isTest, matchValue, theArm } from "./matches"
 import {
   ANY_TEST,
-  UNSAID,
   areOtherTexts,
   asPlain,
   baseOfAll,
@@ -48,7 +47,6 @@ import {
   givenAt,
   haveCommon,
   landsOn,
-  placeAt,
   readBeside,
   sameObject,
   typeTaken,
@@ -342,7 +340,7 @@ import {
 import { onlyCalled } from "./machine_sigs"
 import { machineAnswer } from "./numbers"
 import { Answer, noteCompared } from "./record"
-import { answerOf, functionOf, sharedNamed, topConst, variableAt } from "./tops"
+import { answerOf, functionOf, sharedNamed, topConst } from "./tops"
 import {
   asOne,
   assignedValue,
@@ -2057,8 +2055,18 @@ function equal(
 ): Value {
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
-  const left = readBeside(w, bareNull(left_), typeTaken(right_), n.binLeft)
-  const right = readBeside(w, bareNull(right_), typeTaken(left_), n.binRight)
+  const left = readBeside(
+    w,
+    asNamed(w, bareNull(left_)),
+    typeTaken(right_),
+    n.binLeft,
+  )
+  const right = readBeside(
+    w,
+    asNamed(w, bareNull(right_)),
+    typeTaken(left_),
+    n.binRight,
+  )
   if left.ty == NEVER && left_.ty != NEVER
     || right.ty == NEVER && right_.ty != NEVER {
     return noValue()
@@ -2155,7 +2163,8 @@ function placeBeside(w: Walk, v: Value, node: i32): i32 {
 }
 
 // Whether no member of `l` and one of `r`, two of `areTold`, are equal: by the types of their places, whatever is in them, or by
-// what a test showed of more than the parts of a list, map or set.
+// what a test showed of more than the parts of a list, map or set. A part read past a test may have lost its names, and the
+// places share a value.
 function areNeverLinked(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
   const p = placeBeside(w, l, n.binLeft)
   const q = placeBeside(w, r, n.binRight)
@@ -2163,7 +2172,7 @@ function areNeverLinked(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
   return !membersOf(w.ts, l.ty).some(
     (m) => membersOf(w.ts, r.ty).some(
       (k) => joining(w.ts, p, q, madeAs(w.ts, m), madeAs(w.ts, k)) != "apart"
-        && !(isShown && !differInside(w.ts, m, k)),
+        && !(isShown && !differInside(w.ts, nameless(w.ts, m), nameless(w.ts, k))),
     ),
   )
 }
@@ -2175,6 +2184,14 @@ function asMade(w: Walk, v: Value): Value {
   const out = plain(t, v.op)
   out.read = v.read
   return out
+}
+
+// `v` with the names that its parts had before a test looked at what a nominal type is made of: they decide what it is
+// equal to (T10.2), at every depth.
+function asNamed(w: Walk, v: Value): Value {
+  if v.tree != null || isMadeHere(v) { return v }
+  const made = asMade(w, v)
+  return if made.ty != v.ty && haveOtherNames(w.ts, made.ty, v.ty) { made } else { v }
 }
 
 // Whether only what tests showed of the two sides of `n` says that no value is both: the types of their places decide
@@ -2372,13 +2389,11 @@ function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
   const x = if l.named >= 0 && (isWide(b) || r.named >= 0) { l.named } else { a }
   const y = if r.named >= 0 && (isWide(a) || l.named >= 0) { r.named } else { b }
   if !isWide(x) && !isWide(y) || haveCommon(w.ts, x, y) { return null }
-  const placed = (at: i32, own: i32) => {
-    const t = placeAt(w, at, own)
-    const v = if t == UNSAID { nodeAt(bare(at)) } else { null }
-    const of = if v is Ident { variableAt(w, v.identName) } else { null }
-    return if t != UNSAID { t } else if of == null { own } else { of.ty }
-  }
-  const areTold = haveCommon(w.ts, placed(n.binLeft, x), placed(n.binRight, y))
+  const areTold = haveCommon(
+    w.ts,
+    givenAt(w, n.binLeft, x),
+    givenAt(w, n.binRight, y),
+  )
   return if areTold { null } else { [x, y] }
 }
 
