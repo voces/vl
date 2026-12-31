@@ -89,7 +89,7 @@ import {
   showType,
   structure,
 } from "./shapes"
-import { funcOf, newtypeOf, openedType } from "./types"
+import { funcOf, intLit, newtypeOf, openedType, strLit } from "./types"
 import { literalOf } from "./unions"
 import {
   Binding,
@@ -101,6 +101,7 @@ import {
   bindingOf,
   bringIn,
   constant,
+  copyFor,
   deliverTo,
   event,
   fault,
@@ -710,6 +711,15 @@ function literalNamed(w: Walk, v: Value, node: i32): i32 {
   return if form == "strLit" || form == "intLit" || form == "boolLit" { t } else { -1 }
 }
 
+// The type of `f.name` or `f.index`, a literal that each copy has its own of, where `of` names the field of a walk, or -1.
+function partType(w: Walk, of: i32, part: string): i32 {
+  const n = nodeAt(of)
+  const c = if n is Ident { copyFor(w, n.identName) } else { null }
+  if c == null || part != "name" && part != "index" { return -1 }
+  if c.of == UNKNOWN { return if part == "name" { STR } else { I32 } }
+  return if part == "name" { strLit(w.ts, c.name) } else { intLit(w.ts, c.index) }
+}
+
 // The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
 // whether only the module's own names are seen there.
 function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
@@ -718,6 +728,8 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
   if n is Ident {
     const b = if top { outermost(w, n.identName) } else { bindingOf(w, n.identName) }
     const near = if top { null } else { askedAround(w, n.identName) }
+    // The variable of a walk over fields is no value.
+    if near == null && b != null && w.copies.some((c) => c.walk == b.node) { return noTypeOf(w, node) }
     const t = near ?? (if b == null { -1 } else { askedOf(w, b) })
     if t == NEVER { return noTypeOf(w, node) }
     if t >= 0 { return if t == UNKNOWN { -1 } else { t } }
@@ -734,6 +746,8 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
     return if own < 0 { knownAs(w.ts, v.ty) } else { own }
   }
   if n is Member {
+    const part = if top { -1 } else { partType(w, n.memObj, n.memProp) }
+    if part >= 0 { return part }
     const of = typeOfValue(w, n.memObj, top)
     if of < 0 { return -1 }
     const t = fieldOf(w.ts, of, n.memProp)

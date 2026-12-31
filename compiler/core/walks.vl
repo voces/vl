@@ -5,7 +5,7 @@
 
 import { Ident, Member, SHAPE_MEMBERS, ShapeForm } from "../ast"
 import { indexOf } from "std:array"
-import { isFinished } from "./building"
+import { underWay } from "./building"
 import { eachArm, isIdle } from "./idle"
 import { forgetWritten, hasPassed } from "./nulls"
 import { literalTree } from "./consts"
@@ -29,6 +29,7 @@ import {
   bindingOf,
   bringIn,
   constant,
+  copyFor,
   fault,
   goneBy,
   isGone,
@@ -255,16 +256,20 @@ export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
   return readField(w, v, c.name, node)
 }
 
-// The field of `x` that `x.[f]` writes, where `x` is a variable, or null after a fault.
+// The field that `x.[f]` names where it is written, or null after a fault. It is written as `x.name` is: any `x` that
+// has the field will do. A record under construction is of the very type walked.
 export function walkedPlace(w: Walk, n: ShapeForm): Member | null {
-  const x = nodeAt(n.shA)
-  const b = if x is Ident { bindingOf(w, x.identName) } else { null }
   const c = copyFor(w, n.shName)
-  if b == null || isFinished(w, b, n.shA) || c == null || isGone(b.ty) {
+  if c == null || c.of == UNKNOWN { return null }
+  const b = underWay(w, n.shA)
+  if b != null
+    && !isGone(b.ty)
+    && !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
+    fault(w, n.shA, { q: "expected", to: c.of, from: b.ty, name: "" })
     return null
   }
-  if !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
-    fault(w, n.shA, { q: "expected", to: c.of, from: b.ty, name: "" })
+  if b == null && holdsFunc(w.ts, c.ty) {
+    fault(w, n.shA, { q: "walked function", on: c.ty, name: c.name })
     return null
   }
   return { memObj: n.shA, memProp: c.name, pos: n.pos }
@@ -283,14 +288,4 @@ export function ofField(w: Walk, of: i32, part: string): Value | null {
     )
   }
   return if part == "name" { plain(STR, { osRep: STR, osText: c.name }) } else { constant(literalTree(intText(c.index)), false) }
-}
-
-// The copy that is walked for field variable `name`, or null where that names something else.
-function copyFor(w: Walk, name: string): Copy | null {
-  const b = bindingOf(w, name)
-  if b == null { return null }
-  for c in w.copies {
-    if c.walk == b.node { return c }
-  }
-  return null
 }
