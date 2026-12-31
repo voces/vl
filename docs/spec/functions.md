@@ -2389,8 +2389,9 @@ type PlayerSlot = new i32
 type Either = EntityId | PlayerSlot // refused: `EntityId` and `PlayerSlot` are the same at run time
 ```
 
-A `new` type can stand beside literals of its base. A value equal to one of those literals is the
-literal, whatever type it had before, and `is`, `match` and `as?` do not take it for the `new` type:
+A `new` type over one type can stand beside literals of that type. A value equal to one of those
+literals is the literal, even if it was of the `new` type before ([T3.1a](types.md#t3-1a)). Tests, `match`
+and casts then never find the `new` type in it:
 
 ```vl
 type Id = new string
@@ -2403,7 +2404,8 @@ print(f("none" as Id)) // prints none
 ```
 
 > Why: Passing one kind of id where another is expected is the mistake a `new` type exists to catch.
-> A literal needs no `as` because it has no earlier meaning to confuse.
+> A literal needs no `as` because it has no earlier meaning to confuse. A `new` type leaves no mark on
+> a value, so beside a literal only the value itself can decide.
 
 ## <a id="t11"></a>T11. `typeof` in a type
 
