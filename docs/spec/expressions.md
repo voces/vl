@@ -358,10 +358,12 @@ compare them. VL warns about most of these comparisons (`deep-record-compare`, [
 An object equals itself, unless it holds a NaN.
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
-> number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. Empty lists, maps and sets are the
-> exception: an empty `(i32 | string)[]` equals an empty `i32[]` and an empty `string[]`, which do not equal
-> each other. `==` also agrees with map keys, where an `i32` 5 and an `i64` 5 are two keys. A `null` test with
-> a known answer is unneeded code, not a mistake, so it only warns, as an unneeded `??` does.
+> number type, `==` is transitive among values of one declared type: if `a == b` and `b == c`, then `a == c`. So
+> the keys of a map do not depend on the order in which they are added. Between places of three types, empty
+> lists, maps and sets can break it: an empty `(i32 | string)[]` equals an empty `i32[]` and an empty
+> `string[]`, which cannot be compared. `==` also agrees with map keys, where an `i32` 5 and an `i64` 5 are two
+> keys. A `null` test with a known answer is unneeded code, not a mistake, so it only warns, as an unneeded
+> `??` does.
 
 > Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
 > object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
@@ -431,6 +433,20 @@ lists are not equal. A list never equals a string.
 If nothing in the program has decided the element type of an empty list
 ([records.md §T6.1a](records.md#t6-1a)), it equals every empty list. So `x == []` asks whether `x` is an
 empty list, whatever its type.
+
+In one union, two empty lists are also equal if other members link them, each sharing a value with the
+next. Below, `(i32 | string)[]` shares values with both of the others:
+
+```vl
+type L = i32[] | string[] | (i32 | string)[]
+const n: i32[] = []
+const s: string[] = []
+const a: L = n
+const b: L = s
+print(a == b) // prints true
+```
+
+Where the parts of such linked members are unions themselves, the members of all of these link them.
 
 Numbers of two types are not equal inside a union either. Here the `i32[]` pair makes the comparison
 allowed, and an `i32[]` with an `f32[]` gives `false`, even if both are empty:

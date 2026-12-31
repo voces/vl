@@ -198,7 +198,10 @@ both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked 
 field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say. So
 are numbers in a part of several types, which is compared member by member (`tests.vl:pair`).
 Nothing stored says of what type an empty list is, but its place or the box of a union does. `overlaps.vl:areOthers` says
-it of two places, and `haveNoCommon` of two members of one union, also for keys (`equals.vl:bothAre`). A list written out
+it of two places, and `joining` of two members of one union, also for keys (`equals.vl:bothAre`). Members that share a
+value make those that they link one, since `==` has to be transitive for keys. If the parts of linked members are linked
+only when taken together, any two empty ones in them are equal (`Mode.alike`), also at another part than the one that
+is linked. A list written out
 as `[]` beside several list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave
 a type (`exprs.vl:isOpenBeside`): it is equal to every empty one.
 Two members with numbers of two types in the same part are equal only where that part is null in both

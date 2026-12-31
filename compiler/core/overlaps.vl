@@ -34,6 +34,8 @@ import {
   U8,
   UNKNOWN,
   V128,
+  isContainer,
+  pairKey,
   typeAt,
 } from "./table"
 import { heldAt } from "./types"
@@ -205,7 +207,14 @@ export function canBeEqual(
   b: i32,
   isWritten: boolean = false,
 ): boolean {
-  return equalIn(ts, a, b, false, Map(), if isWritten { "text" } else { "storage" })
+  return equalIn(
+    ts,
+    a,
+    b,
+    false,
+    Map(),
+    if isWritten { "text" } else { "storage" },
+  )
 }
 
 // `known` has the answers so far. A pair inside itself adds nothing to its own. `byBase`: nominal types keep nothing
@@ -227,9 +236,7 @@ function equalIn(
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
-    return ms.some(
-      (m) => ks.some((k) => equalIn(ts, m, k, byBase, known, by)),
-    )
+    return ms.some((m) => ks.some((k) => equalIn(ts, m, k, byBase, known, by)))
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
@@ -249,7 +256,10 @@ function equalIn(
       || t == I64 && [F32, F64].includes(s)
     return s == t && s != V128
       || isInt(s) && isInt(t)
-      || by != "kept" && isNumber(s) && isNumber(t) && (by == "text" || !isApart)
+      || by != "kept"
+      && isNumber(s)
+      && isNumber(t)
+      && (by == "text" || !isApart)
   }
   const isRecord = x.form == "record"
   if !isRecord && !["list", "map", "set"].includes(x.form) { return false }
@@ -277,16 +287,70 @@ export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
   return partsDiffer(ts, a, b, areOthers, Set())
 }
 
-// Whether no value is of both `m` and `k`, members of `a` and `b` that are stored apart: what is stored may be equal where
-// both are empty.
-export function haveNoCommon(
+// What says whether `m` and `k`, members of `a` and `b`, are equal where all in both is empty (E3.1a): nothing, as no
+// value is of both types; what is in them; or that alone, as any two empty lists, maps or sets in them are "alike".
+// Members between the two that share a value, each with the next, make them one, and the parts of such members are
+// alike where those are linked in that way: else `==` would not be transitive.
+export function joining(
   ts: Types,
   a: i32,
   b: i32,
   m: i32,
   k: i32,
-): boolean {
-  return !equalIn(ts, m, k, true, Map(), "kept") && !areOfOne(ts, a, b, m, k)
+): "apart" | "parts" | "alike" {
+  const isTwo = !meetEmpty(ts, m, k)
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  const key = pairKey(s, t)
+  const isLinked = ts.linking[key] ?? areLinked(ts, holdersIn(ts, [s, t]))
+  ts.linking[key] = isLinked
+  if !isLinked { return if isTwo { "apart" } else { "parts" } }
+  let rest = placeMembers(ts, s).concat(placeMembers(ts, t))
+  const one = [m]
+  let at = 0
+  while at < one.length {
+    const next = rest.filter((c) => meetEmpty(ts, one[at], c))
+    rest = rest.filter((c) => !next.includes(c))
+    for c in next { one.push(c) }
+    at += 1
+  }
+  if isTwo && !one.some((c) => meetEmpty(ts, c, k)) { return "apart" }
+  const parts: i32[] = []
+  for c in one {
+    for x in madeKind(ts, c).kids { parts.push(x) }
+  }
+  return if one.some((c) => c != one[0]) && areLinked(ts, holdersIn(ts, parts)) { "alike" } else { "parts" }
+}
+
+// Whether a value may be both an `a` and a `b`, an empty list, map or set by the type that it was made with.
+function meetEmpty(ts: Types, a: i32, b: i32): boolean {
+  return equalIn(ts, a, b, true, Map(), "kept")
+}
+
+// The list, map and set types that `all` are or hold.
+function holdersIn(ts: Types, all: i32[]): i32[] {
+  const out: i32[] = []
+  const done: Set<i32> = Set()
+  const add = (t: i32) => {
+    const s = shapeOf(ts, knownAs(ts, t))
+    if done.has(s) { return }
+    done.add(s)
+    for m in shapeMembers(ts, s) {
+      const n = madeKind(ts, m)
+      if isContainer(n) && !out.includes(m) { out.push(m) }
+      for k in n.kids { add(k) }
+    }
+  }
+  for t in all { add(t) }
+  return out
+}
+
+// Whether one of the types `all` shares a value with two others that share none.
+function areLinked(ts: Types, all: i32[]): boolean {
+  return all.some((x) => {
+    const near = all.filter((y) => y != x && meetEmpty(ts, x, y))
+    return near.some((y) => near.some((z) => y < z && !meetEmpty(ts, y, z)))
+  })
 }
 
 // Whether `a` and `b`, no unions, are two list, map or set types whose parts have no value in common.

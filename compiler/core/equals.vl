@@ -81,13 +81,13 @@ import { trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
   areOfOne,
-  areOthers,
   areOtherNumbers,
+  areOthers,
   canBeEqual,
-  haveNoCommon,
   haveOtherNames,
   haveOtherNumbers,
   holdsItself,
+  joining,
   meeting,
   nameOthers,
   namesPart,
@@ -130,7 +130,14 @@ import {
 
 // How two values that a program compares are, by what they hold; `tracks` for `__deep_equal__`.
 export function valuesOf(tracks: boolean): Mode {
-  return { keys: false, strict: false, whole: false, tracks, placed: false }
+  return {
+    keys: false,
+    strict: false,
+    whole: false,
+    tracks,
+    placed: false,
+    alike: false,
+  }
 }
 
 // The same of the two sides, whose types are `a` and `b`.
@@ -432,6 +439,7 @@ function equalOf(
     whole: false,
     tracks: how.tracks,
     placed: how.placed,
+    alike: how.alike,
   }
   if isParted(run.ts, a) || isParted(run.ts, b) {
     give(w, bothAre(w, x, y, how))
@@ -522,7 +530,9 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
       return bothAre(w, a, b, asValues(how))
     }
     const ks = onesOf(w.ts, b.ty)
-    if onesOf(w.ts, a.ty).every((m) => ks.every((k) => areOthers(w.ts, m, k))) {
+    if onesOf(w.ts, a.ty).every(
+        (m) => ks.every((k) => nameOthers(w.ts, m, k) || !how.alike && areOthers(w.ts, m, k)),
+      ) {
       return imm(BOOL, 0)
     }
   }
@@ -548,9 +558,8 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
       -1,
       (x, y) => {
         // Two that are stored apart may both be empty.
-        if haveNoCommon(w.ts, a.ty, b.ty, x.ty, y.ty) {
-          return plain(BOOL, imm(BOOL, 0))
-        }
+        const join = if how.alike { "alike" } else { joining(w.ts, a.ty, b.ty, x.ty, y.ty) }
+        if join == "apart" { return plain(BOOL, imm(BOOL, 0)) }
         // Numbers of two types are never equal here.
         const isApart = haveOtherNumbers(w.ts, x.ty, y.ty)
         return plain(
@@ -566,6 +575,7 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
               tracks: how.tracks,
               // Two values of one member of both sides are compared by what they hold.
               placed: how.placed && !areOfOne(w.ts, a.ty, b.ty, x.ty, y.ty),
+              alike: join == "alike",
             },
           ),
         )
@@ -699,6 +709,7 @@ function asValues(how: Mode): Mode {
     whole: how.whole,
     tracks: how.tracks,
     placed: false,
+    alike: how.alike,
   }
 }
 
@@ -778,6 +789,7 @@ function sameParts(
           whole: shown.how.whole,
           tracks: shown.how.tracks,
           placed: shown.how.placed,
+          alike: shown.how.alike,
         }
         orFalse(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), as_))
       } else {
@@ -824,7 +836,7 @@ function sameParts(
         }
         assign(w.b, at, let_(w.b, I32, find))
       } else {
-        const one = if shown == null && !how.strict { inPlace(w, keyAt(w, x.ty, x.op, k)) } else { null }
+        const one = if shown == null && !how.strict && !how.alike { inPlace(w, keyAt(w, x.ty, x.op, k)) } else { null }
         if one != null && holdsRecord(w.ts, one.ty) {
           assign(w.b, at, entryOf(w, ls, y, one, -1, how.tracks) ?? imm(I32, 0))
         } else {
@@ -859,7 +871,9 @@ function keyFrom(
 ): Opnd | null {
   const from = kindOf(w.ts, x.ty).kids[0]
   const to = kindOf(w.ts, y.ty).kids[0]
-  if how.placed || how.strict && areOtherNumbers(w.ts, from, to) { return null }
+  if how.placed || how.alike || how.strict && areOtherNumbers(w.ts, from, to) {
+    return null
+  }
   if storageOf(w.ts, ls, heldAt(w.ts, from))
     == storageOf(w.ts, ls, heldAt(w.ts, to)) {
     return keyAt(w, x.ty, x.op, k).op
@@ -892,6 +906,7 @@ function findsByAll(
         whole: true,
         tracks: how.tracks,
         placed: how.placed,
+        alike: how.alike,
       },
     )
     foundAt(w, at, j, is_, out)
@@ -944,6 +959,7 @@ function entryOf(
     whole: true,
     tracks,
     placed: false,
+    alike: false,
   }
   const byAll = (x: Value) => {
     eachEntry(w, m, (k, out) => {
