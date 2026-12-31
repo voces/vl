@@ -5277,7 +5277,7 @@ export class Interp {
     const k = t.name;
     // E8.4: `as%` wraps between integer widths; a float on either side is refused.
     if (e.mode === "as%" && (k === "f64" || k === "f32")) throw new TypeFault("as% to a float");
-    if (k === "u32") throw new TypeFault("no type `u32`");
+    if (k === "u32") throw new Unsupported("no type `u32`");
     if (typeof v === "boolean") v = v ? 1 : 0; // E8.5
     // A literal join tree is no constant: it takes its type before the cast converts it.
     if (v instanceof Lit && v.join && v.derived && v.i !== null) v = litDefault(v);
