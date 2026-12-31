@@ -43,6 +43,7 @@ import {
   baseIn,
   erased,
   isBox,
+  rootOf,
   leftOut,
   literalBase,
   membersOf,
@@ -295,6 +296,62 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     ) },
   }
   return v
+}
+
+// The value of `node`, the changes that a call of `std:copy` writes for a value of type `t`. A record written out for one
+// record type sets some of its fields, each at that field's type (STD2.16). Any other value goes to a whole `t`.
+export function changesAt(w: Walk, node: i32, t: i32): Value {
+  const n = nodeAt(bare(node))
+  const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
+  if own == null { return w.run.expr(w, node, t) }
+  if !(n is ObjLit) { return w.run.expr(w, node, -1) }
+  const names: string[] = []
+  const nodes: i32[] = []
+  const vs: Value[] = []
+  const marks: i32[] = []
+  const types: i32[] = []
+  let known = true
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if !(init is FieldInit) { return unbuilt(w, f, "a spread") }
+    const name = init.fiName
+    const at = own.names.indexOf(name)
+    if at < 0 { fault(w, f, { q: "extra", on: t, name }) }
+    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at]) }
+    if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
+    if at < 0 || isGone(v.ty) || v.ty == VOID || names.includes(name) {
+      known = false
+      continue
+    }
+    names.push(name)
+    nodes.push(init.fiValue)
+    vs.push(if isMoved(n, own) && !isNamed(v) { inVariable(w, v) } else { v })
+    marks.push(w.b.at.length)
+    types.push(if isPartly(w, own.kids[at]) { v.ty } else { own.kids[at] })
+  }
+  if !known { return noValue() }
+  const ty = recordOf(
+    w.ts,
+    names.mapIndexed((name, i) => ({ name, ty: types[i], readonly_: false })),
+  )
+  const made = recordNode(w, ty)
+  if made == null { return noValue() }
+  const give = (v: Value, k: i32) => intoSlot(w, v, types[k], nodes[k])
+  const taken = if isMoved(n, own) { anyOrder(w, vs, marks, give) } else { inOrder(w, vs, marks, give) }
+  w.b.node = node
+  return plain(
+    ty,
+    let_(
+      w.b,
+      ty,
+      newRecord(made.names.map((name) => taken[names.indexOf(name)])),
+    ),
+  )
+}
+
+// Whether the changes for a value of type `t` are fields of it, and no whole `t`.
+function isPartly(w: Walk, t: i32): boolean {
+  return membersOf(w.ts, t).length == 1 && recordNode(w, rootOf(w.ts, t)) != null
 }
 
 // Notes the records written in the literal at `node`, where uses gave that its type.

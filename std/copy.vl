@@ -1,0 +1,207 @@
+// `std:copy` — a copy of a value, as it is or with changes.
+//
+//     import { clone, patch } from "std:copy"
+//
+// `clone` is for a copy to change freely, and for tests that start from one complete value. `patch` is for state that is
+// replaced and never written: what didn't change stays the same object, so `===` finds what did. A copy has the
+// fields that its type names. NOT here: a copy of one level, which `xs.slice()` gives for a list.
+
+import { panic } from "std:panic"
+
+// `self` copied all the way down, with `changes` if given: `unit.clone({ hp: 0, pos: { x: 5 } })`. Records are merged,
+// any other value is replaced. The copy shares only functions with `self` and `changes`. What `self` holds twice is
+// copied twice, and a value that contains itself stops the program.
+export function clone<T, P>(self: T, changes: P = null): T {
+  return match P {
+    null => copy<T>(self, null, 0)
+    _ => changed<T, P>(self, changes)
+  }
+}
+
+// `self` with `changes`, merged as `clone` does, but not copied: only the records on the way to a change are new, and the
+// rest is shared. Gives `self` back where no field gets another value, which `===` says, and for numbers and text `==`
+// (a NaN stays a NaN, and `0.0` becomes `-0.0`).
+export function patch<T, P>(self: T, changes: P): T {
+  return patched<T, P>(self, changes)
+}
+
+// `x` copied with the changes `p`.
+function changed<T, P>(x: T, p: P): T {
+  return match P {
+    record => match T {
+      record => {
+        allKnown<T, P>()
+        { for field f: F in T: match F {
+          _ => {
+            const name = f.name
+            changedField<F, P, typeof name>(x.[f], p, name)
+          }
+        } }
+      }
+      _ => {
+        const base = __without_new__(x)
+        if base is T { copy<T>(p, null, 0) } else { changed(base, p) as T }
+      }
+    }
+    _ => copy<T>(p, null, 0)
+  }
+}
+
+// Field `name`, which is `x`, copied with what `p` changes in it.
+function changedField<F, P, Name>(x: F, p: P, name: Name): F {
+  for field g: G in P {
+    const other = g.name
+    const same: Name = name
+    if same is typeof other { return changed<F, G>(x, p.[g]) } else {}
+  }
+  return copy<F>(x, null, 0)
+}
+
+function patched<T, P>(x: T, p: P): T {
+  return match P {
+    record => match T {
+      record => {
+        allKnown<T, P>()
+        const r: T = { for field f: F in T: match F {
+          _ => {
+            const name = f.name
+            patchedField<F, P, typeof name>(x.[f], p, name)
+          }
+        } }
+        let isSame = true
+        for field f: F in T { isSame = isSame && stays<F>(x.[f], r.[f]) }
+        if isSame { x } else { r }
+      }
+      _ => {
+        const base = __without_new__(x)
+        if base is T { p } else { patched(base, p) as T }
+      }
+    }
+    _ => p
+  }
+}
+
+function patchedField<F, P, Name>(x: F, p: P, name: Name): F {
+  for field g: G in P {
+    const other = g.name
+    const same: Name = name
+    if same is typeof other { return patched<F, G>(x, p.[g]) } else {}
+  }
+  return x
+}
+
+// Whether `b` in the place of `a` changes nothing.
+function stays<T>(a: T, b: T): boolean {
+  return match T {
+    string | boolean | null | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => a == b
+    f64 | f32 => if a == b { a != 0.0 || 1.0 / a == 1.0 / b } else { a != a && b != b }
+    (infer U) | null => if a == null || b == null { a == null && b == null } else { stays<U>(a, b) }
+    union => {
+      for member M in T {
+        if a is M {
+          if b is M { return stays<M>(a, b) }
+          return false
+        }
+      }
+    }
+    (infer _E)[] => a === b
+    Map<infer _K, infer _V> => a === b
+    Set<infer _E> => a === b
+    IdentityMap<infer _K, infer _V> => a === b
+    IdentitySet<infer _E> => a === b
+    record => a === b
+    function => a === b
+    _ => {
+      const from = __without_new__(a)
+      if from is T { a == b } else { stays(from, __without_new__(b)) }
+    }
+  }
+}
+
+// Refuses changes `P` with a field that `T` does not have.
+function allKnown<T, P>() {
+  for field g: _G in P {
+    const name = g.name
+    hasField<T, typeof name>()
+  }
+}
+
+function hasField<T, Name>() {
+  for field f: _F in T {
+    const name = f.name
+    const other: typeof name = name
+    if other is Name { return } else {}
+  }
+  noField<T>()
+}
+
+function noField<T>() {
+  match T {
+    _ => refuse "the changes set a field that the record does not have"
+  }
+}
+
+// `x` copied. `depth` counts the records around it, and `above` is one of them, a later one each time their number has
+// doubled: in a value that contains itself, the walk meets it again.
+function copy<T>(x: T, above: {} | null, depth: i32): T {
+  return match T {
+    string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => x
+    (infer U) | null => if x == null { null } else { copy<U>(x, above, depth) }
+    (infer E)[] => {
+      const out: E[] = []
+      for v in x { out.push(copy<E>(v, above, depth)) }
+      out
+    }
+    Map<infer K, infer V> => {
+      const out = Map<K, V>()
+      for k, v in x { out.set(copy<K>(k, above, depth), copy<V>(v, above, depth)) }
+      out
+    }
+    Set<infer E> => {
+      const out = Set<E>()
+      for v in x { out.add(copy<E>(v, above, depth)) }
+      out
+    }
+    IdentityMap<infer K, infer V> => {
+      const out = IdentityMap<K, V>()
+      for k, v in x { out.set(copy<K>(k, above, depth), copy<V>(v, above, depth)) }
+      out
+    }
+    IdentitySet<infer E> => {
+      const out = IdentitySet<E>()
+      for v in x { out.add(copy<E>(v, above, depth)) }
+      out
+    }
+    record => {
+      if above != null && x === above { panic("`clone` can't copy a value that contains itself") }
+      const next: {} | null = if depth & (depth - 1) == 0 { x } else { above }
+      { for field f: F in T: copy<F>(x.[f], next, depth + 1) }
+    }
+    union => {
+      for member M in T {
+        match M {
+          record => if x is M && !isMore<M, T>(x) { return copy<M>(x, above, depth) }
+          _ => if x is M { return copy<M>(x, above, depth) }
+        }
+      }
+      // Some member fits, whatever they are.
+      x
+    }
+    function => x
+    _ => {
+      const base = __without_new__(x)
+      if base is T { x } else { copy(base, above, depth) as T }
+    }
+  }
+}
+
+// Whether union `T` has a record that `x` is too and that has more fields than `M`.
+function isMore<M, T>(x: T): boolean {
+  for member N in T {
+    match N {
+      record => if N is M { if M is N {} else { if x is N { return true } } } else {}
+      _ => {}
+    }
+  }
+  return false
+}
