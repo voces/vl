@@ -105,6 +105,7 @@ import {
   canBeEqual,
   haveOtherNames,
   haveOtherNumbers,
+  holdersIn,
   holdsItself,
   joining,
   meeting,
@@ -399,9 +400,7 @@ function byLayout(ts: Types, ls: Layouts, takes: i32[], how: Mode): string {
   const b = openedType(ts, takes[1])
   const xs = kindsAt(ts, ls, a)
   const ys = kindsAt(ts, ls, b)
-  if xs.length != 1
-    || ys.length != 1
-    || isShownApart(ts, ls, a, b, how, xs, ys) {
+  if xs.length != 1 || ys.length != 1 || isShownApart(ts, a, b, how, xs, ys) {
     return ""
   }
   const isOne = isOneWithItself(ts, ls, a, b, how)
@@ -413,7 +412,6 @@ function byLayout(ts: Types, ls: Layouts, takes: i32[], how: Mode): string {
 // field is read by the type that shows it, where its number is the one that the type says.
 function isShownApart(
   ts: Types,
-  ls: Layouts,
   a: i32,
   b: i32,
   how: Mode,
@@ -422,7 +420,7 @@ function isShownApart(
 ): boolean {
   return how.placed
     || (readsApart(ts, a, []) || readsApart(ts, b, []))
-    && !areAsStored(ts, ls, xs.concat(ys))
+    && !areAsStored(ts, xs.concat(ys), [a, b])
 }
 
 // Does `each` for every type that values of types `from` hold a part at, with the types that such a part may be of: those
@@ -579,7 +577,7 @@ function equalOf(
   const b = openedType(run.ts, bAt)
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  const isShown = isShownApart(run.ts, ls, a, b, how, xs, ys)
+  const isShown = isShownApart(run.ts, a, b, how, xs, ys)
   const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
@@ -626,8 +624,11 @@ function equalOf(
       )
       asEach(w, y, near, (other) => {
         if isShown {
-          // Two maps that are stored alike hold the same numbers whatever their places show.
-          const isAlike = !isRecord && one.ty == other.ty && !how.placed
+          // Two maps that are stored alike hold the same numbers whatever their places show, but maybe not equal empty ones.
+          const isAlike = !isRecord
+            && one.ty == other.ty
+            && !how.placed
+            && !linkEmpty(run.ts, [a, b])
           sameParts(
             w,
             ls,
@@ -666,17 +667,23 @@ function readsApart(ts: Types, t: i32, seen: i32[]): boolean {
     || n.kids.some((k) => readsApart(ts, k, seen))
 }
 
-// Whether all of `kinds`, types of storages, are maps or sets that hold numbers of one type at most, at any depth, and no
-// lists, maps or sets that only their places make equal as empty ones (`overlaps.vl:joining`). What their places show
-// then changes nothing, and they are compared as they are stored.
-function areAsStored(ts: Types, ls: Layouts, kinds: i32[]): boolean {
+// Whether all of `kinds`, types of storages, are maps or sets that hold numbers of one type at most, at any depth, and
+// their places, of types `at`, link no empty ones. What the places show then changes nothing, and they are compared as
+// they are stored.
+function areAsStored(ts: Types, kinds: i32[], at: i32[]): boolean {
   const found: Set<i32> = Set()
   const seen: Set<i32> = Set()
   for k in kinds {
     if !["map", "set"].includes(kindOf(ts, k).form) { return false }
     numbersIn(ts, k, seen, found)
   }
-  return found.length < 2 && !areLinked(ts, holdersBelow(ts, ls, kinds))
+  return found.length < 2 && !linkEmpty(ts, at)
+}
+
+// Whether places of types `at` make some empty lists, maps or sets equal that are not by their own types
+// (`overlaps.vl:joining`).
+function linkEmpty(ts: Types, at: i32[]): boolean {
+  return areLinked(ts, holdersIn(ts, at))
 }
 
 function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
@@ -1283,7 +1290,7 @@ function hashOf(
   const xs = kindsAt(run.ts, ls, t)
   const isShown = !isParted(run.ts, t)
     && readsApart(run.ts, t, [])
-    && !areAsStored(run.ts, ls, xs)
+    && !areAsStored(run.ts, xs, [t])
   const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
   const i = if group == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(key, [p], I32, by) }
   const w = settledWalk(run, i)

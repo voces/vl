@@ -204,8 +204,8 @@ storage does, else `a == b` and `[a] == [b]` would differ; also for a value besi
 [What tests showed](tested-empty.md) changes none of this. A list beside a union in which no list shares a value with it
 is refused (`tests.vl:haveCommon`). Two members with numbers of two types in the same part are equal only where that
 part is null in both (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two
-maps that are stored alike, or that hold numbers of one type at most and no lists, maps or sets that `joining` links
-(`equals.vl:areAsStored`), are compared as they are stored. A value written out beside one that has a type is made at
+maps that are stored alike, or that hold numbers of one type at most (`equals.vl:areAsStored`), are compared as they are
+stored, unless their places link empty ones (`linkEmpty`). A value written out beside one that has a type is made at
 that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to make it at, or
 why the two can't be compared: numbers of two types, a number that the narrow width does not have, or several members of
 a union that it could be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name
