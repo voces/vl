@@ -67,12 +67,28 @@ generic call is. A value that a test, a cast or a store makes says nothing of it
 value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
 variable of its own, whose uses say nothing of the first.
 
+**Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
+machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
+(`rep_node.vl:UNSIGNED`) out, so no list, map or helper is made twice. The machine's `i32` holds the low 32 bits of the
+number, and only `values.vl:convert` makes 64 bits of them. Only what the sign changes asks `table.vl:isUnsigned`:
+`binPrimOp` for `<`, `~/`, `%` and `>>`, a conversion (`values.vl:convert`, whose source kind 2 is a `u32`), a cast
+(`casts.vl`), the readings `AT_U32` and `AT_U64` of a constant, and the text of a number (`strings.vl:numberText`). In a
+box the type is told by the type key, as any two types are, so `u32 | i32` needs nothing. `fits.vl:widens` says what
+converts by itself, and `values.vl:holdsRoom` which value of the other sign fits without a cast, by the bits that
+`joints.vl:roomOf` counts. A whole constant is worked out at the one number type of its place, whatever typed value it
+meets on the way (`unions.vl:onlyNumber`), since what `~`, `>>>` and `<<` give depends on the type, and is refused where
+that type doesn't hold it. A place that has that very literal, as `u32 | 1` has a 1, takes the literal. A constant past the
+largest `i64` is a tree like others, whose bits `constAt` gives. `code.vl:wholeIn` reads a number back out of an
+operand; no literal type is one past an `i64`.
+
 ## Prevents by construction
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
+- An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
+- A constant with `~`, `>>>` or `<<` that takes its value from a typed value beside it, at a place of one number type.
 - A constant that has the type it has alone because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
@@ -82,6 +98,8 @@ variable of its own, whose uses say nothing of the first.
 
 ## How it is checked
 
+`tests/cases/numerics/unsigned-*.vl` have each operator, conversion and cast at the ends of the ranges, in each container
+and passed through functions.
 `tests/cases/numerics/long-choice-reads-its-literals-as-a-short-one.vl` and `tests/vl/core/linked/walk.vl` put long and short
 forms of the same calculations side by side.
 `tests/cases/numerics/choice-whose-other-branch-leaves-is-its-constant.vl` has each way to leave a branch.
@@ -93,6 +111,15 @@ once the call is.
 
 ## Gaps
 
+- A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.
+- At a place of several number types a constant beside a typed value takes the type that the two meet at: `~0` beside a
+  `u32` is 4294967295 in an `i64 | f64`. So it does where the place is not known yet: as the argument of a generic
+  function, the result of a callback, the operand of a cast, or in a variable of its own.
+- A small integer becomes an `i32` in a new record or an inner list before that meets another: `[{ v: a }, { v: e }]` of a
+  `u8` and a `u32` is a `{ v: i32 | u32 }[]`, where `[a, e]` is a `u32[]`.
+- A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
+- The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
+- `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
 - A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
   to an `i64` (`const h = (): i64 => x`), and where a test showed which number it is: `if x == 5 { to64(x) }`. Neither
   read says which variable it is of.

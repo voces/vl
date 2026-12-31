@@ -131,8 +131,14 @@ without loss ([types.md §T2.6](types.md#t2-6)):
 | `i32` and `i64` | `i64` |
 | `i32` and `f64` | `f64` |
 | `f32` and `f64` | `f64` |
-| `i32` and `f32` | refused |
-| `i64` and `f64` | refused |
+| `u32` and `i64` | `i64` |
+| `u8` or `u16`, and `u32` or `u64` | the `u32` or `u64` |
+| `u32` and `u64` | `u64` |
+| `u32` and `f64` | `f64` |
+| `i32` or `u32`, and `f32` | refused |
+| `i64` or `u64`, and `f64` | refused |
+| `u32` and `i32` | refused |
+| `u64`, and `i32` or `i64` | refused |
 
 ```vl
 const a: i32 = 3
@@ -142,7 +148,7 @@ print(a + b) // prints 7
 print(a + c) // prints 3.5
 ```
 
-The last two are refused because the conversion could lose digits. Write the cast you mean:
+The last four are refused because neither type holds every number of the other. Write the cast you mean:
 
 ```vl
 const a: i64 = 3
@@ -168,8 +174,7 @@ the fraction. Everything else is refused: `/` between two integers, and `~/` wit
 | a float on either side | the fraction too | `a / b` |
 | a float on either side | a whole number | `trunc(a / b)`, with `trunc` from `std:math`; the result is still a float |
 
-An `i32` beside an `f64` becomes an `f64` by itself. An `i64` beside a float does not, and neither does an
-`i32` beside an `f32` ([E2.2](#e2-2)). There, write `as f64` after the integer, on either side of `/`.
+An `i32` beside an `f64` becomes an `f64` by itself. An `i64` or a `u64` beside a float does not, and neither does an `i32` or a `u32` beside an `f32` ([E2.2](#e2-2)). There, write `as f64` after the integer, on either side of `/`.
 
 ```vl
 const n = 7
@@ -266,9 +271,9 @@ print("a" + 1) // refused: operator '+' is not defined for string and i32
 
 ### <a id="e2-7"></a>**E2.7** `abs`, `min` and `max`
 
-With integers, `abs`, `min` and `max` give an integer of the same size, or of the wider type if two
-differ. With a float, they give a float. `abs` of the smallest integer is that integer itself,
-because `0 - x` wraps to it.
+With integers, `abs`, `min` and `max` give an integer of the same type, or of the type that two different ones meet at
+([E2.2](#e2-2)). A small integer counts as an `i32`. With a float, they give a float. `abs` of the smallest `i32` or `i64` is that number itself,
+because `0 - x` wraps to it. For a `u32` or a `u64`, `abs` gives the number itself.
 
 ```vl
 import { abs, max } from "std:math"
@@ -656,13 +661,19 @@ If no type is asked for, the result keeps the literal's type ([types.md §T2.7](
 ### <a id="e6-1"></a>**E6.1** Integers only
 
 `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` take only integers, and work at the size of the operand.
-`>>` keeps the sign. `>>>` fills with zeros.
+`>>` keeps the sign of a signed integer. `>>>` fills with zeros, and so does `>>` of an unsigned one. The count of a
+shift can be of any integer type.
 
 ```vl
 print(6 ^ 3) // prints 5
 print(~5) // prints -6
 print(-16 >> 2) // prints -4
 print(-16 >>> 28) // prints 15
+```
+
+```vl
+const u: u32 = 0xF0000000
+print(u >> 28) // prints 15
 ```
 
 ```vl
@@ -757,8 +768,8 @@ print(++i) // prints 3
 
 - **To a float type**, it rounds to the nearest value and cannot fail.
 - **To an integer type**, it works only if the value is a whole number that fits. Otherwise the cast
-  fails, and its form says what happens then ([E8.2](#e8-2)). A cast to a wider integer type cannot
-  fail.
+  fails, and its form says what happens then ([E8.2](#e8-2)). A cast to an integer type that holds
+  every value of the old one cannot fail.
 
 [E8.2](#e8-2) has examples. The next rule is about casts of literals.
 
@@ -768,7 +779,8 @@ A cast does not give its literal a type. The literal first gets the type that it
 asked for ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and then the cast converts it.
 
 **A calculation with decimal literals** is exact ([E9.1](#e9-1)), and has the type that it has where
-none is asked for. It is refused if it does not fit `i64`, as in `9223372036854775808 as f64`. Under `as`,
+none is asked for. It is refused if it does not fit `i64`, as in `9223372036854775808 as f64`. There are two
+exceptions: a cast to `u64` takes every number that a `u64` holds, and `as%` takes any ([E8.4a](#e8-4a)). Under `as`,
 `as?` and `as!` it is also refused if it does not fit the target ([E8.2](#e8-2)):
 
 ```vl
@@ -777,7 +789,7 @@ print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 ```
 
 **A hex, binary or octal literal** alone or after a minus sign, cast to a float, is the number that its digits spell,
-rounded once. Otherwise it is read as an `i64` for a cast to `i64` or `f64`, and as if no type were asked for in any
+rounded once. Otherwise it is read as an `i64` for a cast to `i64` or `f64`, as the target for one to `u32` or `u64`, and as if no type were asked for in any
 other `as`, `as?` or `as!` ([types.md §T2.3](types.md#t2-3)):
 
 ```vl
@@ -788,14 +800,17 @@ print((0x7FFFFFFF + 1) as f64) // prints 2147483648
 print((0x7FFFFFFF + 1) as? i32) // refused: constant 2147483648 overflows i32
 ```
 
-**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as i64`,
-every calculation with literals uses 64 bits. So the same `-1 >>> 10` has two results:
+**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as i64`
+and `as u64`, every calculation with literals uses 64 bits. So the same `-1 >>> 10` has two results:
 
 ```vl
 print((-1 >>> 10) as f64) // prints 4194303
 print((-1 >>> 10) as i64) // prints 18014398509481983
 print((-0x1 >>> 10) as f64) // prints 18014398509481984
 ```
+
+**`~` in a cast to `u32` or `u64`** flips the bits of that type, so `~0 as u32` is 4294967295, although `-1 as u32` is
+refused.
 
 **A decimal literal with a fraction, cast to `f32`, is rounded twice**, first to `f64` and then to `f32`.
 With an annotation it is rounded once ([E9.1](#e9-1)), and the results can differ:
@@ -896,12 +911,11 @@ print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 - `<file>` is the path from the directory of the entry file, if the file is inside it. Otherwise it
   is the path that the module was loaded by.
 
-### <a id="e8-3"></a>**E8.3** Casting to a small integer
+### <a id="e8-3"></a>**E8.3** Casting to a small integer, `u32` or `u64`
 
-`x as u8`, `x as i8`, `x as u16` and `x as i16` are the same cast, each with the range of its type
-([types.md §T1.3](types.md#t1-3)), such as 0 to 255 for `u8`.
-The result has that type. The cast cannot fail where the number is shown to fit, so a plain `as` works there in
-any function: `(x & 255) as u8`.
+A cast to `u8`, `i8`, `u16`, `i16`, `u32` or `u64` works like any other to an integer type ([E8.1](#e8-1)), each with the
+range of its type ([types.md §T1.3](types.md#t1-3), [§T1.8](types.md#t1-8)), such as 0 to 255 for `u8`. The result has
+that type. The cast cannot fail where the number is shown to fit, so a plain `as` works there in any function: `(x & 255) as u8`.
 
 ```vl
 const v: i32 = 300
@@ -910,6 +924,12 @@ print(200 as! u8) // prints 200
 const n: i32 = -1
 print(n as? u16) // prints null
 print(n as? i16) // prints -1
+```
+
+```vl
+const n: i32 = -1
+print(n as? u32) // prints null
+print(n as% u32) // prints 4294967295
 ```
 
 ### <a id="e8-4"></a>**E8.4** `as%` keeps the low bits
@@ -946,8 +966,8 @@ print((0xFFFFFFFF ~/ 256) as% u8) // prints 255
 print((0x1FF >>> 1) as% u8) // prints 255
 ```
 
-**`>>>` has no exact value**, so it works at a fixed size: 64 bits for a cast to `i64`, and 32 bits
-for `i32` and the smaller types. The calculation then goes on exactly with its result.
+**`>>>` has no exact value**, so it works at a fixed size: 64 bits for a cast to `i64` or `u64`, and 32 bits
+for the other types. The calculation then goes on exactly with its result.
 
 **If the literals come from branches**, each path counts by itself ([E9.1a](#e9-1a)):
 
@@ -988,8 +1008,8 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
-**A union of numbers is converted**, when every member converts to the target without failing. That
-is so for a float type, and for `i64` if all members are integers.
+**A union of numbers is converted** if no member can fail. That is always so for a float type. For `i32`, `i64`, `u32`
+and `u64` it is so if the type holds every value of every member.
 
 **A plain `as` hands the other members to the caller.** If the value is not a `T`, the function
 returns the value itself. Use it for errors: from a result `T | E` you get the `T`, and an `E` goes
@@ -1297,6 +1317,7 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
   runs. An operation on two integers before it is still an integer one, so `7 ~/ 2 + 0.5` is 3.5. The
   result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
 - **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
+- **`~`** flips the bits of the type that the number is used at, so `~0` is 4294967295 as a `u32`.
 - **A shift count** still has its limit ([E6.2](#e6-2)).
 
 **A `const` without an annotation** is such a constant, and gets a type at each place that reads it.

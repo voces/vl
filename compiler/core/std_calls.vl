@@ -1,13 +1,13 @@
 // What the language itself takes from std: the text of a number in a string's hole.
 
 import { Opnd } from "../ir"
-import { call, let_, uses } from "./code"
+import { Callee, call, let_, uses } from "./code"
 import { Answer } from "./record"
 import { isBox, isNew, shapeOf } from "./shapes"
 import { stdFunction } from "./served"
 import { unionRenderers } from "./overloads"
-import { rendered, wholeHole } from "./strings"
-import { F32, F64, I32, I64, STR } from "./table"
+import { numberText, rendered } from "./strings"
+import { F32, F64, STR, isInteger } from "./table"
 import { asPlain } from "./tests"
 import { eachWay } from "./unions"
 import {
@@ -25,8 +25,6 @@ const FMT = "std:fmt"
 // The function that writes a whole number into a string being joined, which the lowering calls.
 export const INTO_TEXT = "std:fmt#toStringI64Into("
 
-function isWhole(t: i32): boolean { return t == I32 || t == I64 }
-
 // Whether calling `a` with `vs` makes the text of one whole number, as a string's hole does: then a
 // join around the call writes the digits in place, and no string is made for them.
 export function isWholeText(w: Walk, a: Answer, vs: Value[]): boolean {
@@ -34,7 +32,7 @@ export function isWholeText(w: Walk, a: Answer, vs: Value[]): boolean {
     && a.home.key == FMT
     && w.m.key != FMT
     && vs.length == 1
-    && isWhole(shapeOf(w.ts, vs[0].ty))
+    && isInteger(shapeOf(w.ts, vs[0].ty))
 }
 
 export function wholeText(w: Walk, v: Value, node: i32): Value {
@@ -69,23 +67,38 @@ export function hole(
     )
     return plain(STR, texts)
   }
-  const whole = isWhole(t)
+  const whole = isInteger(t)
   if !whole && t != F32 && t != F64 { return rendered(w, v, node) }
-  const name = if whole { "toStringI64Into" } else if t == F32 { "renderF32" } else { "renderF64" }
+  if whole {
+    return if writesWhole(w, node) { numberText(w, v, node) } else { noValue() }
+  }
+  const name = if t == F32 { "renderF32" } else { "renderF64" }
+  const f = fmtCallee(w, name, node)
+  if f == null { return noValue() }
+  const o: Opnd = operand(w, v, node)
+  return plain(STR, let_(w.b, STR, call(w.b, f, [o])))
+}
+
+// Has the file hold the function that writes whole numbers into joins, as each join with one needs.
+export function writesWhole(w: Walk, node: i32): boolean {
+  const f = fmtCallee(w, "toStringI64Into", node)
+  if f != null { uses(w.b, f) }
+  return f != null
+}
+
+// Function `name` of `std:fmt` to call, or null after a fault.
+function fmtCallee(w: Walk, name: string, node: i32): Callee | null {
   const i = stdFunction(w, FMT, name, node)
-  if i == null { return unbuilt(w, node, "a number in a string") }
-  if i.faults.length > 0 { return noValue() }
-  const f = {
+  if i == null {
+    unbuilt(w, node, "a number in a string")
+    return null
+  }
+  if i.faults.length > 0 { return null }
+  return {
     key: i.key,
     host: false,
     back: false,
     params: i.params,
     result: i.result,
   }
-  if whole {
-    uses(w.b, f)
-    return wholeHole(w, v, node)
-  }
-  const o: Opnd = operand(w, v, node)
-  return plain(STR, let_(w.b, STR, call(w.b, f, [o])))
 }
