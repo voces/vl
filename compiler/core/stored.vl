@@ -1,0 +1,218 @@
+// The findings in functions that are stored and never called. Each is walked with nothing known of the types that its text
+// leaves open, nor of a variable whose type such a function may still change, so what a walk finds holds whatever
+// calls them.
+
+import { FuncDecl } from "../ast"
+import { addAssigned, freeNames } from "./free_names"
+import { signatureAt } from "./generics"
+import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
+import { hasParts } from "./nulls"
+import { reachedFrom } from "./place"
+import {
+  Answer,
+  Instance,
+  Module,
+  NEW,
+  asideOf,
+  instanceOf,
+  isStd,
+} from "./record"
+import { hasPart, shapeOf } from "./shapes"
+import { settle } from "./solve"
+import { NULL, UNKNOWN } from "./table"
+import { answerOf, functionOf } from "./tops"
+import { nodeAt } from "./tree"
+import { valueAt } from "./uncalled"
+
+// Function value `ty` that instance `by` makes.
+type Stored = { by: Instance, a: Answer, ty: i32 }
+
+// The function values that the instances `all` make and that `called` hasn't, once for each type.
+function storedIn(run: Run, all: Instance[], called: Set<i32>): Stored[] {
+  const out: Stored[] = []
+  const done: Set<i32> = Set()
+  for by in all {
+    if isStd(by.home) { continue }
+    for ty in by.values {
+      if done.has(ty) { continue }
+      done.add(ty)
+      const a = functionOf(newWalk(run, asideOf(by.home)), ty)
+      if a != null
+        && !called.has(a.node)
+        // Its place refused it, and so is wrong about its types.
+        && !by.faults.some((f) => f.at.node == a.node) {
+        out.push({ by, a, ty })
+      }
+    }
+  }
+  return out
+}
+
+function declsOf(all: Instance[]): Set<i32> {
+  const out: Set<i32> = Set()
+  for i in all {
+    if i.stands == null { out.add(i.decl) }
+  }
+  return out
+}
+
+// Has the walks from here on know nothing of what the functions that `all` store and don't call may change.
+export function notesStirs(run: Run, all: Instance[]) {
+  const stirs: Map<string, Stirs> = Map()
+  const homes: Map<string, Module> = Map()
+  for i in all {
+    if !isStd(i.home) { homes[i.home.key] = i.home }
+  }
+  for key, m in homes {
+    const assigned: Set<string> = Set()
+    addAssigned(m.root, assigned)
+    stirs[key] = { puts: Set(), names: Set(), cells: false, assigned }
+  }
+  const seen: Set<i32> = Set()
+  for f in storedIn(run, all, declsOf(all)) {
+    const s = stirs[f.a.home.key]
+    if s != null { addStirs(newWalk(run, asideOf(f.a.home)), f.a, s, seen) }
+  }
+  run.stirs = stirs
+  for key, s in stirs {
+    if s.puts.length + s.names.length > 0 { run.all.apart.add(key) }
+  }
+}
+
+// Adds to `s` what function `a` may change, by itself or by a function of its module that it names.
+function addStirs(w: Walk, a: Answer, s: Stirs, seen: Set<i32>) {
+  if seen.has(a.node) { return }
+  seen.add(a.node)
+  addAssigned(a.node, s.puts)
+  const inner = (name: string, at: i32) => {
+    addAssigned(at, s.puts)
+    for x in freeNames(at) { s.names.add(x) }
+  }
+  for name in freeNames(a.node) {
+    s.names.add(name)
+    const b = a.around.find((x) => x.name == name)
+    if b != null {
+      if b.func != null && !seen.has(b.func.decl) {
+        seen.add(b.func.decl)
+        inner(name, b.func.decl)
+      }
+      continue
+    }
+    const top = answerOf(w, a.home, name)
+    if top.means == "function" && top.home === a.home {
+      addStirs(w, top, s, seen)
+    }
+    const c = top.cell
+    if c != null && hasParts(w, c.result) { s.cells = true }
+  }
+}
+
+// Whether a walk for findings can't rely on the type of variable `b`: no type is written for it, and a function that
+// nothing calls may change it, or a value that nothing is known of may be in it.
+export function isUnsaid(w: Walk, b: Binding): boolean {
+  const s = (w.run.stirs ?? Map())[w.m.key]
+  if s == null || b.written || b.func != null || b.tree != null { return false }
+  if s.puts.has(b.name)
+    || b.cell != "" && s.cells
+    || s.names.has(b.name) && hasParts(w, b.ty) {
+    return true
+  }
+  return !b.fixed
+    && s.assigned.has(b.name)
+    && b.ty >= 0
+    && (shapeOf(w.ts, b.ty) == NULL || mayBeNull(w.ts, b.ty))
+    && takesUnknown(w.run, w.i)
+}
+
+// Whether instance `i` is walked at a type that nothing is known of.
+export function takesUnknown(run: Run, i: Instance): boolean {
+  return i.params
+    .concat(i.args)
+    .some((t) => t >= 0 && hasPart(run.ts, t, [UNKNOWN]))
+}
+
+// How many walks of one stored function are made: where each of a chain of functions makes several of the next, the walks
+// double at every step.
+const MOST_WALKS = 64
+
+// The walks of the functions that the instances `base` store and don't call, and of what those call and store. None are
+// given where one takes more than `MOST_WALKS`, since what is found has to hold in all.
+export function walkedStored(run: Run, base: Instance[]): Instance[] {
+  const called = declsOf(base)
+  const done: Set<string> = Set()
+  for i in base { done.add(i.key) }
+  const out: Instance[] = []
+  const makers: Set<string> = Set()
+  const walks: Map<i32, i32> = Map()
+  let next = base
+  while next.length > 0 {
+    const more: Instance[] = []
+    for f in storedIn(run, next, called) {
+      if makers.has(f.by.key) { continue }
+      makers.add(f.by.key)
+      const by = asFound(run, f.by)
+      for g in storedIn(run, reachedFrom(run, [by]).filter((x) => x.decl == by.decl), called) {
+        const many = (walks[g.a.node] ?? 0) + 1
+        if many > MOST_WALKS { return [] }
+        walks[g.a.node] = many
+        const w = newWalk(run, asideOf(g.by.home))
+        // By whom it is asked for says whether its types grow.
+        w.i.asker = g.by
+        const x = valueAt(w, g.a, g.ty, unknownParams(w, g.a))
+        if x == null { continue }
+        const all = reachedFrom(run, [x])
+        // Mistakes at types that nobody knows are not told, and what stands behind one says nothing.
+        if all.some((j) => j.faults.length > 0 && takesUnknown(run, j)) {
+          continue
+        }
+        for j in all {
+          if done.has(j.key) { continue }
+          done.add(j.key)
+          more.push(j)
+        }
+      }
+    }
+    out.push(...more)
+    next = more
+  }
+  return out
+}
+
+// Instance `i` as a walk for findings has it.
+function asFound(run: Run, i: Instance): Instance {
+  if i.decl < 0 || i.stands != null || !run.all.apart.has(i.home.key) {
+    return i
+  }
+  const x = instanceOf(
+    run.ts,
+    run.all,
+    i.home,
+    i.name,
+    i.decl,
+    i.params,
+    i.args,
+    -1,
+    i.asked,
+    i.small,
+    i.shown,
+    i.alone,
+    i.arms,
+  )
+  if x.at == NEW {
+    x.around = i.around
+    x.reach = i.reach
+    x.asker = i.asker
+    x.askedAt = i.askedAt
+    for name, t in i.types { x.types[name] = t }
+  }
+  settle(run.solve, x, null, run.walk)
+  return x
+}
+
+// The types of the parameters of function `a`, `UNKNOWN` where its text leaves one open.
+function unknownParams(w: Walk, a: Answer): i32[] {
+  const d = funcAt(a.node)
+  const args = if d == null { [] } else { d.fnTyParams.map((_p) => UNKNOWN) }
+  const sig = if args.length == 0 { a.sig } else { signatureAt(w, a, args, a.node) }
+  return (sig?.params ?? []).map((p) => if p < 0 { UNKNOWN } else { p })
+}

@@ -28,10 +28,13 @@ function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`. 
 of its walk inside that walk, since the outer function's types may be in its body (`findings.vl:agreed`). A `match` on
 an unknown type runs an arm that nobody knows, so what stands before it may be written there (`kinds.vl:lookedAt`).
 
-A function value that nothing calls is walked for its findings too, with nothing known of the types that its text leaves
-open (`uncalled.vl:reachedWithStored`). What it calls at such a type has to agree in that walk. Its mistakes are not told there,
-and one that makes any is passed over. So is one that uses a variable with no written type that some function assigns or that holds
-parts, since a call of another function may give that another type.
+A function value that nothing calls is walked for its findings too (`stored.vl:walkedStored`), with nothing known of the
+types that its text leaves open, and its mistakes there are not told. No walk for findings relies on the type of a variable
+that such a function may still change: a variable with no written type that one assigns, or that one names and that holds
+parts, is unknown wherever it is read (`stored.vl:isUnsaid`), and so is all that is computed from it. To know that, the function
+that makes the stored one is walked once more. A `let` that may be null and is assigned is unknown, too, in a walk at unknown
+types, as a path that this walk doesn't follow may store in it. These walks share no instance with the others
+(`Instances.probes`), so they have no part in what is built or refused.
 
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
@@ -241,7 +244,9 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - Nothing is found in a function inside another that the walk with nothing known doesn't get to, such as a lambda
   that is handed on behind an `is`.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
-  are, against D3.1b.
+  are, against D3.1b, and one that only stored functions call by the calls in those.
+- In a module where a stored function that nothing calls names a variable of the module that holds parts and has no written
+  type, no variable of the module without one is relied on in a stored function.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
 - An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no

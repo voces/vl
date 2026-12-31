@@ -1368,15 +1368,17 @@ it("takes an arm for a literal that a test ruled out", () => {
 
 it("finds a dead test in a stored function that nothing calls", () => {
   const board = (lambda: string) => [
-    "export const makeBoard = () => {", "  const data = null",
-    "  return " + lambda, "}",
+    "export const makeBoard = () => {",
+    "  const data = null",
+    "  return " + lambda,
+    "}",
   ]
   for lambda in [
-    "() => data != true", "(_) => data != true", "(x) => x == 1 || data != true",
-    "(_) => (_) => data != true", "(_) => () => data != true",
-    "{ f: (_) => data != true }",
+    "() => data != true", "(_) => data != true",
+    "(x) => x == 1 || data != true", "(_) => (_) => data != true",
+    "(_) => () => data != true", "{ f: (_) => data != true }",
   ] {
-    expect(found(board(lambda))).toEqual(["3 dead-test"])
+    expect(found(board(lambda))).toEqual(["3 dead-null-test"])
   }
   // A function around it whose types a caller chooses, and one with a type parameter.
   expect(
@@ -1390,28 +1392,73 @@ it("finds a dead test in a stored function that nothing calls", () => {
         "const _r = mk(3)",
       ],
     ),
-  ).toEqual(["3 dead-test"])
+  ).toEqual(
+    ["3 dead-null-test"],
+  )
 })
 
-it("finds nothing there that a caller, or a store that nothing calls, may change", () => {
-  for body in [
-    "  return (x) => x == null",
-    "  return (x) => (x ?? 1) == 1",
-    "  return (x) => () => x != true",
-    "  function g<T>(x: T) { return x == null }\n  return { g }",
-    "  const h = (y) => y ?? 1\n  return (x) => h(x) + h(3)",
-    "  let d = null\n  const set = (_) => { d = true }\n  const get = (_) => d != true\n  return { set, get }",
-    "  let d = null\n  const set = (v) => { d = v }\n  const get = () => d != true\n  return { set, get }",
-  ] {
-    expect(found(["export const mk = () => {", body, "}"])).toEqual([])
+it(
+  "finds nothing there that a caller or another stored function may change",
+  () => {
+    for body in [
+      "  return (x) => x == null",
+      "  return (x) => (x ?? 1) == 1",
+      "  return (x) => () => x != true",
+      "  function g<T>(x: T) { return x == null }\n  return { g }",
+      "  const h = (y) => y ?? 1\n  return (x) => h(x) + h(3)",
+      "  let d = null\n  const set = (_) => { d = true }\n  const get = (_) => d != true\n  return { set, get }",
+      "  let d = null\n  const set = (v) => { d = v }\n  const get = () => d != true\n  return { set, get }",
+      // What a list that another adds to gave.
+      "  const xs = []\n  const v = xs.pop()\n  return { add: (x) => { xs.push(x) }, get: (_) => v != true }",
+      "  const xs = []\n  const v = xs.pop()\n  return { add: (x: boolean) => { xs.push(x) }, get: () => v != true }",
+      // Something unknown that only one path, turn, arm or callback stores.
+      "  return (x, c: boolean) => {\n    let k = null\n    if c { k = x }\n    return k != true\n  }",
+      "  return (xs) => {\n    let k = null\n    for v in xs { k = v }\n    return k != true\n  }",
+      "  return (x) => {\n    let k = null\n    if x is boolean { k = true }\n    return k != true\n  }",
+      "  return (x) => {\n    let k = null\n    x.each((v) => { k = v })\n    return k != true\n  }",
+    ] {
+      expect(found(["export const mk = () => {", body, "}"])).toEqual([])
+    }
+    // A variable of the module, read by itself and through a function.
+    for get in ["() => d != true", "(_) => d != true", "(_) => h() != true"] {
+      expect(
+        found(
+          [
+            "let d = null",
+            "function h() { return d }",
+            "const mk = () => ({ set: (_) => { d = true }, get: " + get + " })",
+            "const _r = mk()",
+            "const _s = h()",
+          ],
+        ),
+      ).toEqual(
+        [],
+      )
+    }
+    // A call that there is says otherwise than one in a stored function.
+    expect(
+      found(
+        [
+          "const mk = () => {",
+          "  const d = null",
+          "  const h = (y) => y != true",
+          "  return { a: (_) => h(d), h }",
+          "}",
+          "print(mk().h(true))",
+        ],
+      ),
+    ).toEqual(
+      [],
+    )
+  },
+)
+
+it("ends on a stored function that makes another of a larger type", () => {
+  for last in ["(_) => mk({ a: x })", "{ v: x, more: (_) => mk([x]) }"] {
+    expect(
+      found(["function mk<T>(x: T) { return " + last + " }", "const _m = mk(1)"]),
+    ).toEqual(
+      [],
+    )
   }
-  expect(
-    found(
-      [
-        "let d = null",
-        "const mk = () => ({ set: () => { d = true }, get: () => d != true })",
-        "const _r = mk()",
-      ],
-    ),
-  ).toEqual([])
 })

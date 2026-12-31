@@ -4,7 +4,7 @@ import { some } from "std:array"
 import { LetDecl, Param } from "../ast"
 import { ovOf } from "../ir"
 import { closeBody, local, openBody } from "./code"
-import { freeNames, isAssigned } from "./free_names"
+import { assignsIn, freeNames } from "./free_names"
 import { calledLocal, captured, passedTo } from "./functions"
 import { signatureAt } from "./generics"
 import { handedFacts } from "./handed_facts"
@@ -16,9 +16,7 @@ import {
   Instance,
   Module,
   NEW,
-  asideOf,
   instanceOf,
-  isStd,
   noteAsk,
   startOf,
 } from "./record"
@@ -26,7 +24,16 @@ import { answerOf, cellBinding, functionOf } from "./tops"
 import { isFresh, settle } from "./solve"
 import { UNKNOWN } from "./table"
 import { nodeAt } from "./tree"
-import { Binding, Run, Walk, funcAt, goneBy, newWalk, plain, unbuilt } from "./values"
+import {
+  Binding,
+  Run,
+  Walk,
+  funcAt,
+  goneBy,
+  newWalk,
+  plain,
+  unbuilt,
+} from "./values"
 
 // Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration: what is wrong in it
 // is wrong, and no code calls it. Nothing says a type that its parameters leave out, or its type parameters.
@@ -107,8 +114,8 @@ export function walkStored(
     for t in from[at].values {
       const w = newWalk(run, startOf(m))
       const a = if done.has(t) { null } else { functionOf(w, t) }
-      const s = if a == null { null } else { a.sig }
       done.add(t)
+      const s = if a == null { null } else { a.sig }
       if a == null
         || s == null
         // What is wrong at types that nobody knows may be right at those of a call.
@@ -116,7 +123,7 @@ export function walkStored(
         || isCalled(a.node)
         // Its place refused it, and so is wrong about its types.
         || from[at].faults.some((f) => f.at.node == a.node)
-        || !isSaidWhole(w, a.node, a.around, a.node, []) {
+        || !isSaidWhole(w, a.node, a.around, []) {
         continue
       }
       const x = still(() => valueAt(newWalk(run, startOf(m)), a, t, s.params))
@@ -127,11 +134,7 @@ export function walkStored(
         || all.some((i) => i !== x && i.faults.length > 0) {
         continue
       }
-      // What does nothing in it rests on what others that nothing calls store, too, and on its type arguments.
-      if s.holes != null || !isSaidWhole(w, a.node, a.around, m.root, []) {
-        x.said = []
-        x.drops = []
-      }
+      run.asSelf.add(x.key)
       out.push(x)
       for i in all {
         if i.home === m && !from.some((f) => f === i) { from.push(i) }
@@ -141,60 +144,13 @@ export function walkStored(
   }
 }
 
-// The instances in `from` and those that they call, then a walk of each function value that they make and none of them
-// calls, with what it calls. Nothing is known there of the types that its text leaves open, so what a walk
-// finds holds whatever calls it. `count` is how many of them `from` reaches.
-export function reachedWithStored(run: Run, from: Instance[]): { all: Instance[], count: i32 } {
-  let all = reachedFrom(run, from)
-  const count = all.length
-  if !all.some((i) => i.values.length > 0) { return { all, count } }
-  const called: Set<i32> = Set()
-  const done: Set<i32> = Set()
-  let at = 0
-  while at < all.length {
-    const next = all.slice(at, all.length)
-    at = all.length
-    for i in next {
-      for c in i.calls {
-        const n = run.all.byKey[c.key]
-        const to = if n == null { i.decl } else { run.all.list[n].decl }
-        if to != i.decl { called.add(to) }
-      }
-    }
-    const more: Instance[] = []
-    for i in next {
-      if isStd(i.home) { continue }
-      for t in i.values {
-        if done.has(t) { continue }
-        done.add(t)
-        const w = newWalk(run, asideOf(i.home))
-        const a = functionOf(w, t)
-        if a == null
-          || called.has(a.node)
-          || i.faults.some((f) => f.at.node == a.node)
-          || !isSaidWhole(w, a.node, a.around, i.home.root, []) {
-          continue
-        }
-        const x = valueAt(w, a, t, unknownParams(w, a))
-        // A mistake at types that nobody knows is not told, and what stands behind it says nothing.
-        if x != null && reachedFrom(run, [x]).every((j) => j.faults.length == 0) {
-          more.push(x)
-        }
-      }
-    }
-    all = reachedFrom(run, all.concat(more))
-  }
-  return { all, count }
-}
-
 // Whether no store in function `decl` has a say in the type of a variable around it, of `around` or of the module: each
-// that it uses has its type written, or holds a value without parts and isn't assigned under node `root`. The types
+// that it uses has its type written, or holds a value without parts and isn't assigned there. The types
 // of the others are settled by the functions that something calls.
 function isSaidWhole(
   w: Walk,
   decl: i32,
   around: Binding[],
-  root: i32,
   seen: i32[],
 ): boolean {
   if seen.includes(decl) { return true }
@@ -202,7 +158,7 @@ function isSaidWhole(
   return freeNames(decl).every((name) => {
     const b = around.find((x) => x.name == name)
     if b != null && b.func != null {
-      return isSaidWhole(w, b.func.decl, around, if root == decl { b.func.decl } else { root }, seen)
+      return isSaidWhole(w, b.func.decl, around, seen)
     }
     const top = if b == null { answerOf(w, w.m, name) } else { null }
     const v = b
@@ -211,23 +167,22 @@ function isSaidWhole(
     const n = if v.node < 0 { null } else { nodeAt(v.node) }
     return n is Param && n.parType >= 0
       || n is LetDecl && n.letType >= 0
-      || !isAssigned(w, root, name) && !hasParts(w, v.ty)
+      || !assignsIn(decl, name) && !hasParts(w, v.ty)
   })
 }
 
-// The types of the parameters of function `a`, `UNKNOWN` where its text leaves one open.
-function unknownParams(w: Walk, a: Answer): i32[] {
-  const d = funcAt(a.node)
-  const args = if d == null { [] } else { d.fnTyParams.map((_p) => UNKNOWN) }
-  const sig = if args.length == 0 { a.sig } else { signatureAt(w, a, args, a.node) }
-  return (sig?.params ?? []).map((p) => if p < 0 { UNKNOWN } else { p })
-}
-
 // The instance that a call of function `a` as a value of type `t` runs with arguments of the types `params`, or null.
-function valueAt(w: Walk, a: Answer, t: i32, params: i32[]): Instance | null {
+export function valueAt(
+  w: Walk,
+  a: Answer,
+  t: i32,
+  params: i32[],
+): Instance | null {
   if a.sig == null { return null }
   const outer = openBody(w.b)
-  const vs = params.map((p) => if p == UNKNOWN { goneBy([UNKNOWN]) } else { plain(p, ovOf(local(w.b, p))) })
+  const vs = params.map(
+    (p) => if p == UNKNOWN { goneBy([UNKNOWN]) } else { plain(p, ovOf(local(w.b, p))) },
+  )
   const nodes = vs.map((_v) => a.node)
   w.run.call(w, plain(t, ovOf(local(w.b, t))), nodes, vs, a.node)
   closeBody(w.b, outer)
