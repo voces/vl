@@ -954,7 +954,8 @@ print(half()) // prints 0
 ### <a id="m8-1"></a>**M8.1** `extern function`
 
 An `extern function` is one that the host provides: the web page, script or runner that loads the program. You write
-its parameters and its result, and no body. Then you can use it like any other function:
+its parameters and its result, and no body. You can call it, pass it and store it like
+any other function, but you cannot call it as a method:
 
 ```vl
 extern function canvasWidth(): i32
@@ -966,15 +967,15 @@ export function clear() { drawRect(0, 0, canvasWidth(), 10) }
 - **You must write the result.** It is `void` if the function returns nothing, and `never` if it does not come back
   ([statements.md §S8.2](statements.md#s8-2)).
 - **It stands at the top level** of a module. It has no type parameters, defaults or rest parameter.
-- **`export extern function`** lets other modules import it.
+- **`export extern function`** lets other modules import it. The entry module does not export it to the host.
 
 ```vl
 extern function log(code: i32) // refused: extern `log` has no return type
 ```
 
-**The host must provide it** if a module of the program declares it, called or not. Otherwise the program is
-refused when it is loaded, and the error names the function. `vl run` provides only those that std declares
-([std.md §STD2.7](std.md#std2-7)).
+**The host must provide it.** Otherwise the program is refused when it is loaded, and the error names the function.
+A build may leave out one that is never used, as `-O` does, but do not count on it: provide every one that a
+module of the program declares. `vl run` provides only those that std declares ([std.md §STD2.7](std.md#std2-7)).
 
 **Two modules can declare the same name.** They then mean the same function of the host, so the types must be the
 same:
@@ -997,6 +998,8 @@ The host's function may call what the entry module exports before it returns ([s
 > Why: There is no body from which VL could work out the result. A name stands for one thing that the host
 > provides, so two declarations with different types cannot both be right.
 
+> Status: partial: one module can declare the same `extern function` twice.
+
 ### <a id="m8-2"></a>**M8.2** What can cross
 
 The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64` or `boolean`. No other type
@@ -1009,6 +1012,8 @@ extern function show(s: string): void // refused: extern `show` takes `string`, 
 To give the host bytes, put them in a buffer and pass its `base` and `length` ([std.md §STD3.3](std.md#std3-3)).
 
 > Why: Every host has these five types. It cannot read or build a string, a list or a record of VL.
+
+> Status: partial: another name for one of the five types, as `type Id = i32`, is refused too.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 

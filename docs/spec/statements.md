@@ -681,10 +681,11 @@ The body of a function, a lambda, an `if` or a loop may be empty.
 
 **Where a value is expected,** the place decides what `{}` is:
 
-- **After `=`, `return` or `??`**, and as an argument, an element or a field, it is a record literal that leaves
-  out every field ([records.md §T4.4](records.md#t4-4)).
-- **After `=>`, and as a branch of an `if` or `match`**, it is an empty block, which gives no value. Write the empty record as
-  `({})` there.
+- **After `=` in a declaration or an assignment, after `return` or `??`**, and as an argument, an element or a
+  field, it is a record literal that leaves out every field ([records.md §T4.4](records.md#t4-4)).
+- **After `=>`, and as a branch of an `if` or `match`**, it is an empty block, which gives no value. Write the empty
+  record as `({})` there. A lambda whose result can be `null` gives `null` with an empty body
+  ([expressions.md §E13.1](expressions.md#e13-1)).
 
 ```vl
 type O = { a: i32 | null }

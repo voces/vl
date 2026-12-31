@@ -943,7 +943,7 @@ A test inside the loop narrows in each round.
 ### <a id="n5-3"></a>**N5.3** Inside a closure
 
 A function inside another one, or in a block, can use what a test showed about the variables around it.
-The test must hold at every call of the function.
+The test must hold at every call of the function. A function at the top level of a module cannot use such a test.
 
 ```vl
 type O = { v: i32 | null }
@@ -971,7 +971,7 @@ function f(o: O): i32 {
 }
 ```
 
-What counts is the calls, and not where the function is written:
+The function can also be written above the test, as long as each call comes after it:
 
 ```vl
 type O = { v: i32 | null }
@@ -983,8 +983,9 @@ function f(o: O): i32 {
 print(f({ v: 1 })) // prints 2
 ```
 
-If the function gets out, because it is returned, stored, or passed to another function, its calls are not
-all known. It can then no longer rely on what was known about:
+If the function gets out, because it is returned, stored, also under a second name, or passed to another
+function, its calls are not all known. The same goes for a function that is never called. It can then not rely
+on what was known about:
 - a field, an element or a map value;
 - a variable that is assigned anywhere;
 - a record, list or map narrowed by `is` ([N1.2](#n1-2)), however the two types are stored.

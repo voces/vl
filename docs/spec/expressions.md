@@ -348,14 +348,10 @@ function f(x: i32) {
 f(3)
 ```
 
-**Records in records** and lists in lists are compared to any depth. A value that does not contain itself always
-gets an answer, however deep it is.
-
 **Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
-compare them. This happens only if both sides contain themselves:
-- If VL comes to a difference first, the answer is `false`.
-- If it comes to no difference and would go round for ever, the program stops. This can also happen to two values
-  that do differ. The order in which the parts are compared is not fixed, so do not rely on it.
+compare them. This happens only if both sides are, or hold, such a value. If VL comes to a difference before it goes
+round, the answer is `false`. Otherwise the program stops, even if there is a difference elsewhere. The order in
+which the parts are compared is not fixed. Values without a ring never stop the program, however deep they are.
 
 ```vl
 type Node = { v: i32, next: Node | null }
@@ -375,7 +371,7 @@ VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
 - `===` asks whether two values are the same object.
 - `deepEqual` compares their contents ([std.md §STD3.11](std.md#std3-11)).
 
-A map key or set element that contains itself can stop the program in the same way.
+A map key or set element that is or holds such a value can stop the program in the same way.
 
 An object equals itself, unless it holds a NaN.
 

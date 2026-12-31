@@ -296,7 +296,7 @@ program's exports, on every host, also on one that you write.
 > program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
-> also if it is only a type.
+> also if it is not used, in a build without `-O`.
 
 ## <a id="std3"></a>STD3. The modules
 
@@ -411,11 +411,11 @@ print(Buffer(n).length) // traps
 - **A write** changes them. They can belong to another buffer, also to one that a std module uses, such as the
   output that `std:io` still holds.
 - **Outside the whole memory**, both stop the program. Where the memory ends is not fixed.
-- **Nothing else can change.** Variables, lists, strings and records are not in this memory.
+- **Your variables, lists, strings and records** cannot change. They are not in this memory.
 
 The checks of `window` and the others are against the buffer's own length, so they do not notice a release. A
-buffer that you make later can get the same bytes, and it then starts with what was in them. Without a release, a
-new buffer holds zeros.
+buffer that you make later can get the same bytes, and it then starts with what was in them. A new buffer holds
+zeros only if nothing has written to its bytes before.
 
 ```vl
 import {
