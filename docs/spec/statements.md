@@ -1273,7 +1273,7 @@ function k(x: "a" | "b" | null): i32 {
 
 ### <a id="s7-5"></a>**S7.5** Matching an integer
 
-For an `i32` or `i64`, the patterns are integer literals of that type, and may be negative. `0x10`
+For an `i32`, `i64`, `u32` or `u64`, the patterns are integer literals that fit the type. `0x10`
 and `16` are the same pattern. You need a `_` arm:
 
 ```vl
@@ -1299,6 +1299,8 @@ function f(n: i32): i32 {
 
 > Why: An integer has too many values to list. Floats cannot be matched, because comparing them for equality
 > is a trap: 0.1 + 0.2 is not 0.3.
+
+> Status: partial: a pattern past the largest `i64` is refused.
 
 ### <a id="s7-6"></a>**S7.6** Names in patterns
 

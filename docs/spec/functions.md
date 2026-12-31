@@ -647,7 +647,8 @@ calls, too.
 
 A whole-number literal passed to an unannotated parameter is normally an `i32`. It is an `i64`
 instead when the body puts the parameter somewhere that needs an `i64`, and nothing needs it to be an
-`i32`. A function that it is passed on to can need the `i64` too, with the limits below.
+`i32`. A function that it is passed on to can need the `i64` too, with the limits below. It becomes a `u32` or a `u64` in the
+same way.
 
 ```vl
 function next(x) {

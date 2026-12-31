@@ -88,7 +88,7 @@ with [Q17](#q17), since both decide how much a brand over a number inherits.
 Raised by [types.md §T1.3](types.md#t1-3).
 
 **Today.** No type spells a large closed set of numbers. A union of literals is checked but does
-not scale (`0 | 1 | … | 255`), and `u8`, `i8`, `u16` and `i16` are the only ranges.
+not scale (`0 | 1 | … | 255`), and `u8`, `i8`, `u16` and `i16` are the only small ranges.
 
 **Options.**
 (a) A range type `type Percent = 0..100`: the union of the integer literals it spans, stored as its

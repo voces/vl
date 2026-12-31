@@ -17,6 +17,10 @@ import {
   STR,
   TypeNode,
   Types,
+  U16,
+  U32,
+  U64,
+  U8,
   UNKNOWN,
   V128,
   VOID,
@@ -25,8 +29,10 @@ import {
   bodyOf,
   intText,
   isContainer,
+  isNumber,
   isObjectKey,
   isOneForm,
+  isUnsigned,
   keep,
   keptAt,
   pairKey,
@@ -47,6 +53,7 @@ import {
   erased,
   isArmed,
   isBox,
+  isCounted,
   isLiteral,
   isNew,
   isSmall,
@@ -68,11 +75,11 @@ import {
 import {
   heldAt,
   isByCalls,
+  kindsOf,
   knownFunc,
   listOf,
   newtypeOf,
   slotType,
-  smallsOf,
 } from "./types"
 
 // The places a value of one type can be asked to stand in for another.
@@ -280,8 +287,8 @@ function memberSlot(ts: Types, m: i32): SlotKind {
 }
 
 function primSlot(t: i32): SlotKind {
-  if t == I32 { return "i32" }
-  if t == I64 { return "i64" }
+  if t == I32 || t == U32 { return "i32" }
+  if t == I64 || t == U64 { return "i64" }
   if t == F32 { return "f32" }
   if t == F64 { return "f64" }
   if t == V128 { return "v128" }
@@ -311,18 +318,16 @@ export function holdsExactly(text: string, t: i32): boolean {
   return v <= most && v >= -most
 }
 
-export function isNumber(t: i32): boolean {
-  return t == I32 || t == I64 || t == F32 || t == F64
-}
-
 // Whether literals that are an `a` and a `b` on their own stay two types where they meet (T3.6).
 export function isApart(a: i32, b: i32): boolean {
   return a == I64 && b == F64 || a == F64 && b == I64
 }
 
-// Whether number type `a` converts to `b` on its own, losing nothing.
+// Whether number type `a`, or for an unsigned `b` a small one, converts to `b` on its own, losing nothing.
 export function widens(a: i32, b: i32): boolean {
-  return a == I32 && (b == I64 || b == F64) || a == F32 && b == F64
+  if isUnsigned(b) { return a == U8 || a == U16 || a == U32 && b == U64 }
+  return (a == I32 || a == U32) && (b == I64 || b == F64)
+    || a == F32 && b == F64
 }
 
 // ── the relation ────────────────────────────────────────────────────────────
@@ -655,6 +660,7 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   }
   const base = literalBase(ts, a)
   if base != a && base == b || isWithin(ts, a, b) { return YES }
+  if place != "field" && (widens(a, b) || isCounted(ts, a, b)) { return YES }
   if isNumber(base) && isNumber(b) {
     const isFloat = b == F32 || b == F64
     if place == "value"
@@ -686,7 +692,7 @@ export function numeralFits(n: TypeNode, b: i32): i32 {
     || alone == I32 && b == I64
     || b == F32 && n.marks[0]
     || b == F64 && n.marks[1]
-    || smallsOf(n).includes(b)
+    || kindsOf(n).includes(b)
   return if fits { YES } else { NO }
 }
 
@@ -1108,7 +1114,7 @@ function losesNumber(ts: Types, a: i32, b: i32): boolean {
   const own = numbersOf(ts, a)
   return own.length == 1
     && numbersOf(ts, b).length > 1
-    && [I32, F32].some((x) => x != own[0] && widens(x, own[0]))
+    && [I32, U32, F32].some((x) => x != own[0] && widens(x, own[0]))
 }
 
 // Whether some number in `a`, or in what a list, a map or a set of `a` holds, is of none of the types of `b`, which has
@@ -1329,13 +1335,18 @@ export function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
   const base = literalBase(ts, lit)
   const at = storesWhole(has.map((o) => literalBase(ts, o)), base)
   // No `i32` is a number that needs an `i64`.
-  if own != at || at == I32 && base == I64 { return -2 }
+  if own != at
+    || at == I32 && base == I64
+    || isUnsigned(at) && !isCounted(ts, lit, at) {
+    return -2
+  }
   return if at == base { x } else { m }
 }
 
 // The one of number types `has` whose values a test for a whole number of type `base` looks at, or `NEVER` (T3.3).
 export function storesWhole(has: i32[], base: i32): i32 {
-  return [base, I32, I64, F64, F32].find((t) => has.includes(t)) ?? NEVER
+  return [base, I32, I64, U32, U64, F64, F32].find((t) => has.includes(t))
+    ?? NEVER
 }
 
 // ── comparing and hashing ───────────────────────────────────────────────────

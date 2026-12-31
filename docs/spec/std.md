@@ -111,7 +111,7 @@ the std module of the type does not ([expressions.md §E11.6](expressions.md#e11
 
 ### <a id="std1-4"></a>**STD1.4** What `print` takes
 
-`print` takes one value: an `i32`, `i64`, `f32`, `f64`, `boolean`, `string` or `null`. It also takes
+`print` takes one value: an `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, `boolean`, `string` or `null`. It also takes
 a union if it takes every member:
 
 ```vl
@@ -900,7 +900,7 @@ if p is JsonError { print("\{p.path}: \{p.msg}") }
   lists, maps with `string` keys and records of these;
 - a union of these, such as `string[] | "auto" | null`, if JSON can tell its members apart.
 
-Any other `T` is refused at the call: a `new` type, a small integer, a `Set` or a function, also as a part of `T`.
+Any other `T` is refused at the call: a `new` type, a small integer, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
 
 **Unions.** The text decides which member it is. So a union can have only one number type, one list type, and
 either one map type or any number of record types. A literal counts as its type: `1` is an `i32`, so `1 | f64` has
