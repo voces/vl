@@ -20,6 +20,7 @@ reached the function first, but for what Gaps says of variables that functions s
 | what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen`, `calls.vl:nearest`, `calls.vl:run` |
 | whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
 | which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
+| which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
 | the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
@@ -39,13 +40,17 @@ first one of each call has the module begin its rounds again without those types
 being walked in the same ring of calls nothing may be known yet: the walks go on until no answer changes, and each of
 them asks again.
 
-What is wrong at an `i64` may come from another number in the ring: in a function that calls itself, both `f(1)`, whose
-result is refused as an `i64`, and `f(2147483647)` run the same body. If each stayed an `i32` for what is wrong there,
-the second would wrap for the mistake of the first. So `calls.vl:nearest` notes such numbers (`Solve.tries`), and once
-the ring has settled, `solve.vl:asksFirm` has it walked anew with all of them as `i64`s. Then it asks for each whether it
-is to blame: whether something is wrong in the function at the `i64` that isn't wrong at the same place in the function
-at the `i32` (`calls.vl:isBlamed`). A last walk has those as `i32`s and the others as `i64`s (`Solve.firm`), whatever is
-wrong with that, so a ring is refused rather than wrapped, and the order of its functions doesn't matter.
+What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
+that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each
+stayed an `i32` for what is wrong there, the second would wrap for the mistake of the first. So each number is asked for
+by itself (`calls.vl:isBlamed`): one is to blame if something is wrong in the function with the `i64` that isn't wrong at
+the same place with the `i32`, and the others as they are. If none is, two may be to blame together, as for
+`xs[a + b]`, and each is asked for alone (`solve.vl:blamedOf`). Those to blame are `i32`s, and those that are left are
+asked for again.
+
+In a ring that is still walked nothing is certain. `calls.vl:nearest` notes its numbers there (`Solve.tries`), and once
+the ring has settled, `solve.vl:asksFirm` has it walked anew with all of them as `i64`s, and again after each step
+(`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which

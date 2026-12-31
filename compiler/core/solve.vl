@@ -23,18 +23,27 @@ export type Solve = {
   changed: boolean,
   // Whether one writes more than its callers may have read.
   grew: boolean,
-  // The numbers of calls that stay `i32`s since something is wrong at an `i64` in a ring that is still walked.
-  tries: Try[],
-  // By `by` and `at` of those: whether the number is an `i64` all the same.
+  // The numbers of calls in rings that are still walked, by `tryKey`, whose function is wrong at an `i64` by now, and those
+  // that are `firm`.
+  tries: Map<string, Try>,
+  // By `tryKey`: whether the number is an `i64` whatever is wrong with that, or an `i32` since it is to blame.
   firm: Map<string, boolean>,
-  // Whether the number of a try is to blame for what is wrong at an `i64` (`calls.vl:isBlamed`).
-  isBlamed: (t: Try) => boolean,
+  // Whether something is wrong in `wide` that isn't in `own`, asked by `by` (`calls.vl:isBlamed`).
+  isBlamed: (by: Instance, wide: Instance, own: Instance) => boolean,
   // What settles while `isBlamed` asks, or null.
   asked: Instance[] | null,
 }
 
-// A number that a call in `by` gives, noted as `at`: what the call runs where it is an `i64`, and where it is an `i32`.
-export type Try = { by: Instance, at: string, wide: Instance, own: Instance }
+// A number that a call in `by` gives, noted as `at`: what the call runs where it is an `i64`, and where it is an `i32`,
+// beside the others that may be `i64`s. Where there are others: what it runs with this one `alone`, and with `none`.
+export type Try = {
+  by: Instance,
+  at: string,
+  wide: Instance,
+  own: Instance,
+  alone: Instance | null,
+  none: Instance | null,
+}
 
 const MOST_ROUNDS = 5000
 
@@ -51,9 +60,9 @@ export function newSolve(ts: Types): Solve {
     most: 0,
     changed: false,
     grew: false,
-    tries: [],
+    tries: Map(),
     firm: Map(),
-    isBlamed: (_t) => true,
+    isBlamed: (_by, _wide, _own) => true,
     asked: null,
   }
 }
@@ -193,30 +202,40 @@ function goesFirst(
 
 // In a ring, what is wrong where a number is an `i64` may be the fault of another number in the ring, which then would stay
 // an `i32` for nothing, and wrap. So once `ring` has settled it is walked anew with all such numbers as `i64`s. Those that
-// are to blame for something are `i32`s in a last walk, and the others stay `i64`s, whatever is wrong with that.
+// are to blame for something are `i32`s in the next walk, which the others are asked for again after, until none is.
 function asksFirm(s: Solve, ring: Instance[], walk: (i: Instance) => void) {
   if s.asked != null || s.tries.length == 0 { return }
-  const isIn = (t: Try) => ring.some((x) => x === t.by)
-  const tries = s.tries.filter(isIn)
+  const tries = s.tries.values().filter((t) => ring.some((x) => x === t.by))
   if tries.length == 0 { return }
-  const isNew = (t: Try) => !s.firm.has(tryKey(t.by, t.at))
-  if tries.some(isNew) {
-    for t in tries {
-      if isNew(t) { s.firm[tryKey(t.by, t.at)] = true }
+  for t in tries { s.tries.delete(tryKey(t.by, t.at)) }
+  const fresh = tries.filter((t) => !s.firm.has(tryKey(t.by, t.at)))
+  for t in fresh { s.firm[tryKey(t.by, t.at)] = true }
+  if fresh.length == 0 {
+    const asked: Instance[] = []
+    s.asked = asked
+    const blamed = blamedOf(s, tries)
+    s.asked = null
+    if blamed.length == 0 { return }
+    for t in blamed { s.firm[tryKey(t.by, t.at)] = false }
+    for x in asked {
+      if !ring.some((r) => r === x) { ring.push(x) }
     }
-    return walkAnew(s, ring, walk)
-  }
-  s.tries = s.tries.filter((t) => !isIn(t))
-  const asked: Instance[] = []
-  s.asked = asked
-  const blamed = tries.filter((t) => s.isBlamed(t))
-  s.asked = null
-  if blamed.length == 0 { return }
-  for t in blamed { s.firm[tryKey(t.by, t.at)] = false }
-  for x in asked {
-    if !ring.some((r) => r === x) { ring.push(x) }
   }
   walkAnew(s, ring, walk)
+}
+
+// Those of `tries` that are to blame: each that makes something wrong beside the others, or else each that does alone, as
+// two do that a use needs as an `i32` together (`xs[a + b]`).
+export function blamedOf(s: Solve, tries: Try[]): Try[] {
+  const each = tries.filter((t) => s.isBlamed(t.by, t.wide, t.own))
+  if each.length > 0 { return each }
+  return tries.filter((t) => {
+    const { alone, none } = t
+    return alone != null
+      && none != null
+      && s.isBlamed(t.by, t.wide, none)
+      && s.isBlamed(t.by, alone, none)
+  })
 }
 
 export function tryKey(by: Instance, at: string): string {
