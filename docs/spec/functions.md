@@ -595,7 +595,8 @@ A function that chooses a branch by type is an exception ([T9.11g](#t9-11g)).
 
 **The parameter keeps its argument's type.** Assigning the parameter to a variable of another type
 converts the value there and does not change the parameter, as for a variable that holds a literal
-([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed.
+([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed. A small integer is the
+exception: an unannotated parameter that the function assigns to is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
 
 ```vl
 function half(x) {
@@ -636,7 +637,8 @@ calls, too.
 - Otherwise `T` is found as [T9.6](#t9-6) says. An existing `{ x: i32 }` never becomes
   an `{ x: f64 }`.
 
-> Why: Deleting a `<T>` that only one parameter uses never changes a program. A `T` that several
+> Why: Deleting a `<T>` that only one parameter uses changes a program only for small integers
+> ([types.md §T1.3b](types.md#t1-3b)). A `T` that several
 > parameters share also says that they agree. An assignment on one line must not turn an integer
 > on another line into a float, so it converts the value and leaves the parameter alone.
 

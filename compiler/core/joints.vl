@@ -9,7 +9,16 @@ import { deliver } from "./deliver"
 import { knownAs } from "./fits"
 import { join, settle } from "./joins"
 import { numeralIn } from "./made"
-import { isNew, literalBase, membersOf, same, shapeOf, unionOf } from "./shapes"
+import {
+  isLiteral,
+  isNew,
+  isSmall,
+  literalBase,
+  membersOf,
+  same,
+  shapeOf,
+  unionOf,
+} from "./shapes"
 import {
   F32,
   F64,
@@ -19,6 +28,8 @@ import {
   NULL,
   STR,
   Types,
+  U16,
+  U8,
   VOID,
   typeAt,
 } from "./table"
@@ -55,7 +66,7 @@ export function takesNumbers(ts: Types, to: i32): boolean {
 function takesLiteralNumbers(ts: Types, to: i32): boolean {
   return membersOf(ts, to).some((m) => {
     const at = shapeOf(ts, m)
-    return literalBase(ts, at) != at && isNum(literalBase(ts, at))
+    return isLiteral(ts, at) && isNum(literalBase(ts, at))
   })
 }
 
@@ -299,7 +310,10 @@ function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
   }
   const own = numeralIn(ts, t)
   const d = deliver(ts, own, settle(ts, join(ts, others.concat([own]))), true)
-  if d.how != "refused" { return literalBase(ts, shapeOf(ts, d.at)) }
+  const at = shapeOf(ts, d.at)
+  if d.how != "refused" {
+    return if isSmall(at) { at } else { literalBase(ts, at) }
+  }
   // One that no `i64` holds has its default type beside typed numbers, which then refuses it.
   return if isPastI64(t) { I64 } else { -1 }
 }
@@ -384,7 +398,9 @@ function isChoice(node: i32): boolean {
 // How many bits hold `v`, a whole number that is not negative, by what wrote it and at either width (E8.2); or
 // -1 where that doesn't say.
 export function roomOf(v: Value): i32 {
-  if v.tree == null { return v.room }
+  if v.tree == null {
+    return if v.room >= 0 || v.ty != U8 && v.ty != U16 { v.room } else if v.ty == U8 { 8 } else { 16 }
+  }
   let most = 0
   for k in waysOf(v.tree) {
     const c = constAt(k, I64)
@@ -411,16 +427,19 @@ export function roomAfter(op: string, l: Value, r: Value): i32 {
   const a = roomOf(l)
   const b = roomOf(r)
   if op == "&" { return if a < 0 || b >= 0 && b < a { b } else { a } }
+  if op == "|" || op == "^" {
+    return if a < 0 || b < 0 { -1 } else { max(a, b) }
+  }
   if op != "%" || a < 0 { return -1 }
   const c = if r.tree == null || r.tree.op == "pick" || b < 0 { null } else { constAt(r.tree, I64) }
   return if c == null || c.bits < 1 { a } else { min(a, roomFor(c.bits - 1)) }
 }
 
-// `roomOf` for `l >>> by`. An `i32` shifts by no more than 31, which `by` then is.
-export function roomShifted(l: Value, by: i32): i32 {
-  if by < 1 { return roomOf(l) }
+// `roomOf` for `l >>> by`, where `l` has `size` bits.
+export function roomShifted(l: Value, by: i32, size: i32): i32 {
   const had = roomOf(l)
-  return if had < 0 { 64 - by } else { max(0, min(had - by, 64 - by)) }
+  if by < 1 { return had }
+  return if had < 0 { size - by } else { max(0, had - by) }
 }
 
 export function roomOfBoth(a: Value, b: Value): i32 {

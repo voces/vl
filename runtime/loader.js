@@ -6,9 +6,11 @@
 
 /** The `vl-abi` generation this loader reads, and the highest crossing kind it knows. */
 export const ABI_GENERATION = 1;
-const KIND_MAX = 9;
-const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar"];
+const KIND_MAX = 13;
+const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar", "u8", "i8", "u16", "i16"];
 const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+/** The least and the most of the small integer kinds, from kind 10. */
+const SMALL = [[0, 255], [-128, 127], [0, 65535], [-32768, 32767]];
 const enc = new TextEncoder();
 /** A program's bytes as text, a leading byte order mark kept: a `TextDecoder` drops it unless told. */
 const utf8 = (fatal = false) => new TextDecoder("utf-8", { fatal, ignoreBOM: true });
@@ -458,8 +460,14 @@ function inbound(k, v, where, cx, key = 0) {
       }
       return t.v;
     }
-    default:
+    default: {
+      const small = SMALL[k - 10];
+      if (small) {
+        if (!Number.isInteger(v) || /** @type {number} */ (v) < small[0] || /** @type {number} */ (v) > small[1]) throw bad();
+        return v;
+      }
       throw new VlLoadError(`${where}: crossing kind ${k} is unknown to this loader (kinds 0-${KIND_MAX})`);
+    }
   }
 }
 

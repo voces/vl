@@ -8,6 +8,7 @@ import { ANY_TEST } from "./tests"
 import {
   addedOne,
   bumpElement,
+  bumpKey,
   stillKnown,
   storedKey,
   storedSoFar,
@@ -53,7 +54,6 @@ import {
   named,
   putWithin,
   rightSide,
-  smallRange,
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
@@ -61,8 +61,10 @@ import { canBeEqual, overlap } from "./overlaps"
 import { plainly } from "./costs"
 import {
   isBox,
+  isSmall,
   literalBase,
   membersOf,
+  rootOf,
   same,
   shapeMembers,
   shapeOf,
@@ -220,12 +222,6 @@ function typeOfNew(
     }
     const ts = nodes.map((a) => writtenAt(w, a))
     if ts.includes(NEVER) { return NEVER }
-    for t in ts {
-      if smallRange(shapeOf(w.ts, t)) != null {
-        fault(w, node, { q: "stored only", on: t })
-        return NEVER
-      }
-    }
     const fits = if by == BY_IDENTITY { isObjectType(w.ts, ts[0]) } else { isKeyType(w.ts, ts[0]) }
     if !fits {
       fault(
@@ -522,6 +518,7 @@ export function writeEntry(
   putWithin(w, p.list.made, v)
   const x = if used { named(w, plain(t, o)).op } else { o }
   bumpElement(w, ty, puts)
+  bumpKey(w, ty, keysOf(w, ty), putAs(w.ts, p.at, keysOf(w, ty)))
   const m = mapIn(w, p)
   w.b.node = node
   stmt(w.b, { efRhs: { msLoc: m, msShape: -1, msKey: key, msVal: x } })
@@ -715,6 +712,7 @@ export function mapMethod(
       { efRhs: { msLoc: at, msShape: -1, msKey: key, msVal: imm(I32, 1) } },
     )
     addedOne(w)
+    bumpKey(w, v.ty, keysOf(w, v.ty), putAs(w.ts, k, keysOf(w, v.ty)))
     return plain(VOID, ovOf(-1))
   }
   if name == "delete" {
@@ -858,26 +856,31 @@ function partsOf(w: Walk, m: Value, keys: boolean, node: i32): Value {
   if n == null { return noValue() }
   const at = if keys { 0 } else { 1 }
   const own = ownSlot(w, m.ty, at)
-  const ty = listOf(w.ts, own, false)
+  // A map has small integers as `i32`s, and a list has them packed.
+  const isPacked = isSmall(rootOf(w.ts, own))
+  const ty = listOf(w.ts, if isPacked { I32 } else { own }, false)
   w.b.node = node
   const o = helper(w, ty, if keys { MAP_OP_KEYS } else { MAP_OP_VALS }, [m.op])
   const slot = n.kids[at]
-  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) || isOpen(w.opens, own) {
+  if !isPacked
+    && (shapeOf(w.ts, own) == shapeOf(w.ts, slot) || isOpen(w.opens, own)) {
     return plain(ty, o)
   }
-  // What a test showed of the entries holds of the new list too, which is of the type that the map stores.
-  if typeAt(w.ts, m.ty).form == "proved" {
-    return plain(split(w.ts, ty, listOf(w.ts, slot, false)).yes, o)
+  const to = listOf(w.ts, slot, false)
+  const isShown = typeAt(w.ts, m.ty).form == "proved"
+  // What a test showed of the entries holds of the new list too, which is of the type that the map stores, unless
+  // that list has no layout for it: one of small integers is packed.
+  if isShown && !isPacked && !isSmall(rootOf(w.ts, slot)) {
+    return plain(split(w.ts, ty, to).yes, o)
   }
   // A `readonly` map may say a wider type than it stores.
-  const to = listOf(w.ts, slot, false)
   return plain(
     to,
     copied(
       w,
       plain(ty, lasting(w, o)),
       to,
-      (e) => intoSlot(w, e, slot, node),
+      (e) => if isShown { asSeen(w, e.op, own, slot) } else { intoSlot(w, if isPacked { plain(own, e.op) } else { e }, slot, node) },
     ),
   )
 }

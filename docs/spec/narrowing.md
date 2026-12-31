@@ -233,6 +233,14 @@ const q: u8[] | K[] = a
 print(q is K[]) // prints true
 ```
 
+A list of small integers is the exception, as in [T6.2](records.md#t6-2): a `u8[]` is never an `i32[]`, and an
+`i32[]` is never a `u8[]`, whatever they hold. A map or a set follows the rule above.
+
+```vl
+const n: i32[] = [1]
+print(n is u8[]) // refused: can never match a value of type i32[]
+```
+
 **An empty list** has no elements to look at, so the element type that it was made with decides, not the
 type of the variable. It fits `K[]` in either of these cases:
 - Some value could belong to both that type and `K`. So an empty `i32[]` is a `K[]` above, and an
@@ -759,7 +767,7 @@ function f(a: H, b: H): i32 {
 This is for a write to the tested field or element itself. The place has its declared type after:
 - a write that replaces the record, list or map that holds it, such as `b.i = z` after a test of `a.i.v`;
 - a write in a loop that may undo a test made before the loop ([N5.2](#n5-2)), inside the loop and after it;
-- a write of a value that does not fit, when `is` narrowed the whole record, list or map
+- a write of a value that does not fit, when `is` narrowed the whole record, list, map or set
   ([N2.2a](#n2-2a), [N2.2b](#n2-2b));
 - a `pop`, or another call that may remove the element or write the place ([N5.1](#n5-1)).
 

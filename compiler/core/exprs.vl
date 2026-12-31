@@ -79,7 +79,7 @@ import {
 } from "./joints"
 import {
   asOwn,
-  asTyped,
+  asTaken,
   byNumber,
   eachNumber,
   isNull,
@@ -168,7 +168,7 @@ import { findsDeep, findsZero, plainly, walksList } from "./costs"
 import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
-import { alsoSays, noteOperator, parameterOf, saidOf } from "./says"
+import { alsoSays, noteOperator, parameterOf, saidOf, wideAt } from "./says"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -229,6 +229,7 @@ import {
   isNew,
   isNullAlone,
   isSeveral,
+  isSmall,
   leftOut,
   literalBase,
   membersOf,
@@ -251,6 +252,7 @@ import {
   Way,
   alikeBase,
   asDeclared,
+  asWide,
   asked,
   badConstant,
   bare,
@@ -443,7 +445,6 @@ import { calledLocal, lambdaHere, passedTo, usesTyped } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
 import {
-  asKept,
   finished,
   isWhole,
   partGiven,
@@ -801,8 +802,7 @@ function firstStore(
     return noValue()
   }
   const was = v.ty
-  const shown = if asTyped(w, v, node) { was } else { -1 }
-  asOwn(w, v, node)
+  const shown = if asTaken(w, v, node, true) { was } else { -1 }
   if b.cell != "" {
     // Only a store of the module itself types it, wherever the functions stand that store in it too.
     if w.i.decl >= 0 {
@@ -835,7 +835,7 @@ function firstStore(
 
 // Whether a store of `v` makes `b`, a `let` with neither a type nor a value, one that may be null too, from the
 // next round on.
-function addsNull(w: Walk, b: Binding, v: Value): boolean {
+function addsNull(w: Walk, b: Binding, v: Value, node: i32): boolean {
   // One of a record that no value can be yet takes null, and a value says what that record is.
   if !b.bare || isGone(v.ty) || v.ty == VOID || leftOut(w.ts, b.ty).length > 0 {
     return false
@@ -852,7 +852,7 @@ function addsNull(w: Walk, b: Binding, v: Value): boolean {
   // What another store of this round said of it stays.
   const now = h.raised[factIn(w, h, b.node)]
   if isNull && now != null && now != NULL { return true }
-  const own = if !isNull { now ?? b.ty } else if v.tree == null { takenType(v) } else { aloneType(v.tree) }
+  const own = if !isNull { now ?? b.ty } else if v.tree == null { wideAt(w, takenType(v), node) } else { aloneType(v.tree) }
   raise(w, h, b.node, nullable(w.ts, own))
   return true
 }
@@ -865,7 +865,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.named >= 0 && isOpen(w.opens, b.ty) {
     meets(w, v.named, b.ty, "place", node)
   }
-  if addsNull(w, b, v) { return plain(b.ty, ovOf(-1)) }
+  if addsNull(w, b, v, node) { return plain(b.ty, ovOf(-1)) }
   let o: Opnd = ovOf(-1)
   const h = keeperOf(w, b, b.width)
   if b.width >= 0 && canChange(w, h) {
@@ -937,7 +937,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     && hasPart(w.ts, v.ty, [UNKNOWN]) {
     return noValue()
   }
-  const full = fills(w, b, v)
+  const full = fills(w, b, v, node)
   addsWord(w, b, v)
   if b.width >= 0
     && !canChange(w, h)
@@ -1028,7 +1028,7 @@ function addsLeft(ts: Types, to: i32, from: i32): boolean {
 // no type written, the `let` is that value's type or null from the next round on. This round still
 // refuses the value, so a round that is not walked again leaves no store out. Gives that type where `v` is that first
 // one, else `NEVER`.
-function fills(w: Walk, b: Binding, v: Value): i32 {
+function fills(w: Walk, b: Binding, v: Value, node: i32): i32 {
   if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return NEVER }
   if isGone(v.ty)
     || v.ty == VOID
@@ -1037,7 +1037,7 @@ function fills(w: Walk, b: Binding, v: Value): i32 {
   }
   const h = keeperOf(w, b, b.node)
   if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return NEVER }
-  const own = if v.tree == null { takenType(v) } else { aloneType(v.tree) }
+  const own = if v.tree == null { wideAt(w, takenType(v), node) } else { aloneType(v.tree) }
   const full = nullable(w.ts, own)
   raise(w, h, b.node, full)
   return full
@@ -1222,13 +1222,7 @@ function givePart(
   const h = heard(w)
   if h != null { h.types[n.binLeft] = f.ty }
   const right = rightSide(w, own, f.ty, n.binRight, used)
-  const stored = store(
-    w,
-    f,
-    asKept(w, b, t.memProp, right, n.binRight),
-    n.binRight,
-    used,
-  )
+  const stored = store(w, f, right, n.binRight, used)
   partHasValue(w, b, f, n.binRight, (x, v, at) => store(w, x, v, at, false))
   put(f.ty, own.ty)
   return if used { assignedValue(w, right, stored, n.binRight) } else { stored }
@@ -1408,8 +1402,8 @@ function unary(w: Walk, n: Unary, node: i32): Value {
   const each = eachNumber(w, v, (x) => ofOne(w, n, x, node))
   if each != null { return each }
   if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
-  const r = ofOne(w, n, based(w, v), node)
-  return if isGone(r.ty) { r } else { plain(v.ty, r.op) }
+  const r = ofOne(w, n, asWide(w.ts, based(w, v)), node)
+  return if isGone(r.ty) || !same(w.ts, r.ty, rootOf(w.ts, v.ty)) { r } else { plain(v.ty, r.op) }
 }
 
 // The value of `x++` or `x--`, which is what `x` held: `at` is the assignment `x = x + 1`.
@@ -1541,7 +1535,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     if none >= 0 { return valueless(w, none) }
     if areOtherTexts(w, n, node) { return noValue() }
     // Comparing runs no code of the program, so what a test showed of an element stands past it.
-    const v = equal(w, op, l, r, node, n)
+    const v = equal(w, op, asWide(w.ts, l), asWide(w.ts, r), node, n)
     storedNone(w)
     return v
   }
@@ -1907,7 +1901,9 @@ function shift(
     }
     const a = numberAt(w, l, t, lAt)
     const v = madeOf(l, t, operation(w.b, t, p, a, imm(t, c.bits)))
-    if op == ">>>" { v.room = roomShifted(l, c.bits as% i32) }
+    if op == ">>>" {
+      v.room = roomShifted(l, c.bits as% i32, if t == I32 { 32 } else { 64 })
+    }
     return v
   }
   const count = operand(w, r, rAt)
@@ -3985,7 +3981,9 @@ export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
       && deliver(w.ts, t, rootOf(w.ts, ty), true).how != "refused"
   }
   return t >= 0
-    && (isSeveral(w.ts, ty) || mayBeNull(w.ts, ty))
+    && (isSmall(shapeOf(w.ts, ty))
+    || isSeveral(w.ts, ty)
+    || mayBeNull(w.ts, ty))
     && deliver(w.ts, t, ty, true).how != "refused"
 }
 

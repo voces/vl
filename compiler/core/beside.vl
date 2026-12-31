@@ -5,12 +5,13 @@ import { decDigitsOf } from "../strutil"
 import { concat, every, find, includes, mapIndexed, some } from "std:array"
 import { deliver } from "./deliver"
 import { YES, kindOf, knownAs, numeralAlone, numeralFits } from "./fits"
-import { smallRange } from "./lists"
 import { ARM, Held, Made, Part, exactAlone, isHandedBack } from "./made"
 import { haveOtherNames, isInt, isNumber, overlap } from "./overlaps"
 import {
   hasPart,
+  isLiteral,
   isNew,
+  isSmall,
   literalBase,
   membersOf,
   rewrite,
@@ -18,6 +19,7 @@ import {
   same,
   shapeMembers,
   shapeOf,
+  smallRange,
   structure,
   unionOf,
 } from "./shapes"
@@ -60,9 +62,9 @@ export type Beside = {
 // that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has, and may be of `constants`,
 // which are compared as the nominal type beside them. `all` are the values that are there, each of a type `ty` from a
 // place `from` of its own, if they are known apart. `kids` are the places of the parts of one.
-type How = "written" | "named" | "fixed" | "constants"
+type PlaceHow = "written" | "named" | "fixed" | "constants"
 type From = {
-  how: How,
+  how: PlaceHow,
   all: { ty: i32, from: i32 }[],
   kids: Map<string, i32>,
 }
@@ -82,7 +84,7 @@ type Both = {
   wide: boolean,
 }
 
-function placeOf(how: How): From { return { how, all: [], kids: Map() } }
+function placeOf(how: PlaceHow): From { return { how, all: [], kids: Map() } }
 
 function newBoth(ts: Types): Both {
   return {
@@ -147,7 +149,7 @@ function fromOf(w: Both, m: Made): i32 {
 }
 
 // A new place whose value is made of `parts`.
-function placeWith(w: Both, how: How, parts: Part[]): i32 {
+function placeWith(w: Both, how: PlaceHow, parts: Part[]): i32 {
   if parts.length == 0 { return if how == "named" { NAMED } else { WRITTEN } }
   const at = w.froms.length
   w.froms.push(placeOf(how))
@@ -222,13 +224,11 @@ export function basesIn(ts: Types, t: i32): i32 {
 // `t` with an `i32` for each small integer in it, but for those in nominal types.
 function widened(ts: Types, t: i32): i32 {
   const known = Map<i32, i32>()
-  return rewrite(
-    ts,
-    known,
-    "wide",
-    knownAs(ts, t),
-    (k) => if smallRange(k) != null { I32 } else { k },
-  )
+  return rewrite(ts, known, "wide", knownAs(ts, t), (k) => {
+    const n = typeAt(ts, k)
+    const kids = n.kids.map((c) => if isSmall(c) { I32 } else { c })
+    return if isSmall(k) { I32 } else if n.kids.some((c) => isSmall(c)) { node(ts, n.form, n.name, n.names, n.marks, kids) } else { k }
+  })
 }
 
 // The place of part `name`, or for "" of the elements or values, of one at place `from`.
@@ -553,13 +553,10 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
   const base = literalBase(ts, q)
   const n = typeAt(ts, s)
   if n.form == "numeral" && isNumber(base) {
-    return numeral(w, n, k, base, q != base, f.how)
+    return numeral(w, n, k, base, isLiteral(ts, q), f.how)
   }
   if isNumber(p) && isNumber(base) {
     if isInt(p) && isInt(base) {
-      if p != base && smallRange(base) != null && smallRange(p) == null {
-        return byValue(w)
-      }
       return if p != s && q != base { apart(p) } else { some_(p, p == base && q == base) }
     }
     return if p == base { some_(p, q == base) } else { numbers(p, base, p) }
@@ -597,7 +594,7 @@ function numeral(
   k: i32,
   base: i32,
   isOne: boolean,
-  from: How,
+  from: PlaceHow,
 ): Beside {
   const ts = w.ts
   const alone = numeralAlone(n)
@@ -609,7 +606,7 @@ function numeral(
     }
     return if value == "" { some_(alone, false) } else if value == typeAt(ts, shapeOf(ts, k)).name { some_(k, true) } else { apart(alone) }
   }
-  const range = smallRange(base)
+  const range = smallRange(shapeOf(ts, k))
   if range == null {
     return if numeralFits(n, base) == YES { some_(k, true) } else { numbers(alone, base, alone) }
   }
@@ -630,7 +627,7 @@ function numeral(
       told: I32,
       fits: false,
       takes: false,
-      a: base,
+      a: shapeOf(ts, k),
       b: I32,
       name: value,
     }

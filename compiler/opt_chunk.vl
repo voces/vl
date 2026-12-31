@@ -16,6 +16,7 @@ import {
   wmWrite,
 } from "./wasm_write"
 import {
+  WasmNames,
   copyBytes,
   putSleb,
   putUleb,
@@ -39,6 +40,12 @@ export const CHUNK_TRIPS = 65536
 export const CHUNK_CALLS = 64
 // V8's cap on a function's parameters and on its results.
 const MAX_VALUES = 1000
+// The sizes from which a loop has one copy, since the counter is then a small part of a trip: a loop
+// alone, and each innermost loop of one that holds loops, whose one copy calls the inner chunk at each
+// entry. In bytes of the code that holds the loop, `CALL_BYTES` more for each call of a defined function.
+const ONE_COPY_BYTES = 160
+const HELD_BYTES = 256
+const CALL_BYTES = 32
 
 // What a rewrite made: its chunks, as function indices, and its body moves, in
 // `optMultivalueMoves`' format.
@@ -86,6 +93,8 @@ type Region = {
   ret: boolean,
   retTypes: i32[],
   ok: boolean,
+  // Whether its chunk holds the counted copy alone.
+  one: boolean,
   carried: i32[],
   carriedW: i32[],
 }
@@ -165,6 +174,9 @@ function rewriteBody(rw: Rewrite, d: i32, target: i32, limit: i32): boolean {
       }
     }
     if r.ok { any = true }
+    // A nest's innermost loop runs most, so it keeps the copy with no counter.
+    r.one = (target == 0 || holdsLoop(body.src, r))
+      && longLoops(body.src, r, rw.nImports)
     i = i + 1
   }
   if !any { return false }
@@ -238,6 +250,39 @@ function holdsLoop(b: u8[], r: Region): boolean {
   return false
 }
 
+// Whether every innermost loop of loop region `r`, `r` itself when it holds none, is long enough
+// for one copy.
+function longLoops(b: u8[], r: Region, nImports: i32): boolean {
+  // Per open construct, its offset when it is a loop, else -1.
+  const starts: i32[] = []
+  // The innermost loop's calls, while no loop has ended since its head.
+  let calls = 0
+  let inner = false
+  const c = wcNew(b, r.at, r.end)
+  while c.pos < c.end && !c.failed {
+    const at = c.pos
+    const op = b[at]
+    wcOp(c)
+    if op == 0x03 {
+      starts.push(at)
+      calls = 0
+      inner = true
+    } else if op == 0x02 || op == 0x04 || op == 0x06 || op == 0x1f {
+      starts.push(-1)
+    } else if op == 0x10 && c.imm >= nImports {
+      calls += 1
+    } else if op == 0x0b {
+      const s = starts.pop() ?? -1
+      if s >= 0 && inner {
+        const least = if s == r.at { ONE_COPY_BYTES } else { HELD_BYTES }
+        if c.pos - s + calls * CALL_BYTES < least { return false }
+        inner = false
+      }
+    }
+  }
+  return true
+}
+
 // Records that the op at `at` of body `d`'s code is written at `o`, when it has an origin.
 function pushPair(
   rw: Rewrite,
@@ -292,6 +337,7 @@ function findRegions(
         ret: false,
         retTypes: results,
         ok: ft.ok,
+        one: false,
         carried: [],
         carriedW: [],
       }
@@ -696,7 +742,7 @@ function writeDriver(rw: Rewrite, r: Region, f: i32, locals: i32[], out: u8[]) {
   const head: i32[] = []
   for t in r.params { head.push(addLocal(locals, nullOf(t))) }
   const status = addLocal(locals, 0x7f)
-  // The calls made so far, which choose the copy; it is never reset, so a loop entered again
+  // The calls made so far, which choose between two copies; it is never reset, so a loop entered again
   // keeps the copy with no counter.
   const calls = addLocal(locals, 0x7f)
   const slots: i32[] = []
@@ -706,18 +752,22 @@ function writeDriver(rw: Rewrite, r: Region, f: i32, locals: i32[], out: u8[]) {
   out.push(0x40)
   for l in head { getLocal(out, l) }
   for l in r.carried { getLocal(out, l) }
-  getLocal(out, calls)
-  out.push(0x41)
-  putSleb(out, CHUNK_CALLS)
-  out.push(0x49)
+  if !r.one {
+    getLocal(out, calls)
+    out.push(0x41)
+    putSleb(out, CHUNK_CALLS)
+    out.push(0x49)
+  }
   out.push(0x10)
   putUleb(out, f)
-  getLocal(out, calls)
-  out.push(0x41)
-  out.push(1)
-  out.push(0x6a)
-  out.push(0x21)
-  putUleb(out, calls)
+  if !r.one {
+    getLocal(out, calls)
+    out.push(0x41)
+    out.push(1)
+    out.push(0x6a)
+    out.push(0x21)
+    putUleb(out, calls)
+  }
   setLocals(out, slots, [])
   out.push(0x21)
   putUleb(out, status)
@@ -824,8 +874,8 @@ function buildChunk(
     ctypes.push(nullOf(locals[l]))
     if isNonNull(declared[l]) { nullable[l] = true }
   }
-  // The last parameter chooses the copy: the counted loop, or the one with no counter.
-  addLocal(ctypes, 0x7f)
+  // With two copies, the last parameter chooses: the counted loop, or the one with no counter.
+  if !r.one { addLocal(ctypes, 0x7f) }
   const nParams = ctypes.length
   // Every other local the loop names keeps its declared type; the loop only writes it.
   const c0 = wcNew(b, r.at, r.end)
@@ -908,15 +958,15 @@ function buildChunk(
   // copy with no counter keeps its loop-free inner loops in place, so an engine that compiles each
   // function once pays no call per inner loop, and calls the counted copy's chunk for the rest.
   const fi = rw.mm.bodies.length - 1
-  const split = twoCopies(rw, fi, choiceAt, r, map, counter, head, slots)
+  const split = writeCopies(rw, fi, choiceAt, r, map, counter, head, slots)
   rewriteBody(rw, fi, 1, split)
   return f
 }
 
-// Body `fi` with the block at `choiceAt` made an `if` on the copy parameter: the counted copy
-// of the loop it holds, with the counter after the loop's head, then the copy with none.
-// Answers the offset of the `else` between them.
-function twoCopies(
+// Body `fi` with the counter after the head of the loop it holds. With two copies the block at
+// `choiceAt` becomes an `if` on the copy parameter: that loop, then one with no counter. Answers
+// the offset of the `else` between them, or -1 for one copy.
+function writeCopies(
   rw: Rewrite,
   fi: i32,
   choiceAt: i32,
@@ -956,15 +1006,17 @@ function twoCopies(
   const ins: i32[] = []
   const outs: i32[] = []
   copyOps(b, body.from, choiceAt, origin, out, ins, outs)
-  getLocal(out, mode)
-  out.push(0x04)
+  if !r.one { getLocal(out, mode) }
+  out.push(if r.one { 0x02 } else { 0x04 })
   copyBytes(out, b, choiceAt + 1, inner - choiceAt - 1)
   copyOps(b, inner, afterHead, origin, out, ins, outs)
   writeCounter(r, map, counter, head, slots, out)
   copyOps(b, afterHead, loopEnd, origin, out, ins, outs)
-  const split = out.length
-  out.push(0x05)
-  copyOps(b, inner, loopEnd, origin, out, ins, outs)
+  const split = if r.one { -1 } else { out.length }
+  if !r.one {
+    out.push(0x05)
+    copyOps(b, inner, loopEnd, origin, out, ins, outs)
+  }
   copyOps(b, loopEnd, body.to, origin, out, ins, outs)
   rw.mm.bodies[fi] = {
     localCount: body.localCount,
@@ -1351,7 +1403,7 @@ function putDefault(out: u8[], v: i32) {
     }
     _ => {
       out.push(0xd0)
-      out.push(lead)
+      out.push(lead as% u8)
     }
   }
 }
@@ -1387,15 +1439,21 @@ function withNames(rw: Rewrite, bytes: u8[]): u8[] {
   const table = wnTable(w, total)
   const entries: u8[] = []
   let count = 0
+  // Per hash of a name, the rows of the functions named so far.
+  const seen: Map<i32, i32[]> = Map()
   for f in 0 until total {
     const ci = chunkOf(rw, f)
     const row = table[if ci >= 0 { rootParent(rw, ci) } else { f }]
     if row >= 0 {
+      const name: u8[] = []
+      copyBytes(name, bytes, w.at[row], w.len[row])
       if ci < 0 {
-        wnEntry(entries, f, bytes, w.at[row], w.len[row])
+        if nameSeen(seen, bytes, w, row) {
+          name.push(0x5f)
+          putDecimal(name, f)
+        }
+        wnEntry(entries, f, name, 0, name.length)
       } else {
-        const name: u8[] = []
-        copyBytes(name, bytes, w.at[row], w.len[row])
         for cp in ".chunk" { name.push(cp as% u8) }
         putDecimal(name, ci)
         wnEntry(entries, f, name, 0, name.length)
@@ -1405,6 +1463,30 @@ function withNames(rw: Rewrite, bytes: u8[]): u8[] {
   }
   if count == 0 { return bytes }
   return wnWrite(bytes, w, count, entries)
+}
+
+// Whether an earlier function has the name in row `row` of `w`, which is noted when none has.
+function nameSeen(
+  seen: Map<i32, i32[]>,
+  bytes: u8[],
+  w: WasmNames,
+  row: i32,
+): boolean {
+  const at = w.at[row]
+  const n = w.len[row]
+  let hash = 0
+  for i in 0 until n { hash = (hash * 31 + bytes[at + i]) & 0x3fffff }
+  const rows = seen[hash] ?? []
+  for r in rows {
+    if w.len[r] == n {
+      let k = 0
+      while k < n && bytes[w.at[r] + k] == bytes[at + k] { k = k + 1 }
+      if k == n { return true }
+    }
+  }
+  rows.push(row)
+  seen[hash] = rows
+  return false
 }
 
 function chunkOf(rw: Rewrite, f: i32): i32 {

@@ -8,10 +8,8 @@ import {
   BOOL,
   F32,
   F64,
-  I16,
   I32,
   I64,
-  I8,
   Kept,
   NEVER,
   NOTHING,
@@ -19,8 +17,6 @@ import {
   STR,
   TypeNode,
   Types,
-  U16,
-  U8,
   UNKNOWN,
   V128,
   VOID,
@@ -51,7 +47,10 @@ import {
   erased,
   isArmed,
   isBox,
+  isLiteral,
   isNew,
+  isSmall,
+  isWithin,
   literalBase,
   membersOf,
   nameless,
@@ -64,6 +63,7 @@ import {
   toldAlike,
   unionOf,
   untyped,
+  wholeOf,
 } from "./shapes"
 import {
   heldAt,
@@ -72,6 +72,7 @@ import {
   listOf,
   newtypeOf,
   slotType,
+  smallsOf,
 } from "./types"
 
 // The places a value of one type can be asked to stand in for another.
@@ -279,7 +280,7 @@ function memberSlot(ts: Types, m: i32): SlotKind {
 }
 
 function primSlot(t: i32): SlotKind {
-  if t == I32 || t == U8 || t == I8 || t == U16 || t == I16 { return "i32" }
+  if t == I32 { return "i32" }
   if t == I64 { return "i64" }
   if t == F32 { return "f32" }
   if t == F64 { return "f64" }
@@ -308,16 +309,6 @@ export function holdsExactly(text: string, t: i32): boolean {
   const most = if t == F32 { 16777216 } else { 9007199254740992 }
   while v != 0 && v % 2 == 0 { v = v ~/ 2 }
   return v <= most && v >= -most
-}
-
-function wholeOf(text: string): i64 {
-  let v: i64 = 0
-  let neg = false
-  // Built below zero, where the smallest `i64` has room.
-  for c in text {
-    if c == '-' { neg = true } else { v = v * 10 - (c - '0') }
-  }
-  return if neg { v } else { -v }
 }
 
 export function isNumber(t: i32): boolean {
@@ -400,10 +391,6 @@ export function namesOf(ts: Types, t: i32): i64 {
 }
 
 const ONE: i64 = 1
-
-function isLiteral(ts: Types, t: i32): boolean {
-  return literalBase(ts, t) != t
-}
 
 function standsAlone(a: i32, b: i32): boolean {
   return a == b || a == NEVER || a == NOTHING || a == UNKNOWN || b == UNKNOWN
@@ -660,14 +647,14 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   }
   if y.form == "new"
     && place == "fresh"
-    && (x.form == "numeral" || literalBase(ts, a) != a) {
+    && (x.form == "numeral" || isLiteral(ts, a)) {
     return ask(ts, q, a, baseOf(ts, b), "fresh")
   }
   if x.form == "numeral" {
     return if y.form == "intLit" && x.names.includes(y.name) { YES } else { numeralFits(x, b) }
   }
   const base = literalBase(ts, a)
-  if base != a && base == b { return YES }
+  if base != a && base == b || isWithin(ts, a, b) { return YES }
   if isNumber(base) && isNumber(b) {
     const isFloat = b == F32 || b == F64
     if place == "value"
@@ -699,6 +686,7 @@ export function numeralFits(n: TypeNode, b: i32): i32 {
     || alone == I32 && b == I64
     || b == F32 && n.marks[0]
     || b == F64 && n.marks[1]
+    || smallsOf(n).includes(b)
   return if fits { YES } else { NO }
 }
 
@@ -734,9 +722,6 @@ function records(
     // A record keeps its own layout under the type of its place, so a box of functions there is read as one.
     const part: Place = if place == "fresh" || place == "slot" { place } else if boxesFunctions(ts, x.kids[at], y.kids[i])
       || namesBeside(ts, shapeMembers(ts, x.kids[at]), shapeMembers(ts, y.kids[i])) { "slot" } else if readonly_ { "part" } else { "field" }
-    if place == "fresh" && cutsTo(ts, x.kids[at], shapeOf(ts, y.kids[i])) {
-      continue
-    }
     r = least(r, ask(ts, q, x.kids[at], y.kids[i], part))
     if r == NO { return NO }
   }
@@ -748,26 +733,17 @@ function boxesFunctions(ts: Types, a: i32, b: i32): boolean {
   return slotKind(ts, a) == "box" && slotKind(ts, b) == "func"
 }
 
-// Whether a field of a new record that is given a `t` can be of storage width `width`: it keeps the low bits of an
-// `i32`, but a number written out has to be in its range (T1.3).
-function cutsTo(ts: Types, t: i32, width: i32): boolean {
-  if storageBase(width) == width { return false }
-  return shapeMembers(ts, t).every((m) => {
-    const n = typeAt(ts, m)
-    return match n.form {
-      "intLit" => literalBase(ts, m) == I32 && inStorage(n.name, width)
-      "numeral" => numeralAlone(n) == I32 && n.names.every((v) => v == "" || inStorage(v, width))
-      "prim" | "boolLit" | "strLit" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" | "seen" | "proved" => m == I32
-    }
-  })
+// Whether `x` and `y` are lists that keep their elements in different sizes, as one of small integers does.
+function isPackedApart(x: TypeNode, y: TypeNode): boolean {
+  return x.form == "list"
+    && x.kids[0] != y.kids[0]
+    && x.kids[0] != NOTHING
+    && y.kids[0] != NOTHING
+    && (isSmall(x.kids[0]) || isSmall(y.kids[0]))
 }
 
-// Whether the whole number `text` is in the range of storage width `t`.
-export function inStorage(text: string, t: i32): boolean {
-  const v = wholeOf(text)
-  if t == U8 { return v >= 0 && v <= 255 }
-  if t == I8 { return v >= -128 && v <= 127 }
-  return if t == U16 { v >= 0 && v <= 65535 } else { v >= -32768 && v <= 32767 }
+function isPrim(ts: Types, t: i32): boolean {
+  return typeAt(ts, shapeOf(ts, t)).form == "prim"
 }
 
 // Whether the emitter stores fields of types `a` and `b` in two ways though one slot would
@@ -801,6 +777,7 @@ function containers(
   place: Place,
 ): i32 {
   const last = x.kids.length - 1
+  if place != "fresh" && isPackedApart(x, y) { return NO }
   if last == 1
     && !same(ts, x.kids[0], y.kids[0])
     && !(place == "fresh" && ask(ts, q, x.kids[0], y.kids[0], "fresh") != NO) {
@@ -990,15 +967,20 @@ function testPart(ts: Types, q: Asking, m: i32, x: i32): i32 {
 function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
   const n = typeAt(ts, structure(ts, a))
   const y = typeAt(ts, structure(ts, b))
-  if a == b || literalBase(ts, a) == b { return FITS }
-  if literalBase(ts, b) == a { return MAY_FIT }
+  if a == b || literalBase(ts, a) == b || isWithin(ts, a, b) { return FITS }
+  if literalBase(ts, b) == a || isWithin(ts, b, a) { return MAY_FIT }
+  // Each signed one and an unsigned one have the numbers from 0 to 127 in common.
+  if isSmall(a) && isSmall(b) { return MAY_FIT }
   const alike = isOneForm(n, y)
   return match n.form {
     "seen" | "proved" => knownTest(ts, q, n, b)
     "held" => heldTest(ts, q, n.kids[0], b, y)
     "known" | "func" => if y.form == "func" && standsBy(ts, standTable(ts, q), a, b, "value") != NO { FITS } else { NEVER_FITS }
     "record" => if alike && y.name == "" && y.names.every((f) => n.names.includes(f)) { fieldsTest(ts, q, n, y) } else { NEVER_FITS }
-    "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
+    "list" | "map" | "set" => if alike
+      && !(isPackedApart(n, y)
+      && isPrim(ts, y.kids[0])
+      && !n.kids.concat(y.kids).includes(UNKNOWN)) { partsTest(ts, q, n, y) } else { NEVER_FITS }
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "alias" | "knot" => NEVER_FITS
     "new" => if y.form == "new"
       && mayBecome(ts, a, b, Map())
@@ -1337,14 +1319,13 @@ function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
 // in. Only the first narrows to the literal.
 export function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
   const lit = shapeOf(ts, x)
-  const own = storageBase(shapeOf(ts, m))
+  const at_ = shapeOf(ts, m)
+  const own = if isSmall(at_) { I32 } else { at_ }
   if typeAt(ts, lit).form != "intLit" || !isNumber(own) { return -1 }
   // Another literal member holds no `x`.
   const other = (o: i32) => typeAt(ts, shapeOf(ts, o)).form == "intLit" && shapeOf(ts, o) != lit
   if other(m) { return -2 }
-  const has = ms
-    .filter((o) => !other(o))
-    .map((o) => storageBase(shapeOf(ts, o)))
+  const has = ms.filter((o) => !other(o)).map((o) => shapeOf(ts, o))
   const base = literalBase(ts, lit)
   const at = storesWhole(has.map((o) => literalBase(ts, o)), base)
   // No `i32` is a number that needs an `i64`.
@@ -1355,11 +1336,6 @@ export function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
 // The one of number types `has` whose values a test for a whole number of type `base` looks at, or `NEVER` (T3.3).
 export function storesWhole(has: i32[], base: i32): i32 {
   return [base, I32, I64, F64, F32].find((t) => has.includes(t)) ?? NEVER
-}
-
-// An element of a storage width reads as an `i32`.
-export function storageBase(t: i32): i32 {
-  return if t >= U8 && t <= I16 { I32 } else { t }
 }
 
 // ── comparing and hashing ───────────────────────────────────────────────────
@@ -1537,7 +1513,7 @@ export function holdsUnsaid(ts: Types, t: i32): boolean {
   return holdsPart(ts, t, Set(), (n) => n.form == "new" && n.name == UNSAID)
 }
 
-// Whether `t` can be a map's key or a set's element: a type `==` compares, and not a storage width,
+// Whether `t` can be a map's key or a set's element: a type `==` compares, and not
 // `void`, `never` or a vector. A union other than `T | null` compares, so it is one too.
 export function isKeyType(ts: Types, t: i32): boolean {
   const s = shapeOf(ts, t)
@@ -1606,7 +1582,7 @@ export function hasOwnHash(ts: Types, t: i32): boolean {
   })
 }
 
-export const STORED_ONLY = [VOID, NEVER, U8, I8, U16, I16]
+export const STORED_ONLY = [VOID, NEVER]
 
 // Whether `t` has a type parameter of a function in it that stands for no type yet, whose name is its function's
 // after the module, then its own.

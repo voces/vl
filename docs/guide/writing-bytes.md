@@ -85,7 +85,7 @@ for y in 0 until h {
 const ihdr: u8[] = []
 put32be(ihdr, w)
 put32be(ihdr, h)
-for v in [8, 2, 0, 0, 0] { ihdr.push(v) }
+ihdr.push(8, 2, 0, 0, 0)
 
 const png: u8[] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 chunk(png, "IHDR", ihdr)
