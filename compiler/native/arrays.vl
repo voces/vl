@@ -3,9 +3,11 @@
 import { HeapPart } from "../heap_types"
 import { OImm, Opnd, RRawOp, SRawOp } from "../ir"
 import {
+  NOTE_LOSES,
   behind,
   findRoom,
   inObject,
+  isYoung,
   loadPart,
   newObject,
   objectIn,
@@ -33,7 +35,7 @@ import {
   headOf,
   wideOf,
 } from "./layout"
-import { FULL } from "./collect"
+import { FULL, MARKS_AT, NOTED_END_AT, youngEnd } from "./collect"
 import { Mem, Place } from "./machine"
 import {
   ADD,
@@ -61,9 +63,12 @@ import {
   OR,
   R11,
   R14,
+  R15,
   RAX,
   RCX,
+  RDI,
   RDX,
+  RSI,
   SHL,
   SHR,
   SUB,
@@ -79,8 +84,11 @@ import {
   memAt,
   movImm,
   newLabel,
+  pop,
+  push,
   ret,
   shift,
+  shiftCl,
   storeImm,
 } from "./x64"
 
@@ -153,7 +161,7 @@ export function rawArray(g: Gen, fn: Fn, r: RRawOp, to: Place) {
     newObject(g, fn, r.rwHeap, size)
     storeImm(g.a, false, inObject(RAX, k.l.count), x.length)
     for o, i in x {
-      putPart(g, fn, k.of, inObject(RAX, k.l.size + i * k.l.each), o)
+      putPart(g, fn, k.of, inObject(RAX, k.l.size + i * k.l.each), o, RCX, true)
     }
     mov(g.a, to, RAX)
   }
@@ -218,6 +226,27 @@ function copyArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
     [RAX, RDX, RCX],
     [RAX, RCX, RDX, R11, XMM0, XMM1],
   )
+  noteSeveral(g, fn, k, x[0], x[1], x[4])
+}
+
+// Marks what `n` elements of array `o` from `at` on have of new objects, where the array is an old one.
+function noteSeveral(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd) {
+  if k.of.hpAs != "ref" { return }
+  const a = g.a
+  const done = newLabel(a)
+  insImm(a, CMP, true, inReg(g, fn, o, RAX), youngEnd(g.shape))
+  jcc(
+    a,
+    CC_AE,
+    behind(fn, a, () => {
+      addressIn(g, fn, k, o, at, n, RAX)
+      ins(a, MOV, false, RCX, inReg(g, fn, n, RCX))
+      ins(a, LEA, true, RCX, { base: RAX, index: RCX, scale: k.wide, disp: 0 })
+      callSmall(a, g.runtime.note, [RAX, RCX], NOTE_LOSES)
+      jmp(a, done)
+    }),
+  )
+  bind(a, done)
 }
 
 // Puts `x[2]` in `x[3]` elements of array `x[0]` from `x[1]` on.
@@ -232,14 +261,11 @@ function fillArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   ins(a, CMP, true, RAX, RCX)
   jcc(a, CC_AE, done)
   const to = memAt(RAX, 0)
-  if k.of.hpAs == "ref" {
-    putRef(g, fn, x[0], k.of, to, x[2], RDX)
-  } else {
-    putPart(g, fn, k.of, to, x[2], RDX)
-  }
+  putPart(g, fn, k.of, to, x[2], RDX, true)
   insImm(a, ADD, true, RAX, k.l.each)
   jmp(a, top)
   bind(a, done)
+  noteSeveral(g, fn, k, x[0], x[1], x[3])
 }
 
 // ── new arrays ───────────────────────────────────────────────────────────────
@@ -278,6 +304,52 @@ function newZeros(g: Gen, fn: Fn, k: Kind, heap: i32, n: Opnd) {
 export function writeArrays(g: Gen) {
   for wide in 0 to 4 { writeNew(g, wide) }
   writeCopy(g)
+  writeNote(g)
+}
+
+// Marks each reference to a new object among those from address rax to rcx, which stand in old ones. A word of 64 marks
+// that had none goes on the list. It changes rax, rcx, rdx and r11.
+function writeNote(g: Gen) {
+  const a = g.a
+  const sizes = g.table.sizes
+  const top = newLabel(a)
+  const next = newLabel(a)
+  const had = newLabel(a)
+  const done = newLabel(a)
+  bind(a, g.runtime.note)
+  push(a, RSI)
+  push(a, RDI)
+  mov(a, RSI, RCX)
+  bind(a, top)
+  ins(a, CMP, true, RAX, RSI)
+  jcc(a, CC_AE, done)
+  ins(a, MOV, sizes.ref == 8, RDX, memAt(RAX, 0))
+  isYoung(g, RDX, RDX)
+  jcc(a, CC_AE, next)
+  mov(a, RCX, RAX)
+  ins(a, SUB, true, RCX, R14)
+  shift(a, SHR, true, RCX, if sizes.ref == 8 { 3 } else { 2 })
+  mov(a, RDI, RCX)
+  shift(a, SHR, true, RDI, 6)
+  mov(a, R11, memAt(R15, MARKS_AT))
+  ins(a, LEA, true, R11, { base: R11, index: RDI, scale: 3, disp: 0 })
+  movImm(a, RDX, 1)
+  shiftCl(a, SHL, true, RDX)
+  insImm(a, CMP, true, memAt(R11, 0), 0)
+  jcc(a, CC_NE, had)
+  mov(a, RCX, memAt(R15, NOTED_END_AT))
+  mov(a, memAt(RCX, 0), RDI)
+  insImm(a, ADD, true, memAt(R15, NOTED_END_AT), 8)
+  bind(a, had)
+  ins(a, OR, true, RDX, memAt(R11, 0))
+  mov(a, memAt(R11, 0), RDX)
+  bind(a, next)
+  insImm(a, ADD, true, RAX, sizes.ref)
+  jmp(a, top)
+  bind(a, done)
+  pop(a, RDI)
+  pop(a, RSI)
+  ret(a)
 }
 
 function writeNew(g: Gen, wide: i32) {
