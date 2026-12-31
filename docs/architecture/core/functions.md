@@ -189,9 +189,10 @@ is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes 
 numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read
 which box it is. An arm belongs to one union: a value that goes to another gets the box it has there. The function that goes
 to `F | G` is put at the one it fits. Where it fits both, it takes the one with
-its parameters, then the one with its result (`deliver.vl:agreeing`, `ofResult`). One with an unwritten parameter is judged
-by what is written alone (`stands.vl:fitsSeveral`), unless the members left take the same, which then types its body
-([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came
+its parameters, then the one with its result (`deliver.vl:agreeing`, `ofResult`). One with an unwritten parameter goes
+where what is written allows several only if it gives the same at each (`stands.vl:oneResult`,
+[T8.3](../../spec/functions.md#t8-3)). A lambda in place that could go to several is one like any other, and gets no types
+from them. Function types that meet stay several, so a choice keeps what each came
 as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of several function
 types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such as `map` too, and
 a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or
@@ -286,7 +287,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
-- A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both (but see Gaps).
+- A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
 
 ## How it is checked
 
@@ -326,9 +327,8 @@ Each of these is refused by name.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
   stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
   writes (`own_records.vl`).
-- A lambda in place at a union takes the types of its unwritten parameters from the members with its written ones, and is
-  refused where its body fits only another. `functions.vl:takesWritten` judges what is written beside `stands.vl:standsAt`.
-  The step that removes both: of the members that take the same there, `lambdaHere` keeps those where the lambda has no fault.
+- `functions.vl:takesWritten` judges what a function is written with beside `stands.vl:standsAt`, which judges all of it.
+  The step that removes it: `standsAt` tells a fault of a parameter from one of the body.
 - A call of a value of type `F | G` that no test has narrowed, where their parameters differ and neither takes the other.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.

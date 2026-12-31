@@ -31,7 +31,7 @@ import {
 } from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, given, isOpen, isShown, openIn } from "./opens"
-import { agreeing, ofResult, takeAlike } from "./deliver"
+import { agreeing, ofResult } from "./deliver"
 import { NO, asWritten, holdsHole, isKnown, ownOf, stands } from "./fits"
 import {
   assignsIn,
@@ -116,7 +116,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   if d == null || f == null { return calledLocal(w, b, decl) }
   const place_ = placeFor(w, d, f, want)
   if place_ == null { return null }
-  const { count, func, isTie } = place_
+  const { count, func } = place_
   if func < 0 {
     if count > d.fnParams.length {
       for _k in 0 until count { f.takes.push(-1) }
@@ -128,14 +128,14 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const written = asWritten(w.ts, func).kids
   const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
   const last = said.length - 1
-  if place[last] == VOID && !isTie { w.idle.add(decl) }
+  if place[last] == VOID { w.idle.add(decl) }
   f.takes = place
     .slice(0, last)
     .mapIndexed((_t, k) => {
       const isBare = k >= d.fnParams.length || isUntyped(d.fnParams[k])
       return if !isBare { -1 } else if isOfParameters(w, written[k]) { written[k] } else { said[k] }
     })
-  if d.fnRet < 0 && place[last] != VOID && !isTie {
+  if d.fnRet < 0 && place[last] != VOID {
     // What it gives says an open part there, once all that it takes has a type.
     const tells = isOpen(w.opens, written[last])
       && !d.fnParams
@@ -278,8 +278,8 @@ export function takesWritten(w: Walk, s: Signature, t: i32): boolean {
 }
 
 // What a lambda takes of its place (T8.3): how many parameters it has there, with those that it leaves out, and the function
-// type there that says what it takes, or -1. Unless `isTie`, that says what it gives too.
-type Taken = { count: i32, func: i32, isTie: boolean }
+// type there that says what it takes and gives. That is -1 where its body may have a say, as that of a named function has.
+type Taken = { count: i32, func: i32 }
 
 // What lambda `d` of `f` takes at a place of type `want`. Null after a fault.
 function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
@@ -291,11 +291,7 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
     .reduce((x, y) => if x > y { x } else { y }, own)
   const sized = (count: i32): Taken => {
     const found = funcs.filter((m) => countOf(w, m) == count)
-    return {
-      count,
-      func: if found.length == 1 { found[0] } else { -1 },
-      isTie: false,
-    }
+    return { count, func: if found.length == 1 { found[0] } else { -1 } }
   }
   if known > own && d.fnParams.every(isAsked) { return sized(known) }
   // A type parameter there may take the lambda as it is, or did in the round before.
@@ -311,7 +307,7 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
   if funcs.length == 1 { return sized(most) }
   const s = holedSignature(newWalk(w.run, w.i), f.key, f.decl, d)
   if s == null || s.params.includes(UNKNOWN) || s.result == UNKNOWN {
-    return { count: own, func: -1, isTie: false }
+    return { count: own, func: -1 }
   }
   // A body that gives nothing may lack a `return`.
   if d.fnRet < 0 { s.result = -1 }
@@ -328,15 +324,16 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
     fault(w, f.decl, { q: "several fit", on: want })
     return null
   }
+  if all.length > 1 && s.result < 0 { return { count, func: -1 } }
   const leaves = s.defaults.map((x) => x >= 0)
-  const near = if all.length == 1 { all } else { agreeing(w.ts, s.params.slice(0, count), leaves, all) }
-  // Its place says what it gives only where that has no say in which it takes.
-  const isTie = all.length > 1 && s.result < 0
-  const one = if !isTie { ofResult(w.ts, near, () => s.result) } else if near.length > 0 && takeAlike(w.ts, near) { near[0] } else { -1 }
+  const one = if all.length == 1 { all[0] } else { ofResult(
+    w.ts,
+    agreeing(w.ts, s.params.slice(0, count), leaves, all),
+    () => s.result,
+  ) }
   return {
     count,
     func: if one >= 0 && countOf(w, one) == count { one } else { -1 },
-    isTie,
   }
 }
 

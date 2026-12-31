@@ -209,8 +209,9 @@ const g: G = (a: i32, b?: i32) => a
 print(g is (a: i32, b: i32) => i32) // prints true
 ```
 
-A result that is not written counts only if every parameter has a type. An unannotated parameter has one if those
-members agree on it, as above. If they don't, the body has no types to work with, so the function is refused:
+A result that is not written counts if it is the same at every member that what is written allows, as that of
+`(_a) => "s"` is. Otherwise a function with an unannotated parameter is refused. Below, `x + 1` is an `i32` at one
+member and an `f64` at the other:
 
 ```vl
 function ff(x) { return x + 1 }
@@ -263,8 +264,6 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
 > test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
-> At `((a: i32) => i32) | ((a: string, b: i32) => string)`, `(a, b?: i32) => 1` is refused if written in place. It
-> takes the first member if it is in a variable.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 
