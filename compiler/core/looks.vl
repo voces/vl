@@ -32,6 +32,7 @@ import {
   isNew,
   isReadonlyList,
   layoutsIn,
+  literalBase,
   membersOf,
   nameless,
   placesIn,
@@ -51,13 +52,15 @@ import { RBox, RLayouts, RNullable } from "../rep_node"
 // A test of a value of type `t` for type `x`.
 export type Ask = { t: i32, x: i32 }
 
-// How a value is told: `one` against literals, where `others` are the rest it may be, null for any value; `maybe` looks
+// How a value is told: `one` against literals, where `others` are the rest it may be, null for any value; `but` where it is
+// none of some literals; `maybe` looks
 // for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
 // `parts` where every field at `at` passes in one of some sets; `entries` where each key (0) and value (1) does; `each` for a
 // list by one of `asks`; `numbers` for a function that is one of `of`.
 export type Look = { how: "yes" }
   | { how: "no" }
   | { how: "one", literals: i32[], others: i32[] | null }
+  | { how: "but", literals: i32[] }
   | { how: "arms", arms: Way[] }
   | { how: "layouts", ways: Way[] }
   | { how: "parts", sets: PartAsk[][] }
@@ -422,7 +425,10 @@ function layoutLook(
     const x = nameless(ts, t)
     const v = answer(ts, if n.form == "prim" { all } else { [own] }, own, [x])
     if v == NEVER_FITS { continue }
-    if v == FITS { return { how: "yes" } }
+    if v == FITS {
+      const apart = if n.form == "prim" { literalsBeside(ts, own, all, xs) } else { [] }
+      return if apart.length == 0 { { how: "yes" } } else { { how: "but", literals: apart } }
+    }
     if n.form == "prim" {
       literals.push(shapeOf(ts, x))
       continue
@@ -470,6 +476,18 @@ function layoutLook(
   if sets.length > 0 { return { how: "parts", sets } }
   if entries.length > 0 { return { how: "entries", sets: entries } }
   return if asks.length > 0 { { how: "each", asks } } else { { how: "no" } }
+}
+
+// The literals among `all` that are stored as `own` is and are none of `xs`. Beside a `new` type of their base, only
+// they say which of the two a value is (T10.2).
+function literalsBeside(ts: Types, own: i32, all: i32[], xs: i32[]): i32[] {
+  const out: i32[] = []
+  for m in all {
+    const s = shapeOf(ts, slotType(ts, m))
+    const base = literalBase(ts, s)
+    if base != s && base == shapeOf(ts, own) && answer(ts, all, m, xs) == NEVER_FITS { out.push(s) }
+  }
+  return out
 }
 
 // What a test asks of each key, part 0, and each value, part 1, of a map or a set of parts `own` to know it as
@@ -700,6 +718,7 @@ export function isPlainLook(l: Look): boolean {
   return l.how == "yes"
     || l.how == "no"
     || l.how == "one"
+    || l.how == "but"
     || l.how == "arms" && l.arms.every((w) => w.then.how == "yes")
 }
 
@@ -806,6 +825,8 @@ export function lookText(ts: Types, l: Look): string {
       s = s + "of "
       for x in others { s = s + typeKey(ts, x) }
     }
+  } else if l.how == "but" {
+    for x in l.literals { s = s + typeKey(ts, x) }
   } else if l.how == "arms" {
     for w in l.arms { s = s + typeKey(ts, w.at) + lookText(ts, w.then) }
   } else if l.how == "maybe" {
