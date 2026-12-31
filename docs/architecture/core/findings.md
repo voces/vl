@@ -32,10 +32,11 @@ A function value that nothing calls is walked for its findings too (`stored.vl:w
 types that its text leaves open, and its mistakes there are not told. The functions around it are walked again, at unknown
 types where a caller chooses them, whether something calls them or not, so no caller there is gives a finding in it or takes
 one away. No such walk relies on the type of a variable with no written type that a stored function may still change
-(`stored.vl:isUnsaid`): one that holds parts, which may go by another name, or one that a stored function assigns, is unknown
-wherever it is read, and so is all that is computed from it. A `let` that may be null and is assigned is unknown there, too, and in any
-walk at unknown types, as a path that the walk doesn't follow may store in it. These walks share no instance with the
-others (`Instances.probes`), so they have no part in what is built or refused.
+(`stored.vl:isUnsaid`): one that a stored function assigns, or one that holds parts and that another function may get to,
+which may be by another name, is unknown wherever it is read, and so is all that is computed from it. What is found in other
+functions rests on none of this. A `let` that may be null and is assigned is unknown there, too, and in any walk at unknown
+types, as a path that the walk doesn't follow may store in it. These walks share no instance with the others
+(`Instances.probes`), so they have no part in what is built or refused.
 
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all

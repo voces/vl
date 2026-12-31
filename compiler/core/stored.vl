@@ -2,7 +2,7 @@
 // leaves open, nor of a variable whose type such a function may still change, so what a walk finds holds whatever
 // calls them.
 
-import { LetDecl } from "../ast"
+import { FuncDecl, LetDecl } from "../ast"
 import { addAssigned, freeNames, isAssigned } from "./free_names"
 import { signatureAt } from "./generics"
 import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
@@ -12,7 +12,13 @@ import { Answer, Instance, Module, asideOf, isInside, isStd } from "./record"
 import { hasPart, shapeOf } from "./shapes"
 import { NULL, UNKNOWN, intText } from "./table"
 import { answerOf, functionOf } from "./tops"
-import { nodeAt, statementAt } from "./tree"
+import {
+  nodeAt,
+  nodeChildren,
+  nodeLastTok,
+  nodeStartTok,
+  statementAt,
+} from "./tree"
 import { valueAt } from "./uncalled"
 
 // Function value `ty` that instance `by` makes.
@@ -53,8 +59,10 @@ export function notesStirs(run: Run, all: Instance[]) {
   const seen: Set<i32> = Set()
   for f in storedIn(run, all, declsOf(all)) {
     const { key } = f.a.home
-    const s: Stirs = stirs[key] ?? { puts: Set(), cells: false }
+    const s: Stirs = stirs[key]
+      ?? { puts: Set(), cells: false, tops: Set(), makers: Map() }
     stirs[key] = s
+    s.tops.add(topOf(f.a.home, f.a.node))
     addStirs(newWalk(run, asideOf(f.a.home)), f.a.node, f.a.around, s, seen)
     run.all.apart.add(key)
   }
@@ -108,8 +116,9 @@ export function isUnsaid(w: Walk, b: Binding): boolean {
   if b.written || b.func != null || b.tree != null { return false }
   const s = (w.run.stirs ?? Map())[w.m.key]
   const top = if b.cell != "" || b.node < 0 { -1 } else { statementAt(w.m.root, b.node) }
+  const isNear = s != null && (top < 0 || s.tops.has(top))
   if s != null
-    && (hasParts(w, b.ty)
+    && (isNear && hasParts(w, b.ty) && mayLeave(w, s, b)
       || s.puts.has(stirKey(top, b.name))
       || b.cell != "" && s.cells && restsOnNames(b.node)) {
     return true
@@ -118,7 +127,29 @@ export function isUnsaid(w: Walk, b: Binding): boolean {
     && b.ty >= 0
     && (shapeOf(w.ts, b.ty) == NULL || mayBeNull(w.ts, b.ty))
     && isAssigned(w, if top < 0 { w.m.root } else { top }, b.name)
-    && (s != null || takesUnknown(w.run, w.i))
+    && (isNear || takesUnknown(w.run, w.i))
+}
+
+// Whether a function other than the one that declares `b` may hold what is in it, as far as the text says: one inside it.
+function mayLeave(w: Walk, s: Stirs, b: Binding): boolean {
+  const { decl } = w.i
+  if decl < 0
+    || b.cell != ""
+    || b.node < 0
+    || nodeStartTok(b.node) < nodeStartTok(decl)
+    || nodeLastTok(b.node) > nodeLastTok(decl) {
+    return true
+  }
+  const had = s.makers[decl]
+  if had != null { return had }
+  const makes = nodeChildren(decl).some(holdsFunction)
+  s.makers[decl] = makes
+  return makes
+}
+
+function holdsFunction(node: i32): boolean {
+  return node >= 0
+    && (nodeAt(node) is FuncDecl || nodeChildren(node).some(holdsFunction))
 }
 
 // Whether what the variable declared at `node` begins with is worked out from others.
