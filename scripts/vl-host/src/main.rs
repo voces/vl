@@ -6338,7 +6338,9 @@ const WRITING_STDOUT: &str = "writing stdout";
 struct Scratch(Vec<String>);
 
 /// A fresh, empty file of this process's own, so no other process can name it first.
-fn scratch_file(n: usize) -> Result<String> {
+fn scratch_file() -> Result<String> {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos();
     let path = std::env::temp_dir().join(format!("vl-build-{}-{n}-{nanos:x}", std::process::id()));
     std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -7002,7 +7004,7 @@ fn pump_session(
                 }
             }
             CMD_SCRATCH => {
-                let path = scratch_file(sink.scratch.0.len())?;
+                let path = scratch_file()?;
                 g.reply(Some(&path))?;
                 sink.scratch.0.push(path);
             }
