@@ -50,7 +50,6 @@ the owner, who may change the rule instead.
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
 | [T8.3](../spec/functions.md#t8-3), a function in an annotated union or a list, out of a variable of a wider function type | `u is S` for `const u: W \| B = w`, `const w: W = str`, where `str` gives a `string`, `S` is `(a: i32) => string`, `W` gives a `string \| null` and `B` a `boolean`; `v[0] is S` for `const v = [w]` | true, as `w is S` is | false |
-| [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
 | [T9.5b](../spec/functions.md#t9-5b), a list literal with literals inside a list that isn't one kind | `sum([["a", null], { w: 3 }])` for `function sum(a) { const n: (("a" \| "b" \| null)[] \| { w: i32 })[] \| null = a }` | takes it | refused: got `((string \| null)[] \| { w: i32 })[]`. With `["a", null]` alone at `("a" \| "b" \| null)[] \| null` it works |
 | [T9.14](../spec/functions.md#t9-14), a generic function read after an assignment | `const v: (b: boolean) => boolean = k` for `let k = plus`, `k = inner`, where only `inner` gives a boolean | reads `inner` | refused: got both |
