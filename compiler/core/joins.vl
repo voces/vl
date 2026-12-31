@@ -756,11 +756,15 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   }
   // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
   const place = unionOf(ts, knownMembers(ts, m))
-  const asked = askedOf(ts, Map(), place, x)
+  // So may a test before this one have.
+  const byBase = ts.brands.length > 0
+    && [x, unionOf(ts, ks)].some(
+    (t) => passesByBase(ts, Set(), place, t),
+  )
   const known = unionOf(
     ts,
     ks.map((k) => {
-      const both = bothRecords(ts, k, asked, goes)
+      const both = bothRecords(ts, k, x, goes, byBase)
       if both == NEVER && tests(ts, k, x) != NEVER_FITS { return x }
       const is_ = filledAs(ts, both, x)
       // All that `x` says and no more is an `x`, by its name too: a call then finds what is declared for it.
@@ -770,56 +774,31 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
 }
 
-// `x`, asked of a value of type `own`, without the nominal types that no part there is of: only a value of one passes as
-// one, though one passes as what it is made of (T10.2). The two are met later, where that has no direction. A list or a map
-// stays whole, as an empty one may be of both. `done` has the answers by pair, and `x` for a pair not finished yet.
-function askedOf(ts: Types, done: Map<i64, i32>, own: i32, x: i32): i32 {
-  if ts.brands.length == 0 || own == x || !holdsName(ts, x) { return x }
+// Whether a test for `x` passes a part of a value of type `own` by what its nominal type is made of (T10.2). `done` has
+// the pairs looked at.
+function passesByBase(ts: Types, done: Set<i64>, own: i32, x: i32): boolean {
   const pair = pairKey(own, x)
-  const had = done[pair]
-  if had != null { return had }
-  const isTop = done.length == 0
-  done[pair] = x
-  const ps = membersOf(ts, own)
-  const isOf = (p: i32, t: i32) => {
-    let at = slotType(ts, p)
-    while isNew(ts, at) && tests(ts, at, t) == NEVER_FITS {
-      at = slotType(ts, baseOf(ts, at))
+  if own == x || !holdsName(ts, own) || done.has(pair) { return false }
+  done.add(pair)
+  const asked = membersOf(ts, x)
+  return membersOf(ts, own).some((m) => {
+    const p = slotType(ts, m)
+    if isNew(ts, p) {
+      return !asked.some((k) => same(ts, p, k))
+        && unnamed(ts, p).some((u) => asked.some((k) => mayFit(ts, u, k)))
     }
-    return membersOf(ts, at).some((k) => tests(ts, k, t) != NEVER_FITS)
-  }
-  const out: i32[] = []
-  let isSame = true
-  for t in membersOf(ts, x) {
-    if isNew(ts, t) {
-      if isTop || ps.some((p) => isOf(p, t)) {
-        out.push(t)
-      } else {
-        isSame = false
+    const h = typeAt(ts, structure(ts, p))
+    if h.form != "record" && !isContainer(h) { return false }
+    return asked.some((k) => {
+      const n = typeAt(ts, structure(ts, k))
+      if n.form != h.form { return false }
+      for t, i in n.kids {
+        const at = if n.form == "record" { h.names.indexOf(n.names[i]) } else { i }
+        if at >= 0 && passesByBase(ts, done, h.kids[at], t) { return true }
       }
-      continue
-    }
-    const n = typeAt(ts, structure(ts, t))
-    const likes = if n.form == "record" { ps.filter((p) => typeAt(ts, structure(ts, p)).form == n.form) } else { [] }
-    if likes.length != 1 {
-      out.push(t)
-      continue
-    }
-    const h = typeAt(ts, structure(ts, likes[0]))
-    let isWhole = true
-    const kids = n.kids.mapIndexed((k, i) => {
-      const at = h.names.indexOf(n.names[i])
-      const now = if at < 0 { k } else { askedOf(ts, done, h.kids[at], k) }
-      isWhole = isWhole && now == k
-      return now
+      return false
     })
-    isSame = isSame && isWhole
-    out.push(
-      if isWhole { t } else { node(ts, n.form, "", n.names, n.marks, kids) },
-    )
-  }
-  if !isSame && out.length > 0 { done[pair] = unionOf(ts, out) }
-  return done[pair] ?? x
+  })
 }
 
 // Record type `a` with what `x` says of each field whose value is a container that nothing gave a type yet: a test
@@ -852,8 +831,14 @@ function filledAs(ts: Types, a: i32, x: i32): i32 {
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
 // what both say of it. `goes` says that the value can be delivered as an `x`, and so be written
 // where `x` says; otherwise a test gives no field a write that `a` keeps from it.
-function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
-  const met = meet(ts, [a, x], { made: [], of: [] })
+function bothRecords(
+  ts: Types,
+  a: i32,
+  x: i32,
+  goes: boolean,
+  byBase: boolean,
+): i32 {
+  const met = meet(ts, [a, x], { made: [], of: [], byBase })
   if met == NEVER || goes { return met }
   const n = typeAt(ts, structure(ts, met))
   const has = typeAt(ts, structure(ts, a))
@@ -872,7 +857,8 @@ function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
 
 // The types being met: a name for each set, which a recursive type meets again, and the record of
 // each choice of members, beside the types it is made of.
-type Overlap = { made: i32[], of: i32[][] }
+// `byBase` says whether a nominal type gives way to what it is made of; without it nothing is both.
+type Overlap = { made: i32[], of: i32[][], byBase: boolean }
 
 // The type of a value that tests found to be every one of `types`, or `never`. A type made here
 // stands for the types that made it, so one test more adds to a set of the program's own types,
@@ -887,7 +873,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
   }
   if ops.length == 1 { return ops[0] }
   ops.orderBy((a, b) => compareShapes(ts, a, b) < 0)
-  const self = aliasOf(ts, "met", ops)
+  const self = aliasOf(ts, if w.byBase { "met by base" } else { "met" }, ops)
   if ts.bodies[self] >= 0 { return ts.bodies[self] }
   if w.made.includes(self) { return self }
   w.made.push(self)
@@ -937,7 +923,7 @@ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
       if tests(ts, met, m) == FITS || widens(met, m) { continue }
       if tests(ts, m, met) != FITS && !widens(m, met) {
         const whole = literalOfBoth(ts, met, m)
-        const both = if whole != NEVER { whole } else if isNew(ts, met) || isNew(ts, m) { meetNamed(ts, met, m, w) } else { meetParts(ts, met, m, w) }
+        const both = if whole != NEVER { whole } else if w.byBase && (isNew(ts, met) || isNew(ts, m)) { meetNamed(ts, met, m, w) } else { meetParts(ts, met, m, w) }
         if both == NEVER { return NEVER }
         met = both
       } else {

@@ -220,7 +220,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - A part of a nominal type that passes a test at what it is made of and is then read as `never`: the read and the
   meeting of records both ask `joins.vl:passedPart`. A record of the base counted by a test for the type:
-  `joins.vl:askedOf`. One read as its base past a test that guards nothing: `pastTest`, asked wherever paths meet.
+  `joins.vl:passesByBase`. One read as its base past a test that guards nothing: `pastTest`, asked wherever paths meet.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
