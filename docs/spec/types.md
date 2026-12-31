@@ -333,8 +333,8 @@ print(l) // prints -2147483648
   must both sides of `~/` and `%`, and the left side of a shift. A `const` made from decimal numbers counts as the one
   number that it holds.
 - **The count of a shift** is a number of its own, so `1 << 0x1F` is a decimal calculation.
-- **`>>>` of a negative number** needs a size, so it is refused where a float or several number types are asked for.
-  Write `(-0x1 as i32) >>> 1`.
+- **`>>>` of a negative number** needs a size. In a calculation with a hexadecimal number, such as `(-1 >>> 1) + 0x1`, it
+  is refused where a float, several number types or only literal types are asked for. Write `(-0x1 as i32) >>> 1`.
 
 **In a union**, one number type is the type asked for, whatever else is in the union. For several, or for
 literal types alone, the digits count, and the number takes the member that the decimal one would

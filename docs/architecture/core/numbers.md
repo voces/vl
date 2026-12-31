@@ -21,10 +21,12 @@ with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixe
 own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
 **Radix literals.** `readTree` turns each radix literal of a tree into the decimal number that it is at the type asked
-for ([T2.3](../../spec/types.md#t2-3)), and what follows is one path for all numbers. `misread` first refuses what may not
-be read: more bits than the type has, a part that `>>`, `>>>`, `~/` or `%` takes and that doesn't fit, and at several
-types a number whose bits and digits differ there, or a `>>>` of a negative number anywhere in it. What it has read is never read again: where no member of a union takes
-it, `literalInto` refuses it. Beside a float, each number is the one that it spells.
+for ([T2.3](../../spec/types.md#t2-3)), and what follows is one path for all numbers. `misread` first refuses what may
+not be read: more bits than the type has, a part that `>>`, `>>>`, `~/` or `%` takes and that doesn't fit, and at
+several types a number whose bits and digits differ there, or a `>>>` of a negative number anywhere in it. What it has
+read is never read again: where no member of a union takes it, `literalInto` refuses it. Beside a float, each number
+is the one that it spells. A decimal branch that no operator joins to the radix literal goes to its place as a decimal
+calculation does.
 
 A choice with a radix literal is one calculation with it on each branch. `pickTree` marks every branch where they meet,
 before an operator goes into them: with the one size that the choice has where no type is asked for (`Tree.wide`), and a
@@ -59,7 +61,8 @@ variable of its own, whose uses say nothing of the first.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
+- A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
+  take the one `Reading`.
 - A constant that has the type it has alone because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
@@ -96,6 +99,7 @@ once the call is.
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
 - At a union with an `i64`, a decimal calculation with a `>>>` of a negative number picks its member at 32 bits and is
-  worked out at 64: `const x: i32 | i64 = 4294967296 + (-1 >>> 4)`.
+  worked out at 64: `const x: i32 | i64 = 4294967296 + (-1 >>> 4)`. So is one that is a whole branch beside a
+  hexadecimal number.
 - A long calculation that a `u8` doesn't hold is cut in a `u8[]`, as any computed value, and a short one is refused.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
