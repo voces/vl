@@ -1,7 +1,7 @@
 // Functions declared inside others, and lambdas that a `const` names. A call by name runs an instance of
 // the function that takes the variables it reads around it as parameters after its own.
 
-import { findIndex, includes, mapIndexed, some } from "std:array"
+import { every, findIndex, includes, mapIndexed, some } from "std:array"
 import { join as joinText } from "std:str"
 import {
   ArrayLit,
@@ -31,7 +31,7 @@ import {
 } from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, given, isOpen, isShown, openIn } from "./opens"
-import { agreed } from "./deliver"
+import { agreeing, ofResult, takeAlike } from "./deliver"
 import { NO, asWritten, holdsHole, isKnown, ownOf, stands } from "./fits"
 import {
   assignsIn,
@@ -116,7 +116,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   if d == null || f == null { return calledLocal(w, b, decl) }
   const place_ = placeFor(w, d, f, want)
   if place_ == null { return null }
-  const { count, func } = place_
+  const { count, func, isTie } = place_
   if func < 0 {
     if count > d.fnParams.length {
       for _k in 0 until count { f.takes.push(-1) }
@@ -128,14 +128,14 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const written = asWritten(w.ts, func).kids
   const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
   const last = said.length - 1
-  if place[last] == VOID { w.idle.add(decl) }
+  if place[last] == VOID && !isTie { w.idle.add(decl) }
   f.takes = place
     .slice(0, last)
     .mapIndexed((_t, k) => {
       const isBare = k >= d.fnParams.length || isUntyped(d.fnParams[k])
       return if !isBare { -1 } else if isOfParameters(w, written[k]) { written[k] } else { said[k] }
     })
-  if d.fnRet < 0 && place[last] != VOID {
+  if d.fnRet < 0 && place[last] != VOID && !isTie {
     // What it gives says an open part there, once all that it takes has a type.
     const tells = isOpen(w.opens, written[last])
       && !d.fnParams
@@ -259,9 +259,8 @@ function countOf(w: Walk, func: i32): i32 {
   return typeAt(w.ts, structure(w.ts, func)).kids.length - 1
 }
 
-// Whether a function with signature `s` can be of function type `t` by what it is written with. A lambda in place may
-// have fewer parameters than `t` (T8.3).
-export function takesWritten(w: Walk, s: Signature, t: i32, isLambda: boolean): boolean {
+// Whether what a function with signature `s` is written with allows function type `t`, whose parameters it all takes (T8.3).
+export function takesWritten(w: Walk, s: Signature, t: i32): boolean {
   const kids = typeAt(w.ts, structure(w.ts, t)).kids
   const last = kids.length - 1
   const goes = (from: i32, to: i32) => from < 0
@@ -269,25 +268,27 @@ export function takesWritten(w: Walk, s: Signature, t: i32, isLambda: boolean): 
     || holdsHole(w.ts, from)
     || holdsHole(w.ts, to)
     || stands(w.ts, from, to, "value") != NO
-  return (isLambda || last <= s.params.length)
+  return last <= s.params.length
     && s.params
     .mapIndexed((p, i) => if i < last { goes(kids[i], p) } else { s.defaults[i] >= 0 || s.rest && i == s.params.length - 1 })
     .every((x) => x)
     && (kids[last] == VOID || goes(s.result, kids[last]))
 }
 
-// How many parameters lambda `d` of `f` has at a place of type `want`, its own and those of the place that it leaves out,
-// and the function type that it takes there, or -1 (T8.3). Null after a fault.
-function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): { count: i32, func: i32 } | null {
+// What a lambda takes of its place (T8.3): how many parameters it has there, with those that it leaves out, and the function
+// type there that says what it takes, or -1. Unless `isTie`, that says what it gives too.
+type Taken = { count: i32, func: i32, isTie: boolean }
+
+// What lambda `d` of `f` takes at a place of type `want`. Null after a fault.
+function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
   const own = d.fnParams.length
-  const least = d.fnParams.filter(isAsked).length
   const known = knownCount(w, want)
   const funcs = funcsIn(w, want)
-  const sized = (count: i32) => {
+  const sized = (count: i32): Taken => {
     const found = funcs.filter((m) => countOf(w, m) == count)
-    return { count, func: if found.length == 1 { found[0] } else { -1 } }
+    return { count, func: if found.length == 1 { found[0] } else { -1 }, isTie: false }
   }
-  if known > own && least == own { return sized(known) }
+  if known > own && d.fnParams.every(isAsked) { return sized(known) }
   // A type parameter there may take the lambda as it is, or did in the round before.
   const isOwn = (m: i32) => isKnown(w.ts, m)
     || isOpen(w.opens, m) && typeAt(w.ts, structure(w.ts, m)).form != "func"
@@ -303,28 +304,34 @@ function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): { count: i32, func
     return sized(if n > own { n } else { own })
   }
   const s = holedSignature(newWalk(w.run, w.i), f.key, f.decl, d)
-  if s == null { return { count: own, func: -1 } }
-  const all = funcs.filter((m) => takesWritten(w, s, m, true))
-  let isTie = false
-  const one = if all.length == 1 { all[0] } else { agreed(
-    w.ts,
-    s.params,
-    s.defaults.map((x) => x >= 0),
-    s.result,
-    all,
-    () => {
-      isTie = true
-      return -1
-    },
-  ) }
-  if one >= 0 {
-    const n = countOf(w, one)
-    return { count: if n > own { n } else { own }, func: if n < own { -1 } else { one } }
+  const alone: Taken = { count: own, func: -1, isTie: false }
+  if s == null || s.params.includes(UNKNOWN) || s.result == UNKNOWN { return alone }
+  let all = funcs.filter((m) => takesWritten(w, s, m))
+  let count = own
+  if all.length == 0 {
+    // It leaves parameters out only where it fits none otherwise.
+    for m in funcs {
+      if countOf(w, m) > count { count = countOf(w, m) }
+    }
+    for _k in own until count {
+      s.params.push(-1)
+      s.defaults.push(0)
+    }
+    all = funcs.filter((m) => countOf(w, m) > own && takesWritten(w, s, m))
+    if all.length == 0 { return alone }
+    count = countOf(w, all[0])
+    if all.some((m) => countOf(w, m) != count) {
+      fault(w, f.decl, { q: "several fit", on: want })
+      return null
+    }
   }
-  // Where it leaves nothing out, or what it gives tells those that agree apart, that is settled where it is stored.
-  if all.every((m) => countOf(w, m) <= own) || isTie && s.params.every((p) => p >= 0) { return { count: own, func: -1 } }
-  fault(w, f.decl, { q: "several fit", on: want })
-  return null
+  const leaves = s.defaults.map((x) => x >= 0)
+  const near = if all.length == 1 { all } else { agreeing(w.ts, s.params.slice(0, count), leaves, all) }
+  const one = ofResult(w.ts, near, () => s.result)
+  if one >= 0 { return { count, func: if countOf(w, one) < own { -1 } else { one }, isTie: false } }
+  // What it gives tells those apart that take the same.
+  const isTie = near.length > 1 && takeAlike(w.ts, near)
+  return { count, func: if isTie { near[0] } else { -1 }, isTie }
 }
 
 // How many parameters each function takes that a place of type `want` holds, where one that the program knows has a

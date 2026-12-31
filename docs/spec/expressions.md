@@ -1620,8 +1620,8 @@ The first of these that exists is called:
 1. **A field** `f` of `x`. The function it holds is called, and if it holds none, the call is refused.
 2. **A function with `self`** that is in scope or in the module of `x`'s named type
    ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts the kind of `x`, as described below.
-3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)), or **a function from a std module**
-   ([E11.4](#e11-4), step 3). No name is both.
+3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)). No type with fields has any.
+4. **A function from a std module** ([E11.4](#e11-4), step 3).
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -1711,8 +1711,9 @@ type of the result.
 **A bound** `<T: { f(): R }>` accepts what `x.f()` would call in this order, built-in methods included
 ([functions.md §T9.2](functions.md#t9-2)).
 
-**What VL knows about a built-in method**, such as that the first `pop()` of a list that is not empty gives an
-element ([narrowing.md §N3.5](narrowing.md#n3-5)), holds only when that method is the one called.
+**What VL knows about a built-in method** holds only when that method is the one called: that the first `pop()` of
+a list that is not empty gives an element ([narrowing.md §N3.5](narrowing.md#n3-5)), or what is still known after a
+`push` or `clear` ([narrowing.md §N5.1](narrowing.md#n5-1)).
 
 > Why: With one order, a generic function does what the same call does with the types written out. A function
 > that you brought into reach hides a built-in method, as an inner name hides an outer one. A std module hides

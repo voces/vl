@@ -195,44 +195,41 @@ print(f(1)) // refused: wrong number of arguments: expected 0, got 1
 > that is no function, where the list, map or record came through a parameter, and, inside a function, in a
 > field, list or map of the function around it.
 
-**A union of function types.** A function takes the member that agrees with what is written on it
-([types.md §T3.1a](types.md#t3-1a)): the member has as many parameters, and the same type wherever the
-function has one, on a parameter or as its result. If several members agree and every parameter has a type, the
-result that the function gives picks among them. If this picks no member, the function takes the only one it fits.
-If it fits several, or none, it is refused.
+**A union of function types.** A function takes the member that is written as it is
+([types.md §T3.1a](types.md#t3-1a)): one with as many parameters, and the same type wherever a parameter has one.
+If there are several, the one with the function's result. If none is, it takes the only member it fits. If it
+fits several, or none, it is refused.
 
 ```vl
 type F = ((a: i32) => string) | ((a: i32) => boolean)
-function show(k: F) { print(k is (a: i32) => string) }
-function yes(_a: i32) { return true }
-show((_a): string => "s") // prints true
-show(yes) // prints false
+const f: F = (_a) => "s"
+print(f is (a: i32) => string) // prints true
+type G = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
+const g: G = (a: i32, b?: i32) => a
+print(g is (a: i32, b: i32) => i32) // prints true
 ```
 
-An unannotated parameter fits any type. The body of such a function has no types until a member is chosen, so its
-result picks none unless it is written. This holds for a lambda, a variable and a named function alike:
-
-```vl
-type F = ((a: i32) => string) | ((a: i32) => boolean)
-const f: F = (_a) => "s" // refused: this function fits more than one member of the union
-```
+A result that is not written counts only if every parameter has a type. An unannotated parameter has one if those
+members agree on it, as above. If they don't, the body has no types to work with, so the function is refused:
 
 ```vl
 function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
-Every parameter that is written counts, also one that a call can leave out. A parameter that a lambda leaves out
-does not. Below, `f` agrees with the member with two parameters, `g` takes the only one it fits, and `h` fits both:
+```vl
+const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
+print(u is (x: i32) => i32) // prints true
+```
+
+A lambda leaves parameters out only if it fits no member otherwise. Here `f` can, and `g` could be either:
 
 ```vl
 type F = ((a: i32) => i32) | ((a: string, b: i32) => i32)
+const f: F = (a: string) => a.length
+print(f is (a: string, b: i32) => i32) // prints true
 type G = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
-const f: G = (a: i32, b?: i32) => a
-print(f is (a: i32, b: i32) => i32) // prints true
-const g: F = (a: string) => a.length
-print(g is (a: string, b: i32) => i32) // prints true
-const h: G = () => 1 // refused: this function fits more than one member of the union
+const g: G = () => 1 // refused: this function fits more than one member of the union
 ```
 
 **Branches that give different functions.** If no type is written, the branches of an `if`, a `match` or
@@ -257,9 +254,7 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 ```
 
 > Why: A lambda written in place shows which parameters it takes, and a name does not. A value in a
-> union holds one function, so choosing among several members it fits would be arbitrary. The body of a
-> function with an unannotated parameter does not choose, because the choice would then depend on where the body
-> happens to check.
+> union holds one function, so choosing among several members it fits would be arbitrary.
 
 > Status: partial: a call through a union of annotated function types whose parameters differ is refused as
 > "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
@@ -268,6 +263,8 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
 > test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
+> A lambda in place that has the parameters of only one member of a union is refused if its body doesn't give that
+> member's result, though it may fit another.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 
