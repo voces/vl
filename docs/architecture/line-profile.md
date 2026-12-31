@@ -13,18 +13,17 @@ the stack that made it, or, where `wasm-opt` copied the code of std that makes i
 ## Prevents by construction
 
 An object that no row has: the finished module, after `wasm-opt`, is what gets the counts, one before each instruction
-that makes an object. A reason that the decision doesn't know: `compiler/ir_flat.vl:whyBoxed` gives the reasons, and a
-list is flat where it gives none ([`flat-lists`](flat-lists.md)). A write or a compare comes with its place from the scan that finds it
-(`compiler/ir_rec_writes.vl:touch`).
+that makes an object. The reasons for a list that is not flat are those of [`flat-lists`](flat-lists.md)' one decision.
 
 ## Interface
 
 - **The counts** (`compiler/line_counts.vl:countLines`): two numbers per row, objects and bytes, in one array that the module
   exports as `vl:counts`. The section `vl-lines` names the rows, the constants made at the start and the notes;
-  `vl-line` says which line each piece of code counts for.
+  `vl-line` says which line or function each piece of code counts for.
 - **Std and the runtime.** A call from the program sets the global that their counts go by. A function of std sets
   it again behind each of its calls, since a callback may have changed it.
-- **Code that `wasm-opt` copied.** Whose a function is, its name says (`name@file:line`). Code of std in a function of the program counts for
+- **Code that `wasm-opt` copied.** Whose a function is, its name says (`name@file:line`), and the start section
+  says which one is the top-level code. Code of std in a function of the program counts for
   that function.
 - **The host** (`scripts/vl-host/src/main.rs:line_report`) samples stacks and reads `vl:counts` when the program ends, by itself, by
   `exit` or by a trap. It gives both to `compiler/line_report.vl:lineInCommit` in a new instance of the seed, which writes the text.

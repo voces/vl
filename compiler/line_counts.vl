@@ -5,7 +5,7 @@
 //
 // A runtime helper, and a function of std, stands for the line of the program that called it: a call from the program to one
 // sets the global that their counts go by. Code of std that `wasm-opt` copied into a function of the program stands for
-// that function, since nothing says which call it was. `vl-line` has the rows of the code by what they stand for: a line, or
+// that function, since nothing says which call it belongs to. `vl-line` has the rows of the code by what they stand for: a line, or
 // for line 0 the name in place of a file.
 import { SrcMap } from "./addr2line"
 import { i32ToStr } from "./ast"
@@ -55,15 +55,16 @@ export function countLines(
   rowOf(rows, "", "runtime")
   const made = constantsOf(m)
   // What std's code in each body counts for: the function, where the program has it, as its name (`name@file:line`) says, or
-  // "" for one of std. What std runs at the start stands in the program's own start function.
+  // "" for one of std. The start function is the program's, with what std runs at the start in it.
+  const start = startOf(m)
   const funcs = wfRead(b)
   const within: string[] = []
   for i in 0 until m.bodies.length {
     const name = funcs.names[imported + i] ?? ""
     const at = name.indexOf("@")
-    const file = name.slice(at + 1, name.length)
+    const file = placeText(name.slice(at + 1, name.length))
     within.push(
-      if name == "__start__" { "in the top-level code" } else if at < 0 || file.slice(0, 4) == "std:" { "" } else { innerName(shownName(name)) + " (" + file + ")" },
+      if imported + i == start { "in the top-level code" } else if at < 0 || file.slice(0, 4) == "std:" { "" } else { innerName(shownName(name)) + " (" + file + ")" },
     )
   }
   // Where the code of each body stands, by its bytes from the body's first, and which line it counts for.
@@ -284,6 +285,24 @@ function constantsOf(m: WasmModule): { count: i32, bytes: i32 } {
     }
   }
   return made
+}
+
+// The index of `m`'s start function, or -1.
+function startOf(m: WasmModule): i32 {
+  const k = m.secId.indexOf(8)
+  if k < 0 { return -1 }
+  const c = wcNew(m.b, m.secStart[k] + 1, m.secEnd[k])
+  wcU32(c)
+  return wcU32(c)
+}
+
+// `file:line` without what `wasm-opt` puts behind the second of two equal names.
+function placeText(place: string): string {
+  let n = place.length
+  while n > 0 && place[n - 1] >= '0' && place[n - 1] <= '9' { n -= 1 }
+  if n < 2 || place[n - 1] != '_' { return place }
+  const digit = place[n - 2]
+  return if digit >= '0' && digit <= '9' { place.slice(0, n - 1) } else { place }
 }
 
 // `name` for the report: `main/` is a function without a name in `main`.
