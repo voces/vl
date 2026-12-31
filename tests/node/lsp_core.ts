@@ -70,7 +70,7 @@ test("lsp-core: hover gives the type, the comment and a constant's number", { sk
   assertEq(await hover(marked("sum(xs", "su|m(xs")), "```vl\nsum: (xs: Leaf[], by: i32) => i32\n```", "a function");
   assertEq(await hover(marked("add(LIMIT", "a|dd(LIMIT")), "Adds.\n\n```vl\nadd: (a: i32, b: i32) => i32\n```", "an import");
   assertEq(await hover(marked("(LIMIT", "(LI|MIT")), "How many.\n\n```vl\nLIMIT: i32 = 192\n```\n\ninteger constant; typed at each use", "a constant");
-  assertEq(await hover(marked("print(sum", "pri|nt(sum")), "```vl\nprint: (i32 | i64 | f32 | f64 | boolean | string) => void\n```", "a builtin");
+  assertEq(await hover(marked("print(sum", "pri|nt(sum")), "```vl\nprint: (i32 | i64 | u32 | u64 | f32 | f64 | boolean | string) => void\n```", "a builtin");
 });
 
 test("lsp-core: a definition is found in the file and in the module that declares it", { skip }, async () => {
@@ -315,7 +315,7 @@ print(1.tag() + "a".tag())
 `, "the listing");
   assertEq((await listing(text, "sum", "--at", "6:31", "--at", "11:1", "--at", "11:11")).out, `5:7 local total.sum: i32
 6:31 member x: i32
-11:1 builtin print: (i32 | i64 | f32 | f64 | boolean | string) => void
+11:1 builtin print: (i32 | i64 | u32 | u64 | f32 | f64 | boolean | string) => void
 11:11 function first: (xs: i32[]) => i32
 `, "one name and three places");
   // An import names what the other module has, whatever this one calls by that name.

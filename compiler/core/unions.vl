@@ -46,7 +46,9 @@ import {
   hasArms,
   isBox,
   isLeftOf,
+  isLiteral,
   isNew,
+  isSmall,
   isVacant,
   layoutsIn,
   literalBase,
@@ -70,6 +72,7 @@ import {
   isRun,
   misread,
   readTree,
+  waysOf,
 } from "./consts"
 import {
   BOOL,
@@ -81,10 +84,13 @@ import {
   NULL,
   STR,
   Types,
+  U32,
+  U64,
   VOID,
   Way,
   begin,
   isContainer,
+  isInteger,
   isOneForm,
   keep,
   keptAt,
@@ -1049,8 +1055,7 @@ export function byNumber(
     for n in numberTypes(ts, t) {
       const at = if beside(readTree(c, F64), n) == n { n } else { beside(c, n) }
       if !all.includes(at) { all.push(at) }
-      if (at == I32 || at == I64)
-        && readNumber(w, v, [at], at, node).ty == NEVER {
+      if isInteger(at) && readNumber(w, v, [at], at, node).ty == NEVER {
         return noValue()
       }
     }
@@ -1405,7 +1410,7 @@ export function readNumber(
   const t = v.tree
   if t == null || !t.bits || t.float { return v }
   // At one whole type its value has to fit too.
-  const isWhole = tys.length == 1 && (tys[0] == I32 || tys[0] == I64)
+  const isWhole = tys.length == 1 && isInteger(tys[0])
   const bad = if isWhole { constAt(t, tys[0]) } else { misread(t, tys) }
   return if badConstant(w, bad.amiss, node, if isWhole { tys[0] } else { to }, bad.text) { noValue() } else { readFor(v, tys) }
 }
@@ -1413,7 +1418,7 @@ export function readNumber(
 // The number types among the members of `t`, where a literal is none and a nominal type is what it is made of.
 export function numberTypes(ts: Types, t: i32): i32[] {
   const all = membersOf(ts, openedType(ts, t)).map((m) => rootOf(ts, m))
-  return [I32, I64, F32, F64].filter((n) => all.includes(n))
+  return [I32, I64, U32, U64, F32, F64].filter((n) => all.includes(n))
 }
 
 // The number type at which a place of type `to` takes `t`, a long choice, where that isn't the one that it has alone, or -1.
@@ -1422,7 +1427,11 @@ function longAt(ts: Types, t: Tree, to: i32): i32 {
   const own = aloneType(t)
   const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
   if ms.includes(own) { return -1 }
-  return [I64, F64, F32].find((n) => ms.includes(n)) ?? -1
+  const fits = constAt(t, U32).amiss == "none"
+  return [I64, U32, U64, F64, F32].find(
+    (n) => ms.includes(n) && (n != U32 || fits),
+  )
+    ?? -1
 }
 
 // The type that a place of type `to` holds `v` at.
@@ -1480,6 +1489,43 @@ function refusedAt(w: Walk, v: Value, t: Tree, to: i32, node: i32): Opnd {
   return ovOf(-1)
 }
 
+// The one number type at which a place of type `to` takes whole constant `v`, whatever stands beside it: what `~0` or
+// `1 << n` is depends on the type (E9.1). Or -1, also where the place has that very literal or a nominal number.
+export function numberFor(ts: Types, v: Value, to: i32): i32 {
+  const t = v.tree
+  if t == null || t.float || to < 0 || isGone(to) { return -1 }
+  let at = -1
+  for m in membersOf(ts, to) {
+    if !isNum(literalBase(ts, rootOf(ts, m))) { continue }
+    const s = shapeOf(ts, m)
+    if isLiteral(ts, s) {
+      if waysOf(t).some((k) => same(ts, literalOf(ts, constant(k, v.called)), s)) {
+        return -1
+      }
+      continue
+    }
+    if at >= 0 || isNew(ts, m) || isSmall(s) || s == F32 { return -1 }
+    at = s
+  }
+  return if at >= 0 && constAt(t, at).amiss == "none" { at } else { -1 }
+}
+
+// `v`, where it is a constant on its way to a place of type `to` beside `other`, typed integers: what it is there.
+export function besideTyped(
+  w: Walk,
+  v: Value,
+  other: Value,
+  to: i32,
+  node: i32,
+): Value {
+  if v.tree == null || other.tree != null || isGone(other.ty) { return v }
+  const all = membersOf(w.ts, other.ty)
+    .map((m) => literalBase(w.ts, rootOf(w.ts, m)))
+    .filter((m) => isNum(m))
+  const at = if all.length > 0 && all.every((m) => isInteger(m)) { numberFor(w.ts, v, to) } else { -1 }
+  return if at < 0 { v } else { plain(at, numberAt(w, v, at, node)) }
+}
+
 // Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
 export function literalInto(
   w: Walk,
@@ -1502,7 +1548,8 @@ export function literalInto(
     // What takes it is never to read it again.
     return if x == null { ovOf(-1) } else { literalInto(w, read, to, node) ?? refusedAt(w, read, x, to, node) }
   }
-  const long = if t == null { -1 } else { longAt(w.ts, t, to) }
+  const one = numberFor(w.ts, v, to)
+  const long = if t == null || one >= 0 { one } else { longAt(w.ts, t, to) }
   if long >= 0 { return restored(w, numberAt(w, v, long, node), long, to) }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }

@@ -6,11 +6,11 @@
 
 /** The `vl-abi` generation this loader reads, and the highest crossing kind it knows. */
 export const ABI_GENERATION = 1;
-const KIND_MAX = 13;
-const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar", "u8", "i8", "u16", "i16"];
-const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-/** The least and the most of the small integer kinds, from kind 10. */
-const SMALL = [[0, 255], [-128, 127], [0, 65535], [-32768, 32767]];
+const KIND_MAX = 15;
+const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar", "u8", "i8", "u16", "i16", "u32", "u64"];
+const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR, U32, U64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
+/** The least and the most of the small integer kinds and of `u32`, from kind 10. */
+const SMALL = [[0, 255], [-128, 127], [0, 65535], [-32768, 32767], [0, 2 ** 32 - 1]];
 const enc = new TextEncoder();
 /** A program's bytes as text, a leading byte order mark kept: a `TextDecoder` drops it unless told. */
 const utf8 = (fatal = false) => new TextDecoder("utf-8", { fatal, ignoreBOM: true });
@@ -425,6 +425,9 @@ function inbound(k, v, where, cx, key = 0) {
     case I64:
       if (typeof v !== "bigint" || v < -(2n ** 63n) || v >= 2n ** 63n) throw bad();
       return v;
+    case U64:
+      if (typeof v !== "bigint" || v < 0n || v >= 2n ** 64n) throw bad();
+      return v;
     case F32:
     case F64:
       if (typeof v !== "number") throw bad();
@@ -488,6 +491,11 @@ function outbound(k, v, where, cx, key = 0) {
       return cx.fromStr(v);
     case U8S:
       return cx.fromU8(v);
+    // The engine reads the 32 or 64 bits as a signed number.
+    case U32:
+      return v >>> 0;
+    case U64:
+      return BigInt.asUintN(64, v);
     case REF:
       if (v !== null && typeof v === "object") {
         const had = cx.brand.get(v);

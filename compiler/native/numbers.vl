@@ -50,6 +50,7 @@ import {
   CC_LE,
   CC_NE,
   CC_NP,
+  CC_NS,
   CC_O,
   CC_P,
   CC_S,
@@ -595,6 +596,7 @@ export function deliver(g: Gen, fn: Fn, r: RDeliver, to: Place) {
     _ => "none"
   }
   if kind == "none" { return refuse(g, "a conversion to no register") }
+  if o.dwSrc == 2 { return fromUnsigned(g, fn, r.dvV, kind, to) }
   convert(g, fn, r.dvV, kind, to)
 }
 
@@ -657,6 +659,47 @@ function cut(g: Gen, from: i32, src: RegKind, wide: boolean) {
     jmp(a, trapTo(g, OVERFLOW))
   }
   bind(a, fits)
+}
+
+// Whole number `x` without a sign as a number of kind `dst`: an i32 as an i64, or either as the nearest float.
+function fromUnsigned(g: Gen, fn: Fn, x: Opnd, dst: RegKind, to: Place) {
+  const a = g.a
+  const isLong = kindIn(g, fn, x, "a conversion") == "i64"
+  ins(a, MOV, isLong, RAX, inPlace(g, fn, x, RAX))
+  if dst == "i64" { return mov(a, to, RAX) }
+  const cvt = form(dst, CVTSI2SD, CVTSI2SS)
+  const done = newLabel(a)
+  ins(a, XORPS, false, XMM0, XMM0)
+  if isLong {
+    const low = newLabel(a)
+    ins(a, TEST, true, RAX, RAX)
+    jcc(a, CC_NS, low)
+    // Half of it, with the bit that this drops kept for the rounding, and then twice that.
+    mov(a, RCX, RAX)
+    shift(a, SHR, true, RAX, 1)
+    insImm(a, AND, true, RCX, 1)
+    ins(a, OR, true, RAX, RCX)
+    ins(a, cvt, true, XMM0, RAX)
+    ins(a, form(dst, ADDSD, ADDSS), false, XMM0, XMM0)
+    jmp(a, done)
+    bind(a, low)
+  }
+  ins(a, cvt, true, XMM0, RAX)
+  bind(a, done)
+  mov(a, to, XMM0)
+}
+
+// Float `x` cut to a whole number without a sign in 32 bits; one that does not fit stops the program.
+function cutShort(g: Gen, fn: Fn, x: Opnd, src: RegKind, to: Place) {
+  const a = g.a
+  const from = inReg(g, fn, x, XMM0)
+  ins(a, form(src, UCOMISD, UCOMISS), false, from, from)
+  jcc(a, CC_P, trapTo(g, BAD_INT))
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, from)
+  ins(a, MOV, false, RCX, RAX)
+  ins(a, CMP, true, RAX, RCX)
+  jcc(a, CC_NE, trapTo(g, OVERFLOW))
+  mov(a, to, RAX)
 }
 
 // The bits of 2 to the power 63 as a float of kind `src`.
@@ -800,11 +843,11 @@ export function intrinsic(g: Gen, fn: Fn, r: RNumIntr, to: Place) {
     0xb2 | 0xb4 | 0xb6 => convert(g, fn, x, "f32", to)
     0xb7 | 0xb9 | 0xbb => convert(g, fn, x, "f64", to)
     0xaf | 0xb1 => cutUnsigned(g, fn, x, kind, to)
-    // An i32 as an i64 above 0.
-    0xad => {
-      ins(a, MOV, false, RAX, inPlace(g, fn, x, RAX))
-      mov(a, to, RAX)
-    }
+    // A whole number without a sign as an i64 or a float, and a float cut to one of 32 bits.
+    0xad => fromUnsigned(g, fn, x, "i64", to)
+    0xb3 | 0xb5 => fromUnsigned(g, fn, x, "f32", to)
+    0xb8 | 0xba => fromUnsigned(g, fn, x, "f64", to)
+    0xa9 | 0xab => cutShort(g, fn, x, kind, to)
     // The same bits as another kind.
     0xbc | 0xbd | 0xbe | 0xbf => load(g, fn, to, x)
     // The low 8, 16 or 32 bits as a signed number.

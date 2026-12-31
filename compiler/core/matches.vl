@@ -1,5 +1,6 @@
 // `match`: the arms in order, each on what the arms before it left of the value.
 
+import { literalText } from "./around"
 import { hasNoValue } from "./opens"
 import {
   Block,
@@ -9,10 +10,11 @@ import {
   MatchExpr,
   NumLit,
   StrLit,
+  Unary,
 } from "../ast"
 import { concat } from "std:array"
 import { startsWith } from "std:str"
-import { OImm, Opnd, ovOf } from "../ir"
+import { Opnd, ovOf } from "../ir"
 import {
   UNREACHED,
   assign,
@@ -24,6 +26,7 @@ import {
   joinVar,
   openBody,
   stmt,
+  wholeIn,
 } from "./code"
 import { findsPattern, findsTest, findsTwin } from "./dead_tests"
 import { holdsAnyValue, isRecord, knownAs } from "./fits"
@@ -44,6 +47,7 @@ import {
 import { looksIn } from "./looked"
 import {
   isBox,
+  isCounted,
   leftOut,
   literalBase,
   membersOf,
@@ -56,14 +60,15 @@ import {
   BOOL,
   F32,
   F64,
-  I32,
   I64,
   NEVER,
   NULL,
   STR,
   Types,
+  U64,
   UNKNOWN,
   VOID,
+  isInteger,
   typeAt as typeNode,
 } from "./table"
 import { constAt, misread as misreadAt, readTree } from "./consts"
@@ -301,7 +306,10 @@ function hasPatterns(w: Walk, node: i32, t: i32, b: Binding | null): boolean {
   if (b == null || writtenOf(w, b) == UNSAID) && isVaried(w) { return true }
   // A type of its own has the patterns of the type under it.
   const shapes = membersOf(w.ts, t).map((m) => rootOf(w.ts, m))
-  const isWhole = (m: i32) => [I32, I64, STR, BOOL, NULL].includes(literalBase(w.ts, m))
+  const isWhole = (m: i32) => {
+    const b = literalBase(w.ts, m)
+    return isInteger(b) || [STR, BOOL, NULL].includes(b)
+  }
   const open = shapes.length + leftOut(w.ts, openedType(w.ts, t)).length > 1
     && !shapes.every((m) => typeNode(w.ts, m).form == "func")
   if open || shapes.some((m) => isWhole(m) || holdsSeveral(w.ts, m, [])) {
@@ -531,6 +539,7 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
     x = writtenType(w, p)
     if n is StrLit { label = n.strText }
     if n is NumLit { label = n.numText }
+    if n is Unary { label = n.unOp + literalText(n.unArg) }
   }
   const from = if s.declared < 0 { s.left } else { s.declared }
   // Whether the digits spell a member, and the pattern is another number.
@@ -554,6 +563,19 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
   if x < 0 || x == NEVER || typeNode(w.ts, x).form == "numeral" {
     // What is wrong with a type is said where it is read.
     if x == NEVER && n is IsExpr { return NEVER }
+    // No literal type is a whole number past every `i64`.
+    if x != NEVER
+      && membersOf(w.ts, from).some((m) => shapeOf(w.ts, m) == U64) {
+      fault(
+        w,
+        p,
+        {
+          q: "unbuilt",
+          name: "a pattern past the largest `i64` (test it with `==`)",
+        },
+      )
+      return NEVER
+    }
     // A number that is no whole one is none of a type without such numbers.
     if x != NEVER && !isGone(from) && !holdsFloats(w.ts, from) {
       fault(w, p, { q: "never matches", on: from, name: label })
@@ -586,7 +608,7 @@ function isTooWide(ts: Types, from: i32, x: i32): boolean {
   return base(x) == I64
     && shapeOf(ts, x) != I64
     && !membersOf(ts, openedType(ts, from)).some(
-    (m) => [I64, F32, F64].includes(base(m)),
+    (m) => [I64, U64, F32, F64].includes(base(m)) || isCounted(ts, shapeOf(ts, x), base(m)),
   )
 }
 
@@ -614,8 +636,8 @@ function numberFor(w: Walk, p: i32, from: i32): i32 {
   const said = if written < 0 { -1 } else { rootOf(w.ts, written) }
   const t = v.tree
   if t == null {
-    const o = v.op
-    return if o is OImm && (v.ty == I32 || v.ty == I64) { intLit(w.ts, o.oiBits) } else { NEVER }
+    const whole = wholeIn(v.op, v.ty)
+    return if whole != null { intLit(w.ts, whole) } else { NEVER }
   }
   if said < 0 && !t.bits { return NEVER }
   if said < 0 {
@@ -628,9 +650,9 @@ function numberFor(w: Walk, p: i32, from: i32): i32 {
     const read = readNumber(w, v, tys, from, p)
     return if read.tree == null { NEVER } else { literalOf(w.ts, read) }
   }
-  if said != I32 && said != I64 { return NEVER }
+  if !isInteger(said) { return NEVER }
   const c = constAt(t, said)
-  return if c.amiss == "none" && !c.run { intLit(w.ts, c.bits) } else { NEVER }
+  return if c.amiss == "none" && !c.run && (said != U64 || c.bits >= 0) { intLit(w.ts, c.bits) } else { NEVER }
 }
 
 // The type of the number that the digits of radix pattern `p` spell, or -1 where it is none.
@@ -661,8 +683,7 @@ function isTypeName(w: Walk, name: string, from: i32): boolean {
   return !membersOf(w.ts, from).every((m) => {
     const at = shapeOf(w.ts, m)
     return at == NULL
-      || at == I32
-      || at == I64
+      || isInteger(at)
       || at != BOOL && literalBase(w.ts, at) != at
   })
 }
