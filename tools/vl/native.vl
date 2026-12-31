@@ -1,19 +1,32 @@
 // `vl` for Linux on x86-64 with no other host: the driver, and `vl run` and `vl test` by machine code. It is built by
-// `scripts/native.vl`. A program that `vl run` made takes the place of this one. `vl test` starts itself again for each
-// file, which writes that file's program, and then starts that, as many at once as there are processors.
+// `scripts/native.vl`. A program that `vl run` made takes the place of this one. For many files (`vl test`,
+// `vl run --batch`, `vl check`) it starts itself again: a copy writes the program of one file, or checks some.
 
 import { getEnv } from "std:env"
-import { parseI32, parseI64, toString } from "std:fmt"
-import { readFile, readTextFile, removeTree, writeFile } from "std:fs"
+import { parseI32, parseI64 } from "std:fmt"
+import {
+  appendTextFile,
+  ensureDir,
+  pathExists,
+  readFile,
+  readTextFile,
+  removeFile,
+  removeTree,
+  writeFile,
+} from "std:fs"
 import { flush, stderr, stdout, write, writeLine } from "std:io"
 import { IoError } from "std:process"
-import { dirname } from "std:path"
+import { dirname, joinPath } from "std:path"
 import { join, split, trim } from "std:str"
+import { monotonicNanos } from "std:time"
+import { max, min } from "std:math"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   CliAsk,
-  cliAnswer,
   cliAsked,
+  cliCheckPooled,
+  cliCheckRoots,
+  cliExitCode,
   cliTestAsked,
   cliTestCompiled,
   cliTestLoaded,
@@ -38,6 +51,7 @@ import {
   closeFile,
   endBeside,
   endWithStarter,
+  endsWithin,
   letRun,
   newFile,
   nextEnded,
@@ -47,16 +61,32 @@ import {
   startBeside,
 } from "../../compiler/native/linux"
 import { nativeFile } from "../../compiler/native/program"
-import { finish, scratchFile, serveCommand, stop } from "./driver"
+import {
+  colorFlag,
+  finish,
+  noteStd,
+  osError,
+  scratchFile,
+  serveCommand,
+  stop,
+} from "./driver"
 import { carriedNative } from "./native_carried"
 
-// The name that this program starts itself by to compile one test file, before the path of what it writes: the program
+// The name that this program starts itself by to compile one file, before the path of what it writes: the program
 // there, and beside it, where it made none, `.why`.
 const COMPILES = "vl compile "
+// The name that it starts itself by to check some of the files of a `vl check`. Behind it are the numbers of the first
+// one and of the one after the last, then the path of the list of all, and beside that path goes the report.
+const CHECKS = "vl check "
 const ownName = decodeUtf8Lossy(programName())
-const compilesTo = if ownName.startsWith(COMPILES) { ownName.slice(COMPILES.length, ownName.length) } else { "" }
+const compilesTo = behind(COMPILES)
+const checksSome = behind(CHECKS)
+function behind(name: string): string {
+  return if ownName.startsWith(name) { ownName.slice(name.length, ownName.length) } else { "" }
+}
 
-// The `--root=` of the command line, which those that compile get too.
+// The command line, and its `--root=`, which those that compile get too.
+let line: string[] = []
 let roots: string[] = []
 
 function source(name: string): string | null {
@@ -68,12 +98,14 @@ function source(name: string): string | null {
 
 function begin(given: string[]) {
   const cmd = if given.length == 0 { "" } else { given[0] }
+  line = given
+  roots = given.filter((a) => a.startsWith("--root="))
+  if compilesTo != "" || checksSome != "" { endWithStarter() }
+  if cmd == "check" { beginCheck() }
   if cmd != "run" && cmd != "test" { return }
   if cmd == "test" {
-    roots = given.filter((a) => a.startsWith("--root="))
     cliTestPoolStage(if compilesTo == "" { 1 } else { 2 })
     if compilesTo == "" { return }
-    endWithStarter()
   }
   setOptimized(1)
   keepClosed()
@@ -123,12 +155,18 @@ function machineCode(): u8[] | string {
   return n.file
 }
 
-// The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
-function run(fields: string[], given: readonly string[]): never {
+// Stops a `vl run` or a `--batch` for what its fields ask that no machine code serves.
+function refuseFields(fields: string[]) {
   if fields[0] != "wasmtime" { unserved("--engine") }
   if fields[2] != "" { unserved("--profile") }
   if fields[4] != "0" { unserved("--extern") }
+}
+
+// The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
+function run(fields: string[], given: readonly string[]): never {
+  refuseFields(fields)
   refuseMemory(given)
+  if compilesTo != "" { compiled() }
   const file = machineCode()
   if file is string {
     const isBug = file.startsWith("\0")
@@ -142,6 +180,46 @@ function run(fields: string[], given: readonly string[]): never {
     ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes()),
   )
   stop("cannot start the program: os error \{-bad}")
+}
+
+// ── programs beside this one ─────────────────────────────────────────────────
+
+// The programs that this one started and that run now, by their process: what to do once each has ended, with its exit
+// code.
+const running: Map<i64, (code: i32) => void> = Map()
+function leave() {
+  for process, _then in running { endBeside(process) }
+}
+
+// Waits for the end of one of them.
+function awaitOne() {
+  const e = nextEnded()
+  if e.process < 0 { stop("cannot wait for a program: os error \{-e.process}") }
+  const then = running[e.process]
+  if then == null { return }
+  running.delete(e.process)
+  then(e.code)
+}
+
+function serve(cmd: i32, ask: CliAsk) {
+  match cmd {
+    13 => {
+      checkRoots.push({ path: ask.path, fromDir: parseI32(ask.data) ?? 0 })
+    }
+    14 => checkAll(ask.data)
+    15 => checked(ask.data)
+    28 => runBatch(split(ask.data, "\0"))
+    _ => test(cmd, ask)
+  }
+}
+
+// What a copy of this program wrote to stderr at `path`, less its note that `$VL_STD` replaces the carried `std`, which
+// this program says once for all.
+function saidBy(path: string): string {
+  const said = textOf(path)
+  if !said.startsWith("vl: using std from ") { return said }
+  noteStd()
+  return said.slice(said.indexOf("\n") + 1, said.length)
 }
 
 // ── vl test ──────────────────────────────────────────────────────────────────
@@ -160,16 +238,9 @@ type TestFile = {
 }
 const files: TestFile[] = []
 
-// The programs that this one started and that run now, by their process.
-const running: Map<i64, Job> = Map()
-function leave() {
-  for process, _job in running { endBeside(process) }
-}
-
-// A program that this one started: what it does for `file`, and the files that it writes.
+// A program that runs the tests of `file` from number `first` on, and the files that it writes.
 type Job = {
   file: TestFile,
-  compiles: boolean,
   first: i32,
   out: string,
   err: string,
@@ -228,8 +299,8 @@ function done() {
   }
 }
 
-// The one that compiles a test file is done with it.
-function compiled() {
+// The one that compiles a file is done with it.
+function compiled(): never {
   const file = machineCode()
   if file is string {
     writeFile(compilesTo + ".why", file.bytes())
@@ -254,8 +325,8 @@ function jobsAtOnce(): i32 {
   return processors()
 }
 
-// How many compile at once: each may take 1 GiB, and half of the free memory is theirs.
-function compilesAtOnce(jobs: i32): i32 {
+// How many copies of this program run at once: each may take `each` GiB, and half of the free memory is theirs.
+function copiesAtOnce(jobs: i32, each: i64): i32 {
   const free: i64[] = []
   const info = readTextFile("/proc/meminfo")
   const lines = if info is IoError { [] } else { split(info, "\n") }
@@ -270,7 +341,7 @@ function compilesAtOnce(jobs: i32): i32 {
   if most != null && used != null { free.push(most - used) }
   if free.length == 0 { return if jobs < 4 { jobs } else { 4 } }
   const least = if free.length > 1 && free[1] < free[0] { free[1] } else { free[0] }
-  const room = least ~/ 2147483648
+  const room = least ~/ (each * 2147483648)
   return if room < 1 { 1 } else if room < jobs as i64 { room as! i32 } else { jobs }
 }
 function ofContainer(name: string): i64 | null {
@@ -281,7 +352,9 @@ function ofContainer(name: string): i64 | null {
 // Compiles every file with `flags`, and runs its program as often as a test ends it.
 function runAll(flags: string[]) {
   const jobs = jobsAtOnce()
-  const most = compilesAtOnce(jobs)
+  const most = copiesAtOnce(jobs, 1)
+  // This program's own flags for the run are of no use to one that makes machine code.
+  const own = flags.filter((f) => f == "--concise" || f.startsWith("--color="))
   const waiting: Job[] = []
   let next = 0
   let compiling = 0
@@ -289,39 +362,32 @@ function runAll(flags: string[]) {
     while running.length < jobs {
       const ready = waiting.pop()
       if ready != null {
-        running[startTests(ready)] = ready
+        running[startTests(ready)] = (code) => {
+          const again = readReport(ready, code)
+          if again >= 0 { waiting.push(jobOf(ready.file, again)) }
+        }
       } else if next < files.length && compiling < most {
-        const job = jobOf(files[next], true, 0)
+        const file = files[next]
+        const err = scratchFile()
         next += 1
         compiling += 1
-        running[startCompile(job, flags)] = job
+        running[startCompile(file.exe, err, ["test", ...own, ...roots, file.path])] = (code) => {
+          compiling -= 1
+          file.why = whyNone(file.path, file.exe, err, code)
+          if file.why == null { waiting.push(jobOf(file, 0)) }
+        }
       } else {
         break
       }
     }
     if running.length == 0 { return }
-    const e = nextEnded()
-    if e.process < 0 {
-      stop("cannot wait for a program: os error \{-e.process}")
-    }
-    const job = running[e.process]
-    if job == null { continue }
-    running.delete(e.process)
-    if job.compiles {
-      compiling -= 1
-      job.file.why = whyNone(job, e.code)
-      if job.file.why == null { waiting.push(jobOf(job.file, false, 0)) }
-    } else {
-      const again = readReport(job, e.code)
-      if again >= 0 { waiting.push(jobOf(job.file, false, again)) }
-    }
+    awaitOne()
   }
 }
 
-function jobOf(file: TestFile, compiles: boolean, first: i32): Job {
+function jobOf(file: TestFile, first: i32): Job {
   return {
     file,
-    compiles,
     first,
     out: scratchFile(),
     err: scratchFile(),
@@ -351,28 +417,55 @@ function start(
   return pid
 }
 
-function startCompile(job: Job, flags: string[]): i64 {
-  // This program's own flags for the run are of no use to one that makes machine code.
-  const own = flags.filter((f) => f == "--concise" || f.startsWith("--color="))
-  const argv = [
-    COMPILES + job.file.exe,
-    "test",
-    ...own,
-    ...roots,
-    job.file.path,
-  ]
-  return start("/proc/self/exe", argv, made(job.out), made(job.err), [])
+// Starts a copy of this program by `name` with command line `argv`. It can't see whether this one's stdout is a terminal, so
+// it is told in place of `--color=auto`; `always` and `never` stand behind that and win.
+function startCopy(name: string, argv: string[], err: string): i64 {
+  const rest = argv.slice(1, argv.length).filter((a) => a != "--color=auto")
+  return start(
+    "/proc/self/exe",
+    [name, argv[0], colorFlag(), ...rest],
+    made("/dev/null"),
+    made(err),
+    [],
+  )
 }
 
-// Why the file of the ended `job` has no program, or null.
-function whyNone(job: Job, code: i32): string | null {
+// Starts the one that writes the program of command line `argv` to `exe`.
+function startCompile(exe: string, err: string, argv: string[]): i64 {
+  return startCopy(COMPILES + exe, argv, err)
+}
+
+// Whether a trap or a signal ended the copy that said `said`, which is a mistake of the compiler.
+function trapped(said: string, code: i32): boolean {
+  const lines = split(trimEnd(said), "\n")
+  return code > 128 || lines[lines.length - 1].startsWith("trap: ")
+}
+
+// Why there is no program at `exe` for the file at `path`, whose compile ended with `code`, or null.
+function whyNone(
+  path: string,
+  exe: string,
+  err: string,
+  code: i32,
+): string | null {
+  const said = saidBy(err)
   if code == 0 { return null }
-  const why = readTextFile(job.file.exe + ".why")
+  const why = readTextFile(exe + ".why")
   if why is string { return why }
-  const said = textOf(job.err)
   // It ends with 1 where it can't write what it made, as on a full disk.
-  const isBug = if code == 1 { "" } else { "\0" }
-  return "\{isBug}the compile of `\{job.file.path}` stopped with exit \{code}\n\{said}"
+  const isBug = if code == 1 && !trapped(said, code) { "" } else { "\0" }
+  return "\{isBug}the compile of `\{path}` stopped with exit \{code}\n\{said}"
+}
+
+// The name of a program that writes to a report how it ends (`linux.vl:TESTS`).
+function reportsTo(
+  errors: i64,
+  numbers: string,
+  paths: string[],
+  filter: string,
+): string {
+  const sizes = paths.map((p) => "\{p.length}")
+  return "\{TESTS}\{errors} \{numbers} \{join(sizes, " ")}\n\{join(paths, "")}\{filter}"
 }
 
 function startTests(job: Job): i64 {
@@ -385,8 +478,7 @@ function startTests(job: Job): i64 {
   }
   const tells = if asked.streams { 1 } else { 0 }
   const paths = [job.out, job.report, job.file.path]
-  const sizes = paths.map((p) => "\{p.length}")
-  const name = "\{TESTS}\{errors} \{job.first} \{tells} \{join(sizes, " ")}\n\{join(paths, "")}\{asked.filter}"
+  const name = reportsTo(errors, "\{job.first} \{tells}", paths, asked.filter)
   return start(
     job.file.exe,
     [name],
@@ -403,8 +495,8 @@ function textOf(path: string): string {
 
 // What ended the program with exit code `code` in a test or in its top level, by what it wrote before it stopped, as the
 // report of `vl test` says it.
-function whyEnded(job: Job, code: i32, isTest: boolean): string {
-  const lines = split(trimEnd(textOf(job.err)), "\n")
+function whyEnded(err: string, code: i32, isTest: boolean): string {
+  const lines = split(trimEnd(textOf(err)), "\n")
   const last = lines[lines.length - 1]
   if last == "" {
     return if code > 128 { "the program was ended by signal \{code - 128}" } else { "the program ended with exit code \{code}" }
@@ -484,7 +576,7 @@ function readReport(job: Job, code: i32): i32 {
     // A test that ends the program ends the run, as where the tests run in this process.
     finish(code)
   }
-  const why = whyEnded(job, code, hasTop)
+  const why = whyEnded(job.err, code, hasTop)
   if !hasTop {
     if job.first == 0 {
       f.top = printed(0, out.length)
@@ -521,4 +613,280 @@ function nextTest(f: TestFile, first: i32): i32 {
   return -1
 }
 
-serveCommand({ source, begin, run, test, done, leave })
+// ── vl run --batch ───────────────────────────────────────────────────────────
+
+// A file of the batch: the path of its `.out` and `.err` without those, the program at `exe`, and why there is none.
+type Case = {
+  path: string,
+  to: string,
+  exe: string,
+  why: string | null,
+  left: i64, // the nanoseconds it may still take
+}
+
+const TOO_LONG = "the case ran past --case-timeout"
+
+// How many cases compile before the first of their programs runs, which bounds what they take on the disk.
+const BATCH_CHUNK = 64
+
+// Runs each file of a `vl run --batch` as a `vl run` of its own (`cli.vl:cliRunBatch` has the `fields`): copies of this
+// one compile a chunk of them, then their programs run one after the other in the order given. With a time limit, which
+// is wall time, one compiles at a time.
+function runBatch(fields: string[]) {
+  refuseFields(fields)
+  refuseMemory(line)
+  const rest = fields.slice(5, fields.length)
+  const dir = rest[0]
+  const seconds = parseI64(rest[1])
+  const flags = split(rest[2], "\n")
+  const bad = ensureDir(dir)
+  if bad != null {
+    stderr.writeLine(
+      "Error: creating --out-dir `\{dir}`\n\nCaused by:\n    \{osError(bad)}\n",
+    )
+    finish(1)
+  }
+  const cases: Case[] = []
+  for i in 3 until rest.length step 2 {
+    cases.push(
+      {
+        path: rest[i + 1],
+        to: dir.joinPath(rest[i]),
+        exe: "",
+        why: null,
+        left: (seconds ?? 0) * 1000000000,
+      },
+    )
+  }
+  const most = if seconds == null { copiesAtOnce(jobsAtOnce(), 1) } else { 1 }
+  for from in 0 until cases.length step BATCH_CHUNK {
+    const some = cases.slice(from, from + BATCH_CHUNK)
+    for c in some {
+      while running.length >= most { awaitOne() }
+      compileCase(c, flags, seconds != null)
+    }
+    while running.length > 0 { awaitOne() }
+    for c in some {
+      runCase(c, seconds != null)
+      while running.length > 0 { awaitOne() }
+    }
+  }
+}
+
+// Does `then` when `process` ends, or once it is ended where `c` has a time limit and none is left; `then` is told
+// which.
+function awaitCase(
+  c: Case,
+  isTimed: boolean,
+  process: i64,
+  then: (code: i32, isLate: boolean) => void,
+) {
+  running[process] = (code) => then(code, false)
+  if !isTimed { return }
+  const start = monotonicNanos()
+  const ended = endsWithin(process, c.left ~/ 1000000)
+  if ended < 0 { stop("cannot wait for a program: os error \{-ended}") }
+  c.left -= monotonicNanos() - start
+  if ended > 0 && c.left > 0 {
+    awaitOne()
+    return
+  }
+  running.delete(process)
+  endBeside(process)
+  then(0, true)
+}
+
+function compileCase(c: Case, flags: string[], isTimed: boolean) {
+  c.exe = scratchFile()
+  const err = scratchFile()
+  const argv = ["run", ...flags, ...roots, c.path]
+  awaitCase(c, isTimed, startCompile(c.exe, err, argv), (code, isLate) => {
+    c.why = if isLate { TOO_LONG } else { whyNoCase(c, err, code) }
+    removeFile(err)
+  })
+}
+
+// Why case `c` has no program, as its `.err` says it, or null.
+function whyNoCase(c: Case, err: string, code: i32): string | null {
+  // A file with a mistake is refused on stderr with exit code 1.
+  const said = trimEnd(saidBy(err))
+  const hasWhy = pathExists(c.exe + ".why") == true
+  if code == 1 && !hasWhy && !trapped(said, code) {
+    for head in ["Error: ", "vl: "] {
+      if said.startsWith(head) { return said.slice(head.length, said.length) }
+    }
+    return said
+  }
+  const why = whyNone(c.path, c.exe, err, code)
+  if why == null || !why.startsWith("\0") { return why }
+  return "the compiler made a mistake: " + why.slice(1, why.length)
+}
+
+// Runs the program of case `c`, and writes its `.out` and, where it failed, its `.err`.
+function runCase(c: Case, isTimed: boolean) {
+  const out = c.to + ".out"
+  const told = (why: string | null) => {
+    // One that an earlier run left would say that this case failed.
+    const bad = if why == null { removeFile(c.to + ".err") } else { writeFile(c.to + ".err", (trimEnd(why) + "\n").bytes()) }
+    if why != null && bad != null { stop(bad.msg) }
+    removeFile(c.exe)
+    removeFile(c.exe + ".why")
+  }
+  const fd = made(out)
+  if c.why != null {
+    closeFile(fd)
+    told(c.why)
+    return
+  }
+  const err = scratchFile()
+  const report = scratchFile()
+  const errors = sharedErrors()
+  const name = reportsTo(errors, "0 0", [out, report, c.path], "")
+  awaitCase(
+    c,
+    isTimed,
+    start(c.exe, [name], fd, made(err), [errors]),
+    (code, isLate) => {
+      // Only a call of `exit` writes to the report.
+      const asked = textOf(report) != ""
+      const why = if isLate { TOO_LONG } else if code == 0 { null } else if asked { "the program exited with code \{code}" } else { whyEnded(err, code, false) }
+      removeFile(err)
+      removeFile(report)
+      told(why)
+    },
+  )
+}
+
+// ── vl check of several files ────────────────────────────────────────────────
+
+// The files that `vl check` found, and whether each comes from a directory.
+type Root = { path: string, fromDir: i32 }
+const checkRoots: Root[] = []
+
+// What a copy of this program made of a file: its part of the report, or why it has none (`cli.vl:cliCheckPooled`).
+type Checked = { status: 0 | 1 | 2, text: string }
+
+// How many files a copy checks at most.
+const CHECKS_AT_ONCE = 32
+
+// For a copy: the files it checks, and where its report goes.
+let checksNext = 0
+let checksEnd = 0
+let checksTo = ""
+
+function beginCheck() {
+  if checksSome == "" {
+    cliCheckRoots(1, -1, [])
+    return
+  }
+  const words = split(checksSome, " ")
+  checksNext = parseI32(words[0]) ?? 0
+  checksEnd = parseI32(words[1]) ?? 0
+  const list = join(words.slice(2, words.length), " ")
+  checksTo = "\{list}.\{checksNext}"
+  const text = readTextFile(list)
+  if text is IoError { stop(text.msg) }
+  const of: Root[] = []
+  for x in split(text, "\0") {
+    if x != "" {
+      of.push(
+        { path: x.slice(1, x.length), fromDir: if x[0] == '1' { 1 } else { 0 } },
+      )
+    }
+  }
+  cliCheckRoots(2, checksNext, of)
+}
+
+// A copy is done with a file: `payload` is its part of the report, and only good with exit code 0. A file that needs
+// more than itself is left to the one that started this, and what a copy keeps of it is no use for another.
+function checked(payload: string) {
+  const isDone = cliExitCode() == 0
+  const text = if isDone { "0\{payload}" } else { "1" }
+  const bad = appendTextFile(checksTo, "\{text.length}\n\{text}")
+  if bad != null { stop(bad.msg) }
+  checksNext += 1
+  if !isDone || checksNext == checksEnd { finish(0) }
+  cliCheckRoots(2, checksNext, [])
+}
+
+// Checks the files by copies of this program, and answers with what they made of each, in order. `owed` tells of a
+// `--batch`, which has a record of its own for each file.
+function checkAll(owed: string) {
+  const n = checkRoots.length
+  const isBatch = owed.startsWith("batch")
+  const own = getEnv("VL_JOBS")
+  // Several checks that start together each read the same free memory, so without `$VL_JOBS` there are two at most.
+  const jobs = if own is string { jobsAtOnce() } else { min(processors(), 2) }
+  const most = min(copiesAtOnce(jobs, 2), n)
+  // A verdict on a module takes an engine, and the one that asks for it stops.
+  if owed == "batch codegen" || most < 2 && !isBatch {
+    for _ in checkRoots { cliCheckPooled({ status: 1, text: "" }) }
+    return
+  }
+  const list = scratchFile()
+  const text = join(checkRoots.map((r) => "\{r.fromDir}\{r.path}\0"), "")
+  const bad = writeFile(list, text.bytes())
+  if bad != null { stop(bad.msg) }
+  const did: (Checked | null)[] = checkRoots.map((_r) => null)
+  // Small shares, so that none waits for one that has the large files.
+  const share = max(1, min(CHECKS_AT_ONCE, n ~/ (most * 4)))
+  const waiting: { from: i32, end: i32 }[] = []
+  for from in 0 until n step share {
+    waiting.push({ from, end: min(n, from + share) })
+  }
+  waiting.reverse()
+  while true {
+    while running.length < most {
+      const some = waiting.pop()
+      if some == null { break }
+      const err = scratchFile()
+      const name = "\{CHECKS}\{some.from} \{some.end} \{list}"
+      running[startCopy(name, line, err)] = (code) => {
+        const from = readChecked("\{list}.\{some.from}", some.from, did)
+        const said = saidBy(err)
+        if from == some.end { return }
+        // One that has checked others first may have ended for what it kept of them, so a fresh one tries again.
+        const isFresh = from == some.from
+        if isFresh { did[from] = whyUnchecked(said, err, code) }
+        const next = if isFresh { from + 1 } else { from }
+        if next < some.end { waiting.push({ from: next, end: some.end }) }
+      }
+    }
+    if running.length == 0 { break }
+    awaitOne()
+  }
+  // This one may check some files itself, and end at one.
+  removeTree(list.dirname())
+  for d in did { cliCheckPooled(d ?? { status: 1, text: "" }) }
+}
+
+// Reads the report at `path` of a copy that began at file `from` into `did`: the first file that it has nothing of.
+function readChecked(path: string, from: i32, did: (Checked | null)[]): i32 {
+  const text = readFile(path)
+  if text is IoError { return from }
+  let next = from
+  let at = 0
+  while at < text.length {
+    let line = at
+    while line < text.length && text[line] != '\n' { line += 1 }
+    const size = parseI32(decodeUtf8Lossy(text.slice(at, line)))
+    // It was ended while it wrote.
+    if size == null || line + 1 + size > text.length { break }
+    at = line + 1 + size
+    did[next] = {
+      status: if text[line + 1] == '0' { 0 } else { 1 },
+      text: decodeUtf8Lossy(text.slice(line + 2, at)),
+    }
+    next += 1
+  }
+  return next
+}
+
+// A copy ended with `code` on the first file it had. Where it stopped by itself, the one that started it checks the file
+// and says why.
+function whyUnchecked(said: string, err: string, code: i32): Checked {
+  if !trapped(said, code) { return { status: 1, text: "" } }
+  return { status: 2, text: whyEnded(err, code, false) }
+}
+
+serveCommand({ source, begin, run, serve, done, leave })
