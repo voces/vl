@@ -338,8 +338,8 @@ print(1 == "1") // refused: cannot compare i32 with string
 
 **`null`** can be compared with a value of any type. If the value cannot be `null` at that point,
 the answer is always the same, and VL warns (`dead-null-test`, [diagnostics.md
-§D3.1b](diagnostics.md#d3-1b)). Inside a generic function, there is no warning for a value whose
-type comes from the caller.
+§D3.1b](diagnostics.md#d3-1b)): such a test is unneeded code, not a mistake. Inside a generic function, there is
+no warning for a value whose type comes from the caller.
 
 ```vl
 function f(x: i32) {
@@ -375,10 +375,10 @@ A map key or set element that is or holds such a value can stop the program in t
 
 An object equals itself, unless it holds a NaN.
 
-> Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
-> number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
-> `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
-> it only warns, as an unneeded `??` does.
+> Why: `==` compares values, and the order in which a map was filled is not part of its value. Among values of one
+> declared type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. So the keys of a map do not depend on
+> the order in which they are added. Only empty lists in fields that the type does not show can break this
+> ([E3.1b](#e3-1b)).
 
 > Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
 > object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
@@ -393,14 +393,14 @@ narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagn
 §D3.1](diagnostics.md#d3-1)).
 
 - **Two different number types** share no value.
-- **Two list types** share the empty list, even if their elements share nothing. Such lists are
-  equal only when both are empty. Two lists of different number types are still refused when you compare
-  them directly, by [E3.1](#e3-1).
+- **Two list types** share a value if their element types do. This goes for empty lists too
+  ([E3.1b](#e3-1b)). Two set types share a value if their element types do, and two map types if both their
+  keys and their values do.
 
 ```vl
 const a: i32[] = []
 const b: string[] = []
-print(a == b) // prints true
+print(a == b) // refused: cannot compare i32[] with string[]
 ```
 
 - **Two record types** can be compared only if they have the same field names and the types of each
@@ -418,26 +418,23 @@ print(p == q) // refused: cannot compare P with Q
 - **With a union**, each member of one side is compared with each member of the other. If one pair
   shares a value, the comparison is allowed. The other pairs are then not refused, only not equal, even
   where comparing the two types directly is refused. Two values are equal when they are one value that
-  belongs to both members.
+  belongs to both members. For empty lists, see [E3.1b](#e3-1b).
 
 ```vl
 function u(k: i32): i32[] | string[] | string {
-  if k == 0 { const e: i32[] = []; return e }
-  if k == 1 { const e: string[] = []; return e }
-  return "s"
+  if k == 0 { return [1] }
+  if k == 1 { return ["1"] }
+  return "1"
 }
-print(u(0) == u(1)) // prints true
-const x: i32[] | string[] | string = [1]
-const y: i32[] | string[] | string = ["1"]
-print(x == y)       // prints false
-print(u(0) == u(2)) // prints false
+print(u(0) == u(0)) // prints true
+print(u(0) == u(1)) // prints false
+print(u(1) == u(2)) // prints false
 ```
 
-In this example, both lists in the first comparison are empty. A number never equals a string, and a
-list never equals a string.
+A number never equals a string, and a list never equals a string.
 
 Numbers of two types are not equal inside a union either. Here the `i32[]` pair makes the comparison
-allowed, and an `i32[]` with an `f32[]` gives `false`, unless both are empty:
+allowed, and an `i32[]` with an `f32[]` gives `false`, even if both are empty:
 
 ```vl
 function w(k: i32): i32[] | f32[] {
@@ -452,11 +449,69 @@ print(w(0) == w(0)) // prints true
 These rules apply at every depth. Fields that a type does not show are compared as
 [records.md §T4.3](records.md#t4-3) says.
 
-> Why: A comparison of types that share no value is always false, so it is a mistake. The empty list
-> belongs to every list type, as `is` treats it too. A union is a set of values, so `==` asks whether two
-> values are the same, not which member they came from, and it answers the same with and without the union.
-> Records with other field names are refused by choice, so that `==` only compares fields that both types
-> show.
+> Why: A comparison of types that share no value is always false, so it is a mistake. A union is a set of
+> values, so `==` asks whether two values are the same, not which member they came from. Records with other
+> field names are refused by choice, so that `==` only compares fields that both types show.
+
+> Status: partial: a record, or a list, map or set of numbers, beside a union in which no member of its kind shares a value
+> with it gives `false` and is not refused.
+
+### <a id="e3-1b"></a>**E3.1b** Comparing empty lists, maps and sets
+
+An empty list keeps its element type, and `==` looks at it. Two empty lists are equal if some value could
+belong to both element types:
+
+```vl
+type K = 0 | 1
+const a: i32[] = []
+const k: K[] = []
+print(a == k) // prints true
+```
+
+Maps and sets follow the same rules as lists here.
+
+- **In one union**, two empty lists whose element types share no value are not equal:
+
+```vl
+type U = i32[] | string[]
+const n: i32[] = []
+const s: string[] = []
+const a: U = n
+const b: U = s
+print(a == a) // prints true
+print(a == b) // prints false
+```
+
+- **Close types in one union** do not keep empty lists apart. An empty `(1 | 2)[]` and an empty `(3 | 4)[]`
+  are equal there, although you cannot compare them directly. The same goes for lists of records with other
+  field names, and for a `new` type beside a type that includes its base.
+- **If nothing has decided the element type** ([records.md §T6.1a](records.md#t6-1a)), an empty list equals
+  every empty list. So for any list `x`, `x == []` asks whether `x` is empty.
+- **A test of the elements** does not change the type that a list was made with. So `==` gives the same answer
+  before `if x is K[]` and inside it.
+- **Through a `readonly` type**, a list is compared by the element type that you read it at.
+- **Other members of a union can link two empty lists.** The two are then equal, although their own types share
+  no value. Below, an empty `(i32 | string)[]` equals both of the others, so these are equal as well:
+
+```vl
+type L = i32[] | string[] | (i32 | string)[]
+const n: i32[] = []
+const s: string[] = []
+const a: L = n
+const b: L = s
+print(a == b) // prints true
+```
+
+A link can go through several members, each sharing a value with the next. It can also be inside the members,
+such as in a field. Then all empty lists in the two linked members are equal, also those in other fields.
+
+Between variables of different types, `==` on empty lists is not always transitive: an empty `(i32 | string)[]`
+equals an empty `i32[]` and an empty `string[]`, which cannot be compared. The same goes for records that hold
+such lists in a field that their common type does not show ([records.md §T4.3](records.md#t4-3)).
+
+> Why: `==` tells an empty `i32[]` from an empty `string[]`, as `is` does
+> ([narrowing.md §N2.2b](narrowing.md#n2-2b)). Close types are not told apart, so that two values compare alike
+> alone and inside a list or record. A link makes two empty lists equal so that `==` stays transitive in one union.
 
 ### <a id="e3-2"></a>**E3.2** Comparing floats
 
