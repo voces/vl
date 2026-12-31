@@ -875,7 +875,8 @@ two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>
 
 For any two records, one of these must hold, or the union is refused at the call:
 - **A literal tells them apart.** Both have a field of the same name whose type is a literal or a union of
-  literals, without `null`; `boolean` is not one. The two have no value in common, and at least one of them is a single literal.
+  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one of
+  them is a single literal.
 - **Each has a field of its own**, which the other lacks and which can't be `null`.
 
 ```vl
@@ -902,8 +903,8 @@ const r = fromJson<Person | Company>("{\"name\": \"Ann\"}") // refused: JSON can
 
 An object is read as the one record whose literals it matches and whose needed members it has. The types of the
 other fields do not count, and a member that is `null` counts as missing. An object that fits more than one record
-is a `"mismatch"`, and so is one that fits none. The error is `"missing"` instead if the object matches a literal of
-exactly one record, contradicts none of that record's literals, and only lacks members.
+is a `"mismatch"`. For an object that fits none, the error is `"missing"` if it matches a literal of exactly one
+record, contradicts none of that record's literals, and only lacks members, and else `"mismatch"`.
 
 ```vl
 import { JsonError, fromJson } from "std:json"
@@ -1037,8 +1038,9 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 > you choose. A `null` field is written because a missing member and a `null` one are different texts. JSON has
 > no way to refer to a value again, so a value that contains itself has no text.
 
-> Status: partial: `toJson` refuses some unions of two records where a field is `readonly` in one and has another number
-> type in the other, as a test between them is ([records.md §T4.9](records.md#t4-9)).
+> Status: partial: `toJson` refuses some unions of two records where a field, or one inside it, is `readonly` in one and
+> has another number type in the other, such as `{ readonly n: f64 | string }` and `{ n: i32 | string }`, as a test
+> between them is ([records.md §T4.9](records.md#t4-9)). The error names a line of `std:json` and not the call.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 

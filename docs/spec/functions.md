@@ -1805,7 +1805,7 @@ print(names(p)) // prints ab
 | `F` | the field's type; nothing is known about it until a `match` or test on `F` ([T9.11e](#t9-11e)) |
 | `f.name` | the field's name, as a string literal |
 | `f.index` | the field's position in the walk, as an `i32` literal |
-| `x.[f]` | reads the field from `x`, a value of type `T`, or a variable that a test shows to be one ([T9.11e](#t9-11e)); then it has the type that the field has in `x` |
+| `x.[f]` | reads the field from `x`, a value of type `T` |
 | `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3a](statements.md#s2-3a)); `v` must convert to `F` |
 
 ```vl
@@ -1830,6 +1830,31 @@ function total<T>(x: T): i32 {
   for field f: F in T { n = n + x.[f] } // refused: `F` is a walk name with no bound: match `F` first
   return n
 }
+```
+
+**Reading from a wider type.** `x` can also be a record whose type fits `T`, or a variable that a test shows to be a
+`T`. `x.[f]` then has the type that the field has in `x`. That can be wider than `F`, because a test shows a record
+only for reading ([narrowing.md §N1.2](narrowing.md#n1-2)).
+
+```vl
+type A = { n: i32, a: i32 }
+type B = { n: i32 | null, b: i32 }
+function sum<M, T>(x: T): i32 {
+  let n = 0
+  if x is M {
+    for field f: F in M {
+      match F {
+        i32 => {
+          n = n + (x.[f] ?? 0)
+        }
+        _ => {}
+      }
+    }
+  }
+  return n
+}
+const x: A | B = { n: 3, a: 1 }
+print(sum<A, A | B>(x)) // prints 4
 ```
 
 `f` is not a value and has no other use. In `x.[e]`, `e` must be the walk's own `f`, because this is
@@ -1924,7 +1949,9 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > value is only read, so a walk cannot change a `readonly` field
 > ([records.md §T4.9](records.md#t4-9)).
 
-> Status: partial: a walk body that uses `F` with no match is checked at each call, not at the declaration.
+> Status: partial: a walk body that uses `F` with no match is checked at each call, not at the declaration. For `x.[f]`,
+> a test counts only for a parameter or a variable of the same function, not for a variable of the module, a field, or
+> a function inside the test.
 
 ### <a id="t9-12a"></a>**T9.12a** Walking a union's members
 
