@@ -235,42 +235,12 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 build from nothing: the bytes, the refusals and which modules were walked. `kept.vl` does the same for the
 functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says what `scripts/other-builds.vl` builds twice.
 
-## What an edit still costs
-
-A check of the compiler (483 files) after an edit of one takes 8.6 s, where 3 files are walked. The rest is work for the
-files that are kept, and grows with the program:
-
-- Each kept file's record is read and decoded, and each of its questions is asked once.
-- `brokenWrites`, `refuseGrowing` and the storage of every slot (`storage.vl:closed`) look at the whole program.
-- Every file is loaded, and its text outside function bodies is parsed.
-- Garbage collection of what all of that holds takes about a quarter.
-
-Reading only what an edit reaches needs a summary of each file for the checks of the whole program (its writes, puts,
-calls and growing steps), and one digest of everything a file rests on, compared before its record is opened.
-
 ## What a program pays for `std`
 
 A new program takes the modules of `std` from the cache folder like any other, whichever program left them
 there: their types follow from their own text ([M7.1](../../spec/modules.md#m7-1)), so an importer changes none.
 What depends on it is which instances it asks for (`indexOf` in a list of its own record type, a function that takes
 its lambda), and the code of a function, whose key holds how the program stores each type.
-
-Processor time per program, over 128 test programs that import `std`, new text each (5 G fuel is about a second):
-
-| Cost | |
-|---|---|
-| compile with nothing kept | 171 M fuel |
-| compile with `std` kept | 111 M fuel: reading records and asking their questions again is 11%, parsing 21% |
-| the same if each found all its instances of `std` | about 20% less than that, some 4 ms |
-| machine code, of a small program that uses `std:json` | 53 ms of 84 ms from its text to the end of its run |
-
-**`std` isn't kept as objects in one process.** That saves at most the 11% and the part of the parse and the link that
-is `std`'s, about 7 ms a program, and the state of the compiler that one program leaves would have to be told apart
-from what is kept. `vl check --batch` has one compiler for many programs, and goes through the bytes too.
-
-**Machine code is kept by module, not by function.** Kept by function in one process, 97% of the functions are found
-again in a batch of like programs, but it saves 10% of the processor time on the test programs above and
-nothing in `vl test`. `vl run --batch` and `vl test` make it on their worker threads.
 
 ## Gaps
 
@@ -284,4 +254,7 @@ nothing in `vl test`. `vl run --batch` and `vl test` make it on their worker thr
 - The copy that `remadeOf` makes has no `asker`, so a generic function that calls itself through another could ask there
   for another instance than its first walk did (`calls.vl:isAround`). No program is known that shows it.
 - A program in which one function comes to fifty others of itself is walked whole by each build (`growth.vl:isDeep`).
-- A parse still reads the text of every file outside its function bodies.
+- An edit of one file still costs work that grows with the program: every file is loaded and its text outside function
+  bodies parsed, each kept record is read and its questions asked, and `brokenWrites`, `refuseGrowing` and
+  `storage.vl:closed` look at the whole program. The step that removes it: a summary of each file for the checks of the
+  whole program, and one digest of all that a file rests on, compared before its record is opened.
