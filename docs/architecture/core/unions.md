@@ -18,6 +18,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
 | which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
+| whether two types can hold one value | `compiler/core/tests.vl:haveCommon`, by what a place knows each as | `equalSeveral`, `exprs.vl:namesApart`, `areShownApart` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -217,6 +218,8 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
+- A `==` that is always false because a place knows one member of a value as several types: `haveCommon` and
+  `equals.vl:oneOf` ask each of them.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
