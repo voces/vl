@@ -947,9 +947,10 @@ print(ns[0]) // prints 7
 ```
 
 ```vl
-function toList<T>(x: T | T[]): T[] { return if x is T[] { x } else { [x] } }
-print(toList([1, 2]).length) // prints 2
-print(toList(3).length) // prints 1
+function listOf<T>(_x: T | T[]): T[] { return [] }
+const xs = listOf([1, 2]) // an i32[]
+xs.push(3)
+print(xs[0]) // prints 3
 ```
 
 ```vl
