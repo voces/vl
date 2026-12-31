@@ -2418,6 +2418,16 @@ export class Interp {
     return r.k === "list" && r.ro ? r : null;
   }
 
+  // Type `t` of a place without a written type: an `i32` for a small integer (T1.3b).
+  grown(t: Ty, env: Env): Ty {
+    let r: Ty;
+    try { r = this.resolve(t, env); } catch { return t; }
+    const i32: Ty = { k: "name", name: "i32", args: [] };
+    const isSmall = (x: Ty) => x.k === "name" && x.name in SUBWORD;
+    if (isSmall(r)) return i32;
+    return r.k === "union" && r.arms.some(isSmall) ? { ...r, arms: r.arms.map((a) => isSmall(a) ? i32 : a) } : t;
+  }
+
   // A delivery: convert per T2.6 (in place for a fresh container), then check the value fits.
   deliver(v: Val, t: Ty | null, env: Env, what: string): Val {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
@@ -2559,7 +2569,7 @@ export class Interp {
       const fill = !mentionsParam(rf, env) && (!v.decl.ret || v.decl.params.some((p, i) => !p.ty && !p.rest && i < rf.params.length));
       if (fill) {
         try {
-          const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < rf.params.length && !mentions(rf.params[i], "any") ? { ...p, ty: rf.params[i] } : p);
+          const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < rf.params.length && !mentions(rf.params[i], "any") ? { ...p, ty: rf.params[i], taken: true } : p);
           for (const p of params) if (p.ty) this.resolve(p.ty, v.env);
           this.resolve(rf.ret, v.env);
           w = new Fn({ ...v.decl, params, ret: v.decl.ret ?? rf.ret }, v.env);
@@ -2829,7 +2839,7 @@ export class Interp {
         if (!letTy && s.kind === "let" && s.e) {
           try {
             const st = this.staticTy(s.e, env);
-            if (st && !mentionsParam(st, env) && this.resolve(st, env).k === "union") letTy = st;
+            if (st && !mentionsParam(st, env) && this.resolve(st, env).k === "union") letTy = this.grown(st, env);
           } catch { /* keep unannotated */ }
         }
         env.vars.set(s.name, { v, ty: letTy, mut: s.kind === "let", tree, home: env, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, letTy, env), letTy, env) });
@@ -3258,7 +3268,7 @@ export class Interp {
             neverNull = !!rt && rt.k === "name" && NUMERIC.has(rt.name);
           } catch { neverNull = false; }
         }
-        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
+        env.vars.set(p.name, { v, ty: p.taken && p.ty ? this.grown(p.ty, env) : p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
       if (!viaValue) this.bindBesideEmpty(d, pos, named, bind, env);

@@ -595,7 +595,7 @@ A function that chooses a branch by type is an exception ([T9.11g](#t9-11g)).
 **The parameter keeps its argument's type.** Assigning the parameter to a variable of another type
 converts the value there and does not change the parameter, as for a variable that holds a literal
 ([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed. A small integer is the
-exception: a parameter that the function assigns to is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
+exception: an unannotated parameter that the function assigns to is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
 
 ```vl
 function half(x) {

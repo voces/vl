@@ -282,7 +282,7 @@ What gives a wrong answer without a message is in [core-open-work.md](../../inte
 - A choice of a number and null, or one beside a function in a new record, says the type of its literals to a type parameter:
   `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)` isn't.
 - A list of numbers that do not all fit beside a list of small integers keeps its own type: `f() ?? [1000]` for `f():
-  u8[] | null` is an `i32[] | u8[]`, and `f() ?? [1]` a `u8[]`.
+  u8[] | null` is an `i32[] | u8[]`, and `f() ?? [1]` a `u8[]`. In `if a { b } else if c { 1 } else { null }` 1 is an `i32`.
 - `let s = "a"` is a `string`, and goes to no place of `"a" | "b"`. So is a `let` whose stores are literals.
 - A cast to `f32` or `f64` is refused where its operand is a choice that holds a radix constant's bits in an `i64`
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).

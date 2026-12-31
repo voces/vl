@@ -140,7 +140,7 @@ a single number decides is an `i32`, as in `id(bs[0])` for `function id<T>(x: T)
 at the place that takes the result, decides otherwise: `id<u8>(bs[0])`, or `const a: u8 = id(bs[0])`.
 
 Inside such a function a variable that begins with a `T` holds `T`s, also a `let` or a loop variable. So a sum needs a
-type that you name. Without the `<T>`, as `function sum(xs)`, `t` is an `i32` and the sum is 300.
+type that you name:
 
 ```vl
 function sum<T>(xs: T[]): T {
@@ -152,6 +152,8 @@ print(sum([1, 2])) // prints 3
 const bs: u8[] = [200, 100]
 print(sum(bs)) // refused: `t`: expected u8, got i32
 ```
+
+Without the `<T>`, as `function sum(xs)`, `t` is an `i32` and the sum is 300.
 
 > Why: A sum that begins with a byte can grow past 255, so a place that can change makes room for it. In a generic
 > function the name `T` promises the caller's own type.
@@ -171,7 +173,7 @@ put(256) // prints 7
 ```
 
 A small integer is also an `i32`, and any other small type that holds its value. An `i64` or a float is never a `u8`:
-cast it with `as?` ([expressions.md §E8.3](expressions.md#e8-3)). In a `match` on types, put the `u8` arm before the
+cast it with `as?` ([expressions.md §E8.3](expressions.md#e8-3)). In a `match` on a type, put the `u8` arm before the
 `i32` arm, which takes a `u8` too:
 
 ```vl

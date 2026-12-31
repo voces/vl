@@ -121,7 +121,8 @@ its own, and a function value that does what another module than the one that na
 
 - In a function called for a `u8[]`, a byte of which the text says nothing keeps the type `u8` in a place without a
   written type where a `T` or a function that may have one went into it: `let b = xs.map((_p) => s.charCodeAt(0))[0]`,
-  and `b = 1000` is then refused.
+  and `b = 1000` is then refused. So does one out of a list or record that a call made of it, as `wrap(ys[0])` for
+  `function wrap<U>(x: U): U[]`, or that a function declared in the body gives.
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that
