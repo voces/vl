@@ -108,7 +108,6 @@ import {
 import { ByteChunk, ByteRope, ropeNew, writerNew } from "./gen_state"
 
 import { extCollect } from "./extents"
-import { SYSTEM_MODULE, nameIsFsIntrinsic } from "./check_intrinsics"
 import { some } from "std:array"
 import {
   nodeLastTok,
@@ -183,8 +182,8 @@ export type Driver = {
   core: Core | null,
   // Whether the emitter shapes the module for the optimizer (`setOptimized`).
   optShape: boolean,
-  // Whether the program is to run without a host (`setNative`).
-  native: boolean,
+  // What each program is given in place of a host (`setHostModule`).
+  host: HostModule | null,
   // Which of the sections for a reader of the file go into it (`setEmitNames`, `setEmitSrcMap`).
   names: boolean,
   srcMap: boolean,
@@ -236,7 +235,7 @@ function driverNew(): Driver {
     entryAcc: cpAccNew(),
     core: null,
     optShape: false,
-    native: false,
+    host: null,
     names: false,
     srcMap: true,
     checksOnce: false,
@@ -699,8 +698,11 @@ export function setOptimized(on: i32): i32 {
   return 0
 }
 
-// Has each later build bring along the module that serves what a host would, for `compiler/native/`.
-export function setNative() { driver.native = true }
+// The module that serves what a host would, and which names are the host's.
+export type HostModule = { key: string, serves: (name: string) => boolean }
+
+// Has each later build bring that module along where a module names one of these or declares an `extern` function.
+export function setHostModule(host: HostModule) { driver.host = host }
 
 // Whether the file ends with the wasm name section, off by default so that goldens keep their bytes: a trap's
 // backtrace then shows real function names. It changes nothing else, so only a host asks (`vl run`,
@@ -2854,9 +2856,9 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
   if file.homes.holes && key != TPL_RENDER_MODULE {
     modInjectEdge(file, TPL_RENDER_MODULE, 1)
   }
-  // In a native program, the module that serves what a host would.
-  if drv.native && key != SYSTEM_MODULE && toks.some(asksHost) {
-    modInjectEdge(file, SYSTEM_MODULE, 1)
+  const host = drv.host
+  if host != null && key != host.key && toks.some((t) => asksHost(host, t)) {
+    modInjectEdge(file, host.key, 1)
   }
   // A built-in head's std home module, when a `.f(` spelling names one of its `self`-exports: the
   // same bare edge, so a method call can reach it with no name imported (E11.4 step 3).
@@ -2868,8 +2870,8 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
 }
 
 // Whether token `t` declares an `extern` function or names one of the host's.
-function asksHost(t: Tok): boolean {
-  return t.kind == "EXTERN" || t.kind == "IDENT" && nameIsFsIntrinsic(t.text)
+function asksHost(host: HostModule, t: Tok): boolean {
+  return t.kind == "EXTERN" || t.kind == "IDENT" && host.serves(t.text)
 }
 
 // The specifier line an injected home edge carries, which no source line has: the second when the

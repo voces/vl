@@ -116,7 +116,7 @@ empty.
   the traps, which send what waits, give wasm's reason on stderr and exit with 1.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
-  `driver.vl:setNative` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
+  `driver.vl:setHostModule` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
   of the host's function into one of this module's function of that name, before the passes, so both are checked and
   inlined like any other. A function that the module lacks stays the host's, and the file is refused.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
