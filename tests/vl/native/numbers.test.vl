@@ -26,17 +26,27 @@ import {
   sqrt,
   trunc,
 } from "std:math"
-import { Opnd, oiOf } from "../../../compiler/ir"
-import { REP_F32, REP_F64, REP_I32, REP_I64 } from "../../../compiler/rep_table"
+import { Opnd, oiOf, ovOf, sIf } from "../../../compiler/ir"
+import {
+  REP_BOOL,
+  REP_F32,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+} from "../../../compiler/rep_table"
 import {
   VOID,
+  body,
   done,
   let_,
   lines,
+  local,
   prim,
   print_,
   run,
+  set,
   start,
+  stmt,
 } from "../support/native_ir"
 
 // An operation from rep `from` to rep `to`, on two operands or on the first, and what it gives, both by their bits.
@@ -594,3 +604,59 @@ it("numbers of i64", () => {
     ],
   )
 })
+
+it(
+  "a cut without a sign, and tests that helpers write as wasm instructions",
+  () => {
+    const cuts = [
+      { x: 0.0, want: "0" },
+      { x: -0.5, want: "0" },
+      { x: 7.99, want: "7" },
+      { x: 9223372036854774784.0, want: "9223372036854774784" },
+      { x: 9223372036854775808.0, want: "-9223372036854775808" },
+      { x: 18446744073709549568.0, want: "-2048" },
+    ]
+    start(VOID)
+    for c in cuts {
+      print_(REP_I64, num(REP_I64, 0xb1, [ofBits(REP_F64, f64bits(c.x))]))
+    }
+    // 2 to the powers 32 and 63 as `f32`.
+    for x in [0x4f800000, 0x5f000000] {
+      print_(REP_I64, num(REP_I64, 0xaf, [ofBits(REP_F32, x)]))
+    }
+    print_(REP_I64, toBits(REP_F64, num(REP_F64, 0x9a, [ofBits(REP_F64, 1)])))
+    const wide: i64[] = [0, 1, 4294967296]
+    for x in wide {
+      print_(REP_BOOL, num(REP_BOOL, 0x45, [ofBits(REP_I32, x)]))
+      print_(REP_BOOL, num(REP_BOOL, 0x50, [ofBits(REP_I64, x)]))
+      const other = local(REP_I32)
+      set(other, oiOf(REP_I32, 1))
+      const zero = num(REP_BOOL, 0x50, [ofBits(REP_I64, x)])
+      stmt(sIf(zero, body(() => set(other, oiOf(REP_I32, 2))), [], -1, true))
+      print_(REP_I32, ovOf(other))
+    }
+    expect(lines(run("unsigned", [done()], []))).toEqual(
+      [
+        ...cuts.map((c) => c.want),
+        "4294967296",
+        "-9223372036854775808",
+        "-9223372036854775807",
+        "true",
+        "true",
+        "2",
+        "false",
+        "false",
+        "1",
+        "true",
+        "false",
+        "1",
+        "",
+      ],
+    )
+    for x in [-1.0, 18446744073709551616.0, 0.0 / 0.0] {
+      start(VOID)
+      print_(REP_I64, num(REP_I64, 0xb1, [ofBits(REP_F64, f64bits(x))]))
+      expect(run("notcut", [done()], []).code).toEqual(1)
+    }
+  },
+)

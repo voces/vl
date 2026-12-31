@@ -17,9 +17,9 @@ import {
   refuse,
 } from "./gen"
 import { max } from "std:math"
+import { writeArrays } from "./arrays"
 import { mostRoom } from "./chains"
 import {
-  BLOCKS_AT,
   CODE_AT,
   CONSTANTS_END_AT,
   FIRST_LIMIT,
@@ -28,13 +28,15 @@ import {
   HALF_AT,
   LIMIT_AT,
   LISTS_AT,
+  PAGES_AT,
   ROOM,
+  SEARCH_AT,
   SITES_AT,
   SITES_END_AT,
   TYPES_AT,
   WALKED_END_AT,
 } from "./collect"
-import { BLOCK, STEP, STEP_BITS } from "./layout"
+import { BLOCK, BLOCK_PAGES, PAGE, PAGE_BITS, STEP, STEP_BITS } from "./layout"
 import {
   ADD,
   AND,
@@ -118,7 +120,7 @@ function exit(a: Asm, code: i32) {
 
 export function newRuntime(a: Asm): Runtime {
   const prints: Map<string, i32> = Map()
-  for name in ["__print_i32__", "__print_i64__", "__print_bool__"] {
+  for name in ["__print_i32__", "__print_i64__", "__print_bool__", "__print_char__"] {
     prints[name] = newLabel(a)
   }
   return {
@@ -130,6 +132,10 @@ export function newRuntime(a: Asm): Runtime {
     flush: newLabel(a),
     send: newLabel(a),
     more: newLabel(a),
+    index: newLabel(a),
+    copy: newLabel(a),
+    arrays: [0, 1, 2, 3].map((_) => newLabel(a)),
+    fills: [0, 1, 2, 3].map((_) => newLabel(a)),
   }
 }
 
@@ -144,9 +150,32 @@ export function writeRuntime(g: Gen) {
   bind(a, g.labels[FULL] ?? __trap__())
   stopFor(g, "out of memory\n")
   writeMore(g)
+  writeIndex(g)
+  writeArrays(g)
 }
 
-// Asks the collector for room for the object from rax to rcx, in steps, of the function whose frame is rbp.
+// Says that index rdi is none of a length rsi, and ends the program.
+function writeIndex(g: Gen) {
+  const a = g.a
+  const say = (text: string) => {
+    loadText(g, text)
+    call(a, g.runtime.text, 0)
+  }
+  bind(a, g.runtime.index)
+  ins(a, MOVSXD, true, RBX, RSI)
+  ins(a, MOVSXD, true, R12, RDI)
+  say("index ")
+  mov(a, RDI, R12)
+  call(a, g.runtime.digits, 0)
+  say(" is out of range for length ")
+  mov(a, RDI, RBX)
+  call(a, g.runtime.digits, 0)
+  say("\n")
+  call(a, g.runtime.reason, 0)
+  stopFor(g, "trap: out of bounds array access\n")
+}
+
+// Asks the collector for room for an object of rcx steps, of the function whose frame is rbp: its place in rax.
 function writeMore(g: Gen) {
   const a = g.a
   bind(a, g.runtime.more)
@@ -154,14 +183,13 @@ function writeMore(g: Gen) {
   mov(a, RSI, RBP)
   mov(a, R8, memAt(RSP, 0))
   mov(a, R9, RCX)
-  ins(a, SUB, true, R9, RAX)
   call(a, fnLabel(g, ROOM), 0)
   if g.shape.moves {
     // What a call may change is gone.
-    for r in [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11] {
+    for r in [RCX, RDX, RSI, RDI, R8, R9, R10, R11] {
       movImm(a, r, 0x7bad7bad7bad7bad)
     }
-    for k in [0, 1, 2, 3, 4, 5, 6, 7, 15] { mov(a, XMM0 + k, RAX) }
+    for k in [0, 1, 2, 3, 4, 5, 6, 7, 15] { mov(a, XMM0 + k, RCX) }
   }
   ret(a)
 }
@@ -322,6 +350,14 @@ function writePrints(g: Gen) {
   bind(a, end)
   call(a, g.runtime.text, 0)
   jmp(a, g.runtime.line)
+  // The low byte of the slot is the text.
+  at("__print_char__")
+  push(a, RDI)
+  mov(a, RSI, RSP)
+  movImm(a, RDX, 1)
+  call(a, g.runtime.text, 0)
+  pop(a, RDI)
+  ret(a)
   at("__print_bool__")
   ins(a, TEST, false, RDI, RDI)
   jcc(a, CC_E, no)
@@ -338,7 +374,7 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   const a = g.a
   bind(a, start)
   checkProcessor(g)
-  movImm(a, RSI, (STACK_BYTES + blockBytes(g)) as i64)
+  movImm(a, RSI, STACK_BYTES as i64 + blockBytes(g))
   mapMemory(a)
   const mapped = newLabel(a)
   // An error is a small number below 0.
@@ -395,18 +431,23 @@ function makeHeap(g: Gen) {
   bind(a, mapped)
   mov(a, HEAP, RAX)
   mov(a, R14, RAX)
-  const n = g.constants.length
+  const walked = g.constants.walked.length
+  const n = walked + g.constants.fixed.length
   const end = 1 + n ~/ STEP
   storeImm(a, true, memAt(R15, CONSTANTS_END_AT), end)
-  storeImm(a, true, memAt(R15, WALKED_END_AT), 1 + g.walked ~/ STEP)
-  // The constants have the first blocks for themselves.
-  const fresh = (end + BLOCK - 1) ~/ BLOCK
-  if fresh > LEAST_BLOCKS - 2 { return refuse(g, "so many constants") }
-  storeImm(a, true, memAt(R15, FRESH_AT), max(fresh, g.shape.skips))
-  shift(a, SHR, true, RBX, STEP_BITS + 17)
-  mov(a, memAt(R15, BLOCKS_AT), RBX)
+  storeImm(a, true, memAt(R15, WALKED_END_AT), 1 + walked ~/ STEP)
+  // The constants have the first pages for themselves.
+  const fresh = (end + PAGE - 1) ~/ PAGE
+  if fresh > (LEAST_BLOCKS - 2) * BLOCK_PAGES {
+    return refuse(g, "so many constants")
+  }
+  for at in [FRESH_AT, SEARCH_AT] {
+    storeImm(a, true, memAt(R15, at), max(fresh, g.shape.skips * BLOCK_PAGES))
+  }
+  shift(a, SHR, true, RBX, STEP_BITS + PAGE_BITS)
+  mov(a, memAt(R15, PAGES_AT), RBX)
   // Half of them for a collection's copies, which may stand less closely.
-  insImm(a, SUB, true, RBX, fresh + 2)
+  insImm(a, SUB, true, RBX, fresh + 2 * BLOCK_PAGES)
   shift(a, SHR, true, RBX, 1)
   mov(a, memAt(R15, HALF_AT), RBX)
   movImm(a, RAX, FIRST_LIMIT)

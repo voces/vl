@@ -295,6 +295,9 @@ program's exports, on every host, also on one that you write.
 > what it can reach only gets smaller. Since host functions never call back, you can call them while the
 > program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
+> Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
+> also if it is not used, in a build without `-O`.
+
 ## <a id="std3"></a>STD3. The modules
 
 `vl std --list` names them. What each exports is in its source, which `vl std --dump <dir>` writes out.
@@ -388,8 +391,7 @@ print(b.length) // prints 8
 The host can read and write the same bytes. What they mean is up to your program. You can describe
 them with a `flat` record ([records.md §T4.8](records.md#t4-8)).
 
-- **`loadI32`, `storeI32` and the others like them do not check the position.** Past the end, they
-  read whatever is there.
+- **`loadI32`, `storeI32` and the others like them do not check the position.**
 - **`window`, `storeBytes` and `loadBytes`** check it, and stop the program if it is out of range.
 - **`Buffer(n)`** stops the program if `n` is negative or the memory cannot hold `n` more bytes:
 
@@ -400,7 +402,39 @@ const n = 0 - 1
 print(Buffer(n).length) // traps
 ```
 
-- **`bufferRelease(mark)`** makes every buffer invalid that was made after `mark`.
+- **`bufferRelease(mark)`** makes every buffer invalid that was made after `mark`. `mark` is what `bufferMark()`
+  gave.
+
+**Using a position outside the buffer, or a buffer after its release,** is a bug that VL may not report:
+
+- **A read** gives whatever bytes are there.
+- **A write** changes them. They can belong to another buffer, also to one that a std module uses, such as the
+  output that `std:io` still holds.
+- **Outside the whole memory**, both stop the program. Where the memory ends is not fixed.
+- **Your variables, lists, strings and records** cannot change. They are not in this memory.
+
+The checks of `window` and the others are against the buffer's own length, so they do not notice a release. A
+buffer that you make later can get the same bytes, and it then starts with what was in them. A new buffer holds
+zeros only if nothing has written to its bytes before.
+
+```vl
+import {
+  Buffer,
+  bufferMark,
+  bufferRelease,
+  loadI32,
+  storeI32,
+} from "std:buffer"
+
+const mark = bufferMark()
+const old = Buffer(8)
+storeI32(old, 0, 7)
+bufferRelease(mark)
+const b = Buffer(8)
+print(loadI32(b, 0)) // prints 7
+storeI32(old, 0, 9)
+print(loadI32(b, 0)) // prints 9
+```
 
 > Why: Running out of memory here is a bug. A buffer is for temporary use, and a correct program releases it
 > with `bufferMark` and `bufferRelease`. If `Buffer` could fail with a value, every caller would have to
