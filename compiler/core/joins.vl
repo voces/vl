@@ -666,11 +666,19 @@ function fitted(ts: Types, m: i32, x: i32): i32 {
   return if within(ts, m, x) { m } else { provedAs(ts, m, readBy(ts, m, x)) }
 }
 
+// Whether `pastTest` may change type `t`: a test showed more of a type with a nominal one in it. Asked of every fact.
+export function maySayBase(ts: Types, t: i32): boolean {
+  if ts.brands.length == 0 { return false }
+  for m in membersOf(ts, t) {
+    const n = typeAt(ts, m)
+    if n.form == "proved" && holdsName(ts, n.kids[0]) { return true }
+  }
+  return false
+}
+
 // Type `t`, which a test showed a value of type `had` to be, once that test guards nothing: a part that only reads
 // otherwise since the test didn't name its nominal type is as in `had`, and what else the test showed stays.
 export function pastTest(ts: Types, had: i32, t: i32): i32 {
-  // A long chain of tests asks this at each link.
-  if ts.brands.length == 0 { return t }
   const ms = membersOf(ts, t)
   const out = ms.map((m) => {
     const n = typeAt(ts, m)
@@ -691,6 +699,7 @@ export function pastTest(ts: Types, had: i32, t: i32): i32 {
 
 // `known` with each part that `passedPart` made of one of `had`, all of which passes, as that is.
 function namedAgain(ts: Types, done: i64[], had: i32, known: i32): i32 {
+  if had == known { return known }
   const plain = passedPart(ts, had, known)
   if plain != had && split(ts, plain, known).no == NEVER { return had }
   // A type that holds itself comes round again.
@@ -1054,7 +1063,10 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   if out.length == 1 { return out[0] }
   const all = unionOf(ts, out)
   // Where one path read it as what its nominal type is made of, so do all.
-  if !isTested || ts.brands.length == 0 || twinsIn(ts, all) == null {
+  if !isTested
+    || ts.brands.length == 0
+    || !out.some((m) => isNew(ts, m))
+    || twinsIn(ts, all) == null {
     return all
   }
   const plain = membersOf(ts, all).filter((m) => !isNew(ts, m))
@@ -1081,7 +1093,10 @@ function shownPart(ts: Types, own: i32, known: i32): i32 {
 // Part type `t` as a test for `known` takes it: a nominal type that the test doesn't name is what it is made of
 // (T10.2), where that may pass. A test for a literal leaves the value its nominal type, as `splitFresh` does.
 function passedPart(ts: Types, t: i32, known: i32): i32 {
-  if ts.brands.length == 0 { return t }
+  const ms = membersOf(ts, t)
+  if ts.brands.length == 0 || !ms.some((m) => isNew(ts, slotType(ts, m))) {
+    return t
+  }
   const asked = membersOf(ts, known)
   const isLit = (x: i32) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
   const passes = (m: i32) => {
@@ -1092,7 +1107,6 @@ function passedPart(ts: Types, t: i32, known: i32): i32 {
       (k) => asked.some((x) => !isLit(x) && mayFit(ts, k, x)),
     )
   }
-  const ms = membersOf(ts, t)
   if !ms.some(passes) { return t }
   return unionOf(
     ts,
