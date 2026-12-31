@@ -1805,7 +1805,7 @@ print(names(p)) // prints ab
 | `F` | the field's type; nothing is known about it until a `match` or test on `F` ([T9.11e](#t9-11e)) |
 | `f.name` | the field's name, as a string literal |
 | `f.index` | the field's position in the walk, as an `i32` literal |
-| `x.[f]` | reads the field from `x`, a value of type `T` |
+| `x.[f]` | reads the field from `x`, a value of type `T`, or a variable that a test shows to be one ([T9.11e](#t9-11e)); then it has the type that the field has in `x` |
 | `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3a](statements.md#s2-3a)); `v` must convert to `F` |
 
 ```vl

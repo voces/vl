@@ -225,7 +225,8 @@ field may change before the call.
 or less than `M`: `i32 | f64` for a field that `M` has as `f64`. A walk over the fields of `M` needs to know that the
 test held. So a passed test for a record is a fact of its own, beside the one that says the type (`addPassed`). Its type is
 each member that passed as the test alone shows it, so a write or a call ends it where what is left there may fail the test. It is a part of the
-variable with a name of its own (`PASSED`), so neither fact ends the other, and paths, loops and arms treat it as any other.
+variable with a name of its own (`PASSED`), so a write that ends the one leaves the other, and paths and arms treat it as any other. A loop asks for its end only
+where a turn read it (`turned`).
 Its one reader is `hasPassed`.
 
 **Where paths part and meet.** `Walk.known` keeps the facts in the order that they were learnt, and `known.vl` finds the
@@ -320,6 +321,7 @@ print, or their refusal.
   statement ends what is known of every element, and so does a call of a function that takes one out of any list. A map's `set` starts no fact of what it stored.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and
   ends at every write to a field of a name on its way.
+- A read of `x.[f]` in a loop that writes what the test looked at ends what is known of the type of `x` in that loop too.
 - That a variable passed a test for a record isn't known in a function inside the test, nor of a copy of the variable, nor of a
   field or an element.
 - No test after a loop's end or a `break` shows anything. A store has to call `values.vl:replaced` for `CUT` itself, and every call ends what is known of a length.

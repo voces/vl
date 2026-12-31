@@ -151,6 +151,6 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - In a function that nothing calls, a walk that a path leaves hides a missing `return` anywhere in the function
   (`Walk.doubt`), until a call tells it.
 - An instance walks at most 500 copies.
-- Only a variable that the walk names itself is read as the record walked by a test. `r.at.[f]` after `r.at is M`, `(x).[f]`,
+- Only a variable of the function is read as the record walked by a test. A variable of the module, `r.at.[f]` after `r.at is M`, `(x).[f]`,
   a copy of `x`, `x.[f]` past a call of a function that tests it, and one in a function inside the test go by the type alone.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).
