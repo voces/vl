@@ -21,7 +21,10 @@ with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixe
 own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
 
 **The size of a choice.** Where a way of a choice has a radix literal, one size holds for all of them. A way in decimal
-counts with its value there (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`.
+counts with what it comes to (`consts.vl:sizedWay`), as a `const` of it does: 3000000000 - 1500000000 needs no `i64`. A
+`>>>` of a negative number stays a calculation, since its place says how many bits it reads. A way of small numbers that
+comes to an `i64` makes the choice one (`readAs`), but a larger calculation of constants around the choice still wraps
+([T2.3b](../../spec/types.md#t2-3b)).
 
 **One reading.** One `Reading` says how the constants of a calculation are taken: exact for a float, wrapped beside a
 radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what estimates the
@@ -78,6 +81,9 @@ once the call is.
   does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
   of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
 - A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
+- Beside a radix literal in another branch, a sum of more than 256 combinations with a number past 32 bits is an `i64`
+  even where its sums all fit an `i32`: `3000000000 - 1500000000` is worked out first, `3000000000 + f - 1500000000` with
+  nine choices in `f` is not.
 - A loop or labelled block that one `break` leaves with a constant is that constant, also for a `const` in a function that
   holds it, where one that several leave is a choice: `n << k` for `const k = while true { break 40 }` is refused.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so

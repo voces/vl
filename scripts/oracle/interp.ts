@@ -1144,6 +1144,8 @@ function exactOf(l: Lit): bigint { return l.ex ?? l.i!; }
 const DIVIDES_FLOATS = "`/` between two integers";
 
 function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
+  // T2.3b: a radix literal that is only a shift's count counts as the decimal of its value.
+  if ((op === "<<" || op === ">>") && !a.radix && b.lone) b = radixDecimal(b);
   // a radix literal meeting a float constant is the value its digits spell (T2.3); a radix tree
   // beside that f64 computes at 64 bits (ruling 4.2)
   const atFloat = (x: Lit) => x.lone ? radixFloat(x.i!, 64, false) : new Flt(Number(wrap64(v64(x))), 64);
@@ -4125,8 +4127,9 @@ export class Interp {
       if (x.k === "if" && constLike(x)) return true;
       const c = x.k === "bin" && ["<<", ">>", ">>>"].includes(x.op) && isConstTree(x.l) ? x.l : isConstTree(x) && treeHas(x, "radix") ? x : null;
       if (!c) return false;
-      const v = this.eval(c, env, null);
-      return v instanceof Lit && litHolds(v, k);
+      let v: Val;
+      try { v = this.eval(c, env, k === "i64" ? I64_TY : null); } catch (t) { if (t instanceof Trap) return false; throw t; }
+      return !(v instanceof Lit) || litHolds(v, k);
     };
     // A constant takes its typed peer's type only if it fits; one that does not fit an
     // `i32` peer is read with no context, and `arith` widens the peer to i64.
@@ -5289,6 +5292,13 @@ export class Interp {
       return new Set(ns.filter((n) => NUMERIC.has(n))).size > 1 ? r : null;
     } catch { return null; }
   }
+  // The number type that `t` is, alone or with `null`, else null.
+  numberPlace(t: Ty, env: Env): string | null {
+    if (mentionsParam(t, env)) return null;
+    const all = this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env));
+    const nums = all.filter((x) => x.k !== "null");
+    return nums.length === 1 && nums[0].k === "name" && NUMERIC.has(nums[0].name) ? nums[0].name : null;
+  }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     // A place with several number types reads a radix arm by itself, as the decimal of its value (T2.3a).
@@ -5354,7 +5364,9 @@ export class Interp {
     // A nested join of constants is its hoisted twin, which has no destination.
     const twin = nested && v instanceof Lit && !kOther && !!ok && ok.k === "expr" && isConstTree(ok.e);
     if (exp && !(exp.k === "name" && exp.name === "any") && !twin) {
-      if (wideOther()) return litTo(v as Lit, "i64");
+      const at = this.numberPlace(exp, env);
+      const placed = at === "i32" || (at === "f64" || at === "f32") && v instanceof Lit && (v.lone || v.negLone);
+      if (!placed && wideOther()) return litTo(v as Lit, "i64");
       // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
       if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;
       // T3.6: an arm of a join whose arms are all literals is delivered at the member its own
@@ -5364,7 +5376,10 @@ export class Interp {
       if (v instanceof Lit) refuseWideBesideInt(v, kOther);
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
       // A destination delivers a runtime arm by its own member (T3.6).
-      return v instanceof Lit ? asJoin(v) : v;
+      if (!(v instanceof Lit)) return v;
+      const j = asJoin(v);
+      if (v.f !== null) j.arm = tk?.k === "expr" && isConstTree(tk.e) ? tk.e : v.arm;
+      return j;
     }
     if (v instanceof Lit) {
       // A float arm makes the join a float context, where a radix arm is its digits' value (4.1).
