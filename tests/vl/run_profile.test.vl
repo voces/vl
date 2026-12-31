@@ -168,3 +168,71 @@ it("run --profile=lines: reports on a program that exits or traps", () => {
     }
   }
 })
+
+// `xs.mapIndexed` calls back a function that calls std itself, and `quiet` stands before it.
+const CALLBACKS = "import { mapIndexed } from \"std:array\"\n"
+  + "import { padStart } from \"std:str\"\n"
+  + "function noise(n: i32): i32 {\n"
+  + "  const xs: i32[] = []\n"
+  + "  for i in 0 until n { xs.push(i) }\n"
+  + "  return xs.mapIndexed((x, i) => x + i).length\n"
+  + "}\n"
+  + "function main() {\n"
+  + "  const xs: i32[] = []\n"
+  + "  for i in 0 until 100000 { xs.push(i) }\n"
+  + "  const quiet = noise(3)\n"
+  + "  const loud = xs.mapIndexed((x, i) => \"\\{x}\".padStart(3).length)\n"
+  + "  print(quiet + loud.length)\n"
+  + "}\n"
+  + "main()\n"
+
+it(
+  "run --profile=lines: what std makes counts for the line that called it",
+  () => {
+    const dir = scratchDir("run-profile-lines-std")
+    const src = writeIn(dir, "calls.vl", CALLBACKS)
+    const plain = runVl(["run", src, "--profile=lines"])
+    if !rowsOf(plain.err, "calls.vl:12").includes(
+        "- 100,617 objects made in std or the runtime for it, ",
+      )
+      || plain.err.includes("(no known line)") {
+      fail("the lists that `mapIndexed` makes:\n" + plain.err)
+    }
+    const opt = runVl(["run", src, "--profile=lines", "-O"])
+    if rowsOf(opt.err, "calls.vl:11").includes(" - ")
+      || opt.err.includes("(no known line)") {
+      fail("line 11 makes next to nothing:\n" + opt.err)
+    }
+  },
+)
+
+it(
+  "run --profile=lines: says each reason, of a list that std fills or writes to as well",
+  () => {
+    const dir = scratchDir("run-profile-lines-why")
+    const src = writeIn(
+      dir,
+      "why.vl",
+      "import { Rng } from \"std:random\"\n"
+        + "type C = { n: i32, m: i32 }\n"
+        + "const small: C[] = [{ n: 1, m: 2 }]\n"
+        + "small[0].n = 5\n"
+        + "const big: C[] = []\n"
+        + "for i in 0 until 1000 { big.push({ n: i, m: 1 }) }\n"
+        + "print(\"\\{small[0] === big[0]}\")\n"
+        + "const rs: Rng[] = []\n"
+        + "for i in 0 until 1000 { rs.push(Rng(i)) }\n"
+        + "print(rs[3].nextBelow(10) < 10)\n",
+    )
+    const r = runVl(["run", src, "--profile=lines", "-O"])
+    const big = rowsOf(r.err, "why.vl:6")
+    if !big.includes("is written (why.vl:4)")
+      || !big.includes("compared by identity (why.vl:7)") {
+      fail("line 6 lacks a reason:\n" + r.err)
+    }
+    const rs = rowsOf(r.err, "why.vl:9")
+    if !rs.includes("is written (std:random:") || rs.includes("compared") {
+      fail("std writes to an `Rng`, and nothing compares one:\n" + r.err)
+    }
+  },
+)

@@ -43,6 +43,8 @@ compiler in a worker losing another root's record.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
   `tools/vl/native.vl` makes machine code instead at the end of the compile, and gets a module only for an engine.
+- **A profile by line.** For `--profile=lines` the module that `CMD_RUN` carries counts its objects, and the host has a
+  new instance of the seed write the report once the program ends ([`line-profile`](line-profile.md)).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
   The host (`serve_batch`) drives each as a `vl run` session of its own (`case_module`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,

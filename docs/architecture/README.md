@@ -120,6 +120,7 @@ line says how much.
 | [`record-fields`](record-fields.md) | under `-O`, a record crosses a call, a return or a module variable as its fields only where no function that can run while it is held writes or compares a record of its heap | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from one root per compilation; each source file has one module key and one root; one resolver decides every specifier | partial |
 | [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
+| [`line-profile`](line-profile.md) | `vl run --profile=lines` counts every object once, for the line of the program that made it, and gives only the reasons that decided a list's layout | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
 | [`type-query`](type-query.md) | hover and `vl type` take a name's type from one function over one checked program, so they print the same text | partial |

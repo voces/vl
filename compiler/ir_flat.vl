@@ -9,7 +9,7 @@ import { Reps, repCount, repNodeAt } from "./rep_table"
 import { repMapAt, repStoreBack } from "./ir_rep_store"
 import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
 import { bodyHolding, stepAt } from "./ir_hold"
-import { Recs, recHasKin, recTouched } from "./ir_rec_writes"
+import { Recs, recHasKin, recTouches } from "./ir_rec_writes"
 import { flatDecided, flatRowOf } from "./ir_flat_rows"
 import {
   IrFn,
@@ -382,7 +382,8 @@ export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
   for l in 0 until repCount(reps) {
     const n = repNodeAt(reps, l)
     const back = repStoreBack(reps, l)
-    const e = if n is RList && back >= 0 { repNodeAt(reps, n.rlsElem) } else { null }
+    const rec = if n is RList && back >= 0 { nonNull(reps, n.rlsElem) } else { -1 }
+    const e = if rec < 0 { null } else { repNodeAt(reps, rec) }
     if !(n is RList) || !(e is RRecord) || hasBack(rows, back) { continue }
     if !e.rrFields.every((k) => numByte(reps, k) >= 0) { continue }
     const why = whyBoxed(rs, sc, n.rlsElem, boxed[back] ?? false)
@@ -403,14 +404,18 @@ export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
   return flatDecided(rs.gen, rows)
 }
 
-// Each reason why a list of records of numbers alone, at rep `rec`, stays boxed; none for one stored flat. `shared`:
+// Each reason why a list of records of numbers alone, at rep `rec` or null, stays boxed; none for one stored flat. `shared`:
 // something other than such a list names its backing.
 function whyBoxed(rs: Recs, sc: Scan, rec: i32, shared: boolean): BoxedWhy[] {
-  if shapeOf(rs.gen.reps, rec) < 0 { return [{ bwWhy: "shape", bwAt: null }] }
+  if repNodeAt(rs.gen.reps, rec) is RNullable {
+    return [{ bwWhy: "null", bwAt: null }]
+  }
   const h = recHeapOf(rs.gen.reps, rec)
+  if h < 0 || shapeOf(rs.gen.reps, rec) < 0 {
+    return [{ bwWhy: "shape", bwAt: null }]
+  }
   const own = factsAt(sc, h)
-  const out: BoxedWhy[] = []
-  if recTouched(rs, h) { out.push({ bwWhy: "written", bwAt: null }) }
+  const out = recTouches(rs, h)
   if recHasKin(rs, h) { out.push({ bwWhy: "kin", bwAt: null }) }
   if own.ffFilled { out.push({ bwWhy: "filled", bwAt: null }) }
   if own.ffWhole != null { out.push({ bwWhy: "whole", bwAt: own.ffWhole }) }

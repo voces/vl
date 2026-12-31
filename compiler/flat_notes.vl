@@ -3,25 +3,17 @@
 import { i32ToStr } from "./ast"
 import { Closed, SourcePlace } from "./core/closed"
 import { BoxedWhy, IrPlace, Module } from "./gen_state"
-import {
-  RListPush,
-  RMakeList,
-  SEffect,
-  SLet,
-  SListSet,
-  SSetField,
-  irOpndRep,
-} from "./ir"
+import { RListPush, RMakeList, SEffect, SLet, SListSet, irOpndRep } from "./ir"
 import { MAX_LANES, READS_PER_STORE, nonNull } from "./ir_flat"
 import { LineNote } from "./line_counts"
 import { newLines, placesIn } from "./native/lines"
 import { repStoreBack } from "./ir_rep_store"
-import { RList } from "./rep_node"
-import { repNodeAt } from "./rep_table"
-import { recHeapOf } from "./ir_reps"
-import { join, startsWith } from "std:str"
+import { srcIsOwn } from "./src_rows"
+import { some } from "std:array"
+import { join } from "std:str"
 
-// One note for each list backing that stays boxed, at the first line of the program that fills such a list.
+// One note for each line of the program that fills a list whose backing stays boxed; for a backing that only std
+// fills, one at the first line there.
 export function boxedNotes(
   p: Closed,
   placeOf: (node: i32) => SourcePlace,
@@ -30,77 +22,68 @@ export function boxedNotes(
   if gen == null || gen.boxed.length == 0 { return [] }
   const lines = newLines()
   const placed: Map<string, i32[]> = Map()
-  // The line of the program that `x` is of, or null.
+  // The line that `x` is of, or null.
   const lineOf = (x: IrPlace): SourcePlace | null => {
     const name = x.ipFn.irName
-    const fn = p.numbers[name] ?? -1
-    const ats = placed[name] ?? placesIn(lines, p.sources, x.ipFn, fn)
+    const ats = placed[name]
+      ?? placesIn(lines, p.sources, x.ipFn, p.numbers[name] ?? -1)
     placed[name] = ats
     if ats[x.ipNode] < 0 { return null }
     const l = lines.places[ats[x.ipNode]]
     const s = placeOf(
       if l.node < 0 { p.sources[l.fn]?.decl ?? -1 } else { l.node },
     )
-    return if s.line < 1 || startsWith(s.file, "std:") { null } else { s }
+    return if s.line < 1 { null } else { s }
   }
-  const { fills, writes } = storesOf(p, gen, lineOf)
   const out: LineNote[] = []
-  for back, s in fills {
+  for back, all in fillsOf(p, gen, lineOf) {
+    const own = all.filter((s) => srcIsOwn(s.file))
     const why = (gen.boxed[back] ?? []).map((w) => {
-      const by = if w.bwAt != null { lineOf(w.bwAt) } else if w.bwWhy == "written" { writes[s.rec] ?? null } else { null }
-      return sentence(w, by != null)
-        + (if by == null { "" } else { " (" + by.file + ":" + i32ToStr(by.line) + ")" })
+      const by = if w.bwAt == null { null } else { lineOf(w.bwAt) }
+      const at = if by == null { "" } else { " (" + by.file + ":" + i32ToStr(by.line) + ")" }
+      return sentence(w) + at
     })
-    out.push(
-      {
-        file: s.at.file,
-        line: s.at.line,
-        text: "the list filled here is not stored flat: " + join(why, "; "),
-      },
-    )
+    const text = "the list filled here is not stored flat: " + join(why, "; ")
+    for s in if own.length > 0 { own } else { all.slice(0, 1) } {
+      out.push({ file: s.file, line: s.line, text })
+    }
   }
   return out
 }
 
-// By boxed backing, the first line that puts a record in it, with the record's heap type; and by heap type the
-// first line that writes a field.
-function storesOf(
+// By boxed backing, each line that puts a record in it.
+function fillsOf(
   p: Closed,
   gen: Module,
   lineOf: (x: IrPlace) => SourcePlace | null,
-) {
-  const fills: Map<i32, { at: SourcePlace, rec: i32 }> = Map()
-  const writes: Map<i32, SourcePlace> = Map()
+): Map<i32, SourcePlace[]> {
+  const fills: Map<i32, SourcePlace[]> = Map()
   for f in p.fns {
     for n, id in f.irNodes {
-      if n is SSetField {
-        const h = recHeapOf(gen.reps, irOpndRep(f, n.sfV))
-        const at = if writes.has(h) { null } else { lineOf({ ipFn: f, ipNode: id }) }
-        if at != null { writes[h] = at }
-        continue
-      }
       const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
       const l = if n is SListSet { irOpndRep(f, n.lsV) } else if r is RListPush { irOpndRep(f, r.lpV) } else if n is SLet && r is RMakeList && r.mlElems.length > 0 { f.irVars[n.lDst].vRep } else { -1 }
-      if l < 0 { continue }
-      const list = nonNull(gen.reps, l)
-      const e = repNodeAt(gen.reps, list)
-      const back = repStoreBack(gen.reps, list)
-      if !(e is RList) || !gen.boxed.has(back) || fills.has(back) { continue }
-      const at = lineOf({ ipFn: f, ipNode: id })
-      if at != null {
-        fills[back] = { at, rec: recHeapOf(gen.reps, e.rlsElem) }
+      const back = if l < 0 { -1 } else { repStoreBack(gen.reps, nonNull(gen.reps, l)) }
+      const at = if gen.boxed.has(back) { lineOf({ ipFn: f, ipNode: id }) } else { null }
+      if at == null { continue }
+      const had = fills[back] ?? []
+      fills[back] = had
+      if !had.some((s) => s.file == at.file && s.line == at.line) {
+        had.push(at)
       }
     }
   }
-  return { fills, writes }
+  return fills
 }
 
-// `w` in words. `placed`: its line follows.
-function sentence(w: BoxedWhy, placed: boolean): string {
+// `w` in words, which its line follows.
+function sentence(w: BoxedWhy): string {
   return match w.bwWhy {
+    "null" => "it may hold null"
     "shape" => "its records have fields of different types, or more than "
       + i32ToStr(MAX_LANES)
-    "written" => if placed { "a field of its records is written" } else { "its records are compared by identity, or a host may do so" }
+    "written" => "a field of its records is written"
+    "compared" => "its records are compared by identity"
+    "host" => "the host gets its records, and may compare them"
     "kin" => "the type of its records extends another, or is extended"
     "filled" => "one record fills several places"
     "whole" => "a whole record of it is kept or passed on"

@@ -213,10 +213,12 @@ vl: profile: time is sampled where a loop or a function begins, so a loop's line
 
 - `time` is the line's share of the samples: the innermost line of your own files on the stack, so
   the time of a std function counts for the line that calls it.
-- `bytes` is its share of all bytes that the program put in new objects. The counts are exact, and
-  include objects that the collector has freed since. The sizes are those of wasmtime's heap.
-- With `-O`, a list of records of numbers that is not stored flat has each reason, and the line of
-  a write or a use of a whole record. A flat list keeps the numbers side by side in one array.
+- `bytes` is its share of all bytes that the program put in new objects, those that the collector
+  has freed since included. What std makes counts for the line that called it. Where `-O` copied code
+  of std into your function, the row may be a range of lines, as `main.vl:11-13`. The sizes are
+  those of wasmtime's default collector.
+- With `-O`, a list of records of numbers that is not stored flat has each reason, with the
+  line that causes it where one does. A flat list keeps the numbers side by side in one array.
 
 Counting makes the program somewhat slower, so compare run times without it. It needs the source: a
 prebuilt `.wasm` counts nothing.

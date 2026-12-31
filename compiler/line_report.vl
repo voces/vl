@@ -9,12 +9,20 @@ import { parseI64 } from "std:fmt"
 import { argsI64Str } from "./cli_args"
 import { i32ToStr } from "./ast"
 import { sortStable } from "./listutil"
-import { SrcRow, customSection, srcStaged } from "./src_rows"
+import {
+  SrcRow,
+  customSection,
+  srcNoRows,
+  srcRowsRead,
+  srcStaged,
+} from "./src_rows"
 import { cpAccLoad, cpAccNew, cpAccReset, cpAccTake } from "./strutil"
 
 // How many lines it lists, and the least share of one.
 const TOP = 20
 const LEAST = 0.005
+// How many reasons it adds for lines that it does not list.
+const NOTES = 5
 const TEXT_MAX = 90
 
 type Made = { what: string, count: i64, bytes: i64 }
@@ -52,7 +60,8 @@ export function lineReportLen(): i32 { return report.length }
 export function lineReportAt(i: i32): i32 { return report[i] }
 
 function lineReport(measured: string): string {
-  const { bytes: module, src } = srcStaged()
+  const module = srcStaged()
+  const src = srcRowsRead(module, "vl-line") ?? srcNoRows()
   const all: Map<string, Line> = Map()
   const at = (name: string): Line => {
     const had = all[name]
@@ -78,6 +87,16 @@ function lineReport(measured: string): string {
     const tab = said.indexOf("\t")
     const name = said.slice(1, tab)
     const rest = said.slice(tab + 1, said.length)
+    if said[0] == 'C' {
+      const n = parseI64(name) ?? 0
+      if n > 0 {
+        const bytes = parseI64(rest) ?? 0
+        at("").made.push({ what: "constant", count: n, bytes })
+        at("").bytes += bytes
+        objects += n
+        total += bytes
+      }
+    }
     if said[0] == 'T' { at(name).text = rest }
     if said[0] == 'N' { at(name).notes.push(rest) }
     if said[0] != 'R' { continue }
@@ -117,11 +136,13 @@ function lineReport(measured: string): string {
     "  time  bytes  line",
   ]
   let shown = 0
+  const told: Set<string> = Set()
   for l in lines {
     if shown == TOP || weight(l) < LEAST { break }
     shown += 1
-    const name = if l.name == "" { "(no line of the program)" } else { l.name }
-    const text = if l.text.length > TEXT_MAX { cut(l.text) } else { l.text }
+    const name = if l.name == "" { "(no known line)" } else { l.name }
+    const several = l.name != "" && l.text == ""
+    const text = if several { "(code of std that was copied to between these lines)" } else if l.text.length > TEXT_MAX { cut(l.text) } else { l.text }
     out.push(
       "  "
         + share(l.samples, samples)
@@ -135,7 +156,20 @@ function lineReport(measured: string): string {
     sortStable(l.made, (a, b) => a.bytes > b.bytes)
     for m in l.made { out.push("               - " + madeText(m)) }
     if l.name != "" {
-      for n in l.notes { out.push("               - " + n) }
+      for n in l.notes {
+        out.push("               - " + n)
+        told.add(n)
+      }
+    }
+  }
+  // A reason that no line above has.
+  let more = 0
+  for l in all.values() {
+    for n in l.notes {
+      if l.name == "" || told.has(n) || more == NOTES { continue }
+      told.add(n)
+      more += 1
+      out.push("  " + l.name + "  " + n)
     }
   }
   for n in all[""]?.notes ?? [] { out.push("  " + n) }
@@ -149,7 +183,7 @@ function numbers(s: string): i64[] {
   return split(s, " ").filter((x) => x != "").map((x) => parseI64(x) ?? 0)
 }
 
-// The innermost line of the program's own files that the module offsets `frames` stand at, as `file:line`, or "".
+// The line that the innermost of the module offsets `frames` with one counts for, as `file:line`, or "".
 function ownLine(files: string[], rows: SrcRow[], frames: i64[]): string {
   for off in frames {
     let lo = 0
@@ -158,11 +192,13 @@ function ownLine(files: string[], rows: SrcRow[], frames: i64[]): string {
       const mid = (lo + hi) ~/ 2
       if rows[mid].from as i64 <= off { lo = mid + 1 } else { hi = mid }
     }
-    if lo == 0 { continue }
+    if lo == 0 || off >= rows[lo - 1].to as i64 { continue }
     const r = rows[lo - 1]
-    if off < r.to as i64 && r.line > 0 && files[r.file].slice(0, 4) != "std:" {
-      return files[r.file] + ":" + i32ToStr(r.line)
-    }
+    if r.line == 0 { return "" }
+    return files[r.file]
+      + ":"
+      + i32ToStr(r.line)
+      + (if r.col == r.line { "" } else { "-" + i32ToStr(r.col) })
   }
   return ""
 }
@@ -186,6 +222,7 @@ function madeText(m: Made): string {
     "list" => n + " list" + s + size + " without elements"
     "text" => n + " text" + s + size + " without characters"
     "elements" => n + " array" + s + " of list elements" + mean
+    "constant" => n + " object" + s + " of constants, made at the start" + mean
     "bytes" => n + " array" + s + " of bytes or characters" + mean
     _ => n + " object" + s + " made in std or the runtime for it" + mean
   }
