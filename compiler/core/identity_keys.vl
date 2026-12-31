@@ -1,0 +1,124 @@
+// How an `IdentityMap` or an `IdentitySet` finds a key: two keys are one where `===` says so, and the hash of a record
+// is a number that the record is given the first time it is asked for. The file writer adds the field for that number
+// to the layouts in `Layouts.counted` alone (`unit.vl:mintedRecord`), as the last one, and nothing in the program has a
+// name for it. Every other object hashes to one number, so that a look for one goes through all entries.
+
+import { Opnd, ovOf } from "../ir"
+import { asEach, folded, give, kindsAt, nullOr } from "./by_layout"
+import {
+  assign,
+  binary,
+  imm,
+  let_,
+  local,
+  param,
+  readGlobal,
+  stmt,
+  when,
+  writeGlobal,
+} from "./code"
+import { written } from "./deep"
+import { kindOf } from "./fits"
+import { Instance, newInstance } from "./record"
+import {
+  isBox,
+  isNew,
+  isSeveral,
+  membersOf,
+  rootOf,
+  shapeOf,
+  structure,
+} from "./shapes"
+import { Layouts } from "./storage"
+import { BOOL, I32, NULL, Types } from "./table"
+import { asPlain, sameObject } from "./tests"
+import { openedType } from "./types"
+import { eachWay } from "./unions"
+import {
+  Run,
+  Value,
+  Walk,
+  lasting,
+  mayBeNull,
+  plain,
+  settledWalk,
+} from "./values"
+
+// The module variable that holds how far the records are counted.
+const COUNT = "identity count"
+
+// The function that gives the hash of a `t`, of type `any` as it is stored.
+export function identityHash(
+  run: Run,
+  ls: Layouts,
+  key: string,
+  any: i32,
+  by: Instance,
+): Instance {
+  const i = newInstance(key, by.home, -1, [any], I32)
+  const w = settledWalk(run, i)
+  give(w, hashed(w, ls, plain(any, ovOf(param(w.b, any)))))
+  return written(w, i)
+}
+
+// The function that says whether two of them are one object.
+export function identitySame(
+  run: Run,
+  key: string,
+  any: i32,
+  by: Instance,
+): Instance {
+  const i = newInstance(key, by.home, -1, [any, any], BOOL)
+  const w = settledWalk(run, i)
+  const l = plain(any, ovOf(param(w.b, any)))
+  const r = plain(any, ovOf(param(w.b, any)))
+  give(w, sameObject(w, l, r))
+  return written(w, i)
+}
+
+function hashed(w: Walk, ls: Layouts, v: Value): Opnd {
+  if isNew(w.ts, v.ty) { return hashed(w, ls, plain(rootOf(w.ts, v.ty), v.op)) }
+  if shapeOf(w.ts, v.ty) == NULL { return imm(I32, 0) }
+  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => hashed(w, ls, x)) }
+  if mayBeNull(w.ts, v.ty) {
+    return nullOr(w, v, () => imm(I32, 0), (x) => hashed(w, ls, x))
+  }
+  if isSeveral(w.ts, v.ty) { return hashed(w, ls, asPlain(w, v)) }
+  const out = local(w.b, I32)
+  assign(w.b, out, imm(I32, 0))
+  const from = plain(v.ty, lasting(w, v.op))
+  asEach(w, from, kindsAt(w.ts, ls, v.ty), (one) => {
+    if isCounted(w.ts, ls, one.ty) { assign(w.b, out, countOf(w, one)) }
+  })
+  return folded(w, imm(I32, 1), ovOf(out))
+}
+
+// The number of record `v`, which is stored as its type says. It is odd, since a new record has 0.
+function countOf(w: Walk, v: Value): Opnd {
+  const at = kindOf(w.ts, v.ty).kids.length
+  const n = local(w.b, I32)
+  assign(w.b, n, let_(w.b, I32, { gfV: v.op, gfIx: at }))
+  when(w.b, binary(w.b, BOOL, "eq", ovOf(n), imm(I32, 0)), () => {
+    const last = lasting(w, readGlobal(w.b, COUNT, I32))
+    assign(w.b, n, binary(w.b, I32, "or", last, imm(I32, 1)))
+    writeGlobal(w.b, COUNT, I32, binary(w.b, I32, "add", last, imm(I32, 2)))
+    stmt(w.b, { sfV: v.op, sfIx: at, sfSrc: ovOf(n) })
+  })
+  return ovOf(n)
+}
+
+// Whether a record of layout `t` has the field for its number.
+export function isCounted(ts: Types, ls: Layouts, t: i32): boolean {
+  return ls.counted.has(structure(ts, t))
+}
+
+// Notes the records that a key of type `t` may be. A record with a declaration for its layout has the fields that this
+// says, and no other.
+export function countRecords(ts: Types, ls: Layouts, t: i32) {
+  for m in membersOf(ts, openedType(ts, t)) {
+    for k in kindsAt(ts, ls, m) {
+      const n = kindOf(ts, k)
+      if n.form == "record" && n.name == "" { ls.counted.add(structure(ts, k)) }
+    }
+  }
+}
