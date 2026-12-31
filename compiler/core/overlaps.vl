@@ -78,7 +78,7 @@ function overlapIn(
   ts: Types,
   a: i32,
   b: i32,
-  open: Map<string, boolean>,
+  known: Map<string, Overlap>,
   byValue: boolean,
 ): Overlap {
   const s = shapeOf(ts, knownAs(ts, a))
@@ -96,7 +96,7 @@ function overlapIn(
     if p == NEVER || q == NEVER {
       return if both { said("some") } else { said("apart") }
     }
-    const o = overlapIn(ts, p, q, open, byValue)
+    const o = overlapIn(ts, p, q, known, byValue)
     return if both && !isRefused(o) { said("some") } else { o }
   }
   if s == NULL || t == NULL {
@@ -114,17 +114,17 @@ function overlapIn(
         ts,
         literalBase(ts, ms[0]),
         literalBase(ts, ks[0]),
-        open,
+        known,
         byValue,
       )
     }
-    return overlapOf(ts, ms, ks, open, said("apart"), byValue)
+    return overlapOf(ts, ms, ks, known, said("apart"), byValue)
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
   if l != s || r != t {
     // Two literals are one value or have none in common, and a literal is one of its type's.
-    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, open, byValue) }
+    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, known, byValue) }
   }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
@@ -133,7 +133,7 @@ function overlapIn(
   if x.form == "new" || y.form == "new" {
     // A nominal type's values are equal to those of its own type alone.
     if s == t {
-      return overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open, byValue)
+      return overlapIn(ts, rootOf(ts, s), rootOf(ts, t), known, byValue)
     }
     const areNumbers = [s, t].every(
       (k) => isNum(literalBase(ts, rootOf(ts, k))),
@@ -158,21 +158,34 @@ function overlapIn(
       if s == t || byValue && isInt(s) && isInt(t) { "some" } else if s != BOOL && s != STR && t != BOOL && t != STR { "numbers" } else { "apart" },
     )
   }
-  // A type inside itself meets where its own pair does.
-  const key = typeKey(ts, s) + "," + typeKey(ts, t)
-  if open.has(key) { return said("some") }
-  open[key] = true
+  // `known` has the answers so far: a type inside itself meets where its own pair does.
+  const key = typeKey(ts, s)
+    + (if byValue { "," } else { ";" })
+    + typeKey(ts, t)
+  const had = known[key]
+  if had != null { return had }
   if otherNames(x, y) { return said("apart") }
+  known[key] = said("some")
   // Keys keep their number types.
   const hasKeys = x.form == "map" || x.form == "set"
   let worst = said("some")
   for k, i in x.kids {
     const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
-    const o = overlapIn(ts, k, y.kids[j], open, byValue && !(hasKeys && i == 0))
-    if isRefused(o) { return o }
+    const o = overlapIn(
+      ts,
+      k,
+      y.kids[j],
+      known,
+      byValue && !(hasKeys && i == 0),
+    )
+    if isRefused(o) {
+      known[key] = o
+      return o
+    }
     // An empty list has its own type, as a full one does (N2.2b).
     if o.how == "apart" { worst = said("apart") }
   }
+  known[key] = worst
   return worst
 }
 
@@ -182,14 +195,14 @@ function overlapOf(
   ts: Types,
   ms: i32[],
   ks: i32[],
-  open: Map<string, boolean>,
+  known: Map<string, Overlap>,
   apart: Overlap,
   byValue: boolean,
 ): Overlap {
   let best = apart
   for m in ms {
     for k in ks {
-      const o = overlapIn(ts, m, k, open, byValue)
+      const o = overlapIn(ts, m, k, known, byValue)
       if isRefused(o) && o.how != "numbers" { return o }
       if o.how == "numbers" && areInts(ts, m, k) {
         best = { how: "some", a: m, b: k }
