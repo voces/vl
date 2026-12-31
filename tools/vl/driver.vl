@@ -7,6 +7,7 @@ import { programArgs } from "std:args"
 import { getEnv } from "std:env"
 import {
   EACCES,
+  EEXIST,
   EISDIR,
   ENOENT,
   ENOTDIR,
@@ -69,8 +70,8 @@ export type Programs = {
   // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, with all arguments of the
   // program, and `given` is the command line.
   run: (fields: string[], given: readonly string[]) => never,
-  // `vl test`: serves command `cmd`, a `CMD_TEST_*` or `CMD_DEFINE`.
-  test: (cmd: i32, ask: CliAsk) => void,
+  // Serves command `cmd` for many files: a `CMD_TEST_*`, `CMD_DEFINE`, a `CMD_CHECK_*` or `CMD_RUN_BATCH`.
+  serve: (cmd: i32, ask: CliAsk) => void,
   // The command is done, and this program about to end with its exit code.
   done: () => void,
   // This program is about to end.
@@ -100,7 +101,7 @@ function stdOverride(): string {
 }
 
 // Says once, before the first read, that `$VL_STD` replaces the carried copy.
-function noteStd() {
+export function noteStd() {
   if stdDir == "" || stdNoted { return }
   stdNoted = true
   stderr.writeLine("vl: using std from $VL_STD (\{stdAsked})")
@@ -208,11 +209,12 @@ function answerText(path: string) {
   }
 }
 
-// Why a file can't be read, as the native host says it.
-function osError(e: IoError): string {
+// Why a file can't be read or made, as the native host says it.
+export function osError(e: IoError): string {
   return match e.code {
     ENOENT => "No such file or directory (os error 2)"
     EACCES => "Permission denied (os error 13)"
+    EEXIST => "File exists (os error 17)"
     ENOTDIR => "Not a directory (os error 20)"
     EISDIR => "Is a directory (os error 21)"
     _ => e.msg
@@ -315,11 +317,11 @@ function serve(cmd: i32) {
     5 => stderr.writeLine(ask.data)
     6 => answerStdin()
     10 => answerVerdict(ask.data)
-    7 | 8 | 9 | 11 | 12 | 19 => {
+    7 | 8 | 9 | 11 | 12 | 13 | 14 | 15 | 19 | 28 => {
       if programs == null {
-        stop("this build of the compiler runs no tests", 2)
+        stop("this build of the compiler runs no programs", 2)
       }
-      programs.test(cmd, ask)
+      programs.serve(cmd, ask)
     }
     25 => answerCompiled(ask.data)
     26 => cliAnswer(true, "", [])
@@ -364,6 +366,11 @@ function colors(fd: 1 | 2): boolean {
   return __io_terminal__(fd) == 1
     && getEnv("NO_COLOR") == null
     && getEnv("TERM") != "dumb"
+}
+
+// Whether stdout takes colours, as an argument.
+export function colorFlag(): string {
+  return if colors(1) { "--color=always" } else { "--color=never" }
 }
 
 // What `compiler/cli_build.vl:buildStd` is told.
@@ -465,9 +472,7 @@ export function serveCommand(by: Programs | null) {
   for a in ownArgs {
     if a.startsWith("--root=") { rootFlag = absolute(a.slice(7, a.length)) }
   }
-  cliBegin(
-    [...argvOf(all), "--color=" + (if colors(1) { "always" } else { "never" })],
-  )
+  cliBegin([...argvOf(all), colorFlag()])
   if by != null { by.begin(all) }
   if stdDir != "" {
     for c in stdDir.dirname() { vlRootPush(c) }
