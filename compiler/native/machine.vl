@@ -63,13 +63,23 @@ export type Step = {
   kept: i32[] | null,
 }
 
-// The registers that a function gives back, all it may count on as it starts, and those of the stack and the frame.
-export type Saves = { saved: i32[], always: i32[], stack: i32, frame: i32 }
+// The registers that a function gives back, all it may count on as it starts, and those of the stack, the frame and the
+// heap's start.
+export type Saves = {
+  saved: i32[],
+  always: i32[],
+  stack: i32,
+  frame: i32,
+  heap: i32,
+}
 
 // Where a place of the frame stands among the places of a state, by its distance from the frame pointer.
 const FRAME = 16777216
 // The stack pointer as a function starts, seen from its frame pointer, with the return address there.
 const ENTRY = 8
+// The value of a place with an address into an object, or a part of one: what is made of the heap's start or of a
+// reference, in any way but reading there. It is gone wherever objects may move.
+const INSIDE = -1000
 
 // What is known at one point: the values that each written place holds, where the stack pointer is, and whether the frame pointer stands. The value of saved
 // register `r` as the function started is `-1 - r`.
@@ -99,15 +109,21 @@ function meet(x: State, y: State): State {
   for k in x.holds.keys() {
     const ws = y.holds[k]
     if ws != null {
-      holds[k] = (x.holds[k] ?? []).filter((v) => ws.includes(v))
+      const vs = x.holds[k] ?? []
+      const both = vs.filter((v) => v != INSIDE && ws.includes(v))
+      if vs.includes(INSIDE) || ws.includes(INSIDE) { both.push(INSIDE) }
+      holds[k] = both
     }
   }
   return { holds, top: x.top, framed: x.framed }
 }
 
+// How much `s` allows: less where a place is lost, or a value, or where a place may hold an address into an object.
 function count(s: State): i32 {
   let n = 0
-  for vs in s.holds.values() { n += 1 + vs.length }
+  for vs in s.holds.values() {
+    n += if vs.includes(INSIDE) { vs.length } else { 2 + vs.length }
+  }
   return n
 }
 
@@ -212,7 +228,17 @@ function settle(c: Check, s: State, v: i32) {
   if !found { find(c, "nothing is written to v" + i32ToStr(v)) }
 }
 
-// Forgets each reference that isn't in one of the places `kept`, since its object may have moved.
+// What a place holds that is made of what each of `from` holds.
+function madeOf(c: Check, s: State, from: Place[]): i32[] {
+  const isMoving = (v: i32): boolean => v == INSIDE || v >= 0 && c.refs[v >> 1]
+  const isInside = (p: Place): boolean => {
+    if p is i32 && (p < 0 || regOf(p) == c.of.heap) { return p >= 0 }
+    return (s.holds[keyOf(c, s, p)] ?? []).some(isMoving)
+  }
+  return if from.some(isInside) { [INSIDE] } else { [] }
+}
+
+// Forgets each reference that isn't in one of the places `kept`, since its object may have moved, and each address.
 function move(c: Check, s: State, kept: i32[]) {
   const isRef = (k: i32): boolean => (s.holds[k] ?? []).some((v) => v >= 0 && c.refs[v >> 1])
   for at in kept {
@@ -221,7 +247,8 @@ function move(c: Check, s: State, kept: i32[]) {
     }
   }
   for k in s.holds.keys() {
-    if isRef(k) && !kept.includes(k - FRAME) { s.holds.delete(k) }
+    const isLost = (s.holds[k] ?? []).includes(INSIDE)
+    if isLost || isRef(k) && !kept.includes(k - FRAME) { s.holds.delete(k) }
   }
 }
 
@@ -241,6 +268,14 @@ function leave(c: Check, s: State) {
   }
 }
 
+// A reference may go where the checker doesn't follow it, but an address may not.
+function stores(c: Check, s: State, x: Step) {
+  if keyOf(c, s, x.target) < 0
+    && (s.holds[keyOf(c, s, x.source)] ?? []).includes(INSIDE) {
+    find(c, "an address into an object is stored")
+  }
+}
+
 function copy(c: Check, s: State, x: Step) {
   const to = x.target
   const from = x.source
@@ -256,7 +291,14 @@ function copy(c: Check, s: State, x: Step) {
     if to is i32 && regOf(to) == c.of.frame { s.framed = true }
   } else {
     read(c, s, from)
-    write(c, s, to, s.holds[keyOf(c, s, from)] ?? [])
+    stores(c, s, x)
+    const isHeap = from is i32 && regOf(from) == c.of.heap
+    write(
+      c,
+      s,
+      to,
+      if isHeap { [INSIDE] } else { s.holds[keyOf(c, s, from)] ?? [] },
+    )
   }
 }
 
@@ -265,16 +307,20 @@ function step(c: Check, s: State, x: Step) {
     "copy" => copy(c, s, x)
     "into" => {
       read(c, s, x.source)
-      write(c, s, x.target, [])
+      stores(c, s, x)
+      write(c, s, x.target, madeOf(c, s, [x.source]))
     }
     "address" => {
-      if !(x.source is i32) { readAddress(c, s, x.source) }
-      write(c, s, x.target, [])
+      const from = x.source
+      if from is i32 { return write(c, s, x.target, []) }
+      readAddress(c, s, from)
+      const named: Place[] = if from.index < 0 { [from.base] } else { [from.base, from.index] }
+      write(c, s, x.target, madeOf(c, s, named))
     }
     "change" => {
       read(c, s, x.source)
       read(c, s, x.target)
-      write(c, s, x.target, [])
+      write(c, s, x.target, madeOf(c, s, [x.target, x.source]))
     }
     "ask" => {
       read(c, s, x.target)

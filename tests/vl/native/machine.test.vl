@@ -18,6 +18,7 @@ import {
   CC_E,
   CC_NE,
   CMP,
+  LEA,
   MOV,
   MOV_TO,
   R12,
@@ -28,6 +29,7 @@ import {
   RDI,
   RSI,
   RSP,
+  SHL,
   SUB,
   bind,
   call,
@@ -35,12 +37,14 @@ import {
   ins,
   insImm,
   jcc,
+  jmp,
   memAt,
   newAsm,
   newLabel,
   pop,
   push,
   ret,
+  shift,
 } from "../../../compiler/native/x64"
 
 const SAVES: Saves = {
@@ -48,6 +52,7 @@ const SAVES: Saves = {
   always: [RSP, R14],
   stack: RSP,
   frame: RBP,
+  heap: R14,
 }
 
 // Register `r` or place `p`, read for variable `v` or written with a new value of it.
@@ -104,7 +109,8 @@ function right(): Asm {
 }
 
 function check(steps: Step[]): string {
-  return mistakeIn(steps, SAVES, [RDI, RSI], 8, []) ?? "right"
+  return mistakeIn(steps, SAVES, [RDI, RSI], 8, [false, false, false])
+    ?? "right"
 }
 
 it("a right function has no mistake", () => {
@@ -176,6 +182,117 @@ it("knows what a collection does to references", () => {
       "step 13, ask: frame -16 does not hold v1",
       "step 12, call: frame -8 holds no reference",
     ],
+  )
+})
+
+it("forgets an address into an object where objects may move", () => {
+  // The address of the element that rsi numbers, in the object that rdi refers to, made by `make`, kept in rbx or in the
+  // frame, and read behind a call that moves what `kept` says.
+  const over = (make: (a: Asm) => void, kept: i32[] | null, after: Place): string => {
+    const a = newAsm()
+    does(a, "name", new_(RDI, 0), NONE, 0)
+    settle(a, 0)
+    push(a, RBP)
+    ins(a, MOV, true, RBP, RSP)
+    push(a, RBX)
+    push(a, RDI)
+    make(a)
+    ins(a, MOV_TO, true, RBX, memAt(RBP, -16))
+    does(a, "ask", RBX, memAt(RBX, 0), 0)
+    call(a, newLabel(a), 0, kept)
+    does(a, "ask", NONE, after, 0)
+    ins(a, MOV, true, RBX, memAt(RBP, -8))
+    insImm(a, ADD, true, RSP, 16)
+    pop(a, RBP)
+    ret(a)
+    return mistakeIn(a.steps, SAVES, [RDI, RSI], 8, [true]) ?? "right"
+  }
+  const object = { base: R14, index: RDI, scale: 3, disp: 8 }
+  const plain = (a: Asm) => ins(a, LEA, true, RBX, object)
+  const ways = [
+    plain,
+    // Made from another address, by each kind of step.
+    (a: Asm) => {
+      ins(a, LEA, true, RAX, object)
+      ins(a, LEA, true, RBX, { base: RAX, index: RSI, scale: 2, disp: 0 })
+    },
+    (a: Asm) => {
+      ins(a, LEA, true, RBX, object)
+      ins(a, ADD, true, RBX, RSI)
+    },
+    (a: Asm) => {
+      ins(a, LEA, true, RAX, object)
+      ins(a, MOV, true, RBX, RSI)
+      ins(a, ADD, true, RBX, RAX)
+    },
+    (a: Asm) => {
+      ins(a, LEA, true, RAX, object)
+      insImm(a, ADD, true, RAX, 4)
+      ins(a, MOV, true, RBX, RAX)
+    },
+    // From the heap's start and the reference one by one, and the distance alone.
+    (a: Asm) => {
+      ins(a, MOV, true, RBX, R14)
+      ins(a, LEA, true, RBX, { base: RBX, index: RDI, scale: 3, disp: 8 })
+    },
+    (a: Asm) => {
+      ins(a, MOV, true, RBX, RDI)
+      shift(a, SHL, true, RBX, 3)
+      ins(a, ADD, true, RBX, R14)
+    },
+    (a: Asm) => {
+      ins(a, MOV, true, RAX, RDI)
+      shift(a, SHL, true, RAX, 3)
+      ins(a, LEA, true, RBX, { base: RAX, index: R14, scale: 0, disp: 8 })
+    },
+    (a: Asm) => {
+      ins(a, MOV, true, RBX, RDI)
+      shift(a, SHL, true, RBX, 3)
+    },
+    (a: Asm) => ins(a, MOV, false, RBX, RDI),
+    // On one of two ways, and on the other a number: the one that comes first or last.
+    (a: Asm) => {
+      const past = newLabel(a)
+      ins(a, MOV, true, RBX, RSI)
+      insImm(a, CMP, true, RSI, 0)
+      jcc(a, CC_E, past)
+      ins(a, LEA, true, RBX, object)
+      bind(a, past)
+    },
+    (a: Asm) => {
+      const other = newLabel(a)
+      const past = newLabel(a)
+      insImm(a, CMP, true, RSI, 0)
+      jcc(a, CC_E, other)
+      ins(a, LEA, true, RBX, object)
+      jmp(a, past)
+      bind(a, other)
+      ins(a, MOV, true, RBX, RSI)
+      bind(a, past)
+    },
+  ]
+  const slot = memAt(RBP, -16)
+  for make in ways {
+    expect(over(make, null, RBX)).toEqual("right")
+    expect(over(make, null, slot)).toEqual("right")
+    expect(over(make, [], RBX).endsWith("register 3 does not hold anything")).toEqual(
+      true,
+    )
+    expect(over(make, [], slot).endsWith("frame -16 does not hold anything")).toEqual(
+      true,
+    )
+  }
+  // A number stays, also one that was read from an object.
+  const number = (a: Asm) => ins(a, MOV, true, RBX, object)
+  expect(over(number, [], RBX)).toEqual("right")
+  const stored = (a: Asm) => {
+    ins(a, LEA, true, RBX, object)
+    ins(a, MOV_TO, true, RBX, object)
+  }
+  expect(
+    over(stored, null, RSI).endsWith("an address into an object is stored"),
+  ).toEqual(
+    true,
   )
 })
 

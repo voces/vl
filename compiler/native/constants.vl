@@ -11,23 +11,42 @@ import {
   FirstZeros,
   Variable,
 } from "../first_value"
-import { HEAD_BITS, HEAD_STAYS, STEP, Table, partBytes } from "./layout"
+import { some } from "std:array"
+import { HEAD_STAYS, STEP, Table, headOf, partBytes } from "./layout"
 
-// By variable the bits, null where no code here makes the value: a list, a text, or a variable of the host's.
-export type Constants = { firsts: (i64 | null)[], constants: u8[] }
+// By variable the bits, null where no code here makes the value: a list, a text, or a variable of the host's. Of the
+// objects, only those in the first `walked` bytes have a reference that the program can change. The others refer to
+// constants for good, so a collection needn't read them.
+export type Constants = {
+  firsts: (i64 | null)[],
+  constants: u8[],
+  walked: i32,
+}
+
+// The bytes of both kinds of objects. `from` is where the second kind begins.
+type Parts = { walked: u8[], fixed: u8[], from: i32 }
 
 export function constantsOf(
   t: Table,
   variables: (Variable | null)[],
 ): Constants {
-  const constants: u8[] = []
-  const firsts = variables.map(
-    (v): i64 | null => if v == null { null } else { bitsOf(t, constants, v.vrFirst) },
-  )
-  return { firsts, constants }
+  const all = (from: i32) => {
+    const out: Parts = { walked: [], fixed: [], from }
+    const firsts = variables.map(
+      (v): i64 | null => if v == null { null } else { bitsOf(t, out, v.vrFirst) },
+    )
+    return { firsts, out }
+  }
+  // The first time only says how much there is of the first kind.
+  const { firsts, out } = all(all(0).out.walked.length)
+  return {
+    firsts,
+    constants: [...out.walked, ...out.fixed],
+    walked: out.walked.length,
+  }
 }
 
-function bitsOf(t: Table, out: u8[], x: First): i64 | null {
+function bitsOf(t: Table, out: Parts, x: First): i64 | null {
   return match x {
     FirstNum => x.fnBits
     FirstNull => 0
@@ -37,19 +56,22 @@ function bitsOf(t: Table, out: u8[], x: First): i64 | null {
   }
 }
 
-// Adds the object of `parts` to `out`: its reference.
+// Adds the object of `parts` to `to`: its reference.
 function objectOf(
   t: Table,
-  out: u8[],
+  to: Parts,
   heap: i32,
   parts: (i64 | null)[],
 ): i64 | null {
+  const head = headOf(t, heap)
+  if head == null { return null }
   const type_ = t.types[heap]
   const l = t.layouts[heap]
   if type_ == null || l == null { return null }
+  const isWalked = type_.htParts.some((p) => p.hpAs == "ref" && p.hpMut)
+  const out = if isWalked { to.walked } else { to.fixed }
   const from = out.length
-  const head = t.first[heap] << HEAD_BITS | HEAD_STAYS
-  putBits(out, head as i64, l.size)
+  putBits(out, (head | HEAD_STAYS) as i64, l.size)
   for bits, i in parts {
     if bits == null { return null }
     const at = from + l.at[i]
@@ -57,7 +79,7 @@ function objectOf(
       out[at + k] = (bits >> (8 * k) as i64) as% u8
     }
   }
-  return (1 + from ~/ STEP) as i64
+  return (1 + (if isWalked { from } else { to.from + from }) ~/ STEP) as i64
 }
 
 // Adds the lowest `n` bytes of `bits`, the least first, and zeros behind the eighth.

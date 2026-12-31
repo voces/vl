@@ -42,7 +42,7 @@ import {
   irBodyLeaves,
   ovOf,
 } from "../ir"
-import { irDuHeld, irDuOf, irDuUses } from "../ir_defuse"
+import { irDuOf, irDuUses } from "../ir_defuse"
 import { repStoreHeap } from "../ir_rep_store"
 import { HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
 import { AS_FAIL_RANGE } from "../srcmap"
@@ -90,7 +90,7 @@ import {
   testOf,
 } from "./numbers"
 import { FULL } from "./collect"
-import { makes, readLater, rhsOf } from "./frames"
+import { makes, readsOf, rhsOf } from "./frames"
 import {
   getGlobal,
   getMemory,
@@ -349,6 +349,7 @@ function globalOf(g: Gen, sym: i32, kind: RegKind): Place {
   if kind == "none" || i >= g.firsts.length || g.firsts[i] == null {
     refuse(g, "a module variable that begins as a list or a text")
   }
+  if kind == "ref" { g.roots.add(i) }
   return globalAt(i)
 }
 
@@ -606,13 +607,14 @@ const SAVES: Saves = {
   always: [RSP, R14, R15],
   stack: RSP,
   frame: RBP,
+  heap: R14,
 }
 
 // Writes function `f` of number `at`.
 export function writeFn(g: Gen, at: i32, f: IrFn) {
   const a = g.a
   const d = irDuOf(f)
-  irDuHeld(f, d)
+  const reads = readsOf(f)
   const chain = g.chains[at] ?? __trap__()
   const fn: Fn = {
     f,
@@ -630,13 +632,13 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     calls: false,
     hasFrame: false,
     now: -1,
-    later: readLater(f),
+    later: reads.later,
     slow: [],
     spill: 0,
     again: newLabel(a),
   }
   a.steps = []
-  const zeros = giveHomes(fn)
+  giveHomes(fn, reads.unset)
   const isMaker = f.irNodes.some((n) => makes(rhsOf(n)))
   if isMaker { makeSpill(fn) }
   fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
@@ -670,7 +672,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   for v in f.irParams {
     if fn.homes[v] != NOWHERE { settle(g, v) }
   }
-  for v in zeros {
+  for v in reads.unset {
     if fn.varKinds[v] != "none" {
       movBits(a, newPlaceOf(g, fn, v), fn.varKinds[v], 0)
       settle(g, v)
