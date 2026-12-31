@@ -64,7 +64,8 @@ empty.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
   array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
   among, asks itself. A sum of lengths too large for an `i32` wraps: to less than 0, and the new array ends the program as
-  one without room, or to more, and the copy into it stops. The new array and the copy are routines of
+  one without room, or to more, and the copy into it stops. No array
+  reaches 4 GB, or 2^31 elements, so what is written one by one never passes a length that wrapped. The new array and the copy are routines of
   their own that change scratch registers alone, so neither ends what a function has in its registers.
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
   from the file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
