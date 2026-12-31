@@ -1,0 +1,92 @@
+// What `compiler/native/linux.vl` serves of a host, beside what the host of this test does.
+
+import { IoError, readTextFile } from "std:fs"
+import { expect, fail, it, toEqual } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { SYSTEM_MODULE } from "../../../../compiler/check_intrinsics"
+import { compileCore } from "../../../../compiler/core/program"
+import { PLAIN, shapeOf } from "../../../../compiler/native/collect"
+import { nativeFile } from "../../../../compiler/native/program"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+import { hostLines } from "../../support/host_use"
+import { ranNative } from "../../support/native_ir"
+
+function read(path: string): string {
+  const text = readTextFile(path)
+  if text is IoError || !(text is string) { fail("cannot read " + path) }
+  return text
+}
+
+const CLOCKS = "export extern function nowMillis(): i64\nexport extern function monotonicNanos(): i64"
+
+// The system's module asks only whether bytes are UTF-8.
+const UTF8 = "export type Utf8Error = { offset: i32 }\n"
+  + "export function decodeUtf8(b: u8[]): string | Utf8Error { return \"\" }"
+
+const FILE = "compiler/native/linux.vl"
+
+// The system's module as module `key`, behind those it imports.
+function systemAs(key: string): Text[] {
+  return [
+    { key: "std:array", src: read("std/array.vl"), uses: [] },
+    { key: "std:utf8", src: UTF8, uses: [] },
+    {
+      key,
+      src: read(FILE),
+      uses: [
+        use("reversed", "std:array"),
+        use("Utf8Error", "std:utf8"),
+        use("decodeUtf8", "std:utf8"),
+      ],
+    },
+  ]
+}
+
+// The modules of a program that has the clocks and the system's module, with `src` for its text.
+function programOf(src: string): Text[] {
+  return [
+    ...systemAs(SYSTEM_MODULE),
+    { key: "std:time", src: CLOCKS, uses: [] },
+    {
+      key: "m",
+      src,
+      uses: [use("nowMillis", "std:time"), use("monotonicNanos", "std:time")],
+    },
+  ]
+}
+
+function ran(src: string, moves: boolean, args: string[]): string {
+  forgetTexts()
+  const r = compileCore(sourcesOf(programOf(src)), null, false, true, true)
+  const closed = r.closed
+  if closed == null {
+    fail("does not compile: " + r.wrong.map((w) => w.text).join("\n"))
+  }
+  const n = nativeFile(closed(), true, shapeOf(PLAIN.sizes, moves))
+  if n.file.length == 0 { fail("has no native code for " + n.refused.join(", ")) }
+  expect(n.wrong.join("\n")).toEqual("")
+  const p = ranNative("host", n.file, args)
+  expect(decodeUtf8Lossy(p.stderr)).toEqual("")
+  return decodeUtf8Lossy(p.stdout) + "\{p.code}"
+}
+
+it("the system's module has no error, which a build of std doesn't say", () => {
+  forgetTexts()
+  const r = compileCore(sourcesOf(systemAs(FILE)), null, false, true, true)
+  expect(r.wrong.map((w) => w.text).join("\n")).toEqual("")
+})
+
+it("files, programs, trees and clocks are the host's", () => {
+  const src = read("tests/vl/support/host_use.vl") + "\nfor l in hostLines() { print(l) }\n"
+  const want = hostLines().map((l) => l + "\n").join("") + "0"
+  expect(want.length > 2000).toEqual(true)
+  for moves in [false, true] { expect(ran(src, moves, [])).toEqual(want) }
+})
+
+it("a program has its arguments, and ends as it says with all it printed", () => {
+  const src = "print(__args_count__())\n"
+    + "for i in 0 until __args_count__() { print(__args_get__(i).length) }\n"
+    + "print(__args_get__(9).length); print(__fs_errno__() != 0)\n"
+    + "__proc_exit__(7)\nprint(1)\n"
+  expect(ran(src, false, ["ab", "", "c d"])).toEqual("3\n2\n0\n3\n0\ntrue\n7")
+})

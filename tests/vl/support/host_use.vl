@@ -1,0 +1,151 @@
+// What a program sees of its host, asked by the floor's own names: files, directories, links, programs and clocks. Its
+// text needs only the clocks of `std:time`, so that a test can both call it and compile it. It works inside a directory
+// that it makes.
+import { monotonicNanos, nowMillis } from "std:time"
+
+const lines: string[] = []
+function say(what: string, x: string) { lines.push(what + ": " + x) }
+
+function digits(n: i64): string {
+  if n < 0 { return "-" + digits(-n) }
+  const d = (n % 10) as% i32
+  const last = "0123456789".slice(d, d + 1)
+  return if n < 10 { last } else { digits(n ~/ 10) + last }
+}
+
+const PRINTED = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+// Bytes as text: how many there are, and those that a line can hold.
+function shown(b: readonly u8[]): string {
+  let s = digits(b.length as i64) + " "
+  for c in b.slice(0, 40) {
+    s += if c < 32 || c > 126 { "." } else { PRINTED.slice(c as i32 - 32, c as i32 - 31) }
+  }
+  return s
+}
+
+// What a call that can fail gave, with the error it left.
+function gave(what: string, r: i32) {
+  say(what, digits(r as i64) + " " + digits(__fs_errno__() as i64))
+}
+function read(what: string, r: readonly u8[]) {
+  say(what, shown(r) + " " + digits(__fs_errno__() as i64))
+}
+
+// `parts` with a NUL between each.
+function block(parts: readonly string[]): u8[] {
+  const out = []
+  for p, i in parts {
+    if i > 0 { out.push(0) }
+    for c in p.bytes() { out.push(c) }
+  }
+  return out
+}
+
+let root: u8[] = []
+function at(path: string): u8[] {
+  const out = root.slice(0, root.length)
+  for c in path.bytes() { out.push(c) }
+  return out
+}
+
+function started(
+  what: string,
+  argv: readonly string[],
+  input: u8[],
+  edits: u8[] | null = null,
+  dir: u8[] | null = null,
+) {
+  const code = __proc_spawn__(dir ?? [], block(argv), edits ?? [], input)
+  gave(what, code)
+  say(what, shown(__proc_out__()) + " | " + shown(__proc_err__()))
+}
+
+function files() {
+  gave("write", __fs_write__(at("/a"), "hello".bytes()))
+  gave("append", __fs_write_at__(at("/a"), 0, " world".bytes(), 2))
+  gave("write inside", __fs_write_at__(at("/a"), 6, "vl".bytes(), 1))
+  gave("write past the end", __fs_write_at__(at("/a"), 60, "vl".bytes(), 1))
+  gave("write in none", __fs_write__(at("/none/a"), "hello".bytes()))
+  gave("dirs", __fs_mkdirs__(at("/x/y/./z//w")))
+  gave("dirs again", __fs_mkdirs__(at("/x/y/z")))
+  gave("dirs over a file", __fs_mkdirs__(at("/a")))
+  gave("dirs in a file", __fs_mkdirs__(at("/a/b")))
+  __proc_spawn__(root, block(["sh", "-c", "ln -s a l1; ln -s l1 l2; ln -s loop loop; ln -s ../x x/up; ln -s x/y dir"]), [], [])
+  for p in ["/a", "/none", "/x", "/a/", "/a/b", "", "/a\0b", "/l2", "/loop", "/dir/", "/x/up/up/y/../.."] {
+    read("read " + p, __fs_read__(at(p)))
+    gave("stat " + p, __fs_stat__(at(p)))
+    say("size " + p, digits(if p == "/a" { __fs_size__(at(p)) } else { 0 }))
+    const real = __fs_real__(at(p))
+    read("real " + p, if real.length == 0 { real } else { real.slice(root.length, real.length) })
+  }
+  read("part", __fs_read_range__(at("/a"), 3, 4))
+  read("past the end", __fs_read_range__(at("/a"), 300, 4))
+  gave("rename", __fs_rename__(at("/a"), at("/b")))
+  gave("rename none", __fs_rename__(at("/a"), at("/b")))
+  gave("rename onto a directory", __fs_rename__(at("/b"), at("/x")))
+  gave("remove a directory", __fs_unlink__(at("/x")))
+  gave("remove a link", __fs_unlink__(at("/loop")))
+  gave("remove none", __fs_unlink__(at("/loop")))
+  const big = []
+  for i in 0 until 200000 { big.push((i * 7) as% u8) }
+  gave("write much", __fs_write__(at("/big"), big))
+  const back = __fs_read__(at("/big"))
+  let same = back.length == big.length
+  for c, i in back { if c != big[i] { same = false } }
+  say("read much", if same { "same" } else { "other" })
+}
+
+function programs() {
+  started("all three", ["sh", "-c", "cat; echo err >&2; exit 3"], "in".bytes())
+  const much = []
+  for _i in 0 until 200000 { much.push(120) }
+  started("much through", ["cat"], much)
+  started("much unread", ["true"], much)
+  started("much of both", ["sh", "-c", "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2"], [])
+  started("ended by a signal", ["sh", "-c", "kill -9 $$"], [])
+  started("none of that name", ["no-such-program"], [])
+  started("none at that path", ["/no-such-program"], [])
+  started("a directory", ["/"], [])
+  started("empty arguments", ["sh", "-c", "echo $#", "", "", "a b", ""], [])
+  started("another environment", ["sh", "-c", "echo $ONE-$TWO-$THREE"], [], block(["ONE=1", "TWO=2", "TWO", "THREE==", "ONE=3"]))
+  started("another directory", ["sh", "-c", "ls"], [], null, at("/x"))
+  started("no such directory", ["ls"], [], null, at("/none"))
+  started("a file as directory", ["ls"], [], null, at("/b"))
+}
+
+// The refusals are asked of directories inside its own.
+function trees() {
+  gave("a file", __fs_rmtree__(at("/b")))
+  gave("a link", __fs_rmtree__(at("/dir")))
+  gave("a link with a slash", __fs_rmtree__(at("/dir/")))
+  gave("none", __fs_rmtree__(at("/none")))
+  gave("a tree with a link up", __fs_rmtree__(at("/x")))
+  read("after", __fs_real__(at("/x")))
+  gave("all of it", __fs_rmtree__(root))
+  gave("after all", __fs_stat__(root))
+}
+
+function others() {
+  gave("no name", __env_get__([]).length)
+  gave("no variable", __env_get__("NO=SUCH".bytes()).length)
+  gave("unset", __env_get__("NO_SUCH_NAME".bytes()).length)
+  gave("path", __env_get__("PATH".bytes()).length)
+  const cwd = __proc_cwd__()
+  say("directory", shown(cwd.slice(0, 1)))
+  const t = nowMillis()
+  say("clock", if t > 1700000000000 && t < 4000000000000 { "sane" } else { "off" })
+  const a = monotonicNanos()
+  say("clock", if a >= 0 && monotonicNanos() >= a { "forwards" } else { "back" })
+  say("process", if __proc_id__() > 1 { "sane" } else { "off" })
+}
+
+export function hostLines(): string[] {
+  root = __fs_temp_dir__("host-use-".bytes())
+  if root.length == 0 { return ["no directory"] }
+  files()
+  programs()
+  trees()
+  others()
+  return lines
+}

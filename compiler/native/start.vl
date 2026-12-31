@@ -19,7 +19,8 @@ import {
 import { max } from "std:math"
 import { writeArrays } from "./arrays"
 import { mostRoom } from "./chains"
-import { RAW_BYTES, firstMemory, writeMemory } from "./memory"
+import { RAW_BYTES, firstMemory, rawAt, writeMemory } from "./memory"
+import { writeStartProgram } from "./system"
 import {
   CODE_AT,
   CONSTANTS_END_AT,
@@ -34,6 +35,7 @@ import {
   SEARCH_AT,
   SITES_AT,
   SITES_END_AT,
+  START_AT,
   TYPES_AT,
   WALKED_END_AT,
 } from "./collect"
@@ -51,6 +53,7 @@ import {
   CMP,
   DIV,
   LEA,
+  MOV,
   MOV8_TO,
   MOVSXD,
   NEG,
@@ -93,7 +96,7 @@ import {
   shift,
   storeImm,
   storeImm8,
-  syscall,
+  system,
   unary,
 } from "./x64"
 
@@ -108,11 +111,6 @@ const SYS_EXIT = 60
 // The fewest blocks of a heap that a program starts with.
 const LEAST_BLOCKS = 64
 const EINTR = 4
-
-function system(a: Asm, n: i32) {
-  movImm(a, RAX, n as i64)
-  syscall(a)
-}
 
 function exit(a: Asm, code: i32) {
   movImm(a, RDI, code as i64)
@@ -131,6 +129,8 @@ export function newRuntime(a: Asm): Runtime {
     line: newLabel(a),
     reason: newLabel(a),
     flush: newLabel(a),
+    sendAll: newLabel(a),
+    startProgram: newLabel(a),
     send: newLabel(a),
     more: newLabel(a),
     index: newLabel(a),
@@ -147,6 +147,7 @@ export function writeRuntime(g: Gen) {
   const a = g.a
   writeSend(a, g.runtime.send)
   writeOutput(g)
+  writeSendAll(g)
   writeText(g)
   writeDigits(g)
   writePrints(g)
@@ -156,6 +157,7 @@ export function writeRuntime(g: Gen) {
   writeIndex(g)
   writeArrays(g)
   writeMemory(g)
+  writeStartProgram(g)
 }
 
 // Says that index rdi is none of a length rsi, and ends the program.
@@ -251,6 +253,35 @@ function writeOutput(g: Gen) {
   ret(a)
 }
 
+// Puts the position of what `std:io` holds back (`std/io.vl:win`) in register `r`, or goes to `none` where there is nothing
+// yet; false where the program has no such thing.
+function windowIn(g: Gen, r: i32, none: i32): boolean {
+  const at = g.p.window
+  if at == null || g.p.memory == null { return false }
+  ins(g.a, MOV, false, r, globalAt(at))
+  ins(g.a, TEST, false, r, r)
+  jcc(g.a, CC_E, none)
+  return true
+}
+
+// Sends the prints that wait, and then what `std:io` holds back: how many bytes, which stream they are for, and they.
+function writeSendAll(g: Gen) {
+  const a = g.a
+  const done = newLabel(a)
+  bind(a, g.runtime.sendAll)
+  call(a, g.runtime.flush, 0)
+  if windowIn(g, RAX, done) {
+    ins(a, LEA, true, RSI, rawAt(RAX, 0))
+    ins(a, MOVSXD, true, RDX, memAt(RSI, 0))
+    ins(a, MOV, false, RDI, memAt(RSI, 4))
+    storeImm(a, false, memAt(RSI, 0), 0)
+    insImm(a, ADD, true, RSI, 8)
+    call(a, g.runtime.send, 0)
+  }
+  bind(a, done)
+  ret(a)
+}
+
 // Where a text finds the buffer full, only what `line` ended goes to stdout, since the rest may be a trap's reason; the
 // rest moves to the front. A text longer than the buffer goes out as it is.
 function writeText(g: Gen) {
@@ -259,7 +290,19 @@ function writeText(g: Gen) {
   const room = newLabel(a)
   const done = newLabel(a)
   const some = newLabel(a)
+  const empty = newLabel(a)
   bind(a, g.runtime.text)
+  // What `std:io` holds back was written before.
+  if windowIn(g, RAX, empty) {
+    insImm(a, CMP, false, rawAt(RAX, 0), 0)
+    jcc(a, CC_E, empty)
+    push(a, RSI)
+    push(a, RDX)
+    call(a, g.runtime.sendAll, 0)
+    pop(a, RDX)
+    pop(a, RSI)
+  }
+  bind(a, empty)
   ins(a, TEST, true, RDX, RDX)
   jcc(a, CC_E, done)
   mov(a, RAX, OUT_LEN)
@@ -387,6 +430,7 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   stopEarly(g, "no memory for the stack\n")
   bind(a, mapped)
   ins(a, LEA, true, R15, memAt(RAX, STACK_BYTES))
+  mov(a, memAt(R15, START_AT), RSP)
   mov(a, RSP, R15)
   ins(a, LEA, true, RCX, memAt(RAX, STACK_SPARE))
   mov(a, STACK_LIMIT, RCX)
@@ -400,7 +444,7 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   const room = mostRoom(g, g.p.starts)
   if room > 0 { insImm(a, SUB, true, RSP, room) }
   for s in g.p.starts { call(a, fnLabel(g, s), room) }
-  call(a, g.runtime.flush, 0)
+  call(a, g.runtime.sendAll, 0)
   exit(a, 0)
 }
 

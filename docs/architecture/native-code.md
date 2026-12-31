@@ -67,6 +67,11 @@ empty.
   one without room, or to more, and the copy into it stops. No array
   reaches 4 GB, or 2^31 elements, so what is written one by one never passes a length that wrapped. The new array and the copy are routines of
   their own that change scratch registers alone, so neither ends what a function has in its registers.
+- **Raw memory.** `compiler/native/memory.vl` keeps the bytes of `std:buffer` in 2 GiB of addresses right below the
+  heap, so position `p` is at `r14 - 2^31 + p` and no instruction loads a base. For accesses of 1, 2, 4, 8 and 16 bytes
+  the thread's block holds the last position where one may begin. A read or write compares its position with that word,
+  signed, and stops the program behind it, so a wrong position reaches other buffers but never an object. A constant
+  position inside what the program begins with is not compared. A program without raw memory has none of this.
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
   from the file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
@@ -109,6 +114,17 @@ empty.
   the others.
 - **Prints and traps.** `compiler/native/start.vl` has the first code, the prints, which wait in a buffer of 64 KiB, and
   the traps, which send what waits, give wasm's reason on stderr and exit with 1.
+- **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
+  std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
+  `driver.vl:setNative` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
+  of the host's function into one of this module's function of that name, before the passes, so both are checked and
+  inlined like any other. A function that the module lacks stays the host's, and the file is refused.
+- **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
+  has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
+  is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
+  program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
+- **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
+  before it adds to its own (`start.vl:sendAll`), and so do a trap, an exit and the start of a program.
 - **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
 - **Proof.** With `Shape.moves` every object moves whenever one is made, the old ones are overwritten with what no
@@ -119,16 +135,19 @@ empty.
   and arrays of every size,
   and `machine.test.vl` plants mistakes for the checker. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists and texts also with every kind of element, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
-  built, and in the smallest and the largest sizes while objects move; one that is refused fails. A change to
+  built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
+  host of the test, and compares every line on files, links, trees, programs and clocks. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
 
 ## Status and gaps
 
 It compiles numbers, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, and prints of whole numbers, booleans and texts. A program has one thread. It
-refuses maps and sets, vectors, `std:buffer`, a record of more than 128 KiB, one given back of more numbers than there are registers for
-results (`homes.vl:resultHomes`), prints of floats and everything of the host's beside prints. Memory that a collection
+several types, function values, lists, texts, raw memory, prints of whole numbers, booleans and texts, and all that std asks of a
+host. A program has one thread. It
+refuses maps and sets, vectors, atomic operations, a record of more than 128 KiB, one given back of more numbers than there are registers for
+results (`homes.vl:resultHomes`), prints of floats and `extern` functions of a program's own. Raw memory ends at 2 GiB, and what it takes is not counted
+into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too. Memory that a collection
 freed is kept for the program and not given back to the system. A failed cast of a float says that it doesn't fit,
 without its value, and a recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).

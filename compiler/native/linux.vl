@@ -1,0 +1,1002 @@
+// What a program without a host does in place of one, on x86-64 Linux: the functions beneath `std:fs`, `std:process`,
+// `std:env`, `std:args`, `std:io`, `std:time` and `std:random`. A native build adds this file to the program as module
+// `std:native/linux`, and a call of the host's `__fs_read__` becomes one of `fs_read` here. Each answers what
+// `scripts/vl-host/src/main.rs` does: a failure as WASI's number below 0, or as no bytes with the number in `errno`.
+//
+// `__bytes_address__` is good until the next new object, so it stands in the call that uses it, and what that call needs
+// besides is made before.
+
+import { reversed } from "std:array"
+import { Utf8Error, decodeUtf8 } from "std:utf8"
+
+// The system's calls by their numbers.
+const READ = 0
+const WRITE = 1
+const OPEN = 2
+const CLOSE = 3
+const STAT = 4
+const FSTAT = 5
+const LSTAT = 6
+const POLL = 7
+const LSEEK = 8
+const RT_SIGACTION = 13
+const IOCTL = 16
+const GETPID = 39
+const WAIT4 = 61
+const FCNTL = 72
+const GETCWD = 79
+const RENAME = 82
+const MKDIR = 83
+const RMDIR = 84
+const UNLINK = 87
+const READLINK = 89
+const GETUID = 102
+const GETDENTS64 = 217
+const CLOCK_GETTIME = 228
+const EXIT_GROUP = 231
+const OPENAT = 257
+const UNLINKAT = 263
+const PIPE2 = 293
+const GETRANDOM = 318
+
+// How `OPEN` opens: for writing, making the file, emptying it, at its end, only a directory, no link; and always so that
+// a program that is started doesn't get it.
+const O_WRONLY = 1
+const O_CREAT = 64
+const O_TRUNC = 512
+const O_APPEND = 1024
+const O_NONBLOCK = 2048
+const O_DIRECTORY = 65536
+const O_NOFOLLOW = 131072
+const O_CLOEXEC = 524288
+
+// Errors as the system numbers them, and as WASI does.
+const L_ENOENT = 2
+const L_EINTR = 4
+const L_EAGAIN = 11
+const L_EEXIST = 17
+const L_ENOTDIR = 20
+const L_EINVAL = 22
+const EBADF = 8
+const EFAULT = 21
+const EFBIG = 22
+const EILSEQ = 25
+const EINVAL = 28
+const EIO = 29
+const EISDIR = 31
+const ENOENT = 44
+const ENOTDIR = 54
+const EPIPE = 32
+
+// By the system's number for an error, WASI's.
+const wasi: readonly (readonly i32[])[] = [
+  [1, 63], [2, 44], [4, 27], [9, 8], [11, 6], [12, 48], [13, 2], [14, 21],
+  [16, 10], [17, 20], [18, 75], [20, 54], [21, 31], [22, 28], [23, 41],
+  [24, 33], [26, 10], [27, 22], [28, 51], [29, 70], [30, 69], [31, 34],
+  [36, 37], [38, 58], [39, 55], [40, 32], [84, 25], [95, 58], [122, 19],
+]
+
+// What the last call that can fail left, and what the last program that was started did.
+let errno = 0
+let ranOut: u8[] = []
+let ranErr: u8[] = []
+let ranCpu: i64 = -1
+// What the monotonic clock said when it was first asked.
+let clockStart: i64 = -1
+
+// System call `n`, made again where a signal ended it.
+function sys(
+  n: i32,
+  a: i64 = 0,
+  b: i64 = 0,
+  c: i64 = 0,
+  d: i64 = 0,
+): i64 {
+  while true {
+    const r = __system__(n, a, b, c, d, 0, 0)
+    if r != -L_EINTR { return r }
+  }
+}
+
+// WASI's number for what a system call gave below 0.
+function codeOf(r: i64): i32 {
+  for pair in wasi {
+    if pair[0] as i64 == -r { return pair[1] }
+  }
+  return EIO
+}
+
+// Answers a row that can fail: `code` is 0 or WASI's number.
+function answer(code: i32): i32 {
+  errno = code
+  return -code
+}
+function answerOf(r: i64): i32 { return answer(if r < 0 { codeOf(r) } else { 0 }) }
+function noBytes(code: i32): u8[] {
+  errno = code
+  return []
+}
+
+function zeros(n: i32): u8[] {
+  const out: u8[] = __array_new_default__(n)
+  return out
+}
+
+function word(b: u8[], at: i32): i32 {
+  return b[at] as i32 | b[at + 1] as i32 << 8 | b[at + 2] as i32 << 16 | b[at + 3] as i32 << 24
+}
+function long(b: u8[], at: i32): i64 {
+  return word(b, at) as i64 & 0xffffffff | word(b, at + 4) as i64 << 32
+}
+function putLong(b: u8[], at: i32, v: i64) {
+  for k in 0 until 8 { b[at + k] = (v >> (8 * k)) as% u8 }
+}
+
+// ── arguments and environment ────────────────────────────────────────────────
+
+// Eight bytes at address `at`.
+function longAt(at: i64): i64 {
+  let v: i64 = 0
+  for k in 0 until 8 { v = v | __byte_at__(at + k as i64) as i64 << (8 * k) }
+  return v
+}
+// The text at address `at`, up to its NUL.
+function textAt(at: i64): u8[] {
+  const out: u8[] = []
+  let p = at
+  while true {
+    const c = __byte_at__(p)
+    if c == 0 { return out }
+    out.push(c as% u8)
+    p += 1
+  }
+}
+
+// How many arguments there are, the program's own name among them.
+function given(): i32 { return longAt(__start_address__()) as% i32 }
+
+export function args_count(): i32 { return given() - 1 }
+
+export function args_get(i: i32): u8[] {
+  if i < 0 || i >= args_count() { return noBytes(EINVAL) }
+  errno = 0
+  return textAt(longAt(__start_address__() + 8 * (i as i64 + 2)))
+}
+
+// Entry `i` of the environment, `NAME=VALUE`, or null behind the last.
+function entry(i: i32): u8[] | null {
+  const at = longAt(__start_address__() + 8 * (given() + 2 + i) as i64)
+  return if at == 0 { null } else { textAt(at) }
+}
+
+function has(b: u8[], c: i32): boolean {
+  for x in b {
+    if x as i32 == c { return true }
+  }
+  return false
+}
+
+// Whether entry `e` is of the variable `name`.
+function isOf(e: u8[], name: u8[]): boolean {
+  if e.length <= name.length || e[name.length] != '=' { return false }
+  for c, i in name {
+    if e[i] != c { return false }
+  }
+  return true
+}
+
+function valueOf(name: u8[]): u8[] | null {
+  let i = 0
+  while true {
+    const e = entry(i)
+    if e == null { return null }
+    if isOf(e, name) { return e.slice(name.length + 1, e.length) }
+    i += 1
+  }
+}
+
+export function env_get(name: u8[]): u8[] {
+  if name.length == 0 || has(name, 0) || has(name, '=') { return noBytes(EINVAL) }
+  const v = valueOf(name)
+  if v == null { return noBytes(ENOENT) }
+  errno = 0
+  return v
+}
+
+// ── files ────────────────────────────────────────────────────────────────────
+
+export function fs_errno(): i32 { return errno }
+
+// `path` as the system reads one, or null where it has a NUL itself.
+function named(path: u8[]): u8[] | null {
+  if has(path, 0) { return null }
+  const out = zeros(path.length + 1)
+  __array_copy__(out, 0, path, 0, path.length)
+  return out
+}
+
+// Call `n` on `path`, or on both paths; a path that no file has is an invalid argument.
+function onPath(n: i32, path: u8[], x: i64 = 0, y: i64 = 0): i64 {
+  const p = named(path)
+  return if p == null { -L_EINVAL } else { sys(n, __bytes_address__(p), x, y) }
+}
+
+function openFile(path: u8[], how: i32): i64 {
+  return onPath(OPEN, path, (how | O_CLOEXEC) as i64, 0o666)
+}
+function close(fd: i64) { const _ = __system__(CLOSE, fd, 0, 0, 0, 0, 0) }
+
+// What the system says of a file (`struct stat`), in `into`: call `n`, on `path`.
+const STAT_BYTES = 144
+const AT_INODE = 8
+const AT_MODE = 24
+const AT_SIZE = 48
+const AT_MODIFIED = 88
+const AT_CHANGED = 104
+function stat(n: i32, path: u8[], into: u8[]): i64 {
+  const p = named(path)
+  return if p == null { -L_EINVAL } else { sys(n, __bytes_address__(p), __bytes_address__(into)) }
+}
+function isDir(s: u8[]): boolean { return (word(s, AT_MODE) & 0o170000) == 0o040000 }
+function isPlain(s: u8[]): boolean { return (word(s, AT_MODE) & 0o170000) == 0o100000 }
+
+function kindOf(path: u8[]): i64 {
+  const s = zeros(STAT_BYTES)
+  const r = stat(STAT, path, s)
+  return if r < 0 { r } else if isDir(s) { 1 } else { 0 }
+}
+
+export function fs_stat(path: u8[]): i32 {
+  const r = kindOf(path)
+  return if r < 0 { answerOf(r) } else { answer(0) + r as% i32 }
+}
+
+export function fs_size(path: u8[]): i64 {
+  const s = zeros(STAT_BYTES)
+  const r = stat(STAT, path, s)
+  if r < 0 { return answerOf(r) as i64 }
+  if isDir(s) { return answer(EISDIR) as i64 }
+  errno = 0
+  return long(s, AT_SIZE)
+}
+
+export function fs_meta(path: u8[]): u8[] {
+  const s = zeros(STAT_BYTES)
+  const r = stat(STAT, path, s)
+  if r < 0 { return noBytes(codeOf(r)) }
+  errno = 0
+  const out = zeros(40)
+  const mode = word(s, AT_MODE) & 0o7777
+  putLong(out, 0, (if isDir(s) { 1 } else { 0 }) | mode as i64 << 32)
+  putLong(out, 8, long(s, AT_SIZE))
+  for at, i in [AT_MODIFIED, AT_CHANGED] {
+    putLong(out, 16 + 8 * i, long(s, at) * 1000000000 + long(s, at + 8))
+  }
+  putLong(out, 32, long(s, AT_INODE))
+  return out
+}
+
+// Reads into `to` from byte `at` on, up to its end: how many bytes there were.
+function readOnce(fd: i64, to: u8[], at: i32): i64 {
+  if at == to.length { return 0 }
+  return sys(READ, fd, __bytes_address__(to) + at as i64, (to.length - at) as i64)
+}
+
+function grown(b: u8[], n: i32): u8[] {
+  const out = zeros(n)
+  __array_copy__(out, 0, b, 0, b.length)
+  return out
+}
+
+// The most bytes that a list has here.
+const MOST = 0x7fff0000
+
+// What is left of file `fd`, at most `most` bytes and most likely `guess`; or what the system says against it.
+function readUpTo(fd: i64, guess: i32, most: i32): u8[] | i64 {
+  let buf = zeros(if guess < most { guess } else { most })
+  let n = 0
+  while true {
+    if n == buf.length {
+      if n == most { return buf }
+      // It may just have ended, and then nothing is copied.
+      const more = zeros(32)
+      const r = readOnce(fd, more, 0)
+      if r < 0 { return r }
+      if r == 0 { return buf }
+      const twice = if n > most ~/ 2 { most } else { 2 * n + 4096 }
+      buf = grown(buf, if twice < n + 32 { n + 32 } else { twice })
+      __array_copy__(buf, n, more, 0, r as% i32)
+      n += r as% i32
+      if n >= most { return buf.slice(0, most) }
+    }
+    const r = readOnce(fd, buf, n)
+    if r < 0 { return r }
+    if r == 0 { return buf.slice(0, n) }
+    n += r as% i32
+  }
+}
+
+function answerBytes(r: u8[] | i64): u8[] {
+  if r is i64 { return noBytes(codeOf(r)) }
+  errno = 0
+  return r
+}
+
+export function fs_read(path: u8[]): u8[] {
+  const fd = openFile(path, 0)
+  if fd < 0 { return noBytes(codeOf(fd)) }
+  const s = zeros(STAT_BYTES)
+  const known = sys(FSTAT, fd, __bytes_address__(s)) == 0
+  const size = if known { long(s, AT_SIZE) } else { 0 }
+  if known && isPlain(s) && size > MOST as i64 {
+    close(fd)
+    return noBytes(EFBIG)
+  }
+  const r = readUpTo(fd, if isPlain(s) { size as% i32 } else { 4096 }, MOST)
+  close(fd)
+  return answerBytes(r)
+}
+
+// `path` open for reading at byte `off`, or at its end where no file is that long.
+function openAt(path: u8[], off: i64): i64 {
+  const fd = openFile(path, 0)
+  if fd < 0 { return fd }
+  const far: i64 = 9007199254740992
+  let r = sys(LSEEK, fd, if off < far { off } else { far })
+  if r == -L_EINVAL { r = sys(LSEEK, fd, 0, 2) }
+  if r >= 0 { return fd }
+  close(fd)
+  return r
+}
+
+export function fs_read_range(path: u8[], off: i64, len: i32): u8[] {
+  if off < 0 || len < 0 { return noBytes(EINVAL) }
+  const fd = openAt(path, off)
+  if fd < 0 { return noBytes(codeOf(fd)) }
+  const r = readUpTo(fd, 65536, len)
+  close(fd)
+  return answerBytes(r)
+}
+
+// Whether raw memory has `n` bytes at `at`, both 0 or more.
+function inMemory(at: i32, n: i32): boolean {
+  return at as i64 + n as i64 <= __memory_size__() as i64 << 16
+}
+
+export function fs_read_into(path: u8[], off: i64, at: i32, cap: i32): i32 {
+  if off < 0 || at < 0 || cap < 0 { return answer(EINVAL) }
+  const fd = openAt(path, off)
+  if fd < 0 { return answerOf(fd) }
+  let n = 0
+  let r: i64 = 0
+  if inMemory(at, cap) {
+    while n < cap {
+      r = sys(READ, fd, __memory_address__(at) + n as i64, (cap - n) as i64)
+      if r <= 0 { break }
+      n += r as% i32
+    }
+  } else {
+    r = -14
+  }
+  close(fd)
+  return if r < 0 { answerOf(r) } else { answer(0) + n }
+}
+
+// Writes all `n` bytes of `data` to `fd`, or those at `at` of raw memory where there is no `data`: 0, or what the system
+// says against it.
+function writeAll(fd: i64, data: u8[] | null, at: i32, n: i32): i64 {
+  let done = 0
+  while done < n {
+    const left = (n - done) as i64
+    const r = if data == null { sys(WRITE, fd, __memory_address__(at) + done as i64, left) } else { sys(WRITE, fd, __bytes_address__(data) + done as i64, left) }
+    if r < 0 { return r }
+    // It takes nothing and doesn't say why.
+    if r == 0 { return -5 }
+    done += r as% i32
+  }
+  return 0
+}
+
+// Writes to `path`. Mode 0 replaces the file, 1 writes at `off` and never leaves a gap, 2 appends. Each makes a file that
+// isn't there, but not where a gap would stand before `off`.
+function writeTo(
+  path: u8[],
+  off: i64,
+  data: u8[] | null,
+  at: i32,
+  n: i32,
+  mode: i32,
+): i32 {
+  if off < 0 || mode < 0 || mode > 2 { return answer(EINVAL) }
+  const how = [
+    O_CREAT | O_TRUNC,
+    if off == 0 { O_CREAT } else { 0 },
+    O_CREAT | O_APPEND,
+  ][mode]
+  const fd = openFile(path, how | O_WRONLY)
+  if fd < 0 {
+    const isPast = mode == 1 && off > 0 && fd == -L_ENOENT
+    return if isPast { answer(EINVAL) } else { answerOf(fd) }
+  }
+  let r: i64 = 0
+  if mode == 1 {
+    const s = zeros(STAT_BYTES)
+    r = sys(FSTAT, fd, __bytes_address__(s))
+    if r == 0 && off > long(s, AT_SIZE) { r = -L_EINVAL }
+    if r == 0 { r = sys(LSEEK, fd, off) }
+  }
+  if r >= 0 { r = writeAll(fd, data, at, n) }
+  close(fd)
+  return answerOf(r)
+}
+
+export function fs_write(path: u8[], data: u8[]): i32 {
+  return writeTo(path, 0, data, 0, data.length, 0)
+}
+export function fs_write_at(path: u8[], off: i64, data: u8[], mode: i32): i32 {
+  return writeTo(path, off, data, 0, data.length, mode)
+}
+export function fs_write_from(
+  path: u8[],
+  off: i64,
+  at: i32,
+  len: i32,
+  mode: i32,
+): i32 {
+  if at < 0 || len < 0 { return answer(EINVAL) }
+  if !inMemory(at, len) && len > 0 && !has(path, 0) { return answer(EFAULT) }
+  return writeTo(path, off, null, at, len, mode)
+}
+
+export function fs_unlink(path: u8[]): i32 {
+  const r = onPath(UNLINK, path)
+  if r >= 0 { return answer(0) }
+  const s = zeros(STAT_BYTES)
+  const dir = stat(LSTAT, path, s) == 0 && isDir(s)
+  return if dir { answer(EISDIR) } else { answerOf(r) }
+}
+
+export function fs_rename(path: u8[], to: u8[]): i32 {
+  const p = named(path)
+  const q = named(to)
+  if p == null || q == null { return answer(EINVAL) }
+  return answerOf(sys(RENAME, __bytes_address__(p), __bytes_address__(q)))
+}
+
+// ── directories ──────────────────────────────────────────────────────────────
+
+// The names in the open directory `fd`, but for `.` and `..`.
+function namesIn(fd: i64): u8[][] | i64 {
+  const out: u8[][] = []
+  const buf = zeros(32768)
+  while true {
+    const r = sys(GETDENTS64, fd, __bytes_address__(buf), buf.length as i64)
+    if r < 0 { return r }
+    if r == 0 { return out }
+    let at = 0
+    while at < r as% i32 {
+      const size = buf[at + 16] as i32 | buf[at + 17] as i32 << 8
+      let end = at + 19
+      while buf[end] != 0 { end += 1 }
+      const name = buf.slice(at + 19, end)
+      const isDots = name[0] == '.' && (name.length == 1 || name.length == 2 && name[1] == '.')
+      if !isDots { out.push(name) }
+      at += size
+    }
+  }
+}
+
+function openDir(path: u8[]): i64 { return openFile(path, O_DIRECTORY) }
+
+export function fs_list(path: u8[]): u8[] {
+  const fd = openDir(path)
+  if fd < 0 { return noBytes(codeOf(fd)) }
+  const names = namesIn(fd)
+  close(fd)
+  if names is i64 { return noBytes(codeOf(names)) }
+  const out: u8[] = []
+  for name, i in names {
+    if i > 0 { out.push(0) }
+    for c in name { out.push(c) }
+  }
+  errno = 0
+  return out
+}
+
+// The parts of `path` between its slashes, but for `.`.
+function partsOf(path: u8[]): u8[][] {
+  const out: u8[][] = []
+  let from = 0
+  for i in 0 until path.length + 1 {
+    if i < path.length && path[i] != '/' { continue }
+    const part = path.slice(from, i)
+    if part.length > 0 && !(part.length == 1 && part[0] == '.') {
+      out.push(part)
+    }
+    from = i + 1
+  }
+  return out
+}
+
+function joined(parts: u8[][], n: i32, isRoot: boolean): u8[] {
+  const out: u8[] = []
+  for i in 0 until n {
+    if i > 0 || isRoot { out.push('/') }
+    for c in parts[i] { out.push(c) }
+  }
+  return if out.length > 0 || !isRoot { out } else { ['/'] }
+}
+
+export function fs_mkdirs(path: u8[]): i32 {
+  if has(path, 0) { return answer(EINVAL) }
+  const parts = partsOf(path)
+  const isRoot = path.length > 0 && path[0] == '/'
+  // From the longest path up to one whose parent is there, then down again.
+  let n = parts.length
+  let up = true
+  while n > 0 {
+    const here = joined(parts, n, isRoot)
+    const r = onPath(MKDIR, here, 0o777)
+    if up && r == -L_ENOENT && n > 1 {
+      n -= 1
+      continue
+    }
+    if r < 0 && kindOf(here) != 1 { return answerOf(r) }
+    up = false
+    if n == parts.length { break }
+    n += 1
+  }
+  return answer(0)
+}
+
+// Where the program is.
+function workingDir(): u8[] | i64 {
+  const buf = zeros(4096)
+  const r = sys(GETCWD, __bytes_address__(buf), buf.length as i64)
+  // What it gives counts the NUL.
+  return if r < 0 { r } else { buf.slice(0, r as% i32 - 1) }
+}
+
+// The absolute path of what `path` names, with every link followed.
+function realPath(path: u8[]): u8[] | i64 {
+  const r = kindOf(path)
+  if r < 0 { return r }
+  let out: u8[][] = []
+  if path[0] != '/' {
+    const cwd = workingDir()
+    if cwd is i64 { return cwd }
+    out = partsOf(cwd)
+  }
+  // The parts still to be followed, the next one last.
+  const left = partsOf(path).reversed()
+  let links = 0
+  while left.length > 0 {
+    const part = left.pop() ?? []
+    if part.length == 2 && part[0] == '.' && part[1] == '.' {
+      const _ = out.pop()
+      continue
+    }
+    out.push(part)
+    const p = named(joined(out, out.length, true)) ?? []
+    const buf = zeros(4096)
+    const n = sys(READLINK, __bytes_address__(p), __bytes_address__(buf), 4096)
+    // An invalid argument is what is no link.
+    if n == -L_EINVAL { continue }
+    if n < 0 { return n }
+    links += 1
+    if links > 40 { return -40 }
+    const to = buf.slice(0, n as% i32)
+    if to.length > 0 && to[0] == '/' { out = [] } else { out.pop() }
+    for x in partsOf(to).reversed() { left.push(x) }
+  }
+  return joined(out, out.length, true)
+}
+
+export function fs_real(path: u8[]): u8[] { return answerBytes(realPath(path)) }
+export function proc_cwd(): u8[] { return answerBytes(realPath(['.'])) }
+
+function same(x: u8[], y: u8[]): boolean {
+  if x.length != y.length { return false }
+  for c, i in x {
+    if y[i] != c { return false }
+  }
+  return true
+}
+
+// The user's home directory: `$HOME`, or else what the list of users says.
+function home(): u8[] | null {
+  const own = valueOf("HOME".bytes())
+  if own != null { return own }
+  const users = fs_read("/etc/passwd".bytes())
+  const id = sys(GETUID)
+  let fields: u8[][] = [[]]
+  for c in users {
+    if c == '\n' {
+      let n: i64 = 0
+      if fields.length > 5 {
+        for d in fields[2] { n = n * 10 + (d as i32 - '0') as i64 }
+        if fields[2].length > 0 && n == id { return fields[5] }
+      }
+      fields = [[]]
+    } else if c == ':' {
+      fields.push([])
+    } else {
+      fields[fields.length - 1].push(c)
+    }
+  }
+  return null
+}
+
+// Whether directory `real` is never removed: the root, the user's home, or one that the program is in and deeper.
+function isKept(real: u8[]): boolean {
+  if real.length == 1 { return true }
+  const h = home()
+  const own = if h == null { null } else { realPath(h) }
+  if own is u8[] && same(own, real) { return true }
+  const cwd = realPath(['.'])
+  return cwd is u8[]
+    && cwd.length > real.length
+    && cwd[real.length] == '/'
+    && same(cwd.slice(0, real.length), real)
+}
+
+// Removes what is in the open directory `fd`, never by way of a link, and closes it.
+function empty(fd: i64): i64 {
+  const names = namesIn(fd)
+  let bad: i64 = 0
+  if names is i64 {
+    bad = names
+  } else {
+    for name in names {
+      const p = named(name) ?? []
+      const how = (O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) as i64
+      const sub = sys(OPENAT, fd, __bytes_address__(p), how)
+      if sub >= 0 {
+        bad = empty(sub)
+        if bad == 0 { bad = sys(UNLINKAT, fd, __bytes_address__(p), 512) }
+      } else if sub == -L_ENOTDIR || sub == -40 {
+        bad = sys(UNLINKAT, fd, __bytes_address__(p), 0)
+      } else {
+        bad = sub
+      }
+      // One that is gone already is no failure.
+      if bad == -L_ENOENT { bad = 0 }
+      if bad < 0 { break }
+    }
+  }
+  close(fd)
+  return bad
+}
+
+export function fs_rmtree(path: u8[]): i32 {
+  // A `/` at the end would have a link followed.
+  let end = path.length
+  while end > 1 && path[end - 1] == '/' { end -= 1 }
+  const p = path.slice(0, end)
+  const s = zeros(STAT_BYTES)
+  const r = stat(LSTAT, p, s)
+  if r < 0 { return answerOf(r) }
+  if !isDir(s) { return answer(ENOTDIR) }
+  const real = realPath(p)
+  if real is i64 { return answerOf(real) }
+  if isKept(real) { return answer(EINVAL) }
+  const fd = openFile(p, O_DIRECTORY | O_NOFOLLOW)
+  if fd < 0 { return answerOf(fd) }
+  const bad = empty(fd)
+  return answerOf(if bad < 0 { bad } else { onPath(RMDIR, p) })
+}
+
+function isUtf8(b: u8[]): boolean { return !(decodeUtf8(b) is Utf8Error) }
+
+export function fs_temp_dir(prefix: u8[]): u8[] {
+  const asked = valueOf("TMPDIR".bytes())
+  const dir = realPath(
+    if asked == null || asked.length == 0 { "/tmp".bytes() } else { asked },
+  )
+  if dir is i64 { return noBytes(codeOf(dir)) }
+  if !isUtf8(dir) { return noBytes(EILSEQ) }
+  while true {
+    const random = zeros(8)
+    if sys(GETRANDOM, __bytes_address__(random), 8) != 8 { return noBytes(EIO) }
+    const path = dir.slice(0, dir.length)
+    if dir[dir.length - 1] != '/' { path.push('/') }
+    for c in prefix { path.push(c) }
+    const digits = "0123456789abcdef"
+    for x in random {
+      path.push(digits[x as i32 >> 4] as% u8, digits[x as i32 & 15] as% u8)
+    }
+    const r = onPath(MKDIR, path, 0o700)
+    if r >= 0 {
+      errno = 0
+      return path
+    }
+    if r != -L_EEXIST { return noBytes(codeOf(r)) }
+  }
+}
+
+// ── standard streams ─────────────────────────────────────────────────────────
+
+// Ends the program with `why` on stderr.
+function stop(why: string, code: i32): never {
+  const text = why.bytes()
+  const _ = writeAll(2, text, 0, text.length)
+  end(code)
+}
+function end(code: i32): never {
+  const _ = __system__(EXIT_GROUP, code as i64, 0, 0, 0, 0, 0)
+  __trap__()
+}
+
+// The bytes that are behind `at`, as far as raw memory goes.
+export function io_write(fd: i32, at: i32, len: i32): i32 {
+  __send_prints__()
+  if fd != 1 && fd != 2 { return answer(EBADF) }
+  if at < 0 || len <= 0 || !inMemory(at, len) { return answer(0) }
+  const r = writeAll(fd as i64, null, at, len)
+  if r < 0 && fd == 1 {
+    // Whoever read it has gone, which `head` does.
+    if r == -EPIPE as i64 { end(141) }
+    stop("vl: cannot write the program's standard output\n", 1)
+  }
+  return answerOf(r)
+}
+
+export function io_read(fd: i32, at: i32, cap: i32): i32 {
+  __send_all__()
+  if fd != 0 {
+    errno = EBADF
+    return 0
+  }
+  if at < 0 || cap <= 0 || !inMemory(at, cap) { return answer(0) }
+  const r = sys(READ, 0, __memory_address__(at), cap as i64)
+  if r < 0 { stop("vl: cannot read the program's standard input\n", 1) }
+  return answer(0) + r as% i32
+}
+
+export function io_terminal(fd: i32): i32 {
+  if fd < 0 || fd > 2 { return 0 }
+  const about = zeros(64)
+  return if sys(IOCTL, fd as i64, 0x5401, __bytes_address__(about)) == 0 { 1 } else { 0 }
+}
+
+// ── processes ────────────────────────────────────────────────────────────────
+
+export function proc_id(): i32 { return sys(GETPID) as% i32 }
+
+export function proc_exit(code: i32): never {
+  __send_all__()
+  end(code)
+}
+
+export function proc_out(): u8[] { return ranOut }
+export function proc_err(): u8[] { return ranErr }
+export function proc_cpu(): i64 { return ranCpu }
+
+// The parts of `block` between its NULs.
+function between(block: u8[]): u8[][] {
+  const out: u8[][] = []
+  let from = 0
+  for i in 0 until block.length + 1 {
+    if i == block.length || block[i] == 0 {
+      out.push(block.slice(from, i))
+      from = i + 1
+    }
+  }
+  return out
+}
+
+function nameOf(e: u8[]): u8[] {
+  for c, i in e {
+    if c == '=' && i > 0 { return e.slice(0, i) }
+  }
+  return e
+}
+
+// The environment with `edits` made: `NAME=VALUE` sets one, and `NAME` alone removes it.
+function environment(edits: u8[]): u8[][] {
+  let all: u8[][] = []
+  let i = 0
+  while true {
+    const e = entry(i)
+    if e == null { break }
+    all.push(e)
+    i += 1
+  }
+  if edits.length == 0 { return all }
+  for e in between(edits) {
+    const name = nameOf(e)
+    all = all.filter((x) => !isOf(x, name))
+    if has(e, '=') { all.push(e) }
+  }
+  return all
+}
+
+// The files that `prog` may be, in the order to try them: itself where it has a `/`, or else one in each directory of
+// the program's `$PATH`.
+function candidates(prog: u8[], env: u8[][]): u8[][] {
+  if has(prog, '/') { return [prog] }
+  let dirs = "/bin:/usr/bin".bytes()
+  const name = "PATH".bytes()
+  for e in env {
+    if isOf(e, name) { dirs = e.slice(5, e.length) }
+  }
+  const out: u8[][] = []
+  let dir: u8[] = []
+  for i in 0 until dirs.length + 1 {
+    if i < dirs.length && dirs[i] != ':' {
+      dir.push(dirs[i])
+      continue
+    }
+    if dir.length > 0 { dir.push('/') }
+    for c in prog { dir.push(c) }
+    out.push(dir)
+    dir = []
+  }
+  return out
+}
+
+// What `__start_program__` reads: words of eight bytes, each how far into the block a text or a list of such words is.
+// The first is how many words there are, then the directory to be in, or 0, the arguments, the environment, and the files
+// to try. Each list ends with a 0. The first word is where it leaves why no program was started.
+function startBlock(
+  files: u8[][],
+  dir: u8[],
+  argv: u8[][],
+  env: u8[][],
+): u8[] {
+  const words = 4 + files.length + argv.length + env.length + 3
+  const block = zeros(8 * words)
+  putLong(block, 0, words as i64)
+  let at = 4
+  for list, i in [files, argv, env] {
+    if i > 0 { putLong(block, 8 * (1 + i), (8 * at) as i64) }
+    for text in list {
+      putLong(block, 8 * at, block.length as i64)
+      at += 1
+      for c in text { block.push(c) }
+      block.push(0)
+    }
+    at += 1
+  }
+  if dir.length > 0 {
+    putLong(block, 8, block.length as i64)
+    for c in dir { block.push(c) }
+    block.push(0)
+  }
+  return block
+}
+
+// Two ends of a pipe, to read from and to write to, none of them a standard stream.
+function pipe(): i64[] | i64 {
+  const two = zeros(8)
+  const r = sys(PIPE2, __bytes_address__(two), O_CLOEXEC as i64)
+  if r < 0 { return r }
+  const out: i64[] = []
+  for at in [0, 4] {
+    const fd = word(two, at) as i64
+    if fd > 2 {
+      out.push(fd)
+      continue
+    }
+    // Behind the standard streams, closed too when a program starts.
+    out.push(sys(FCNTL, fd, 1030, 3))
+    close(fd)
+  }
+  return out
+}
+
+// Writes `input` to one pipe and reads the two others to their ends, whichever is ready first.
+function exchange(to: i64, input: u8[], from: i64[]): u8[][] {
+  const got: u8[][] = [[], []]
+  const open = [to, from[0], from[1]]
+  const buf = zeros(65536)
+  let sent = 0
+  if input.length == 0 {
+    close(to)
+    open[0] = -1
+  }
+  while open[0] >= 0 || open[1] >= 0 || open[2] >= 0 {
+    // Of each: the file, which below 0 is passed over, what to wait for, and what there is.
+    const asks = zeros(24)
+    for fd, i in open {
+      putLong(asks, 8 * i, fd & 0xffffffff | (if i == 0 { 4 } else { 1 }) as i64 << 32)
+    }
+    const _ = sys(POLL, __bytes_address__(asks), 3, -1)
+    for fd, i in open {
+      if fd < 0 || (asks[8 * i + 6] | asks[8 * i + 7]) == 0 { continue }
+      let r: i64 = 0
+      if i > 0 {
+        r = readOnce(fd, buf, 0)
+        for k in 0 until (if r > 0 { r as% i32 } else { 0 }) { got[i - 1].push(buf[k]) }
+      } else {
+        r = sys(WRITE, fd, __bytes_address__(input) + sent as i64, (input.length - sent) as i64)
+        if r > 0 { sent += r as% i32 }
+        // One that ends without reading it all has given its answer.
+        if sent == input.length { r = 0 }
+      }
+      if r > 0 || r == -L_EAGAIN { continue }
+      close(fd)
+      open[i] = -1
+    }
+  }
+  return got
+}
+
+const SIGPIPE = 13
+
+export function proc_spawn(dir: u8[], argv: u8[], edits: u8[], input: u8[]): i32 {
+  __send_all__()
+  ranOut = []
+  ranErr = []
+  ranCpu = -1
+  const args = between(argv)
+  if args[0].length == 0 || has(dir, 0) { return answer(EINVAL) }
+  const env = environment(edits)
+  const block = startBlock(candidates(args[0], env), dir, args, env)
+  const pipes: i64[] = []
+  for _k in 0 until 3 {
+    const p = pipe()
+    if p is i64 {
+      for fd in pipes { close(fd) }
+      return answerOf(p)
+    }
+    pipes.push(p[0], p[1])
+  }
+  const pid = __start_program__(
+    block,
+    pipes[0] as% i32,
+    pipes[3] as% i32,
+    pipes[5] as% i32,
+  )
+  for i in [0, 3, 5] { close(pipes[i]) }
+  const bad = if pid < 0 { pid } else { long(block, 0) }
+  const status = zeros(4)
+  const used = zeros(STAT_BYTES)
+  if bad < 0 {
+    for i in [1, 2, 4] { close(pipes[i]) }
+    if pid > 0 { const _ = sys(WAIT4, pid) }
+    return answerOf(bad)
+  }
+  // While it is written to, a pipe that nobody reads is an error and not the end.
+  const ignore = zeros(32)
+  putLong(ignore, 0, 1)
+  const before = zeros(32)
+  sys(RT_SIGACTION, SIGPIPE, __bytes_address__(ignore), __bytes_address__(before), 8)
+  sys(FCNTL, pipes[1], 4, (O_WRONLY | O_NONBLOCK) as i64)
+  const got = exchange(pipes[1], input, [pipes[2], pipes[4]])
+  sys(RT_SIGACTION, SIGPIPE, __bytes_address__(before), 0, 8)
+  const r = sys(WAIT4, pid, __bytes_address__(status), 0, __bytes_address__(used))
+  if r < 0 { return answerOf(r) }
+  ranOut = got[0]
+  ranErr = got[1]
+  ranCpu = (long(used, 0) + long(used, 16)) * 1000000 + long(used, 8) + long(used, 24)
+  const how = word(status, 0)
+  // As a shell says it of one that a signal ended.
+  return answer(0) + (if (how & 127) == 0 { how >> 8 & 255 } else { 128 + (how & 127) })
+}
+
+// ── clocks and random numbers ────────────────────────────────────────────────
+
+// What clock `which` says, in nanoseconds.
+function clock(which: i32): i64 {
+  const at = zeros(16)
+  sys(CLOCK_GETTIME, which as i64, __bytes_address__(at))
+  return long(at, 0) * 1000000000 + long(at, 8)
+}
+
+export function nowMillis(): i64 { return clock(0) ~/ 1000000 }
+
+// Counted from the first call.
+export function monotonicNanos(): i64 {
+  const t = clock(1)
+  if clockStart < 0 { clockStart = t }
+  return t - clockStart
+}
+
+export function entropyU64(): i64 {
+  const b = zeros(8)
+  if sys(GETRANDOM, __bytes_address__(b), 8) != 8 {
+    stop("entropyU64: the operating system has no entropy to give\n", 1)
+  }
+  return long(b, 0)
+}

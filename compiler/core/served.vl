@@ -1,0 +1,67 @@
+// The host's functions that the program has itself, in the module that a native one brings along (`SYSTEM_MODULE`).
+
+import { SYSTEM_MODULE, systemName } from "../check_intrinsics"
+import { Opnd, ovOf } from "../ir"
+import { call, let_, stmt } from "./code"
+import { Instance, instanceOf, noteAsk } from "./record"
+import { settle } from "./solve"
+import { NEVER, VOID } from "./table"
+import { answerOf } from "./tops"
+import { Value, Walk, endsPath, event, plain } from "./values"
+
+// Function `name` of module `key` of std, whose types are all written, or null where the program
+// doesn't hold it.
+export function stdFunction(
+  w: Walk,
+  key: string,
+  name: string,
+  node: i32,
+): Instance | null {
+  const m = w.run.modules[key]
+  const a = if m == null { null } else { answerOf(w, m, name) }
+  const s = if a == null { null } else { a.sig }
+  if a == null || s == null { return null }
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    s.params,
+    [],
+    s.result,
+    -1,
+    false,
+  )
+  noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+  if i.open { settle(w.run.solve, i, w.i, w.run.walk) }
+  event(w, "call", i.key, node)
+  return i
+}
+
+// The call of the program's own function in place of the host's `name`, or null where it has none.
+export function servedHere(
+  w: Walk,
+  name: string,
+  args: Opnd[],
+  node: i32,
+): Value | null {
+  if w.m.key == SYSTEM_MODULE { return null }
+  const own = systemName(name)
+  const m = w.run.modules[SYSTEM_MODULE]
+  if m == null || !m.exports.has(own) { return null }
+  const i = stdFunction(w, SYSTEM_MODULE, own, node)
+  if i == null { return null }
+  w.b.node = node
+  const { key, params, result } = i
+  const r = call(w.b, { key, host: false, back: false, params, result }, args)
+  if result != VOID && result != NEVER {
+    return plain(result, let_(w.b, result, r))
+  }
+  stmt(w.b, { efRhs: r })
+  if result == NEVER {
+    endsPath(w)
+    stmt(w.b, { tpWhy: 0 })
+  }
+  return plain(result, ovOf(-1))
+}
