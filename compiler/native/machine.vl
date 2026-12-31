@@ -4,7 +4,8 @@
 // A register's number can say whose value it stands for (`tagged`). The checker follows every way through the function and
 // finds each read of a place that doesn't hold the value that the reader wants there. It knows a processor only by the
 // `Saves` it is given.
-import { includes, some } from "std:array"
+import { filled, includes, some } from "std:array"
+import { max } from "std:math"
 import { i32ToStr } from "../ast"
 
 // The memory at `base + index * 2^scale + disp`; an `index` of -1 is left out.
@@ -81,12 +82,34 @@ const ENTRY = 8
 // reference, in any way but reading there. It is gone wherever objects may move.
 const INSIDE = -1000
 
-// What is known at one point: the values that each written place holds, where the stack pointer is, and whether the frame pointer stands. The value of saved
-// register `r` as the function started is `-1 - r`.
-type State = { holds: Map<i32, i32[]>, top: i32, framed: boolean }
+// What is known at one point: the set of values that each place holds, by the place's number (`numberOf`) and as the set's
+// in `Sets`, or 0 where nothing is written; where the stack pointer is, and whether the frame pointer stands.
+type State = { holds: i32[], top: i32, framed: boolean }
+
+// The sets of values met in a function, by number. The value of saved register `r` as the function started is `-1 - r`.
+// `marks` says what is in a set, and `named` has a bit for each of its variables, one for all that are equal modulo 32.
+// `alone[32 + v]` is the set of `v` alone, or 0 where none is made. Two numbers may stand for equal sets.
+type Sets = { of: i32[][], marks: i32[], named: i32[], alone: i32[] }
+
+const NOTHING = 0
+// Holds something of which no value is known.
+const UNKNOWN = 1
+const ONLY_INSIDE = 2
+
+// Of `Sets.marks`: `INSIDE`, a reference, and a variable that no register has after a call.
+const HAS_INSIDE = 1
+const HAS_REF = 2
+const HAS_LOST = 4
+
+// A label of the function: what is known there, null until a way leads to it; the step that binds it, or -1 for one
+// outside; and whether what follows it is still to be read with what is known now.
+type Label = { state: State | null, at: i32, waits: boolean }
 
 type Check = {
   of: Saves,
+  // A bit for each register of `of.always` and of `of.saved`.
+  always: i32,
+  saved: i32,
   // By variable, whether it is a reference.
   refs: boolean[],
   // By variable, whether no register has it after a call.
@@ -94,50 +117,92 @@ type Check = {
   // Where what the caller keeps for arguments ends in the frame.
   end: i32,
   now: State | null,
-  labels: Map<i32, State>,
-  passed: Set<i32>,
-  again: boolean,
+  labels: Map<i32, Label>,
+  sets: Sets,
   wrong: string | null,
 }
 
 function copyOf(s: State): State {
-  const holds: Map<i32, i32[]> = Map()
-  for k in s.holds.keys() { holds[k] = s.holds[k] ?? [] }
-  return { holds, top: s.top, framed: s.framed }
+  return { holds: s.holds.slice(0), top: s.top, framed: s.framed }
 }
 
-// Whether `v` is a reference or an address into an object, `refs` saying by variable which are references.
-function isMoving(refs: boolean[], v: i32): boolean {
-  return v == INSIDE || v >= 0 && refs[v >> 1]
+function bitsOf(rs: i32[]): i32 {
+  let bits = 0
+  for r in rs { bits = bits | (1 << r) }
+  return bits
 }
 
-// What both `x` and `y` allow. Where they agree on no reference, but one has one, the place may still hold it.
-function meet(refs: boolean[], x: State, y: State): State {
-  const holds: Map<i32, i32[]> = Map()
-  for k in x.holds.keys() {
-    const ws = y.holds[k]
-    if ws != null {
-      const vs = x.holds[k] ?? []
-      const both = vs.filter((v) => v != INSIDE && ws.includes(v))
-      const moves = (v: i32): boolean => isMoving(refs, v)
-      if vs.includes(INSIDE)
-        || ws.includes(INSIDE)
-        || !both.some(moves) && (vs.some(moves) || ws.some(moves)) {
-        both.push(INSIDE)
-      }
-      holds[k] = both
+// The number of a new set, which holds no value twice.
+function newSet(c: Check, vs: i32[]): i32 {
+  let marks = 0
+  let named = 0
+  for v in vs {
+    if v == INSIDE { marks = marks | HAS_INSIDE }
+    if v >= 0 {
+      if c.refs[v >> 1] { marks = marks | HAS_REF }
+      if c.lost[v >> 1] { marks = marks | HAS_LOST }
+      named = named | (1 << ((v >> 1) & 31))
     }
   }
-  return { holds, top: x.top, framed: x.framed }
+  c.sets.of.push(vs)
+  c.sets.marks.push(marks)
+  c.sets.named.push(named)
+  return c.sets.of.length - 1
 }
 
-// How much `s` allows: less where a place is lost, or a value, or where a place may hold an address into an object.
-function count(s: State): i32 {
-  let n = 0
-  for vs in s.holds.values() {
-    n += if vs.includes(INSIDE) { vs.length } else { 2 + vs.length }
+function setOf(c: Check, vs: i32[]): i32 {
+  if vs.length == 0 { return UNKNOWN }
+  if vs.length > 1 { return newSet(c, vs) }
+  if vs[0] == INSIDE { return ONLY_INSIDE }
+  const at = 32 + vs[0]
+  const alone = c.sets.alone
+  while alone.length <= at { alone.push(NOTHING) }
+  if alone[at] == NOTHING { alone[at] = newSet(c, vs) }
+  return alone[at]
+}
+
+function has(c: Check, set: i32, mark: i32): boolean {
+  return (c.sets.marks[set] & mark) != 0
+}
+
+// What both `x` and `y` allow, as `x` itself where that is all of it. Where they agree on no reference, but one has one,
+// the place may still hold it.
+function meet(c: Check, x: i32, y: i32): i32 {
+  if x == y || x == NOTHING || y == NOTHING {
+    return if x == y { x } else { NOTHING }
   }
-  return n
+  const vs = c.sets.of[x]
+  const ws = c.sets.of[y]
+  const both = vs.filter((v) => v != INSIDE && ws.includes(v))
+  const wasInside = has(c, x, HAS_INSIDE)
+  if wasInside
+    || has(c, y, HAS_INSIDE)
+    || (has(c, x, HAS_REF) || has(c, y, HAS_REF))
+      && !both.some((v) => v >= 0 && c.refs[v >> 1]) {
+    both.push(INSIDE)
+    if wasInside && both.length == vs.length { return x }
+  } else if both.length == vs.length {
+    return x
+  }
+  return setOf(c, both)
+}
+
+// Leaves in `x` what both allow, and says whether that is less than it was.
+function meets(c: Check, x: State, y: State): boolean {
+  const xs = x.holds
+  const ys = y.holds
+  let isLess = false
+  for i in 0 until xs.length {
+    const was = xs[i]
+    const other = if i < ys.length { ys[i] } else { NOTHING }
+    if was == other { continue }
+    const both = meet(c, was, other)
+    if both != was {
+      xs[i] = both
+      isLess = true
+    }
+  }
+  return isLess
 }
 
 function find(c: Check, what: string) {
@@ -153,6 +218,26 @@ function placed(k: i32): string {
   return if k >= 32 { "frame " + i32ToStr(k - FRAME) } else { "register " + i32ToStr(k) }
 }
 
+// The number of place `k` in a state: a register's own, then the frame downward from its last place. Or -1 for one
+// outside the frame or across two others.
+function numberOf(c: Check, k: i32): i32 {
+  if k < 32 { return k }
+  const down = c.end - 8 - (k - FRAME)
+  return if down < 0 || down % 8 != 0 { -1 } else { 32 + down ~/ 8 }
+}
+
+function setAt(c: Check, s: State, k: i32): i32 {
+  const i = numberOf(c, k)
+  return if i < 0 || i >= s.holds.length { NOTHING } else { s.holds[i] }
+}
+
+function put(c: Check, s: State, k: i32, set: i32) {
+  const i = numberOf(c, k)
+  if i < 0 { return }
+  while s.holds.length <= i { s.holds.push(NOTHING) }
+  s.holds[i] = set
+}
+
 // The place that `p` is in a state, or -1 for memory outside the frame.
 function keyOf(c: Check, s: State, p: Place): i32 {
   if p is i32 { return regOf(p) }
@@ -166,12 +251,12 @@ function keyOf(c: Check, s: State, p: Place): i32 {
 }
 
 function readReg(c: Check, s: State, r: i32) {
-  if !c.of.always.includes(regOf(r)) { holdsIt(c, s, regOf(r), valueOf(r)) }
+  if (c.always & (1 << regOf(r))) == 0 { holdsIt(c, s, regOf(r), valueOf(r)) }
 }
 
 function holdsIt(c: Check, s: State, k: i32, value: i32) {
-  const vs = s.holds[k]
-  if vs == null || value >= 0 && !vs.includes(value) {
+  const set = setAt(c, s, k)
+  if set == NOTHING || value >= 0 && !c.sets.of[set].includes(value) {
     find(c, placed(k) + " does not hold " + said(value))
   }
 }
@@ -193,11 +278,11 @@ function read(c: Check, s: State, p: Place) {
   if k >= 0 { holdsIt(c, s, k, valueOf(p.base)) }
 }
 
-function write(c: Check, s: State, p: Place, values: i32[]) {
+function write(c: Check, s: State, p: Place, values: i32) {
   if !(p is i32) { readAddress(c, s, p) }
   const k = keyOf(c, s, p)
   if k < 0 { return }
-  if c.of.always.includes(k) { find(c, placed(k) + " is written") }
+  if k < 32 && (c.always & (1 << k)) != 0 { find(c, placed(k) + " is written") }
   // A pop ends the frame; what else the register holds is no frame's place.
   if k == c.of.frame { s.framed = false }
   if k >= FRAME && k < FRAME + s.top { find(c, "a write below the stack") }
@@ -207,80 +292,99 @@ function write(c: Check, s: State, p: Place, values: i32[]) {
   const own = valueOf(if p is i32 { p } else { p.base })
   // What names an old value as its target would lose that value for those still to read it.
   if own >= 0 && own % 2 == 0 { find(c, "a write to " + said(own)) }
-  s.holds[k] = if own < 0 || values.includes(own) { values } else { [...values, own] }
+  const vs = c.sets.of[values]
+  put(
+    c,
+    s,
+    k,
+    if own < 0 || vs.includes(own) { values } else { setOf(c, [...vs, own]) },
+  )
 }
 
 function go(c: Check, s: State, label: i32) {
-  const had = c.labels[label]
+  const l = c.labels[label] ?? __trap__()
+  const had = l.state
   if had == null {
-    c.labels[label] = copyOf(s)
-    if c.passed.has(label) { c.again = true }
+    l.state = copyOf(s)
+    l.waits = true
     return
   }
   if had.top != s.top || had.framed != s.framed {
     find(c, "two frames at a label")
   }
-  const both = meet(c.refs, had, s)
-  if count(both) < count(had) {
-    c.labels[label] = both
-    if c.passed.has(label) { c.again = true }
-  }
+  if l.at >= 0 && meets(c, had, s) { l.waits = true }
 }
 
 function settle(c: Check, s: State, v: i32) {
   let found = false
-  for k in s.holds.keys() {
-    const vs = s.holds[k] ?? []
-    if vs.includes(2 * v + 1) { found = true }
-    if vs.includes(2 * v) || vs.includes(2 * v + 1) {
-      s.holds[k] = vs
+  const bit = 1 << (v & 31)
+  const holds = s.holds
+  const named = c.sets.named
+  for i in 0 until holds.length {
+    if (named[holds[i]] & bit) == 0 { continue }
+    const vs = c.sets.of[holds[i]]
+    const isNew = vs.includes(2 * v + 1)
+    if isNew { found = true }
+    if isNew || vs.includes(2 * v) {
+      const left = vs
         .filter((x) => x != 2 * v)
         .map((x) => if x == 2 * v + 1 { 2 * v } else { x })
       // A copy of the old reference has no name from here on.
-      const left = s.holds[k] ?? []
-      if c.refs[v] && !left.some((x) => isMoving(c.refs, x)) {
-        s.holds[k] = [...left, INSIDE]
+      if c.refs[v]
+        && !left.some((x) => x == INSIDE || x >= 0 && c.refs[x >> 1]) {
+        left.push(INSIDE)
       }
+      holds[i] = setOf(c, left)
     }
   }
   if !found { find(c, "nothing is written to v" + i32ToStr(v)) }
 }
 
-// What a place holds that is made of what each of `from` holds.
-function madeOf(c: Check, s: State, from: Place[]): i32[] {
-  const isInside = (p: Place): boolean => {
-    if p is i32 && (p < 0 || regOf(p) == c.of.heap) { return p >= 0 }
-    return (s.holds[keyOf(c, s, p)] ?? []).some((v) => isMoving(c.refs, v))
-  }
-  return if from.some(isInside) { [INSIDE] } else { [] }
+// Whether what is made of what `p` holds may be an address into an object.
+function movesWith(c: Check, s: State, p: Place): boolean {
+  if p is i32 && (p < 0 || regOf(p) == c.of.heap) { return p >= 0 }
+  return has(c, setAt(c, s, keyOf(c, s, p)), HAS_INSIDE | HAS_REF)
+}
+
+function madeOf(isMoving: boolean): i32 {
+  return if isMoving { ONLY_INSIDE } else { UNKNOWN }
 }
 
 // Forgets each reference that isn't in one of the places `kept`, since its object may have moved, and each address.
 function move(c: Check, s: State, kept: i32[]) {
-  const isRef = (k: i32): boolean => (s.holds[k] ?? []).some((v) => v >= 0 && c.refs[v >> 1])
+  const stay = []
   for at in kept {
-    if !isRef(FRAME + at) {
+    const set = setAt(c, s, FRAME + at)
+    if !has(c, set, HAS_REF) {
       find(c, placed(FRAME + at) + " holds no reference")
     }
+    stay.push(set)
   }
-  for k in s.holds.keys() {
-    const isLost = (s.holds[k] ?? []).includes(INSIDE)
-    if isLost || isRef(k) && !kept.includes(k - FRAME) { s.holds.delete(k) }
+  const holds = s.holds
+  const marks = c.sets.marks
+  for i in 0 until holds.length {
+    if (marks[holds[i]] & (HAS_INSIDE | HAS_REF)) != 0 { holds[i] = NOTHING }
+  }
+  for at, i in kept {
+    if !has(c, stay[i], HAS_INSIDE) { put(c, s, FRAME + at, stay[i]) }
   }
 }
 
 function call(c: Check, s: State, bytes: i32) {
-  for k in s.holds.keys() {
-    const isLost = (v: i32): boolean => v >= 0 && c.lost[v >> 1]
-    const lost = if k < 32 { !c.of.saved.includes(k) || (s.holds[k] ?? []).some(isLost) } else { k < FRAME + s.top + bytes }
-    if lost { s.holds.delete(k) }
+  const holds = s.holds
+  for r in 0 until 32 {
+    if (c.saved & (1 << r)) == 0 || has(c, holds[r], HAS_LOST) {
+      holds[r] = NOTHING
+    }
   }
+  const left = 32 + ((c.end - s.top - bytes) >> 3)
+  while holds.length > 32 && holds.length > left { holds.pop() }
 }
 
 function leave(c: Check, s: State) {
   if s.top != ENTRY { find(c, "the stack is not as it was") }
   for r in c.of.saved {
-    if !(s.holds[r] ?? []).includes(-1 - r) {
+    if !c.sets.of[s.holds[r]].includes(-1 - r) {
       find(c, "register " + i32ToStr(r) + " is not given back")
     }
   }
@@ -289,7 +393,7 @@ function leave(c: Check, s: State) {
 // A reference may go where the checker doesn't follow it, but an address may not.
 function stores(c: Check, s: State, x: Step) {
   if keyOf(c, s, x.target) < 0
-    && (s.holds[keyOf(c, s, x.source)] ?? []).includes(INSIDE) {
+    && has(c, setAt(c, s, keyOf(c, s, x.source)), HAS_INSIDE) {
     find(c, "an address into an object is stored")
   }
 }
@@ -305,7 +409,7 @@ function copy(c: Check, s: State, x: Step) {
     s.top = 0
   } else if from is i32 && regOf(from) == c.of.stack {
     if s.top != 0 { find(c, "the frame starts at another place") }
-    write(c, s, to, [])
+    write(c, s, to, UNKNOWN)
     if to is i32 && regOf(to) == c.of.frame { s.framed = true }
   } else {
     read(c, s, from)
@@ -315,7 +419,7 @@ function copy(c: Check, s: State, x: Step) {
       c,
       s,
       to,
-      if isHeap { [INSIDE] } else { s.holds[keyOf(c, s, from)] ?? [] },
+      if isHeap { ONLY_INSIDE } else { max(UNKNOWN, setAt(c, s, keyOf(c, s, from))) },
     )
   }
 }
@@ -326,19 +430,25 @@ function step(c: Check, s: State, x: Step) {
     "into" => {
       read(c, s, x.source)
       stores(c, s, x)
-      write(c, s, x.target, madeOf(c, s, [x.source]))
+      write(c, s, x.target, madeOf(movesWith(c, s, x.source)))
     }
     "address" => {
       const from = x.source
-      if from is i32 { return write(c, s, x.target, []) }
+      if from is i32 { return write(c, s, x.target, UNKNOWN) }
       readAddress(c, s, from)
-      const named: Place[] = if from.index < 0 { [from.base] } else { [from.base, from.index] }
-      write(c, s, x.target, madeOf(c, s, named))
+      const isMoving = movesWith(c, s, from.base)
+        || from.index >= 0 && movesWith(c, s, from.index)
+      write(c, s, x.target, madeOf(isMoving))
     }
     "change" => {
       read(c, s, x.source)
       read(c, s, x.target)
-      write(c, s, x.target, madeOf(c, s, [x.target, x.source]))
+      write(
+        c,
+        s,
+        x.target,
+        madeOf(movesWith(c, s, x.target) || movesWith(c, s, x.source)),
+      )
     }
     "ask" => {
       read(c, s, x.target)
@@ -357,7 +467,7 @@ function step(c: Check, s: State, x: Step) {
       call(c, s, x.arg)
       if x.kept != null { move(c, s, x.kept) }
       // What it gives.
-      for r in [0, 16] { s.holds[r] = [] }
+      for r in [0, 16] { s.holds[r] = UNKNOWN }
     }
     "stop" => {
       c.now = null
@@ -374,15 +484,60 @@ function step(c: Check, s: State, x: Step) {
         if x.target is i32 { x.target } else { x.target.base },
       )
       const isRef = own >= 0 && c.refs[own >> 1]
+      const set = max(UNKNOWN, setAt(c, s, k))
+      const vs = c.sets.of[set]
       write(
         c,
         s,
         x.target,
-        (s.holds[k] ?? []).filter((v) => !isRef || v != INSIDE),
+        if isRef && vs.includes(INSIDE) { setOf(c, vs.filter((v) => v != INSIDE)) } else { set },
       )
     }
     "settle" => settle(c, s, x.arg)
   }
+}
+
+// Reads the steps from `from` up to the next label that is bound, with `c.now` as what is known, which may be null.
+function readFrom(c: Check, steps: Step[], from: i32) {
+  let i = from
+  while i < steps.length {
+    const x = steps[i]
+    const at = c.now
+    if at == null { return }
+    if x.doing == "bind" {
+      go(c, at, x.arg)
+      return
+    }
+    const before = c.wrong
+    step(c, at, x)
+    const found = c.wrong
+    if before == null && found != null {
+      c.wrong = "step " + i32ToStr(i) + ", " + x.doing + ": " + found
+    }
+    i += 1
+  }
+  if c.now != null { find(c, "the end is reached without a return") }
+}
+
+// Reads the whole function in order from what it starts with, `start`; behind each label only where that `waits`, or
+// where `all` is asked for and a way leads there. Answers whether some label waits, because a way back leaves less there.
+function pass(
+  c: Check,
+  steps: Step[],
+  bound: Label[],
+  start: State | null,
+  all: boolean,
+): boolean {
+  c.now = start
+  readFrom(c, steps, 0)
+  for l in bound {
+    const known = l.state
+    if known == null || !(all || l.waits) { continue }
+    l.waits = false
+    c.now = copyOf(known)
+    readFrom(c, steps, l.at + 1)
+  }
+  return bound.some((l) => l.waits)
 }
 
 // The first mistake in `steps`, a whole function that starts with its parameters in `came`, some of them in the `room` bytes
@@ -397,44 +552,41 @@ export function mistakeIn(
 ): string | null {
   const c: Check = {
     of,
+    always: bitsOf(of.always),
+    saved: bitsOf(of.saved),
     refs,
     lost,
     end: ENTRY + 8 + room,
     now: null,
     labels: Map(),
-    passed: Set(),
-    again: true,
+    sets: { of: [], marks: [], named: [], alone: [] },
     wrong: null,
   }
-  while c.again {
-    c.again = false
-    c.wrong = null
-    c.passed.clear()
-    const s: State = { holds: Map(), top: ENTRY, framed: false }
-    for r in of.saved { s.holds[r] = [-1 - r] }
-    for p in came {
-      s.holds[if p is i32 { regOf(p) } else { FRAME + p.disp }] = []
+  for vs in [[], [], [INSIDE]] { newSet(c, vs) }
+  const bound = []
+  for x, i in steps {
+    if x.doing == "bind" {
+      const l: Label = { state: null, at: i, waits: false }
+      bound.push(l)
+      if c.labels.has(x.arg) { return "a label at two places" }
+      c.labels[x.arg] = l
     }
-    c.now = s
-    for x, i in steps {
-      if x.doing == "bind" {
-        const at = c.now
-        if at != null { go(c, at, x.arg) }
-        const known = c.labels[x.arg]
-        c.now = if known == null { null } else { copyOf(known) }
-        c.passed.add(x.arg)
-      }
-      const at = c.now
-      if at != null {
-        const before = c.wrong
-        step(c, at, x)
-        const found = c.wrong
-        if before == null && found != null {
-          c.wrong = "step " + i32ToStr(i) + ", " + x.doing + ": " + found
-        }
-      }
-    }
-    if c.now != null { find(c, "the end is reached without a return") }
   }
+  for x in steps {
+    if (x.doing == "jump" || x.doing == "branch") && !c.labels.has(x.arg) {
+      c.labels[x.arg] = { state: null, at: -1, waits: false }
+    }
+  }
+  const start: State = { holds: filled(32, NOTHING), top: ENTRY, framed: false }
+  for r in of.saved { start.holds[r] = setOf(c, [-1 - r]) }
+  for p in came {
+    put(c, start, if p is i32 { regOf(p) } else { FRAME + p.disp }, UNKNOWN)
+  }
+  let waits = pass(c, steps, bound, copyOf(start), false)
+  while waits { waits = pass(c, steps, bound, null, false) }
+  if c.wrong == null { return null }
+  // Which mistake is the first shows with all that is known about every label.
+  c.wrong = null
+  pass(c, steps, bound, start, true)
   return c.wrong
 }

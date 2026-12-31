@@ -218,7 +218,8 @@ and when each heap type is set. It decides which records cross calls as their fi
 then has, for its entry in the type and function sections. Then it decides which lists are flat
 ([`flat-lists`](flat-lists.md)); `unitLinkRest` gives their arrays the type that holds numbers. `unitMake` refuses a unit the plan has not
 seen, or one whose needs changed since. `unitKept` answers nothing, since an edit to any function may
-change what another hands over.
+change what another hands over. A key then only shows that the needs are the same in both calls, so the producer gives
+no digest of a body.
 
 **What the lowering reads beside the unit.** Each setting is in the key, has a name that is looked up in
 each module, or is fixed:
