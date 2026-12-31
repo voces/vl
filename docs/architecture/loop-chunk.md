@@ -10,7 +10,7 @@ traps; only which wasm function runs each trip changes.
 **Invariant.** Every loop of the input module that lies in run-once code, other than those
 "Chunked loops" leaves in place, runs in a chunk that carries a `--no-inline` mark. Every trip of it
 passes one counter at the loop head, which returns at `CHUNK_TRIPS`, except in the second copy that a
-loop below the sizes of "One copy of a long loop" also has: calls past the first `CHUNK_CALLS` run it, and
+loop that is not long ("One copy of a long loop") also has: calls past the first `CHUNK_CALLS` run it, and
 every inner loop that holds no loop runs in place there.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
@@ -79,13 +79,12 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   optimised time. If the optimised code is not ready by the switch, that one call runs at the
   baseline tier, which is the behaviour without the step, never worse.
 - **One copy of a long loop:** a second copy costs the loop's whole size, and saves only the counter.
-  So a chunk holds the counted copy alone when every innermost loop of its loop is long: at least
-  `ONE_COPY_BYTES` (160) when it is the chunk's own loop, and `HELD_BYTES` (256) when it lies further in,
-  where the one copy calls the inner chunk at each entry. The sizes are bytes of the code that holds
-  the loop when it moves, plus
+  So a chunk holds the counted copy alone when its loop is long. A loop that is neither in another nor holds
+  one is long from `ONE_COPY_BYTES` (160). A loop that holds loops is long when each innermost one has at least
+  `HELD_BYTES` (256), since the one copy calls the inner chunk at each entry. The innermost loop of a nest
+  runs most and always has two copies. The sizes are bytes of the code that holds the loop when it moves, plus
   `CALL_BYTES` (32) per call of a defined function. Such a chunk has no copy parameter, and its driver counts
-  no calls. A long loop whose usual trip leaves early still pays the counter: 11% more instructions
-  in `bench/games/falling-sand`, 0.4% over all benchmarks, for files 10% smaller.
+  no calls. Over all benchmarks, files are 8% smaller for 0.1% more instructions.
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
   validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
