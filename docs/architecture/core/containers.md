@@ -324,5 +324,5 @@ compared, and used as keys, where the answer is known from how they were made.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
   one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`; a text beside
   `{ a: S | null } | { a: string | f64 }`; a null and a number for `(M[][] | N[] | f64)[]` with `N` as `new (M | null)`.
-- So is a choice of two lists of records beside a `new` type where a field is a constant in one and a variable of the base in
-  the other.
+- So is a choice of two records or lists written out beside a `new` type where one part is a constant in one arm and a variable
+  of the base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`.
