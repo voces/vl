@@ -3,8 +3,9 @@
 The whole syntax of VL in one place. The chapters say what each form means. Where this page and a
 chapter differ, the chapter counts.
 
-A program that fits the grammar can still be refused. [G9](#g9) lists the rules about the text
-itself that the grammar leaves out. The rules about names and types are in the chapters.
+A program that fits the grammar can still be refused. [G9](#g9) lists the common cases that have to
+do with its form. The rules about names and types are in the chapters. Syntax that a chapter marks as
+planned is not here.
 
 ## <a id="g1"></a>G1. How to read it
 
@@ -54,15 +55,21 @@ If a statement can go on after a line break, it does. The grammar has a `_` at e
 ([lexical.md L4.2](lexical.md#l4-2)):
 
 - **Before** an operator between two values, `as`, `is`, `.` and `?.`.
-- **After** an operator between two values, and after the `=` of a type declaration.
-- **Around** the parts of a list, a record literal, a call's arguments and a parameter list.
+- **After** an operator between two values, the `=` of a type declaration, and the `:` of a field or a
+  named argument.
+- **Around** the parts of a list, a record literal, a call's arguments, a parameter list and the names
+  of an `import`, and around the arms of a `match`.
+- **Before** `else`.
+
+There is none after the `=` of a `let` or `const`, after the `=>` of a lambda, or before the `{` of a
+body.
 
 `-` can also start a value, so a line that starts with one is a `MINUS` only if one of these holds
 ([lexical.md L4.3](lexical.md#l4-3), [L4.4](lexical.md#l4-4)):
 
-- White space follows the `-`.
-- The nearest open bracket is that of a group, a call, an index, a list or a record literal, not that
-  of a block.
+- A space or a tab follows the `-`.
+- The nearest open bracket is that of a group, a call, an index, a list, a record literal or the `\{…}`
+  of a string, not that of a block.
 
 In a `match`, a line such as `-1 => …` always starts a new arm.
 
@@ -146,8 +153,7 @@ An `if`, a loop or a block at the start of a statement is the whole statement. S
 
 ```ebnf
 function = "function" functionName [ typeParameters ] parameters [ ":" type ] functionBody
-functionName = NAME | operator | STRING
-operator = "+" | "-" | "*" | "/" | "~/" | "%" | "^" | "<=" | "<" | ">=" | ">"
+functionName = NAME | STRING
 functionBody = block | !( "{" | "let" | "const" | "return" ) expression
 
 typeParameters = "<" typeParameter { "," typeParameter } [ "," ] CLOSE
@@ -164,13 +170,14 @@ fieldList = "{" _ listedField { _ "," _ listedField } _ [ "," _ ] "}"
 listedField = NAME [ _ ":" _ expression ]
 ```
 
-A `STRING` as a name is one of the operators, or `"[]"` or `"[]="`
-([expressions.md E17.1](expressions.md#e17-1)). See [functions.md T8.2](functions.md#t8-2) for
+A `STRING` as a name is an operator, such as `"+"` or `"[]"` ([expressions.md E17.1](expressions.md#e17-1)). See [functions.md T8.2](functions.md#t8-2) for
 parameters, [T9.2](functions.md#t9-2) for bounds and [expressions.md
 E14.1](expressions.md#e14-1) for lambdas.
 
-**A `{` after `=>`** starts a record if it holds only fields, as in `=> { a, b: 1 }` and
-`=> { name }`. Otherwise it is a block, as in `=> { f() }` and `=> {}`.
+**A `{` after the `=>` of a lambda** starts a record if it holds only fields of the form `name` or
+`name: value`, as in `=> { a, b: 1 }` and `=> { name }`. Otherwise it is a block, as in `=> { f() }`
+and `=> {}`. Any other record needs parentheses: `=> ({ type: 1 })`. A `match` arm has a `branch`
+([G5](#g5)), where `{ name }` is a block.
 
 ## <a id="g7"></a>G7. Expressions
 
@@ -202,10 +209,10 @@ test = ( "is" | _ "is" !":" | "!" "is" ) ( "null" !"[" | type )
 What follows a value, and the values themselves:
 
 ```ebnf
-postfix = value { suffix } [ "++" | "--" ]
-suffix = arguments
-       | givenTypes ( arguments | &( NL | ";" | "," | ")" | "]" | "}" | END ) )
-       | _ "." "[" NAME "]"
+postfix = value [ typesAlone ] { call | access [ typesAlone ] } [ "++" | "--" ]
+call = [ givenTypes ] arguments
+typesAlone = givenTypes &( NL | ";" | "," | ")" | "]" | "}" | END )
+access = _ "." "[" NAME "]"
        | _ ( "." | "?." ) fieldName
        | index
        | "!" !"is"
@@ -240,7 +247,8 @@ finish = "finish" !( "as" | "in" | "to" | "until" | "step" ) NAME
 
 **Type arguments or a comparison?** A `<` after a value starts type arguments (`givenTypes`) if types
 and a `>` follow, and then a `(` or the end of the expression. In every other case it is the
-comparison ([functions.md T9.1](functions.md#t9-1)):
+comparison. After the result of a call only a `(` counts, so `mk()<A>(x)` has type arguments and
+`mk()<A>` is a comparison ([functions.md T9.1](functions.md#t9-1)):
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -264,7 +272,7 @@ takenField = fieldName ":" _ ( NAME | takenFields ) | NAME
 typePattern = "function" | type
 ```
 
-If the word after `match` is a type parameter, each arm has a `typePattern`
+If the word after `match` is a type parameter, an `infer` name or the type name of a walk, each arm has a `typePattern`
 ([functions.md T9.11a](functions.md#t9-11a)). In every other `match` it has an `armPattern`
 ([statements.md S7.1](statements.md#s7-1)).
 
@@ -305,32 +313,39 @@ declarations and [T11.1](functions.md#t11-1) for `typeof`.
 - **A type goes as far to the right as it can.** So `(i32) => i32 | null` is a function that returns
   `i32 | null`.
 - **Only a declaration** can write the fields of its record, or the members of its union, on lines of
-  their own. Everywhere else a type stays on one line, apart from the inside of `( )`.
+  their own. Everywhere else, also in a record inside that one, a type stays on one line, except after a
+  `(`, before a `)` and around the commas in `( )`.
 - **After `as` there is one `typeAtom`**, so `x as i32 | y` is `(x as i32) | y`. A `<` after a type that
   takes no type arguments is a comparison, as in `x as f64 < y`. After one that takes them, write
   `(x as Box) < y`.
 
 ## <a id="g9"></a>G9. What the grammar leaves out
 
-These texts fit the grammar and are refused all the same:
+These fit the grammar and are refused all the same:
 
-| rule | refused |
+| see | refused |
 | --- | --- |
 | [E1.2](expressions.md#e1-2) | `??` beside a comparison, a type test, `&&` or `\|\|` without parentheses |
 | [E1.4](expressions.md#e1-4) | `x! is T`, where white space decides |
-| [E7.3](expressions.md#e7-3) | `++` or `--` after something that is no variable, field or element |
+| [E7.1](expressions.md#e7-1), [E7.3](expressions.md#e7-3) | `=`, `+=`, `++` and the like on something that is no variable, field or element |
 | [E17.1](expressions.md#e17-1) | a function named by a `STRING` that is no operator, or an operator without the parameters it needs |
 | [G8](#g8) | a `<` as a comparison after `as` and a type that takes type arguments |
+| [S1.3](statements.md#s1-3) | `return` outside a function |
+| [S2.2](statements.md#s2-2) | a `const` with neither a type nor a value |
 | [S3.3](statements.md#s3-3) | two parameters, or two types in a block, with one name |
 | [S5.2](statements.md#s5-2) | two names, or a pattern, for the counter of a range |
-| [S6.1](statements.md#s6-1), [S6.2](statements.md#s6-2) | `break` or `continue` outside a loop, or with a label that no loop or block around it has |
+| [S6.1](statements.md#s6-1), [S6.2](statements.md#s6-2) | `break` or `continue` outside a loop, or with a label that nothing around it has |
+| [S6.3](statements.md#s6-3) | a `break` without a label directly in a labelled block, or a `continue` that names a block |
+| [T4.4](records.md#t4-4) | a field given twice |
 | [T4.8](records.md#t4-8) | `flat` before a type that is no record |
-| [T8.1](functions.md#t8-1) | names for some parameters of a function type and not for the others, or in `( )` without a `=>` |
-| [T8.2](functions.md#t8-2) | a `...` parameter that is not the last, or a function type after `?:` |
+| [T8.1](functions.md#t8-1) | one name for two parameters of a function type, or a parameter name in `( )` without a `=>` |
+| [T8.2](functions.md#t8-2) | a `...` parameter that is not the last, a parameter with a default before one without, or a function type after `?:` |
+| [T9.1](functions.md#t9-1) | type arguments after a call in parentheses, as in `(mk())<A>` |
 | [T9.2](functions.md#t9-2) | a record type with a method beside `&`, `\|` or `[]`, or a `readonly` method |
 | [T9.11f](functions.md#t9-11f) | `infer` outside a pattern or a type test |
 | [T9.12](functions.md#t9-12) | a label on a field or member walk |
 
-> Status: partial: the compiler also accepts `<>` where type parameters are declared, `()` as a type, a
+> Status: partial: the compiler also accepts an operator without quotes as a function's
+> name, `<>` where type parameters are declared, `()` as a type, a
 > `;` where some `_` stand, `match` arms or taken fields with nothing between them, extra commas in the
 > names of an `import`, and a `>` too many after `is` and a type.
