@@ -90,7 +90,8 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
   that calls them, every function that loops or is past a leaf's size and that a chunk reaches through calls of lighter ones,
-  other than one of at most 48 bytes that `-O` always inlines (`chunkHeavyCallees`: a chunk that makes few trips
+  other than one of at most `ALWAYS_INLINED_OPS` (26) ops at `-O`, which stands in for the 21 size units that rung
+  always inlines (`chunkHeavyCallees`: a chunk that makes few trips
   stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
