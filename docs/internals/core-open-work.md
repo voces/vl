@@ -290,6 +290,8 @@ With another message:
   `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`.
 - A hint on a redundant annotation is left out for a function's variable that one inside it shares, and for a function or lambda
   inside another whose result isn't written.
+- `stmts.vl:boundValue` and `bind.vl` hand on only `Value.made` of a value, not `arms` and `constants` as `values.vl:writtenLike`
+  does, and `records.vl`, `functions.vl` and `values.vl:goesOn` clear `made` and leave `arms`. No wrong answer is known from it.
 
 ## Slow compiles
 
@@ -363,5 +365,4 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [E3.1](../spec/expressions.md#e3-1), a number beside a union that holds a `new` union with another one inside | `v == 5` for `const v: P \| null = 5`, `type P = new (M \| N)`, `type M = new i32`, `type N = new (string \| f64)`; also `P \| boolean` and `new (P \| boolean)` | true, as for a `P` alone | false |
 | [E3.1](../spec/expressions.md#e3-1), a map whose keys are of a `new` union with a list or a record inside | `m.has(["a"])` for keys of `new (readonly S[] \| S)` | looks the key up | the compiler stops |
 | [E3.1](../spec/expressions.md#e3-1), a choice of three equal records beside a choice of two | `(if a { { c: "a" } } else if b { { c: "a" } } else { { c: "a" } }) == (if d { { c: null } } else { { c: "a" } })` in a program with a `new string` | compares | the compiler says that the types "do not settle" |
-| [E3.1](../spec/expressions.md#e3-1), a choice of constants before `??` in a list written out, beside a `new` type | `[(if c { "admin" } else { null }) ?? "b"] == [s]` for an `s: S` that is "admin", `type S = new string`; the same with a named constant, and in a record in the list | true, as `[if c { "admin" } else { "b" }] == [s]` is | false, and refused for numbers: `??` hands on only `Value.made` (`exprs.vl`), not `arms` and `constants` as `values.vl:writtenLike` does. `stmts.vl:boundValue` and `bind.vl` hand on a part too, and `records.vl`, `functions.vl` and `values.vl` clear `made` in one place each but leave `arms`; no wrong answer is known from these |
 | [E3.1](../spec/expressions.md#e3-1), a named number in a record of a list written out, beside a union of records | `l == [v, { b: "b", a: c4, z: 1 }]` for `const c4 = 4`, an `l: X[]` and a `v: X`, `X = { b: boolean, a: M } \| { b: string, a: M \| null, z: i32 }`, `type M = new i32` | compares, as with `4` | refused as a type error |
