@@ -2414,6 +2414,13 @@ print(f("none")) // prints none
 print(f("none" as Id)) // prints none
 ```
 
+A `new` type over several types cannot:
+
+```vl
+type N = new (i32 | string)
+type U = N | "none" // refused: `"none"` and `N` are the same at run time
+```
+
 > Why: Passing one kind of id where another is expected is the mistake a `new` type exists to catch.
 > A literal needs no `as` because it has no earlier meaning to confuse. A `new` type leaves no mark on
 > a value, so beside a literal only the value itself can decide.
