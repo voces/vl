@@ -83,7 +83,10 @@ the owner, who may change the rule instead.
   `P`. `get<i32>(…)` works.
 - For a place `(n: i32) => T`, a function with one more parameter, that a call can leave out, where its result isn't
   written or its own parameter is generic: `g(add)` with `function add(n: i32, by = 3) { return n + by }`, or `function
-  a<A>(n: A, by: i32 = 3): A`. `function add(n: i32, by: i32 = 3): i32` works.
+  a<A>(n: A, by: i32 = 3): A`. `function add(n: i32, by: i32 = 3): i32` works. For a `T | ((n: i32) => T)` such a function is a
+  `T` as a whole, and so is a function without a written result for a `T | ((x: T) => T)`.
+- A function that gives an empty list, for a `T | (() => T)` in a call whose place needs the function itself: `const f: () =>
+  i32[] = get(() => [])`. `(): i32[] => []` works.
 - `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
   functions take or give different types: "not built yet: a test between two function types".
 - A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`
