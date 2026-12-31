@@ -186,21 +186,7 @@ export function listLiteral(
     vs.push(v)
     marks.push(w.b.at.length)
   }
-  if to < 0 {
-    // The number types there, which are few however many elements there are.
-    const all: i32[] = []
-    for v in vs {
-      const t = shapeOf(w.ts, v.ty)
-      if isNumber(t) && !all.includes(t) { all.push(t) }
-    }
-    for v, k in vs {
-      const own = shapeOf(w.ts, v.ty)
-      // A small integer is an `i32` in a new list, but beside an unsigned type that holds it.
-      if !all.some((t) => t != own && widens(own, t)) {
-        widenedTo(w.ts, v, w.run.wideAt(w, v.ty, n.arrElems[k]))
-      }
-    }
-  }
+  if to < 0 { smallsWidened(w, vs, n.arrElems) }
   if to < 0 { allRead(w, vs, n.arrElems) }
   if !known || vs.some((v) => v.ty == NEVER) { return noValue() }
   // A parameter that a call gives null makes a list of nulls, and so does a type parameter bound to null.
@@ -443,9 +429,26 @@ function isNumbers(node: i32): boolean {
   return n is ArrayLit && n.arrElems.every((e) => nodeAt(e) is NumLit)
 }
 
+// Makes each small integer of `vs`, at `nodes`, what a new list of them takes: an `i32`, but beside an unsigned type that
+// holds it itself.
+function smallsWidened(w: Walk, vs: Value[], nodes: i32[]) {
+  // The number types there, which are few however many values there are.
+  const all: i32[] = []
+  for v in vs {
+    const t = shapeOf(w.ts, v.ty)
+    if isNumber(t) && !all.includes(t) { all.push(t) }
+  }
+  for v, k in vs {
+    const own = shapeOf(w.ts, v.ty)
+    if !all.some((t) => t != own && widens(own, t)) {
+      widenedTo(w.ts, v, w.run.wideAt(w, v.ty, nodes[k]))
+    }
+  }
+}
+
 // The type of a list of the parts `p`, whose place asks for none, or -1 after a fault.
 function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
-  // A copy of lists of one small integer type is one too. Beside anything else such a number is an `i32`.
+  // A copy of lists of one small integer type is one too. Beside others `smallsWidened` says what it is.
   const slots = p.lists.map(
     (l) => if l == null { -1 } else { shapeOf(w.ts, slotOf(w, l.ty)) },
   )
@@ -458,10 +461,9 @@ function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
   if some_.length > 0 {
     const at: i32[] = []
     for v, k in p.vs {
-      if isOpen(w.opens, v.ty) { continue }
-      at.push(p.nodes[k])
-      widenedTo(w.ts, v, w.run.wideAt(w, v.ty, p.nodes[k]))
+      if !isOpen(w.opens, v.ty) { at.push(p.nodes[k]) }
     }
+    smallsWidened(w, some_, at)
     return full(typeOfAll(w, some_, at, meet))
   }
   for v in p.vs { meets(w, p.vs[0].ty, v.ty, "place", p.nodes[0]) }
