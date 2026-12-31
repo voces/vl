@@ -24,7 +24,8 @@ A wrong layout. Every instruction that names a list's backing goes through the a
 `fbArrayNewFixed`, `fbArrayFill`, `fbArrayCopy`), and each asks the one table for that backing, as the type
 section does. A store asks it in `compiler/ir_lower.vl:irLElemSet`. The indexed read (`getFree`) asks the
 same table and writes a flat read out in place (`flatReadAt`); through the array writers it would call
-a helper. The index trap reads the backing raw at -1, which traps in either layout.
+a helper. A flat backing's own helpers alone (`IrFn.irLanes`, which
+`compiler/ir_helper.vl:irFlatFnCode` sets) name the numbers, and skip the table. The index trap reads the backing raw at -1, which traps in either layout.
 
 A missed write or compare. `compiler/ir_rec_writes.vl:recsNew` notes the nodes that
 write a field or compare a record. One it missed is an internal error at
@@ -56,7 +57,7 @@ compare through a union.
 - **Reads** (`compiler/ir_flat_help.vl:flatReadAt`): an indexed read loads the fields and
   makes the record where it stands. Binaryen leaves a helper called from several loops as a call,
   and a loop the chunk step copies calls it more than once.
-- **Helpers** (`compiler/ir_flat_help.vl`): one function per other operation and backing. The read
+- **Helpers** (`compiler/ir_helper.vl:irFlatFnCode`): one function per other operation and backing. The read
   helper returns the fields as several results, and the record is made at the call. The write helper takes
   the fields (`compiler/ir_lower.vl:irLElemSet`), so a record made for the store goes to no call and melts.
 - **Read slots** (`compiler/ir_flat.vl:flatMarkReads`): an indexed read loads only the

@@ -4,15 +4,17 @@ import { Closed } from "../core/closed"
 import { HELP_F64_REM } from "../gen_state"
 import { sortStable } from "../listutil"
 import { writeFn } from "./code"
+import { findChains } from "./chains"
 import { READ, RUN, Segment, elfFile } from "./elf"
 import { Gen } from "./gen"
 import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
 import { bind, link, newAsm, newLabel } from "./x64"
 
 // The file, or with no byte in it what the program needs and has no code here.
-export type Native = { file: u8[], refused: string[] }
+// `wrong`: what the checker of the machine form finds, a mistake of the compiler in every case.
+export type Native = { file: u8[], refused: string[], wrong: string[] }
 
-export function nativeFile(p: Closed): Native {
+export function nativeFile(p: Closed, checks: boolean): Native {
   const a = newAsm()
   const g: Gen = {
     a,
@@ -24,11 +26,17 @@ export function nativeFile(p: Closed): Native {
     traps: [],
     refused: Set(),
     runtime: newRuntime(a),
+    chains: Map(),
+    checks,
+    wrong: [],
   }
   for f in p.fns {
     const at = p.numbers[f.irName]
     if at != null { g.fns[at] = f }
   }
+  const rem = p.helper(HELP_F64_REM)
+  if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
+  findChains(g)
   for x in p.externs { g.refused.add("the host's " + x) }
   const start = newLabel(a)
   const first = newLabel(a)
@@ -37,14 +45,14 @@ export function nativeFile(p: Closed): Native {
   while true {
     const at = g.todo.pop()
     if at == null { break }
-    const f = g.fns[at] ?? helperOf(p, at)
+    const f = g.fns[at]
     if f == null { g.refused.add("a shared helper") } else { writeFn(g, at, f) }
   }
   writeTraps(g)
   if g.refused.length > 0 {
     const refused = g.refused.values()
     sortStable(refused, (x, y) => x < y)
-    return { file: [], refused }
+    return { file: [], refused, wrong: [] }
   }
   // What the module's variables begin with, then the texts.
   bind(a, first)
@@ -60,12 +68,11 @@ export function nativeFile(p: Closed): Native {
     bytes: a.code,
     size: a.code.length as i64,
   }
-  return { file: elfFile(a.labels[start] as i64, [code]), refused: [] }
-}
-
-// The shared helper of number `at`, of those that an operation calls.
-function helperOf(p: Closed, at: i32) {
-  return if at == p.helperAt(HELP_F64_REM) { p.helper(HELP_F64_REM) } else { null }
+  return {
+    file: elfFile(a.labels[start] as i64, [code]),
+    refused: [],
+    wrong: g.wrong,
+  }
 }
 
 function word(out: u8[], x: i64) {

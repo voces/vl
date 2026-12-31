@@ -17,16 +17,16 @@ import {
   MOVSD,
   MOVSD_TO,
   MOV_TO,
-  Mem,
-  Place,
   R11,
   R15,
   RAX,
   RBP,
+  RCX,
   RDX,
   RSI,
   XMM0,
   XORPS,
+  does,
   ins,
   leaLabel,
   memAt,
@@ -34,6 +34,7 @@ import {
   newLabel,
   storeImm,
 } from "./x64"
+import { Mem, NONE, Place, regOf, tagPlace } from "./machine"
 
 // The register that a value of a rep needs: a general one for four or eight bytes, or an SSE one for four or eight. A
 // value on the heap is `none`: no code here can hold one.
@@ -77,6 +78,19 @@ export type Gen = {
   // What the program needs and nothing here writes.
   refused: Set<string>,
   runtime: Runtime,
+  chains: Map<i32, Chain>,
+  // Whether each function's machine form is checked, and what is wrong with it.
+  checks: boolean,
+  wrong: string[],
+}
+
+// How function `f` calls: the statements whose call takes the place of its frame, the functions of those, and those of all
+// the others. `room`: the bytes that its caller keeps for the arguments of it and of all that take its place.
+export type Chain = {
+  tails: Set<i32>,
+  ends: i32[],
+  others: i32[],
+  room: i32,
 }
 
 // The labels of the code in `start.vl`, which any call may be of. `prints`: what the host does with the number or the
@@ -93,9 +107,10 @@ export type Runtime = {
   send: i32,
 }
 
-// The function being written. `frame` is the size of its saved registers and, below them, its slots.
+// The function being written. `frame` is the size of its saved registers and, below them, its slots and `room`.
 export type Fn = {
   f: IrFn,
+  at: i32,
   varKinds: RegKind[],
   homes: i32[],
   // How often each variable is read, and the variable that a temp goes straight into.
@@ -104,8 +119,15 @@ export type Fn = {
   open: Frame[],
   saved: i32[],
   slots: i32,
-  stackArgs: i32,
   frame: i32,
+  // The calls that take the place of its frame, by statement; the bytes at the frame's end for the arguments of others;
+  // whether it makes any of those.
+  tails: Set<i32>,
+  room: i32,
+  calls: boolean,
+  hasFrame: boolean,
+  // Behind the opening of its frame, where a call of itself in that place goes.
+  again: i32,
 }
 
 // An open block or loop: the label that a branch to it goes to, the variable that the branch gives a value, or -1, and
@@ -161,13 +183,16 @@ export function loadText(g: Gen, text: string) {
   movImm(g.a, RDX, text.bytes().length as i64)
 }
 
-export function isReg(p: Place): boolean { return p is i32 && p < XMM0 }
-export function isSse(p: Place): boolean { return p is i32 && p >= XMM0 }
+export function isReg(p: Place): boolean { return p is i32 && regOf(p) < XMM0 }
+export function isSse(p: Place): boolean { return p is i32 && regOf(p) >= XMM0 }
 
+// Whether they are one place, whatever value each is read for.
 export function isSame(p: Place, q: Place): boolean {
-  if p is i32 || q is i32 { return p is i32 && q is i32 && p == q }
-  return p.base == q.base
-    && p.index == q.index
+  if p is i32 || q is i32 {
+    return p is i32 && q is i32 && regOf(p) == regOf(q)
+  }
+  return regOf(p.base) == regOf(q.base)
+    && regOf(p.index) == regOf(q.index)
     && p.scale == q.scale
     && p.disp == q.disp
 }
@@ -179,26 +204,42 @@ export function placeAt(fn: Fn, h: i32): Place {
   return memAt(RBP, -8 * (fn.saved.length + h - SLOTS + 1))
 }
 
-export function placeOf(g: Gen, fn: Fn, v: i32): Place {
-  const h = fn.homes[fn.into[v] ?? v]
-  if h != NOWHERE { return placeAt(fn, h) }
+function homeOf(g: Gen, fn: Fn, v: i32, value: i32): Place {
+  const h = fn.homes[v]
+  if h != NOWHERE { return tagPlace(placeAt(fn, h), value) }
   refuse(g, "a variable of no register")
   return RAX
 }
 
+// Where variable `v` is, for a read of the value it has; and `newPlaceOf`, for the operation that gives it one, which
+// `settle` ends.
+export function placeOf(g: Gen, fn: Fn, v: i32): Place {
+  return homeOf(g, fn, v, 2 * v)
+}
+export function newPlaceOf(g: Gen, fn: Fn, v: i32): Place {
+  return homeOf(g, fn, v, 2 * v + 1)
+}
+export function settle(g: Gen, v: i32) { does(g.a, "settle", NONE, NONE, v) }
+
+// Tells the checker that whoever this code goes to finds operand `o` at `at`.
+export function handsOver(g: Gen, at: Place, o: Opnd) {
+  does(g.a, "ask", NONE, if o is OVar { tagPlace(at, 2 * o.ov) } else { at }, 0)
+}
+
 // Copies all of a value, whose upper bytes mean nothing where it has four.
 export function mov(a: Asm, to: Place, from: Place) {
-  if isSame(to, from) { return }
+  // Nothing to write, but the value has its place.
+  if isSame(to, from) { return does(a, "copy", to, from, 0) }
   if to is i32 {
-    if to < XMM0 {
-      if from is i32 && from >= XMM0 { return ins(a, MOVD_TO, true, from, to) }
+    if isReg(to) {
+      if from is i32 && isSse(from) { return ins(a, MOVD_TO, true, from, to) }
       return ins(a, MOV, true, to, from)
     }
     if from is i32 {
       return ins(
         a,
-        if from < XMM0 { MOVD } else { MOVAPS },
-        from < XMM0,
+        if isReg(from) { MOVD } else { MOVAPS },
+        isReg(from),
         to,
         from,
       )
@@ -208,8 +249,8 @@ export function mov(a: Asm, to: Place, from: Place) {
   if from is i32 {
     return ins(
       a,
-      if from < XMM0 { MOV_TO } else { MOVSD_TO },
-      from < XMM0,
+      if isReg(from) { MOV_TO } else { MOVSD_TO },
+      isReg(from),
       from,
       to,
     )
@@ -228,7 +269,7 @@ export function movBits(a: Asm, to: Place, kind: RegKind, v: i64) {
     movImm(a, RAX, bits)
     return mov(a, to, RAX)
   }
-  if to < XMM0 { return movImm(a, to, bits) }
+  if isReg(to) { return movImm(a, to, bits) }
   if bits == 0 { return ins(a, XORPS, false, to, to) }
   movImm(a, RAX, bits)
   mov(a, to, RAX)
@@ -265,7 +306,7 @@ export function load(g: Gen, fn: Fn, to: Place, o: Opnd) {
 
 // Makes all of `ms`, whose targets differ, as if at once.
 export function moveAll(a: Asm, ms: Move[]) {
-  let left = ms.filter((m) => m.mvFrom == null || !isSame(m.mvTo, m.mvFrom))
+  let left = ms
   while left.length > 0 {
     // One whose target no other still reads.
     const at = left.findIndex(
@@ -277,10 +318,10 @@ export function moveAll(a: Asm, ms: Move[]) {
       left = left.filter((m) => m !== done)
       continue
     }
-    // Only rings are left: one value waits in a scratch register.
+    // Only rings are left: one value waits in a scratch register that no copy from memory to memory uses.
     const first = left[0]
     const cut = first.mvFrom ?? RAX
-    const wait = if isFloat(first.mvKind) { XMM15 } else { R11 }
+    const wait = if isFloat(first.mvKind) { XMM15 } else { RCX }
     mov(a, wait, cut)
     left = left.map(
       (x) => if x.mvFrom != null && isSame(x.mvFrom, cut) { { mvTo: x.mvTo, mvFrom: wait, mvBits: x.mvBits, mvKind: x.mvKind } } else { x },

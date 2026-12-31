@@ -38,7 +38,7 @@ compiler in a worker losing another root's record.
   host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
 - **A second host.** `tools/vl/main.vl` serves `vl build`, `check`, `fmt`, `type`, `seed`, `std`, `addr2line` and
   every help screen from `std`, in one program with the compiler. It has no cache. It is the compiler, so it names
-  no seed, and it carries no `std`, so `vl std --list`, `--hash` and `--dump` fail there.
+  no seed, and it carries `std` (`tools/vl/std_carried.vl`), so it is one file.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.

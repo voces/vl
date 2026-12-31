@@ -5,10 +5,11 @@
 //                                        the playground
 //   scripts/vl-host/src/std_embedded.rs  the `vl` binary's own std, so a pinned
 //                                        toolchain is ONE file
+//   tools/vl/std_carried.vl              the same for the host in vl (tools/vl/main.vl)
 //   compiler/std_receivers.vl            std's receiver-style exports, which the
 //                                        missing-import hint names
 //
-// One generator writes all three, so staleness is one failure and the editor and the CLI
+// One generator writes all four, so staleness is one failure and the editor and the CLI
 // cannot end up disagreeing about std. It runs on the native `vl` and the seed, and skips
 // with a build note when either is missing, except under SELFHOST_NATIVE_ALIGN=1. (Whether
 // a BUILT `vl` carries the current copy is a different question — `tests/vl/std_cmd.test.vl`
