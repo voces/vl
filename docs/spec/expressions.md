@@ -372,7 +372,8 @@ An object equals itself, unless it holds a NaN.
 > it only warns, as an unneeded `??` does.
 
 > Status: partial: an object may be unequal to itself if the two sides show it as records with other fields, or if it
-> holds a function where its type does not say so; one list seen with two number types may be equal to itself.
+> holds a function where its type does not say so, and two different objects that hold the same such function are
+> unequal; one list seen with two number types may be equal to itself.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 

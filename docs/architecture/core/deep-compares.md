@@ -22,8 +22,8 @@ one compare has one count and one list. A type that can't hold itself is in no g
 
 Each function of a group is written again in a form that also takes how deep it is. The form under the function's own
 name is what others call: it begins a count of its own. A key is compared while another compare is being done, so a
-compare puts back the other's list and takes its calls from the other's count too. A key tried against each key of
-another map asks for its answer at once (`glance.vl:Mode`).
+compare puts back the other's list and takes its calls from the other's count too, at most `KEY_TAKES`. A key tried
+against each key of another map asks for its answer at once (`glance.vl:Mode`).
 
 ## A compare
 
