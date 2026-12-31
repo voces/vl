@@ -1,10 +1,6 @@
-// The host's functions that the program has itself, in the module that a native one brings along (`SYSTEM_MODULE`).
+// The host's functions that the program has itself, in the modules that a native one brings along (`servingModule`).
 
-import {
-  SYSTEM_MODULE,
-  nameIsFsIntrinsic,
-  systemName,
-} from "../check_intrinsics"
+import { SYSTEM_MODULE, systemName } from "../check_intrinsics"
 import { Opnd, ovOf } from "../ir"
 import { call, let_, stmt } from "./code"
 import { hostCall } from "./hosts"
@@ -14,6 +10,18 @@ import { NEVER, VOID } from "./table"
 import { answerOf } from "./tops"
 import { Value, Walk, endsPath, event, plain } from "./values"
 import { every, mapIndexed } from "std:array"
+
+// The module that writes the floats such a program prints, with a function for each of the host's prints of one.
+export const FLOATS_MODULE = "std:native/floats"
+
+// The module that runs the tests of a test file, for the call that the file ends in.
+export const TESTS_MODULE = "std:native/tests"
+
+// The module that has the function for the host's `name`.
+function servingModule(name: string): string {
+  if name == "vltServe" { return TESTS_MODULE }
+  return if name == "__print_f64__" || name == "__print_f32__" { FLOATS_MODULE } else { SYSTEM_MODULE }
+}
 
 // Function `name` of module `key` of std, whose types are all written, or null where the program
 // doesn't hold it.
@@ -50,9 +58,7 @@ export function stdFunction(
 function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
   if w.m.key == SYSTEM_MODULE { return false }
   const own = systemName(name)
-  // An `extern` of the program's own that is only called like one of the floor's.
-  if own == name && nameIsFsIntrinsic("__" + name + "__") { return false }
-  const m = w.run.modules[SYSTEM_MODULE]
+  const m = w.run.modules[servingModule(name)]
   const s = if m == null || !m.exports.has(own) { null } else { answerOf(w, m, own).sig }
   return s != null
     && s.params.length == params.length
@@ -60,17 +66,29 @@ function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
     && (s.result == result || s.result == NEVER && result == VOID)
 }
 
+// The functions that a module may declare `extern` and get served. The modules export more, for `vl` itself.
+export const SERVED_EXTERNS: readonly string[] = [
+  "nowMillis",
+  "entropyU64",
+  "monotonicNanos",
+]
+function mayServe(name: string): boolean {
+  return SERVED_EXTERNS.includes(name) || name == "vltServe"
+}
+
 // The names of `hosts` that the program has no function for.
 export function unserved(w: Walk, hosts: Host[]): string[] {
   return hosts
     .filter(
-      (h) => h.kind != "function" || !isServed(w, h.name, h.params, h.result),
+      (h) => h.kind != "function"
+        || !mayServe(h.name)
+        || !isServed(w, h.name, h.params, h.result),
     )
     .map((h) => h.name)
 }
 
 // The call of the program's own function in place of the host's `name`, or null where it has none. A host has all that
-// the program wrote before it does anything (STD3.6a), so what waits is sent first.
+// the program wrote before it does anything (STD3.6a), so what waits is sent first, but for a print, which waits too.
 export function servedHere(
   w: Walk,
   name: string,
@@ -80,10 +98,11 @@ export function servedHere(
   node: i32,
 ): Value | null {
   if !isServed(w, name, params, result) { return null }
-  if name != "__io_write__" {
+  const key = servingModule(name)
+  if name != "__io_write__" && key != FLOATS_MODULE {
     hostCall(w, "__send_all__", false, [], VOID, [], node)
   }
-  const i = stdFunction(w, SYSTEM_MODULE, systemName(name), node)
+  const i = stdFunction(w, key, systemName(name), node)
   if i == null { return null }
   w.b.node = node
   const own = i.result
@@ -102,4 +121,16 @@ export function servedHere(
     stmt(w.b, { tpWhy: 0 })
   }
   return plain(own, ovOf(-1))
+}
+
+// The same for function `name` that a module declares `extern`.
+export function externServed(
+  w: Walk,
+  name: string,
+  params: i32[],
+  result: i32,
+  args: Opnd[],
+  node: i32,
+): Value | null {
+  return if mayServe(name) { servedHere(w, name, params, result, args, node) } else { null }
 }

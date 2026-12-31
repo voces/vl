@@ -1,8 +1,8 @@
 // `tools/vl/main.vl`, the compiler and its host as one vl program, builds what the native host builds: a small
-// program, and itself, and answers a command line as the native host does. Each build of the compiler takes
-// about a minute.
+// program, and itself, and answers a command line as the native host does. As machine code it does the same with no
+// engine. Each build of the compiler takes about a minute.
 
-import { expect, it, toEqual } from "std:test"
+import { expect, fail, it, toEqual } from "std:test"
 import { readFile, readTextFile } from "std:fs"
 import { IoError, runProgram } from "std:process"
 import { includes, join, replace, split, startsWith } from "std:str"
@@ -83,6 +83,119 @@ it("the vl host builds a program, and itself, as the native host does", () => {
   const second = dir + "/second.wasm"
   expect(built(root, [...inVl, "build", main], second) == own).toEqual(true)
 })
+
+// What `argv` writes to `out`, with no tool in reach, as a file that can be run.
+function byItself(argv: string[], out: string): u8[] {
+  const r = runIn(root, ["env", "-i", "PATH=/nowhere", ...argv, out])
+  if r.code != 0 { fail(decodeUtf8Lossy(r.stderr)) }
+  runIn(root, ["chmod", "+x", out])
+  const bytes = readFile(out)
+  return if bytes is u8[] { bytes } else { [] }
+}
+
+it(
+  "the compiler as machine code compiles itself, and builds the same wasm, with no other tool",
+  () => {
+    const dir = scratchDir("vl-native-self")
+    const tool = "scripts/native.vl"
+    const wasm = dir + "/native.wasm"
+    built(root, ["build", tool, "--no-validate"], wasm)
+    // Under an engine, then by the program that this gave: the same file, so each one after it is the same too.
+    const one = dir + "/one"
+    expect(ran(root, ["run", wasm, "--", "build", tool, one]).code).toEqual(0)
+    const own = readFile(one)
+    expect(byItself([one, "build", tool], dir + "/two") == own).toEqual(true)
+    const vl = dir + "/vl"
+    expect(byItself([one, "build", "tools/vl/native.vl"], vl).length > 0).toEqual(
+      true,
+    )
+    const made = byItself(
+      [vl, "build", "tools/vl/main.vl", "-o"],
+      dir + "/self.wasm",
+    )
+    expect(made == readFile(vlHost())).toEqual(true)
+    runsPrograms(vl)
+  },
+)
+
+// Files for `vl test`: one of whose tests each ends in another way, and those that don't get that far.
+function tested(): string[][] {
+  return [
+    ["all.test.vl", readFixture("all.vl")],
+    [
+      "top.test.vl", "print(\"x\")\nconst xs = [1]\nlet i = 3\nprint(xs[i])\n",
+    ],
+    [
+      "deep.test.vl",
+      "import { it } from \"std:test\"\nfunction f(n: i32): i32 { return 1 + f(n + 1) }\nit(\"deep\", () => { print(f(0)) })\n",
+    ],
+    [
+      "wrong.test.vl",
+      "import { it } from \"std:test\"\nit(\"x\", () => { nope() })\n",
+    ],
+    ["none.test.vl", "print(1)\n"],
+    ["main.vl", readFixture("main.vl")],
+  ]
+}
+
+function readFixture(name: string): string {
+  const text = readTextFile("\{root}/tests/fixtures/native-runs/\{name}")
+  if text is IoError { fail(text.msg) }
+  return text
+}
+
+// The native `vl` runs programs and tests, and says the same of them as the host with an engine.
+function runsPrograms(vl: string) {
+  const dir = scratchDir("vl-native-runs")
+  for f in tested() { writeIn(dir, f[0], f[1]) }
+  const answer = (exe: string, argv: string[]) => {
+    const r = runProgram(
+      "env",
+      ["-u", "VL_STD", "NO_COLOR=1", exe, ...argv],
+      cwd: dir,
+      stdin: "in\n".bytes(),
+    )
+    return if r is IoError { r.msg } else { "\{r.code}\n\{decodeUtf8Lossy(r.stdout)}\n\{decodeUtf8Lossy(r.stderr)}" }
+  }
+  for argv in [
+    ["test"],
+    ["test", "--jobs", "1", "--quiet"],
+    ["test", "--show-output", "--json"],
+    ["test", "all.test.vl", "-t", "a"],
+    ["test", "all.test.vl", "--no-capture"],
+    ["test", "missing.test.vl"],
+    ["test", "--help"],
+    ["run", "main.vl", "a b", "--", "--c", ""],
+    ["run", "missing.vl"],
+    ["run", "wrong.test.vl"],
+    ["run", "-e", "print(2.5)"],
+    ["run", "--nope"],
+  ] {
+    expect(answer(vl, argv)).toEqual(answer(env("VL_BIN"), argv))
+  }
+  // A test that something else ends has failed, and those behind it run.
+  writeIn(
+    dir,
+    "killed.test.vl",
+    "import { it } from \"std:test\"\nimport { runProgram } from \"std:process\"\nit(\"killed\", () => { runProgram(\"sh\", [\"-c\", \"kill -9 $PPID\"]) })\nit(\"after\", () => {})\n",
+  )
+  expect(answer(vl, ["test", "killed.test.vl"])).toEqual(
+    "1\n\nkilled.test.vl\n  FAIL killed\n       the program was ended by signal 9\n  ok   after\n1 file · 1 passed · 1 failed\n",
+  )
+  // What `vl` itself takes from the system is no function of a program's host.
+  const own = answer(
+    vl,
+    [
+      "run", "-e", "extern function processors(): i32; print(processors())",
+    ],
+  )
+  expect(own.startsWith("1\n") && own.includes("`processors` is declared but")).toEqual(
+    true,
+  )
+  // It has no engine for a module.
+  writeIn(dir, "a.wasm", "\0asm")
+  expect(answer(vl, ["run", "a.wasm"]).startsWith("2\n")).toEqual(true)
+}
 
 // What `argv` answers from the checkout's root: exit code, stdout and stderr in one
 // text. `tty` runs it on a terminal, whose two streams are one.

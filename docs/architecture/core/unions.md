@@ -26,8 +26,8 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
 | the members of a parameter's union that say its type parameters | `compiler/core/bind.vl:closest` | `addIn`, `generics.vl:goesNear` |
-| the types that numbers meet at, and how a radix constant beside them is read | `compiler/core/joints.vl`, at a place of one number type `exprs.vl:chosen` | choices, `match` and new lists |
-| how a union reads a radix constant ([T2.3a](../../spec/types.md#t2-3a)) | `compiler/core/unions.vl:readFor` | `landsAs`, `literalInto`, `tests.vl:readBeside`, `matches.vl:numberFor`, `joints.vl:readAt` |
+| the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
+| how the types asked for read a radix constant ([T2.3](../../spec/types.md#t2-3)) | `compiler/core/unions.vl:readNumber` | `literalInto`, `byNumber`, `tests.vl:readBeside`, `matches.vl:numberFor`, `joints.vl:armValue` and `readAmong`, `exprs.vl:chosen` |
 
 ## How it works
 
@@ -183,8 +183,8 @@ that type where its literals do, a choice being each of its own (`bind.vl:Met.fi
 `(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The call's
 result, callbacks and other arguments then have it too. A value with a name or a call in it keeps its say, as does a choice
 between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an `A[]`. What is
-written out is made by its literals (`lists.vl:partExact`). A literal written for `T` comes last and adds nothing to literal
-types that a container holds if the result has no `T` (T9.6a), which `calls.vl:unseenAt` asks of an unwritten one.
+written out is made by its literals (`lists.vl:partExact`). A literal for `T`, or a constant (`values.vl:isConstant`), comes
+last and adds nothing to literal types that a container holds if the result has no `T` (T9.6a; `calls.vl:unseenAt`).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type (`exprs.vl:takesConstant`), so `[m,
@@ -204,8 +204,8 @@ function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Two records that may be of one
 member of both sides are compared by what they hold (`overlaps.vl:membersOfBoth`), unless a `new` type keeps some values of a
-field apart (`nameApart`). Numbers of two types are never equal, and lists of them only where both are empty. A number written
-out is of the one member that it would be put in as, so `==` and `is` agree where no member is a `new` type
+field apart (`nameApart`). Numbers of two types are never equal, nor are lists of them ([containers.md](containers.md)). A
+number written out is of the one member that it would be put in as, so `==` and `is` agree where no member is a `new` type
 ([T3.4](../../spec/types.md#t3-4)). A list or a record written out is made at the member that it would be at as the value of a
 place of the other side's type: of several records that have the same types for its fields, the one with just those. Where the
 types leave several (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside
@@ -219,7 +219,7 @@ in unions share a value whatever their fields, but two that only a `new` type ke
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
 - A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
-- A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
+- A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the string's hash, unless two of the texts share it.
@@ -275,7 +275,7 @@ What gives a wrong answer without a message is in [core-open-work.md](../../inte
 **Numbers and constants**
 
 - A radix constant is read with no place in a record at a union of records, in `[x] == [0xFF]`, left of a `??` and for a
-  type parameter; an `f32` reads one with a float literal, and one literal type none.
+  type parameter ([rows](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an open argument, as `[]`; and a list of a union type (`calls.vl:unseenAt`).
 - A choice with `null` in an arm, a chain of `??`, and a loop with many `break`s of numbers keep variables for each link.

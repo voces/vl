@@ -32,7 +32,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers.
   None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
-  because native code has no `wasm-opt`.
+  because native code has no `wasm-opt` ([`ir-loops`](../architecture/ir-loops.md), "Calls").
 
 ## Decisions
 
@@ -50,7 +50,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
 | VL code run by the collector | none | trap door |
 | calls | the caller reserves and frees the space for arguments; every function ends in a plain return | trap door |
 | heap | 16 GB and a start address per thread, made of blocks | medium |
-| collector | two halves, then an area for new objects | medium |
+| collector | an area for new objects; old ones copied when half as many again | medium |
 | raw memory (`std:buffer`) | apart from objects, one budget for both; positions stay `i32` | medium |
 | references over a call | in the frame; numbers may stay in registers | medium |
 | input and output | calls that wait first, an event loop under tasks later | medium |
@@ -87,8 +87,7 @@ A small set of programs runs with 8 + 8 in the tests, one of them in blocks that
 `scripts/native.vl` builds all three. A public flag for 8-byte references waits until a program needs more than 14 GB.
 
 The header has 24 bits for the type, of which 23 are used, so that it is no negative number. One bit each says: has
-moved (the new place is in the second 4 bytes), was seen, is on the list of old objects written to, doesn't move, can
-never change. Three are free. There is no identity number in it: a type used as a key by identity gets a hidden field,
+moved (the new place is in the second 4 bytes), doesn't move. Six are free. There is no identity number in it: a type used as a key by identity gets a hidden field,
 which wasm needs too.
 
 ### Moving objects
@@ -134,9 +133,10 @@ function append(n: i32) { list.next = { value: n, next: list.next } }
 ```
 
 A collector that looks only at new objects has to hear of this write. One function of the compiler makes all of them
-and is told the object, the place and the value; filling a record that was just made is not such a write. Until step
-10 it adds nothing. `list` is a constant that doesn't move, yet it points to a record that does, so every collection
-starts from the stack, all module variables and the constants with a reference that can change. The others refer to
+and is told the object, the place and the value; filling a record that was just made is not such a write. Where the value
+is a new object and `list` is not, it marks that one place. `list` is a constant that doesn't move, yet it points to a
+record that does, so a collection of all objects starts from the stack, all module variables and the constants with a
+reference that can change, and one of new objects from the stack, the variables and the marks. The others refer to
 constants for good. In the compiler those are about 11,000 objects, most of them texts.
 
 ### Registers and variables
@@ -181,18 +181,17 @@ depends on its callees, which a kept result has to record. Up to four results ma
 
 ## Runtime in VL
 
-- **Collector.** Two halves first, made of blocks; it stays as the simple version to compare with. Then an area of
-  about 16 MB for new objects: 7.0% of new bytes survive it, 5.8% survive 64 MB, so a second round for survivors would
-  save little. About 640 MB of the survivors of a self-build die later, so old objects are collected too, by copying
-  or by reusing gaps, whichever keeps a self-build below 1 GB. Large lists and texts don't move
-  (see "Arrays").
+- **Collector.** An area of 4 MB for new objects. What survives it goes to the old objects, which are all copied to new
+  blocks once there are half as many again as the last time. Large lists and texts don't move (see "Arrays"). How it works
+  is in [`native-code`](../architecture/native-code.md), and what each size costs in "Measurements".
 - **Constants** are copied from the file into a part of the heap that doesn't move, because a 4-byte reference can't
   point into the file.
 - **Out of memory.** The program ends with the error, never with a heap half moved. Where the system refuses the large
   stretch of addresses, the program takes a smaller one. A checker makes sure that nothing the allocator and the
   collector call can allocate.
-- **Deep stacks.** The collector replaces the return address of a frame it has read; until the program comes back
-  through it, everything below is unchanged and is skipped.
+- **Deep stacks.** Each collection reads the whole stack. Where that is over 1 MB, new objects get four times as much
+  room as the stack takes, up to 32 MB, so reading it stays in proportion to what the program makes. They get eight times
+  what the last collection copied too, so a program that builds something large copies it less often.
 - **Traps.** Explicit checks. The message and the source line are those of the wasm target. A trap ends the program,
   also from a worker.
 - **Frames.** One set of facts per function gives the collector's lists, the source lines and the system's unwind
@@ -213,39 +212,79 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the engine: configuration, the compiler's own calls, collectors, stacks, fuel, profilers, traps, the instance and value plumbing, `std:wasm`'s guests, the names in a validator's message | 3,300 lines | native code, which has no engine; `std:wasm` and the validator's message need an answer of their own there |
 | the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
-| the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/main.vl` is its replacement |
+| the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
 | `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
 | finding `std` and a module's root | 500 | native code; the driver does both |
 
-**The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
-`compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
-Rust host. The driver builds itself, byte for byte, on any engine that serves the floor, and is the program the native
-backend compiles at step 9:
+**The driver.** `tools/vl/driver.vl` is the compiler and a host for it in one VL program, on `std` and one row of the
+floor. It has two builds. `tools/vl/main.vl` runs on any engine that serves the floor, runs no programs, and builds
+itself byte for byte. `tools/vl/native.vl` is `vl` for x86-64 Linux: it also has the native backend, and runs programs
+as processes. `compiler/entry.vl` is a third build of the compiler and imports nothing, for the editor, the playground
+and the Rust host.
 
 ```sh
 vl build tools/vl/main.vl -o vlc.wasm
 vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
+vl run scripts/native.vl -- build tools/vl/native.vl vl2
+vl2 run program.vl
 ```
 
-**Order.** Each step is a PR of its own.
+**`vl run`** hands the program to the system in memory (`linux.vl:become`), where it takes the place of the driver. So
+streams, signals and the exit code are the program's own, no file is written, and a small program compiles and ends in
+70 ms.
 
-1. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
-2. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-3. The compile cache in the driver, once it starts as fast as a hit answers.
-4. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
+**`vl test`** starts copies of the driver, one for each file, which write the file's program. The driver then starts
+that program, as many at once as there are processors (`linux.vl:startBeside`, `nextEnded`). The program runs its tests
+and reports each to a file, and one started anew goes on behind a test that ended it. Only a call of `exit` puts that
+into the report, so every other end is the failure of the test that ran. Starting programs beside this one
+belongs to the driver alone: `std` has no name for it, and no row of the floor.
+
+**What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many
+tests under `tests/vl` fail when they start the driver in its place. As their runner, the driver runs all of those files
+but the one of `std:wasm`, with the same results.
+
+| command | lacks | tests |
+|---|---|---|
+| `vl run`, `vl build --engine` | running a `.wasm` file, `--engine=node` and the others | 115 |
+| `build`, `check`, `run` | the caches | 45 |
+| `vl run`, `vl test` | after a trap, the source lines and the note; colours of printed values | 35 |
+| `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
+| `vl run --batch` | all of it | 15 |
+| `check` | several files at once (`--jobs`); one record for a file that ends the compiler | 2 |
+| `vl run`, `vl test` | `--extern`, a test file that declares a host function, `std:wasm` | 3 |
+| `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
+| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
+
+`-O` and `-O3` change nothing for a program that runs as machine code, which is always optimized. `--no-capture` runs
+the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
+goes while it shows output as it comes, leaves its directory of temporary files.
+A test file can have no function `vltServe` of its own.
+
+**Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
+
+1. `vl run --batch`, and `vl check` of several files, by copies of the driver. The corpus tests need both.
+2. What a program says when it traps, from the facts of its frames, and the colours.
+3. `--engine` and `.wasm` files by an engine on `PATH`. What a plain `vl run file.wasm` does without one is the owner's
+   decision; the driver refuses it with exit code 2.
+4. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
+   a validator in VL or an engine.
+5. `--extern`, functions that a host doesn't have, and the memory flags.
+6. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+   keep an engine; the others leave the flag out.
+7. The compile cache. A hit under the Rust host takes 3 ms, and starting the driver 2 ms; what a small program gains is
+   measured first.
+8. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+   The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
 
 - **Kept results.** A function's own text is not a sufficient key: `ir_flat.vl:flatDecideUnits` stores a list flat or
   not by what the whole program does. Reuse per function needs a list of everything the code depends on and of the
   distances to correct. A build with kept results gives the bytes of a clean one.
-- **`vl run`** writes a file and starts it. macOS signs and Windows may scan every new file, so a thousand starts are
-  timed there first; if that is slow, `vl` loads the code itself.
-- **`vl test` on all cores** starts copies of `vl`, each with its share of the files. No threads are needed. A native
-  program can't be asked for a message after it ended, so it writes the message before it stops, and the tests after a
-  failed one run in a new process.
+- **`vl run`** needs a file on macOS and Windows. macOS signs and Windows may scan every new file, so a thousand starts
+  are timed there first; if that is slow, `vl` loads the code itself.
 - **Processors.** x86-64-v2, checked at the start, and all 64-bit ARM, where division by zero and conversions that
   don't fit are tested in the code.
 - **Files.** ELF; Mach-O with 16 KB pages and a signature that the compiler writes; PE with a table of frames.
@@ -301,6 +340,8 @@ print(a === b)
 | a table of functions, to replace one alone | every call pays; hot reload restarts the program with its state |
 | a sixth register for arguments, rdx | 1.7% of the compiler's calls have six whole numbers or references, and the operations work in rdx, so the function would move it first |
 | room for registers in the collector's lists, before one holds a reference over a call | nobody writes those lists by hand, so step 10 can add it as easily |
+| replacing the return address of a frame that a collection has read, to skip those below | a deep stack costs a program about nothing once new objects get more room there |
+| marking a stretch of 512 bytes at a write to an old object | a collection would have to find where objects begin in it, or read all of a large array |
 | finalizers | run late, on any thread, or never |
 | counting references | wasmtime's counting collector ran three programs 3 to 15 times slower |
 | guessing which stack values are references | guessed objects can't move |
@@ -352,7 +393,8 @@ Small programs with lists and texts, measured the same way with 4 + 4, native an
 added up 1.43 and 1.98 s, a list of `i32` 0.38 and 0.50 s, products of two lists of `f64` 0.37 and 0.71 s, primes in a
 list of 5 million `boolean` 1.00 and 1.15 s, merges with `push` 0.78 and 0.85 s, a text cut into words and joined 0.20
 and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and lists of all sizes, replaced while about 400
-MB are in use, take 6.5 s and 1.5 GB, and 7.2 s and 4.1 GB. There 2.7 s are 15 collections, the longest 0.34 s and most 0.2 s. A loop over bytes that keeps the address of
+MB are in use, take 5.2 s and 1.2 GB, and 7.2 s and 4.1 GB. There 2.3 s are 28 collections, the longest 0.31 s: those of all objects. One of new
+objects takes a few ms. A loop over bytes that keeps the address of
 the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
 that.
 
@@ -367,8 +409,29 @@ Programs with maps and sets, the same way, the best of five runs:
 | `set-ops` | 0.36 s, 16 MB | 0.54 s, 46 MB |
 | `kv-pubsub` | 0.46 s, 24 MB | 0.63 s, 60 MB |
 | `tiny-db` | 0.84 s, 34 MB | 1.05 s, 63 MB |
-| `word-freq` | 0.73 s, 65 MB | 0.70 s, 44 MB |
-| `lru-cache` | 0.75 s, 65 MB | 0.67 s, 44 MB |
-| the compiler, building `compiler/entry.vl` from texts inside the program | 39.4 s, 0.97 GB | 49.1 s, 2.1 GB |
+| `word-freq` | 0.37 s, 13 MB | 0.50 s, 45 MB |
+| `lru-cache` | 0.60 s, 13 MB | 0.61 s, 45 MB |
+| `tools/vl/main.vl`, building itself to wasm | 28 s, 0.70 GB | 37 s, 2.1 GB |
+| `scripts/native.vl`, building itself to machine code | 38 s, 1.3 GB | |
 
-The compiler's two outputs are the same bytes. Nothing it does with lists, texts or maps is refused.
+Both outputs of a compiler are the same bytes. Runs of the native ones differ by up to 10%.
+
+What the area for new objects gives, beside a heap of two halves that is collected at twice what is in use and 64 MB at
+least, on x86-64: seconds of processor time, the best of three runs, and the most memory.
+
+| program | with the area | two halves |
+|---|---|---|
+| `tools/vl/main.vl`, building itself to wasm | 28 s, 0.70 GB | 37 s, 0.89 GB |
+| `binarytrees` | 1.9 s, 128 MB | 5.0 s, 189 MB |
+| `trees` | 0.50 s, 170 MB | 0.78 s, 164 MB |
+| `live-set-churn` | 0.16 s, 13 MB | 0.35 s, 65 MB |
+| `lru-cache` | 0.6 s, 13 MB | 0.6 s, 65 MB |
+| a loop that makes 33 million objects, a million calls deep | 0.52 s, 100 MB | 0.56 s, 133 MB |
+
+A program that keeps little takes 13 MB in place of 65. The compiler is as fast with 4, 8, 16 or 32 MB for new objects, so
+the size is the smallest. A list of 3 million objects takes 1.2 s to follow 40 times where they stand in the list's order
+and 0.45 s where they stand in the opposite one, whatever the collector; what one leaves is in the list's order.
+
+Copying small functions into their callers makes 21 programs of `bench/` 4% faster on average with machine code: `rts` 28%,
+`dispatch-table` 27%, `spectralnorm` 15%, and most of the others not at all. The compiler as a program is as fast with it as
+without, and 9% larger.

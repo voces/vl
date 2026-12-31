@@ -3,11 +3,12 @@
 
 import { repValtype } from "../gen_types"
 import { ovDeclPlain } from "../ast"
+import { retagFits } from "../ir_verify"
 import { workAt } from "../trap_site"
 import { dispatchFunction } from "./dispatch"
 import { ThroughCall, throughsOf } from "./routes"
 import { twiceNamed } from "./lent"
-import { bodyDigest, codeOf, newKeptCode } from "./kept"
+import { KeptCode, bodyDigest, codeOf, newKeptCode } from "./kept"
 import {
   IrFn,
   IrNode,
@@ -73,6 +74,7 @@ import {
   unitSig,
   unitType,
   unitTypeSet,
+  unitVerified,
   unitsOpen,
 } from "../ir_unit"
 import {
@@ -80,6 +82,7 @@ import {
   PlanUnit,
   UnitLink,
   UnitNeeds,
+  unitFlatTypes,
   unitHostHelper,
   unitLink,
   unitLinkAt,
@@ -550,7 +553,8 @@ function helpersOf(ts: Types, imports: Import[], exports: Export[]): string[] {
   return if text { BYTE_HELPERS.concat(TEXT_HELPERS) } else if bytes { BYTE_HELPERS } else { [] }
 }
 
-// The file of the program `w` whose starts and exports reach `all`, which `g` is of.
+// The file of the program `w` whose starts and exports reach `all`, which `g` is of. With `native`, which only an
+// `optimized` build may be, there is no wasm file, and `closed` gives what becomes machine code.
 export function buildProgram(
   run: Run,
   w: Walked,
@@ -558,6 +562,7 @@ export function buildProgram(
   g: Glance,
   layouts: Layouts,
   optimized: boolean = false,
+  native: boolean = false,
 ): Built {
   const copies = textCopies(reached_, g.texts)
   const all = reached_.concat(copies.made)
@@ -709,6 +714,7 @@ export function buildProgram(
       umIntText: intoText,
       umMapDeletes: g.deletes,
       umOptimized: optimized,
+      umNative: native,
     },
   )
   const p: Build = {
@@ -877,8 +883,15 @@ export function buildProgram(
       if !readFixed(x.puFn, sets) {
         return { why: SET_ELSEWHERE, bytes: [], entries: [], units: [] }
       }
-      const u = unitMake(gen, k.store, x.puFn, x.puNeeds)
       const name = x.puFn.irName
+      if native {
+        const wrong = unitVerified(gen, x.puFn)
+        if wrong != "" {
+          return { why: name + ": " + wrong, bytes: [], entries: [], units: [] }
+        }
+        continue
+      }
+      const u = unitMake(gen, k.store, x.puFn, x.puNeeds)
       if u.kuWhy != "" {
         return { why: name + ": " + u.kuWhy, bytes: [], entries: [], units: [] }
       }
@@ -917,10 +930,24 @@ export function buildProgram(
     helpers,
     memory: if g.memory || io { memory } else { null },
   }
-  const texts: Set<string> = Set()
-  for f in p.fixed.values() { textsIn(f, texts) }
-  const link = unitLinkOpen(gen, k.store, taken, [...texts.values()])
-  const file = fileOf(p, w, owns, x, link, units, sigs)
+  const named = w.exports.some((e) => e.code != null && e.name == "memory")
+  if named && x.memory != null {
+    p.missing = "an exported function named `memory` beside the program's own memory"
+  }
+  if p.missing != "" {
+    return { why: p.missing, bytes: [], entries: [], units: [], side: null }
+  }
+  const file = if native {
+    const typed = unitFlatTypes(gen)
+    {
+      why: if typed { if gen.why != "" { gen.why } else { gen.wr.why } } else { "a flat list's record has no type" },
+      bytes: [],
+      entries: [],
+      units: [],
+    }
+  } else {
+    fileOf(p, w, owns, x, linkOf(p, k, taken), units, sigs)
+  }
   if optimized {
     file.closed = () => ({
       reps: gen.reps,
@@ -943,6 +970,12 @@ export function buildProgram(
     })
   }
   return file
+}
+
+function linkOf(p: Build, k: KeptCode, taken: i32): UnitLink {
+  const texts: Set<string> = Set()
+  for f in p.fixed.values() { textsIn(f, texts) }
+  return unitLinkOpen(p.gen, k.store, taken, [...texts.values()])
 }
 
 // Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
@@ -1536,6 +1569,16 @@ function partOf(p: Build, key: string, x: Part): IrFn {
       p.kin[rep] = true
       p.kin[its] = true
       p.places = p.places + " " + intText(at)
+      const widen = widening(repAt(p.layouts, has), to)
+      // A record that shows fewer fields than it has is on another heap type, as no list or map is.
+      const boxed = if has != stored
+        && (crosses(to) || crosses(repAt(p.layouts, has)) || to is RRecord) { has } else { -1 }
+      // What the field's storage holds neither as it is nor converted is a part of another member (`isBarred`).
+      const isOther = has != stored
+        && (isBarred(p, has, x.field)
+        || boxed == -1
+        && widen.length == 0
+        && !retagFits(p.gen.reps, its, part))
       ways.push(
         {
           rep,
@@ -1543,11 +1586,9 @@ function partOf(p: Build, key: string, x: Part): IrFn {
           at,
           part: its,
           partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(p.gen.reps, its) },
-          widen: widening(repAt(p.layouts, has), to),
-          barred: has != stored && isBarred(p, has, x.field),
-          // A record that shows fewer fields than it has is on another heap type, as no list or map is.
-          boxed: if has != stored
-            && (crosses(to) || crosses(repAt(p.layouts, has)) || to is RRecord) { has } else { -1 },
+          widen,
+          barred: isOther,
+          boxed,
         },
       )
     }
@@ -2561,10 +2602,6 @@ function fileOf(
   for h in x.helpers { own.push(helperSig(p, l, h)) }
   const cells = x.start.psVariables.map((v) => unitLinkVariable(l, v))
   const rest = unitLinkRest(l)
-  const named = w.exports.some((e) => e.code != null && e.name == "memory")
-  if named && x.memory != null {
-    p.missing = "an exported function named `memory` beside the program's own memory"
-  }
   const early = refusal(p, l)
   if early != "" {
     return { why: early, bytes: [], entries: [], units: [], side: null }

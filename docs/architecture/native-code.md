@@ -5,14 +5,16 @@
 **Status:** partial
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
-`compiler/native/x64.vl` alone writes the bytes, each operand exactly.
+`compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
+or a constant that refers to a new one has its mark.
 
 ## Prevents by construction
 
 An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
-into an object. A raw access that reaches an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
+into an object. A new object lost because only an old one refers to it: a write of a reference that
+neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
 empty.
 
@@ -35,7 +37,8 @@ empty.
   the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
-  and only where `compiler/core_build.vl:keepClosed` was called.
+  and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. Small functions are
+  copied into their callers before the generator sees them ([`ir-loops`](ir-loops.md), "Calls").
 - **Lists, texts and maps.** `compiler/native/raw.vl:rawClosed` rewrites every function first, so that the generator
   finds only records, arrays and calls: a list is a record of its array, its length and its room, a text a stretch of an
   array of bytes, and a map or set a record of its arrays, which only the shared helpers search and write. What both
@@ -50,9 +53,10 @@ empty.
 - **Homes.** `compiler/native/homes.vl:giveHomes` gives every variable one place for its whole life, a register or a
   slot of the frame, by a linear scan over the statement tree. One that some way through the function reads before it
   writes it, which `compiler/native/frames.vl:readsOf` alone says, starts as zero. A variable that lives over a call
-  gets a register that calls keep. `compiler/native/frames.vl:calls` alone says which statements change the other
-  registers, and `helperOf` there which operation calls a shared helper. The homes, the space for arguments and the
-  lists of references all ask them, and a call that they don't name is a mistake where it is written (`callFn`).
+  gets a register that calls keep, but a reference or a vector a slot (`homes.vl:lastsIn`).
+  `compiler/native/frames.vl:calls` alone says which statements change the other registers, and `helperOf` there which
+  operation calls a shared helper. The homes, the space for arguments and the lists of references all ask them, and a
+  call that they don't name is a mistake where it is written (`callFn`).
 - **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
   hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last.
 - **Objects.** `compiler/native/layout.vl` alone knows how wide a header and a reference are, 4 bytes each or 8, and
@@ -61,7 +65,7 @@ empty.
   its register, so a part is at `r14 + 8 * reference + distance`. An address into an object is good until the next call
   or new object. The numbers of a type and of all that extend it are neighbours, so a type test is one compare of the
   header, and null fails it because the heap begins with a 0. `compiler/native/objects.vl:putRef` makes every write of a
-  reference into an object that the program had before, and is told that object. An object's parts are read when there
+  reference into an object that the program had before, and is told that object ("Marks"). An object's parts are read when there
   is room for it, not before.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
   array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
@@ -74,30 +78,52 @@ empty.
   the thread's block holds the last position where one may begin. A read or write compares its position with that word,
   signed, and stops the program behind it, so a wrong position reaches other buffers but never an object. A constant
   position inside what the program begins with is not compared. A program without raw memory has none of this.
+- **Vectors.** `compiler/native/vectors.vl` writes every operation on a `v128` with SSE4.2, which the first code asks
+  the processor for. A vector lives in one SSE register, or in two slots of the frame, of which its place names the
+  lower. One of the module's variables has two cells behind those of all others, and 16 bytes hold one in an object or
+  an array. Nothing is aligned to 16, so only moves that allow this touch memory. Registers that calls keep are saved by
+  8 bytes alone, so a vector that lives over a call has slots. A NaN comes out with the bits that the wasm build gives
+  it.
+- **Atomic operations.** `compiler/native/atomics.vl` asks for the alignment first and then for the end, as wasm's
+  engines do. Every change of memory is one loop around `lock cmpxchg`. Memory is not shared between threads, so a wait
+  is a trap and a notify wakes nobody.
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
-  from the file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
+  from the file to the heap, behind the area for new objects, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
 - **What a frame holds.** Objects may move at a call and where a new one finds no room. For each such place
   `compiler/native/frames.vl:readsOf` says what is read afterwards, and `Gen.sites` lists the references among it by
   their distance from rbp. A reference that lives over a call has a slot. Where there is no room, code behind the
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
-  function. The heap is up to 32 GB in pages of 32 KiB, and objects fill blocks of 32 pages. A collection copies all that
-  the frames, the variables and the constants reach to new blocks and frees the old ones; arrays without references go to
-  blocks that nothing reads for references. An object of more than an eighth of a block, which only an array can be, has
-  pages for itself and doesn't move: a collection marks it, and it wastes less than one page. A collection runs when twice
-  as many pages are in use as the last one left, and 64 blocks at least, but at half the heap at the latest, which leaves
-  room for the copies. So 7/16 of the heap can be alive whatever the sizes of what moves, less a few blocks and the
-  constants: almost 14 GB, and almost 16 GB of small objects. Large arrays that lie scattered, dead or alive, can leave
-  no place for a block before that, which ends the program. Where the system has fewer addresses the heap is smaller, and 64 blocks at least.
-  It finds a frame's list by its return address,
-  the frames by rbp, and the variables by what the code reads or writes there as references.
-- **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, the rest on the stack, and results in rax or
-  xmm0, or, for a record given back as its fields, in up to six and seven registers (`homes.vl:resultHomes`). rbx, r12,
-  r13 and xmm8 to xmm14 are kept over a call. A caller keeps the space for stack arguments at the end of its frame, as
-  much as the function and all that may take its place need (`compiler/native/chains.vl:findChains`), and every function
-  ends in a plain return. So a call at a function's end is a jump whatever the two take (not one inside a block, or
-  whose value is retagged first), and one of the function itself goes behind the opening of its frame.
+  function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
+  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied,
+  but never more than half of what old objects may still take. Then come the constants, and
+  then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
+  to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks. One of all
+  objects runs when old ones take half as many pages again as the last such collection left, and 16 blocks at least,
+  but at just under half the heap at the latest, which leaves room for the copies. It copies to new blocks what the
+  frames, the variables and the constants reach, and frees the old ones. Arrays without references go to blocks that nothing
+  reads for references. An object of more than an eighth of a block, which only an array can be, has pages for itself,
+  counts as old and doesn't move: a collection of all marks it, and it wastes less than one page. So 7/16 of the heap can be
+  alive whatever the sizes of what moves, less some 60 blocks and the constants: almost 14 GB, and almost 16 GB of small
+  objects. Large arrays that lie scattered, dead or alive, can leave no place for a block before that, which ends the
+  program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
+  It finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
+  there as references.
+- **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
+  asks behind each write whether the reference is one to a new object and the object written to an old one or a constant:
+  two compares with constants, since the area's place is fixed. `arrays.vl:noteSeveral` does so for a copy or a fill, first
+  of the array and then of each reference. Only then
+  `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
+  counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
+  length. Bits and list lie behind the heap and take a sixteenth of its addresses, and memory only where they are used.
+- **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, vectors before floats, the rest on the stack, and
+  results in rax or xmm0, or, for a record given back as its fields, in up to six and seven registers
+  (`homes.vl:resultHomes`). rbx, r12, r13 and xmm8 to xmm14 are kept over a call. A caller keeps the space for stack
+  arguments at the end of its frame, as much as the function and all that may take its place need
+  (`compiler/native/chains.vl:findChains`), and every function ends in a plain return. So a call at a function's end is
+  a jump whatever the two take (not one inside a block, or whose value is retagged first), and one of the function
+  itself goes behind the opening of its frame.
 - **Frames.** A function has none where its calls all take its place, it makes no object and it has no slots, saved
   registers or stack arguments. Every other pushes rbp and points it there, so the return address is at `rbp + 8`, and
   rbp leads to the frame of each caller up to a 0. Below it are the saved registers, the slots, and the space for
@@ -118,22 +144,34 @@ empty.
   the traps, which send what waits, give wasm's reason on stderr and exit with 1.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
-  `driver.vl:setHostModule` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
-  of the host's function into one of this module's function of that name and those types, before the passes, so both are
-  checked and inlined like any other. A function that the module lacks, or has at other types, stays the host's, and the
-  file is refused.
+  `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
+  call of the host's function into one of this module's function of that name and those types, before the passes, so
+  both are checked and inlined like any other. A function that the module lacks, or has at other types, stays the
+  host's, and the file is refused.
+- **Floats.** `compiler/native/floats.vl` is the module `std:native/floats`, which prints an `f64` or `f32` as the text
+  that `std:fmt` gives it, so what is printed has one writer. Types are not known when `driver.vl:setHostModules` adds
+  modules, so each module that says `print`, which has no other name, gets it, and `servedHere` calls it where a print
+  of the host's would stand. The reason of a failed cast rounds its number in the helper that the wasm output has too
+  (`ir_helper.vl:irNumFailFnCode`).
+- **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
+  a call of its `vltServe`, which runs the tests that `vl test` names. There the program's own errors go to another file
+  than stderr (`linux.vl:asTests`), so stderr has only what ended it.
+- **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
+  function that it can declare.
+- **What `vl` itself does.** The last functions of `linux.vl` start a program in place of this one or beside it. They
+  serve `tools/vl/native.vl` and no name of `std`.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
   program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
-  before it adds to its own, and `servedHere` sends both before every other call of the host
-  (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not while it stops for
-  another reason. A write to a pipe that nobody reads is an error here; a program that this one
+  before it adds to its own, and `servedHere` sends both before every other call of the host but a print of a float,
+  which waits as a text (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not
+  while it stops for another reason. A write to a pipe that nobody reads is an error here; a program that this one
   starts has the system's default, which ends it.
-- **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
+- **Where it is.** `compiler/entry_tooling.vl`, `scripts/native.vl` and `tools/vl/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
-- **Proof.** With `Shape.moves` every object moves whenever one is made, the old ones are overwritten with what no
+- **Proof.** With `Shape.moves` a collection of new objects and one of all run whenever an object is made, the old ones are overwritten with what no
   object begins with, which a collection stops at, and so are the registers that a call may change.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
@@ -142,23 +180,23 @@ empty.
   and `machine.test.vl` plants mistakes for the checker. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
-  host of the test, and compares every line on files, links, trees, programs and clocks. A change to
+  host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
+  compile itself twice, the second time as the native program, to the same file, and build the wasm compiler with no tool in
+  reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
 
 ## Status and gaps
 
-It compiles numbers, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, maps, sets, raw memory, prints of whole numbers, booleans and texts, and what std asks of a
-host. A program has one thread. It
-refuses vectors, atomic operations, a record of more than 128 KiB, one given back of more numbers than there are registers for
-results (`homes.vl:resultHomes`), `std:wasm`, prints of floats and what a program declares
+It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
+several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
+refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
+results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap has wasm's reason and
 no backtrace, also where stdout is full. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. Memory that a collection
-freed is kept for the program and not given back to the system. A failed cast of a float says that it doesn't fit,
-without its value, and a recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
+freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).

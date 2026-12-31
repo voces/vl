@@ -111,6 +111,7 @@ import {
   emitFnSpanWhere,
   entryPathText,
   formattedText,
+  hasHostModules,
   lintGraphCodeAt,
   lintGraphCol,
   lintGraphCount,
@@ -638,7 +639,7 @@ export function cliArgCommit() {
   return 0
 }
 
-// The door of a host in vl, `tools/vl/main.vl`, over the same state as the pushes and reads below.
+// The door of a host in vl, `tools/vl/driver.vl`, over the same state as the pushes and reads below.
 export type CliAsk = { path: string, data: string, bytes: u8[] }
 
 // Starts the command `args`.
@@ -664,6 +665,43 @@ export function cliAnswer(found: boolean, text: string, bytes: u8[]) {
 export function cliListed(entries: { name: string, isDir: boolean }[] | null) {
   for e in entries ?? [] { pump.walk.entries.push(e) }
   pump.walk.wasDir = if entries == null { 0 } else { 1 }
+}
+
+// The fields of the `vl run` in progress (`buildRunData`), or null.
+export function cliRunFields(): string | null {
+  return if pump.run.on != 0 { pump.run.data } else { null }
+}
+
+// The compile of the next queued test file went well where `msg` is null.
+export function cliTestCompiled(msg: string | null) {
+  testCompiled(pump, if msg == null { 0 } else { 1 }, msg ?? "")
+}
+
+// What the top level of the next compiled test file did: its tests' names, what it printed, and why it failed.
+export function cliTestLoaded(
+  names: readonly string[],
+  out: string,
+  why: string | null,
+) {
+  const owner = pump.test.loads.length
+  for name, local in names { pump.test.cases.push({ owner, local, name }) }
+  const status = if why == null { 0 } else { 1 }
+  pump.test.loads.push({ status, msg: why ?? "", out })
+}
+
+// How the next planned test ended.
+export function cliTestRan(status: 0 | 1 | 2, msg: string, out: string) {
+  pump.test.results.push({ status, msg, out })
+}
+
+// What `vl test` asks of its runs: how many at once (0 for as many as there are processors), whether the output goes
+// out as it comes, and which names.
+export function cliTestAsked(): { jobs: i32, streams: boolean, filter: string } {
+  return {
+    jobs: cliTestJobsWanted(),
+    streams: pump.opt.noCapture,
+    filter: pump.opt.filter,
+  }
 }
 
 // ── current-command payload accessors (valid until the next cliNext) ───────────
@@ -2153,12 +2191,14 @@ function diagReportBuild(cli: Cli, rc: i32): string {
 // commands cross to the host — stash a compiled module, collect the registries, run
 // the plan. A file that fails to compile records its diagnostics and the run goes on.
 
-// The line `vl test` appends to every test file before compiling it: the runner
-// protocol, re-exported so the host can find it on the test module itself. Appended
-// and never prepended, so every diagnostic position in the user's file is unchanged. A
-// file defining its own `vltCount` gets a duplicate-export error, reported as failure.
+// The line `vl test` appends to every test file: the runner protocol, re-exported so the host finds it on the module, and
+// for a program that runs its own tests a call of what does (`compiler/native/tests.vl`). Behind the text, it moves no
+// position in it. A file defining its own `vltCount` gets a duplicate-export error, reported as failure.
 function cliTestProtocol() {
-  return "\nexport { vltCount, vltNameLen, vltNameAt, vltSkipped, vltRun, vltFailLen, vltFailAt } from \"std:test\"\n"
+  const runs = if pump.test.poolMode == 2 && hasHostModules() { "; extern function vltServe(): void; vltServe()" } else { "" }
+  return "\nexport { vltCount, vltNameLen, vltNameAt, vltSkipped, vltRun, vltFailLen, vltFailAt } from \"std:test\""
+    + runs
+    + "\n"
 }
 
 // Compile in the host's pool when it has one, every file in a fresh instance of its own, so
@@ -2719,25 +2759,26 @@ export function cliTestPoolStage(mode: i32) {
 // One pooled file's compile outcome, in queue order: 0 = the host stashed its module,
 // 1 = it did not compile, with the file's report entry on the shared `cliResult`.
 export function cliTestCompiledCommit(status: i32) {
-  const f = pump.test.errs.length
-  let msg = cpAccTake(pump.result)
-  if f >= pump.files.length { return 0 }
-  if msg.length > 0 && msg[0] == 0 {
-    cliFoundBug(pump)
-    msg = msg.slice(1, msg.length)
-  }
+  testCompiled(pump, status, cpAccTake(pump.result))
+  return 0
+}
+function testCompiled(cli: Cli, status: i32, said: string) {
+  const f = cli.test.errs.length
+  if f >= cli.files.length { return }
+  const isBug = said.length > 0 && said[0] == 0
+  if isBug { cliFoundBug(cli) }
+  const msg = if isBug { said.slice(1, said.length) } else { said }
   if status == 0 {
-    pump.test.errs.push("")
-    pump.test.stash.push(f)
+    cli.test.errs.push("")
+    cli.test.stash.push(f)
   } else {
     // A NAMED file that cannot be read is a usage error, as in the serial path.
-    if pump.fileFromDir[f] == 0
-      && cliHasPrefixValue(msg + " ", "cannot read " + pump.files[f]) {
-      pump.test.unreadable = msg
+    if cli.fileFromDir[f] == 0
+      && cliHasPrefixValue(msg + " ", "cannot read " + cli.files[f]) {
+      cli.test.unreadable = msg
     }
-    pump.test.errs.push(msg)
+    cli.test.errs.push(msg)
   }
-  return 0
 }
 // ── the `vl check` root pool: what the host commits ─────────────────────────
 // Before the first `cliNext`, after argv: `mode` 1 = this host has a root pool, 2 = this
@@ -3103,7 +3144,7 @@ function cliBeginCheck(cli: Cli) {
   cli.modKeys = []
   cli.modSrcs = []
   cli.lineCacheMod = -1
-  if cliNeedsModules(cli.entrySrc) != 0 {
+  if cliNeedsModules(cli.entrySrc) != 0 || hasHostModules() {
     cli.modMode = 1
     cli.modKeys.push(cli.curFile)
     cli.modSrcs.push(cli.entrySrc)

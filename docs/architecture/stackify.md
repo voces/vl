@@ -32,7 +32,9 @@ Operands evaluated in a different order from the source, or a lowering that cann
   included); a reader takes the values staged for it in their stack order, so one it takes after
   a constant or a local's read, or below one it took already, takes a local
   (`compiler/ir_stackify.vl:skTakeOrder`). It walks a reader's operands in the order the lowering
-  writes them (`compiler/ir.vl:irNodeOpnds`, a record literal's by `compiler/ir.vl:irRecWriteOrder`).
+  writes them (`compiler/ir.vl:irNodeOpnds`, a record literal's by `compiler/ir.vl:irRecWriteOrder`). A
+  temp written at its `let` needs every temp pending there written first, so each that waits for its
+  use, or for a spill not yet staged, takes a local at its `let` too.
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.

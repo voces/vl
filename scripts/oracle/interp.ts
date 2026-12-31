@@ -721,7 +721,7 @@ function radixValue(l: Lit): bigint {
   return widthDep(l) && !l.countRadix ? wrap64(v64(l)) : l.i!;
 }
 
-// T2.3a: the radix constant `l` read beside several number types, or none, as the decimal of its value.
+// T2.3: the radix constant `l` read beside several number types, or none, as the decimal of its value.
 // With `hasI64` a leaf wider than 32 bits, or one negated, is the `i64` with its bits.
 function radixDecimal(l: Lit, hasI64 = true): Lit {
   const x = hasI64 && isWideLeaf(l) ? wrap64(l.i!) : radixValue(l);
@@ -1142,7 +1142,7 @@ function exactOf(l: Lit): bigint { return l.ex ?? l.i!; }
 const DIVIDES_FLOATS = "`/` between two integers";
 
 function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
-  // T2.3b: a radix literal that is only a shift's count counts as the decimal of its value.
+  // T2.3: a radix literal that is only a shift's count counts as the decimal of its value.
   if ((op === "<<" || op === ">>") && !a.radix && b.lone) b = radixDecimal(b);
   // a radix literal meeting a float constant is the value its digits spell (T2.3); a radix tree
   // beside that f64 computes at 64 bits (ruling 4.2)
@@ -1151,7 +1151,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
   if (a.i !== null && b.i !== null) {
     const x = a.i, y = b.i, radix = Math.max(Number(a.radix), Number(b.radix));
     const shift = SHIFTS.has(op), long = a.longShift || (shift ? y >= 32n && y <= 63n : b.longShift);
-    // T2.3b: the divisor is read at the calculation's size, where it may be zero or not.
+    // T2.3: the divisor is read at the calculation's size, where it may be zero or not.
     const zero = (radix && radixWidth(op, a, b, expK) === 64 ? wrap64(v64(b)) : y) === 0n;
     const L = (r: bigint) => { const l = new Lit(r, null, radix); l.longShift = long; l.wideDec = a.wideDec || b.wideDec || long; return l; };
     // An operand's 64-bit reading is carried through.
@@ -1342,6 +1342,14 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
+function holdsNaN(v: Val, seen: Set<Val> = new Set()): boolean {
+  if (v instanceof Flt) return Number.isNaN(v.v);
+  if (seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) return v.some((x) => holdsNaN(x, seen));
+  return v instanceof Rec && [...v.f.values()].some((x) => holdsNaN(x, seen));
+}
+
 // E3.1: `==` on lists and records compares contents, whatever types the fields are declared at (T4.3). A pattern (`wide`, S7.6) meets two numbers
 // of different types at the wider one. `seen` holds the pairs that `deepEqual` met (STD3.11), which count as equal.
 function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = null): boolean {
@@ -1364,7 +1372,12 @@ function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = n
     if (met.has(b)) return true;
     seen.set(a, met.add(b));
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide, seen));
+  // An object equals itself unless it holds a NaN (E3.1), also with a function in a hidden field.
+  if (a === b && !holdsNaN(a)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length === 0 && b.length === 0) return builtShare(a, b);
+    return a.length === b.length && a.every((x, i) => equal(x, b[i], wide, seen));
+  }
   if (a instanceof Rec && b instanceof Rec) {
     if (a.f.size !== b.f.size) return false;
     for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide, seen)) return false; }
@@ -1375,6 +1388,13 @@ function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = n
   if (a instanceof Fn && b instanceof Fn) return false;
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
+
+// Whether some value is of both types that two empty lists were built at, where both are known (E3.1a).
+function builtShare(a: Val[], b: Val[]): boolean {
+  const x = builtAt.get(a), y = builtAt.get(b);
+  return !x || !y || !sharing || sharing(x, y);
+}
+let sharing: ((x: { t: Ty; env: Env }, y: { t: Ty; env: Env }) => boolean) | null = null;
 
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
@@ -1423,6 +1443,7 @@ export class Interp {
   pins: Map<object, Val[]> | null;
   constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) {
     this.fuel = fuel; this.prior = prior; this.pins = pins;
+    sharing = (x, y) => this.share(x.t, x.env, y.t, y.env);
   }
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
@@ -1888,6 +1909,55 @@ export class Interp {
   // own type's arm only when the subject has one (T3.3), and an `f32` beside `f64` never (T3.4).
   litOwnArms: Set<string> = new Set();
 
+  // Whether `a` and `b` are two empty lists that members of the types of `x` and `y` link, each sharing a value with
+  // the next (E3.1b). Links inside the members are not looked for.
+  linked(a: Val, b: Val, x: Expr, y: Expr, env: Env): boolean {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length || b.length) return false;
+    const from = builtAt.get(a), to = builtAt.get(b);
+    if (!from || !to) return false;
+    let rest: Ty[] = [];
+    for (const e of [x, y]) {
+      try {
+        const t = this.staticTy(e, env), r = t && this.resolve(t, env);
+        if (r) rest = rest.concat(r.k === "union" ? r.arms : [r]);
+      } catch { /* a type that is not known links nothing */ }
+    }
+    for (const near = [from]; near.length;) {
+      const at = near.pop()!;
+      if (this.share(at.t, at.env, to.t, to.env)) return true;
+      const next = rest.filter((t) => this.share(at.t, at.env, t, env));
+      rest = rest.filter((t) => !next.includes(t));
+      near.push(...next.map((t) => ({ t, env })));
+    }
+    return false;
+  }
+  // Whether some value is of both `a` and `b` by the pair rules of E3.1a; what is not resolved counts as one.
+  share(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
+    let ra: Ty, rb: Ty;
+    try {
+      // A nominal type's values are of no other type (T10.2).
+      if (this.nominalTy(a, ea) || this.nominalTy(b, eb)) return this.canonTy(a, ea) === this.canonTy(b, eb);
+      ra = this.resolve(a, ea);
+      rb = this.resolve(b, eb);
+    } catch { return true; }
+    if (open.length > 40 || open.some(([x, y]) => x === ra && y === rb)) return true;
+    const on: [Ty, Ty][] = [...open, [ra, rb]];
+    if (ra.k === "union") return ra.arms.some((x) => this.share(x, ea, rb, eb, on));
+    if (rb.k === "union") return rb.arms.some((y) => this.share(ra, ea, y, eb, on));
+    if (ra.k === "list" && rb.k === "list") return this.share(ra.el, ea, rb.el, eb, on);
+    if (ra.k === "map" && rb.k === "map") return this.share(ra.key, ea, rb.key, eb, on) && this.share(ra.val, ea, rb.val, eb, on);
+    if (ra.k === "rec" && rb.k === "rec") {
+      const other = rb.fields;
+      return ra.fields.length === other.length && ra.fields.every((f) => {
+        const g = other.find((x) => x.name === f.name);
+        return g !== undefined && this.share(f.ty, ea, g.ty, eb, on);
+      });
+    }
+    // Code reads a small integer as an `i32`.
+    const read = (t: Ty): Ty => t.k === "name" && ["u8", "i8", "u16", "i16"].includes(t.name) ? { k: "name", name: "i32", args: [] } : t;
+    const x = read(ra), y = read(rb);
+    return this.subTy(x, ea, y, eb) || this.subTy(y, eb, x, ea);
+  }
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
   // members, a record by its fields (width), anything else by its canonical spelling.
   subTy(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
@@ -2502,7 +2572,7 @@ export class Interp {
       m.wideDec = lm < BigInt(I32_MIN) || lm > BigInt(I32_MAX);
       return m;
     }
-    // T2.3a: beside several number types a radix literal is the value its digits spell, and a tree
+    // T2.3: beside several number types a radix literal is the value its digits spell, and a tree
     // over one computes exactly, as a decimal tree does: the result is that value, a decimal.
     if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && r.k === "union") {
       let names: string[] = [];
@@ -3508,7 +3578,7 @@ export class Interp {
             // constants a join adopts (E15.2).
             out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
-            // A place with several number types reads a radix element by itself (T2.3a).
+            // A place with several number types reads a radix element by itself (T2.3).
             if (el && isConstTree(it) && treeHas(it, "radix") && this.severalAt(el, env)) { out.push(this.convert(this.eval(it, env, el), el, env)); continue; }
             // A radix tree computes at the typed elements' one integer type (T2.3).
             const intK = (typedK === "i32" || typedK === "i64") && isConstTree(it) && treeHas(it, "radix") ? typedK : null;
@@ -4254,8 +4324,8 @@ export class Interp {
       // A15: referential identity on reference values.
       case "===": return sameRef(l, r);
       case "!==": return !sameRef(l, r);
-      case "==": return equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
-      case "!=": return !equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
+      case "==": return this.linked(l, r, e.l, e.r, env) || equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
+      case "!=": return !this.linked(l, r, e.l, e.r, env) && !equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
       case "+":
         if (typeof l === "string" && typeof r === "string") return l + r;
@@ -5305,7 +5375,7 @@ export class Interp {
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;
   }
-  // The constant tree `e` read beside values of several number types `at` (T2.3a).
+  // The constant tree `e` read beside values of several number types `at` (T2.3).
   atSeveral(e: Expr, at: Ty, env: Env): Val {
     const v = this.convert(this.eval(e, env, at), at, env);
     return v instanceof Lit ? litDefault(v) : v;
@@ -5318,7 +5388,7 @@ export class Interp {
       return ks.length === 1 && (ks[0] === "i32" || ks[0] === "i64") ? ks[0] : null;
     } catch { return null; }
   }
-  // `e`'s type where it is a union with several number types, else null (T2.3a).
+  // `e`'s type where it is a union with several number types, else null (T2.3).
   severalNumbers(e: Expr, env: Env): Ty | null {
     try { return this.severalAt(this.staticTy(e, env), env); } catch { return null; }
   }
@@ -5349,7 +5419,7 @@ export class Interp {
   }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
-    // A place with several number types reads a radix arm by itself, as the decimal of its value (T2.3a).
+    // A place with several number types reads a radix arm by itself, as the decimal of its value (T2.3).
     if (v instanceof Lit && v.radix && this.severalAt(exp, env)) {
       const x = this.convert(v, exp!, env);
       return x instanceof Lit ? this.litJoin(x, null, ok, env, exp, nested) : x;
@@ -5358,7 +5428,7 @@ export class Interp {
     if (several && tk?.k === "expr") return this.atSeveral(tk.e, several, env);
     const placed = kOther && tk?.k === "expr" ? this.radixAt(v, tk.e, exp, env) : null;
     if (placed) return placed;
-    // A tree wider than 32 bits meets a float literal at `i64 | f64`, where it is the number it works out to (T2.3a, T3.6).
+    // A tree wider than 32 bits meets a float literal at `i64 | f64`, where it is the number it works out to (T2.3, T3.6).
     if (v instanceof Lit && v.radix === 64 && !v.lone && !v.negLone && ok?.k === "expr" && isConstTree(ok.e) && treeHas(ok.e, "float")) return litDefault(radixDecimal(v));
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
     // at run time; a constant tree is pure, so the taken arm is evaluated again.

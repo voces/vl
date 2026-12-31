@@ -103,6 +103,20 @@ const q: P = b
 print(p == q) // prints false
 ```
 
+**Empty lists, maps and sets** in such a field are equal if their own types share a value, as in a union
+([expressions.md §E3.1b](expressions.md#e3-1b)):
+
+```vl
+type P = { x: i32 }
+type A = { x: i32, l: i32[] }
+type B = { x: i32, l: string[] }
+const a: A = { x: 7, l: [] }
+const b: B = { x: 7, l: [] }
+const p: P = a
+const q: P = b
+print(p == q) // prints false
+```
+
 > Why: Putting two equal values into records should not make them unequal. If extra fields were ignored,
 > the answer would depend on the type you read the record at. Equal records are also one map key
 > ([T7.3](#t7-3)).
@@ -806,7 +820,8 @@ xs.push("a") // refused: push: expected i32, got "a"; `xs` starts empty and was 
 **What decides the type:**
 - writing a value to the list;
 - using the list where a type is written;
-- combining it with a list that has a type: as branches that meet, with `+`, or with `==`.
+- combining it with a list that has a type: as branches that meet, with `+`, or with `==`. If
+  the other side of `==` is a union of several list types, it decides nothing.
 
 Giving the list another name decides nothing, and neither does passing it to an unannotated
 parameter. Using it through the new name or the parameter does decide. If two uses disagree,

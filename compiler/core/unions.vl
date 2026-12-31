@@ -68,10 +68,8 @@ import {
   isLongChoice,
   isPastI64,
   isRun,
-  longTree,
-  narrowTree,
-  spelled,
-  spelledTree,
+  misread,
+  readTree,
 } from "./consts"
 import {
   BOOL,
@@ -114,6 +112,7 @@ import {
   Walk,
   asDeclared,
   asNamed,
+  badConstant,
   bare,
   beside,
   choice,
@@ -160,6 +159,11 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 // ── how a type is held ──────────────────────────────────────────────────────
 
 // ── from one type to another ────────────────────────────────────────────────
+
+// The types that a compare tells the values of type `t` apart by: of members that are stored alike, one for all.
+export function toldApart(ts: Types, t: i32): i32[] {
+  return waysIn(ts, t).map((x) => x.ty)
+}
 
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
@@ -933,6 +937,45 @@ export function eachWay(
   )
 }
 
+// Whether `build` gives yes for what `v`, of a type with several members, is. A way for which it always gives no has no
+// code, so a compare of two unions has code for the pairs of members that may be equal, and not for each pair. Each value
+// has to come by one way alone (`by_layout.vl:sharesLayout`).
+export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
+  const o = lasting(w, v.op)
+  const ways = waysIn(w.ts, v.ty)
+  const no = imm(BOOL, 0)
+  // The test of the one way of a value that may be null tells the other, so either both have code or none.
+  const isAsked = isBox(w.ts, v.ty)
+  const outer = w.b.at
+  // What each way does, and what it gives.
+  const arms: { from: i32, does: i32[], gives: Opnd }[] = []
+  for x in ways {
+    openBody(w.b)
+    const gives = build(plain(x.ty, take(w, o, v.ty, x)))
+    const does = closeBody(w.b, outer)
+    if !isAsked || gives !== no { arms.push({ from: x.from, does, gives }) }
+  }
+  if arms.every((a) => a.gives === no) { return no }
+  // Where no way is left out, the last needs no test.
+  let rest = { from: -1, does: [], gives: no }
+  if arms.length == ways.length { rest = arms.pop() ?? rest }
+  while arms.length > 0 {
+    const x = arms.pop()
+    if x == null { break }
+    const out = joinVar(w.b, BOOL)
+    for a in [x, rest] {
+      w.b.at = a.does
+      assign(w.b, out, a.gives)
+    }
+    openBody(w.b)
+    const is_ = if isAsked { step(w, BOOL, BOX_IS, o, x.from) } else { isNull(w, o, v.ty) }
+    stmt(w.b, sIf(is_, x.does, rest.does, out, true))
+    rest = { from: x.from, does: closeBody(w.b, outer), gives: ovOf(out) }
+  }
+  outer.push(...rest.does)
+  return rest.gives
+}
+
 // What `build` gives, of type `ty`, where value `o` of type `from` is one of `ways`, and `other` where it is
 // none of them. The last way needs no test where there is no other.
 function oneOfWays(
@@ -995,8 +1038,26 @@ export function byNumber(
   if numberWays(ts, left.ty).length + numberWays(ts, right.ty).length == 0 {
     return null
   }
-  const l = atFloat(w, left, right.ty, node)
-  const r = atFloat(w, right, left.ty, node)
+  // A radix constant is to be one number for all of them, also for an `i32` that meets it as an `i64`.
+  const readBy = (v: Value, t: i32) => {
+    const c = v.tree
+    if c == null || !c.bits || c.float || numberWays(ts, t).length == 0 {
+      return v
+    }
+    const all = numberTypes(ts, t)
+    for n in numberTypes(ts, t) {
+      const at = if beside(readTree(c, F64), n) == n { n } else { beside(c, n) }
+      if !all.includes(at) { all.push(at) }
+      if (at == I32 || at == I64)
+        && readNumber(w, v, [at], at, node).ty == NEVER {
+        return noValue()
+      }
+    }
+    return readNumber(w, v, all, t, node)
+  }
+  const l = atFloat(w, readBy(left, right.ty), right.ty, node)
+  const r = atFloat(w, readBy(right, left.ty), left.ty, node)
+  if l.ty == NEVER || r.ty == NEVER { return noValue() }
   // The last one worked out is stored first.
   const b = again(w, atOneWidth(w, r))
   const a = again(w, atOneWidth(w, l))
@@ -1318,18 +1379,34 @@ function constantType(ts: Types, t: Tree): i32 {
   return numeralIn(ts, t)
 }
 
-// Radix constant `v` as a union `to` reads it (T2.3a), or null where `v` goes there as it is: the bits of the union's one
-// number type, and beside several or none the number that its digits spell, but for more than 32 bits beside an `i64`.
-export function readFor(ts: Types, v: Value, to: i32): Value | null {
+// Constant `v`, which a place of number types `tys` takes, as a decimal one: a radix literal has its bits where that is one
+// `i32` or `i64`, and else its digits (T2.3).
+function readFor(v: Value, tys: i32[]): Value {
   const t = v.tree
-  if t == null || !t.bits || t.float { return null }
-  const all = numberTypes(ts, to)
-  if all.length > 0 && membersOf(ts, openedType(ts, to)).length < 2 {
-    return null
-  }
-  const one = if all.length == 1 { all[0] } else { -1 }
-  const x = if one == I32 { narrowTree(t) } else if one == I64 { longTree(t) } else { spelledTree(t, all.includes(I64)) }
-  return if x === t || t.op != "pick" && x.bits { null } else { constant(x, v.called) }
+  if t == null || !t.bits || t.float { return v }
+  const x = constant(
+    readTree(t, if tys.length == 1 { tys[0] } else { F64 }),
+    v.called,
+  )
+  x.end = v.end
+  x.joint = v.joint
+  return x
+}
+
+// `readFor`, where what keeps `v` from being read is a fault at `node`, for a place of type `to`.
+export function readNumber(
+  w: Walk,
+  v: Value,
+  tys: i32[],
+  to: i32,
+  node: i32,
+): Value {
+  const t = v.tree
+  if t == null || !t.bits || t.float { return v }
+  // At one whole type its value has to fit too.
+  const isWhole = tys.length == 1 && (tys[0] == I32 || tys[0] == I64)
+  const bad = if isWhole { constAt(t, tys[0]) } else { misread(t, tys) }
+  return if badConstant(w, bad.amiss, node, if isWhole { tys[0] } else { to }, bad.text) { noValue() } else { readFor(v, tys) }
 }
 
 // The number types among the members of `t`, where a literal is none and a nominal type is what it is made of.
@@ -1339,15 +1416,11 @@ export function numberTypes(ts: Types, t: i32): i32[] {
 }
 
 // The number type at which a place of type `to` takes `t`, a long choice, where that isn't the one that it has alone, or -1.
-// NEVER where each number that `t` may be would go to a type of its own: a radix one beside both whole types.
 function longAt(ts: Types, t: Tree, to: i32): i32 {
   if t.op == "pick" || !isLongChoice(t) { return -1 }
   const own = aloneType(t)
   const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
-  if t.bits && ms.includes(I32) && ms.includes(I64) { return NEVER }
-  // As an `i32` a radix one would wrap, where a float beside it has the number (T2.3a).
-  const wraps = t.bits && own == I32 && numberTypes(ts, to).length > 1
-  if ms.includes(own) && !wraps { return -1 }
+  if ms.includes(own) { return -1 }
   return [I64, F64, F32].find((n) => ms.includes(n)) ?? -1
 }
 
@@ -1371,10 +1444,11 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
       t.kids.map((k) => landsAs(ts, constant(ownWay(k), v.called), to)),
     )
   }
-  const read = readFor(ts, v, to)
-  if read != null { return landsAs(ts, read, to) }
+  if t.bits && !t.float {
+    return landsAs(ts, readFor(v, numberTypes(ts, to)), to)
+  }
   const long = longAt(ts, t, to)
-  if long >= 0 && long != NEVER { return long }
+  if long >= 0 { return long }
   const own = literalOf(ts, v)
   const at = if own < 0 { NEVER } else { deliver(ts, own, to, true).at }
   return if at == NEVER { v.ty } else { at }
@@ -1396,35 +1470,13 @@ function ownWay(t: Tree): Tree {
   return if t.op == "float" { t.kids[0] } else { t }
 }
 
-// Whether radix constant `v`, which union `to` reads as `read`, goes to no member though it seems to: it is more than an
-// `i64` holds, or its bits would go there. That is a fault at `node`.
-export function noMember(
-  w: Walk,
-  v: Value,
-  read: Value,
-  to: i32,
-  node: i32,
-): boolean {
-  const t = v.tree
-  const ms = membersOf(w.ts, to)
-  if t == null
-    || t.op == "pick"
-    || !(read.tree?.float ?? false) && !ms.includes(v.ty)
-    || ms.includes(landsAs(w.ts, read, to)) {
-    return false
+// Constant `v`, or `t` as a way of a choice, which no member of `to` takes.
+function refusedAt(w: Walk, v: Value, t: Tree, to: i32, node: i32): Opnd {
+  if v.tree != null && isPastI64(v.tree) && numberTypes(w.ts, to).length > 0 {
+    return numberAt(w, v, I64, node)
   }
-  // Bits that a cast gives, where a literal has them.
-  const hasBits = v.ty == I32 && t.op == ""
-  fault(
-    w,
-    node,
-    {
-      q: if hasBits { "no member bits" } else { "no member" },
-      on: to,
-      name: spelled(t),
-    },
-  )
-  return true
+  fault(w, node, { q: "expected", to, from: aloneType(t), name: "" })
+  return ovOf(-1)
 }
 
 // Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
@@ -1440,24 +1492,16 @@ export function literalInto(
       const own = ownWay(k)
       const o = literalInto(w, constant(own, v.called), to, node)
       if o != null { return o }
-      if isPastI64(own) {
-        return numberAt(w, constant(own, v.called), I64, node)
-      }
-      fault(w, node, { q: "expected", to, from: aloneType(k), name: "" })
-      return ovOf(-1)
+      return refusedAt(w, constant(own, v.called), k, to, node)
     })
   }
-  const read = readFor(w.ts, v, to)
-  if read != null {
-    const o = literalInto(w, read, to, node)
-    if o != null || t == null { return o }
-    return if noMember(w, v, read, to, node) { ovOf(-1) } else { null }
+  if t != null && t.bits && !t.float {
+    const read = if t.whole { readFor(v, []) } else { readNumber(w, v, numberTypes(w.ts, to), to, node) }
+    const x = read.tree
+    // What takes it is never to read it again.
+    return if x == null { ovOf(-1) } else { literalInto(w, read, to, node) ?? refusedAt(w, read, x, to, node) }
   }
   const long = if t == null { -1 } else { longAt(w.ts, t, to) }
-  if long == NEVER {
-    fault(w, node, { q: "past", on: I32 })
-    return ovOf(-1)
-  }
   if long >= 0 { return restored(w, numberAt(w, v, long, node), long, to) }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
