@@ -48,7 +48,7 @@ start and its functions are taken from the build before.
 
 ## How it is checked
 
-`tests/vl/core/linked/early.vl` has the rules one by one.
+`tests/vl/core/linked/early.vl` has the rules one by one, and `tests/cases/start-order/` has whole programs.
 
 ## Gaps
 

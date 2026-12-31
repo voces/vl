@@ -515,8 +515,8 @@ const k = g()
 
 **What the function reaches.** Every top-level variable that it reads or writes counts, and so do
 those of every function that it can call. Each must have its value on every path to that point
-([S2.3](#s2-3)). The error names the variable, where it gets its value, the calls that lead to it,
-and the declaration to move up.
+([S2.3](#s2-3)). The error names the variable, the calls that lead to it, and, where that would help,
+the declaration to move up.
 
 ```vl
 function w() { g.push(5) }
