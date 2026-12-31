@@ -45,6 +45,8 @@ const OPT_THEN_PASSES = [
   "--duplicate-function-elimination", "--simplify-locals", "--coalesce-locals",
   "--reorder-locals", "--vacuum", "--merge-blocks",
 ]
+// A body of at most this many bytes counts as within those 21 units, even when it loops.
+const ALWAYS_INLINED_BYTES = 48
 // `-O3`, the release profile: `--closed-world` melts
 // union boxes, and only the repeated `-O3` melts the grown list wrapper. Binaryen inlines a
 // function of up to 40 size units where that pays, a size it honours only at level 3.
@@ -125,7 +127,8 @@ export function optRungArgv(
       if t { hot.push(s.nImports + d) }
     }
     for f in runOnceCopied(s) { hot.push(f) }
-    for f in chunkHeavyCallees(s, chunks) {
+    const least = if rung == 1 { ALWAYS_INLINED_BYTES } else { 0 }
+    for f in chunkHeavyCallees(s, chunks, least) {
       if !hot.includes(f) { hot.push(f) }
     }
     for f in chunks {
@@ -587,43 +590,39 @@ function runOnceHotCallees(s: ScanState): i32[] {
 // The most places in run-once code that a function may be copied into.
 const MOST_COPIES = 32
 
-// The functions a chunk calls whose work is worth its own optimised code. A copy inside the chunk
-// would run at the chunk's tier, which rises only at a call of the chunk. One that loops or is past
-// a leaf's size is kept whatever else calls it, since `wasm-opt` may remove those calls; a smaller
-// one is kept when it leads to such a function and only the chunk calls it.
-function chunkHeavyCallees(s: ScanState, chunks: i32[]): i32[] {
+// The heavy functions that a chunk reaches through calls of lighter ones: past a leaf's size, or with
+// a loop and more than `least` bytes. A copy inside the chunk would run at the chunk's tier, which
+// rises only at a call of the chunk. How often each is called doesn't count, since `wasm-opt` may
+// remove calls.
+function chunkHeavyCallees(s: ScanState, chunks: i32[], least: i32): i32[] {
   const n = s.nImports + s.bodySize.length
-  const inChunk: boolean[] = []
-  while inChunk.length < n { inChunk.push(false) }
-  for f in chunks { inChunk[f] = true }
-  const calls: i32[] = inChunk.map((_) => 0)
-  const fromChunk: boolean[] = inChunk.map((_) => false)
-  const heavy: boolean[] = inChunk.map((_) => false)
-  for big, b in s.bodyLoop {
-    heavy[s.nImports + b] = big || s.bodySize[b] > RUN_ONCE_INLINE_LEAF_BYTES
+  const heavy: boolean[] = []
+  const reached: boolean[] = []
+  while heavy.length < n {
+    const b = heavy.length - s.nImports
+    heavy.push(
+      b >= 0
+        && (s.bodySize[b] > RUN_ONCE_INLINE_LEAF_BYTES
+          || s.bodyLoop[b] && s.bodySize[b] > least),
+    )
+    reached.push(false)
   }
-  const own = heavy.slice(0, n)
-  for f, k in s.siteCallee {
-    if f >= 0 && f < n {
-      calls[f] += 1
-      if inChunk[s.siteCaller[k]] { fromChunk[f] = true }
-    }
+  for f in chunks {
+    reached[f] = true
+    heavy[f] = false
   }
-  // A fixpoint, since a function only becomes heavy.
+  const out: i32[] = []
   let changed = true
   while changed {
     changed = false
     for f, k in s.siteCallee {
       const caller = s.siteCaller[k]
-      if f >= 0 && f < n && heavy[f] && !heavy[caller] {
-        heavy[caller] = true
+      if f >= 0 && f < n && reached[caller] && !heavy[caller] && !reached[f] {
+        reached[f] = true
         changed = true
+        if heavy[f] { out.push(f) }
       }
     }
-  }
-  const out: i32[] = []
-  for f in s.nImports until n {
-    if fromChunk[f] && (own[f] || heavy[f] && calls[f] == 1) { out.push(f) }
   }
   return out
 }

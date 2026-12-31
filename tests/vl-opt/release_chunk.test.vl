@@ -152,26 +152,40 @@ for rung in RUNGS {
 
 // What a long loop calls and does much itself stays a call: a chunk that makes few trips keeps its
 // baseline code, and a callee inlined there would keep it too. The loop calls `work` at `i32`.
-const HEAVY_CALLEE = "type D = { on: boolean }\n"
+const HEAVY_CALLEE = "function wrap(m: i32): i32 { return work(m, m) ^ 1 }\n"
+  + "type D = { on: boolean }\n"
   + "function work<T>(n: T, m: i32): i32 {\n  let s = m\n"
   + "  for i in 0 until 1000 { s = (s * 31 + i) & 1048575 }\n  print(\"\\{n}\")\n  return s\n}\n"
   + "function main() {\n  let a = BEFORE\n  let b = 2\n  let i = 0\n  while i < 20 {\n"
-  + "    a = (a * 31 + work(i, i)) & 65535\n    b = (b ^ (a << 3)) & 65535\n"
+  + "    a = (a * 31 + CALL) & 65535\n    b = (b ^ (a << 3)) & 65535\n"
   + "    a = (a + (b >>> 2)) & 65535\n    b = (b * 17 + i) & 65535\n"
   + "    if a == b { b = b + i }\n    a = (a ^ (b >>> 5)) & 65535\n"
   + "    b = (b + (a & 255) * 3) & 65535\n    i = i + 1\n  }\n"
   + "  const d: D = { on: false }\n  if d.on { a = AFTER }\n  print(a + b)\n}\nmain()\n"
 const CALLEES = [
-  { says: "called there only", before: "1", after: "3" },
+  {
+    says: "called there only",
+    before: "1",
+    after: "3",
+    call: "work(i, i)",
+  },
   {
     says: "another instance has its name",
     before: "work(\"x\", 1)",
     after: "3",
+    call: "work(i, i)",
   },
   {
     says: "wasm-opt removes the other call",
     before: "1",
     after: "work(3, 3)",
+    call: "work(i, i)",
+  },
+  {
+    says: "a wrapper between them",
+    before: "1",
+    after: "wrap(3)",
+    call: "wrap(i)",
   },
 ]
 
@@ -182,7 +196,8 @@ for k in 0 until CALLEES.length {
       "native-release: a chunk's heavy callee stays a call, \{row.says} \{rung}",
       () => {
         const dir = scratchDir("release-chunk-callee-\{k}\{rung}")
-        const text = join(split(HEAVY_CALLEE, "BEFORE"), row.before)
+        const called = join(split(HEAVY_CALLEE, "CALL"), row.call)
+        const text = join(split(called, "BEFORE"), row.before)
         const src = writeIn(dir, "p.vl", join(split(text, "AFTER"), row.after))
         const b = vlRun(
           [
@@ -197,7 +212,7 @@ for k in 0 until CALLEES.length {
           [],
         )
         if b.code != 0 { fail("vl build failed: " + b.err) }
-        const chunk = funcText(readText(dir + "/m.wat"), "main@p.vl:8.chunk")
+        const chunk = funcText(readText(dir + "/m.wat"), "main@p.vl:9.chunk")
         if !has(chunk, "(call $work@") {
           fail("the callee was copied into the chunk")
         }
@@ -205,6 +220,25 @@ for k in 0 until CALLEES.length {
     )
   }
 }
+
+// A helper small enough for `-O` to inline everywhere is inlined in a chunk too, loop and all.
+const TINY = "function bits(a: i32): i32 {\n  let x = a\n  let n = 0\n"
+  + "  while x != 0 { x = x & (x - 1); n = n + 1 }\n  return n\n}\n"
+  + "function main() {\n  let s = 0\n  let i = 0\n  while i < 1000 {\n"
+  + "    s = (s + bits(i & 3) + bits(s & 5)) & 65535\n    i = i + 1\n  }\n  print(s)\n}\nmain()\n"
+
+it("native-release: a chunk holds copies of a tiny helper that loops", () => {
+  const dir = scratchDir("release-chunk-tiny")
+  const src = writeIn(dir, "p.vl", TINY)
+  const b = vlRun(
+    ["build", src, "-O", "--names", "--wat", "-o", dir + "/m.wasm"],
+    [],
+  )
+  if b.code != 0 { fail("vl build failed: " + b.err) }
+  if has(readText(dir + "/m.wat"), "(call $bits@") {
+    fail("the helper stayed a call")
+  }
+})
 
 it(
   "native-release: an invalid chunked module stops the build as a compiler bug",

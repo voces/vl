@@ -89,8 +89,9 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
   validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, the callees of a chunk that loop, are past a leaf's size, or are called there only and lead to such a function
-  (`chunkHeavyCallees`: a chunk that makes few trips stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
+  that calls them, every function that loops or is past a leaf's size and that a chunk reaches through calls of lighter ones,
+  other than one of at most 48 bytes that `-O` always inlines (`chunkHeavyCallees`: a chunk that makes few trips
+  stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **`MOST_COPIES` is 32:** past it a call is smaller than a copy even of a small function, unless the copies'
@@ -136,6 +137,7 @@ program's own trap reporter as calls. A suite that pins `wasm-opt`'s own choices
   when a chunk is an IR unit (below), which carries a melted record's fields and keeps each local's type.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
+- Only a chunked module has unique names, so elsewhere a mark can reach another instance of a generic function.
 - `runOnceCopied` counts call sites, not size or nesting. A function that a loop, an export or a table also
   reaches is left to binaryen however often the start calls it, since a mark would keep it out of hot code too.
   Many functions that each stay under `MOST_COPIES` still add up, and multiply when they call each other.
