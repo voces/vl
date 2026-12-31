@@ -104,14 +104,25 @@ function copyOf(s: State): State {
   return { holds, top: s.top, framed: s.framed }
 }
 
-function meet(x: State, y: State): State {
+// Whether `v` is a reference or an address into an object, `refs` saying by variable which are references.
+function isMoving(refs: boolean[], v: i32): boolean {
+  return v == INSIDE || v >= 0 && refs[v >> 1]
+}
+
+// What both `x` and `y` allow. Where they agree on no reference, but one has one, the place may still hold it.
+function meet(refs: boolean[], x: State, y: State): State {
   const holds: Map<i32, i32[]> = Map()
   for k in x.holds.keys() {
     const ws = y.holds[k]
     if ws != null {
       const vs = x.holds[k] ?? []
       const both = vs.filter((v) => v != INSIDE && ws.includes(v))
-      if vs.includes(INSIDE) || ws.includes(INSIDE) { both.push(INSIDE) }
+      const moves = (v: i32): boolean => isMoving(refs, v)
+      if vs.includes(INSIDE)
+        || ws.includes(INSIDE)
+        || !both.some(moves) && (vs.some(moves) || ws.some(moves)) {
+        both.push(INSIDE)
+      }
       holds[k] = both
     }
   }
@@ -207,7 +218,7 @@ function go(c: Check, s: State, label: i32) {
   if had.top != s.top || had.framed != s.framed {
     find(c, "two frames at a label")
   }
-  const both = meet(had, s)
+  const both = meet(c.refs, had, s)
   if count(both) < count(had) {
     c.labels[label] = both
     if c.passed.has(label) { c.again = true }
@@ -223,6 +234,11 @@ function settle(c: Check, s: State, v: i32) {
       s.holds[k] = vs
         .filter((x) => x != 2 * v)
         .map((x) => if x == 2 * v + 1 { 2 * v } else { x })
+      // A copy of the old reference has no name from here on.
+      const left = s.holds[k] ?? []
+      if c.refs[v] && !left.some((x) => isMoving(c.refs, x)) {
+        s.holds[k] = [...left, INSIDE]
+      }
     }
   }
   if !found { find(c, "nothing is written to v" + i32ToStr(v)) }
@@ -230,10 +246,9 @@ function settle(c: Check, s: State, v: i32) {
 
 // What a place holds that is made of what each of `from` holds.
 function madeOf(c: Check, s: State, from: Place[]): i32[] {
-  const isMoving = (v: i32): boolean => v == INSIDE || v >= 0 && c.refs[v >> 1]
   const isInside = (p: Place): boolean => {
     if p is i32 && (p < 0 || regOf(p) == c.of.heap) { return p >= 0 }
-    return (s.holds[keyOf(c, s, p)] ?? []).some(isMoving)
+    return (s.holds[keyOf(c, s, p)] ?? []).some((v) => isMoving(c.refs, v))
   }
   return if from.some(isInside) { [INSIDE] } else { [] }
 }
