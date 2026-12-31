@@ -87,6 +87,8 @@ the parts, as `showAlike` doesn't foretell what those find.
 
 ## Prevents by construction
 
+- Sets whose elements hold empty lists that only their place links (`equals.vl:linkEmpty`) are compared element by element,
+  both ways where a lookup fails, so the time grows with the square of their size.
 - A compare or a hash that doesn't end, whose stack grows with the value, or that does shared parts again for each way.
 - Two equal keys with two hashes.
 - An object that is equal to itself where an equal copy isn't, functions aside: only a proof that both sides read each

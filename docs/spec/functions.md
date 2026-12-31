@@ -263,8 +263,9 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > A function that a test shows to be of a narrower type than its place is called at the place's type, and refused where
 > the narrower type is expected, as "not built yet: a value that only a test shows to be of the type its place asks for".
 > In a union that names the tested type itself, a function put there as another member is none of it: `u is S` is false for
-> a `u: W | S` that got a `W`, and a second such test is refused. In a record or a list that is tested as a whole, such a
-> test between two function types is refused as "not built yet".
+> a `u: W | S` that got a `W`. A copy of `u` made past the test is an `S` if the function fits it. A test of `u` for an `S`
+> that a test or an assignment before it ruled out is refused, as is a test between two function types in a record or a
+> list that is tested as a whole, as "not built yet".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 > A lambda that leaves parameters out is refused if only its unwritten result tells apart members of a union that take
 > different numbers of parameters. A written result picks one: `(): string => "s"`.
