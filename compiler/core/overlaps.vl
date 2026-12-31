@@ -5,6 +5,7 @@ import { every, includes, some } from "std:array"
 import {
   NEVER_FITS,
   NO,
+  holdsName,
   isAny,
   isRecord,
   kindOf,
@@ -439,13 +440,34 @@ function haveSameFields(ts: Types, a: i32, b: i32): boolean {
   if !isRecord(ts, a) || !isRecord(ts, b) { return false }
   const x = kindOf(ts, a)
   const y = kindOf(ts, b)
-  if otherNames(x, y) { return false }
+  if otherNames(x, y) || nameApart(ts, a, b) { return false }
   for k, i in x.kids {
     const ms = shapeMembers(ts, shapeOf(ts, k))
     const own = shapeOf(ts, y.kids[y.names.indexOf(x.names[i])])
     if !shapeMembers(ts, own).some((m) => ms.includes(m)) { return false }
   }
   return true
+}
+
+// Whether only a `new` type keeps some values of a field of records `a` and `b` apart: comparing them by content would
+// take one for the other (T10.2).
+function nameApart(ts: Types, a: i32, b: i32): boolean {
+  const x = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  return x.names.some((name) => {
+    const j = y.names.indexOf(name)
+    if j < 0 { return false }
+    const ms = placeMembers(ts, x.kids[x.names.indexOf(name)])
+    const ks = placeMembers(ts, y.kids[j])
+    return ms.some(
+      (m) => !ks.includes(m)
+        && ks.some(
+        (k) => !ms.includes(k)
+          && (holdsName(ts, m) || holdsName(ts, k))
+          && tests(ts, nameless(ts, m), nameless(ts, k)) != NEVER_FITS,
+      ),
+    )
+  })
 }
 
 // Where in `at` the types are that may have a value of type `t`: one that takes each such value, or a record type of
@@ -458,7 +480,7 @@ function takenAs(ts: Types, t: i32, at: i32[]): i32[] {
     const isTaken = own.some(
       (m) => m == c
         || stands(ts, m, c, "read") != NO
-        || isRecord(ts, c) && tests(ts, c, m) != NEVER_FITS
+        || isRecord(ts, c) && tests(ts, c, m) != NEVER_FITS && !nameApart(ts, c, m)
         || literalBase(ts, m) != m && literalBase(ts, m) == shapeOf(ts, nameless(ts, c)),
     )
     if isTaken { out.push(i) }

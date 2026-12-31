@@ -16,6 +16,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | what a part of a nominal type is for a test that doesn't name it | `compiler/core/joins.vl:passedPart` | a read past the test (`shownPart`), the meeting of two records (`meetNamed`) |
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
+| whether a literal is a member beside a `new` type; whether a test before left a `new` type in parts | `compiler/core/fits.vl:isLiteralMember`, `literalsOf`; `compiler/core/joins.vl:inParts` | `split`, looks, `==`, casts; `is`, `match`, casts |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
@@ -220,16 +221,15 @@ whatever their fields are, but two that only a `new` type in a part keeps apart 
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
-- A test of a fixed text that walks the text again: it compares a length or the hash that the string keeps, but where an
-  asked text shares its hash with another.
+- A test of a fixed text that walks the text again: it compares a length or a kept hash, unless two asked texts share one.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - A part of a nominal type that passes a test at what it is made of and is then read as `never`: the read and the meeting
   of records both ask `joins.vl:passedPart`. One read as its base past a test that
   guards nothing: `pastTest`, asked wherever paths meet.
-- A literal that a test, a compare or a cast takes for the `new` type beside it: all ask `fits.vl:isLiteralMember`.
+- A literal that a test, a compare or a cast takes for the `new` type beside it: all ask `fits.vl:isLiteralMember` or `literalsOf`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
+- A value that differs from itself: parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
@@ -240,8 +240,7 @@ whatever their fields are, but two that only a `new` type in a part keeps apart 
 
 ## How it is checked
 
-`tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their refusal.
-The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` with its recorded output.
+`tests/vl/core/linked/` (`unions.vl`, `members.vl`, `new_beside.vl`) and the corpus oracle (`tests/vl-oracle/`).
 
 ## Casts
 
@@ -320,9 +319,8 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 
 **Tests and members**
 
-- A test for a `new` type of several types is refused where a test before it left the parts of one, as `x is N` past `if x is
-  i32 { … }` for an `x: N | string`, `N` a `new (i32 | f64)`, and so are such a pattern and cast (`joins.vl:inParts`). Asked
-  first, it runs.
+- A test for a `new` type of several types is refused where a test before it, also for a literal, left the parts of one, as `x is N` past `if x is
+  i32 { … }` for an `x: N | string`, `N` a `new (i32 | f64)`, and so are such a pattern and cast (`joins.vl:inParts`).
 - A test that only a nominal type inside a record, a list or a map decides is refused where some value that the program makes
   asks for that. One such value counts in every slot of its type: a `User` and an `Order` pushed to one `{ name: string }[]`
   have a test of `User | { name: string }` for `User` refused.
@@ -332,11 +330,13 @@ type of the base, and is then refused beside `m`. A value of the type before it,
   value whose parts are all `M` passes the test for each (`alike.vl:isSeveral`). So with records and maps.
 - A part of a nominal type is its base in the arm of a test at the base and after such a guard, so it is refused where its
   own type is asked for. A guard in both arms of an `if` that test other fields too is forgotten past it.
-- `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so is `if b is N { b } else { null }`.
+- `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so are `if b is N { b } else { null }` and
+  the other fields of `r` past `r is { b: N }`. `as? Id` for an `Id | 5000000000 | i32`, `Id` a `new i64`, is a compiler fault.
 - A `match` with arms for `true` and `false` on a `new boolean` is refused as missing it.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
   where the program puts one there whose own functions pass (`looks.vl:holdsNearly`). Any function that comes
-  to a place of the field's type counts for a new record.
+  to a place of the field's type counts for a new record, so a callback added elsewhere can make such a test refused, also
+  one that a literal field decides. `Layouts.values` with each new record's own functions would end that.
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in the same box
   (`tests.vl:tellsViews`).
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
