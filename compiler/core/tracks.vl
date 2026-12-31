@@ -31,24 +31,24 @@ import {
   KIND,
   LEFT,
   Ring,
+  WALK_KEY,
   calc,
-  eachKind,
+  codeIn,
+  compareItem,
   holds,
+  isSame,
   itemAt,
   numberIn,
+  objectIn,
   orFalse,
-  sameIn,
   takesItem,
-  valueIn,
-  walkKey,
   written,
 } from "./deep"
 import { inside, lengthOf } from "./lists"
 import { Instance, newInstance } from "./record"
-import { Layouts } from "./storage"
 import { BOOL, I32, Types } from "./table"
 import { listOf } from "./types"
-import { Run, Value, Walk, lasting, newWalk, plain } from "./values"
+import { Run, Value, Walk, lasting, newWalk } from "./values"
 
 // How many calls at least go without a look for what is met, between items that are kept, and at most twice as many.
 const FREE = 800
@@ -104,14 +104,8 @@ function push(w: Walk, list: i32, x: Opnd) {
 
 // The function that does all items of a list, and gives whether each is equal. `code` gives a number for a value, always
 // the same one for the same object, and 0 only where it has no parts.
-export function trackedWalk(
-  run: Run,
-  ls: Layouts,
-  r: Ring,
-  by: Instance,
-  code: (w: Walk, v: Value) => Opnd,
-): Instance {
-  const i = newInstance(walkKey(r), by.home, -1, [r.list], BOOL)
+export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
+  const i = newInstance(WALK_KEY, by.home, -1, [r.list], BOOL)
   const w = newWalk(run, i)
   const list = ovOf(param(w.b, r.list))
   const numbers = listOf(w.ts, I32, false)
@@ -184,7 +178,7 @@ export function trackedWalk(
       })
     })
     when(w.b, ovOf(keeps), () => {
-      const codes = codesOf(w, ls, r, item, code)
+      const codes = [0, 1].map((j) => codeIn(w, r, item, j))
       const parts = holds(
         w,
         "and",
@@ -206,14 +200,11 @@ export function trackedWalk(
       writeGlobal(w.b, LEFT, I32, imm(I32, 1))
     })
     takesItem(w, (end) => {
-      eachKind(w, ls, r, item, (got) => {
-        orFalse(w, got)
-        when(w.b, not(ovOf(keeps)), () => {
-          end()
-          const more = calc(w, "sub", lengthOf(w, list), last)
-          assign(w.b, owed, calc(w, "add", ovOf(owed), more))
-        })
-        branch(w.b, again)
+      orFalse(w, compareItem(w, r, item))
+      when(w.b, not(ovOf(keeps)), () => {
+        end()
+        const more = calc(w, "sub", lengthOf(w, list), last)
+        assign(w.b, owed, calc(w, "add", ovOf(owed), more))
       })
     })
   })
@@ -224,28 +215,6 @@ export function trackedWalk(
 // Whether a value with this code has parts that can lead back to it.
 function hasParts(w: Walk, code: Opnd): Opnd {
   return holds(w, "ne", code, imm(I32, 0))
-}
-
-// The codes of the two values of `item`.
-function codesOf(
-  w: Walk,
-  ls: Layouts,
-  r: Ring,
-  item: Value,
-  code: (w: Walk, v: Value) => Opnd,
-): Opnd[] {
-  const no = numberIn(w, item, KIND)
-  return [0, 1].map((j): Opnd => {
-    const out = local(w.b, I32)
-    assign(w.b, out, imm(I32, 0))
-    for kind, k in r.kinds {
-      when(w.b, holds(w, "eq", no, imm(I32, k)), () => {
-        const v = plain(kind.takes[j], valueIn(w, ls, r, item, k, j))
-        assign(w.b, out, code(w, v))
-      })
-    }
-    return ovOf(out)
-  })
 }
 
 // Whether the two values of `item`, with their codes, are known to be equal. If not, they are from here on.
@@ -307,7 +276,7 @@ function findIn(
       when(w.b, isLike, () => {
         const m = calc(w, "shru", x, imm(I32, 1))
         const other = itemAt(w, r, ovOf(met.items), m, false)
-        when(w.b, lasting(w, sameIn(w, r, item, other, j)), () => {
+        when(w.b, isKept(w, item, other, j), () => {
           assign(w.b, out, x)
           assign(w.b, at, imm(I32, 0))
         })
@@ -315,6 +284,13 @@ function findIn(
     })
   })
   return out
+}
+
+// Whether value `j` of `x` is the very same object as that of `y`, and is compared the same way.
+function isKept(w: Walk, x: Value, y: Value, j: i32): Opnd {
+  const is_ = lasting(w, isSame(w, objectIn(w, x, j), objectIn(w, y, j)))
+  const alike = holds(w, "eq", numberIn(w, x, KIND), numberIn(w, y, KIND))
+  return holds(w, "and", is_, alike)
 }
 
 function bucketOf(w: Walk, met: Met, code: Opnd): Opnd {

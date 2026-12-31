@@ -11,7 +11,6 @@ import {
   assign,
   binary,
   branch,
-  call,
   closeBody,
   imm,
   let_,
@@ -33,6 +32,9 @@ import { keyFor, viewFunction, viewOf } from "./map_views"
 import {
   Kind,
   Ring,
+  byKind,
+  codeByKind,
+  compareAll,
   compareFromOutside,
   deepInstance,
   enterDeep,
@@ -47,6 +49,7 @@ import {
   ringsIn,
   takesEach,
   takesElement,
+  waitsFunction,
   written,
 } from "./deep"
 import {
@@ -214,6 +217,7 @@ export function withEquals(
       key,
       {
         takes: [t],
+        how: null,
         by,
         asks: null,
         make: (_r): Instance | null => wholeHash(run, key, t, by),
@@ -243,6 +247,7 @@ export function withEquals(
         one,
         {
           takes: [any, any],
+          how: KEYS,
           by: x.by,
           asks: joined,
           make: (r): Instance | null => equalOf(run, ls, one, KEYS, any, any, x.by, r),
@@ -255,6 +260,7 @@ export function withEquals(
         x.key,
         {
           takes: [x.a, x.b],
+          how: x.how,
           by: x.by,
           asks: joined,
           make: (r): Instance | null => equalOf(run, ls, x.key, x.how, x.a, x.b, x.by, r),
@@ -272,6 +278,7 @@ export function withEquals(
         key,
         {
           takes: [x.t],
+          how: null,
           by: x.by,
           asks: mixed,
           make: (r): Instance | null => hashOf(run, ls, key, x.t, x.by, r),
@@ -286,6 +293,7 @@ export function withEquals(
           v.key,
           {
             takes: v.takes,
+            how: null,
             by: x.by,
             asks: null,
             make: (_r): Instance | null => viewFunction(
@@ -308,15 +316,26 @@ export function withEquals(
   const again: Set<string> = Set()
   // A value in a box, or that may be null, is told apart before its parts are, so its compare is no part of a ring.
   const isWhole = (key: string) => !(wanted[key]?.takes ?? []).some((t) => isParted(ts, openedType(ts, t)))
-  const groups = ringsIn(joined, false, isWhole).concat(
-    ringsIn(mixed, true, (_key) => true),
-  )
-  for keys in groups {
-    for i in inRing(run, ls, keys, wanted) {
-      if again.has(i.key) { continue }
-      again.add(i.key)
-      deep.push(i)
-      glance(ts, g, i)
+  const add = (i: Instance) => {
+    if again.has(i.key) { return }
+    again.add(i.key)
+    deep.push(i)
+    glance(ts, g, i)
+  }
+  const kinds: Kind[] = []
+  for keys in ringsIn(joined, false, isWhole) {
+    kinds.push(...kindsOf(keys, wanted))
+  }
+  for i in inRing(run, ls, kinds, wanted) { add(i) }
+  for keys in ringsIn(mixed, true, (_key) => true) {
+    const all_ = kindsOf(keys, wanted)
+    for k in all_ {
+      const x = wanted[k.key]
+      const i = if x == null { null } else { x.make({ kinds: all_, ring: null }) }
+      if x != null && i != null {
+        add(i)
+        add(hashFromOutside(run, k, x.by))
+      }
     }
   }
   const out = deep
@@ -331,6 +350,8 @@ export function withEquals(
 // makes it, in the form for a group where that is given.
 type Wanted = {
   takes: i32[],
+  // How it compares, if it does.
+  how: Mode | null,
   by: Instance,
   // Where to note what it asks of parts, if it may be in a group.
   asks: Map<string, string[]> | null,
@@ -340,48 +361,83 @@ type Wanted = {
 // The functions of a group, and what their compares share, or null for hashes.
 type Group = { kinds: Kind[], ring: Ring | null }
 
-// The functions that stand for those of `keys`, a group of `ringsIn`.
+function kindsOf(keys: string[], wanted: Map<string, Wanted>): Kind[] {
+  const out: Kind[] = []
+  for key in keys {
+    const x = wanted[key]
+    if x != null { out.push({ key, takes: x.takes, as_: key }) }
+  }
+  return out
+}
+
+// What the compare of two `takes` as `how` says depends on, if on nothing but their only layouts, or "".
+function byLayout(ts: Types, ls: Layouts, takes: i32[], how: Mode): string {
+  const a = openedType(ts, takes[0])
+  const b = openedType(ts, takes[1])
+  const xs = kindsAt(ts, ls, a)
+  const ys = kindsAt(ts, ls, b)
+  if xs.length != 1 || ys.length != 1 || isShownApart(ts, a, b, how, xs, ys) {
+    return ""
+  }
+  const isOne = isOneWithItself(ts, ls, a, b, how)
+  return "\{xs[0]} \{ys[0]} \{markOf(how)} \{isOne}"
+}
+
+// Whether what an `a` and a `b`, stored as `xs` and `ys`, hold is read by the types and not by the layouts: a `readonly`
+// field is read by the type that shows it, where its number is the one that the type says.
+function isShownApart(
+  ts: Types,
+  a: i32,
+  b: i32,
+  how: Mode,
+  xs: i32[],
+  ys: i32[],
+): boolean {
+  return how.placed
+    || (readsApart(ts, a, []) || readsApart(ts, b, []))
+    && !haveOneNumber(ts, xs.concat(ys))
+}
+
+// The functions that stand for the compares `kinds`, which are in rings or lead to one.
 function inRing(
   run: Run,
   ls: Layouts,
-  keys: string[],
+  kinds: Kind[],
   wanted: Map<string, Wanted>,
 ): Instance[] {
-  const kinds: Kind[] = []
-  for key in keys {
-    const x = wanted[key]
-    if x != null { kinds.push({ key, takes: x.takes }) }
-  }
-  const first = wanted[keys[0]]
+  const first = if kinds.length == 0 { null } else { wanted[kinds[0].key] }
   if first == null { return [] }
-  const ring = if kinds[0].takes.length == 1 { null } else { ringOfKinds(run.ts, kinds) }
-  const out: Instance[] = []
-  if ring != null {
-    out.push(topFunction(run, first.by))
-    for k in kinds {
-      for t in k.takes { out.push(glimpseFunction(run, ls, t, first.by)) }
-    }
-    out.push(
-      trackedWalk(run, ls, ring, first.by, (w, v) => {
-        const callee = {
-          key: glimpseKey(run.ts, v.ty),
-          host: false,
-          back: false,
-          params: [v.ty],
-          result: I32,
-        }
-        return let_(w.b, I32, call(w.b, callee, [v.op]))
-      }),
-    )
+  const by = first.by
+  const ring = ringOfKinds(run.ts, kinds)
+  // Two functions for the same layouts, compared the same way, are one.
+  const had: Map<string, string> = Map()
+  for kind in kinds {
+    const how = wanted[kind.key]?.how ?? null
+    const alike = if how == null { "" } else { byLayout(run.ts, ls, kind.takes, how) }
+    if alike == "" { continue }
+    kind.as_ = had[alike] ?? kind.key
+    had[alike] = kind.as_
   }
-  for k in kinds {
-    const x = wanted[k.key]
+  const out = [
+    topFunction(run, by),
+    waitsFunction(run, ring, by),
+    byKind(run, ring, by),
+    codeByKind(run, ring, by, (t) => glimpseKey(run.ts, ls, t)),
+    trackedWalk(run, ring, by),
+    compareAll(run, ring, by),
+  ]
+  for kind, k in kinds {
+    if kind.as_ != kind.key {
+      const at = kinds.findIndex((x) => x.key == kind.as_)
+      out.push(compareFromOutside(run, ring, kind, at, by))
+      continue
+    }
+    for t in kind.takes { out.push(glimpseFunction(run, ls, t, by)) }
+    const x = wanted[kind.key]
     const i = if x == null { null } else { x.make({ kinds, ring }) }
     if x != null && i != null {
       out.push(i)
-      out.push(
-        if ring == null { hashFromOutside(run, k, x.by) } else { compareFromOutside(run, ring, k, x.by) },
-      )
+      out.push(compareFromOutside(run, ring, kind, k, x.by))
     }
   }
   return out
@@ -425,10 +481,7 @@ function equalOf(
   const b = openedType(run.ts, bAt)
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  // A `readonly` field is read by the type that shows it, where its number is the one that the type says.
-  const isShown = how.placed
-    || (readsApart(run.ts, a, []) || readsApart(run.ts, b, []))
-    && !haveOneNumber(run.ts, xs.concat(ys))
+  const isShown = isShownApart(run.ts, a, b, how, xs, ys)
   const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
@@ -1099,22 +1152,27 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   return if leaf { folded(w, code, h) } else { h }
 }
 
-function glimpseKey(ts: Types, t: i32): string {
-  return "glimpse " + typeKey(ts, ownOf(ts, t))
+// The only layout that a `t` has, or `t`.
+function onlyLayout(ts: Types, ls: Layouts, at: i32): i32 {
+  const t = openedType(ts, at)
+  const xs = kindsAt(ts, ls, t)
+  return if xs.length == 1 && !isParted(ts, t) { xs[0] } else { t }
 }
 
-// The function that gives the glimpse of a `t` and of what is one step from it. It takes the only layout that a `t` has,
-// so that it is one function whichever type asks for it.
+function glimpseKey(ts: Types, ls: Layouts, t: i32): string {
+  return "glimpse " + typeKey(ts, ownOf(ts, onlyLayout(ts, ls, t)))
+}
+
+// The function that gives the glimpse of a `t` and of what is one step from it. It is one for all types that have the same
+// only layout.
 function glimpseFunction(
   run: Run,
   ls: Layouts,
   at: i32,
   by: Instance,
 ): Instance {
-  const t = openedType(run.ts, at)
-  const xs = kindsAt(run.ts, ls, t)
-  const p = if xs.length == 1 && !isParted(run.ts, t) { xs[0] } else { t }
-  const i = newInstance(glimpseKey(run.ts, at), by.home, -1, [p], I32)
+  const p = onlyLayout(run.ts, ls, at)
+  const i = newInstance(glimpseKey(run.ts, ls, at), by.home, -1, [p], I32)
   const w = settledWalk(run, i)
   give(w, glimpse(w, ls, plain(p, ovOf(param(w.b, p))), 1))
   return written(w, i)
