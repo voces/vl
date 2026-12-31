@@ -1123,25 +1123,58 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   return passedPart(ts, all, unionOf(ts, plain))
 }
 
-// Part type `t`, which a test for `asked` left, without the records that pass it by what a nominal type in them is made
-// of, where another path, one of `out`, gives a record type that each of them is a value of: all are read as that.
+// Part type `t`, which a test for `asked` left, beside those that other paths give, `out`. A record that passes it by what
+// a nominal type in it is made of is read as one of a type of theirs that takes it, or else as its own with each nominal
+// type as what that is made of: a value kept of all of them then has one type for each field, as with plain types.
 function withinOthers(ts: Types, t: i32, asked: i32, out: i32[]): i32 {
   if asked == NEVER { return t }
-  const ks = membersOf(ts, asked).filter((k) => isRecord(ts, slotType(ts, k)))
-  const isGiven = (k: i32) => out.some(
-    (o) => membersOf(ts, o).some(
-      (m) => typeAt(ts, m).form != "proved"
-        && isRecord(ts, slotType(ts, m))
-        && tests(ts, slotType(ts, k), slotType(ts, m)) == FITS,
-    ),
-  )
-  if ks.length == 0 || !ks.every(isGiven) { return t }
-  return unionOf(
-    ts,
-    membersOf(ts, t).filter(
-      (m) => typeAt(ts, m).form != "proved" || !passesByBase(ts, Set(), ownOf(ts, m), asked),
-    ),
-  )
+  const byBase = (m: i32) => typeAt(ts, m).form == "proved" && passesByBase(ts, Set(), ownOf(ts, m), asked)
+  const ms = membersOf(ts, t)
+  if !ms.some(byBase) { return t }
+  const others: i32[] = []
+  for o in out {
+    for x in membersOf(ts, o) {
+      if isRecord(ts, slotType(ts, ownOf(ts, x))) && !byBase(x) {
+        others.push(x)
+      }
+    }
+  }
+  if others.length == 0 { return t }
+  const kept: i32[] = []
+  for m in ms {
+    if !byBase(m) {
+      kept.push(m)
+    } else if !others.some((x) => isWithin(ts, m, x)) {
+      kept.push(provedAs(ts, byBases(ts, ownOf(ts, m)), typeAt(ts, m).kids[1]))
+    }
+  }
+  return unionOf(ts, kept)
+}
+
+// `t` with each nominal type in it as what that is made of.
+function byBases(ts: Types, t: i32): i32 {
+  return rewrite(ts, Map(), "by base", t, (s) => rootOf(ts, s))
+}
+
+// Whether `m`, a record that a test found, is one of record type `x`, as `withinOthers` reads it. Its own type has to say
+// so: a write by another name may put there what the test didn't find. An `x` that the test found too is of the same type.
+function isWithin(ts: Types, m: i32, x: i32): boolean {
+  const n = typeAt(ts, m)
+  const y = typeAt(ts, x)
+  if n.form != "proved"
+    || ![m, x].every((k) => isRecord(ts, slotType(ts, ownOf(ts, k)))) {
+    return false
+  }
+  const own = byBases(ts, ownOf(ts, m))
+  return if y.form == "proved" { same(ts, own, ownOf(ts, x)) && same(ts, n.kids[1], y.kids[1]) } else { tests(ts, own, slotType(ts, x)) == FITS }
+}
+
+// The members of `all` that `withinOthers` reads `m` as.
+export function readAmong(ts: Types, m: i32, all: i32[]): i32[] {
+  const n = typeAt(ts, m)
+  if n.form != "proved" || all.includes(m) { return [] }
+  const own = provedAs(ts, byBases(ts, ownOf(ts, m)), n.kids[1])
+  return if all.includes(own) { [own] } else { all.filter((x) => isWithin(ts, m, x)) }
 }
 
 // A part of type `own` in a value that a test showed to have a `known` there. A number that no number type
