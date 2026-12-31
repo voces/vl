@@ -40,7 +40,7 @@ own copy of a local that is set once, to a slice, before it is read (`compiler/i
 
 **Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
 ordering (`compiler/ir_helper.vl:irStrOrderFnCode`, one signed answer `<`, `>`, `<=` and `>=` each test),
-substring search, the byte view and its inverse, and the literal fill are shared
+substring search, printing, the byte view and its inverse, and the literal fill are shared
 helpers written once as IR in `ir_helper.vl` and lowered by `irLowerHelper` into the code
 section's helper slots. Hash is FNV-1a over the view's bytes, memoised in the header; equality
 tests identity, then length, then the bytes. Search tests each window's last byte, verifies on a
@@ -92,7 +92,7 @@ which one fired. Only the allocation differs.
 - **Readers** (consume it): `compiler/ir_lower_ref.vl:lowerJoin`, `sliceInto` and `equalsLiteral`, by the helpers of
   `compiler/ir_text_help.vl`,
   and the shared helpers in `compiler/ir_helper.vl` (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`,
-  `irStrIndexOfFnCode`, `irStrBytesFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
+  `irStrIndexOfFnCode`, `irStrBytesFnCode`, `irPrintTextFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
   a header in locals. Any other read of a split view takes its header cache
   (`compiler/ir_str_view_bytes.vl:strViewLazy`).
 
