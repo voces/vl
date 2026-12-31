@@ -323,5 +323,6 @@ compared, and used as keys, where the answer is known from how they were made.
 - So is a choice of two records written out beside a `new` type where a part is a constant in one arm and a variable of the
   base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`. Two lists of such records are refused
   too; two lists of plain values have the type of the variable and are unequal.
-- And a choice between two records whose types name the same fields, one with whole numbers and one with an `f64` where the
-  other side has a `new` type, as `x == if c { { k: 1 } } else { { k: 2.5 } }` for `{ k: Id } | { k: f64 }`: the arms are one record.
+- And some choices between two records that name the same fields, beside a union with a `new` type in it: the arms are made as
+  one record, of which the parts of each arm are not told apart. So it is with a whole number in one and an `f64` in the other, as
+  `x == if c { { k: 1 } } else { { k: 2.5 } }` for `{ k: Id } | { k: f64 }`, and where a second field differs in its name alone.
