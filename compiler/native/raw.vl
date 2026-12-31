@@ -7,7 +7,14 @@
 import { includes, mapIndexed } from "std:array"
 import { i32ToStr } from "../ast"
 import { Closed } from "../core/closed"
-import { First, firstNum, numKind } from "../first_value"
+import {
+  First,
+  FirstNum,
+  Variable,
+  firstNum,
+  numKind,
+  zeroVariable,
+} from "../first_value"
 import { VT_F32, VT_I32, VT_I64, mapSetFnOf } from "../emit_bytes"
 import { listRepHeaps } from "../ir_eq"
 import { MF_SIZE, MF_VALS, repMapAt, repMapSlot } from "../ir_rep_store"
@@ -167,9 +174,11 @@ type Text = { bytes: Opnd, from: Opnd, n: Opnd }
 // ── the program ──────────────────────────────────────────────────────────────
 
 // `p` with every function spelled out, the shared helpers that they call among them.
-export function rawClosed(p: Closed): Closed {
+//
+// Each vector has two cells behind all the others, and its own stays empty: `wides` has the first by its number.
+export function rawClosed(p: Closed): { closed: Closed, wides: Map<i32, i32> } {
   const gen = p.gen
-  if gen == null { return p }
+  if gen == null { return { closed: p, wides: Map() } }
   const fns: IrFn[] = [...p.fns]
   const known: Set<i32> = Set()
   for f in fns {
@@ -194,22 +203,40 @@ export function rawClosed(p: Closed): Closed {
     i += 1
   }
   const own = gen.unit.umGlobals.length
-  return {
+  const globals = [
+    ...p.globals.slice(0, own),
+    ...gen.synths.mapIndexed((_, k) => synthVariable(gen, k)),
+  ]
+  const wides: Map<i32, i32> = Map()
+  const plain = globals.length
+  for v in 0 until plain {
+    const x = globals[v]
+    if x == null || !isWide(x) { continue }
+    wides[v] = globals.length
+    globals.push(zeroVariable("i64"), zeroVariable("i64"))
+  }
+  const closed: Closed = {
     reps: p.reps,
     fns,
     numbers,
     imports: p.imports,
     externs: p.externs,
     starts: p.starts,
-    globals: [
-      ...p.globals.slice(0, own),
-      ...gen.synths.mapIndexed((_, k) => synthVariable(gen, k)),
-    ],
+    globals,
     helperAt: p.helperAt,
     helper: p.helper,
+    memory: p.memory,
+    window: p.window,
     strings: p.strings,
     gen,
   }
+  return { closed, wides }
+}
+
+// Whether `x` holds a vector.
+function isWide(x: Variable): boolean {
+  const v = x.vrFirst
+  return v is FirstNum && v.fnKind == "v128"
 }
 
 // The shared helper of number `at`, or null where that is none.

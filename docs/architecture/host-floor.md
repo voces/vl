@@ -29,7 +29,10 @@ those, so the loader refuses a `std:wasm` module at load. The plain JS loader (`
 serves the two `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), the one reader of the
-prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks.
+prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
+`compiler/native/linux.vl` exports a function for each row but those of `std:wasm`, which
+`tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
+([native-code](native-code.md)).
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read

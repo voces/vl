@@ -161,6 +161,11 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 
 // ── from one type to another ────────────────────────────────────────────────
 
+// The types that a compare tells the values of type `t` apart by: of members that are stored alike, one for all.
+export function toldApart(ts: Types, t: i32): i32[] {
+  return waysIn(ts, t).map((x) => x.ty)
+}
+
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
   const out: Way[] = []
@@ -917,6 +922,45 @@ export function eachWay(
     ty,
     (x) => build(plain(x.ty, take(w, o, v.ty, x))),
   )
+}
+
+// Whether `build` gives yes for what `v`, of a type with several members, is. A way for which it always gives no has no
+// code, so a compare of two unions has code for the pairs of members that may be equal, and not for each pair. Each value
+// has to come by one way alone (`by_layout.vl:sharesLayout`).
+export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
+  const o = lasting(w, v.op)
+  const ways = waysIn(w.ts, v.ty)
+  const no = imm(BOOL, 0)
+  // The test of the one way of a value that may be null tells the other, so either both have code or none.
+  const isAsked = isBox(w.ts, v.ty)
+  const outer = w.b.at
+  // What each way does, and what it gives.
+  const arms: { from: i32, does: i32[], gives: Opnd }[] = []
+  for x in ways {
+    openBody(w.b)
+    const gives = build(plain(x.ty, take(w, o, v.ty, x)))
+    const does = closeBody(w.b, outer)
+    if !isAsked || gives !== no { arms.push({ from: x.from, does, gives }) }
+  }
+  if arms.every((a) => a.gives === no) { return no }
+  // Where no way is left out, the last needs no test.
+  let rest = { from: -1, does: [], gives: no }
+  if arms.length == ways.length { rest = arms.pop() ?? rest }
+  while arms.length > 0 {
+    const x = arms.pop()
+    if x == null { break }
+    const out = joinVar(w.b, BOOL)
+    for a in [x, rest] {
+      w.b.at = a.does
+      assign(w.b, out, a.gives)
+    }
+    openBody(w.b)
+    const is_ = if isAsked { step(w, BOOL, BOX_IS, o, x.from) } else { isNull(w, o, v.ty) }
+    stmt(w.b, sIf(is_, x.does, rest.does, out, true))
+    rest = { from: x.from, does: closeBody(w.b, outer), gives: ovOf(out) }
+  }
+  outer.push(...rest.does)
+  return rest.gives
 }
 
 // What `build` gives, of type `ty`, where value `o` of type `from` is one of `ways`, and `other` where it is

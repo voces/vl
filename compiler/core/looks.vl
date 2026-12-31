@@ -16,6 +16,7 @@ import {
   isRecord,
   kindOf,
   literalAt,
+  literalsOf,
   most,
   namesTest,
   ownOf,
@@ -32,6 +33,7 @@ import {
   isNew,
   isReadonlyList,
   layoutsIn,
+  literalBase,
   membersOf,
   nameless,
   placesIn,
@@ -44,20 +46,31 @@ import {
   unionOf,
 } from "./shapes"
 import { Boxed, Layouts, repAt, repType, storageOf } from "./storage"
-import { NEVER, NULL, Types, UNKNOWN, intText, orderBy, typeAt } from "./table"
+import {
+  NEVER,
+  NOTHING,
+  NULL,
+  Types,
+  UNKNOWN,
+  intText,
+  orderBy,
+  pairKey,
+  typeAt,
+} from "./table"
 import { Field, heldAt, listOf, recordOf, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
 
 // A test of a value of type `t` for type `x`.
 export type Ask = { t: i32, x: i32 }
 
-// How a value is told: `one` against literals, where `others` are the rest it may be, null for any value; `maybe` looks
-// for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
-// `parts` where every field at `at` passes in one of some sets; `entries` where each key (0) and value (1) does; `each` for a
-// list by one of `asks`; `numbers` for a function that is one of `of`.
+// How a value is told: `one` against literals, `others` the rest it may be, null for any; `but` as none of some literals;
+// `maybe` looks for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
+// `parts` where every field at `at` passes in one of some sets; `entries` where each key (0) and value (1) does; `each` for
+// a list by one of `asks`; `numbers` for a function that is one of `of`.
 export type Look = { how: "yes" }
   | { how: "no" }
   | { how: "one", literals: i32[], others: i32[] | null }
+  | { how: "but", literals: i32[] }
   | { how: "arms", arms: Way[] }
   | { how: "layouts", ways: Way[] }
   | { how: "parts", sets: PartAsk[][] }
@@ -195,12 +208,17 @@ function isFunction(ts: Types, t: i32): boolean {
   return form == "func" || form == "known"
 }
 
-// How well a value of member `m` of `all` answers a test for one of `xs`, by the types alone.
+// How well a value of member `m` of `all` answers a test for one of `xs`, by the types alone. A literal is asked of what a
+// nominal type is made of (T10.2).
 function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
+  const isNamed = isNew(ts, m) || all.some((o) => isNew(ts, o))
+  const roots = if isNamed { all.map((o) => rootOf(ts, o)) } else { all }
   let best = NEVER_FITS
   for x in xs {
-    const lit = literalAt(ts, all, m, x)
-    const r = if lit == -1 { tests(ts, m, x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
+    const s = shapeOf(ts, x)
+    const own = if isNamed && literalBase(ts, s) != s { rootOf(ts, m) } else { m }
+    const lit = literalAt(ts, roots, own, x)
+    const r = if lit == -1 { tests(ts, own, x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
     if r > best { best = r }
   }
   return best
@@ -312,14 +330,51 @@ function functionsAt(ts: Types, ls: Layouts, t: i32): i32[] {
   return out
 }
 
-// Whether a value that the program puts in a place of record type `m` is one of `xs` by the types of the functions
-// in its own fields, which `m` says otherwise.
+// Whether a value that the program puts in a place of type `m`, which has functions in it, is one of `xs` by the types of
+// its own functions, which `m` says otherwise.
 function holdsNearly(ts: Types, ls: Layouts, m: i32, xs: i32[]): boolean {
   const at = slotType(ts, m)
-  if !isRecord(ts, at) || !holdsFunc(ts, at) { return false }
+  if isFunction(ts, at) || !holdsFunc(ts, at) { return false }
   return (ls.values[shapeOf(ts, at)] ?? []).some((p) => {
     const own = ownOf(ts, p.own)
     return answer(ts, [own], own, xs) != NEVER_FITS
+  })
+    || comesNear(ts, ls, at, xs, Set())
+}
+
+// Whether a value of type `t` could be one of `xs` with each function in it one of those that come to its place: a
+// new record or list has the type of its place, and only its functions say more. `met` has the pairs asked before.
+function comesNear(
+  ts: Types,
+  ls: Layouts,
+  t: i32,
+  xs: i32[],
+  met: Set<i64>,
+): boolean {
+  return membersOf(ts, t).some((m) => {
+    if answer(ts, [m], m, xs) != NEVER_FITS { return true }
+    if isFunction(ts, m) {
+      return functionsAt(ts, ls, ownOf(ts, m)).some(
+        (f) => answer(ts, [f], f, xs) != NEVER_FITS,
+      )
+    }
+    const at = slotType(ts, m)
+    const n = typeAt(ts, structure(ts, at))
+    if !holdsFunc(ts, at) { return false }
+    return xs.some((x) => {
+      const y = typeAt(ts, structure(ts, slotType(ts, x)))
+      if y.form != n.form || y.kids.length == 0 { return false }
+      const pair = pairKey(at, x)
+      if met.has(pair) { return true }
+      met.add(pair)
+      for kid, i in y.kids {
+        const own = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
+        if own < 0 || !comesNear(ts, ls, n.kids[own], membersOf(ts, kid), met) {
+          return false
+        }
+      }
+      return true
+    })
   })
 }
 
@@ -422,7 +477,18 @@ function layoutLook(
     const x = nameless(ts, t)
     const v = answer(ts, if n.form == "prim" { all } else { [own] }, own, [x])
     if v == NEVER_FITS { continue }
-    if v == FITS { return { how: "yes" } }
+    if v == FITS && n.form == "prim" && hasNamedBeside(ts, own, all, xs) {
+      literals.push(
+        ...literalsOf(ts, all, shapeOf(ts, own)).filter(
+          (s) => !literals.includes(s) && answer(ts, all, s, xs) == FITS,
+        ),
+      )
+      continue
+    }
+    if v == FITS {
+      const apart = if n.form == "prim" { literalsBeside(ts, own, all, xs) } else { [] }
+      return if apart.length == 0 { { how: "yes" } } else { { how: "but", literals: apart } }
+    }
     if n.form == "prim" {
       literals.push(shapeOf(ts, x))
       continue
@@ -472,11 +538,30 @@ function layoutLook(
   return if asks.length > 0 { { how: "each", asks } } else { { how: "no" } }
 }
 
+// The literals among `all` that are stored as `own` is and are none of `xs`. Beside a `new` type of their base, only
+// they say which of the two a value is (T10.2).
+function literalsBeside(ts: Types, own: i32, all: i32[], xs: i32[]): i32[] {
+  return literalsOf(ts, all, shapeOf(ts, own)).filter(
+    (s) => answer(ts, all, s, xs) == NEVER_FITS,
+  )
+}
+
+// Whether one of `all` that is stored as `own` is and is none of `xs` is of a `new` type: of the base, only the literals
+// beside it pass then (T10.2).
+function hasNamedBeside(ts: Types, own: i32, all: i32[], xs: i32[]): boolean {
+  return all.some(
+    (m) => isNew(ts, slotType(ts, m))
+      && rootOf(ts, slotType(ts, m)) == shapeOf(ts, own)
+      && answer(ts, all, m, xs) == NEVER_FITS,
+  )
+}
+
 // What a test asks of each key, part 0, and each value, part 1, of a map or a set of parts `own` to know it as
-// one of parts `asked`.
+// one of parts `asked`. A part that nothing gave a type has no values to ask.
 function entryAsks(ts: Types, own: i32[], asked: i32[]): PartAsk[] {
   const out: PartAsk[] = []
   for k, at in own {
+    if k == NOTHING { continue }
     const ask = { t: heldAt(ts, storageBase(k)), x: asked[at] }
     if !fits(ts, ask) { out.push({ at, ask }) }
   }
@@ -700,6 +785,7 @@ export function isPlainLook(l: Look): boolean {
   return l.how == "yes"
     || l.how == "no"
     || l.how == "one"
+    || l.how == "but"
     || l.how == "arms" && l.arms.every((w) => w.then.how == "yes")
 }
 
@@ -806,6 +892,8 @@ export function lookText(ts: Types, l: Look): string {
       s = s + "of "
       for x in others { s = s + typeKey(ts, x) }
     }
+  } else if l.how == "but" {
+    for x in l.literals { s = s + typeKey(ts, x) }
   } else if l.how == "arms" {
     for w in l.arms { s = s + typeKey(ts, w.at) + lookText(ts, w.then) }
   } else if l.how == "maybe" {

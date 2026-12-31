@@ -28,7 +28,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 
 1. **What a test shows.** A value that passed a test has a type of form `proved` or `seen`: its own, with the open
    parts, and the tested one. For a record that already has a type, `joins.vl:filledAs` adds the tested type of each
-   field that holds an open container.
+   field that holds an open container, by each member of a field of several types.
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: `functions.vl:takesAlong` says
@@ -39,7 +39,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    subject of `is`, `match` and `== null`, a spread and a hole in a text. What a function does with its argument is not
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
    (`calls.vl:callTo`). A built-in method that writes is a use as well, and a new one has to call `goesOn`
-   (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides.
+   (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides. To stand beside null
+   or a value made of another kind is no use (`values.vl:used`): they say no type.
    The receiver of a std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
    `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
@@ -61,6 +62,11 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    (`joins.vl:filledAs`). It passes none for another declaration or another decided argument. An argument that is in the
    name alone, as in `type Id<T> = new i32`, is told by no use, so there `mk() is Id<string>` is false, as a place for
    an `Id<string>` refuses it.
+10. **What `==` makes of it.** An empty list passes every test of its elements, so such a test says nothing of how it was
+    made, and `exprs.vl:asMade` leaves it out. Two sides that only tests tell apart (`areTold`) are compared as members of
+    the types of their places ([containers](containers.md)), and are never equal only where no two such members are
+    (`areNeverLinked`). A `[]` beside several list types (`beside.vl:undecided`), or in a variable that no other use gave
+    a type (`exprs.vl:isOpenBeside`), has none, and equals every empty one.
 
 ## Prevents by construction
 
@@ -99,12 +105,26 @@ in records, are compared with outputs worked out from the rule.
 - A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
   for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
   step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
-- The bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing. The step that removes it: what
-  `saidByText` gives for a bounded parameter is its bound.
+- The bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing. A bound accepts more than it says, a
+  list of records with more fields for `T: { k: string }[]`, so it can't be told as a written type is. The step that
+  removes it: only a bound that accepts one type is told, and only where no other use decides.
+- Of two records that differ in one field, an open container in one and null or a text in the other, a test decides
+  nothing: `if b is { v: i32[] } { b.v }` for `const b = if q { { v: [] } } else { { v: null } }` is "not built yet: a list
+  that nothing was put in, at another type". The step that removes it: the two join to one record with a field of both
+  types, as `{ v: if q { [] } else { null } }` is.
+- Of two records in one field, `{ u: [], n: 1 }` or `{ u: [], s: "s" }`, a use after a test for the first gives the list of
+  the second the same type, so a later test for `{ u: string[], s: string }` is refused. The step that removes it: what a
+  test shows is told to the tested member alone.
+- A record with none of the open fields counts as a use of the one beside it: with `{ v: [] }` or `{ k: "s" }`,
+  `if b is { v: i32[] } { b.v }` isn't reached. So does a text or a number beside an open nominal type, `mk()` or `"s"` for
+  `mk<T>(): N<T>`. The step that removes it: a use names the open parts that it meets, and one that meets none is no use.
+- A nominal type in a field, `{ m: mk() }`, takes the type of what its list joins and not the tested one:
+  `if b is { m: N<i32> } { b.m.v } else { y }` for a `y: string[]` is refused.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
   and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
-  `N<i32 | null>` in a list, a field or a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). The step that removes it: the shape of a nominal type
+  `N<i32 | null>` in a list, a field or a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). So does a
+  `Map<T, T | null>` for `Map<string, string>`. The step that removes it: the shape of a nominal type
   keeps the open members of its arguments.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and

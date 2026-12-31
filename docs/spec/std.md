@@ -310,7 +310,6 @@ program's exports, on every host, also on one that you write.
 | `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding |
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
-| `std:compare` | `==` as a function ([STD3.11](#std3-11)) |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:env` | the environment that the program started with |
@@ -1075,18 +1074,3 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 > Status: partial: `toJson` refuses some unions of two records where a field, or one inside it, is `readonly` in one and
 > has another number type in the other, such as `{ readonly n: f64 | string }` and `{ n: i32 | string }`, as a test
 > between them is ([records.md §T4.9](records.md#t4-9)). The error names a line of `std:json` and not the call.
-
-### <a id="std3-11"></a>**STD3.11** `==` as a function
-
-`deepEqual(a, b)` from `std:compare` takes two values as one type, as any call does, so an `i32` beside an `i64` is
-converted. The answer is then that of `==` ([expressions.md §E3.1](expressions.md#e3-1)). If `==` refuses two values
-of that type, such as records that hold functions, `deepEqual` does too:
-
-```vl
-import { deepEqual } from "std:compare"
-
-type Button = { label: string, press: () => i32 }
-const ok: Button = { label: "ok", press: () => 1 }
-print(deepEqual([1, 2], [1, 2])) // prints true
-print(deepEqual(ok, ok)) // refused: `==` compares values
-```

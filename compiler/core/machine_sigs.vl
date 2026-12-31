@@ -6,6 +6,7 @@ import {
   fsIntrinsicResult,
   fsIntrinsicSlot,
   intrinsicOf,
+  isSystemModule,
   simdRow,
   simdRowLaneMax,
   truncSatFromF64,
@@ -102,7 +103,41 @@ export function onlyCalled(name: string): string {
     + "` takes its lane index as a wasm immediate, a literal at the call, so it cannot be named as a value — call it directly"
 }
 
+// What the module that stands in for a host is written on (`native/system.vl`), which no other module has.
+export const SYSTEM_CALLS = [
+  // System call `n` with six arguments: what it gives, below 0 for an error.
+  "__system__",
+  // Where the first of these bytes is, up to the next new object, and where a position of raw memory is.
+  "__bytes_address__",
+  "__memory_address__",
+  // The byte at an address, and the address where the system left the arguments and the environment.
+  "__byte_at__",
+  "__start_address__",
+  // Writes the prints that wait, and what waits of `std:io` too.
+  "__send_prints__",
+  "__send_all__",
+  // Starts a program as a block of bytes says, and gives its process.
+  "__start_program__",
+]
+
+export function systemSig(w: Walk, name: string): FloorSig | null {
+  if !isSystemModule(w.m.key) { return null }
+  const bytes = listOf(w.ts, U8, false)
+  return match name {
+    "__system__" => sig([I64, I64, I64, I64, I64, I64, I64], I64)
+    "__bytes_address__" => sig([bytes], I64)
+    "__memory_address__" => sig([I32], I64)
+    "__byte_at__" => sig([I64], I32)
+    "__start_address__" => sig([], I64)
+    "__send_prints__" | "__send_all__" => sig([], VOID)
+    "__start_program__" => sig([bytes, I32, I32, I32], I64)
+    _ => null
+  }
+}
+
 function machineSig(w: Walk, name: string): FloorSig | null {
+  const own = systemSig(w, name)
+  if own != null { return own }
   const slot = fsIntrinsicSlot(name)
   if slot >= 0 { return hostSig(w, slot) }
   const fact = factOf(name)

@@ -108,6 +108,7 @@ import {
 import { ByteChunk, ByteRope, ropeNew, writerNew } from "./gen_state"
 
 import { extCollect } from "./extents"
+import { some } from "std:array"
 import {
   nodeLastTok,
   nodePos,
@@ -181,6 +182,8 @@ export type Driver = {
   core: Core | null,
   // Whether the emitter shapes the module for the optimizer (`setOptimized`).
   optShape: boolean,
+  // What each program is given in place of a host (`setHostModules`).
+  hosts: HostModule[],
   // Which of the sections for a reader of the file go into it (`setEmitNames`, `setEmitSrcMap`).
   names: boolean,
   srcMap: boolean,
@@ -232,6 +235,7 @@ function driverNew(): Driver {
     entryAcc: cpAccNew(),
     core: null,
     optShape: false,
+    hosts: [],
     names: false,
     srcMap: true,
     checksOnce: false,
@@ -693,6 +697,12 @@ export function setOptimized(on: i32): i32 {
   driver.optShape = on != 0
   return 0
 }
+
+// A module that serves what a host would, and whether one that has the word `name`, which may be `extern`, needs it.
+export type HostModule = { key: string, serves: (name: string) => boolean }
+
+// Has each later build bring those modules along for the modules that need them.
+export function setHostModules(hosts: HostModule[]) { driver.hosts = hosts }
 
 // Whether the file ends with the wasm name section, off by default so that goldens keep their bytes: a trap's
 // backtrace then shows real function names. It changes nothing else, so only a host asks (`vl run`,
@@ -2846,6 +2856,11 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
   if file.homes.holes && key != TPL_RENDER_MODULE {
     modInjectEdge(file, TPL_RENDER_MODULE, 1)
   }
+  for host in drv.hosts {
+    if key != host.key && toks.some((t) => asksHost(host, t)) {
+      modInjectEdge(file, host.key, 1)
+    }
+  }
   // A built-in head's std home module, when a `.f(` spelling names one of its `self`-exports: the
   // same bare edge, so a method call can reach it with no name imported (E11.4 step 3).
   for spec, h in HOME_SPECS {
@@ -2853,6 +2868,11 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
     if (file.homes.may & (1 << h)) != 0 { modInjectEdge(file, spec, line) }
   }
   return file
+}
+
+// Whether token `t` is a name or an `extern` that brings `host` along.
+function asksHost(host: HostModule, t: Tok): boolean {
+  return (t.kind == "EXTERN" || t.kind == "IDENT") && host.serves(t.text)
 }
 
 // The specifier line an injected home edge carries, which no source line has: the second when the
