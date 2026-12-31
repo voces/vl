@@ -102,6 +102,12 @@ test("wasm-member-completion: a list receiver offers its built-ins", { skip: ign
   assertEquals(names.sort(), ["clear", "filter", "get", "length", "map", "pop", "push", "slice"], "list built-ins");
 });
 
+test("wasm-member-completion: a method's types have record fields in the order of the file", { skip: ignore }, async () => {
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
+  const all = await checker.memberCompletionsAt("const xs = [{ zed: 1, ant: 2 }]\nxs\nprint(1)\n", "/tmp/main.vl", noSiblings, 1, 0);
+  assertEquals(all.find((m) => m.name === "pop")?.detail, "() => {zed: i32, ant: i32} | null", "pop");
+});
+
 test("wasm-member-completion: cursor off any binding yields nothing", { skip: ignore }, async () => {
   const names = await memberNames("let p = { x: 1 }\np\nprint(1)\n", 2, 0);
   assertEquals(names, [], "a non-receiver position resolves no members");
