@@ -293,9 +293,6 @@ compared, and used as keys, where the answer is known from how they were made.
   stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
   made at one of the types and refused.
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
-- An element of a `Set` is looked up as it is stored where both sets store it alike. So two sets of records with empty
-  lists that only their place links (`linkEmpty`) are unequal, and a long compare of a ring with such sets may take them
-  as equal.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
