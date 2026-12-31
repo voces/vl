@@ -18,7 +18,13 @@ import {
 import { RRecord } from "./rep_node"
 import { irFieldRow } from "./ir_reps"
 import { emitFail } from "./emit_bytes"
-import { RunCopy, copyRun, irReturnsIn, irTailReturns } from "./ir_copy"
+import {
+  RunCopy,
+  copyRun,
+  irReturnsIn,
+  irTailReturns,
+  noteCopied,
+} from "./ir_copy"
 import { Labels, labelsPast } from "./ir_loops"
 import { irHoldsParams, irMeltingCalls } from "./ir_rec_sroa"
 import { immFold } from "./ir_fold"
@@ -70,7 +76,7 @@ import {
   irRhsOpnds,
   irRhsWith,
   irSigNote,
-  irSpanMove,
+  irSpansMove,
   irVarNew,
   ovOf,
 } from "./ir"
@@ -363,7 +369,7 @@ export function irInlineCalls(gen: Module, f: IrFn): i32 {
   // Whether the general rule may copy into each body: no value an arm yields, at any depth.
   const open: boolean[] = [true]
   const pos: i32[] = []
-  const moves: SpanMoves = { opens: Map(), closes: Map() }
+  const moves: SpanMoves = { opens: Map(), closes: Map(), notes: [] }
   let k = 0
   while k < bodies.length {
     n = n + inlineBody(gen, cr, bodies[k], open[k], moves)
@@ -375,7 +381,8 @@ export function irInlineCalls(gen: Module, f: IrFn): i32 {
     }
     k = k + 1
   }
-  respan(f, moves)
+  irSpansMove(f, moves.opens, moves.closes)
+  for note in moves.notes { note() }
   return n
 }
 
@@ -518,7 +525,7 @@ function inlineBody(
         && (melts || (gen.leaves[c.caCallee]?.lfSmall ?? false))
         && (melts || native || letsCallee(gen, c.caCallee) || !heldAcross(f, bd, i)) {
         if melts && !native && !letsCallee(gen, c.caCallee) { unhold(f, bd, i) }
-        if genAt(gen, f, bd, i) { n = n + 1 }
+        if genAt(gen, f, bd, i, moves) { n = n + 1 }
       }
     }
     i = i + 1
@@ -550,25 +557,11 @@ function inlineBody(
 
 // Where the spans of a rewritten function open and close, by the call they opened or closed at: -1
 // for a call that left no statement.
-type SpanMoves = { opens: Map<i32, i32>, closes: Map<i32, i32> }
-
-// Moves the spans of `f` that open or close at a call onto what stands in its place.
-function respan(f: IrFn, m: SpanMoves) {
-  if m.opens.length == 0 { return }
-  for k in 0 until f.irSpanFirst.length {
-    const a = f.irSpanFirst[k]
-    const z = f.irSpanLast[k]
-    const first = m.opens[a] ?? a
-    const last = m.closes[z] ?? z
-    if first == a && last == z { continue }
-    const kept = first >= 0 && last >= 0
-    irSpanMove(
-      f,
-      k,
-      if kept { first } else { -1 },
-      if kept { last } else { -1 },
-    )
-  }
+// `notes`: the spans of the copies, noted once those are moved, so that each comes behind the ones around it.
+type SpanMoves = {
+  opens: Map<i32, i32>,
+  closes: Map<i32, i32>,
+  notes: (() => void)[],
 }
 
 // Whether the callee claimed at slot `pos` may stand below a held value: its body is lets, sets of its
@@ -1006,7 +999,13 @@ function movable(r: Rhs): boolean {
 // however often (an immediate, or a parameter or local the callee never assigns) is read in place;
 // any other is assigned to a local first, last argument first, as the stack holds them. A staged
 // temp argument is never read twice in place: that is the stack-order miss #11578 named.
-function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
+function genAt(
+  gen: Module,
+  f: IrFn,
+  bd: IlBody,
+  i: i32,
+  moves: SpanMoves,
+): boolean {
   const callId = bd.ibB[i]
   const cn = f.irNodes[callId]
   const c = stmtCall(cn)
@@ -1050,6 +1049,7 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
     cpLabNew: labels.lbNew,
     cpTail: early,
     cpRes: if early && !repIsNoValue(g.irRetRep) { irVarNew(f, g.irRetRep, "local", -1) } else { -1 },
+    cpTwins: if isNative(gen) { [] } else { null },
   }
   const spills: i32[] = []
   for pv, p in g.irParams {
@@ -1079,8 +1079,17 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
     }
     s = s - 1
   }
+  const own = list.length
+  // Only machine code says where it is by them.
+  const note = () => {
+    if !isNative(gen) || list.length == own { return }
+    const first = list[own]
+    const last = list[list.length - 1]
+    moves.notes.push(() => noteCopied(f, cp, c.caCallee, first, last))
+  }
   if early {
     copyRun(f, cp, gb, list)
+    note()
     noteViews(f, g, cp)
     bd.ibBefore[i] = list
     if cn is SLet {
@@ -1096,6 +1105,7 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
     if gEnd is SReturn { gb.slice(0, gb.length - 1) } else { gb },
     list,
   )
+  note()
   noteViews(f, g, cp)
   bd.ibBefore[i] = list
   // The call's own node takes the returned value, so its spans and tail marks keep pointing at it.
