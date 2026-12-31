@@ -52,6 +52,10 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` notes its 
 the ring has settled, `solve.vl:asksFirm` has it walked anew with all of them as `i64`s, and again after each step
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
+The ring may let go of a function that it asked for on the way. If that function is asked for later, it begins without
+the numbers that it kept `i32`s, since it noted those before the ring had settled (`Instance.shorts`, cleared by
+`solve.vl:rounds`).
+
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which
 only that search reads: what goes through the program's instances never meets one, and no record keeps one.
