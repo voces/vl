@@ -19,8 +19,7 @@ walk of the call, gives its types.
 - `values.vl:isAt` and `values.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
   `storage.vl:allBroken`: what a write through one reaches, for `writes.vl` and `export_slots.vl:takeWritten`.
 - What a call through a written type may write is "anything" where a module is walked, since one above may put a function
-  there: `nulls.vl:bumpCall` ends what tests showed, and `unused.vl:isLoud` keeps the call. While the start of a module runs, it is what the functions do that stand at the type
-  by then (`effects.vl:runBy`, for [start order](start-order.md)).
+  there: `nulls.vl:bumpCall` ends what tests showed, and `unused.vl:isLoud` keeps the call.
 
 ## How it works
 

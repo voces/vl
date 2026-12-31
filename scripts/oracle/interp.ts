@@ -14,11 +14,7 @@ export class TypeFault extends Error {}
 // A constant that cannot take the width the oracle gave it. The checker types a literal
 // from its later uses (T2.5), which a dynamic oracle cannot see, so this is no verdict.
 export class LitFault extends Unsupported {}
-// S3.6: a declaration a read needs earlier moves above the statement of its block that holds the
-// read. The run that finds one ends here, and the next runs the declarations in `movedAbove` order.
-export class Moved extends Error {}
 type LetStmt = Extract<Stmt, { k: "let" }>;
-const movedAbove = new WeakMap<Stmt, LetStmt[]>();
 
 // ── values ─────────────────────────────────────────────────────────────────────────
 // i32 = JS number, i64 = bigint, f64/f32 = Flt, exact constant (E9.1, T2.4) = Lit.
@@ -532,10 +528,6 @@ export class Env {
   // The bindings this scope's body declares further down, not yet run: a read of one before its
   // declaration traps, except a literal `const`, which is its value wherever it stands.
   pending = new Map<string, LetStmt>();
-  // The statement of this scope's body that is running, and the declarations tried above it.
-  at: Stmt | null = null;
-  tried = new Set<LetStmt>();
-  moved = new Set<Stmt>();
   // Block-local functions whose declaration has not run yet.
   pendingFns = new Set<string>();
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
@@ -2587,29 +2579,9 @@ export class Interp {
       // A `const` whose initializer is a call of a function returning the `null` type holds that one
       // value too, so it reads null before its call has run.
       if (s.kind === "const" && !s.ty && this.callsNullFn(s.e, e)) return null;
-      if (s.e && e.at && !e.tried.has(s)) {
-        const above = movedAbove.get(e.at) ?? [];
-        // One already moved here is needed by another moved here, so it goes first.
-        movedAbove.set(e.at, [s, ...above.filter((x) => x !== s)]);
-        if (above[0] !== s) throw new Moved();
-      }
       throw new Trap(`'${name}' is read before its declaration`);
     }
     return undefined;
-  }
-
-  // Runs the declarations S3.6 moves above `s`. One whose initialiser prints or fails to run there
-  // stays where it is written, so the read of it traps.
-  runMoved(s: Stmt, env: Env) {
-    env.at = s;
-    for (const d of movedAbove.get(s) ?? []) {
-      if (!env.pending.has(d.name)) continue;
-      env.tried.add(d);
-      const n = this.out.length;
-      this.exec(d, env);
-      if (this.out.length !== n) throw new Trap(`'${d.name}' is read before its declaration`);
-      env.moved.add(d);
-    }
   }
 
   hoist(body: Stmt[], env: Env) {
@@ -2672,8 +2644,6 @@ export class Interp {
   // A sibling module of a multi-file case: its top level runs once per run, in its own scope,
   // before the importer's next statement; its lines are offset as a std module's are.
   fileMods = new Map<string, Env | null>();
-  // The parsed modules, one tree for every run of a case, since `movedAbove` is kept by statement.
-  progs = new Map<string, Stmt[]>();
   importFile(s: Extract<Stmt, { k: "import" }>, env: Env) {
     const from = env.lookupDir() + "/" + s.from.replace(/^\.\//, "");
     const path = new URL(from.endsWith(".vl") ? from : from + ".vl").pathname;
@@ -2683,8 +2653,7 @@ export class Interp {
       this.fileMods.set(path, null);
       const src = readFileSync(path, "utf8");
       const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
-      const prog = this.progs.get(path) ?? new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
-      this.progs.set(path, prog);
+      const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
       const ambient = new Env(null);
       installBuiltins(ambient);
       m = new Env(ambient);
@@ -2741,8 +2710,6 @@ export class Interp {
     for (let i = 0; i < body.length; i++) {
       const s = body[i];
       last = VOID;
-      if (env.moved.has(s)) continue;
-      this.runMoved(s, env);
       if (s.k === "expr") last = this.eval(s.e, env, i === body.length - 1 ? expLast : null);
       // A loop ending a block is the block's value, as a loop expression is (S6.4).
       else if (i === body.length - 1 && (s.k === "while" || s.k === "forIn" || s.k === "forRange")) {

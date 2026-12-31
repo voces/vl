@@ -516,11 +516,11 @@ const k = g()
 **What the function reaches.** Every top-level variable that it reads or writes counts, and so do
 those of every function that it can call. Each must have its value on every path to that point
 ([S2.3](#s2-3)). The error names the variable, where it gets its value, the calls that lead to it,
-and why VL cannot move the declaration up ([S3.6](#s3-6)).
+and the declaration to move up.
 
 ```vl
 function w() { g.push(5) }
-w() // refused: `g` may be written before its initializer runs
+w() // refused: `g` may be read before its initializer runs
 const g = [1, 2]
 print(g.length)
 ```
@@ -691,95 +691,6 @@ is a record ([expressions.md §E13.1](expressions.md#e13-1)).
 
 > Why: No statement has a comma after a name, so this is certain to be a record. A lambda's block gives a
 > value only through `return`, so `{ name }` would be useless there as a block.
-
-### <a id="s3-6"></a>**S3.6** VL moves a declaration up when that is safe
-
-If [S3.2](#s3-2) would refuse a program because a top-level variable gets its value too late, VL
-runs that declaration earlier: just before the top-level statement that needs it. You do not see a
-message. This is only for reading the variable. A function that writes it, such as one that pushes to a
-list, still cannot run above the declaration.
-
-```vl
-function f(): i32 { return k + 1 }
-print(f()) // prints 3
-const k = [1, 2].length
-```
-
-```vl
-function four(): i32 { return 4 }
-function rd(): i32 { return n }
-print("start")
-const k = rd()
-const n = four()
-print(k) // prints start, 4
-```
-
-**It moves only if all of these hold:**
-
-1. **Computing the value has no effect.** It calls no host function, so it does not print. It calls
-   no function value, except as said below. It writes only to what it created itself.
-2. **What it needs has its value at the new place.** A declaration that is moved there too counts.
-3. **Nothing in between could change the result.** This is about the statement that needs the variable
-   and everything from there down to the declaration. The next part says what counts as a change.
-
-**What counts as a change:**
-- **A variable:** an assignment to the variable itself, or to a `let` or parameter that the value is
-  computed from.
-- **A list, map or record:** if computing the value uses one, a change to any list, map or record counts,
-  even one with another name, because two names can hold the same one.
-- **Memory:** any write to it, if the value is read from memory, as from a byte buffer
-  ([std.md STD3.3](std.md#std3-3)).
-
-```vl
-const xs = [1, 2, 3]
-function f(): i32 { return n }
-print(f()) // refused: `n` may be read before its initializer runs
-xs.pop()
-const n = xs.length
-```
-
-**Two exceptions:**
-- Computing the value may use a list, map or record that it creates itself. That does not count as using
-  one.
-- A statement in between may change a list, map or record that it creates itself, also in a function that
-  it calls. That does not count as a change.
-
-So a value that uses no list, map or record, or only its own, moves past every such change:
-
-```vl
-const base = 4
-const seen: i32[] = []
-function f(): i32 { return n }
-print(f()) // prints 8
-seen.push(1)
-const n = base * 2
-```
-
-**A call of a function value** could do anything. So the value may not contain one, and in between it
-counts as every change listed above. This does not go for a function that VL knows: one with a name that
-is never assigned again, or one passed to a built-in method such as `map`.
-
-**What else to know:**
-- In a block or function, a declaration that a local function reads moves in the same way, within
-  that block ([S9.1](#s9-1)).
-- Several declarations move in the order in which they need each other, and otherwise in the order
-  written.
-- A program that [S3.2](#s3-2) accepts runs as written. Nothing else moves: no statement, no
-  declaration without a first value, and none from another module, since those run first anyway
-  ([modules.md §M6.1](modules.md#m6-1)).
-- A value that could stop the program, or that never ends, is moved too. If it does, a `print` written
-  above it may not run.
-
-> Why: When computing a value has no effect, you cannot tell when it happened, so running it early does what
-> the author meant. The move stops where something in between might change the result: two names can hold the
-> same list, so a write through one can change what the other reads. Only programs that would be refused are
-> changed, so there is no earlier behaviour to keep.
-
-> Status: partial: some programs this rule allows are refused, because the compiler does not see that the
-> statement created the list, map or record it changes: one that a nested or recursive function fills, one
-> returned by a function that also reads another, or one that holds others from outside, unless it is
-> written only through the `const` it was made in. A value that calls a function value is moved, though it should
-> be refused.
 
 ## <a id="s4"></a>S4. `if`
 
@@ -1635,17 +1546,16 @@ function outer(c: boolean): i32 {
 }
 ```
 
-**It must not run before the variables it uses have their values** ([S3.2](#s3-2)). VL moves a
-declaration up if it can ([S3.6](#s3-6)), as it does with `x` here, and otherwise refuses the call:
+**It must not run before the variables it uses have their values** ([S3.2](#s3-2)):
 
 ```vl
 function late(): i32 {
-  const r = g()
+  const r = g() // refused: `x` may be read before it is assigned
   let x = 5
   function g(): i32 { return x }
   return r
 }
-print(late()) // prints 5
+print(late())
 ```
 
 > Why: A local function follows the same rule as one at the top level.
