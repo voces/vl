@@ -75,7 +75,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A test without a use that decides a type for the code past its arm.
 - An argument whose open parts go by what the body of the function does and not by the written type of the parameter
   (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
-  (`opens.vl:saidByText`), but the bound of one does (`generics.vl:asBounds`).
+  (`opens.vl:saidByText`). Where it has a bound, `generics.vl:asBounds` binds it to what that says, and the argument is
+  told the type that the call has for the parameter.
 - A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
 
 ## How it is checked
@@ -105,9 +106,10 @@ in records, are compared with outputs worked out from the rule.
 - A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
   for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
   step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
-- The bound of a type parameter tells a record nothing where the parameter is a `T | null`, or two are of type `T`:
-  `g<T: { v: string[] }>(x: T, y: T)` with a `{ v: [] }`. The step that removes it: `calls.vl:run` tells such an argument
-  what the call bound `T` to.
+- Of two records that differ in one field, an open container in one and null or a text in the other, a test decides
+  nothing: `if b is { v: i32[] } { b.v }` for `const b = if q { { v: [] } } else { { v: null } }` is "not built yet: a list
+  that nothing was put in, at another type". The step that removes it: the two join to one record with a field of both
+  types, as `{ v: if q { [] } else { null } }` is.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
   and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
