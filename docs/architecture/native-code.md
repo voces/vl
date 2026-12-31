@@ -9,9 +9,10 @@
 
 ## Prevents by construction
 
-An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut to
-fewer bits than it has. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that runs with a part left out: whatever has no code adds
-its name to `Gen.refused`, and a file is made only where that is empty.
+An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut
+to fewer bits than it has. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A
+program that runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only
+where that is empty.
 
 ## Interface
 
