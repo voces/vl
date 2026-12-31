@@ -56,6 +56,8 @@ const BUILD_WRITE_BYTES = 23
 const BUILD_SCRATCH = 24
 const BUILD_RUN = 27
 const BUILD_READ_FILE = 2
+// What the path of a `BUILD_READ_FILE` starts with when it names a module of the embedded std.
+export const EMBEDDED_STD = "\0embedded-std:"
 const BUILD_MAKE_PARENT = 29
 
 const EXIT_FAILED = 1
@@ -366,7 +368,7 @@ export function buildResume(
   }
   if k == K_RAN { return bEnd(bld, 0) }
   if k == K_SEED_READ { return bSeedRead(bld, found, bytes) }
-  if k == K_STD_READ { return bStdRead(bld, text) }
+  if k == K_STD_READ { return bStdRead(bld, found, text) }
   return bFail(
     bld,
     "Error: the build resumed a request it never made",
@@ -819,21 +821,14 @@ function bSeedRead(bld: Build, found: i32, bytes: u8[]): i32 {
 }
 
 // The parsed `vl std`. `facts`: the resolved std's origin, count and hash, the embedded copy's hash and
-// count (0: none), `<name>\t<bytes>` per embedded module, then the resolved directory ("" for the embedded
-// copy), which may span lines. `--list`, `--hash` and `--dump` speak for the embedded copy whatever std
-// this run would use, and fail where there is none; the report names that std.
+// count, `<name>\t<bytes>` per embedded module, then the resolved directory ("" for the embedded copy),
+// which may span lines. `--list`, `--hash` and `--dump` speak for the embedded copy whatever std this run
+// would use; the report names that std.
 export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
   const end = 5 + bNum(facts[4], 0)
   bld.facts = facts.slice(0, end)
   const dir = join(facts.slice(end, facts.length), "\n")
   const mode = argsGet(bld.args, "mode")
-  if mode != "" && end == 5 {
-    return bFail(
-      bld,
-      "Error: this vl carries no std of its own; it reads " + dir,
-      EXIT_FAILED,
-    )
-  }
   if mode == "hash" { return bSay(bld, facts[3] + "\n") }
   if mode == "list" {
     let out = ""
@@ -847,7 +842,7 @@ export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
   let out = "std: embedded in this binary\n"
   if dir != "" { out = "std: " + dir + " (" + facts[0] + ")\n" }
   out = out + "     " + facts[1] + " modules, " + facts[2] + "\n"
-  if dir != "" && end > 5 {
+  if dir != "" {
     const same = if facts[2] == facts[3] { " (identical)" } else { " (DIFFERENT)" }
     out = out
       + "     embedded: "
@@ -877,14 +872,21 @@ function bStdNext(bld: Build): i32 {
   return bAsk(
     bld,
     BUILD_READ_FILE,
-    "\0embedded-std:" + bStdName(bld),
+    EMBEDDED_STD + bStdName(bld),
     "",
     [],
     K_STD_READ,
   )
 }
 
-function bStdRead(bld: Build, src: string): i32 {
+function bStdRead(bld: Build, found: i32, src: string): i32 {
+  if found == 0 {
+    return bFail(
+      bld,
+      "Error: reading the embedded std:" + bStdName(bld),
+      EXIT_FAILED,
+    )
+  }
   const dir = argsGet(bld.args, "dir")
   const slash = if dir == "" || dir[dir.length - 1] == '/' { "" } else { "/" }
   const path = dir + slash + bStdName(bld) + ".vl"

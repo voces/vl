@@ -5,6 +5,9 @@
 // A register is one number, 0-15 for the general ones and 16-31 for the SSE ones, so that one table of a register
 // allocator can hold both. An instruction takes a register and a place, and reads as Intel's syntax does: the
 // target first. `wide` asks for 64 bits of a general register. An operand that an instruction can't have traps.
+//
+// Each also adds what it does to `Asm.steps`, the machine form that `machine.vl` checks.
+import { Does, Mem, NONE, Place, Step, regOf } from "./machine"
 
 export const RAX = 0
 export const RCX = 1
@@ -25,21 +28,25 @@ export const R15 = 15
 // The first SSE register.
 export const XMM0 = 16
 
-// The memory at `base + index * 2^scale + disp`; an `index` of -1 is left out, and `rsp` is none.
-export type Mem = { base: i32, index: i32, scale: i32, disp: i32 }
-export type Place = i32 | Mem
-
+// An index of `rsp` is none.
 export function memAt(base: i32, disp: i32): Mem {
   return { base, index: -1, scale: 0, disp }
 }
 
-// An instruction's constant holds its opcode in the low three bytes, then the prefix it always has, then whether
-// the place, or the register, is one byte wide.
+// An instruction's constant holds its opcode in the low three bytes, then the prefix it always has, whether the place, or
+// the register, is one byte wide, and what it does; with none of those four the register changes by the place.
 const P66 = 0x1000000
 const PF3 = 0x2000000
 const PF2 = 0x3000000
 const BYTE_PLACE = 0x4000000
 const BYTE_REG = 0x8000000
+// The register gets something made of the place, or, for a `COPY` of 64 bits, all it holds.
+const INTO = 0x10000000
+const ASK = 0x20000000
+const COPY = 0x30000000
+// The place gets the register.
+const STORE = 0x40000000
+const ROLE = 0x70000000
 
 // Of `ins`, between general registers and memory. The first six also take a constant (`insImm`).
 export const ADD = 0x03
@@ -47,23 +54,23 @@ export const OR = 0x0b
 export const AND = 0x23
 export const SUB = 0x2b
 export const XOR = 0x33
-export const CMP = 0x3b
-export const TEST = 0x85
+export const CMP = 0x3b | ASK
+export const TEST = 0x85 | ASK
 export const IMUL = 0x0faf
-export const MOV = 0x8b
-export const LEA = 0x8d
-export const MOVSXD = 0x63
-export const MOVZX8 = 0x0fb6 | BYTE_PLACE
-export const MOVSX8 = 0x0fbe | BYTE_PLACE
-export const MOVZX16 = 0x0fb7
-export const MOVSX16 = 0x0fbf
-export const POPCNT = 0x0fb8 | PF3
-export const TZCNT = 0x0fbc | PF3
-export const LZCNT = 0x0fbd | PF3
+export const MOV = 0x8b | COPY
+export const LEA = 0x8d | INTO
+export const MOVSXD = 0x63 | INTO
+export const MOVZX8 = 0x0fb6 | BYTE_PLACE | INTO
+export const MOVSX8 = 0x0fbe | BYTE_PLACE | INTO
+export const MOVZX16 = 0x0fb7 | INTO
+export const MOVSX16 = 0x0fbf | INTO
+export const POPCNT = 0x0fb8 | PF3 | INTO
+export const TZCNT = 0x0fbc | PF3 | INTO
+export const LZCNT = 0x0fbd | PF3 | INTO
 // The target is the place: a store.
-export const MOV_TO = 0x89
-export const MOV8_TO = 0x88 | BYTE_REG | BYTE_PLACE
-export const MOV16_TO = 0x89 | P66
+export const MOV_TO = 0x89 | STORE
+export const MOV8_TO = 0x88 | BYTE_REG | BYTE_PLACE | STORE
+export const MOV16_TO = 0x89 | P66 | STORE
 
 // Of `ins`, with SSE registers: `SD` for an f64, `SS` for an f32. From register to register `MOVSD` and
 // `MOVSS` keep the upper bits, which `MOVAPS` copies too. The four that end in `PS` need memory that is aligned to a whole register.
@@ -79,31 +86,31 @@ export const DIVSD = 0x0f5e | PF2
 export const DIVSS = 0x0f5e | PF3
 export const MAXSD = 0x0f5f | PF2
 export const MAXSS = 0x0f5f | PF3
-export const SQRTSD = 0x0f51 | PF2
-export const SQRTSS = 0x0f51 | PF3
-export const UCOMISD = 0x0f2e | P66
-export const UCOMISS = 0x0f2e
+export const SQRTSD = 0x0f51 | PF2 | INTO
+export const SQRTSS = 0x0f51 | PF3 | INTO
+export const UCOMISD = 0x0f2e | P66 | ASK
+export const UCOMISS = 0x0f2e | ASK
 export const ANDPS = 0x0f54
 export const ORPS = 0x0f56
 export const XORPS = 0x0f57
-export const MOVAPS = 0x0f28
+export const MOVAPS = 0x0f28 | COPY
 // From memory they clear the rest of the register.
-export const MOVSD = 0x0f10 | PF2
-export const MOVSS = 0x0f10 | PF3
-export const MOVSD_TO = 0x0f11 | PF2
-export const MOVSS_TO = 0x0f11 | PF3
-export const CVTSD2SS = 0x0f5a | PF2
-export const CVTSS2SD = 0x0f5a | PF3
+export const MOVSD = 0x0f10 | PF2 | COPY
+export const MOVSS = 0x0f10 | PF3 | INTO
+export const MOVSD_TO = 0x0f11 | PF2 | STORE
+export const MOVSS_TO = 0x0f11 | PF3 | STORE
+export const CVTSD2SS = 0x0f5a | PF2 | INTO
+export const CVTSS2SD = 0x0f5a | PF3 | INTO
 // Between the two kinds of register, whose general one `wide` sizes. `MOVD_TO` has the SSE one as its register.
-export const CVTSI2SD = 0x0f2a | PF2
-export const CVTSI2SS = 0x0f2a | PF3
-export const CVTTSD2SI = 0x0f2c | PF2
-export const CVTTSS2SI = 0x0f2c | PF3
-export const MOVD = 0x0f6e | P66
-export const MOVD_TO = 0x0f7e | P66
+export const CVTSI2SD = 0x0f2a | PF2 | INTO
+export const CVTSI2SS = 0x0f2a | PF3 | INTO
+export const CVTTSD2SI = 0x0f2c | PF2 | INTO
+export const CVTTSS2SI = 0x0f2c | PF3 | INTO
+export const MOVD = 0x0f6e | P66 | COPY
+export const MOVD_TO = 0x0f7e | P66 | STORE
 // Of `insRound`.
-export const ROUNDSD = 0x0f3a0b | P66
-export const ROUNDSS = 0x0f3a0a | P66
+export const ROUNDSD = 0x0f3a0b | P66 | INTO
+export const ROUNDSS = 0x0f3a0a | P66 | INTO
 
 // Of `unary`: on rdx:rax for the last three.
 export const NOT = 2
@@ -147,16 +154,31 @@ export const CC_G = 15
 type Fix = { at: i32, label: i32, from: i32 }
 
 // `labels[l]` is where label `l` stands in `code`, or -1.
-export type Asm = { code: u8[], labels: i32[], fixes: Fix[] }
+export type Asm = { code: u8[], labels: i32[], fixes: Fix[], steps: Step[] }
 
-export function newAsm(): Asm { return { code: [], labels: [], fixes: [] } }
+export function newAsm(): Asm {
+  return { code: [], labels: [], fixes: [], steps: [] }
+}
+
+export function does(
+  a: Asm,
+  what: Does,
+  target: Place,
+  source: Place,
+  arg: i32,
+) {
+  a.steps.push({ doing: what, target, source, arg })
+}
 
 export function newLabel(a: Asm): i32 {
   a.labels.push(-1)
   return a.labels.length - 1
 }
 
-export function bind(a: Asm, label: i32) { a.labels[label] = a.code.length }
+export function bind(a: Asm, label: i32) {
+  a.labels[label] = a.code.length
+  does(a, "bind", NONE, NONE, label)
+}
 
 // Fills in every use of a label. False where a used label has no place.
 export function link(a: Asm): boolean {
@@ -171,7 +193,7 @@ export function link(a: Asm): boolean {
 function must(ok: boolean) {
   if !ok { __trap__() }
 }
-function mustBeGeneral(r: i32) { must(r >= 0 && r < XMM0) }
+function mustBeGeneral(r: i32) { must(r >= 0 && regOf(r) < XMM0) }
 
 function byte(a: Asm, x: i32) { a.code.push(x as% u8) }
 
@@ -196,7 +218,7 @@ function operands(a: Asm, reg: i32, place: Place) {
   if place is i32 { return modrm(a, 3, reg, place) }
   const { base, index, scale, disp } = place
   mustBeGeneral(base)
-  must(index != RSP && index < XMM0)
+  must(index < 0 || regOf(index) != RSP && regOf(index) < XMM0)
   // rbp and r13 under mod 0 would mean no base, so they always have a displacement.
   const mod = if disp == 0 && (base & 7) != RBP { 0 } else if isSmall(disp) { 1 } else { 2 }
   if index >= 0 || (base & 7) == RSP {
@@ -214,8 +236,8 @@ function high(r: i32, to: i32): i32 {
   return if r < 0 { 0 } else { ((r >> 3) & 1) << to }
 }
 
-// Instruction `code` with register `reg`, or the digit that belongs to its opcode, and `place`.
-export function ins(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
+// The bytes of instruction `code` with register `reg`, or the digit that belongs to its opcode, and `place`.
+function encode(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
   must(!wide || code != MOV16_TO)
   const prefix = (code >> 24) & 3
   if prefix > 0 {
@@ -224,11 +246,9 @@ export function ins(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
   const at = if place is i32 { high(place, 0) } else { high(place.base, 0) | high(place.index, 1) }
   const rex = (if wide { 8 } else { 0 }) | high(reg, 2) | at
   // Without a REX prefix, the bytes numbered 4 to 7 are ah to bh.
-  const isLow = (code & BYTE_REG) != 0 && reg >= RSP && reg <= RDI
-    || (code & BYTE_PLACE) != 0
-    && place is i32
-    && place >= RSP
-    && place <= RDI
+  const isHigh = (r: i32) => regOf(r) >= RSP && regOf(r) <= RDI
+  const isLow = (code & BYTE_REG) != 0 && isHigh(reg)
+    || (code & BYTE_PLACE) != 0 && place is i32 && isHigh(place)
   if rex != 0 || isLow { byte(a, 0x40 | rex) }
   if (code & 0xff0000) != 0 { byte(a, code >> 16) }
   if (code & 0xffff00) != 0 { byte(a, code >> 8) }
@@ -236,17 +256,50 @@ export function ins(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
   operands(a, reg, place)
 }
 
+// Whether `place` is register `reg`, which such an instruction asks for alone.
+function isIt(place: Place, reg: i32): boolean {
+  return place is i32 && regOf(place) == regOf(reg)
+}
+
+// Instruction `code` with register `reg` and `place`.
+export function ins(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
+  encode(a, code, wide, reg, place)
+  match code & ROLE {
+    // `x ^ x` is 0, whatever `x` holds.
+    0 => if (code == XOR || code == XORPS) && isIt(place, reg) { does(a, "into", reg, NONE, 0) } else { does(a, "change", reg, place, 0) }
+    ASK => does(a, "ask", reg, place, 0)
+    STORE => does(a, if wide || code == MOVSD_TO { "copy" } else { "into" }, place, reg, 0)
+    COPY => does(
+      a,
+      if wide || code == MOVAPS || code == MOVSD { "copy" } else { "into" },
+      reg,
+      place,
+      0,
+    )
+    _ => does(a, if code == LEA { "address" } else { "into" }, reg, place, 0)
+  }
+}
+
 // One of `ADD` to `CMP` on `place` and the constant `v`.
 export function insImm(a: Asm, code: i32, wide: boolean, place: Place, v: i32) {
-  must(code <= CMP && (code & 7) == 3)
+  const op = code & 0xffffff
+  must(op <= 0x3b && (op & 7) == 3)
   const small = isSmall(v)
-  ins(a, if small { 0x83 } else { 0x81 }, wide, code >> 3, place)
+  encode(a, if small { 0x83 } else { 0x81 }, wide, op >> 3, place)
+  if code == CMP {
+    does(a, "ask", NONE, place, 0)
+  } else if isIt(place, RSP) {
+    does(a, "stack", NONE, NONE, if code == ADD { v } else { -v })
+  } else {
+    does(a, "change", place, NONE, 0)
+  }
   if small { byte(a, v) } else { dword(a, v) }
 }
 
 export function imulImm(a: Asm, wide: boolean, to: i32, place: Place, v: i32) {
   const small = isSmall(v)
-  ins(a, if small { 0x6b } else { 0x69 }, wide, to, place)
+  encode(a, if small { 0x6b } else { 0x69 }, wide, to, place)
+  does(a, "into", to, place, 0)
   if small { byte(a, v) } else { dword(a, v) }
 }
 
@@ -256,30 +309,36 @@ export function insRound(a: Asm, code: i32, to: i32, place: Place, how: i32) {
 }
 
 export function unary(a: Asm, op: i32, wide: boolean, place: Place) {
-  ins(a, 0xf7, wide, op, place)
+  encode(a, 0xf7, wide, op, place)
+  if op < MUL { return does(a, "change", place, NONE, 0) }
+  does(a, "ask", if op == MUL { NONE } else { RDX }, NONE, 0)
+  does(a, "change", RAX, place, 0)
+  does(a, "into", RDX, RAX, 0)
 }
 
 // Shifts `place` by the constant `by`, and `shiftCl` by the low bits of rcx.
 export function shift(a: Asm, op: i32, wide: boolean, place: Place, by: i32) {
-  ins(a, 0xc1, wide, op, place)
+  encode(a, 0xc1, wide, op, place)
+  does(a, "change", place, NONE, 0)
   byte(a, by)
 }
 export function shiftCl(a: Asm, op: i32, wide: boolean, place: Place) {
-  ins(a, 0xd3, wide, op, place)
+  encode(a, 0xd3, wide, op, place)
+  does(a, "change", place, RCX, 0)
 }
 
 // Puts `v` in register `r`, all 64 bits of it, by the shortest instruction that leaves the flags alone.
 export function movImm(a: Asm, r: i32, v: i64) {
   mustBeGeneral(r)
+  if v >= -2147483648 && v < 0 { return storeImm(a, true, r, v as% i32) }
+  does(a, "into", r, NONE, 0)
   if v < -2147483648 || v > 0xffffffff {
     byte(a, 0x48 | high(r, 0))
     byte(a, 0xb8 | (r & 7))
     dword(a, v as% i32)
     dword(a, (v >> 32) as% i32)
-  } else if v < 0 {
-    storeImm(a, true, r, v as% i32)
   } else {
-    if r >= R8 { byte(a, 0x41) }
+    if regOf(r) >= R8 { byte(a, 0x41) }
     byte(a, 0xb8 | (r & 7))
     dword(a, v as% i32)
   }
@@ -287,11 +346,13 @@ export function movImm(a: Asm, r: i32, v: i64) {
 
 // Writes the constant `v` to `place`, with its sign over 64 bits where `wide`.
 export function storeImm(a: Asm, wide: boolean, place: Place, v: i32) {
-  ins(a, 0xc7, wide, 0, place)
+  encode(a, 0xc7, wide, 0, place)
+  does(a, "into", place, NONE, 0)
   dword(a, v)
 }
 export function storeImm8(a: Asm, place: Place, v: i32) {
-  ins(a, 0xc6 | BYTE_PLACE, false, 0, place)
+  encode(a, 0xc6 | BYTE_PLACE, false, 0, place)
+  does(a, "into", place, NONE, 0)
   byte(a, v)
 }
 
@@ -301,32 +362,47 @@ export function cmov(a: Asm, cc: i32, wide: boolean, to: i32, place: Place) {
 
 // The low byte of `place`: 1 where `cc` holds, or 0.
 export function setcc(a: Asm, cc: i32, place: Place) {
-  ins(a, 0x0f90 | cc | BYTE_PLACE, false, 0, place)
+  encode(a, 0x0f90 | cc | BYTE_PLACE, false, 0, place)
+  does(a, "into", place, NONE, 0)
 }
 
 export function push(a: Asm, r: i32) {
   mustBeGeneral(r)
-  if r >= R8 { byte(a, 0x41) }
+  if regOf(r) >= R8 { byte(a, 0x41) }
   byte(a, 0x50 | (r & 7))
+  does(a, "stack", NONE, NONE, -8)
+  does(a, "copy", memAt(RSP, 0), r, 0)
 }
 export function pop(a: Asm, r: i32) {
   mustBeGeneral(r)
-  if r >= R8 { byte(a, 0x41) }
+  if regOf(r) >= R8 { byte(a, 0x41) }
   byte(a, 0x58 | (r & 7))
+  does(a, "copy", r, memAt(RSP, 0), 0)
+  does(a, "stack", NONE, NONE, 8)
 }
 
 export function jmp(a: Asm, label: i32) {
   byte(a, 0xe9)
   near(a, label)
+  does(a, "jump", NONE, NONE, label)
 }
 export function jcc(a: Asm, cc: i32, label: i32) {
   byte(a, 0x0f)
   byte(a, 0x80 | cc)
   near(a, label)
+  does(a, "branch", NONE, NONE, label)
 }
-export function call(a: Asm, label: i32) {
+// Calls `label`, which may change the `room` bytes above the stack pointer.
+export function call(a: Asm, label: i32, room: i32) {
   byte(a, 0xe8)
   near(a, label)
+  does(a, "call", NONE, NONE, room)
+}
+// Goes on in function `label`, which returns to this one's caller.
+export function jmpOut(a: Asm, label: i32) {
+  byte(a, 0xe9)
+  near(a, label)
+  does(a, "leave", NONE, NONE, 0)
 }
 
 // Puts the address of `label` in register `r`.
@@ -337,6 +413,7 @@ export function leaLabel(a: Asm, r: i32, label: i32) {
   // rbp under mod 0 stands for the next instruction's address.
   modrm(a, 0, r, RBP)
   near(a, label)
+  does(a, "into", r, NONE, 0)
 }
 
 // Jumps to `to[r]`, whose distances from the table stand behind the jump. The bound of `r`, which fills its register, is
@@ -346,7 +423,9 @@ export function jmpTable(a: Asm, r: i32, t: i32, to: i32[]) {
   leaLabel(a, t, table)
   ins(a, MOVSXD, true, r, { base: t, index: r, scale: 2, disp: 0 })
   ins(a, ADD, true, r, t)
-  ins(a, 0xff, false, 4, r)
+  encode(a, 0xff, false, 4, r)
+  for l in to { does(a, "branch", NONE, NONE, l) }
+  does(a, "stop", NONE, NONE, 0)
   bind(a, table)
   const from = a.code.length
   for l in to {
@@ -355,35 +434,36 @@ export function jmpTable(a: Asm, r: i32, t: i32, to: i32[]) {
   }
 }
 
-// Returns, and takes `drop` bytes of arguments off the stack.
-export function ret(a: Asm, drop: i32) {
-  must(drop >= 0 && drop < 65536)
-  if drop == 0 { return byte(a, 0xc3) }
-  byte(a, 0xc2)
-  byte(a, drop)
-  byte(a, drop >> 8)
+export function ret(a: Asm) {
+  byte(a, 0xc3)
+  does(a, "leave", NONE, NONE, 0)
 }
 
 // Spreads the sign of rax over rdx, for `IDIV`.
 export function signToRdx(a: Asm, wide: boolean) {
   if wide { byte(a, 0x48) }
   byte(a, 0x99)
+  does(a, "into", RDX, RAX, 0)
 }
 
 // Copies rcx bytes from the address in rsi to the one in rdi.
 export function repMovsb(a: Asm) {
   byte(a, 0xf3)
   byte(a, 0xa4)
+  for r in [RCX, RSI, RDI] { does(a, "change", r, NONE, 0) }
 }
 
 export function syscall(a: Asm) {
   byte(a, 0x0f)
   byte(a, 0x05)
+  does(a, "change", RAX, NONE, 0)
+  for r in [RCX, R11] { does(a, "into", r, NONE, 0) }
 }
 
 export function cpuid(a: Asm) {
   byte(a, 0x0f)
   byte(a, 0xa2)
+  for r in [RAX, RBX, RCX, RDX] { does(a, "into", r, NONE, 0) }
 }
 
 // Fills up with instructions that do nothing until the code's length is a multiple of 32, where a loop starts best.
@@ -400,4 +480,5 @@ export function alignLoop(a: Asm) {
 export function ud2(a: Asm) {
   byte(a, 0x0f)
   byte(a, 0x0b)
+  does(a, "stop", NONE, NONE, 0)
 }

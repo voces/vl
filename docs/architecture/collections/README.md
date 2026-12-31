@@ -130,7 +130,7 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
 
 ## Interface
 
-- **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
+- **Producers** (write the fact): `compiler/ir_helper.vl:irIdxFailFnCode` (the failed index and length),
   `compiler/ir_unit_map.vl:unitMapType` (the map structs), `compiler/gen_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_helper.vl` (every runtime helper; `textSlot` a string index slot, `textEntry` its reader),
   `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
