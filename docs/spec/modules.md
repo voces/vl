@@ -1004,23 +1004,39 @@ The host's function may call what the entry module exports before it returns ([s
 
 ### <a id="m8-2"></a>**M8.2** What can cross
 
-The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64` or `boolean`. No other type
-is accepted, also none that is made from these, such as `i32 | null`, `1 | 2` or a `new` type:
+The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `u8[]`
+or `readonly u8[]`. No other type is accepted, also none that is made from these, such as `string | null`, `1 | 2` or a
+`new` type:
 
 ```vl
-extern function show(s: string): void // refused: extern `show` takes `string`, which cannot cross a host boundary
+extern function ask(question: string): string
+extern function save(name: string, data: readonly u8[]): boolean
+extern function show(names: string[]): void // refused: extern `show` takes `string[]`, which cannot cross a host boundary
 ```
 
-To give the host bytes, put them in a buffer and pass its `base` and `length` ([std.md §STD3.3](std.md#std3-3)).
+**A string or list crosses as a copy.** If one side changes its bytes later, the other doesn't see it:
 
-> Why: Every host has these five types. It cannot read or build a string, a list or a record of VL.
+```vl
+extern function save(name: string, data: readonly u8[]): boolean
 
-> Status: partial: another name for one of the five types, as `type Id = i32`, is refused too.
+export function saveTwice(data: u8[]) {
+  save("a.bin", data) // cannot change `data`
+  data.push(0) // does not change what the host has
+  save("b.bin", data)
+}
+```
+
+To share bytes without a copy, put them in a buffer and pass its `base` and `length`
+([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md §STD3.10a](std.md#std3-10a)).
+
+> Why: Every host has numbers, text and bytes. It cannot read or build a record of VL.
+
+> Status: partial: another way to write one of these types, as `type Id = i32` or `Array<u8>`, is refused too.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 
-These are variables that the host or another program owns. You write the type, one of those in [M8.2](#m8-2), and
-no value:
+These are variables that the host or another program owns. You write the type, which is `i32`, `i64`, `f32`, `f64` or
+`boolean`, and no value:
 
 ```vl
 extern let counter: i64

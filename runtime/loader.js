@@ -4,13 +4,17 @@
 // JavaScript because it instantiates wasm, which VL cannot; plain ESM with JSDoc so every engine
 // and the `vl` binary's node shim load it with no build step.
 
-/** The `vl-abi` generation this loader reads, and the highest crossing kind it knows. */
-export const ABI_GENERATION = 1;
+/**
+ * The highest `vl-abi` generation this loader reads (from 1), and the highest crossing kind it knows.
+ * A module of generation 2 has an extern that takes or gives a `string` or a `u8[]`.
+ */
+export const ABI_GENERATION = 2;
 const KIND_MAX = 15;
 const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar", "u8", "i8", "u16", "i16", "u32", "u64"];
 const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR, U32, U64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
 /** The least and the most of the small integer kinds and of `u32`, from kind 10. */
 const SMALL = [[0, 255], [-128, 127], [0, 65535], [-32768, 32767], [0, 2 ** 32 - 1]];
+const TOO_OLD = "the module was built by a newer vl than this loader reads; update `@voces/vl-runtime`";
 const enc = new TextEncoder();
 /** A program's bytes as text, a leading byte order mark kept: a `TextDecoder` drops it unless told. */
 const utf8 = (fatal = false) => new TextDecoder("utf-8", { fatal, ignoreBOM: true });
@@ -40,7 +44,9 @@ export class VlLoadError extends Error {
  *   memory?: WebAssembly.Memory,
  *   deferStart?: boolean,
  * }} LoadOptions
- * @typedef {Record<string, Function | WebAssembly.Global>} Externs
+ * @typedef {Record<string, any>} Externs
+ *   A function or a `WebAssembly.Global` for each name; `any`, so that the `VlExterns` of
+ *   `vl build --dts`, an interface, fits.
  * @typedef {{ u8(): Uint8Array, readonly memory: WebAssembly.Memory }} MemoryView
  * @typedef {{
  *   readonly memory: MemoryView | null,
@@ -148,10 +154,8 @@ export function readAbi(b) {
     const at = { p: s.body };
     if (nameAt(b, at) !== "vl-abi") continue;
     const gen = b[at.p++];
-    if (gen !== ABI_GENERATION) {
-      throw new VlLoadError(
-        `built by a vl whose vl-abi generation is ${gen}; this loader reads generation ${ABI_GENERATION}`,
-      );
+    if (gen < 1 || gen > ABI_GENERATION) {
+      throw new VlLoadError(`${TOO_OLD} (vl-abi generation ${gen}; this loader reads 1 to ${ABI_GENERATION})`);
     }
     /** @returns {AbiRow[]} */
     const vector = () => {
@@ -189,9 +193,7 @@ export function readAbi(b) {
       for (const row of rows) {
         for (const k of [...row.params, row.result]) {
           if (k > KIND_MAX) {
-            throw new VlLoadError(
-              `\`${row.name}\` has crossing kind ${k}; this loader reads generation ${ABI_GENERATION}, kinds 0-${KIND_MAX}`,
-            );
+            throw new VlLoadError(`${TOO_OLD} (\`${row.name}\` has crossing kind ${k}; this loader reads 0 to ${KIND_MAX})`);
           }
         }
       }
@@ -477,7 +479,7 @@ function inbound(k, v, where, cx, key = 0) {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  */
 function outbound(k, v, where, cx, key = 0) {
@@ -488,7 +490,7 @@ function outbound(k, v, where, cx, key = 0) {
       if (v !== 0 && v !== 1) throw new VlLoadError(`${where}: the module returned ${v} for a boolean`);
       return v === 1;
     case STR:
-      return cx.fromStr(v);
+      return cx.fromStr(v, where);
     case U8S:
       return cx.fromU8(v);
     // The engine reads the 32 or 64 bits as a signed number.
@@ -725,11 +727,49 @@ export async function load(source, options = {}) {
   let memory = null;
   /** @type {Record<string, any>} */
   const exports = {};
-  /** @type {{ toU8(b: Uint8Array): unknown, fromU8(l: unknown): Uint8Array } | null} */
-  let marshal = null;
-  const live = () => {
-    if (!marshal) throw new VlLoadError("the module is not instantiated yet");
-    return marshal;
+  /** The module's exports, for the helpers among them. */
+  const helpers = () => {
+    if (!rawExports) throw new VlLoadError("the module is not instantiated yet");
+    return rawExports;
+  };
+  /** Each reference handed out, with the type numbers it was handed out at. @type {WeakMap<object, Set<number>>} */
+  const brand = new WeakMap();
+  /** @type {ReturnType<typeof copierFor> | undefined} */
+  let made;
+  /** The bulk copier for `n` bytes, made at the first use. @param {number} n */
+  const copier = (n) => (n < BULK_MIN ? null : (made === undefined ? (made = copierFor(helpers())) : made));
+  const cx = {
+    brand,
+    goes: abi?.goes,
+    scalars: new WeakMap(),
+    /** @param {Uint8Array} b */
+    toU8(b) {
+      const raw = helpers();
+      const l = raw.__vl_u8_new__(b.length);
+      for (let i = copier(b.length)?.in(b, l) ?? 0; i < b.length; i++) raw.__vl_u8_set__(l, i, b[i]);
+      return l;
+    },
+    /** @param {string} s */
+    toStr(s) {
+      return helpers().__vl_str_of_u8__(cx.toU8(enc.encode(s)));
+    },
+    /** @param {unknown} l */
+    fromU8(l) {
+      const raw = helpers();
+      const n = raw.__vl_u8_len__(l);
+      const out = new Uint8Array(n);
+      for (let i = copier(n)?.out(l, out) ?? 0; i < n; i++) out[i] = raw.__vl_u8_get__(l, i);
+      return out;
+    },
+    /** @param {unknown} s @param {string} where */
+    fromStr(s, where) {
+      const bytes = cx.fromU8(helpers().__vl_u8_of_str__(s));
+      try {
+        return utf8(true).decode(bytes);
+      } catch {
+        throw new VlLoadError(`${where}: the module's string is not UTF-8`);
+      }
+    },
   };
   /** @type {Handle} */
   const handle = {
@@ -739,8 +779,8 @@ export async function load(source, options = {}) {
     get exports() {
       return exports;
     },
-    u8In: (b) => live().toU8(b),
-    u8Out: (l) => live().fromU8(l),
+    u8In: (b) => cx.toU8(b),
+    u8Out: (l) => cx.fromU8(l),
     get quiet() {
       return quietSend;
     },
@@ -783,7 +823,7 @@ export async function load(source, options = {}) {
         imports.extern[imp.name] = v;
       } else {
         const row = externRows.get(imp.name);
-        imports.extern[imp.name] = row ? wrapExtern(imp.name, row, v) : v;
+        imports.extern[imp.name] = row ? wrapExtern(imp.name, row, v, cx) : v;
       }
     } else if (imp.module === "env" && imp.name === "memory") {
       if (!options.memory) throw new VlLoadError("the module imports its memory; pass it as `memory`");
@@ -819,43 +859,6 @@ export async function load(source, options = {}) {
   const instance = await WebAssembly.instantiate(module, imports);
   rawExports = /** @type {Record<string, any>} */ (instance.exports);
   const raw = rawExports;
-  /** Each reference handed out, with the type numbers it was handed out at. @type {WeakMap<object, Set<number>>} */
-  const brand = new WeakMap();
-  /** @type {ReturnType<typeof copierFor> | undefined} */
-  let made;
-  /** The bulk copier for `n` bytes, made at the first use. @param {number} n */
-  const copier = (n) => (n < BULK_MIN ? null : (made === undefined ? (made = copierFor(raw)) : made));
-  const cx = {
-    brand,
-    goes: abi?.goes,
-    scalars: new WeakMap(),
-    /** @param {Uint8Array} b */
-    toU8(b) {
-      const l = raw.__vl_u8_new__(b.length);
-      for (let i = copier(b.length)?.in(b, l) ?? 0; i < b.length; i++) raw.__vl_u8_set__(l, i, b[i]);
-      return l;
-    },
-    /** @param {string} s */
-    toStr(s) {
-      return raw.__vl_str_of_u8__(cx.toU8(enc.encode(s)));
-    },
-    /** @param {unknown} l */
-    fromU8(l) {
-      const n = raw.__vl_u8_len__(l);
-      const out = new Uint8Array(n);
-      for (let i = copier(n)?.out(l, out) ?? 0; i < n; i++) out[i] = raw.__vl_u8_get__(l, i);
-      return out;
-    },
-    /** @param {unknown} s */
-    fromStr(s) {
-      try {
-        return utf8(true).decode(cx.fromU8(raw.__vl_u8_of_str__(s)));
-      } catch {
-        throw new VlLoadError("the module returned a string that is not UTF-8");
-      }
-    },
-  };
-  marshal = cx;
   memory = raw.memory instanceof WebAssembly.Memory
     ? memoryView(raw.memory)
     : options.memory ? memoryView(options.memory) : null;
@@ -914,16 +917,17 @@ export async function load(source, options = {}) {
  * An extern function the host supplied, wrapped so its arguments arrive as their kinds and its
  * result is checked against its kind's domain.
  * @param {string} name @param {AbiRow} row @param {any} f
+ * @param {Parameters<typeof inbound>[3] & Parameters<typeof outbound>[3]} cx
  */
-function wrapExtern(name, row, f) {
+function wrapExtern(name, row, f, cx) {
   if (typeof f !== "function") throw new VlLoadError(`extern \`${name}\` must be a function`);
-  const noRefs = { brand: new WeakMap(), scalars: new WeakMap(), toStr: () => null, toU8: () => null };
+  const places = row.params.map((_, i) => `extern \`${name}\` argument ${i}`);
+  const result = `extern \`${name}\` result`;
   return (/** @type {unknown[]} */ ...args) => {
-    const ins = args.map((a, i) => (row.params[i] === BOOL ? a === 1 : a));
-    let r = f(...ins);
-    if (row.result === BOOL && (r === 0 || r === 1)) r = r === 1;
+    let r = f(...args.map((a, i) => outbound(row.params[i], a, places[i], cx)));
     if (row.result === VOID) return undefined;
-    return inbound(row.result, r, `extern \`${name}\` result`, noRefs);
+    if (row.result === BOOL && (r === 0 || r === 1)) r = r === 1;
+    return inbound(row.result, r, result, cx);
   };
 }
 

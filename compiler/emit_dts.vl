@@ -2,7 +2,8 @@
 // one member per import-section module, and `VlExports`. Written after a compile from what that build
 // says of its boundary (`Boundary`) and the program's `extern`s.
 // Scalars map to their JS marshalling (`i64` is a `bigint`); a WasmGC value is `unknown`.
-// `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind.
+// `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind, and
+// `VlExterns` the `externs` that it takes.
 import {
   externArityAt,
   externCount,
@@ -12,6 +13,7 @@ import {
   externParamAt,
   externParamNameAt,
   externRetAt,
+  hostMayCallBack,
   i32ToStr,
 } from "./ast"
 import {
@@ -182,27 +184,39 @@ function dtsImportsFloor(floor: string[]): string {
   return out + "  };\n"
 }
 
-// One `extern function` link row as a method signature, named by its first declaration.
-function dtsExternFn(r: i32): string {
+// The TS type that spelling `t` of an `extern function` has in the function given to the loader.
+function dtsOfExtern(t: string): string {
+  return match t {
+    "boolean" | "string" => t
+    "u8[]" | "readonly u8[]" => "Uint8Array"
+    _ => dtsOfSpelling(t)
+  }
+}
+
+// One `extern function` link row as a method signature, named by its first declaration: the raw wasm
+// import, or with `api` the function given to the loader, which has its own for those of std.
+function dtsExternFn(r: i32, api: boolean): string {
+  const typed = if api { dtsOfExtern } else { dtsOfSpelling }
   let sig = ""
   const boolPs: string[] = []
   let i = 0
   while i < externArityAt(r) {
     const nm = dtsParamName(externParamNameAt(r, i), i)
     const ty = externParamAt(r, i)
-    if ty == "boolean" { boolPs.push(nm) }
+    if !api && ty == "boolean" { boolPs.push(nm) }
     if i > 0 { sig = sig + ", " }
-    sig = sig + nm + ": " + dtsOfSpelling(ty)
+    sig = sig + nm + ": " + typed(ty)
     i = i + 1
   }
   const ret = externRetAt(r)
-  return dtsBoolNote(boolPs, ret == "boolean", "    ")
-    + "    "
+  const ind = if api { "  " } else { "    " }
+  return dtsBoolNote(boolPs, !api && ret == "boolean", ind)
+    + ind
     + externNameAt(r)
-    + "("
+    + (if api && !hostMayCallBack(externNameAt(r)) { "?(" } else { "(" })
     + sig
     + "): "
-    + dtsOfSpelling(ret)
+    + typed(ret)
     + ";\n"
 }
 
@@ -210,26 +224,37 @@ function dtsExternFn(r: i32): string {
 function dtsExternMember(): string {
   if externCount() == 0 && externGlobalCount() == 0 { return "" }
   let out = "  /** Every `extern` the program declares, under its link name. */\n  extern: {\n"
-  let r = 0
-  while r < externCount() {
-    out = out + dtsExternFn(r)
-    r = r + 1
-  }
+  for r in 0 until externCount() { out = out + dtsExternFn(r, false) }
+  return out + dtsExternVars("    ") + "  };\n"
+}
+
+// Every `extern let` and `extern const`, which the loader takes as wasm does.
+function dtsExternVars(ind: string): string {
+  let out = ""
   for g in externGlobals() {
     let mut = "An immutable"
     if g.isMut == 1 { mut = "A mutable" }
     out = out
-      + "    /** "
+      + ind
+      + "/** "
       + mut
       + " `"
       + g.ty
       + "` global (`"
       + (if g.isMut == 1 { "extern let" } else { "extern const" })
-      + "`). */\n    "
+      + "`). */\n"
+      + ind
       + g.imp
       + ": WebAssembly.Global;\n"
   }
-  return out + "  };\n"
+  return out
+}
+
+// The `VlExterns` members: what `load` from the JS loader takes as `externs`.
+function dtsExterns(): string {
+  let out = ""
+  for r in 0 until externCount() { out = out + dtsExternFn(r, true) }
+  return out + dtsExternVars("  ")
 }
 
 // The TS type crossing kind `k` takes through the loader's `VlApi`.
@@ -323,6 +348,9 @@ export function dtsBuild(b: Boundary): i32 {
     + "\n/** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */\n"
     + "export interface VlApi {\n"
     + dtsApi(b)
+    + "}\n\n/** The `externs` that `load` takes. It has functions of its own for the optional ones. */\n"
+    + "export interface VlExterns {\n"
+    + dtsExterns()
     + "}\n"
   dtsText = out
   return dtsText.length

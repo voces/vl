@@ -42,7 +42,7 @@ const members = (text: string, iface: string): string[] => {
     if (open) ns = open[1];
     else if (line === "  };") ns = "";
     else {
-      const m = line.match(/^ +(?:readonly )?(\w+)[(:]/);
+      const m = line.match(/^ +(?:readonly )?(\w+)\??[(:]/);
       if (m) out.push(ns ? `${ns}.${m[1]}` : m[1]);
     }
   }
@@ -73,6 +73,11 @@ const boundaryMatches = (wasm: string, text: string) => {
     "VlApi members vs the vl-abi export and global rows",
     [...abi.exports, ...abi.globals].map((r) => r.name).sort(),
     members(text, "VlApi"),
+  );
+  sameList(
+    "VlExterns members vs the vl-abi extern rows",
+    [...abi.externs, ...abi.externGlobals].map((r) => r.name).sort(),
+    members(text, "VlExterns"),
   );
   sameList(
     "vl-abi extern rows vs the `extern` imports",
@@ -132,6 +137,7 @@ const imports: VlImports = {
     jitter: (amount: bigint) => Number(amount) / 2,
     drawRect: (_x: number, _y: number, _w: number, _h: number) => {},
     isReady: () => 1,
+    caption: (text: unknown, _icon: unknown) => text,
     frameBudget: new WebAssembly.Global({ value: "i32" }, 60),
     ticks: new WebAssembly.Global({ value: "i64", mutable: true }, 0n),
   },
@@ -147,7 +153,7 @@ console.log(ready, sum, ex.memory.buffer.byteLength > 0);
 
 /** `tsc --noEmit` over `file`: strict, an ES module with top-level await, Node's types. The
  * library declarations are not checked (`--skipLibCheck`): the stub is what is graded. */
-const typeCheck = (dir: string, file: string) =>
+const typeCheck = (dir: string, file: string, ...flags: string[]) =>
   exec(TSC, [
     "--noEmit",
     "--strict",
@@ -159,6 +165,7 @@ const typeCheck = (dir: string, file: string) =>
     "--lib", "es2022,dom",
     "--typeRoots", join(ROOT, "node_modules/@types"),
     "--types", "node",
+    ...flags,
     join(dir, file),
   ]);
 
@@ -177,5 +184,40 @@ test("vl build --dts: a host stub type-checks against it, instantiates and runs"
     // 1.5 + jitter(1700000000000n) / 2 is the stub's arithmetic; `step` answers 1 (0.75 > 0.5 and ready).
     if (ran.code !== 0 || ran.out.trim() !== "1 850000000001.5 true") {
       throw new Error(`stub run: want exit 0 and "1 850000000001.5 true", got ${ran.code} ${JSON.stringify(ran.out)}\n${ran.err}`);
+    }
+  }));
+
+// What an embedder of the loader writes: `VlExterns` in, `VlApi` out.
+const embedder = (caption: string) =>
+  `import { readFileSync } from "node:fs";
+import type { VlApi, VlExterns } from "./entry.d.ts";
+import { load } from ${JSON.stringify(join(ROOT, "runtime/loader.js"))};
+const externs: VlExterns = {
+  setVisible: (_on: boolean, _layer: number) => {},
+  jitter: (amount: bigint) => Number(amount) / 2,
+  drawRect: () => {},
+  isReady: () => true,
+  caption: (text: string, icon: Uint8Array) => ${caption},
+  frameBudget: new WebAssembly.Global({ value: "i32" }, 60),
+  ticks: new WebAssembly.Global({ value: "i64", mutable: true }, 0n),
+};
+const vl = await load(new Uint8Array(readFileSync(new URL("./entry.wasm", import.meta.url))), { print: () => {}, externs });
+console.log((vl.exports as VlApi).label(1));
+`;
+
+test("vl build --dts: the loader's `externs` and `exports` type-check and run", { skip: SKIP }, () =>
+  withDir("vl-node-dts-", (dir) => {
+    build(dir);
+    writeFileSync(join(dir, "bad.ts"), embedder("icon.length"));
+    const bad = typeCheck(dir, "bad.ts", "--allowJs");
+    if (bad.code === 0 || !(bad.out + bad.err).includes("'string'")) {
+      throw new Error(`control: want tsc to refuse a number for a string, got exit ${bad.code}\n${bad.out}${bad.err}`);
+    }
+    writeFileSync(join(dir, "ok.ts"), embedder("text + icon.join()"));
+    const chk = typeCheck(dir, "ok.ts", "--allowJs");
+    if (chk.code !== 0) throw new Error(`tsc: want exit 0, got ${chk.code}\n${chk.out}${chk.err}`);
+    const ran = exec(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", join(dir, "ok.ts")]);
+    if (ran.code !== 0 || ran.out.trim() !== "frame1,2") {
+      throw new Error(`run: want exit 0 and "frame1,2", got ${ran.code} ${JSON.stringify(ran.out)}\n${ran.err}`);
     }
   }));

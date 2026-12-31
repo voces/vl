@@ -1,7 +1,7 @@
 # VL runtime
 
 Loads a WebAssembly module that `vl build` wrote, and runs it from JavaScript (browsers, Node 22+,
-Deno, Bun). The module's `vl-abi` section tells the loader how each export's values cross, so a
+Deno, Bun). The module's `vl-abi` section tells the loader how each value crosses, so a
 `string` or `u8[]` parameter takes a JS string or a `Uint8Array`, and a `boolean` result is
 `true` or `false`.
 
@@ -12,7 +12,10 @@ const bytes = await (await fetch("app.wasm")).arrayBuffer();
 const vl = await load(bytes, {
   print: (line) => console.log(line), // the default
   trap: (reason) => console.error(reason), // the default
-  externs: { drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h) },
+  externs: {
+    drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
+    ask: (question) => prompt(question) ?? "", // `extern function ask(question: string): string`
+  },
 });
 vl.exports.shout("hi"); // "hi!" for `export function shout(s: string): string`
 vl.memory?.u8(); // the current byte view of the module's memory, re-made after it grows
@@ -23,7 +26,8 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
   precondition, a list or string index out of range), just before `load` or the call rejects.
 - `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
   `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
-  defaults. A missing extern is refused by name before the module loads. Pass a function
+  defaults. A `string` or `u8[]` that an extern takes or returns is a JS string or a `Uint8Array`, as
+  for an export. A missing extern is refused by name before the module loads. Pass a function
   `(vl) => ({ ... })` to reach `vl.memory` and `vl.exports` from an extern. A `boolean` global's
   value is checked when the module loads; a later write to a mutable one is not checked.
 - A value outside its kind is refused by name (`VlLoadError`): an `i32` argument of `1.5`, a
@@ -41,13 +45,17 @@ A module with no `vl-abi` section (built before it existed, or stripped) still l
 exports are then the raw wasm exports, as `vl build --dts` declares them in `VlExports`.
 
 `vl build --dts app.d.ts` writes `VlApi`, the type of `vl.exports`:
-`load(bytes) as Promise<Loaded & { exports: VlApi }>`.
+`load(bytes) as Promise<Loaded & { exports: VlApi }>`. It writes `VlExterns` too, the type of the
+`externs` option.
 
 ## Versions
 
-The module's `vl-abi` section carries a generation (`ABI_GENERATION`). A loader refuses a module
-whose generation it does not read, and a crossing kind it does not know, naming both. A minor
-release reads new kinds; a major release drops a generation.
+The module's `vl-abi` section carries a generation. A loader refuses a module of a generation above
+its `ABI_GENERATION`, or with a crossing kind it does not know, and says to update. A minor release
+reads new kinds and generations; a major release drops a generation.
+
+Generation 2 is a module with an extern that takes or returns a `string` or a `u8[]`. It needs
+version 0.2.0. Any other module is of generation 1.
 
 ## Publishing
 
