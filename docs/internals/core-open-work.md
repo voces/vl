@@ -223,7 +223,7 @@ With another message:
 
 - Two functions that only ever call each other, one of them generic, stop the compiler with "internal compiler error: … an
   arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends:
-  `function getU(n: i32): U { return match n { 0 => get<A>(n); 1 => get<A>(n); _ => get<C>(n) } }`, where
+  `function getU(n: i32): U { return match n { 0 => get<A>(n), 1 => get<A>(n), _ => get<C>(n) } }`, where
   `get<T>` gives `getU(n)` for a `T` that fits `type U = A | C`.
 - `type T = A & {` with a line break after the brace doesn't parse: "expected an identifier but found end of line". A
   name for each side works.
@@ -362,5 +362,5 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [E3.1](../spec/expressions.md#e3-1), a choice of numbers beside a map value of a `new` type over `i64` | `m[k] == if c { 1 } else { 2 }` for a `Map<string, Id>` with `type Id = new i64` | compares at `Id`, as `m[k] == 1` | refused: "cannot compare Id \| null with i32" |
 | [E3.1](../spec/expressions.md#e3-1), a number beside a union that holds a `new` union with another one inside | `v == 5` for `const v: P \| null = 5`, `type P = new (M \| N)`, `type M = new i32`, `type N = new (string \| f64)`; also `P \| boolean` and `new (P \| boolean)` | true, as for a `P` alone | false |
 | [E3.1](../spec/expressions.md#e3-1), a map whose keys are of a `new` union with a list or a record inside | `m.has(["a"])` for keys of `new (readonly S[] \| S)` | looks the key up | the compiler stops |
-| [E3.1](../spec/expressions.md#e3-1), a choice of three equal records beside a choice of two | `(if a { { c: "a" } } else if b { { c: "a" } } else { { c: "a" } }) == (if d { { c: null } } else { { c: "a" } })` in a program with a `new string` | compares | the compiler says that the types "do not settle" |
+| [E3.1](../spec/expressions.md#e3-1), a record written out, left of a choice of two records of which one has null in a field and the other a value | `{ c: null } == (if a { { c: null } } else { { c: 4 } })`, also with `{ c: 4 }` on the left; with the sides swapped it is compared | compares | the compiler says that the types "do not settle" |
 | [E3.1](../spec/expressions.md#e3-1), a named number in a record of a list written out, beside a union of records | `l == [v, { b: "b", a: c4, z: 1 }]` for `const c4 = 4`, an `l: X[]` and a `v: X`, `X = { b: boolean, a: M } \| { b: string, a: M \| null, z: i32 }`, `type M = new i32` | compares, as with `4` | refused as a type error |
