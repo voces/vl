@@ -180,7 +180,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
-| finding `std` and a module's root | 500 | a carried copy of `std` as VL source |
+| finding `std` and a module's root | 500 | native code; the driver does both |
 
 **The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
 `compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
@@ -189,16 +189,15 @@ backend compiles at step 9:
 
 ```sh
 vl build tools/vl/main.vl -o vlc.wasm
-VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
+vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 ```
 
 **Order.** Each step is a PR of its own.
 
-1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
-2. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
-3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-4. The compile cache in the driver, once it starts as fast as a hit answers.
-5. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
+1. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
+2. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
+3. The compile cache in the driver, once it starts as fast as a hit answers.
+4. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
 
