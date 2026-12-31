@@ -107,17 +107,19 @@ instruction can't name the heap's start, the object and the element at once. The
 
 ### Arrays
 
-What lists, texts and maps keep their elements in, decided for step 7:
+What lists, texts and maps keep their elements in:
 
 - **What the collector knows of a type.** For a record its size and where its references are; for an array how wide an
   element is, where the first one stands, and whether they are references. The length is right behind the header, where
   a moved object says its new place, so it is read before that is written.
 - **Arrays without references** are copied to a chain of blocks of their own, which nothing reads for references. In a
   self-build they are 83 of 108 million arrays, and half of the bytes in use.
-- **Arrays over 128 KiB** get whole blocks of their own and don't move. An entry in the table of blocks says whether a
-  collection reached one, and its blocks are free otherwise. They need no room for copies, but count for when the next
-  collection comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Every other object is at
-  most an eighth of a block, so the copies of seven full blocks fit in eight, and 7/16 of a heap can be in use whatever the sizes, less a few blocks and the constants.
+- **Arrays over 128 KiB** get pages of 32 KiB of their own and don't move. An entry in the table of pages says whether a
+  collection reached one, and its pages are free otherwise. They need no room for copies, but count for when the next
+  collection comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Whole blocks of 1 MiB for
+  each took half as much memory again where 550 lists of 256 KB are in use. Every other object is at most an eighth of a block,
+  so the copies of seven full blocks fit in eight, and 7/16 of a heap can be in use whatever their sizes, less a few blocks
+  and the constants.
 - **Growth of a list** is code behind the function, like a new object that finds no room. So a `push` that finds room is
   no call, and the list stays in its register.
 - **Several references at once** (`array.copy` into an array that the program had) are one write, told the array and the
@@ -343,5 +345,13 @@ are small programs for the collector; the others are in `bench/`.
 | `struct-field` | 0.78 s, 13 MB | 0.79 s, 13 MB | 0.78 s, 13 MB | 0.60 s, 37 MB |
 | `treewalk` | 0.83 s, 16 MB | 0.83 s, 24 MB | 1.12 s, 32 MB | 0.71 s, 60 MB |
 
-The time under wasmtime includes the start of `vl`. In `short`, `-O` leaves no object to make. The 14 benchmarks without records take the same time as before
-step 5, 0.3% more on average.
+The time under wasmtime includes the start of `vl`. In `short`, `-O` leaves no object to make. The 14 benchmarks without
+records take the same time as before step 5, 0.3% more on average.
+
+Small programs with lists and texts, measured the same way with 4 + 4, native and then wasmtime: the bytes of a text
+added up 1.43 and 1.98 s, a list of `i32` 0.38 and 0.50 s, products of two lists of `f64` 0.37 and 0.71 s, primes in a
+list of 5 million `boolean` 1.00 and 1.15 s, merges with `push` 0.78 and 0.85 s, a text cut into words and joined 0.20
+and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and lists of all sizes, replaced while about 400
+MB are in use, take 6.5 s and 1.5 GB, and 7.2 s and 4.1 GB. There 2.7 s are 15 collections, the longest 0.34 s and most 0.2 s. A loop over bytes that keeps the address of
+the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
+that.
