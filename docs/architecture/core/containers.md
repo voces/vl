@@ -257,8 +257,8 @@ write is judged by it (`storage.vl:readAs`).
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
 
-**Fields of several layouts.** `compiler/core/parts.vl:partFunction` writes the function that reads such a field. It is
-made before the functions that call it, so that `compiler/ir_inline.vl` copies a small one into them.
+**Fields of several layouts.** `compiler/core/parts.vl:partFunction` writes the read, ahead of the callers it is copied
+into. A layout whose part the field's storage can't hold or convert is another member's: it traps (`unit.vl:partOf`).
 
 ## Prevents by construction
 
