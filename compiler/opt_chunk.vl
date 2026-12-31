@@ -16,6 +16,7 @@ import {
   wmWrite,
 } from "./wasm_write"
 import {
+  WasmNames,
   copyBytes,
   putSleb,
   putUleb,
@@ -41,8 +42,8 @@ export const CHUNK_CALLS = 64
 const MAX_VALUES = 1000
 // A loop of at least this size has a chunk with the counted copy alone, since the counter is then
 // a small part of a trip. A loop inside another must be `HELD_BYTES` long for the outer one to have
-// one copy, because that copy calls the inner chunk at each entry. Sizes are input bytes, with
-// `CALL_BYTES` more for each call of a defined function.
+// one copy, because that copy calls the inner chunk at each entry. Sizes are bytes of the code
+// that holds the loop when it moves, with `CALL_BYTES` more for each call of a defined function.
 const ONE_COPY_BYTES = 160
 const HELD_BYTES = 256
 const CALL_BYTES = 32
@@ -1437,15 +1438,21 @@ function withNames(rw: Rewrite, bytes: u8[]): u8[] {
   const table = wnTable(w, total)
   const entries: u8[] = []
   let count = 0
+  // Per hash of a name, the rows of the functions named so far.
+  const seen: Map<i32, i32[]> = Map()
   for f in 0 until total {
     const ci = chunkOf(rw, f)
     const row = table[if ci >= 0 { rootParent(rw, ci) } else { f }]
     if row >= 0 {
+      const name: u8[] = []
+      copyBytes(name, bytes, w.at[row], w.len[row])
       if ci < 0 {
-        wnEntry(entries, f, bytes, w.at[row], w.len[row])
+        if nameSeen(seen, bytes, w, row) {
+          name.push(0x5f)
+          putDecimal(name, f)
+        }
+        wnEntry(entries, f, name, 0, name.length)
       } else {
-        const name: u8[] = []
-        copyBytes(name, bytes, w.at[row], w.len[row])
         for cp in ".chunk" { name.push(cp as% u8) }
         putDecimal(name, ci)
         wnEntry(entries, f, name, 0, name.length)
@@ -1455,6 +1462,30 @@ function withNames(rw: Rewrite, bytes: u8[]): u8[] {
   }
   if count == 0 { return bytes }
   return wnWrite(bytes, w, count, entries)
+}
+
+// Whether an earlier function has the name in row `row` of `w`, which is noted when none has.
+function nameSeen(
+  seen: Map<i32, i32[]>,
+  bytes: u8[],
+  w: WasmNames,
+  row: i32,
+): boolean {
+  const at = w.at[row]
+  const n = w.len[row]
+  let hash = 0
+  for i in 0 until n { hash = (hash * 31 + bytes[at + i]) & 0x3fffff }
+  const rows = seen[hash] ?? []
+  for r in rows {
+    if w.len[r] == n {
+      let k = 0
+      while k < n && bytes[w.at[r] + k] == bytes[at + k] { k = k + 1 }
+      if k == n { return true }
+    }
+  }
+  rows.push(row)
+  seen[hash] = rows
+  return false
 }
 
 function chunkOf(rw: Rewrite, f: i32): i32 {

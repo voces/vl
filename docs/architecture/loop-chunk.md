@@ -8,11 +8,10 @@
 traps; only which wasm function runs each trip changes.
 
 **Invariant.** Every loop of the input module that lies in run-once code, other than those
-"Chunked loops" leaves in place, runs in a chunk whose first `CHUNK_CALLS` calls from its driver
-run a copy of the loop whose every trip passes one counter at the loop head, which returns at
-`CHUNK_TRIPS`; later calls run a copy with no counter, in which every inner loop that holds no
-loop runs in place, except that a long loop has the counted copy alone; and every chunk carries a
-`--no-inline` mark.
+"Chunked loops" leaves in place, runs in a chunk that carries a `--no-inline` mark. Every trip of it
+passes one counter at the loop head, which returns at `CHUNK_TRIPS`, except in the second copy that a
+loop below the sizes of "One copy of a long loop" also has: calls past the first `CHUNK_CALLS` run it, and
+every inner loop that holds no loop runs in place there.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -69,7 +68,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 - **Non-null references:** every carried local and every result slot of non-null reference type
   travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
   read, and the parent casts it after the driver only on the statuses that define it.
-- **Two copies:** the chunk holds the loop twice, chosen by its last parameter. The counted copy
+- **Two copies:** the chunk of a short loop holds it twice, chosen by its last parameter. The counted copy
   has one counter at the loop head, so every trip passes it whichever branch reached the head; at
   `CHUNK_TRIPS` (2^16) it returns status 0 with the carried locals. The driver counts its calls
   and asks for the counted copy for the first `CHUNK_CALLS` (64); by then V8 has optimised the
@@ -82,15 +81,16 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
 - **One copy of a long loop:** a second copy costs the loop's whole size, and saves only the counter.
   So a chunk holds the counted copy alone when every innermost loop of its loop is long: at least
   `ONE_COPY_BYTES` (160) when it is the chunk's own loop, and `HELD_BYTES` (256) when it lies further in,
-  where the one copy calls the inner chunk at each entry. The sizes are bytes of the input module, plus
+  where the one copy calls the inner chunk at each entry. The sizes are bytes of the code that holds
+  the loop when it moves, plus
   `CALL_BYTES` (32) per call of a defined function. Such a chunk has no copy parameter, and its driver counts
   no calls. A long loop whose usual trip leaves early still pays the counter: 11% more instructions
   in `bench/games/falling-sand`, 0.4% over all benchmarks, for files 10% smaller.
 - **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
   validates, and `compiler/opt_scan.vl:optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, every function past a leaf's size whose only call site is in a chunk (`chunkSoleCallees`:
-  a chunk that makes few trips stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
+  that calls them, the callees of a chunk that loop, are past a leaf's size, or are called there only and lead to such a function
+  (`chunkHeavyCallees`: a chunk that makes few trips stays at the baseline tier, and a callee inlined there with it), every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **`MOST_COPIES` is 32:** past it a call is smaller than a copy even of a small function, unless the copies'
@@ -98,6 +98,8 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   would leave out functions whose copies cost both time and size.
 - **Place in the chain:** first, before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
+- **Unique names:** a mark names a function, and the instances of a generic function share a name. So a
+  chunked module gives each later one its index as a suffix, `work@a.vl:1_7`.
 - **Types and names:** a chunk's function type reuses an existing singleton function type or is
   appended as its own implicit rec group, so no existing group changes identity. A chunk is
   appended after every function and named from its parent with a suffix holding no `*` or `?`, so
