@@ -77,8 +77,10 @@ function constRead(l: Lit): Lit {
   c.wideDec = l.longShift || l.i < BigInt(I32_MIN) || l.i > BigInt(I32_MAX);
   return c;
 }
-export class VMap { m = new Map<string, [Val, Val]>(); }
-export class VSet { m = new Map<string, Val>(); }
+// `ident`: an `IdentityMap` or an `IdentitySet`, whose keys are one where `===` says so.
+export class VMap { m = new Map<string, [Val, Val]>(); ident: boolean; constructor(ident = false) { this.ident = ident; } }
+export class VSet { m = new Map<string, Val>(); ident: boolean; constructor(ident = false) { this.ident = ident; } }
+const isSetName = (n: string) => n === "Set" || n === "IdentitySet";
 // The type a container was built at (ruling 4.4): set where it is first delivered at a declared
 // type; `is` on an empty container reads it.
 const builtAt = new WeakMap<object, { t: Ty; env: Env }>();
@@ -256,6 +258,18 @@ function sameRef(a: Val, b: Val): boolean {
   if ((a instanceof VMap && b instanceof VMap) || (a instanceof VSet && b instanceof VSet)) return a.m === b.m;
   if (a instanceof Fn && b instanceof Fn) return (fnOrigin.get(a) ?? a) === (fnOrigin.get(b) ?? b);
   return a === b;
+}
+// The key of `v` in `o`: its content, or for an identity container a number for the object that it is.
+const objectIds = new WeakMap<object, number>();
+let lastObject = 0;
+function keyFor(o: Val, v: Val): string {
+  if (!((o instanceof VMap || o instanceof VSet) && o.ident)) return keyOf(v);
+  if (v === null) return "null";
+  if (typeof v !== "object") throw new TypeFault("no identity: " + show(v));
+  const at = v instanceof VMap || v instanceof VSet ? v.m : v instanceof Fn ? fnOrigin.get(v) ?? v : v;
+  let id = objectIds.get(at);
+  if (id === undefined) objectIds.set(at, id = ++lastObject);
+  return "#" + id;
 }
 // holeLitKind's results, and how often a call found its answer cached.
 const holeKindCache = new WeakMap<FnDecl, Map<string, string | null>>();
@@ -487,7 +501,7 @@ function selfClassTakes(decl: FnDecl, o: Val): boolean {
       case "name":
         if (t.args.length === 0 && decl.tparams.includes(t.name)) return ["any"];
         if (t.name === "string") return ["string"];
-        if (t.name === "Set") return ["set"];
+        if (isSetName(t.name)) return ["set"];
         return [];
       default: return [];
     }
@@ -1411,6 +1425,9 @@ function keyOf(v: Val): string {
   if (v instanceof Flt) return (v.w === 64 ? "f" : "g") + (v.v === 0 ? 0 : v.v);
   if (Array.isArray(v)) return "[" + v.map(keyOf).join(",") + "]";
   if (v instanceof Rec) return "{" + [...v.f].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
+  // Two maps or sets are equal where they hold the same keys, in any order.
+  if (v instanceof VSet) return (v.ident ? "===" : "") + "set" + [...v.m.keys()].sort().join(",");
+  if (v instanceof VMap) return (v.ident ? "===" : "") + "map" + [...v.m].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, [, x]]) => k + "=>" + keyOf(x)).join(",");
   throw new TypeFault("map key " + show(v));
 }
 
@@ -1555,7 +1572,7 @@ export class Interp {
     // M5.3: a declared `type` shadows a built-in type of its name; a type parameter does not yet.
     const d = env.lookupTy(t.name);
     if (BUILTIN_TY.has(t.name) && (!d || d === "param")) return t;
-    if (t.name === "Set" && !d) return t;
+    if (isSetName(t.name) && !d) return t;
     if (d === "param") return ANY;
     if (!d) throw new Unsupported("unknown type " + t.name);
     if (seen > 50) throw new Unsupported("alias depth");
@@ -1623,7 +1640,7 @@ export class Interp {
           case "f64": return (v instanceof Flt && v.w === 64) || (v instanceof Lit && v.f !== null);
           case "f32": return v instanceof Flt && v.w === 32;
           // A set's element type is read off its elements, as a list's is.
-          case "Set": return v instanceof VSet && (t.args.length !== 1 || [...v.m.values()].every((x) => this.fits(x, t.args[0], env, memo, exact)));
+          case "Set": case "IdentitySet": return v instanceof VSet && v.ident === (t.name === "IdentitySet") && (t.args.length !== 1 || [...v.m.values()].every((x) => this.fits(x, t.args[0], env, memo, exact)));
         }
         throw new Unsupported("type " + t.name);
       case "null": return v === null;
@@ -1669,7 +1686,7 @@ export class Interp {
         return v.every((x) => this.fits(read(x), el, env, memo, exact));
       }
       case "map":
-        if (!(v instanceof VMap)) return false;
+        if (!(v instanceof VMap) || v.ident !== !!t.ident) return false;
         // An `is` over an empty map, at any depth, reads the type it was built at (ruling 4.4).
         if (exact && v.m.size === 0 && builtAt.has(v)) {
           const bt = builtAt.get(v)!;
@@ -1973,7 +1990,7 @@ export class Interp {
     }
     if (rb.k === "union") return rb.arms.some((y) => this.subTy(ra, ea, y, eb, [...open, [ra, rb]]));
     if (ra.k === "list" && rb.k === "list") return this.subTy(ra.el, ea, rb.el, eb, [...open, [ra, rb]]);
-    if (ra.k === "map" && rb.k === "map") return this.canonTy(ra.key, ea) === this.canonTy(rb.key, eb) && this.subTy(ra.val, ea, rb.val, eb, [...open, [ra, rb]]);
+    if (ra.k === "map" && rb.k === "map") return !ra.ident === !rb.ident && this.canonTy(ra.key, ea) === this.canonTy(rb.key, eb) && this.subTy(ra.val, ea, rb.val, eb, [...open, [ra, rb]]);
     if (ra.k === "rec" && rb.k === "rec") {
       return rb.fields.every((g) => { const f = ra.fields.find((x) => x.name === g.name); return f ? this.subTy(f.ty, ea, g.ty, eb, [...open, [ra, rb]]) : g.opt; });
     }
@@ -2052,7 +2069,7 @@ export class Interp {
       if (xs.length && x.k === "map" && v instanceof VMap) {
         return xs.every((w) => w instanceof KV && fit(w.k instanceof Lit ? litDefault(w.k) : w.k, x.key) && fit(lit(w.v), x.val));
       }
-      if (xs.length && x.k === "name" && x.name === "Set" && x.args.length === 1 && v instanceof VSet) {
+      if (xs.length && x.k === "name" && isSetName(x.name) && x.args.length === 1 && v instanceof VSet) {
         return xs.every((w) => fit(w instanceof Lit ? litDefault(w) : w as Val, x.args[0]));
       }
     }
@@ -2408,7 +2425,7 @@ export class Interp {
     switch (r.k) {
       case "union": return [...new Set(r.arms.map(c))].sort().join(" | ");
       case "list": return "(" + c(r.el) + ")[]";
-      case "map": return "{[" + c(r.key) + "]: " + c(r.val) + "}";
+      case "map": return (r.ident ? "===" : "") + "{[" + c(r.key) + "]: " + c(r.val) + "}";
       case "rec": return "{" + r.fields.map((f) => f.name + (f.opt ? "?" : "") + ": " + c(f.ty)).sort().join(", ") + "}";
       case "name": return r.args.length ? r.name + "<" + r.args.map(c).join(", ") + ">" : r.name;
       case "fn": return "(" + r.params.map(c).join(", ") + ") => " + c(r.ret);
@@ -2422,7 +2439,7 @@ export class Interp {
     const r = this.resolve(t, env);
     for (const a of r.k === "union" ? r.arms : [r]) {
       const x = this.resolve(a, env);
-      const kind = Array.isArray(v) ? x.k === "list" : v instanceof VMap ? x.k === "map" : v instanceof Rec ? x.k === "rec" : x.k === "name" && x.name === "Set";
+      const kind = Array.isArray(v) ? x.k === "list" : v instanceof VMap ? x.k === "map" : v instanceof Rec ? x.k === "rec" : x.k === "name" && isSetName(x.name);
       if (kind && this.fits(v, x, env)) return x;
     }
     return null;
@@ -2676,8 +2693,9 @@ export class Interp {
       // A key that keeps its identity keeps its place, so a walk of the map does not visit it again.
       for (const [id, [k, x]] of [...v.m]) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        if (keyOf(ck) !== id) v.m.delete(id);
-        v.m.set(keyOf(ck), [v.m.get(keyOf(ck))?.[0] ?? ck, this.convert(x, r.val, env, depth + 1)]);
+        const key = keyFor(v, ck);
+        if (key !== id) v.m.delete(id);
+        v.m.set(key, [v.m.get(key)?.[0] ?? ck, this.convert(x, r.val, env, depth + 1)]);
       }
     }
     return v;
@@ -3714,8 +3732,8 @@ export class Interp {
       }
       case "call": {
         const r = this.call(e, env, exp);
-        if ((r instanceof VMap || r instanceof VSet) && e.args.length === 0 && e.f.k === "id" && (e.f.name === "Map" || e.f.name === "Set") && !siteOf.has(r)) siteOf.set(r, e);
-        if (r instanceof VMap || r instanceof VSet) this.instSite(e.f.k === "id" && e.f.name === "Set" ? "set" : "map", e.line, undefined, r as object);
+        if ((r instanceof VMap || r instanceof VSet) && e.args.length === 0 && e.f.k === "id" && (e.f.name === "Map" || e.f.name === "IdentityMap" || isSetName(e.f.name)) && !siteOf.has(r)) siteOf.set(r, e);
+        if (r instanceof VMap || r instanceof VSet) this.instSite(e.f.k === "id" && isSetName(e.f.name) ? "set" : "map", e.line, undefined, r as object);
         return r;
       }
       case "as": return this.cast(e, env);
@@ -4523,7 +4541,7 @@ export class Interp {
     const c = (x: Ty) => this.closeTy(x, env, own, depth + 1);
     switch (t.k) {
       case "name": {
-        if (BUILTIN_TY.has(t.name) || t.name === "Set" && !env.lookupTy("Set")) {
+        if (BUILTIN_TY.has(t.name) || isSetName(t.name) && !env.lookupTy(t.name)) {
           const args = t.args.map(c);
           return args.some((a) => !a) ? null : { ...t, args: args as Ty[] };
         }
@@ -4537,7 +4555,7 @@ export class Interp {
         return c(subst(def.ty, new Map(def.params.map((p, i) => [p, (args[i] ?? ANY) as Ty]))));
       }
       case "list": { const el = c(t.el); return el ? { k: "list", el } : null; }
-      case "map": { const key = c(t.key), val = c(t.val); return key && val ? { k: "map", key, val } : null; }
+      case "map": { const key = c(t.key), val = c(t.val); return key && val ? { ...t, key, val } : null; }
       case "union": { const arms = t.arms.map(c); return arms.some((a) => !a) ? null : { k: "union", arms: arms as Ty[] }; }
       case "rec": {
         const fs = t.fields.map((f) => ({ ...f, ty: c(f.ty) }));
@@ -4783,14 +4801,14 @@ export class Interp {
   keyIn(o: Val, k: Val, map = true): string {
     let at = k;
     try { at = this.atElem(o, k, undefined, map); } catch (e) { if (map || !(e instanceof TypeFault)) throw e; }
-    return keyOf(litDefault1(at));
+    return keyFor(o, litDefault1(at));
   }
   atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;
     const t = b.t;
     const el = t.k === "list" ? t.el : t.k === "map" ? (key ? t.key : t.val) : t.k === "rec" ? t.fields.find((f) => f.name === field)?.ty
-      : t.k === "name" && t.name === "Set" ? t.args[0] : undefined;
+      : t.k === "name" && isSetName(t.name) ? t.args[0] : undefined;
     // A constant stored there is typed at the element (T2.4). A value is converted only: an alias
     // may hold the container at another declared type, so the built type is no fit check.
     if (!el) return v;
@@ -5083,7 +5101,8 @@ export class Interp {
         case "add": {
           const x = this.atElem(o, this.pinLit(o, a[0])), v = x instanceof Lit ? litDefault(x) : x;
           this.wrote(o, v);
-          if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), v);
+          const key = keyFor(o, v);
+          if (!o.m.has(key)) o.m.set(key, v);
           return VOID;
         }
         case "has": return o.m.has(this.keyIn(o, a[0], false));
@@ -5783,7 +5802,7 @@ function subst(t: Ty, m: Map<string, Ty>): Ty {
   switch (t.k) {
     case "name": return t.args.length === 0 && m.has(t.name) ? m.get(t.name)! : { k: "name", name: t.name, args: t.args.map((a) => subst(a, m)) };
     case "list": return { k: "list", el: subst(t.el, m) };
-    case "map": return { k: "map", key: subst(t.key, m), val: subst(t.val, m) };
+    case "map": return { ...t, key: subst(t.key, m), val: subst(t.val, m) };
     case "union": return { k: "union", arms: t.arms.map((a) => subst(a, m)) };
     case "rec": return { k: "rec", fields: t.fields.map((f) => ({ ...f, ty: subst(f.ty, m) })) };
     case "fn": return { k: "fn", params: t.params.map((a) => subst(a, m)), ret: subst(t.ret, m) };
@@ -5920,6 +5939,8 @@ function installBuiltins(env: Env) {
   });
   def("Map", () => new VMap());
   def("Set", () => new VSet());
+  def("IdentityMap", () => new VMap(true));
+  def("IdentitySet", () => new VSet(true));
   const fl = (g: (x: number) => number) => (a: Val[]) => {
     // An integer operand widens into the f64 operation, as it does for `/` (float-opcodes-f64).
     let v = num(a[0]);

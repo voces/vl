@@ -30,7 +30,9 @@ import {
   Types,
   UNKNOWN,
   intText,
+  isByIdentity,
   isContainer,
+  isOneForm,
   node,
   pairKey,
   sortOf,
@@ -284,7 +286,7 @@ function keptIn(ts: Types, x: i32, kept: i32): i32 {
   if kept < 0 { return -1 }
   const ms = membersOf(ts, x)
   const baseOf = (t: i32) => literalBase(ts, shapeOf(ts, t))
-  const isLike = (m: i32, k: i32) => kindOf(ts, baseOf(m)).form == kindOf(ts, baseOf(k)).form
+  const isLike = (m: i32, k: i32) => isOneForm(kindOf(ts, baseOf(m)), kindOf(ts, baseOf(k)))
     && (kindOf(ts, baseOf(k)).form != "prim" || baseOf(m) == baseOf(k))
   const all = membersOf(ts, kept).filter(
     (k) => ms.some(
@@ -358,7 +360,7 @@ function twinOf(ts: Types, a: i32, b: i32, seen: Set<i64>): i32 {
   const x = kindOf(ts, a)
   const y = kindOf(ts, b)
   const here = pairKey(a, b)
-  if isNew(ts, a) || isNew(ts, b) || x.form != y.form || seen.has(here) {
+  if isNew(ts, a) || isNew(ts, b) || !isOneForm(x, y) || seen.has(here) {
     return basesIn(ts, a)
   }
   seen.add(here)
@@ -366,7 +368,7 @@ function twinOf(ts: Types, a: i32, b: i32, seen: Set<i64>): i32 {
     (k, i) => slotType(ts, madeOne(ts, [k, y.kids[i]], seen)),
   )
   if isContainer(x) {
-    return node(ts, x.form, "", x.names, [x.marks[0] || y.marks[0]], kids)
+    return node(ts, x.form, x.name, x.names, [x.marks[0] || y.marks[0]], kids)
   }
   if x.form != "record" || x.names.join(",") != y.names.join(",") {
     return basesIn(ts, a)
@@ -417,7 +419,7 @@ function among(w: Both, x: i32, ks: i32[], t: i32, from: i32): Beside {
     }
   }
   // Beside one with small integers they are compared by value, which nothing says here.
-  const isSmall = (k: i32) => kindOf(w.ts, rootOf(w.ts, k)).form == kindOf(w.ts, x).form
+  const isSmall = (k: i32) => isOneForm(kindOf(w.ts, rootOf(w.ts, k)), kindOf(w.ts, x))
     && !same(w.ts, widened(w.ts, k), k)
   if w.wide && fit.some((o) => !o.fits) && ks.some(isSmall) && ks.length > 1 {
     return severalAt(w.ts, x, fit[0].at)
@@ -468,12 +470,19 @@ function undecided(w: Both, x: i32, t: i32): i32 {
   const a = kindOf(ts, x)
   const all = taking.map((m) => {
     const b = kindOf(ts, m)
-    if a.form != b.form || a.kids.length != b.kids.length { return m }
+    if !isOneForm(a, b) || a.kids.length != b.kids.length { return m }
     const kids = a.kids.mapIndexed((k, i) => {
       const j = if b.form == "record" { b.names.indexOf(a.names[i]) } else { i }
       return if shapeOf(ts, k) == NOTHING || j < 0 { k } else { undecided(w, k, b.kids[j]) }
     })
-    return node(ts, b.form, "", a.names, a.marks, kids)
+    return node(
+      ts,
+      b.form,
+      if isByIdentity(b) { b.name } else { "" },
+      a.names,
+      a.marks,
+      kids,
+    )
   })
   return if all.every((k) => same(ts, k, all[0])) { all[0] } else { t }
 }
@@ -486,7 +495,7 @@ function onlyOne(w: Both, x: i32, all: Beside[], ks: i32[]): Beside {
   const known = Map<i32, i32>()
   const read = (t: i32) => rewrite(ts, known, "beside read", t, (k) => {
     const n = typeAt(ts, k)
-    return if isContainer(n) && n.marks[0] { node(ts, n.form, "", n.names, [false], n.kids) } else { k }
+    return if isContainer(n) && n.marks[0] { node(ts, n.form, n.name, n.names, [false], n.kids) } else { k }
   })
   if all.every((o) => same(ts, read(o.at), read(all[0].at))) {
     // A named constant in it is compared with the one that has a nominal type for it.
@@ -579,7 +588,7 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
   }
   const a = kindOf(ts, x)
   const b = kindOf(ts, k)
-  if a.form != b.form { return apart(exactAlone(ts, x)) }
+  if !isOneForm(a, b) { return apart(exactAlone(ts, x)) }
   if a.form == "prim" { return apart(p) }
   if isContainer(a) { return containers(w, x, a, k, b, from) }
   if a.form == "record" { return records(w, x, a, k, b, from) }

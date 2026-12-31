@@ -26,7 +26,7 @@ native `vl` CLI, and an in-browser playground.
    - **Flow narrowing:** `?.` call over map reads, proof-carrying narrowing across
      calls/aliases (`docs/spec/narrowing.md`), narrowing at computed indices, and flow-sensitive
      reads of `let` bindings for function values.
-   - **Equality & collections:** `IdentityMap`/`IdentitySet` in `std`, and `map`/`filter` on `Map`/`Set`.
+   - **Equality & collections:** `map`/`filter` on `Map`/`Set`.
    - **Generics & literals:** const generics (`type Buf<N: i32>`), polymorphic recursion via uniform
      representation, and `[null]` element inference from first non-null use.
    - **Deep `as` over `Json`.**

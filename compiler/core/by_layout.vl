@@ -1,13 +1,24 @@
 // Functions that are written once the storage of every type is known, for a value that came out of a slot: they test
 // which layout it has and handle it as what it is, not as what its place says.
 
-import { Opnd, Rhs, ovOf } from "../ir"
+import { isNull, present } from "./unions"
+import { Opnd, Rhs, ovOf, sIf } from "../ir"
 import { RBox, RLayouts } from "../rep_node"
-import { assign, let_, local, stmt, when } from "./code"
+import {
+  assign,
+  binary,
+  closeBody,
+  imm,
+  let_,
+  local,
+  openBody,
+  stmt,
+  when,
+} from "./code"
 import { armName, shapeOf } from "./shapes"
 import { Layouts, repAt, repType, storageOf } from "./storage"
-import { BOOL, Types } from "./table"
-import { Value, Walk, plain } from "./values"
+import { BOOL, I32, Types } from "./table"
+import { Value, Walk, lasting, plain } from "./values"
 
 // The types of the values that a slot of type `t` holds, each as it is stored.
 export function kindsAt(ts: Types, ls: Layouts, t: i32): i32[] {
@@ -70,3 +81,33 @@ export function asEach(
 
 // Leaves the function with `o`.
 export function give(w: Walk, o: Opnd) { stmt(w.b, { rtHas: true, rtV: o }) }
+
+// The number that `none` gives where `v` is null, and else what `some_` gives of it.
+export function nullOr(
+  w: Walk,
+  v: Value,
+  none: () => Opnd,
+  some_: (x: Value) => Opnd,
+): Opnd {
+  const o = lasting(w, v.op)
+  const out = local(w.b, I32)
+  const test = isNull(w, o, v.ty)
+  const outer = openBody(w.b)
+  assign(w.b, out, none())
+  const then = closeBody(w.b, outer)
+  const other = openBody(w.b)
+  assign(w.b, out, some_(present(w, o, v.ty)))
+  stmt(w.b, sIf(test, then, closeBody(w.b, other), -1, true))
+  return ovOf(out)
+}
+
+// `x` mixed with the code `h`. Its high bits go into the low ones, so that the sum of several depends on which value has
+// which code.
+export function folded(w: Walk, h: Opnd, x: Opnd): Opnd {
+  const up = binary(w.b, I32, "mul", h, imm(I32, 31))
+  const both = binary(w.b, I32, "xor", x, up)
+  const wide = lasting(w, binary(w.b, I32, "mul", both, imm(I32, -1640531527)))
+  const high = binary(w.b, I32, "shru", wide, imm(I32, 15))
+  const mixed = binary(w.b, I32, "xor", high, wide)
+  return binary(w.b, I32, "mul", mixed, imm(I32, -2048144789))
+}
