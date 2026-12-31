@@ -1559,6 +1559,17 @@ print(j("x"))
 
 A name in a default means what it means where the function is declared.
 
+`__callsite__` is where the call is. Its parameter has the type `{ file: string, line: i32, col: i32 }`. If the type
+also has a field `arg: string`, that is the source text of the first argument, or of what is before the dot in `x.f()`:
+
+```vl
+function check(ok: boolean, at: { file: string, line: i32, col: i32, arg: string } = __callsite__): string {
+  return if ok { "ok" } else { "line \{at.line}: \{at.arg} is false" }
+}
+const n = 3
+print(check(n > 4)) // prints line 5: n > 4 is false
+```
+
 > Why: A library's default then uses the library's own names and not the caller's. `__callsite__` is the
 > position of the call, so it must be evaluated for each one. The other two are the same for every call.
 

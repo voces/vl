@@ -1915,12 +1915,10 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - a walk whose body holds a lambda or a nested function;
 - a label on the walk. A walk is not a loop: `break` and `continue` in it act on the loop around it, and
   are refused if there is none;
-- reading, setting or building a field whose type has a function type anywhere in it. For a read, the error is
-  "`x.[f]` at field `onClick` reads a function value, which a walk does not carry yet; a walk that
-  reads only `f.name` or `f.index` is accepted".
+- setting or building a field whose type has a function type anywhere in it: "field `onClick` holds a function, which a
+  record built by a walk cannot have yet; write the record out as `{ … }`".
 
-A walk that only reads can still take a record with such a field. Only the arm chosen for that field
-counts, so an arm that reads `x.[f]` for other types is accepted:
+A walk that only reads takes a record with such a field too:
 
 ```vl
 function sum<T>(x: T): i32 {

@@ -121,7 +121,8 @@ print(v) // prints 4
 ```
 
 A list, map, record or function is refused, and so is a union with one. Print an element or a field,
-or join a list into a string:
+or join a list into a string. To see a whole value while you write the program, use `debug`
+([STD3.6c](#std3-6c)):
 
 ```vl
 print([1]) // refused: print expects one scalar or string value
@@ -312,6 +313,7 @@ program's exports, on every host, also on one that you write.
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
+| `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
@@ -613,6 +615,74 @@ closed.
 > stops, so `vl run gen.vl | head` ends. 141 is what a shell reports in that case, and it is an exit code so
 > that every engine can give it. It replaces the code of `exit`, because without holding output back, the
 > program would have stopped at the write. It does not replace a trap, because a bug must not be hidden.
+
+### <a id="std3-6c"></a>**STD3.6c** Showing any value while you debug
+
+`inspect(x)` from `std:debug` gives the text of any value, on one line. `debug(x)` writes that text to standard error,
+with the place and the source text of `x`, and gives `x` back.
+
+```vl
+import { inspect } from "std:debug"
+
+type User = { name: string, hp: i32, items: string[] }
+const u: User = { name: "Ann", hp: 3, items: ["bow"] }
+print(inspect(u)) // prints { hp: 3, items: ["bow"], name: "Ann" }
+print(inspect([1.5, 0.0 / 0.0])) // prints [1.5, NaN]
+```
+
+```vl
+import { debug } from "std:debug"
+
+function area(w: i32, h: i32): i32 { return debug(w * h) } // to standard error: main.vl:3: w * h = 12
+print(area(3, 4)) // prints 12
+```
+
+Both take every value, and neither can fail:
+
+| value | text |
+| --- | --- |
+| a number, `boolean` or `null` | as in a string, and `null` |
+| a string, also one by itself | in quotes, with escapes: `"a\nb"` |
+| a list | `[1, 2]` |
+| a record | `{ hp: 3, name: "Ann" }`, with the fields in the order of a walk ([functions.md §T9.12](functions.md#t9-12)) |
+| a map or a set | `Map { "a": 1 }`, `Set { 1, 2 }`, and so for `IdentityMap` and `IdentitySet` |
+| a value of a `new` type | as the value it holds |
+| a function, or a vector | `<function>`, `<vector>` |
+
+**A type's own `toString` writes its values**, wherever they stand. So what a type hides in a string stays hidden here:
+
+```vl
+import { inspect } from "std:debug"
+
+type Password = new string
+function toString(self: Password): string { return "***" }
+print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
+```
+
+Which `toString` that is, is decided as for `\{x}` ([lexical.md §L7.3a](lexical.md#l7-3a)). A `toString(self: T)` that
+calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
+
+**A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
+about a million bytes.
+
+```vl
+import { inspect } from "std:debug"
+
+type Node = { v: i32, next: Node | null }
+const n: Node = { v: 1, next: null }
+n.next = n
+print(inspect(n)) // prints { next: …, v: 1 }
+```
+
+**The text is for reading.** It may change with any release, so do not read it back or compare it. To store a value,
+use JSON ([STD3.10a](#std3-10a)).
+
+A call of `debug` is reported as a warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)), so that it is not left in a
+finished program. A call of `inspect` is not.
+
+> Why: `\{x}` and `print` take only values whose text someone has decided on, so a record with a password does not end
+> up in a log by accident. While you look for a bug you want to see everything. That has a name of its own, so a reader
+> sees which of the two is meant. A string is in quotes, since `debug` would not show an empty one otherwise.
 
 ### <a id="std3-7"></a>**STD3.7** Reading standard input
 

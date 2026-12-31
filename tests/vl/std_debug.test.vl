@@ -1,0 +1,52 @@
+// `debug` of `std:debug`: what it writes to standard error, also with `-O`. What `inspect` gives is
+// tests/cases/std/inspect-*.vl.
+
+import { expect, it, toEqual } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { split } from "std:str"
+import { env, scratchDir, vl, writeOrFail } from "./support/harness"
+
+const SRC = "import { debug } from \"std:debug\"\n"
+  + "type User = { name: string, hp: i32 }\n"
+  + "const u: User = { name: \"Ann\", hp: 3 }\n"
+  + "function area(w: i32, h: i32): i32 { return debug(w * h) }\n"
+  + "print(area(3, 4))\n"
+  + "u.debug()\n"
+  + "print(debug([\n  u.hp, // now\n  1\n]).length)\n"
+
+// The lines on standard error of `vl <verb>` on the program, without the directory it is in, behind its output.
+function said(verb: string, flags: string[]): string[] {
+  const dir = scratchDir("std-debug")
+  writeOrFail(dir + "/t.vl", SRC)
+  const r = vl(
+    [
+      verb,
+      dir + "/t.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      ...flags,
+    ],
+  )
+  const err = split(decodeUtf8Lossy(r.stderr), "\n").filter(
+    (l) => l.includes("t.vl:"),
+  )
+  return [
+    decodeUtf8Lossy(r.stdout),
+    ...err.map((l) => l.slice(l.indexOf("t.vl:"), l.length)),
+  ]
+}
+
+const WANT = [
+  "12\n2\n",
+  "t.vl:4: w * h = 12",
+  "t.vl:6: u = { hp: 3, name: \"Ann\" }",
+  "t.vl:7: [ u.hp, 1 ] = [3, 1]",
+]
+
+it("writes the place, the source text and the value to standard error", () => {
+  expect(said("run", [])).toEqual(WANT)
+})
+
+it("writes the same with -O", () => {
+  expect(said("run", ["-O"])).toEqual(WANT)
+})
