@@ -13,6 +13,7 @@ import {
   branch,
   closeBody,
   imm,
+  isOver,
   let_,
   local,
   loop,
@@ -27,13 +28,13 @@ import { forEach } from "./build_lists"
 import { asEach, give, kindsAt, recordsAt } from "./by_layout"
 import {
   FITS,
+  MAY_FIT,
   NEVER_FITS,
   hasOwnHash,
   holdsRecord,
   kindOf,
   knownAs,
   least,
-  most,
   ownOf,
   tests,
 } from "./fits"
@@ -96,6 +97,7 @@ import {
   areOfOne,
   areOtherNumbers,
   canBeEqual,
+  equalFits,
   haveOtherNames,
   haveOtherNumbers,
   holdsItself,
@@ -447,7 +449,8 @@ function equalOf(
   if isParted(run.ts, a) || isParted(run.ts, b) {
     const areDone = [a, b].every((t) => isByContent(run.ts, t))
       && byLayout(w, ls, x, y, [a, b], each)
-    give(w, bothAre(w, x, y, how, areDone))
+    // Where both sides are records alone, that was all.
+    if !isOver(w.b) { give(w, bothAre(w, x, y, how, areDone)) }
   } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
@@ -591,7 +594,7 @@ function byLayout(
       if ys.includes(one.ty)
         && !canMeet(w, one.ty, one.ty)
         && isOneWithItself(ts, ls, one.ty, one.ty, how) {
-        when(w.b, isSame(w, p.op, q.op), () => { give(w, takenByBoth(w, one, one.ty, both)) })
+        when(w.b, isSame(w, p.op, q.op), () => { give(w, takenByBoth(w, one, one, both)) })
       }
       const near = ys.filter(
         (t) => canMeet(w, one.ty, t)
@@ -603,7 +606,7 @@ function byLayout(
         near,
         (other) => {
           orFalse(w, bothAre(w, one, other, asValues(how)))
-          give(w, takenByBoth(w, one, other.ty, both))
+          give(w, takenByBoth(w, one, other, both))
         },
         true,
       )
@@ -614,43 +617,71 @@ function byLayout(
   return true
 }
 
-// Whether record `one`, which is equal to one stored as `other`, is of both types of one of `both`. What their types leave
-// open, as a field that may be null, is a test of what it holds.
-function takenByBoth(w: Walk, one: Value, other: i32, both: TwoTypes[]): Opnd {
-  const fits = (t: i32) => alikeFits(w.ts, one.ty, other, t)
+// Whether record `one`, which is equal to `other`, is of both types of one of `both`. What their types leave open, as a
+// field that may be null, is a test of what they hold.
+function takenByBoth(
+  w: Walk,
+  one: Value,
+  other: Value,
+  both: TwoTypes[],
+): Opnd {
+  const fits = (t: i32) => equalFits(w.ts, one.ty, other.ty, t)
   if both.some((k) => fits(k.a) == FITS && fits(k.b) == FITS) {
     return imm(BOOL, 1)
   }
-  const x = lasting(w, one.op)
+  const x = plain(one.ty, lasting(w, one.op))
+  const y = plain(other.ty, lasting(w, other.op))
   for k in both {
-    if oneFits(w.ts, one.ty, other, k) == NEVER_FITS { continue }
-    const has = [k.a, k.b]
-      .filter((t) => fits(t) != FITS)
-      .reduce(
-        (o, t) => binary(w.b, BOOL, "and", o, testOf(w, x, one.ty, t)),
-        imm(BOOL, 1),
-      )
+    if oneFits(w.ts, x.ty, y.ty, k) == NEVER_FITS { continue }
+    const has = binary(
+      w.b,
+      BOOL,
+      "and",
+      isTaken(w, x, y, k.a, true),
+      isTaken(w, x, y, k.b, true),
+    )
     when(w.b, has, () => { give(w, imm(BOOL, 1)) })
   }
   return imm(BOOL, 0)
 }
 
+// Whether `x` and `y`, which are equal, are of type `m`. `byField`: of two records, one may say it of one field and the
+// other of the next.
+function isTaken(w: Walk, x: Value, y: Value, m: i32, byField: boolean): Opnd {
+  const fit = equalFits(w.ts, x.ty, y.ty, m)
+  if fit != MAY_FIT { return imm(BOOL, if fit == FITS { 1 } else { 0 }) }
+  if [x, y].every((v) => tests(w.ts, v.ty, m) != NEVER_FITS) {
+    return testOf(w, x.op, x.ty, m)
+  }
+  const n = kindOf(w.ts, m)
+  if byField && n.form == "record" {
+    let all = imm(BOOL, 1)
+    for name, i in n.names {
+      const p = readField(w, x, name, -1)
+      const q = readField(w, y, name, -1)
+      const part = isTaken(
+        w,
+        plain(p.ty, lasting(w, p.op)),
+        plain(q.ty, lasting(w, q.op)),
+        n.kids[i],
+        false,
+      )
+      all = binary(w.b, BOOL, "and", all, part)
+    }
+    return all
+  }
+  return binary(
+    w.b,
+    BOOL,
+    "or",
+    testOf(w, x.op, x.ty, m),
+    testOf(w, y.op, y.ty, m),
+  )
+}
+
 // Whether two equal records stored as `x` and `y` are of both types of `k`, as far as the types tell.
 function oneFits(ts: Types, x: i32, y: i32, k: TwoTypes): i32 {
-  return least(alikeFits(ts, x, y, k.a), alikeFits(ts, x, y, k.b))
-}
-
-function alikeFits(ts: Types, x: i32, y: i32, m: i32): i32 {
-  const p = storedFits(ts, x, m)
-  const q = storedFits(ts, y, m)
-  return if p == NEVER_FITS || q == NEVER_FITS { NEVER_FITS } else { most(p, q) }
-}
-
-// Whether a record stored as `t`, which has no other fields, fits `m`.
-function storedFits(ts: Types, t: i32, m: i32): i32 {
-  const has = kindOf(ts, t)
-  const wants = kindOf(ts, m)
-  return if wants.names.every((f) => has.names.includes(f)) { tests(ts, t, m) } else { NEVER_FITS }
+  return least(equalFits(ts, x, y, k.a), equalFits(ts, x, y, k.b))
 }
 
 // Whether `a` and `b`, two parts, are equal, or are one key where `how` says so. `areRecordsDone`
@@ -693,7 +724,7 @@ export function bothAre(
       -1,
       (x, y) => {
         const areRecords = [x, y].every(
-          (v) => kindOf(w.ts, v.ty).form == "record",
+          (v) => membersOf(w.ts, v.ty).every((m) => kindOf(w.ts, m).form == "record"),
         )
         if areRecordsDone && areRecords { return plain(BOOL, imm(BOOL, 0)) }
         // Numbers of two types are never equal here.

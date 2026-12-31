@@ -3,6 +3,8 @@
 
 import { every, includes, some } from "std:array"
 import {
+  FITS,
+  MAY_FIT,
   NEVER_FITS,
   NO,
   holdsName,
@@ -10,7 +12,9 @@ import {
   isRecord,
   kindOf,
   knownAs,
+  least,
   madeKind,
+  most,
   stands,
   tests,
 } from "./fits"
@@ -531,6 +535,87 @@ function takenAs(ts: Types, t: i32, at: i32[]): i32[] {
     if isTaken { out.push(i) }
   }
   return out
+}
+
+// How well a value fits `m` that is equal to one of the other type, where one is stored as an `x` and the other as a `y`:
+// what either type says of a part goes for both. A list, map or set whose parts have no value in common is empty in both,
+// and so of every type of its form (E3.1a).
+export function equalFits(ts: Types, x: i32, y: i32, m: i32): i32 {
+  return equalIsOf(ts, x, y, m, Map())
+}
+
+function equalIsOf(
+  ts: Types,
+  x: i32,
+  y: i32,
+  m: i32,
+  known: Map<string, i32>,
+): i32 {
+  const n = kindOf(ts, x)
+  const o = kindOf(ts, y)
+  const z = kindOf(ts, m)
+  if z.form == "record"
+    && [n, o].some(
+      (r) => r.form == "record" && !z.names.every((f) => r.names.includes(f)),
+    ) {
+    return NEVER_FITS
+  }
+  const p = tests(ts, x, m)
+  const q = tests(ts, y, m)
+  if p != NEVER_FITS && q != NEVER_FITS { return most(p, q) }
+  const key = [x, y, m].map((t) => typeKey(ts, t)).join(",")
+  const had = known[key]
+  if had != null { return had }
+  // Inside itself it adds nothing.
+  known[key] = FITS
+  const got = partsFit(ts, x, y, m, known)
+  known[key] = got
+  return got
+}
+
+// `equalIsOf` where one of the types says no: by their members or their parts.
+function partsFit(
+  ts: Types,
+  x: i32,
+  y: i32,
+  m: i32,
+  known: Map<string, i32>,
+): i32 {
+  const xs = membersOf(ts, x)
+  const ys = membersOf(ts, y)
+  const ks = membersOf(ts, m)
+  if xs.length > 1 || ys.length > 1 || ks.length > 1 {
+    let low = FITS
+    let high = NEVER_FITS
+    for a in xs {
+      for b in ys {
+        if !canBeEqual(ts, a, b) { continue }
+        let best = NEVER_FITS
+        for k in ks { best = most(best, equalIsOf(ts, a, b, k, known)) }
+        low = least(low, best)
+        high = most(high, best)
+      }
+    }
+    return if high == NEVER_FITS || low == FITS { high } else { MAY_FIT }
+  }
+  const n = kindOf(ts, x)
+  const o = kindOf(ts, y)
+  const z = kindOf(ts, m)
+  if n.form != z.form || o.form != z.form { return NEVER_FITS }
+  const isRecord = z.form == "record"
+  if !isRecord && !["list", "map", "set"].includes(z.form) {
+    return if areInts(ts, x, y) { most(tests(ts, x, m), tests(ts, y, m)) } else { NEVER_FITS }
+  }
+  let all = FITS
+  for kid, i in z.kids {
+    const a = n.kids[if isRecord { n.names.indexOf(z.names[i]) } else { i }]
+    const b = o.kids[if isRecord { o.names.indexOf(z.names[i]) } else { i }]
+    if !isRecord && ["apart", "numbers"].includes(overlap(ts, a, b, true).how) {
+      return FITS
+    }
+    all = least(all, equalIsOf(ts, a, b, kid, known))
+  }
+  return all
 }
 
 function placeMembers(ts: Types, t: i32): i32[] {

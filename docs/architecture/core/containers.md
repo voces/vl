@@ -207,14 +207,13 @@ it is stored. The round that makes the value notes what it is compared at (`Walk
 differently the program is refused. Beside a small integer, one that isn't written out makes the
 compare go by value (`byValue` in `overlap`).
 
-**Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where one is in a box and they have
-over nine pairs of members, or where a record may be of two members. Fewer pairs go in place. The function compares two
-records by their layouts (`equals.vl:byLayout`) and asks whether both unions have a member with the same fields that
-takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of the layouts, or by a test where they leave it open, as with an
-`i64 | null` beside an `i64` (`takenByBoth`). It is made from the types that name it alone, so a side that its place
-knows as another type (`isAsIs`) doesn't use it. Such a side, one written out, two members that can't be compared, and
-`deepEqual`, whose list of what it met takes no value in a box, get code for each pair at each place. A gap: there,
-inside another value, and beside a `new` type or a `readonly` field, a record that fits two members goes by its box.
+**Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where both are in boxes and have over
+nine pairs of members, or where one is in a box and a record may be of two members. Fewer pairs go in place. The
+function compares two records by their layouts (`equals.vl:byLayout`) and asks whether both unions have a member with
+the same fields that takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of the layouts (`overlaps.vl:equalFits`), or
+by a test where they leave it open, as with an `i64 | null` beside an `i64` (`takenByBoth`). It is made from the types
+that name it alone. So a side that its place knows as another type (`isAsIs`), or that lost a member to a test
+(`leftMembers`), doesn't use it. Such a side, one written out, two members that can't be compared, and `deepEqual` don't either.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
@@ -273,7 +272,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 - Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
-  `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
+  `haveOtherNames` says that the places of parts count, `areOfOne` where they stop to, `equalFits` what a record is of.
+- An answer of `==` that changes with how many members a union has, or the one a record went in as (but see Gaps).
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
   and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
 
@@ -281,16 +281,14 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 
 `tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and `tests/vl/core/linked/equals.vl` compile small
 programs, load what comes out and compare their output or their refusal, and `tests/vl/core/storage.test.vl` asks
-`brokenBy` directly. Random values of one type are
-compared, and used as keys, where the answer is known from how they were made.
+`brokenBy` directly. Random values are compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
-  stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
-  made at one of the types and refused.
+  stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is refused.
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
@@ -299,8 +297,8 @@ compared, and used as keys, where the answer is known from how they were made.
 - An empty container goes to the one member that isn't nominal though a nominal one takes it too: `Map()` or `Set()` at
   `N | Map<string, boolean>`, a variable that holds an empty list, `[[]]`, and `[]` beside a nominal type made of a
   union. Only an `[]` beside nominal lists is refused as one of several.
-- A record that holds one of two containers, as `({ b: i32[] } | { b: (i32 | null)[] })[]` or a list of either, is given the layouts of both
-  in its field. A read of `b` stops the compiler, and a write to such a container that only one type takes is refused.
+- A record that holds one of two containers, as `({ b: i32[] } | { b: (i32 | null)[] })[]`, is given the layouts of both in
+  its field. A read of `b` stops the compiler, and a write to such a container that only one type takes is refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:
@@ -324,6 +322,8 @@ compared, and used as keys, where the answer is known from how they were made.
 - `x == y` is false where nothing stored says which member of its union a value is, and only the first of them is kept
   apart from the other side by a `new` type: for one `{ z: A }` as an `{ readonly z: i32 } | { z: A }` and as an
   `{ readonly z: A } | { z: A }`, `type A = new i32`.
+- A record that fits two members of a union goes by its box where a test took one of them, beside a value written out,
+  inside another value, and beside a `new` type or a `readonly` field.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
