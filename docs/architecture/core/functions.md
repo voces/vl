@@ -327,6 +327,7 @@ Each of these is refused by name.
   writes (`own_records.vl`).
 - A lambda in place at a union takes the types of its unwritten parameters from the members with its written ones, and is
   refused where its body fits only another. `functions.vl:takesWritten` judges what is written beside `stands.vl:standsAt`.
+  The step that removes both: `lambdaHere` walks the lambda at each member and keeps those where it has no fault.
 - A call of a value of type `F | G` that no test has narrowed, where their parameters differ and neither takes the other.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
