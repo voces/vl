@@ -223,7 +223,7 @@ With another message:
 
 - Two functions that only ever call each other, one of them generic, stop the compiler with "internal compiler error: … an
   arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends:
-  `function getU(n: i32): U { return match n { 0 => get<A>(n); 1 => get<A>(n); _ => get<C>(n) } }`, where
+  `function getU(n: i32): U { return match n { 0 => get<A>(n), 1 => get<A>(n), _ => get<C>(n) } }`, where
   `get<T>` gives `getU(n)` for a `T` that fits `type U = A | C`.
 - `type T = A & {` with a line break after the brace doesn't parse: "expected an identifier but found end of line". A
   name for each side works.
