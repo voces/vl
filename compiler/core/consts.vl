@@ -37,7 +37,8 @@ import { F32, F64, I32, I64, intText } from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
 // is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
-// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more.
+// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more. `own` says that a decimal way
+// beside a radix literal comes to an `i64`, though no number in it needs one: a calculation around the choice wraps (T2.3b).
 
 // `op` "pick" is `kids[0]` where boolean `at` is true, or where `by` says that number `at` is one of its ways, else
 // `kids[1]`, and is in no other tree.
@@ -54,6 +55,7 @@ export type Tree = {
   bits: boolean,
   wide: boolean,
   long: boolean,
+  own: boolean,
   at: Opnd,
   atTy: i32,
   by: Ways | null,
@@ -95,6 +97,7 @@ export function literalTree(text: string): Tree {
     bits: v.cxPat,
     wide,
     long: false,
+    own: false,
     at: NOTHING_AT,
     atTy: -1,
     by: null,
@@ -126,6 +129,7 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
     bits,
     wide,
     long: x.long || y.long,
+    own: x.own || y.own,
     at: cond,
     atTy: -1,
     by,
@@ -193,8 +197,7 @@ function readAs(t: Tree, bits: boolean, wide: boolean): Tree {
   )
   r.bits = bits
   r.wide = wide
-  // A calculation of small numbers that comes to an `i64` is one here, and wraps in a larger calculation (T2.3b).
-  if t.op != "pick" && !t.bits && aloneType(t) == I64 { r.alone = I64 }
+  r.own = if t.op == "pick" { r.kids.some((k) => k.own) } else { t.own || !t.bits && !t.wide && !readsSign(t) && aloneType(t) == I64 }
   return r
 }
 
@@ -211,6 +214,7 @@ export function countTree(count: Opnd, ty: i32): Tree {
     bits: false,
     wide: false,
     long: false,
+    own: false,
     at: count,
     atTy: ty,
     by: null,
@@ -244,6 +248,7 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     bits: t.bits,
     wide: t.wide,
     long: t.long,
+    own: t.own,
     at,
     atTy: t.atTy,
     by: t.by,
@@ -292,6 +297,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
     bits: op != "float" && deciding.some((k) => k.bits),
     wide: long || !least && deciding.some((k) => k.wide),
     long,
+    own: false,
     at: NOTHING_AT,
     atTy: -1,
     by: null,
@@ -536,7 +542,7 @@ export function aloneType(t: Tree): i32 {
 
 function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
-  if t.long { return I64 }
+  if t.long || t.own { return I64 }
   if isRun(t) {
     // Beside a radix literal it wraps at the width of the literals, as one that is known here does. A shift that needs
     // more is refused there (`isPast`).
@@ -605,6 +611,7 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   if bad.amiss != "none" { return bad }
   if whole {
     if t.float { return wrong("float", spelled(t)) }
+    if t.own && ty == I32 { return wrong("range", signed(exact(t))) }
     return wholeAt(t, ty, placeReading(t, ty))
   }
   if ty == F32 { cexAtF32(true) }
@@ -766,7 +773,7 @@ function runAt(t: Tree, ty: i32, given: Reading | null): ConstAt {
 // at the width `to` names.
 export function castFrom(t: Tree, to: i32): i32 {
   if t.float { return F64 }
-  if to == I64 || t.bits && (t.wide || to == F64) { return I64 }
+  if to == I64 || t.bits && (t.wide || t.own || to == F64) { return I64 }
   return if t.bits { I32 } else { aloneType(t) }
 }
 
@@ -861,7 +868,7 @@ function isIn(r: Range, ty: i32): boolean {
 // a radix literal wraps instead, as one known here does, but for a shift's count.
 export function isPast(t: Tree, ty: i32): boolean {
   if !t.open || t.ways == 1 || ty != I32 && ty != I64 { return false }
-  return if t.bits { isLongChoice(t) && shiftsPast(t, ty) } else { leaves(t, ty, null) }
+  return if t.own { ty == I32 } else if t.bits { isLongChoice(t) && shiftsPast(t, ty) } else { leaves(t, ty, null) }
 }
 
 // Whether a shift in `t` that the program computes may have a count that `ty` has no bit for.

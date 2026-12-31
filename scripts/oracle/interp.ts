@@ -856,7 +856,7 @@ function shiftTree(e: Expr): boolean {
 function constLike(e: Expr): boolean {
   if (isConstTree(e) || shiftTree(e)) return true;
   if (e.k === "un") return (e.op === "-" || e.op === "~") && constLike(e.e);
-  if (e.k === "bin") return ["+", "-", "*", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && constLike(e.l) && (constLike(e.r) || ["<<", ">>", ">>>"].includes(e.op));
+  if (e.k === "bin") return ["+", "-", "*", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && constLike(e.l) && (constLike(e.r) || ["<<", ">>", ">>>"].includes(e.op));
   if (e.k === "if") {
     const tail = (b: Stmt[] | null) => { const t = b && b.length ? b[b.length - 1] : null; return !!t && t.k === "expr" && constLike(t.e); };
     return tail(e.t) && tail(e.f);
@@ -4162,7 +4162,7 @@ export class Interp {
       const kTy: Ty | null = k ? { k: "name", name: k, args: [] } : null;
       l = this.eval(e.l, env, !exp ? peerCtx(e.l, kTy) : atPeer(e.l, k) ? kTy : exp);
     } else {
-      // A constant shifted by a variable count, compared with an `i64`, is one too.
+      // A constant shifted by a variable count, or a calculation with a choice, compared with an `i64`, is one too.
       const besideI64 = (x: Expr, o: Expr) => cmpOp && !isConstTree(x) && constLike(x) && this.staticKind(o, env) === "i64" ? I64_TY : null;
       l = lF64 ? this.convert(this.eval(e.l, env, F64_TY), F64_TY, env) : this.eval(e.l, env, arithOp ? exp : besideI64(e.l, e.r));
       const k = numKind(l);
@@ -5153,7 +5153,9 @@ export class Interp {
     // shift count makes no tree a radix tree.
     if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && (v.join ? joinHasRadix(e.e) : valueHasRadix(e.e))) {
       const w64 = k === "f64" || v.radix === 64 || v.wideDec;
-      const n = v.join && v.negLone || negatedRadix(e.e) ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
+      // A second minus makes it a calculation, which `as f32` wraps at 32 bits.
+      const digits = v.join && v.negLone || negatedRadix(e.e) && !(k === "f32" && e.e.k === "un" && e.e.e.k === "un");
+      const n = digits ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
       return radixFloat(n, k === "f64" ? 64 : 32, true);
     }
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
