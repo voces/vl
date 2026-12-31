@@ -219,7 +219,7 @@ export function canBeEqual(
 
 // `known` has the answers so far. A pair inside itself adds nothing to its own. `byBase`: nominal types keep nothing
 // apart. By "text" and as "kept", an empty list, map or set is of the type that it was made with; as "kept", so is each
-// number.
+// number, and a literal type is its base, as what is stored in a part says no more.
 function equalIn(
   ts: Types,
   a: i32,
@@ -240,7 +240,7 @@ function equalIn(
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
-  if l != s && r != t && l == r { return s == t }
+  if by != "kept" && l != s && r != t && l == r { return s == t }
   if l != s || r != t { return equalIn(ts, l, r, byBase, known, by) }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
@@ -302,7 +302,7 @@ export function joining(
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
   const key = pairKey(s, t)
-  const isLinked = ts.linking[key] ?? areLinked(ts, holdersIn(ts, [s, t]))
+  const isLinked = ts.linking[key] ?? mayLink(ts, s, t)
   ts.linking[key] = isLinked
   if !isLinked { return if isTwo { "apart" } else { "parts" } }
   let rest = placeMembers(ts, s).concat(placeMembers(ts, t))
@@ -319,7 +319,58 @@ export function joining(
   for c in one {
     for x in madeKind(ts, c).kids { parts.push(x) }
   }
-  return if one.some((c) => c != one[0]) && areLinked(ts, holdersIn(ts, parts)) { "alike" } else { "parts" }
+  const areAlike = one.some((c) => c != one[0])
+    && (areLinked(ts, holdersIn(ts, parts))
+    || one.some(
+    (c) => one.some((d) => hidesHolder(ts, c, d, Set())),
+  ))
+  return if areAlike { "alike" } else { "parts" }
+}
+
+// Whether members of `s` and `t` can make others one, or hide what others show.
+function mayLink(ts: Types, s: i32, t: i32): boolean {
+  const all = holdersIn(ts, [s, t])
+  if all.length < 2 { return false }
+  const ms = placeMembers(ts, s).concat(placeMembers(ts, t))
+  return areLinked(ts, all)
+    || ms.some((c) => ms.some((d) => hidesHolder(ts, c, d, Set())))
+}
+
+// Whether a value seen as a `t` may have a list, map or set at any depth in a field that `t` does not show and type
+// `own` does. Two empty ones there are alike (T4.3): no place says what they are.
+export function hidesHolder(
+  ts: Types,
+  own: i32,
+  t: i32,
+  done: Set<i64>,
+): boolean {
+  const a = shapeOf(ts, own)
+  const b = shapeOf(ts, knownAs(ts, t))
+  const key = pairKey(a, b)
+  if a == b || done.has(key) { return false }
+  done.add(key)
+  return shapeMembers(ts, a).some((m) => {
+    const x = madeKind(ts, m)
+    return x.kids.length > 0
+      && shapeMembers(ts, b).some((k) => {
+      const y = madeKind(ts, k)
+      if x.form != y.form || !canBeEqual(ts, m, k) { return false }
+      for kid, i in x.kids {
+        const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
+        if j < 0 {
+          if holdsContainer(ts, kid) { return true }
+        } else if j < y.kids.length && hidesHolder(ts, kid, y.kids[j], done) {
+          return true
+        }
+      }
+      return false
+    })
+  })
+}
+
+// Whether a value of type `t` is or holds a list, map or set.
+export function holdsContainer(ts: Types, t: i32): boolean {
+  return holdersIn(ts, [t]).length > 0
 }
 
 // Whether a value may be both an `a` and a `b`, an empty list, map or set by the type that it was made with.
@@ -427,7 +478,7 @@ export function differInNumbers(ts: Types, a: i32, b: i32): boolean {
 function areTwoNumbers(ts: Types, a: i32, b: i32): boolean {
   const s = literalBase(ts, rootOf(ts, a))
   const t = literalBase(ts, rootOf(ts, b))
-  return s != t && isNum(s) && isNum(t)
+  return s != t && isNumber(s) && isNumber(t)
 }
 
 // Whether `a` and `b` are two types of which one is nominal, so that no value is of both (T10.2). A union is told apart

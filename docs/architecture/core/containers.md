@@ -200,8 +200,11 @@ are numbers in a part of several types, which is compared member by member (`tes
 Nothing stored says of what type an empty list is, but its place or the box of a union does. `overlaps.vl:areOthers` says
 it of two places, and `joining` of two members of one union, also for keys (`equals.vl:bothAre`). Members that share a
 value make those that they link one, since `==` has to be transitive for keys. If the parts of linked members are linked
-only when taken together, any two empty ones in them are equal (`Mode.alike`), also at another part than the one that
-is linked. A list written out
+only when taken together, or one of them hides a list that another shows (`overlaps.vl:hidesHolder`), any two empty ones in
+them are equal (`Mode.alike`), also at another part than the one that is linked. So are two in a field that no place
+shows, which `equals.vl:showsField` tells: a layout alone doesn't, so a compare of records at such a place reads their
+layouts itself. `joining` tells two types apart by what a part's storage says too, so a literal or nominal type is its
+base there and field names say nothing; else `a == b` and `[a] == [b]` would differ. A list written out
 as `[]` beside several list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave
 a type (`exprs.vl:isOpenBeside`): it is equal to every empty one.
 Two members with numbers of two types in the same part are equal only where that part is null in both
@@ -275,7 +278,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
   `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
   and `overlaps.vl:areNeverOne` says for two members (`exprs.vl:unlike`) whether they are never equal.
-- Two empty lists, maps or sets of types that share no value that a `==` or a map takes for one.
+- Two empty lists, maps or sets of one union that a `==` finds equal and a `==` of parts or keys doesn't: `joining` alone
+  answers for all of them.
 
 ## How it is checked
 
@@ -310,8 +314,7 @@ compared, and used as keys, where the answer is known from how they were made.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- Refused: a map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`),
-  `m[k] += v` on it, and a key with a `readonly` number that a view reads as another type.
+- Refused: a key with a `readonly` number that a view reads as another type.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
