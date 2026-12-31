@@ -419,7 +419,13 @@ export function ioImports(write) {
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  */
 function inbound(k, v, where, cx, key = 0) {
-  const bad = () => new VlLoadError(`${where}: ${String(v)} is not a ${KIND_NAMES[k]}`);
+  const bad = () => {
+    let shown = "an object";
+    try {
+      shown = String(v);
+    } catch { /* it has no text */ }
+    return new VlLoadError(`${where}: ${shown} is not a ${KIND_NAMES[k]}`);
+  };
   switch (k) {
     case I32:
       if (!Number.isInteger(v) || /** @type {number} */ (v) < -(2 ** 31) || /** @type {number} */ (v) >= 2 ** 31) throw bad();
@@ -729,7 +735,7 @@ export async function load(source, options = {}) {
   const exports = {};
   /** The module's exports, for the helpers among them. */
   const helpers = () => {
-    if (!rawExports) throw new VlLoadError("the module is not instantiated yet");
+    if (!rawExports) throw new VlLoadError("the module is not instantiated yet, so no text or bytes can cross; load it without `deferStart: false`");
     return rawExports;
   };
   /** Each reference handed out, with the type numbers it was handed out at. @type {WeakMap<object, Set<number>>} */

@@ -96,7 +96,9 @@ extern function load(id: i32): string
 
 export function show(id: i32) {
   const unit = fromJson<Unit>(load(id))
-  if !(unit is JsonError) { draw([unit].toJson()) }
+  if unit is JsonError { return }
+  const text = [unit].toJson()
+  if !(text is JsonError) { draw(text) }
 }
 ```
 
@@ -107,8 +109,8 @@ extern function draw(units: i32[]): void // refused: cannot cross a host boundar
 To share many bytes without a copy, pass a `Buf`'s `base` and `length` as two `i32`s. The host
 reads the bytes through the module's exported `memory`.
 
-A host function cannot answer later: a JavaScript function that returns a promise is refused
-when it is called.
+A host function cannot answer later. When a JavaScript function returns a promise, the call fails,
+unless the extern is `: void`: then the promise is ignored.
 
 ## The return type is required
 
@@ -185,8 +187,9 @@ How the values of exports and externs cross:
 * Any other value of an export (a record, a list) is an opaque object you can pass back to the same instance.
 
 The loader refuses, by name, a value outside its type. Examples are an `i32` argument of `1.5`,
-an extern that returns `null` for a `string`, or a string holding a lone surrogate, such as half
-an emoji. It throws a `VlLoadError` from the call.
+an extern that returns `null` for a `string`, a string holding a lone surrogate, such as half an emoji,
+or a string of the program that is not valid UTF-8. The call throws a `VlLoadError`, and `load`
+rejects with it when the program's top level made the call.
 
 A module whose externs take or return a `string` or a `u8[]` needs version 0.2.0 or later of the
 loader. An older one refuses to load it and names the `vl-abi generation`: update the package.
@@ -243,7 +246,7 @@ them either way:
 * use `wasm-merge` (below).
 
 Link only numbers and booleans this way. Two units can hold a `string` or a `u8[]` in different wasm
-types, and then the link fails. Load both with the loader instead, and pass `vl.exports` of the one
+types, and then the link fails. If the types match, both units share one list. Load both with the loader instead, and pass `vl.exports` of the one
 as the `externs` of the other. It copies each value.
 
 ## `extern let` and `extern const` — globals the host owns

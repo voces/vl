@@ -43,6 +43,7 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
 
 A module with no `vl-abi` section (built before it existed, or stripped) still loads. Its
 exports are then the raw wasm exports, as `vl build --dts` declares them in `VlExports`.
+Its externs are given raw wasm values too, as in `VlImports`: a string is an opaque reference.
 
 `vl build --dts app.d.ts` writes `VlApi`, the type of `vl.exports`:
 `load(bytes) as Promise<Loaded & { exports: VlApi }>`. It writes `VlExterns` too, the type of the

@@ -84,6 +84,14 @@ const boundaryMatches = (wasm: string, text: string) => {
     [...abi.externs, ...abi.externGlobals].map((r) => r.name).sort(),
     importEntries(bytes).filter((i) => i.module === "extern").map((i) => i.name).sort(),
   );
+  // The JS type of each kind that an extern in the fixture has.
+  const JS = ["void", "number", "bigint", "number", "number", "boolean", "string", "Uint8Array"];
+  const taken = text.split("export interface VlExterns {\n")[1];
+  for (const r of abi.externs) {
+    const types = new RegExp(`^  ${r.name}\\??\\((.*)\\): (\\w+);$`, "m").exec(taken);
+    const params = types?.[1] ? types[1].split(", ").map((p) => p.split(": ")[1]) : [];
+    sameList(`VlExterns types of ${r.name}`, [...r.params, r.result].map((k) => JS[k]), [...params, types?.[2] ?? ""]);
+  }
   const exported = new Set(exportEntries(bytes).map((e) => e.name));
   const missing = [...abi.exports, ...abi.globals].filter((r) => !exported.has(r.name));
   if (missing.length) throw new Error(`vl-abi rows with no export: ${missing.map((r) => r.name)}`);

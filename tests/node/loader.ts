@@ -492,12 +492,13 @@ for (const flags of [[], ...(WASM_OPT ? [["-O"], ["-O3"]] : [])]) {
       [undefined, "undefined is not a string"],
       [null, "null is not a string"],
       [5, "5 is not a string"],
+      [Object.create(null), "an object is not a string"],
       [Promise.resolve("a"), "[object Promise] is not a string"],
       ["\ud83d", "lone surrogate"],
     ] as const) {
       answer = () => v;
-      await refused(String(v), () => vl.exports.again("a"), "extern `ask` result: ");
-      await refused(String(v), () => vl.exports.again("a"), has);
+      await refused(has, () => vl.exports.again("a"), "extern `ask` result: ");
+      await refused(has, () => vl.exports.again("a"), has);
     }
     await refused("bytes that are not UTF-8", () => vl.exports.broken(), "extern `say` argument 0: the module's string is not UTF-8");
   });

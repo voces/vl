@@ -81,8 +81,9 @@ code-offset delta to the trap renderer.
     generation.
   - The loader refuses a generation or kind it does not read, says to update the package, and names
     both: "(vl-abi generation 3; this loader reads 1 to 2)". Nothing is passed raw.
-  - A module with no section, because it was built earlier or stripped, still loads. Print and
-    externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
+  - A module with no section, because it was built earlier or stripped, still loads. Print works,
+    and every export and extern is raw, as the `.d.ts`'s `VlExports` and `VlImports` describe: an
+    extern is given a string as a reference.
   - Neither side moves in lockstep with the other: each side
     names what it lacks.
 - **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `release.yml`
@@ -161,8 +162,7 @@ its type's own domain key, and a function value crosses back into a position of 
 `boolean` in both; neither reads an annotation's spelling.
 
 Extern rows and exported globals pass their declared type through the same function. The checker
-admits only the types of [M8.2](../spec/modules.md#m8-2) there, and records them by name. Any other name is an internal
-error, not a fallback.
+admits only the types of [M8.2](../spec/modules.md#m8-2) there, and records them by name.
 
 **Boundary helpers.** The module exports the helpers when either of these holds:
 
@@ -227,8 +227,8 @@ vl.instance;               // the raw instance
 ## Interface
 
 - **Producer:** `compiler/core/abi.vl:kindOf`, which `abiOf` reads. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
-  of the module, written from the same rows as `VlExports`: its `Boundary`. It writes `VlExterns`, what the loader takes
-  as `externs`, from the same declarations as the `extern` member of `VlImports`.
+  of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
+  as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**
   - `runtime/loader.js`, and through it the playground (`playground/src/runtime.ts`),
     `engine_shim.mjs` and `tests/node/*`;
@@ -238,6 +238,10 @@ vl.instance;               // the raw instance
 
 ## Gaps
 
+- An extern's type is read by its spelling (`core/syntax.vl:CROSSING`, `core/hosts.vl:typeNamed`), before any
+  type is resolved. So another name for an admitted type is refused, and a program's own `type string = i32`
+  does not reach its externs. A name that only one of the two lists has would cross as `void`. Reading the
+  annotation as a type, which records at an extern need, removes both lists.
 - A `boolean` extern global is checked when the module loads. A later write by the host to a
   mutable one is not checked, because the JS API cannot tell a mutable `WebAssembly.Global` from an
   immutable one.
