@@ -2,10 +2,9 @@
 // which layout it has and handle it as what it is, not as what its place says.
 
 import { Opnd, Rhs, ovOf } from "../ir"
-import { RBox, RLayouts, RNullable } from "../rep_node"
-import { JUST_READ, assign, let_, local, stmt, when } from "./code"
-import { kindOf } from "./fits"
-import { armName } from "./shapes"
+import { RBox, RLayouts } from "../rep_node"
+import { assign, let_, local, stmt, when } from "./code"
+import { armName, shapeOf } from "./shapes"
 import { Layouts, repAt, repType, storageOf } from "./storage"
 import { BOOL, Types } from "./table"
 import { Value, Walk, plain } from "./values"
@@ -17,39 +16,33 @@ export function kindsAt(ts: Types, ls: Layouts, t: i32): i32[] {
   return if n is RLayouts { n.rlOf.map((l) => repType(ls, l)) } else { [repType(ls, r)] }
 }
 
-// The types of the records that a slot of type `t` holds, each as it is stored, or null where the box of a union doesn't
-// have one as it is.
-export function recordsAt(ts: Types, ls: Layouts, t: i32): i32[] | null {
-  const isRecord = (l: i32) => kindOf(ts, repType(ls, l)).form == "record"
-  const layouts = (r: i32) => {
-    const n = repAt(ls, r)
-    return if n is RLayouts { n.rlOf } else { [r] }
-  }
+// Whether some record in the box of a slot of type `t` may be of two of its arms: it is stored as neither names it.
+export function sharesLayout(ts: Types, ls: Layouts, t: i32): boolean {
   const r = storageOf(ts, ls, t)
   const n = repAt(ls, r)
-  if n is RNullable {
-    return layouts(n.rnInner).filter(isRecord).map((l) => repType(ls, l))
-  }
-  if !(n is RBox) {
-    return kindsAt(ts, ls, t).filter((k) => kindOf(ts, k).form == "record")
-  }
-  const out: Set<i32> = Set()
+  if !(n is RBox) { return false }
+  const arms = ls.arms[r]
+  const own = arms.map((a) => shapeOf(ts, a.at))
+  const seen: Set<i32> = Set()
   for x, i in n.rbArms {
-    const own = layouts(x).filter(isRecord)
-    if own.length > 0 && armName(ts, ls.arms[r][i].at) != "" { return null }
-    for l in own { out.add(repType(ls, l)) }
+    const held = repAt(ls, x)
+    if armName(ts, arms[i].at) != "" || !(held is RLayouts) { continue }
+    for l in held.rlOf {
+      const s = shapeOf(ts, repType(ls, l))
+      if own.includes(s) { continue }
+      if seen.has(s) { return true }
+      seen.add(s)
+    }
   }
-  return out.values()
+  return false
 }
 
-// Does `each` with `v` as the one of `kinds` that it is. It never comes back from there. `isRead`: nothing is written to
-// `v` there.
+// Does `each` with `v` as the one of `kinds` that it is. It never comes back from there.
 export function asEach(
   w: Walk,
   v: Value,
   kinds: i32[],
   each: (v: Value) => void,
-  isRead: boolean = false,
 ) {
   for t in kinds {
     if t == v.ty {
@@ -67,7 +60,7 @@ export function asEach(
         rwOp: "ref.cast",
         rwHeap: t,
         rwArgs: [v.op],
-        rwImm: if isRead { JUST_READ } else { 0 },
+        rwImm: 0,
       }
       assign(w.b, x, let_(w.b, t, cast))
       each(plain(t, ovOf(x)))

@@ -208,12 +208,12 @@ differently the program is refused. Beside a small integer, one that isn't writt
 compare go by value (`byValue` in `overlap`).
 
 **Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where both are in boxes and have over
-nine pairs of members, or where one is in a box and a record may be of two members. Fewer pairs go in place. The
-function compares two records by their layouts (`equals.vl:byLayout`) and asks whether both unions have a member with
-the same fields that takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of the layouts (`overlaps.vl:equalFits`), or
-by a test where they leave it open, as with an `i64 | null` beside an `i64` (`takenByBoth`). It is made from the types
-that name it alone. So a side that its place knows as another type (`isAsIs`), or that lost a member to a test
-(`leftMembers`), doesn't use it. Nor do a side written out, two members that can't be compared, and `deepEqual`.
+nine pairs of members. Fewer go in place. It asks of each pair what the code in place asks: whether their types have a
+value in common (`overlap`), and whether a member of both unions takes the two (`areOfOne`). It is written once the
+storage is known, so two members whose stored records all have other fields need no code (`equals.vl:neverMeet`), nor
+does an arm that is never equal, unless a record may be of two arms (`by_layout.vl:sharesLayout`). It is made from the
+types that name it alone, so a side that its place knows as another type (`isAsIs`) doesn't use it. Nor do a side
+written out, two members that can't be compared, and `deepEqual`.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
@@ -272,8 +272,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 - Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
-  `haveOtherNames` says that the places of parts count, `areOfOne` where they stop to, `equalFits` what a record is of.
-- An answer of `==` that changes with how many members a union has, or the one a record went in as (but see Gaps).
+  `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
+- A `==` of two unions that answers one thing in its place and another as a call: both ask the same of each pair.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
   and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
 
@@ -322,8 +322,8 @@ programs, load what comes out and compare their output or their refusal, and `te
 - `x == y` is false where nothing stored says which member of its union a value is, and only the first of them is kept
   apart from the other side by a `new` type: for one `{ z: A }` as an `{ readonly z: i32 } | { z: A }` and as an
   `{ readonly z: A } | { z: A }`, `type A = new i32`.
-- A record that fits two members of a union goes by its box where a test took one of them, beside a value written out or
-  a `new` type or a `readonly` field, in another value, and where members have lists of records with other fields.
+- A record that fits two members of a union goes by its box, which names one: `{ x: 3, y: 4 }` that went in as an
+  `{ x: i64 | null }` is unequal to itself in a union that has only the other member for it.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,

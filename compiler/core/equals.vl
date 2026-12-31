@@ -13,7 +13,6 @@ import {
   branch,
   closeBody,
   imm,
-  isOver,
   let_,
   local,
   loop,
@@ -25,18 +24,8 @@ import {
   when,
 } from "./code"
 import { forEach } from "./build_lists"
-import { asEach, give, kindsAt, recordsAt } from "./by_layout"
-import {
-  FITS,
-  MAY_FIT,
-  NEVER_FITS,
-  hasOwnHash,
-  holdsRecord,
-  kindOf,
-  knownAs,
-  least,
-  ownOf,
-} from "./fits"
+import { asEach, give, kindsAt, sharesLayout } from "./by_layout"
+import { hasOwnHash, holdsRecord, kindOf, knownAs, ownOf } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { keyFor, viewFunction, viewOf } from "./map_views"
@@ -81,26 +70,22 @@ import {
   isVacant,
   literalBase,
   membersOf,
-  nameless,
   rootOf,
-  same,
   shapeMembers,
   shapeOf,
   structure,
 } from "./shapes"
 import { Layouts, repType, storageOf } from "./storage"
-import { asPlain, pair, testOf } from "./tests"
+import { asPlain, pair } from "./tests"
 import { trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
   areOfOne,
   areOtherNumbers,
   canBeEqual,
-  equalFits,
   haveOtherNames,
   haveOtherNumbers,
   holdsItself,
-  leftToAsk,
   meeting,
   nameOthers,
   namesPart,
@@ -143,7 +128,14 @@ import {
 
 // How two values that a program compares are, by what they hold; `tracks` for `__deep_equal__`.
 export function valuesOf(tracks: boolean): Mode {
-  return { keys: false, strict: false, whole: false, tracks, placed: false }
+  return {
+    keys: false,
+    strict: false,
+    whole: false,
+    tracks,
+    placed: false,
+    sides: false,
+  }
 }
 
 // The same of the two sides, whose types are `a` and `b`.
@@ -445,12 +437,10 @@ function equalOf(
     whole: false,
     tracks: how.tracks,
     placed: how.placed,
+    sides: false,
   }
   if isParted(run.ts, a) || isParted(run.ts, b) {
-    const areDone = [a, b].every((t) => isByContent(run.ts, t))
-      && byLayout(w, ls, x, y, [a, b], each)
-    // Two sides that are records alone leave nothing else to compare.
-    if !isOver(w.b) { give(w, bothAre(w, x, y, how, areDone)) }
+    give(w, bothAre(w, x, y, how, if how.sides { ls } else { null }))
   } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
@@ -530,8 +520,10 @@ function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
   for k in typeAt(ts, s).kids { numbersIn(ts, k, seen, found) }
 }
 
-// The compare of `a` and `b`, two values in boxes, as one operation: a call of the function for their types.
-export function bothWhole(w: Walk, a: Value, b: Value, how: Mode): Opnd {
+// The compare of `a` and `b`, the two sides of one, as a call of the function for their types.
+export function bothSides(w: Walk, a: Value, b: Value): Opnd {
+  const how = sidesOf(w.ts, a.ty, b.ty, false)
+  how.sides = true
   return let_(
     w.b,
     BOOL,
@@ -542,123 +534,14 @@ export function bothWhole(w: Walk, a: Value, b: Value, how: Mode): Opnd {
 // Whether nothing shows a value of type `t`, or a member of that union, as another type than its own.
 export function isAsIs(ts: Types, t: i32): boolean { return ownOf(ts, t) == t }
 
-// Whether values of type `t` are compared by what they hold alone, whichever member of a union they went in as: no part
-// has a nominal type or is `readonly`.
-export function isByContent(ts: Types, t: i32): boolean {
-  return isAsIs(ts, t) && same(ts, nameless(ts, t), t) && !readsApart(ts, t, [])
-}
-
-type TwoTypes = { a: i32, b: i32 }
-
-// Leaves the function with whether `a` and `b`, of the types `at`, are equal where both are records, and says whether it
-// could. One record may be of two members of a union, so its fields are read by its layout. It equals the same record in
-// the other union if both have a member for it that names the same fields (E3.1a).
-function byLayout(
-  w: Walk,
-  ls: Layouts,
-  a: Value,
-  b: Value,
-  at: i32[],
-  how: Mode,
-): boolean {
-  const ts = w.ts
-  const xs = recordsAt(ts, ls, a.ty)
-  const ys = recordsAt(ts, ls, b.ty)
-  if xs == null || ys == null { return false }
-  const both: TwoTypes[] = []
-  for m in membersOf(ts, knownAs(ts, at[0])) {
-    for k in membersOf(ts, knownAs(ts, at[1])) {
-      if [m, k].some((t) => kindOf(ts, t).form != "record")
-        || nameOthers(ts, m, k)
-        || overlap(ts, m, k).how == "apart" {
-        continue
-      }
-      // Their parts are compared at the types of their places.
-      if haveOtherNames(ts, m, k) { return false }
-      both.push({ a: m, b: k })
-    }
-  }
-  // A side of one layout needs no test for it, whichever number the type of its place has.
-  const asLayout = (v: Value) => {
-    const all = kindsAt(ts, ls, v.ty)
-    return if all.length == 1 && !isParted(ts, v.ty) { plain(all[0], v.op) } else { v }
-  }
-  const p = asLayout(a)
-  const q = asLayout(b)
-  asEach(
-    w,
-    p,
-    xs,
-    (one) => {
-      // One that holds a function that its type does not show is equal to itself alone.
-      if ys.includes(one.ty)
-        && !canMeet(w, one.ty, one.ty)
-        && isOneWithItself(ts, ls, one.ty, one.ty, how) {
-        when(w.b, isSame(w, p.op, q.op), () => { give(w, takenByBoth(w, one, one, both)) })
-      }
-      const near = ys.filter(
-        (t) => canMeet(w, one.ty, t)
-          && both.some((k) => oneFits(ts, one.ty, t, k) != NEVER_FITS),
-      )
-      asEach(
-        w,
-        q,
-        near,
-        (other) => {
-          orFalse(w, bothAre(w, one, other, asValues(how)))
-          give(w, takenByBoth(w, one, other, both))
-        },
-        true,
-      )
-      give(w, imm(BOOL, 0))
-    },
-    true,
-  )
-  return true
-}
-
-// Whether record `one`, which is equal to `other`, is of both types of one of `both`. What their types leave open, as a
-// field that may be null, is a test of what they hold.
-function takenByBoth(
-  w: Walk,
-  one: Value,
-  other: Value,
-  both: TwoTypes[],
-): Opnd {
-  const fits = (t: i32) => equalFits(w.ts, one.ty, other.ty, t)
-  if both.some((k) => fits(k.a) == FITS && fits(k.b) == FITS) {
-    return imm(BOOL, 1)
-  }
-  const x = plain(one.ty, lasting(w, one.op))
-  const y = plain(other.ty, lasting(w, other.op))
-  for k in both {
-    if oneFits(w.ts, x.ty, y.ty, k) == NEVER_FITS { continue }
-    const isA = lasting(w, isTaken(w, x, y, k.a))
-    const has = binary(w.b, BOOL, "and", isA, isTaken(w, x, y, k.b))
-    when(w.b, has, () => { give(w, imm(BOOL, 1)) })
-  }
-  return imm(BOOL, 0)
-}
-
-// Whether `x`, which is equal to `y`, is of type `m`.
-function isTaken(w: Walk, x: Value, y: Value, m: i32): Opnd {
-  const fit = equalFits(w.ts, x.ty, y.ty, m)
-  return if fit == MAY_FIT { testOf(w, x.op, x.ty, leftToAsk(w.ts, x.ty, y.ty, m)) } else { imm(BOOL, if fit == FITS { 1 } else { 0 }) }
-}
-
-// Whether two equal records stored as `x` and `y` are of both types of `k`, as far as the types tell.
-function oneFits(ts: Types, x: i32, y: i32, k: TwoTypes): i32 {
-  return least(equalFits(ts, x, y, k.a), equalFits(ts, x, y, k.b))
-}
-
-// Whether `a` and `b`, two parts, are equal, or are one key where `how` says so. `areRecordsDone`
-// says that they are not both records.
+// Whether `a` and `b`, two parts, are equal, or are one key where `how` says so. `ls` has what
+// is stored where they are the two sides of a compare.
 export function bothAre(
   w: Walk,
   a: Value,
   b: Value,
   how: Mode,
-  areRecordsDone: boolean = false,
+  ls: Layouts | null = null,
 ): Opnd {
   if !mayBe(w, a.ty, b.ty) { return imm(BOOL, 0) }
   if how.placed {
@@ -680,7 +563,7 @@ export function bothAre(
     )
   }
   if mayBeNull(w.ts, a.ty) || mayBeNull(w.ts, b.ty) {
-    return bothOrNeither(w, a, b, how, areRecordsDone)
+    return bothOrNeither(w, a, b, how, ls)
   }
   if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
     const apart = (x: Value, y: Value) => how.placed && namesPart(w.ts, x.ty, y.ty)
@@ -690,10 +573,14 @@ export function bothAre(
       b,
       -1,
       (x, y) => {
-        const areRecords = [x, y].every(
-          (v) => membersOf(w.ts, v.ty).every((m) => kindOf(w.ts, m).form == "record"),
-        )
-        if areRecordsDone && areRecords { return plain(BOOL, imm(BOOL, 0)) }
+        // Two values of one member of both sides are compared by what they hold.
+        const isOne = () => areOfOne(w.ts, a.ty, b.ty, x.ty, y.ty)
+        const isNamed = () => haveOtherNames(w.ts, x.ty, y.ty) && (!how.placed || isOne())
+        if ls != null
+          && (neverMeet(w.ts, ls, x.ty, y.ty)
+            || overlap(w.ts, x.ty, y.ty).how == "apart" && !isNamed()) {
+          return plain(BOOL, imm(BOOL, 0))
+        }
         // Numbers of two types are never equal here.
         const isApart = haveOtherNumbers(w.ts, x.ty, y.ty)
         return plain(
@@ -707,14 +594,14 @@ export function bothAre(
               strict: how.strict || isApart,
               whole: how.whole,
               tracks: how.tracks,
-              // Two values of one member of both sides are compared by what they hold.
-              placed: how.placed && !areOfOne(w.ts, a.ty, b.ty, x.ty, y.ty),
+              placed: how.placed && !isOne(),
+              sides: false,
             },
           ),
         )
       },
       apart,
-      areRecordsDone,
+      ls != null && ![a, b].some((v) => sharesLayout(w.ts, ls, v.ty)),
     ).op
   }
   const one = alikeBase(w.ts, a.ty)
@@ -804,7 +691,7 @@ function bothOrNeither(
   a: Value,
   b: Value,
   how: Mode,
-  areRecordsDone: boolean,
+  ls: Layouts | null,
 ): Opnd {
   const out = local(w.b, BOOL)
   assign(w.b, out, imm(BOOL, 0))
@@ -821,11 +708,7 @@ function bothOrNeither(
     && t != NEVER
     && canBeEqual(w.ts, s, t)
     && !(how.strict && areOtherNumbers(w.ts, s, t)) {
-    assign(
-      w.b,
-      out,
-      bothAre(w, some_(x, a.ty), some_(y, b.ty), how, areRecordsDone),
-    )
+    assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how, ls))
   }
   const neither = closeBody(w.b, outer)
   openBody(w.b)
@@ -843,6 +726,17 @@ function mayBe(w: Walk, a: i32, b: i32): boolean {
   return !isVacant(w.ts, a) && !isVacant(w.ts, b) && canBeEqual(w.ts, a, b)
 }
 
+// Whether slots of types `a` and `b` hold only records, none of which has the fields of one of the other's.
+function neverMeet(ts: Types, ls: Layouts, a: i32, b: i32): boolean {
+  if isParted(ts, a) || isParted(ts, b) { return false }
+  const xs = kindsAt(ts, ls, openedType(ts, a))
+  const ys = kindsAt(ts, ls, openedType(ts, b))
+  return xs.every(
+    (x) => kindOf(ts, x).form == "record"
+      && ys.every((y) => kindOf(ts, y).form == "record" && nameOthers(ts, x, y)),
+  )
+}
+
 // Whether two values that are stored as `a` and `b` say can be equal: a record has the fields that its type names.
 function canMeet(w: Walk, a: i32, b: i32): boolean {
   return !nameOthers(w.ts, a, b) && canBeEqual(w.ts, a, b)
@@ -856,6 +750,7 @@ function asValues(how: Mode): Mode {
     whole: how.whole,
     tracks: how.tracks,
     placed: false,
+    sides: false,
   }
 }
 
@@ -935,6 +830,7 @@ function sameParts(
           whole: shown.how.whole,
           tracks: shown.how.tracks,
           placed: shown.how.placed,
+          sides: false,
         }
         orFalse(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), as_))
       } else {
@@ -1049,6 +945,7 @@ function findsByAll(
         whole: true,
         tracks: how.tracks,
         placed: how.placed,
+        sides: false,
       },
     )
     foundAt(w, at, j, is_, out)
@@ -1101,6 +998,7 @@ function entryOf(
     whole: true,
     tracks,
     placed: false,
+    sides: false,
   }
   const byAll = (x: Value) => {
     eachEntry(w, m, (k, out) => {
