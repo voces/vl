@@ -45,13 +45,15 @@ compiler in a worker losing another root's record.
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
   The host (`serve_batch`) drives each as a `vl run` session of its own (`case_module`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
-  so a case does not see a file an earlier case's program writes.
+  so a case does not see a file an earlier case's program writes. `tools/vl/native.vl:runBatch` does the same with
+  copies of itself, each a `vl run` that writes its program instead of running it.
 - **A checked batch.** `vl check --batch` checks each root in a worker instance
   (`check_roots_pooled`), one with `--codegen`. A root the compiler traps on is tried once more in a
   fresh instance, then recorded with exit 70 (`compiler/cli.vl:cliBatchCrashed`), and the rest go on.
   The seed's own instance checks a root a worker hands back (the missing-import scan, a module the
   engine refused), and every root under `--fix`, which writes files, `$VL_FUEL`, a guest profile or a
   variable that prints rows per compile (`printing_rows`). A trap there ends the batch.
+  `tools/vl/native.vl:checkAll` gives the roots to copies of itself in shares, with the same second try.
 - **Braces under `--fix`.** The parser records a body without its braces only where it has no other syntax
   error in it or right behind it (`parser.vl:parseBracedBody`), since such a file is written without a
   build to compare it with.
@@ -71,8 +73,9 @@ compiler in a worker losing another root's record.
   exports them, the verdict with a validator in VL, and the copy when the compiler finds a module's root itself.
 - `tools/vl/driver.vl` has a copy (`argvOf`, `refuse`) of which commands take the host's facts and which take
   `--compiler`. It goes when the compiler exports them.
-- `tools/vl/native.vl` plans `vl test` as the Rust host does: how many compile and run at once, `$VL_JOBS`, and going on
-  behind a test that ended the program. The Rust host's copy goes with that host. `native.vl` and `native/tests.vl` also
+- `tools/vl/native.vl` plans `vl test`, `vl run --batch` and `vl check` of several files as the Rust host does: how many
+  compile, check and run at once, `$VL_JOBS`, how many cases compile before they run, and going on behind a test or a
+  file that ended the program. The Rust host's copy goes with that host. `native.vl` and `native/tests.vl` also
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
   when the published seed has no such export.

@@ -10,8 +10,10 @@
 //
 // The compiler says where. Each round checks the files and changes what the errors on `/` and `/=` name; at the end all are
 // checked once more, and what is left is listed: a `/` that calls use with integers and floats, one in a union, one that the
-// place in the error doesn't single out, or a file that doesn't parse or whose import fails. Not found: a `/` in the text of a string, or in a function that nothing calls.
-// Of a directory it checks the files that hold a `/` or import another file; one named by itself brings its imports along.
+// place in the error doesn't single out, or a file that doesn't parse or whose import fails. The files that import such a file
+// aren't checked either, and are listed too. Not found: a `/` in the text of a string, or in a function that nothing calls.
+// Of a directory it checks the files that hold a `/` or import another file; one named by itself brings its imports along,
+// which are not listed when they aren't checked: name the directory for that.
 // In a test case the column of an `@error-at` moves with the code before it.
 
 import { programArgs } from "std:args"
@@ -32,7 +34,7 @@ const LOOK = [
   "`/` does not divide two integers, ",
   "operator '~/' is integer-only",
 ]
-// The errors that keep a file from being checked for the others.
+// The errors that keep a file, and each file that imports it, from being checked for the others.
 const UNCHECKED = ["parse", "import", "read"]
 // How many files one run of `vl check` takes: a command line has a limit, and so has memory.
 const BLOCK = 100
@@ -341,6 +343,8 @@ for g in named {
 const vl = ownVl()
 const files = Set()
 let look = []
+// The files not checked in the last round because of an error in another file, each with the first such file.
+let skipped = Map()
 let total = 0
 let paths = all
 // Whether `paths` is `all` and nothing changed since: the last round.
@@ -349,11 +353,15 @@ while !isLast {
   const byFile = Map()
   const again = Set()
   const left = Set()
+  const behind = Map()
   for { root, d } in checked(vl, flags, paths) {
     // An error in std shows in each file that uses it.
     if d.severity != "error" || d.file.startsWith("std:") { continue }
     if has(d.message, LOOK) || UNCHECKED.includes(d.stage) {
       left.add("\{d.file}:\{d.line ?? 0}:\{d.col ?? 0} \{trim(d.message)}")
+    }
+    if UNCHECKED.includes(d.stage) && d.file != root && !behind.has(root) {
+      behind[root] = d.file
     }
     const s = spotOf(d)
     if s == null || pathKind(s.file) != "file" { continue }
@@ -378,9 +386,13 @@ while !isLast {
   const moved = written.length > 0
   isLast = !moved && paths.length == all.length
   look = left.values()
+  skipped = behind
   paths = if moved { again.values() } else { all }
 }
 for l in look { print("look: \{l}") }
+for file, cause in skipped {
+  print("not checked: \{file}, since \{cause} fails")
+}
 print(
-  "\{total} divisions changed in \{files.length} files, \{look.length} to look at",
+  "\{total} divisions changed in \{files.length} files, \{look.length} to look at, \{skipped.length} not checked because of another file",
 )

@@ -5,7 +5,15 @@
 import { expect, fail, it, toEqual } from "std:test"
 import { readFile, readTextFile } from "std:fs"
 import { IoError, runProgram } from "std:process"
-import { includes, join, replace, split, startsWith } from "std:str"
+import {
+  includes,
+  join,
+  repeat,
+  replace,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
@@ -182,6 +190,7 @@ function runsPrograms(vl: string) {
   expect(answer(vl, ["test", "killed.test.vl"])).toEqual(
     "1\n\nkilled.test.vl\n  FAIL killed\n       the program was ended by signal 9\n  ok   after\n1 file · 1 passed · 1 failed\n",
   )
+  runsMany(vl, dir, answer)
   // What `vl` itself takes from the system is no function of a program's host.
   const own = answer(
     vl,
@@ -195,6 +204,122 @@ function runsPrograms(vl: string) {
   // It has no engine for a module.
   writeIn(dir, "a.wasm", "\0asm")
   expect(answer(vl, ["run", "a.wasm"]).startsWith("2\n")).toEqual(true)
+}
+
+// It checks several files, and runs a batch.
+function runsMany(
+  vl: string,
+  dir: string,
+  answer: (exe: string, argv: string[]) => string,
+) {
+  const rust = env("VL_BIN")
+  writeIn(dir, "vl.json", "")
+  runIn(dir, ["mkdir", "many"])
+  writeIn(
+    dir,
+    "many/twice.vl",
+    "import { part } from \"../part\"\nprint(part)\n",
+  )
+  writeIn(dir, "part.vl", "export const part = \"b\"\nlet unused = 1\n")
+  writeIn(dir, "many/bad.vl", "const x: i32 = \"s\"\nprint(nope)\n")
+  for i in 0 until 9 { writeIn(dir, "many/m\{i}.vl", "print(\{i})\n") }
+  for argv in [
+    ["check", "many"],
+    ["check", "many", "--json"],
+    ["check", "--batch", "--json", "many", "missing.vl", "part.vl"],
+    ["check", "--batch", "many/m1.vl"],
+    ["check", "many", "missing.vl"],
+  ] {
+    expect(answer(vl, argv)).toEqual(answer(rust, argv))
+  }
+  // On a terminal the copies' reports have colours too.
+  const script = runProgram("script", ["--version"])
+  if !(script is IoError) && script.code == 0 {
+    const shown = (exe: string) => {
+      const r = runIn(
+        dir,
+        [
+          "env",
+          "-u",
+          "VL_STD",
+          "-u",
+          "NO_COLOR",
+          "TERM=xterm",
+          "VL_JOBS=2",
+          "script",
+          "-qec",
+          exe + " check --color=auto many",
+          "/dev/null",
+        ],
+      )
+      return decodeUtf8Lossy(r.stdout)
+    }
+    expect(shown(vl).includes("\x1b[")).toEqual(true)
+    expect(shown(vl)).toEqual(shown(rust))
+  }
+  // A file that ends the compiler costs its own record.
+  const n = 2000000
+  writeIn(
+    dir,
+    "deep.vl",
+    "function f() {\n" + "{ ".repeat(n) + "} ".repeat(n) + "}\nf()\n",
+  )
+  const records = split(
+    answer(
+      vl,
+      ["check", "--batch", "--json", "deep.vl", "many/m1.vl"],
+    ),
+    "\n",
+  )
+  expect(records[1].includes("\"exit\":70")).toEqual(true)
+  expect(records[2].includes("\"exit\":0")).toEqual(true)
+
+  writeIn(
+    dir,
+    "many/trap.vl",
+    "print(1)\nconst xs = [1]\nlet i = 3\nprint(xs[i])\n",
+  )
+  const batch = ["run", "--batch", "--out-dir"]
+  const cases = [
+    "many/m1.vl", "many/bad.vl", "many/trap.vl", "many/twice.vl", "none.vl",
+  ]
+  answer(rust, [...batch, "a", ...cases])
+  answer(vl, [...batch, "b", ...cases])
+  const wrote = (name: string) => {
+    const text = readTextFile("\{dir}/\{name}")
+    return if text is string { text } else { "none" }
+  }
+  for c in cases {
+    const name = split(c, "/").pop() ?? ""
+    expect(wrote("b/\{name}.out")).toEqual(wrote("a/\{name}.out"))
+    if name != "trap.vl" {
+      expect(wrote("b/\{name}.err").trim()).toEqual(
+        wrote("a/\{name}.err").trim(),
+      )
+    }
+  }
+  expect(wrote("b/trap.vl.err")).toEqual(
+    "index 3 is out of range for length 1\nwasm trap: out of bounds array access\n",
+  )
+  // A case that ends itself, or that takes too long, ends alone.
+  writeIn(
+    dir,
+    "ends.vl",
+    "import { exit } from \"std:process\"\nprint(\"x\")\nexit(3)\n",
+  )
+  writeIn(dir, "loop.vl", "while true {}\n")
+  expect(
+    answer(
+      vl,
+      [...batch, "c", "--case-timeout", "2", "loop.vl", "ends.vl", "many/m1.vl"],
+    ),
+  ).toEqual(
+    "0\n\n",
+  )
+  expect(wrote("c/loop.vl.err")).toEqual("the case ran past --case-timeout\n")
+  expect(wrote("c/ends.vl.err")).toEqual("the program exited with code 3\n")
+  expect(wrote("c/ends.vl.out")).toEqual("x\n")
+  expect(wrote("c/m1.vl.out")).toEqual("1\n")
 }
 
 // What `argv` answers from the checkout's root: exit code, stdout and stderr in one
