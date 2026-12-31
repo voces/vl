@@ -4,9 +4,10 @@
 
 **Status:** implemented.
 
-**Invariant.** `==` and a key's hash end for every value, in time that grows with the number of its objects and not of
-the ways to them, and in a stack that doesn't grow with it. Two values are equal unless a way through both leads to a
-difference, and equal keys have one hash.
+**Invariant.** Every compare and every hash takes what it looks at from one count, which says when a compare begins to
+keep the pairs that it meets and when a hash stops.
+
+So both end for every value, in a stack that doesn't grow with it, and equal keys have one hash.
 
 - `compiler/core/equals.vl`: the functions for the parts ([containers](containers.md)).
 - `compiler/core/deep.vl`: the forms of those functions for values that hold others of their own type.
@@ -19,8 +20,9 @@ calls themselves, once all functions are written. A group has the functions of a
 one compare has one count and one list. A type that can't hold itself is in no group and pays nothing.
 
 Each function of a group is written again in a form that also takes how deep it is. The form under the function's own
-name is what others call: it begins a count of its own and puts back what it found, as a key is compared while another
-compare is being done. A key tried against each key of another map asks for its answer at once (`glance.vl:Mode`).
+name is what others call: it begins a count of its own. A key is compared while another compare is being done, so a
+compare puts back the other's list and takes its calls from the other's count too. A key tried against each key of
+another map asks for its answer at once (`glance.vl:Mode`).
 
 ## A compare
 
@@ -32,12 +34,13 @@ is only joined to those of the others. A value of ordinary size is done before t
 
 - **Calls**, a count of them at a time, as before the walk. They keep nothing, so a tree of any size costs little more
   than its calls.
-- **Steps**, each of one pair, whose parts go in the list. It keeps the pair, or takes it as equal where its two values
-  are already known to be: it joins the values of each pair into one class, so it keeps at most as many pairs as there
-  are values, whatever the rings' lengths.
+- **Steps**, each of one pair. The parts of a record go in the list. It keeps the pair, or takes it as equal where its
+  two values are already known to be: it joins the values of each pair into one class, so it keeps at most as many pairs
+  as there are values, whatever the rings' lengths.
 
 Some steps between the calls are enough to end (Adams and Dybvig, 2008). A list that nothing else waits for gives calls
-for each of its parts, for the item that it is alone, or the calls would never end. A value is found again by `ref.eq`
+for each of its parts, for the item that it is alone, and takes some for its length (`deep.vl:takesItem`), or the
+calls would not end, or only after thousands of looks at a long list. A value is found again by `ref.eq`
 in a bucket, chosen by its plain fields and those of the parts beside it (`equals.vl:glimpse`), as wasm gives an object
 no address. One that leads to no other value of the ring's types, as an empty list or a leaf, is never kept.
 
@@ -46,14 +49,17 @@ differences without a way through a link.
 
 ## A hash
 
-A hash looks into the first `HASHED` lists, records, maps and sets on its way, and no deeper than `DEEP`. The rest adds
-nothing, so two keys that differ only there share a hash and `==` tells them apart. What it looks into depends on what
-a reader of the value finds, never on how many objects there are or how they are stored:
+A hash looks at the first `HASHED` parts on its way, and no deeper than `DEEP`. The rest adds nothing, so two keys that
+differ only there share a hash and `==` tells them apart. Every list, record, map and set takes one from the count, and
+so does each element and entry. The count is one for the whole key, with all keys in it. What a hash looks at depends
+on what a reader of the value finds, never on how many objects there are, in which order a map was filled, or how they
+are stored:
 
 - Every function that the group's functions ask for counts, also one that leads to no ring, as one part may be stored
   as either type.
 - The fields of a record are taken in the order of their names. The entries of a map come in any order, so each gets the
-  same share of the count (`deep.vl:inShares`).
+  same share of the count for its key and its value, and a map with more entries than are left is not looked into
+  (`deep.vl:inShares`).
 
 ## One object
 
@@ -79,9 +85,15 @@ compare goes through the list and every hash is cut.
 
 ## Gaps
 
-- Objects that are linked in rings and whose plain fields are all alike share a bucket, so a compare takes time that
-  grows with the square of their number: about 70 ms for 3,000 with three links each, and a second for 10,000.
+- Objects whose plain fields and sizes are all alike share a bucket, in a ring or not, so a compare takes time that
+  grows with the number of links times the number of such objects: about 70 ms for 3,000 with three links each, a second
+  for 10,000, and half a minute for 1,000 lists of 1,000 links each.
+- A list whose elements lead no further is in no group and takes nothing from the count. One of 100,000 that many
+  records of a ring share is read again some thousands of times, which takes seconds.
+- A text takes one from the count of a hash, whatever its length.
+- A type that is a key of its own map, as in `type K = { s: Set<K> }`, has no functions here and is refused. Its keys
+  would be compared inside one another, each with a new depth.
 - Keys that differ only past what a hash looks into are found one after another.
-- A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal
-  to itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are
+- A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal to
+  itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are
   alike (`showAlike`).

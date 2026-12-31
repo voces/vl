@@ -350,7 +350,9 @@ f(3)
 
 **Values that contain themselves**, such as nodes in a ring, can be compared and can be map keys. Two are equal if
 following the same fields, elements and keys through both never leads to a difference. How many objects
-there are does not matter: a node whose `next` is itself equals a ring of two nodes with the same content.
+there are does not matter: a node whose `next` is itself equals a ring of two nodes with the same content. As
+keys, they are the same by [T7.3](records.md#t7-3), so a NaN in them does not keep them apart. `==` ends for every
+value, however deep it is.
 
 ```vl
 type Node = { name: string, next: Node | null }
@@ -361,6 +363,8 @@ print(a == b) // prints false
 b.next = { name: "x", next: b }
 print(a == b) // prints true
 ```
+
+An object equals itself, unless it holds a NaN.
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
 > number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an

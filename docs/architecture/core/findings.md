@@ -49,8 +49,9 @@ names it may keep, have the fields by name. The modules are searched only
 once a message shows such a record.
 
 Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
-written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the
-code as written, once every walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
+written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last one is given
+only where the float may be a quotient. That is read off the code as written, once every walk is done, by what each
+name means (`quotients.vl`), in the module that declares it for an imported one.
 
 `filled-shares-value` is asked of each call of `filled` and `fill` of `std:array` (`costs.vl:findsShared`), by the types
 of the value and of the slots: something has to be open to change through both, at any depth, so an `i32[]` in the

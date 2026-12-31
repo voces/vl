@@ -51,12 +51,18 @@ const DEFERRED = 32
 // looked at in any case.
 const GIVEN = 8
 
-// How many lists, records, maps and sets one hash looks into. The rest tells no keys apart.
+// How many parts of such a one take as long as a call.
+const PARTS = 16
+
+// How many parts one hash looks at. The rest tells no keys apart.
 const HASHED = 10000
 
 // The variables of the file that hold how many calls are left to the compare and to the hash that is being done.
 export const LEFT = "compare left"
 const HASH_LEFT = "hash left"
+
+// The one that holds how many parts the last compare had that gave calls for them.
+const LOOKED = "compare looked"
 
 // A function of a group by its key, and the types of the values that it takes.
 export type Kind = { key: string, takes: i32[] }
@@ -339,8 +345,25 @@ export function takesEach(
   const inner = openBody(w.b)
   const more = calc(w, "mul", size, imm(I32, GIVEN))
   writeGlobal(w.b, LEFT, I32, calc(w, "add", had, more))
+  writeGlobal(w.b, LOOKED, I32, size)
   const whole = closeBody(w.b, inner)
   stmt(w.b, sIf(holds(w, "lt", imm(I32, 0), depth), part, whole, -1, true))
+}
+
+// Does `then`, which compares one item of the list. What the item gives for its parts is for them alone, and it takes at
+// least one call and some for the parts that it looked at, or the calls would never end.
+export function takesItem(w: Walk, then: (end: () => void) => void) {
+  const had = lasting(w, readGlobal(w.b, LEFT, I32))
+  writeGlobal(w.b, LOOKED, I32, imm(I32, 0))
+  then(() => {
+    const looked = lasting(w, readGlobal(w.b, LOOKED, I32))
+    const some_ = calc(w, "div", looked, imm(I32, PARTS))
+    const most = calc(w, "sub", calc(w, "sub", had, some_), imm(I32, 1))
+    const now = lasting(w, readGlobal(w.b, LEFT, I32))
+    when(w.b, holds(w, "lt", most, now), () => {
+      writeGlobal(w.b, LEFT, I32, most)
+    })
+  })
 }
 
 // Puts the compare `key` of `vals` in the list and says that they are equal, which changes no answer.
@@ -366,8 +389,16 @@ export function enterHash(w: Walk, depth: Opnd): Opnd {
   return takesCall(w, HASH_LEFT, depth, (_left) => { give(w, imm(I32, 0)) })
 }
 
-// Has each entry of a map or a set, of which there are `size`, take from the same share of the calls that are left: they
-// come in any order. `each` does all entries, each within what it is given. `counts`: the hash counts its calls.
+// Has the next element of a list take one of what is left to the hash, or leaves the function with `sum`, what it has.
+export function takesElement(w: Walk, sum: () => Opnd) {
+  const had = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
+  when(w.b, binary(w.b, BOOL, "lt", had, imm(I32, 1)), () => { give(w, sum()) })
+  writeGlobal(w.b, HASH_LEFT, I32, calc(w, "sub", had, imm(I32, 1)))
+}
+
+// Has the entries of a map or a set, of which there are `size`, take one each of what is left to the hash, and the same
+// share of the rest: they come in any order. `each` does all entries, each within what it is given. Where there are too
+// many, none is looked at. `counts`: the hash counts its parts.
 export function inShares(
   w: Walk,
   counts: boolean,
@@ -375,10 +406,13 @@ export function inShares(
   each: (one: (go: () => void) => void) => void,
 ) {
   if !counts { return each((go) => { go() }) }
-  const had = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
+  const count = lasting(w, size())
+  const left = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
+  const had = calc(w, "sub", left, count)
+  const outer = openBody(w.b)
   const rest = local(w.b, I32)
   assign(w.b, rest, had)
-  const most = lasting(w, binary(w.b, I32, "or", size(), imm(I32, 1)))
+  const most = lasting(w, binary(w.b, I32, "or", count, imm(I32, 1)))
   const share = calc(w, "div", had, most)
   each((go) => {
     writeGlobal(w.b, HASH_LEFT, I32, share)
@@ -388,6 +422,11 @@ export function inShares(
     assign(w.b, rest, binary(w.b, I32, "sub", ovOf(rest), used))
   })
   writeGlobal(w.b, HASH_LEFT, I32, ovOf(rest))
+  const looks = closeBody(w.b, outer)
+  const inner = openBody(w.b)
+  writeGlobal(w.b, HASH_LEFT, I32, imm(I32, 0))
+  const stops = closeBody(w.b, inner)
+  stmt(w.b, sIf(holds(w, "le", imm(I32, 0), had), looks, stops, -1, true))
 }
 
 // Has the code of `w` call those of `kinds`, which give a `gives`, in the form that knows how deep it is, at `depth`.
@@ -420,8 +459,8 @@ function deepCall(w: Walk, kind: Kind, gives: i32, args: Opnd[]): Rhs {
   )
 }
 
-// The compare `kind.key` as others call it. It may be asked for a key while another compare is being done, whose count and
-// list it puts back.
+// The compare `kind.key` as others call it. It may be asked for a key while another compare is being done, whose list
+// it puts back, and which it takes its own calls from: else that one could ask for the same key over and over.
 export function compareFromOutside(
   run: Run,
   r: Ring,
@@ -441,6 +480,12 @@ export function compareFromOutside(
     is_,
     let_(w.b, BOOL, deepCall(w, kind, BOOL, args.concat([imm(I32, 0)]))),
   )
+  const rest = local(w.b, I32)
+  const own = calc(w, "sub", imm(I32, FREE), readGlobal(w.b, LEFT, I32))
+  assign(w.b, rest, calc(w, "sub", left, own))
+  when(w.b, holds(w, "lt", own, imm(I32, 1)), () => {
+    assign(w.b, rest, calc(w, "sub", left, imm(I32, 1)))
+  })
   when(w.b, ovOf(is_), () => {
     const list = lasting(w, readGlobal(w.b, r.later, r.state))
     const some_ = let_(
@@ -458,27 +503,22 @@ export function compareFromOutside(
       }
       const from = present(w, list, r.state).op
       assign(w.b, is_, let_(w.b, BOOL, call(w.b, walk, [from])))
+      assign(w.b, rest, calc(w, "sub", left, imm(I32, FREE)))
     })
   })
   writeGlobal(w.b, r.later, r.state, later)
-  writeGlobal(w.b, LEFT, I32, left)
+  writeGlobal(w.b, LEFT, I32, ovOf(rest))
   give(w, ovOf(is_))
   return written(w, i)
 }
 
-// The hash `kind.key` as others call it: a key in a map that is itself a key has a count of its own.
+// The hash `kind.key` as others call it. No other hash is being done, as a hash asks for its parts at once.
 export function hashFromOutside(run: Run, kind: Kind, by: Instance): Instance {
   const i = newInstance(kind.key, by.home, -1, kind.takes.concat([I32]), I32)
   const w = newWalk(run, i)
   const args = i.params.map((t): Opnd => ovOf(param(w.b, t)))
-  const left = lasting(w, readGlobal(w.b, HASH_LEFT, I32))
   writeGlobal(w.b, HASH_LEFT, I32, imm(I32, HASHED))
-  const got = lasting(
-    w,
-    let_(w.b, I32, deepCall(w, kind, I32, args.concat([imm(I32, 0)]))),
-  )
-  writeGlobal(w.b, HASH_LEFT, I32, left)
-  give(w, got)
+  give(w, let_(w.b, I32, deepCall(w, kind, I32, args.concat([imm(I32, 0)]))))
   return written(w, i)
 }
 

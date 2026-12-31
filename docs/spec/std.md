@@ -1078,9 +1078,9 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 
 ### <a id="std3-11"></a>**STD3.11** `==` as a function
 
-`deepEqual(a, b)` from `std:compare` is `a == b` ([expressions.md §E3.1](expressions.md#e3-1)) for two values of
-one type. An `i32` beside an `i64` is converted first, as in any call, and two values that `==` refuses are
-refused here too:
+`deepEqual(a, b)` from `std:compare` takes two values as one type, as any call does, so an `i32` beside an `i64` is
+converted. The answer is then that of `==` ([expressions.md §E3.1](expressions.md#e3-1)). If `==` refuses two values
+of that type, such as records that hold functions, `deepEqual` does too:
 
 ```vl
 import { deepEqual } from "std:compare"
