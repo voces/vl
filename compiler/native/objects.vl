@@ -1,0 +1,371 @@
+// Objects: making records, reading and writing their parts, and telling them apart by type.
+//
+// An object is reached as `r14 + 8 * reference`. The reference stays in its register or in the frame, so no address into
+// an object outlives the instruction that uses it.
+import { includes } from "std:array"
+import { max } from "std:math"
+import { HeapPart } from "../heap_types"
+import {
+  OImm,
+  OStr,
+  Opnd,
+  RGlobalGet,
+  RMemAccess,
+  RRawOp,
+  irOpndRep,
+} from "../ir"
+import { repIsNonNull, repStoreHeap } from "../ir_rep_store"
+import { callAt, keptAt, laterAt } from "./chains"
+import { makes, rhsOf } from "./frames"
+import {
+  Fn,
+  Gen,
+  NEXT,
+  ROOM_END,
+  SLOTS,
+  Test,
+  XMM1,
+  inPlace,
+  inReg,
+  isFloat,
+  isReg,
+  isSse,
+  kindIn,
+  mov,
+  movBits,
+  placeAt,
+  placeOf,
+  refuse,
+  trapTo,
+} from "./gen"
+import { FLOAT_SAVED, SAVED } from "./homes"
+import { HEAD_BITS, STEP, STEP_BITS, numbersOf, partBytes } from "./layout"
+import { Mem, Place, tagPlace } from "./machine"
+import {
+  CC_A,
+  CC_BE,
+  CC_E,
+  CMP,
+  LEA,
+  MOV,
+  MOVSD,
+  MOVSD_TO,
+  MOVSS,
+  MOVSS_TO,
+  MOVSXD,
+  MOV_TO,
+  R14,
+  RAX,
+  RCX,
+  SHR,
+  SUB,
+  TEST,
+  bind,
+  ins,
+  insImm,
+  jcc,
+  jmp,
+  memAt,
+  movImm,
+  newLabel,
+  shift,
+  storeImm,
+} from "./x64"
+
+const NO_OBJECT = "null reference"
+const BAD_CAST = "cast failure"
+
+// ── parts ────────────────────────────────────────────────────────────────────
+
+// The place `disp` bytes into the object that register `r` refers to.
+function inObject(r: i32, disp: i32): Mem {
+  return { base: R14, index: r, scale: STEP_BITS, disp }
+}
+
+// Part `i` of the objects of type `heap`, and how far into them it stands.
+type Part = { of: HeapPart, at: i32 }
+
+// Null, with the program refused, where no register here takes such a part.
+function partOf(g: Gen, heap: i32, i: i32): Part | null {
+  const t = if heap < 0 { null } else { g.table.types[heap] }
+  const l = if heap < 0 { null } else { g.table.layouts[heap] }
+  if t == null || l == null || t.htArray {
+    refuse(g, "a part of no record")
+    return null
+  }
+  const of = t.htParts[i]
+  if ["i8", "i16", "v128"].includes(of.hpAs) {
+    refuse(g, "a part of a record as " + of.hpAs)
+    return null
+  }
+  return { of, at: l.at[i] }
+}
+
+// The type of the objects that `o` refers to.
+function heapOf(fn: Fn, o: Opnd): i32 {
+  return repStoreHeap(fn.f.reps, irOpndRep(fn.f, o))
+}
+
+function trapNull(g: Gen, r: i32) {
+  ins(g.a, TEST, true, r, r)
+  jcc(g.a, CC_E, trapTo(g, NO_OBJECT))
+}
+
+// The register that has the reference `o`, or rax once it is there; the program stops where it is null.
+function objectIn(g: Gen, fn: Fn, o: Opnd): i32 {
+  const r = inReg(g, fn, o, RAX)
+  if !repIsNonNull(fn.f.reps, irOpndRep(fn.f, o)) { trapNull(g, r) }
+  return r
+}
+
+// Reads part `i` of the object `o`, of type `heap` where that isn't its own.
+export function getPart(
+  g: Gen,
+  fn: Fn,
+  o: Opnd,
+  heap: i32 | null,
+  i: i32,
+  to: Place,
+) {
+  const p = partOf(g, heap ?? heapOf(fn, o), i)
+  if p == null { return }
+  const a = g.a
+  const from = inObject(objectIn(g, fn, o), p.at)
+  const wide = partBytes(p.of, g.table.sizes) == 8
+  if p.of.hpAs == "f32" || p.of.hpAs == "f64" {
+    const t = if isSse(to) && to is i32 { to } else { XMM1 }
+    ins(a, if wide { MOVSD } else { MOVSS }, false, t, from)
+    if !isSse(to) { mov(a, to, t) }
+  } else {
+    // Four bytes clear the other half of the register, which a reference needs.
+    const t = if isReg(to) && to is i32 { to } else { RAX }
+    ins(a, MOV, wide, t, from)
+    if !isReg(to) { mov(a, to, t) }
+  }
+}
+
+// Writes `o` to the place `to` of a part `p`. It uses rcx and xmm1.
+function putPart(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd) {
+  const a = g.a
+  const wide = partBytes(p, g.table.sizes) == 8
+  if o is OStr { return refuse(g, "a text") }
+  if o is OImm {
+    const v = if wide { o.oiBits } else { (o.oiBits as% i32) as i64 }
+    if v >= -2147483648 && v <= 2147483647 {
+      return storeImm(a, wide, to, v as% i32)
+    }
+    movImm(a, RCX, v)
+    return ins(a, MOV_TO, wide, RCX, to)
+  }
+  const kind = kindIn(g, fn, o, "a part")
+  if !isFloat(kind) { return ins(a, MOV_TO, wide, inReg(g, fn, o, RCX), to) }
+  const code = if wide { MOVSD_TO } else { MOVSS_TO }
+  ins(a, code, false, inReg(g, fn, o, XMM1), to)
+}
+
+// Writes the reference `o` to part `p` of an object that the program had before. Every such write is made here, for the
+// day a collector has to hear of it.
+function putRef(g: Gen, fn: Fn, p: HeapPart, to: Mem, o: Opnd) {
+  putPart(g, fn, p, to, o)
+}
+
+// Writes `v` to part `i` of the object `o`, as `getPart` reads it.
+export function setPart(
+  g: Gen,
+  fn: Fn,
+  o: Opnd,
+  heap: i32 | null,
+  i: i32,
+  v: Opnd,
+) {
+  const p = partOf(g, heap ?? heapOf(fn, o), i)
+  if p == null { return }
+  const to = inObject(objectIn(g, fn, o), p.at)
+  if p.of.hpAs == "ref" {
+    putRef(g, fn, p.of, to, v)
+  } else {
+    putPart(g, fn, p.of, to, v)
+  }
+}
+
+// Reads a module variable from `from`.
+export function getGlobal(g: Gen, r: RGlobalGet, from: Place, to: Place) {
+  if !r.ggNonNull { return mov(g.a, to, from) }
+  mov(g.a, RAX, from)
+  trapNull(g, RAX)
+  mov(g.a, to, RAX)
+}
+
+// Reads or writes the memory at an address, which only the collector has.
+export function getMemory(g: Gen, fn: Fn, r: RMemAccess, to: Place) {
+  const code = match r.mmOp {
+    0x29 => MOV
+    0x35 => MOV
+    0x34 => MOVSXD
+    _ => 0
+  }
+  if code == 0 || kindIn(g, fn, r.mmArgs[0], "an address") != "i64" {
+    return refuse(g, "raw memory")
+  }
+  const from = memAt(inReg(g, fn, r.mmArgs[0], RAX), r.mmOff as% i32)
+  const t = if isReg(to) && to is i32 { to } else { RAX }
+  ins(g.a, code, r.mmOp != 0x35, t, from)
+  if !isReg(to) { mov(g.a, to, t) }
+}
+export function setMemory(g: Gen, fn: Fn, r: RMemAccess) {
+  if r.mmOp != 0x37 && r.mmOp != 0x3e
+    || kindIn(g, fn, r.mmArgs[0], "an address") != "i64" {
+    return refuse(g, "raw memory")
+  }
+  const to = memAt(inReg(g, fn, r.mmArgs[0], RAX), r.mmOff as% i32)
+  ins(g.a, MOV_TO, r.mmOp == 0x37, inReg(g, fn, r.mmArgs[1], RCX), to)
+}
+
+// ── new objects ──────────────────────────────────────────────────────────────
+
+// Makes an object of type `heap` from its parts. They are read once there is room, since the ones before may move.
+export function makeRecord(
+  g: Gen,
+  fn: Fn,
+  heap: i32,
+  parts: Opnd[],
+  to: Place,
+) {
+  const a = g.a
+  const l = if heap < 0 { null } else { g.table.layouts[heap] }
+  if l == null { return refuse(g, "an object of no type") }
+  const again = newLabel(a)
+  const slow = newLabel(a)
+  const live = laterAt(g, fn, fn.now)
+  const saves = savesOf(fn, live)
+  fn.slow.push(
+    {
+      label: slow,
+      again,
+      saves,
+      kept: keptAt(g, fn, live.filter((v) => !saves.includes(v))),
+    },
+  )
+  bind(a, again)
+  mov(a, RAX, NEXT)
+  ins(a, LEA, true, RCX, memAt(RAX, l.size ~/ STEP))
+  ins(a, CMP, true, RCX, ROOM_END)
+  jcc(a, CC_A, slow)
+  mov(a, NEXT, RCX)
+  const head = g.table.first[heap] << HEAD_BITS
+  storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
+  for o, i in parts {
+    const p = partOf(g, heap, i)
+    if p != null { putPart(g, fn, p.of, inObject(RAX, p.at), o) }
+  }
+  mov(a, to, RAX)
+}
+
+// Those of `live` whose registers don't outlast the call that finds room.
+function savesOf(fn: Fn, live: i32[]): i32[] {
+  return live.filter((v) => {
+    const h = fn.homes[v]
+    const lasts = SAVED.includes(h) || FLOAT_SAVED.includes(h)
+    return h >= 0 && h < SLOTS && (!lasts || fn.varKinds[v] == "ref")
+  })
+}
+
+// Keeps slots in the frame for the registers that any new object of `fn` has to save.
+export function makeSpill(fn: Fn) {
+  let most = 0
+  for n, id in fn.f.irNodes {
+    // A pass may leave a statement here that the body doesn't name.
+    const live = fn.later(id)
+    if live != null && makes(rhsOf(n)) {
+      most = max(most, savesOf(fn, live).length)
+    }
+  }
+  fn.spill = SLOTS + fn.slots
+  fn.slots += most
+}
+
+// Writes the code behind the function where its new objects find no room.
+export function writeSlow(g: Gen, fn: Fn) {
+  const a = g.a
+  for s in fn.slow {
+    bind(a, s.label)
+    const kept = s.kept.slice(0, s.kept.length)
+    for v, i in s.saves {
+      const at = placeAt(fn, fn.spill + i)
+      mov(a, at, placeOf(g, fn, v))
+      if fn.varKinds[v] == "ref" && !(at is i32) { kept.push(at.disp) }
+    }
+    callAt(g, g.runtime.more, 0, kept)
+    for v, i in s.saves {
+      mov(
+        a,
+        placeAt(fn, fn.homes[v]),
+        tagPlace(placeAt(fn, fn.spill + i), 2 * v),
+      )
+    }
+    jmp(a, s.again)
+  }
+}
+
+// ── types ────────────────────────────────────────────────────────────────────
+
+// Asks whether the object that register `r` refers to is a `heap`; null is none, since the heap starts with a 0.
+function isA(g: Gen, r: i32, heap: i32): Test {
+  const a = g.a
+  const ns = numbersOf(g.table, heap)
+  if ns == null || ns[0] > ns[1] {
+    refuse(g, "a test for no type")
+    return { cc: CC_E, nan: null }
+  }
+  ins(a, MOV, false, RCX, inObject(r, 0))
+  shift(a, SHR, false, RCX, HEAD_BITS)
+  if ns[0] == ns[1] {
+    insImm(a, CMP, false, RCX, ns[0])
+    return { cc: CC_E, nan: null }
+  }
+  insImm(a, SUB, false, RCX, ns[0])
+  insImm(a, CMP, false, RCX, ns[1] - ns[0])
+  return { cc: CC_BE, nan: null }
+}
+
+// Sets the flags for the boolean that `r` gives of references, or answers null where it is no test.
+export function refTest(g: Gen, fn: Fn, r: RRawOp): Test | null {
+  const x = r.rwArgs
+  if r.rwOp == "ref.test" { return isA(g, inReg(g, fn, x[0], RAX), r.rwHeap) }
+  if r.rwOp == "ref.eq" {
+    ins(g.a, CMP, true, inReg(g, fn, x[0], RAX), inPlace(g, fn, x[1], RCX))
+  } else if r.rwOp == "ref.is_null" {
+    const o = inReg(g, fn, x[0], RAX)
+    ins(g.a, TEST, true, o, o)
+  } else {
+    return null
+  }
+  return { cc: CC_E, nan: null }
+}
+
+// Puts the value of the operation `r` on references at `to`.
+export function rawRef(g: Gen, fn: Fn, r: RRawOp, to: Place) {
+  const a = g.a
+  match r.rwOp {
+    "struct.get" => getPart(g, fn, r.rwArgs[0], r.rwHeap, r.rwImm, to)
+    "struct.new" => makeRecord(g, fn, r.rwHeap, r.rwArgs, to)
+    "ref.null" => movBits(a, to, "ref", 0)
+    "ref.as_non_null" => {
+      const o = inReg(g, fn, r.rwArgs[0], RAX)
+      trapNull(g, o)
+      mov(a, to, o)
+    }
+    "ref.cast" => {
+      const o = inReg(g, fn, r.rwArgs[0], RAX)
+      const fine = newLabel(a)
+      if r.rwImm == 1 {
+        ins(a, TEST, true, o, o)
+        jcc(a, CC_E, fine)
+      }
+      jcc(a, isA(g, o, r.rwHeap).cc ^ 1, trapTo(g, BAD_CAST))
+      bind(a, fine)
+      mov(a, to, o)
+    }
+    _ => refuse(g, "RRawOp " + r.rwOp)
+  }
+}
