@@ -42,7 +42,16 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { every, find, findIndex, mapIndexed, some } from "std:array"
+import {
+  concat,
+  every,
+  find,
+  findIndex,
+  includes,
+  mapIndexed,
+  reduce,
+  some,
+} from "std:array"
 import { deliver } from "./deliver"
 import { isAssigned } from "./free_names"
 import { asideFor } from "./grants"
@@ -54,8 +63,25 @@ import { given, isOpen } from "./opens"
 import { testedTo } from "./nulls"
 import { meaningsOf } from "./overloads"
 import { Answer, Holes } from "./record"
-import { hasPart, membersOf, same, unionOf } from "./shapes"
-import { I32, NEVER, NULL, intText, isOneForm, setBody } from "./table"
+import {
+  hasPart,
+  isSmall,
+  membersOf,
+  same,
+  shapeMembers,
+  unionOf,
+  wideOf,
+} from "./shapes"
+import {
+  I32,
+  NEVER,
+  NULL,
+  UNKNOWN,
+  intText,
+  isOneForm,
+  setBody,
+  typeAt,
+} from "./table"
 import { asideIn, isBelow, partAt } from "./tops"
 import {
   annTsOf,
@@ -66,6 +92,7 @@ import {
   nodeAt,
   nodeChildren,
 } from "./tree"
+import { isPlaced } from "./functions"
 import { hasBareParam, isInVaried } from "./tests"
 import { Field, listOf, newtypeOf, recordOf, slotType } from "./types"
 import {
@@ -77,6 +104,7 @@ import {
   bare,
   bindingOf,
   factAt,
+  isGone,
   mayBeNull,
   noValue,
 } from "./values"
@@ -100,11 +128,11 @@ export function unsaid(w: Walk): i32 { return sign(w, "?") }
 
 export function ownMark(w: Walk): i32 { return sign(w, "-") }
 
-// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound, or a plain `as`
-// in it asks what it hands back.
+// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound or stands for a
+// small integer, or a plain `as` in it asks what it hands back.
 export function isSaying(w: Walk): boolean {
   const own = typeNames(w)
-  return own.casts || own.list.some((p) => p.bounded)
+  return own.casts || own.small || own.list.some((p) => p.bounded)
 }
 
 // The marks of a value of which the text says nothing and of one of each type parameter.
@@ -132,6 +160,7 @@ export function typeNames(w: Walk): TypeNames {
     list: [],
     firsts: Map(),
     casts: texts.casting.has(w.i.decl),
+    small: false,
   }
   w.typeNames = out
   for f in texts.around[w.i.decl] ?? [] {
@@ -152,6 +181,7 @@ export function typeNames(w: Walk): TypeNames {
       )
     }
   }
+  out.small = out.list.some((p) => wideOf(w.ts, p.arg) != p.arg)
   return out
 }
 
@@ -355,9 +385,16 @@ export function turnSays(
   node: i32,
   name: string,
   iter: i32,
+  t: i32,
   key: boolean,
 ): i32 {
-  return if isSaying(w) { everySays(w, node, name, elementSays(w, saidOf(w, iter), key), isTyped(w, iter)) } else { -1 }
+  return if isSaying(w) { everySays(
+    w,
+    node,
+    name,
+    madeSays(w, elementSays(w, saidOf(w, iter), key), iter, t),
+    isTyped(w, iter),
+  ) } else { -1 }
 }
 
 // How many lambdas inside each other are read ahead: each is read once more for every one around it.
@@ -390,6 +427,7 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
     // What `x++` gives is what `x` held.
     return if n.unOp == "p!" { besideNull(w, saysIn(w, n.unArg, around)) } else if n.unOp == "p+" || n.unOp == "p-" { unsaid(w) } else { ownMark(w) }
   }
+  if n is Spread { return elementSays(w, saysIn(w, n.spdArg, around), false) }
   if n is Ident {
     const had = around.names[n.identName]
     return if had != null { had } else if around.only { unsaid(w) } else { nameSays(w, n.identName) }
@@ -408,7 +446,7 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
       const had = if around.deep > 0 { null } else { w.says[factAt(w, bare(node))] }
       const isOwn = same(w.ts, from, ownMark(w))
         && (step.field != "" || around.deep == 0)
-      return had ?? (if isOwn { from } else { unsaid(w) })
+      return had ?? (if isOwn { ownMark(w) } else { unsaid(w) })
     }
     const orNull = isMaybe
       || step.field == "" && kindOf(w.ts, from).form == "map"
@@ -438,8 +476,7 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
   if n is ArrayLit {
     let all = -1
     for e in n.arrElems {
-      const x = nodeAt(e)
-      const s = if x is Spread { elementSays(w, saysIn(w, x.spdArg, around), false) } else { saysIn(w, e, around) }
+      const s = saysIn(w, e, around)
       all = if all < 0 { s } else { eitherSays(w, all, s) }
     }
     return listOf(w.ts, if all < 0 { unsaid(w) } else { all }, false)
@@ -623,10 +660,10 @@ function isNamed(node: i32, name: string): boolean {
     || nodeChildren(node).some((c) => isNamed(c, name)))
 }
 
-// Has the elements of the list that node `of` gives stand for the argument `arg` of a call that runs it for each.
-export function handElements(w: Walk, of: i32, arg: i32) {
+// Has the elements, of type `t`, of the list that node `of` gives stand for the argument `arg` of a call that runs it for each.
+export function handElements(w: Walk, of: i32, t: i32, arg: i32) {
   if !isSaying(w) { return }
-  const e = elementSays(w, saidOf(w, of), false)
+  const e = madeSays(w, elementSays(w, saidOf(w, of), false), of, t)
   if nodeAt(bare(arg)) is FuncDecl { w.takes[bare(arg)] = [e] }
   w.handed[arg] = e
 }
@@ -655,10 +692,50 @@ function staysWithin(w: Walk, t: i32, u: i32): boolean {
   return isOpen(w.opens, now) || isWithin(w, now, slotType(w.ts, u))
 }
 
+// `says`, what the text says of a value of type `t` that expression `node` gives, with the mark of no type parameter for a
+// number or a text of which it says nothing, but which `node` makes only of what is of none.
+function madeSays(w: Walk, says: i32, node: i32, t: i32): i32 {
+  return if typeNames(w).small
+    && same(w.ts, says, unsaid(w))
+    && isAtom(w, t)
+    && takesOwn(w, node) { ownMark(w) } else { says }
+}
+
+// Whether a `t` is a number, a text, a boolean or null, which has no parts.
+function isAtom(w: Walk, t: i32): boolean {
+  return !isGone(t)
+    && shapeMembers(w.ts, t).every(
+    (m) => m == NULL
+      || m != UNKNOWN
+      && ["prim", "intLit", "strLit", "boolLit"].includes(typeAt(w.ts, m).form),
+  )
+}
+
+// Whether no value that `node` reads, nor a type that it names, may be of a type parameter that stands for a small integer.
+// A function without a written type takes only what `node` hands it.
+function takesOwn(w: Walk, node: i32): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if b != null && b.func != null { return false }
+  if !hasMark(w, saidOf(w, node)) { return true }
+  if n is Ident {
+    return b != null && isAtom(w, b.ty) && wideOf(w.ts, b.ty) == b.ty
+  }
+  if n is AsExpr
+    || n is Call && callHasTyArgs(node)
+    || n is Param && n.parType >= 0
+    || n is FuncDecl && n.fnRet >= 0
+    || n is LetDecl && n.letType >= 0 {
+    return false
+  }
+  return nodeChildren(node).every((c) => takesOwn(w, c))
+}
+
 // The type parameter that expression `node`, of type `t`, is said to be of, as the text of its place in `typeNames`, `NONE`
 // where the text says that it is of none, or "" where it says neither.
 export function parameterOf(w: Walk, node: i32, t: i32): string {
-  return if isSaying(w) { parameterIn(w, saidOf(w, node), t) } else { "" }
+  return if isSaying(w) { parameterIn(w, madeSays(w, saidOf(w, node), node, t), t) } else { "" }
 }
 
 // The same for a value of type `t` of which the text says `said`.
@@ -673,6 +750,31 @@ function parameterIn(w: Walk, said: i32, t: i32): string {
     return if t < 0 || arg < 0 || staysWithin(w, t, arg) { intText(at) } else { "" }
   }
   return if isUnclear(w, one) { "" } else { NONE }
+}
+
+// Type `t` of the value of `node` as a place takes it that has no written type and may hold another value later: with an
+// `i32` for a small integer (T1.3). One that the text says is of a type parameter is stored where the body writes that,
+// and stays; where the text doesn't say, one of a type that a type parameter stands for counts as such.
+export function wideAt(w: Walk, t: i32, node: i32): i32 {
+  const wide = wideOf(w.ts, t)
+  return if wide == t || !typeNames(w).small { wide } else { wideSaid(
+    w,
+    t,
+    if node < 0 { -1 } else { madeSays(w, saidOf(w, node), node, t) },
+  ) }
+}
+
+// The same for a value of which the text says `said`, or -1 where nothing asked.
+export function wideSaid(w: Walk, t: i32, said: i32): i32 {
+  const wide = wideOf(w.ts, t)
+  if wide == t || !typeNames(w).small { return wide }
+  const p = if said < 0 { "" } else { parameterIn(w, said, t) }
+  if p != "" { return if p == NONE { wide } else { t } }
+  const own = typeNames(w).list.reduce(
+    (all: i32[], x) => all.concat(shapeMembers(w.ts, x.arg)),
+    [],
+  )
+  return if shapeMembers(w.ts, t).every((m) => !isSmall(m) || own.includes(m)) { t } else { wide }
 }
 
 // For each type parameter of function `a`, the one of the instance being walked that the arguments say it is, as
@@ -1038,8 +1140,20 @@ export function notePlaced(w: Walk, at: i32, node: i32) {
 }
 
 // What the text says of the variable that `node` declares without a type, which begins with the value of `init`.
-export function beginSays(w: Walk, node: i32, name: string, init: i32): i32 {
-  return if isSaying(w) { everySays(w, node, name, saidOf(w, init), isTyped(w, init)) } else { -1 }
+export function beginSays(
+  w: Walk,
+  node: i32,
+  name: string,
+  init: i32,
+  t: i32,
+): i32 {
+  return if isSaying(w) { everySays(
+    w,
+    node,
+    name,
+    madeSays(w, saidOf(w, init), init, t),
+    isTyped(w, init),
+  ) } else { -1 }
 }
 
 // What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or every use
@@ -1214,14 +1328,16 @@ export function alsoSays(w: Walk, b: Binding, says: i32) {
   w.again = true
 }
 
-// What a plain `as` hands back that finds the value of `node`, of type `t`, to be something else (E8.2, E8.6): the value
+// What a plain `as` hands back that finds the value of `node`, of type `own`, to be something else (E8.2, E8.6): the value
 // itself where the text gives it a union, else null, and "unclear" where a type argument may be the union, and a test, an
 // assignment or a value of which the text says nothing leaves open whether it is.
 export function handsBack(
   w: Walk,
   node: i32,
-  t: i32,
+  own: i32,
 ): "value" | "null" | "unclear" {
+  // The type that its place holds, without what is known of the value.
+  const t = slotType(w.ts, own)
   const isSeveral = membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t)
   const now = if isSeveral { "value" } else { "null" }
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
@@ -1233,15 +1349,12 @@ export function handsBack(
   if typeNames(w).list.length == 0
     && !(d.fnName != "" && hasBare)
     && !isInVaried(w) {
-    // A lambda that a variable without a type begins with has its types from its calls (T9.5).
-    const isLoose = isSeveral
-      && hasBare
-      && getsLambda(w.i.home.root, w.i.decl, false)
+    const isLoose = isSeveral && hasBare && !isPlaced(w)
     return if isLoose && mayComeOf(w, t) { "unclear" } else { now }
   }
   // Each type of the text, as this call has it.
   const args = all.map(
-    (m) => typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m,
+    (m) => slotType(w.ts, typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m),
   )
   const isKnown = (a: i32) => a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
   const isLess = args.some((a) => isKnown(a) && !isWithin(w, a, t))
@@ -1252,17 +1365,16 @@ export function handsBack(
     return if all.length > 1 { "value" } else { "null" }
   }
   if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
-  // One type may be what a test left of two that this call makes the same.
-  return if args.filter((a) => isWithin(w, t, a)).length > 1 { "unclear" } else { "null" }
-}
-
-// Whether what is at or inside `node` gives lambda `decl` to a variable without a type or to a caller. `gets`: `node` does.
-function getsLambda(node: i32, decl: i32, gets: boolean): boolean {
-  if node == decl { return gets }
-  if node < 0 { return false }
-  const n = nodeAt(node)
-  const has = if n is LetDecl { n.letType < 0 } else if n is FuncDecl { n.fnRet < 0 } else { !(n is Call || n is BinExpr) && gets }
-  return nodeChildren(node).some((c) => getsLambda(c, decl, has))
+  // One type may be what a test left of two that this call makes the same, or that a call tells apart where the text doesn't.
+  const isLost = !all.some((m) => !hasMark(w, m) && same(w.ts, m, t))
+    && args
+    .mapIndexed(
+      (a, k) => hasMark(w, all[k])
+        && isKnown(a)
+        && !membersOf(w.ts, a).some((m) => isWithin(w, m, t)),
+    )
+    .includes(true)
+  return if isLost || args.filter((a) => isWithin(w, t, a)).length > 1 { "unclear" } else { "null" }
 }
 
 // Whether expression `node` reads a parameter without a type of the function that `w` walks.

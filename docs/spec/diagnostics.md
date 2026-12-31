@@ -224,7 +224,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot be `null`, so the answer is always the same |
 | `same-type-members` | warning | a union of two record types with the same fields, which count as one member ([records.md §T4.1](records.md#t4-1)) |
 | `test-cannot-tell` | warning | `x is T` or an arm `T`, where another member of the union is the same type as `T`, so that the test cannot tell them apart ([records.md §T4.1](records.md#t4-1)) |
-| `deep-record-compare` | warning | `==` or `!=` that can take long or stop the program: between records that hold a list, or between values that can contain themselves. See below the table |
+| `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which can take long. See below the table |
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
@@ -271,15 +271,10 @@ rows[0].push(1)
 print(rows[1].length) // prints 2
 ```
 
-- **`deep-record-compare`** goes by the types, and is reported in two cases:
-  - *Records that hold a list.* `==` compares every element, which can take long. This is reported even if
-    one side is written out in place, as in `a == { xs: [1] }`.
-  - *Two values whose types allow both to contain themselves.* `==` can then stop the program
-    ([expressions.md §E3.1](expressions.md#e3-1)). This is not reported if one side is written out in place,
-    because that value cannot contain itself.
-
-  Neither is reported if one side is `null`, or in a generic function for a value whose type comes from the
-  caller.
+- **`deep-record-compare`** goes by the types: it is reported for records that hold a list. `==` compares every
+  element, which can take long. This is reported even if one side is written out in place, as in
+  `a == { xs: [1] }`. It is not reported if one side is `null`, or in a generic function for a value whose type
+  comes from the caller.
 - **`filled-shares-value`** goes by the types: it is reported if the value, or something inside it, can be
   changed through the list. In a generic function, a value whose type comes from the caller is not
   reported. `filled(n, 0).map(() => [])` makes a new list for each slot, and
@@ -805,7 +800,6 @@ If it can fail for a reason, the result is a union with an error.
 | an integer `~/` or `%` by zero, and `~/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
-| `==`, `!=` or a map key, on values that are or hold one that contains itself, unless a difference comes first | [expressions.md §E3.1](expressions.md#e3-1) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)` and `__trap__(msg)`; another `never` function may also end the program with `exit`, or run for ever | [statements.md §S8.2](statements.md#s8-2) |
 | a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |

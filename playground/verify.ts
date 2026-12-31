@@ -293,6 +293,20 @@ const main = async (): Promise<void> => {
       `OK: clean run -> logs ${JSON.stringify(ok.logs)}, WAT emitted`,
     );
 
+    // 1a. A module with two types that differ only by a GC feature also renders as WAT.
+    const gc = await mod.runProgram(
+      `function inc(a) { return a + 1 }
+function dec(a) { return a - 1 }
+function useK(k: (a: i32) => i32 | string) { print(k(4)) }
+const top = if 1 < 2 { inc } else { dec }
+useK(top)`,
+      runChecker,
+      { execute, wat: true },
+    );
+    if (gc.logs.join(",") !== "5") fail(`GC types run: want logs ["5"], got ${JSON.stringify(gc.logs)}`);
+    if (!gc.wat?.includes("(module")) fail(`WAT was not emitted for GC types: ${gc.wat?.slice(0, 200)}`);
+    console.error("OK: WAT emitted for a module with GC types");
+
     // 1b. The same program under `-O`: the compiler's optimizer on a fresh seed, with the
     // BUNDLED binaryen answering its requests. It must log the same and shrink the module.
     const seedModule = new WebAssembly.Module(readFileSync(SEED) as BufferSource);
@@ -400,8 +414,8 @@ const main = async (): Promise<void> => {
       `OK: inlay hints -> ${hints.length}, definition -> line ${def!.start.line + 1}`,
     );
 
-    // Completion (D3): identifiers at a plain position, and after a `.` receiver its members with `deepEqual` and
-    // `toJson`, the std functions that take any value.
+    // Completion (D3): identifiers at a plain position, and after a `.` receiver its members with `toJson`, the
+    // std function that takes any value.
     const idItems = await lsp.completion(src, { line: 2, character: 9 }); // inside print(x + |)
     if (!idItems.some((c) => c.label === "x")) {
       fail(`identifier completion missing in-scope \`x\`: ${JSON.stringify(idItems.map((c) => c.label))}`);
@@ -409,8 +423,8 @@ const main = async (): Promise<void> => {
     const memberSrc = `let p = { x: 1, y: 2 }\nprint(p.)\n`;
     const memberItems = await lsp.completion(memberSrc, { line: 1, character: 8 }, ".");
     const memberLabels = memberItems.map((c) => c.label).sort();
-    if (memberLabels.join(",") !== "deepEqual,toJson,x,y") {
-      fail(`member completion after \`p.\` did not list deepEqual,toJson,x,y: ${JSON.stringify(memberLabels)}`);
+    if (memberLabels.join(",") !== "toJson,x,y") {
+      fail(`member completion after \`p.\` did not list toJson,x,y: ${JSON.stringify(memberLabels)}`);
     }
     console.error(
       `OK: completion -> ${idItems.length} identifiers, members after \`.\` -> [${memberLabels.join(", ")}]`,

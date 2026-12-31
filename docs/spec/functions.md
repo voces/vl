@@ -594,7 +594,8 @@ A function that chooses a branch by type is an exception ([T9.11g](#t9-11g)).
 
 **The parameter keeps its argument's type.** Assigning the parameter to a variable of another type
 converts the value there and does not change the parameter, as for a variable that holds a literal
-([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed.
+([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed. A small integer is the
+exception: an unannotated parameter that the function assigns to is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
 
 ```vl
 function half(x) {
@@ -635,7 +636,8 @@ calls, too.
 - Otherwise `T` is found as [T9.6](#t9-6) says. An existing `{ x: i32 }` never becomes
   an `{ x: f64 }`.
 
-> Why: Deleting a `<T>` that only one parameter uses never changes a program. A `T` that several
+> Why: Deleting a `<T>` that only one parameter uses changes a program only for small integers
+> ([types.md §T1.3b](types.md#t1-3b)). A `T` that several
 > parameters share also says that they agree. An assignment on one line must not turn an integer
 > on another line into a float, so it converts the value and leaves the parameter alone.
 
@@ -925,6 +927,41 @@ const d = { v: 1, a: 1, b: 2.5 }
 const fs = list(d) // an f64[]
 fs.push(0.5)
 print(fs[0]) // prints 0.5
+```
+
+**When members of a union say different types.** `T` has to fit the whole call: every argument, its bound, and
+the place where the result goes. If several types do, the member whose fields cover those of the others decides,
+and any other member comes before a `T` by itself. If none comes first, as with `T[] | T[][]`, the call is
+refused. A lambda without written types has no say. Below, `Many<T>` covers the fields of `One<T>`, so `T` is an
+`i32` unless another argument needs the `i32[]` that `One<T>` says:
+
+```vl
+type One<T> = { v: T }
+type Many<T> = { v: T[], many: boolean }
+function pick<T>(_x: One<T> | Many<T>, or: T): T { return or }
+function only<T>(_x: One<T> | Many<T>): T[] { return [] }
+const r = { v: [1, 2], many: true }
+print(pick(r, 5)) // prints 5
+print(pick(r, [6])[0]) // prints 6
+const ns = only(r) // an i32[]
+ns.push(7)
+print(ns[0]) // prints 7
+```
+
+```vl
+function listOf<T>(_x: T | T[]): T[] { return [] }
+const xs = listOf([1, 2]) // an i32[]
+xs.push(3)
+print(xs[0]) // prints 3
+```
+
+```vl
+type A<T> = { a: T }
+type B<T> = { b: T }
+function get<T>(x: A<T> | B<T>): T | null {
+  return if x is A<T> { x.a } else { null }
+}
+get({ a: 1, b: "s" }) // refused: argument 1: expected B<i32>, got {a: i32, b: string}
 ```
 
 **When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if

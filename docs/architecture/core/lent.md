@@ -33,6 +33,7 @@ its own, and a function value that does what another module than the one that na
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay`, `handsBack` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
+| the type that a small integer has where no type is written ([numbers](numbers.md)) | `compiler/core/says.vl:wideAt` | `unions.vl:asTaken`, `lists.vl:intoSlot`, `stands.vl`, `generics.vl:smallOrWide` |
 | whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/says.vl:handsBack` | `stmts.vl:missed` |
 | whether a test or an assignment showed something of what a cast reads | `compiler/core/nulls.vl:testedTo` | `says.vl:handsBack` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
@@ -118,6 +119,10 @@ its own, and a function value that does what another module than the one that na
 
 ## Gaps
 
+- In a function called for a `u8[]`, a byte of which the text says nothing keeps the type `u8` in a place without a
+  written type where a `T` or a function that may have one went into it: `let b = xs.map((_p) => s.charCodeAt(0))[0]`,
+  and `b = 1000` is then refused. So does one out of a list or record that a call made of it, as `wrap(ys[0])` for
+  `function wrap<U>(x: U): U[]`, or that a function declared in the body gives.
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that
@@ -147,12 +152,13 @@ its own, and a function value that does what another module than the one that na
   module below has a public name, whatever that takes.
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where a type argument
   that is a union may have made the value one and the text leaves that open (`handsBack`): after a test or an assignment
-  of the value, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the
-  text has. So is
-  one of a value of which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
-- `says.vl:getsLambda` tells by the syntax around it whether a lambda without parameter types has them from its calls,
-  and misses some, listed in [Open work](../../internals/core-open-work.md). A note of the walk that a place gave a
-  lambda its types would replace it.
+  of the value, where a test removed a type parameter from the union that the text wrote and what is left is no other member
+  written there, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the text
+  has. So is one of a value of which nothing is said in a lambda inside a function or lambda that has a parameter without a
+  type.
+- A lambda without parameter types whose place says no function type or has a type parameter that may take it has them
+  from its calls, so such an `as` in it is refused too, though each call may give one type. The key of an instance says
+  that its place had one (`functions.vl:PLACED`).
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result

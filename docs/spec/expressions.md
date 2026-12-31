@@ -350,30 +350,21 @@ function f(x: i32) {
 f(3)
 ```
 
-**Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
-compare them. This happens only if both sides are, or hold, such a value. If VL comes to a difference before it goes
-round, the answer is `false`. Otherwise the program stops, even if there is a difference elsewhere, unless both
-sides hold the same object there. The order in which the parts are compared is not fixed. Values without a ring never stop the program, however deep they are.
+**Values that contain themselves**, such as nodes in a ring, can be compared and can be map keys. Two are equal if
+following the same fields, elements and keys through both never leads to a difference. How many objects
+there are does not matter: a node whose `next` is itself equals a ring of two nodes with the same content. As
+map keys they follow [T7.3](records.md#t7-3), so a NaN inside does not keep two of them apart. `==` ends for every
+value, however deep it is.
 
 ```vl
-type Node = { v: i32, next: Node | null }
-function ring(v: i32): Node {
-  const n: Node = { v, next: null }
-  n.next = n
-  return n
-}
-print(ring(1) == ring(2)) // prints false
-print(ring(1) == { v: 1, next: null }) // prints false
-print(ring(1) == ring(1)) // traps
+type Node = { name: string, next: Node | null }
+const a: Node = { name: "x", next: null }
+a.next = a
+const b: Node = { name: "x", next: { name: "x", next: null } }
+print(a == b) // prints false
+b.next = { name: "x", next: b }
+print(a == b) // prints true
 ```
-
-VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
-§D3.1](diagnostics.md#d3-1)). Write one of these instead:
-
-- `===` asks whether two values are the same object.
-- `deepEqual` compares their contents ([std.md §STD3.11](std.md#std3-11)).
-
-A map key or set element that is or holds such a value can stop the program in the same way.
 
 An object equals itself, unless it holds a NaN.
 
@@ -382,11 +373,9 @@ An object equals itself, unless it holds a NaN.
 > the order in which they are added. Only empty lists in fields that the type does not show can break this
 > ([E3.1b](#e3-1b)).
 
-> Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
-> object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
-> in more than `readonly`, or in two records of one union; an object may be unequal to itself if the two sides show it
-> as records with other fields, or if it holds a function where its type does not say so; one list seen with two number
-> types may be equal to itself.
+> Status: partial: an object may be unequal to itself if the two sides show it as records with other fields, or if it
+> holds a function where its type does not say so, and two different objects that hold the same such function are
+> unequal; one list seen with two number types may be equal to itself.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 
@@ -394,7 +383,8 @@ You can compare two types if some value belongs to both. The declared types deci
 narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagnostics.md
 §D3.1](diagnostics.md#d3-1)).
 
-- **Two different number types** share no value.
+- **Two different number types** share no value. A small integer counts as an `i32` here
+  ([types.md §T1.3](types.md#t1-3)), so a `u8[]` can equal an `i32[]`.
 - **Two list types** share a value if their element types do. This goes for empty lists too
   ([E3.1b](#e3-1b)). Two set types share a value if their element types do, and two map types if both their
   keys and their values do.
@@ -909,7 +899,9 @@ print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 ### <a id="e8-3"></a>**E8.3** Casting to a small integer
 
 `x as u8`, `x as i8`, `x as u16` and `x as i16` are the same cast, each with the range of its type
-([types.md §T1.3](types.md#t1-3)), such as 0 to 255 for `u8`. The result is an `i32` in that range.
+([types.md §T1.3](types.md#t1-3)), such as 0 to 255 for `u8`.
+The result has that type. The cast cannot fail where the number is shown to fit, so a plain `as` works there in
+any function: `(x & 255) as u8`.
 
 ```vl
 const v: i32 = 300
@@ -919,9 +911,6 @@ const n: i32 = -1
 print(n as? u16) // prints null
 print(n as? i16) // prints -1
 ```
-
-> Why: Storing a number in a `u8` field already keeps only the low byte, and so do `& 0xff` and `as%`. What
-> is missing there is the check, so that is what `as u8` does.
 
 ### <a id="e8-4"></a>**E8.4** `as%` keeps the low bits
 
@@ -2120,7 +2109,7 @@ print(xs[0]) // prints 1
 ### <a id="e15-2"></a>**E15.2** The type of such a list
 
 The element type is the one that the elements, and the elements of the lists that are spread, have
-together.
+together. A small integer beside anything else is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
 
 ```vl
 const xs = [1]

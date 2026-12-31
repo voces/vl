@@ -83,7 +83,7 @@ import {
   unfolded,
   writtenType,
 } from "./tests"
-import { looksIn, stillPasses } from "./looked"
+import { KEYS, keysName, looksIn, looksWithin, stillPasses } from "./looked"
 import { givesEmpty, lengthIn } from "./nonempty"
 import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
@@ -143,10 +143,12 @@ import {
   held,
   heldAs,
   isApart,
+  isFunction,
   isGone,
   isNum,
   isTemp,
   lasting,
+  logStore,
   mayBeNull,
   nameLeft,
   namedFrom,
@@ -166,7 +168,9 @@ import { aloneType, constAt, literalTree } from "./consts"
 import {
   allMembers,
   isBox,
+  isSmall,
   isVacant,
+  isWithin,
   leftOut,
   literalBase,
   membersOf,
@@ -839,7 +843,7 @@ function isDoubted(w: Walk, ty: i32): boolean {
 // Whether what a test shows of variable `b`, a `ty` by looking at the fields `looked`, can rest on what the whole
 // program writes to them. Writes of elements are not told apart by type.
 export function mayRest(w: Walk, b: Binding, looked: string[], ty: i32): Rests {
-  return if !isDoubted(w, ty) && looked.length > 0 && !looked.includes("[]") && !shared(b) { "may" } else { "free" }
+  return if !isDoubted(w, ty) && looked.length > 0 && !looksWithin(looked) && !shared(b) { "may" } else { "free" }
 }
 
 // Counts the statements written since the last look that may write into a list or a map, as one write
@@ -939,6 +943,20 @@ export function bumpElement(w: Walk, of: i32, value: i32 = -1) {
   for name in if names.length > 0 { names } else { [ELEMENT] } {
     puts(w, name, NO_PART, ty, value, into)
     w.wrote[name] = true
+  }
+}
+
+// Notes that a `value` became a key of a map, or an element of a set, that is read as an `of` and has keys of type `to`.
+export function bumpKey(w: Walk, of: i32, to: i32, value: i32) {
+  const into = ownOf(w.ts, of)
+  const names = [KEYS].concat(
+    membersOf(w.ts, into).map((m) => keysName(w.ts, m)),
+  )
+  for name, k in names {
+    if names.indexOf(name) != k { continue }
+    puts(w, name, NO_PART, to, value, into)
+    w.wrote[name] = true
+    logStore(w, name, value)
   }
 }
 
@@ -1532,7 +1550,9 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   // A store into a list or a map like the one that the part holds, of what doesn't pass the test, ends the fact in the
   // language too.
   const kinds = membersOf(w.ts, ownOf(w.ts, ty))
-  const isLikeIt = (e: End) => e.held >= 0 && e.name == "[]" && kinds.some((m) => same(w.ts, m, e.into))
+  const isLikeIt = (e: End) => e.held >= 0
+    && (e.name == "[]" || startsWith(e.name, KEYS))
+    && kinds.some((m) => same(w.ts, m, e.into))
   const at = newestOf(w.known, b.slot, path, w.known.facts.length)
   if at < 0 { return false }
   const f = w.known.facts[at]
@@ -1552,7 +1572,7 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
     && !w.log.some(
     (e) => e.tick > whole
       && (e.reach != NO_PART && reaches(e.reach)
-      || isLikeIt(e) && !stillPasses(w.ts, f.ty, "[]", e.gave)),
+      || isLikeIt(e) && !stillPasses(w.ts, f.ty, e.name, e.gave)),
   )
 }
 
@@ -1775,12 +1795,16 @@ export function typedFrom(ts: Types, own: i32, ty: i32): i32 {
 
 function freshTyped(ts: Types, own: i32, ty: i32): i32 {
   const named = membersOf(ts, openedType(ts, own)).map((m) => plainOf(ts, m))
+  const smalls = named.map((k) => shapeOf(ts, k)).filter(isSmall)
   const out: i32[] = []
   let wider = false
   for m in membersOf(ts, ty) {
     const p = plainOf(ts, m)
-    const of = literalBase(ts, shapeOf(ts, p))
-    const stays = of == shapeOf(ts, p)
+    const shape = shapeOf(ts, p)
+    // A number that a test found a small integer to be is of that small type.
+    const small = smalls.find((k) => isWithin(ts, shape, k))
+    const of = if isSmall(shape) { shape } else { small ?? literalBase(ts, shape) }
+    const stays = of == shape
       || named.some((k) => same(ts, k, p))
       || !named.some((k) => same(ts, k, of))
     if !stays { wider = true }
@@ -1844,6 +1868,11 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
     node,
   )
   v.made = b.made
+  if isFunction(w.ts, ty) {
+    // A call asks whose function it is.
+    v.read = b
+    v.writes = b.writes
+  }
   v.typed = typedFrom(w.ts, b.ty, ty)
   v.named = namedFrom(w.ts, b.ty, ty)
   if b.words >= 0 && v.ty == STR { v.words = split(w.ts, b.words, NULL).no }
@@ -2074,10 +2103,10 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
   if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
-    || (looked.includes("[]") || isDoubted(w, v.ty)) && callEnds(w, since, looked) {
+    || (looksWithin(looked) || isDoubted(w, v.ty)) && callEnds(w, since, looked) {
     asDeclared(w, v)
   } else {
-    const trusts = !looked.includes("[]") && !isDoubted(w, v.ty)
+    const trusts = !looksWithin(looked) && !isDoubted(w, v.ty)
     restsOver(w, overCalls(w, since, []), looked, trusts, v.ty, w.b.node)
   }
 }
@@ -2392,7 +2421,7 @@ function shownAs(w: Walk, of: Spot, ty: i32, node: i32, at: i32): Fact {
     writes: writesNow(w, of.b),
     path: of.path,
     steps: of.steps.concat(
-      if of.path == "" && isAlone(w, of.b) { looked.map((l) => ownStep(of.b, l)) } else { stepsOf(w, looked, if of.path == "" { of.b.ty } else { -1 }) },
+      if of.path == "" && isAlone(w, of.b) { looked.map((l) => if startsWith(l, KEYS) { l } else { ownStep(of.b, l) }) } else { stepsOf(w, looked, if of.path == "" { of.b.ty } else { -1 }) },
     ),
     ends: of.path != "" || shared(of.b) || looked.length > 0,
     at,

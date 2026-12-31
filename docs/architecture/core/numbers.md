@@ -44,6 +44,16 @@ the operator that brings the two together refuses it (`needsTwoWidths`), and so 
 both (`hasLowWay`), a short one with a `>>>` by an unknown count too. A place of several types takes it at the member
 that takes a short one (`unions.vl:longAt`).
 
+**Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) is a type of its own that has the
+room of an `i32` everywhere but in a list. `shapes.vl:smallRange` says what each holds, and `wideOf` gives a type with an
+`i32` for each. Since only a number that is shown to fit becomes one (`shapes.vl:isWithin`, and
+`values.vl:asSmall` by the bits that `joints.vl:roomOf` counts), no store cuts anything. `values.vl:asWide` makes an `i32`
+of one for an operator. `says.vl:wideAt` answers what a place without a written type that may be written later takes: an
+`i32`, but for a value that the program's text says is of a type parameter, or may be of one ([lent](lent.md)).
+`unions.vl:asTaken` gives a value that type for a `let` or a part of a new container, `lists.vl:intoSlot` for a write to
+one that began empty, `stmts.vl:turnVar` for a loop variable, and `stmts.vl:functionBody` for an assigned parameter
+without a type.
+
 **Shifts.** A long calculation's shift count that may be past the type is refused. A shift by an unknown count beside a
 decimal is no constant: it takes the count modulo the size of its place or cast
 ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
@@ -101,5 +111,19 @@ once the call is.
 - At a union with an `i64`, a decimal calculation with a `>>>` of a negative number picks its member at 32 bits and is
   worked out at 64: `const x: i32 | i64 = 4294967296 + (-1 >>> 4)`. So is one that is a whole branch beside a
   hexadecimal number.
-- A long calculation that a `u8` doesn't hold is cut in a `u8[]`, as any computed value, and a short one is refused.
+- A type parameter bounded by a small integer type (`<T: u8>`) can't be called with a `u8`, which binds it to an `i32`
+  (`generics.vl:smallOrWide`). A type argument that is written, or a `u8[]` beside it, works.
+- A generic function doesn't go to a function type with a small integer in it: `const g: (a: u8) => u8 = id`, or `id` for
+  the `(t: T) => T` of a call with a `u8[]`. For a parameter `T | T[]` such a call takes the `u8[]` whole. `id<u8>` and
+  `(x) => id(x)` work, and so do `xs.map(id)` and an `i32[]`.
+- A call that only its second choice for `T` fits ([T9.6](../../spec/functions.md#t9-6)) is refused where a function in the
+  argument says a `u8[]`: `{ on: (x: T) => void } | { on: (x: T[]) => void, all: boolean }`.
+- A list or a record written out in a generic call holds an `i32` for each small integer, also where another argument says
+  that `T` is a `u8`: `f([xs, xs[0]])` for `(T | T[])[]`. A `const` of the written type works.
+- `const K = 65` is an `i32` in what a generic call gives: `const c: u8 = id(K)` is refused, where `id(65)` is not.
+- A function declared in a generic body, or a named lambda, keeps a `u8` parameter where the call hands it one and the
+  type parameter is a `u8`, so `c += 1000` in it is then refused.
+- `x as? i8` for a `u8 | null`, and `x as? u8` for a `u8 | i64`, are refused. A test, or a cast to `i32` first, works.
+- The message for `const v: u8 = 0xFFFFFFFF` names -1.
+- A long calculation in a `u8[]` needs a cast, as any computed value, where a short one that fits needs none.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.

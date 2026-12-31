@@ -25,7 +25,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
-| the members of a parameter's union that say its type parameters | `compiler/core/bind.vl:closest` | `addIn`, `generics.vl:goesNear` |
+| the members of a parameter's union that may say its type parameters | `compiler/core/bind.vl:closest`; whether one says another type than the call has, `saysOther` | `addIn`, `generics.vl:goesNear` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 | how the types asked for read a radix constant ([T2.3](../../spec/types.md#t2-3)) | `compiler/core/unions.vl:readNumber` | `literalInto`, `byNumber`, `tests.vl:readBeside`, `matches.vl:numberFor`, `joints.vl:armValue` and `readAmong`, `exprs.vl:chosen` |
 
@@ -196,11 +196,11 @@ choice or a shift that has one of these in it. A sum of constants (`four + 1`) i
 (`values.vl:isWritten`). Code that makes a constant of another one has to say whether a name was in it
 (`values.vl:constant`). Whatever makes a type of two new values, or makes one at the type of a place, asks both.
 
-**Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one
-takes what it can, and the rest binds the parameter (`bind.vl:addIn`). A value that may pass the test for a narrower
-member at some type binds it there (`closest`). At the types bound, its type has to pass the test for one of those
-(`goesNear`), so none goes to a wider one; a choice of `{ v }` and `{ v, t }` has the type `{ v }`. None stands for a
-function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides `T`.
+**Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one takes
+what it can, and the rest binds the parameter (`bind.vl:addIn`): a member that names all of a record before one that names a
+part (`sayings`), and the parameter by itself last. A value that may pass the test for a narrower member at some type binds it
+there (`closest`) and has to pass it at the types bound (`goesNear`). No other that names as much may say another type. Where
+these don't fit the call, each type said in it is tried (`pickedFor`, `MOST_WAYS`), then the place's. No `void` binds one.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Two records that may be of one
 member of both sides are compared by what they hold (`overlaps.vl:membersOfBoth`), unless a `new` type keeps some values of a
@@ -281,8 +281,8 @@ What gives a wrong answer without a message is in [core-open-work.md](../../inte
 - A choice with `null` in an arm, a chain of `??`, and a loop with many `break`s of numbers keep variables for each link.
 - A choice of a number and null, or one beside a function in a new record, says the type of its literals to a type parameter:
   `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)` isn't.
-- A choice, results and elements keep the numbers that they are written with. So `(g() ?? { a: 3, b: [1] }) == { a: 2, b:
-  [1] }` for `g(): { a: i64, b: u8[] } | null` is not built.
+- A list of numbers that do not all fit beside a list of small integers keeps its own type: `f() ?? [1000]` for `f():
+  u8[] | null` is an `i32[] | u8[]`, and `f() ?? [1]` a `u8[]`. In `if a { b } else if c { 1 } else { null }` 1 is an `i32`.
 - `let s = "a"` is a `string`, and goes to no place of `"a" | "b"`. So is a `let` whose stores are literals.
 - A cast to `f32` or `f64` is refused where its operand is a choice that holds a radix constant's bits in an `i64`
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).

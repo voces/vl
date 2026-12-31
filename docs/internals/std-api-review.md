@@ -50,7 +50,7 @@ be noise under a namespace import is load-bearing here — do not "simplify" it 
 field, a flat-row column); anything else is a method.**
 
 **std code calls an intrinsic only inside the export that formalizes it.** A floor module
-(`args`, `atomic`, `buffer`, `bytes`, `compare`, `env`, `fmt`, `fs`, `io`, `process`, `random`, `simd`,
+(`args`, `atomic`, `buffer`, `bytes`, `env`, `fmt`, `fs`, `io`, `process`, `random`, `simd`,
 `stats`, `time`, `utf8`, `wasm`), or a single floor function in a library module (`array:filled`,
 `str:indexOf`),
 wraps an intrinsic in an export that adds a contract; every other std module is library code,
@@ -105,9 +105,8 @@ reason, not the removal.
   chainable is worth more than one that returns a status.
 - Does it force a caller into a pattern? An API that only works inside a particular loop
   shape, or that must be paired with a cleanup call, is one the caller can get wrong.
-- **Does the generic machinery reach it?** `u8[]` is not a `T[]`, so `std:array`'s helpers
-  do not apply to it. An export that silently sits outside the generic surface should say
-  so in its header.
+- **Does the generic machinery reach it?** An export that silently sits outside the generic
+  surface should say so in its header.
 - **Can the caller SPELL the error arm?** A fallible export whose error type is borrowed
   from another module should **re-export it** (`export { E } from "std:other"`) or say why
   not.

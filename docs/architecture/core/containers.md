@@ -7,7 +7,9 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
 `intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
-no refusal but one under Gaps depends on it. `==` tells empty ones of one union apart alike for places, tests and keys.
+no refusal but one under Gaps depends on it. A place of a small integer type holds only numbers of that type, and a
+place without a written type that may be written later never has one. `==` tells empty
+ones of one union apart alike for places, tests and keys.
 
 ## Interface
 
@@ -36,7 +38,7 @@ no refusal but one under Gaps depends on it. `==` tells empty ones of one union 
 **Into a slot.** `compiler/core/lists.vl:intoSlot` takes each value that a literal, an assignment or a `push` puts in
 a list or a record. It delivers the value, which is where a mistake is reported, at the value's own node, and logs the
 put (`compiler/core/storage.vl:putInto`). What a list stores (`slotOf`) and what reading it gives (`readOf`) are two
-questions: a `u8[]` stores a byte and gives an `i32`, and a `K[]` stores a `K` and gives "a `K`, or any narrower value
+questions: a `K[]` stores a `K` and gives "a `K`, or any narrower value
 put there".
 
 **What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w` itself, whose type may
@@ -80,11 +82,9 @@ twice, one that the host sees, and a list of records are set by the start.
 could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the index and stores. `xs[i] op=
 e` computes the place once.
 
-**Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
-stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
-so what goes into it is cut first (`compiler/core/lists.vl:intoField`), or as it goes into the variable that keeps it
-until the record is made (`build_records.vl:asKept`). A list literal at a union of such lists is
-the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
+**Small integers.** A list stores each [small integer](numbers.md) in one or two bytes, and is stored apart from every
+other list (`fits.vl:isPackedApart`). A list literal at a union of such lists is the one that holds each number written
+in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
@@ -173,11 +173,10 @@ test of its length (`compiler/core/nonempty.vl:givesEmpty`) and a `push` that is
 `nulls.vl:taken` ends the fact by that count.
 
 **Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the keys alone
-(`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are the exception: a `boolean[]` is on
-the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`), and a map has them as `i32`s, which `keys()`
-and `values()` copy into bytes. So what a map stores is answered by the rules of lists, and a value goes into one
+(`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans and small integers are the exception: a list packs them
+(`compiler/core/unit.vl:mintedList`), and a map has them as `i32`s, which `keys()` and `values()` copy into the list. So what a map stores is answered by the rules of lists, and a value goes into one
 through `intoSlot`. The list that `values()` or `keys()` gives of a tested map is shown to hold what the test showed of
-the map. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`). What a container of a nominal type is made of is what its base is: the walk
+the map; where that is small integers, it is a new packed one. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`). What a container of a nominal type is made of is what its base is: the walk
 asks `fits.vl:madeKind`, and a search through all parts of a type goes on into the base (`glance.vl:mapsIn`,
 `equals.vl:readsApart`).
 
@@ -185,35 +184,35 @@ asks `fits.vl:madeKind`, and a search through all parts of a type goes on into t
 types, two types with no value in common, and two that would compare functions or vectors are refused. It leaves the
 compare as one operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
 met. It compares lists by length and element, records field by field, and maps and sets by looking up each key of one in
-the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`), and
-any other key by trying each. Records are equal by their fields, whatever types those have
+the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`),
+and any other key by trying each. Records are equal by their fields, whatever types those have
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
 that its place does not name count. So the type of a slot rules out only what no layout there can equal
 (`overlaps.vl:canBeEqual`). Where the two types that the program compares name other fields in the records at one place,
 or a `new` type there beside another type, those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)), which nothing
 stored says: such a compare reads both sides at the types of their places (`Mode.placed`). Two parts that one member of
 both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked again at each union on the way down. A
-field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say. So
-are numbers in a part of several types, which is compared member by member (`tests.vl:pair`). Only its place or the box of
-a union says of what type an empty list is. `overlaps.vl:areOthers` says it of two places, and `joining` of two members of
-one union, also for keys (`equals.vl:bothAre`), by the types of the places whatever a test showed. Members that share a
-value link others, as `==` has to be transitive for keys. Where only their parts together do, any two empty ones in them
-are equal (`Mode.alike`). A field that no place shows is compared by its own two types (`overlaps.vl:shareNullAlone`).
-`joining` takes a literal or nominal type as its base and leaves out field names, as storage does, else `a == b` and `[a]
-== [b]` would differ; also for a value beside a member's own type (`areInOne`). [What tests showed](tested-empty.md)
-changes none of this. A list beside a union in which no list shares a value with it is refused (`tests.vl:haveCommon`).
-Two members with numbers of two types in the same part are equal only where that part is null in both
-(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two maps that are stored
-alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A value
-written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one walk over the two, which
-says for each part the type to make it at, or why the two can't be compared: numbers of two types, a number that the
-narrow width does not have, or several members of a union that it could be. What comes from elsewhere keeps its type
-(`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and compared as the `new` type
-that is beside it (`Beside.told`): only that member becomes its base, and the others are as the place has them
-(`beside.vl:placed`). Beside a `new` type and another number type, a number is of the other type, as when it is stored.
-The round that makes the value notes what it is compared at (`Walked.compared`), and where the two are stored differently
-the program is refused. Beside a small integer, one that isn't written out makes the compare go by value (`byValue` in
-`overlap`).
+field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say.
+So are numbers in a part of several types, which is compared member by member (`tests.vl:pair`). Only its place or the
+box of a union says of what type an empty list is. `overlaps.vl:areOthers` says it of two places, and `joining` of two
+members of one union, also for keys (`equals.vl:bothAre`), by the types of the places whatever a test showed. Members
+that share a value link others, as `==` has to be transitive for keys. Where only their parts together do, any two empty
+ones in them are equal (`Mode.alike`). A field that no place shows is compared by its own two types
+(`overlaps.vl:shareNullAlone`). `joining` takes a literal or nominal type as its base and leaves out field names, as
+storage does, else `a == b` and `[a] == [b]` would differ; also for a value beside a member's own type (`areInOne`).
+[What tests showed](tested-empty.md) changes none of this. A list beside a union in which no list shares a value with it
+is refused (`tests.vl:haveCommon`). Two members with numbers of two types in the same part are equal only where that
+part is null in both (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two
+maps that are stored alike, or that hold numbers of one type at most (`equals.vl:areAsStored`), are compared as they are
+stored, unless their places link empty ones (`linkEmpty`). A value written out beside one that has a type is made at
+that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to make it at, or
+why the two can't be compared: numbers of two types, a number that the narrow width does not have, or several members of
+a union that it could be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name
+or in a choice is made at the base, and compared as the `new` type that is beside it (`Beside.told`): only that member
+becomes its base, and the others are as the place has them (`beside.vl:placed`). Beside a `new` type and another number
+type, a number is of the other type, as when it is stored. The round that makes the value notes what it is compared at
+(`Walked.compared`), and where the two are stored differently the program is refused. Beside a small integer, one that
+isn't written out makes the compare go by value (`byValue` in `overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`; [identity maps](identity-keys.md)), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
@@ -226,8 +225,8 @@ field's place in the order of the names, an element's index, or a map's key, so 
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
 its type says.
 
-**Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
-hash and `__deep_equal__` do there. So has [the function for `==` of two large unions](union-compares.md).
+**Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==` and a
+key's hash do there. So has [the function for `==` of two large unions](union-compares.md).
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and after its
 body whether the entries have moved. The questions are written by name, and `compiler/core/map_steps.vl:addReads` turns
@@ -263,7 +262,7 @@ into. A layout whose part the field's storage can't hold or convert is another m
 ## Prevents by construction
 
 - A value that is put in a slot and that the program's layouts don't know of.
-- A small integer field that holds more than its low bits, whichever way the record was built or written.
+- A small integer that holds a number outside its type, whichever way it was stored.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.

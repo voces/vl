@@ -45,6 +45,9 @@ const OPT_THEN_PASSES = [
   "--duplicate-function-elimination", "--simplify-locals", "--coalesce-locals",
   "--reorder-locals", "--vacuum", "--merge-blocks",
 ]
+// A body of at most this many ops counts as within those 21 units: the passes that run before the
+// inliner take a few away.
+const ALWAYS_INLINED_OPS = 26
 // `-O3`, the release profile: `--closed-world` melts
 // union boxes, and only the repeated `-O3` melts the grown list wrapper. Binaryen inlines a
 // function of up to 40 size units where that pays, a size it honours only at level 3.
@@ -64,6 +67,8 @@ export type ScanState = {
   start: i32,
   escapes: i32[],
   bodySize: i32[],
+  // Ops, an `else` or an `end` not counted.
+  bodyOps: i32[],
   bodyLoop: boolean[],
   bodyCalls: boolean[],
   bodyTraps: boolean[],
@@ -125,6 +130,10 @@ export function optRungArgv(
       if t { hot.push(s.nImports + d) }
     }
     for f in runOnceCopied(s) { hot.push(f) }
+    const least = if rung == 1 { ALWAYS_INLINED_OPS } else { 0 }
+    for f in chunkHeavyCallees(s, chunks, least) {
+      if !hot.includes(f) { hot.push(f) }
+    }
     for f in chunks {
       if !hot.includes(f) { hot.push(f) }
     }
@@ -271,6 +280,7 @@ export function newScanState(): ScanState {
     start: -1,
     escapes: [],
     bodySize: [],
+    bodyOps: [],
     bodyLoop: [],
     bodyCalls: [],
     bodyTraps: [],
@@ -450,8 +460,10 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
   let cold = false
   let last = false
   let sets = 0
+  let ops = 0
   while c.pos < c.end && !c.failed {
     const op = wcOp(c)
+    if op != 0x05 && op != 0x0b { ops += 1 }
     calls = calls || op == 0x10
     left = left || leavesBody(op, c.imm, ctrl.length)
     if ctrl.length == 0 && !left {
@@ -487,6 +499,7 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
   }
   if c.failed { return }
   s.bodySize.push(size)
+  s.bodyOps.push(ops)
   s.bodyLoop.push(hasLoop)
   s.bodyCalls.push(callsDefined)
   s.bodyTraps.push(traps && calls)
@@ -583,6 +596,43 @@ function runOnceHotCallees(s: ScanState): i32[] {
 
 // The most places in run-once code that a function may be copied into.
 const MOST_COPIES = 32
+
+// The heavy functions that a chunk reaches through calls of lighter ones: past a leaf's size, or with
+// a loop and more than `least` ops. A copy inside the chunk would run at the chunk's tier, which
+// rises only at a call of the chunk. How often each is called doesn't count, since `wasm-opt` may
+// remove calls.
+function chunkHeavyCallees(s: ScanState, chunks: i32[], least: i32): i32[] {
+  const n = s.nImports + s.bodySize.length
+  const heavy: boolean[] = []
+  const reached: boolean[] = []
+  while heavy.length < n {
+    const b = heavy.length - s.nImports
+    heavy.push(
+      b >= 0
+        && (s.bodySize[b] > RUN_ONCE_INLINE_LEAF_BYTES
+        || s.bodyLoop[b] && s.bodyOps[b] > least),
+    )
+    reached.push(false)
+  }
+  for f in chunks {
+    reached[f] = true
+    heavy[f] = false
+  }
+  const out: i32[] = []
+  let changed = true
+  while changed {
+    changed = false
+    for f, k in s.siteCallee {
+      const caller = s.siteCaller[k]
+      if f >= 0 && f < n && reached[caller] && !heavy[caller] && !reached[f] {
+        reached[f] = true
+        changed = true
+        if heavy[f] { out.push(f) }
+      }
+    }
+  }
+  return out
+}
 
 // The run-once functions that direct calls name in more places than that.
 function runOnceCopied(s: ScanState): i32[] {

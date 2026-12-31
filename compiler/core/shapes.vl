@@ -10,14 +10,18 @@ import {
   BOOL,
   F32,
   F64,
+  I16,
   I32,
   I64,
+  I8,
   NEVER,
   NOTHING,
   NULL,
   STR,
   TypeNode,
   Types,
+  U16,
+  U8,
   UNKNOWN,
   intText,
   keyedName,
@@ -280,16 +284,24 @@ function isVacantIn(
 // Whether `m` is one of the members that `absorbed` looks at.
 function isMember(ts: Types, m: i32): boolean { return ts.marks[m] == ts.stamp }
 
+// Whether another member that `absorbed` looks at is a small integer type with every value of `m`.
+function isInSmall(ts: Types, m: i32): boolean {
+  return SMALLS.some((t) => t != m && isMember(ts, t) && isWithin(ts, m, t))
+}
+
 // Whether every value of member `m` is one of another member that `absorbed` looks at, told by the members
 // alone. What a place or a test says of a value is no part of the value, so a `seen` member stands beside
 // its own type.
 function contained(ts: Types, m: i32): boolean {
   const n = typeAt(ts, m)
   return match n.form {
-    "strLit" | "intLit" | "boolLit" => isMember(ts, literalBase(ts, m))
+    "strLit" | "boolLit" => isMember(ts, literalBase(ts, m))
+    "intLit" => isMember(ts, literalBase(ts, m)) || isInSmall(ts, m)
     "seen" => false
     "proved" => isMember(ts, n.kids[0])
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => ts.slotMarks[m] == ts.stamp
+    "prim" => isSmall(m) && (isMember(ts, I32) || isInSmall(ts, m))
+      || ts.slotMarks[m] == ts.stamp
+    "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => ts.slotMarks[m] == ts.stamp
   }
 }
 
@@ -315,8 +327,76 @@ function quoted(text: string): string {
   return out + text.slice(from, text.length) + "\""
 }
 
-// The type a literal type is a value of; another type itself.
+// Whether `t` is a small integer type: some of the values of an `i32`, which a list and a `flat` record keep in one or two
+// bytes and everything else as an `i32`.
+export function isSmall(t: i32): boolean { return t >= U8 && t <= I16 }
+
+export const SMALLS = [U8, I8, U16, I16]
+
+// Those that hold the whole number `v`.
+export function smallsWith(v: i64): i32[] {
+  return SMALLS.filter((t) => {
+    const r = smallRange(t)
+    return r != null && v >= r.least && v <= r.most
+  })
+}
+
+// The bits that small integer type `t` takes, and the least and the most that it holds, or null for any other type.
+export function smallRange(
+  t: i32,
+): { bits: i32, least: i64, most: i64 } | null {
+  return match t {
+    U8 => ({ bits: 8, least: 0, most: 255 })
+    I8 => ({ bits: 8, least: -128, most: 127 })
+    U16 => ({ bits: 16, least: 0, most: 65535 })
+    I16 => ({ bits: 16, least: -32768, most: 32767 })
+    _ => null
+  }
+}
+
+// Whether every value of `a`, a whole number or another small integer type, is one of small integer type `b`.
+export function isWithin(ts: Types, a: i32, b: i32): boolean {
+  const to = smallRange(b)
+  if to == null { return false }
+  const n = typeAt(ts, a)
+  const v = if n.form == "intLit" { wholeOf(n.name) } else { 0 }
+  const from = if n.form == "intLit" { { least: v, most: v } } else { smallRange(a) }
+  return from != null && from.least >= to.least && from.most <= to.most
+}
+
+// The whole number that `text` spells.
+export function wholeOf(text: string): i64 {
+  let v: i64 = 0
+  let neg = false
+  // Built below zero, where the smallest `i64` has room.
+  for c in text {
+    if c == '-' { neg = true } else { v = v * 10 - (c - '0') }
+  }
+  return if neg { v } else { -v }
+}
+
+// Type `t` with an `i32` for each small integer that it is itself, or is as a member of a union.
+export function wideOf(ts: Types, t: i32): i32 {
+  if t < 0 { return t }
+  if isSmall(shapeOf(ts, t)) { return I32 }
+  if !membersOf(ts, t).some((m) => isSmall(shapeOf(ts, m))) { return t }
+  return unionOf(
+    ts,
+    membersOf(ts, t).map(
+      (m) => if isSmall(shapeOf(ts, m)) { I32 } else { m },
+    ),
+  )
+}
+
+// Whether `t` is the type of one value.
+export function isLiteral(ts: Types, t: i32): boolean {
+  const form = typeAt(ts, t).form
+  return form == "strLit" || form == "intLit" || form == "boolLit"
+}
+
+// The type a literal type is a value of, and `i32` for a small integer type; another type itself.
 export function literalBase(ts: Types, t: i32): i32 {
+  if isSmall(t) { return I32 }
   const n = typeAt(ts, t)
   if n.form == "strLit" { return STR }
   if n.form == "boolLit" { return BOOL }
@@ -735,6 +815,8 @@ function rewritten(
     rewritten(ts, memo, label, to, one)
   } else {
     const n = typeAt(ts, to)
+    // A small integer in a list or a `flat` record has a size of its own there, so it stays.
+    const isPacked = (c: i32) => isSmall(c) && (n.form == "list" || n.form == "record" && n.name != "")
     if n.kids.length == 0 {
       to
     } else {
@@ -744,7 +826,7 @@ function rewritten(
         n.name,
         n.names,
         n.marks,
-        n.kids.map((c) => rewritten(ts, memo, label, c, one)),
+        n.kids.map((c) => if isPacked(c) { c } else { rewritten(ts, memo, label, c, one) }),
       )
     }
   }
@@ -1428,9 +1510,11 @@ function tellOne(ts: Types, s: i32): i32 {
     "union" => {
       // Beside functions of the program, those of one written type need no arm: the number in the object says which it is.
       const written = n.kids.filter((k) => sortOf(ts, k) == "func")
-      const isKnownThere = n.kids.some(
-        (k) => sortOf(ts, k) == "known" && !isErasure(typeAt(ts, k).name),
-      )
+      const isKnownThere = n.kids.some((k) => {
+        // A variable of a written type may be known to hold one.
+        const own = typeAt(ts, bareOf(ts, k))
+        return own.form == "known" && !isErasure(own.name)
+      })
       if written.length == 1 && isKnownThere {
         node(ts, "union", "", [], [], n.kids.filter((k) => k != written[0]))
       } else {
@@ -1438,6 +1522,12 @@ function tellOne(ts: Types, s: i32): i32 {
       }
     }
   }
+}
+
+// The shape `s` without what a place or a test shows of its value.
+function bareOf(ts: Types, s: i32): i32 {
+  const n = typeAt(ts, s)
+  return if n.form == "seen" || n.form == "proved" { bareOf(ts, structure(ts, n.kids[0])) } else { s }
 }
 
 // Whether a `known` node of this name is made by erasure, and is no function of the program.
@@ -1453,9 +1543,7 @@ export function functionObject(ts: Types): i32 {
 function eraseOne(ts: Types, s: i32): i32 {
   const n = typeAt(ts, s)
   if n.form == "known" && n.name.startsWith("is ") { return functionObject(ts) }
-  if n.form == "strLit" || n.form == "intLit" || n.form == "boolLit" {
-    return literalBase(ts, s)
-  }
+  if literalBase(ts, s) != s { return literalBase(ts, s) }
   if n.form != "union" || n.kids.some((m) => armName(ts, m) != "") { return s }
   const groups = groupsOf(ts, s)
   return node(
@@ -1595,11 +1683,11 @@ export function haveNoCommon(ts: Types, a: i32, b: i32): boolean {
 // The literals that `t` is a set of, or none where it holds anything else.
 export function literalsOf(ts: Types, t: i32): i32[] {
   const s = structure(ts, t)
-  if literalBase(ts, s) != s { return [s] }
+  if isLiteral(ts, s) { return [s] }
   const n = typeAt(ts, s)
   if n.form != "union" { return [] }
   const kids = n.kids.map((k) => structure(ts, k))
-  return if kids.every((k) => literalBase(ts, k) != k) { kids } else { [] }
+  return if kids.every((k) => isLiteral(ts, k)) { kids } else { [] }
 }
 
 // What told layout `own` is stored as: each literal its base, and every function one type.

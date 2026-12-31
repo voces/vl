@@ -6,18 +6,14 @@ import {
   F32,
   F64,
   How,
-  I16,
   I32,
   I64,
-  I8,
   NEVER,
   NOTHING,
   NULL,
   Refusal,
   TypeNode,
   Types,
-  U16,
-  U8,
   UNKNOWN,
   begin,
   isContainer,
@@ -32,7 +28,9 @@ import {
   baseOf,
   compareShapes,
   isNew,
+  isSmall,
   isVacant,
+  isWithin,
   literalBase,
   membersOf,
   rewrite,
@@ -43,7 +41,7 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { Field, isView, recordOf, seenAs, slotType } from "./types"
+import { Field, isView, recordOf, seenAs, slotType, smallsOf } from "./types"
 import {
   FITS,
   GUARDED,
@@ -55,7 +53,6 @@ import {
   hides,
   holdsExactly,
   holdsName,
-  inStorage,
   isKnown,
   isNumber,
   isRecord,
@@ -667,7 +664,7 @@ function landNumber(
 ): Delivery {
   const shapes = qs.map((x) => shapeOf(ts, x))
   const at = (t: i32): Delivery => {
-    const how: How = if t == base { "asIs" } else if fresh { "build" } else { "convert" }
+    const how: How = if t == base || isSmall(t) { "asIs" } else if fresh { "build" } else { "convert" }
     return done(how, t)
   }
   const n = typeAt(ts, own)
@@ -677,12 +674,14 @@ function landNumber(
       const lit = typeAt(ts, x)
       if lit.form == "intLit" && n.names.includes(lit.name) { return at(x) }
     }
-    for t in [numeralAlone(n), I64, F64, F32] {
+    for t in [numeralAlone(n)].concat(smallsOf(n)).concat([I64, F64, F32]) {
       if shapes.includes(t) && numeralFits(n, t) == YES { return at(t) }
     }
     return refused("lossy")
   }
   if shapes.includes(base) { return at(base) }
+  const small = shapes.find((t) => isWithin(ts, own, t))
+  if small != null { return at(small) }
   for t in [I64, F64] {
     if shapes.includes(t) && widens(base, t) { return at(t) }
   }
@@ -691,16 +690,6 @@ function landNumber(
     for t in [F64, F32] {
       if shapes.includes(t) && holdsExactly(n.name, t) { return at(t) }
     }
-  }
-  if fresh && n.form == "intLit" {
-    for t in [U8, I8, U16, I16] {
-      if shapes.includes(t) && inStorage(n.name, t) { return at(t) }
-    }
-  }
-  if [U8, I8, U16, I16].some((t) => shapes.includes(t))
-    && base == I32
-    && (n.form == "prim" || inStorage(n.name, shapes[0])) {
-    return at(shapes[0])
   }
   return refused(
     if shapes.some((t) => isNumber(literalBase(ts, t)) || STORED_ONLY.includes(t)) { "lossy" } else { "kind" },
