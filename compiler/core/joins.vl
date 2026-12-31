@@ -755,10 +755,12 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
     return if all == m || all == ks[0] { m } else { provedAs(ts, m, all) }
   }
   // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
+  const place = unionOf(ts, knownMembers(ts, m))
+  const asked = askedOf(ts, [], place, x)
   const known = unionOf(
     ts,
     ks.map((k) => {
-      const both = bothRecords(ts, k, x, goes)
+      const both = bothRecords(ts, k, asked, goes)
       if both == NEVER && tests(ts, k, x) != NEVER_FITS { return x }
       const is_ = filledAs(ts, both, x)
       // All that `x` says and no more is an `x`, by its name too: a call then finds what is declared for it.
@@ -766,6 +768,54 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
     }),
   )
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
+}
+
+// `x`, asked of a value of type `own`, without the nominal types that no part there is of: only a value of one passes as
+// one, though one passes as what it is made of (T10.2). The two are met later, where that has no direction.
+function askedOf(ts: Types, done: i64[], own: i32, x: i32): i32 {
+  if ts.brands.length == 0 || own == x { return x }
+  const pair = pairKey(own, x)
+  if done.includes(pair) { return x }
+  const inside = done.concat([pair])
+  const ps = membersOf(ts, own)
+  const isOf = (p: i32, t: i32) => {
+    let at = slotType(ts, p)
+    while isNew(ts, at) && tests(ts, at, t) == NEVER_FITS {
+      at = slotType(ts, baseOf(ts, at))
+    }
+    return membersOf(ts, at).some((k) => tests(ts, k, t) != NEVER_FITS)
+  }
+  const out: i32[] = []
+  let isSame = true
+  for t in membersOf(ts, x) {
+    if isNew(ts, t) {
+      if done.length == 0 || ps.some((p) => isOf(p, t)) {
+        out.push(t)
+      } else {
+        isSame = false
+      }
+      continue
+    }
+    const n = typeAt(ts, structure(ts, t))
+    const likes = if n.form == "record" || isContainer(n) { ps.filter((p) => typeAt(ts, structure(ts, p)).form == n.form) } else { [] }
+    if likes.length != 1 {
+      out.push(t)
+      continue
+    }
+    const h = typeAt(ts, structure(ts, likes[0]))
+    let isWhole = true
+    const kids = n.kids.mapIndexed((k, i) => {
+      const at = if n.form == "record" { h.names.indexOf(n.names[i]) } else { i }
+      const now = if at < 0 { k } else { askedOf(ts, inside, h.kids[at], k) }
+      isWhole = isWhole && now == k
+      return now
+    })
+    isSame = isSame && isWhole
+    out.push(
+      if isWhole { t } else { node(ts, n.form, "", n.names, n.marks, kids) },
+    )
+  }
+  return if isSame || out.length == 0 { x } else { unionOf(ts, out) }
 }
 
 // Record type `a` with what `x` says of each field whose value is a container that nothing gave a type yet: a test
