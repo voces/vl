@@ -147,12 +147,13 @@ take a bound that is a list's length read in the test, where nothing in the loop
 header of a list or string a loop indexes is read once, before it, on the same condition
 ([`held-headers`](held-headers.md)).
 
-**Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
-(`PRINTS`). A failing list or string index leaves the index and the length in the two globals named
-`__vl_trap_index__` and `__vl_trap_length__`, which the producer exports. A cast whose number does
-not fit calls the shared helper `int_fail` for a whole number or `num_fail` for any, with the text that
-says where. The helper prints that text, the number and why, then calls the import
-`TRAP_FLUSH` (`compiler/trap_flush.vl`), which a module that uses either must import.
+**Prints and failures.** `RPrint` calls the shared helper `print_text`, which hands the host a string byte by
+byte, then the import that ends it. The host's print family is imported first and in one order (`PRINTS`). A
+failing list or string index leaves the index and the length in the two globals named `__vl_trap_index__` and
+`__vl_trap_length__`, which the producer exports. A cast whose number does not fit calls the shared helper
+`int_fail` for a whole number or `num_fail` for any, with the text that says where. The helper prints that
+text, the number and why, then calls the import `TRAP_FLUSH` (`compiler/trap_flush.vl`), which a module that
+uses either must import.
 
 **Text of code points.** `RStrOp` `fromcps` encodes a list whose backing array holds mutable `i32`s.
 
@@ -203,13 +204,13 @@ inliner would copy (`IrFn.irUnder`), and the storage under it is one part, howev
 neither kept, made nor offered. The producer links a module through the store that answered for its units:
 `unitLinkRest` looks for changed notes in that one alone.
 
-`unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
-the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
-states no signature. The
-prints the lowering calls by itself are not listed: `unitsOpen` stops a module that imports them anywhere
-but first and in order. Two reps with one graph are refused too, also where a listed one reaches both from outside their group. `unitLinkRest` stops the module where a rep's
-notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
-type name: see the gap below.
+`unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types the
+needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which states no
+signature. The prints that the lowering and its helpers call by themselves are not listed: `unitsOpen` stops a
+module that imports them anywhere but first and in order. Two reps with one graph are refused too, also where
+a listed one reaches both from outside their group. `unitLinkRest` stops the module where a rep's notes
+changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no type name:
+see the gap below.
 
 **Under `-O`.** `unitsPlan` takes every function of the module with its needs, once, before any `unitMake`
 and when each heap type is set. It decides which records cross calls as their fields

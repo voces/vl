@@ -29,7 +29,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   are written where they are used, from the same form (`compiler/ir_text_help.vl`,
   `compiler/ir_lower.vl:irLowerInPlace`).
   What else a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
-  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals, printing and the calls of helpers.
+  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers.
   None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
