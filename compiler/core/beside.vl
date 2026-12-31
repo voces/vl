@@ -6,7 +6,7 @@ import { concat, every, find, includes, mapIndexed, some } from "std:array"
 import { deliver } from "./deliver"
 import { YES, kindOf, knownAs, numeralAlone, numeralFits } from "./fits"
 import { smallRange } from "./lists"
-import { Held, Made, exactAlone } from "./made"
+import { ARM, Held, Made, Part, exactAlone, isHandedBack } from "./made"
 import { haveOtherNames, isInt, isNumber, overlap } from "./overlaps"
 import {
   hasPart,
@@ -58,14 +58,12 @@ export type Beside = {
 
 // Where a part of the written value comes from: it is written there; it has a name, or nothing says which it is, so
 // that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has, and may be of `constants`,
-// which are compared as the nominal type beside them. What comes from elsewhere stays a `ty`, or one of type `constants`:
-// it is this part, or one of the elements that a list has there. That is -1 where nothing does.
+// which are compared as the nominal type beside them. `all` are the values that are there, each of a type `ty` from a
+// place `from` of its own, if they are known apart. `kids` are the places of the parts of one.
+type How = "written" | "named" | "fixed" | "constants"
 type From = {
-  how: "written" | "named" | "fixed" | "constants",
-  ty: i32,
-  constants: i32,
-  // Whether only constants have a name there, so that a list or a record beside them is written out.
-  loose: boolean,
+  how: How,
+  all: { ty: i32, from: i32 }[],
   kids: Map<string, i32>,
 }
 
@@ -84,9 +82,7 @@ type Both = {
   wide: boolean,
 }
 
-function placeOf(how: "written" | "named" | "fixed" | "constants"): From {
-  return { how, ty: -1, constants: -1, loose: false, kids: Map() }
-}
+function placeOf(how: How): From { return { how, all: [], kids: Map() } }
 
 function newBoth(ts: Types): Both {
   return {
@@ -135,44 +131,85 @@ export function besideMade(
 
 // The place that `m` itself is at, which knows those of its parts.
 function fromOf(w: Both, m: Made): i32 {
+  const isNamed = m.parts == null || isHandedBack(m)
+  const at = placeWith(
+    w,
+    if isNamed { "named" } else { "written" },
+    m.parts ?? [],
+  )
   // What functions share keeps its type.
-  const parts = (m.parts ?? []).concat(m.held)
-  const how: "written" | "named" = if m.parts == null { "named" } else { "written" }
+  if m.parts == null {
+    for h in m.held {
+      if h.path.length > 0 { addShared(w, at, h) }
+    }
+  }
+  return at
+}
+
+// A new place whose value is made of `parts`.
+function placeWith(w: Both, how: How, parts: Part[]): i32 {
   if parts.length == 0 { return if how == "named" { NAMED } else { WRITTEN } }
   const at = w.froms.length
   w.froms.push(placeOf(how))
-  for h in parts { addPart(w, at, h) }
+  for p in parts {
+    const isNamed = p.from == "named" || p.from == "given"
+    const own = if p.from == "fixed" || p.from == "shared" { FIXED } else if p.from == "constants" { CONSTANTS } else { placeWith(w, if isNamed { "named" } else { "written" }, p.parts) }
+    const ty = if own == FIXED || own == CONSTANTS { p.ty } else { p.exact }
+    addValue(w, at, p.name, ty, own)
+  }
   return at
+}
+
+// Notes that a value of type `ty` from place `own` is part `name` of what is at place `at`.
+function addValue(w: Both, at: i32, name: string, ty: i32, own: i32) {
+  const f = w.froms[at]
+  const had = f.kids[name]
+  const to = if name == ARM { at } else { had ?? w.froms.length }
+  if to == w.froms.length {
+    f.kids[name] = to
+    w.froms.push(placeOf(f.how))
+  }
+  w.froms[to].all.push({ ty, from: own })
+}
+
+function addShared(w: Both, from: i32, h: Held) {
+  let at = from
+  for name, i in h.path {
+    if i == h.path.length - 1 {
+      addValue(w, at, name, h.ty, FIXED)
+      return
+    }
+    const had = w.froms[at].kids[name]
+    if had == null {
+      w.froms.push(placeOf("named"))
+      w.froms[at].kids[name] = w.froms.length - 1
+      at = w.froms.length - 1
+    } else {
+      at = had
+    }
+  }
 }
 
 // Whether all parts of `m` come from elsewhere, so that nothing in it is made as the other side has it.
 export function areFromElsewhere(ts: Types, m: Made): boolean {
   const exact = m.exact
-  if exact == null || m.parts == null { return false }
-  const w = newBoth(ts)
-  return isElsewhere(w, exact, fromOf(w, m))
+  return exact != null && m.parts != null && areAllElsewhere(ts, exact, m.parts)
 }
 
-// The same for a part of type `t` at place `from`.
-function isElsewhere(w: Both, t: i32, from: i32): boolean {
-  const f = w.froms[from]
-  // The members of a union with a name are those of one without.
-  const flat = (k: i32) => unionOf(w.ts, membersOf(w.ts, knownAs(w.ts, k)))
-  if f.ty >= 0 && (same(w.ts, f.ty, t) || same(w.ts, flat(f.ty), flat(t))) {
-    return true
-  }
-  const n = kindOf(w.ts, t)
-  return ["list", "record"].includes(n.form)
-    && f.kids.length > 0
-    && !n.kids
-    .mapIndexed(
-      (k, i) => isElsewhere(
-        w,
-        k,
-        partOf(w, from, if n.form == "list" { "" } else { n.names[i] }),
-      ),
-    )
-    .includes(false)
+// The same for one of type `t` that is made of `parts`.
+function areAllElsewhere(ts: Types, t: i32, parts: Part[]): boolean {
+  const isElse = (p: Part) => p.from == "fixed"
+    || p.from == "shared"
+    || p.exact >= 0 && areAllElsewhere(ts, p.exact, p.parts)
+  const n = kindOf(ts, t)
+  if parts.length == 0 { return false }
+  if parts[0].name == ARM { return parts.every(isElse) }
+  if !["list", "record"].includes(n.form) { return false }
+  const names = if n.form == "list" { [""] } else { n.names }
+  return names.every((name) => {
+    const own = parts.filter((p) => p.name == name)
+    return own.length > 0 && own.every(isElse)
+  })
 }
 
 // `t` with each nominal type in it as what that is made of.
@@ -194,39 +231,11 @@ function widened(ts: Types, t: i32): i32 {
   )
 }
 
-function addPart(w: Both, from: i32, h: Held) {
-  let at = from
-  for name in h.path {
-    const had = w.froms[at].kids[name]
-    if had == null {
-      w.froms.push(
-        placeOf(if w.froms[at].loose { "written" } else { w.froms[at].how }),
-      )
-      w.froms[at].kids[name] = w.froms.length - 1
-      at = w.froms.length - 1
-    } else {
-      at = had
-    }
-  }
-  const f = w.froms[at]
-  if h.short ?? false {
-    const isPart = ["list", "map", "set", "record"].includes(
-      kindOf(w.ts, h.ty).form,
-    )
-    f.loose = !isPart && (f.loose || f.how == "written")
-    f.how = "named"
-  } else if h.constants ?? false {
-    f.constants = joined(w.ts, f.constants, h.ty)
-  } else {
-    f.ty = joined(w.ts, f.ty, h.ty)
-  }
-}
-
 // The place of part `name`, or for "" of the elements or values, of one at place `from`.
 function partOf(w: Both, from: i32, name: string): i32 {
   const f = w.froms[from]
   return f.kids[name]
-    ?? (if f.how == "written" || f.loose { WRITTEN } else if f.how == "named" { NAMED } else { FIXED })
+    ?? (if f.how == "written" { WRITTEN } else if f.how == "named" { NAMED } else { FIXED })
 }
 
 function some_(
@@ -260,40 +269,14 @@ function apart(at: i32): Beside {
   }
 }
 
-function joined(ts: Types, a: i32, b: i32): i32 {
-  return if a >= 0 { unionOf(ts, [a, b]) } else { b }
-}
-
 function meet(w: Both, x: i32, t: i32, from: i32): Beside {
-  const f = w.froms[from]
   let own: Beside | null = null
-  let all = -1
-  for ty, i in [f.ty, f.constants] {
-    const kept = keptIn(w.ts, x, ty)
-    if kept < 0 { continue }
-    const one = meet(w, kept, t, if i == 0 { FIXED } else { CONSTANTS })
+  for v in w.froms[from].all {
+    // Where nothing says what it is, it may be all of `x`.
+    const one = meet(w, if v.ty < 0 { x } else { v.ty }, t, v.from)
     own = if own == null { one } else { both(w.ts, own, one) }
-    all = joined(w.ts, all, kept)
   }
-  if own == null { return meetHere(w, x, t, from) }
-  // The others of the same list are written out.
-  return if same(w.ts, exactAlone(w.ts, x), exactAlone(w.ts, all)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
-}
-
-// What a value of type `x` may be of `kept`, the types that the elements of its list have which come from elsewhere, or
-// -1: what is of another type is in another element.
-function keptIn(ts: Types, x: i32, kept: i32): i32 {
-  if kept < 0 { return -1 }
-  const ms = membersOf(ts, x)
-  const baseOf = (t: i32) => literalBase(ts, shapeOf(ts, t))
-  const isLike = (m: i32, k: i32) => isOneForm(kindOf(ts, baseOf(m)), kindOf(ts, baseOf(k)))
-    && (kindOf(ts, baseOf(k)).form != "prim" || baseOf(m) == baseOf(k))
-  const all = membersOf(ts, kept).filter(
-    (k) => ms.some(
-      (m) => same(ts, m, k) || !isNumber(baseOf(k)) && !isNew(ts, k) && isLike(m, k),
-    ),
-  )
-  return if all.length == 0 { -1 } else { unionOf(ts, all) }
+  return own ?? meetHere(w, x, t, from)
 }
 
 // `meet` for what is written there.
@@ -536,8 +519,7 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
     }
     const o = meetHere(w, x, rootOf(ts, k), from)
     if isWrong(o) { return o }
-    const isPart = ["list", "map", "set", "record"].includes(kindOf(ts, x).form)
-    if f.how != "written" && !(f.loose && isPart) {
+    if f.how != "written" {
       const own = shapeOf(ts, x)
       const isConstant = f.how == "constants"
         || f.how == "named"
@@ -615,7 +597,7 @@ function numeral(
   k: i32,
   base: i32,
   isOne: boolean,
-  from: "written" | "named" | "fixed" | "constants",
+  from: How,
 ): Beside {
   const ts = w.ts
   const alone = numeralAlone(n)
@@ -718,7 +700,7 @@ function records(
   from: i32,
 ): Beside {
   const ts = w.ts
-  const how = if w.froms[from].loose { "written" } else { w.froms[from].how }
+  const how = w.froms[from].how
   const fields: Field[] = []
   const told: Field[] = []
   let isApart = false

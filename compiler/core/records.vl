@@ -56,6 +56,7 @@ import {
   asTyped,
   eachWay,
   landsAs,
+  literalOf,
   narrowedTo,
   putAs,
   viewed,
@@ -73,6 +74,7 @@ import {
   UNKNOWN,
   VOID,
   keyedNamed,
+  sortOf,
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
@@ -104,7 +106,7 @@ import {
   unbuilt,
 } from "./values"
 import { asKnown, nullValue } from "./nulls"
-import { testOf, untold, writtenType } from "./tests"
+import { literalAt, testOf, untold } from "./tests"
 import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
 
 // Whether a field of type `t` may be null, or never is anything else.
@@ -368,16 +370,31 @@ function onlyOne(w: Walk, n: ObjLit, t: i32, ways: OneBy[]): i32 {
     said[init.fiName] = saidAt(w, init.fiValue)
     if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
-  for by in ways {
-    const one = oneFor(w, t, said, filled, by)
-    if one != NEVER { return one }
+  const find = () => {
+    for by in ways {
+      const one = oneFor(w, t, said, filled, by)
+      if one != NEVER { return one }
+    }
+    return NEVER
   }
-  return NEVER
+  const one = find()
+  const numbers = said
+    .keys()
+    .filter((name) => holdsNumeral(w.ts, said[name] ?? -1))
+  if one != NEVER || numbers.length == 0 { return one }
+  // A number may still give its place a wider type.
+  for name in numbers { said[name] = -1 }
+  return find()
 }
 
 // How a literal may be of the type that a field has: as it is, made at a nominal type or a wider one, or made where a
 // part that has no type yet may be of any.
 type OneBy = "asIs" | "made" | "open"
+
+// Whether `lit` holds a number whose type its place says.
+function holdsNumeral(ts: Types, lit: i32): boolean {
+  return lit >= 0 && membersOf(ts, lit).some((k) => sortOf(ts, k) == "numeral")
+}
 
 // The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them.
 function oneFor(
@@ -395,7 +412,7 @@ function oneFor(
       const lit = said[name]
       const at = if by == "open" { asAny(w.opens, y.kids[i]) } else { y.kids[i] }
       return if lit == null { isNullable(w.ts, at) } else { lit < 0
-        || (if by == "asIs" { stands(w.ts, lit, at, "value") != NO } else { deliver(w.ts, lit, at, true).how != "refused" }) }
+        || (if by == "asIs" && !holdsNumeral(w.ts, lit) { stands(w.ts, lit, at, "value") != NO } else { deliver(w.ts, lit, at, true).how != "refused" }) }
     })
     if !may.includes(false) { all.push(m) }
   }
@@ -439,7 +456,10 @@ function saidAt(w: Walk, node: i32): i32 {
     return if n.blkStmts.length == 1 { saidAt(w, n.blkStmts[0]) } else { -1 }
   }
   const ways = waysOf(n)
-  if ways.length == 0 { return writtenType(w, node) }
+  if ways.length == 0 {
+    const v = literalAt(w, node)
+    return if v == null { -1 } else { literalOf(w.ts, v) }
+  }
   const all = ways.map((at) => saidAt(w, at))
   return if all.includes(-1) { -1 } else { unionOf(w.ts, all) }
 }
