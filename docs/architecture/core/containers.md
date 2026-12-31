@@ -207,18 +207,13 @@ it is stored. The round that makes the value notes what it is compared at (`Walk
 differently the program is refused. Beside a small integer, one that isn't written out makes the
 compare go by value (`byValue` in `overlap`).
 
-**Unions.** The code for `==` of two unions doesn't grow with the number of places times the pairs of members. One
-function for the two types does it (`exprs.vl:pooled`) where one is in a box and they have over nine pairs of members,
-or where a record may be of two members, as any two are whose fields don't rule each other out. It compares two records
-by their layouts (`equals.vl:byLayout`), whichever member each was put in as, and has code only for the pairs left that
-may be equal (`unions.vl:anyWay`). Two layouts are compared where both unions have a member with the same fields that
-takes them ([E3.1a](../../spec/expressions.md#e3-1a)). Where a layout doesn't say that, as with a field stored as an
-`i64 | null` beside a member's `i64`, the function goes by the box. A side that a test left fewer members of has a
-function of its own (`glance.vl:sideKey`), since only those count as members that both have. Fewer pairs go member by
-member in place, which saves the call. So do, at the cost of code for each pair, a side written out, two members that
-can't be compared, and `deepEqual`, whose list of what it met no value in a box can go through. There, inside other
-values, and where a member has a `new` type or a `readonly` field in it, a record that fits two members is the member
-whose box it has.
+**Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where one is in a box and they have
+over nine pairs of members, or where a record may be of two members. Fewer pairs go in place, which saves the call. The
+function compares two records by their layouts (`equals.vl:byLayout`), where both unions have a member with the same
+fields that takes them ([E3.1a](../../spec/expressions.md#e3-1a)), and by the box where a layout doesn't tell that, as
+with an `i64 | null` beside an `i64`. A side that a test left fewer members of has a function of its own
+(`glance.vl:sideKey`). A side written out, two members that can't be compared, and `deepEqual`, whose list of what it
+met takes no value in a box, get code for each pair at each place.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
