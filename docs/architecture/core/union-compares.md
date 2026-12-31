@@ -37,9 +37,9 @@ a compare reads those as one type, and `deepEqual`.
 
 ## How it is checked
 
-`tests/cases/equality` has a case for each rule above, `lists-of-new-type-in-unions.vl` for lists stored alike, and
-`scripts/oracle` works out the answers. `tests/vl-scaling/scaling_shape.test.vl` holds the work for many members at many
-places.
+`tests/cases/equality` has cases for these rules, and `scripts/oracle` works out the answers. It doesn't know `new`
+types in lists, which `tests/vl/core/linked/equals.vl` has. `tests/vl-scaling/scaling_shape.test.vl` holds the work for
+many members at many places.
 
 ## Gaps
 
