@@ -2856,32 +2856,15 @@ function atLeast0(self: Build, v: Opnd): Opnd {
   return self.raw(I32, "select", -1, [x, i32(0), self.test("gt", x, i32(0))], 0)
 }
 
-// A list over backing `bk` of `n` elements and room for `cap`.
-function listOf(
-  self: Build,
-  shape: ListShape,
-  bk: Opnd,
-  n: Opnd,
-  cap: Opnd,
-): Opnd {
-  const wrap = shape.lsWrap
-  return self.raw(
-    arr(self.gen, wrap, false),
-    "struct.new",
-    wrap,
-    [bk, n, cap],
-    0,
-  )
-}
-
-// `__list_slice_<row>__(l, from, to) -> list`: a fresh list of `l`'s elements from `from` up to `to`.
+// `__list_slice_<row>__(l, from, to) -> backing`: a new backing of `l`'s elements from `from` up to `to`. The caller
+// makes the list of it (`ir_lower.vl:listOf`), so one that stays in its function needs no object.
 export function irListSliceFnCode(
   gen: Module,
   out: u8[],
   shape: ListShape,
 ): IrFn | null {
   const { lsWrap: lTy, lsBack: bTy } = shape
-  const hb = begin(gen, arr(gen, lTy, false))
+  const hb = begin(gen, arr(gen, bTy, false))
   const l = hb.param(arr(gen, lTy, true))
   const from = hb.param(I32)
   const to = hb.param(I32)
@@ -2898,44 +2881,40 @@ export function irListSliceFnCode(
     [bk, i32(0), hb.field(l, lTy, 0, arr(gen, bTy, true)), from, n],
     bTy,
   )
-  hb.ret(hb.listOf(shape, bk, n, n))
+  hb.ret(bk)
   return hb.finish("__list_slice__", out)
 }
 
-// `__list_join_<row>__(...ls, more) -> list`: a fresh list of the elements of the `count` lists `ls`, with room for
-// `more` after them.
+// `__list_join_<row>__(...[backing, length], more) -> backing`: a new backing of the elements of `count` lists, each
+// given as its two parts, with room for `more` after them.
 export function irListJoinFnCode(
   gen: Module,
   out: u8[],
   shape: ListShape,
   count: i32,
 ): IrFn | null {
-  const { lsWrap: lTy, lsBack: bTy } = shape
-  const hb = begin(gen, arr(gen, lTy, false))
-  const ls: OVar[] = []
-  for _ in 0 until count { ls.push(hb.param(arr(gen, lTy, true))) }
-  const more = hb.param(I32)
-  const n = hb.keep(hb.field(ls[0], lTy, 1, I32))
-  const all = if count == 1 { n } else { hb.keep(n) }
-  for i in 1 until count {
-    hb.set(all, hb.add(all, hb.field(ls[i], lTy, 1, I32)))
+  const bTy = shape.lsBack
+  const made = arr(gen, bTy, false)
+  const hb = begin(gen, made)
+  const ls: { from: OVar, n: OVar }[] = []
+  for _ in 0 until count {
+    const from = hb.param(arr(gen, bTy, true))
+    ls.push({ from, n: hb.param(I32) })
   }
-  hb.set(more, hb.add(more, all))
-  const bk = hb.keep(
-    hb.raw(arr(gen, bTy, false), "array.new_default", bTy, [more], 0),
-  )
+  const more = hb.param(I32)
+  for l in ls { hb.set(more, hb.add(more, l.n)) }
+  const bk = hb.keep(hb.raw(made, "array.new_default", bTy, [more], 0))
+  const at = ls[0].n
   for l, i in ls {
-    const at = if i == 0 { i32(0) } else { n }
-    const from = hb.field(l, lTy, 0, arr(gen, bTy, true))
     hb.eff(
       "array.copy",
       bTy,
-      [bk, at, from, i32(0), hb.field(l, lTy, 1, I32)],
+      [bk, if i == 0 { i32(0) } else { at }, l.from, i32(0), l.n],
       bTy,
     )
-    if i > 0 && i + 1 < count { hb.set(n, hb.add(n, hb.field(l, lTy, 1, I32))) }
+    if i > 0 && i + 1 < count { hb.set(at, hb.add(at, l.n)) }
   }
-  hb.ret(hb.listOf(shape, bk, all, more))
+  hb.ret(bk)
   return hb.finish("__list_join__", out)
 }
 

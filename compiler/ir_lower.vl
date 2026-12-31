@@ -1412,31 +1412,68 @@ function listJoin(lw: Lowering, r: RListJoin) {
   const h = dstListHeaps(lw)
   if h.length != 2 { return }
   for o in r.jnSrcs { irLOpnd(lw, o) }
-  const first = if r.jnSrcs.length < LIST_JOIN_MAX { r.jnSrcs.length } else { LIST_JOIN_MAX }
   // A source read past its null may still be held with it.
-  const ls = r.jnSrcs.slice(first).map((_) => refNulHold(lw, h[0]))
+  const ls = r.jnSrcs.map((_) => refNulHold(lw, h[0]))
   for i in 0 until ls.length { fbLocalSet(lw.wr, ls[ls.length - 1 - i].hdSlot) }
+  const first = if ls.length < LIST_JOIN_MAX { ls.length } else { LIST_JOIN_MAX }
+  for l in ls.slice(0, first) {
+    for f in 0 until 2 {
+      fbLocalGet(lw.wr, l.hdSlot)
+      fbStructGet(lw.wr, h[0], f)
+    }
+  }
+  const rest = ls.slice(first)
+  const more = if rest.length > 0 { i32Hold(lw) } else { null }
   fbI32Const(lw.wr, 0)
-  for l in ls {
+  for l in rest {
     fbLocalGet(lw.wr, l.hdSlot)
     fbStructGet(lw.wr, h[0], 1)
     fbI32Bin(lw.wr, 0x6a) // i32.add
   }
+  if more != null { fbLocalTee(lw.wr, more.hdSlot) }
   fbCall(
     lw.wr,
     helpListFn(lw.gen, HELP_LIST_JOIN + (first - 1) * LIST_JOIN_STEP, h[0], h[1]),
   )
-  if ls.length == 0 { return }
-  const made = refHold(lw, h[0])
-  fbLocalSet(lw.wr, made.hdSlot)
-  for l in ls {
-    fbLocalGet(lw.wr, l.hdSlot)
+  listOf(lw, h, more)
+  if more != null {
+    const made = refHold(lw, h[0])
+    fbLocalSet(lw.wr, made.hdSlot)
+    for l in rest {
+      fbLocalGet(lw.wr, l.hdSlot)
+      fbLocalGet(lw.wr, made.hdSlot)
+      fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_APPEND, h[0], h[1]))
+    }
     fbLocalGet(lw.wr, made.hdSlot)
-    fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_APPEND, h[0], h[1]))
-    holdClose(lw, l)
+    holdClose(lw, made)
+    holdClose(lw, more)
   }
-  fbLocalGet(lw.wr, made.hdSlot)
-  return holdClose(lw, made)
+  for l in ls { holdClose(lw, l) }
+}
+
+// The list of heaps `h` over the new backing on the stack, which has room for as many elements as `more` holds
+// after its last.
+export function listOf(lw: Lowering, h: i32[], more: Hold | null) {
+  const bk = refHold(lw, h[1])
+  const n = i32Hold(lw)
+  fbLocalTee(lw.wr, bk.hdSlot)
+  fbLocalGet(lw.wr, bk.hdSlot)
+  fbArrayLen(lw.wr)
+  const at = flatRowOf(lw.gen, h[1])
+  if at >= 0 {
+    // A flat backing's length counts numbers.
+    fbI32Const(lw.wr, lw.gen.flat[at].frLanes)
+    fbI32Bin(lw.wr, 0x6e) // i32.div_u
+  }
+  fbLocalTee(lw.wr, n.hdSlot)
+  if more != null {
+    fbLocalGet(lw.wr, more.hdSlot)
+    fbI32Bin(lw.wr, 0x6b) // i32.sub
+  }
+  fbLocalGet(lw.wr, n.hdSlot)
+  fbStructNew(lw.wr, h[0])
+  holdClose(lw, bk)
+  return holdClose(lw, n)
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.

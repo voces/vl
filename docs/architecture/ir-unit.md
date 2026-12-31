@@ -78,7 +78,10 @@ extends them.
 **List operations.** Each takes its lists as variables and has -1 for its row. `RListElem` reads an element, whose
 index the producer knows is in the list; under `elTake` the index is the last one, and the list is cut to it. `RListLen` is the
 length. `RListCut` drops the tail, to a length no greater than the list's. `RListSlice` and
-`RListJoin` make a fresh list, `RListPushMany` appends one, each by a call of its list shape's helper (`compiler/ir_helper.vl:irListSliceFnCode`, `irListJoinFnCode`, `irListAppendFnCode`), and `RListNew` takes a length and its fill, or
+`RListJoin` make a fresh list and `RListPushMany` appends one, by a helper of the list's shape
+(`compiler/ir_helper.vl:irListSliceFnCode`, `irListJoinFnCode`, `irListAppendFnCode`). The first two helpers give the
+backing alone, and the list is made of it at the call, so binaryen can drop the object of a list that stays in its
+function. `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
 **Choices by number.** `compiler/ir_switch.vl` takes the chains of `if`s that compare one integer with constants. Where a
