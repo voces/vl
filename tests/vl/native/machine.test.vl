@@ -104,7 +104,7 @@ function right(): Asm {
 }
 
 function check(steps: Step[]): string {
-  return mistakeIn(steps, SAVES, [RDI, RSI], 8) ?? "right"
+  return mistakeIn(steps, SAVES, [RDI, RSI], 8, []) ?? "right"
 }
 
 it("a right function has no mistake", () => {
@@ -143,6 +143,46 @@ function short(planted: (a: Asm) => void): string {
   ret(a)
   return check(a.steps)
 }
+
+it("knows what a collection does to references", () => {
+  // Variable 1 is a reference, in rbx, in the slot below it, and in both, over a call behind which the frame holds a
+  // reference at `kept`; then the register or the slot is read.
+  const over = (kept: i32[], after: Place): string => {
+    const a = newAsm()
+    for v, r in [RDI, RSI] {
+      does(a, "name", new_(v, r), NONE, 0)
+      settle(a, r)
+    }
+    push(a, RBP)
+    ins(a, MOV, true, RBP, RSP)
+    push(a, RBX)
+    push(a, RSI)
+    ins(a, MOV, true, RBX, old(RSI, 1))
+    call(a, newLabel(a), 0, kept)
+    does(a, "ask", NONE, tagPlace(after, 2), 0)
+    ins(a, MOV, true, RBX, memAt(RBP, -8))
+    insImm(a, ADD, true, RSP, 16)
+    pop(a, RBP)
+    ret(a)
+    return mistakeIn(a.steps, SAVES, [RDI, RSI], 8, [false, true]) ?? "right"
+  }
+  const slot = memAt(RBP, -16)
+  expect(
+    [
+      over([-16], slot),
+      over([-16], RBX),
+      over([], slot),
+      over([-8, -16], slot),
+    ],
+  ).toEqual(
+    [
+      "right",
+      "step 13, ask: register 3 does not hold v1",
+      "step 13, ask: frame -16 does not hold v1",
+      "step 12, call: frame -8 holds no reference",
+    ],
+  )
+})
 
 it("says what is wrong", () => {
   const found = [
