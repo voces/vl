@@ -87,6 +87,7 @@ export function metBySaid(
   vs: Value[],
   nodes: i32[],
   near: Near[][],
+  picks: Picks | null = null,
 ): Met[][] {
   return h.types.map((hole) => {
     const found: Met[] = []
@@ -112,6 +113,7 @@ export function metBySaid(
             hole,
             found,
             near[i],
+            picks,
           )
         }
       }
@@ -169,7 +171,11 @@ export type Near = {
   from: i32,
   at: i32[],
   closest: boolean,
+  key: i64,
 }
+
+// The one member that says the type parameters of a part of an argument, by the `key` of its `Near`.
+export type Picks = Map<i64, i32>
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`, and to `near` what has to
 // go to its closest member once the type parameters have their types.
@@ -180,12 +186,13 @@ export function addMet(
   hole: i32,
   met: Met[],
   near: Near[],
+  picks: Picks | null = null,
 ) {
-  addIn(w, p, m, hole, met, { seen: Map(), near })
+  addIn(w, p, m, hole, met, { seen: Map(), near, picks })
 }
 
 // What the steps of one `addMet` share: what met each parameter type at each argument type, and its list `near`.
-type Shared = { seen: Map<i64, Met[]>, near: Near[] }
+type Shared = { seen: Map<i64, Met[]>, near: Near[], picks: Picks | null }
 
 // Whether `a` and `b`, two of one type, say the same: neither is a value, of which more is known.
 function saysSame(a: Met, b: Met): boolean {
@@ -215,7 +222,7 @@ function closest(w: Walk, held: i32[], free: i32[], t: i32): Near {
       && (takes.length == 0
       || takes.some((x) => is_(any, x) != NEVER_FITS && is_(x, any) != FITS))
   })
-  return { from: t, at, closest: takes.length > 0 }
+  return { from: t, at, closest: takes.length > 0, key: 0 }
 }
 
 // Whether `t` and `h` are types of one `new` declaration, whatever their type arguments.
@@ -387,8 +394,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
       // What a test showed of the value is not what its place holds.
       const t = slotType(w.ts, part)
       const near = closest(w, held, free, t)
+      near.key = pairKey(p, t)
+      const pick = if shared.picks == null { null } else { shared.picks[near.key] }
+      if pick != null { near.at = [pick] }
       const at = if near.closest { near.at } else { [] }
-      if near.at.length > 1 || at.length > 0 { shared.near.push(near) }
+      if near.at.length > 1 || at.length > 0 || pick != null {
+        shared.near.push(near)
+      }
       const one = if all.length == 1 { m } else { partOf(m, t) }
       met.push(
         ...typesFrom(sayings(w, at, at, t, (_x) => [one], hole, met, shared), 0),
@@ -409,7 +421,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
       said: m.said,
     } }
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
-    const whole = met.length == 0 && ms.includes(hole)
+    const whole = met.length == 0 && ms.includes(hole) && says.includes(hole)
     if whole { addIn(w, hole, one, hole, met, shared) }
     const parts = (x: i32) => if x == hole || rest.length < 2 { [one] } else { rest.map((t) => partOf(m, t)) }
     const others = ms.filter((x) => !(whole && x == hole))
