@@ -355,3 +355,20 @@ and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and list
 MB are in use, take 6.5 s and 1.5 GB, and 7.2 s and 4.1 GB. There 2.7 s are 15 collections, the longest 0.34 s and most 0.2 s. A loop over bytes that keeps the address of
 the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
 that.
+
+Programs with maps and sets, the same way, the best of five runs:
+
+| program | native | wasmtime |
+|---|---|---|
+| `id-table/map` | 0.35 s, 15 MB | 0.45 s, 44 MB |
+| `map-i32` | 0.38 s, 16 MB | 0.49 s, 52 MB |
+| `map-record` | 0.12 s, 13 MB | 0.18 s, 44 MB |
+| `map-string` | 0.57 s, 19 MB | 0.74 s, 60 MB |
+| `set-ops` | 0.36 s, 16 MB | 0.54 s, 46 MB |
+| `kv-pubsub` | 0.46 s, 24 MB | 0.63 s, 60 MB |
+| `tiny-db` | 0.84 s, 34 MB | 1.05 s, 63 MB |
+| `word-freq` | 0.73 s, 65 MB | 0.70 s, 44 MB |
+| `lru-cache` | 0.75 s, 65 MB | 0.67 s, 44 MB |
+| the compiler, building `compiler/entry.vl` from texts inside the program | 39.4 s, 0.97 GB | 49.1 s, 2.1 GB |
+
+The compiler's two outputs are the same bytes. Nothing it does with lists, texts or maps is refused.
