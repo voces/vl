@@ -3,6 +3,8 @@
 import {
   Gen,
   HEAP,
+  NEXT,
+  ROOM_END,
   OUT_BYTES,
   OUT_DONE,
   OUT_LEN,
@@ -32,6 +34,11 @@ import {
   HALF_AT,
   LIMIT_AT,
   LISTS_AT,
+  MARKS_AT,
+  NOTED_AT,
+  NOTED_END_AT,
+  spareBlocks,
+  constantsFrom,
   PAGES_AT,
   ROOM,
   SEARCH_AT,
@@ -113,7 +120,7 @@ const SYS_WRITE = 1
 const SYS_MMAP = 9
 const SYS_EXIT = 60
 // The fewest blocks of a heap that a program starts with.
-const LEAST_BLOCKS = 64
+const LEAST_BLOCKS = 128
 const EINTR = 4
 const EIO = 5
 const EPIPE = 32
@@ -146,6 +153,7 @@ export function newRuntime(a: Asm): Runtime {
     copy: newLabel(a),
     grow: newLabel(a),
     fill: newLabel(a),
+    note: newLabel(a),
     arrays: [0, 1, 2, 3].map((_) => newLabel(a)),
     fills: [0, 1, 2, 3].map((_) => newLabel(a)),
   }
@@ -547,6 +555,10 @@ function makeHeap(g: Gen) {
   const hasRaw = g.p.memory != null
   movImm(a, RSI, if hasRaw { RAW_BYTES } else { 0 })
   ins(a, ADD, true, RSI, RBX)
+  // The marks behind it, a bit for each four bytes, and as much for their list.
+  mov(a, RCX, RBX)
+  shift(a, SHR, true, RCX, 4)
+  ins(a, ADD, true, RSI, RCX)
   mapMemory(a)
   ins(a, TEST, true, RAX, RAX)
   jcc(a, CC_GE, mapped)
@@ -562,14 +574,23 @@ function makeHeap(g: Gen) {
   }
   mov(a, HEAP, RAX)
   mov(a, R14, RAX)
+  ins(a, ADD, true, RAX, RBX)
+  mov(a, memAt(R15, MARKS_AT), RAX)
+  mov(a, RCX, RBX)
+  shift(a, SHR, true, RCX, 5)
+  ins(a, ADD, true, RAX, RCX)
+  for at in [NOTED_AT, NOTED_END_AT] { mov(a, memAt(R15, at), RAX) }
+  storeImm(a, true, NEXT, 1)
+  storeImm(a, true, ROOM_END, if g.shape.moves { 1 } else { g.shape.young * BLOCK })
   const walked = g.constants.walked.length
   const n = walked + g.constants.fixed.length
-  const end = 1 + n ~/ STEP
+  const least = constantsFrom(g.shape)
+  const end = least + n ~/ STEP
   storeImm(a, true, memAt(R15, CONSTANTS_END_AT), end)
-  storeImm(a, true, memAt(R15, WALKED_END_AT), 1 + walked ~/ STEP)
+  storeImm(a, true, memAt(R15, WALKED_END_AT), least + walked ~/ STEP)
   // The constants have the first pages for themselves.
   const fresh = (end + PAGE - 1) ~/ PAGE
-  if fresh > (LEAST_BLOCKS - 2) * BLOCK_PAGES {
+  if fresh > (LEAST_BLOCKS - 64) * BLOCK_PAGES {
     return refuse(g, "so many constants")
   }
   for at in [FRESH_AT, SEARCH_AT] {
@@ -578,7 +599,7 @@ function makeHeap(g: Gen) {
   shift(a, SHR, true, RBX, STEP_BITS + PAGE_BITS)
   mov(a, memAt(R15, PAGES_AT), RBX)
   // Half of them for a collection's copies, which may stand less closely.
-  insImm(a, SUB, true, RBX, fresh + 2 * BLOCK_PAGES)
+  insImm(a, SUB, true, RBX, fresh + spareBlocks(g.shape) * BLOCK_PAGES)
   shift(a, SHR, true, RBX, 1)
   mov(a, memAt(R15, HALF_AT), RBX)
   movImm(a, RAX, FIRST_LIMIT)
@@ -598,7 +619,7 @@ function makeHeap(g: Gen) {
     mov(a, memAt(R15, x.at), RAX)
   }
   mov(a, RSI, R12)
-  ins(a, LEA, true, RDI, memAt(R14, STEP))
+  ins(a, LEA, true, RDI, memAt(R14, least * STEP))
   movImm(a, RCX, n as i64)
   repMovsb(a)
 }

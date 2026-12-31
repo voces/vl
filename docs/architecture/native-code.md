@@ -62,7 +62,7 @@ empty.
   its register, so a part is at `r14 + 8 * reference + distance`. An address into an object is good until the next call
   or new object. The numbers of a type and of all that extend it are neighbours, so a type test is one compare of the
   header, and null fails it because the heap begins with a 0. `compiler/native/objects.vl:putRef` makes every write of a
-  reference into an object that the program had before, and is told that object. An object's parts are read when there
+  reference into an object that the program had before, and is told that object ("Marks"). An object's parts are read when there
   is room for it, not before.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
   array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
@@ -76,23 +76,33 @@ empty.
   signed, and stops the program behind it, so a wrong position reaches other buffers but never an object. A constant
   position inside what the program begins with is not compared. A program without raw memory has none of this.
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
-  from the file to the first blocks of the heap, where they stay. Those with a reference that the program can change come first,
+  from the file to the heap, behind the area for new objects, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
 - **What a frame holds.** Objects may move at a call and where a new one finds no room. For each such place
   `compiler/native/frames.vl:readsOf` says what is read afterwards, and `Gen.sites` lists the references among it by
   their distance from rbp. A reference that lives over a call has a slot. Where there is no room, code behind the
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
-  function. The heap is up to 32 GB in pages of 32 KiB, and objects fill blocks of 32 pages. A collection copies all that
-  the frames, the variables and the constants reach to new blocks and frees the old ones; arrays without references go to
-  blocks that nothing reads for references. An object of more than an eighth of a block, which only an array can be, has
-  pages for itself and doesn't move: a collection marks it, and it wastes less than one page. A collection runs when twice
-  as many pages are in use as the last one left, and 64 blocks at least, but at half the heap at the latest, which leaves
-  room for the copies. So 7/16 of the heap can be alive whatever the sizes of what moves, less a few blocks and the
-  constants: almost 14 GB, and almost 16 GB of small objects. Large arrays that lie scattered, dead or alive, can leave
-  no place for a block before that, which ends the program. Where the system has fewer addresses the heap is smaller, and 64 blocks at least.
-  It finds a frame's list by its return address,
-  the frames by rbp, and the variables by what the code reads or writes there as references.
+  function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
+  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied. Then come the constants, and
+  then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
+  to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks. One of all
+  objects runs when old ones take half as many pages again as the last such collection left, and 16 blocks at least,
+  but at just under half the heap at the latest, which leaves room for the copies. It copies to new blocks what the
+  frames, the variables and the constants reach, and frees the old ones. Arrays without references go to blocks that nothing
+  reads for references. An object of more than an eighth of a block, which only an array can be, has pages for itself,
+  counts as old and doesn't move: a collection of all marks it, and it wastes less than one page. So 7/16 of the heap can be
+  alive whatever the sizes of what moves, less some 60 blocks and the constants: almost 14 GB, and almost 16 GB of small
+  objects. Large arrays that lie scattered, dead or alive, can leave no place for a block before that, which ends the
+  program. Where the system has fewer addresses the heap is smaller, and 128 blocks at least.
+  It finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
+  there as references.
+- **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`,
+  and `arrays.vl:noteSeveral` for a copy or a fill, ask behind each write whether the reference is one to a new object and
+  the object written to an old one or a constant: two compares with constants, since the area's place is fixed. Only then
+  `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
+  counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
+  length. Bits and list lie behind the heap and take a sixteenth of its addresses, and memory only where they are used.
 - **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, the rest on the stack, and results in rax or
   xmm0, or, for a record given back as its fields, in up to six and seven registers (`homes.vl:resultHomes`). rbx, r12,
   r13 and xmm8 to xmm14 are kept over a call. A caller keeps the space for stack arguments at the end of its frame, as
@@ -134,7 +144,7 @@ empty.
   starts has the system's default, which ends it.
 - **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
-- **Proof.** With `Shape.moves` every object moves whenever one is made, the old ones are overwritten with what no
+- **Proof.** With `Shape.moves` there is a collection whenever an object is made, in turn of new objects and of all, the old ones are overwritten with what no
   object begins with, which a collection stops at, and so are the registers that a call may change.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
