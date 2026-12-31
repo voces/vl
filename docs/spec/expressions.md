@@ -455,6 +455,9 @@ These rules apply at every depth. Fields that a type does not show are compared 
 > values, so `==` asks whether two values are the same, not which member they came from. Records with other
 > field names are refused by choice, so that `==` only compares fields that both types show.
 
+> Status: partial: no warning where a narrowing makes a comparison impossible for a record, list, map or set that holds a
+> `new` type, if the narrowing asked for the base of that type.
+
 ### <a id="e3-1b"></a>**E3.1b** Comparing empty lists, maps and sets
 
 An empty list keeps its element type, and `==` looks at it. Two empty lists are equal if some value could

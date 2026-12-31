@@ -233,9 +233,9 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
 - An answer of `==` that rests on whether a test looked at a side before: `tests.vl:equalSeveral` asks what nominal types are
-  made of, and `exprs.vl:namesApart` the nominal types that the values still are of, then those of their places (E3.1a). What
-  is written out takes the names from before the test (`asNamed`). One exception is chosen: past a test for what a nominal
-  type is made of, a value is of both types, so it may equal either. Two that tests alone keep apart get a warning (`areShownApart`).
+  made of, and `exprs.vl:namesApart` the nominal types that the values still are of, then those of their places (E3.1a). A
+  record, list, map or set keeps the names of its parts (`asNamed`). One exception is chosen: past a test for what its own
+  nominal type is made of, a value is of both types and may equal either. Two that tests alone keep apart get a warning (`areShownApart`).
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
