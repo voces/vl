@@ -32,7 +32,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers.
   None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
-  because native code has no `wasm-opt`.
+  because native code has no `wasm-opt` ([`ir-loops`](../architecture/ir-loops.md), "Calls").
 
 ## Decisions
 
@@ -369,6 +369,12 @@ Programs with maps and sets, the same way, the best of five runs:
 | `tiny-db` | 0.84 s, 34 MB | 1.05 s, 63 MB |
 | `word-freq` | 0.73 s, 65 MB | 0.70 s, 44 MB |
 | `lru-cache` | 0.75 s, 65 MB | 0.67 s, 44 MB |
-| the compiler, building `compiler/entry.vl` from texts inside the program | 39.4 s, 0.97 GB | 49.1 s, 2.1 GB |
+| `tools/vl/main.vl`, building itself to wasm | 30 s, 0.87 GB | 37 s, 2.1 GB |
+| `scripts/native.vl`, building itself to machine code | 41 s, 1.6 GB | |
 
-The compiler's two outputs are the same bytes. Nothing it does with lists, texts or maps is refused.
+Both outputs of a compiler are the same bytes. Runs of the native ones differ by up to 10%. About a quarter of their time
+is the collector: 17% copies objects and 7% reads the copies for references.
+
+Copying small functions into their callers makes 21 programs of `bench/` 4% faster on average with machine code: `rts` 28%,
+`dispatch-table` 27%, `spectralnorm` 15%, and most of the others not at all. The compiler as a program is as fast with it as
+without, and 9% larger.
