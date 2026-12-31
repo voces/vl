@@ -208,14 +208,13 @@ differently the program is refused. Beside a small integer, one that isn't writt
 compare go by value (`byValue` in `overlap`).
 
 **Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where one is in a box and they have
-over nine pairs of members, or where a record may be of two members. Fewer pairs go in place, which saves the call. The
-function compares two records by their layouts (`equals.vl:byLayout`) and asks whether both unions have a member with
-the same fields that takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of the layouts, or by a test where they
-leave it open, as with an `i64 | null` beside an `i64` (`takenByBoth`). It is made from the types that name it alone, so
-a side that its place knows as another type (`isAsIs`) doesn't use it. Such a side, one written out, two members that
-can't be compared, and `deepEqual`, whose list of what it met takes no value in a box, get code for each pair at each
-place. There, inside another value, and where a member has a `new` type or a `readonly` field, a record that fits two
-members is the one whose box it has: a gap, since it isn't equal to the same record in the other box.
+over nine pairs of members, or where a record may be of two members. Fewer pairs go in place. The function compares two
+records by their layouts (`equals.vl:byLayout`) and asks whether both unions have a member with the same fields that
+takes them ([E3.1a](../../spec/expressions.md#e3-1a)): of the layouts, or by a test where they leave it open, as with an
+`i64 | null` beside an `i64` (`takenByBoth`). It is made from the types that name it alone, so a side that its place
+knows as another type (`isAsIs`) doesn't use it. Such a side, one written out, two members that can't be compared, and
+`deepEqual`, whose list of what it met takes no value in a box, get code for each pair at each place. A gap: there,
+inside another value, and beside a `new` type or a `readonly` field, a record that fits two members goes by its box.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
