@@ -229,7 +229,7 @@ import {
 import { synthConstRefIdx } from "./emit_state"
 import { First, firstNum } from "./first_value"
 
-export { emitListIdxGuardHeld, strSliceTail } from "./wasmEmit"
+export { emitListIdxGuardHeld } from "./wasmEmit"
 
 export { strIsCharBoundaryTail } from "./emit_bytes"
 export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
@@ -753,9 +753,9 @@ export function irLOpnd(lw: Lowering, o: Opnd) {
   }
 }
 
-// A string literal operand of a unit: its text is one global's.
+// A string literal operand: its text is one global's.
 function strOpnd(lw: Lowering, o: OStr) {
-  if !lw.fn.irUnit || repPrim(o.osRep) != "str" {
+  if repPrim(o.osRep) != "str" {
     return irLMiss(lw, "string literal")
   }
   return fbGlobalGet(lw.wr, synthStrIdx(lw.gen, o.osText))
@@ -1845,7 +1845,10 @@ function body(lw: Lowering, b0: i32[], tail0: boolean, out0: i32): i32[] {
       top.at = i + 1
       continue
     }
-    if lw.miss == "" && pendingOnStack(lw, top.pending) {
+    // A helper's last value stays for the end of its body (`retExtra`).
+    if lw.miss == ""
+      && pendingOnStack(lw, top.pending)
+      && !lw.fn.irRetExtra.includes(top.pending[top.pending.length - 1]) {
       irLMiss(lw, "non-stack temp: unconsumed")
     }
     walk.pop()
@@ -2488,6 +2491,11 @@ function ret(lw: Lowering, n: SReturn, pending: i32[]) {
 // The captures a lifted function hands back after its result (`irRetExtra`), pushed before each exit's `fbReturnOp`.
 function retExtra(lw: Lowering) {
   for v in lw.fn.irRetExtra {
+    // A helper's last value may wait on the stack.
+    if isTemp(lw, v) || varOf(lw, v).staged {
+      irLOpnd(lw, ovOf(v))
+      continue
+    }
     const w = irLBindLocal(lw, v)
     if w < 0 { return irLMiss(lw, "lifted extra result slot") }
     fbLocalGet(lw.wr, w)
@@ -2580,6 +2588,37 @@ function lowerTry(
   // own `end`'s, which opened none.
   gen.wr.fc.ctrlDepth = gen.wr.fc.ctrlDepth + 1
   return lw
+}
+
+// The tag of the first local of a helper written in place (`irLowerInPlace`): no variable or hold has one so high.
+const IN_PLACE_TAG = 1 << 24
+
+// Writes helper `f` where a function uses it, instead of a call: its operands are on the stack, and it leaves its
+// results there. `f` is a straight run, ended by its `irRetExtra`, and is built for this one place.
+export function irLowerInPlace(lw: Lowering, f: IrFn) {
+  for v in f.irVars {
+    if v.vSlot >= 0 {
+      const vt = repValtype(lw.gen.reps, v.vRep)
+      v.vSlot = irOnceSlotAt(lw.wr, vt, IN_PLACE_TAG + v.vSlot)
+    }
+  }
+  for i in 0 until f.irParams.length - 1 {
+    fbLocalSet(lw.wr, f.irVars[f.irParams[f.irParams.length - 1 - i]].vSlot)
+  }
+  const here = lowerTry(lw.gen, f, lw.refs, Map(), false)
+  if here.miss != "" { return irLMiss(lw, here.miss) }
+  // Its first operand is written last, and mostly read first: a `local.tee`.
+  const first: u8[] = []
+  const prev = wTarget(lw.wr, first)
+  if f.irParams.length > 0 { fbLocalGet(lw.wr, f.irVars[f.irParams[0]].vSlot) }
+  wTarget(lw.wr, prev)
+  const teed = first.length > 0 && here.buf.slice(0, first.length) == first
+  if f.irParams.length > 0 {
+    const at = f.irVars[f.irParams[0]].vSlot
+    if teed { fbLocalTee(lw.wr, at) } else { fbLocalSet(lw.wr, at) }
+  }
+  // Its last byte is a function's `end`.
+  for i in (if teed { first.length } else { 0 }) until here.buf.length - 1 { wU8(lw.wr, here.buf[i]) }
 }
 
 // Notes the stackify marks of `f`. Where the lowering cannot give a local (a

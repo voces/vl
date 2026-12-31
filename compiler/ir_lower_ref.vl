@@ -6,7 +6,6 @@ import { flatRowOf } from "./ir_flat_rows"
 import { flatReadAt } from "./ir_flat_help"
 import {
   emitFail,
-  emitStrEqCore,
   fbArrayCopy,
   fbArrayGet,
   fbArrayNewDefault,
@@ -18,6 +17,8 @@ import {
   fbI32Const,
   fbI32Eqz,
   fbIf,
+  fbGlobalGet,
+  fbGlobalSet,
   fbLocalGet,
   fbLocalSet,
   fbRefAsNonNull,
@@ -33,18 +34,11 @@ import {
   pushListLen,
   strBytesTail,
   strCpLenTail,
-  strEqLitTail,
   strFromBytesTail,
   strIndexOfTail,
 } from "./emit_bytes"
 import { repIsNonNull, repStoreBack, repStoreHeap } from "./ir_rep_store"
 import { RList, RNullable } from "./rep_node"
-import {
-  strBytesOf,
-  strCatTail,
-  strEqLitHead,
-  strSiteCatTail,
-} from "./emit_str_parts"
 import {
   IrFn,
   OImm,
@@ -61,6 +55,7 @@ import {
   Rhs,
   SListSet,
 } from "./ir"
+import { literalHelp, textHelp } from "./ir_text_help"
 import { listRepHeaps } from "./ir_eq"
 import {
   EntryRow,
@@ -82,6 +77,7 @@ import {
   irLViewOf,
   irLViewWant,
   irLower,
+  irLowerInPlace,
   listCut,
   listHeapsAt,
   listOf,
@@ -90,13 +86,13 @@ import {
   refHold,
   strCpAtTail,
   strIsCharBoundaryTail,
-  strSliceTail,
 } from "./ir_lower"
-import { strEqLitForm } from "./gen_ops"
+import { scratchSlot } from "./gen_slots"
 import {
   HELP_LIST_APPEND,
   HELP_LIST_GROW,
   HELP_LIST_SLICE,
+  HELP_STR_EQ,
   HELP_STR_EQ_VIEW,
   HELP_STR_HASH,
   HELP_STR_ORDER,
@@ -109,9 +105,10 @@ import {
   isOpt,
   sBackTy,
   synthNameKey,
+  synthSitePairIdx,
+  textFn,
 } from "./gen_state"
 import { strScrField } from "./ir_str_view_bytes"
-import { strJoinsViews } from "./ir_str_view"
 
 // `ir_lower_ref.vl` — the IR lowering of reference values and list reads (ir-design-2026-11.md
 // §5.3, I2's list half). A list read writes its operands, then the guard and `array.get` at the
@@ -358,34 +355,77 @@ function lowerListSlice(lw: Lowering, r: RListSlice) {
   return listOf(lw, h, null)
 }
 
-// An append site's tail, at the mode the builder read; a site the scan does not arm is a miss.
-function siteTail(lw: Lowering, r: RStrOp, parts: i32[][]) {
-  const g = r.soGrow
-  if g != null {
-    // One buffer never grows at both ends: a string at its start can end where another begins.
-    const end = if g.sgMode == 2 { "last " } else { "first " }
-    const key = synthNameKey(lw.gen, end + g.sgName)
-    const n = r.soArgs.length
-    return strSiteCatTail(
-      lw.gen,
-      n,
-      g.sgMode,
-      key,
-      r.soHoles,
-      g.sgShared,
-      parts,
-    )
-  }
-  return irLMiss(lw, "string append site")
+// The string of the parts on the stack that `kinds` names (`gen_state.vl:textFn`).
+function joinTail(gen: Module, kinds: string) {
+  fbCall(gen.wr, textFn(gen, "j" + kinds))
+  fbStrNew(gen)
 }
 
-// The slice's three fields, built into a header, or held in view locals `into` where asked.
-function sliceInto(gen: Module, into: i32[], hv: i32[]) {
-  strSliceTail(gen, hv)
-  if into.length != 3 {
-    fbStrNew(gen)
-    return
+// The parts on the stack joined at an append site: `how` is `textFn`'s letter, `key` names the site's buffer and
+// `glob` says that the buffer outlives the call.
+function growTail(gen: Module, how: string, kinds: string, key: i32, glob: boolean) {
+  const f = textFn(gen, how + kinds)
+  if how == "g" { fbCall(gen.wr, f) }
+  else if glob {
+    const g = synthSitePairIdx(gen, key)
+    fbGlobalGet(gen.wr, g)
+    fbGlobalGet(gen.wr, g + 1)
+    fbCall(gen.wr, f)
+    fbGlobalSet(gen.wr, g + 1)
+    fbGlobalSet(gen.wr, g)
+  } else {
+    const buf = scratchSlot(gen.wr, 24, key)
+    const edge = scratchSlot(gen.wr, 25, key)
+    fbLocalGet(gen.wr, buf)
+    fbLocalGet(gen.wr, edge)
+    fbCall(gen.wr, f)
+    fbLocalSet(gen.wr, edge)
+    fbLocalSet(gen.wr, buf)
   }
+  fbStrNew(gen)
+}
+
+// The most parts that one helper joins: engines take no function of more than 1,000 parameters.
+const JOIN_PARTS = 256
+
+// A join: each part, left to right, then the call. A part held as a header in locals is given as its fields.
+function lowerJoin(lw: Lowering, r: RStrOp) {
+  const g = r.soGrow
+  if r.soOp == "site" && g == null { return irLMiss(lw, "string append site") }
+  // The string grown is read as a header.
+  const own = if g == null { -1 } else if g.sgMode == 2 { r.soArgs.length - 1 } else { 0 }
+  // The kinds of the parts on the stack, and how many of them no join takes yet.
+  let kinds = ""
+  let held = 0
+  for a, i in r.soArgs {
+    if held == JOIN_PARTS && i != own {
+      joinTail(lw.gen, kinds.slice(-held, kinds.length))
+      kinds = kinds.slice(0, -held) + "s"
+      held = 1
+    }
+    const hole = i < r.soHoles.length && r.soHoles[i]
+    const hv = if hole || i == own { [] } else { irLViewOf(lw, a) }
+    if hv.length == 3 { viewFields(lw.gen, hv) } else { irLOpnd(lw, a) }
+    kinds += if hole { "n" } else if hv.length == 3 { "v" } else { "s" }
+    if i != own { held += 1 }
+  }
+  if g == null { return joinTail(lw.gen, kinds) }
+  // One buffer never grows at both ends: a string at its start can end where another begins.
+  const key = synthNameKey(lw.gen, (if g.sgMode == 2 { "last " } else { "first " }) + g.sgName)
+  const how = match g.sgMode {
+    1 => "a"
+    2 => "b"
+    _ => "g"
+  }
+  growTail(lw.gen, how, kinds, key, g.sgShared)
+}
+
+// `s.slice(from, to)`, its operands on the stack: the string, or its fields where `viewed`. It is built into a
+// header, or held in view locals `into` where asked.
+function sliceInto(lw: Lowering, into: i32[], viewed: boolean) {
+  const gen = lw.gen
+  irLowerInPlace(lw, textHelp(gen, if viewed { "cv" } else { "cs" }))
+  if into.length != 3 { return fbStrNew(gen) }
   fbLocalSet(gen.wr, into[2])
   fbLocalSet(gen.wr, into[1])
   fbLocalSet(gen.wr, into[0])
@@ -405,7 +445,6 @@ function lowerStr(lw: Lowering, r: RStrOp) { return strFree(lw, r) }
 // The operator of `RStrOp` `r` whose operands, all written, are all it reads.
 function strOpTail(lw: Lowering, r: RStrOp) {
   match r.soOp {
-    "concat" => strCatTail(lw.gen, r.soArgs.length, r.soHoles, [])
     "cplen" => strCpLenTail(lw.gen)
     "cpat" => strCpAtTail(lw.gen, false)
     "cpstep" => strCpAtTail(lw.gen, true)
@@ -419,42 +458,33 @@ function strOpTail(lw: Lowering, r: RStrOp) {
     "ge" => strOrderTail(lw.gen, 0x4e)
     "fromcp" => fromCpTail(lw.gen)
     "frombytes" => strFromBytesTail(lw.gen)
-    "len" | "at" | "site" | "slice" | "eq" | "fromcps" | "charcode" => irLMiss(lw, "string operator " + r.soOp)
+    "len" | "at" | "concat" | "site" | "slice" | "eq" | "fromcps" | "charcode" => irLMiss(lw, "string operator " + r.soOp)
   }
 }
 
-// `RStrOp` of a unit with no syntax tree: a first operand held as a header in locals is read there.
+// `RStrOp`: a first operand held as a header in locals is read there.
 function strFree(lw: Lowering, r: RStrOp) {
   const op = r.soOp
   if op == "eq" {
-    // The literal goes second, where a comparison's own form can take it.
     const x = r.soArgs[0]
     const y = r.soArgs[1]
-    if y is OStr { return strEq(lw, [x, y], strBytesOf(y.osText), r.soTells) }
-    if x is OStr { return strEq(lw, [y, x], strBytesOf(x.osText), r.soTells) }
-    return strEq(lw, r.soArgs, null, null)
+    if y is OStr { return equalsLiteral(lw, x, y, r.soTells) }
+    if x is OStr { return equalsLiteral(lw, y, x, r.soTells) }
+    // A first operand held as a header in locals is given as its fields.
+    const hv = if x is OVar && y is OVar && x.ov == y.ov { [] } else { irLViewOf(lw, x) }
+    if hv.length == 3 { viewFields(lw.gen, hv) } else { irLOpnd(lw, x) }
+    irLOpnd(lw, y)
+    return fbCall(lw.wr, helpFn(lw.gen, if hv.length == 3 { HELP_STR_EQ_VIEW } else { HELP_STR_EQ }))
   }
-  if strJoinsViews(r) {
-    // A part held as a header in locals is read there and pushes nothing. The string that an append
-    // grows is read as a header.
-    const g = r.soGrow
-    const own = if g == null { -1 } else if g.sgMode == 2 { r.soArgs.length - 1 } else { 0 }
-    const parts: i32[][] = []
-    for a, i in r.soArgs {
-      const pv = if i == own { [] } else { irLViewOf(lw, a) }
-      if pv.length != 3 { irLOpnd(lw, a) }
-      parts.push(pv)
-    }
-    if op == "site" { return siteTail(lw, r, parts) }
-    return strCatTail(lw.gen, r.soArgs.length, r.soHoles, parts)
-  }
+  if op == "site" || op == "concat" { return lowerJoin(lw, r) }
   const into = if op == "slice" { irLViewWant(lw) } else { [] }
   const viewed = op == "slice" || op == "charcode"
   const hv = if viewed { irLViewOf(lw, r.soArgs[0]) } else { [] }
+  if op == "slice" && hv.length == 3 { viewFields(lw.gen, hv) }
   for a, i in r.soArgs {
     if i > 0 || hv.length != 3 { irLOpnd(lw, a) }
   }
-  if op == "slice" { return sliceInto(lw.gen, into, hv) }
+  if op == "slice" { return sliceInto(lw, into, hv.length == 3) }
   if op == "charcode" { return rawStrGetTail(lw.gen, hv) }
   if op == "fromcps" {
     const list = listRepHeaps(lw.gen, listRepOf(lw, r.soArgs[0]))[0]
@@ -467,81 +497,11 @@ function strFree(lw: Lowering, r: RStrOp) {
   return strOpTail(lw, r)
 }
 
-// Whether strings `a[0]` and `a[1]` are equal, as an i32; `lit` is `a[1]`'s bytes where it is a
-// literal, which is written only where its form takes it, and `tells` its `soTells`. `wide0` and
-// `wide1`: that operand is read as a nullable and is not null here.
-function strEq(
-  lw: Lowering,
-  a: Opnd[],
-  lit: i32[] | null,
-  tells: i32[] | null,
-) {
-  // A compare whose first operand is a header in locals reads its fields there.
-  if !sameOpnd(a[0], a[1]) {
-    const hv = irLViewOf(lw, a[0])
-    if hv.length == 3 { return viewEq(lw, a, lit, tells, hv) }
-  }
-  irLOpnd(lw, a[0])
-  if lit == null {
-    irLOpnd(lw, a[1])
-    return emitStrEqCore(lw.gen)
-  }
-  const f = if tells == null { strEqLitForm(lit.length) } else { 2 }
-  strEqLitHead(lw.gen, lit, f, tells)
-  if f == 3 { irLOpnd(lw, a[1]) } else { irLSkip(lw, a[1]) }
-  return strEqLitTail(lw.gen, f)
-}
-
-// The longest literal a held view is compared with byte by byte. A view is never the pooled
-// literal itself, so the call's identity test, which a held string gains from, answers nothing.
-const VIEW_EQ_INLINE_BYTES = 8
-
-// `strEq` whose first operand is held in view locals `hv`: a literal's bytes are compared there up
-// to `VIEW_EQ_INLINE_BYTES`, or by `__str_eq_view__`, past the length test.
-function viewEq(
-  lw: Lowering,
-  a: Opnd[],
-  bytes: i32[] | null,
-  tells: i32[] | null,
-  hv: i32[],
-) {
-  if bytes == null {
-    viewFields(lw.gen, hv)
-    irLOpnd(lw, a[1])
-    return fbCall(lw.wr, helpFn(lw.gen, HELP_STR_EQ_VIEW))
-  }
-  fbLocalGet(lw.wr, hv[2])
-  if bytes.length == 0 {
-    fbI32Eqz(lw.wr)
-    return irLSkip(lw, a[1])
-  }
-  fbI32Const(lw.wr, bytes.length)
-  fbI32Bin(lw.wr, 70) // i32.eq
-  fbIf(lw.wr, 127)
-  if tells != null || bytes.length <= VIEW_EQ_INLINE_BYTES {
-    irLSkip(lw, a[1])
-    const n = if tells == null { bytes.length } else { tells.length }
-    for i in 0 until n {
-      const k = if tells == null { i } else { tells[i] }
-      fbLocalGet(lw.wr, hv[0])
-      fbLocalGet(lw.wr, hv[1])
-      if k > 0 {
-        fbI32Const(lw.wr, k)
-        fbI32Bin(lw.wr, 106) // i32.add
-      }
-      fbArrayGet(lw.gen, sBackTy(lw.gen))
-      fbI32Const(lw.wr, bytes[k])
-      fbI32Bin(lw.wr, 70)
-      if i > 0 { fbI32Bin(lw.wr, 113) } // i32.and
-    }
-  } else {
-    viewFields(lw.gen, hv)
-    irLOpnd(lw, a[1])
-    fbCall(lw.wr, helpFn(lw.gen, HELP_STR_EQ_VIEW))
-  }
-  fbElse(lw.wr)
-  fbI32Const(lw.wr, 0)
-  return fbEnd(lw.wr)
+// Whether string `x` is literal `lit`, as an i32; `tells` is `RStrOp.soTells`.
+function equalsLiteral(lw: Lowering, x: Opnd, lit: OStr, tells: i32[] | null) {
+  const hv = irLViewOf(lw, x)
+  if hv.length == 3 { viewFields(lw.gen, hv) } else { irLOpnd(lw, x) }
+  irLowerInPlace(lw, literalHelp(lw.gen, hv.length == 3, lit, tells))
 }
 
 // The three fields of a string held in view locals `hv`, as `__str_eq_view__` takes them.
@@ -549,10 +509,6 @@ function viewFields(gen: Module, hv: i32[]) {
   strScrField(gen, hv, -1, 0)
   fbLocalGet(gen.wr, hv[1])
   fbLocalGet(gen.wr, hv[2])
-}
-
-function sameOpnd(a: Opnd, b: Opnd): boolean {
-  return a is OVar && b is OVar && a.ov == b.ov
 }
 
 // `RListLen`: the length, its receiver the operand; a header held in locals answers

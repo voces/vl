@@ -1,9 +1,5 @@
 import {
   emitFail,
-  fbI32Bin,
-  fbI32Const,
-  fbLocalGet,
-  fbSelect,
   njConvert,
 } from "./emit_bytes"
 import { ALLOC_LIT_CHUNK, NEW_FIXED_MAX, Writer } from "./gen_state"
@@ -15,48 +11,6 @@ import { ALLOC_LIT_CHUNK, NEW_FIXED_MAX, Writer } from "./gen_state"
 // (`alloc`, a string or ref list); a longer one stores its elements one by one.
 export function listLitCap(alloc: boolean): i32 {
   return if alloc { ALLOC_LIT_CHUNK } else { NEW_FIXED_MAX }
-}
-
-// The longest literal compared byte by byte in place of calling `__str_eq__`.
-const STR_EQ_INLINE_BYTES = 2
-
-// The form a string compare with a literal of `n` bytes takes: 1 a length test alone; 2 its bytes
-// compared in place; 3 the `__str_eq__` call under the length test, the one form that writes the
-// literal. Each holds the other operand in the string-op frame's last slot.
-export function strEqLitForm(n: i32): i32 {
-  if n == 0 { return 1 }
-  return if n <= STR_EQ_INLINE_BYTES { 2 } else { 3 }
-}
-
-// Emit `clamp(idx, len)` where `idx` is in i32 local `idxL` and `len` in local
-// `lenL`, leaving the clamped value on the stack — JS slice semantics: a negative
-// index counts from the end (`len + idx`, floored at 0), a non-negative index is capped
-// at `len` (`idx < 0 ? max(len+idx, 0) : min(idx, len)`), built from `select`.
-export function emitClampIdx(wr: Writer, idxL: i32, lenL: i32) {
-  // negCase = max(len+idx, 0) = select( len+idx, 0, (len+idx) > 0 )
-  fbLocalGet(wr, lenL)
-  fbLocalGet(wr, idxL)
-  fbI32Bin(wr, 106) // i32.add → (len+idx)  [the `a` value]
-  fbI32Const(wr, 0) // i32.const 0          [the `b` value]
-  fbLocalGet(wr, lenL)
-  fbLocalGet(wr, idxL)
-  fbI32Bin(wr, 106) // i32.add → (len+idx)
-  fbI32Const(wr, 0) // i32.const 0
-  fbI32Bin(wr, 74)  // 0x4a i32.gt_s → (len+idx) > 0   [cond]
-  fbSelect(wr)      // → negCase on stack
-  // nonNegCase = min(idx, len) = select( idx, len, idx < len )
-  fbLocalGet(wr, idxL) // a = idx
-  fbLocalGet(wr, lenL) // b = len
-  fbLocalGet(wr, idxL)
-  fbLocalGet(wr, lenL)
-  fbI32Bin(wr, 72)     // 0x48 i32.lt_s → idx < len   [cond]
-  fbSelect(wr)         // → nonNegCase on stack
-  // result = select( negCase, nonNegCase, idx < 0 )
-  // Stack currently: [negCase, nonNegCase]; push cond then select.
-  fbLocalGet(wr, idxL)
-  fbI32Const(wr, 0) // i32.const 0
-  fbI32Bin(wr, 72)  // 0x48 i32.lt_s → idx < 0
-  fbSelect(wr)      // → clamped value
 }
 
 // The one instruction that widens a value of kind `src` to kind `dst` (1 i32, 3 i64, 4 f64, 5 f32),
