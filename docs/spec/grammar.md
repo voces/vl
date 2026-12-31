@@ -345,5 +345,3 @@ These fit the grammar and are refused all the same:
 | [T9.2](functions.md#t9-2) | a record type with a method beside `&`, `\|` or `[]`, or a `readonly` method |
 | [T9.11f](functions.md#t9-11f) | `infer` outside a pattern or a type test |
 | [T9.12](functions.md#t9-12) | a label on a field or member walk |
-
-> Status: partial: the compiler also accepts an operator without quotes as a function's name.
