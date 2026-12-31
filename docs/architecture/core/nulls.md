@@ -223,7 +223,7 @@ field may change before the call.
 
 **The tests that a variable passed.** After `x is M` the fact of `x` says what is left of `x`'s own type, which can say more
 or less than `M`: `i32 | f64` for a field that `M` has as `f64`. A walk over the fields of `M` needs to know that the
-test held. So a passed test for a record is a fact of its own, beside the one that says the type (`addPassed`). Its type is
+test held. So in a function with type parameters, a passed test for a record is a fact of its own, beside the one that says the type (`addPassed`). Its type is
 each member that passed as the test alone shows it, so a write or a call ends it where what is left there may fail the test. It is a part of the
 variable with a name of its own (`PASSED`), so a write that ends the one leaves the other, and paths and arms treat it as any other. A loop asks for its end only
 where a turn read it (`turned`).
