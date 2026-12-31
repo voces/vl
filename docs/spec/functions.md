@@ -806,9 +806,10 @@ function first(l) {
 print(first([3])) // prints 1.5
 ```
 
-**Which arguments this works for.** It works for a literal written in the call. It also works for a
-variable with no annotation that holds nothing but a record literal
-([records.md §T4.5](records.md#t4-5)), but not for a variable that holds a list.
+**Which arguments this works for.** It works for a literal written in the call, and for a constant that
+holds one ([types.md §T2.4](types.md#t2-4)). It also works for a variable with no annotation that holds
+nothing but a record literal ([records.md §T4.5](records.md#t4-5)), but not for a variable that holds a
+list.
 
 ```vl
 function halfOf(p) {
@@ -1109,8 +1110,9 @@ print(getOr(sizes, "hat", "none")) // prints none
   value that can change never widens ([T6.2](records.md#t6-2), [T7.5](records.md#t7-5)).
 - If the function has no written result type, the type it returns decides. It contains the type
   parameter if a part of it can hold the literal.
-- Only a literal that is the whole argument is checked. The name of a `const`, a literal inside a
-  list or record, and an `if` with a literal in it are accepted through `readonly`.
+- Only a literal that is the whole argument is checked, or a constant that holds one ([types.md
+  §T2.4](types.md#t2-4)). A literal inside a list or record, and an `if` with a literal in it, are
+  accepted through `readonly`.
 - A list of literals written in the call holds no literal types, so `includes(["on", "off"], "onn")` is
   accepted. `includes([states[0]], "onn")` is refused, because `states[0]` has the type `"on" | "off"`.
 - If no list, map, set or record in the call holds the literal types, any literal is accepted.
