@@ -54,6 +54,7 @@ import {
 import { deliver } from "./deliver"
 import { bodyIn, noteBody } from "./bodies"
 import {
+  FITS,
   cantHold,
   holdsAny,
   isAny,
@@ -61,6 +62,7 @@ import {
   ownOf,
   plainOf,
   readAt,
+  tests,
 } from "./fits"
 import { hasNoValue, isOpen, untold } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
@@ -94,7 +96,14 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
-import { boolLit, heldAt, intLit, openedType, unproved } from "./types"
+import {
+  boolLit,
+  heldAt,
+  intLit,
+  openedType,
+  provedAs,
+  unproved,
+} from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
@@ -330,7 +339,10 @@ export function factsOf(w: Walk, b: Binding, place: i32): Shown[] {
   while at >= 0 {
     const f = w.known.facts[at]
     at = w.known.older[at]
-    if out.some((s) => s.path == f.path) { continue }
+    // That it passed a test isn't handed on: the shape's number means nothing in another run.
+    if startsWith(f.path, PASSED) || out.some((s) => s.path == f.path) {
+      continue
+    }
     const ty = knownAt(w, b, f.path)
     if ty >= 0 {
       out.push(
@@ -408,10 +420,29 @@ function use(w: Walk, f: Fact) {
 // What `Walk.used` knows the part of fact `f` by.
 function usedName(f: Fact): string { return intText(f.slot) + f.path }
 
+// The part of a variable that a fact is about which says that the variable passed a test for a record, whose shape
+// follows. No name is called that. Such a fact is one of the whole value, beside the one that says its type.
+const PASSED = ".[is]"
+
+function partPassed(ts: Types, x: i32): string {
+  return PASSED + intText(shapeOf(ts, x))
+}
+
+// Whether fact `f` is about the whole value of a variable.
+function isWhole(f: Fact): boolean {
+  return f.path == "" || startsWith(f.path, PASSED)
+}
+
+// Whether variable `b` passed a test for record `x`, which every write and call since leaves true.
+export function hasPassed(w: Walk, b: Binding, x: i32): boolean {
+  return factOf(w, b, partPassed(w.ts, x)) != null
+}
+
 // What is left of fact `f` here, or null. A write into the value ends what a test showed of its fields or
 // elements, and which member of its type the value is stays true.
 function standing(w: Walk, f: Fact): Fact | null {
   if stands(w, f) { return f }
+  if startsWith(f.path, PASSED) { return null }
   const wide = widened(w, f)
   if wide != null { return wide }
   // Where the maker does not say how many steps the place has, only a variable of the walk's own has none.
@@ -641,7 +672,7 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
 // Whether write `e`, counted under `s`, leaves all that fact `f` rests on but the place itself: it can't have gone to
 // a record, a list or a map on the way there, and what the test looked at inside still passes.
 function sparesRest(ts: Types, f: Fact, s: string, e: End): boolean {
-  if f.path != "" && f.hops == 0 { return false }
+  if !isWhole(f) && f.hops == 0 { return false }
   for name, k in f.steps {
     if name != s || k < f.hops && isAtPlace(f, k) { continue }
     const ok = if k < f.hops { missesStep(ts, f.way, k, e) } else { stillPasses(ts, f.ty, lookedName(s), e.gave) }
@@ -703,7 +734,7 @@ function isPlaceOf(f: Fact, s: string): boolean {
 // Whether step `k` of fact `f` names its place and not what is above it. An element has two names: its key's, and
 // that of every key.
 function isAtPlace(f: Fact, k: i32): boolean {
-  return f.path != ""
+  return !isWhole(f)
     && (k == f.hops - 1 || k == f.hops - 2 && f.steps[f.hops - 1] == "[at]")
 }
 
@@ -2337,8 +2368,16 @@ function addFact(
   const from = typeOf(w, of)
   const ty = if hasNoValue(w.opens, left, from) { NEVER } else { left }
   const whole = if hasNoValue(w.opens, all, from) { NEVER } else { all }
+  const f = shownAs(w, of, ty, node, at)
+  f.byKnown = ty == NEVER && whole != NEVER
+  f.byOpen = left != NEVER && ty == NEVER
+  if stands(w, f) { out.push(f) }
+}
+
+// That part `of` is a `ty`, by the test of `node`, which ran at `at`.
+function shownAs(w: Walk, of: Spot, ty: i32, node: i32, at: i32): Fact {
   const looked = looksIn(w.ts, ty)
-  const f: Fact = {
+  return {
     slot: of.b.slot,
     ty,
     writes: writesNow(w, of.b),
@@ -2350,14 +2389,36 @@ function addFact(
     at,
     wrote: false,
     rests: if of.path == "" { mayRest(w, of.b, looked, ty) } else { "free" },
-    byKnown: ty == NEVER && whole != NEVER,
-    byOpen: left != NEVER && ty == NEVER,
+    byKnown: false,
+    byOpen: false,
     by: node,
     own: of.own && looked.length == 0,
     hops: of.steps.length,
     over: if of.own && looked.length == 0 { [] } else { callsSince(w, at) },
     way: if of.path == "" { [] } else { saidAlong(w, of) },
   }
+}
+
+// Adds to `out` that variable `of` passed the test of `node` for record `x`, as one that `left` of its type passes. Its
+// type is told by the test alone, so that a write ends the fact where what it leaves may fail the test.
+function addPassed(
+  w: Walk,
+  of: Spot,
+  left: i32,
+  x: i32,
+  node: i32,
+  at: i32,
+  out: Fact[],
+) {
+  const ts = w.ts
+  const ty = unionOf(
+    ts,
+    membersOf(ts, left).map(
+      (m) => if tests(ts, m, x) == FITS { m } else { provedAs(ts, m, x) },
+    ),
+  )
+  const f = shownAs(w, of, ty, node, at)
+  f.path = partPassed(ts, x)
   if stands(w, f) { out.push(f) }
 }
 
@@ -2395,6 +2456,14 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
     x,
   )
   add(p, s, if yes { all.yes } else { all.no })
+  // Only a walk over the fields of a type parameter asks for it.
+  if yes
+    && p.path == ""
+    && w.i.types.length > 0
+    && all.yes != NEVER
+    && kindOf(w.ts, x).form == "record" {
+    addPassed(w, p, all.yes, x, node, at, out)
+  }
   const f = if yes { "" } else { onlyField(w.ts, t, x) }
   if f != "" {
     // A record that fails by one field alone has none of what the test asks for there.
@@ -2815,6 +2884,8 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   for f in taken_ {
     const last = w.used[usedName(f)]
     const isRead = last != null && last.at >= f.at
+    // Its end would have the next walk end the type of the variable too.
+    if !isRead && startsWith(f.path, PASSED) { continue }
     for name in f.steps {
       // Most loops make a call, so that a list held something matters only where a turn read it.
       if (name != CUT || isRead)

@@ -2,14 +2,9 @@
 // the order it is written: a variable takes a home from its first mention to its last, and gives it back.
 import { includes, mapIndexed } from "std:array"
 import {
-  IrFn,
-  IrNode,
   OVar,
   RCall,
-  RPrimOp,
-  RPrint,
   RRawOp,
-  Rhs,
   SAssign,
   SBlock,
   SBoundsCheck,
@@ -27,10 +22,10 @@ import {
   SSetField,
   STrap,
   irNodeOpnds,
-  irOpndRep,
 } from "../ir"
-import { Fn, NOWHERE, RegKind, SLOTS, isFloat, kindOf } from "./gen"
-import { R10, R12, R13, R8, R9, RBX, RDI, RSI } from "./x64"
+import { calls, rhsOf } from "./frames"
+import { Fn, NOWHERE, RegKind, SLOTS, isFloat } from "./gen"
+import { R10, R12, R13, R8, R9, RAX, RBX, RDI, RSI, XMM0 } from "./x64"
 
 // The registers of arguments, which a call may change, and those that a function gives back as it found them. rbp, r14 and
 // r15 are no variable's: the frame, the heap and the thread's block.
@@ -55,6 +50,28 @@ export function argHomes(kinds: RegKind[]): i32[] {
     } else {
       out.push(-1 - stack)
       stack += 1
+    }
+  }
+  return out
+}
+
+// Where a function gives back several values of `kinds`, the fields of a record, or null where that is no register: the
+// same for all functions, so that one can go on in another. None of them is one that `gen.vl:moveAll` works in.
+const RESULTS = [RAX, RDI, RSI, R8, R9, R10]
+const FLOAT_RESULTS = [XMM0, 18, 19, 20, 21, 22, 23]
+export function resultHomes(kinds: RegKind[]): i32[] | null {
+  const out: i32[] = []
+  let ints = 0
+  let floats = 0
+  for k in kinds {
+    const full = if isFloat(k) { floats == FLOAT_RESULTS.length } else { ints == RESULTS.length }
+    if k == "none" || full { return null }
+    if isFloat(k) {
+      out.push(FLOAT_RESULTS[floats])
+      floats += 1
+    } else {
+      out.push(RESULTS[ints])
+      ints += 1
     }
   }
   return out
@@ -98,23 +115,6 @@ function touch(s: Scan, v: i32, at: i32, around: Loop[]) {
   if x.weight < DEEP * 1000 { x.weight += w }
 }
 
-function rhsOf(n: IrNode): Rhs | null {
-  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-}
-
-// Whether `r` is a `%` of floats, which a shared helper calculates.
-export function isRem(f: IrFn, r: Rhs): boolean {
-  return r is RPrimOp
-    && r.poOp == "rem"
-    && isFloat(kindOf(f, irOpndRep(f, r.poArgs[0])))
-}
-
-// Whether `n` runs a call, after which only the registers that a function gives back hold what they did.
-function calls(f: IrFn, n: IrNode): boolean {
-  const r = rhsOf(n)
-  return n is SRawOp || r is RCall | RPrint || r != null && isRem(f, r)
-}
-
 function scan(s: Scan, body: i32[], around: Loop[]) {
   const f = s.fn.f
   for id, i in body {
@@ -127,6 +127,16 @@ function scan(s: Scan, body: i32[], around: Loop[]) {
     }
     if calls(f, n) && !s.fn.tails.has(id) { s.calls.push(at) }
     const r = rhsOf(n)
+    if r is RCall {
+      // All at once, so each has its own home though nothing reads it.
+      for v in r.caWb {
+        touch(s, v, at + 1, around)
+        touch(s, v, at + 2, around)
+      }
+    }
+    if n is SReturn {
+      for v in f.irRetExtra { touch(s, v, at, around) }
+    }
     if r is RRawOp && r.rwOp == "tee" { touch(s, r.rwImm, at + 1, around) }
     match n {
       SLet => {
@@ -211,6 +221,8 @@ export function giveHomes(fn: Fn): i32[] {
     x.came = h
   }
   scan(s, f.irBody, [])
+  s.at += 2
+  for v in f.irRetExtra { touch(s, v, s.at, []) }
   fn.calls = s.calls.length > 0
   const zeros: i32[] = []
   for x in s.spans {
@@ -264,6 +276,8 @@ function toFrame(fn: Fn, x: Span) {
 function giveOne(fn: Fn, holds: (Span | null)[], x: Span) {
   const kind = fn.varKinds[x.v]
   if kind == "none" { return }
+  // The collector finds a reference in the frame.
+  if kind == "ref" && x.crosses { return toFrame(fn, x) }
   for h, r in holds {
     if h != null && h.to <= x.from { holds[r] = null }
   }

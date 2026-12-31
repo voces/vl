@@ -5,9 +5,17 @@
 // an operation reads its operands before it writes its target, which may be the place of one of them.
 import { findIndex, some } from "std:array"
 import { Closed } from "../core/closed"
+import { repPart } from "../ir_rep_store"
 import { IrFn, OImm, OStr, OVar, Opnd, Rhs, irOpndRep } from "../ir"
-import { RPrim } from "../rep_node"
-import { repNodeAt } from "../rep_table"
+import {
+  AFTER_WORDS,
+  HEAP_AT,
+  MOST_BLOCKS,
+  NEXT_AT,
+  ROOM_END_AT,
+  Shape,
+} from "./collect"
+import { Site, Table } from "./layout"
 import {
   Asm,
   MOV,
@@ -37,8 +45,9 @@ import {
 import { Mem, NONE, Place, regOf, tagPlace } from "./machine"
 
 // The register that a value of a rep needs: a general one for four or eight bytes, or an SSE one for four or eight. A
-// value on the heap is `none`: no code here can hold one.
-export type RegKind = "none" | "i32" | "i64" | "f32" | "f64"
+// `ref` is a reference to an object, all 64 bits of it whatever it takes in one (`layout.vl`). `none` is what no
+// register here holds.
+export type RegKind = "none" | "i32" | "i64" | "f32" | "f64" | "ref"
 
 export function isFloat(k: RegKind): boolean { return k == "f32" || k == "f64" }
 
@@ -51,17 +60,24 @@ export const SLOTS = 32
 export const NOWHERE = -2147483648
 
 // The thread's block, whose address r15 always holds: how many bytes wait to be printed, how many of them belong to prints
-// that have ended, the lowest address of the stack pointer, and the start of the heap, which r14 holds too. The module's
-// variables follow, eight bytes each, and then the bytes that wait.
+// that have ended, the lowest address of the stack pointer, and the words of the heap (`collect.vl`), whose start r14 holds
+// too. The entries of the heap's blocks follow, then the module's variables, eight bytes each, and then the bytes that wait.
 export const OUT_LEN = memAt(R15, 0)
 export const OUT_DONE = memAt(R15, 8)
 export const STACK_LIMIT = memAt(R15, 16)
-export const HEAP = memAt(R15, 24)
-const VARIABLES = HEAP.disp + 8
+export const HEAP = memAt(R15, HEAP_AT)
+export const NEXT = memAt(R15, NEXT_AT)
+export const ROOM_END = memAt(R15, ROOM_END_AT)
+export const BLOCK_TABLE = AFTER_WORDS
+const VARIABLES = BLOCK_TABLE + 8 * MOST_BLOCKS
 export const OUT_BYTES = 65536
 export function globalAt(i: i32): Mem { return memAt(R15, VARIABLES + 8 * i) }
 export function outAt(g: Gen): Mem { return globalAt(g.p.globals.length) }
 export function blockBytes(g: Gen): i32 { return outAt(g).disp + OUT_BYTES }
+
+// What the flags say: `cc` holds. After a compare of floats `nan` says what a NaN, which sets the parity flag, answers
+// where `cc` alone would say otherwise.
+export type Test = { cc: i32, nan: boolean | null }
 
 export type Trap = { text: string, label: i32 }
 
@@ -78,7 +94,17 @@ export type Gen = {
   // What the program needs and nothing here writes.
   refused: Set<string>,
   runtime: Runtime,
+  shape: Shape,
+  // The label of each of the collector's tables, and of the start of the code (`start.vl:tellTables`).
+  tables: { types: i32, sites: i32, sitesEnd: i32, lists: i32, code: i32 },
   chains: Map<i32, Chain>,
+  // The types of its objects; by module variable the bits that it begins with, null for what has no code; and the objects
+  // that it begins with, which stand at the start of the heap.
+  table: Table,
+  firsts: (i64 | null)[],
+  constants: u8[],
+  // Where the program may be when objects move.
+  sites: Site[],
   // Whether each function's machine form is checked, and what is wrong with it.
   checks: boolean,
   wrong: string[],
@@ -105,7 +131,13 @@ export type Runtime = {
   reason: i32,
   flush: i32,
   send: i32,
+  // Finds room for an object that is to end at rcx, by which it doesn't fit.
+  more: i32,
 }
+
+// Where a new object goes when there is no room: `label`, from where the code returns to `again`. There variables `saves`
+// wait in the frame's last slots for the registers that they are in, and the references among them and in `kept` can move.
+export type Slow = { label: i32, again: i32, saves: i32[], kept: i32[] }
 
 // The function being written. `frame` is the size of its saved registers and, below them, its slots and `room`.
 export type Fn = {
@@ -126,6 +158,12 @@ export type Fn = {
   room: i32,
   calls: boolean,
   hasFrame: boolean,
+  // The statement being written, and by statement what is read after its call (`frames.vl:readLater`).
+  now: i32,
+  later: (id: i32) => i32[] | null,
+  slow: Slow[],
+  // The first of the slots that `slow` uses.
+  spill: i32,
   // Behind the opening of its frame, where a call of itself in that place goes.
   again: i32,
 }
@@ -138,21 +176,19 @@ export type Turn = { asks: Rhs, inside: i32, leave: i32 }
 export function refuse(g: Gen, what: string) { g.refused.add(what) }
 
 export function kindOf(f: IrFn, rep: i32): RegKind {
-  const n = repNodeAt(f.reps, rep)
-  if !(n is RPrim) { return "none" }
-  return match n.rpK {
-    "i32" | "bool" | "u8" | "null" => "i32"
-    "i64" => "i64"
-    "f32" => "f32"
-    "f64" => "f64"
-    "str" | "v128" => "none"
+  const p = repPart(f.reps, rep)
+  if p == null { return "none" }
+  return match p.hpAs {
+    "i8" | "i16" | "i32" => "i32"
+    "i64" | "f32" | "f64" | "ref" => p.hpAs
+    "v128" => "none"
   }
 }
 
 // The kind of operand `o`, which `what` needs in a register.
 export function kindIn(g: Gen, fn: Fn, o: Opnd, what: string): RegKind {
   const k = kindOf(fn.f, irOpndRep(fn.f, o))
-  if k == "none" { refuse(g, what + " of a heap value") }
+  if k == "none" { refuse(g, what + " of no register") }
   return k
 }
 
@@ -288,7 +324,10 @@ export function moveOf(g: Gen, fn: Fn, to: Place, o: Opnd): Move {
   return match o {
     OVar => ({ mvTo: to, mvFrom: placeOf(g, fn, o.ov), mvBits: 0, mvKind: kind })
     OImm => ({ mvTo: to, mvFrom: null, mvBits: o.oiBits, mvKind: kind })
-    OStr => ({ mvTo: to, mvFrom: null, mvBits: 0, mvKind: kind })
+    OStr => {
+      refuse(g, "a text")
+      { mvTo: to, mvFrom: null, mvBits: 0, mvKind: kind }
+    }
   }
 }
 

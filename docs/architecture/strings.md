@@ -30,8 +30,8 @@ operand, which the consumer then reads as a header ref. Any other read takes the
 it reads the view's header cache, which the definition clears, or sets to the header its producer
 left, and the first such read fills from the locals (`strViewLazy`). Every split view has the
 cache, so it allocates at most once a definition, as its slice did, and the split is never a
-refusal. A compare of a view with a short quoted literal tests the bytes in place
-(`compiler/ir_lower_ref.vl:viewEq`), a longer one than a whole string's compare does, since
+refusal. A compare with a short quoted literal tests the bytes in place
+(`compiler/ir_text_help.vl:literalHelp`), of a view up to a longer literal than of a whole string, since
 `__str_eq__` answers identical strings by identity and a view in locals has none; any other reads its fields through `__str_eq_view__`, which
 shares `__str_eq__`'s byte loop. The index read keeps its own `len` as the bound and drops its
 guard where `irBce` proved it. A loop holds the header of a whole string its body indexes in
@@ -40,7 +40,7 @@ own copy of a local that is set once, to a slice, before it is read (`compiler/i
 
 **Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
 ordering (`compiler/ir_helper.vl:irStrOrderFnCode`, one signed answer `<`, `>`, `<=` and `>=` each test),
-two-part concat, substring search, the byte view and its inverse, and the literal fill are shared
+substring search, the byte view and its inverse, and the literal fill are shared
 helpers written once as IR in `ir_helper.vl` and lowered by `irLowerHelper` into the code
 section's helper slots. Hash is FNV-1a over the view's bytes, memoised in the header; equality
 tests identity, then length, then the bytes. Search tests each window's last byte, verifies on a
@@ -52,25 +52,30 @@ start past the end. The literal pool
 (`compiler/core/text_data.vl:textData`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
 never has slack.
 
+**Joins, appends and slices** are helpers too (`compiler/ir_text_help.vl:textHelp`), one for each shape that a module
+asks for (`compiler/gen_state.vl:textFn`): how the parts are joined, and whether each is a string, a view given as its
+three fields, or an integer whose digits are meant. The parts are the call's arguments, in source order, so all are
+evaluated, each once, before the helper copies any. A helper gives the backing, start and length, not an object: the caller
+makes the header, which `-O` drops where the string stays in its function. A slice and a compare with a literal are the
+same kind of function, but written where they are used (`compiler/ir_lower.vl:irLowerInPlace`), because a call would
+cost as much as their work. A compare of a view reads the view's own locals, so its function never writes a parameter; a
+slice's does, and takes copies. A part of one byte, as separators are, is stored without the engine's copy.
+
 **Building is chosen at emit, per site, from facts the source already proves:**
 
-1. *N-ary fusion.* A chain of three or more parts evaluates each part left to right exactly
-   once, sums the lengths, allocates one exact-fit backing and copies each part in
-   (`compiler/emit_str_parts.vl:strCatN`). A parenthesised sub-chain is its own chain.
+1. *N-ary fusion.* A chain sums the lengths of its parts, allocates one exact-fit backing and copies each part in
+   (`joinTexts`). A parenthesised sub-chain is its own chain. A chain of more than 256 parts is joined in runs, a run
+   before the next one is evaluated, because engines limit a function's parameters.
 2. *Site-cached append.* An append to `p` at either end, by `+` or a template, takes the buffer that
-   its place last allocated and that buffer's frontier ([which appends share one](core/README.md)).
-   `strSiteCatTail` extends in place only when the value's backing is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
-   exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value. A miss
-   allocates no slack, since that would stay in memory.
+   its place last allocated and that buffer's frontier ([which appends share one](core/README.md)), and gives both
+   back. `growText` extends in place only when the value's backing is that buffer (`ref.eq`) and its edge is the
+   frontier; any other value copies into a fresh exact-fit buffer that becomes the site's. A stale answer costs a copy,
+   never a wrong value. A miss allocates no slack, since that would stay in memory.
 
-Both take their parts through one pop prologue and read each part's backing, start and
-length through one accessor (`compiler/emit_str_parts.vl:strPartsPop`, `strPartField`), so a part
-held as a view in locals, or an integer part rendered in place, is one rule for both. A part
-that calls `std:fmt`'s `toString` on an `i32` or `i64`, a template hole (`"\{i}"`) or the call
-written out, is built as its `i64`, not as `toString`'s string: once every part has been evaluated,
-each such part is rendered left to right by `std:fmt`'s `toStringI64Into` into one module scratch
-byte list, and the chain copies its digits from there. The scratch's only writer is `strPartsPop`,
-and between it and its tail's last copy the lowering emits no call but `toStringI64Into`, so the
+A part that calls `std:fmt`'s `toString` on an `i32` or `i64`, a template hole (`"\{i}"`) or the call
+written out, is given as its `i64`, not as `toString`'s string: the helper renders each such part left to right by
+`std:fmt`'s `toStringI64Into` into one module scratch byte list, and copies its digits from there. The scratch's only
+writer is `numberTexts`, and between it and the helper's last copy nothing else is called, so the
 scratch never holds two chains' digits. The text is `toString`'s by `std:fmt`'s contract, so there
 is no second formatter. The renderer is the integer entry rather than `toStringInto`, whose union
 parameter boxes and dispatches per call and pulls the float formatters into every module.
@@ -84,10 +89,10 @@ which one fired. Only the allocation differs.
   mint the representation; `compiler/core/strings.vl` writes a chain, a template, an append and a slice as `RStrOp`;
   `compiler/core/text_data.vl:textData` places the literals; `compiler/ir_str_view.vl:irStrViewSplit` decides which
   views are held in locals, admitting a view any of whose reads `strViewReads` names.
-- **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
-  `compiler/emit_str_parts.vl:strSiteCatTail` (each through `strPartsPop`)
+- **Readers** (consume it): `compiler/ir_lower_ref.vl:lowerJoin`, `sliceInto` and `equalsLiteral`, by the helpers of
+  `compiler/ir_text_help.vl`,
   and the shared helpers in `compiler/ir_helper.vl` (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`,
-  `irStrConcatFnCode`, `irStrIndexOfFnCode`, `irStrBytesFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
+  `irStrIndexOfFnCode`, `irStrBytesFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
   a header in locals. Any other read of a split view takes its header cache
   (`compiler/ir_str_view_bytes.vl:strViewLazy`).
 

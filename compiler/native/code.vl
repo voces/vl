@@ -12,11 +12,15 @@ import {
   RCall,
   RCopy,
   RDeliver,
+  RGetField,
   RGlobalGet,
+  RMakeRec,
+  RMemAccess,
   RNumIntr,
   RPrimOp,
   RPrint,
   RRawOp,
+  RRecMember,
   RRel,
   Rhs,
   SAssign,
@@ -36,8 +40,10 @@ import {
   SSetField,
   STrap,
   irBodyLeaves,
+  ovOf,
 } from "../ir"
 import { irDuHeld, irDuOf, irDuUses } from "../ir_defuse"
+import { repStoreHeap } from "../ir_rep_store"
 import { HELP_INT_FAIL, HELP_NUM_FAIL } from "../gen_state"
 import { AS_FAIL_RANGE } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
@@ -49,6 +55,7 @@ import {
   NOWHERE,
   RegKind,
   STACK_LIMIT,
+  Test,
   Turn,
   fnLabel,
   globalAt,
@@ -70,11 +77,10 @@ import {
   settle,
   trapTo,
 } from "./gen"
-import { FLOAT_SAVED, SAVED, argHomes, giveHomes } from "./homes"
+import { FLOAT_SAVED, SAVED, argHomes, giveHomes, resultHomes } from "./homes"
 import { callFn, goOnIn, isVar, mostRoom } from "./chains"
 import { Mem, NONE, Place, Saves, mistakeIn, tagPlace } from "./machine"
 import {
-  Test,
   branch,
   deliver,
   intrinsic,
@@ -83,6 +89,20 @@ import {
   testNonZero,
   testOf,
 } from "./numbers"
+import { FULL } from "./collect"
+import { makes, readLater, rhsOf } from "./frames"
+import {
+  getGlobal,
+  getMemory,
+  getPart,
+  makeRecord,
+  makeSpill,
+  rawRef,
+  refTest,
+  setMemory,
+  setPart,
+  writeSlow,
+} from "./objects"
 import {
   ADD,
   CC_AE,
@@ -132,13 +152,15 @@ function savedAt(i: i32): Mem { return memAt(RBP, -8 * (i + 1)) }
 function openFrame(g: Gen, fn: Fn) {
   const a = g.a
   if !fn.hasFrame { return }
-  if fn.frame <= SMALL_FRAME {
+  if fn.at >= FULL {
+    // The collector's own frames are few, and fit below the limit.
+  } else if fn.frame <= SMALL_FRAME {
     ins(a, CMP, true, RSP, STACK_LIMIT)
   } else {
     ins(a, LEA, true, RAX, memAt(RSP, -fn.frame))
     ins(a, CMP, true, RAX, STACK_LIMIT)
   }
-  jcc(a, CC_B, trapTo(g, STACK))
+  if fn.at < FULL { jcc(a, CC_B, trapTo(g, STACK)) }
   push(a, RBP)
   mov(a, RBP, RSP)
   if isPushed(fn) {
@@ -181,8 +203,9 @@ function call(
 ) {
   const a = g.a
   if r.caCallee < g.p.imports.length { return hostCall(g, fn, r) }
-  if !g.fns.has(r.caCallee) { return refuse(g, "a call of a shared helper") }
-  if r.caWb.length > 0 { return refuse(g, "a record given as its fields") }
+  if !g.fns.has(r.caCallee) && !g.labels.has(r.caCallee) {
+    return refuse(g, "a call of a shared helper")
+  }
   const kinds = r.caArgs.map((o) => kindIn(g, fn, o, "an argument"))
   // Where the frame ends, or where this function's own arguments came.
   const homes = argHomes(kinds)
@@ -194,7 +217,46 @@ function call(
   for p, i in at { handsOver(g, p, r.caArgs[i]) }
   callFn(g, fn, r.caCallee)
   if r.caNever { return ud2(a) }
+  if r.caWb.length > 0 { return takeResults(g, fn, r.caWb) }
   if to != null { mov(a, to, if isFloat(kind) { XMM0 } else { RAX }) }
+}
+
+// Puts what a call has given in its registers in variables `vs`.
+function takeResults(g: Gen, fn: Fn, vs: i32[]) {
+  const from = resultHomes(vs.map((v) => fn.varKinds[v]))
+  if from == null { return refuse(g, "so many results") }
+  for r in from { does(g.a, "into", r, NONE, 0) }
+  const ms: Move[] = []
+  for v, i in vs {
+    if fn.homes[v] != NOWHERE {
+      ms.push(
+        {
+          mvTo: newPlaceOf(g, fn, v),
+          mvFrom: from[i],
+          mvBits: 0,
+          mvKind: fn.varKinds[v],
+        },
+      )
+    }
+  }
+  moveAll(g.a, ms)
+  for v in vs {
+    if fn.homes[v] != NOWHERE { settle(g, v) }
+  }
+}
+
+// Ends the function where it gives no value of its own, but maybe the fields of a record.
+function leave(g: Gen, fn: Fn) {
+  const own = fn.f.irRetExtra
+  const to = resultHomes(own.map((v) => fn.varKinds[v]))
+  if to == null {
+    refuse(g, "so many results")
+  } else {
+    moveAll(g.a, to.mapIndexed((r, i) => moveOf(g, fn, r, ovOf(own[i]))))
+  }
+  closeFrame(g, fn)
+  for r, i in to ?? [] { handsOver(g, r, ovOf(own[i])) }
+  ret(g.a)
 }
 
 // Leaves this function for the one that `r` calls, whose arguments are where it wants them.
@@ -262,8 +324,8 @@ function castFails(g: Gen, fn: Fn, n: SRawOp) {
 
 // ── values ───────────────────────────────────────────────────────────────────
 
-// Puts the value of `r` at `to`.
-function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind) {
+// Puts the value of `r`, for a variable of rep `rep`, at `to`.
+function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind, rep: i32) {
   match r {
     RPrimOp => prim(g, fn, r, to)
     RCall => call(g, fn, r, to, kind, false)
@@ -271,17 +333,21 @@ function value(g: Gen, fn: Fn, r: Rhs, to: Place, kind: RegKind) {
     RDeliver => deliver(g, fn, r, to)
     RNumIntr => intrinsic(g, fn, r, to)
     RRel => movBits(g.a, to, "i32", r.rlVal as i64)
-    RGlobalGet => mov(g.a, to, globalOf(g, r.ggSym, kind))
+    RGlobalGet => getGlobal(g, r, globalOf(g, r.ggSym, kind), to)
+    RMakeRec => makeRecord(g, fn, repStoreHeap(fn.f.reps, rep), r.mrFields, to)
+    RGetField => getPart(g, fn, r.gfV, null, r.gfIx, to)
+    RMemAccess => getMemory(g, fn, r, to)
+    RRecMember => getPart(g, fn, r.rmbV, r.rmbHeap, r.rmbField, to)
     RRawOp => raw(g, fn, r, to)
-    _ => refuse(g, "a value on the heap or in memory")
+    _ => refuse(g, "a list, a map, a text or memory")
   }
 }
 
 // The place of the module's variable `sym`, which the IR numbers from -2 down.
 function globalOf(g: Gen, sym: i32, kind: RegKind): Place {
   const i = -2 - sym
-  if kind == "none" || i >= g.p.globals.length || g.p.globals[i] == null {
-    refuse(g, "a module variable on the heap")
+  if kind == "none" || i >= g.firsts.length || g.firsts[i] == null {
+    refuse(g, "a module variable that begins as a list or a text")
   }
   return globalAt(i)
 }
@@ -305,7 +371,10 @@ function raw(g: Gen, fn: Fn, r: RRawOp, to: Place) {
       mov(g.a, to, placeOf(g, fn, r.rwImm))
     }
     "bits64" => load(g, fn, to, r.rwArgs[0])
-    _ => refuse(g, "RRawOp " + r.rwOp)
+    _ => {
+      const t = refTest(g, fn, r)
+      if t == null { rawRef(g, fn, r, to) } else { setTest(g, t, to) }
+    }
   }
 }
 
@@ -401,7 +470,8 @@ function body(g: Gen, fn: Fn, ids: i32[]) {
   while i < ids.length {
     const next = if i + 1 < ids.length { fn.f.irNodes[ids[i + 1]] } else { null }
     const n = fn.f.irNodes[ids[i]]
-    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    fn.now = ids[i]
+    const r = rhsOf(n)
     if r is RCall && fn.tails.has(ids[i]) {
       // The return behind it, if any, is the other function's.
       return call(g, fn, r, null, "none", true)
@@ -427,13 +497,14 @@ function letAndNext(g: Gen, fn: Fn, n: SLet, next: IrNode): boolean {
   }
   const v = fn.into[n.lDst]
   if v == null { return false }
-  gives(g, fn, n.lRhs, v)
+  gives(g, fn, n, v)
   return true
 }
 
-// Gives variable `v` the value of `r`.
-function gives(g: Gen, fn: Fn, r: Rhs, v: i32) {
-  value(g, fn, r, newPlaceOf(g, fn, v), fn.varKinds[v])
+// Gives variable `v` the value that `n` calculates.
+function gives(g: Gen, fn: Fn, n: SLet, v: i32) {
+  const to = newPlaceOf(g, fn, v)
+  value(g, fn, n.lRhs, to, fn.varKinds[v], fn.f.irVars[n.lDst].vRep)
   settle(g, v)
 }
 
@@ -453,9 +524,9 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
         if r is RCall && r.caNever {
           return call(g, fn, r, null, "none", false)
         }
-        return refuse(g, "a value on the heap")
+        return refuse(g, "a value of no register")
       }
-      gives(g, fn, r, n.lDst)
+      gives(g, fn, n, n.lDst)
     }
     SAssign => assign(g, fn, n.asDst, n.asSrc)
     SGlobalSet => {
@@ -467,7 +538,8 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       match r {
         RCall => call(g, fn, r, null, "none", false)
         RPrint => printText(g, r)
-        _ => refuse(g, "an effect on the heap or in memory")
+        RMemAccess => setMemory(g, fn, r)
+        _ => refuse(g, "an effect on a list, a map, a text or memory")
       }
     }
     // Its operand is a variable or a constant, which does nothing.
@@ -512,17 +584,18 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
         load(g, fn, at, n.rtV)
         closeFrame(g, fn)
         handsOver(g, at, n.rtV)
+        ret(a)
       } else {
-        closeFrame(g, fn)
+        leave(g, fn)
       }
-      ret(a)
     }
     STrap => jmp(a, trapTo(g, UNREACHABLE))
     SIntSwitch => switchOn(g, fn, n)
-    SRawOp => castFails(g, fn, n)
+    SRawOp => if n.srOp == "struct.set" { setPart(g, fn, n.srArgs[0], n.srHeap, n.srImm, n.srArgs[1]) } else { castFails(g, fn, n) }
+    SSetField => setPart(g, fn, n.sfV, null, n.sfIx, n.sfSrc)
     // An index is of a list, which is refused where it is made.
     SBoundsCheck => {}
-    SListSet | SSetField => refuse(g, "a write on the heap")
+    SListSet => refuse(g, "a write to a list")
   }
 }
 
@@ -556,17 +629,22 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     room: mostRoom(g, chain.others),
     calls: false,
     hasFrame: false,
+    now: -1,
+    later: readLater(f),
+    slow: [],
+    spill: 0,
     again: newLabel(a),
   }
   a.steps = []
-  if f.irRetExtra.length > 0 { refuse(g, "a record given as its fields") }
   const zeros = giveHomes(fn)
+  const isMaker = f.irNodes.some((n) => makes(rhsOf(n)))
+  if isMaker { makeSpill(fn) }
   fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
-  fn.hasFrame = fn.calls || fn.frame > 0 || chain.room > 0
+  fn.hasFrame = fn.calls || isMaker || fn.frame > 0 || chain.room > 0
   bind(a, fnLabel(g, at))
   openFrame(g, fn)
   const kinds = f.irParams.map((v) => fn.varKinds[v])
-  if kinds.includes("none") { refuse(g, "a parameter on the heap") }
+  if kinds.includes("none") { refuse(g, "a parameter of no register") }
   const came = argHomes(kinds).map((h) => placeAt(fn, h))
   // What stands there, also when the function starts itself again, are the parameters' values.
   bind(a, fn.again)
@@ -599,12 +677,11 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     }
   }
   body(g, fn, f.irBody)
-  if !irBodyLeaves(f, f.irBody) {
-    closeFrame(g, fn)
-    ret(a)
-  }
+  if !irBodyLeaves(f, f.irBody) { leave(g, fn) }
+  writeSlow(g, fn)
   if g.checks {
-    const wrong = mistakeIn(a.steps, SAVES, came, chain.room)
+    const refs = fn.varKinds.map((k) => k == "ref")
+    const wrong = mistakeIn(a.steps, SAVES, came, chain.room, refs)
     if wrong != null { g.wrong.push(f.irName + ": " + wrong) }
   }
 }
