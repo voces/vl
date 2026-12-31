@@ -383,7 +383,8 @@ You can compare two types if some value belongs to both. The declared types deci
 narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagnostics.md
 §D3.1](diagnostics.md#d3-1)).
 
-- **Two different number types** share no value.
+- **Two different number types** share no value. A small integer counts as an `i32` here
+  ([types.md §T1.3](types.md#t1-3)), so a `u8[]` can equal an `i32[]`.
 - **Two list types** share a value if their element types do. This goes for empty lists too
   ([E3.1b](#e3-1b)). Two set types share a value if their element types do, and two map types if both their
   keys and their values do.
@@ -898,7 +899,9 @@ print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 ### <a id="e8-3"></a>**E8.3** Casting to a small integer
 
 `x as u8`, `x as i8`, `x as u16` and `x as i16` are the same cast, each with the range of its type
-([types.md §T1.3](types.md#t1-3)), such as 0 to 255 for `u8`. The result is an `i32` in that range.
+([types.md §T1.3](types.md#t1-3)), such as 0 to 255 for `u8`.
+The result has that type. The cast cannot fail where the number is shown to fit, so a plain `as` works there in
+any function: `(x & 255) as u8`.
 
 ```vl
 const v: i32 = 300
@@ -908,9 +911,6 @@ const n: i32 = -1
 print(n as? u16) // prints null
 print(n as? i16) // prints -1
 ```
-
-> Why: Storing a number in a `u8` field already keeps only the low byte, and so do `& 0xff` and `as%`. What
-> is missing there is the check, so that is what `as u8` does.
 
 ### <a id="e8-4"></a>**E8.4** `as%` keeps the low bits
 
@@ -2109,7 +2109,7 @@ print(xs[0]) // prints 1
 ### <a id="e15-2"></a>**E15.2** The type of such a list
 
 The element type is the one that the elements, and the elements of the lists that are spread, have
-together.
+together. A small integer beside anything else is an `i32` ([types.md §T1.3b](types.md#t1-3b)).
 
 ```vl
 const xs = [1]

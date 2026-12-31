@@ -33,6 +33,7 @@ its own, and a function value that does what another module than the one that na
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay`, `handsBack` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
+| the type that a small integer has where no type is written ([numbers](numbers.md)) | `compiler/core/says.vl:wideAt` | `unions.vl:asTaken`, `lists.vl:intoSlot`, `stands.vl`, `generics.vl:smallOrWide` |
 | whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/says.vl:handsBack` | `stmts.vl:missed` |
 | whether a test or an assignment showed something of what a cast reads | `compiler/core/nulls.vl:testedTo` | `says.vl:handsBack` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
@@ -118,6 +119,10 @@ its own, and a function value that does what another module than the one that na
 
 ## Gaps
 
+- In a function called for a `u8[]`, a byte of which the text says nothing keeps the type `u8` in a place without a
+  written type where a `T` or a function that may have one went into it: `let b = xs.map((_p) => s.charCodeAt(0))[0]`,
+  and `b = 1000` is then refused. So does one out of a list or record that a call made of it, as `wrap(ys[0])` for
+  `function wrap<U>(x: U): U[]`, or that a function declared in the body gives.
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that

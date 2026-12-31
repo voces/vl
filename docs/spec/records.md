@@ -403,7 +403,7 @@ print(loadI32(rows, 56)) // prints 7
 ```
 
 **Which fields are allowed.** `i32`, `i64`, `f32`, `f64`, the small integers `u8`, `i8`, `u16` and
-`i16` ([T1.3](types.md#t1-3)), a `new` type over `i32`, `i64`, `f32` or `f64`, or another `flat`
+`i16` ([T1.3](types.md#t1-3)), a `new` type over one of these, or another `flat`
 type. Anything else is refused, and so is a field named `size`.
 
 ```vl
@@ -955,6 +955,14 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
+**A list of small integers is the exception.** A `u8[]` can be used only as a `u8[]` or a `readonly u8[]`
+([T1.3](types.md#t1-3)). Make an `i32[]` of it with `.map((x) => x)`. A map or set of small integers follows the table.
+
+```vl
+const b: u8[] = [1]
+const x: readonly i32[] = b // refused: `x`: expected readonly i32[], got u8[]
+```
+
 An element that would have to be stored in another way is refused, because `readonly` never makes a
 copy. Examples are a number as `i32 | null`, and, as a member of a union with other types, a string,
 a map, or a list that does not become a `readonly` one:
@@ -1172,15 +1180,10 @@ A key of a `Map` or an element of a `Set` can have any type that `==` can compar
 primitive type except the ones below, records, lists, maps, sets, and unions of these or with
 `null`, as long as each part can be a key too.
 
-**These cannot be keys:** `u8`, `i8`, `u16` and `i16` ([§T1.3](types.md#t1-3)), `void`, `never`,
-`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)), except as a key of
-an `IdentityMap` or an element of an `IdentitySet` ([§T7.6](#t7-6)). For `u8`, `i8`, `u16` and
-`i16` the error says that it is a storage type, and for `never` that it has no values. For
-the others it is "… is refused — a `Map`/`Set` key must be a value type `==` compares".
-
-```vl
-const m = Map<u8, i32>() // refused: `u8` is a storage type
-```
+**These cannot be keys:** `void`, `never`, `v128`, and a function or anything that holds one
+([§T8.4](functions.md#t8-4)), except as a key of an `IdentityMap` or an element of an `IdentitySet`
+([§T7.6](#t7-6)). For `never` the error says that it has no values. For the others it is
+"… is refused — a `Map`/`Set` key must be a value type `==` compares".
 
 If the key type is a type parameter, each call is checked ([functions.md §T9.1](functions.md#t9-1)).
 

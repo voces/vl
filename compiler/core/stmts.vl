@@ -177,7 +177,14 @@ import {
   usesTyped,
   writtenHere,
 } from "./functions"
-import { beginSays, everySays, handsBack, notePlaced, turnSays } from "./says"
+import {
+  beginSays,
+  everySays,
+  handsBack,
+  notePlaced,
+  turnSays,
+  wideSaid,
+} from "./says"
 import { walkAlone } from "./uncalled"
 import {
   bindTypes,
@@ -241,7 +248,7 @@ import {
 } from "./lists"
 import { isMaps, keyAt, valueAt, walkedIn } from "./maps"
 import { WALK_COUNT, WALK_LIVE, WALK_MARK, WALK_MOVED, WALK_ON } from "./code"
-import { eachWay, literalOf } from "./unions"
+import { asTaken, eachWay, literalOf } from "./unions"
 import { heldAt, slotType } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsDone } from "./building"
@@ -275,6 +282,7 @@ import {
   Unset,
   Value,
   Walk,
+  asWide,
   askAmong,
   asked,
   badConstant,
@@ -838,8 +846,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   // What a test showed of the value that it begins with stays known of it (N2.3).
   const was = v.ty
-  const shown = if written < 0 && asTyped(w, v, n.letInit) { was } else { -1 }
-  if written < 0 { asOwn(w, v, n.letInit) }
+  const shown = if written < 0 && asTaken(w, v, n.letInit, !fixed) { was } else { -1 }
   const tree = v.tree
   if self == null && written < 0 && fixed && tree != null && isFixed(tree) {
     // Each read takes it at its own type, so whether a whole number fits is judged there.
@@ -897,7 +904,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const b = binding(n.letName, node, ty, slot, fixed, -1)
   b.written = written >= 0
   if fixed { b.starts = v.tree ?? v.read?.starts }
-  if written < 0 { b.declared = beginSays(w, node, n.letName, n.letInit) }
+  if written < 0 { b.declared = beginSays(w, node, n.letName, n.letInit, ty) }
   if written < 0 {
     gotAlone(w, node, v, ty)
     begins(w, b, v, n.letInit)
@@ -1071,10 +1078,7 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   // What uses gave the open parts of the type, the value is made with.
   const raised = raisedTo(w, i.decl)
   const v = expr(w, n.letInit, raised ?? -1)
-  if n.letType < 0 {
-    asTyped(w, v, n.letInit)
-    asOwn(w, v, n.letInit)
-  }
+  if n.letType < 0 { asTaken(w, v, n.letInit, n.letKw == "let") }
   i.born = v.tree != null && isFixed(v.tree)
   i.generic = n.letKw == "let" && n.letType < 0 && isGeneric(w, v.ty)
   const m = v.made
@@ -1761,7 +1765,7 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
 
 // A bound of a range: a constant, or a variable that holds it for every turn.
 function bound(w: Walk, loop: i32, node: i32, what: string): Opnd {
-  const v = expr(w, node, I32)
+  const v = asWide(w.ts, expr(w, node, I32))
   if v.tree != null && v.tree.float {
     fault(w, loop, { q: "expected", to: I32, from: F64, name: what })
     return imm(I32, 0)
@@ -1937,9 +1941,12 @@ function turnVar(
   said: i32,
   made: Made | null,
 ) {
-  const x = local(w.b, e.ty)
-  if e.ty != NEVER { assign(w.b, x, e.op) }
-  const b = binding(name, node, e.ty, x, false, -1)
+  const ty = if isAssigned(w, body, name) { wideSaid(w, e.ty, said) } else { e.ty }
+  const x = local(w.b, ty)
+  if ty != NEVER {
+    assign(w.b, x, if ty == e.ty { e.op } else { deliverTo(w, e, ty, node) })
+  }
+  const b = binding(name, node, ty, x, false, -1)
   b.made = made
   b.declared = said
   b.open = e.open
@@ -2020,7 +2027,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const from = w.b.code.stmts.length
   const enter = () => {
     const e = if text { eitherAt(w, v.ty, list, k, after) } else { checkedAt(w, v.ty, list, ovOf(k)) }
-    const said = turnSays(w, node, n.fiVar, n.fiIter, false)
+    const said = turnSays(w, node, n.fiVar, n.fiIter, e.ty, false)
     turnVar(w, n.fiVar, node, n.fiBody, e, said, madeElement(w, v, e))
     indexVar(w, n, node, if text { count } else { k }, text)
   }
@@ -2132,7 +2139,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const enter = () => {
     const bound = (name: string, e: Value, isKey: boolean) => {
       twinsMeet(w, e.ty, node)
-      const said = turnSays(w, node, name, n.fiIter, isKey)
+      const said = turnSays(w, node, name, n.fiIter, e.ty, isKey)
       turnVar(w, name, node, n.fiBody, e, said, null)
     }
     bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)), true)
@@ -2547,16 +2554,12 @@ function functionBody(w: Walk, i: Instance) {
     if q is Param {
       const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
       const at = unproved(w.ts, ty)
-      const b = binding(q.parName, p, at, param(w.b, at), false, -1)
-      if q.parType < 0 {
-        b.declared = everySays(
-          w,
-          p,
-          q.parName,
-          i.types[takenAt(i.decl, k)] ?? -1,
-          false,
-        )
-      }
+      const slot = param(w.b, at)
+      // One without a written type that the body assigns to takes an `i32` from a small integer.
+      const says = if q.parType < 0 { everySays(w, p, q.parName, i.types[takenAt(i.decl, k)] ?? -1, false) } else { -1 }
+      const wide = if q.parType < 0 && isAssigned(w, i.decl, q.parName) { wideSaid(w, at, says) } else { at }
+      const b = binding(q.parName, p, wide, slot, false, -1)
+      if q.parType < 0 { b.declared = says }
       b.from = if q.parType < 0 || namesOne(q.parType, free) { k } else { -1 }
       b.written = true
       own.push(b)
@@ -2579,6 +2582,13 @@ function functionBody(w: Walk, i: Instance) {
   const around = bringAround(w, i, count)
   knowHanded(w, i, around)
   for b, k in own {
+    // Every parameter has its place before the first variable of the body does.
+    const at = unproved(w.ts, given_[k])
+    if b.ty != at {
+      const o = deliverTo(w, plain(at, ovOf(b.slot)), b.ty, b.node)
+      b.slot = local(w.b, b.ty)
+      assign(w.b, b.slot, o)
+    }
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]
     if isCommon(w, b.name) {

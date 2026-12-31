@@ -74,8 +74,8 @@ code-offset delta to the trap renderer.
   - The package has its own semver. A minor release reads new kinds; a major release drops a
     generation.
   - The loader states which generations and kinds it reads, and refuses any others by name:
-    "built by a newer vl: export `f` has crossing kind 10; this loader reads generation 1,
-    kinds 0-9". Nothing is passed raw.
+    "built by a newer vl: export `f` has crossing kind 14; this loader reads generation 1,
+    kinds 0-13". Nothing is passed raw.
   - A module with no section, because it was built earlier or stripped, still loads. Print and
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
   - Neither side moves in lockstep with the other: each side
@@ -112,9 +112,11 @@ names and `memory` are dropped exactly as the section drops them.
 | 7 | `u8[]` | `Uint8Array`, copied | not a `Uint8Array` |
 | 8 | any other reference | opaque, branded | not a value this instance handed out |
 | 9 | any other type held as a wasm scalar | a token object | not a token this instance handed out at a position of the same domain key |
+| 10, 11, 12, 13 | `u8`, `i8`, `u16`, `i16` | number | not an integer that the type holds |
 
 - `never` is written as `void`.
-- A position with a scalar valtype is kind 1-5 only when its type is exactly that primitive.
+- The range of a small integer is checked by the loader alone. A host that calls the raw exports can pass any `i32`.
+- A position with a scalar valtype is kind 1-5 or 10-13 only when its type is exactly that number type or `boolean`.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
   value, is kind 9. A kind-9 byte is followed by its domain key, the position type's canonical id
   ([`core`](core/README.md)),
@@ -138,7 +140,7 @@ names and `memory` are dropped exactly as the section drops them.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
-  ([extern guide](../guide/extern.md)); kinds 6-9 occur only on export rows.
+  ([extern guide](../guide/extern.md)); the other kinds occur only on export rows.
 
 **One producer of the kind.** `kindOf` in `compiler/core/abi.vl` gives the kind of a signature position from its type,
 never from an annotation's spelling. Types that differ may be stored as one reference, where the engine can't tell a

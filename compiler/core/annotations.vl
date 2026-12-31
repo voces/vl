@@ -4,7 +4,7 @@
 // may ask for a shape that reaches it, and a step that has to see what an unread name stands for
 // waits in `later` until the outermost declaration is read.
 
-import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import { every, includes, mapIndexed, some } from "std:array"
 import { startsWith } from "std:str"
 import {
   FieldDef,
@@ -52,7 +52,6 @@ import {
   NULL,
   Problem,
   STR,
-  Sort,
   Types,
   U16,
   U8,
@@ -72,6 +71,7 @@ import {
 import {
   declName,
   isOfBlock,
+  isSmall,
   literalBase,
   same,
   shapeOf,
@@ -261,16 +261,15 @@ function primitive(name: string): i32 {
     "v128" => V128
     "void" => VOID
     "never" => NEVER
-    _ => storedOnly(name)
+    "u8" => U8
+    "i8" => I8
+    "u16" => U16
+    "i16" => I16
+    _ => -1
   }
 }
 
-function storedOnly(name: string): i32 {
-  const at = ["u8", "i8", "u16", "i16"].indexOf(name)
-  return if at < 0 { -1 } else { [U8, I8, U16, I16][at] }
-}
-
-// The type of a place that holds values: not `void`, `never` or a width only storage has.
+// The type of a place that holds values: not `void` or `never`.
 function placeType(ts: Types, at: i32, scope: Scope): i32 {
   const t = read(ts, at, scope)
   if t == VOID {
@@ -287,29 +286,7 @@ function placeType(ts: Types, at: i32, scope: Scope): i32 {
       "`never` has no values, so only a function's result can be `never`",
     )
   }
-  if t >= U8 && t <= I16 {
-    return problem(
-      scope,
-      at,
-      "`"
-        + showType(ts, t)
-        + "` is a storage type: only a list element or a `flat` record's field can have it",
-    )
-  }
   return t
-}
-
-// The type of a list element or a flat field, which may have a width of its own.
-function storedType(ts: Types, at: i32, scope: Scope): i32 {
-  const bare = unwrapped(at)
-  if bare >= 0 && tsKindAt(bare) == TS_NAME {
-    const name = tsTextAt(bare)
-    const s = storedOnly(name)
-    if s >= 0 && !scope.vars.has(name) && !scope.names.decls.has(name) {
-      return s
-    }
-  }
-  return placeType(ts, at, scope)
 }
 
 export function kidsOf(at: i32): i32[] {
@@ -343,7 +320,7 @@ function read(ts: Types, at: i32, scope: Scope): i32 {
   if kind == TS_LITNUM { return wholeLiteral(ts, text, at, scope) }
   if kind == TS_LITBOOL { return boolLit(ts, text == "true") }
   if kind == TS_ARR {
-    return listOf(ts, storedType(ts, kids[0], scope), text == "readonly")
+    return listOf(ts, placeType(ts, kids[0], scope), text == "readonly")
   }
   if kind == TS_MAP {
     const key = named(ts, text, [], at, scope)
@@ -736,7 +713,7 @@ function variantsOf(at: i32): i32[] {
 }
 
 function flatFieldType(ts: Types, tree: i32, scope: Scope): i32 {
-  const ty = storedType(ts, tree, scope)
+  const ty = placeType(ts, tree, scope)
   afterwards(ts, scope.reading.checks, () => {
     if !hasWidth(ts, ty) {
       problem(
@@ -744,7 +721,7 @@ function flatFieldType(ts: Types, tree: i32, scope: Scope): i32 {
         tree,
         "a field of a `flat` type needs a width in bytes, and `"
           + showType(ts, ty)
-          + "` has none — it must be a number, a storage width (`u8`, `i8`, `u16`, `i16`), a `new` type over one of those, or another `flat` type",
+          + "` has none — it must be a number type, such as `u8` or `f64`, a `new` type over one of those, or another `flat` type",
       )
     }
   })
@@ -778,7 +755,7 @@ function hasWidth(ts: Types, t: i32): boolean {
   if n.form == "new" { return hasWidth(ts, bodyOf(ts, h)) }
   return n.form == "record" && n.name != ""
     || h >= I32 && h <= F64
-    || h >= U8 && h <= I16
+    || isSmall(h)
 }
 
 // Whether `t` stands for `self` without a list, a map, a field or a function between them.
@@ -1089,10 +1066,10 @@ function meetTwo(ts: Types, a: i32, b: i32, at: i32, scope: Scope): i32 {
   if ha == UNKNOWN || ha == NEVER { return ha }
   const x = typeAt(ts, ha)
   const y = typeAt(ts, hb)
-  if isLiteral(x.form) {
+  if literalBase(ts, ha) != ha {
     return if literalBase(ts, ha) == hb { a } else { NEVER }
   }
-  if isLiteral(y.form) {
+  if literalBase(ts, hb) != hb {
     return if literalBase(ts, hb) == ha { b } else { NEVER }
   }
   if !isOneForm(x, y) { return NEVER }
@@ -1112,10 +1089,6 @@ function meetTwo(ts: Types, a: i32, b: i32, at: i32, scope: Scope): i32 {
     return if x.marks[0] { b } else { a }
   }
   return if isRead(ts, a, []) && isRead(ts, b, []) && same(ts, a, b) { a } else { NEVER }
-}
-
-function isLiteral(sort: Sort): boolean {
-  return sort == "strLit" || sort == "intLit" || sort == "boolLit"
 }
 
 // Whether every name under `t` is read, so that it has a shape.
