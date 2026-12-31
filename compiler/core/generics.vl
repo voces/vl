@@ -151,10 +151,10 @@ import {
   metBySaid,
   namesAll,
   nearAt,
+  saidBy,
   saysOther,
   typeOf,
   typesFrom,
-  typesSaid,
 } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
@@ -543,7 +543,7 @@ export function boundBy(
       const asked = if want < 0 || s.result < 0 { -1 } else { placeSays(w, s.result, h.types[k], want) }
       return if asked < 0 { t } else { asked }
     })
-    if said.mapIndexed((t, k) => t == bound[k]).every((x) => x) { return null }
+    if said == bound { return null }
     const first = w.faults.pop()
     const wrong = w.faults.length
     const placed = atBounds(w, a, h, said, names, node)
@@ -616,10 +616,12 @@ function pickedFor(
   let ways: i32[][] = [[]]
   for hole, k in h.types {
     const said: i32[] = []
-    const all = met[k].map((m) => m.v.ty)
-    for x in asked { all.push(...typesSaid(w, x, hole)) }
-    for t in all {
-      if t != VOID && !said.some((o) => same(w.ts, o, t)) { said.push(t) }
+    const all = met[k].slice(0, met[k].length)
+    for x in asked { all.push(...saidBy(w, x, hole)) }
+    for m in all {
+      if m.v.ty != VOID && !said.some((o) => same(w.ts, o, m.v.ty)) {
+        said.push(m.v.ty)
+      }
     }
     if said.length == 0 { said.push(UNKNOWN) }
     if ways.length * said.length > MOST_WAYS { return null }
@@ -637,7 +639,7 @@ function pickedFor(
       let rank = 2
       for m in x.at {
         const own = if namesAll(w.ts, x.from, m, x.at) { 0 } else { 1 }
-        if own < rank && saysThese(w, h, nearAt(x, [m]), way) {
+        if own < rank && otherIn(w, h, nearAt(x, [m]), way, true) < 0 {
           rank = own
           picks[x.key] = m
         }
@@ -667,12 +669,20 @@ function isFirst(a: i32[], b: i32[]): boolean {
   return true
 }
 
-// Whether the members of `x` say no other types for the type parameters `h` than `types`.
-function saysThese(w: Walk, h: Holes, x: Near, types: i32[]): boolean {
+// The member of `x` that says another type for one of `h` than `types`, or -1. `isNew`: as in `saysOther`.
+function otherIn(
+  w: Walk,
+  h: Holes,
+  x: Near,
+  types: i32[],
+  isNew: boolean,
+): i32 {
   for hole, k in h.types {
-    if saysOther(w, x, hole, types[k], true) >= 0 { return false }
+    if types[k] < 0 || isOpen(w.opens, types[k]) { continue }
+    const m = saysOther(w, x, hole, types[k], isNew)
+    if m >= 0 { return m }
   }
-  return true
+  return -1
 }
 
 // Whether the parts `close` of each argument of `vs` pass the test for one of their closest members, where the type
@@ -714,14 +724,10 @@ function goesNear(
         (m) => tests(w.ts, x.from, atArgs(w, h, m, least)) != NEVER_FITS,
       )
       const says = if isWhole { nearAt(x, full) } else { x }
-      const other = h.types
-        .mapIndexed(
-          (hole, k) => if args[k] < 0 || isOpen(w.opens, args[k]) { -1 } else { saysOther(w, says, hole, args[k], v.made != null) },
-        )
-        .find((m) => m >= 0)
-      if !goes || other != null {
+      const other = otherIn(w, h, says, args, v.made != null)
+      if !goes || other >= 0 {
         const where = if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }
-        const to = if other == null { all } else { atArgs(w, h, other, least) }
+        const to = if other < 0 { all } else { atArgs(w, h, other, least) }
         fault(w, where, { q: "expected", to, from: x.from, name: "" })
         return false
       }
