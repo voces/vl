@@ -339,3 +339,6 @@ Each of these is refused by name.
 - A type parameter that two arguments give different unions of function types, where neither takes the other. Written type
   arguments accept it.
 - A call of a choice between known functions and a value that is itself of a union of function types.
+- A variable that a lambda without a written parameter type at a union writes a function into, `(a) => { hs.push(() => a) … }`:
+  asking for its result at each member (`stands.vl:oneResult`) adds what it would write at the others, so `hs[0]()` gives
+  the types of all of them.

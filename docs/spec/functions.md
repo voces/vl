@@ -197,7 +197,8 @@ print(f(1)) // refused: wrong number of arguments: expected 0, got 1
 
 **A union of function types.** Of the members it fits, a function takes the one with the same parameters: as many,
 and the same type wherever one is written ([types.md §T3.1a](types.md#t3-1a)). If there are several, it takes the one
-with its result. If there is none, it takes the only member it fits. If it fits several, or none, it is refused.
+with its result. If no member has the same parameters, it takes the only member it fits. If it fits several, or none,
+it is refused.
 A parameter `a?: i32` has the type `i32 | null`, or `i32` if only that agrees.
 
 ```vl
@@ -223,7 +224,7 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
-A lambda leaves parameters out only if it fits no member otherwise. Here `f` can, and `g` could be either:
+A lambda leaves parameters out only if what is written of it fits no member otherwise. Here `f` can, and `g` could be either:
 
 ```vl
 type F = ((a: i32) => i32) | ((a: string, b: i32) => i32)
