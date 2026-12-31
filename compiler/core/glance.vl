@@ -37,7 +37,8 @@ import { typeOf } from "./boxes"
 import { BOX_LOOK, Code, KEY_HASH, TRAP_END } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
 import { Fixed, fixedSet } from "./fixed_records"
-import { kindOf, ownOf } from "./fits"
+import { digestOfText } from "./digest"
+import { kindOf, knownAs, ownOf } from "./fits"
 import { hostName } from "./hosts"
 import { Flows, newFlows, noteFlows } from "./literal_flow"
 import { readArgs, readWord } from "./map_views"
@@ -45,7 +46,14 @@ import { Ask, askKey } from "./looks"
 import { PartOp } from "./parts"
 import { Instance } from "./record"
 import { close, open } from "./saved_code"
-import { baseOf, shapeMembers, shapeOf, structure, typeKey } from "./shapes"
+import {
+  baseOf,
+  membersOf,
+  shapeMembers,
+  shapeOf,
+  structure,
+  typeKey,
+} from "./shapes"
 import { fieldsOf } from "./storage"
 import { BOOL, I32, STR, Types, intText, typeAt } from "./table"
 import { nodeAt } from "./tree"
@@ -272,7 +280,7 @@ export function glance(
 // How two parts are compared: as keys, where every NaN is one key (T7.3), and strictly, where numbers of two types are
 // never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
 // `whole` asks for the answer at once, not to join it to those of the other parts. `tracks` answers for values that
-// contain themselves too (`tracks.vl`). `placed` and `alike` stand at their fields.
+// contain themselves too (`tracks.vl`). `placed`, `alike` and `sides` stand at their fields.
 export type Mode = {
   keys: boolean,
   strict: boolean,
@@ -282,6 +290,8 @@ export type Mode = {
   placed: boolean,
   // Two empty lists, maps or sets are equal whatever their types are (`joining`).
   alike: boolean,
+  // They are the two sides of a compare, whose members are asked for as at a place (`between`).
+  sides: boolean,
 }
 
 export const KEYS: Mode = {
@@ -291,6 +301,7 @@ export const KEYS: Mode = {
   tracks: false,
   placed: false,
   alike: false,
+  sides: false,
 }
 
 // Mode `m` as an `RValEq.veAt`, which is -1 for none of them.
@@ -301,6 +312,7 @@ export function markOf(m: Mode): i32 {
     - (if m.tracks { 8 } else { 0 })
     - (if m.placed { 16 } else { 0 })
     - (if m.alike { 32 } else { 0 })
+    - (if m.sides { 64 } else { 0 })
 }
 
 export function modeOf(at: i32): Mode {
@@ -312,6 +324,7 @@ export function modeOf(at: i32): Mode {
     tracks: (bits & 8) != 0,
     placed: (bits & 16) != 0,
     alike: (bits & 32) != 0,
+    sides: (bits & 64) != 0,
   }
 }
 
@@ -319,16 +332,45 @@ function nameOf(m: Mode): string {
   return (if m.tracks { "tracked " } else { "" })
     + (if m.placed { "placed " } else { "" })
     + (if m.alike { "alike " } else { "" })
+    + (if m.sides { "sides " } else { "" })
     + (if m.keys { "key" } else { "" })
     + (if m.strict { "=== " } else { "== " })
 }
 
-// The function that compares an `a` with a `b` as `how` says, as calls name it.
+// The function that compares an `a` with a `b` as `how` says, as calls name it. It is written for what their places know
+// them as, so that is in the name where it isn't their own type.
 export function equalKey(ts: Types, a: i32, b: i32, how: Mode): string {
+  const order = (t: i32) => if how.sides { orderKey(ts, t) } else { "" }
   return nameOf(how)
-    + typeKey(ts, ownOf(ts, a))
+    + sideKey(ts, a)
+    + order(a)
     + ","
-    + typeKey(ts, ownOf(ts, b))
+    + sideKey(ts, b)
+    + order(b)
+}
+
+// The members of a union of type `t`, in the order in which a compare asks for them: a value that fits two is the first.
+export function orderOf(ts: Types, t: i32): i32[] {
+  return membersOf(ts, knownAs(ts, t)).map((m) => shapeOf(ts, m))
+}
+
+// Whether `a` and `b` are lists of the same types in the same order.
+export function areAlike(a: i32[], b: i32[]): boolean {
+  return a.length == b.length
+    && !a.mapIndexed((m, i) => m == b[i]).includes(false)
+}
+
+// The order of the members of `t`, where it is another one than that of its content.
+function orderKey(ts: Types, t: i32): string {
+  const own = orderOf(ts, t)
+  if areAlike(own, orderOf(ts, shapeOf(ts, t))) { return "" }
+  return " in " + digestOfText(own.map((m) => typeKey(ts, m)).join(" "))
+}
+
+function sideKey(ts: Types, t: i32): string {
+  const own = ownOf(ts, t)
+  const known = knownAs(ts, t)
+  return if known == own { typeKey(ts, own) } else { typeKey(ts, own) + " as " + typeKey(ts, known) }
 }
 
 // The function that says whether two keys of type `t` are one key of a map.

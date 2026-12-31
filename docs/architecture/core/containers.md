@@ -227,7 +227,7 @@ doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `read
 its type says.
 
 **Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
-hash and `__deep_equal__` do there.
+hash and `__deep_equal__` do there. So has [the function for `==` of two large unions](union-compares.md).
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and after its
 body whether the entries have moved. The questions are written by name, and `compiler/core/map_steps.vl:addReads` turns

@@ -50,7 +50,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
 | VL code run by the collector | none | trap door |
 | calls | the caller reserves and frees the space for arguments; every function ends in a plain return | trap door |
 | heap | 16 GB and a start address per thread, made of blocks | medium |
-| collector | two halves, then an area for new objects | medium |
+| collector | an area for new objects; old ones copied when half as many again | medium |
 | raw memory (`std:buffer`) | apart from objects, one budget for both; positions stay `i32` | medium |
 | references over a call | in the frame; numbers may stay in registers | medium |
 | input and output | calls that wait first, an event loop under tasks later | medium |
@@ -87,8 +87,7 @@ A small set of programs runs with 8 + 8 in the tests, one of them in blocks that
 `scripts/native.vl` builds all three. A public flag for 8-byte references waits until a program needs more than 14 GB.
 
 The header has 24 bits for the type, of which 23 are used, so that it is no negative number. One bit each says: has
-moved (the new place is in the second 4 bytes), was seen, is on the list of old objects written to, doesn't move, can
-never change. Three are free. There is no identity number in it: a type used as a key by identity gets a hidden field,
+moved (the new place is in the second 4 bytes), doesn't move. Six are free. There is no identity number in it: a type used as a key by identity gets a hidden field,
 which wasm needs too.
 
 ### Moving objects
@@ -134,9 +133,10 @@ function append(n: i32) { list.next = { value: n, next: list.next } }
 ```
 
 A collector that looks only at new objects has to hear of this write. One function of the compiler makes all of them
-and is told the object, the place and the value; filling a record that was just made is not such a write. Until step
-10 it adds nothing. `list` is a constant that doesn't move, yet it points to a record that does, so every collection
-starts from the stack, all module variables and the constants with a reference that can change. The others refer to
+and is told the object, the place and the value; filling a record that was just made is not such a write. Where the value
+is a new object and `list` is not, it marks that one place. `list` is a constant that doesn't move, yet it points to a
+record that does, so a collection of all objects starts from the stack, all module variables and the constants with a
+reference that can change, and one of new objects from the stack, the variables and the marks. The others refer to
 constants for good. In the compiler those are about 11,000 objects, most of them texts.
 
 ### Registers and variables
@@ -181,18 +181,17 @@ depends on its callees, which a kept result has to record. Up to four results ma
 
 ## Runtime in VL
 
-- **Collector.** Two halves first, made of blocks; it stays as the simple version to compare with. Then an area of
-  about 16 MB for new objects: 7.0% of new bytes survive it, 5.8% survive 64 MB, so a second round for survivors would
-  save little. About 640 MB of the survivors of a self-build die later, so old objects are collected too, by copying
-  or by reusing gaps, whichever keeps a self-build below 1 GB. Large lists and texts don't move
-  (see "Arrays").
+- **Collector.** An area of 4 MB for new objects. What survives it goes to the old objects, which are all copied to new
+  blocks once there are half as many again as the last time. Large lists and texts don't move (see "Arrays"). How it works
+  is in [`native-code`](../architecture/native-code.md), and what each size costs in "Measurements".
 - **Constants** are copied from the file into a part of the heap that doesn't move, because a 4-byte reference can't
   point into the file.
 - **Out of memory.** The program ends with the error, never with a heap half moved. Where the system refuses the large
   stretch of addresses, the program takes a smaller one. A checker makes sure that nothing the allocator and the
   collector call can allocate.
-- **Deep stacks.** The collector replaces the return address of a frame it has read; until the program comes back
-  through it, everything below is unchanged and is skipped.
+- **Deep stacks.** Each collection reads the whole stack. Where that is over 1 MB, new objects get four times as much
+  room as the stack takes, up to 32 MB, so reading it stays in proportion to what the program makes. They get eight times
+  what the last collection copied too, so a program that builds something large copies it less often.
 - **Traps.** Explicit checks. The message and the source line are those of the wasm target. A trap ends the program,
   also from a worker.
 - **Frames.** One set of facts per function gives the collector's lists, the source lines and the system's unwind
@@ -301,6 +300,8 @@ print(a === b)
 | a table of functions, to replace one alone | every call pays; hot reload restarts the program with its state |
 | a sixth register for arguments, rdx | 1.7% of the compiler's calls have six whole numbers or references, and the operations work in rdx, so the function would move it first |
 | room for registers in the collector's lists, before one holds a reference over a call | nobody writes those lists by hand, so step 10 can add it as easily |
+| replacing the return address of a frame that a collection has read, to skip those below | a deep stack costs a program about nothing once new objects get more room there |
+| marking a stretch of 512 bytes at a write to an old object | a collection would have to find where objects begin in it, or read all of a large array |
 | finalizers | run late, on any thread, or never |
 | counting references | wasmtime's counting collector ran three programs 3 to 15 times slower |
 | guessing which stack values are references | guessed objects can't move |
@@ -352,7 +353,8 @@ Small programs with lists and texts, measured the same way with 4 + 4, native an
 added up 1.43 and 1.98 s, a list of `i32` 0.38 and 0.50 s, products of two lists of `f64` 0.37 and 0.71 s, primes in a
 list of 5 million `boolean` 1.00 and 1.15 s, merges with `push` 0.78 and 0.85 s, a text cut into words and joined 0.20
 and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and lists of all sizes, replaced while about 400
-MB are in use, take 6.5 s and 1.5 GB, and 7.2 s and 4.1 GB. There 2.7 s are 15 collections, the longest 0.34 s and most 0.2 s. A loop over bytes that keeps the address of
+MB are in use, take 5.2 s and 1.2 GB, and 7.2 s and 4.1 GB. There 2.3 s are 28 collections, the longest 0.31 s: those of all objects. One of new
+objects takes a few ms. A loop over bytes that keeps the address of
 the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
 that.
 
@@ -367,13 +369,28 @@ Programs with maps and sets, the same way, the best of five runs:
 | `set-ops` | 0.36 s, 16 MB | 0.54 s, 46 MB |
 | `kv-pubsub` | 0.46 s, 24 MB | 0.63 s, 60 MB |
 | `tiny-db` | 0.84 s, 34 MB | 1.05 s, 63 MB |
-| `word-freq` | 0.73 s, 65 MB | 0.70 s, 44 MB |
-| `lru-cache` | 0.75 s, 65 MB | 0.67 s, 44 MB |
-| `tools/vl/main.vl`, building itself to wasm | 30 s, 0.87 GB | 37 s, 2.1 GB |
-| `scripts/native.vl`, building itself to machine code | 41 s, 1.6 GB | |
+| `word-freq` | 0.37 s, 13 MB | 0.50 s, 45 MB |
+| `lru-cache` | 0.60 s, 13 MB | 0.61 s, 45 MB |
+| `tools/vl/main.vl`, building itself to wasm | 28 s, 0.70 GB | 37 s, 2.1 GB |
+| `scripts/native.vl`, building itself to machine code | 38 s, 1.3 GB | |
 
-Both outputs of a compiler are the same bytes. Runs of the native ones differ by up to 10%. About a quarter of their time
-is the collector: 17% copies objects and 7% reads the copies for references.
+Both outputs of a compiler are the same bytes. Runs of the native ones differ by up to 10%.
+
+What the area for new objects gives, beside a heap of two halves that is collected at twice what is in use and 64 MB at
+least, on x86-64: seconds of processor time, the best of three runs, and the most memory.
+
+| program | with the area | two halves |
+|---|---|---|
+| `tools/vl/main.vl`, building itself to wasm | 28 s, 0.70 GB | 37 s, 0.89 GB |
+| `binarytrees` | 1.9 s, 128 MB | 5.0 s, 189 MB |
+| `trees` | 0.50 s, 170 MB | 0.78 s, 164 MB |
+| `live-set-churn` | 0.16 s, 13 MB | 0.35 s, 65 MB |
+| `lru-cache` | 0.6 s, 13 MB | 0.6 s, 65 MB |
+| a loop that makes 33 million objects, a million calls deep | 0.52 s, 100 MB | 0.56 s, 133 MB |
+
+A program that keeps little takes 13 MB in place of 65. The compiler is as fast with 4, 8, 16 or 32 MB for new objects, so
+the size is the smallest. A list of 3 million objects takes 1.2 s to follow 40 times where they stand in the list's order
+and 0.45 s where they stand in the opposite one, whatever the collector; what one leaves is in the list's order.
 
 Copying small functions into their callers makes 21 programs of `bench/` 4% faster on average with machine code: `rts` 28%,
 `dispatch-table` 27%, `spectralnorm` 15%, and most of the others not at all. The compiler as a program is as fast with it as
