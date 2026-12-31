@@ -24,7 +24,7 @@ import {
   irNodeOpnds,
 } from "../ir"
 import { calls, rhsOf } from "./frames"
-import { Fn, NOWHERE, RegKind, SLOTS, isFloat } from "./gen"
+import { Fn, NOWHERE, RegKind, SLOTS, inSse, slotsOf } from "./gen"
 import { R10, R12, R13, R8, R9, RAX, RBX, RDI, RSI, XMM0 } from "./x64"
 
 // The registers of arguments, which a call may change, and those that a function gives back as it found them. rbp, r14 and
@@ -34,17 +34,22 @@ export const SAVED = [RBX, R12, R13]
 export const FLOAT_ARGS = [18, 19, 20, 21, 22, 23]
 export const FLOAT_SAVED = [24, 25, 26, 27, 28, 29, 30]
 
-// The homes that arguments of `kinds` come in, in order: a register while one of its kind is left, then the stack.
+// The homes that arguments of `kinds` come in, in order: a register while one of its kind is left, then the stack. Those of 16
+// bytes, which have no place on the stack, take theirs before any float.
 export function argHomes(kinds: RegKind[]): i32[] {
   let ints = 0
-  let floats = 0
+  let floats = kinds.filter((k) => k == "v128").length
+  let wides = 0
   let stack = 0
   const out: i32[] = []
   for k in kinds {
-    if isFloat(k) && floats < FLOAT_ARGS.length {
+    if k == "v128" && wides < FLOAT_ARGS.length {
+      out.push(FLOAT_ARGS[wides])
+      wides += 1
+    } else if k != "v128" && inSse(k) && floats < FLOAT_ARGS.length {
       out.push(FLOAT_ARGS[floats])
       floats += 1
-    } else if !isFloat(k) && ints < ARGS.length {
+    } else if !inSse(k) && ints < ARGS.length {
       out.push(ARGS[ints])
       ints += 1
     } else {
@@ -64,9 +69,9 @@ export function resultHomes(kinds: RegKind[]): i32[] | null {
   let ints = 0
   let floats = 0
   for k in kinds {
-    const full = if isFloat(k) { floats == FLOAT_RESULTS.length } else { ints == RESULTS.length }
+    const full = if inSse(k) { floats == FLOAT_RESULTS.length } else { ints == RESULTS.length }
     if k == "none" || full { return null }
-    if isFloat(k) {
+    if inSse(k) {
       out.push(FLOAT_RESULTS[floats])
       floats += 1
     } else {
@@ -260,21 +265,27 @@ function toFrame(fn: Fn, x: Span) {
     fn.homes[x.v] = x.came
     return
   }
-  fn.homes[x.v] = SLOTS + fn.slots
-  fn.slots += 1
+  // The lowest of its slots.
+  fn.slots += slotsOf(fn.varKinds[x.v])
+  fn.homes[x.v] = SLOTS + fn.slots - 1
+}
+
+// Whether a register that a function gives back still has a value of `kind` after a call. The collector finds a reference
+// only in the frame, and only the low eight bytes of an SSE register are given back.
+export function lastsIn(kind: RegKind): boolean {
+  return kind != "ref" && kind != "v128"
 }
 
 // Gives `x` a register that is free, or that of a variable used less, which goes to the frame for all its life.
 function giveOne(fn: Fn, holds: (Span | null)[], x: Span) {
   const kind = fn.varKinds[x.v]
   if kind == "none" { return }
-  // The collector finds a reference in the frame.
-  if kind == "ref" && x.crosses { return toFrame(fn, x) }
+  if x.crosses && !lastsIn(kind) { return toFrame(fn, x) }
   for h, r in holds {
     if h != null && h.to <= x.from { holds[r] = null }
   }
-  const saved = if isFloat(kind) { FLOAT_SAVED } else { SAVED }
-  const changed = if isFloat(kind) { FLOAT_ARGS } else { ARGS }
+  const saved = if inSse(kind) { FLOAT_SAVED } else { SAVED }
+  const changed = if inSse(kind) { FLOAT_ARGS } else { ARGS }
   // The registers of arguments come last first, so that parameters keep theirs.
   const all: i32[] = []
   if !x.crosses {

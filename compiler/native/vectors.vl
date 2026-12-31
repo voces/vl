@@ -1,0 +1,832 @@
+// The operations on a vector (`v128`) as lanes, by their numbers in wasm. Each works in xmm0, xmm1 and xmm15, or right in
+// its target where that is a register that no operand is read from later.
+import { every, mapIndexed, reduce } from "std:array"
+import { encodeHexI32 } from "std:bytes"
+import { Opnd, RSimd } from "../ir"
+import {
+  Fn,
+  Gen,
+  XMM1,
+  XMM15,
+  inReg,
+  isSame,
+  load,
+  mov,
+  movKind,
+  refuse,
+} from "./gen"
+import { Place } from "./machine"
+import {
+  ADD,
+  ADDPS,
+  AND,
+  ANDNPS,
+  ANDPS,
+  Asm,
+  CC_E,
+  CC_NE,
+  CMPPS,
+  CVTDQ2PD,
+  CVTDQ2PS,
+  CVTPD2PS,
+  CVTPS2PD,
+  CVTTPS2DQ,
+  DIVPS,
+  INSERTPS,
+  LANES16,
+  LANES32,
+  LANES64,
+  MAXPD,
+  MAXPS,
+  MINPD,
+  MINPS,
+  MOVAPS,
+  MOVD,
+  MOVD_TO,
+  MOVMSKPD,
+  MOVMSKPS,
+  MOVSX16,
+  MOVSX8,
+  MOVZX8,
+  MULPS,
+  ORPS,
+  PABSB,
+  PABSD,
+  PABSW,
+  PACKSSDW,
+  PACKSSWB,
+  PACKUSDW,
+  PACKUSWB,
+  PADDB,
+  PADDD,
+  PADDQ,
+  PADDSB,
+  PADDSW,
+  PADDUSB,
+  PADDUSW,
+  PADDW,
+  PAVGB,
+  PAVGW,
+  PCMPEQB,
+  PCMPEQD,
+  PCMPEQQ,
+  PCMPEQW,
+  PCMPGTB,
+  PCMPGTD,
+  PCMPGTQ,
+  PCMPGTW,
+  PEXTRW,
+  PINSRB,
+  PINSRD,
+  PINSRW,
+  PMADDUBSW,
+  PMADDWD,
+  PMAXSB,
+  PMAXSD,
+  PMAXSW,
+  PMAXUB,
+  PMAXUD,
+  PMAXUW,
+  PMINSB,
+  PMINSD,
+  PMINSW,
+  PMINUB,
+  PMINUD,
+  PMINUW,
+  PMOVMSKB,
+  PMOVSXBW,
+  PMOVSXDQ,
+  PMOVSXWD,
+  PMOVZXBW,
+  PMOVZXDQ,
+  PMOVZXWD,
+  PMULDQ,
+  PMULHRSW,
+  PMULLD,
+  PMULLW,
+  PMULUDQ,
+  PSHUFB,
+  PSHUFD,
+  PSHUFLW,
+  PSLLD,
+  PSLLQ,
+  PSLLW,
+  PSRAD,
+  PSRAW,
+  PSRLD,
+  PSRLQ,
+  PSRLW,
+  PSUBB,
+  PSUBD,
+  PSUBQ,
+  PSUBSB,
+  PSUBSW,
+  PSUBUSB,
+  PSUBUSW,
+  PSUBW,
+  PTEST,
+  PUNPCKHBW,
+  PUNPCKLBW,
+  PUNPCKLDQ,
+  RAX,
+  RCX,
+  SHL,
+  SHR,
+  SHUFPS,
+  SQRTPS,
+  SUBPD,
+  SUBPS,
+  TO_LEFT,
+  TO_RIGHT,
+  WITH_SIGN,
+  XMM0,
+  XORPS,
+  ins,
+  insImm,
+  insRound,
+  movImm,
+  setcc,
+  shift,
+  shiftCl,
+  shiftLanes,
+} from "./x64"
+
+// Of `CMPPS`: equal, less, at most, one is a NaN, and not equal.
+const EQUAL = 0
+const LESS = 1
+const AT_MOST = 2
+const NO_NUMBER = 3
+const UNEQUAL = 4
+// Of `PSHUFD`: the two upper lanes of 32 bits as the lower ones, and the lower ones twice.
+const UPPER = 0xee
+const TWICE = 0x44
+
+// An operation that one instruction does: its code, and whether its second operand is what the instruction changes.
+type One = { code: i32, turned: boolean }
+
+function oneOf(op: i32): One | null {
+  const of = (code: i32): One => ({ code, turned: false })
+  const turned = (code: i32): One => ({ code, turned: true })
+  return match op {
+    0x4e => of(ANDPS)
+    0x4f => turned(ANDNPS)
+    0x50 => of(ORPS)
+    0x51 => of(XORPS)
+    0x65 => of(PACKSSWB)
+    0x66 => of(PACKUSWB)
+    0x6e => of(PADDB)
+    0x6f => of(PADDSB)
+    0x70 => of(PADDUSB)
+    0x71 => of(PSUBB)
+    0x72 => of(PSUBSB)
+    0x73 => of(PSUBUSB)
+    0x76 => of(PMINSB)
+    0x77 => of(PMINUB)
+    0x78 => of(PMAXSB)
+    0x79 => of(PMAXUB)
+    0x7b => of(PAVGB)
+    0x85 => of(PACKSSDW)
+    0x86 => of(PACKUSDW)
+    0x8e => of(PADDW)
+    0x8f => of(PADDSW)
+    0x90 => of(PADDUSW)
+    0x91 => of(PSUBW)
+    0x92 => of(PSUBSW)
+    0x93 => of(PSUBUSW)
+    0x95 => of(PMULLW)
+    0x96 => of(PMINSW)
+    0x97 => of(PMINUW)
+    0x98 => of(PMAXSW)
+    0x99 => of(PMAXUW)
+    0x9b => of(PAVGW)
+    0xae => of(PADDD)
+    0xb1 => of(PSUBD)
+    0xb5 => of(PMULLD)
+    0xb6 => of(PMINSD)
+    0xb7 => of(PMINUD)
+    0xb8 => of(PMAXSD)
+    0xb9 => of(PMAXUD)
+    0xba => of(PMADDWD)
+    0xce => of(PADDQ)
+    0xd1 => of(PSUBQ)
+    0xe4 => of(ADDPS)
+    0xe5 => of(SUBPS)
+    0xe6 => of(MULPS)
+    0xe7 => of(DIVPS)
+    // Of two that don't differ the instruction gives the one it doesn't change, which is to be the first.
+    0xea => turned(MINPS)
+    0xeb => turned(MAXPS)
+    0xf6 => turned(MINPD)
+    0xf7 => turned(MAXPD)
+    _ => null
+  }
+}
+
+// A compare of whole numbers: the instruction, whether its operands are turned, whether what it gives is then to be
+// compared with the first operand, and whether the answer is the opposite.
+type Compare = { code: i32, turned: boolean, isFirst: i32, not: boolean }
+
+// The compares in the order of their numbers, from `eq` on: `ne`, and then less, greater, at most and at least, each with a
+// sign and without.
+function compareOf(
+  k: i32,
+  eq: i32,
+  gt: i32,
+  least: i32,
+  most: i32,
+): Compare | null {
+  const of = (code: i32, turned: boolean, isFirst: i32, not: boolean): Compare => ({ code, turned, isFirst, not })
+  return match k {
+    0 => of(eq, false, 0, false)
+    1 => of(eq, false, 0, true)
+    2 => of(gt, true, 0, false)
+    3 => of(most, false, eq, true)
+    4 => of(gt, false, 0, false)
+    5 => of(least, false, eq, true)
+    6 => of(gt, false, 0, true)
+    7 => of(least, false, eq, false)
+    8 => of(gt, true, 0, true)
+    9 => of(most, false, eq, false)
+    _ => null
+  }
+}
+
+function compareAt(op: i32): Compare | null {
+  if op >= 0x23 && op < 0x2d {
+    return compareOf(op - 0x23, PCMPEQB, PCMPGTB, PMINUB, PMAXUB)
+  }
+  if op >= 0x2d && op < 0x37 {
+    return compareOf(op - 0x2d, PCMPEQW, PCMPGTW, PMINUW, PMAXUW)
+  }
+  if op >= 0x37 && op < 0x41 {
+    return compareOf(op - 0x37, PCMPEQD, PCMPGTD, PMINUD, PMAXUD)
+  }
+  // Those of 64 bits have no forms without a sign.
+  if op < 0xd6 || op > 0xdb { return null }
+  return compareOf([0, 1, 2, 4, 6, 8][op - 0xd6], PCMPEQQ, PCMPGTQ, 0, 0)
+}
+
+// ── constants and lanes ──────────────────────────────────────────────────────
+
+// Puts the constant with the halves `low` and `high` in SSE register `r`, by way of rax.
+function constant(a: Asm, r: i32, low: i64, high: i64) {
+  movImm(a, RAX, low)
+  ins(a, MOVD, true, r, RAX)
+  if low == high { return insRound(a, PSHUFD, r, r, TWICE) }
+  movImm(a, RAX, high)
+  insRound(a, PINSRD, r, RAX, 1, true)
+}
+
+// The constant `v` of 32 bits in each of the four lanes.
+function four(a: Asm, r: i32, v: i32) {
+  movImm(a, RAX, v as i64 & 0xffffffff)
+  ins(a, MOVD, false, r, RAX)
+  insRound(a, PSHUFD, r, r, 0)
+}
+
+function ones(a: Asm, r: i32) { ins(a, PCMPEQD, false, r, r) }
+function zero(a: Asm, r: i32) { ins(a, XORPS, false, r, r) }
+
+// Turns every bit of `r`, by way of xmm15.
+function flip(a: Asm, r: i32) {
+  ones(a, XMM15)
+  ins(a, XORPS, false, r, XMM15)
+}
+
+// Copies the lowest lane of `r`, of `bytes` bytes, to all, by way of xmm15.
+function splat(a: Asm, r: i32, bytes: i32) {
+  if bytes == 1 {
+    zero(a, XMM15)
+    return ins(a, PSHUFB, false, r, XMM15)
+  }
+  if bytes == 2 { insRound(a, PSHUFLW, r, r, 0) }
+  insRound(a, PSHUFD, r, r, if bytes == 8 { TWICE } else { 0 })
+}
+
+// The instruction that widens the lanes of eight bytes, of `bytes` each.
+function widening(bytes: i32, signed: boolean): i32 {
+  return match bytes {
+    1 => if signed { PMOVSXBW } else { PMOVZXBW }
+    2 => if signed { PMOVSXWD } else { PMOVZXWD }
+    _ => if signed { PMOVSXDQ } else { PMOVZXDQ }
+  }
+}
+
+// Makes the vector of the memory read number `op` from what it read into register `r`: the SSE register that has it.
+export function spread(a: Asm, op: i32, r: i32): i32 {
+  if op >= 1 && op <= 6 {
+    ins(a, widening(1 << ((op - 1) >> 1), op % 2 == 1), false, r, r)
+  } else if op == 7 || op == 8 {
+    ins(a, MOVD, false, XMM0, r)
+    splat(a, XMM0, op - 6)
+    return XMM0
+  } else if op == 9 || op == 10 {
+    splat(a, r, if op == 9 { 4 } else { 8 })
+  }
+  return r
+}
+
+// ── operations ───────────────────────────────────────────────────────────────
+
+// Puts the value of `r` at `to`.
+export function vector(g: Gen, fn: Fn, r: RSimd, to: Place) {
+  const a = g.a
+  const op = r.sdOp
+  const x = r.sdArgs
+  const one = oneOf(op)
+  if one != null {
+    const y = inReg(g, fn, if one.turned { x[0] } else { x[1] }, XMM1)
+    const t = if to is i32 && !isSame(to, y) { to } else { XMM0 }
+    load(g, fn, t, if one.turned { x[1] } else { x[0] })
+    ins(a, one.code, false, t, y)
+    return movKind(a, to, t, "v128")
+  }
+  const compare = compareAt(op)
+  if compare != null {
+    comparison(g, fn, compare, x)
+  } else if op >= 0x41 && op <= 0x46 {
+    // Greater, and at least, are less, and at most, of the operands turned.
+    const turned = op == 0x44 || op == 0x46
+    load(g, fn, XMM0, x[if turned { 1 } else { 0 }])
+    insRound(
+      a,
+      CMPPS,
+      XMM0,
+      inReg(g, fn, x[if turned { 0 } else { 1 }], XMM1),
+      [EQUAL, UNEQUAL, LESS, LESS, AT_MOST, AT_MOST][op - 0x41],
+    )
+  } else if op >= 0x0f && op <= 0x20 {
+    if !lane(g, fn, op, x, r.sdImm) { return mov(a, to, RAX) }
+  } else if r.sdResPrim != "v128" {
+    asked(g, fn, op, x[0])
+    return mov(a, to, RAX)
+  } else if x.length == 1 {
+    ofOne(g, fn, op, x[0])
+  } else if (op & 0x1f) >= 0x0b && (op & 0x1f) <= 0x0d && op >= 0x6b {
+    shifted(g, fn, op, x[0], x[1])
+  } else {
+    ofMore(g, fn, op, x, r.sdImm)
+  }
+  movKind(a, to, XMM0, "v128")
+}
+
+function comparison(g: Gen, fn: Fn, c: Compare, x: Opnd[]) {
+  const a = g.a
+  load(g, fn, XMM0, x[if c.turned { 1 } else { 0 }])
+  ins(
+    a,
+    c.code,
+    false,
+    XMM0,
+    inReg(g, fn, x[if c.turned { 0 } else { 1 }], XMM1),
+  )
+  if c.isFirst != 0 { ins(a, c.isFirst, false, XMM0, inReg(g, fn, x[0], XMM1)) }
+  if c.not { flip(a, XMM0) }
+}
+
+// One lane copied to all, read or replaced: whether a vector in xmm0 is the value, and not a number in rax.
+function lane(g: Gen, fn: Fn, op: i32, x: Opnd[], imm: i32[]): boolean {
+  const a = g.a
+  if op <= 0x13 {
+    const bytes = [1, 2, 4, 8, 4][op - 0x0f]
+    load(g, fn, XMM0, x[0])
+    splat(a, XMM0, bytes)
+    return true
+  }
+  const k = imm[0]
+  match op {
+    0x15 | 0x16 | 0x18 | 0x19 => {
+      const isByte = op <= 0x16
+      insRound(
+        a,
+        PEXTRW,
+        RAX,
+        inReg(g, fn, x[0], XMM0),
+        if isByte { k >> 1 } else { k },
+      )
+      if isByte {
+        if k % 2 == 1 { shift(a, SHR, false, RAX, 8) }
+        ins(a, if op == 0x15 { MOVSX8 } else { MOVZX8 }, false, RAX, RAX)
+      } else if op == 0x18 {
+        ins(a, MOVSX16, false, RAX, RAX)
+      }
+      return false
+    }
+    0x1b | 0x1d | 0x1f => {
+      const how = if op != 0x1d { k } else if k == 1 { UPPER } else { TWICE }
+      insRound(a, PSHUFD, XMM0, inReg(g, fn, x[0], XMM0), how)
+      ins(a, MOVD_TO, op == 0x1d, XMM0, RAX)
+      return false
+    }
+    0x20 => {
+      const y = inReg(g, fn, x[1], XMM1)
+      load(g, fn, XMM0, x[0])
+      insRound(a, INSERTPS, XMM0, y, k << 4)
+    }
+    _ => {
+      load(g, fn, RCX, x[1])
+      load(g, fn, XMM0, x[0])
+      const code = if op == 0x17 { PINSRB } else if op == 0x1a { PINSRW } else { PINSRD }
+      insRound(a, code, XMM0, RCX, k, op == 0x1e)
+    }
+  }
+  return true
+}
+
+// Puts a number that tells of all lanes of `x` in rax: whether any bit is set, whether every lane has one, or the top bit
+// of each.
+function asked(g: Gen, fn: Fn, op: i32, x: Opnd) {
+  const a = g.a
+  const r = inReg(g, fn, x, XMM0)
+  match op {
+    0x53 => {
+      ins(a, PTEST, false, r, r)
+      isSet(a, CC_NE)
+    }
+    0x63 | 0x83 | 0xa3 | 0xc3 => {
+      zero(a, XMM1)
+      const code = [PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ][(op - 0x63) >> 5]
+      ins(a, code, false, XMM1, r)
+      ins(a, PTEST, false, XMM1, XMM1)
+      isSet(a, CC_E)
+    }
+    0x64 => ins(a, PMOVMSKB, false, RAX, r)
+    0x84 => {
+      load(g, fn, XMM0, x)
+      ins(a, PACKSSWB, false, XMM0, XMM0)
+      ins(a, PMOVMSKB, false, RAX, XMM0)
+      insImm(a, AND, false, RAX, 255)
+    }
+    0xa4 => ins(a, MOVMSKPS, false, RAX, r)
+    0xc4 => ins(a, MOVMSKPD, false, RAX, r)
+    _ => refuse(g, "vector operation " + toHex(op))
+  }
+}
+
+function isSet(a: Asm, cc: i32) {
+  setcc(a, cc, RAX)
+  ins(a, MOVZX8, false, RAX, RAX)
+}
+
+function toHex(op: i32): string { return "0x" + encodeHexI32(op) }
+
+// The operations of one vector, into xmm0.
+function ofOne(g: Gen, fn: Fn, op: i32, x: Opnd) {
+  const a = g.a
+  const r = inReg(g, fn, x, XMM0)
+  const make = (code: i32) => { ins(a, code, false, XMM0, r) }
+  const negate = (code: i32) => {
+    load(g, fn, XMM1, x)
+    zero(a, XMM0)
+    ins(a, code, false, XMM0, XMM1)
+  }
+  // Lanes of `bytes` bytes widened, the lower half of them or the upper: 0x87 and three more, and so on.
+  const wide = (op - 0x87) >> 5
+  if op >= 0x87 && op <= 0xca && (op - 0x87) % 32 < 4 {
+    const way = (op - 0x87) % 32
+    let from = r
+    if way % 2 == 1 {
+      insRound(a, PSHUFD, XMM0, r, UPPER)
+      from = XMM0
+    }
+    return ins(a, widening(1 << wide, way < 2), false, XMM0, from)
+  }
+  match op {
+    0x4d => {
+      load(g, fn, XMM0, x)
+      flip(a, XMM0)
+    }
+    0x5e => make(CVTPD2PS)
+    0x5f => make(CVTPS2PD)
+    0x60 => make(PABSB)
+    0x61 => negate(PSUBB)
+    0x62 => bits(g, fn, x)
+    0x7c => {
+      // The first operand of the instruction has no sign.
+      load(g, fn, XMM1, x)
+      four(a, XMM0, 0x01010101)
+      ins(a, PMADDUBSW, false, XMM0, XMM1)
+    }
+    0x7d => {
+      load(g, fn, XMM0, x)
+      four(a, XMM1, 0x01010101)
+      ins(a, PMADDUBSW, false, XMM0, XMM1)
+    }
+    0x7e => {
+      load(g, fn, XMM0, x)
+      four(a, XMM1, 0x00010001)
+      ins(a, PMADDWD, false, XMM0, XMM1)
+    }
+    0x7f => {
+      // With 2^15 taken from each, they have a sign, and the sum of two gets 2^16 back.
+      load(g, fn, XMM0, x)
+      four(a, XMM1, 0x80008000 as% i32)
+      ins(a, XORPS, false, XMM0, XMM1)
+      four(a, XMM1, 0x00010001)
+      ins(a, PMADDWD, false, XMM0, XMM1)
+      four(a, XMM1, 0x10000)
+      ins(a, PADDD, false, XMM0, XMM1)
+    }
+    0x80 => make(PABSW)
+    0x81 => negate(PSUBW)
+    0xa0 => make(PABSD)
+    0xa1 => negate(PSUBD)
+    0xc0 => {
+      load(g, fn, XMM0, x)
+      insRound(a, PSHUFD, XMM1, XMM0, 0xf5)
+      shiftLanes(a, LANES32, WITH_SIGN, XMM1, 31)
+      ins(a, XORPS, false, XMM0, XMM1)
+      ins(a, PSUBQ, false, XMM0, XMM1)
+    }
+    0xc1 => negate(PSUBQ)
+    0xe0 => {
+      load(g, fn, XMM0, x)
+      four(a, XMM1, 0x7fffffff)
+      ins(a, ANDPS, false, XMM0, XMM1)
+    }
+    0xe3 => make(SQRTPS)
+    0xf8 => cutSigned(g, fn, x)
+    0xf9 => cutUnsigned(g, fn, x)
+    0xfa => make(CVTDQ2PS)
+    0xfb => {
+      // Both halves of 16 bits are exact, so only the sum is rounded.
+      load(g, fn, XMM0, x)
+      ins(a, MOVAPS, false, XMM1, XMM0)
+      shiftLanes(a, LANES32, TO_RIGHT, XMM1, 16)
+      ins(a, CVTDQ2PS, false, XMM1, XMM1)
+      four(a, XMM15, 0x47800000)
+      ins(a, MULPS, false, XMM1, XMM15)
+      shiftLanes(a, LANES32, TO_LEFT, XMM0, 16)
+      shiftLanes(a, LANES32, TO_RIGHT, XMM0, 16)
+      ins(a, CVTDQ2PS, false, XMM0, XMM0)
+      ins(a, ADDPS, false, XMM0, XMM1)
+    }
+    0xfe => make(CVTDQ2PD)
+    0xff => {
+      // As the low bits of 2^52 and more, from which 2^52 is taken.
+      load(g, fn, XMM0, x)
+      four(a, XMM1, 0x43300000)
+      ins(a, PUNPCKLDQ, false, XMM0, XMM1)
+      constant(a, XMM1, 0x4330000000000000, 0x4330000000000000)
+      ins(a, SUBPD, false, XMM0, XMM1)
+    }
+    _ => refuse(g, "vector operation " + toHex(op))
+  }
+}
+
+// How many bits of each byte are set: of two, then of four, then of all.
+function bits(g: Gen, fn: Fn, x: Opnd) {
+  const a = g.a
+  load(g, fn, XMM0, x)
+  const part = (by: i32, mask: i32) => {
+    ins(a, MOVAPS, false, XMM1, XMM0)
+    shiftLanes(a, LANES16, TO_RIGHT, XMM1, by)
+    four(a, XMM15, mask)
+    ins(a, ANDPS, false, XMM1, XMM15)
+  }
+  part(1, 0x55555555)
+  ins(a, PSUBB, false, XMM0, XMM1)
+  part(2, 0x33333333)
+  ins(a, ANDPS, false, XMM0, XMM15)
+  ins(a, PADDB, false, XMM0, XMM1)
+  part(4, 0x0f0f0f0f)
+  ins(a, ANDPS, false, XMM0, XMM15)
+  ins(a, PADDB, false, XMM0, XMM1)
+}
+
+// Each float cut to an `i32`, the nearest one where it has no room, and 0 for a NaN.
+function cutSigned(g: Gen, fn: Fn, x: Opnd) {
+  const a = g.a
+  load(g, fn, XMM0, x)
+  // A NaN becomes 0.
+  ins(a, MOVAPS, false, XMM1, XMM0)
+  insRound(a, CMPPS, XMM1, XMM1, EQUAL)
+  ins(a, ANDPS, false, XMM0, XMM1)
+  // What has no room gives the least `i32`, whose opposite is right where 2^31 is at most the float.
+  four(a, XMM1, 0x4f000000)
+  insRound(a, CMPPS, XMM1, XMM0, AT_MOST)
+  ins(a, CVTTPS2DQ, false, XMM0, XMM0)
+  ins(a, XORPS, false, XMM0, XMM1)
+}
+
+// The same without a sign: the float cut, or where it has 2^31 or more, that bit and the rest of it cut.
+function cutUnsigned(g: Gen, fn: Fn, x: Opnd) {
+  const a = g.a
+  load(g, fn, XMM0, x)
+  zero(a, XMM1)
+  // Of a NaN and 0 the instruction gives the second.
+  ins(a, MAXPS, false, XMM0, XMM1)
+  ins(a, MOVAPS, false, XMM1, XMM0)
+  four(a, XMM15, 0x4f000000)
+  ins(a, SUBPS, false, XMM1, XMM15)
+  insRound(a, CMPPS, XMM15, XMM1, AT_MOST)
+  ins(a, CVTTPS2DQ, false, XMM1, XMM1)
+  ins(a, XORPS, false, XMM1, XMM15)
+  ins(a, CVTTPS2DQ, false, XMM0, XMM0)
+  ins(a, MOVAPS, false, XMM15, XMM0)
+  shiftLanes(a, LANES32, WITH_SIGN, XMM15, 31)
+  ins(a, ANDPS, false, XMM1, XMM15)
+  ins(a, ORPS, false, XMM0, XMM1)
+}
+
+// Shifts each lane of `x` by `by` modulo its width, into xmm0: 0x6b and two more for bytes, and 0x20 further for each
+// wider lane.
+function shifted(g: Gen, fn: Fn, op: i32, x: Opnd, by: Opnd) {
+  const a = g.a
+  const wide = (op - 0x6b) >> 5
+  const way = (op - 0x6b) & 31
+  load(g, fn, RCX, by)
+  insImm(a, AND, false, RCX, (8 << wide) - 1)
+  load(g, fn, XMM0, x)
+  if wide == 0 { return shiftBytes(a, way) }
+  ins(a, MOVD, false, XMM1, RCX)
+  if wide < 3 || way != 1 {
+    const codes = [
+      [PSLLW, PSLLD, PSLLQ],
+      [PSRAW, PSRAD, 0],
+      [PSRLW, PSRLD, PSRLQ],
+    ]
+    return ins(a, codes[way][wide - 1], false, XMM0, XMM1)
+  }
+  // The sign bit, where the shift has left it, says how the bits above it are to be.
+  ones(a, XMM15)
+  shiftLanes(a, LANES64, TO_LEFT, XMM15, 63)
+  ins(a, PSRLQ, false, XMM0, XMM1)
+  ins(a, PSRLQ, false, XMM15, XMM1)
+  ins(a, XORPS, false, XMM0, XMM15)
+  ins(a, PSUBQ, false, XMM0, XMM15)
+}
+
+// Shifts the bytes of xmm0 by ecx.
+function shiftBytes(a: Asm, way: i32) {
+  if way == 1 {
+    // Each as the upper half of 16 bits.
+    insImm(a, ADD, false, RCX, 8)
+    ins(a, MOVD, false, XMM15, RCX)
+    ins(a, MOVAPS, false, XMM1, XMM0)
+    ins(a, PUNPCKLBW, false, XMM0, XMM0)
+    ins(a, PUNPCKHBW, false, XMM1, XMM1)
+    ins(a, PSRAW, false, XMM0, XMM15)
+    ins(a, PSRAW, false, XMM1, XMM15)
+    return ins(a, PACKSSWB, false, XMM0, XMM1)
+  }
+  ins(a, MOVD, false, XMM1, RCX)
+  ins(a, if way == 0 { PSLLW } else { PSRLW }, false, XMM0, XMM1)
+  // Without what came from the byte beside it.
+  movImm(a, RAX, 255)
+  shiftCl(a, if way == 0 { SHL } else { SHR }, false, RAX)
+  ins(a, MOVD, false, XMM1, RAX)
+  splat(a, XMM1, 1)
+  ins(a, ANDPS, false, XMM0, XMM1)
+}
+
+// The operations of two vectors that need several instructions, and that of three, into xmm0.
+function ofMore(g: Gen, fn: Fn, op: i32, x: Opnd[], imm: i32[]) {
+  const a = g.a
+  // Lanes widened and multiplied, 0x9c and three more, and so on.
+  if op >= 0x9c && op <= 0xdf && (op & 31) >= 28 {
+    return widerProduct(g, fn, (op - 0x9c) >> 5, op & 3, x)
+  }
+  match op {
+    0x0d => shuffle(g, fn, x, imm)
+    0x0e => {
+      // An index of 16 or more gets its top bit set, which gives 0.
+      load(g, fn, XMM1, x[1])
+      four(a, XMM15, 0x70707070)
+      ins(a, PADDUSB, false, XMM1, XMM15)
+      load(g, fn, XMM0, x[0])
+      ins(a, PSHUFB, false, XMM0, XMM1)
+    }
+    0x52 => {
+      const other = inReg(g, fn, x[1], XMM1)
+      const mask = inReg(g, fn, x[2], XMM15)
+      load(g, fn, XMM0, x[0])
+      ins(a, XORPS, false, XMM0, other)
+      ins(a, ANDPS, false, XMM0, mask)
+      ins(a, XORPS, false, XMM0, other)
+    }
+    0x82 => {
+      load(g, fn, XMM0, x[0])
+      ins(a, PMULHRSW, false, XMM0, inReg(g, fn, x[1], XMM1))
+      // Only the least number by itself gives the least number, and is to give the greatest.
+      four(a, XMM1, 0x80008000 as% i32)
+      ins(a, PCMPEQW, false, XMM1, XMM0)
+      ins(a, XORPS, false, XMM0, XMM1)
+    }
+    0xd5 => product64(g, fn, x[0], x[1])
+    0xe8 => {
+      least(g, fn, MINPS, x)
+      // A NaN in either is among the bits of both, and so is the sign of a zero.
+      ins(a, ORPS, false, XMM0, XMM1)
+      ins(a, MOVAPS, false, XMM15, XMM0)
+      insRound(a, CMPPS, XMM15, XMM1, NO_NUMBER)
+      ins(a, ORPS, false, XMM0, XMM15)
+      plainNaN(a)
+    }
+    0xe9 => {
+      least(g, fn, MAXPS, x)
+      // Zeros that differ in sign give the one without.
+      ins(a, XORPS, false, XMM1, XMM0)
+      ins(a, ORPS, false, XMM0, XMM1)
+      ins(a, SUBPS, false, XMM0, XMM1)
+      ins(a, MOVAPS, false, XMM15, XMM0)
+      insRound(a, CMPPS, XMM15, XMM15, NO_NUMBER)
+      plainNaN(a)
+    }
+    _ => refuse(g, "vector operation " + toHex(op))
+  }
+}
+
+// `code` of both operands in xmm0, and of the operands turned in xmm1: they differ for zeros and NaNs.
+function least(g: Gen, fn: Fn, code: i32, x: Opnd[]) {
+  const a = g.a
+  load(g, fn, XMM15, x[1])
+  load(g, fn, XMM0, x[0])
+  ins(a, MOVAPS, false, XMM1, XMM15)
+  ins(a, code, false, XMM1, XMM0)
+  ins(a, code, false, XMM0, XMM15)
+}
+
+// Leaves of each NaN in xmm0, where xmm15 has all bits set, only the bits that every NaN has.
+function plainNaN(a: Asm) {
+  shiftLanes(a, LANES32, TO_RIGHT, XMM15, 10)
+  ins(a, ANDNPS, false, XMM15, XMM0)
+  ins(a, MOVAPS, false, XMM0, XMM15)
+}
+
+function widerProduct(g: Gen, fn: Fn, wide: i32, way: i32, x: Opnd[]) {
+  const a = g.a
+  const signed = way < 2
+  const isUpper = way % 2 == 1
+  for o, i in x {
+    const t = XMM0 + i
+    const r = inReg(g, fn, o, t)
+    if wide == 2 {
+      // The instruction takes every other lane.
+      insRound(a, PSHUFD, t, r, if isUpper { 0xfa } else { 0x50 })
+    } else {
+      if isUpper { insRound(a, PSHUFD, t, r, UPPER) }
+      ins(a, widening(1 << wide, signed), false, t, if isUpper { t } else { r })
+    }
+  }
+  const code = if wide == 0 { PMULLW } else if wide == 1 { PMULLD } else if signed { PMULDQ } else { PMULUDQ }
+  ins(a, code, false, XMM0, XMM1)
+}
+
+// The low 64 bits of each product: that of the low halves, and above them those of a low and a high one.
+function product64(g: Gen, fn: Fn, x: Opnd, y: Opnd) {
+  const a = g.a
+  insRound(a, PSHUFD, XMM15, inReg(g, fn, y, XMM15), 0xb1)
+  ins(a, PMULLD, false, XMM15, inReg(g, fn, x, XMM0))
+  ins(a, MOVAPS, false, XMM1, XMM15)
+  shiftLanes(a, LANES64, TO_RIGHT, XMM1, 32)
+  ins(a, PADDD, false, XMM15, XMM1)
+  shiftLanes(a, LANES64, TO_LEFT, XMM15, 32)
+  load(g, fn, XMM0, x)
+  ins(a, PMULUDQ, false, XMM0, inReg(g, fn, y, XMM1))
+  ins(a, PADDQ, false, XMM0, XMM15)
+}
+
+// The bytes `from` of both operands, the second's from 16 on.
+function shuffle(g: Gen, fn: Fn, x: Opnd[], from: i32[]) {
+  const a = g.a
+  // Whole lanes of 32 bits, or -1.
+  const lanes = [0, 1, 2, 3].map((k) => {
+    const at = from[4 * k]
+    const whole = at % 4 == 0
+      && [1, 2, 3].every((j) => from[4 * k + j] == at + j)
+    return if whole { at >> 2 } else { -1 }
+  })
+  const how = lanes
+    .mapIndexed((l, k) => (l & 3) << (2 * k))
+    .reduce((p, q) => p | q, 0)
+  const isOf = (k: i32, side: i32): boolean => lanes[k] >= 0 && lanes[k] >> 2 == side
+  for side in [0, 1] {
+    if [0, 1, 2, 3].every((k) => isOf(k, side)) {
+      return insRound(a, PSHUFD, XMM0, inReg(g, fn, x[side], XMM0), how)
+    }
+    if isOf(0, side)
+      && isOf(1, side)
+      && isOf(2, 1 - side)
+      && isOf(3, 1 - side) {
+      load(g, fn, XMM0, x[side])
+      return insRound(a, SHUFPS, XMM0, inReg(g, fn, x[1 - side], XMM1), how)
+    }
+  }
+  for o, side in x {
+    // A byte of the other operand gives 0.
+    const half = (at: i32): i64 => {
+      let v: i64 = 0
+      for k in 0 until 8 {
+        const b = from[at + k]
+        v = v
+          | (if b >> 4 == side { b & 15 } else { 128 }) as i64 << (8 * k) as i64
+      }
+      return v
+    }
+    constant(a, XMM15, half(0), half(8))
+    load(g, fn, XMM0 + side, o)
+    ins(a, PSHUFB, false, XMM0 + side, XMM15)
+  }
+  ins(a, ORPS, false, XMM0, XMM1)
+}
