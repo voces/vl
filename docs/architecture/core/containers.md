@@ -322,8 +322,8 @@ programs, load what comes out and compare their output or their refusal, and `te
 - `x == y` is false where nothing stored says which member of its union a value is, and only the first of them is kept
   apart from the other side by a `new` type: for one `{ z: A }` as an `{ readonly z: i32 } | { z: A }` and as an
   `{ readonly z: A } | { z: A }`, `type A = new i32`.
-- A record that fits two members of a union goes by its box where a test took one of them, beside a value written out,
-  inside another value, and beside a `new` type or a `readonly` field.
+- A record that fits two members of a union goes by its box where a test took one of them, beside a value written out or
+  a `new` type or a `readonly` field, in another value, and where members have lists of records with other fields.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,

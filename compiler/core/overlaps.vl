@@ -30,6 +30,7 @@ import {
   shapeOf,
   structure,
   typeKey,
+  unionOf,
 } from "./shapes"
 import {
   BOOL,
@@ -52,7 +53,7 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { heldAt } from "./types"
+import { Field, heldAt, listOf, mapOf, recordOf, setOf } from "./types"
 import { isFunction, isNum, mayBeNull } from "./values"
 
 // What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
@@ -616,6 +617,61 @@ function partsFit(
     all = least(all, equalIsOf(ts, a, b, kid, known))
   }
   return all
+}
+
+// The type that an `x` is of where it is an `m` too, for one that is equal to a `y`: a part that the two types settle
+// (`equalFits`) has its own type there, so that a test asks for the rest alone.
+export function leftToAsk(ts: Types, x: i32, y: i32, m: i32): i32 {
+  return askedAt(ts, x, y, m, Set())
+}
+
+function askedAt(ts: Types, x: i32, y: i32, m: i32, open: Set<string>): i32 {
+  const fit = equalFits(ts, x, y, m)
+  if fit == FITS { return x }
+  const key = [x, y, m].map((t) => typeKey(ts, t)).join(",")
+  if fit == NEVER_FITS || open.has(key) { return m }
+  open.add(key)
+  const xs = membersOf(ts, x)
+  const ys = membersOf(ts, y)
+  const ks = membersOf(ts, m)
+  let out = m
+  if xs.length > 1 || ys.length > 1 || ks.length > 1 {
+    const all: i32[] = []
+    for a in xs {
+      for b in ys {
+        if !canBeEqual(ts, a, b) { continue }
+        for k in ks {
+          if equalFits(ts, a, b, k) != NEVER_FITS {
+            all.push(askedAt(ts, a, b, k, open))
+          }
+        }
+      }
+    }
+    if all.length > 0 { out = unionOf(ts, all) }
+  } else {
+    const n = kindOf(ts, x)
+    const o = kindOf(ts, y)
+    const z = kindOf(ts, m)
+    const kid = (i: i32) => askedAt(ts, n.kids[i], o.kids[i], z.kids[i], open)
+    if z.form == "record" {
+      const fields: Field[] = []
+      for name, i in z.names {
+        const a = n.kids[n.names.indexOf(name)]
+        const b = o.kids[o.names.indexOf(name)]
+        const ty = askedAt(ts, a, b, z.kids[i], open)
+        fields.push({ name, ty, readonly_: false })
+      }
+      out = recordOf(ts, fields)
+    } else if z.form == "list" {
+      out = listOf(ts, kid(0), false)
+    } else if z.form == "map" {
+      out = mapOf(ts, kid(0), kid(1), false)
+    } else if z.form == "set" {
+      out = setOf(ts, kid(0), false)
+    }
+  }
+  open.delete(key)
+  return out
 }
 
 function placeMembers(ts: Types, t: i32): i32[] {
