@@ -17,7 +17,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
-| which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left | `landRecord`, `isBetween` for values that meet, the message of `values.vl:tornAt` |
+| which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -207,7 +207,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 ## Prevents by construction
 
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
-- A new record that is one member by the order they are written in, or in a join and not in a place: both ask `contenders`.
+- A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
