@@ -95,13 +95,10 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   a trap reads as the parent and binaryen's wildcards cannot match it.
 - **Moves:** the step reports each moved byte range, so a source map follows a chunked loop to its
   line. An output that does not validate ends the build as a compiler bug, with the validator's words.
-- **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
-  the host's own wasmtime run. `compiler/cli_build.vl:bOptions` says so from the parsed `--engine`,
-  in one option bit of `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key.
-  A built module's consumers are mostly JavaScript hosts, and a chunk's copy with no counter runs
-  its innermost loops in place on every engine, so the one build whose engine is known to be wasmtime does not chunk
-  and no other build takes an engine flag. What a built module still costs wasmtime is in the gaps
-  below.
+- **Target:** the step runs at `-O` and `-O3` for every module except one known to run on wasmtime: a `vl run`
+  there, or `vl build --engine=wasmtime`. `compiler/cli_build.vl:bOptions` says so in one option bit of
+  `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key. A built module's consumers are mostly
+  JavaScript hosts, so without the flag a build chunks.
   `$VL_OPT_NO_CHUNK` is a test instrument, not a consumer opt-out.
 
 ## How it is checked
@@ -111,7 +108,7 @@ and floats, built at both rungs with the step and with `$VL_OPT_NO_CHUNK`; both 
 fixture's log, the chunked module holds a named chunk and its counter, and the control holds
 none. It also chunks a loop that a reasoned trap follows, and `release_leaf` keeps a cast's and a
 program's own trap reporter as calls. A suite that pins `wasm-opt`'s own choices builds with
-`$VL_OPT_NO_CHUNK`.
+`$VL_OPT_NO_CHUNK`. `--engine=wasmtime` leaves every loop whole, and `--engine=node` changes no byte.
 
 ## Status and gaps
 
@@ -122,10 +119,10 @@ program's own trap reporter as calls. A suite that pins `wasm-opt`'s own choices
   `O_ENGINE_WASMTIME` among them; exporting one table removes the second.
 - A loop with an exact-reference slot, more values than V8 allows, or in a function with a
   legacy `try` stays in place with its nest, at baseline.
-- On wasmtime, a loop that reads a GC array allocated outside its chunk pays wasmtime's checks
-  on every element access, which the allocating function's own loop avoids, and an innermost loop
-  that reads a non-null local some inner chunk carries pays a cast per read. Both go when a chunk
-  is an IR unit (below), which carries a melted record's fields and keeps each local's type.
+- On wasmtime, in a module built without `--engine=wasmtime`, a loop that reads a GC array allocated outside
+  its chunk pays wasmtime's checks on every element access, which the allocating function's own loop avoids,
+  and an innermost loop that reads a non-null local some inner chunk carries pays a cast per read. Both go
+  when a chunk is an IR unit (below), which carries a melted record's fields and keeps each local's type.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 - `runOnceCopied` counts call sites, not size or nesting. A function that a loop, an export or a table also
