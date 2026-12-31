@@ -2,11 +2,19 @@
 // goes there by itself, and a constant goes as what it is beside the typed ones.
 
 import { concat, every, includes, some } from "std:array"
-import { max, min } from "std:math"
+import { clz, max, min } from "std:math"
 import { BinExpr, IfStmt, MatchExpr } from "../ast"
-import { Tree, aloneType, constAt, isPastI64, isRun, misread } from "./consts"
+import {
+  Tree,
+  aloneType,
+  constAt,
+  isPastI64,
+  isRun,
+  misread,
+  waysOf,
+} from "./consts"
 import { deliver } from "./deliver"
-import { knownAs } from "./fits"
+import { YES, knownAs, numeralFits } from "./fits"
 import { join, settle } from "./joins"
 import { numeralIn } from "./made"
 import {
@@ -29,11 +37,15 @@ import {
   STR,
   Types,
   U16,
+  U32,
+  U64,
   U8,
   VOID,
+  isInteger,
+  isUnsigned,
   typeAt,
 } from "./table"
-import { literalOf, numberTypes, readNumber } from "./unions"
+import { literalOf, numberFor, numberTypes, readNumber } from "./unions"
 import {
   Value,
   Walk,
@@ -106,10 +118,11 @@ export function addNumbers(ts: Types, v: Value, all: i32[]): boolean {
   return all.length > was
 }
 
-// Adds `i64` to `all`, the number types that constant `v` meets, where it needs it.
+// Adds `i64` to `all`, the number types that constant `v` meets, where it needs it. One that fits a `u64` beside it is one.
 export function addWide(v: Value, all: i32[]): boolean {
   const t = v.tree
   if t == null || aloneType(t) != I64 || all.includes(I64) { return false }
+  if all.includes(U64) && constAt(t, U64).amiss == "none" { return false }
   all.push(I64)
   return true
 }
@@ -142,20 +155,6 @@ export function holdsBits(v: Value): boolean {
   return waysOf(v.tree).some(
     (k) => k.bits && !k.whole && constAt(k, I32).bits != constAt(k, I64).bits,
   )
-}
-
-export function waysOf(t: Tree): Tree[] {
-  const out: Tree[] = []
-  addWays(t, out)
-  return out
-}
-
-function addWays(t: Tree, out: Tree[]) {
-  if t.op == "pick" {
-    for k in t.kids { addWays(k, out) }
-  } else {
-    out.push(t)
-  }
 }
 
 // The type of the written values that constant `v` chooses between, or -1 where one of them has none.
@@ -279,6 +278,10 @@ export function besideNumbers(
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
   }
+  if others.every((t) => isInteger(t)) {
+    const one = numberFor(w.ts, v, to)
+    if one >= 0 { return plain(one, numberAt(w, v, one, node)) }
+  }
   const at = typeBeside(w.ts, written, others)
   // A place of one number type takes the constant as it is, except that an `f32` has rounded it.
   if at < 0 || !takesNumbers(w.ts, to) && at != F32 { return v }
@@ -347,12 +350,16 @@ export function allRead(w: Walk, vs: Value[], nodes: i32[]): void {
   for v, k in vs { vs[k] = readAmong(w, v, typed, nodes[k]) }
 }
 
-// Adds to `all`, the number types that constant `v` meets, the one it has alone where that is no `i32`.
+// Adds to `all`, the number types that constant `v` meets, the one it has alone where that is no `i32` and no unsigned one
+// there holds it.
 function addAlone(v: Value, all: i32[]) {
   if v.tree == null { return }
   for k in waysOf(v.tree) {
     const at = aloneType(k)
-    if at != I32 && !all.includes(at) { all.push(at) }
+    const isHeld = all.some(
+      (x) => isUnsigned(x) && constAt(k, x).amiss == "none",
+    )
+    if at != I32 && !isHeld && !all.includes(at) { all.push(at) }
   }
 }
 
@@ -360,7 +367,12 @@ function addAlone(v: Value, all: i32[]) {
 export function metBy(w: Walk, node: i32, others: i32[]): i32[] {
   const all = others.concat([])
   for t in w.i.joins[-2 - factAt(w, node)] ?? [] {
-    const { name } = typeAt(w.ts, shapeOf(w.ts, t))
+    const n = typeAt(w.ts, shapeOf(w.ts, t))
+    const { name } = n
+    if n.form == "numeral"
+      && others.some((x) => isUnsigned(x) && numeralFits(n, x) == YES) {
+      continue
+    }
     const at = if name == "i64" { I64 } else if name == "f64" { F64 } else { I32 }
     if at != I32 && !all.includes(at) { all.push(at) }
   }
@@ -397,7 +409,10 @@ function isChoice(node: i32): boolean {
 
 // How many bits hold `v`, a whole number that is not negative, by what wrote it and at either width (E8.2); or
 // -1 where that doesn't say.
-export function roomOf(v: Value): i32 {
+export function roomOf(v: Value): i32 { return roomWithin(v, 0x7FFFFFFF) }
+
+// `roomOf`, where a constant may be up to `most`.
+function roomWithin(v: Value, most_: i64): i32 {
   if v.tree == null {
     return if v.room >= 0 || v.ty != U8 && v.ty != U16 { v.room } else if v.ty == U8 { 8 } else { 16 }
   }
@@ -408,7 +423,7 @@ export function roomOf(v: Value): i32 {
       || k.float
       || c.amiss != "none"
       || c.bits < 0
-      || c.bits > 0x7FFFFFFF {
+      || c.bits > most_ {
       return -1
     }
     most = max(most, roomFor(c.bits))
@@ -416,23 +431,21 @@ export function roomOf(v: Value): i32 {
   return most
 }
 
-function roomFor(n: i64): i32 {
-  let r = 0
-  while (1 as i64) << r <= n { r += 1 }
-  return r
-}
+function roomFor(n: i64): i32 { return (64 - clz(n)) as% i32 }
 
-// `roomOf` for what operator `op` makes of whole numbers `l` and `r`.
-export function roomAfter(op: string, l: Value, r: Value): i32 {
-  const a = roomOf(l)
-  const b = roomOf(r)
+// `roomOf` for what operator `op` makes of whole numbers `l` and `r` at type `ty`.
+export function roomAfter(op: string, l: Value, r: Value, ty: i32): i32 {
+  const most = if ty == I32 { 0x7FFFFFFF } else if ty == U32 { 0xFFFFFFFF } else { 9223372036854775807 }
+  const a = roomWithin(l, most)
+  const b = roomWithin(r, most)
   if op == "&" { return if a < 0 || b >= 0 && b < a { b } else { a } }
   if op == "|" || op == "^" {
     return if a < 0 || b < 0 { -1 } else { max(a, b) }
   }
-  if op != "%" || a < 0 { return -1 }
+  // What is left of any unsigned number is below what divides it.
+  if op != "%" || a < 0 && !isUnsigned(l.ty) { return -1 }
   const c = if r.tree == null || r.tree.op == "pick" || b < 0 { null } else { constAt(r.tree, I64) }
-  return if c == null || c.bits < 1 { a } else { min(a, roomFor(c.bits - 1)) }
+  return if c == null || c.bits < 1 { a } else if a < 0 { roomFor(c.bits - 1) } else { min(a, roomFor(c.bits - 1)) }
 }
 
 // `roomOf` for `l >>> by`, where `l` has `size` bits.

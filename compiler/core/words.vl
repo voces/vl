@@ -62,10 +62,16 @@ import {
   STR,
   Types,
   U16,
+  U32,
+  U64,
   U8,
   UNKNOWN,
   V128,
+  bitsOf,
   intText,
+  isInteger,
+  isNumber,
+  isUnsigned,
   keyedNamed,
   typeAt,
 } from "./table"
@@ -278,6 +284,9 @@ function operatorNote(ts: Types, t: i32, ops: string[]): string {
 
 function ofType(ts: Types, a: AskedType, on: string): string {
   return match a.q {
+    "unsigned minus" => "`-` is not defined for "
+      + on
+      + ", which holds no number below zero — write `0 - x` for the one that wraps around, or make it signed first with `as`"
     "past" => "this calculation with choices of literals may give a number that "
       + on
       + " does not hold"
@@ -291,10 +300,10 @@ function ofType(ts: Types, a: AskedType, on: string): string {
       + on
       + " needs a matching \"[]\" operator: an index that cannot be read cannot be written either"
     "spread" => "`...` spreads a list, and this is " + on + spreadNote(on)
-    "print" => "print expects one scalar or string value (i32 | i64 | f32 | f64 | boolean | string), got "
+    "print" => "print expects one scalar or string value (i32 | i64 | u32 | u64 | f32 | f64 | boolean | string), got "
       + on
       + " — print the elements or fields individually, e.g. `print(xs[0])`"
-    "hole" => "an interpolation hole is `string`, i32 | i64 | boolean | f64 | f32, or a type whose own module declares `toString(self: T): string` — this one is "
+    "hole" => "an interpolation hole is `string`, i32 | i64 | u32 | u64 | boolean | f64 | f32, or a type whose own module declares `toString(self: T): string` — this one is "
       + on
     "loop" => loopText(ts, a.on, on)
     "no default" => "__array_new_default__ fills every slot with the element's default value, and "
@@ -310,7 +319,7 @@ function ofType(ts: Types, a: AskedType, on: string): string {
       + " is one more: pass one member, inside an `is` test"
     "uncovered" => "non-exhaustive match — "
       + (match a.on {
-      I32 | I64 => "an integer `match` needs a `_` arm"
+      I32 | I64 | U32 | U64 => "an integer `match` needs a `_` arm"
       STR => "a string `match` needs a `_` arm"
       _ => "missing " + on + " (add the arm or a `_`)"
     })
@@ -340,14 +349,22 @@ function asOneNumber(text: string, at: i32[]): string {
     + (if at.includes(F64) { " or " + digits + ".0" } else { "" })
 }
 
+// Whether `digits`, a whole number past the largest `i64`, is one that a `u64` holds.
+function fitsU64(digits: string): boolean {
+  const most = "18446744073709551615"
+  return !digits.startsWith("-")
+    && (digits.length < most.length
+    || digits.length == most.length && digits <= most)
+}
+
 // `json` is what to write instead where `on` is text read as JSON, or "".
 function ofPart(ts: Types, a: AskedPart, on: string, json: string): string {
   return match a.q {
     "float" => "constant " + a.name + " is a float, so " + on + " cannot hold it"
-    "pattern" => radixLitTooWideMsg(a.name, if a.on == I32 { 32 } else { 64 })
+    "pattern" => radixLitTooWideMsg(a.name, bitsOf(a.on))
     "literal" => "integer literal "
       + a.name
-      + " overflows i64 and reaches no float here; write "
+      + (if fitsU64(a.name) { " overflows i64; give it the type `u64`, or write " } else { " overflows i64 and reaches no float here; write " })
       + a.name
       + ".0 to make it a float"
     "range" => "constant " + a.name + " overflows " + on + patternNote(a.name, a.on)
@@ -364,7 +381,7 @@ function ofPart(ts: Types, a: AskedPart, on: string, json: string): string {
       + " is not exact at "
       + on
       + " — write it as a float literal to round it"
-    "wraps" => if a.on != I32 && a.on != I64 { "constant "
+    "wraps" => if !isInteger(a.on) { "constant "
       + a.name
       + " does not fit the integer type of this calculation — write its numbers with `as i64`" } else { "constant "
       + a.name
@@ -686,13 +703,20 @@ function tornWords(ts: Types, a: AskedFit): string {
 
 // The article before the name of small integer type `t`.
 function article(t: i32): string {
-  return if t == I8 || t == I16 { "an" } else { "a" }
+  return if t == I8 || t == I16 || t == I32 || t == I64 { "an" } else { "a" }
 }
 
-// The numbers of small integer type `t`.
+// The numbers of integer type `t`.
 function rangeText(t: i32): string {
   const all = smallRange(t)
-  return if all == null { "" } else { intText(all.least) + " to " + intText(all.most) }
+  if all != null { return intText(all.least) + " to " + intText(all.most) }
+  return match t {
+    U32 => "0 to 4294967295"
+    U64 => "0 to 18446744073709551615"
+    I32 => "-2147483648 to 2147483647"
+    I64 => "-9223372036854775808 to 9223372036854775807"
+    _ => ""
+  }
 }
 
 // How a number, or a `boolean`, that is refused becomes the one that is wanted.
@@ -709,17 +733,19 @@ export function castNote(ts: Types, wanted: i32, from: i32): string {
     I8 => "i8"
     U16 => "u16"
     I16 => "i16"
+    U32 => "u32"
+    U64 => "u64"
     _ => ""
   }
   if name == "" { return "" }
   if from == BOOL {
     return " — a `boolean` is not a number; convert it with `b as " + name + "`"
   }
-  const isWhole = from == I32 || from == I64 || isSmall(from)
+  const isWhole = isInteger(from) || isSmall(from)
   if !isWhole && from != F32 && from != F64 { return "" }
   const lossy = " — the conversion is lossy and must be made explicit with `as` (write `x as"
   if to == F32 || to == F64 { return lossy + " " + name + "`)" }
-  if isSmall(to) && isWhole {
+  if isWhole && (isSmall(to) || isUnsigned(to) || isUnsigned(from)) {
     return " — "
       + article(to)
       + " `"
@@ -731,7 +757,7 @@ export function castNote(ts: Types, wanted: i32, from: i32): string {
       + "` to stop the program where the value does not fit, or `as% "
       + name
       + "` to keep its low bits"
-      + (if from == I32 || isSmall(from) { ", or test it first with `is " + name + "`" } else { "" })
+      + (if isSmall(to) && (from == I32 || isSmall(from)) { ", or test it first with `is " + name + "`" } else { "" })
   }
   return lossy
     + "! "
@@ -775,7 +801,22 @@ function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
         + "; narrow with `is` or convert with `as` first"
     }
   }
-  return "operator '" + a.op + "' mixes " + left + " and " + right
+  return "operator '" + a.op + "' mixes " + left + " and " + right + signNote(a)
+}
+
+// How a number with a sign and one without come to one type, for operands that are one of each.
+function signNote(a: AskedPair): string {
+  const isOne = isInteger(a.left)
+    && isInteger(a.right)
+    && isUnsigned(a.left) != isUnsigned(a.right)
+  if !isOne { return "" }
+  if bitsOf(a.left) == 32 && bitsOf(a.right) == 32 {
+    return " — both fit an `i64`: convert one side with `as i64`"
+  }
+  if [a.left, a.right].includes(U32) && [a.left, a.right].includes(I64) {
+    return " — convert the `u32` with `as i64`"
+  }
+  return " — convert one side with `as!`, which stops the program where the number does not fit, or with `as%`, which keeps its bits"
 }
 
 // What to write in place of `l / r` for two integers.
@@ -797,9 +838,9 @@ function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
       + (if a.op == "+"
       && (a.left == STR && isNumber(a.right) || a.right == STR && isNumber(a.left)) { " — write the number as a string, `\"\\{…}\"`" } else if a.op == "~/" && isNumber(a.left) && isNumber(a.right) { ": `/` divides floats, and `trunc(a / b)` drops the fraction" } else { operatorNote(ts, a.left, [a.op]) }) }
     "equality" => numbersApart(a.op, left, right)
-      + " — convert one side with `as` (`x as "
+      + (if signNote(a) != "" { signNote(a) } else { " — convert one side with `as` (`x as "
       + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else { "i64" })
-      + "`)"
+      + "`)" })
     "part equality" => numbersApart(a.op, left, right)
     "functions" => "`"
       + a.op
@@ -1025,7 +1066,7 @@ function ofTakers(ts: Types, a: AskedTakers): string {
 
 // How to write the bits of whole constant `text`, which number type `ty` only holds as a pattern.
 function patternNote(text: string, ty: i32): string {
-  const bits = if ty == I32 { 32 } else if ty == I64 { 64 } else { 0 }
+  const bits = if ty == I32 || ty == I64 { bitsOf(ty) } else { 0 }
   if bits == 0 || startsWith(text, "-") { return "" }
   const p = cexPatternHex(cexOfLexeme(text), bits)
   return if p == "" { "" } else { " — write " + p + " for its bit pattern" }
@@ -1141,10 +1182,6 @@ function ofBreak(ts: Types, a: AskedBreak): string {
       + own
       + " that another import puts in one"
   }
-}
-
-function isNumber(t: i32): boolean {
-  return t == I32 || t == I64 || t == F32 || t == F64
 }
 
 // Whether values of type `t` are text read as JSON (`Json` of std:json): one of its members is a map of values that are

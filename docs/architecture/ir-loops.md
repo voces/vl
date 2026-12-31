@@ -70,6 +70,12 @@ Every build does this, `-O` included, because `wasm-opt` inlines by size alone a
 except those of a record that didn't fit, and leaves the rest to `wasm-opt`. The total bounds the size of the code: past
 it an `-O` build allocates where copying every call would not.
 
+**Records written more than once.** A variable that gets a new record in each turn of a loop is held as its fields where every
+value it takes is a literal or another such variable, and every use reads a field or copies the whole (`splitWebs`). None of its
+fields is stored and none of its records compared, so no program can tell. A field that nothing reads is not kept, and so a
+record that only it held is not built either. A record with references is split up to 8 fields (`WEB_FIELDS`), because each copy
+of it becomes a copy of every field.
+
 **Machine code.** No optimizer follows there (`compiler/gen_state.vl:isNative`), so every small callee is copied whatever it
 is passed, and it may hold more: calls, reads and writes of variables, lists, maps and texts, and statements that give a
 value (`ir_inline.vl:movable`). A copied call is not copied into again, so functions that call each other in a ring end. The
@@ -101,6 +107,9 @@ are.
 
 - A record whose larger callees hold more than `INL_MELT_TOTAL` statements together keeps its allocation, also under `-O`. So
   does one passed to a helper that returns from inside a loop.
+- A record written more than once stays whole where a field is itself a record, a function, or a new list or text made inside
+  the literal, where a field is read only to fill itself again (`prev: a.prev`), and where the value is an `if` whose arms are
+  the literals.
 - A trap in a copied helper names the line of the call, and the helper has no line in the trace.
 - A loop over a range with a written end, `0 to n`, keeps the check of the index.
 - A constant part of an address stays an add and doesn't become the access's offset.
