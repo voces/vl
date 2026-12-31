@@ -302,8 +302,9 @@ const f: f64 = N
 print(f / 2.0) // prints 3.5
 ```
 
-The exception is an argument for a parameter without an annotation, or with a plain type parameter
-`T` that has no bound ([functions.md §T9.5a](functions.md#t9-5a)).
+The exception is a whole number passed to a parameter without an annotation, or with a plain type
+parameter `T` that has no bound: a literal there may become an `i64`, but a constant does not
+([functions.md §T9.5a](functions.md#t9-5a)).
 
 **A `let`** takes the type that it is used at and that is stored into it. But a whole number stays
 an integer and a number with a point stays a float ([types.md §T2.5](types.md#t2-5)):
