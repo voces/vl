@@ -218,17 +218,13 @@ field's place in the order of the names, an element's index, or a map's key, so 
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
 its type says.
 
-**Keys that are objects.** The node of an `IdentityMap` or an `IdentitySet` has the name `BY_IDENTITY` (`table.vl`), so
-`isOneForm` tells it from a `Map` or a `Set`, and its keys' rep is wrapped (`compiler/ir_eq.vl:identityKeyRep`), so its
-helpers are its own. Two keys are one where `tests.vl:sameObject` says so: in the map's own compare
-(`identity_keys.vl:identitySame`), in a `==` of two maps and in a read of a view (`equals.vl:entryOf`). What a key holds is
-never asked (`table.vl:isObjectKey`), so it may be a function, and the hash of such a map counts its keys and not
-what they hold.
-The hash of a record is a number that it gets the first time it is asked for (`identity_keys.vl:identityHash`).
-`countRecords` puts the layouts that such a key may have in `Layouts.counted`. A record of these, and no other, has the
-number as one more field, which `unit.vl:mintedRecord` adds last and no name leads to. The runtime's own compare would see
-it, so a `Map` whose keys may hold such a record has functions of the program (`equals.vl:differs`). Lists, maps, sets,
-functions and `flat` records all have one hash, so a look for one goes through all entries.
+**Keys that are objects.** The node of an `IdentityMap` or an `IdentitySet` has the name `BY_IDENTITY`, which `isOneForm`
+tells from a `Map` or a `Set`, and helpers of its own by its keys' rep (`compiler/ir_eq.vl:identityKeyRep`). Two keys are
+one where `tests.vl:sameObject` says so, in the map, a `==` and a view (`equals.vl:entryOf`). What a key holds is never
+asked (`table.vl:isObjectKey`). A record's hash is a number that it gets when first asked (`identity_keys.vl:identityHash`):
+one more field, last and with no name, of the layouts in `Layouts.counted` alone (`countRecords`). The runtime's compare would
+see it, so a `Map` with such a record in its keys has functions of the program (`equals.vl:differs`). All other objects have
+one hash, so a look for one goes through all entries.
 
 **Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
 hash and `__deep_equal__` do there.
