@@ -55,6 +55,12 @@ export type PlaygroundResult = {
   trapReport?: string;
 };
 
+// The text of a caught value. binaryen.js throws plain objects that carry a `message`.
+const errorText = (err: unknown): string => {
+  const message = (err as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" ? message : String(err);
+};
+
 /**
  * Compile `source` and, when clean, run it; optionally emit WAT. Never throws: codegen errors
  * are in `diagnostics`, and a trap becomes an error diagnostic.
@@ -119,7 +125,7 @@ const finishRun = async (
       });
     } catch (err) {
       diagnostics.push({
-        message: `-O failed: ${err instanceof Error ? err.message : String(err)}`,
+        message: `-O failed: ${errorText(err)}`,
         severity: "error",
         source: "vl",
         range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
@@ -136,9 +142,7 @@ const finishRun = async (
       wat = await watFromBytes(wasm);
     } catch (err) {
       // WAT rendering is a non-essential extra; never let it sink the run.
-      wat = `; failed to emit WAT: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
+      wat = `; failed to emit WAT: ${errorText(err)}`;
     }
   }
 
@@ -153,7 +157,7 @@ const finishRun = async (
   try {
     outcome = await opts.execute(wasm);
   } catch (err) {
-    diagnostics.push(runError(err instanceof Error ? err.message : String(err)));
+    diagnostics.push(runError(errorText(err)));
     return { diagnostics, logs: [], wat, compiled: true, wasmBytes };
   }
   const ran = {

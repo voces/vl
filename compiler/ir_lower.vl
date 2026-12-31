@@ -225,8 +225,11 @@ import {
   mapDeletes,
   synthStrIdx,
 } from "./gen_state"
-import { synthConstRefIdx } from "./emit_state"
-import { First, firstNum } from "./first_value"
+import {
+  constantBoxIdx,
+  constantParts,
+  synthConstRefIdx,
+} from "./gen_constants"
 
 export { emitListIdxGuardHeld } from "./wasmEmit"
 
@@ -983,8 +986,8 @@ function rhs(lw: Lowering, r: Rhs) {
 // A helper's raw value instruction: its operands, then the one writer it names.
 function rawOp(lw: Lowering, r: RRawOp) {
   const h = r.rwHeap
-  if r.rwOp == "struct.new" && lw.fn.irUnit && r.rwArgs.length <= 1 {
-    const g = rawConstBox(lw, h, r.rwArgs)
+  if r.rwOp == "struct.new" {
+    const g = constantBoxIdx(lw.gen, lw.fn, h, r.rwArgs)
     if g >= 0 {
       leaf(lw)
       return fbGlobalGet(lw.wr, g)
@@ -1015,25 +1018,6 @@ function rawOp(lw: Lowering, r: RRawOp) {
       fbLocalTee(lw.wr, s)
     }
   }
-}
-
-// The most statements of a function whose constant objects are the module's: a table of them is smaller in place.
-const SHARED_BOXES_IN = 2000
-
-// The module constant of a unit's object of heap `h` that holds nothing or an immediate, or -1. Nothing writes in one
-// or asks which one it is, so every read may share it.
-function rawConstBox(lw: Lowering, h: i32, args: Opnd[]): i32 {
-  if lw.fn.irNodes.length > SHARED_BOXES_IN
-    || args.length > 0 && !(args[0] is OImm) {
-    return -1
-  }
-  const parts: First[] = []
-  for a in args {
-    const x = firstOf(a)
-    if x == null { return -1 }
-    parts.push(x)
-  }
-  return synthConstRefIdx(lw.gen, { rcHeap: h, rcFields: parts })
 }
 
 // A helper's raw instruction that yields nothing; `array.copy`'s source heap is its `srImm`.
@@ -1368,32 +1352,13 @@ function litRun(
 function forIterConst(lw: Lowering, r: RMakeList, h: i32[]): i32 {
   const n = r.mlElems.length
   if n == 0 || n > NEW_FIXED_MAX { return -1 }
-  const parts: First[] = []
-  for e in r.mlElems {
-    const x = firstOf(e)
-    if x == null || e is OStr && !lw.fn.irUnit { return -1 }
-    parts.push(x)
-  }
+  const parts = if lw.fn.irUnit || !r.mlElems.some((e) => e is OStr) { constantParts(r.mlElems) } else { null }
+  if parts == null { return -1 }
   leaf(lw)
   return synthConstRefIdx(
     lw.gen,
     { flHeap: h[0], flBack: h[1], flElems: parts },
   )
-}
-
-// What an object of constants holds for `o`, or null where that is no number or text.
-function firstOf(o: Opnd): First | null {
-  if o is OStr {
-    if repPrim(o.osRep) != "str" { return null }
-    return { ftText: o.osText, ftFilled: false }
-  }
-  const p = if o is OImm { repPrim(o.oiRep) } else { null }
-  if !(o is OImm) || p == null { return null }
-  return match p {
-    "i32" | "bool" => firstNum("i32", o.oiBits)
-    "i64" | "f32" | "f64" => firstNum(p, o.oiBits)
-    "str" | "u8" | "null" | "v128" => null
-  }
 }
 
 // `RListJoin`: a call that joins up to `LIST_JOIN_MAX` sources, with room for the others, each appended after it.

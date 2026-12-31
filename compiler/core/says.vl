@@ -92,6 +92,7 @@ import {
   nodeAt,
   nodeChildren,
 } from "./tree"
+import { isPlaced } from "./functions"
 import { hasBareParam, isInVaried } from "./tests"
 import { Field, listOf, newtypeOf, recordOf, slotType } from "./types"
 import {
@@ -1327,14 +1328,16 @@ export function alsoSays(w: Walk, b: Binding, says: i32) {
   w.again = true
 }
 
-// What a plain `as` hands back that finds the value of `node`, of type `t`, to be something else (E8.2, E8.6): the value
+// What a plain `as` hands back that finds the value of `node`, of type `own`, to be something else (E8.2, E8.6): the value
 // itself where the text gives it a union, else null, and "unclear" where a type argument may be the union, and a test, an
 // assignment or a value of which the text says nothing leaves open whether it is.
 export function handsBack(
   w: Walk,
   node: i32,
-  t: i32,
+  own: i32,
 ): "value" | "null" | "unclear" {
+  // The type that its place holds, without what is known of the value.
+  const t = slotType(w.ts, own)
   const isSeveral = membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t)
   const now = if isSeveral { "value" } else { "null" }
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
@@ -1346,15 +1349,12 @@ export function handsBack(
   if typeNames(w).list.length == 0
     && !(d.fnName != "" && hasBare)
     && !isInVaried(w) {
-    // A lambda that a variable without a type begins with has its types from its calls (T9.5).
-    const isLoose = isSeveral
-      && hasBare
-      && getsLambda(w.i.home.root, w.i.decl, false)
+    const isLoose = isSeveral && hasBare && !isPlaced(w)
     return if isLoose && mayComeOf(w, t) { "unclear" } else { now }
   }
   // Each type of the text, as this call has it.
   const args = all.map(
-    (m) => typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m,
+    (m) => slotType(w.ts, typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m),
   )
   const isKnown = (a: i32) => a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
   const isLess = args.some((a) => isKnown(a) && !isWithin(w, a, t))
@@ -1365,17 +1365,16 @@ export function handsBack(
     return if all.length > 1 { "value" } else { "null" }
   }
   if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
-  // One type may be what a test left of two that this call makes the same.
-  return if args.filter((a) => isWithin(w, t, a)).length > 1 { "unclear" } else { "null" }
-}
-
-// Whether what is at or inside `node` gives lambda `decl` to a variable without a type or to a caller. `gets`: `node` does.
-function getsLambda(node: i32, decl: i32, gets: boolean): boolean {
-  if node == decl { return gets }
-  if node < 0 { return false }
-  const n = nodeAt(node)
-  const has = if n is LetDecl { n.letType < 0 } else if n is FuncDecl { n.fnRet < 0 } else { !(n is Call || n is BinExpr) && gets }
-  return nodeChildren(node).some((c) => getsLambda(c, decl, has))
+  // One type may be what a test left of two that this call makes the same, or that a call tells apart where the text doesn't.
+  const isLost = !all.some((m) => !hasMark(w, m) && same(w.ts, m, t))
+    && args
+    .mapIndexed(
+      (a, k) => hasMark(w, all[k])
+        && isKnown(a)
+        && !membersOf(w.ts, a).some((m) => isWithin(w, m, t)),
+    )
+    .includes(true)
+  return if isLost || args.filter((a) => isWithin(w, t, a)).length > 1 { "unclear" } else { "null" }
 }
 
 // Whether expression `node` reads a parameter without a type of the function that `w` walks.

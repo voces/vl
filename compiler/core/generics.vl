@@ -24,6 +24,7 @@ import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
   FITS,
+  NEVER_FITS,
   funcAt,
   holdsAny,
   holdsFunc,
@@ -154,7 +155,12 @@ import {
   addMet,
   atWrittenType,
   hasParam,
+  isOfOne,
   metBySaid,
+  namesAll,
+  nearAt,
+  saidBy,
+  saysOther,
   typeOf,
   typesFrom,
 } from "./bind"
@@ -339,6 +345,9 @@ export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
 // How many times the types of a call are worked out anew from what the functions among its arguments give.
 const MOST_TURNS = 4
 
+// How many choices of the types that are said for its type parameters a call tries.
+const MOST_WAYS = 64
+
 // The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
 // open, and takes its type from what the call's result is used for. `nodes` are the arguments as they are written, or [].
 export function boundBy(
@@ -354,8 +363,8 @@ export function boundBy(
 ): i32[] | null {
   // Whether the result has none of type parameter `k` in it: as it is written, or else as `hidden` says.
   const unseen = (k: i32) => if s.result < 0 { hidden != null && hidden[k] } else { !hasPart(w.ts, s.result, [h.types[k]]) }
-  const near: Near[][] = vs.map((_v) => [])
-  const met = metBySaid(w, h, s, vs, nodes, near)
+  const parts: Near[][] = vs.map((_v) => [])
+  const first = metBySaid(w, h, s, vs, nodes, parts)
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
   const hasBound = h.names
@@ -384,6 +393,24 @@ export function boundBy(
     )
     return if free { want } else { own }
   }
+  const names = parametersOf(w, a, h, nodes, vs, node)
+  // Where the types that the members of a union say first don't fit the whole call, others that they say may (T9.6).
+  const other = if parts.some((of) => of.some((x) => x.at.length > 1)) { pickedFor(
+    w,
+    a,
+    h,
+    s,
+    vs,
+    nodes,
+    want,
+    node,
+    if hasBound { names } else { null },
+    parts,
+    first,
+    bound,
+  ) } else { null }
+  const near = other?.near ?? parts
+  const met = other?.met ?? first
   const placeOfHole = (k: i32) => "of " + placeName(w, node) + " " + h.names[k]
   for found, k in met {
     const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
@@ -442,6 +469,7 @@ export function boundBy(
       )
       const own = given.length
       for x in near[i] {
+        if !x.closest { continue }
         for m in x.at {
           given.push(
             ...givenIn(w, m, atArgs(w, h, m, types), x.from, left, node, []),
@@ -516,12 +544,28 @@ export function boundBy(
       leaves(w.opens, placeOfHole(k), said[k] < 0 && isLeftOut(w, s, vs, hole))
     }
   }
-  const names = parametersOf(w, a, h, nodes, vs, node)
   const ends = (args: i32[]): i32[] | null => {
     const all = if hasBound { asBounds(w, a, h, s, args, vs, names, node) } else { args }
     for t in all { twinsMeet(w, t, node) }
     const bound = atBounds(w, a, h, all, names, node)
-    return if bound == null || !goesNear(w, h, vs, close, bound, nodes, node) { null } else { bound }
+    if bound == null || goesNear(w, h, vs, close, bound, nodes, node) {
+      return bound
+    }
+    // Where the arguments leave no type, the place says one (T9.6b).
+    const said = bound.mapIndexed((t, k) => {
+      const asked = if want < 0 || s.result < 0 { -1 } else { placeSays(w, s.result, h.types[k], want) }
+      return if asked < 0 { t } else { asked }
+    })
+    if said == bound { return null }
+    const first = w.faults.pop()
+    const wrong = w.faults.length
+    const placed = atBounds(w, a, h, said, names, node)
+    if placed != null && goesNear(w, h, vs, close, placed, nodes, node) {
+      return placed
+    }
+    while w.faults.length > wrong { w.faults.pop() }
+    if first != null { w.faults.push(first) }
+    return null
   }
   if !hasBound || !w.i.reaches.has(factAt(w, node)) { return ends(out) }
   // A place says nothing of a type parameter whose bound its type doesn't meet.
@@ -539,8 +583,131 @@ function smallOrWide(w: Walk, own: i32, found: Met[], asked: i32[]): i32 {
     || found.some((m) => m.inner || m.fixed || m.told) { own } else { wideAt(w, own, -1) }
 }
 
+// What the arguments of a call say where one member of each union says it, and the types that gives.
+type Picked = { met: Met[][], near: Near[][], types: i32[], ranks: i32[] }
+
+// What the arguments say at types that fit the call of `a`, of those that a member of a union says for one of `parts` or
+// an argument in `met` (T9.6): of several, those of the members that name all fields of each record. Null where `met` fits
+// it or none comes first. `bound` decides a type from what is said, and `names` are for the bounds, if there are any.
+function pickedFor(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  vs: Value[],
+  nodes: i32[],
+  want: i32,
+  node: i32,
+  names: string[] | null,
+  parts: Near[][],
+  met: Met[][],
+  bound: (found: Met[], k: i32) => i32,
+): Picked | null {
+  const typesOf = (found: Met[][]) => {
+    const own = found.mapIndexed((of, k) => {
+      const t = bound(of, k)
+      return if names != null { t } else { atWrittenType(w, of, t, -1) }
+    })
+    return atPlace(w, a, s, h.types, vs, found, own, want, node)
+  }
+  const fits = (args: i32[], at: Near[][]) => {
+    const types = args.map((t) => if t < 0 { UNKNOWN } else { t })
+    const had = w.faults.length
+    const sig = signatureAt(w, a, types, node)
+    const goes = sig != null
+      && areTaken(w, a, vs, types, node, true)
+      && (want < 0
+      || sig.result < 0
+      || deliver(w.ts, sig.result, want, false).how != "refused")
+      && goesNear(w, h, vs, at, types, nodes, node)
+      && (names == null
+      || args.some((t) => t < 0)
+      || atBounds(w, a, h, args, names, node) != null)
+    while w.faults.length > had { w.faults.pop() }
+    return goes
+  }
+  if fits(typesOf(met), parts) { return null }
+  const asked: Near[] = []
+  for of in parts {
+    for x in of {
+      if x.at.length > 1 && !asked.some((o) => o.key == x.key) { asked.push(x) }
+    }
+  }
+  let ways: i32[][] = [[]]
+  for hole, k in h.types {
+    const said: i32[] = []
+    const all = met[k].slice(0, met[k].length)
+    for x in asked { all.push(...saidBy(w, x, hole)) }
+    for m in all {
+      if m.v.ty != VOID && !said.some((o) => same(w.ts, o, m.v.ty)) {
+        said.push(m.v.ty)
+      }
+    }
+    if said.length == 0 { said.push(UNKNOWN) }
+    if ways.length * said.length > MOST_WAYS { return null }
+    const next: i32[][] = []
+    for way in ways {
+      for t in said { next.push([...way, t]) }
+    }
+    ways = next
+  }
+  const found: Picked[] = []
+  for way in ways {
+    const picks: Map<i64, i32> = Map()
+    const ranks: i32[] = []
+    for x in asked {
+      let rank = 2
+      for m in x.at {
+        const own = if namesAll(w.ts, x.from, m, x.at) { 0 } else { 1 }
+        if own < rank && otherIn(w, h, nearAt(x, [m]), way, true) < 0 {
+          rank = own
+          picks[x.key] = m
+        }
+      }
+      ranks.push(rank)
+    }
+    if ranks.includes(2) { continue }
+    const near: Near[][] = vs.map((_v) => [])
+    const now = metBySaid(w, h, s, vs, nodes, near, picks)
+    const types = typesOf(now)
+    if fits(types, near) { found.push({ met: now, near, types, ranks }) }
+  }
+  let best: Picked | null = null
+  for x in found {
+    if !found.every((y) => isFirst(x.ranks, y.ranks)) { continue }
+    if best != null && best.types != x.types { return null }
+    best = best ?? x
+  }
+  return best
+}
+
+// Whether no rank of `a` is behind that of `b` for the same part.
+function isFirst(a: i32[], b: i32[]): boolean {
+  for r, k in a {
+    if r > b[k] { return false }
+  }
+  return true
+}
+
+// The member of `x` that says another type for one of `h` than `types`, or -1. `isNew`: as in `saysOther`.
+function otherIn(
+  w: Walk,
+  h: Holes,
+  x: Near,
+  types: i32[],
+  isNew: boolean,
+): i32 {
+  for hole, k in h.types {
+    if types[k] < 0 || isOpen(w.opens, types[k]) { continue }
+    const m = saysOther(w, x, hole, types[k], isNew)
+    if m >= 0 { return m }
+  }
+  return -1
+}
+
 // Whether the parts `close` of each argument of `vs` pass the test for one of their closest members, where the type
-// parameters have the types `args`. Where one doesn't, the body would take it for another member, so the call is refused.
+// parameters have the types `args`, and no member says another type for one (T9.6). Else the body would take the part for
+// another member, so the call is refused.
 function goesNear(
   w: Walk,
   h: Holes,
@@ -563,13 +730,25 @@ function goesNear(
       const at = x.at.map((m) => atArgs(w, h, m, least))
       const all = unionOf(w.ts, at)
       // A part whose type isn't known is right with every member, and what is new is made at one.
-      const goes = isOpen(w.opens, x.from)
-        || holdsAny(w.ts, x.from, [UNKNOWN])
+      if isOpen(w.opens, x.from) || holdsAny(w.ts, x.from, [UNKNOWN]) {
+        continue
+      }
+      const goes = !x.closest
         || at.some((m) => tests(w.ts, x.from, m) == FITS)
         || x.from == slotType(w.ts, v.ty) && remade(w, v, all)
-      if !goes {
+      // A member of its own `new` type, or one that names every field of a record, takes it whole, whatever another would say.
+      const own = x.at.filter((m) => isOfOne(w.ts, x.from, m))
+      const full = if own.length > 0 { own } else { x.at.filter((m) => namesAll(w.ts, x.from, m, x.at)) }
+      const isWhole = own.length > 0
+        || full.some(
+        (m) => tests(w.ts, x.from, atArgs(w, h, m, least)) != NEVER_FITS,
+      )
+      const says = if isWhole { nearAt(x, full) } else { x }
+      const other = otherIn(w, h, says, args, v.made != null)
+      if !goes || other >= 0 {
         const where = if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }
-        fault(w, where, { q: "expected", to: all, from: x.from, name: "" })
+        const to = if other < 0 { all } else { atArgs(w, h, other, least) }
+        fault(w, where, { q: "expected", to, from: x.from, name: "" })
         return false
       }
     }
@@ -800,12 +979,13 @@ function areTaken(
   vs: Value[],
   args: i32[],
   node: i32,
+  isWhole: boolean = false,
 ): boolean {
   const at = signatureAt(w, a, args, node)
   if at == null { return false }
   for p, k in at.params {
     const one = literalOf(w.ts, vs[k])
-    if !isTaken(w, vs[k], p)
+    if !isTaken(w, vs[k], p, isWhole)
       && (one < 0 || deliver(w.ts, one, p, false).how == "refused") {
       return false
     }
@@ -813,15 +993,24 @@ function areTaken(
   return true
 }
 
-// Whether `v`, an argument or what a call gives, goes to a place of type `p`.
-export function isTaken(w: Walk, v: Value, p: i32): boolean {
+// Whether `v`, an argument or what a call gives, goes to a place of type `p`. A number written out at another type is
+// for its place to refuse, unless `isWhole`.
+export function isTaken(
+  w: Walk,
+  v: Value,
+  p: i32,
+  isWhole: boolean = false,
+): boolean {
   if p < 0
     || deliver(w.ts, v.ty, p, false).how != "refused"
     || nameFor(w, v, p) >= 0 {
     return true
   }
   const m = v.made
-  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
+  const own = unnamed(w.ts, p)
+  return v.tree != null
+    && (!isWhole || isNum(own))
+    && constAt(v.tree, own).amiss == "none"
     || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
