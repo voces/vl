@@ -9,11 +9,13 @@ import {
   IoError,
   ensureDir,
   listDir,
+  makeTempDir,
   pathExists,
   pathKind,
   readFile,
   readTextFile,
-  removeFile,
+  realPath,
+  removeTree,
   writeFile,
 } from "std:fs"
 import {
@@ -26,7 +28,7 @@ import {
   writeLine,
 } from "std:io"
 import { dirname, joinPath } from "std:path"
-import { exit, processId, runProgram } from "std:process"
+import { currentDir, exit, runProgram } from "std:process"
 import { join, split, startsWith, trim } from "std:str"
 import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
@@ -50,9 +52,11 @@ import {
 } from "../../compiler/driver"
 import { stdHash, stdTree } from "./std_tree"
 
-const cwd = envOr("PWD", "/")
+// The directory of this run's temporary files, made for the first of them, and how many there are.
+let scratch = ""
+let scratchFiles = 0
+const cwd = pathOrStop(currentDir())
 const stdDir = absolute(envOr("VL_STD", "std"))
-const scratch: string[] = []
 let rootFlag = ""
 
 function envOr(name: string, other: string): string {
@@ -67,8 +71,13 @@ function stop(why: string, code: i32 = 1): never {
 }
 
 function finish(code: i32): never {
-  for f in scratch { removeFile(f) }
+  if scratch != "" { removeTree(scratch) }
   exit(code)
+}
+
+function pathOrStop(r: string | IoError): string {
+  if r is IoError { stop(r.msg) }
+  return r
 }
 
 function must(r: IoError | null) {
@@ -153,9 +162,10 @@ function answerTool(tool: string, argv: string) {
 }
 
 function answerScratch() {
-  const path = "/tmp/vl-build-\{processId()}-\{scratch.length}"
+  if scratch == "" { scratch = pathOrStop(makeTempDir("vl-build-")) }
+  const path = scratch.joinPath("\{scratchFiles}")
   must(writeFile(path, []))
-  scratch.push(path)
+  scratchFiles = scratchFiles + 1
   cliAnswer(true, path, [])
 }
 
@@ -205,8 +215,12 @@ function serve(cmd: i32) {
       }
     }
     17 => {
-      const path = absolute(ask.path)
-      cliAnswer(pathExists(path) == true, path, [])
+      const path = realPath(ask.path)
+      if path is string {
+        cliAnswer(true, path, [])
+      } else {
+        cliAnswer(false, "", [])
+      }
     }
     // As the native host prints text: a byte that is not UTF-8 is replaced.
     18 => cliAnswer(true, "", decodeUtf8Lossy(stdin.readAll().bytes()).bytes())

@@ -328,3 +328,5 @@ compared, and used as keys, where the answer is known from how they were made.
   `{ readonly z: A } | { z: A }`, `type A = new i32`.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
+- Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
+  one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`.
