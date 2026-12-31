@@ -13,7 +13,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | Asks | Of | Read by |
 |---|---|---|
 | what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
-| what a part of a nominal type is for a test that doesn't name it | `compiler/core/joins.vl:passedPart` | a read past the test (`shownPart`), what stays of it past the test (`pastTest`) |
+| what a part of a nominal type is for a test that doesn't name it | `compiler/core/joins.vl:passedPart` | a read past the test (`shownPart`), what stays of it past the test (`pastTest`, `ownAgain`), two records that meet (`passedAs`) |
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
@@ -222,7 +222,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - A part of a nominal type read as `never` past a test at its base: the read asks `joins.vl:passedPart`, and the meeting of
   records keeps what passed by its base (`passedAs`). One read as its base past a test that guards nothing: `pastTest`. One
-  read so after a test that names the record's own type: `ownAgain`.
+  read so after a test that names the type: `ownAgain`, by the rule of `pastTest` (`namedAgain`).
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
 - A `==` that is always false because a place knows one member of a value as several types: `haveCommon` and
@@ -322,8 +322,9 @@ type of the base, and is then refused beside `m`. A value of the type before it,
   field or element that begins as one of the two is refused (`asTyped`).
 - A part of a nominal type is its base in the arm of a test at the base and after such a guard, so it is refused where its
   own type is asked for. A guard in both arms of an `if` that test other fields too is forgotten past it.
-- An `o.n` kept past `o is { n: { a: i32 } }` is of its own type again, so its `a` is an `M`. Where another member of `o` has
-  an `n: { a: i32 }`, that `a` may be either and is refused. So is a choice of two such, or one of three types two records deep.
+- A kept `o` or `o.n` is of its declared type again past such a test, so its `a` is an `M`. Where another member of `o` has an
+  `n: { a: i32 }` or hides a nested one, that `a` may be either and is refused. So is a choice of two such, one of three types
+  two records deep, and `w.t` of a `const w = o` past `o is { a: i32 | null, t: i32 }` where another member has no `t`.
 - `else` of `b is string` for a `new (N | string)` has the types that `N` is made of, and goes to no place of `N`.
 - A `match` with arms for `true` and `false` on a `new boolean` is refused as missing it.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
