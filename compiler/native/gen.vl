@@ -17,13 +17,18 @@ import {
   MOVSD,
   MOVSD_TO,
   MOV_TO,
+  Mem,
   Place,
   R11,
+  R15,
   RAX,
-  RSP,
+  RBP,
+  RDX,
+  RSI,
   XMM0,
   XORPS,
   ins,
+  leaLabel,
   memAt,
   movImm,
   newLabel,
@@ -44,20 +49,18 @@ export const XMM15 = XMM0 + 15
 export const SLOTS = 32
 export const NOWHERE = -2147483648
 
-// Where memory holds the program: its code, its variables and texts, and the space for what it prints.
-export const CODE_AT = 0x400000
-export const DATA_AT = 0x20000000
-export const OUT_AT = 0x30000000
+// The thread's block, whose address r15 always holds: how many bytes wait to be printed, how many of them belong to prints
+// that have ended, the lowest address of the stack pointer, and the start of the heap, which r14 holds too. The module's
+// variables follow, eight bytes each, and then the bytes that wait.
+export const OUT_LEN = memAt(R15, 0)
+export const OUT_DONE = memAt(R15, 8)
+export const STACK_LIMIT = memAt(R15, 16)
+export const HEAP = memAt(R15, 24)
+const VARIABLES = HEAP.disp + 8
 export const OUT_BYTES = 65536
-// The first words of the data: how many bytes wait to be printed, how many of them belong to prints that have ended, and
-// the lowest address of the stack pointer. The module's variables follow, eight bytes each.
-export const OUT_LEN = memAt(-1, DATA_AT)
-export const OUT_DONE = memAt(-1, DATA_AT + 8)
-export const STACK_LIMIT = memAt(-1, DATA_AT + 16)
-export const WORDS = 3
-export function globalAt(i: i32): Place {
-  return memAt(-1, DATA_AT + 8 * (WORDS + i))
-}
+export function globalAt(i: i32): Mem { return memAt(R15, VARIABLES + 8 * i) }
+export function outAt(g: Gen): Mem { return globalAt(g.p.globals.length) }
+export function blockBytes(g: Gen): i32 { return outAt(g).disp + OUT_BYTES }
 
 export type Trap = { text: string, label: i32 }
 
@@ -68,7 +71,7 @@ export type Gen = {
   fns: Map<i32, IrFn>,
   labels: Map<i32, i32>,
   todo: i32[],
-  data: u8[],
+  // The label of each text, whose bytes stand behind the code.
   texts: Map<string, i32>,
   traps: Trap[],
   // What the program needs and nothing here writes.
@@ -78,7 +81,8 @@ export type Gen = {
 
 // The labels of the code in `start.vl`, which any call may be of. `prints`: what the host does with the number or the
 // boolean in rdi, by import. `text` adds the rdx bytes at rsi to what waits, and `digits` the whole number in rdi.
-// `line` ends a print, `reason` writes what no `line` ended to stderr, and `flush` sends what waits.
+// `line` ends a print, `reason` writes what no `line` ended to stderr, and `flush` sends what waits. `send` writes the rdx
+// bytes at rsi to file rdi, and needs no block.
 export type Runtime = {
   prints: Map<string, i32>,
   text: i32,
@@ -86,9 +90,10 @@ export type Runtime = {
   line: i32,
   reason: i32,
   flush: i32,
+  send: i32,
 }
 
-// The function being written. `frame` is the size of its slots and saved registers, and `below` what lies under them now.
+// The function being written. `frame` is the size of its saved registers and, below them, its slots.
 export type Fn = {
   f: IrFn,
   varKinds: RegKind[],
@@ -101,7 +106,6 @@ export type Fn = {
   slots: i32,
   stackArgs: i32,
   frame: i32,
-  below: i32,
 }
 
 // An open block or loop: the label that a branch to it goes to, the variable that the branch gives a value, or -1, and
@@ -149,14 +153,12 @@ export function trapTo(g: Gen, text: string): i32 {
   return l
 }
 
-// The address of `text`'s bytes.
-export function textAt(g: Gen, text: string): i32 {
-  const had = g.texts[text]
-  if had != null { return had }
-  const at = DATA_AT + g.data.length
-  for x in text.bytes() { g.data.push(x) }
-  g.texts[text] = at
-  return at
+// Puts the address of `text`'s bytes in rsi and their number in rdx.
+export function loadText(g: Gen, text: string) {
+  const l = g.texts[text] ?? newLabel(g.a)
+  g.texts[text] = l
+  leaLabel(g.a, RSI, l)
+  movImm(g.a, RDX, text.bytes().length as i64)
 }
 
 export function isReg(p: Place): boolean { return p is i32 && p < XMM0 }
@@ -170,14 +172,11 @@ export function isSame(p: Place, q: Place): boolean {
     && p.disp == q.disp
 }
 
-// The place that home `h` is now.
+// The place of home `h`. rbp points to the caller's rbp, above which are the return address and the arguments.
 export function placeAt(fn: Fn, h: i32): Place {
   if h >= 0 && h < SLOTS { return h }
-  return memAt(
-    RSP,
-    fn.below
-      + (if h < 0 { fn.frame + 8 + 8 * (-1 - h) } else { 8 * (h - SLOTS) }),
-  )
+  if h < 0 { return memAt(RBP, 16 + 8 * (-1 - h)) }
+  return memAt(RBP, -8 * (fn.saved.length + h - SLOTS + 1))
 }
 
 export function placeOf(g: Gen, fn: Fn, v: i32): Place {

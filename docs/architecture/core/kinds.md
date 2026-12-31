@@ -23,6 +23,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
+| whether a value is the record walked, by its type or by a test | `compiler/core/joins.vl:isByTest` | `walks.vl:walkedField` |
 
 ## How it works
 

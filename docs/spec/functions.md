@@ -1548,8 +1548,8 @@ walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowi
 - A value does not fit a `new` type unless it already has that type ([T10.2](#t10-2)).
 - If every value of `x` fits in that call, or none does, the answer is a constant.
 - In a function with type parameters, `P` can also be `typeof v`, where `v` is a variable of the function and has no
-  written type. Each call gives `v` its type, so a test that never holds in one call is `false` there, with no error
-  or warning.
+  written type. If the type of `v` depends on the call, a test that never holds in one call is `false` there, with no
+  error or warning.
 - In a branch for `(infer U) | null`, a value of type `T` that is not `null` is a `U`.
 
 ```vl
