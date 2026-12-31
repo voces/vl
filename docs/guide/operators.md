@@ -231,7 +231,8 @@ that a bare literal widens to fit: `1 << 40` is an `i64` ([spec E6](../spec/expr
 
 VL has JavaScript's and Java's `>>>`: the unsigned, or logical, shift right. Rust and C spell
 it `>>` on an unsigned type. It shifts in zeros, where `>>` shifts in copies of the sign bit. It
-works on `i32` and `i64` at the operand's own width, and has a compound form `>>>=`.
+works on `i32` and `i64` at the operand's own width, and has a compound form `>>>=`. On a `u32` or
+`u64` it is the same as `>>`.
 
 ```vl
 const h = -123456789
