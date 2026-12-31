@@ -4,6 +4,7 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { irVerify } from "./ir_verify"
 import { repSlotValtype, repValtype } from "./gen_types"
 import {
   MISC_MEMORY_COPY,
@@ -1847,10 +1848,9 @@ function body(lw: Lowering, b0: i32[], tail0: boolean, out0: i32): i32[] {
       top.at = i + 1
       continue
     }
-    // A helper's last value stays for the end of its body (`retExtra`).
-    if lw.miss == ""
-      && pendingOnStack(lw, top.pending)
-      && !lw.fn.irRetExtra.includes(top.pending[top.pending.length - 1]) {
+    // A function's own body may leave a value for its end (`retExtra`), which checks this then.
+    const atEnd = walk.length == 1 && lw.fn.irRetExtra.length > 0
+    if lw.miss == "" && !atEnd && pendingOnStack(lw, top.pending) {
       irLMiss(lw, "non-stack temp: unconsumed")
     }
     walk.pop()
@@ -2582,8 +2582,14 @@ function lowerTry(
   const valued = !repIsNoValue(f.irRetRep)
   // Legacy tail-calls a void body's last call, but not the start function's, nor in a lifted
   // body that hands captures back after it (`irRetExtra`).
-  body(lw, f.irBody, !valued && f.irUnit && f.irRetExtra.length == 0, -1)
+  const left = body(
+    lw,
+    f.irBody,
+    !valued && f.irUnit && f.irRetExtra.length == 0,
+    -1,
+  )
   retExtra(lw)
+  if lw.miss == "" && f.irRetExtra.length > 0 { irLSettle(lw, left) }
   fbEnd(gen.wr)
   wTarget(gen.wr, prev)
   // Every frame a builder opened is closed, so the one depth not given back is the function's
@@ -2598,6 +2604,8 @@ const IN_PLACE_TAG = 1 << 24
 // Writes helper `f` where a function uses it, instead of a call: its operands are on the stack, and it leaves its
 // results there. `f` is a straight run, ended by its `irRetExtra`, and is built for this one place.
 export function irLowerInPlace(lw: Lowering, f: IrFn) {
+  const vd = irVerify(f)
+  if vd.vfRule != 0 { return irLMiss(lw, vd.vfMsg) }
   for v in f.irVars {
     if v.vSlot >= 0 {
       const vt = repValtype(lw.gen.reps, v.vRep)
