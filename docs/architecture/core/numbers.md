@@ -76,7 +76,8 @@ number, and only `values.vl:convert` makes 64 bits of them. Only what the sign c
 box the type is told by the type key, as any two types are, so `u32 | i32` needs nothing. `fits.vl:widens` says what
 converts by itself, and `values.vl:holdsRoom` which value of the other sign fits without a cast, by the bits that
 `joints.vl:roomOf` counts. A whole constant is worked out at the one number type of its place, whatever typed value it
-meets on the way (`unions.vl:numberFor`), since what `~`, `>>>` and `<<` give depends on the type. A constant past the
+meets on the way (`unions.vl:onlyNumber`), since what `~`, `>>>` and `<<` give depends on the type, and is refused where
+that type doesn't hold it. A place that has that very literal, as `u32 | 1` has a 1, takes the literal. A constant past the
 largest `i64` is a tree like others, whose bits `constAt` gives. `code.vl:wholeIn` reads a number back out of an
 operand; no literal type is one past an `i64`.
 
@@ -112,7 +113,8 @@ once the call is.
 
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.
 - At a place of several number types a constant beside a typed value takes the type that the two meet at: `~0` beside a
-  `u32` is 4294967295 in an `i64 | f64`.
+  `u32` is 4294967295 in an `i64 | f64`. So it does where the place is not known yet: as the argument of a generic
+  function, the result of a callback, the operand of a cast, or in a variable of its own.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
 - A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
