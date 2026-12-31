@@ -53,7 +53,7 @@ that are not UTF-8, never another name; Node and Bun open such a path as its byt
 
 ## Gaps
 
-- The host agreement test checks names only; a row's permission entry in `NEEDS` and `deno_permissions` is
+- The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
