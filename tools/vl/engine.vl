@@ -17,6 +17,7 @@ import {
   wcByte,
   wcLimits,
   wcNew,
+  wcPreamble,
   wcU32,
   wcValType,
 } from "../../compiler/wasm_read"
@@ -89,7 +90,9 @@ function needsOf(module: u8[]): Needs | null {
     globals: [],
     isShared: false,
   }
-  const c = wcNew(module, 8, module.length)
+  const c = wcNew(module, 0, module.length)
+  wcPreamble(c)
+  if c.failed { return null }
   while c.pos < c.end {
     const id = wcByte(c)
     const size = wcU32(c)
@@ -98,7 +101,10 @@ function needsOf(module: u8[]): Needs | null {
     const part = wcNew(module, c.pos, end)
     if id == 2 { readImports(part, needs) }
     if id == 5 {
-      for _i in 0 until wcU32(part) { readMemory(part, needs) }
+      for _i in 0 until wcU32(part) {
+        if part.failed { break }
+        readMemory(part, needs)
+      }
     }
     if part.failed { return null }
     c.pos = end
@@ -205,6 +211,9 @@ function rawVariables(): string {
   return join(out, ",")
 }
 
+// Why a module can't run, and the exit code of a `vl run` of it.
+export type Refusal = { why: string, code: i32 }
+
 // Writes what `engine` needs to run `module` with arguments `args` into the new directory `dir`: the command line that
 // starts it, or why it can't run.
 export function commandOf(
@@ -212,17 +221,26 @@ export function commandOf(
   module: u8[],
   args: readonly string[],
   dir: string,
-): string[] | string {
-  const head = "vl run --engine=\{engine.name}: "
+): string[] | Refusal {
   const needs = needsOf(module)
-  if needs == null { return head + "the module does not decode" }
+  if needs == null {
+    return { why: "Error: the module does not decode", code: 1 }
+  }
   if needs.isShared {
-    return head + "a --shared-memory module runs on wasmtime only"
+    return {
+      why: "vl run --engine=\{engine.name}: a --shared-memory module runs on wasmtime only",
+      code: 2,
+    }
   }
   const unknown = needs.functions.find((f) => !SERVED_EXTERNS.includes(f))
-  if unknown != null { return notProvided(unknown) }
+  if unknown != null {
+    return { why: "Error: " + notProvided(unknown), code: 1 }
+  }
   if needs.globals.length > 0 {
-    return "extern `\{needs.globals[0]}` is not supplied, and `--extern` is not served by this build of the compiler"
+    return {
+      why: "Error: extern `\{needs.globals[0]}` is not supplied, and `--extern` is not served by this build of the compiler",
+      code: 1,
+    }
   }
   const allows = getEnv("VL_DENO_FLAGS")
   const config = "{\"engine\":\"\{engine.name}\",\"denoFlagsOverridden\":\{allows != null},\"args\":[\{join(args.map((a) => jsonBytes(a.bytes())), ",")}],\"rawEnv\":[\{rawVariables()}],\"externs\":[]}\n"
@@ -235,7 +253,7 @@ export function commandOf(
   ]
   let bad = ensureDir(dir)
   for f in files { bad = bad ?? writeFile(dir.joinPath(f.name), f.bytes) }
-  if bad != null { return bad.msg }
+  if bad != null { return { why: "Error: " + bad.msg, code: 1 } }
   return [
     engine.exe,
     ...flagsOf(engine.name, needs, allows, dir),
@@ -259,7 +277,9 @@ function flagsOf(
     // It would add the `.env` of the working directory to the variables.
     return ["--no-env-file", "--config=" + dir.joinPath("vl-bunfig.toml")]
   }
-  const given = if allows is string { split(allows, " ").filter((a) => a != "") } else { denoAllows(needs.floor) }
+  const given = if allows is string { split(allows.replaceAll("\t", " ").replaceAll("\n", " "), " ").filter(
+    (a) => a != "",
+  ) } else { denoAllows(needs.floor) }
   const isOpen = (flag: string) => given.some((g) => [flag, "--allow-all", "-A"].includes(g))
   return [
     "run",

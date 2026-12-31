@@ -277,7 +277,7 @@ but the one of `std:wasm`, with the same results.
 |---|---|---|
 | `build`, `check`, `run` | the caches | 45 |
 | `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
-| `vl run` | arguments of the program that are not UTF-8 | 1 |
+| `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
 | `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function, `std:wasm` | 3 |
 | `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
 | all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |

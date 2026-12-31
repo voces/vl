@@ -67,6 +67,8 @@ export type Programs = {
   source: (name: string) => string | null,
   // The compiler has the command `given`, and has done nothing for it.
   begin: (given: string[]) => void,
+  // The compiler has read the command line of a `vl run`, and nothing of the program yet.
+  compiles: (fields: string[]) => void,
   // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, with all arguments of the
   // program, and `given` is the command line. It comes back where the program is to be a module, for `runModule`.
   run: (fields: string[], given: readonly string[]) => void,
@@ -203,12 +205,18 @@ function answerFile(key: string) {
 }
 
 function answerText(path: string) {
-  const text = readTextFile(path)
+  const bytes = readFile(path)
+  const text = if bytes is IoError { bytes } else { decodeUtf8(bytes) }
   if text is string {
     cliAnswer(true, text, [])
-  } else {
-    cliAnswer(false, osError(text), [])
+    return
   }
+  unread = bytes
+  cliAnswer(
+    false,
+    if text is IoError { osError(text) } else { "fs.readTextFile \{path}: \{text.msg}" },
+    [],
+  )
 }
 
 // Why a file can't be read or made, as the native host says it.
@@ -297,9 +305,12 @@ function answerCompiled(rc: string) {
   cliAnswer(true, "", [])
 }
 
+// The last file that is no text, or why it wasn't read: a pipe can be read once.
+let unread: u8[] | IoError = []
+
 // The module that a `vl run` was given in place of source.
 function entryModule(path: string): u8[] {
-  const bytes = readFile(path)
+  const bytes = unread
   if bytes is IoError {
     stderr.writeLine(
       "Error: reading `\{path}`\n\nCaused by:\n    \{osError(bytes)}\n",
@@ -495,8 +506,14 @@ export function serveCommand(by: Programs | null) {
   vlRootCommit()
   for c in cwd { cwdPush(c) }
   cwdCommit()
+  let isRead = false
   while true {
     const next = cliNext()
+    const run = cliRunFields()
+    if by != null && run != null && !isRead {
+      isRead = true
+      by.compiles(runFields(run))
+    }
     if next == 0 {
       if by != null { by.done() }
       finish(cliExitCode())

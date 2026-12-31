@@ -46,6 +46,8 @@ const STOPS = "import { pick } from \"./part\"\nfunction outer(n: i32) {\n  cons
 // The arguments that a `deno` is started with, less its directory, and its config, for a Deno that only says those.
 const SAYS = "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *=/*) echo \"${a%%=*}\";; /*) ;; *) echo \"$a\"; esac; done\nexit 7\n"
 
+const PICK = "export function pick(xs: i32[], i: i32) {\n  return xs[i]\n}\n"
+
 // The vl host as the native host builds it, once for the file.
 let first = ""
 function vlHost(): string {
@@ -163,11 +165,7 @@ function readFixture(name: string): string {
 function runsPrograms(vl: string) {
   const dir = scratchDir("vl-native-runs")
   for f in tested() { writeIn(dir, f[0], f[1]) }
-  writeIn(
-    dir,
-    "part.vl",
-    "export function pick(xs: i32[], i: i32) {\n  return xs[i]\n}\n",
-  )
+  writeIn(dir, "part.vl", PICK)
   const answer = (exe: string, argv: string[]) => {
     const r = runProgram(
       "env",
@@ -223,11 +221,15 @@ function runsPrograms(vl: string) {
   expect(own.startsWith("1\n") && own.includes("`processors` is declared but")).toEqual(
     true,
   )
-  runsModules(vl, dir)
+  runsModules(vl)
 }
 
 // It runs a wasm module, and a program for an engine, on Node as the host with an engine does.
-function runsModules(vl: string, dir: string) {
+function runsModules(vl: string) {
+  const dir = scratchDir("vl-native-modules")
+  writeIn(dir, "stops.vl", STOPS)
+  writeIn(dir, "part.vl", PICK)
+  writeIn(dir, "wrong.vl", "print(nope)\n")
   const at = (exe: string, edits: string[], argv: string[]) => {
     const r = runProgram(
       "env",
@@ -264,7 +266,7 @@ function runsModules(vl: string, dir: string) {
     "none.wasm",
     "asks.vl",
     "stops.vl",
-    "wrong.test.vl",
+    "wrong.vl",
   ] {
     const own = at(vl, [], ["run", "--engine=node", file, ...args])
     expect(own).toEqual(at(rust, [], ["run", "--engine=node", file, ...args]))
@@ -292,6 +294,20 @@ function runsModules(vl: string, dir: string) {
       expect(own).toEqual(at(rust, edits, argv))
     }
   }
+  // A child that it was started with ends first, which is not the engine's end; and a pipe is read once.
+  writeIn(dir, "asks.sh", "sleep 0 & exec \"$@\"\n")
+  const inherits = runProgram(
+    "bash",
+    ["asks.sh", vl, "run", "asks.wasm", "x"],
+    cwd: dir,
+  )
+  expect(if inherits is IoError { -1 } else { inherits.code }).toEqual(5)
+  const piped = runProgram(
+    "bash",
+    ["-c", "\"$0\" run <(cat asks.wasm) x", vl],
+    cwd: dir,
+  )
+  expect(if piped is IoError { -1 } else { piped.code }).toEqual(5)
   // Without an engine it says what to do, and never takes another than the one that is named.
   const none = at(vl, ["PATH=\{dir}/none"], ["run", "asks.wasm"])
   expect(
