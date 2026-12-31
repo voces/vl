@@ -1286,9 +1286,38 @@ function emitLet(pr: Printer, ix: i32, lv: LetView, indent: i32) {
   }
 }
 
+// The type in the source from `start` to `stop`, on one line. A line break inside
+// `<` or `(` leaves no space, and one behind the last part of a list takes its comma.
+function typeText(pr: Printer, start: i32, stop: i32): string {
+  if start < 0 || stop < start || stop > pr.src.length { return "" }
+  const src = pr.src.slice(start, stop)
+  let i = tokIndexAt(start)
+  if i < 0 || !hasNewline(src) { return collapseWs(src) }
+  let out = ""
+  let end = start
+  let last: TokKind = "LPAREN"
+  while i < tokStreamLen() && tokStart(i) < stop {
+    const at = tokStart(i)
+    if tokKind(i) != "NEWLINE" {
+      const k = tokKind(i)
+      const inner = k is "GT" | "SHR" | "USHR" | "RPAREN"
+      const comma = k == "COMMA"
+      if last == "COMMA" && !inner && k != "RBRACE" { out = out + "," }
+      const open = last is "LT" | "LPAREN"
+      if at > end && !inner && !open && !comma { out = out + " " }
+      const till = at + tokText(i).length
+      end = if till < stop { till } else { stop }
+      if !comma { out = out + pr.src.slice(at, end) }
+      last = k
+    }
+    i = i + 1
+  }
+  return out
+}
+
 // Recover a type-annotation node's source verbatim (collapsed whitespace).
 function recoverType(pr: Printer, ix: i32) {
-  return collapseWs(sliceNode(pr, ix))
+  return typeText(pr, nodePos(ix), nodeEndOf(ix))
 }
 
 function emitReturn(pr: Printer, node: RetStmt, indent: i32) {
@@ -2477,7 +2506,7 @@ function recoverIsType(pr: Printer, ix: i32, objIx: i32) {
   if i < 0 { i = 0 }
   while i < tokStreamLen() && tokStart(i) < stop {
     if tokKind(i) == "IS" && tokStart(i) >= nodeEndOf(objIx) {
-      return collapseWs(pr.src.slice(tokStart(i) + 2, stop))
+      return typeText(pr, tokStart(i + 1), stop)
     }
     i = i + 1
   }
@@ -2828,7 +2857,7 @@ function tyArgText(pr: Printer, ix: i32, stop: i32): string {
   if start < 0 || stop < start || stop > pr.src.length {
     return recoverType(pr, ix)
   }
-  return collapseWs(pr.src.slice(start, stop))
+  return typeText(pr, start, stop)
 }
 
 // The offset of the `(` opening `node`'s argument list: the first one at or after the

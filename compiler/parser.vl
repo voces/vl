@@ -427,11 +427,7 @@ function accept(kind: TokKind) {
 // The statement-sequence parsers already skip newlines in their own loops; this gives the
 // brace and `|` parsers the same tolerance.
 function skipNewlines() {
-  let going = peekKind() == "NEWLINE" || peekKind() == "SEMI"
-  while going {
-    P.pos = P.pos + 1
-    going = peekKind() == "NEWLINE" || peekKind() == "SEMI"
-  }
+  while peekKind() == "NEWLINE" { P.pos = P.pos + 1 }
   return 0
 }
 
@@ -1155,6 +1151,11 @@ function expectTypeGt(cx: ParseCx) {
   return 0
 }
 
+// Whether the cursor is on a token that `expectTypeGt` takes a `>` from.
+function atTypeGt(): boolean {
+  return peekKind() is "GT" | "SHR" | "USHR" | "GE" | "SHREQ" | "USHREQ"
+}
+
 // Splits the fused token at the cursor into its `>` run and an `=` (or `==`, taking an `=`
 // that abuts it) and consumes the run: one `>` now, `banked` more owed. The stream is rebuilt,
 // never edited in place, because the entry token bank holds the old array by reference.
@@ -1213,6 +1214,11 @@ function splitGtEq(cx: ParseCx, banked: i32) {
 // outer `|` extend the argument. The three continuation loops all read the token here.
 function atTypeCont(cx: ParseCx, kind: TokKind) {
   return cx.pendingGt == 0 && peekKind() == kind
+}
+
+// The line breaks behind a type argument. Where a `>` is owed, the list has ended already.
+function typeArgBreaks(cx: ParseCx) {
+  if cx.pendingGt == 0 { skipNewlines() }
 }
 
 // Whether the innermost scope already declares a `type` named `name`: the innermost block's own
@@ -1407,15 +1413,15 @@ function parseType(cx: ParseCx) {
   const root = tsPop()
   const ix = mkTypeRef(nm, p0)
   setAnnTs(ix, root)
-  // A well-formed annotation drains every `>` a `>>`/`>>>` banked (the credits
-  // are consumed by the enclosing generic closes inside the recursion above).
-  // A credit left here is an extra `>` — report it and drop it, or it would
-  // silently close some later unrelated generic annotation.
-  if cx.pendingGt > 0 {
-    cx.pendingGt = 0
-    parseErr("extra `>` in type annotation")
-  }
+  noExtraGt(cx)
   return ix
+}
+
+// Refuses a `>` that a `>>` or `>>>` banked and no enclosing type takes, at the end of a whole type.
+function noExtraGt(cx: ParseCx) {
+  if cx.pendingGt == 0 { return }
+  cx.pendingGt = 0
+  parseErr("extra `>` in type annotation")
 }
 
 // Parse a type annotation and return its synthetic name string (the lexeme the
@@ -1490,7 +1496,9 @@ function parseFnTypeParam(cx: ParseCx, names: string[], nameToks: i32[]) {
     nameToks.push(-1)
     names.push("")
   }
-  return parseTypeName(cx)
+  const name = parseTypeName(cx)
+  noExtraGt(cx)
+  return name
 }
 
 // The comma-joined parameter names a `TS_FUNC` node keeps as its `tsText`, or "" for an unnamed
@@ -1558,18 +1566,22 @@ function dupNameDiag(names: string[], toks: i32[], what: string): boolean {
 // arguments and the receiver is implicit. Renders to `f(A,B):R` and leaves one `TS_METHOD` root, result kid last.
 function parseMethodMemberTail(cx: ParseCx, fname: string, fm: i32) {
   advance() // "("
+  skipNewlines()
   let inner = ""
   const pnames: string[] = []
   const ptoks: i32[] = []
   if peekKind() != "RPAREN" {
     inner = parseFnTypeParam(cx, pnames, ptoks)
+    skipNewlines()
     let pmore = peekKind() == "COMMA"
     while pmore {
       advance() // ","
+      skipNewlines()
       if peekKind() == "RPAREN" {
         pmore = false // tolerated trailing comma, as the function-type arm allows
       } else {
         inner = inner + "," + parseFnTypeParam(cx, pnames, ptoks)
+        skipNewlines()
         pmore = peekKind() == "COMMA"
       }
     }
@@ -1590,6 +1602,7 @@ function parseMethodMemberTail(cx: ParseCx, fname: string, fm: i32) {
 // splitters honour it. Returns the synthetic name; `tm` is the atom's spelling mark.
 function parseParenTypeAtom(cx: ParseCx, tm: i32): string {
   let name = ""
+  const d0 = P.diags.length
   advance() // "("
   skipNewlines() // a long list may break after `(`, after each `,` and before `)`
   let inner = ""
@@ -1628,6 +1641,9 @@ function parseParenTypeAtom(cx: ParseCx, tm: i32): string {
     tsMk(TS_FUNC, pnameText, tm)
     if pnameText != "" { tsNoteParamNames() }
   } else {
+    if inner == "" && P.diags.length == d0 {
+      parseErr("`()` is no type: a function type is `() => T`", P.pos - 1)
+    }
     name = "(" + inner + ")"
     tsMk(TS_PAREN, "", tm)
   }
@@ -1696,7 +1712,7 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
     expectClose("RBRACK") // "]"
     expect("COLON")       // ":"
     const valName = parseTypeName(cx)
-    if peekKind() == "COMMA" { advance() }
+    if peekKind() is "COMMA" | "SEMI" { advance() }
     skipNewlines()
     expectClose("RBRACE") // "}"
     if bareKey {
@@ -1717,6 +1733,7 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
     // be a method (`{ toString(): string }`) — the same production, discriminated by the
     // `(` where a `:` would be. Only a bound can consume one; value position is refused.
     name = "{"
+    skipNewlines()
     let first = true
     let fgoing = peekKind() != "RBRACE"
     const seenNames: string[] = []
@@ -1737,8 +1754,10 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
         if !first { name = name + "," }
         name = name + parseMethodMemberTail(cx, fname, fm)
         first = false
+        skipNewlines()
         if peekKind() == "COMMA" {
           advance()
+          skipNewlines()
           fgoing = peekKind() != "RBRACE"
         } else {
           fgoing = false
@@ -1751,8 +1770,10 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
       if !first { name = name + "," }
       name = name + (if ro { RO_MARK } else { "" }) + fname + ":" + ftyName
       first = false
+      skipNewlines()
       if peekKind() == "COMMA" {
         advance()
+        skipNewlines()
         fgoing = peekKind() != "RBRACE"
       } else {
         fgoing = false
@@ -1799,15 +1820,18 @@ function parseNamedTypeAtom(cx: ParseCx, inAs: boolean, tm: i32): string {
     // `expectTypeGt`; while a `>` is banked this list is closed, so the comma after it
     // belongs to the enclosing list.
     advance() // "<"
+    skipNewlines()
     name = name + "<" + parseTypeName(cx)
+    typeArgBreaks(cx)
     let gmore = atTypeCont(cx, "COMMA")
     while gmore {
       advance() // ","
-      const gk = peekKind()
-      if gk == "GT" || gk == "SHR" || gk == "USHR" {
+      skipNewlines()
+      if atTypeGt() {
         gmore = false // trailing comma — the `>` closes the list
       } else {
         name = name + "," + parseTypeName(cx)
+        typeArgBreaks(cx)
         gmore = atTypeCont(cx, "COMMA")
       }
     }
@@ -2355,6 +2379,7 @@ function atReadonlyField(): boolean {
 // The type of a record type's field, marked where the field is `readonly`.
 function parseFieldType(cx: ParseCx, ro: boolean): string {
   const name = parseTypeName(cx)
+  noExtraGt(cx)
   if ro { tsWrap(TS_APP, RO_FIELD) }
   return name
 }
@@ -2363,6 +2388,11 @@ function parseFieldType(cx: ParseCx, ro: boolean): string {
 // there, so a document's `type`, `is` or `match` key is spelled as written.
 function kwFieldKind(k: TokKind): boolean {
   return k == "TYPE" || k == "IS" || k == "MATCH"
+}
+
+// Whether token `i` is such a keyword with its `:`, where a field without one needs a name.
+function kwFieldAt(i: i32): boolean {
+  return kwFieldKind(kindAt(i)) && kindAt(i + 1) == "COLON"
 }
 
 // An object literal `{ name: value, … }`, the cursor on the leading `{`. A field is
@@ -2545,14 +2575,19 @@ function tryCallTyArgs(cx: ParseCx, instOk: boolean, inType: boolean): i32[] {
   const starts: i32[] = []
   const ends: i32[] = []
   advance() // "<"
+  // Without a line break right behind the `<`, one further on belongs to a call's own arguments:
+  // `g(\n a < b,\n c > (d),\n)` passes two comparisons.
+  const broken = peekKind() == "NEWLINE"
   let ok = true
   let going = true
   while going {
+    if broken { skipNewlines() }
     starts.push(peekTok().start)
     names.push(parseTypeName(cx))
     // The argument ends where its last token does, less any `>` that token still owes.
     const lastTok = P.pos - 1
     ends.push(tokStart(lastTok) + tokText(lastTok).length - cx.pendingGt)
+    if broken { typeArgBreaks(cx) }
     if P.diags.length != saveDiags {
       ok = false
       going = false
@@ -2676,7 +2711,9 @@ function parsePostfix(cx: ParseCx) {
       advance()
       const brSavedI = cx.brDepth
       cx.brDepth = cx.brDepth + 1
+      skipNewlines()
       const index = parseExpr(cx)
+      skipNewlines()
       cx.brDepth = brSavedI
       expectClose("RBRACK")
       node = mkIndex(node, index, p0)
@@ -2984,6 +3021,7 @@ function parseIsType(cx: ParseCx) {
   cx.inferPatDepth = cx.inferPatDepth + 1
   const nm = parseTypeName(cx)
   cx.inferPatDepth = cx.inferPatDepth - 1
+  noExtraGt(cx)
   cx.lastTyTsRoot = tsPop()
   return nm
 }
@@ -2995,6 +3033,7 @@ function parseIsType(cx: ParseCx) {
 function parseAsType(cx: ParseCx) {
   cx.asTargetCtx = true
   const nm = parseTypeAtom(cx)
+  noExtraGt(cx)
   cx.lastTyTsRoot = tsPop()
   return nm
 }
@@ -3022,12 +3061,14 @@ function asTargetTakesTypeArgs(head: string): boolean {
 // the `UnionDecl` node (`setUdTs`) once the node exists.
 function parseVariantName(cx: ParseCx) {
   const nm = parseTypeIsect(cx)
+  noExtraGt(cx)
   cx.lastTyTsRoot = tsPop()
   return nm
 }
 
 function parseVariantAtom(cx: ParseCx) {
   const nm = parseTypeAtom(cx)
+  noExtraGt(cx)
   cx.lastTyTsRoot = tsPop()
   return nm
 }
@@ -3249,9 +3290,12 @@ function parsePatternFields(cx: ParseCx): PatParse {
     return out
   }
   expect("LBRACE")
+  skipNewlines()
   let going = peekKind() != "RBRACE"
   while going {
-    const ft = bindNameTok(cx, "a pattern field")
+    const keyed = kwFieldAt(P.pos)
+    const ft = if keyed { P.pos } else { bindNameTok(cx, "a pattern field") }
+    if keyed { advance() }
     if ft < 0 {
       going = false
     } else {
@@ -3262,7 +3306,10 @@ function parsePatternFields(cx: ParseCx): PatParse {
         out.names.push(tokText(nt))
         out.toks.push(nt)
       }
-      going = accept("COMMA") && peekKind() != "RBRACE"
+      skipNewlines()
+      const more = accept("COMMA")
+      if more { skipNewlines() }
+      going = more && peekKind() != "RBRACE"
     }
   }
   expectClose("RBRACE")
@@ -3349,27 +3396,44 @@ function parseLet(cx: ParseCx) {
   return ix
 }
 
+// Whether a type parameter list, the cursor behind its `<`, has a first name. `<>` is refused.
+function typeParamsStart(): boolean {
+  skipNewlines()
+  if atTypeGt() {
+    dgMarkLossless(P.diags.length)
+    parseErr("`<>` declares no type parameters: remove it, or name one, `<T>`")
+  }
+  return peekKind() == "IDENT"
+}
+
 // A generic alias's parameter list after its `<`, through the `>`: each name is pushed onto
 // `gpNames`, and the result is `base` with the list folded in (`Box<T>`).
-function parseTypeDeclTyParams(base: string, gpNames: string[]): string {
+function parseTypeDeclTyParams(
+  cx: ParseCx,
+  base: string,
+  gpNames: string[],
+): string {
   let name = base
   name = name + "<"
   let tfirst = true
-  let tgoing = peekKind() == "IDENT"
+  let tgoing = typeParamsStart()
   while tgoing {
     if !tfirst { name = name + "," }
     const tpn = advance().text
     name = name + tpn
     gpNames.push(tpn)
     tfirst = false
+    skipNewlines()
     if peekKind() == "COMMA" {
       advance()
+      skipNewlines()
       tgoing = peekKind() == "IDENT"
     } else {
       tgoing = false
     }
   }
-  expectClose("GT") // ">"
+  expectTypeGt(cx) // ">", which may touch the `=`
+  noExtraGt(cx)
   name = name + ">"
   return name
 }
@@ -3519,7 +3583,7 @@ function parseTypeDeclRow(cx: ParseCx, flatAt: i32): i32 {
   if peekKind() == "LT" {
     advance() // "<"
     gpBase = name
-    name = parseTypeDeclTyParams(name, gpNames)
+    name = parseTypeDeclTyParams(cx, name, gpNames)
   }
   const ownParams = gpNames.length
   // A body-scoped declaration is minted unique, and the scope row goes in before the
@@ -4651,7 +4715,7 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
   const btSaved = cx.btNames.length
   if peekKind() == "LT" {
     advance() // "<"
-    let tgoing = peekKind() == "IDENT"
+    let tgoing = typeParamsStart()
     while tgoing {
       const tpName = advance().text
       typarams.push(tpName)
@@ -4661,8 +4725,10 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
         tpBoundIxs.push(typarams.length - 1)
         tpBoundAnns.push(parseType(cx))
       }
+      skipNewlines()
       if peekKind() == "COMMA" {
         advance()
+        skipNewlines()
         tgoing = peekKind() == "IDENT"
       } else {
         tgoing = false
@@ -4948,12 +5014,16 @@ function parseIf(cx: ParseCx) {
     // `}` is merely followed by a newline must leave the cursor on that newline so the
     // enclosing statement loop sees the next statement.
     let look = P.pos
-    let scanning = kindAt(look) == "NEWLINE" || kindAt(look) == "SEMI"
-    while scanning {
+    let semi = -1
+    while kindAt(look) is "NEWLINE" | "SEMI" {
+      if kindAt(look) == "SEMI" && semi < 0 { semi = look }
       look = look + 1
-      scanning = kindAt(look) == "NEWLINE" || kindAt(look) == "SEMI"
     }
     if kindAt(look) == "ELSE" {
+      if semi >= 0 {
+        dgMarkLossless(P.diags.length)
+        parseErr("a `;` ends the `if`: remove it before `else`", semi)
+      }
       P.pos = look + 1 // consume the skipped newlines and the `else`
       if peekKind() == "IF" {
         more = true // the chain's next link: iterate, never recurse
@@ -4981,6 +5051,27 @@ function parseIf(cx: ParseCx) {
     out = mkIf(conds[i], thens[i], out, starts[i])
   }
   return out
+}
+
+// What separates two `match` arms: a `,` or a line break (statements.md S7.1), or both.
+function armSep() {
+  const broke = peekKind() == "NEWLINE" || kindAt(P.pos - 1) == "NEWLINE"
+  skipNewlines()
+  if accept("COMMA") {
+    skipNewlines()
+  } else if peekKind() == "SEMI" {
+    if !faultedBefore(P.pos, false) {
+      dgMarkLossless(P.diags.length)
+      parseErr("a `match` arm ends with a `,` or a new line, not with a `;`")
+    }
+    while peekKind() is "SEMI" | "NEWLINE" { advance() }
+    if accept("COMMA") { skipNewlines() }
+  } else if !broke
+    && !(peekKind() is "RBRACE" | "EOF")
+    && !faultedBefore(P.pos, false) {
+    dgMarkLossless(P.diags.length)
+    parseErr("expected `,` or a new line between two `match` arms")
+  }
 }
 
 // `match scrut { pat [| pat]* => body … }` — exhaustive value dispatch, reached from
@@ -5029,11 +5120,7 @@ function parseMatch(cx: ParseCx): i32 {
       body = parseExpr(cx)
     }
     bodies.push(body)
-    skipNewlines()
-    if peekKind() == "COMMA" {
-      advance()
-      skipNewlines()
-    }
+    armSep()
     going = peekKind() != "RBRACE" && peekKind() != "EOF"
   }
   expectClose("RBRACE")
@@ -5071,6 +5158,7 @@ function parseTypeMatch(cx: ParseCx, scrut: i32, name: string, p0: i32): i32 {
       cx.inferPatDepth = cx.inferPatDepth + 1
       const nm = parseTypeName(cx)
       cx.inferPatDepth = cx.inferPatDepth - 1
+      noExtraGt(cx)
       const root = tsPop()
       pat = synPush({ tpScrut: scrut, tpTy: nm, pos: pp }, pp)
       setAnnTs(pat, root)
@@ -5088,11 +5176,7 @@ function parseTypeMatch(cx: ParseCx, scrut: i32, name: string, p0: i32): i32 {
     }
     shapeScopeClose(cx, sc)
     bodies.push(body)
-    skipNewlines()
-    if peekKind() == "COMMA" {
-      advance()
-      skipNewlines()
-    }
+    armSep()
     going = peekKind() != "RBRACE" && peekKind() != "EOF"
   }
   expectClose("RBRACE")
@@ -5197,6 +5281,7 @@ function parseMatchPattern(cx: ParseCx, scrut: i32, binds: i32[]): i32 {
     // immediately after — `parseIsType`'s contract, with `parseTypeAtom` in place of
     // `parseTypeName` (the atom leaves exactly one root, including on its error arm).
     const nm = parseTypeAtom(cx)
+    noExtraGt(cx)
     const root = tsPop()
     const isIx = synPush({ tpScrut: scrut, tpTy: nm, pos: pp }, pp)
     setAnnTs(isIx, root)
@@ -5244,10 +5329,7 @@ function parseMatchPayloadFields(base: i32, lets: i32[]) {
   while going {
     const fp = peekTok().start
     // A keyword field (`kwFieldKind`) binds only under another name (`type: t`, `is: i`).
-    if (
-      peekKind() == "IDENT"
-      || (kwFieldKind(peekKind()) && peek2Kind() == "COLON")
-    ) {
+    if peekKind() == "IDENT" || kwFieldAt(P.pos) {
       const fname = advance().text
       if peekKind() == "COLON" {
         advance() // ":"
@@ -5261,11 +5343,11 @@ function parseMatchPayloadFields(base: i32, lets: i32[]) {
       advance()
     }
     skipNewlines()
-    if peekKind() == "COMMA" {
-      advance()
+    going = takeSep(atFieldName())
+    if going {
       skipNewlines()
+      going = peekKind() != "RBRACE" && peekKind() != "EOF"
     }
-    going = peekKind() != "RBRACE" && peekKind() != "EOF"
   }
   expectClose("RBRACE")
 }
@@ -5996,7 +6078,7 @@ function looksLikeFieldList(bracePos: i32): boolean {
   const empty = kindAt(i) == "RBRACE"
   if empty { return false }
   while true {
-    const name = kindAt(i) == "IDENT"
+    const name = kindAt(i) == "IDENT" || kwFieldAt(i)
     const spread = kindAt(i) == "ELLIPSIS"
     if !name && !spread { return false }
     if spread {
@@ -6060,7 +6142,7 @@ function looksLikeObject(bracePos: i32) {
   if first == "RBRACE" { return true }
   if atFieldWalk(i) && walkHeadIsRecord(i) { return true }
   // `type` opens a declaration only before a name, so `{ type: … }` is an object.
-  if kwFieldKind(first) && kindAt(i + 1) == "COLON" { return true }
+  if kwFieldAt(i) { return true }
   if isStmtKeyword(first) { return false }
   if first == "IDENT" || first == "STRING" {
     let j = i + 1
@@ -6447,6 +6529,8 @@ export function readModClause(toks: Tok[], kw: i32): ModClause {
   let inList = false
   let listed = false
   let needComma = false
+  // Nothing stands since the `{` or the last comma.
+  let empty = true
   // The first token outside the braces with no place there, and what belongs at it.
   let stray = -1
   let due = "`{`"
@@ -6484,7 +6568,9 @@ export function readModClause(toks: Tok[], kw: i32): ModClause {
       if close {
         inList = false
       } else if comma {
+        if empty { c.faults.push({ msg: "expected a name but found `,`", at }) }
         needComma = false
+        empty = true
       } else if !brk {
         if needComma || !named {
           const want = if needComma { "`,`" } else { "a name" }
@@ -6493,6 +6579,7 @@ export function readModClause(toks: Tok[], kw: i32): ModClause {
           )
         }
         needComma = named
+        empty = false
         if named {
           const as = at + 2 < toks.length
             && toks[at + 1].kind == "IDENT"

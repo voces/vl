@@ -153,9 +153,13 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   that removes it prints from the AST.
 - A statement whose comment no printer places is kept as written (`fmtKeepAt`). No program in the
   tree reaches it; a comment in a gap such as `if a // why` does.
-- A line break inside explicit type arguments (`h<i32` then `>(null)`), or after a type in
-  `x is B` then `| null`, parses as comparisons, and the one-line form does not. `formatSrc` sees
-  the node counts differ and leaves such a file unformatted.
+- A line break after a type in `x is B` then `| null` parses as the end of the test, and the
+  one-line form does not. `formatSrc` sees the node counts differ and leaves such a file
+  unformatted. So does a `<` list after a value with a line break, but none right behind its `<`
+  (`h<i32` then `>(null)`; `g(`, `a < b,`, `c > (d))`): it is comparisons, and on one line type
+  arguments.
+- A type written over lines prints on one line (`typeText`), without the comma behind its last
+  part. A list of parts too wide for a line stays on it.
 - The drift check does not compare what `emitImports` hoists (imports, `export { … } from` and
   the comments it moves with them, `hoisted`), only counts the comments, and accepts an added `:`, `=` or `>` anywhere, which the arrow form of an object's method
   needs; the parse of the output is the check on those.
