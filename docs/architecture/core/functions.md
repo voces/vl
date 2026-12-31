@@ -16,6 +16,7 @@ walk of the call, gives its types.
 - `calls.vl:callValue`: every call of a value. It goes to a known function by name, to `sets.vl:callOneOf` for one of
   several, and to `stands.vl:callThrough` for one of a written type.
 - `stands.vl:stood`: every function that goes to a written type.
+- `deliver.vl:agreeing` and `ofResult`: which of several function types a function takes, for every caller that asks.
 - `values.vl:isAt` and `values.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
   `storage.vl:allBroken`: what a write through one reaches, for `writes.vl` and `export_slots.vl:takeWritten`.
 - What a call through a written type may write is "anything" where a module is walked, since one above may put a function
@@ -324,6 +325,8 @@ Each of these is refused by name.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
   stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
   writes (`own_records.vl`).
+- A lambda in place at a union takes the types of its unwritten parameters from the members with its written ones, and is
+  refused where its body fits only another. `functions.vl:takesWritten` judges what is written beside `stands.vl:standsAt`.
 - A call of a value of type `F | G` that no test has narrowed, where their parameters differ and neither takes the other.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.

@@ -195,10 +195,10 @@ print(f(1)) // refused: wrong number of arguments: expected 0, got 1
 > that is no function, where the list, map or record came through a parameter, and, inside a function, in a
 > field, list or map of the function around it.
 
-**A union of function types.** A function takes the member that is written as it is
-([types.md §T3.1a](types.md#t3-1a)): one with as many parameters, and the same type wherever a parameter has one.
-If there are several, the one with the function's result. If none is, it takes the only member it fits. If it
-fits several, or none, it is refused.
+**A union of function types.** Of the members it fits, a function takes the one with the same parameters: as many,
+and the same type wherever one is written ([types.md §T3.1a](types.md#t3-1a)). If there are several, it takes the one
+with its result. If there is none, it takes the only member it fits. If it fits several, or none, it is refused.
+A parameter `a?: i32` has the type `i32 | null`, or `i32` if only that agrees.
 
 ```vl
 type F = ((a: i32) => string) | ((a: i32) => boolean)
@@ -263,8 +263,8 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 > `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
 > test is refused as "not built yet: a test between two function types".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
-> A lambda in place that has the parameters of only one member of a union is refused if its body doesn't give that
-> member's result, though it may fit another.
+> At `((a: i32) => i32) | ((a: string, b: i32) => string)`, `(a, b?: i32) => 1` is refused if written in place. It
+> takes the first member if it is in a variable.
 
 ### <a id="t8-4"></a>**T8.4** Comparing functions
 
