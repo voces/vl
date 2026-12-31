@@ -2022,7 +2022,10 @@ export class Interp {
       const sArms = armsOf(st);
       const tArms = armsOf(testTy);
       if (sArms.some((a) => this.hasNominal(a, env)) || tArms.some((a) => this.hasNominal(a, env))) {
-        const keep = tArms.filter((r) => sArms.some((s) => this.fits(v, s, env) && this.brandCompat(s, r, env)));
+        // T10.2: a value equal to a literal beside a nominal type is the literal.
+        const held = sArms.filter((s) => this.fits(v, s, env));
+        const lits = held.filter((s) => this.resolve(s, env).k === "lit");
+        const keep = tArms.filter((r) => (lits.length ? lits : held).some((s) => this.brandCompat(s, r, env)));
         if (keep.length === 0) return false;
         testTy = keep.length === 1 ? keep[0] : { k: "union", arms: keep };
       }
