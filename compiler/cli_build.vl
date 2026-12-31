@@ -7,12 +7,19 @@
 // the compile cache. Everything else is here: the heap-window checks, `--dts`, the source map,
 // the `-O` chain (`opt_pipe.vl`) and its rung, `--wat`, and the engine's verdict.
 
-import { indexOf, join } from "std:str"
+import { indexOf, join, trim } from "std:str"
+import { a2lParseMap } from "./addr2line"
+import { countLines } from "./line_counts"
 import { CmdLine, argsAll, argsGet, argsHex, argsI64Str } from "./cli_args"
 import { helpStyled } from "./cli_help"
 import { i32ToStr } from "./ast"
 import { cliSplitLines } from "./cli_util"
-import { builtBoundary, builtChunks } from "./driver"
+import {
+  boxedListNotes,
+  builtBoundary,
+  builtChunks,
+  sourceSpelled,
+} from "./driver"
 import {
   setHeapWindow,
   setImportMemory,
@@ -112,8 +119,9 @@ export type Build = {
   keep: string,
   names: boolean,
   map: boolean,
-  rung: i32, // 1 for `-O`, 3 for `-O3`, 0 for neither
-  low: i32,  // the `--low-memory-unused` bytes, -1 for none
+  lines: boolean, // the module counts its objects by line (`line_counts.vl`), for `vl run --profile=lines`
+  rung: i32,      // 1 for `-O`, 3 for `-O3`, 0 for neither
+  low: i32,       // the `--low-memory-unused` bytes, -1 for none
   // The host's facts (`--build-host=`): the chain's option bits, `1` at 2 when `vl run` asked for
   // the module, `macos` at 7 when the install hint is macOS's,
   // and for `vl run` the `--root` directory, `1` when stdin is a terminal and `1` when the source is
@@ -150,6 +158,7 @@ export function buildBegin(
   args: CmdLine,
   hostFacts: string,
   wasmtime: boolean,
+  lines: boolean = false,
 ): Build {
   const opt = argsGet(args, "opt")
   const facts = cliSplitLines(hostFacts)
@@ -160,8 +169,9 @@ export function buildBegin(
     out: argsGet(args, "out"),
     dts: argsGet(args, "dts"),
     keep: argsGet(args, "keep-invalid"),
-    names: argsGet(args, "names") != "",
-    map: argsGet(args, "source-map") != "",
+    names: lines || argsGet(args, "names") != "",
+    map: lines || argsGet(args, "source-map") != "",
+    lines,
     rung: if opt == "O3" { 3 } else if opt != "" { 1 } else { 0 },
     low: bNum(argsGet(args, "low-memory"), -1),
     facts,
@@ -246,7 +256,7 @@ export function buildAfterCompile(
     for i in 0 until dtsLen() { b.push(dtsAt(i) as% u8) }
     bld.dtsText = __str_from_bytes__(b, 0, b.length)
   }
-  if bld.map {
+  if bld.map && !bld.lines {
     return bAsk(bld, BUILD_REALPATH, bDirOf(bld.out), "", [], K_REAL_OUT)
   }
   return bSections(bld)
@@ -468,7 +478,7 @@ function bNextStage(bld: Build): i32 {
 // The module the chain ended with (or the emitter's, with no `-O`): its map and its
 // `sourceMappingURL`, named by the map's file name so the two move together.
 function bAfterOpt(bld: Build): i32 {
-  if bld.map {
+  if bld.map && !bld.lines {
     const mp = bld.out + ".map"
     bPut(bld, BUILD_WRITE_FILE, mp, bld.mapText, [])
     const url = spFileName(mp)
@@ -482,7 +492,7 @@ function bAfterOpt(bld: Build): i32 {
       "wrote " + bOutLabel(bld) + " (" + i32ToStr(bld.module.length) + " bytes)",
     )
   }
-  if bld.map { bErr(bld, "wrote " + bld.out + ".map") }
+  if bld.map && !bld.lines { bErr(bld, "wrote " + bld.out + ".map") }
   if bld.dts != "" {
     bPut(bld, BUILD_WRITE_FILE, bld.dts, bld.dtsText, [])
     bErr(bld, "wrote " + bld.dts)
@@ -531,8 +541,37 @@ function bFail(bld: Build, line: string, code: BuildExit): i32 {
 
 // The finished module: `vl run` hands it to the host to run, `vl build` is done.
 function bBuilt(bld: Build): i32 {
-  if bRun(bld) { return bAsk(bld, BUILD_RUN, "", "", bld.module, K_RAN) }
+  if bRun(bld) {
+    return bAsk(
+      bld,
+      BUILD_RUN,
+      "",
+      "",
+      if bld.lines { bCounting(bld) } else { bld.module },
+      K_RAN,
+    )
+  }
   return bEnd(bld, 0)
+}
+
+// The finished module, counting its objects by line. Its `vl-src` is of other bytes, and the new module has its own.
+function bCounting(bld: Build): u8[] {
+  const map = a2lParseMap(bld.mapText)
+  const texts: Map<string, string[]> = Map()
+  const textOf = (file: string, line: i32) => {
+    const lines = texts[file] ?? cliSplitLines(sourceSpelled(file))
+    texts[file] = lines
+    return if line < 1 || line > lines.length { "" } else { lines[line - 1].trim() }
+  }
+  const plain = optStripOf(bld.module, "vl-src")
+  const notes = if bld.rung == 0 { [
+    {
+      file: "",
+      line: 0,
+      text: "this build stores no list flat; `-O` does, and says why where it does not",
+    },
+  ] } else { boxedListNotes() }
+  return if map == null { plain } else { countLines(plain, map, textOf, notes) ?? plain }
 }
 
 function bRun(bld: Build): boolean { return bld.facts[2] == "1" }

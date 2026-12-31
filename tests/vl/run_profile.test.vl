@@ -1,7 +1,8 @@
 // `vl run --profile`: samples the user program, not the compiler. A JSON run writes a Firefox
 // profiler file whose frames name the program's own functions, prints the compile and run
 // times and ranks the functions by self time; a program that leaves by `exit` still writes it;
-// a bare `--profile=` and `--profile` under another engine are usage errors (exit 2).
+// `--profile=lines` reports by source line and
+// writes no file; a bare `--profile=` and `--profile` under another engine are usage errors (exit 2).
 
 import { fail, it } from "std:test"
 import { ProcessOutput } from "std:process"
@@ -85,5 +86,85 @@ it("run --profile: an empty value and a JS engine are usage errors", () => {
   const node = runVl(["run", src, "--profile", "--engine=node"])
   if node.code != 2 || !node.err.includes("drop `--engine`") {
     fail("--engine=node: exit \{node.code}\nstderr: " + node.err)
+  }
+})
+
+// Line 5 makes 1,000 records of 24 bytes that line 6 writes to, line 8 as many that a flat list holds.
+const LISTS = "type P = { x: i32, y: i32 }\n"
+  + "type Q = { x: i32, y: i32, z: i32 }\n"
+  + "function main() {\n"
+  + "  const ps: P[] = []\n"
+  + "  for i in 0 until 1000 { ps.push({ x: i, y: i }) }\n"
+  + "  for p in ps { p.x += 1 }\n"
+  + "  const qs: Q[] = []\n"
+  + "  for i in 0 until 1000 { qs.push({ x: i, y: i, z: 1 }) }\n"
+  + "  let s = ps[3].x\n"
+  + "  for q in qs { s = s ^ q.x ^ q.y ^ q.z }\n"
+  + "  print(s)\n"
+  + "}\n"
+  + "main()\n"
+
+// The rows of the report under the line `at`, up to the next line.
+function rowsOf(err: string, at: string): string {
+  let out = ""
+  let on = false
+  for l in split(err, "\n") {
+    if l.includes(".vl:") && l.slice(0, 16).trim() != "-" {
+      on = l.includes(at + "  ")
+    }
+    if on { out += l + "\n" }
+  }
+  return out
+}
+
+it(
+  "run --profile=lines: counts the objects of each line, and says why a list is not flat",
+  () => {
+    const dir = scratchDir("run-profile-lines")
+    const src = writeIn(dir, "lists.vl", LISTS)
+    for opt in ["", "-O"] {
+      const args = ["run", src, "--profile=lines"]
+      if opt != "" { args.push(opt) }
+      const r = runVl(args)
+      if r.code != 0 || r.out != "4\n" {
+        fail("exit \{r.code}, printed " + r.out + "\nstderr: " + r.err)
+      }
+      const boxed = rowsOf(r.err, "lists.vl:5")
+      if !boxed.includes("1,000 objects of 24 bytes") {
+        fail("line 5 " + opt + ":\n" + r.err)
+      }
+      const said = "not stored flat: a field of its records is written"
+      if boxed.includes(said) != (opt == "-O") {
+        fail("the reason at line 5 " + opt + ":\n" + r.err)
+      }
+      const flat = rowsOf(r.err, "lists.vl:8")
+      if flat.includes("1,000 objects") != (opt == "") {
+        fail("line 8 " + opt + ":\n" + r.err)
+      }
+      if flat.includes("not stored flat") {
+        fail("line 8 is flat " + opt + ":\n" + r.err)
+      }
+    }
+  },
+)
+
+it("run --profile=lines: reports on a program that exits or traps", () => {
+  const dir = scratchDir("run-profile-lines-end")
+  const head = "import { exit } from \"std:process\"\ntype P = { x: i32 }\nconst ps: P[] = []\nfor i in 0 until 50 { ps.push({ x: i }) }\n"
+  const ends = [
+    { tail: "exit(3)\n", err: "" },
+    {
+      tail: "if ps.length > 99 { exit(1) }\nprint(ps[50].x)\n",
+      err: "end.vl:6",
+    },
+  ]
+  for e in ends {
+    const src = writeIn(dir, "end.vl", head + e.tail)
+    const r = runVl(["run", src, "--profile=lines"])
+    if r.code == 0 { fail("exit 0\nstderr: " + r.err) }
+    if !rowsOf(r.err, "end.vl:4").includes("50 objects")
+      || !r.err.includes(e.err) {
+      fail("no counts, or no place of the trap:\n" + r.err)
+    }
   }
 })

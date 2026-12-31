@@ -1,0 +1,112 @@
+// Why lists of an `-O` build are not stored flat (`ir_flat.vl`), said at the lines that fill them, for
+// `vl run --profile=lines`.
+import { i32ToStr } from "./ast"
+import { Closed, SourcePlace } from "./core/closed"
+import { BoxedWhy, IrPlace, Module } from "./gen_state"
+import {
+  RListPush,
+  RMakeList,
+  SEffect,
+  SLet,
+  SListSet,
+  SSetField,
+  irOpndRep,
+} from "./ir"
+import { MAX_LANES, READS_PER_STORE, nonNull } from "./ir_flat"
+import { LineNote } from "./line_counts"
+import { newLines, placesIn } from "./native/lines"
+import { repStoreBack } from "./ir_rep_store"
+import { RList } from "./rep_node"
+import { repNodeAt } from "./rep_table"
+import { recHeapOf } from "./ir_reps"
+import { join, startsWith } from "std:str"
+
+// One note for each list backing that stays boxed, at the first line of the program that fills such a list.
+export function boxedNotes(
+  p: Closed,
+  placeOf: (node: i32) => SourcePlace,
+): LineNote[] {
+  const gen = p.gen
+  if gen == null || gen.boxed.length == 0 { return [] }
+  const lines = newLines()
+  const placed: Map<string, i32[]> = Map()
+  // The line of the program that `x` is of, or null.
+  const lineOf = (x: IrPlace): SourcePlace | null => {
+    const name = x.ipFn.irName
+    const fn = p.numbers[name] ?? -1
+    const ats = placed[name] ?? placesIn(lines, p.sources, x.ipFn, fn)
+    placed[name] = ats
+    if ats[x.ipNode] < 0 { return null }
+    const l = lines.places[ats[x.ipNode]]
+    const s = placeOf(
+      if l.node < 0 { p.sources[l.fn]?.decl ?? -1 } else { l.node },
+    )
+    return if s.line < 1 || startsWith(s.file, "std:") { null } else { s }
+  }
+  const { fills, writes } = storesOf(p, gen, lineOf)
+  const out: LineNote[] = []
+  for back, s in fills {
+    const why = (gen.boxed[back] ?? []).map((w) => {
+      const by = if w.bwAt != null { lineOf(w.bwAt) } else if w.bwWhy == "written" { writes[s.rec] ?? null } else { null }
+      return sentence(w, by != null)
+        + (if by == null { "" } else { " (" + by.file + ":" + i32ToStr(by.line) + ")" })
+    })
+    out.push(
+      {
+        file: s.at.file,
+        line: s.at.line,
+        text: "the list filled here is not stored flat: " + join(why, "; "),
+      },
+    )
+  }
+  return out
+}
+
+// By boxed backing, the first line that puts a record in it, with the record's heap type; and by heap type the
+// first line that writes a field.
+function storesOf(
+  p: Closed,
+  gen: Module,
+  lineOf: (x: IrPlace) => SourcePlace | null,
+) {
+  const fills: Map<i32, { at: SourcePlace, rec: i32 }> = Map()
+  const writes: Map<i32, SourcePlace> = Map()
+  for f in p.fns {
+    for n, id in f.irNodes {
+      if n is SSetField {
+        const h = recHeapOf(gen.reps, irOpndRep(f, n.sfV))
+        const at = if writes.has(h) { null } else { lineOf({ ipFn: f, ipNode: id }) }
+        if at != null { writes[h] = at }
+        continue
+      }
+      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+      const l = if n is SListSet { irOpndRep(f, n.lsV) } else if r is RListPush { irOpndRep(f, r.lpV) } else if n is SLet && r is RMakeList && r.mlElems.length > 0 { f.irVars[n.lDst].vRep } else { -1 }
+      if l < 0 { continue }
+      const list = nonNull(gen.reps, l)
+      const e = repNodeAt(gen.reps, list)
+      const back = repStoreBack(gen.reps, list)
+      if !(e is RList) || !gen.boxed.has(back) || fills.has(back) { continue }
+      const at = lineOf({ ipFn: f, ipNode: id })
+      if at != null {
+        fills[back] = { at, rec: recHeapOf(gen.reps, e.rlsElem) }
+      }
+    }
+  }
+  return { fills, writes }
+}
+
+// `w` in words. `placed`: its line follows.
+function sentence(w: BoxedWhy, placed: boolean): string {
+  return match w.bwWhy {
+    "shape" => "its records have fields of different types, or more than "
+      + i32ToStr(MAX_LANES)
+    "written" => if placed { "a field of its records is written" } else { "its records are compared by identity, or a host may do so" }
+    "kin" => "the type of its records extends another, or is extended"
+    "filled" => "one record fills several places"
+    "whole" => "a whole record of it is kept or passed on"
+    "read" => "the code reads more than "
+      + i32ToStr(READS_PER_STORE)
+      + " fields for each that it stores"
+    "shared" => "a map, or a list of another type, has the same storage"
+  }
+}
