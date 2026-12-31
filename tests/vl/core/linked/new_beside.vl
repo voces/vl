@@ -250,3 +250,94 @@ it("keeps records apart whose fields hold two `new` types beside null", () => {
     "false true",
   )
 })
+
+it("keeps a `new` type beside a literal out of a test for its base", () => {
+  expect(
+    prints(
+      "new-literal-base",
+      [
+        "type Id = new string",
+        "function f(x: Id | \"none\" | i32): string { if x is string { return x }; return \"other\" }",
+        "print(f(\"a\" as Id))",
+        "print(f(\"none\"))",
+        "function g(x: Id | \"none\" | i32): string { return match x { string => \"text\", Id => \"id\", _ => \"number\" } }",
+        "print(g(\"a\" as Id))",
+        "print(g(\"none\"))",
+        "print(g(3))",
+        "function h(x: Id | \"none\" | i32): boolean { return (x as? string) == null }",
+        "print(h(\"a\" as Id))",
+        "print(h(\"none\"))",
+        "type N = new i32",
+        "function k(x: N | 3 | 4 | null): string { return if x is i32 { \"i\\{x + 1}\" } else if x is N { \"n\" } else { \"0\" } }",
+        "print(k(4))",
+        "print(k(5 as N))",
+        "function p(r: { v: Id | \"none\", w: i32 }): boolean { return r is { v: string } }",
+        "print(p({ v: \"z\" as Id, w: 1 }))",
+        "print(p({ v: \"none\", w: 1 }))",
+      ],
+    ),
+  ).toEqual(
+    "other none id text number true false i5 n true true",
+  )
+})
+
+it(
+  "finds a `new` type inside another one in a record that passed a test at the base",
+  () => {
+    const types = [
+      "type M = new i32",
+      "type B = new (M | string)",
+      "const m = 1 as M as B",
+      "const s = \"a\" as B",
+    ]
+    const told = (name: string, t: string, a: string, b: string) => "function \{name}(r: \{t}): string { if r is \{a} { if r is \{b} { return \"in\" }; return \"base\" }; return \"no\" }"
+    expect(
+      prints(
+        "new-inside-passed",
+        types.concat(
+          [
+            "type R = { b: B, k: i32 }",
+            told("r", "R", "{ b: i32 }", "{ b: M }"),
+            "print(r({ b: m, k: 1 }))",
+            "print(r({ b: s, k: 1 }))",
+            "type S = { b: M, k: i32 }",
+            "type Q = { b: B, k: i32 }",
+            told("q", "Q", "{ b: i32 }", "S"),
+            "print(q({ b: m, k: 1 }))",
+            "type U = { r: R } | { z: i32 }",
+            told("u", "U", "{ r: { b: i32 } }", "{ r: { b: M } }"),
+            "print(u({ r: { b: m, k: 1 } }))",
+            "print(u({ z: 1 }))",
+            "type T = { a: B, next: T | null }",
+            told("t", "T", "{ next: { a: i32 } }", "{ next: { a: M } }"),
+            "print(t({ a: s, next: { a: m, next: null } }))",
+            "type V = { b: M | string } | { z: i32 }",
+            "function v(r: V): i32 { if r is { b: i32 } { if r is { b: M } { const x: M = r.b; return x as i32 } }; return 0 }",
+            "print(v({ b: 7 as M }))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "in no in in no in 7",
+    )
+  },
+)
+
+it(
+  "refuses a test for a `new` type of a part that a test before took for its base",
+  () => {
+    const types = "type M = new i32\ntype N = new (i32 | f64)\ntype R = { b: N | M[] | string, k: M | string }\n"
+    for body in [
+      "if r is { b: i32 } { return r is { b: N } }",
+      "if r is { b: i32 } { return match r { { b: N } => true, _ => false } }",
+      "if r is { k: i32 } { return r.k is M }",
+      "if r is { k: i32 } { return match r.k { M => true, _ => false } }",
+    ] {
+      expect(
+        wrong(types + "function f(r: R): boolean { \{body}; return false }"),
+      ).toEqual(
+        "not built yet: a test for a `new` type after a test for a part of what it is made of",
+      )
+    }
+  },
+)

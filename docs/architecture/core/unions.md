@@ -111,10 +111,11 @@ what it is made of, and nothing else passes as a nominal type ([T10.2](../../spe
 [undecided arguments](tested-empty.md). Nothing in a value says a nominal type, so the program looks at the types without
 them (`shapes.vl:nameless`). Beside literals of its base, a value equal to one of them is that member and any other is of
 the nominal type: `split` gives a literal to its own member alone, and the look asks for none of them
-(`looks.vl:literalsBeside`). The same walk also says where such a look takes a value that the types rule out
-(`fits.vl:namesTest`, `BY_NAME`). It is asked of each type of value that the program puts in a slot of a tested type or of
-a union with one, also of a record with fields that the slot doesn't name. Where all those stored alike pass, or none
-does, the types answer, and where a look would mistake one the test is refused (`looks.vl:namesSay`).
+(`looks.vl:literalsBeside`), or for them alone where the base is asked for (`hasNamedBeside`). The same walk also says where
+such a look takes a value that the types rule out (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type of value that
+the program puts in a slot of a tested type or of a union with one, also of a record with fields that the slot doesn't name.
+Where all those stored alike pass, or none does, the types answer, and where a look would mistake one the test is refused
+(`looks.vl:namesSay`).
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
 `types.vl:opened` lists them for every step that reads, fills or compares one. A test for one of them splits it into them
@@ -227,8 +228,8 @@ in unions share a value whatever their fields, but two that only a `new` type ke
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - A part of a nominal type read as `never` past a test at its base: the read asks `joins.vl:passedPart`, and the meeting of
   records keeps what passed by its base (`passedAs`). One read as its base past a test that guards nothing: `pastTest`. One
-  read so after or in a test that names the type: `ownAgain` and `askedOf`, by the rule of `pastTest` (`namedAgain`).
-- A literal that a test, a compare or a cast takes for the `new` type beside it: all ask `fits.vl:isLiteralMember` or `literalsOf`.
+  read so after or in a test that names the type: `ownAgain` and `askedOf`, by `namedAgain`; else `inParts` refuses.
+- A literal taken for the `new` type beside it, or the reverse: all ask `fits.vl:isLiteralMember` or `literalsOf`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
@@ -290,7 +291,7 @@ What gives a wrong answer without a message is in [core-open-work.md](../../inte
 **A constant before a value of a `new` type.** Values meet two at a time, so a constant that met something else first has the
 type of the base, and is then refused beside `m`. A value of the type before it, or a written type, runs.
 
-- Results `"a"`, `"b"` and then `id`; `null`, `{ v: 4 }` and `{ v: m }`; `break { v: 4 }`, then `break { v: m }`; `[null, { v: 4 }, { v: m }]`.
+- Results `"a"`, `"b"` and then `id`; `null`, `{ v: 4 }` and `{ v: m }`, also in a list; `break { v: 4 }`, then `break { v: m }`.
 - `if a { m } else if b { null } else { 3 }`, and a choice of texts in a record beside a `new string`. One of numbers runs.
 - `[l, three]` for an `l` of a `new i64` and `three` a constant or an `i32` variable, compared with a list.
 
@@ -311,8 +312,8 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 
 **Tests and members**
 
-- A test, pattern or cast for a `new` type of several types is refused past one for a part or a literal of it
-  (`joins.vl:inParts`): `x is N` past `if x is i32 { … }` for an `x: N | string`, `N` a `new (i32 | f64)`.
+- A test, pattern or cast for a `new` type is refused where one before it left only what the type is made of
+  (`joins.vl:inParts`): `x is N` past `if x is i32 { … }` for `N` a `new (i32 | f64)`, and `r.b is M` past `r is { b: i32 }`.
 - A test that only a nominal type inside a record, a list or a map decides is refused where some value that the program
   makes asks for that. One such value counts in every slot of its type: a `User` and an `Order` pushed to one `{ name:
   string }[]` have a test of `User | { name: string }` for `User` refused.
@@ -327,8 +328,8 @@ type of the base, and is then refused beside `m`. A value of the type before it,
   two records deep, and `w.t` of a `const w = o` past `o is { a: i32 | null, t: i32 }` where another member has no `t`.
 - Past `o is { a: "d" | null }`, `o is R` doesn't make `o` an `R` where `R` has an `a: K | null` for `K` a `new string` and another
   member of `o` has one too. Nor is a link `o.next`, past two tests, of its own type where another member may hide it.
-- `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so are `if b is N { b } else { null }`
-  and the other fields of `r` past `r is { b: N }`.
+- `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so so are `if b is N { b } else { null }`
+  and the other fields of `r` past `r is { b: N }` or `r is { b: i32 }`.
 - A `match` with arms for `true` and `false` on a `new boolean` is refused as missing it.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
   where the program puts one there whose own functions pass (`looks.vl:holdsNearly`). For a new record any function that
