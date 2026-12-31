@@ -78,6 +78,7 @@ callee ends in a call itself (`loosens`): in a copy that call would keep the fra
 wait in places of their own there, so none has to leave its place for a copy.
 
 **Early returns.** A callee may return before its end where each `return` ends its body or an arm of an `if` that does
+and gives no value
 (`compiler/ir_copy.vl:irTailReturns`): what follows the `if` becomes its other arm, and each value goes to one local.
 Where the test is a constant, only the arm it takes is copied, with what follows if that arm doesn't return.
 
