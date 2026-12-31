@@ -72,6 +72,8 @@ import {
   U8,
   VOID,
   intText,
+  isOneForm,
+  keyedNamed,
   typeAt,
 } from "./table"
 import { listOf, mapOf, setOf, slotType } from "./types"
@@ -473,7 +475,7 @@ export function widerNote(
   around: Around,
 ): string {
   const a = kindOf(ts, from)
-  const place = membersOf(ts, to).find((m) => kindOf(ts, m).form == a.form)
+  const place = membersOf(ts, to).find((m) => isOneForm(kindOf(ts, m), a))
   if place == null || !["list", "map", "set"].includes(a.form) { return "" }
   const b = kindOf(ts, place)
   const last = a.kids.length - 1
@@ -504,8 +506,8 @@ export function widerNote(
   const want = showType(ts, wants)
   const view = match a.form {
     "list" => listOf(ts, wants, true)
-    "map" => mapOf(ts, b.kids[0], wants, true)
-    _ => setOf(ts, wants, true)
+    "map" => mapOf(ts, b.kids[0], wants, true, a.name)
+    _ => setOf(ts, wants, true, a.name)
   }
   const ways: string[] = []
   if a.form == "list" {
@@ -582,7 +584,7 @@ export type Emptied = {
   decl: LetDecl,
   // The node of the declaration.
   at: i32,
-  // "list", "Map" or "Set".
+  // "list", or the name of a type that `keyedNamed` knows.
   kind: string,
   first: i32,
   text: string,
@@ -605,7 +607,7 @@ export function emptiedAt(
   if !(decl is LetDecl) || decl.letType >= 0 { return null }
   const init = nodeOr(decl.letInit)
   const callee = if init is Call && init.callArgs.length == 0 { nodeOr(init.callFn) } else { null }
-  const kind = if init is ArrayLit && init.arrElems.length == 0 { "list" } else if callee is Ident && ["Map", "Set"].includes(callee.identName) { callee.identName } else { "" }
+  const kind = if init is ArrayLit && init.arrElems.length == 0 { "list" } else if callee is Ident && keyedNamed(callee.identName) != null { callee.identName } else { "" }
   if kind == "" { return null }
   const by = uses.get(name) ?? -1
   let first = name
@@ -614,14 +616,14 @@ export function emptiedAt(
   }
   if first == name { return null }
   const both = showType(ts, unionOf(ts, [to, from]))
-  const text = if !isType(both) || kind == "Map" && isKey(ix, a) { "" } else if kind == "list" { "(" + both + ")[]" } else if kind == "Set" { "Set<" + both + ">()" } else { "Map<…, " + both + ">()" }
+  const text = if !isType(both) || keyedNamed(kind)?.form == "map" && isKey(ix, a) { "" } else if kind == "list" { "(" + both + ")[]" } else if keyedNamed(kind)?.form == "set" { kind + "<" + both + ">()" } else { kind + "<…, " + both + ">()" }
   return {
     decl,
     at: by,
     kind,
     first,
     text,
-    edits: text != "" && kind != "Map" && isBuiltIn(both),
+    edits: text != "" && keyedNamed(kind)?.form != "map" && isBuiltIn(both),
   }
 }
 
@@ -654,7 +656,7 @@ export function openNote(
     + intText(tokCol(t) + 1)
     + "; to hold both, write "
     + (if e.text == "" { "its type out" } else if e.kind == "list" { "`" + named + ": " + e.text + " = []`" } else { "`" + named + " = " + e.text + "`" })
-    + (if e.kind == "Map" && e.text != "" { ", with the type of its keys" } else { "" })
+    + (if keyedNamed(e.kind)?.form == "map" && e.text != "" { ", with the type of its keys" } else { "" })
 }
 
 // Whether the text `shown` for a type is one that a program can write.
@@ -1166,7 +1168,7 @@ function namesIn(text: string): string[] {
 
 const BUILT_IN = [
   "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "readonly",
-  "u8", "i8", "u16", "i16", "Map", "Set",
+  "u8", "i8", "u16", "i16", "Map", "Set", "IdentityMap", "IdentitySet",
 ]
 
 function isWordByte(c: i32): boolean {

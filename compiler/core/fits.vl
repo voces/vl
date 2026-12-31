@@ -25,6 +25,8 @@ import {
   bodyOf,
   intText,
   isContainer,
+  isObjectKey,
+  isOneForm,
   keep,
   keptAt,
   pairKey,
@@ -573,7 +575,7 @@ function sharesValues(ts: Types, a: i32, b: i32): boolean {
     return true
   }
   const x = typeAt(ts, structure(ts, a))
-  return x.kids.length > 0 && x.form == sortOf(ts, structure(ts, b))
+  return x.kids.length > 0 && isOneForm(x, typeAt(ts, structure(ts, b)))
 }
 
 // Whether each element of type `a` can be read as a `b` where it is stored: stored alike, a number
@@ -606,7 +608,7 @@ function isView(ts: Types, t: i32, from: i32): boolean {
   const x = typeAt(ts, structure(ts, t))
   return ["list", "map", "set"].includes(x.form)
     && x.marks[0]
-    && x.form == sortOf(ts, structure(ts, from))
+    && isOneForm(x, typeAt(ts, structure(ts, from)))
 }
 
 // Whether a slot of `a` is to the machine what a slot of `b` is. `null` alone is the null reference,
@@ -669,7 +671,7 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     const own = if q.table === ts.standAtSome { ts.knownUsed(a, b) } else { -1 }
     return if own < 0 || stands(ts, own, b, "value") == NO { YES } else { ask(ts, q, own, b, "value") }
   }
-  if x.form != y.form { return NO }
+  if !isOneForm(x, y) { return NO }
   return match x.form {
     "func" => if place == "value" || place == "fresh" { funcs(ts, q, x, y) } else { NO }
     "record" => records(ts, q, x, y, place)
@@ -851,7 +853,7 @@ function hidesIn(ts: Types, a: i32, x: i32, met: Map<i64, boolean>): boolean {
     const y = typeAt(ts, structure(ts, k))
     return from.some((m) => {
       const n = typeAt(ts, structure(ts, m))
-      if n.form != y.form || !mayFit(ts, heldAt(ts, m), k) { return false }
+      if !isOneForm(n, y) || !mayFit(ts, heldAt(ts, m), k) { return false }
       if isContainer(n) {
         return n.kids
           .mapIndexed((c, i) => hidesIn(ts, c, y.kids[i], met))
@@ -950,7 +952,7 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
   if literalBase(ts, b) == a || isWithin(ts, b, a) { return MAY_FIT }
   // Each signed one and an unsigned one have the numbers from 0 to 127 in common.
   if isSmall(a) && isSmall(b) { return MAY_FIT }
-  const alike = n.form == y.form
+  const alike = isOneForm(n, y)
   return match n.form {
     "seen" | "proved" => knownTest(ts, q, n, b)
     "held" => heldTest(ts, q, n.kids[0], b, y)
@@ -1001,7 +1003,7 @@ function becomes(ts: Types, a: i32, b: i32, known: Map<i64, boolean>): boolean {
   }
   const n = kindOf(ts, a)
   const y = kindOf(ts, b)
-  if n.form != y.form || n.name != y.name { return false }
+  if !isOneForm(n, y) || n.name != y.name { return false }
   if n.kids.length == 0 || n.kids.length != y.kids.length { return false }
   for name, i in n.names {
     if name != y.names[i] { return false }
@@ -1102,7 +1104,7 @@ export function isOtherNumber(ts: Types, a: i32, b: i32, open: i64[]): boolean {
     if !["list", "map", "set"].includes(n.form) { continue }
     for k in shapeMembers(ts, slotType(ts, b)) {
       const y = typeAt(ts, structure(ts, k))
-      if n.form != y.form { continue }
+      if !isOneForm(n, y) { continue }
       for kid, i in y.kids {
         if isOtherNumber(ts, n.kids[i], kid, open) { return true }
       }
@@ -1144,7 +1146,7 @@ export function readsOther(
     if !["record", "list", "map", "set"].includes(n.form) { continue }
     for k in asked {
       const y = typeAt(ts, structure(ts, k))
-      if n.form != y.form || tests(ts, m, k) == NEVER_FITS { continue }
+      if !isOneForm(n, y) || tests(ts, m, k) == NEVER_FITS { continue }
       for kid, i in y.kids {
         const at = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
         if at < 0 { continue }
@@ -1361,9 +1363,9 @@ export function namesMore(
   const a = kindOf(ts, own)
   const b = kindOf(ts, slot)
   return blind(ts, own) == blind(ts, slot)
-    && a.form == b.form
+    && isOneForm(a, b)
     && a.kids.length == b.kids.length
-    && ["list", "map", "record"].includes(a.form)
+    && (a.form == "record" || isContainer(a))
     && !b.kids
     .mapIndexed((k, i) => namesMore(ts, a.kids[i], k, onlyNames))
     .includes(false)
@@ -1494,15 +1496,50 @@ export function holdsUnsaid(ts: Types, t: i32): boolean {
 export function isKeyType(ts: Types, t: i32): boolean {
   const s = shapeOf(ts, t)
   if shapeMembers(ts, s).some((m) => STORED_ONLY.includes(m)) { return false }
-  return !holdsPart(
+  return !comparesPart(
     ts,
     s,
-    Set(),
     (n) => n.form == "func"
       || n.form == "known"
       || n.form == "prim" && n.name == "v128"
       || isAnyNode(n),
   )
+}
+
+// Whether `==` on two values of type `t` would come to a function.
+export function comparesFunc(ts: Types, t: i32): boolean {
+  return comparesPart(ts, t, (n) => n.form == "func" || n.form == "known")
+}
+
+// Whether `t` or a part of it that `==` compares by what it holds passes `test`.
+function comparesPart(
+  ts: Types,
+  t: i32,
+  test: (n: TypeNode) => boolean,
+): boolean {
+  return partIn(ts, t, Set(), true, test, false) >= 0
+}
+
+// Whether each value of type `t` but null, one of a type parameter in it aside, may be an object of its own, which `===` tells from others (E3.4).
+export function isObjectType(ts: Types, t: i32): boolean {
+  return shapeMembers(ts, t).every((m) => {
+    const b = literalBase(ts, rootOf(ts, m))
+    return ts.params.has(m)
+      || b == NULL
+      || b != VOID
+      && b != BOOL
+      && b != STR
+      && b != V128
+      && !isNumber(b)
+      && !STORED_ONLY.includes(b)
+  })
+}
+
+// Why a type shown as `shown` can't be what an `IdentityMap` or an `IdentitySet` finds.
+export function noObject(shown: string): string {
+  return "`"
+    + shown
+    + "` cannot be the key of an `IdentityMap` or an element of an `IdentitySet`, which find an object with `===` — use `Map` or `Set`, which compare with `==`"
 }
 
 // Whether `t` has a record in it, or is one.
@@ -1571,13 +1608,14 @@ function holdsPart(
 }
 
 // The first of `t` and its parts, at any depth, that passes `test`, or -1. What a function uses from around it is a
-// part where `captures` says so.
+// part where `captures` says so, and the keys that `===` compares are parts where `objects` does.
 function partIn(
   ts: Types,
   t: i32,
   done: Set<i32>,
   captures: boolean,
   test: (n: TypeNode) => boolean,
+  objects: boolean = true,
 ): i32 {
   const s = shapeOf(ts, t)
   const n = typeAt(ts, structure(ts, s))
@@ -1585,9 +1623,12 @@ function partIn(
   if n.kids.length == 0 && n.form != "new" || done.has(s) { return -1 }
   done.add(s)
   if n.form == "known" && !captures { return -1 }
-  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, captures, test) }
-  for c in n.kids {
-    const at = partIn(ts, c, done, captures, test)
+  if n.form == "new" {
+    return partIn(ts, baseOf(ts, s), done, captures, test, objects)
+  }
+  for c, i in n.kids {
+    if !objects && isObjectKey(n, i) { continue }
+    const at = partIn(ts, c, done, captures, test, objects)
     if at >= 0 { return at }
   }
   return -1

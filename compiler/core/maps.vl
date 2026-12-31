@@ -28,7 +28,15 @@ import { copied } from "./build_lists"
 import { exactly } from "./casts"
 import { deliver } from "./deliver"
 import { WALK_KEY, assign, binary, imm, let_, local, stmt } from "./code"
-import { holdsAnyValue, holdsFunc, holdsRecord, isKeyType, ownOf } from "./fits"
+import {
+  comparesFunc,
+  holdsAnyValue,
+  holdsFunc,
+  holdsRecord,
+  isKeyType,
+  isObjectType,
+  ownOf,
+} from "./fits"
 import { elementOf, keyOf, split } from "./joins"
 import {
   Place,
@@ -64,6 +72,7 @@ import {
 import { growsPart } from "./strings"
 import {
   BOOL,
+  BY_IDENTITY,
   I32,
   NEVER,
   NOTHING,
@@ -72,6 +81,9 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  isByIdentity,
+  isOneForm,
+  keyedNamed,
   typeAt,
 } from "./table"
 import { heldAt, listOf, mapOf, setOf, slotType } from "./types"
@@ -112,12 +124,17 @@ export function mapNode(w: Walk, t: i32): TypeNode | null {
   return if n.form == "map" || n.form == "set" { n } else { null }
 }
 
+// Whether map or set type `t`, or each of several, finds its keys with `===`.
+export function isIdentity(w: Walk, t: i32): boolean {
+  return t >= 0 && isByIdentity(madeAs(w, membersOf(w.ts, t)[0]))
+}
+
 // Whether `t` is several types of map, or several of set.
 export function isMaps(w: Walk, t: i32): boolean {
   const ms = if t < 0 { [] } else { membersOf(w.ts, t) }
   return ms.length > 1
     && ms.every(
-    (m) => mapNode(w, m) != null && isSet(w, m) == isSet(w, ms[0]),
+    (m) => mapNode(w, m) != null && isOneForm(madeAs(w, m), madeAs(w, ms[0])),
   )
 }
 
@@ -145,7 +162,7 @@ export function ownSlot(w: Walk, t: i32, at: i32): i32 {
 
 // ── making one ──────────────────────────────────────────────────────────────
 
-// `Map()` or `Set()`, where `name` says which, for a place of type `want` or -1.
+// `Map()`, `Set()` or one of the two that go by identity, where `name` says which, for a place of type `want` or -1.
 export function newMap(
   w: Walk,
   name: string,
@@ -161,7 +178,8 @@ export function newMap(
     )
     return noValue()
   }
-  const t = typeOfNew(w, name == "Set", name, node, want)
+  const kind = keyedNamed(name) ?? { form: "map", by: "" }
+  const t = typeOfNew(w, kind.form == "set", kind.by, name, node, want)
   if t == NEVER { return noValue() }
   w.b.node = node
   const v = plain(t, let_(w.b, t, { mnEmpty: true }))
@@ -184,11 +202,12 @@ export function newMap(
 function typeOfNew(
   w: Walk,
   set: boolean,
+  by: string,
   name: string,
   node: i32,
   want: i32,
 ): i32 {
-  const both = (ts: i32[]) => if set { setOf(w.ts, ts[0], false) } else { mapOf(w.ts, ts[0], ts[1], false) }
+  const both = (ts: i32[]) => if set { setOf(w.ts, ts[0], false, by) } else { mapOf(w.ts, ts[0], ts[1], false, by) }
   if callHasTyArgs(node) {
     const nodes = callTyArgsOf(node)
     const most = if set { 1 } else { 2 }
@@ -202,8 +221,13 @@ function typeOfNew(
     }
     const ts = nodes.map((a) => writtenAt(w, a))
     if ts.includes(NEVER) { return NEVER }
-    if !isKeyType(w.ts, ts[0]) {
-      fault(w, node, { q: "key", on: ts[0] })
+    const fits = if by == BY_IDENTITY { isObjectType(w.ts, ts[0]) } else { isKeyType(w.ts, ts[0]) }
+    if !fits {
+      fault(
+        w,
+        node,
+        { q: if by == BY_IDENTITY { "object key" } else { "key" }, on: ts[0] },
+      )
       return NEVER
     }
     return both(ts)
@@ -212,6 +236,7 @@ function typeOfNew(
     w,
     raisedTo(w, node) ?? want,
     if set { "set" } else { "map" },
+    by,
   )
   const n = if to < 0 { null } else { mapNode(w, to) }
   // Whatever place gave it the type, a new map is written through its own name.
@@ -330,11 +355,15 @@ export function keyIn(
   now: boolean,
   stores: boolean,
 ): Opnd | null {
-  if holdsAnyValue(w.ts, p.at.ty) {
+  if isIdentity(w, p.list.ty) {
+    if !isObjectType(w.ts, p.at.ty) {
+      fault(w, p.node, { q: "object key", on: p.at.ty })
+      return null
+    }
+  } else if holdsAnyValue(w.ts, p.at.ty) {
     unbuilt(w, p.node, ANY_TEST)
     return null
-  }
-  if holdsFunc(w.ts, p.at.ty) {
+  } else if comparesFunc(w.ts, p.at.ty) {
     fault(w, p.node, { q: "key", on: p.at.ty })
     return null
   }

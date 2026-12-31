@@ -214,7 +214,7 @@ The round that makes the value notes what it is compared at (`Walked.compared`),
 the program is refused. Beside a small integer, one that isn't written out makes the compare go by value (`byValue` in
 `overlap`).
 
-**Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
+**Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`; [identity maps](identity-keys.md)), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
 are or hold one, a `readonly` list or records of several layouts, or for keys whose type holds itself
 (`compiler/core/equals.vl:ownKeyAt`), the program has two functions of its own: `equals.vl:wholeHash`, and the compare
