@@ -35,8 +35,17 @@ number on to, puts it in an `i64`, by the same `calls.vl:useOf`. It then tries t
 where nothing is wrong in what runs. A try that is dropped may have given a variable that functions share a type, so the
 first one of each call has the module begin its rounds again without those types (`Run.dropped`,
 `module.vl:settleModule`). Where a use of the result needs an `i32`, the walk of the caller notes it for the call
-(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Of the uses of a function that is being walked in the same ring of calls
-nothing may be known yet: the walks go on until no answer changes, and each of them asks again.
+(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Of the uses of a function that is
+being walked in the same ring of calls nothing may be known yet: the walks go on until no answer changes, and each of
+them asks again.
+
+What is wrong at an `i64` may come from another number in the ring: in a function that calls itself, both `f(1)`, whose
+result is refused as an `i64`, and `f(2147483647)` run the same body. If each stayed an `i32` for what is wrong there,
+the second would wrap for the mistake of the first. So `calls.vl:nearest` notes such numbers (`Solve.tries`), and once
+the ring has settled, `solve.vl:asksFirm` has it walked anew with all of them as `i64`s. Then it asks for each whether it
+is to blame: whether something is wrong in the function at the `i64` that isn't wrong at the same place in the function
+at the `i32` (`calls.vl:isBlamed`). A last walk has those as `i32`s and the others as `i64`s (`Solve.firm`), whatever is
+wrong with that, so a ring is refused rather than wrapped, and the order of its functions doesn't matter.
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which
@@ -63,11 +72,10 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A whole number stays an `i32` where a function stores it in a list or a map from outside that began empty: the walk at
-  an `i32` gave that a type first, which refuses the `i64` in the same round.
-- Where a use needs the result of a call as an `i32`, a variable that the function stored the number in stays an `i64`.
-- In a ring of functions of which one refuses an `i64` that a call in the ring gave, the order of the functions may decide
-  whether the program is refused.
+- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`, and
+  where the result of the call goes to an unannotated one, which has the result of the walk at an `i32` first
+  (`known/D21179`).
+- Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
   too early.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type

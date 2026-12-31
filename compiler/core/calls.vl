@@ -106,7 +106,7 @@ import {
   unionOf,
   unnamed,
 } from "./shapes"
-import { isFresh, settle } from "./solve"
+import { isFresh, settle, tryKey } from "./solve"
 import { floorCall } from "./floor"
 import { givenBy, givenValues } from "./machine"
 import { floorSigOf } from "./machine_sigs"
@@ -2423,6 +2423,7 @@ function nearest(
   // By what a literal that stays an `i32` is noted. One call may run several functions, or one made at several types, and
   // each says for itself.
   const noteOf = (k: i32) => placeName(w, node) + " " + intText(k) + " " + own.key
+  const firmOf = (k: i32) => w.run.solve.firm[tryKey(w.i, noteOf(k))]
   noteAsk(w.run.all, w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
   const wide = []
@@ -2435,6 +2436,7 @@ function nearest(
     } else if isNumberSaid(vs[k])
       && types[k] == I32
       && !w.i.shorts.has(noteOf(k))
+      && firmOf(k) != false
       && (u.wide || useOf(w, own, k, Set(), (x) => x.wide) != null) {
       wide.push(k)
     }
@@ -2467,10 +2469,17 @@ function nearest(
   if most == null || isRight(w, most) { return done(most, all) }
   for k in wide {
     types[k] = I64
+    if firmOf(k) == true { continue }
     const one = if wide.length == 1 { null } else { at(types) }
     if one == null || !isRight(w, one) {
+      const tried = one ?? most
+      const isDone = tried.at == SETTLED && own.at == SETTLED
+      if isDone && !isBlamed(w, tried, own, Set()) { continue }
       types[k] = I32
       w.i.shorts.add(noteOf(k))
+      if !isDone {
+        w.run.solve.tries.push({ by: w.i, at: noteOf(k), wide: tried, own })
+      }
       dropped(k)
     }
   }
@@ -2504,6 +2513,35 @@ export function isBent(w: Walk, i: Instance): boolean {
   }
   for x in reached { x.bends = false }
   return false
+}
+
+// Whether something is wrong in `wide`, or in what it calls, that isn't in `own`, the same function with an `i32` for one of
+// its `i64`s: a mistake in both comes from something else. `seen` has the pairs that were asked.
+export function isBlamed(
+  w: Walk,
+  wide: Instance,
+  own: Instance,
+  seen: Set<string>,
+): boolean {
+  if wide === own || seen.has(wide.key + " " + own.key) { return false }
+  seen.add(wide.key + " " + own.key)
+  if isRight(w, wide) { return false }
+  settle(w.run.solve, own, w.i, w.run.walk)
+  if wide.faults.some((f) => !own.faults.some((o) => o.at.node == f.at.node)) {
+    return true
+  }
+  const runs = (i: Instance) => i.code.calls.map((c) => c.key).concat(i.code.checks)
+  const both = runs(own)
+  return runs(wide).some((key) => {
+    if both.includes(key) { return false }
+    const to = w.run.all.byKey[key]
+    if to == null { return false }
+    const node = wide.calls.find((c) => c.key == key)?.node ?? -1
+    const at = own.calls.find((c) => c.node == node)?.key
+    const pair = if at == null { null } else { w.run.all.byKey[at] }
+    const x = w.run.all.list[to]
+    return if pair == null { !isRight(w, x) } else { isBlamed(w, x, w.run.all.list[pair], seen) }
+  })
 }
 
 // Whether nothing is wrong in `i` and in what it calls.

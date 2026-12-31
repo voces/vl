@@ -608,7 +608,8 @@ print(half(3)) // prints 1
 ```
 
 A literal argument, or a constant that stands for one ([types.md §T2.4](types.md#t2-4)), is different,
-because it has no other use that fixes its type. It can take the type the body needs: see [T9.5a](#t9-5a) for whole numbers and [T9.5b](#t9-5b) for the rest.
+because it has no fixed type. It can take the type the body needs: see [T9.5a](#t9-5a) for whole
+numbers and [T9.5b](#t9-5b) for the rest.
 
 **Assigning to a nullable variable.** Assigning the parameter to a nullable variable, field or
 element does not fix the parameter's type for other calls. An argument with a type of its own keeps it,
@@ -666,14 +667,14 @@ and neither is passing on an `if` or a `match` that gives it.
 
 **Which numbers this works for.** A literal, a constant ([types.md §T2.4](types.md#t2-4)), and
 arithmetic on these. An `if`, a `match`, and a variable that is not a constant keep the type they have.
-When a hexadecimal, octal or binary literal becomes an `i64` it is read as one, so `0xFFFFFFFF` is
-4294967295.
+A hexadecimal, octal or binary literal is read as the type it gets, so `0xFFFFFFFF` is 4294967295 as an
+`i64` and -1 as an `i32` ([types.md §T2.3](types.md#t2-3)).
 
 **What keeps it an `i32`.** One use that would refuse an `i64` is enough, even if another use needs
 an `i64`:
 - an index, or the start or end of a range;
 - a place declared `i32`, or arithmetic that goes to one;
-- a comparison by `==` or `!=` with an `i32`;
+- a comparison by `==` or `!=` with an `i32`, or with an `i32 | null`;
 - a place declared `f64`, or arithmetic with a float ([types.md §T2.6](types.md#t2-6)).
 
 Such a use counts wherever it is:
@@ -701,8 +702,9 @@ A type test does not keep it an `i32`, so `x is i32` is false for a number that 
 **What a call gives or stores can become an `i64` too.** Then a use that needs an `i32` is refused where
 the value was first
 - put in a record or a list;
-- passed through another function, or read from a variable inside one;
-- chosen by an `if` or a `match` beside a literal;
+- passed through another function;
+- put in a variable that begins with it, and read inside another function or in another module;
+- put in a variable by an `if` or a `match` beside a literal, or returned by one;
 - stored by the function in an unannotated variable from outside it.
 
 ```vl
@@ -732,7 +734,8 @@ To fix that, write the type where the value is stored, as in `const p: { a: i32 
 > Status: partial: numbers whose types must agree with each other may all stay `i32`s. A number stays an
 > `i32` if a function written in the call has the same type parameter, as in `ap(1, (v) => v)` for
 > `ap<T>(x: T, f: (t: T) => T)`. It may also stay one if it, or what the call gives, is stored in an
-> unannotated list, map or record field, even where the list then holds `i64`s.
+> unannotated list, map or record field, even where the list then holds `i64`s. Where the result keeps a
+> number an `i32`, an unannotated variable that the function stored it in may be an `i64` all the same.
 
 ### <a id="t9-5b"></a>**T9.5b** Other literal arguments take the type the body needs
 
