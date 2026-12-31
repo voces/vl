@@ -28,7 +28,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 
 1. **What a test shows.** A value that passed a test has a type of form `proved` or `seen`: its own, with the open
    parts, and the tested one. For a record that already has a type, `joins.vl:filledAs` adds the tested type of each
-   field that holds an open container.
+   field that holds an open container, by each member of a field of several types.
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: `functions.vl:takesAlong` says
@@ -39,7 +39,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    subject of `is`, `match` and `== null`, a spread and a hole in a text. What a function does with its argument is not
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
    (`calls.vl:callTo`). A built-in method that writes is a use as well, and a new one has to call `goesOn`
-   (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides.
+   (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides. To stand beside null
+   alone is no use (`values.vl:used`): it says no type.
    The receiver of a std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
    `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
@@ -74,7 +75,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A test without a use that decides a type for the code past its arm.
 - An argument whose open parts go by what the body of the function does and not by the written type of the parameter
   (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
-  (`opens.vl:saidByText`).
+  (`opens.vl:saidByText`), but the bound of one does (`generics.vl:asBounds`).
 - A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
 
 ## How it is checked
@@ -104,8 +105,9 @@ in records, are compared with outputs worked out from the rule.
 - A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
   for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
   step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
-- The bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing. The step that removes it: what
-  `saidByText` gives for a bounded parameter is its bound.
+- The bound of a type parameter tells a record nothing where the parameter is a `T | null`, or two are of type `T`:
+  `g<T: { v: string[] }>(x: T, y: T)` with a `{ v: [] }`. The step that removes it: `calls.vl:run` tells such an argument
+  what the call bound `T` to.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
   and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for

@@ -34,7 +34,7 @@ import {
   tests,
   widens,
 } from "./fits"
-import { fieldOf, join } from "./joins"
+import { fieldOf, join, partFilled } from "./joins"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
 import { asSpelled, memberAt, methodAt } from "./bound_funcs"
@@ -837,7 +837,8 @@ function asBounds(
   node: i32,
 ): i32[] {
   const isMade = (v: Value) => v.made != null && v.read == null
-  if !vs.some(isMade) { return args }
+  const isNews = vs.some(isMade)
+  if !isNews && !vs.some((v) => isOpen(w.opens, v.ty)) { return args }
   // Each type parameter whose new type a parameter of the function can't take keeps the one that it had.
   const kept: i32[] = []
   for _ in 0 until h.names.length + 1 {
@@ -848,11 +849,13 @@ function asBounds(
     for _ in h.names {
       out = out.mapIndexed((t, k) => {
         const at = fnTpBoundOf(a.node, k)
-        if at < 0 || kept.includes(k) || listedIn(own, a.node, k).length > 0 {
-          return t
-        }
-        const b = boundOf(own, a, h, k, names, node)
-        return asBound(w, b, t)
+        if at < 0 || kept.includes(k) { return t }
+        const listed = listedIn(own, a.node, k)
+        const said = if listed.length > 0 { unionOf(w.ts, listed) } else { partAt(own, a.node, annTsOf(at)) }
+        const to = if hasPart(w.ts, said, [t]) { t } else { partFilled(w.ts, t, said, true, Map()) }
+        if !isNews || listed.length > 0 { return to }
+        own.i.types[h.names[k]] = to
+        return asBound(w, boundOf(own, a, h, k, names, node), to)
       })
     }
     const to = signatureAt(w, a, out, node)
@@ -867,7 +870,7 @@ function asBounds(
       const m = v.made
       const want = to.params[i]
       const fits = if m != null && isMade(v) { madeAt(w.ts, m, v.ty, want) >= 0 && partsStay(w.ts, m, want) } else { deliver(w.ts, v.ty, want, false).how != "refused" }
-      if fits { continue }
+      if fits || isOpenAt(w, v.ty, want) { continue }
       for x, k in isIn {
         if x && !kept.includes(k) { kept.push(k) }
       }
@@ -875,6 +878,14 @@ function asBounds(
     if kept.length == before { return out }
   }
   return args
+}
+
+// Whether a value of type `t`, with a part that nothing gave a type yet, is of type `want` once a use gives it one.
+function isOpenAt(w: Walk, t: i32, want: i32): boolean {
+  return isOpen(w.opens, t)
+    && membersOf(w.ts, t).every(
+    (m) => membersOf(w.ts, want).some((k) => tests(w.ts, m, k) == FITS),
+  )
 }
 
 // `t`, the type of a new value for the type parameter of `b`, as its bound asks for it: the bound's type itself, or a
