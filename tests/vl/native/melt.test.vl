@@ -1,0 +1,162 @@
+// Preflight: yes
+// Objects that native code holds as their parts (`compiler/native/melt.vl`), in IR built by hand: which of them are left, and
+// that the program prints the same.
+
+import { expect, it, toEqual } from "std:test"
+import { includes } from "std:array"
+import {
+  IrFn,
+  IrNode,
+  Opnd,
+  RRawOp,
+  SLet,
+  irPushBodies,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../../../compiler/ir"
+import { heapNum, heapRecord, heapRef } from "../../../compiler/heap_types"
+import { REP_BOOL, REP_I32, repRawOf } from "../../../compiler/rep_table"
+import { melt } from "../../../compiler/native/melt"
+import {
+  VOID,
+  body,
+  count,
+  done,
+  let_,
+  local,
+  prim,
+  print_,
+  printed,
+  reps,
+  ret,
+  set,
+  start,
+  stmt,
+} from "../support/native_ir"
+
+const PAIR = reps.types.length
+reps.types.push(heapRecord([heapNum("i32"), heapNum("i32")], -1, true))
+const HOLDER = reps.types.length
+reps.types.push(heapRecord([heapRef(PAIR, false), heapNum("i32")], -1, true))
+const BYTE = reps.types.length
+reps.types.push(heapRecord([heapNum("i8")], -1, true))
+
+const pair = repRawOf(reps, PAIR, true)
+const holder = repRawOf(reps, HOLDER, false)
+
+function made(rep: i32, heap: i32, parts: Opnd[]): Opnd {
+  return let_(
+    rep,
+    { rwOp: "struct.new", rwHeap: heap, rwArgs: parts, rwImm: 0 },
+  )
+}
+function part(rep: i32, o: Opnd, heap: i32, i: i32): Opnd {
+  return let_(rep, { rwOp: "struct.get", rwHeap: heap, rwArgs: [o], rwImm: i })
+}
+function first(o: Opnd): Opnd { return part(REP_I32, o, PAIR, 0) }
+function int(n: i64): Opnd { return oiOf(REP_I32, n) }
+function setFirst(o: Opnd, v: Opnd) {
+  stmt({ srOp: "struct.set", srHeap: PAIR, srArgs: [o, v], srImm: 0 })
+}
+
+// How many statements of `f` make an object.
+function left(f: IrFn): i32 {
+  const isNew = (n: IrNode) => n is SLet && n.lRhs is RRawOp && n.lRhs.rwOp == "struct.new"
+  const bodies = [f.irBody]
+  let n = 0
+  while bodies.length > 0 {
+    for id in bodies.pop() ?? [] {
+      if isNew(f.irNodes[id]) { n += 1 }
+      irPushBodies(f, id, bodies, [])
+    }
+  }
+  return n
+}
+
+// That `build` makes `before` objects and `after` once `melt` has run, and prints `out` both ways.
+function melts(before: i32, after: i32, out: string, build: () => void) {
+  const program = (): IrFn => {
+    start(VOID)
+    build()
+    return done()
+  }
+  const f = program()
+  melt(f)
+  expect(left(program())).toEqual(before)
+  expect(left(f)).toEqual(after)
+  expect(printed("melt", [program()], [])).toEqual(out)
+  expect(printed("melt", [f], [])).toEqual(out)
+}
+
+it(
+  "an object is held as its parts, through copies and writes, in each turn of a loop",
+  () => {
+    melts(1, 0, "7\n8\n9\n", () => {
+      const i = local(REP_I32)
+      const other = local(pair)
+      count(i, 3, () => {
+        const o = made(pair, PAIR, [ovOf(i), int(1)])
+        set(other, o)
+        setFirst(ovOf(other), prim(REP_I32, "add", first(o), int(7)))
+        print_(REP_I32, first(o))
+      })
+    })
+  },
+)
+
+it("an object in another one is held once that one is", () => {
+  melts(2, 0, "5\n", () => {
+    const inner = made(pair, PAIR, [int(5), int(6)])
+    const outer = made(holder, HOLDER, [inner, int(1)])
+    print_(REP_I32, first(part(pair, outer, HOLDER, 0)))
+  })
+})
+
+it("one that the next turn of a loop reads stays an object", () => {
+  melts(1, 1, "0\n1\n", () => {
+    const i = local(REP_I32)
+    const last = local(pair)
+    count(i, 3, () => {
+      const later = prim(REP_BOOL, "gt", ovOf(i), int(0))
+      const read = body(() => print_(REP_I32, first(ovOf(last))))
+      stmt(sIf(later, read, [], -1, false))
+      set(last, made(pair, PAIR, [ovOf(i), int(1)]))
+    })
+  })
+})
+
+it(
+  "one in a variable that a tee writes too, or that is given back beside the result, stays an object",
+  () => {
+    melts(2, 2, "4\n", () => {
+      const o = local(pair)
+      set(o, made(pair, PAIR, [int(3), int(1)]))
+      const other = made(pair, PAIR, [int(4), int(1)])
+      let_(pair, { rwOp: "tee", rwHeap: PAIR, rwArgs: [other], rwImm: o })
+      print_(REP_I32, first(ovOf(o)))
+    })
+    start(REP_I32)
+    const extra = local(pair)
+    set(extra, made(pair, PAIR, [int(3), int(1)]))
+    ret(int(0))
+    const f = done()
+    f.irRetExtra = [extra]
+    melt(f)
+    expect(left(f)).toEqual(1)
+  },
+)
+
+it(
+  "one that is set on two ways, or has a part of a byte, stays an object",
+  () => {
+    melts(3, 3, "2\n44\n", () => {
+      const o = local(pair)
+      set(o, made(pair, PAIR, [int(1), int(1)]))
+      set(o, made(pair, PAIR, [int(2), int(1)]))
+      print_(REP_I32, first(ovOf(o)))
+      const b = made(repRawOf(reps, BYTE, false), BYTE, [int(300)])
+      print_(REP_I32, part(REP_I32, b, BYTE, 0))
+    })
+  },
+)

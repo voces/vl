@@ -23,8 +23,8 @@ export type OptOptions = {
   bits?: number;
 };
 
-// The features native `wasm-opt` runs with: binaryen's defaults plus `BINARYEN_FEATURES`.
-const featuresOf = (b: Binaryen): number => {
+/** The features native `wasm-opt` runs with: binaryen's defaults plus `BINARYEN_FEATURES`. */
+export const featuresOf = (b: Binaryen): number => {
   const F = b.Features;
   return F.Atomics | F.MutableGlobals | F.NontrappingFPToInt | F.SIMD128 | F.BulkMemory |
     F.SignExt | F.TailCall | F.ReferenceTypes | F.Multivalue | F.GC | F.BulkMemoryOpt;

@@ -260,10 +260,9 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 
 > Status: partial: a call through a union of annotated function types whose parameters differ is refused as
 > "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
-> A function from a place annotated with a wider type, such as one that gives a `string` in a variable of type
-> `(x: i32) => string | null`, may be tested as that wider type in an annotated union or a list:
-> `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
-> test is refused as "not built yet: a test between two function types".
+> A function that a test shows to be of a narrower type than its place is called at the place's type, and refused where
+> the narrower type is expected, as "not built yet: a value that only a test shows to be of the type its place asks for".
+> In a record or a list that is tested as a whole, such a test between two function types is refused as "not built yet".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 > A lambda that leaves parameters out is refused if only its unwritten result tells apart members of a union that take
 > different numbers of parameters. A written result picks one: `(): string => "s"`.
@@ -925,6 +924,41 @@ const d = { v: 1, a: 1, b: 2.5 }
 const fs = list(d) // an f64[]
 fs.push(0.5)
 print(fs[0]) // prints 0.5
+```
+
+**When members of a union say different types.** `T` has to fit the whole call: every argument, its bound, and
+the place where the result goes. If several types do, the member whose fields cover those of the others decides,
+and any other member comes before a `T` by itself. If none comes first, as with `T[] | T[][]`, the call is
+refused. A lambda without written types has no say. Below, `Many<T>` covers the fields of `One<T>`, so `T` is an
+`i32` unless another argument needs the `i32[]` that `One<T>` says:
+
+```vl
+type One<T> = { v: T }
+type Many<T> = { v: T[], many: boolean }
+function pick<T>(_x: One<T> | Many<T>, or: T): T { return or }
+function only<T>(_x: One<T> | Many<T>): T[] { return [] }
+const r = { v: [1, 2], many: true }
+print(pick(r, 5)) // prints 5
+print(pick(r, [6])[0]) // prints 6
+const ns = only(r) // an i32[]
+ns.push(7)
+print(ns[0]) // prints 7
+```
+
+```vl
+function listOf<T>(_x: T | T[]): T[] { return [] }
+const xs = listOf([1, 2]) // an i32[]
+xs.push(3)
+print(xs[0]) // prints 3
+```
+
+```vl
+type A<T> = { a: T }
+type B<T> = { b: T }
+function get<T>(x: A<T> | B<T>): T | null {
+  return if x is A<T> { x.a } else { null }
+}
+get({ a: 1, b: "s" }) // refused: argument 1: expected B<i32>, got {a: i32, b: string}
 ```
 
 **When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if

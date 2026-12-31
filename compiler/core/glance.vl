@@ -38,7 +38,7 @@ import { BOX_LOOK, Code, KEY_HASH, TRAP_END } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
 import { Fixed, fixedSet } from "./fixed_records"
 import { digestOfText } from "./digest"
-import { knownAs, ownOf } from "./fits"
+import { kindOf, knownAs, ownOf } from "./fits"
 import { hostName } from "./hosts"
 import { Flows, newFlows, noteFlows } from "./literal_flow"
 import { readArgs, readWord } from "./map_views"
@@ -46,7 +46,14 @@ import { Ask, askKey } from "./looks"
 import { PartOp } from "./parts"
 import { Instance } from "./record"
 import { close, open } from "./saved_code"
-import { baseOf, membersOf, shapeOf, structure, typeKey } from "./shapes"
+import {
+  baseOf,
+  membersOf,
+  shapeMembers,
+  shapeOf,
+  structure,
+  typeKey,
+} from "./shapes"
 import { fieldsOf } from "./storage"
 import { BOOL, I32, STR, Types, intText, typeAt } from "./table"
 import { nodeAt } from "./tree"
@@ -78,7 +85,7 @@ export type HostNeed = { what: string, name: string, node: i32 }
 export type FixedBy = { fixed: Fixed, by: Instance }
 
 export type Glance = {
-  // The fields of the records that the code makes.
+  // The fields of the records that the code makes, or that the host may give an export.
   fields: Set<string>,
   compares: Compare[],
   compared: Set<string>,
@@ -158,6 +165,17 @@ export function glanceAt(
   }
   for i in all { glance(ts, g, i, optimized) }
   return g
+}
+
+// Adds the records that a value of type `t` from outside has in it, at any depth, to those of `g` past the types `seen`.
+export function fromHost(ts: Types, g: Glance, t: i32, seen: Set<i32>) {
+  const s = shapeOf(ts, t)
+  if seen.has(s) { return }
+  seen.add(s)
+  for x in fieldsOf(ts, s) { g.fields.add(x) }
+  for m in shapeMembers(ts, s) {
+    for k in kindOf(ts, m).kids { fromHost(ts, g, k, seen) }
+  }
 }
 
 // What statement `n` of `c`, made for `node`, asks the host for, or null.
@@ -261,13 +279,12 @@ export function glance(
 
 // How two parts are compared: as keys, where every NaN is one key (T7.3), and strictly, where numbers of two types are
 // never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
-// `whole` asks for the answer at once, not to join it to those of the other parts. `tracks` answers for values that
-// contain themselves too (`tracks.vl`). `placed`, `alike` and `sides` stand at their fields.
+// `whole` asks for the answer at once, not to join it to those of the other parts. `placed`, `alike` and `sides` stand at
+// their fields.
 export type Mode = {
   keys: boolean,
   strict: boolean,
   whole: boolean,
-  tracks: boolean,
   // The parts are read at their places' types (`haveOtherNames`).
   placed: boolean,
   // Two empty lists, maps or sets are equal whatever their types are (`joining`).
@@ -280,7 +297,6 @@ export const KEYS: Mode = {
   keys: true,
   strict: false,
   whole: false,
-  tracks: false,
   placed: false,
   alike: false,
   sides: false,
@@ -291,10 +307,9 @@ export function markOf(m: Mode): i32 {
   return (if m.keys { -2 } else { -1 })
     - (if m.strict { 2 } else { 0 })
     - (if m.whole { 4 } else { 0 })
-    - (if m.tracks { 8 } else { 0 })
-    - (if m.placed { 16 } else { 0 })
-    - (if m.alike { 32 } else { 0 })
-    - (if m.sides { 64 } else { 0 })
+    - (if m.placed { 8 } else { 0 })
+    - (if m.alike { 16 } else { 0 })
+    - (if m.sides { 32 } else { 0 })
 }
 
 export function modeOf(at: i32): Mode {
@@ -303,16 +318,14 @@ export function modeOf(at: i32): Mode {
     keys: (bits & 1) != 0,
     strict: (bits & 2) != 0,
     whole: (bits & 4) != 0,
-    tracks: (bits & 8) != 0,
-    placed: (bits & 16) != 0,
-    alike: (bits & 32) != 0,
-    sides: (bits & 64) != 0,
+    placed: (bits & 8) != 0,
+    alike: (bits & 16) != 0,
+    sides: (bits & 32) != 0,
   }
 }
 
 function nameOf(m: Mode): string {
-  return (if m.tracks { "tracked " } else { "" })
-    + (if m.placed { "placed " } else { "" })
+  return (if m.placed { "placed " } else { "" })
     + (if m.alike { "alike " } else { "" })
     + (if m.sides { "sides " } else { "" })
     + (if m.keys { "key" } else { "" })

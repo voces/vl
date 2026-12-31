@@ -1,0 +1,167 @@
+// Holds the parts of an object in variables where nothing but reads and writes of its parts is left of it, whatever made
+// it: a record read out of an array of numbers, a text's header, a box or a function value. `ir_rec_sroa.vl` has done so for
+// the records of the program itself; these appear only once lists, texts and helpers are spelled out (`raw.vl`).
+import { includes, mapIndexed, some } from "std:array"
+import { HeapPart } from "../heap_types"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RMakeRec,
+  RRawOp,
+  RRecMember,
+  SAssign,
+  SEffect,
+  SLet,
+  SRawOp,
+  SSetField,
+  irVarNew,
+  oiOf,
+  ovOf,
+} from "../ir"
+import { IrDu, irDuDefs, irDuNodeAbove, irDuOf, irDuUses } from "../ir_defuse"
+import { F32, F64, I32, I64 } from "../ir_build"
+import { defineBy, placeAfter } from "../ir_rec_sroa"
+import { repHeapType, repStoreHeap } from "../ir_rep_store"
+import { REP_NEVER, repRawOf } from "../rep_table"
+
+// The type and the parts that statement `n` makes an object of, or null where it makes none that can be held so.
+function madeBy(f: IrFn, n: IrNode): { heap: i32, parts: Opnd[] } | null {
+  if !(n is SLet) { return null }
+  const r = n.lRhs
+  const own = repStoreHeap(f.reps, f.irVars[n.lDst].vRep)
+  return if r is RMakeRec { { heap: own, parts: r.mrFields } } else if r is RRawOp && r.rwOp == "struct.new" { { heap: r.rwHeap, parts: r.rwArgs } } else { null }
+}
+
+// The rep of a variable that holds what part `p` does, or null for a part narrower or wider than one.
+function repOf(f: IrFn, p: HeapPart): i32 | null {
+  return match p.hpAs {
+    "ref" => repRawOf(f.reps, p.hpHeap, true)
+    "i32" => I32
+    "i64" => I64
+    "f32" => F32
+    "f64" => F64
+    "i8" | "i16" | "v128" => null
+  }
+}
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+const COPY = -1
+
+// What statement `n` does with the object that `v` refers to: the number of the part that it reads or writes, `COPY` where
+// it hands the reference to another variable, or null for anything else.
+function useOf(n: IrNode, v: i32): i32 | null {
+  if n is SAssign { return COPY }
+  if n is SSetField && !isVar(n.sfSrc, v) { return n.sfIx }
+  if n is SRawOp && n.srOp == "struct.set" && !isVar(n.srArgs[1], v) {
+    return n.srImm
+  }
+  if !(n is SLet) { return null }
+  const r = n.lRhs
+  return match r {
+    RGetField => r.gfIx
+    RRecMember => r.rmbField
+    RCopy => COPY
+    RDeliver => if r.dvOp == "retag" { COPY } else { null }
+    RRawOp => if r.rwOp == "struct.get" { r.rwImm } else if r.rwOp == "ref.as_non_null" { COPY } else { null }
+    _ => null
+  }
+}
+
+// The variables of `f` that something reads or writes which `irDuOf` leaves out: what it gives back beside its result, and
+// what a "tee" writes.
+function apartIn(f: IrFn): Set<i32> {
+  const out: Set<i32> = Set()
+  for v in f.irRetExtra { out.add(v) }
+  for n in f.irNodes {
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RRawOp && r.rwOp == "tee" { out.add(r.rwImm) }
+  }
+  return out
+}
+
+// The statements that use the object made at `made` for variable `root`, or null where one may see more than its parts, or
+// may run with the object that an earlier turn of a loop made.
+function usesOf(f: IrFn, d: IrDu, apart: Set<i32>, root: i32): i32[] | null {
+  const names = [root]
+  const out = []
+  let i = 0
+  while i < names.length {
+    const v = names[i]
+    const defs = irDuDefs(d, v)
+    if defs.length != 1 || defs[0] < 0 || apart.has(v) { return null }
+    for u in irDuUses(d, v) {
+      const n = f.irNodes[u]
+      const use = useOf(n, v)
+      if use == null || !irDuNodeAbove(f, d, defs[0], u) { return null }
+      if use == COPY {
+        names.push(
+          if n is SAssign { n.asDst } else if n is SLet { n.lDst } else { -1 },
+        )
+      }
+      out.push(u)
+    }
+    i += 1
+  }
+  return out
+}
+
+// Holds the parts of such objects of `f` in variables, and again for the objects that are parts of those.
+export function melt(f: IrFn) {
+  while f.irNodes.some((n) => madeBy(f, n) != null) && meltOnce(f) {}
+}
+
+function meltOnce(f: IrFn): boolean {
+  const d = irDuOf(f)
+  const apart = apartIn(f)
+  const after: Map<i32, i32[]> = Map()
+  const drop: IrNode = { dpV: oiOf(I32, 0) }
+  const found: { at: i32, parts: Opnd[], reps: i32[], uses: i32[] }[] = []
+  for id in 0 until f.irNodes.length {
+    const n = f.irNodes[id]
+    const made = madeBy(f, n)
+    // A statement that is spelled out stays in `irNodes`, in no body.
+    if made == null || !(n is SLet) || !irDuDefs(d, n.lDst).includes(id) {
+      continue
+    }
+    const reps: i32[] = []
+    for p in repHeapType(f.reps, made.heap)?.htParts ?? [] {
+      const rep = repOf(f, p)
+      if rep != null { reps.push(rep) }
+    }
+    if reps.length != made.parts.length { continue }
+    const uses = usesOf(f, d, apart, n.lDst)
+    if uses != null { found.push({ at: id, parts: made.parts, reps, uses }) }
+  }
+  for x in found {
+    const held = x.reps.map((rep) => irVarNew(f, rep, "local", -1))
+    for u in x.uses {
+      const n = f.irNodes[u]
+      if n is SSetField {
+        f.irNodes[u] = { asDst: held[n.sfIx], asSrc: n.sfSrc }
+      } else if n is SRawOp {
+        f.irNodes[u] = { asDst: held[n.srImm], asSrc: n.srArgs[1] }
+      } else if n is SLet {
+        const use = useOf(n, -1)
+        f.irNodes[u] = if use == null || use == COPY { drop } else { { lDst: n.lDst, lRhs: { cpV: ovOf(held[use]) } } }
+      } else {
+        f.irNodes[u] = drop
+      }
+    }
+    defineBy(
+      f,
+      x.at,
+      x.parts.mapIndexed((o, k): IrNode => { asDst: held[k], asSrc: o }),
+      drop,
+      REP_NEVER,
+      after,
+    )
+  }
+  if found.length > 0 { placeAfter(f, after) }
+  return found.length > 0
+}
