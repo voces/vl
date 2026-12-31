@@ -49,6 +49,7 @@ import {
   isPast,
   isRun,
   partAt,
+  readTree,
   readingIn,
   readingOf,
 } from "./consts"
@@ -819,6 +820,7 @@ export type Run = {
   // `unions.vl:narrowedTo`.
   narrowed: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
   literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
+  literalOf: (ts: Types, v: Value) => i32,
   // Whether an operand of the first type is of the second (tests.vl).
   isOne: (w: Walk, o: Opnd, t: i32, x: i32) => Opnd,
   // Returns `rest`, what the cast at `node` did not take of a value of type `t`, or null, from the function around it
@@ -1368,6 +1370,12 @@ export function isWritten(v: Value): boolean {
   return if v.tree != null { !v.tree.open } else { v.op is OStr && v.ty == STR || v.op is OImm && v.ty == BOOL }
 }
 
+// Whether `v` is a literal, or a constant with no written type, which stands for one (T2.4).
+export function isConstant(v: Value): boolean {
+  if v.annotated { return false }
+  return if v.tree != null { !isRun(v.tree) } else { v.op is OStr && v.ty == STR || v.op is OImm && v.ty == BOOL }
+}
+
 export function constant(t: Tree, called: boolean): Value {
   return {
     ty: aloneType(t),
@@ -1408,10 +1416,6 @@ export function badConstant(
   text: string,
 ): boolean {
   if why == "none" { return false }
-  if why == "past" {
-    fault(w, node, { q: "past", on: ty })
-    return true
-  }
   fault(w, node, { q: why, on: ty, name: text })
   return true
 }
@@ -1438,8 +1442,11 @@ function numberFrom(ts: Types, t: i32): i32 {
 }
 
 // The operand of tree `t` at number type `ty`.
-export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
+export function constOperand(w: Walk, written: Tree, to: i32, node: i32): Opnd {
   const ty = unnamed(w.ts, to)
+  const read = constAt(written, ty)
+  if badConstant(w, read.amiss, node, ty, read.text) { return imm(ty, 0) }
+  const t = if written.float { written } else { readTree(written, ty) }
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
     if isLongChoice(t) {
       const at = exactType(t)
@@ -1457,14 +1464,12 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
     }
     return convert(w, constOperand(w, t, own, node), own, ty)
   }
-  const c = constAt(t, ty)
-  if badConstant(w, c.amiss, node, ty, c.text) { return imm(ty, 0) }
   if isPast(t, ty) {
     fault(w, node, { q: "past", on: ty })
     return imm(ty, 0)
   }
-  if c.run { return computed(w, t, ty, node, null) }
-  const o = imm(ty, c.bits)
+  if read.run { return computed(w, t, ty, node, null) }
+  const o = imm(ty, read.bits)
   if !t.chosen { return o }
   // What reads it takes no more from it than from another choice.
   const out = joinVar(w.b, ty)
@@ -2558,7 +2563,11 @@ function deliveredNow(
       return v.op
     }
     w.run.noteRefused(w, v, from, to, node)
-    fault(w, node, torn ?? { q: "expected", to: to, from: from, name: "" })
+    fault(
+      w,
+      node,
+      torn ?? { q: "expected", to, from: shownAt(w, v, to), name: "" },
+    )
     return v.op
   }
   if holdsFunc(w.ts, to)
@@ -3551,6 +3560,19 @@ export function lambdaAt(node: i32): i32 {
   return if at >= 0 && nodeAt(at) is FuncDecl { at } else { -1 }
 }
 
+// The type that a message gives for `v` where a place of type `to` refuses it: of a constant the literal type of its value,
+// where the place takes literals.
+function shownAt(w: Walk, v: Value, to: i32): i32 {
+  const takes = shapeMembers(w.ts, to).some((m) => literalBase(w.ts, m) != m)
+  return if takes && isConstant(v) { w.run.literalOf(w.ts, v) } else { v.ty }
+}
+
+// Whether `v`, which `node` writes, may take the type that the function called puts it at (T9.5b): a literal, or a
+// constant that stands for one.
+export function takesType(v: Value, node: i32): boolean {
+  return isLiteralAt(v, node) || isConstant(v)
+}
+
 // Whether `v`, which `node` writes, is a literal.
 export function isLiteralAt(v: Value, node: i32): boolean {
   return v.tree != null || literalKind(node) == "word"
@@ -3649,7 +3671,7 @@ export function argumentsAt(
       if params[i] != OWN { asked(w, vs[i], types[i]) }
       out[i] = deliverFrom(w, v, types[i], nodes[i], text)
     } else {
-      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, text)) && !same(w.ts, v.ty, types[i]) { deliverFrom(w, v, types[i], nodes[i], text) } else { operand(w, v, nodes[i]) }
+      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || takesType(v, text)) && !same(w.ts, v.ty, types[i]) { deliverFrom(w, v, types[i], nodes[i], text) } else { operand(w, v, nodes[i]) }
     }
     // The call has no text for it: what doesn't fit is the default.
     if own != null {
@@ -3691,5 +3713,5 @@ export function beside(c: Tree, t: i32): i32 {
   if t == I64 && c.float { return NEVER }
   return if t == I32
     && aloneType(c) == I64
-    && ["range", "pattern", "past"].includes(constAt(c, I32).amiss) { I64 } else { t }
+    && (c.bits || ["range", "pattern"].includes(constAt(c, I32).amiss)) { I64 } else { t }
 }

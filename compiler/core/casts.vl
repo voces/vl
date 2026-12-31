@@ -349,13 +349,13 @@ function numberCast(
   if !isNum(from) { return refused(w, node, numbersOnly(w, n, from)) }
   const all = v.tree
   if all != null {
-    const ways = if n.asMode != "trap" && to.bits > 0 && !isFixed(all) { waysOf(all).map((t) => holds(t, to)) } else { [] }
+    const ways = if n.asMode != "trap" && to.bits > 0 && !isFixed(all) { waysOf(all).map((t) => holds(t, to, all)) } else { [] }
     // What only the run tells is checked as any number is.
     if !ways.includes("run") {
-      const give = (t: Tree) => plain(to.ty, constantTo(w, t, to, n, node))
-      return if n.asMode == "null" && ways.includes("no") { orNull(w, heldIn(w, all, to), () => give(onlyHeld(all, to)), node) } else { give(all) }
+      const give = (t: Tree) => plain(to.ty, constantTo(w, t, to, n, node, all))
+      return if n.asMode == "null" && ways.includes("no") { orNull(w, heldIn(w, all, to, all), () => give(onlyHeld(all, to, all)), node) } else { give(all) }
     }
-    from = castFrom(all, to.ty)
+    from = castFrom(all, to.ty, all)
     // Each way of a choice is cast by itself, and the program has one type for them all.
     if all.op == "pick" && from == I64 && to.ty != I64 && hasLowWay(all) {
       fault(w, node, { q: "two widths" })
@@ -391,8 +391,8 @@ function refused(w: Walk, node: i32, text: string): Value {
 // ── constants ───────────────────────────────────────────────────────────────
 
 // Whether `to`, a whole type, holds constant `t`, one way of a choice.
-function holds(t: Tree, to: Target): "yes" | "no" | "run" {
-  const c = if t.float { wholeFloat(t) } else { constAt(t, castFrom(t, to.ty)) }
+function holds(t: Tree, to: Target, whole: Tree): "yes" | "no" | "run" {
+  const c = if t.float { wholeFloat(t) } else { constAt(t, castFrom(t, to.ty, whole)) }
   if c.run { return "run" }
   return if c.amiss == "float"
     || t.float && c.amiss == "range"
@@ -404,27 +404,34 @@ function isHeld(n: i64, to: Target): boolean {
 }
 
 // Whether the way that choice `t` takes is one that `to` holds.
-function heldIn(w: Walk, t: Tree, to: Target): Opnd {
+function heldIn(w: Walk, t: Tree, to: Target, whole: Tree): Opnd {
   if t.op != "pick" {
-    return imm(BOOL, if holds(t, to) == "no" { 0 } else { 1 })
+    return imm(BOOL, if holds(t, to, whole) == "no" { 0 } else { 1 })
   }
-  return pickOperand(w, BOOL, t, (k) => heldIn(w, k, to))
+  return pickOperand(w, BOOL, t, (k) => heldIn(w, k, to, whole))
 }
 
 // `t` with 0 for each way that `to` doesn't hold.
-function onlyHeld(t: Tree, to: Target): Tree {
+function onlyHeld(t: Tree, to: Target, whole: Tree): Tree {
   if t.op == "pick" {
-    return withParts(t, t.at, t.kids.map((k) => onlyHeld(k, to)))
+    return withParts(t, t.at, t.kids.map((k) => onlyHeld(k, to, whole)))
   }
-  return if holds(t, to) == "no" { literalTree("0") } else { t }
+  return if holds(t, to, whole) == "no" { literalTree("0") } else { t }
 }
 
 // Constant `t` as a value of `to`, each way of a choice by itself.
-function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
+function constantTo(
+  w: Walk,
+  t: Tree,
+  to: Target,
+  n: AsExpr,
+  node: i32,
+  whole: Tree,
+): Opnd {
   if t.op == "pick" {
-    return pickOperand(w, to.ty, t, (k) => constantTo(w, k, to, n, node))
+    return pickOperand(w, to.ty, t, (k) => constantTo(w, k, to, n, node, whole))
   }
-  const from = castFrom(t, to.ty)
+  const from = castFrom(t, to.ty, whole)
   const v = constant(t, false)
   if to.ty == F32 && isPastF32(t) {
     refused(

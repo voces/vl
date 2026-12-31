@@ -1,12 +1,13 @@
 // Generates the checked-in copies of `std/*.vl` from one walk of one tree: `std/embedded.ts`
 // (the LSP bundle's and playground's module map), `scripts/vl-host/src/std_embedded.rs` (the
-// `vl` binary's baked-in std), `tools/vl/std_carried.vl` (that of the host in VL) and
+// `vl` binary's baked-in std), `tools/vl/std_carried.vl` (that of the host in VL, with the modules
+// that a program without a host is given, `compiler/native/`, in `tools/vl/native_carried.vl`) and
 // `compiler/std_receivers.vl` (std's value exports and receiver-style functions, which the
 // checker's missing-import hint names without loading the module). That table is the
 // compiler's own reading of std (`vl check --std-exports=`), so it needs the `vl` binary and a seed.
 // Kind: generator
 //
-//     vl run scripts/gen-std.vl              write all four
+//     vl run scripts/gen-std.vl              write them all
 //     vl run scripts/gen-std.vl -- --check   exit 1 naming each file that is stale
 //     vl run scripts/gen-std.vl -- --hash D  print the std hash of the tree at directory D
 //
@@ -30,6 +31,9 @@ const STD_DIR = "std"
 const OUT_TS = "std/embedded.ts"
 const OUT_RS = "scripts/vl-host/src/std_embedded.rs"
 const OUT_VL = "tools/vl/std_carried.vl"
+const OUT_NATIVE = "tools/vl/native_carried.vl"
+// The modules `std:native/<name>`.
+const NATIVE = ["floats", "linux", "tests"]
 const OUT_RECV = "compiler/std_receivers.vl"
 
 function die(msg: string): never {
@@ -120,16 +124,22 @@ const VL_HEAD = [
   "",
   "import { StdModule } from \"./std_tree\"",
   "",
-  "// Every module of the std this program carries, sorted by name.",
-  "export const carriedStd: readonly StdModule[] = [",
 ]
 
-function renderCarried(sources: StdModule[]): string {
+function renderCarried(sources: StdModule[], what: string[]): string {
   const rows: string[] = []
   for s in sources {
     rows.push("  {\n    name: \{json(s.name)},\n    src: \{json(s.src)},\n  },")
   }
-  return "\{join(VL_HEAD, "\n")}\n\{join(rows, "\n")}\n]\n"
+  return "\{join([...VL_HEAD, ...what], "\n")}\n\{join(rows, "\n")}\n]\n"
+}
+
+function nativeModules(): StdModule[] {
+  return NATIVE.map((name) => {
+    const src = readTextFile("compiler/native/\{name}.vl")
+    if src is IoError { die(src.msg) }
+    return { name: "native/" + name, src }
+  })
 }
 
 function renderEmbedded(sources: StdModule[]): string {
@@ -337,7 +347,26 @@ function main() {
   const outs = [
     { path: OUT_TS, text: renderEmbedded(sources) },
     { path: OUT_RS, text: renderEmbeddedRust(sources) },
-    { path: OUT_VL, text: renderCarried(sources) },
+    {
+      path: OUT_VL,
+      text: renderCarried(
+        sources,
+        [
+          "// Every module of the std this program carries, sorted by name.",
+          "export const carriedStd: readonly StdModule[] = [",
+        ],
+      ),
+    },
+    {
+      path: OUT_NATIVE,
+      text: renderCarried(
+        nativeModules(),
+        [
+          "// What a program without a host is given in place of one, from `compiler/native/`.",
+          "export const carriedNative: readonly StdModule[] = [",
+        ],
+      ),
+    },
     { path: OUT_RECV, text: renderStdReceivers(table) },
   ]
   let stale = 0
@@ -347,7 +376,7 @@ function main() {
       if have is IoError || have != o.text {
         print(
           o.path
-            + " is stale: `std/*.vl` changed without regenerating. Run: vl run scripts/gen-std.vl",
+            + " is stale: a source changed without regenerating. Run: vl run scripts/gen-std.vl",
         )
         stale = stale + 1
       }
