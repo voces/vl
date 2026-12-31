@@ -21,6 +21,7 @@ import {
   callOf,
   count,
   done,
+  fileOf,
   global,
   let_,
   lines,
@@ -28,6 +29,7 @@ import {
   param,
   prim,
   print_,
+  ranNative,
   ret,
   run,
   set,
@@ -315,6 +317,57 @@ it("a switch over whole numbers", () => {
   expect(lines(run("switch", [pick, done()], []))).toEqual(
     ["12", "12", "10", "11", "12", "10", "12", "12", ""],
   )
+})
+
+// `file` for a system that loads it at `base` and nowhere else: only the headers differ.
+function loadedAt(file: u8[], base: i64): u8[] {
+  const out = file.slice(0, file.length)
+  const move = (at: i32) => {
+    let x: i64 = 0
+    for k in 0 until 8 { x = x | (file[at + k] as i64) << (8 * k) as i64 }
+    for k in 0 until 8 { out[at + k] = ((x + base) >> (8 * k) as i64) as% u8 }
+  }
+  // ET_EXEC, the first instruction, and the two addresses of the first segment.
+  out[16] = 2
+  move(24)
+  move(64 + 16)
+  move(64 + 24)
+  return out
+}
+
+it("one file at two addresses 16 TiB apart", () => {
+  start(REP_I32)
+  const n = param(REP_I32)
+  const arm = (v: i64) => body(() => ret(oiOf(REP_I32, v)))
+  stmt(
+    {
+      isTail: false,
+      isOut: -1,
+      isOn: n,
+      isWide: false,
+      isLo: 0,
+      isTable: [0, 1],
+      isArms: [arm(10), arm(11)],
+      isElse: arm(12),
+    },
+  )
+  const pick = done()
+  start(VOID)
+  for x in [0, 1, 2] {
+    print_(
+      REP_I32,
+      let_(REP_I32, callOf(REP_I32, FIRST, [REP_I32], [oiOf(REP_I32, x)])),
+    )
+  }
+  setGlobal(1, REP_I64, global(0, REP_I64))
+  print_(REP_I64, global(1, REP_I64))
+  print_(REP_BOOL, global(2, REP_BOOL))
+  const file = fileOf([pick, done()], [40, 0, 1])
+  const want = ["10", "11", "12", "40", "true", ""]
+  expect(lines(ranNative("anywhere", file))).toEqual(want)
+  for base, i in [0x10000, 0x100000000000] {
+    expect(lines(ranNative("at\{i}", loadedAt(file, base)))).toEqual(want)
+  }
 })
 
 it("variables of the module", () => {

@@ -9,8 +9,8 @@
 
 ## Prevents by construction
 
-An operand written as a different one: a register numbered past its kind, `ah` for `spl`, an address without its base, a
-constant or a distance cut to fewer bits than it has. A program that runs with a part left out: whatever has no code adds
+An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut to
+fewer bits than it has. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that runs with a part left out: whatever has no code adds
 its name to `Gen.refused`, and a file is made only where that is empty.
 
 ## Interface
@@ -18,10 +18,15 @@ its name to `Gen.refused`, and a file is made only where that is empty.
 - **Instructions.** An instruction is a constant that holds its opcode, its fixed prefix and which operand is one byte
   wide. `compiler/native/x64.vl:ins` alone turns it, a register and a place into bytes, so that REX, ModRM, SIB and
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
-- **Labels.** A branch, a call and a jump table name labels. `compiler/native/x64.vl:link` fills all of them in at the end
-  and refuses a label with no place.
+- **Labels.** A branch, a call, a jump table and the address of a constant (`leaLabel`) name labels.
+  `compiler/native/x64.vl:link` fills in each as a distance at the end and refuses a label with no place.
 - **The file.** `compiler/native/elf.vl:elfFile` takes the parts of memory, with their bytes and rights, and writes a
-  static file for Linux. It knows no instruction.
+  static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
+  the code, then what the module's variables begin with, then the texts.
+- **The thread's block.** r15 always points to it: the state of the prints, the stack's limit, the heap's start, the
+  module's variables and the bytes that wait to be printed, laid out by the functions beside `OUT_LEN` in
+  `compiler/native/gen.vl`. The first code makes it right above the stack, in one mapping. r14 is kept for the heap's
+  start, which is 0 while there is no heap.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the first bits of
   the module's variables, and the host's functions by name. A build for `-O` makes it, and only where
   `compiler/core_build.vl:keepClosed` was called.
@@ -33,7 +38,9 @@ its name to `Gen.refused`, and a file is made only where that is empty.
   no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last.
 - **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, the rest on the stack, and results in rax or xmm0.
   The callee takes the stack arguments off, so a call at a function's end is a jump whatever the two take
-  (`compiler/native/code.vl`). rbx, rbp, r12 to r15 and xmm8 to xmm14 are kept over a call.
+  (`compiler/native/code.vl`). rbx, r12, r13 and xmm8 to xmm14 are kept over a call.
+- **Frames.** Every function pushes rbp and points it there, so the return address is at `rbp + 8`, and rbp leads to the
+  frame of each caller up to a 0. Below it are the saved registers and then the slots, all reached from rbp.
 - **Stack.** The program runs on 512 MiB of its own. Every function compares its stack pointer with the limit before it
   makes its frame, and counts the frame in where that is over 16 KiB; the 64 KiB below the limit are for the others.
 - **Prints and traps.** `compiler/native/start.vl` has the first code, the prints, which wait in a buffer of 64 KiB, and
