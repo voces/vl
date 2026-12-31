@@ -303,20 +303,22 @@ function landRecord(
     (x) => !hides(ts, plain, x) && stands(ts, plain, x, "value") != YES,
   )
   if fresh && (guarded || why != "none" || qs.length > 1) {
-    const best = contenders(ts, own, takers(ts, own, qs), under)
+    const able = takers(ts, own, qs)
+    const best = contenders(ts, own, able.map((x) => x.rec), under)
     if qs.length > 1 && isTorn(ts, own, best) { return refused("several") }
-    // A nominal one is taken where it is the only one left.
-    const plain = best.fit.filter((x) => !isNew(ts, x))
-    if plain.length == 0 && best.fit.length > 0 {
-      return if best.fit.length == 1 { done("build", best.fit[0]) } else { refused("several") }
+    // A nominal one is taken where only it is left.
+    const tops = topsOf(able, best.fit)
+    const usual = tops.filter((x) => !isNew(ts, x))
+    if usual.length == 0 && tops.length > 0 {
+      return if tops.length == 1 { done("build", tops[0]) } else { refused("several") }
     }
-    const all = best.all.filter((x) => !isNew(ts, x))
-    const adds = qs.length > 1 && !plain.some((x) => namesAll(ts, own, x))
+    const all = topsOf(able, best.all).filter((x) => !isNew(ts, x))
+    const adds = qs.length > 1 && !usual.some((x) => namesAll(ts, own, x))
     if all.length > 0 && (guarded || why != "none" || adds) {
       return buildRecord(
         ts,
         own,
-        { all, fit: plain, lands: best.lands },
+        { all, fit: usual, lands: best.lands },
         to,
         under,
       )
@@ -392,6 +394,13 @@ export function mayBeIn(ts: Types, from: i32, to: i32): boolean {
   return d.how != "refused" || d.why == "several"
 }
 
+// What a new value from elsewhere, as a variable, may be of `to`: it has a type, so it is of no nominal one.
+export function usualIn(ts: Types, to: i32): i32 {
+  const qs = membersOf(ts, slotType(ts, to))
+  const usual = qs.filter((x) => !isNew(ts, x))
+  return if usual.length == 0 || usual.length == qs.length { to } else { unionOf(ts, usual) }
+}
+
 // Whether a new record of type `from` is `tornBetween` members of `to`.
 export function isBetween(ts: Types, from: i32, to: i32): boolean {
   return isRecord(ts, from) && tornBetween(ts, from, to).length > 0
@@ -402,20 +411,44 @@ export function isBetween(ts: Types, from: i32, to: i32): boolean {
 export function tornBetween(ts: Types, from: i32, to: i32): i32[] {
   if deliver(ts, from, to, true).why != "several" { return [] }
   const qs = membersOf(ts, slotType(ts, to))
-  const isOne = isRecord(ts, from)
-  const best = if isOne { contenders(ts, from, takers(ts, from, qs), []) } else { null }
-  if best != null && isBeside(ts, from, best.all) { return [] }
-  const built = qs.filter((x) => stands(ts, from, x, "fresh") != NO)
-  const all = if best == null { built } else if best.fit.length == 0 { best.all } else { best.fit }
-  return if all.length > 1 { all } else { [] }
+  if !isRecord(ts, from) {
+    const built = qs.filter((x) => stands(ts, from, x, "fresh") != NO)
+    return if built.length > 1 { built } else { [] }
+  }
+  const able = takers(ts, from, qs)
+  const best = contenders(ts, from, able.map((x) => x.rec), [])
+  if isBeside(ts, from, best.all) { return [] }
+  const all = if best.fit.length == 0 { best.all } else { best.fit }
+  const tops = topsOf(able, all)
+  return if tops.length > 1 { tops } else if all.length > 1 { all } else { [] }
 }
 
-// The members of `qs` that a new record of type `own` can be built at, also as a nominal type that is one record.
-function takers(ts: Types, own: i32, qs: i32[]): i32[] {
-  const named = if sortOf(ts, structure(ts, own)) == "new" { [] } else { newOf(ts, own, qs).filter((x) => isRecord(ts, rootOf(ts, x))) }
-  return qs.filter(
-    (x) => stands(ts, own, x, "fresh") != NO || named.includes(x),
-  )
+// A record type, and the member of a union that it is, or that is a nominal type made of it.
+type Taker = { rec: i32, at: i32 }
+
+// The records in `qs` that a new record of type `own` can be built at.
+function takers(ts: Types, own: i32, qs: i32[]): Taker[] {
+  const out: Taker[] = []
+  const isNominal = sortOf(ts, structure(ts, own)) == "new"
+  for at in qs {
+    const isOver = isNew(ts, at)
+    // One that `mayGo` made of a generic type stands for no declaration.
+    if isOver && (isNominal || baseOf(ts, at) < 0) { continue }
+    for rec in if isOver { membersOf(ts, rootOf(ts, at)) } else { [at] } {
+      if isOver && !isRecord(ts, rec) { continue }
+      if stands(ts, own, rec, "fresh") != NO { out.push({ rec, at }) }
+    }
+  }
+  return out
+}
+
+// The members that `able` has the records `recs` for, each once.
+function topsOf(able: Taker[], recs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in able {
+    if recs.includes(x.rec) && !out.includes(x.at) { out.push(x.at) }
+  }
+  return out
 }
 
 // Whether a new record of type `own` has a field that none of `all` has, so that it is no member of a union.
@@ -461,7 +494,7 @@ function contenders(
 
 // The type of field `f` in record `x`, or -1.
 function typeIn(ts: Types, x: i32, f: string): i32 {
-  const y = asWritten(ts, if isNew(ts, x) { rootOf(ts, x) } else { x })
+  const y = asWritten(ts, x)
   const at = y.names.indexOf(f)
   return if at < 0 { -1 } else { y.kids[at] }
 }
@@ -488,7 +521,7 @@ function takesAs(ts: Types, t: i32, at: i32, k: i32): boolean {
 function isTorn(ts: Types, own: i32, best: Contenders): boolean {
   const { all, fit } = best
   if all.length == 0
-    || !isNew(ts, all[0]) && asWritten(ts, all[0]).name != ""
+    || asWritten(ts, all[0]).name != ""
     || isBeside(ts, own, all) {
     return false
   }
