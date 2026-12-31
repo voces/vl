@@ -19,7 +19,9 @@ no refusal but one under Gaps depends on it.
   `build_records.vl:newOf` one built field by field.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
-- `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
+- `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common. For two places, `haveOtherNames`
+  says whether their names keep values apart, `namesPart` whether a `new` type itself does, and `areOfOne` whether one
+  member of both takes the two values.
 - `compiler/core/beside.vl`: `besideMade` and `besideAsIs` answer what a value is beside another in a `==`.
 - `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
@@ -187,16 +189,22 @@ and any other key by trying each. Records are equal by their fields, whatever ty
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
 that its place does not name count. So the type of a slot rules out only what no layout there can equal
 (`overlaps.vl:canBeEqual`). Where the two types that the program compares name other fields in the records at one place,
-those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): such a compare reads both sides at the types of their
-places (`Mode.placed`). What a member of both types takes is compared by its fields. Numbers of two types are never
-equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
+or a `new` type there beside another type, those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)), which nothing
+stored says: such a compare reads both sides at the types of their places (`Mode.placed`). Two parts that one member of
+both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked again at each union on the way down. A
+field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say. So
+are numbers in a part of several types, which is compared member by member (`tests.vl:pair`).
 Two members with numbers of two types in the same part are equal only where that part is null or empty in both
 (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two
 maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
 are stored. A value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
 walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
 types, a number that the narrow width does not have, or several members of a union that it could be. What comes from
-elsewhere keeps its type (`Made.parts`, `Made.named`). Beside a small integer, one that isn't written out makes the
+elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and
+compared as the `new` type that is beside it (`Beside.told`): only that member becomes its base, and the others are as the
+place has them (`beside.vl:placed`). Beside a `new` type and another number type, a number is of the other type, as when
+it is stored. The round that makes the value notes what it is compared at (`Walked.compared`), and where the two are stored
+differently the program is refused. Beside a small integer, one that isn't written out makes the
 compare go by value (`byValue` in `overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
@@ -255,6 +263,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A number read from a map as another type than the one that it is stored as.
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
+- Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
+  `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
   and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
 
@@ -302,4 +312,26 @@ compared, and used as keys, where the answer is known from how they were made.
   a new form is not found missing by the compiler.
 - A write that would break a record names the first place that puts one of that type in a slot, an import's before others.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
-- `v == { k: s, x: 1 }` for `{ k: "a", x: i64 } | { k: "b", x: f64 }` is refused as not built.
+- `x == y` is false where nothing stored says which member of its union a value is, and only the first of them is kept
+  apart from the other side by a `new` type: for one `{ z: A }` as an `{ readonly z: i32 } | { z: A }` and as an
+  `{ readonly z: A } | { z: A }`, `type A = new i32`.
+- An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
+  `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
+- Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
+  one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`; a text beside
+  `{ a: S | null } | { a: string | f64 }`; a null and a number for `(M[][] | N[] | f64)[]` with `N` as `new (M | null)`.
+- So is a choice of two records written out beside a `new` type where a part is a constant in one arm and a variable of the
+  base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`. Two lists of such records are refused
+  too; two lists of plain values have the type of the variable and are unequal.
+- So are some choices whose arms are made as one type, beside a union with a `new` type in it (`type Id = new i32`), where
+  the parts of each arm are not told apart. Examples of `x == if c { … } else { … }`:
+  - the same fields, a whole number in one: `{ k: 1 }` and `{ k: 2.5 }`, `x: { k: Id } | { k: f64 }`;
+  - the same fields, two of which differ: `{ k: "a", v: 1 }` and `{ k: 2.5, v: 1 }`, `x: { k: string, v: i32 } | { k: f64, v: Id }`;
+  - one with the fields of the other and more: `{ id: 1 }` and `{ id: 2, n: "a" }`, `x: { id: Id } | { id: Id, n: string }`;
+  - two lists: `[1]` and `["a"]`, `x: Id[] | (string | f64)[]`.
+- So are two lists written out where one has an element from elsewhere and another with the same fields that is written there,
+  if the elements are a union or a part of theirs may be null: `[{ name: "o", id: 1 }, { name: "p", id: 2 }] == [op, { name:
+  "p", id: 2 }]` for an `op: { name: string, id: Id | null }`. Most other lists of this form are compared.
+- A wrong answer: a choice inside a list or a record written out, whose arms have different fields and one of which holds a
+  named constant, beside a `new` type. For `const ADMIN = "admin"` and an `ns: { n: S }[]` that holds "admin", `type S = new
+  string`, `ns == [if c { { n: ADMIN } } else { { size: 1 } }]` is false. With `"admin"` written out it is true.

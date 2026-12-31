@@ -84,6 +84,7 @@ import { asPlain, pair } from "./tests"
 import { topFunction, trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
+  areOfOne,
   areOtherNumbers,
   canBeEqual,
   haveOtherNames,
@@ -91,6 +92,7 @@ import {
   holdsItself,
   meeting,
   nameOthers,
+  namesPart,
   overlap,
   showAlike,
   somethingOf,
@@ -444,10 +446,9 @@ function equalOf(
       takesEach(w, ring, key, [x.op, y.op], given, size)
     }
   }
-  // A field that the types don't show may hold numbers of two types, which are never equal.
   const each: Mode = {
     keys: how.keys,
-    strict: how.strict || isRecord,
+    strict: how.strict,
     whole: false,
     placed: how.placed,
   }
@@ -558,24 +559,33 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     return bothOrNeither(w, a, b, how)
   }
   if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
-    return pair(w, a, b, -1, (x, y) => {
-      // Numbers of two types are never equal here.
-      const isApart = haveOtherNumbers(w.ts, x.ty, y.ty)
-      return plain(
-        BOOL,
-        bothAre(
-          w,
-          x,
-          y,
-          {
-            keys: how.keys,
-            strict: how.strict || isApart,
-            whole: how.whole,
-            placed: how.placed,
-          },
-        ),
-      )
-    }).op
+    const apart = (x: Value, y: Value) => how.placed && namesPart(w.ts, x.ty, y.ty)
+    return pair(
+      w,
+      a,
+      b,
+      -1,
+      (x, y) => {
+        // Numbers of two types are never equal here.
+        const isApart = haveOtherNumbers(w.ts, x.ty, y.ty)
+        return plain(
+          BOOL,
+          bothAre(
+            w,
+            x,
+            y,
+            {
+              keys: how.keys,
+              strict: how.strict || isApart,
+              whole: how.whole,
+              // Two values of one member of both sides are compared by what they hold.
+              placed: how.placed && !areOfOne(w.ts, a.ty, b.ty, x.ty, y.ty),
+            },
+          ),
+        )
+      },
+      apart,
+    ).op
   }
   const one = alikeBase(w.ts, a.ty)
   const other = alikeBase(w.ts, b.ty)
@@ -767,23 +777,27 @@ function sameParts(
         ),
       )
       const outer = openBody(w.b)
+      // Two records may hold numbers of two types in one field, which are never equal.
+      const isStrict = (one: Value, other: Value) => haveOtherNumbers(w.ts, one.ty, other.ty)
       if shown != null
         && fieldOf(w.ts, shown.x.ty, name) >= 0
         && fieldOf(w.ts, shown.y.ty, name) >= 0 {
         const a = readField(w, shown.x, name, -1)
         const one = plain(a.ty, lasting(w, a.op))
         const b = readField(w, shown.y, name, -1)
-        orFalse(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), shown.how))
+        const as_: Mode = {
+          keys: shown.how.keys,
+          strict: shown.how.strict || isStrict(a, b),
+          whole: shown.how.whole,
+          placed: shown.how.placed,
+        }
+        orFalse(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), as_))
       } else {
-        orFalse(
-          w,
-          bothAre(
-            w,
-            readField(w, x, name, -1),
-            readField(w, y, name, -1),
-            asValues(how),
-          ),
-        )
+        const one = readField(w, x, name, -1)
+        const other = readField(w, y, name, -1)
+        const as_ = asValues(how)
+        as_.strict = how.strict || isStrict(one, other)
+        orFalse(w, bothAre(w, one, other, as_))
       }
       const body = closeBody(w.b, outer)
       const to = if isLink { last } else { w.b.at }
