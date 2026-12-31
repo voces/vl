@@ -1333,7 +1333,10 @@ function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = n
     if (met.has(b)) return true;
     seen.set(a, met.add(b));
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide, seen));
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length === 0 && b.length === 0) return builtShare(a, b);
+    return a.length === b.length && a.every((x, i) => equal(x, b[i], wide, seen));
+  }
   if (a instanceof Rec && b instanceof Rec) {
     if (a.f.size !== b.f.size) return false;
     for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide, seen)) return false; }
@@ -1344,6 +1347,13 @@ function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = n
   if (a instanceof Fn && b instanceof Fn) return false;
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
+
+// Whether some value is of both types that two empty lists were built at, where both are known (E3.1a).
+function builtShare(a: Val[], b: Val[]): boolean {
+  const x = builtAt.get(a), y = builtAt.get(b);
+  return !x || !y || !sharing || sharing(x, y);
+}
+let sharing: ((x: { t: Ty; env: Env }, y: { t: Ty; env: Env }) => boolean) | null = null;
 
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
@@ -1392,6 +1402,7 @@ export class Interp {
   pins: Map<object, Val[]> | null;
   constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) {
     this.fuel = fuel; this.prior = prior; this.pins = pins;
+    sharing = (x, y) => this.share(x.t, x.env, y.t, y.env);
   }
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
@@ -1853,6 +1864,33 @@ export class Interp {
 
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
   // members, a record by its fields (width), anything else by its canonical spelling.
+  // Whether some value is of both `a` and `b` by the pair rules of E3.1a; what is not resolved counts as one.
+  share(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
+    let ra: Ty, rb: Ty;
+    try {
+      // A nominal type's values are of no other type (T10.2).
+      if (this.nominalTy(a, ea) || this.nominalTy(b, eb)) return this.canonTy(a, ea) === this.canonTy(b, eb);
+      ra = this.resolve(a, ea);
+      rb = this.resolve(b, eb);
+    } catch { return true; }
+    if (open.length > 40 || open.some(([x, y]) => x === ra && y === rb)) return true;
+    const on: [Ty, Ty][] = [...open, [ra, rb]];
+    if (ra.k === "union") return ra.arms.some((x) => this.share(x, ea, rb, eb, on));
+    if (rb.k === "union") return rb.arms.some((y) => this.share(ra, ea, y, eb, on));
+    if (ra.k === "list" && rb.k === "list") return this.share(ra.el, ea, rb.el, eb, on);
+    if (ra.k === "map" && rb.k === "map") return this.share(ra.key, ea, rb.key, eb, on) && this.share(ra.val, ea, rb.val, eb, on);
+    if (ra.k === "rec" && rb.k === "rec") {
+      const other = rb.fields;
+      return ra.fields.length === other.length && ra.fields.every((f) => {
+        const g = other.find((x) => x.name === f.name);
+        return g !== undefined && this.share(f.ty, ea, g.ty, eb, on);
+      });
+    }
+    // Code reads a small integer as an `i32`.
+    const read = (t: Ty): Ty => t.k === "name" && ["u8", "i8", "u16", "i16"].includes(t.name) ? { k: "name", name: "i32", args: [] } : t;
+    const x = read(ra), y = read(rb);
+    return this.subTy(x, ea, y, eb) || this.subTy(y, eb, x, ea);
+  }
   subTy(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
     let ra: Ty, rb: Ty;
     try { ra = this.resolve(a, ea); rb = this.resolve(b, eb); } catch { return false; }

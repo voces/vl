@@ -197,7 +197,11 @@ stored says: such a compare reads both sides at the types of their places (`Mode
 both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked again at each union on the way down. A
 field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say. So
 are numbers in a part of several types, which is compared member by member (`tests.vl:pair`).
-Two members with numbers of two types in the same part are equal only where that part is null or empty in both
+Nothing stored says of what type an empty list is, but its place or the box of a union does. `overlaps.vl:areOthers` says
+it of two places, and `haveNoCommon` of two members of one union, also for keys (`equals.vl:bothAre`). A list written out
+as `[]` beside several list types stays without one (`beside.vl:undecided`), and so does a variable that no other use gave
+a type (`exprs.vl:isOpenBeside`): it is equal to every empty one.
+Two members with numbers of two types in the same part are equal only where that part is null in both
 (`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
 parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
 maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
@@ -267,7 +271,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
   `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
-  and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
+  and `overlaps.vl:areNeverOne` says for two members (`exprs.vl:unlike`) whether they are never equal.
+- Two empty lists, maps or sets of types that share no value that a `==` or a map takes for one.
 
 ## How it is checked
 

@@ -26,21 +26,116 @@ it("compares lists by length and element", () => {
   )
 })
 
-it("compares lists whose elements share no value as empty or not", () => {
+const EMPTIES = [
+  "type U = string[] | i32[]",
+  "type A = { v: string[] } | { v: i32[] }",
+  "const s: string[] = []",
+  "const n: i32[] = []",
+  "const u: U = s",
+  "const v: U = n",
+]
+
+it("compares empty lists, maps and sets by the types that they were made with", () => {
   expect(
     prints(
       "equal_empty",
-      [
-        "const a: i32[] = []",
-        "const b: string[] = []",
-        "print(a == b)",
-        "a.push(1)",
-        "print(a == b)",
-        "print([] == a)",
-      ],
+      EMPTIES.concat(
+        [
+          "function same(x: U, y: U): boolean { return x == y }",
+          "print(\"\\{same(s, n)} \\{same(s, s)} \\{u != v} \\{u == n}\")",
+          "function opt(x: U | null, y: U | null): boolean { return x == y }",
+          "print(\"\\{opt(s, n)} \\{opt(n, n)} \\{opt(null, n)}\")",
+          "function recs(x: A, y: A): boolean { return x == y }",
+          "print(\"\\{recs({ v: s }, { v: n })} \\{recs({ v: s }, { v: s })}\")",
+          "print(\"\\{[u, v] == [v, u]} \\{[u, v] == [u, v]}\")",
+          "type D = string[][] | i32[][]",
+          "const ss: string[][] = [[]]",
+          "const nn: i32[][] = [[]]",
+          "function deep(x: D, y: D): boolean { return x == y }",
+          "print(\"\\{deep(ss, nn)} \\{deep(nn, nn)}\")",
+          "type M = Map<string, i32> | Map<i32, i32>",
+          "const p: Map<string, i32> = Map()",
+          "const q: Map<i32, i32> = Map()",
+          "function maps(x: M, y: M): boolean { return x == y }",
+          "print(\"\\{maps(p, q)} \\{maps(q, q)}\")",
+          // Types that share a value.
+          "type K = i32[] | (i32 | string)[]",
+          "const w: (i32 | string)[] = []",
+          "function near(x: K, y: K): boolean { return x == y }",
+          "print(near(n, w))",
+        ],
+      ),
     ),
   ).toEqual(
-    "true false false",
+    "false true true false false true false false true false true false true false true true",
+  )
+})
+
+it("keeps empty lists of two types apart as keys", () => {
+  expect(
+    prints(
+      "equal_empty_keys",
+      EMPTIES.concat(
+        [
+          "const m: Map<U, i32> = Map()",
+          "m[s] = 1",
+          "m[n] = 2",
+          "print(\"\\{m.length} \\{m[s] ?? 0} \\{m[n] ?? 0}\")",
+          "const r: Set<{ u: U }> = Set()",
+          "r.add({ u: s })",
+          "print(\"\\{r.has({ u: n })} \\{r.has({ u: s })}\")",
+          "const x: Set<U> = Set()",
+          "const y: Set<U> = Set()",
+          "x.add(s)",
+          "y.add(n)",
+          "print(x == y)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "2 1 2 false true false",
+  )
+})
+
+it("finds an empty list that nothing decided equal to every empty one", () => {
+  expect(
+    prints(
+      "equal_untold",
+      EMPTIES.concat(
+        [
+          "print(\"\\{u == []} \\{v == []} \\{[] == v} \\{v != []}\")",
+          "const r: { u: U, k: i64 } = { u: n, k: 1 }",
+          "print(r == { u: [], k: 1 })",
+          "const a: A = { v: n }",
+          "print(\"\\{a == { v: [] }} \\{[u, v] == [[], []]}\")",
+          "const m: Map<string, i32> | Map<i32, i32> = Map<i32, i32>()",
+          "print(m == Map())",
+          "const z = []",
+          "print(\"\\{u == z} \\{v == z} \\{z == v}\")",
+          "const o = []",
+          "o.push(1)",
+          "const f: U = [1]",
+          "print(\"\\{f == o} \\{u == o}\")",
+          "print(s == [])",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true true true false true true true true true true true true false true",
+  )
+})
+
+it("refuses two lists, maps or sets that share no value", () => {
+  const all = "function f(a: i32[], b: string[], c: Map<string, i32>, d: Map<string, string>, e: Set<i32>, g: Set<string>) {\n"
+  const refused = (e: string) => wrong(all + "  print(" + e + ")\n}\nf([], [], Map(), Map(), Set(), Set())")
+  expect(refused("a == b")).toEqual("cannot compare i32[] with string[]")
+  expect(refused("a != b")).toEqual("cannot compare i32[] with string[]")
+  expect(refused("c == d")).toEqual(
+    "cannot compare Map<string, i32> with Map<string, string>",
+  )
+  expect(refused("e == g")).toEqual("cannot compare Set<i32> with Set<string>")
+  expect(refused("{ k: a } == { k: b }")).toEqual(
+    "cannot compare {k: i32[]} with {k: string[]}",
   )
 })
 
@@ -286,12 +381,10 @@ it("makes a literal at the type of the value beside it", () => {
         "const m: Map<string, F> = Map()",
         "m[\"a\"] = { x: 0.1 }",
         "print(m[\"a\"] == { x: 0.1 })",
-        "const w = { a: 1 }",
-        "print([p] == [w])",
       ],
     ),
   ).toEqual(
-    "true true true false true true true true false",
+    "true true true false true true true true",
   )
 })
 
@@ -1674,32 +1767,33 @@ it("compares sets of records, and finds one, however each is stored", () => {
 })
 
 it(
-  "compares lists whose types name other fields as empty or not, at any depth",
+  "refuses lists whose types name other fields, at any depth",
   () => {
     expect(
-      prints(
-        "equal_other_names",
-        [
-          "type A = { n: i32 }",
-          "type W = { n: i32, z: string }",
-          "const xs: W[] = [{ n: 1, z: \"q\" }]",
-          "const ys: A[] = [xs[0]]",
-          "const zs: readonly A[] = xs",
-          "print(xs == ys || xs == zs || [xs] == [ys] || { l: xs } == { l: ys })",
-          "const no: W[] = []",
-          "const none: A[] = []",
-          "print(no == none && [no] == [none] && { l: no } == { l: none })",
-          // The part whose types agree is compared by what it holds.
-          "print({ l: no, r: zs } == { l: none, r: ys })",
-          "const s: Set<W[]> = Set()",
-          "s.add(xs)",
-          "const t: Set<A[]> = Set()",
-          "t.add(ys)",
-          "print(s == t)",
-        ],
+      [
+        "xs == ys", "xs == zs", "[xs] == [ys]", "{ l: xs } == { l: ys }",
+        "{ l: xs, r: zs } == { l: ys, r: ys }",
+      ].map(
+        (e) => wrong(
+          [
+            "type A = { n: i32 }",
+            "type W = { n: i32, z: string }",
+            "const xs: W[] = [{ n: 1, z: \"q\" }]",
+            "const ys: A[] = [xs[0]]",
+            "const zs: readonly A[] = xs",
+            "print(\{e})",
+          ].join(
+            "\n",
+          ),
+        ),
       ),
     ).toEqual(
-      "false true true false",
+      [
+        "cannot compare W[] with A[]", "cannot compare W[] with readonly A[]",
+        "cannot compare W[][] with A[][]",
+        "cannot compare {l: W[]} with {l: A[]}",
+        "cannot compare {l: W[], r: readonly A[]} with {l: A[], r: A[]}",
+      ],
     )
   },
 )
@@ -1745,9 +1839,6 @@ it(
           "const r1: R1 = { a: null, l: [w] }",
           "const r2: R2 = { a: null, l: [w] }",
           "print(r1 == r2)",
-          "const xx: W[][] = [[w]]",
-          "const vv: readonly (readonly A[])[] = xx",
-          "print(vv == xx)",
           // Two values of one union are the same whichever members they are.
           "type U = A[] | W[]",
           "const u: U = r1.l",
@@ -1772,7 +1863,7 @@ it(
         ],
       ),
     ).toEqual(
-      "false true false false true true true true false",
+      "false true false true true true true false",
     )
   },
 )
@@ -2014,7 +2105,7 @@ it(
         ],
       ),
     ).toEqual(
-      "false true false false true false true false false true",
+      "false true false false false false true false false true",
     )
   },
 )

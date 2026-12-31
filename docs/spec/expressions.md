@@ -358,9 +358,10 @@ compare them. VL warns about most of these comparisons (`deep-record-compare`, [
 An object equals itself, unless it holds a NaN.
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
-> number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
-> `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
-> it only warns, as an unneeded `??` does.
+> number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. Empty lists, maps and sets are the
+> exception: an empty `(i32 | string)[]` equals an empty `i32[]` and an empty `string[]`, which do not equal
+> each other. `==` also agrees with map keys, where an `i32` 5 and an `i64` 5 are two keys. A `null` test with
+> a known answer is unneeded code, not a mistake, so it only warns, as an unneeded `??` does.
 
 > Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
 > object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
@@ -375,14 +376,22 @@ narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagn
 §D3.1](diagnostics.md#d3-1)).
 
 - **Two different number types** share no value.
-- **Two list types** share the empty list, even if their elements share nothing. Such lists are
-  equal only when both are empty. Two lists of different number types are still refused when you compare
-  them directly, by [E3.1](#e3-1).
+- **Two list types** share a value if their element types do. An empty list has the element type that
+  it was made with, as for `is` ([narrowing.md §N2.2b](narrowing.md#n2-2b)). Two set types share a value
+  if their element types do, and two map types if both their keys and their values do.
 
 ```vl
 const a: i32[] = []
 const b: string[] = []
-print(a == b) // prints true
+print(a == b)  // refused: cannot compare i32[] with string[]
+```
+
+```vl
+type K = 0 | 1
+const a: i32[] = []
+const k: K[] = []
+print(a == k)  // prints true
+print(a == []) // prints true
 ```
 
 - **Two record types** can be compared only if they have the same field names and the types of each
@@ -408,18 +417,23 @@ function u(k: i32): i32[] | string[] | string {
   if k == 1 { const e: string[] = []; return e }
   return "s"
 }
-print(u(0) == u(1)) // prints true
+print(u(0) == u(0)) // prints true
+print(u(0) == u(1)) // prints false
 const x: i32[] | string[] | string = [1]
 const y: i32[] | string[] | string = ["1"]
 print(x == y)       // prints false
 print(u(0) == u(2)) // prints false
 ```
 
-In this example, both lists in the first comparison are empty. A number never equals a string, and a
-list never equals a string.
+In this example, `u(0)` and `u(1)` are both empty, but no value is both an `i32` and a `string`, so the two
+lists are not equal. A list never equals a string.
+
+If nothing in the program has decided the element type of an empty list
+([records.md §T6.1a](records.md#t6-1a)), it equals every empty list. So `x == []` asks whether `x` is an
+empty list, whatever its type.
 
 Numbers of two types are not equal inside a union either. Here the `i32[]` pair makes the comparison
-allowed, and an `i32[]` with an `f32[]` gives `false`, unless both are empty:
+allowed, and an `i32[]` with an `f32[]` gives `false`, even if both are empty:
 
 ```vl
 function w(k: i32): i32[] | f32[] {
@@ -434,8 +448,8 @@ print(w(0) == w(0)) // prints true
 These rules apply at every depth. Fields that a type does not show are compared as
 [records.md §T4.3](records.md#t4-3) says.
 
-> Why: A comparison of types that share no value is always false, so it is a mistake. The empty list
-> belongs to every list type, as `is` treats it too. A union is a set of values, so `==` asks whether two
+> Why: A comparison of types that share no value is always false, so it is a mistake. An empty list keeps
+> its type, so `==` never calls two values equal that `is` tells apart by types with no value in common. A union is a set of values, so `==` asks whether two
 > values are the same, not which member they came from, and it answers the same with and without the union.
 > Records with other field names are refused by choice, so that `==` only compares fields that both types
 > show.
