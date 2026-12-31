@@ -11,6 +11,7 @@ import { arrive, deliver } from "./deliver"
 import { startsWith } from "std:str"
 import {
   elementOf,
+  isByBase,
   isIntegerOp,
   join,
   settle,
@@ -77,6 +78,7 @@ import {
   byNumber,
   eachNumber,
   isNull,
+  isShownAlone,
   landsAs,
   literalOf,
   present,
@@ -528,11 +530,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     NullLit => nullValue()
     Member => atTypeArgs(w, part(w, n, node, want), node)
     Index => atTypeArgs(w, element(w, n, node), node)
-    OptMember => asKnown(
-      w,
-      boundPart(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node, want),
-      node,
-    )
+    OptMember => partIn(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node, want)
     ObjLit => madeInside(w, want, node, (t) => recordLiteral(w, n, node, t))
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
@@ -1308,18 +1306,27 @@ function part(w: Walk, n: Member, node: i32, want: i32): Value {
   const l = layoutPart(w, n, node) ?? ofField(w, n.memObj, n.memProp)
   if l != null { return l }
   const b = underWay(w, n.memObj)
-  let within = false
-  const v = asKnown(
-    w,
-    if b != null {
-      readPart(w, b, n.memProp, n.memObj, node)
-    } else {
-      const x = expr(w, n.memObj, -1)
-      within = x.hidden || x.within
-      boundPart(w, x, n.memProp, n.memObj, node, want)
-    },
-    node,
-  )
+  if b != null {
+    return asKnown(w, readPart(w, b, n.memProp, n.memObj, node), node)
+  }
+  return partIn(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node, want)
+}
+
+// Part `name` of `x`, the value of `of`, as what a test showed at `node`.
+function partIn(
+  w: Walk,
+  x: Value,
+  name: string,
+  of: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const on = nodeAt(bare(of))
+  // A field gives its record at a type that some place wrote, with a name or without.
+  const within = x.within
+    || !isGone(x.ty)
+    && isShownAlone(w.ts, x.ty, on is Member || on is OptMember)
+  const v = asKnown(w, boundPart(w, x, name, of, node, want), node)
   v.within = within
   return v
 }
@@ -2036,6 +2043,15 @@ function equal(
 ): Value {
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
+  // One that a test passed by its base has a value in common with those of its own type too.
+  const own = (v: Value) => unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
+  if [left_, right_].some(
+      (v) => membersOf(w.ts, v.ty).some((m) => isByBase(w.ts, m)),
+    )
+    && overlap(w.ts, left_.ty, right_.ty).how == "apart"
+    && overlap(w.ts, own(left_), own(right_)).how != "apart" {
+    for v in [left_, right_] { asDeclared(w, v) }
+  }
   const left = readBeside(w, bareNull(left_), typeTaken(right_))
   const right = readBeside(w, bareNull(right_), typeTaken(left_))
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
