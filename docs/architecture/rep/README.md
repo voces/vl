@@ -58,6 +58,5 @@ A cell's declared type, its null and its field storage naming different heaps fo
 
 ## Gaps
 
-Code written without IR spells its own types: the helpers of flat lists
-(`compiler/ir_flat_help.vl:flatHelpType`) and of a failed index (`compiler/ir_index_trap.vl:idxFailFuncType`), and the
-types a host calls with (`compiler/core/unit.vl:helperSig`). Each goes when its code is built as IR.
+Code written without IR spells its own types: those a host calls with (`compiler/core/unit.vl:helperSig`). They go when
+that code is built as IR.

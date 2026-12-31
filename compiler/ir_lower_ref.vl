@@ -20,9 +20,7 @@ import {
   fbIf,
   fbLocalGet,
   fbLocalSet,
-  fbLocalTee,
   fbRefAsNonNull,
-  fbSelect,
   fbStrLen,
   fbStrNew,
   fbStructGet,
@@ -86,7 +84,6 @@ import {
   irLower,
   listCut,
   listHeapsAt,
-  listSliceTail,
   opRepOf,
   rawStrGetTail,
   refHold,
@@ -96,6 +93,9 @@ import {
 } from "./ir_lower"
 import { strEqLitForm } from "./gen_ops"
 import {
+  HELP_LIST_APPEND,
+  HELP_LIST_GROW,
+  HELP_LIST_SLICE,
   HELP_STR_EQ_VIEW,
   HELP_STR_HASH,
   HELP_STR_ORDER,
@@ -104,7 +104,7 @@ import {
   LIST_OPEN_DEBUG,
   Module,
   helpFn,
-  helpListGrowFn,
+  helpListFn,
   isOpt,
   sBackTy,
   synthNameKey,
@@ -298,7 +298,9 @@ function lowerPushMany(lw: Lowering, r: RListPushMany, want: boolean) {
   const l = irLVarLocal(lw, r.pmV)
   if h.length != 2 || l < 0 { return irLMiss(lw, "push many receiver") }
   irLOpnd(lw, r.pmL)
-  return pushManyTail(lw, h[0], h[1], l, want)
+  fbLocalGet(lw.wr, l)
+  fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_APPEND, h[0], h[1]))
+  if want { pushListLen(lw.wr, l, h[0]) }
 }
 
 // `SListSet`; the bounds check before it lowers as nothing. The value is written before the backing is read, which a
@@ -342,7 +344,7 @@ function irLowerRefEffect(lw: Lowering, r: Rhs) {
   return irLMiss(lw, "effect outside I1")
 }
 
-// `RListSlice`: the receiver, recovered and refreshed if a view, then its bounds, then the copy.
+// `RListSlice`: the receiver, recovered and refreshed if a view, then its bounds (no end is past any), then the copy.
 function lowerListSlice(lw: Lowering, r: RListSlice) {
   const h = listHeapsAt(lw.gen, opRepOf(lw, r.scV))
   if h.length != 2 || r.scArgs.length == 0 || r.scArgs.length > 2 {
@@ -350,7 +352,8 @@ function lowerListSlice(lw: Lowering, r: RListSlice) {
   }
   irLOpnd(lw, r.scV)
   for a in r.scArgs { irLOpnd(lw, a) }
-  return listSliceTail(lw, h, r.scArgs.length == 2)
+  if r.scArgs.length == 1 { fbI32Const(lw.wr, 2147483647) }
+  return fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_SLICE, h[0], h[1]))
 }
 
 // An append site's tail, at the mode the builder read; a site the scan does not arm is a miss.
@@ -562,90 +565,6 @@ function lowerLen(lw: Lowering, r: RListLen) {
   return fbStructGet(lw.wr, listRepHeaps(lw.gen, listRepOf(lw, r.llV))[0], 1)
 }
 
-// After a variadic push's run is on the stack: the receiver grown to the new length where its
-// capacity is short, the run copied in, the length written, and (`wantValue`) that length. It grows
-// to twice its capacity where that holds the run, so repeated appends copy each element few times.
-function pushManyTail(
-  lw: Lowering,
-  wrap: i32,
-  back: i32,
-  recvS: i32,
-  wantValue: boolean,
-) {
-  const src = refHold(lw, wrap)
-  const grown = refHold(lw, back)
-  const tot = i32Hold(lw)
-  const srcS = src.hdSlot
-  const backS = grown.hdSlot
-  const totL = tot.hdSlot
-  const cap = i32Hold(lw)
-  const capL = cap.hdSlot
-  fbLocalSet(lw.wr, srcS)
-  // tot = recv.len + new.len
-  fbLocalGet(lw.wr, recvS)
-  fbStructGet(lw.wr, wrap, 1)
-  fbLocalGet(lw.wr, srcS)
-  fbStructGet(lw.wr, wrap, 1)
-  fbI32Bin(lw.wr, 106) // 0x6a i32.add
-  fbLocalSet(lw.wr, totL)
-  fbLocalGet(lw.wr, recvS)
-  fbStructGet(lw.wr, wrap, 2)
-  fbLocalTee(lw.wr, capL)
-  fbLocalGet(lw.wr, totL)
-  fbI32Bin(lw.wr, 72)  // 0x48 i32.lt_s
-  fbIf(lw.wr, 64)      // 0x04 if, 0x40 void blocktype
-  // cap = max(2 * cap, tot); a doubling past `i32` is negative, and the length wins.
-  fbLocalGet(lw.wr, capL)
-  fbI32Const(lw.wr, 2)
-  fbI32Bin(lw.wr, 108) // 0x6c i32.mul
-  fbLocalTee(lw.wr, capL)
-  fbLocalGet(lw.wr, totL)
-  fbLocalGet(lw.wr, capL)
-  fbLocalGet(lw.wr, totL)
-  fbI32Bin(lw.wr, 74)  // 0x4a i32.gt_s
-  fbSelect(lw.wr)
-  fbLocalTee(lw.wr, capL)
-  fbArrayNewDefault(lw.gen, back)
-  fbLocalSet(lw.wr, backS)
-  fbLocalGet(lw.wr, backS)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, recvS)
-  fbStructGet(lw.wr, wrap, 0)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, recvS)
-  fbStructGet(lw.wr, wrap, 1)
-  fbArrayCopy(lw.gen, back, back)
-  fbLocalGet(lw.wr, recvS)
-  fbLocalGet(lw.wr, backS)
-  fbRefAsNonNull(lw.wr)
-  fbStructSet(lw.gen, wrap, 0)
-  fbLocalGet(lw.wr, recvS)
-  fbLocalGet(lw.wr, capL)
-  fbStructSet(lw.gen, wrap, 2)
-  fbEnd(lw.wr)         // 0x0b end (if)
-  // recv.backing[recv.len ..] = new
-  fbLocalGet(lw.wr, recvS)
-  fbStructGet(lw.wr, wrap, 0)
-  fbLocalGet(lw.wr, recvS)
-  fbStructGet(lw.wr, wrap, 1)
-  fbLocalGet(lw.wr, srcS)
-  fbStructGet(lw.wr, wrap, 0)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, srcS)
-  fbStructGet(lw.wr, wrap, 1)
-  fbArrayCopy(lw.gen, back, back)
-  fbLocalGet(lw.wr, recvS)
-  fbLocalGet(lw.wr, totL)
-  fbStructSet(lw.gen, wrap, 1)
-  // The value a `.push` yields is the new length, read back from the field this
-  // same sequence just wrote, so the two cannot disagree.
-  if wantValue { fbLocalGet(lw.wr, totL) }
-  holdClose(lw, cap)
-  holdClose(lw, tot)
-  holdClose(lw, grown)
-  return holdClose(lw, src)
-}
-
 // Appends `x`, read from local `held` where that is one, to the list in local `lIdx` (wrapper and
 // backing `h`), growing the backing when full. With `wantValue`, leaves the new length.
 function pushAppend(
@@ -667,7 +586,7 @@ function pushAppend(
   // where binaryen can see the list does not escape and melt or drop the grow (as map sets do).
   if !isOpt(lw.gen) {
     fbLocalGet(lw.wr, lIdx)
-    fbCall(lw.wr, helpListGrowFn(lw.gen, lTy, aTy))
+    fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_GROW, lTy, aTy))
   } else {
     const cap = i32Hold(lw)
     const back = refHold(lw, aTy)

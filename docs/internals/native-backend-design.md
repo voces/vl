@@ -20,9 +20,14 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   reads and writes, which registers a call destroys, where jumps go, which other places it names. It does no
   optimization. A checker reads it and proves that every value is where its next use expects it, also after a
   collection. Both processors use it.
-- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR. About six bulk ones
-  (copy, fill, new from parts) stay an instruction of each target, because a loop over `array.get` is much slower in
-  wasm.
+- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR: every runtime helper
+  (`compiler/gen_helpers.vl:tailHelpFnCode`) is an `IrFn` over records, arrays and references. Six operations on
+  arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
+  zeros (`array.new_default`), of one value (`array.new`) and of given parts (`array.new_fixed`), and in one that is
+  there a copy (`array.copy`), a fill (`array.fill`) and constant bytes (`array.init_data`).
+  Written only in the wasm lowering, where a function uses them: a push's own code, a list's bounds check, and the
+  joins, appends, slices and short compares of text (`compiler/emit_str_parts.vl`, `compiler/wasmEmit.vl`). None of
+  them needs an array operation beside the six.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
 

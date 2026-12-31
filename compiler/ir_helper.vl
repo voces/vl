@@ -51,6 +51,7 @@ import {
   RawOp,
   Rhs,
   irFnNew,
+  irGlobalNote,
   irNodeNew,
   irOpndRep,
   irVarNew,
@@ -62,7 +63,8 @@ import { __f64bits__ as f64bits } from "vl:intrinsics"
 import { TRAP_FLUSH } from "./trap_flush"
 import { irLowerHelper } from "./ir_lower_ref"
 import { irVerify } from "./ir_verify"
-import { emitFail } from "./emit_bytes"
+import { VT_F32, VT_I32, VT_I64, emitFail } from "./emit_bytes"
+import { idxFailAt } from "./ir_index_trap"
 import { RNullable, RRecord } from "./rep_node"
 import {
   KEY_OP_FEQ,
@@ -84,6 +86,7 @@ import {
   mapResizeFnOf,
 } from "./ir_eq"
 import {
+  FlatHelp,
   HELP_MAP_COMPACT,
   HELP_MAP_PROBE,
   HELP_MAP_RESIZE,
@@ -101,6 +104,7 @@ import {
   bl8Ty,
   helpFn,
   ia64Ty,
+  isOpt,
   mapDeletes,
   mkArrTy,
   pkRowOf,
@@ -2759,6 +2763,224 @@ export function irListGrowFnCode(
   hb.eff("struct.set", lTy, [l, bk], 0)
   hb.eff("struct.set", lTy, [l, cap], 2)
   return hb.finish("__grow__", out)
+}
+
+// `__index_fail__(index, length)`: both into the pair of globals that the host reads. A plain build's answers 0,
+// which its guards index with.
+export function irIdxFailFnCode(gen: Module, out: u8[]): IrFn | null {
+  const hb = begin(gen, if isOpt(gen) { REP_NEVER } else { I32 })
+  for k in 0 until 2 {
+    const g = -2 - idxFailAt(gen) - k
+    irGlobalNote(hb.fn, g, I32)
+    hb.put({ gsSym: g, gsSrc: hb.param(I32) })
+  }
+  if !isOpt(gen) { hb.ret(i32(0)) }
+  return hb.finish("__index_fail__", out)
+}
+
+// The most records a zeroed flat backing takes: 8 numbers each still count in an `i32`.
+const FLAT_MAX_RECORDS = 1 << 27
+
+// The helper that does `h.fhOp` on a flat backing (`flat-lists`), counted in records as a boxed one is:
+// `get(b, i)` gives the record's numbers, `set(b, i, ...numbers)` stores them, `copy(b, i, from, j, n)` moves
+// records, `default(n)` makes zeroed ones, and `fixed(...records)` a backing of those it is given.
+export function irFlatFnCode(gen: Module, out: u8[], h: FlatHelp): IrFn | null {
+  const { frBack: bTy, frRec, frNum, frLanes } = gen.flat[h.fhRow]
+  const num = if frNum == VT_I32 { I32 } else if frNum == VT_I64 { I64 } else if frNum == VT_F32 { F32 } else { F64 }
+  const made = arr(gen, bTy, false)
+  const gives = h.fhOp == "default" || h.fhOp == "fixed"
+  const hb = begin(gen, if gives { made } else { REP_NEVER })
+  hb.fn.irLanes = true
+  const from = (x: Opnd) => if frLanes == 1 { x } else { hb.op(I32, "mul", x, i32(frLanes)) }
+  const back = () => hb.param(arr(gen, bTy, true))
+  match h.fhOp {
+    "get" => {
+      const b = back()
+      const i = hb.param(I32)
+      for l in 0 until frLanes {
+        const v = hb.keep(
+          hb.raw(num, "array.get", bTy, [b, hb.plus(from(i), l)], 0),
+        )
+        hb.fn.irRetExtra.push(v.ov)
+      }
+      hb.put({ rtHas: false, rtV: i32(0) })
+    }
+    "set" => {
+      const b = back()
+      const i = hb.param(I32)
+      for l in 0 until frLanes {
+        const v = hb.param(num)
+        hb.eff("array.set", bTy, [b, hb.plus(from(i), l), v], 0)
+      }
+    }
+    "copy" => {
+      const b = back()
+      const i = hb.param(I32)
+      const src = back()
+      const j = hb.param(I32)
+      const n = hb.param(I32)
+      hb.eff("array.copy", bTy, [b, from(i), src, from(j), from(n)], bTy)
+    }
+    "default" => {
+      const n = hb.param(I32)
+      hb.trapIf(hb.test("gtu", n, i32(FLAT_MAX_RECORDS)))
+      hb.ret(hb.raw(made, "array.new_default", bTy, [from(n)], 0))
+    }
+    "fixed" => {
+      const nums: Opnd[] = []
+      for _ in 0 until h.fhArg {
+        const r = hb.param(repRawOf(gen.reps, frRec, true))
+        for l in 0 until frLanes { nums.push(hb.field(r, frRec, l, num)) }
+      }
+      hb.ret(hb.raw(made, "array.new_fixed", bTy, nums, 0))
+    }
+  }
+  return hb.finish("flat " + h.fhOp, out)
+}
+
+// Index `at` of a slice of `n` elements: below 0 it counts from the end, and it is kept within `0 .. n`.
+function clamped(self: Build, at: OVar, n: OVar): Opnd {
+  const o = self.local(I32, -1)
+  self.open()
+  self.set(o, self.atLeast0(self.add(n, at)))
+  const below = self.close()
+  self.open()
+  self.set(o, self.raw(I32, "select", -1, [at, n, self.test("lt", at, n)], 0))
+  const within = self.close()
+  return self.ifValue(self.test("lt", at, i32(0)), o, below, within)
+}
+
+// `v`, or 0 where it is negative.
+function atLeast0(self: Build, v: Opnd): Opnd {
+  const x = self.keep(v)
+  return self.raw(I32, "select", -1, [x, i32(0), self.test("gt", x, i32(0))], 0)
+}
+
+// A list over backing `bk` of `n` elements and room for `cap`.
+function listOf(
+  self: Build,
+  shape: ListShape,
+  bk: Opnd,
+  n: Opnd,
+  cap: Opnd,
+): Opnd {
+  const wrap = shape.lsWrap
+  return self.raw(
+    arr(self.gen, wrap, false),
+    "struct.new",
+    wrap,
+    [bk, n, cap],
+    0,
+  )
+}
+
+// `__list_slice_<row>__(l, from, to) -> list`: a fresh list of `l`'s elements from `from` up to `to`.
+export function irListSliceFnCode(
+  gen: Module,
+  out: u8[],
+  shape: ListShape,
+): IrFn | null {
+  const { lsWrap: lTy, lsBack: bTy } = shape
+  const hb = begin(gen, arr(gen, lTy, false))
+  const l = hb.param(arr(gen, lTy, true))
+  const from = hb.param(I32)
+  const to = hb.param(I32)
+  const n = hb.keep(hb.field(l, lTy, 1, I32))
+  hb.set(from, hb.clamped(from, n))
+  hb.set(to, hb.clamped(to, n))
+  hb.set(n, hb.atLeast0(hb.sub(to, from)))
+  const bk = hb.keep(
+    hb.raw(arr(gen, bTy, false), "array.new_default", bTy, [n], 0),
+  )
+  hb.eff(
+    "array.copy",
+    bTy,
+    [bk, i32(0), hb.field(l, lTy, 0, arr(gen, bTy, true)), from, n],
+    bTy,
+  )
+  hb.ret(hb.listOf(shape, bk, n, n))
+  return hb.finish("__list_slice__", out)
+}
+
+// `__list_join_<row>__(...ls, more) -> list`: a fresh list of the elements of the `count` lists `ls`, with room for
+// `more` after them.
+export function irListJoinFnCode(
+  gen: Module,
+  out: u8[],
+  shape: ListShape,
+  count: i32,
+): IrFn | null {
+  const { lsWrap: lTy, lsBack: bTy } = shape
+  const hb = begin(gen, arr(gen, lTy, false))
+  const ls: OVar[] = []
+  for _ in 0 until count { ls.push(hb.param(arr(gen, lTy, true))) }
+  const more = hb.param(I32)
+  const n = hb.keep(hb.field(ls[0], lTy, 1, I32))
+  const all = if count == 1 { n } else { hb.keep(n) }
+  for i in 1 until count {
+    hb.set(all, hb.add(all, hb.field(ls[i], lTy, 1, I32)))
+  }
+  hb.set(more, hb.add(more, all))
+  const bk = hb.keep(
+    hb.raw(arr(gen, bTy, false), "array.new_default", bTy, [more], 0),
+  )
+  for l, i in ls {
+    const at = if i == 0 { i32(0) } else { n }
+    const from = hb.field(l, lTy, 0, arr(gen, bTy, true))
+    hb.eff(
+      "array.copy",
+      bTy,
+      [bk, at, from, i32(0), hb.field(l, lTy, 1, I32)],
+      bTy,
+    )
+    if i > 0 && i + 1 < count { hb.set(n, hb.add(n, hb.field(l, lTy, 1, I32))) }
+  }
+  hb.ret(hb.listOf(shape, bk, all, more))
+  return hb.finish("__list_join__", out)
+}
+
+// `__list_append_<row>__(run, l)`: `run`'s elements after `l`'s. `l` grows to twice its room where that holds
+// them, so repeated appends copy each element few times.
+export function irListAppendFnCode(
+  gen: Module,
+  out: u8[],
+  shape: ListShape,
+): IrFn | null {
+  const { lsWrap: lTy, lsBack: bTy } = shape
+  const back = arr(gen, bTy, true)
+  const hb = begin(gen, REP_NEVER)
+  const run = hb.param(arr(gen, lTy, true))
+  const l = hb.param(arr(gen, lTy, true))
+  const n = hb.keep(hb.field(l, lTy, 1, I32))
+  const more = hb.keep(hb.field(run, lTy, 1, I32))
+  const all = hb.keep(hb.add(n, more))
+  const cap = hb.keep(hb.field(l, lTy, 2, I32))
+  const bk = hb.fresh(arr(gen, bTy, false))
+  hb.whenDo(hb.test("lt", cap, all), () => {
+    // Twice a large room is negative, and the length wins.
+    hb.set(cap, hb.op(I32, "mul", cap, i32(2)))
+    hb.set(
+      cap,
+      hb.raw(I32, "select", -1, [cap, all, hb.test("gt", cap, all)], 0),
+    )
+    hb.set(bk, hb.raw(arr(gen, bTy, false), "array.new_default", bTy, [cap], 0))
+    hb.eff(
+      "array.copy",
+      bTy,
+      [bk, i32(0), hb.field(l, lTy, 0, back), i32(0), n],
+      bTy,
+    )
+    hb.eff("struct.set", lTy, [l, bk], 0)
+    hb.eff("struct.set", lTy, [l, cap], 2)
+  })
+  hb.eff(
+    "array.copy",
+    bTy,
+    [hb.field(l, lTy, 0, back), n, hb.field(run, lTy, 0, back), i32(0), more],
+    bTy,
+  )
+  hb.eff("struct.set", lTy, [l, all], 1)
+  return hb.finish("__list_append__", out)
 }
 
 // `__list_copy_<row>__(dst, d, src, s, n, down) -> i32`, a copy loop's block copy (`irCopyFact`):

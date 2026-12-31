@@ -106,7 +106,7 @@ import {
   repStoreHeap,
 } from "./ir_rep_store"
 import { flatFn, flatRowOf } from "./ir_flat_rows"
-import { emitClampIdx, emitNumOpOf, listLitCap } from "./gen_ops"
+import { emitNumOpOf, listLitCap } from "./gen_ops"
 import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
 import {
   DWiden,
@@ -199,6 +199,9 @@ import {
 import {
   ALLOC_LIT_CHUNK,
   HELP_F64_REM,
+  HELP_LIST_APPEND,
+  HELP_LIST_COPY,
+  HELP_LIST_JOIN,
   LBK_F32_LIST,
   LBK_F64_LIST,
   LBK_I32_LIST,
@@ -207,6 +210,8 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
+  LIST_JOIN_MAX,
+  LIST_JOIN_STEP,
   LIST_OPEN_CAP,
   Module,
   NEW_FIXED_MAX,
@@ -216,7 +221,7 @@ import {
   aTy,
   fnCtxFresh,
   helpFn,
-  helpListCopyFn,
+  helpListFn,
   ia64Ty,
   mapDeletes,
   synthStrIdx,
@@ -1002,6 +1007,7 @@ function rawOp(lw: Lowering, r: RRawOp) {
     "struct.new" => fbStructNew(lw.wr, h)
     "array.get" => fbArrayGet(lw.gen, h)
     "array.new_default" => fbArrayNewDefault(lw.gen, h)
+    "array.new_fixed" => fbArrayNewFixed(lw.gen, h, r.rwArgs.length)
     "array.len" => fbArrayLen(lw.wr)
     "ref.eq" => fbRefEq(lw.wr)
     "ref.cast" => if r.rwImm == 1 { fbRefCastNull(lw.wr, h) } else { fbRefCast(lw.wr, h) }
@@ -1290,7 +1296,7 @@ function listCopyChecked(lw: Lowering, r: RListCopy) {
     return irLMiss(lw, "list copy refused")
   }
   for a in r.lcArgs { irLOpnd(lw, a) }
-  fbCall(lw.wr, helpListCopyFn(lw.gen, h[0], h[1]))
+  fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_COPY, h[0], h[1]))
 }
 
 // `RMakeList`: a `for` iterable of constants reads its module constant; a literal past its cap
@@ -1401,108 +1407,36 @@ function firstOf(o: Opnd): First | null {
   }
 }
 
-// `RListJoin`: every source, held; a fresh backing of their
-// lengths' sum, each source copied in after the ones before it.
+// `RListJoin`: a call that joins up to `LIST_JOIN_MAX` sources, with room for the others, each appended after it.
 function listJoin(lw: Lowering, r: RListJoin) {
   const h = dstListHeaps(lw)
   if h.length != 2 { return }
-  const ls: Hold[] = []
-  let i = 0
-  while i < r.jnSrcs.length {
-    irLOpnd(lw, r.jnSrcs[i])
-    i = i + 1
-  }
+  for o in r.jnSrcs { irLOpnd(lw, o) }
+  const first = if r.jnSrcs.length < LIST_JOIN_MAX { r.jnSrcs.length } else { LIST_JOIN_MAX }
   // A source read past its null may still be held with it.
-  for _ in r.jnSrcs { ls.push(refNulHold(lw, h[0])) }
-  while i > 0 {
-    i = i - 1
-    fbLocalSet(lw.wr, ls[i].hdSlot)
-  }
-  const n = i32Hold(lw)
-  const at = i32Hold(lw)
-  const bk = refHold(lw, h[1])
-  while i < ls.length {
-    fbLocalGet(lw.wr, ls[i].hdSlot)
+  const ls = r.jnSrcs.slice(first).map((_) => refNulHold(lw, h[0]))
+  for i in 0 until ls.length { fbLocalSet(lw.wr, ls[ls.length - 1 - i].hdSlot) }
+  fbI32Const(lw.wr, 0)
+  for l in ls {
+    fbLocalGet(lw.wr, l.hdSlot)
     fbStructGet(lw.wr, h[0], 1)
-    if i > 0 { fbI32Bin(lw.wr, 0x6a) }
-    i = i + 1
+    fbI32Bin(lw.wr, 0x6a) // i32.add
   }
-  fbLocalTee(lw.wr, n.hdSlot)
-  fbArrayNewDefault(lw.gen, h[1])
-  fbLocalSet(lw.wr, bk.hdSlot)
-  i = 0
-  while i < ls.length {
-    fbLocalGet(lw.wr, bk.hdSlot)
-    if i == 0 {
-      fbI32Const(lw.wr, 0)
-    } else {
-      if i > 1 { fbLocalGet(lw.wr, at.hdSlot) }
-      fbLocalGet(lw.wr, ls[i - 1].hdSlot)
-      fbStructGet(lw.wr, h[0], 1)
-      if i > 1 { fbI32Bin(lw.wr, 0x6a) }
-      if i + 1 < ls.length { fbLocalTee(lw.wr, at.hdSlot) }
-    }
-    fbLocalGet(lw.wr, ls[i].hdSlot)
-    fbStructGet(lw.wr, h[0], 0)
-    fbI32Const(lw.wr, 0)
-    fbLocalGet(lw.wr, ls[i].hdSlot)
-    fbStructGet(lw.wr, h[0], 1)
-    fbArrayCopy(lw.gen, h[1], h[1])
-    i = i + 1
+  fbCall(
+    lw.wr,
+    helpListFn(lw.gen, HELP_LIST_JOIN + (first - 1) * LIST_JOIN_STEP, h[0], h[1]),
+  )
+  if ls.length == 0 { return }
+  const made = refHold(lw, h[0])
+  fbLocalSet(lw.wr, made.hdSlot)
+  for l in ls {
+    fbLocalGet(lw.wr, l.hdSlot)
+    fbLocalGet(lw.wr, made.hdSlot)
+    fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_APPEND, h[0], h[1]))
+    holdClose(lw, l)
   }
-  for l in ls { holdClose(lw, l) }
-  return listWrapClose(lw, h[0], bk, n, at)
-}
-
-// Wraps the backing held in `bk` as the list of wrapper `wrap` and length `n`, closing the holds.
-function listWrapClose(lw: Lowering, wrap: i32, bk: Hold, n: Hold, at: Hold) {
-  fbLocalGet(lw.wr, bk.hdSlot)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbStructNew(lw.wr, wrap)
-  for x in [bk, n, at] { holdClose(lw, x) }
-}
-
-// A slice of a list of heaps `h`, its receiver, start and, where `end`, its end on the stack: the
-// range each bound clamps to, copied into a fresh list.
-export function listSliceTail(lw: Lowering, h: i32[], end: boolean) {
-  const e = i32Hold(lw)
-  const s = i32Hold(lw)
-  const n = i32Hold(lw)
-  const l = refHold(lw, h[0])
-  const bk = refHold(lw, h[1])
-  if end { fbLocalSet(lw.wr, e.hdSlot) }
-  fbLocalSet(lw.wr, s.hdSlot)
-  fbLocalTee(lw.wr, l.hdSlot)
-  fbStructGet(lw.wr, h[0], 1)
-  fbLocalSet(lw.wr, n.hdSlot)
-  emitClampIdx(lw.wr, s.hdSlot, n.hdSlot)
-  fbLocalSet(lw.wr, s.hdSlot)
-  if end {
-    emitClampIdx(lw.wr, e.hdSlot, n.hdSlot)
-  } else {
-    fbLocalGet(lw.wr, n.hdSlot)
-  }
-  fbLocalGet(lw.wr, s.hdSlot)
-  fbI32Bin(lw.wr, 0x6b)
-  fbLocalTee(lw.wr, n.hdSlot)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbI32Const(lw.wr, 0)
-  fbI32Bin(lw.wr, 0x4a) // i32.gt_s
-  fbSelect(lw.wr)
-  fbLocalTee(lw.wr, n.hdSlot)
-  fbArrayNewDefault(lw.gen, h[1])
-  fbLocalTee(lw.wr, bk.hdSlot)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, l.hdSlot)
-  fbStructGet(lw.wr, h[0], 0)
-  fbLocalGet(lw.wr, s.hdSlot)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbArrayCopy(lw.gen, h[1], h[1])
-  holdClose(lw, l)
-  holdClose(lw, e)
-  return listWrapClose(lw, h[0], bk, n, s)
+  fbLocalGet(lw.wr, made.hdSlot)
+  return holdClose(lw, made)
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
@@ -2683,6 +2617,7 @@ export function irLower(
 ): string {
   const ownFrame = rows != null
   gen.wr.fc = fnCtxFresh()
+  gen.wr.fc.lanes = f.irLanes
   // By run of locals declared alike: how many, their rep, and 1 for ones that need no default.
   const runs: i32[] = []
   let slot = f.irParams.length

@@ -56,7 +56,7 @@ compare through a union.
 - **Reads** (`compiler/ir_flat_help.vl:flatReadAt`): an indexed read loads the fields and
   makes the record where it stands. Binaryen leaves a helper called from several loops as a call,
   and a loop the chunk step copies calls it more than once.
-- **Helpers** (`compiler/ir_flat_help.vl`): one function per other operation and backing. The read
+- **Helpers** (`compiler/ir_helper.vl:irFlatFnCode`): one function per other operation and backing. The read
   helper returns the fields as several results, and the record is made at the call. The write helper takes
   the fields (`compiler/ir_lower.vl:irLElemSet`), so a record made for the store goes to no call and melts.
 - **Read slots** (`compiler/ir_flat.vl:flatMarkReads`): an indexed read loads only the

@@ -96,34 +96,33 @@ const OP_REF_EQ = 0xd3
 const OP_REF_AS_NON_NULL = 0xd4
 const OP_BR_ON_NON_NULL = 0xd6
 // GC prefix (0xfb) + its sub-opcodes (the byte following the prefix).
-export const GC_PREFIX = 0xfb
+const GC_PREFIX = 0xfb
 const GC_STRUCT_NEW = 0x00 // struct.new
 const GC_STRUCT_GET = 0x02 // struct.get
 const GC_STRUCT_SET = 0x05 // struct.set
 const GC_ARRAY_NEW = 0x06 // array.new
-export const GC_ARRAY_NEW_DEFAULT = 0x07 // array.new_default
-export const GC_ARRAY_NEW_FIXED = 0x08 // array.new_fixed
+const GC_ARRAY_NEW_DEFAULT = 0x07 // array.new_default
+const GC_ARRAY_NEW_FIXED = 0x08 // array.new_fixed
 const GC_ARRAY_INIT_DATA = 0x12 // array.init_data
-export const GC_ARRAY_GET = 0x0b // array.get
+const GC_ARRAY_GET = 0x0b // array.get
 // The PACKED read. `array.get_s` (0x0c) sign-extends and `array.get_u` (0x0d)
 // zero-extends; `u8[]` is unsigned by name and by the 0..255 range its element type
 // claims, so only the `_u` form appears. (An `i8[]` storage type, if VL ever grows one,
 // is the same machinery with 0x0c — see the report.)
 const GC_ARRAY_GET_S = 0x0c // array.get_s
 const GC_ARRAY_GET_U = 0x0d // array.get_u
-export const GC_ARRAY_SET = 0x0e // array.set
+const GC_ARRAY_SET = 0x0e // array.set
 const GC_ARRAY_LEN = 0x0f // array.len
-export const GC_ARRAY_COPY = 0x11 // array.copy
+const GC_ARRAY_COPY = 0x11 // array.copy
 const GC_REF_TEST = 0x14 // ref.test (non-null)
 const GC_REF_CAST = 0x16 // ref.cast (non-null)
 // The form byte that opens a function type.
-export const FORM_FUNC = 0x60
 export const VT_F32 = 0x7d
 export const VT_I64 = 0x7e
 export const VT_I32 = 0x7f
 // Reference-type leading bytes.
-export const RT_REF_NULL = 0x63 // (ref null ht) — nullable ref
-export const RT_REF = 0x64 // (ref ht) — non-null ref
+const RT_REF_NULL = 0x63 // (ref null ht) — nullable ref
+const RT_REF = 0x64 // (ref ht) — non-null ref
 // A functype's leading byte, for a type-section entry written by hand.
 export function wFuncTypeTag(wr: Writer) { wU8(wr, 0x60) }
 // Redirect the writer at `buf`; return the PREVIOUS current buffer so the caller
@@ -601,9 +600,13 @@ export function flatRefused(wr: Writer, what: string) {
     "emitProgram: internal: " + what + " reached a record stored flat",
   )
 }
+// The row of backing `back` where the instructions of the function being written name its records, else -1.
+function flatHere(gen: Module, back: i32): i32 {
+  return if gen.wr.fc.lanes { -1 } else { flatRowOf(gen, back) }
+}
 // Calls the helper that does `op` on backing `back`, if it is stored flat.
 function flatCall(gen: Module, back: i32, op: FlatOp, arg: i32): boolean {
-  const r = flatRowOf(gen, back)
+  const r = flatHere(gen, back)
   if r < 0 { return false }
   fbCall(gen.wr, flatFn(gen, op, r, arg))
   if op == "get" { fbStructNew(gen.wr, gen.flat[r].frRec) }
@@ -611,9 +614,7 @@ function flatCall(gen: Module, back: i32, op: FlatOp, arg: i32): boolean {
 }
 // GC array ops (Phase D):
 export function fbArrayNew(gen: Module, heapIdx: i32) {
-  if flatRowOf(gen, heapIdx) >= 0 {
-    return flatRefused(gen.wr, "a filled list")
-  }
+  if flatHere(gen, heapIdx) >= 0 { return flatRefused(gen.wr, "a filled list") }
   wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
   wU8(gen.wr, GC_ARRAY_NEW) // array.new
   wULEB(gen.wr, heapIdx)
@@ -626,9 +627,7 @@ export function fbArrayNewDefault(gen: Module, heapIdx: i32) {
 }
 // array.fill: (array, offset, value, count) -> () — 0xfb 0x10 <type>.
 export function fbArrayFill(gen: Module, heapIdx: i32) {
-  if flatRowOf(gen, heapIdx) >= 0 {
-    return flatRefused(gen.wr, "a filled list")
-  }
+  if flatHere(gen, heapIdx) >= 0 { return flatRefused(gen.wr, "a filled list") }
   wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
   wU8(gen.wr, 16)        // 0x10 array.fill
   wULEB(gen.wr, heapIdx)
@@ -675,7 +674,7 @@ export function arrayGetRaw(gen: Module, heapIdx: i32) {
 }
 export function fbArraySet(gen: Module, heapIdx: i32) {
   // A record goes to the helper as its fields (`ir_lower.vl:irLElemSet`).
-  if flatRowOf(gen, heapIdx) >= 0 { return flatRefused(gen.wr, "a store") }
+  if flatHere(gen, heapIdx) >= 0 { return flatRefused(gen.wr, "a store") }
   wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
   wU8(gen.wr, GC_ARRAY_SET) // 0x0e array.set
   wULEB(gen.wr, heapIdx)
@@ -685,7 +684,7 @@ export function fbArrayLen(wr: Writer) {
   wU8(wr, GC_ARRAY_LEN) // 0x0f array.len
 }
 export function fbArrayCopy(gen: Module, destHeapIdx: i32, srcHeapIdx: i32) {
-  if flatRowOf(gen, srcHeapIdx) != flatRowOf(gen, destHeapIdx) {
+  if flatHere(gen, srcHeapIdx) != flatHere(gen, destHeapIdx) {
     return flatRefused(gen.wr, "a copy between layouts")
   }
   if flatCall(gen, destHeapIdx, "copy", 0) { return }
