@@ -199,8 +199,10 @@ literal, the types alone choose what each field is built at: a type that takes t
 it can be built at.
 
 **Several tests.** What tests showed is met: a record that is an `x` and a `y` has the fields of
-both, each at what both say. A type made so stands for the types it was made of, so more tests add
-to a set of the program's own types, and a recursive type is never unrolled by them.
+both, each at what both say. A record or a container made so stands for the types it was made of, so
+more tests add to a set of the program's own types, and a recursive type is never unrolled by them.
+One made of a nominal type stands for itself, as another function may ask for the same type and never
+name that one (`joins.vl:standsForAll`).
 
 **Fits in place.** A list or a map is shared, never copied, so it goes to a `readonly` place of a
 wider element only where a slot of the one can be read as a slot of the other
