@@ -119,16 +119,20 @@ empty.
   the traps, which send what waits, give wasm's reason on stderr and exit with 1.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
-  `driver.vl:setHostModule` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
+  `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
   of the host's function into one of this module's function of that name and those types, before the passes, so both are
   checked and inlined like any other. A function that the module lacks, or has at other types, stays the host's, and the
   file is refused.
+- **Floats.** `compiler/native/floats.vl` is the module `std:native/floats`, which prints an `f64` or `f32` as the text that
+  `std:fmt` gives it, so what is printed has one writer. Types are not known when `driver.vl:setHostModules` adds modules,
+  so each module that says `print`, which has no other name, gets it, and `servedHere` calls it where a print of the host's would stand. The reason of a failed cast rounds its
+  number in the helper that the wasm output has too (`ir_helper.vl:irNumFailFnCode`).
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
   program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
-  before it adds to its own, and `servedHere` sends both before every other call of the host
+  before it adds to its own, and `servedHere` sends both before every other call of the host but a print of a float, which waits as a text
   (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not while it stops for
   another reason. A write to a pipe that nobody reads is an error here; a program that this one
   starts has the system's default, which ends it.
@@ -152,16 +156,14 @@ empty.
 ## Status and gaps
 
 It compiles numbers, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, maps, sets, raw memory, prints of whole numbers, booleans and texts, and what std asks of a
-host. A program has one thread. It
+several types, function values, lists, texts, maps, sets, raw memory, prints, and what std asks of a host. A program has one thread. It
 refuses vectors, atomic operations, a record of more than 128 KiB, one given back of more numbers than there are registers for
-results (`homes.vl:resultHomes`), `std:wasm`, prints of floats and what a program declares
+results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap has wasm's reason and
 no backtrace, also where stdout is full. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. Memory that a collection
-freed is kept for the program and not given back to the system. A failed cast of a float says that it doesn't fit,
-without its value, and a recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
+freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).
