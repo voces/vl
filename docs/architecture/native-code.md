@@ -42,7 +42,8 @@ empty.
   backends share stays shared: it calls the same helpers as the wasm output, adds each that is called to the program, and
   copies those that are written in place. A list or text that a loop holds as its parts (`IrFn.irStrViews`) is in
   variables of its own there. An array of records that is stored as their numbers is an array of numbers from here on.
-  The arrays of a map double, so one too large for an `i32` ends the program where it is made.
+  A map's value is read only where a find or a test for a live entry has passed, so it is there and not null, and nothing
+  asks. A map's index is its longest array and stops at 4 GB, before the 2^29 entries at which a size would wrap.
 - **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
   Its code stands behind the function and saves the registers itself, so what surrounds it is written as if nothing were
   called.

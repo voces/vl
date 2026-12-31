@@ -10,13 +10,7 @@ import { Closed } from "../core/closed"
 import { First, firstNum, numKind } from "../first_value"
 import { VT_F32, VT_I32, VT_I64, mapSetFnOf } from "../emit_bytes"
 import { listRepHeaps } from "../ir_eq"
-import {
-  MF_SIZE,
-  MF_VALS,
-  repMapAt,
-  repMapSlot,
-  repHeapType,
-} from "../ir_rep_store"
+import { MF_SIZE, MF_VALS, repMapAt, repMapSlot } from "../ir_rep_store"
 import { mapShapeRow } from "../map_shapes"
 import { flatRowOf } from "../ir_flat_rows"
 import { FLAT_MAX_RECORDS, irMapSetFnCode } from "../ir_helper"
@@ -139,7 +133,6 @@ import {
   field,
   fresh,
   i32,
-  instr,
   keep,
   op,
   open,
@@ -152,7 +145,7 @@ import {
   test,
   whenDo,
 } from "../ir_build"
-import { RNullable, RRaw } from "../rep_node"
+import { RNullable } from "../rep_node"
 import { repNodeAt, repPrim } from "../rep_table"
 
 // The heap types of a list and of the array it keeps its elements in, and that array's row where it holds the numbers of
@@ -304,7 +297,6 @@ function one(self: Spell, id: i32) {
         b.set(t, b.def(b.fn.irVars[t.ov].vRep, self.value(r, t.ov) ?? r))
         return self.hold(v, self.textOf(t))
       }
-      self.setKind(r, n.lDst)
       b.bodies[b.bodies.length - 1].push(
         b.node(
           { lDst: n.lDst, lRhs: self.value(r, n.lDst) ?? r },
@@ -331,30 +323,6 @@ function one(self: Spell, id: i32) {
   b.bodies[b.bodies.length - 1].push(
     if w == null { id } else { b.node(w, b.fn.irNodeRep[id]) },
   )
-}
-
-// Tells variable `v` what it holds where `r` reads it from an array and the shared helper, which only moves it to
-// another place, has it of no heap type.
-function setKind(self: Spell, r: Rhs, v: i32) {
-  const gen = self.b.gen
-  const x = self.b.fn.irVars[v]
-  const n = repNodeAt(gen.reps, x.vRep)
-  if !(r is RRawOp) || r.rwOp != "array.get" || !(n is RRaw) || n.rwHeap >= 0 {
-    return
-  }
-  const flat = flatRowOf(gen, r.rwHeap)
-  const t = repHeapType(gen.reps, r.rwHeap)
-  if t == null { return }
-  const e = t.htParts[0]
-  x.vRep = if flat >= 0 { arr(gen, gen.flat[flat].frRec, false) } else {
-    match e.hpAs {
-      "ref" => arr(gen, e.hpHeap, e.hpNull)
-      "i64" => I64
-      "f64" => F64
-      "f32" => F32
-      _ => I32
-    }
-  }
 }
 
 // Whether `r` reads the parts of a string, wherever they are.
@@ -557,11 +525,6 @@ function setElement(
 function rawValue(self: Spell, r: RRawOp): Rhs | null {
   const b = self.b
   if r.rwOp == "call" { return callOf(r.rwImm, r.rwArgs) }
-  if r.rwOp == "tag64" {
-    // As `emit_bytes.vl:fbMapTagOfI64` calculates it.
-    const x = b.op(I64, "mul", r.rwArgs[0], oiOf(I64, 0x9e3779b97f4a7c15))
-    return { cpV: b.instr(I32, 0xa7, [b.op(I64, "shru", x, oiOf(I64, 32))]) }
-  }
   if !["array.get", "array.new_default", "array.new_fixed", "array.len"].includes(
       r.rwOp,
     ) {
@@ -1078,7 +1041,14 @@ function mapNew(self: Spell, rep: i32): Rhs | null {
   )
   const ints = none(aTy(gen))
   // In the order of `MF_KEYS` to `MF_NEXT`.
-  const rwArgs = [none(t.keysBack), none(t.valsBack), ints, ints, i32(0), i32(0)]
+  const rwArgs = [
+    none(t.keysBack),
+    none(t.valsBack),
+    ints,
+    ints,
+    i32(0),
+    i32(0),
+  ]
   if mapDeletes(gen) { rwArgs.push(none(ia64Ty(gen)), oiOf(I64, 0)) }
   return { rwOp: "struct.new", rwHeap: t.mapTy, rwArgs, rwImm: 0 }
 }
@@ -1099,7 +1069,10 @@ function mapSize(self: Spell, r: RMapOp): Rhs | null {
 }
 
 function mapCall(self: Spell, r: RMapHelperOp): RCall {
-  return callOf(helpMapOpFn(self.b.gen, r.hoOp, mapShapeRow(r.hoShape)), r.hoArgs)
+  return callOf(
+    helpMapOpFn(self.b.gen, r.hoOp, mapShapeRow(r.hoShape)),
+    r.hoArgs,
+  )
 }
 
 // ── each operation ───────────────────────────────────────────────────────────
@@ -1128,7 +1101,11 @@ function value(self: Spell, r: Rhs, to: i32): Rhs | null {
     RMapOp => self.mapSize(r)
     RMapHelperOp => {
       const x = self.mapCall(r)
-      if r.hoHit { { poOp: "ne", poArgs: [self.b.def(I32, x), i32(0)] } } else { x }
+      if r.hoHit {
+        { poOp: "ne", poArgs: [self.b.def(I32, x), i32(0)] }
+      } else {
+        x
+      }
     }
     RCall | RCopy | RAtomic | RDeliver | RGetField | RGlobalGet | RListCut | RMakeRec | RMapSet | RMemAccess | RMemOp | RNumIntr | RPrimOp | RPrint | RRecMember | RRel | RSimd | RValEq => null
   }
