@@ -141,7 +141,9 @@ empty.
   (`ir_helper.vl:irNumFailFnCode`).
 - **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
   a call of its `vltServe`, which runs the tests that `vl test` names. There the program's own errors go to another file
-  than stderr (`linux.vl:errorsAt`), so stderr has only what ended it.
+  than stderr (`linux.vl:asTests`), so stderr has only what ended it.
+- **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
+  function that it can declare.
 - **What `vl` itself does.** The last functions of `linux.vl` start a program in place of this one or beside it. They
   serve `tools/vl/native.vl` and no name of `std`.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module

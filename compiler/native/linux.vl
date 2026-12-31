@@ -19,9 +19,11 @@ const FSTAT = 5
 const LSTAT = 6
 const POLL = 7
 const LSEEK = 8
+const SIGACTION = 13
 const IOCTL = 16
 const GETPID = 39
 const WAIT4 = 61
+const KILL = 62
 const FCNTL = 72
 const GETCWD = 79
 const RENAME = 82
@@ -31,6 +33,7 @@ const UNLINK = 87
 const READLINK = 89
 const CHMOD = 90
 const GETUID = 102
+const PRCTL = 157
 const GETDENTS64 = 217
 const SCHED_GETAFFINITY = 204
 const CLOCK_GETTIME = 228
@@ -775,27 +778,41 @@ function end(code: i32): never {
   __trap__()
 }
 
-// How the name begins that `vl test` starts a program by. Behind it is the number of the file for the program's errors,
-// and a space (`tests.vl`).
+// How the name begins that `vl test` starts a program by. Behind it are six numbers with a space between each: the file
+// for the program's errors, the first test, whether to tell of each, and how many bytes three paths have. A line break
+// ends them, and the paths follow: of what the program prints, of its report, and of the test file. The rest is which
+// tests to run (`tests.vl`).
 export const TESTS = "vl test "
 
-// Which file the program's own errors go to: stderr, but for one that runs tests, where stderr takes only what ends it.
-let errors: i64 = -1
-function errorsAt(): i64 {
-  if errors < 0 {
-    const name = programName()
-    const head = TESTS.bytes()
-    let n = 0
-    let i = head.length
-    while i < name.length && name[i] != ' ' {
-      n = 10 * n + name[i] as i32 - '0'
-      i += 1
+// The program as one that runs tests: where its errors go, since its stderr takes only what ends it, and its report.
+type Tests = { errors: i64, report: u8[] }
+const tests = asTests()
+function asTests(): Tests | null {
+  const name = programName()
+  const head = TESTS.bytes()
+  let i = head.length
+  if name.length < i || !same(name.slice(0, i), head) { return null }
+  const numbers = [0]
+  while i < name.length && name[i] != '\n' {
+    const c = name[i]
+    if c == ' ' {
+      numbers.push(0)
+    } else if c >= '0' && c <= '9' {
+      numbers.push(10 * (numbers.pop() ?? 0) + c as i32 - '0')
+    } else {
+      return null
     }
-    const isTests = i > head.length && same(name.slice(0, head.length), head)
-    errors = if isTests { n as i64 } else { 2 }
+    i += 1
   }
-  return errors
+  if numbers.length != 6 { return null }
+  const at = i + 1 + numbers[3]
+  const errors = numbers[0] as i64
+  // No program that a test starts gets the file.
+  sys(FCNTL, errors, 2, 1)
+  endWithStarter()
+  return { errors, report: name.slice(at, at + numbers[4]) }
 }
+function errorsAt(): i64 { return tests?.errors ?? 2 }
 
 // The bytes that are behind `at`, as far as raw memory goes.
 export function io_write(fd: i32, at: i32, len: i32): i32 {
@@ -833,7 +850,15 @@ export function io_terminal(fd: i32): i32 {
 
 export function proc_id(): i32 { return sys(GETPID) as% i32 }
 
-export function proc_exit(code: i32): never { end(code) }
+// Only this ends a program because it asks to, so one that runs tests puts it in its report.
+export function proc_exit(code: i32): never {
+  if tests != null {
+    __send_all__()
+    const fd = openFile(tests.report, O_WRONLY | O_APPEND)
+    if fd >= 0 { writeAll(fd, "exit\n".bytes(), 0, 5) }
+  }
+  end(code)
+}
 
 export function proc_out(): u8[] { return ranOut }
 export function proc_err(): u8[] { return ranErr }
@@ -1077,11 +1102,8 @@ export function programName(): u8[] {
   return if given() < 1 { [] } else { textAt(longAt(__start_address__() + 8)) }
 }
 
-// The same for `tests.vl`, which reaches this module as its host: byte `i`, or -1 behind the last.
-export function vltAsked(i: i32): i32 {
-  const name = programName()
-  return if i < name.length { name[i] as i32 } else { -1 }
-}
+// Has the system end this program when the one that started it ends.
+export function endWithStarter() { sys(PRCTL, 1, 9) }
 
 // How many processors this program may use.
 export function processors(): i32 {
@@ -1098,16 +1120,17 @@ export function processors(): i32 {
 // Lets the file at `path` be started as a program.
 export function letRun(path: u8[]): i64 { return onPath(CHMOD, path, 0o755) }
 
-// A file that a program this one starts has too, by the same number: `path` emptied, or stderr where there is none.
-export function sharedFile(path: u8[] | null): i64 {
-  if path == null { return sys(FCNTL, 2, 0, 3) }
+// The file at `path`, emptied, for a program that `startBeside` starts; it is none of the standard streams.
+export function newFile(path: u8[]): i64 {
   const fd = openFile(path, O_WRONLY | O_CREAT | O_TRUNC)
-  if fd < 0 { return fd }
-  const shared = sys(FCNTL, fd, 0, 3)
+  if fd < 0 || fd > 2 { return fd }
+  const behind = sys(FCNTL, fd, 1030, 3)
   close(fd)
-  return shared
+  return behind
 }
-export function closeShared(fd: i64) { close(fd) }
+// This program's stderr as a file that every program it starts now has too, by the same number.
+export function sharedErrors(): i64 { return sys(FCNTL, 2, 0, 3) }
+export function closeFile(fd: i64) { close(fd) }
 
 // Has the program that `file` holds take the place of this one, which ends here, with its name and arguments in `argv`.
 // It needs no file in a folder. It gives an answer only where that fails.
@@ -1138,9 +1161,12 @@ export function become(file: u8[], argv: u8[][]): i64 {
 }
 
 // Starts the program at `path` beside this one, with its name and arguments in `argv`: its process. It reads nothing,
-// and writes to the files `out` and `err` (`sharedFile`).
+// and writes to the files `out` and `err`.
 export function startBeside(path: u8[], argv: u8[][], out: i64, err: i64): i64 {
   __send_all__()
+  // Where this program was started to ignore the end of others, the system keeps no exit code.
+  const usual = zeros(32)
+  sys(SIGACTION, 17, __bytes_address__(usual), 0, 8)
   const none = openFile("/dev/null".bytes(), 0)
   if none < 0 { return none }
   const block = startBlock([path], [], argv, environment([]))
@@ -1155,7 +1181,13 @@ export function startBeside(path: u8[], argv: u8[][], out: i64, err: i64): i64 {
   return pid
 }
 
-// Waits for the end of any program that `startBeside` started: its process and its exit code.
+// Ends the program of `process`, which `startBeside` started.
+export function endBeside(process: i64) {
+  sys(KILL, process, 9)
+  const _ = sys(WAIT4, process)
+}
+
+// Waits for the end of any program that `startBeside` started: its process, or an error, and its exit code.
 export function nextEnded(): { process: i64, code: i32 } {
   const status = zeros(4)
   const process = sys(WAIT4, -1, __bytes_address__(status))

@@ -238,12 +238,13 @@ streams, signals and the exit code are the program's own, no file is written, an
 
 **`vl test`** starts copies of the driver, one for each file, which write the file's program. The driver then starts
 that program, as many at once as there are processors (`linux.vl:startBeside`, `nextEnded`). The program runs its tests
-and reports each to a file, and one started anew goes on behind a test that ended it. Starting programs beside this one
+and reports each to a file, and one started anew goes on behind a test that ended it. Only a call of `exit` puts that
+into the report, so every other end is the failure of the test that ran. Starting programs beside this one
 belongs to the driver alone: `std` has no name for it, and no row of the floor.
 
-**What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many of the 921
-tests under `tests/vl` fail for it when they start the driver. Of its 149 files the driver runs all but the one of `std:wasm`, with
-the same results.
+**What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many
+tests under `tests/vl` fail when they start the driver in its place. As their runner, the driver runs all of those files
+but the one of `std:wasm`, with the same results.
 
 | command | lacks | tests |
 |---|---|---|
@@ -258,7 +259,8 @@ the same results.
 | all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
 
 `-O` and `-O3` change nothing for a program that runs as machine code, which is always optimized. `--no-capture` runs
-the top level of each file right before its tests, not all of them first.
+the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
+goes while it shows output as it comes, leaves its directory of temporary files.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 

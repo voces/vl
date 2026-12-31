@@ -71,6 +71,8 @@ compiler in a worker losing another root's record.
   exports them, the verdict with a validator in VL, and the copy when the compiler finds a module's root itself.
 - `tools/vl/driver.vl` has a copy (`argvOf`, `refuse`) of which commands take the host's facts and which take
   `--compiler`. It goes when the compiler exports them.
+- `tools/vl/native.vl` plans `vl test` as the Rust host does: how many compile and run at once, `$VL_JOBS`, and going on
+  behind a test that ended the program. The Rust host's copy goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
   when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
