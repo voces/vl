@@ -198,9 +198,9 @@ choice or a shift that has one of these in it. A sum of constants (`four + 1`) i
 
 **Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one
 takes what it can, and the rest binds the parameter (`bind.vl:addIn`): a member that names all of a record before one that
-names a part (`namesAll`). A value that may pass the test for a narrower member at some type binds it there (`closest`). There
-its type has to pass the test for one of those (`goesNear`), and no other member may say another type of it (`saysOther`), but
-where one takes all of it. For `T | T[]`, a list is a `T` unless another argument decides `T`.
+names a part (`sayings`). A value that may pass the test for a narrower member at some type binds it there (`closest`). There
+its type has to pass the test for one of those (`goesNear`), and no other may say another type of it (`saysOther`), but where
+one takes all of it. None is a function's `void` (`typesFrom`). For `T | T[]`, a list is a `T` unless another argument says `T`.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Two records that may be of one
 member of both sides are compared by what they hold (`overlaps.vl:membersOfBoth`), unless a `new` type keeps some values of a

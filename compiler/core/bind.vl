@@ -208,12 +208,21 @@ function closest(w: Walk, held: i32[], free: i32[], t: i32): Near {
   const is_ = (a: i32, b: i32) => testsAtSome(w.ts, a, b)
   const at = held.filter((h) => {
     const any = atUnknown(w.opens, h)
-    if takes.length == 0 && any == UNKNOWN { return true }
+    if takes.length == 0 && (any == UNKNOWN || isOfOne(w.ts, t, h)) {
+      return true
+    }
     return is_(t, any) != NEVER_FITS
       && (takes.length == 0
       || takes.some((x) => is_(any, x) != NEVER_FITS && is_(x, any) != FITS))
   })
   return { from: t, at, closest: takes.length > 0 }
+}
+
+// Whether `t` and `h` are types of one `new` declaration, whatever their type arguments.
+function isOfOne(ts: Types, t: i32, h: i32): boolean {
+  const a = typeAt(ts, knownAs(ts, t))
+  const b = typeAt(ts, knownAs(ts, h))
+  return a.form == "new" && b.form == "new" && a.name == b.name
 }
 
 // Whether one of the types of `met` takes all the others.
@@ -287,6 +296,33 @@ function declaredList(w: Walk, v: Value): Value {
   return out
 }
 
+// What the members `ms` of a union say of type parameter `hole` past `met`, each of the argument's `parts` for it: one that
+// names all of a value of type `t` says its types, whatever another would say of a part, and one that isn't of `says`, which
+// can't take it, only where no other does. A type that is met again says no more, so the order counts.
+function sayings(
+  w: Walk,
+  ms: i32[],
+  says: i32[],
+  t: i32,
+  parts: (x: i32) => Met[],
+  hole: i32,
+  met: Met[],
+  shared: Shared,
+): Met[] {
+  const found = met.slice(0, met.length)
+  const rank = (x: i32) => if !says.includes(x) { 2 } else if t >= 0 && namesAll(w.ts, t, x, says) { 0 } else { 1 }
+  for turn in 0 until 3 {
+    const had = found.length
+    for x in ms.filter((y) => rank(y) == turn) {
+      for part in parts(x) { addIn(w, x, part, hole, found, shared) }
+    }
+    const own = found.slice(had, found.length)
+    const isSaid = own.some((o) => shapeOf(w.ts, o.v.ty) != NULL)
+    if isSaid && (turn > 0 || areOne(w, own)) { break }
+  }
+  return found.slice(met.length, found.length)
+}
+
 // `addMet` in the walk that has `shared`.
 function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const v = declaredList(w, m.v)
@@ -354,9 +390,9 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
       const at = if near.closest { near.at } else { [] }
       if near.at.length > 1 || at.length > 0 { shared.near.push(near) }
       const one = if all.length == 1 { m } else { partOf(m, t) }
-      const found = met.slice(0, met.length)
-      for x in at { addIn(w, x, one, hole, found, shared) }
-      met.push(...typesFrom(found, met.length))
+      met.push(
+        ...typesFrom(sayings(w, at, at, t, (_x) => [one], hole, met, shared), 0),
+      )
       if !near.closest {
         rest.push(t)
         if all.length == 1 && near.at.length > 0 { says = near.at }
@@ -375,21 +411,20 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
     const whole = met.length == 0 && ms.includes(hole)
     if whole { addIn(w, hole, one, hole, met, shared) }
-    const found = met.slice(0, met.length)
-    // A member that names all of the value says its types, whatever another would say of a part, and one that can't take it
-    // only where no other does. A type that is met again says no more, so the order counts.
-    const rank = (x: i32) => if !says.includes(x) { 2 } else if rest.length == 1 && namesAll(w.ts, rest[0], x, says) { 0 } else { 1 }
-    for turn in 0 until 3 {
-      const had = found.length
-      for x in ms.filter((y) => rank(y) == turn && !(whole && y == hole)) {
-        const parts = if x == hole || rest.length < 2 { [one] } else { rest.map((t) => partOf(m, t)) }
-        for part in parts { addIn(w, x, part, hole, found, shared) }
-      }
-      const own = found.slice(had, found.length)
-      const isSaid = own.some((o) => shapeOf(w.ts, o.v.ty) != NULL)
-      if isSaid && (turn > 0 || areOne(w, own)) { break }
-    }
-    met.push(...found.slice(met.length, found.length))
+    const parts = (x: i32) => if x == hole || rest.length < 2 { [one] } else { rest.map((t) => partOf(m, t)) }
+    const others = ms.filter((x) => !(whole && x == hole))
+    met.push(
+      ...sayings(
+        w,
+        others,
+        says,
+        if rest.length == 1 { rest[0] } else { -1 },
+        parts,
+        hole,
+        met,
+        shared,
+      ),
+    )
     return
   }
   const n = kindOf(w.ts, p)
