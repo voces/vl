@@ -164,7 +164,8 @@ export type Ty =
   // T11: `typeof x.f`, a binding's type, resolved where the annotation is read.
   | { k: "typeof"; path: string[] };
 
-export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
+// `taken`: a lambda has `ty` from the place that it goes to, and writes none.
+export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean; taken?: boolean };
 // `col`: a lambda's first token's column.
 // `held` is set on a lambda that an un-annotated `let` or `const` begins with.
 export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number; col?: number; held?: boolean };
