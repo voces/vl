@@ -367,7 +367,8 @@ A backtick does not start a string, and is refused.
 ### <a id="l8-1"></a>**L8.1** `@name`
 
 `@name` is a label. It stands before a loop or block, and after `break` or `continue`
-([statements.md](statements.md)). An `@` by itself is refused.
+([statements.md](statements.md)). The name may be a keyword, as in `@for while …`: the `@` tells
+the two apart. An `@` by itself is refused.
 
 ```vl
 let n = 0

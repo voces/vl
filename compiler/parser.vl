@@ -1404,6 +1404,13 @@ function btNoteDecl(cx: ParseCx, ix: i32) {
 // type is a `TypeRef` whose name carries the brackets and the emitter discriminates on that
 // suffix. Single-token lookahead only: after a base name an `[` must be followed by `]`.
 function parseType(cx: ParseCx) {
+  const ix = parsePartType(cx)
+  noExtraGt(cx)
+  return ix
+}
+
+// `parseType` for a type parameter's bound: its last `>>` may hold the `>` that ends the list.
+function parsePartType(cx: ParseCx) {
   const p0 = peekTok().start
   const nm = parseTypeName(cx)
   // The spelling tree the name comes from — recorded on the annotation node it becomes, so
@@ -1413,8 +1420,13 @@ function parseType(cx: ParseCx) {
   const root = tsPop()
   const ix = mkTypeRef(nm, p0)
   setAnnTs(ix, root)
-  noExtraGt(cx)
   return ix
+}
+
+// The offset where the type just read ends: its last token's end, less the `>`s that token owes.
+function typeEnd(cx: ParseCx): i32 {
+  const last = P.pos - 1
+  return tokStart(last) + tokText(last).length - cx.pendingGt
 }
 
 // Refuses a `>` that a `>>` or `>>>` banked and no enclosing type takes, at the end of a whole type.
@@ -2584,9 +2596,7 @@ function tryCallTyArgs(cx: ParseCx, instOk: boolean, inType: boolean): i32[] {
     if broken { skipNewlines() }
     starts.push(peekTok().start)
     names.push(parseTypeName(cx))
-    // The argument ends where its last token does, less any `>` that token still owes.
-    const lastTok = P.pos - 1
-    ends.push(tokStart(lastTok) + tokText(lastTok).length - cx.pendingGt)
+    ends.push(typeEnd(cx))
     if broken { typeArgBreaks(cx) }
     if P.diags.length != saveDiags {
       ok = false
@@ -4663,6 +4673,7 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
     name = advance().text
     // `==` and `!=` are refused below, in any spelling.
     if name != "==" && name != "!=" {
+      dgMarkLossless(P.diags.length)
       parseErr(
         "an operator's name takes quotes: `function \"" + name + "\"(…)`",
         nameTok,
@@ -4715,6 +4726,7 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
   const typarams: string[] = []
   const tpBoundIxs: i32[] = []
   const tpBoundAnns: i32[] = []
+  const tpBoundEnds: i32[] = []
   const btSaved = cx.btNames.length
   if peekKind() == "LT" {
     advance() // "<"
@@ -4726,10 +4738,11 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
       if peekKind() == "COLON" {
         advance() // ":"
         tpBoundIxs.push(typarams.length - 1)
-        tpBoundAnns.push(parseType(cx))
+        tpBoundAnns.push(parsePartType(cx))
+        tpBoundEnds.push(typeEnd(cx))
       }
-      skipNewlines()
-      if peekKind() == "COMMA" {
+      typeArgBreaks(cx)
+      if atTypeCont(cx, "COMMA") {
         advance()
         skipNewlines()
         tgoing = peekKind() == "IDENT"
@@ -4737,7 +4750,8 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
         tgoing = false
       }
     }
-    expectClose("GT") // ">"
+    expectTypeGt(cx) // ">"
+    noExtraGt(cx)
   }
   const fix = parseFuncTailBounded(
     cx,
@@ -4745,6 +4759,7 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
     typarams,
     tpBoundIxs,
     tpBoundAnns,
+    tpBoundEnds,
     nameTok,
     p0,
   )
@@ -4761,12 +4776,13 @@ function parseFuncTailBounded(
   typarams: string[],
   tpBoundIxs: i32[],
   tpBoundAnns: i32[],
+  tpBoundEnds: i32[],
   nameTok: i32,
   p0: i32,
 ) {
   const fix = parseFuncTail(cx, name, typarams, nameTok, p0)
   for tpBoundIx, bi in tpBoundIxs {
-    setFnTpBound(fix, tpBoundIx, tpBoundAnns[bi])
+    setFnTpBound(fix, tpBoundIx, tpBoundAnns[bi], tpBoundEnds[bi])
   }
   return fix
 }
@@ -5439,12 +5455,6 @@ function parseLabelled(cx: ParseCx): i32 {
   const lt = P.pos
   const p0 = peekTok().start
   const label = labelOf(advance().text)
-  if keywordKind(label) != "IDENT" {
-    parseErr(
-      "`@" + label + "` cannot name a label: `" + label + "` is a keyword",
-      lt,
-    )
-  }
   const k = peekKind()
   if k == "WHILE" { return parseWhile(cx, label) }
   if k == "FOR" { return parseFor(cx, label) }

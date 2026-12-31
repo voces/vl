@@ -37,7 +37,7 @@ These are read first, before the rest of the grammar. The longest one that fits 
 | `CHAR` | `'c'` ([lexical.md L6.1](lexical.md#l6-1)) |
 | `STRING` | `"…"` without a `\{` in it ([lexical.md L7.1](lexical.md#l7-1)) |
 | `STRING_START`, `STRING_MIDDLE`, `STRING_END` | the parts of a string around its `\{…}`: from the `"` to the first `\{`, from a `}` to the next `\{`, and from the last `}` to the `"` ([lexical.md L7.3](lexical.md#l7-3)) |
-| `LABEL` | `@name`, where the name is no keyword ([lexical.md L8.1](lexical.md#l8-1)) |
+| `LABEL` | `@name`, where the name may be a keyword ([lexical.md L8.1](lexical.md#l8-1)) |
 | `NL` | a line break |
 | `END` | the end of the file |
 | `CLOSE` | a `>` that ends type arguments or parameters. It can be the first part of a longer symbol: `>>` in `Box<Box<i32>>` is two of them |
