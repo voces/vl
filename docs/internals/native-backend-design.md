@@ -201,8 +201,7 @@ VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 **Order.** Each step is a PR of its own.
 
 1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
-2. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child
-   that runs beside others. Each is a row of `FS_FLOOR`; one that becomes a name of `std` needs the owner's approval.
+2. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
 3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
 4. The compile cache in the driver, once it starts as fast as a hit answers.
 5. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
