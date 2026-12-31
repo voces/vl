@@ -23,14 +23,15 @@ import {
   HELP_MAP_RESYNC,
   HELP_MAP_SEQ,
   HELP_NUM_FAIL,
+  HELP_PRINT_TEXT,
   HELP_STR_BYTES,
-  HELP_STR_CONCAT,
   HELP_STR_EQ,
   HELP_STR_EQ_VIEW,
   HELP_STR_FROM_BYTES,
   HELP_STR_HASH,
   HELP_STR_INDEX_OF,
   HELP_STR_ORDER,
+  HELP_TEXT,
   HELP_UTF8_CPLEN,
   HELP_UTF8_DEC,
   HELP_UTF8_ENC,
@@ -55,6 +56,7 @@ import {
   synthNameKey,
   synthSitePairIdx,
   synthStrIdx,
+  textFn,
 } from "./gen_state"
 import { mapSetFnOf } from "./emit_bytes"
 import { mapRowShape, mapShapeRow } from "./map_shapes"
@@ -135,7 +137,7 @@ import {
 import { variableEntry } from "./first_wasm"
 import { synthVariable } from "./gen_open"
 import { parseI64 } from "std:fmt"
-import { startsWith } from "std:str"
+import { indexOf, startsWith } from "std:str"
 import { heapArray } from "./heap_types"
 import { flatDecideUnits } from "./ir_flat"
 import { FLAT_HELP_BASE, flatFn, flatRowOf } from "./ir_flat_rows"
@@ -149,10 +151,10 @@ import { RecFacts, Recs, noRecFacts, recsNew } from "./ir_rec_writes"
 // one has that index, so it can be asked for again. Asking may mint a helper, a global or a runtime
 // type; one no code names is left out of the module.
 
-// A name's first letter says what it is. A type: `t` an own one, `r` a runtime's. A global (`globalName`):
-// `o` an own one, else one that code asked for. A function: `f` an own one, `i` the module's
-// `toStringI64Into`, `h` a shared helper; one that `g` makes or grows a list, `q` compares two values,
-// `k` serves a map's keys, `w` stores into a map, `p` compacts it, `m` does the rest, `l` serves a flat list.
+// A name's first letter says what it is. A type: `t` an own one, `r` a runtime's. A global (`globalName`): `o` an own
+// one. A function: `f` an own one, `i` the module's `toStringI64Into`, `h` a shared helper; `g` makes or grows a list,
+// `q` compares two values, `k` serves a map's keys, `w` stores into a map, `p` compacts it, `m` does the rest, `l`
+// serves a flat list and `x` joins strings.
 
 const RUNTIME: RuntimeType[] = [
   "string",
@@ -183,7 +185,6 @@ const FIXED: FixedHelper[] = [
     fhName: "str_index_of",
     fhKind: HELP_STR_INDEX_OF,
   },
-  { fhName: "str_concat", fhKind: HELP_STR_CONCAT },
   { fhName: "str_bytes", fhKind: HELP_STR_BYTES },
   {
     fhName: "str_from_bytes",
@@ -193,6 +194,7 @@ const FIXED: FixedHelper[] = [
   { fhName: "index_fail", fhKind: HELP_IDX_FAIL },
   { fhName: "int_fail", fhKind: HELP_INT_FAIL },
   { fhName: "num_fail", fhKind: HELP_NUM_FAIL },
+  { fhName: "print_text", fhKind: HELP_PRINT_TEXT },
   { fhName: "utf8_dec", fhKind: HELP_UTF8_DEC },
   { fhName: "utf8_enc", fhKind: HELP_UTF8_ENC },
   { fhName: "utf8_cplen", fhKind: HELP_UTF8_CPLEN },
@@ -298,6 +300,8 @@ function helperName(gen: Module, ix: i32): string {
   const row = gen.helpRows[at]
   if row < TAIL_HELP { return parts("w", [shapeName(gen, mapRowShape(row))]) }
   const kind = row - TAIL_HELP
+  const text = kind - HELP_TEXT
+  if text >= 0 && text < gen.texts.length { return "x" + gen.texts[text] }
   for base, i in LIST_HELPS {
     const k = kind - base
     if k >= 0 && k < gen.lists.length {
@@ -376,6 +380,7 @@ function helperAsk(gen: Module, name: string, reps: Map<string, i32>): i32 {
     const back = typeAsk(gen, partAt(name, l.ptEnd).ptText)
     return if wrap < 0 || back < 0 { -1 } else { helpListFn(gen, LIST_HELPS[name[1] - '0'], wrap, back) }
   }
+  if kind == 'x' { return textFn(gen, name.slice(1, name.length)) }
   if kind == 'l' {
     const op = partAt(name, 1)
     const arg = partAt(name, op.ptEnd)
@@ -1427,6 +1432,11 @@ function linkOwn(l: UnitLink, own: string): i32 {
   return if at == null { linkMiss(l, "global " + own) } else { unitLinkGlobal(l, at) }
 }
 
+// Whether function `name` is the module's `toStringI64Into`, or a text helper of a shape with an integer, which calls it.
+function callsIntText(name: string): boolean {
+  return name == "i" || name[0] == 'x' && indexOf(name, "n") >= 0
+}
+
 function linkIndex(l: UnitLink, h: Hole): i32 {
   const name = h.hoName
   const own = name.slice(1, name.length)
@@ -1436,7 +1446,7 @@ function linkIndex(l: UnitLink, h: Hole): i32 {
     "global" => if name[0] == 'o' { linkOwn(l, own) } else { linkAsked(l, name) }
     "slot" => l.ukSlots[name] ?? linkMiss(l, "table slot for " + name)
     "data" => linkMiss(l, "data segment " + name)
-    "func" => if name == "i" { if text >= 0 { text } else { linkMiss(l, "`toStringI64Into`") } } else if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
+    "func" => if text < 0 && callsIntText(name) { linkMiss(l, "`toStringI64Into`") } else if name == "i" { text } else if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
   }
 }
 

@@ -1,5 +1,6 @@
 // Which calls take the place of their function's own frame, and the space for arguments that each caller keeps for a
 // whole chain of such calls: one function goes on in another and touches nothing above its own frame but that space.
+import { every, mapIndexed } from "std:array"
 import { max } from "std:math"
 import {
   IrFn,
@@ -19,9 +20,9 @@ import {
 } from "../ir"
 import { RNoValue } from "../rep_node"
 import { repNodeAt } from "../rep_table"
-import { Chain, Fn, Gen, fnLabel, kindOf } from "./gen"
-import { argHomes, isRem } from "./homes"
-import { HELP_F64_REM } from "../gen_state"
+import { Chain, Fn, Gen, fnLabel, kindOf, placeOf } from "./gen"
+import { helperOf } from "./frames"
+import { argHomes } from "./homes"
 import { call, jmpOut } from "./x64"
 
 export function isVar(o: Opnd, v: i32): boolean {
@@ -48,16 +49,24 @@ function isEnd(
   last: boolean,
 ): boolean {
   if r.caNever { return false }
+  const ends = last || next is SReturn && !next.rtHas
+  if f.irRetExtra.length > 0 || r.caWb.length > 0 {
+    // What the other gives is all that this one does.
+    const own = f.irRetExtra
+    return ends
+      && own.length == r.caWb.length
+      && r.caWb.mapIndexed((v, i) => v == own[i]).every((x) => x)
+  }
   if n is SLet {
     return next is SReturn && next.rtHas && isVar(next.rtV, n.lDst)
   }
-  const ends = last || next is SReturn && !next.rtHas
   return ends && isVoid(f) && givesNothing(f, r.caCallee)
 }
 
 function walk(g: Gen, f: IrFn, c: Chain, ids: i32[], isLast: boolean) {
   const called = (id: i32, n: IrNode, r: Rhs, i: i32) => {
-    if isRem(f, r) { c.others.push(g.p.helperAt(HELP_F64_REM)) }
+    const helper = helperOf(f, r)
+    if helper != null { c.others.push(g.p.helperAt(helper)) }
     if !(r is RCall) || r.caCallee < g.p.imports.length { return }
     const next = if i + 1 < ids.length { f.irNodes[ids[i + 1]] } else { null }
     if isEnd(f, n, r, next, isLast && next == null) {
@@ -125,10 +134,19 @@ export function findChains(g: Gen) {
 // The bytes that a caller of function `at` keeps for arguments.
 export function roomOf(g: Gen, at: i32): i32 { return g.chains[at]?.room ?? 0 }
 
+// What `fn` reads behind statement `id`, which calls or makes an object.
+export function laterAt(g: Gen, fn: Fn, id: i32): i32[] {
+  const live = fn.later(id)
+  if live == null {
+    g.wrong.push(fn.f.irName + ": a call that nothing knew of")
+  }
+  return live ?? []
+}
+
 // Calls function `at` from `fn`, or goes on in it, with its arguments in place. Both hold it to the space kept for them.
 export function callFn(g: Gen, fn: Fn, at: i32) {
   mustFit(g, fn, at, fn.room)
-  call(g.a, fnLabel(g, at), fn.room)
+  callAt(g, fnLabel(g, at), fn.room, keptAt(g, fn, laterAt(g, fn, fn.now)))
 }
 export function goOnIn(g: Gen, fn: Fn, at: i32) {
   mustFit(g, fn, at, roomOf(g, fn.at))
@@ -139,6 +157,27 @@ function mustFit(g: Gen, fn: Fn, at: i32, room: i32) {
   if roomOf(g, at) > room {
     g.wrong.push(fn.f.irName + ": too little space for the arguments of a call")
   }
+}
+
+// Calls `label`, behind which the frame holds references at `kept`.
+export function callAt(g: Gen, label: i32, room: i32, kept: i32[]) {
+  call(g.a, label, room, kept)
+  g.sites.push({ at: g.a.code.length, refs: kept })
+}
+
+// The distances from rbp of the references among the variables `vs`, which the frame holds.
+export function keptAt(g: Gen, fn: Fn, vs: i32[]): i32[] {
+  const out: i32[] = []
+  for v in vs {
+    if fn.varKinds[v] != "ref" { continue }
+    const at = placeOf(g, fn, v)
+    if at is i32 {
+      g.wrong.push(fn.f.irName + ": a reference in a register over a call")
+    } else {
+      out.push(at.disp)
+    }
+  }
+  return out
 }
 
 export function mostRoom(g: Gen, fns: i32[]): i32 {

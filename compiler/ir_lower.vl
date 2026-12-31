@@ -4,13 +4,13 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { irVerify } from "./ir_verify"
 import { repSlotValtype, repValtype } from "./gen_types"
 import {
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
   arrLitWrap,
   emitFail,
-  emitPrintStrFromScratch,
   f64RemCallTail,
   f64RemOperandTail,
   fbArrayCopy,
@@ -94,7 +94,6 @@ import {
   heapStashSlot,
   intMinMaxStashSlot,
   irOnceSlotAt,
-  strScr,
 } from "./gen_slots"
 import { repIsNoValue, repNodeAt, repPackedRow, repPrim } from "./rep_table"
 import {
@@ -202,6 +201,7 @@ import {
   HELP_LIST_APPEND,
   HELP_LIST_COPY,
   HELP_LIST_JOIN,
+  HELP_PRINT_TEXT,
   LBK_F32_LIST,
   LBK_F64_LIST,
   LBK_I32_LIST,
@@ -229,7 +229,7 @@ import {
 import { synthConstRefIdx } from "./emit_state"
 import { First, firstNum } from "./first_value"
 
-export { emitListIdxGuardHeld, strSliceTail } from "./wasmEmit"
+export { emitListIdxGuardHeld } from "./wasmEmit"
 
 export { strIsCharBoundaryTail } from "./emit_bytes"
 export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
@@ -753,11 +753,9 @@ export function irLOpnd(lw: Lowering, o: Opnd) {
   }
 }
 
-// A string literal operand of a unit: its text is one global's.
+// A string literal operand: its text is one global's.
 function strOpnd(lw: Lowering, o: OStr) {
-  if !lw.fn.irUnit || repPrim(o.osRep) != "str" {
-    return irLMiss(lw, "string literal")
-  }
+  if repPrim(o.osRep) != "str" { return irLMiss(lw, "string literal") }
   return fbGlobalGet(lw.wr, synthStrIdx(lw.gen, o.osText))
 }
 
@@ -1489,12 +1487,11 @@ function globalGetRhs(lw: Lowering, r: RGlobalGet) {
 // The rep variable `v` is held at.
 function varRepOf(lw: Lowering, v: i32): i32 { return lw.fn.irVars[v].vRep }
 
-// `RPrint`: the string, then its stream.
+// `RPrint`: the helper that streams the string, then what ends it.
 function printOp(lw: Lowering, r: RPrint) {
   irLOpnd(lw, r.pnV)
-  const sb = strScr(lw.wr)
-  fbLocalSet(lw.wr, sb)
-  return emitPrintStrFromScratch(lw.gen, sb, r.pnFlush)
+  fbCall(lw.wr, helpFn(lw.gen, HELP_PRINT_TEXT))
+  if r.pnFlush >= 0 { fbCall(lw.wr, r.pnFlush) }
 }
 
 // `RMapOp`: `size` is the receiver's live entry count.
@@ -1845,7 +1842,9 @@ function body(lw: Lowering, b0: i32[], tail0: boolean, out0: i32): i32[] {
       top.at = i + 1
       continue
     }
-    if lw.miss == "" && pendingOnStack(lw, top.pending) {
+    // A function's own body may leave a value for its end (`retExtra`), which checks this then.
+    const atEnd = walk.length == 1 && lw.fn.irRetExtra.length > 0
+    if lw.miss == "" && !atEnd && pendingOnStack(lw, top.pending) {
       irLMiss(lw, "non-stack temp: unconsumed")
     }
     walk.pop()
@@ -2488,6 +2487,11 @@ function ret(lw: Lowering, n: SReturn, pending: i32[]) {
 // The captures a lifted function hands back after its result (`irRetExtra`), pushed before each exit's `fbReturnOp`.
 function retExtra(lw: Lowering) {
   for v in lw.fn.irRetExtra {
+    // A helper's last value may wait on the stack.
+    if isTemp(lw, v) || varOf(lw, v).staged {
+      irLOpnd(lw, ovOf(v))
+      continue
+    }
     const w = irLBindLocal(lw, v)
     if w < 0 { return irLMiss(lw, "lifted extra result slot") }
     fbLocalGet(lw.wr, w)
@@ -2572,14 +2576,58 @@ function lowerTry(
   const valued = !repIsNoValue(f.irRetRep)
   // Legacy tail-calls a void body's last call, but not the start function's, nor in a lifted
   // body that hands captures back after it (`irRetExtra`).
-  body(lw, f.irBody, !valued && f.irUnit && f.irRetExtra.length == 0, -1)
+  const left = body(
+    lw,
+    f.irBody,
+    !valued && f.irUnit && f.irRetExtra.length == 0,
+    -1,
+  )
   retExtra(lw)
+  if lw.miss == "" && f.irRetExtra.length > 0 { irLSettle(lw, left) }
   fbEnd(gen.wr)
   wTarget(gen.wr, prev)
   // Every frame a builder opened is closed, so the one depth not given back is the function's
   // own `end`'s, which opened none.
   gen.wr.fc.ctrlDepth = gen.wr.fc.ctrlDepth + 1
   return lw
+}
+
+// The tag of the first local of a helper written in place (`irLowerInPlace`): no variable or hold has one so high.
+const IN_PLACE_TAG = 1 << 24
+
+// Writes helper `f` where a function uses it, instead of a call: its operands are on the stack, and it leaves its
+// results there. `f` is a straight run, ended by its `irRetExtra`, and is built for this one place. With `held` its
+// operands are the locals named there instead, which `f` only reads (a view's backing may be a nullable local).
+export function irLowerInPlace(lw: Lowering, f: IrFn, held: i32[]) {
+  const vd = irVerify(f)
+  if vd.vfRule != 0 { return irLMiss(lw, vd.vfMsg) }
+  for v, i in f.irVars {
+    if v.vSlot >= 0 && (held.length == 0 || !f.irParams.includes(i)) {
+      const vt = repValtype(lw.gen.reps, v.vRep)
+      v.vSlot = irOnceSlotAt(lw.wr, vt, IN_PLACE_TAG + v.vSlot)
+    }
+  }
+  for s, i in held { f.irVars[f.irParams[i]].vSlot = s }
+  const taken = if held.length > 0 { 0 } else { f.irParams.length }
+  for i in 0 until taken - 1 {
+    fbLocalSet(lw.wr, f.irVars[f.irParams[f.irParams.length - 1 - i]].vSlot)
+  }
+  const here = lowerTry(lw.gen, f, lw.refs, Map(), false)
+  if here.miss != "" { return irLMiss(lw, here.miss) }
+  // Its first operand is written last, and mostly read first: a `local.tee`.
+  const first: u8[] = []
+  const prev = wTarget(lw.wr, first)
+  if taken > 0 { fbLocalGet(lw.wr, f.irVars[f.irParams[0]].vSlot) }
+  wTarget(lw.wr, prev)
+  const teed = first.length > 0 && here.buf.slice(0, first.length) == first
+  if taken > 0 {
+    const at = f.irVars[f.irParams[0]].vSlot
+    if teed { fbLocalTee(lw.wr, at) } else { fbLocalSet(lw.wr, at) }
+  }
+  // Its last byte is a function's `end`.
+  for i in (if teed { first.length } else { 0 }) until here.buf.length - 1 {
+    wU8(lw.wr, here.buf[i])
+  }
 }
 
 // Notes the stackify marks of `f`. Where the lowering cannot give a local (a

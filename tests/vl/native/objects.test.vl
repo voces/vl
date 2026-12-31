@@ -1,0 +1,618 @@
+// Preflight: yes
+// Objects in native code: where their parts stand, and programs of IR built by hand that make, read, change and tell apart
+// objects of every kind, in each size of header and reference, also while every object moves whenever one is made.
+
+import { MOST_BLOCKS, shapeOf } from "../../../compiler/native/collect"
+import { expect, fail, it, toEqual } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IrFn, Opnd, RCall, oiOf, ovOf } from "../../../compiler/ir"
+import { Variable, firstNum } from "../../../compiler/first_value"
+import {
+  HEAP_STRUCT,
+  HeapPart,
+  HeapType,
+  heapArray,
+  heapNum,
+  heapRecord,
+  heapRef,
+} from "../../../compiler/heap_types"
+import {
+  REP_BOOL,
+  REP_F32,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  repRawOf,
+} from "../../../compiler/rep_table"
+import {
+  SMALL_SIZES,
+  Sizes,
+  layoutMistake,
+  layoutOf,
+  numbersOf,
+  tableOf,
+} from "../../../compiler/native/layout"
+import {
+  FIRST,
+  VOID,
+  callOf,
+  count,
+  done,
+  fileOfAll,
+  global,
+  let_,
+  local,
+  param,
+  prim,
+  print_,
+  ranNative,
+  reps,
+  ret,
+  set,
+  setGlobal,
+  start,
+  stmt,
+} from "../support/native_ir"
+
+const SIZES: Sizes[] = [
+  { header: 4, ref: 4 },
+  { header: 8, ref: 4 },
+  { header: 8, ref: 8 },
+]
+
+it("parts stand where a second calculation puts them", () => {
+  const parts: HeapPart[] = [
+    heapNum("i8"),
+    heapNum("i16"),
+    heapNum("i32"),
+    heapNum("i64"),
+    heapNum("f32"),
+    heapNum("f64"),
+    heapNum("v128"),
+    heapRef(HEAP_STRUCT, true),
+  ]
+  const types: (HeapType | null)[] = [null]
+  let seed = 1
+  const next = (n: i32): i32 => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return (seed >> 8) % n
+  }
+  for i in 1 to 600 {
+    const over = if i > 1 && next(2) == 0 { next(i - 1) + 1 } else { -1 }
+    const from = if over < 0 { null } else { types[over] }
+    const own: HeapPart[] = if from == null || from.htArray { [] } else { from.htParts.slice(0, from.htParts.length) }
+    for _k in 0 until next(9) { own.push(parts[next(parts.length)]) }
+    types.push(
+      if i % 9 == 0 { heapArray(parts[next(parts.length)]) } else { heapRecord(own, if own.length == 0 { -1 } else { over }, true) },
+    )
+  }
+  for t in types {
+    if t != null && t.htOver >= 0 && (types[t.htOver]?.htArray ?? false) {
+      t.htOver = -1
+    }
+  }
+  for s in SIZES {
+    const x = tableOf(types, s)
+    expect(layoutMistake(x)).toEqual(null)
+    // A type's numbers are its own and those of all that extend it, and no others.
+    for _a, i in types {
+      const of = numbersOf(x, i)
+      if of == null { continue }
+      for _b, k in types {
+        let up = k
+        while up >= 0 && up != i { up = types[up]?.htOver ?? -1 }
+        const n = x.first[k]
+        if (n >= of[0] && n <= of[1]) != (up == i) {
+          fail("type \{k} is a \{i} by its number or by what it extends")
+        }
+      }
+    }
+  }
+})
+
+it("small parts fill the gaps that larger ones leave", () => {
+  const t = heapRecord(
+    [heapNum("i64"), heapNum("i32"), heapRef(HEAP_STRUCT, true)],
+  )
+  expect(SIZES.map((s) => layoutOf(t, s))).toEqual(
+    [
+      { size: 24, at: [8, 4, 16], refs: [16], each: 0, count: 0 },
+      { size: 24, at: [8, 16, 20], refs: [20], each: 0, count: 0 },
+      { size: 32, at: [8, 16, 24], refs: [24], each: 0, count: 0 },
+    ],
+  )
+})
+
+// ── programs ─────────────────────────────────────────────────────────────────
+
+// A type with every kind of part, one that extends it by an `i32`, and one beside them.
+const NODE = 0
+const MORE = 1
+const OTHER = 2
+const nodeParts = [
+  heapNum("i32"),
+  heapNum("i64"),
+  heapNum("f32"),
+  heapNum("f64"),
+  heapRef(NODE, true),
+]
+reps.types.push(
+  heapRecord(nodeParts, -1, true),
+  heapRecord([...nodeParts, heapNum("i32")], NODE),
+  heapRecord([]),
+)
+const node = repRawOf(reps, NODE, false)
+const more = repRawOf(reps, MORE, false)
+const other = repRawOf(reps, OTHER, false)
+const maybe = repRawOf(reps, NODE, true)
+const any = repRawOf(reps, HEAP_STRUCT, true)
+
+function i32_(x: i64): Opnd { return oiOf(REP_I32, x) }
+function made(rep: i32, heap: i32, parts: Opnd[]): Opnd {
+  return let_(
+    rep,
+    { rwOp: "struct.new", rwHeap: heap, rwArgs: parts, rwImm: 0 },
+  )
+}
+function part(rep: i32, o: Opnd, i: i32, heap: i32 = NODE): Opnd {
+  return let_(rep, { rwOp: "struct.get", rwHeap: heap, rwArgs: [o], rwImm: i })
+}
+function setPart(o: Opnd, i: i32, v: Opnd) {
+  stmt({ srOp: "struct.set", srHeap: NODE, srArgs: [o, v], srImm: i })
+}
+function nothing(): Opnd {
+  return let_(maybe, { rwOp: "ref.null", rwHeap: NODE, rwArgs: [], rwImm: 0 })
+}
+function isA(o: Opnd, heap: i32): Opnd {
+  return let_(
+    REP_BOOL,
+    { rwOp: "ref.test", rwHeap: heap, rwArgs: [o], rwImm: 0 },
+  )
+}
+function cast(rep: i32, o: Opnd, heap: i32, nullToo: i32): Opnd {
+  return let_(
+    rep,
+    { rwOp: "ref.cast", rwHeap: heap, rwArgs: [o], rwImm: nullToo },
+  )
+}
+// Constants that no instruction holds, and one that it does.
+const LONG: i64 = 81985529216486895
+const PI: i64 = 4614256656552045848
+const HALF: i64 = 1056964608
+function parts(n: Opnd, next: Opnd): Opnd[] {
+  return [n, oiOf(REP_I64, LONG), oiOf(REP_F32, HALF), oiOf(REP_F64, PI), next]
+}
+
+// What the last of `fns` prints in each size, at rest and while objects move, which has to be the same.
+function printed(name: string, fns: IrFn[], globals: Variable[]): string {
+  const all: string[] = []
+  for sizes in SIZES {
+    for moves in [false, true] {
+      const r = ranNative(name, fileOfAll(fns, globals, shapeOf(sizes, moves)))
+      all.push(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr))
+    }
+  }
+  for x in all { expect(x).toEqual(all[0]) }
+  return all[0]
+}
+
+// Function 0 makes a list of `n` nodes, 1 adds up its parts, the last calls both and more.
+function lists(): IrFn[] {
+  start(maybe)
+  const n = param(REP_I32)
+  const i = local(REP_I32)
+  const l = local(maybe)
+  set(l, nothing())
+  // Kept in registers over the call that finds room, or in the frame, as many as there are.
+  const kept: Opnd[] = []
+  for k in 0 until 6 {
+    kept.push(made(node, NODE, parts(i32_(k as i64), nothing())))
+  }
+  count(i, 100, () => {
+    set(l, made(maybe, NODE, parts(ovOf(i), ovOf(l))))
+  })
+  for k in kept {
+    set(l, made(maybe, NODE, parts(part(REP_I32, k, 0), ovOf(l))))
+  }
+  set(l, made(maybe, MORE, [...parts(n, ovOf(l)), i32_(5)]))
+  ret(ovOf(l))
+  const make = done()
+
+  start(REP_I64)
+  const from = param(maybe)
+  const at = local(maybe)
+  const sum = local(REP_I64)
+  const k = local(REP_I32)
+  set(at, from)
+  set(sum, oiOf(REP_I64, 0))
+  count(k, 107, () => {
+    const add = (x: Opnd) => {
+      set(sum, let_(REP_I64, { poOp: "add", poArgs: [ovOf(sum), x] }))
+    }
+    add(
+      let_(
+        REP_I64,
+        { dvV: part(REP_I32, ovOf(at), 0), dvOp: { dwSrc: 1, dwDst: 3 } },
+      ),
+    )
+    add(
+      let_(
+        REP_I64,
+        { poOp: "shr", poArgs: [part(REP_I64, ovOf(at), 1), oiOf(REP_I64, 20)] },
+      ),
+    )
+    const same = let_(
+      REP_BOOL,
+      {
+        poOp: "eq",
+        poArgs: [part(REP_F32, ovOf(at), 2), oiOf(REP_F32, HALF)],
+      },
+    )
+    const pi = let_(
+      REP_BOOL,
+      {
+        poOp: "eq",
+        poArgs: [part(REP_F64, ovOf(at), 3), oiOf(REP_F64, PI)],
+      },
+    )
+    for b in [same, pi] {
+      add(
+        let_(
+          REP_I64,
+          {
+            dvV: let_(
+              REP_I32,
+              { rwOp: "select", rwHeap: 0, rwArgs: [i32_(1), i32_(0), b], rwImm: 0 },
+            ),
+            dvOp: { dwSrc: 1, dwDst: 3 },
+          },
+        ),
+      )
+    }
+    set(at, part(maybe, ovOf(at), 4))
+  })
+  ret(ovOf(sum))
+  return [make, done()]
+}
+
+it("lists of objects keep their parts", () => {
+  const fns = lists()
+  start(VOID)
+  const l = let_(maybe, callOf(maybe, FIRST, [REP_I32], [i32_(7)]))
+  const m = let_(maybe, callOf(maybe, FIRST, [REP_I32], [i32_(9)]))
+  print_(REP_I64, let_(REP_I64, callOf(REP_I64, FIRST + 1, [maybe], [l])))
+  print_(REP_I64, let_(REP_I64, callOf(REP_I64, FIRST + 1, [maybe], [m])))
+  print_(
+    REP_BOOL,
+    let_(REP_BOOL, { rwOp: "ref.eq", rwHeap: 0, rwArgs: [l, m], rwImm: 0 }),
+  )
+  fns.push(done())
+  const each = (LONG >> 20) + 2
+  const all = each * 107 + 4950 + 15
+  expect(printed("lists", fns, [])).toEqual("\{all + 7}\n\{all + 9}\nfalse\n")
+})
+
+it("types tell objects apart, and null is of none", () => {
+  start(VOID)
+  const x = made(any, MORE, [...parts(i32_(1), nothing()), i32_(6)])
+  const y = made(any, NODE, parts(i32_(2), nothing()))
+  const z = made(any, OTHER, [])
+  const none = let_(
+    any,
+    { rwOp: "ref.null", rwHeap: HEAP_STRUCT, rwArgs: [], rwImm: 0 },
+  )
+  for o in [x, y, z, none] {
+    for heap in [NODE, MORE, OTHER, HEAP_STRUCT] {
+      print_(REP_BOOL, isA(o, heap))
+    }
+    print_(
+      REP_BOOL,
+      let_(REP_BOOL, { rwOp: "ref.is_null", rwHeap: 0, rwArgs: [o], rwImm: 0 }),
+    )
+  }
+  print_(REP_I32, part(REP_I32, cast(more, x, MORE, 0), 5, MORE))
+  print_(REP_BOOL, isA(cast(maybe, none, NODE, 1), NODE))
+  const say = "true true false true false "
+    + "true false false true false "
+    + "false false true true false "
+    + "false false false false true 6 false "
+  expect(printed("types", [done()], [])).toEqual(say.replaceAll(" ", "\n"))
+})
+
+it("one object stays one, and a ring stays closed", () => {
+  // Gives whether its two are one, after more was made.
+  start(REP_BOOL)
+  const a = param(maybe)
+  const b = param(maybe)
+  made(node, NODE, parts(i32_(0), a))
+  ret(let_(REP_BOOL, { rwOp: "ref.eq", rwHeap: 0, rwArgs: [a, b], rwImm: 0 }))
+  const same = done()
+  start(VOID)
+  const x = made(maybe, NODE, parts(i32_(1), nothing()))
+  const y = made(maybe, NODE, parts(i32_(2), x))
+  setPart(x, 4, y)
+  const ask = (p: Opnd, q: Opnd) => {
+    print_(
+      REP_BOOL,
+      let_(REP_BOOL, callOf(REP_BOOL, FIRST, [maybe, maybe], [p, q])),
+    )
+  }
+  ask(part(maybe, y, 4), x)
+  ask(part(maybe, x, 4), y)
+  ask(part(maybe, part(maybe, x, 4), 4), x)
+  ask(x, y)
+  // The first of two arguments is only read by the call, and made before the second.
+  const first = made(maybe, NODE, parts(i32_(3), nothing()))
+  const second = made(maybe, NODE, parts(i32_(4), nothing()))
+  ask(first, second)
+  const fns = [same, done()]
+  expect(printed("one", fns, [])).toEqual("true\ntrue\ntrue\nfalse\nfalse\n")
+})
+
+it("records given back as their fields keep their order", () => {
+  // Gives (n, a new object of it, 1.5, n as an i64, the object of the one before it), and 1 the same through 0 with the
+  // two objects the other way around.
+  const reps_ = [REP_I32, maybe, REP_F64, REP_I64, maybe]
+  const HALVES: i64 = 4609434218613702656
+  const giving = (build: (Opnd) => Opnd[]) => {
+    start(VOID)
+    const n = param(REP_I32)
+    const out = reps_.map((r) => local(r))
+    const own = build(n)
+    for o, i in own { set(out[i], o) }
+    const f = done()
+    for v in out { f.irRetExtra.push(v) }
+    return f
+  }
+  const calls = (at: i32, n: Opnd): Opnd[] => {
+    const to = reps_.map((r) => local(r))
+    const r = callOf(VOID, at, [REP_I32], [n])
+    if !(r is RCall) { fail("no call") }
+    r.caWb = to
+    stmt({ efRhs: r })
+    return to.map((v) => ovOf(v))
+  }
+  const zero = giving((n) => {
+    const x = made(maybe, NODE, parts(n, nothing()))
+    const less = let_(REP_I32, { poOp: "sub", poArgs: [n, i32_(1)] })
+    const y = made(maybe, NODE, parts(less, x))
+    const wide = let_(REP_I64, { dvV: n, dvOp: { dwSrc: 1, dwDst: 3 } })
+    return [n, x, oiOf(REP_F64, HALVES), wide, y]
+  })
+  const one = giving((n) => {
+    const got = calls(FIRST, n)
+    return [got[0], got[4], got[2], got[3], got[1]]
+  })
+  start(VOID)
+  for at in [FIRST, FIRST + 1] {
+    // Nothing reads what this one gives.
+    calls(at, i32_(100))
+    const got = calls(at, i32_(8))
+    print_(REP_I32, got[0])
+    print_(REP_I32, part(REP_I32, got[1], 0))
+    print_(
+      REP_BOOL,
+      let_(REP_BOOL, { poOp: "eq", poArgs: [got[2], oiOf(REP_F64, HALVES)] }),
+    )
+    print_(REP_I64, got[3])
+    print_(REP_I32, part(REP_I32, got[4], 0))
+  }
+  expect(printed("fields", [zero, one, done()], [])).toEqual(
+    "8\n8\ntrue\n8\n7\n8\n7\ntrue\n8\n8\n",
+  )
+})
+
+it("two objects given back change places behind a last call", () => {
+  const pair = (build: (Opnd, i32[]) => void) => {
+    start(VOID)
+    const n = param(REP_I32)
+    const out = [local(maybe), local(maybe)]
+    build(n, out)
+    const f = done()
+    for v in out { f.irRetExtra.push(v) }
+    return f
+  }
+  const give = (at: i32, n: Opnd, to: i32[]) => {
+    const r = callOf(VOID, at, [REP_I32], [n])
+    if !(r is RCall) { fail("no call") }
+    r.caWb = to
+    stmt({ efRhs: r })
+  }
+  const two = pair((n, out) => {
+    set(out[0], made(maybe, NODE, parts(n, nothing())))
+    set(out[1], made(maybe, NODE, parts(i32_(1), nothing())))
+  })
+  const turned = pair((n, out) => give(FIRST, n, [out[1], out[0]]))
+  start(VOID)
+  const to = [local(maybe), local(maybe)]
+  give(FIRST + 1, i32_(5), to)
+  for v in to { print_(REP_I32, part(REP_I32, ovOf(v), 0)) }
+  expect(printed("turned", [two, turned, done()], [])).toEqual("1\n5\n")
+})
+
+it("a place that a call is about to fill is no reference yet", () => {
+  // Leaves numbers behind on the stack, where the next function has its places.
+  start(REP_I64)
+  const n = param(REP_I64)
+  const kept: Opnd[] = []
+  for k in 0 until 12 {
+    kept.push(prim(REP_I64, "add", n, oiOf(REP_I64, k as i64)))
+  }
+  made(node, NODE, parts(i32_(0), nothing()))
+  let sum = n
+  for k in kept { sum = prim(REP_I64, "add", sum, k) }
+  ret(sum)
+  const fill = done()
+
+  start(VOID)
+  const own = param(REP_I32)
+  const out = [local(maybe), local(maybe)]
+  for v in out { set(v, made(maybe, NODE, parts(own, nothing()))) }
+  const two = done()
+  for v in out { two.irRetExtra.push(v) }
+
+  start(REP_I32)
+  const to = [local(maybe), local(maybe)]
+  const r = callOf(VOID, FIRST + 1, [REP_I32], [i32_(4)])
+  if !(r is RCall) { fail("no call") }
+  r.caWb = to
+  stmt({ efRhs: r })
+  made(node, NODE, parts(i32_(0), nothing()))
+  ret(
+    prim(
+      REP_I32,
+      "add",
+      part(REP_I32, ovOf(to[0]), 0),
+      part(REP_I32, ovOf(to[1]), 0),
+    ),
+  )
+  const use = done()
+
+  start(VOID)
+  print_(
+    REP_I64,
+    let_(REP_I64, callOf(REP_I64, FIRST, [REP_I64], [oiOf(REP_I64, LONG)])),
+  )
+  print_(REP_I32, let_(REP_I32, callOf(REP_I32, FIRST + 2, [], [])))
+  const fns = [fill, two, use, done()]
+  expect(printed("filled", fns, [])).toEqual("\{LONG * 13 + 66}\n8\n")
+})
+
+// Prints the sum of four lists of `n` objects each, made in turn, with `k` objects that nothing keeps made behind them.
+function kept(n: i64, k: i64): IrFn[] {
+  start(VOID)
+  const i = local(REP_I32)
+  const sum = local(REP_I32)
+  const all = [local(maybe), local(maybe), local(maybe), local(maybe)]
+  for v in all { set(v, nothing()) }
+  count(i, n, () => {
+    for v in all { set(v, made(maybe, NODE, parts(i32_(1), ovOf(v)))) }
+  })
+  count(i, k, () => { made(node, NODE, parts(i32_(2), nothing())) })
+  set(sum, i32_(0))
+  count(i, n, () => {
+    for v in all {
+      set(sum, prim(REP_I32, "add", ovOf(sum), part(REP_I32, ovOf(v), 0)))
+      set(v, part(maybe, ovOf(v), 4))
+    }
+  })
+  print_(REP_I32, ovOf(sum))
+  return [done()]
+}
+
+it("a heap is right up to its last block", () => {
+  // The first collection comes after 64 blocks and copies to the last ones, which a later one has to fill once more.
+  for blocks in 1 to 4 {
+    const shape = shapeOf(
+      SMALL_SIZES,
+      false,
+      MOST_BLOCKS,
+      MOST_BLOCKS - 64 - blocks,
+    )
+    const r = ranNative("end", fileOfAll(kept(24000, 8800000), [], shape))
+    expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
+      if blocks < 3 { "out of memory\n" } else { "96000\n" },
+    )
+  }
+})
+
+it("a small heap is collected in time, and can be half full", () => {
+  for n, i in [100, 200000, 300000] {
+    const shape = shapeOf(SMALL_SIZES, false, 64)
+    const r = ranNative("small", fileOfAll(kept(n, 6000000), [], shape))
+    expect(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)).toEqual(
+      ["400\n", "800000\n", "out of memory\n"][i],
+    )
+  }
+})
+
+it("a null, a wrong cast and a null cast stop the program", () => {
+  const stops = [
+    () => print_(REP_I32, part(REP_I32, nothing(), 0)),
+    () => setPart(nothing(), 0, i32_(1)),
+    () => {
+      cast(other, made(any, NODE, parts(i32_(2), nothing())), OTHER, 0)
+    },
+    () => { cast(node, nothing(), NODE, 0) },
+    () => {
+      let_(
+        node,
+        { rwOp: "ref.as_non_null", rwHeap: NODE, rwArgs: [nothing()], rwImm: 0 },
+      )
+    },
+  ]
+  const said = stops.map((f) => {
+    start(VOID)
+    f()
+    return printed("stops", [done()], [])
+  })
+  expect(said).toEqual(
+    [
+      "trap: null reference\n", "trap: null reference\n",
+      "trap: cast failure\n", "trap: cast failure\n", "trap: null reference\n",
+    ],
+  )
+})
+
+it("constants stay and keep what they are given", () => {
+  const number = (x: i64) => firstNum("i32", x)
+  const inner = {
+    rcHeap: NODE,
+    rcFields: [
+      number(-3),
+      firstNum("i64", LONG),
+      firstNum("f32", HALF),
+      firstNum("f64", PI),
+      { nuHeap: NODE },
+    ],
+  }
+  const outer = {
+    rcHeap: NODE,
+    rcFields: [
+      number(4),
+      firstNum("i64", -1),
+      firstNum("f32", HALF),
+      firstNum("f64", PI),
+      inner,
+    ],
+  }
+  start(VOID)
+  const c = global(1, node)
+  const inside = part(maybe, c, 4)
+  print_(REP_I32, part(REP_I32, inside, 0))
+  print_(REP_I64, part(REP_I64, inside, 1))
+  // Only the constant refers to the new object, and then only a variable does.
+  setPart(c, 4, made(node, NODE, parts(i32_(12), inside)))
+  const i = local(REP_I32)
+  count(i, 50, () => { made(node, NODE, parts(ovOf(i), nothing())) })
+  const again = part(maybe, global(1, node), 4)
+  print_(REP_I32, part(REP_I32, again, 0))
+  print_(REP_I32, part(REP_I32, part(maybe, again, 4), 0))
+  setGlobal(2, maybe, again)
+  setPart(global(1, node), 4, nothing())
+  count(i, 50, () => { made(node, NODE, parts(ovOf(i), nothing())) })
+  print_(REP_I32, part(REP_I32, global(2, maybe), 0))
+  const variables: Variable[] = [
+    { vrFirst: number(1), vrFixed: false },
+    { vrFirst: outer, vrFixed: true },
+    { vrFirst: { nuHeap: NODE }, vrFixed: false },
+  ]
+  expect(printed("constants", [done()], variables)).toEqual(
+    "-3\n\{LONG}\n12\n-3\n12\n",
+  )
+})
+
+it("memory that nothing refers to is used again", () => {
+  // Three times what the heap has in blocks before the first collection, and a list that lives through them all.
+  const fns = lists()
+  start(VOID)
+  const l = let_(maybe, callOf(maybe, FIRST, [REP_I32], [i32_(7)]))
+  const i = local(REP_I32)
+  count(i, 5000000, () => { made(node, NODE, parts(ovOf(i), l)) })
+  print_(REP_I64, let_(REP_I64, callOf(REP_I64, FIRST + 1, [maybe], [l])))
+  fns.push(done())
+  const r = ranNative("again", fileOfAll(fns, [], shapeOf(SIZES[0], false)))
+  expect(decodeUtf8Lossy(r.stdout)).toEqual(
+    "\{((LONG >> 20) + 2) * 107 + 4972}\n",
+  )
+})

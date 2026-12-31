@@ -25,10 +25,12 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
   zeros (`array.new_default`), of one value (`array.new`) and of given parts (`array.new_fixed`), and in one that is
   there a copy (`array.copy`), a fill (`array.fill`) and constant bytes (`array.init_data`).
-  What a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
-  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers, and longer
-  ones for the joins, appends, slices and short compares of text (`compiler/emit_str_parts.vl`,
-  `compiler/wasmEmit.vl`). None of them needs an array operation beside the six and reading, writing and measuring one.
+  Joins and appends of text are such helpers too, with up to 5 results. A slice of text and its compare with a literal
+  are written where they are used, from the same form (`compiler/ir_text_help.vl`,
+  `compiler/ir_lower.vl:irLowerInPlace`).
+  What else a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
+  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers.
+  None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
 
@@ -75,9 +77,9 @@ copies.
 | 8 + 8 | 17.6 to 17.8 GB | 585 to 604 MB |
 | 12 + 4 (wasmtime) | 16.3 GB | 523 MB |
 
-One table holds both sizes. The tests build 4 + 4, 8 + 4 and 8 + 8 until step 6 settles the header; afterwards a small
-set of programs still runs with 8 + 8. A public flag for 8-byte references waits until a program needs more than 16
-GB.
+One table holds both sizes, and the header has 4 bytes: with 8 no program ran faster (see "Measurements"). A small set
+of programs still runs with 8 + 8 in the tests, and `scripts/native.vl` builds all three. A public flag for 8-byte
+references waits until a program needs more than 16 GB.
 
 The header has 24 bits for the type. One bit each says: has moved (the new place is in the second 4 bytes), was seen,
 is on the list of old objects written to, doesn't move, can never change. Three are free. There is no identity number
@@ -297,3 +299,20 @@ wasmtime's copying collector were 0.28 to 0.41 s at most. A C program that build
 + 8, 2.09 s with 8 + 4 and 1.93 s with 4 + 4, on x86-64 only; trees are the best case. Marking memory at each write
 costs the compiler 0 to 1%, most benchmarks 0 to 4%, `record-sort` 25%. Taking three registers away changed 14
 benchmarks without records by 0.2%, without the frame pointer's own instructions.
+
+Native programs of step 6 beside the same program built with `-O` under wasmtime with its copying collector, on x86-64
+only: seconds of processor time, the best of three runs, and the most memory. `trees`, `chain`, `short` and `writes`
+are small programs for the collector; the others are in `bench/`.
+
+| program | 4 + 4 | 8 + 4 | 8 + 8 | wasmtime |
+|---|---|---|---|---|
+| `trees`: builds and adds up trees beside a large one | 0.75 s, 164 MB | 0.77 s, 164 MB | 0.93 s, 237 MB | 0.84 s, 550 MB |
+| `chain`: follows 3 million objects 40 times | 0.51 s, 45 MB | 0.52 s, 45 MB | 0.70 s, 128 MB | 0.77 s, 105 MB |
+| `short`: 200 million objects that die at once | 0.43 s, 65 MB | 0.42 s, 65 MB | 0.45 s, 65 MB | 0.15 s, 37 MB |
+| `writes`: 100 million references written | 0.35 s, 13 MB | 0.35 s, 13 MB | 0.35 s, 13 MB | 0.40 s, 37 MB |
+| `struct-alloc` | 0.43 s, 66 MB | 0.43 s, 66 MB | 0.52 s, 66 MB | 0.54 s, 54 MB |
+| `struct-field` | 0.78 s, 13 MB | 0.79 s, 13 MB | 0.78 s, 13 MB | 0.60 s, 37 MB |
+| `treewalk` | 0.83 s, 16 MB | 0.83 s, 24 MB | 1.12 s, 32 MB | 0.71 s, 60 MB |
+
+The time under wasmtime includes the start of `vl`. In `short`, `-O` leaves no object to make. The 14 benchmarks without records take the same time as before
+step 5, 0.3% more on average.
