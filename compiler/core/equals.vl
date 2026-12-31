@@ -399,17 +399,21 @@ function byLayout(ts: Types, ls: Layouts, takes: i32[], how: Mode): string {
   const b = openedType(ts, takes[1])
   const xs = kindsAt(ts, ls, a)
   const ys = kindsAt(ts, ls, b)
-  if xs.length != 1 || ys.length != 1 || isShownApart(ts, a, b, how, xs, ys) {
+  if xs.length != 1
+    || ys.length != 1
+    || isShownApart(ts, ls, a, b, how, xs, ys) {
     return ""
   }
   const isOne = isOneWithItself(ts, ls, a, b, how)
-  return "\{xs[0]} \{ys[0]} \{markOf(how)} \{isOne}"
+  const one = if isOne { " one" } else { "" }
+  return equalKey(ts, xs[0], ys[0], how) + one
 }
 
 // Whether what an `a` and a `b`, stored as `xs` and `ys`, hold is read by the types and not by the layouts: a `readonly`
 // field is read by the type that shows it, where its number is the one that the type says.
 function isShownApart(
   ts: Types,
+  ls: Layouts,
   a: i32,
   b: i32,
   how: Mode,
@@ -418,7 +422,7 @@ function isShownApart(
 ): boolean {
   return how.placed
     || (readsApart(ts, a, []) || readsApart(ts, b, []))
-    && !haveOneNumber(ts, xs.concat(ys))
+    && !areAsStored(ts, ls, xs.concat(ys))
 }
 
 // Does `each` for every type that values of types `from` hold a part at, with the types that such a part may be of: those
@@ -441,6 +445,18 @@ function eachBelow(
     }
   }
   for t in from { go(t) }
+}
+
+// The list, map and set types of all that values of types `from` may be or hold.
+function holdersBelow(ts: Types, ls: Layouts, from: i32[]): i32[] {
+  const out: i32[] = []
+  eachBelow(ts, ls, from, (_t, parts) => {
+    for m in parts {
+      const own = shapeOf(ts, m)
+      if isContainer(kindOf(ts, m)) && !out.includes(own) { out.push(own) }
+    }
+  })
+  return out
 }
 
 // Whether `==` is not transitive for what `kinds` compare: some field that a place doesn't name may be, or hold, a list,
@@ -476,16 +492,7 @@ function mayLink(ts: Types, ls: Layouts, kinds: Kind[]): boolean {
     .some((name) => {
       const all = fields[name] ?? []
       if all.length < 2 { return false }
-      const holders: i32[] = []
-      eachBelow(ts, ls, all, (_t, parts) => {
-        for m in parts {
-          const own = shapeOf(ts, m)
-          if isContainer(kindOf(ts, m)) && !holders.includes(own) {
-            holders.push(own)
-          }
-        }
-      })
-      return areLinked(ts, holders)
+      return areLinked(ts, holdersBelow(ts, ls, all))
     })
 }
 
@@ -572,7 +579,7 @@ function equalOf(
   const b = openedType(run.ts, bAt)
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  const isShown = isShownApart(run.ts, a, b, how, xs, ys)
+  const isShown = isShownApart(run.ts, ls, a, b, how, xs, ys)
   const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
@@ -659,16 +666,17 @@ function readsApart(ts: Types, t: i32, seen: i32[]): boolean {
     || n.kids.some((k) => readsApart(ts, k, seen))
 }
 
-// Whether all of `kinds`, types of storages, are maps or sets that hold numbers of one type at most, at any depth. What
-// their places show then changes no number, and they are compared as they are stored.
-function haveOneNumber(ts: Types, kinds: i32[]): boolean {
+// Whether all of `kinds`, types of storages, are maps or sets that hold numbers of one type at most, at any depth, and no
+// lists, maps or sets that only their places make equal as empty ones (`overlaps.vl:joining`). What their places show
+// then changes nothing, and they are compared as they are stored.
+function areAsStored(ts: Types, ls: Layouts, kinds: i32[]): boolean {
   const found: Set<i32> = Set()
   const seen: Set<i32> = Set()
   for k in kinds {
     if !["map", "set"].includes(kindOf(ts, k).form) { return false }
     numbersIn(ts, k, seen, found)
   }
-  return found.length < 2
+  return found.length < 2 && !areLinked(ts, holdersBelow(ts, ls, kinds))
 }
 
 function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
@@ -1275,7 +1283,7 @@ function hashOf(
   const xs = kindsAt(run.ts, ls, t)
   const isShown = !isParted(run.ts, t)
     && readsApart(run.ts, t, [])
-    && !haveOneNumber(run.ts, xs)
+    && !areAsStored(run.ts, ls, xs)
   const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
   const i = if group == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(key, [p], I32, by) }
   const w = settledWalk(run, i)
