@@ -420,7 +420,7 @@ test("signature-help(wasm): defaults reach the label — literal, module const, 
   }
   const three = await helpAt(src, 7, 5);
   const wantThree =
-    `at(t: string, c: {col: i32, file: string, line: i32} = __callsite__) => string @t: string`;
+    `at(t: string, c: {file: string, line: i32, col: i32} = __callsite__) => string @t: string`;
   if (three !== wantThree) {
     throw new Error(`want the intrinsic rendered, got ${three}`);
   }

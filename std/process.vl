@@ -1,4 +1,4 @@
-// `std:process` — running another program, and this program's id and exit.
+// `std:process` — running another program, and this program's id, working directory and exit.
 //
 //     import { runProgram, exit, ProcessOutput, IoError } from "std:process"
 //
@@ -7,14 +7,24 @@
 // answer, not an error: only a program that could not be started is one. A `cmd` with a `/` in it
 // starts from `cwd`, a bare one is found on `PATH`. No pipelines, no background processes.
 
-import { EINVAL, ENOENT, ENOTDIR, IoError, errnoName, pathKind } from "std:fs"
+import {
+  EILSEQ,
+  EINVAL,
+  ENOENT,
+  ENOTDIR,
+  IoError,
+  errnoName,
+  pathKind,
+} from "std:fs"
 import { toString } from "std:fmt"
+import { Utf8Error, decodeUtf8 } from "std:utf8"
 
 // Re-exported so a caller can spell `runProgram`'s error arm and branch on the codes this
 // module answers with, without a second import. They are `std:fs`'s own names rather than
 // copies, so one `IoError` vocabulary covers every module that answers with one.
 export {
   EACCES,
+  EILSEQ,
   EINVAL,
   ENOENT,
   ENOTDIR,
@@ -183,6 +193,20 @@ export function runProgram(
 // The operating system's id of the process that runs this program, as `ps` and `kill` name it. It
 // is unique only while the program runs.
 export function processId(): i32 { return __proc_id__() }
+
+// The absolute path of the directory this program runs in, which relative paths start from, with
+// its links resolved, or why there is none: `ENOENT` when it was removed, `EILSEQ` when it is not
+// UTF-8. `$PWD` can name another directory, since whoever starts a program may not set it.
+export function currentDir(): string | IoError {
+  const found = __proc_cwd__()
+  const e = lastErrno()
+  if e != 0 { return { code: e, msg: "process.currentDir: " + errnoName(e) } }
+  const text = decodeUtf8(found)
+  if text is Utf8Error {
+    return { code: EILSEQ, msg: "process.currentDir: the path is not UTF-8" }
+  }
+  return text
+}
 
 // End this program immediately with `code`, which is what started it will see; 0
 // conventionally means success. Returns `never`: nothing after the call runs, a value
