@@ -180,7 +180,8 @@ count, and any write to a name on it ends it.
 What a test of a whole record showed (`a is B`) stands past a write to a field that the test looked at where the
 value put passes the test there: past `b.x = 4`, an `a` that is a `{ x: i32 }` still is one, and past `b.x = "s"` it
 has its declared type (`passedSince`, by `looked.vl:stillPasses`). `looked.vl:looksOf` lists every place that the test
-looked at with the type that holds it, at each member of a union, and `leaves` judges a write at one of them, for the walk
+looked at with the type that holds it, at each member of a union; the keys of a map and the elements of a set are one
+such place, `KEYS`, which `bumpKey` counts a new key under. `leaves` judges a write at one of them, for the walk
 and for what the whole program writes (`writes.vl:brokenTrusts`). An operand that a later one writes to is asked the
 same (`stillKnown`). A write that puts what a place can't hold went elsewhere: a string put into some list says
 nothing of an entry of a `Map<i32, f64>`. `fits.vl:cantHold` says so of values without parts, by their kinds alone and

@@ -83,7 +83,7 @@ import {
   unfolded,
   writtenType,
 } from "./tests"
-import { looksIn, stillPasses } from "./looked"
+import { KEYS, looksIn, looksWithin, stillPasses } from "./looked"
 import { givesEmpty, lengthIn } from "./nonempty"
 import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
@@ -147,6 +147,7 @@ import {
   isNum,
   isTemp,
   lasting,
+  logStore,
   mayBeNull,
   nameLeft,
   namedFrom,
@@ -841,7 +842,7 @@ function isDoubted(w: Walk, ty: i32): boolean {
 // Whether what a test shows of variable `b`, a `ty` by looking at the fields `looked`, can rest on what the whole
 // program writes to them. Writes of elements are not told apart by type.
 export function mayRest(w: Walk, b: Binding, looked: string[], ty: i32): Rests {
-  return if !isDoubted(w, ty) && looked.length > 0 && !looked.includes("[]") && !shared(b) { "may" } else { "free" }
+  return if !isDoubted(w, ty) && looked.length > 0 && !looksWithin(looked) && !shared(b) { "may" } else { "free" }
 }
 
 // Counts the statements written since the last look that may write into a list or a map, as one write
@@ -942,6 +943,13 @@ export function bumpElement(w: Walk, of: i32, value: i32 = -1) {
     puts(w, name, NO_PART, ty, value, into)
     w.wrote[name] = true
   }
+}
+
+// Notes that a `value` became a key of a map, or an element of a set, that is read as an `of` and has keys of type `to`.
+export function bumpKey(w: Walk, of: i32, to: i32, value: i32) {
+  puts(w, KEYS, NO_PART, to, value, ownOf(w.ts, of))
+  w.wrote[KEYS] = true
+  logStore(w, KEYS, value)
 }
 
 // The name that a store into a list or a map is counted under where its elements have parts or no type says
@@ -1534,7 +1542,9 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   // A store into a list or a map like the one that the part holds, of what doesn't pass the test, ends the fact in the
   // language too.
   const kinds = membersOf(w.ts, ownOf(w.ts, ty))
-  const isLikeIt = (e: End) => e.held >= 0 && e.name == "[]" && kinds.some((m) => same(w.ts, m, e.into))
+  const isLikeIt = (e: End) => e.held >= 0
+    && (e.name == "[]" || e.name == KEYS)
+    && kinds.some((m) => same(w.ts, m, e.into))
   const at = newestOf(w.known, b.slot, path, w.known.facts.length)
   if at < 0 { return false }
   const f = w.known.facts[at]
@@ -1554,7 +1564,7 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
     && !w.log.some(
     (e) => e.tick > whole
       && (e.reach != NO_PART && reaches(e.reach)
-      || isLikeIt(e) && !stillPasses(w.ts, f.ty, "[]", e.gave)),
+      || isLikeIt(e) && !stillPasses(w.ts, f.ty, e.name, e.gave)),
   )
 }
 
@@ -2080,10 +2090,10 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
   if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
-    || (looked.includes("[]") || isDoubted(w, v.ty)) && callEnds(w, since, looked) {
+    || (looksWithin(looked) || isDoubted(w, v.ty)) && callEnds(w, since, looked) {
     asDeclared(w, v)
   } else {
-    const trusts = !looked.includes("[]") && !isDoubted(w, v.ty)
+    const trusts = !looksWithin(looked) && !isDoubted(w, v.ty)
     restsOver(w, overCalls(w, since, []), looked, trusts, v.ty, w.b.node)
   }
 }
@@ -2398,7 +2408,7 @@ function shownAs(w: Walk, of: Spot, ty: i32, node: i32, at: i32): Fact {
     writes: writesNow(w, of.b),
     path: of.path,
     steps: of.steps.concat(
-      if of.path == "" && isAlone(w, of.b) { looked.map((l) => ownStep(of.b, l)) } else { stepsOf(w, looked, if of.path == "" { of.b.ty } else { -1 }) },
+      if of.path == "" && isAlone(w, of.b) { looked.map((l) => if l == KEYS { l } else { ownStep(of.b, l) }) } else { stepsOf(w, looked, if of.path == "" { of.b.ty } else { -1 }) },
     ),
     ends: of.path != "" || shared(of.b) || looked.length > 0,
     at,
@@ -2968,7 +2978,7 @@ function written(w: Walk, node: i32, names: string[], fields: string[]) {
   if to is Ident { names.push(to.identName) }
   if to is Index {
     const key = keyAt(to.idxIndex)
-    fields.push("[]", ELEMENT, if key == "" { "[at]" } else { AT + key })
+    fields.push("[]", KEYS, ELEMENT, if key == "" { "[at]" } else { AT + key })
   }
   for k in nodeChildren(node) { written(w, k, names, fields) }
 }

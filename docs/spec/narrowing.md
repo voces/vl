@@ -767,7 +767,7 @@ function f(a: H, b: H): i32 {
 This is for a write to the tested field or element itself. The place has its declared type after:
 - a write that replaces the record, list or map that holds it, such as `b.i = z` after a test of `a.i.v`;
 - a write in a loop that may undo a test made before the loop ([N5.2](#n5-2)), inside the loop and after it;
-- a write of a value that does not fit, when `is` narrowed the whole record, list or map
+- a write of a value that does not fit, when `is` narrowed the whole record, list, map or set
   ([N2.2a](#n2-2a), [N2.2b](#n2-2b));
 - a `pop`, or another call that may remove the element or write the place ([N5.1](#n5-1)).
 
