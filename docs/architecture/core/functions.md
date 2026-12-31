@@ -16,6 +16,7 @@ walk of the call, gives its types.
 - `calls.vl:callValue`: every call of a value. It goes to a known function by name, to `sets.vl:callOneOf` for one of
   several, and to `stands.vl:callThrough` for one of a written type.
 - `stands.vl:stood`: every function that goes to a written type.
+- `deliver.vl:agreeing` and `ofResult`: which of several function types a function takes, for every caller that asks.
 - `values.vl:isAt` and `values.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
   `storage.vl:allBroken`: what a write through one reaches, for `writes.vl` and `export_slots.vl:takeWritten`.
 - What a call through a written type may write is "anything" where a module is walked, since one above may put a function
@@ -130,7 +131,7 @@ place of type `F` is delivered there once (`stood`): an instance of its own (`In
 `F`'s types, calls the function, and gives the result at `F`'s type. That walk checks that the function fits, so its
 faults are told where the function was handed over (`place.vl`). A lambda written there gives the result of `F` as if
 that were written on it, and the parameters of `F` that it leaves out are in its signature as `_`
-(`functions.vl:lambdaHere`). `countAt` alone decides that: not where its own number fits a type there, or a `T` may. Where
+(`functions.vl:lambdaHere`). `placeFor` alone decides that, by what the lambda is written with: not where a `T` may take it. Where
 a place holds only functions that take one number of parameters, and one known by name has a type for each, `knownCount` gives that number; what a function got from its caller doesn't name them. One
 known at `F` may go on to a type whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
@@ -183,9 +184,11 @@ is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes 
 **A union of function types.** Members that only their function types tell apart have the one storage, so each has a
 numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read
 which box it is. An arm belongs to one union: a value that goes to another gets the box it has there. The function that goes
-to `F | G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose
-parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the
-first counts ([T8.3](../../spec/functions.md#t8-3)). Function types that meet stay several, so a choice keeps what each came
+to `F | G` is put at the one it fits. Where it fits both, it takes the one with
+its parameters, then the one with its result (`deliver.vl:agreeing`, `ofResult`). One with an unwritten parameter goes
+where what is written allows several only if it gives the same at each (`stands.vl:oneResult`,
+[T8.3](../../spec/functions.md#t8-3)). A lambda in place that could go to several is one like any other, and gets no types
+from them. Function types that meet stay several, so a choice keeps what each came
 as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of several function
 types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such as `map` too, and
 a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or
@@ -280,6 +283,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
+- A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
 
 ## How it is checked
 
@@ -319,6 +323,8 @@ Each of these is refused by name.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
   stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
   writes (`own_records.vl`).
+- `functions.vl:takesWritten` judges what a function is written with beside `stands.vl:standsAt`, which judges all of it.
+  The step that removes it: `standsAt` tells a fault of a parameter from one of the body.
 - A call of a value of type `F | G` that no test has narrowed, where their parameters differ and neither takes the other.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
@@ -329,3 +335,6 @@ Each of these is refused by name.
 - A type parameter that two arguments give different unions of function types, where neither takes the other. Written type
   arguments accept it.
 - A call of a choice between known functions and a value that is itself of a union of function types.
+- A variable that a lambda without a written parameter type at a union writes a function into, `(a) => { hs.push(() => a) … }`:
+  asking for its result at each member (`stands.vl:oneResult`) adds what it would write at the others, so `hs[0]()` gives
+  the types of all of them.
