@@ -111,8 +111,8 @@ extern function draw(units: i32[]): void // refused: cannot cross a host boundar
 To share many bytes without a copy, pass a `Buf`'s `base` and `length` as two `i32`s. The host
 reads the bytes through the module's exported `memory`.
 
-A host function cannot answer later. When a JavaScript function returns a promise, the call fails,
-unless the extern is `: void`: then the promise is ignored.
+A host function cannot answer later. When a JavaScript function returns a promise, the loader makes
+the call fail, unless the extern is `: void`: then the promise is ignored.
 
 ## The return type is required
 
@@ -247,9 +247,10 @@ them either way:
 * pass one instance's exports as the other's `extern` imports;
 * use `wasm-merge` (below).
 
-Link only numbers and booleans this way. Two units can hold a `string` or a `u8[]` in different wasm
-types, and then the link fails. If the types match, both units share one list. Load both with the loader instead, and pass `vl.exports` of the one
-as the `externs` of the other. It copies each value.
+Link only numbers and booleans this way. Two units can hold a `string` or a `u8[]` in different
+wasm types, and then the link fails. If the types match, the link works, but both units share one
+list, so a change in one shows in the other. Load both with the loader instead, and pass
+`vl.exports` of the one as the `externs` of the other. It copies each value.
 
 ## `extern let` and `extern const` — globals the host owns
 

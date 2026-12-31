@@ -2,7 +2,7 @@
 
 [Architecture](README.md) › `js-embed`
 
-**Status:** built
+**Status:** partial
 
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
@@ -162,7 +162,7 @@ its type's own domain key, and a function value crosses back into a position of 
 `boolean` in both; neither reads an annotation's spelling.
 
 Extern rows and exported globals pass their declared type through the same function. The checker
-admits only the types of [M8.2](../spec/modules.md#m8-2) there, and records them by name.
+admits only the types of [M8.2](../spec/modules.md#m8-2) there, and finds them by name ([Gaps](#gaps)).
 
 **Boundary helpers.** The module exports the helpers when either of these holds:
 

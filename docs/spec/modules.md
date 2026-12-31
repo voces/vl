@@ -1014,8 +1014,8 @@ extern function save(name: string, data: readonly u8[]): boolean
 extern function show(names: string[]): void // refused: extern `show` takes `string[]`, which cannot cross a host boundary
 ```
 
-**A string or list is copied.** If one side changes the list later, the other doesn't see it. Write `readonly u8[]` for
-a parameter to take a list that may only be read, too:
+**A string or list is copied.** If one side changes the list later, the other doesn't see it. With
+`readonly u8[]`, a parameter also takes a list that may only be read:
 
 ```vl
 extern function save(name: string, data: readonly u8[]): boolean
@@ -1027,19 +1027,20 @@ export function saveTwice(data: u8[]) {
 }
 ```
 
-The JavaScript loader makes the copy. Two programs that are linked without it can share the list, so pass only numbers
-and booleans between them.
-
-**The call fails** if a string is not valid UTF-8 ([types.md §T1.7](types.md#t1-7)), or if the host returns a value of
-another type. The error names the function.
+The JavaScript loader makes the copy. It also checks the values: the call fails if a string is not valid UTF-8
+([types.md §T1.7](types.md#t1-7)), or if the host returns a value of another type where a result is expected. The error
+names the function. Two programs that are linked without the loader can share the list, so pass only numbers and
+booleans between them.
 
 To share bytes without a copy, put them in a buffer and pass its `base` and `length`
-([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md §STD3.10](std.md#std3-10)).
+([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md
+§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)).
 
 > Why: Every host has numbers, text and bytes of its own, so these can be copied. It has nothing that matches a
 > record of VL.
 
-> Status: partial: another way to write one of these types, as `type Id = i32` or `Array<u8>`, is refused too.
+> Status: partial: another way to write one of these types, as `type Id = i32` or `Array<u8>`, is refused too. In a
+> program with its own `type string = i32`, an extern's `string` is still text.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 
