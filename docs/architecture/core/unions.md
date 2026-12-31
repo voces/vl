@@ -175,7 +175,7 @@ that type where its literals do, a choice being each of its own (`bind.vl:Met.fi
 `(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The call's
 result, callbacks and other arguments then have it too. A value with a name or a call in it keeps its say, as does a choice
 between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an `A[]`. What is
-written out is made by its literals (`lists.vl:partExact`). A literal for `T`, or a constant of one (`isConstant`), comes
+written out is made by its literals (`lists.vl:partExact`). A literal for `T`, or a constant (`values.vl:isConstant`), comes
 last and adds nothing to literal types that a container holds if the result has no `T` (T9.6a; `calls.vl:unseenAt`).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
