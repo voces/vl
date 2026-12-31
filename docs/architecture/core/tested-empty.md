@@ -118,6 +118,8 @@ in records, are compared with outputs worked out from the rule.
 - A record with none of the open fields counts as a use of the one beside it: with `{ v: [] }` or `{ k: "s" }`,
   `if b is { v: i32[] } { b.v }` isn't reached. So does a text or a number beside an open nominal type, `mk()` or `"s"` for
   `mk<T>(): N<T>`. The step that removes it: a use names the open parts that it meets, and one that meets none is no use.
+- A nominal type in a field, `{ m: mk() }`, takes the type of what its list joins and not the tested one:
+  `if b is { m: N<i32> } { b.m.v } else { y }` for a `y: string[]` is refused.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
   and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
