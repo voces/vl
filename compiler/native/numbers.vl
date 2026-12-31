@@ -16,7 +16,6 @@ import {
   Gen,
   RegKind,
   XMM1,
-  fnLabel,
   inPlace,
   inReg,
   isFloat,
@@ -82,7 +81,6 @@ import {
   OR,
   ORPS,
   POPCNT,
-  Place,
   R11,
   RAX,
   RCX,
@@ -109,7 +107,6 @@ import {
   XOR,
   XORPS,
   bind,
-  call,
   cmov,
   imulImm,
   ins,
@@ -126,6 +123,8 @@ import {
   signToRdx,
   unary,
 } from "./x64"
+import { callFn } from "./chains"
+import { Place } from "./machine"
 
 const DIV_ZERO = "integer divide by zero"
 const OVERFLOW = "integer overflow"
@@ -348,7 +347,10 @@ function arith(
   if k != null {
     const from = inPlace(g, fn, x, RAX)
     // In place, in memory too.
-    if isSame(from, to) { return insImm(a, op, wide, to, k) }
+    if isSame(from, to) {
+      mov(a, to, from)
+      return insImm(a, op, wide, to, k)
+    }
     const r = workIn(to, [])
     const isSum = op == ADD || op == SUB && k != -2147483648
     if isSum && from is i32 {
@@ -366,11 +368,12 @@ function arith(
     && by is i32
     && to is i32
     && isReg(to)
-    && from != to {
+    && !isSame(from, to) {
     return ins(a, LEA, wide, to, { base: from, index: by, scale: 0, disp: 0 })
   }
   // The target may hold the second operand, which goes first where the order is free.
   if op != SUB && isSame(by, to) && to is i32 {
+    mov(a, to, by)
     return ins(a, op, wide, to, from)
   }
   const r = workIn(to, [by])
@@ -549,7 +552,7 @@ function floatPrim(g: Gen, fn: Fn, r: RPrimOp, kind: RegKind, to: Place) {
   }
   if op == 0 { return refuse(g, "float operation " + r.poOp) }
   const y = inReg(g, fn, r.poArgs[1], XMM1)
-  const t = if to is i32 && isSse(to) && to != y { to } else { XMM0 }
+  const t = if to is i32 && isSse(to) && !isSame(to, y) { to } else { XMM0 }
   load(g, fn, t, r.poArgs[0])
   ins(a, op, false, t, y)
   mov(a, to, t)
@@ -569,7 +572,7 @@ function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
     if kind == "f32" { ins(a, CVTSS2SD, false, from, from) }
     mov(a, FLOAT_ARGS[i], from)
   }
-  call(a, fnLabel(g, g.p.helperAt(HELP_F64_REM)))
+  callFn(g, fn, g.p.helperAt(HELP_F64_REM))
   if kind == "f32" { ins(a, CVTSD2SS, false, XMM0, XMM0) }
   mov(a, to, XMM0)
 }

@@ -171,6 +171,9 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         "__fs_stat__",
         "__fs_size__",
         "__fs_meta__",
+        "__fs_real__",
+        "__fs_temp_dir__",
+        "__proc_cwd__",
     ]) {
         out.push("--allow-read");
     }
@@ -193,6 +196,7 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         "__fs_rmtree__",
         "__fs_unlink__",
         "__fs_rename__",
+        "__fs_temp_dir__",
     ]) {
         out.push("--allow-write");
     }
@@ -201,9 +205,9 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         out.push("--allow-sys=homedir");
     }
     // Deno's `child_process.spawnSync` reads the environment it hands the child, so a spawn
-    // needs `--allow-env` as well as `--allow-run`.
+    // needs `--allow-env` as well as `--allow-run`. A temporary directory reads `$TMPDIR`.
     let spawns = any(&["__proc_spawn__"]);
-    if any(&["__env_get__"]) || spawns {
+    if any(&["__env_get__", "__fs_temp_dir__"]) || spawns {
         out.push("--allow-env");
     }
     if spawns {

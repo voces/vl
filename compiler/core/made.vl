@@ -5,7 +5,7 @@ import { every, find, includes, mapIndexed, some } from "std:array"
 import { join as joinText } from "std:str"
 import { Call } from "../ast"
 import { Tree, aloneType, constAt, isPastI64 } from "./consts"
-import { deliver } from "./deliver"
+import { deliver, isBetween, usualIn } from "./deliver"
 import { join, settle, twinsIn, withLeft } from "./joins"
 import {
   YES,
@@ -594,8 +594,9 @@ export function metMade(
       && m.held.concat(m.parts ?? []).every((h) => staysAt(ts, h, both))
     return if stay(x) && stay(y) { both } else { NEVER }
   }
-  if x != null && goesTo(ts, x, a, b) { return b }
-  return if y != null && goesTo(ts, y, b, a) { a } else { NEVER }
+  // One that may be several types of the other's is refused where it goes there.
+  if x != null && (goesTo(ts, x, a, b) || isBetween(ts, x.ty, b)) { return b }
+  return if y != null && (goesTo(ts, y, b, a) || isBetween(ts, y.ty, a)) { a } else { NEVER }
 }
 
 // Whether `m`, a `have` so far, can be made at `want` as one of its types. A record may leave out fields there that
@@ -778,13 +779,16 @@ export function becomesNamed(ts: Types, had: i32, t: i32): boolean {
 // be a record of more and fewer fields than any member of `want` has, it is a member that has them all.
 export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   const to = madeFor(ts, m, have, want)
+  const usual = if to < 0 && m.parts == null { usualIn(ts, m.ty, want) } else { want }
+  if to < 0 && isBetween(ts, m.ty, usual) { return -1 }
   const ms = shapeMembers(ts, want)
   if ms.length < 2 || to >= 0 && !isMixed(ts, m, to, ms) { return to }
   const fit = ms
     .map((k) => madeFor(ts, m, have, k))
     .filter((t) => t >= 0 && !leavesOut(ts, m.ty, t))
   // One that `want` doesn't take as a whole goes only where one member does: `[]` may be of any.
-  return if fit.length == 1 || to >= 0 && fit.length > 0 { fit[0] } else { to }
+  const at = if fit.length == 1 || to >= 0 && fit.length > 0 { fit[0] } else { to }
+  return if at >= 0 || usual == want { at } else { madeAt(ts, m, have, usual) }
 }
 
 // Whether `to`, what `m` is made at for one of `ms`, has fields of both that the other lacks: it would read as a record that

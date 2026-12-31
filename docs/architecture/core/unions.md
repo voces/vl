@@ -18,6 +18,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
+| which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -91,18 +92,17 @@ both is full, and a record's `true` or `false` field tells its member of a union
 where it may be several, by the fields that each is known to have (`unions.vl:viewOf`). A container keeps its own type
 beside what the test showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again: a record
 is stored as itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A part of a nominal
-type that passed as what it is made of reads as the test says it, and not as the nominal type (`joins.vl:passedPart`); a
-test for a literal leaves it nominal. Past the test, unless it is a guard whose other arm leaves, each such part is again
-what was known before (`joins.vl:pastTest`, `paths.vl:pastFact`), and what else the arm learned stays. A
-tested record goes to a place of the type the test found where its own type takes no more in the fields both name; else it
-is only read there, since who holds it by its own type may write to it (`deliver.vl:agrees`). What a test found in its
-fields or elements ends at a call and at a write to an element, or to a field of that name whose value does not pass the
-test there (`looked.vl:leaves`), whatever object the write went to; which member of its own type the value is stays known
-(`nulls.vl:standing`). A field that the value's own type doesn't name is one no write there is seen to reach, so a write
-that would put another type in such a field of any record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
-Where a record of one type fails a test by one field alone, that field is known to have none of what the test asked for
-there (`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what the field stores,
-and says nothing of any field then.
+type that passed as what it is made of reads as that (`joins.vl:passedPart`), unless the test is for a literal, and past the
+test as before it (`joins.vl:pastTest`, `paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes
+to a place of the type the test found where its own type takes no more in the fields both name; else it is only read there,
+since who holds it by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends
+at a call and at a write to an element, or to a field of that name whose value does not pass the test there
+(`looked.vl:leaves`), whatever object the write went to; which member of its own type the value is stays known
+(`nulls.vl:standing`). A field that the value's own type doesn't name is one no write there is seen to reach, so a write of
+another type to such a field of any record that comes there is refused (`storage.vl:testedAs`, `brokenBy`). Where a record
+of one type fails a test by one field alone, that field is known to have none of what the test asked for there
+(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what the field stores, and
+says nothing of any field then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
@@ -118,20 +118,21 @@ does, the types answer, and where a look would mistake one the test is refused (
 record or function at a place of it is made as one of them (`exprs.vl:madeInside`). A test for a literal looks at what a
 nominal type over one type is made of, and the value stays of the nominal type.
 
-**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in one order:
-typed values, then new lists and records, then constants. A constant takes the type that the typed ones give it, and a
-radix constant beside an `i64`, a float or several number types is the number it spells (`joints.vl:asSpelled`,
-[T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's takes that one, unless an arm is a union
-of both (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
-fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a union
-(`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to
-a union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
-fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
-first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
-takes it (`made.vl:madeAt`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
-(`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. At a
-number type, `exprs.vl:chosen` does. A list in a spread has its place's type. A constant goes to a union with several
-nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
+**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in one order: typed
+values, then new lists and records, then constants. A constant takes the type that the typed ones give it, and a radix constant
+beside an `i64`, a float or several number types is the number it spells (`joints.vl:asSpelled`,
+[T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's takes that one, unless an arm is a union of both
+(`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their fields' joins. A
+record that exists keeps its type, so beside one that doesn't go to that type it makes a union (`exprs.vl:severalOf`,
+[T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to a union as the member whose
+fields and literals are the only ones to take it, or the only one of those with all of its fields, or with those alone
+(`records.vl:onlyOne`). One that would mix the fields of several members there goes to the first that has all of its own, and
+one that the union as a whole doesn't take goes to a member only where exactly one takes it (`made.vl:madeAt`). One that is a
+member and not another only by a field that it leaves out, or whose fields go to no one member, is refused
+(`deliver.vl:isTorn`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
+(`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. At a number
+type, `exprs.vl:chosen` does. A list in a spread has its place's type. A constant goes to a union with several nominal members
+that take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
@@ -210,17 +211,18 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 ## Prevents by construction
 
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
+- A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
-- A test of a fixed text that walks the text again: it compares a length or the hash that the string keeps, but where an
-  asked text shares its hash with another.
+- A test of a fixed text that walks the text again: it compares a length or the string's hash, unless two of the texts share it.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
-- A part of a nominal type that passes a test at what it is made of and is then read as `never`: the read and the
-  meeting of records both ask `joins.vl:passedPart`. A record of the base counted by a test for the type:
-  `joins.vl:passesByBase`. One that passes so and is kept beside a record of the base: `joins.vl:keptBeside` gives it that type where it takes all of its own, else its own with each nominal type as its base. One read as its base past a test that guards nothing: `pastTest`, asked wherever paths meet.
+- A part of a nominal type read as `never` past a test at its base: the read and the meeting of records ask
+  `joins.vl:passedPart`. A record of the base counted by a test for the type: `joins.vl:passesByBase`. A record read from a
+  field of several, kept beside one of the base: `joins.vl:keptBeside` gives it that type where it takes its own, else its
+  own by its bases. One read as its base past a test that guards nothing: `pastTest`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
@@ -276,8 +278,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the null.
 - The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
   null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g() ?? {
-  a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a: 2, b: [1]
-  }` goes to either.
+  a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused: the last goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other side's
   type, so its numbers get that type. `v == x` is refused there.
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the program
@@ -296,8 +297,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   it. `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
   and `is M` is then true for the literal, and `== 4` is false. So it is in a part: `{ k: M } | { k: 4 }`. The same holds
-  for an `i32` that a test showed to be `4`, but a new variable, field or element that begins as one of the two is refused
-  (`asTyped`).
+  for an `i32` that a test showed to be `4`, but a new variable, field or element that begins as either is refused (`asTyped`).
 - A constant in a record that leaves a loop or a labelled block before the value of the `new` type is of its base there, so
   `break { v: 4 }` and then `break { v: m }` is refused.
 - A new record that met null or a record of other fields has a type, so a constant in it is refused beside a `new` type: the
@@ -323,28 +323,28 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   f: { id: 3 } }` in an `{ f: NB }`, is refused.
 - Numbers of two types are refused as the elements of two lists, also where one type is nominal and beside null, and not
   beside another member: a `(M | string)[]` with `M` over an `i64` is compared with an `(i32 | string)[]`.
-- A record in a variable that holds a list, compared with a union of which a member has a list of a `new` type over an `i64`
-  there, is not built.
+- A record variable that holds a list, compared with a union where a member has a list of a `new` over an `i64`, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
   variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So `{
   x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a literal
   beside it or to an `{ x: i64, y: i64 }`.
-- A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there, so
-  it is refused. A choice of numbers runs.
-- Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list takes
-  its constants last.
+- A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is refused. One of numbers runs.
+- Values meet two at a time: results `"a"`, `"b"`, then `id` are refused, and run with `id` first. A list takes constants last.
+- A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one written without
   a name that has the members of two declared unions that each have a `toString`.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and refused
   where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
-- A test for a list is refused where the value may be a `readonly` list of the same elements, which is in the same box
-  (`tests.vl:tellsViews`).
+- A test for a list is refused where the value may be a `readonly` list of such elements, in the same box (`tests.vl:tellsViews`).
 - A cast to `f32` or `f64` is refused where its operand is a choice that holds a radix constant's bits in an `i64`
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
+- An arm that earlier ones cover, or one after `_`, never runs and gives no warning ([S7.7](../../spec/statements.md#s7-7)).
 - An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
+- A list that nothing is put in goes to no place of another list type. In a new record at a union an empty container picks
+  a member by itself. So does a lambda that gives a new record, and a new record with a field that no member has.
+- The records of a new list join first: `[{ n: 1, a: 2 }, { n: 1 }]` is refused at a union of lists that only `a` tells apart.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
-- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>
-  n, () => n + 1]`.
+- Lambdas that meet, one with what a test left of a nominal type and one with a computed number: `[() => n, () => n + 1]`.
 - A part of a nominal type is its base in the arm of a test at the base and after such a guard, so it is refused where its
   own type is asked for. A guard in both arms of an `if` that test other fields too is forgotten past it.

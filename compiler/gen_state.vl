@@ -197,6 +197,8 @@ export type FnCtx = {
   // Open control frames at the emit cursor.
   ctrlDepth: i32,
   frame: ScratchFrame,
+  // Whether its array instructions on a list stored flat name the numbers (`IrFn.irLanes`).
+  lanes: boolean,
 }
 
 // The scratch locals of a function. They sit after its `base` fixed slots: the shared i32 index stash first, then
@@ -220,7 +222,7 @@ export function scratchFrame(base: i32): ScratchFrame {
 }
 
 export function fnCtxFresh(): FnCtx {
-  return { ctrlDepth: 0, frame: scratchFrame(0) }
+  return { ctrlDepth: 0, frame: scratchFrame(0), lanes: false }
 }
 
 export const PK_U8 = 0
@@ -262,10 +264,16 @@ export const HELP_IDX_FAIL = 524274
 // The number that a cast can't hold, an integer and any (`helpNumFailFn`).
 export const HELP_INT_FAIL = 524273
 export const HELP_NUM_FAIL = 524272
-// A list grow helper `HELP_LIST_GROW + <list shape row>`.
+// The helpers of a list shape, each kind plus the shape's row (`Module.lists`): a push's growth, a copy loop's block
+// copy, a slice, a join, and a run put after a list (`ir_helper.vl:irList*FnCode`).
 export const HELP_LIST_GROW = 524288
-// A checked block copy helper `HELP_LIST_COPY + <list shape row>`; grow rows stay below it.
 export const HELP_LIST_COPY = 655360
+export const HELP_LIST_SLICE = 786432
+// A join's kind is by how many lists it takes too, `LIST_JOIN_STEP` apart, up to `LIST_JOIN_MAX`.
+export const HELP_LIST_JOIN = 917504
+export const LIST_JOIN_MAX = 4
+export const LIST_JOIN_STEP = 32768
+export const HELP_LIST_APPEND = 1179648
 
 // The function index of the helper of row `row` (`Module.helpRows`), made on first ask.
 export function helpRowFn(gen: Module, row: i32): i32 {
@@ -287,16 +295,10 @@ export function helpMapOpFn(gen: Module, op: i32, row: i32): i32 {
   return helpFn(gen, HELP_MAP_OP + op * MAP_OP_ROWS + row)
 }
 
-// The function index of the grow helper for list wrapper `lTy` over backing `aTy`:
-// `__grow_<row>__(L)` doubles `L`'s backing (4 when under 2) and copies it over.
-export function helpListGrowFn(gen: Module, lTy: i32, aTy: i32): i32 {
-  return helpFn(gen, HELP_LIST_GROW + listShapeRow(gen, lTy, aTy))
-}
-
-// The function index of the block copy helper for list wrapper `lTy` over backing `aTy`:
-// `__list_copy_<row>__(dst, d, src, s, n, down) -> i32` (`irListCopyFnCode`).
-export function helpListCopyFn(gen: Module, lTy: i32, aTy: i32): i32 {
-  return helpFn(gen, HELP_LIST_COPY + listShapeRow(gen, lTy, aTy))
+// The function index of the helper of kinds `base` (`HELP_LIST_GROW` and those after it) for list wrapper `lTy`
+// over backing `aTy`.
+export function helpListFn(gen: Module, base: i32, lTy: i32, aTy: i32): i32 {
+  return helpFn(gen, base + listShapeRow(gen, lTy, aTy))
 }
 
 // The row of list shape (`lTy`, `aTy`), added when new.
@@ -305,6 +307,9 @@ function listShapeRow(gen: Module, lTy: i32, aTy: i32): i32 {
     if l.lsWrap == lTy && l.lsBack == aTy { return i }
   }
   gen.lists.push({ lsWrap: lTy, lsBack: aTy })
+  if gen.lists.length > LIST_JOIN_STEP {
+    gen.why = "it has too many kinds of lists"
+  }
   return gen.lists.length - 1
 }
 

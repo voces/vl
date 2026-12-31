@@ -1,40 +1,20 @@
-// The helper functions a flat backing (`ir_flat_rows.vl`) is read and written through. Each takes and
-// gives whole records or their fields, at the index a boxed backing would have.
+// An indexed read of a flat backing (`ir_flat_rows.vl`), written where it stands. Every other operation on
+// one is a helper (`ir_helper.vl:irFlatFnCode`).
 
-import { FlatHelp, FlatRow, Module, Writer } from "./gen_state"
+import { FlatRow, Module, Writer } from "./gen_state"
 import {
-  FORM_FUNC,
-  GC_ARRAY_COPY,
-  GC_ARRAY_GET,
-  GC_ARRAY_NEW_DEFAULT,
-  GC_ARRAY_NEW_FIXED,
-  GC_ARRAY_SET,
-  GC_PREFIX,
-  RT_REF,
-  RT_REF_NULL,
   VT_F32,
   VT_I32,
   VT_I64,
-  fbEnd,
+  arrayGetRaw,
   fbF32ConstBits,
   fbF64ConstBits,
   fbI32Bin,
   fbI32Const,
   fbI64Const,
-  fbIf,
   fbLocalGet,
-  fbStructGet,
   fbStructNew,
-  fbUnreachable,
-  wBytes,
-  wSLEB,
-  wTarget,
-  wU8,
-  wULEB,
 } from "./emit_bytes"
-
-// The most records a default-filled backing takes: 8 lanes of them still count in an i32.
-const MAX_RECORDS = 1 << 27
 
 // Reads the record `k` past the index in local `ix` of flat row `r`, with `back` pushing the
 // backing and the lanes outside `mask` zero (-1 loads them all). It is written out where it stands,
@@ -55,67 +35,9 @@ export function flatReadAt(
     }
     back()
     laneAt(gen.wr, row, ix, k * row.frLanes + l)
-    arrayOp(gen.wr, GC_ARRAY_GET, row.frBack)
+    arrayGetRaw(gen, row.frBack)
   }
   return fbStructNew(gen.wr, row.frRec)
-}
-
-function refType(wr: Writer, byte: i32, heap: i32) {
-  wU8(wr, byte)
-  return wSLEB(wr, heap)
-}
-
-// Helper `k`'s function type.
-export function flatHelpType(gen: Module, k: i32) {
-  const h = gen.flatHelps[k]
-  const r = gen.flat[h.fhRow]
-  const back = () => refType(gen.wr, RT_REF_NULL, r.frBack)
-  const i32s = (n: i32) => {
-    for _i in 0 until n { wU8(gen.wr, VT_I32) }
-  }
-  wU8(gen.wr, FORM_FUNC)
-  match h.fhOp {
-    "get" => {
-      wULEB(gen.wr, 2)
-      back()
-      i32s(1)
-      wULEB(gen.wr, r.frLanes)
-      for _i in 0 until r.frLanes { wU8(gen.wr, r.frNum) }
-    }
-    "set" => {
-      wULEB(gen.wr, 2 + r.frLanes)
-      back()
-      i32s(1)
-      for _i in 0 until r.frLanes { wU8(gen.wr, r.frNum) }
-      wULEB(gen.wr, 0)
-    }
-    "copy" => {
-      wULEB(gen.wr, 5)
-      back()
-      i32s(1)
-      back()
-      i32s(2)
-      wULEB(gen.wr, 0)
-    }
-    "default" => {
-      wULEB(gen.wr, 1)
-      i32s(1)
-      wULEB(gen.wr, 1)
-      refType(gen.wr, RT_REF, r.frBack)
-    }
-    "fixed" => {
-      wULEB(gen.wr, h.fhArg)
-      for _i in 0 until h.fhArg { refType(gen.wr, RT_REF_NULL, r.frRec) }
-      wULEB(gen.wr, 1)
-      refType(gen.wr, RT_REF, r.frBack)
-    }
-  }
-}
-
-function arrayOp(wr: Writer, op: i32, back: i32) {
-  wU8(wr, GC_PREFIX)
-  wU8(wr, op)
-  return wULEB(wr, back)
 }
 
 // The index of lane `k` of the record whose index local `ix` holds.
@@ -135,67 +57,4 @@ function zero(wr: Writer, num: i32) {
   if num == VT_I32 { return fbI32Const(wr, 0) }
   if num == VT_I64 { return fbI64Const(wr, 0, 0) }
   if num == VT_F32 { fbF32ConstBits(wr, 0) } else { fbF64ConstBits(wr, 0) }
-}
-
-// Helper `k`'s body, as its code-section entry into `out`.
-export function flatHelpCode(gen: Module, out: u8[], k: i32) {
-  const h = gen.flatHelps[k]
-  const code: u8[] = []
-  const prev = wTarget(gen.wr, code)
-  wULEB(gen.wr, 0) // no locals
-  helpBody(gen.wr, h, gen.flat[h.fhRow])
-  fbEnd(gen.wr)
-  wTarget(gen.wr, out)
-  wULEB(gen.wr, code.length)
-  wBytes(gen.wr, code)
-  wTarget(gen.wr, prev)
-}
-
-function helpBody(wr: Writer, h: FlatHelp, r: FlatRow) {
-  match h.fhOp {
-    "get" => {
-      for l in 0 until r.frLanes {
-        fbLocalGet(wr, 0)
-        laneAt(wr, r, 1, l)
-        arrayOp(wr, GC_ARRAY_GET, r.frBack)
-      }
-    }
-    "set" => {
-      for l in 0 until r.frLanes {
-        fbLocalGet(wr, 0)
-        laneAt(wr, r, 1, l)
-        fbLocalGet(wr, 2 + l)
-        arrayOp(wr, GC_ARRAY_SET, r.frBack)
-      }
-    }
-    "copy" => {
-      fbLocalGet(wr, 0)
-      laneAt(wr, r, 1, 0)
-      fbLocalGet(wr, 2)
-      laneAt(wr, r, 3, 0)
-      laneAt(wr, r, 4, 0)
-      arrayOp(wr, GC_ARRAY_COPY, r.frBack)
-      wULEB(wr, r.frBack)
-    }
-    "default" => {
-      fbLocalGet(wr, 0)
-      fbI32Const(wr, MAX_RECORDS)
-      fbI32Bin(wr, 75) // i32.gt_u
-      fbIf(wr, 64)
-      fbUnreachable(wr)
-      fbEnd(wr)
-      laneAt(wr, r, 0, 0)
-      arrayOp(wr, GC_ARRAY_NEW_DEFAULT, r.frBack)
-    }
-    "fixed" => {
-      for i in 0 until h.fhArg {
-        for l in 0 until r.frLanes {
-          fbLocalGet(wr, i)
-          fbStructGet(wr, r.frRec, l)
-        }
-      }
-      arrayOp(wr, GC_ARRAY_NEW_FIXED, r.frBack)
-      wULEB(wr, h.fhArg * r.frLanes)
-    }
-  }
 }
