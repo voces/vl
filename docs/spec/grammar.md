@@ -55,8 +55,8 @@ If a statement can go on after a line break, it does. The grammar has a `_` at e
 ([lexical.md L4.2](lexical.md#l4-2)):
 
 - **Before** an operator between two values, `as`, `is`, `.` and `?.`.
-- **After** an operator between two values, the `=` of a type declaration, and the `:` of a field or a
-  named argument.
+- **After** an operator between two values, the `=` of a type declaration, and the `:` of a field in a
+  record literal or of a named argument.
 - **Around** the parts of a list, a record literal, a call's arguments, a parameter list and the names
   of an `import`, and around the arms of a `match`.
 - **Before** `else`.
@@ -314,7 +314,7 @@ declarations and [T11.1](functions.md#t11-1) for `typeof`.
   `i32 | null`.
 - **Only a declaration** can write the fields of its record, or the members of its union, on lines of
   their own. Everywhere else, also in a record inside that one, a type stays on one line, except after a
-  `(`, before a `)` and around the commas in `( )`.
+  `(`, before a `)` and around the commas in `( )`, though not in the `( )` of a method.
 - **After `as` there is one `typeAtom`**, so `x as i32 | y` is `(x as i32) | y`. A `<` after a type that
   takes no type arguments is a comparison, as in `x as f64 < y`. After one that takes them, write
   `(x as Box) < y`.
@@ -332,13 +332,13 @@ These fit the grammar and are refused all the same:
 | [G8](#g8) | a `<` as a comparison after `as` and a type that takes type arguments |
 | [S1.3](statements.md#s1-3) | `return` outside a function |
 | [S2.2](statements.md#s2-2) | a `const` with neither a type nor a value |
-| [S3.3](statements.md#s3-3) | two parameters, or two types in a block, with one name |
+| [S3.3](statements.md#s3-3) | two parameters (`_` may repeat), or two types in a block, with one name |
 | [S5.2](statements.md#s5-2) | two names, or a pattern, for the counter of a range |
 | [S6.1](statements.md#s6-1), [S6.2](statements.md#s6-2) | `break` or `continue` outside a loop, or with a label that nothing around it has |
-| [S6.3](statements.md#s6-3) | a `break` without a label directly in a labelled block, or a `continue` that names a block |
+| [S6.3](statements.md#s6-3) | a `break` or `continue` without a label, in a labelled block, for a loop outside it, or a `continue` that names a block |
 | [T4.4](records.md#t4-4) | a field given twice |
 | [T4.8](records.md#t4-8) | `flat` before a type that is no record |
-| [T8.1](functions.md#t8-1) | one name for two parameters of a function type, or a parameter name in `( )` without a `=>` |
+| [T8.1](functions.md#t8-1) | one name for two parameters of a function type (`_` may repeat), or a parameter name in `( )` without a `=>` |
 | [T8.2](functions.md#t8-2) | a `...` parameter that is not the last, a parameter with a default before one without, or a function type after `?:` |
 | [T9.1](functions.md#t9-1) | type arguments after a call in parentheses, as in `(mk())<A>` |
 | [T9.2](functions.md#t9-2) | a record type with a method beside `&`, `\|` or `[]`, or a `readonly` method |
