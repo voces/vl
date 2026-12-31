@@ -15,7 +15,12 @@ import {
   tokStreamLen,
 } from "../ast"
 import { radixLitTooWideMsg } from "../refusal_text"
-import { cexOfLexeme, cexPatternHex } from "../const_exact"
+import {
+  cexLexeme,
+  cexOfLexeme,
+  cexPatFits,
+  cexPatternHex,
+} from "../const_exact"
 import {
   intrinsicNameRefusal,
   reservedSpellingRefusal,
@@ -58,6 +63,7 @@ import {
   UNKNOWN,
   V128,
   intText,
+  keyedNamed,
   typeAt,
 } from "./table"
 import {
@@ -72,7 +78,7 @@ import { fieldOf, isIntegerOp, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
 import { namesOf, tornBetween } from "./deliver"
-import { kindOf, knownAs, ownOf } from "./fits"
+import { kindOf, knownAs, noObject, ownOf } from "./fits"
 import { unproved } from "./types"
 import { DISCARD, nodeAt, nodeTokOf, tokCol, tokLine } from "./tree"
 
@@ -82,6 +88,7 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedType { return ofType(ts, a, showType(ts, a.on)) }
   if a is AskedPart {
     return ofPart(
+      ts,
       a,
       showType(ts, a.on),
       if isJson(ts, a.on) { ofJson(a.name) } else { "" },
@@ -293,6 +300,7 @@ function ofType(ts: Types, a: AskedType, on: string): string {
       + "[]` spread with other elements has no element type, since `"
       + on
       + "` is only an element type; annotate the destination"
+    "object key" => noObject(on)
     "key" => "A "
       + on
       + "-keyed Map is refused — a `Map`/`Set` key must be a value type `==` compares"
@@ -323,8 +331,22 @@ function ofType(ts: Types, a: AskedType, on: string): string {
   }
 }
 
+// How to write radix literal `text` as its bits, or as its digits where one of types `at` holds them.
+function asOneNumber(text: string, at: i32[]): string {
+  const v = cexOfLexeme(text)
+  const digits = cexLexeme(v)
+  if cexPatFits(v, 32) {
+    return text
+      + " as i32"
+      + (if at.includes(I64) || at.includes(F64) { " or " + digits } else { "" })
+  }
+  return text
+    + " as i64"
+    + (if at.includes(F64) { " or " + digits + ".0" } else { "" })
+}
+
 // `json` is what to write instead where `on` is text read as JSON, or "".
-function ofPart(a: AskedPart, on: string, json: string): string {
+function ofPart(ts: Types, a: AskedPart, on: string, json: string): string {
   return match a.q {
     "float" => "constant " + a.name + " is a float, so " + on + " cannot hold it"
     "pattern" => radixLitTooWideMsg(a.name, if a.on == I32 { 32 } else { 64 })
@@ -346,14 +368,25 @@ function ofPart(a: AskedPart, on: string, json: string): string {
       + " is not exact at "
       + on
       + " — write it as a float literal to round it"
-    "no member" => "constant " + a.name + " fits no member of " + on
-    "no member bits" => "constant "
+    "wraps" => if a.on != I32 && a.on != I64 { "constant "
       + a.name
-      + " fits no member of "
+      + " does not fit the integer type of this calculation — write its numbers with `as i64`" } else { "constant "
+      + a.name
+      + " overflows "
+      + on
+      + " — write `(…) as% "
+      + on
+      + "` around what gives it to keep its low bits" }
+    "unclear pattern" => a.name
+      + " may stand for its bits or its digits in "
+      + on
+      + " — test for the type that you mean first, as in `if x is i32`"
+    "unclear" => a.name
+      + " may stand for its bits or its digits in "
       + on
       + " — write "
-      + a.name
-      + " as i32 for its bit pattern"
+      + asOneNumber(a.name, membersOf(ts, a.on).map((m) => shapeOf(ts, m)))
+    "sign" => "`>>>` of a negative number has no size here — write `as i32` or `as i64` after its left side"
     "zero" => "integer division by zero: the divisor of `"
       + a.name
       + "` is a constant equal to 0"
@@ -1130,7 +1163,9 @@ function noLength(name: string, on: string): string {
 // "list", "map" or "set" for a type that is shown as one, else "".
 export function kindShown(on: string): string {
   const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
-  return if endsWith(t, "[]") { "list" } else if startsWith(t, "Map<") { "map" } else if startsWith(t, "Set<") { "set" } else { "" }
+  const open = t.indexOf("<")
+  const keyed = if open < 0 { null } else { keyedNamed(t.slice(0, open)) }
+  return if endsWith(t, "[]") { "list" } else { keyed?.form ?? "" }
 }
 
 // How to spread the elements of a value shown as `on`.

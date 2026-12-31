@@ -70,6 +70,7 @@ import {
   VOID,
   bodyOf,
   intText,
+  isOneForm,
   node,
   pairKey,
   setBody,
@@ -377,7 +378,7 @@ export function openSets(x: Opens, t: i32, key: string): i32 {
   }
   return match n.form {
     "list" => listOf(x.ts, part(0), n.marks[0])
-    "map" => mapOf(x.ts, n.kids[0], part(1), n.marks[0])
+    "map" => mapOf(x.ts, n.kids[0], part(1), n.marks[0], n.name)
     "record" => if n.name != "" { t } else { recordOf(
       x.ts,
       n.names.mapIndexed((name, k) => ({ name, ty: part(k), readonly_: n.marks[k] })),
@@ -727,9 +728,9 @@ function saidByTextIn(
 // the same value: nothing then says which one an argument is.
 function isEither(x: Opens, m: i32, ms: i32[]): boolean {
   if x.ts.params.has(m) { return true }
-  const form = kindOf(x.ts, m).form
+  const n = kindOf(x.ts, m)
   return atUnknown(x, m) != m
-    && ms.some((k) => k != m && kindOf(x.ts, k).form == form)
+    && ms.some((k) => k != m && isOneForm(kindOf(x.ts, k), n))
 }
 
 // `t` with `UNKNOWN` in the place of each type parameter.
@@ -793,8 +794,8 @@ function withParts(
   }
   return match n.form {
     "list" => listOf(x.ts, kids[0], n.marks[0])
-    "set" => setOf(x.ts, kids[0], n.marks[0])
-    "map" => mapOf(x.ts, kids[0], kids[1], n.marks[0])
+    "set" => setOf(x.ts, kids[0], n.marks[0], n.name)
+    "map" => mapOf(x.ts, kids[0], kids[1], n.marks[0], n.name)
     // One with a name of its own holds variables, and keeps it.
     "record" => if n.name != "" { node(x.ts, "record", n.name, n.names, n.marks, kids) } else { recordOf(
       x.ts,
@@ -1097,7 +1098,7 @@ function saidIn(
     const n = kindOf(x.ts, m)
     for k in membersOf(x.ts, known) {
       const y = kindOf(x.ts, k)
-      if y.form != n.form { continue }
+      if !isOneForm(y, n) { continue }
       for kid, i in n.kids {
         const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
         if at < 0 || at >= y.kids.length { continue }
@@ -1156,7 +1157,7 @@ function stillOpen(x: Opens, own: i32, known: i32, done: Map<i64, i32>): i32 {
   for k in membersOf(x.ts, known) {
     const y = kindOf(x.ts, k)
     const from = membersOf(x.ts, own).filter(
-      (m) => kindOf(x.ts, m).form == y.form && mayFit(x.ts, m, k),
+      (m) => isOneForm(kindOf(x.ts, m), y) && mayFit(x.ts, m, k),
     )
     if from.length == 0 || !from.every((m) => isOpen(x, m)) {
       out.push(k)
@@ -1182,7 +1183,7 @@ function partsOpen(x: Opens, own: i32, known: i32, done: Map<i64, i32>): i32 {
   return if y.form == "record" { recordOf(
     x.ts,
     y.names.mapIndexed((name, i) => ({ name, ty: part(i), readonly_: y.marks[i] })),
-  ) } else if y.form == "list" { listOf(x.ts, part(0), y.marks[0]) } else if y.form == "set" { setOf(x.ts, part(0), y.marks[0]) } else if y.form == "map" { mapOf(x.ts, part(0), part(1), y.marks[0]) } else { own }
+  ) } else if y.form == "list" { listOf(x.ts, part(0), y.marks[0]) } else if y.form == "set" { setOf(x.ts, part(0), y.marks[0], y.name) } else if y.form == "map" { mapOf(x.ts, part(0), part(1), y.marks[0], y.name) } else { own }
 }
 
 // Whether `known` says no more than `own` but of its open parts: both are one declaration, with the same arguments
@@ -1511,7 +1512,7 @@ function tellIn(
     return
   }
   const ms = allMembers(x.ts, by_).filter(
-    (m) => madeKind(x.ts, m).form == n.form,
+    (m) => isOneForm(madeKind(x.ts, m), n),
   )
   // Several containers beside each other say nothing of which one this is.
   if n.form != "record" && ms.length > 1 { return }
@@ -1648,10 +1649,10 @@ export function walksSkipped(x: Opens): boolean {
 // Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
 // which one is meant.
 function toldMembers(ts: Types, parts: i32[]): i32[] {
-  const forms = parts.map((m) => kindOf(ts, m).form)
+  const all = parts.map((m) => kindOf(ts, m))
   return parts.filter((m) => {
-    const form = kindOf(ts, m).form
-    return forms.filter((f) => f == form).length == 1
+    const n = kindOf(ts, m)
+    return all.filter((k) => isOneForm(k, n)).length == 1
   })
 }
 
@@ -1660,8 +1661,8 @@ function toldMembers(ts: Types, parts: i32[]): i32[] {
 function leftFor(x: Opens, t: i32, others: i32[]): i32 {
   const takes = (m: i32, o: i32) => {
     if shapeOf(x.ts, m) == NOTHING { return false }
-    const form = kindOf(x.ts, m).form
-    return if isNumber(shapeOf(x.ts, m)) { same(x.ts, m, o) || !x.isValue && deliver(x.ts, m, o, true).how != "refused" } else { form != "prim" && form == kindOf(x.ts, o).form
+    const n = kindOf(x.ts, m)
+    return if isNumber(shapeOf(x.ts, m)) { same(x.ts, m, o) || !x.isValue && deliver(x.ts, m, o, true).how != "refused" } else { n.form != "prim" && isOneForm(n, kindOf(x.ts, o))
       || deliver(x.ts, m, o, true).how != "refused" }
   }
   return unionOf(
@@ -1937,7 +1938,7 @@ export function withSets(x: Opens, made: i32, own: i32): i32 {
   }
   const m = typeAt(x.ts, made)
   const n = kindOf(x.ts, own)
-  if m.form != n.form { return made }
+  if !isOneForm(m, n) { return made }
   if m.form == "list" {
     return listOf(x.ts, withSets(x, m.kids[0], n.kids[0]), m.marks[0])
   }

@@ -47,8 +47,8 @@ import {
   givenAt,
   haveCommon,
   landsOn,
-  pair,
   readBeside,
+  sameObject,
   typeTaken,
   unfolded,
   valueless,
@@ -60,7 +60,6 @@ import {
   addWide,
   armValue,
   asDecimal,
-  asSpelled,
   besideNumbers,
   goesApart,
   goesAsOne,
@@ -69,8 +68,9 @@ import {
   isMixed,
   isNumeric,
   meetsAt,
+  metBy,
   partFor,
-  readsApart,
+  readAmong,
   roomAfter,
   roomOfBoth,
   roomShifted,
@@ -85,7 +85,9 @@ import {
   isNull,
   landsAs,
   literalOf,
+  numberTypes,
   present,
+  readNumber,
   takenType,
   toldApart,
   typedAmong,
@@ -198,7 +200,6 @@ import {
   imm,
   joinVar,
   let_,
-  noteCompares,
   openBody,
   stageAt,
   stmt,
@@ -1980,15 +1981,7 @@ function identity(
     }
   }
   findsApart(w, node, op, apart, l.ty, r.ty, false)
-  const one = (x: Value, y: Value) => plain(
-    BOOL,
-    let_(w.b, BOOL, { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x.op, y.op], rwImm: 0 }),
-  )
-  const mayBeFunction = (t: i32) => membersOf(w.ts, knownAs(w.ts, t)).some((m) => isFunction(w.ts, m))
-  if mayBeFunction(l.ty) && mayBeFunction(r.ty) { noteCompares(w.b) }
-  // A box is new wherever a value is put in one.
-  const boxed = isBox(w.ts, l.ty) || isBox(w.ts, r.ty)
-  const v = if boxed { pair(w, l, r, -1, one).op } else { one(l, r).op }
+  const v = sameObject(w, l, r)
   return plain(
     BOOL,
     if op == "==" { v } else { let_(w.b, BOOL, { poOp: "not", poArgs: [v] }) },
@@ -2066,12 +2059,18 @@ function equal(
     w,
     asNamed(w, bareNull(left_), right_),
     typeTaken(right_),
+    n.binLeft,
   )
   const right = readBeside(
     w,
     asNamed(w, bareNull(right_), left_),
     typeTaken(left_),
+    n.binRight,
   )
+  if left.ty == NEVER && left_.ty != NEVER
+    || right.ty == NEVER && right_.ty != NEVER {
+    return noValue()
+  }
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
     return unbuilt(w, node, ANY_TEST)
   }
@@ -3341,7 +3340,10 @@ function byNumbers(
   if others.length > 0 {
     // A choice inside this one is made first, and has the type it has alone.
     for x in [a, b] {
-      if want < 0 { x.value = asSpelled(x.value, others) }
+      w.b.at = x.body
+      if want < 0 {
+        x.value = readAmong(w, x.value, metBy(w, node, others), x.node)
+      }
       x.value = madeFirst(w, x, node, false)
     }
   }
@@ -3570,16 +3572,8 @@ function chosen(
     && y != null
     && (noConstant(x, y) || hasCode && isNumber(w, want))
   if a.live && b.live && x != null && y != null && !isApartNow {
-    const alone = want < 0 || w.nested.includes(node)
-    const reads = alone && readsApart(x, y)
-    const two = isApart(aloneType(x), aloneType(y))
-    if reads && !two || two && reads && isNumber(w, want) {
-      w.b.at = outer
-      fault(w, node, { q: "unbuilt", name: "a value of several types" })
-      return noValue()
-    }
     // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
-    if !reads && (want >= 0 || !two) {
+    if want >= 0 || !isApart(aloneType(x), aloneType(y)) {
       return constant(
         eitherTree(w, c, a.body, x, b.body, y, outer),
         a.value.called || b.value.called,
@@ -3587,19 +3581,16 @@ function chosen(
     }
     both = unionOf(w.ts, [I64, F64])
   }
-  const goal = if want < 0 { want } else { shapeOf(w.ts, want) }
-  if a.live && b.live && goal >= 0 && isNum(goal) {
+  if a.live && b.live && want >= 0 && (x == null) != (y == null) {
     // Beside a value, a radix constant is read for the place that both go to (T3.6).
-    const arm = if x == null { b } else { a }
-    const typed = if x == null { a } else { b }
-    const t = arm.value.tree
-    if (x == null || y == null)
-      && t != null
-      && t.bits
-      && !t.float
-      && deliver(w.ts, typed.value.ty, goal, false).how != "refused" {
-      w.b.at = arm.body
-      arm.value = plain(goal, numberAt(w, arm.value, goal, arm.node))
+    for arm in [a, b] {
+      arm.value = readNumber(
+        w,
+        arm.value,
+        numberTypes(w.ts, want),
+        want,
+        arm.node,
+      )
     }
   }
   const place = placeOfArms(w, want, [a.value, b.value])

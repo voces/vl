@@ -1,0 +1,59 @@
+// What runs the tests of a program without a host. A native build for `vl test` adds this file as module
+// `std:native/tests` to the test file, which ends in a call of `vltServe`.
+
+import { appendTextFile, fileSize, readFile } from "std:fs"
+import { IoError, exit } from "std:process"
+import { parseI32 } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { vltCount, vltNameAt, vltNameLen, vltRun } from "std:test"
+
+// Runs the tests that the program has registered, as its name asks (`tools/vl/native.vl:startTests`), and ends it. A test
+// that fails ends the program, so the report gets a line for all that is done as soon as it is, each ending with how much
+// of stdout there is by then: `top`; `test`, with how many bytes of its name follow the line; `run` before a test, and
+// `done` behind it, with what it gave. `linux.vl:proc_exit` ends it with `exit`.
+export function vltServe() {
+  // The name is the first of what the system keeps of how the program was started, each with a NUL behind it.
+  const started = readFile("/proc/self/cmdline")
+  if started is IoError { exit(1) }
+  let at = 0
+  while started[at] != '\n' { at += 1 }
+  const words = decodeUtf8Lossy(started.slice(0, at)).split(" ")
+  at += 1
+  const next = (n: i32) => {
+    const text = decodeUtf8Lossy(started.slice(at, at + n))
+    at += n
+    return text
+  }
+  const first = words[3]
+  const tells = words[4] == "1"
+  const out = next(parseI32(words[5]) ?? 0)
+  const report = next(parseI32(words[6]) ?? 0)
+  const path = next(parseI32(words[7]) ?? 0)
+  const filter = next(started.length - 1 - at)
+  const say = (text: string) => {
+    if appendTextFile(report, text) is IoError { exit(1) }
+  }
+  const printed = () => {
+    const n = fileSize(out)
+    return if n is i64 { n } else { 0 }
+  }
+  let known = "top \{printed()}\n"
+  const names: string[] = []
+  for i in 0 until vltCount() {
+    const name: u8[] = []
+    for j in 0 until vltNameLen(i) { name.push(vltNameAt(i, j) as% u8) }
+    names.push(decodeUtf8Lossy(name))
+    known = known + "test \{name.length}\n\{names[i]}"
+  }
+  say(known)
+  let isPast = false
+  for name, i in names {
+    if "\{i}" == first { isPast = true }
+    if !isPast || !name.includes(filter) { continue }
+    if tells { print("=== RUN  \{path}: \{name}") }
+    say("run \{i} \{printed()}\n")
+    const gave = vltRun(i)
+    say("done \{i} \{gave} \{printed()}\n")
+  }
+  exit(0)
+}

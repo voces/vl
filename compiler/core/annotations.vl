@@ -41,6 +41,7 @@ import { cexOfLexeme } from "../const_exact"
 import { decodeStr, strToCps } from "../strutil"
 import {
   BOOL,
+  BY_IDENTITY,
   F32,
   F64,
   I16,
@@ -61,6 +62,8 @@ import {
   bodyOf,
   intText,
   isContainer,
+  isOneForm,
+  keyedNamed,
   node,
   orderBy,
   setBody,
@@ -89,7 +92,7 @@ import {
   strLit,
   writtenUnion,
 } from "./types"
-import { isKeyType } from "./fits"
+import { isKeyType, isObjectType, noObject } from "./fits"
 import { choicesOf, metRecord, twinText, writtenTwins } from "./joins"
 import { annTsOf, nodeAt, udTsRootAt } from "./tree"
 
@@ -455,14 +458,12 @@ function named(
   if v == null && decl != null {
     return atOnce(ts, declared(ts, decl, args, at, scope))
   }
-  if v == null && name == "Map" {
-    if args.length != 2 { return counted(name, 2, args, at, scope) }
-    return keyed(ts, args[0], args[1], at, scope)
-  }
-  if v == null && name == "Set" {
-    if args.length != 1 { return counted(name, 1, args, at, scope) }
-    keyLater(ts, args[0], at, scope)
-    return setOf(ts, args[0], false)
+  const kind = if v == null { keyedNamed(name) } else { null }
+  if kind != null {
+    const takes = if kind.form == "map" { 2 } else { 1 }
+    if args.length != takes { return counted(name, takes, args, at, scope) }
+    keyLater(ts, args[0], at, scope, kind.by)
+    return if kind.form == "map" { mapOf(ts, args[0], args[1], false, kind.by) } else { setOf(ts, args[0], false, kind.by) }
   }
   const t = v ?? primitive(name)
   // names.vl reports a name that is no type.
@@ -481,6 +482,8 @@ function counted(
   const built = match name {
     "Map" => "`Map` needs its key and value types — write `Map<K, V>`, e.g. `Map<string, i32>`"
     "Set" => "`Set` needs its element type — write `Set<T>`, e.g. `Set<string>`"
+    "IdentityMap" => "`IdentityMap` needs its key and value types — write `IdentityMap<K, V>`, with a type of objects for `K`"
+    "IdentitySet" => "`IdentitySet` needs its element type — write `IdentitySet<T>`, with a type of objects for `T`"
     _ => ""
   }
   if built != "" && args.length == 0 { return problem(scope, at, built) }
@@ -498,15 +501,19 @@ function counted(
 }
 
 function keyed(ts: Types, key: i32, value: i32, at: i32, scope: Scope): i32 {
-  keyLater(ts, key, at, scope)
-  return mapOf(ts, key, value, false)
+  keyLater(ts, key, at, scope, "")
+  return mapOf(ts, key, value, false, "")
 }
 
 // Reports a key type without an equality of its own, once every name in it is read.
-function keyLater(ts: Types, key: i32, at: i32, scope: Scope) {
+function keyLater(ts: Types, key: i32, at: i32, scope: Scope, by: string) {
   if key == UNKNOWN { return }
   afterwards(ts, scope.reading.checks, () => {
-    if !isKeyType(ts, key) {
+    if by == BY_IDENTITY {
+      if !isObjectType(ts, key) {
+        problem(scope, at, noObject(showType(ts, key)))
+      }
+    } else if !isKeyType(ts, key) {
       problem(
         scope,
         at,
@@ -946,7 +953,7 @@ function readonlyOf(ts: Types, t: i32, at: i32, scope: Scope): i32 {
     const h = headOf(ts, t)
     if h == UNKNOWN { return h }
     const n = typeAt(ts, h)
-    if isContainer(n) { return node(ts, n.form, "", [], [true], n.kids) }
+    if isContainer(n) { return node(ts, n.form, n.name, [], [true], n.kids) }
     if n.form == "record" {
       return node(
         ts,
@@ -1088,7 +1095,7 @@ function meetTwo(ts: Types, a: i32, b: i32, at: i32, scope: Scope): i32 {
   if isLiteral(y.form) {
     return if literalBase(ts, hb) == ha { b } else { NEVER }
   }
-  if x.form != y.form { return NEVER }
+  if !isOneForm(x, y) { return NEVER }
   if isContainer(x) {
     for c, i in x.kids {
       const d = y.kids[i]

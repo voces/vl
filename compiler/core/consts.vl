@@ -10,6 +10,7 @@ import {
   cexDiv,
   cexFitsSigned,
   cexIntExactAt,
+  cexIsRadix,
   cexIsWhole,
   cexLexeme,
   cexMul,
@@ -33,12 +34,14 @@ import {
 import { Opnd, ovOf } from "../ir"
 import { mapIndexed, reduce, some } from "std:array"
 import { floor, max, min } from "std:math"
-import { F32, F64, I32, I64, intText } from "./table"
+import { F32, F64, I32, I64 } from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
 // is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
-// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more. `own` says that a decimal way
-// beside a radix literal comes to an `i64`, though no number in it needs one: a calculation around the choice wraps (T2.3b).
+// needs 64 bits, and `long` that an operand is shifted by 32 or more.
+
+// The ways of a choice with a radix literal all have `bits` and the choice's one size as `wide` (`pickTree`),
+// and `whole` says of a decimal one that it counts there with what it comes to.
 
 // `op` "pick" is `kids[0]` where boolean `at` is true, or where `by` says that number `at` is one of its ways, else
 // `kids[1]`, and is in no other tree.
@@ -53,9 +56,9 @@ export type Tree = {
   kids: Tree[],
   float: boolean,
   bits: boolean,
+  whole: boolean,
   wide: boolean,
   long: boolean,
-  own: boolean,
   at: Opnd,
   atTy: i32,
   by: Ways | null,
@@ -77,16 +80,22 @@ export type Ways = { first: i32, next: i32, last: i32 }
 // read, and what is wrong with its parts.
 type Kept = {
   values: Map<i32, Cex>,
+  read: Map<i32, Tree>,
   bad: Map<i32, ConstAt>,
   inexact: Map<i32, string>,
+}
+
+function nothingKept(): Kept {
+  return { values: Map(), read: Map(), bad: Map(), inexact: Map() }
 }
 
 const NOTHING_AT: Opnd = ovOf(-1)
 
 export function literalTree(text: string): Tree {
   const v = cexOfLexeme(text)
+  const bits = cexIsRadix(text)
   const wide = !v.cxFloat
-    && !(if v.cxPat { cexPatFits(v, 32) } else { cexFitsSigned(v, 32) })
+    && !(if bits { cexPatFits(v, 32) } else { cexFitsSigned(v, 32) })
   // A float too large or small to hold exactly is no exact value, and is spelled with `.` or `e`.
   const float = v.cxFloat || !cexOk(v)
   return {
@@ -94,10 +103,10 @@ export function literalTree(text: string): Tree {
     text,
     kids: [],
     float,
-    bits: v.cxPat,
+    bits,
+    whole: false,
     wide,
     long: false,
-    own: false,
     at: NOTHING_AT,
     atTy: -1,
     by: null,
@@ -111,25 +120,60 @@ export function literalTree(text: string): Tree {
   }
 }
 
-// `kids[0]` is `a`, taken where `cond` says so, by itself or `by` the number it has.
+// `kids[0]` is `a`, taken where `cond` says so, by itself or `by` the number it has. With a radix literal the choice needs 64
+// bits where one of its ways does, and an operator on it doesn't change that.
 export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
-  // One way that is a float makes the other one, whole as it is, the float it equals. The width and
-  // the reading of radix literals are the whole choice's.
-  const bits = a.bits || b.bits
-  const l = if bits && !a.bits { sizedWay(a) } else { a }
-  const r = if bits && !b.bits { sizedWay(b) } else { b }
-  const wide = l.wide || r.wide
-  const x = readAs(if b.float { floated(l) } else { l }, bits, wide)
-  const y = readAs(if a.float { floated(r) } else { r }, bits, wide)
+  if !a.bits && !b.bits || a.float || b.float { return pickOf(cond, by, a, b) }
+  const wide = needsLong(a) || needsLong(b)
+  return pickOf(cond, by, sizedTree(a, wide), sizedTree(b, wide))
+}
+
+// Whether `t`, a way of a choice with a radix literal, needs 64 bits: it counts with what it comes to, and one that is
+// computed from small numbers has to fit an `i32`.
+function needsLong(t: Tree): boolean {
+  if t.bits { return t.wide }
+  if t.op == "pick" { return t.kids.some(needsLong) }
+  return if isLongChoice(t) { !readsSign(t) && leaves(t, I32, null) } else { t.wide && aloneType(t) == I64 }
+}
+
+// `t` where each way is as `wide` as the choice that it is a part of, and a decimal one is `whole`.
+function sizedTree(t: Tree, wide: boolean): Tree {
+  if t.bits && t.wide == wide { return t }
+  const isPick = t.op == "pick"
+  const x = withParts(
+    t,
+    t.at,
+    if isPick { t.kids.map((k) => sizedTree(k, wide)) } else { t.kids },
+  )
+  x.wide = wide
+  x.whole = !isPick && (t.whole || !t.bits)
+  x.bits = true
+  x.noted = t.noted
+  return x
+}
+
+// `whole` way `t` as the decimal that it is by itself.
+function aloneOf(t: Tree): Tree {
+  const x = withParts(t, t.at, t.kids)
+  x.whole = false
+  x.bits = false
+  x.noted = t.noted
+  return x
+}
+
+function pickOf(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
+  // One way that is a float makes the other one, whole as it is, the float it equals.
+  const x = if b.float { floated(a) } else { a }
+  const y = if a.float { floated(b) } else { b }
   return {
     op: "pick",
     text: "",
     kids: [x, y],
     float: x.float,
-    bits,
-    wide,
+    bits: a.bits || b.bits,
+    whole: false,
+    wide: a.wide || b.wide,
     long: x.long || y.long,
-    own: x.own || y.own,
     at: cond,
     atTy: -1,
     by,
@@ -143,30 +187,6 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
   }
 }
 
-// Decimal way `t` beside a radix literal, where it holds a number that needs 64 bits: what it comes to says whether it does
-// too, as for a `const` of it (T3.6).
-function sizedWay(t: Tree): Tree {
-  return eachWay(
-    t,
-    (x) => if x.wide && !x.float { asChosen(foldedTree(x), x) } else { x },
-  )
-}
-
-// Whole decimal tree `t` with each part as its number, where that is one at 32 and at 64 bits and no `i64` in it
-// wraps.
-function foldedTree(t: Tree): Tree {
-  if t.op == "" || t.op == "count" || t.long { return t }
-  if !isRun(t) {
-    const v = exact(t)
-    const w = valueOf(t, 64, 64)
-    if cexOk(v) && cexOk(w) && signed(v) == signed(w) { return namedTree(t) }
-  }
-  if t.op != "computed" { return opTree(t.op, t.kids.map(foldedTree)) }
-  const r = withParts(t, t.at, [eachWay(t.kids[0], foldedTree)])
-  r.wide = r.kids[0].wide
-  return r
-}
-
 // `t` as what a choice gives whose other ways all leave: a calculation takes it as `t`, and what holds it, casts it with
 // `as?`, shifts by it or counts to it as a choice (E9.1a).
 export function chosenTree(t: Tree): Tree {
@@ -176,29 +196,10 @@ export function chosenTree(t: Tree): Tree {
   return x
 }
 
-// `x`, which spells the constant `t` in another way, chosen as that is.
-function asChosen(x: Tree, t: Tree): Tree {
-  return if t.chosen { chosenTree(x) } else { x }
-}
-
 // Whether `a` and `b` make no constant together: a shift by a count that isn't known is none (E9.1), nor is what the program
 // computes, and beside a decimal their value is a plain integer.
 export function noConstant(a: Tree, b: Tree): boolean {
   return a.float != b.float && (if a.float { b.open } else { a.open })
-}
-
-// `t` as one way of a choice that holds a radix literal (`bits`) or needs 64 bits (`wide`).
-function readAs(t: Tree, bits: boolean, wide: boolean): Tree {
-  if !bits || t.bits && t.wide == wide { return t }
-  const r = withParts(
-    t,
-    t.at,
-    if t.op == "pick" { t.kids.map((k) => readAs(k, bits, wide)) } else { t.kids },
-  )
-  r.bits = bits
-  r.wide = wide
-  r.own = if t.op == "pick" { r.kids.some((k) => k.own) } else { t.own || !t.bits && !t.wide && !readsSign(t) && aloneType(t) == I64 }
-  return r
 }
 
 function floated(t: Tree): Tree {
@@ -212,9 +213,9 @@ export function countTree(count: Opnd, ty: i32): Tree {
     kids: [],
     float: false,
     bits: false,
+    whole: false,
     wide: false,
     long: false,
-    own: false,
     at: count,
     atTy: ty,
     by: null,
@@ -246,9 +247,9 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     kids,
     float: t.float,
     bits: t.bits,
+    whole: t.whole,
     wide: t.wide,
     long: t.long,
-    own: t.own,
     at,
     atTy: t.atTy,
     by: t.by,
@@ -277,7 +278,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
       op,
       kids.mapIndexed((x, j) => if j == i { k.kids[1] } else { x }),
     )
-    return pickTree(k.at, k.by, a, b)
+    return pickOf(k.at, k.by, a, b)
   }
   const shift = isShiftOp(op)
   const deciding = if shift { [kids[0]] } else { kids }
@@ -295,9 +296,9 @@ export function opTree(op: string, kids: Tree[]): Tree {
     kids,
     float: op == "float" || kids.some((k) => k.float),
     bits: op != "float" && deciding.some((k) => k.bits),
+    whole: false,
     wide: long || !least && deciding.some((k) => k.wide),
     long,
-    own: false,
     at: NOTHING_AT,
     atTy: -1,
     by: null,
@@ -327,7 +328,7 @@ export function namedTree(t: Tree): Tree {
   if t.op == "" { return t }
   if t.bits || t.float || t.long || isRun(t) {
     const n = withParts(t, t.at, t.kids)
-    n.kept = { values: Map(), bad: Map(), inexact: Map() }
+    n.kept = nothingKept()
     return n
   }
   const v = exact(t)
@@ -340,65 +341,120 @@ export type ConstWhy = "none"
   | "float" // a float where an integer is wanted
   | "range" // past the integer type
   | "pattern" // the same, of a literal that spells the bits
+  | "wraps" // the same, of a calculation with a radix literal or a part of one
+  | "unclear" // a radix literal whose bits and digits are two numbers, where either may be meant
+  | "sign" // a `>>>` of a negative number in a calculation with a radix literal, where nothing says its width
   | "literal" // a whole literal past every integer type
   | "inexact" // a whole number that the float type does not hold
   | "zero" // an integer division by zero
   | "count" // a shift count past the width
-  | "past" // a calculation that the program works out, past the integer type
 
-// Whether `t` is a radix literal alone, or negated, that needs 64 bits, or a choice with a way that is. A way has the
-// `bits` and `wide` of its choice.
-export function isWideLeaf(t: Tree): boolean {
-  if t.op == "neg" || t.op == "pick" { return t.kids.some(isWideLeaf) }
-  if t.op != "" || !t.bits || !t.wide { return false }
-  const own = literalTree(t.text)
-  return own.bits && own.wide
-}
-
-// Radix tree `t` as the whole number it spells, where that is known. With `asI64` a literal alone, or negated, that
-// needs 64 bits stays as it is, for the `i64` with those bits.
-export function valueTree(t: Tree, asI64: boolean): Tree {
-  if t.float || isRun(t) || asI64 && isWideLeaf(t) { return t }
-  const v = exact(t)
-  if !cexOk(v) { return t }
-  const n = literalTree(cexLexeme(v))
-  const x = if v.cxNeg { opTree("neg", [n]) } else { n }
-  return asChosen(if cexFitsSigned(v, 64) { x } else { floated(x) }, t)
-}
-
-// `valueTree` of each way of `t`.
-export function spelledTree(t: Tree, asI64: boolean): Tree {
-  return eachWay(t, (x) => valueTree(x, asI64))
-}
-
-// Each way of radix tree `t` as the `i64` with its bits.
-export function longTree(t: Tree): Tree {
-  return eachWay(t, (x) => patternTree(x, I64))
-}
-
-function eachWay(t: Tree, of: (x: Tree) => Tree): Tree {
-  if t.op != "pick" { return of(t) }
-  const x = pickTree(t.at, t.by, eachWay(t.kids[0], of), eachWay(t.kids[1], of))
-  x.noted = t.noted
+// `t` where each radix literal is the decimal number that it is at number type `ty` (T2.3): of an `i32` or `i64` its bits,
+// and of a float its digits.
+export function readTree(t: Tree, ty: i32): Tree {
+  if !t.bits { return t }
+  if t.whole { return aloneOf(t) }
+  const k = t.kept
+  if k == null { return readFresh(t, ty) }
+  const x = k.read[ty] ?? readFresh(t, ty)
+  if x.kept == null { x.kept = nothingKept() }
+  k.read[ty] = x
   return x
 }
 
-// The same tree as the `i32` it computes, or, for an operation past one, the `i64`, where it has either.
-export function narrowTree(t: Tree): Tree {
-  const x = patternTree(t, I32)
-  return if x.bits && t.op != "" && t.op != "neg" { patternTree(t, I64) } else { x }
+function readFresh(t: Tree, ty: i32): Tree {
+  let x = t
+  if t.op == "" {
+    const v = cexOfLexeme(t.text)
+    const width = if ty == I32 { 32 } else { 64 }
+    const n = if (ty == I32 || ty == I64) && cexPatFits(v, width) { cexWrapSigned(v, width) } else { v }
+    x = literalTree(cexLexeme(n))
+    if n.cxNeg { x = opTree("neg", [x]) }
+  } else {
+    // A shift's count is a number of its own.
+    const kids = t.kids.mapIndexed(
+      (k, i) => if i == 1 && isShiftOp(t.op) { k } else { readTree(k, ty) },
+    )
+    x = match t.op {
+      "pick" => pickTree(t.at, t.by, kids[0], kids[1])
+      "computed" => computedTree(kids[0])
+      _ => opTree(t.op, kids)
+    }
+  }
+  x.noted = t.noted
+  return if t.chosen { chosenTree(x) } else { x }
 }
 
-// The same tree as the number of type `at` that it computes, where it has one.
-function patternTree(t: Tree, at: i32): Tree {
-  const c = constAt(t, at)
-  if c.amiss != "none" || c.run { return t }
-  const v = if at == I32 { (c.bits as% i32) as i64 } else { c.bits }
-  // The smallest `i64` has no positive one.
-  const n = literalTree(
-    if v < 0 && -v == v { "9223372036854775808" } else { intText(if v < 0 { -v } else { v }) },
-  )
-  return asChosen(if v < 0 { opTree("neg", [n]) } else { n }, t)
+// What keeps radix tree `t` from being read at a place of number types `tys`, but for whether its result fits: one whole
+// type reads the bits, which must be no more than it has, and several read the digits, which must be the same number.
+export function misread(t: Tree, tys: i32[]): ConstAt {
+  const one = tys.length == 1 && (tys[0] == I32 || tys[0] == I64)
+  return if one { partPast(t, tys[0], false) } else { unclear(t, tys) }
+}
+
+// The parts of `t` without a shift's count.
+function readKids(t: Tree): Tree[] {
+  return if isShiftOp(t.op) { [t.kids[0]] } else { t.kids }
+}
+
+// One decimal that needs an `i64` makes the calculation one (T2.3). In a `whole` way of a choice, or a part of one (`inWhole`),
+// a decimal counts with what the way comes to.
+function partPast(t: Tree, ty: i32, inWhole: boolean): ConstAt {
+  // The least number of a type is written as a larger one with a minus sign.
+  if t.op == "neg" && t.kids[0].op == "" && !t.bits && !t.wide {
+    return known(0)
+  }
+  if t.whole
+    && !isRun(t)
+    && !cexFitsSigned(exact(t), if ty == I32 { 32 } else { 64 }) {
+    return if t.op == "" { wrong("range", t.text) } else { wrong("wraps", signed(exact(t))) }
+  }
+  const isWhole = inWhole || t.whole
+  if t.op == "" {
+    if isWhole { return known(0) }
+    if ty == I32 && literalTree(t.text).wide {
+      return wrong(if t.bits { "pattern" } else { "range" }, t.text)
+    }
+    return if t.bits && !cexPatFits(cexOfLexeme(t.text), 64) { wrong("range", t.text) } else { known(0) }
+  }
+  for k in readKids(t) {
+    const bad = partPast(k, ty, isWhole)
+    if bad.amiss != "none" { return bad }
+    // These read the high bits, which a part that doesn't fit has lost.
+    if (t.op == ">>" || t.op == ">>>" || isDivision(t.op)) && !isRun(k) {
+      const c = constAt(k, ty)
+      if c.amiss == "range" { return wrong("wraps", c.text) }
+      if c.amiss != "none" { return c }
+    }
+  }
+  return known(0)
+}
+
+// Beside a radix literal nothing says there at how many bits a `>>>` of a negative number works.
+function unclear(t: Tree, tys: i32[]): ConstAt {
+  if !t.bits || t.whole { return known(0) }
+  return if readsSign(readTree(t, F64)) { wrong("sign", "") } else { twoReadings(t, tys) }
+}
+
+function twoReadings(t: Tree, tys: i32[]): ConstAt {
+  if !t.bits || t.whole { return known(0) }
+  if t.op == "" {
+    const v = cexOfLexeme(t.text)
+    if !cexPatFits(v, 64) { return wrong("range", t.text) }
+    const isTwo = (bits: i32) => cexPatFits(v, bits) && !cexFitsSigned(v, bits)
+    return if tys.includes(I32) && isTwo(32) || tys.includes(I64) && isTwo(64) { wrong("unclear", t.text) } else { known(0) }
+  }
+  // What a count that isn't known shifts has a size.
+  if isShiftOp(t.op) && isRun(t.kids[1]) {
+    const bad = partPast(t.kids[0], aloneType(t), false)
+    if bad.amiss != "none" { return bad }
+  }
+  const all = if isShiftOp(t.op) && isRun(t.kids[1]) { tys.concat([I32]) } else { tys }
+  for k in readKids(t) {
+    const bad = twoReadings(k, all)
+    if bad.amiss != "none" { return bad }
+  }
+  return known(0)
 }
 
 // Whether a tree's value is known only when the program runs.
@@ -422,18 +478,6 @@ function wrong(amiss: ConstWhy, text: string): ConstAt {
   return { amiss, bits: 0, run: false, text }
 }
 
-// The first literal in `t` that needs 64 bits, spelled, where the number that `t` is does not, or else that number.
-function widePart(t: Tree): string {
-  if !cexFitsSigned(exact(t), 32) { return signed(exact(t)) }
-  let at = t
-  while at.op != "" {
-    const k = at.kids.find((x) => x.wide)
-    if k == null { return signed(exact(t)) }
-    at = k
-  }
-  return at.text
-}
-
 // Whether `t` is 0 at whole type `ty`, on each way of a choice.
 export function isZeroAt(t: Tree, ty: i32): boolean {
   if t.op == "pick" { return t.kids.every((k) => isZeroAt(k, ty)) }
@@ -450,18 +494,16 @@ export function isPastF32(t: Tree): boolean {
     || c.amiss == "none" && !c.run && (c.bits & 0x7fffffff) == 0x7f800000
 }
 
-// The tree's value with whole numbers exact and a radix literal read as the number it spells.
-function exact(t: Tree): Cex { return valueOf(t, 0, 0) }
+// The tree's value with a radix literal read as the number it spells.
+function exact(t: Tree): Cex { return valueOf(t, 0) }
 
-// The tree's value. Whole numbers wrap at `width`, or are exact where that is 0, and there a `>>>`
-// reads its operand at `at` bits, or at 64 where the operand needs them or is a radix literal's
-// with no type asked for (`at` 0, or `AS_F32` where floats round to 32 bits).
-function valueOf(t: Tree, width: i32, at: i32): Cex {
+// The tree's value. A `>>>` reads its operand at `at` bits, or at those of its own type where no type is asked for (`at` 0,
+// or `AS_F32` where floats round to 32 bits).
+function valueOf(t: Tree, at: i32): Cex {
   const k = t.kept
-  if k == null { return valueFresh(t, width, at) }
-  const how = width * 256 + at
-  const v = k.values[how] ?? valueFresh(t, width, at)
-  k.values[how] = v
+  if k == null { return valueFresh(t, at) }
+  const v = k.values[at] ?? valueFresh(t, at)
+  k.values[at] = v
   return v
 }
 
@@ -471,25 +513,15 @@ const AS_F32 = 1
 const CUT_32 = 2
 const CUT_64 = 3
 
-function valueFresh(t: Tree, width: i32, at: i32): Cex {
-  if t.op == "" {
-    const v = cexOfLexeme(t.text)
-    if v.cxFloat || !cexOk(v) { return v }
-    const plain: Cex = {
-      cxErr: "",
-      cxNo: false,
-      cxFloat: false,
-      cxPat: false,
-      cxNeg: v.cxNeg,
-      cxNum: v.cxNum,
-      cxDen: v.cxDen,
-    }
-    return if width == 0 { plain } else { cexWrapSigned(plain, width) }
+function valueFresh(t: Tree, at: i32): Cex {
+  if t.op == "" { return cexOfLexeme(t.text) }
+  const a = valueOf(t.kids[0], at)
+  return match t.op {
+    "float" => if cexOk(a) { floatOf(a) } else { a }
+    "neg" => cexNeg(a)
+    "~" => cexNot(a)
+    _ => binary(t, a, at)
   }
-  const a = valueOf(t.kids[0], width, at)
-  if t.op == "float" { return if cexOk(a) { floatOf(a) } else { a } }
-  const v = if t.op == "neg" { cexNeg(a) } else if t.op == "~" { cexNot(a) } else { binary(t, a, width, at) }
-  return if width == 0 || v.cxFloat || !cexOk(v) { v } else { cexWrapSigned(v, width) }
 }
 
 function floatOf(v: Cex): Cex {
@@ -497,20 +529,14 @@ function floatOf(v: Cex): Cex {
     cxErr: "",
     cxNo: false,
     cxFloat: true,
-    cxPat: false,
     cxNeg: v.cxNeg,
     cxNum: v.cxNum,
     cxDen: v.cxDen,
   }
 }
 
-function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
-  const count = isShiftOp(t.op)
-  const b = valueOf(
-    t.kids[1],
-    if count { 0 } else { width },
-    if count { 0 } else { at },
-  )
+function binary(t: Tree, a: Cex, at: i32): Cex {
+  const b = valueOf(t.kids[1], if isShiftOp(t.op) { 0 } else { at })
   return match t.op {
     "+" => cexAdd(a, b, false)
     "-" => cexAdd(a, b, true)
@@ -521,18 +547,18 @@ function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
     ">>>" => if at == CUT_32 || at == CUT_64 {
       cexShrUCarrier(a, b, if at == CUT_32 { 32 } else { 64 })
     } else {
-      const w = if width != 0 { width } else if at == 64 { 64 } else { ownWidth(t) }
+      const w = if at == 64 { 64 } else { ownWidth(t) }
       cexWrapSigned(cexShrUCarrier(a, b, w), w)
     }
     _ => cexBitwise(a, b, t.op)
   }
 }
 
-// The bits at which `>>>` `t` reads its operand where no type is asked for (T2.3b). Of an operand that the program computes
+// The bits at which `>>>` `t` reads its operand where no type is asked for. Of an operand that the program computes
 // from decimals it is 32: one that may need more is not computed at an `i32` (`leaves`).
 function ownWidth(t: Tree): i32 {
   const l = t.kids[0]
-  return if l.bits || isLong(t.kids[1]) || !isRun(l) && aloneType(l) == I64 { 64 } else { 32 }
+  return if isLong(t.kids[1]) || !isRun(l) && (l.long || !cexFitsSigned(exact(l), 32)) { 64 } else { 32 }
 }
 
 // The type a tree has where nothing asks for one.
@@ -543,10 +569,9 @@ export function aloneType(t: Tree): i32 {
 
 function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
-  if t.long || t.own { return I64 }
+  if t.long { return I64 }
   if isRun(t) {
-    // Beside a radix literal it wraps at the width of the literals, as one that is known here does. A shift that needs
-    // more is refused there (`isPast`).
+    // With a radix literal it has the width of the literals, as one that is known here does. More is refused there (`isPast`).
     if t.op != "pick" && t.bits && isLongChoice(t) {
       return if t.wide { I64 } else { I32 }
     }
@@ -555,13 +580,15 @@ function aloneFresh(t: Tree): i32 {
       return if !readsSign(t) && (t.wide || leaves(t, I32, null)) { I64 } else { I32 }
     }
     if t.ways > 1 && t.op != "pick" && readsSign(t) { return I32 }
-    return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
+    const isWide = if t.op == "pick" && t.bits { t.wide } else { t.kids.some((k) => aloneType(k) == I64) }
+    return if isWide { I64 } else { I32 }
   }
   if t.bits { return if t.wide { I64 } else { I32 } }
   return if cexFitsSigned(exact(t), 32) { I32 } else { I64 }
 }
 
-// The first whole-number division by zero, or shift count that `width` bits do not take, or "none".
+// The first whole-number division by zero, `>>>` of no size beside a float, or shift count that `width` bits do not take,
+// or "none".
 function badPart(t: Tree, width: i32): ConstAt {
   const k = t.kept
   if k == null { return badFresh(t, width) }
@@ -571,10 +598,12 @@ function badPart(t: Tree, width: i32): ConstAt {
 }
 
 function badFresh(t: Tree, width: i32): ConstAt {
-  if t.op == "" && t.bits && !cexPatFits(cexOfLexeme(t.text), 64) {
+  if t.op == "" && t.bits && !t.whole && !cexPatFits(cexOfLexeme(t.text), 64) {
     return wrong("range", t.text)
   }
   for k in t.kids {
+    const c = if t.float && !k.float { unclear(k, [F64]) } else { known(0) }
+    if c.amiss != "none" { return c }
     const p = badPart(k, width)
     if p.amiss != "none" { return p }
   }
@@ -605,20 +634,24 @@ export function isPastI64(t: Tree): boolean {
 
 // The value of `t` at number type `ty`.
 export function constAt(t: Tree, ty: i32): ConstAt {
+  if t.bits && !t.float {
+    const bad = misread(t, [ty])
+    if bad.amiss != "none" { return bad }
+    if ty == I32 || ty == I64 {
+      const c = constAt(readTree(t, ty), ty)
+      return if c.amiss == "range" { wrong("wraps", c.text) } else { c }
+    }
+  }
   if isRun(t) { return runAt(t, ty, null) }
   const whole = ty == I32 || ty == I64
-  const width = if ty == I32 { 32 } else { 64 }
-  const bad = badPart(t, if t.bits && whole { width } else { 64 })
+  const bad = badPart(t, 64)
   if bad.amiss != "none" { return bad }
   if whole {
     if t.float { return wrong("float", spelled(t)) }
-    if t.own && !cexFitsSigned(exact(t), width) {
-      return wrong("range", signed(exact(t)))
-    }
     return wholeAt(t, ty, placeReading(t, ty))
   }
   if ty == F32 { cexAtF32(true) }
-  const v = valueOf(t, 0, if ty == F32 { AS_F32 } else { 0 })
+  const v = valueOf(t, if ty == F32 { AS_F32 } else { 0 })
   cexAtF32(false)
   if !cexOk(v) {
     if t.op == "/" && isZero(t.kids[0]) && isZero(t.kids[1]) {
@@ -634,27 +667,23 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   return known(floatBits(cexLexeme(v), v.cxNeg, ty))
 }
 
-// How the constants of one calculation are read: `width` and `at` as `valueOf` takes them. One calculation has one
-// reading, also where the program computes it from its constants (`computedTree`).
-export type Reading = { width: i32, at: i32 }
+// How a `>>>` reads in one calculation, as `valueOf` takes it: one calculation has one reading, also where the program
+// computes it from its constants (`computedTree`).
+export type Reading = i32
 
-// Of a calculation that goes to a float: each number is the one it spells.
-export const EXACT: Reading = { width: 0, at: 0 }
+// Of a calculation that goes to a float.
+export const EXACT: Reading = 0
 
 // Under a cast to the low `bits`.
 export function lowReading(bits: i32): Reading {
-  return { width: 0, at: if bits == 64 { CUT_64 } else { CUT_32 } }
+  return if bits == 64 { CUT_64 } else { CUT_32 }
 }
 
-function isLow(r: Reading): boolean { return r.at == CUT_32 || r.at == CUT_64 }
+function isLow(r: Reading): boolean { return r == CUT_32 || r == CUT_64 }
 
 // Of calculation `t` at a place of whole type `ty`.
 function placeReading(t: Tree, ty: i32): Reading {
-  const width = if ty == I32 { 32 } else { 64 }
-  return {
-    width: if t.bits { width } else { 0 },
-    at: if t.long { 64 } else { width },
-  }
+  return if t.long || ty != I32 { 64 } else { 32 }
 }
 
 // `r`, or where nothing has said it yet, how the parts of `t` are read at type `ty`; null where each is a calculation of
@@ -672,18 +701,13 @@ export function readingOf(t: Tree, i: i32, r: Reading | null): Reading | null {
 // Whole tree `t`, known here, at whole type `ty`, which computes with it. Under a cast to low bits it is cut to `ty`.
 function wholeAt(t: Tree, ty: i32, r: Reading): ConstAt {
   const width = if ty == I32 { 32 } else { 64 }
-  if r.width != 0 && t.wide && ty == I32 {
-    return if t.op == "" { wrong("pattern", t.text) } else { wrong("range", widePart(t)) }
-  }
-  const v = valueOf(t, r.width, r.at)
-  // The divisor of a radix tree may be zero only once it wraps.
-  if !cexOk(v) { return wrong("zero", zeroDivision(t, r.width)) }
+  const v = valueOf(t, r)
+  if !cexOk(v) { return wrong("range", spelled(t)) }
   if isLow(r) { return known(wholeBits(cexWrapSigned(v, width))) }
   if !cexFitsSigned(v, width) {
     return if t.op == "" && !cexFitsSigned(v, 64) { wrong("literal", t.text) } else { wrong("range", signed(v)) }
   }
   if t.long && ty == I32 { return wrong("count", longCount(t)) }
-  if r.width != 0 && overflowsAt(t, r.width) { return IN_CODE }
   return known(wholeBits(v))
 }
 
@@ -691,7 +715,7 @@ function wholeAt(t: Tree, ty: i32, r: Reading): ConstAt {
 export function partAt(t: Tree, ty: i32, r: Reading | null): ConstAt {
   if isRun(t) { return runAt(t, ty, r) }
   if r == null { return constAt(t, ty) }
-  const bad = badPart(t, if r.width != 0 { r.width } else { 64 })
+  const bad = badPart(t, 64)
   return if bad.amiss != "none" { bad } else { wholeAt(t, ty, r) }
 }
 
@@ -700,29 +724,9 @@ export function isDivision(op: string): boolean {
   return op == "~/" || op == "%"
 }
 
-// Whether a division in radix tree `t` gives what `width` bits do not hold, which stops the program.
-function overflowsAt(t: Tree, width: i32): boolean {
-  if t.kids.some((k) => overflowsAt(k, width)) { return true }
-  if t.op != "~/" { return false }
-  const v = cexDiv(
-    valueOf(t.kids[0], width, width),
-    valueOf(t.kids[1], width, width),
-  )
-  return cexOk(v) && !cexFitsSigned(v, width)
-}
-
 function isZero(t: Tree): boolean {
   const v = exact(t)
   return cexOk(v) && v.cxNum.every((n) => n == 0)
-}
-
-// The operator of the first division in whole tree `t` whose divisor is zero at `width`, or "".
-function zeroDivision(t: Tree, width: i32): string {
-  for k in t.kids {
-    const op = zeroDivision(k, width)
-    if op != "" { return op }
-  }
-  return if isDivision(t.op) && cexLexeme(valueOf(t.kids[1], width, width)) == "0" { t.op } else { "" }
 }
 
 // The first whole-number part of `t` that float type `ty` does not hold, spelled, or "".
@@ -769,22 +773,24 @@ function runAt(t: Tree, ty: i32, given: Reading | null): ConstAt {
   }
   const count = badCount(t, if ty == I32 { 32 } else { 64 })
   if count.amiss != "none" { return count }
-  return if t.own && ty == I32 && given == null { wrong("past", "") } else { IN_CODE }
+  return IN_CODE
 }
 
 // The type that the operand of a cast to number type `to` is computed at: a tree with a radix literal
-// at the width `to` names.
-export function castFrom(t: Tree, to: i32): i32 {
+// at the width `to` names, or 64 where some way of `whole`, the choice that it is a way of, needs them.
+export function castFrom(t: Tree, to: i32, whole: Tree): i32 {
   if t.float { return F64 }
-  if to == I64 || t.bits && (t.wide || t.own || to == F64) { return I64 }
-  return if t.bits { I32 } else { aloneType(t) }
+  if to == I64 || whole.bits && (aloneType(whole) == I64 || to == F64) {
+    return I64
+  }
+  return if whole.bits { I32 } else { aloneType(t) }
 }
 
 // The value at float type `ty` of radix literal `t`, alone or negated: the number it spells. `run`
 // where `t` is another tree.
 export function radixAt(t: Tree, ty: i32): ConstAt {
   const leaf = if t.op == "neg" { t.kids[0] } else { t }
-  if !t.bits || leaf.op != "" { return IN_CODE }
+  if !t.bits || t.whole || leaf.op != "" { return IN_CODE }
   const bad = badPart(leaf, 64)
   if bad.amiss != "none" { return bad }
   const v = exact(t)
@@ -807,7 +813,7 @@ export function wrappedAt(t: Tree, width: i32): ConstAt {
   if isRun(t) { return IN_CODE }
   const bad = badPart(t, 64)
   if bad.amiss != "none" { return bad }
-  const v = valueOf(t, 0, if width == 64 { CUT_64 } else { CUT_32 })
+  const v = valueOf(t, if width == 64 { CUT_64 } else { CUT_32 })
   return known(wholeBits(cexWrapSigned(v, width)))
 }
 
@@ -867,18 +873,10 @@ function isIn(r: Range, ty: i32): boolean {
   return if ty == I32 { r.least >= -2147483648 && r.most <= 2147483647 } else { r.least >= -LARGE && r.most <= LARGE }
 }
 
-// Whether `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't hold. A tree with
-// a radix literal wraps instead, as one known here does, but for a shift's count.
+// Whether `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't hold.
 export function isPast(t: Tree, ty: i32): boolean {
   if !t.open || t.ways == 1 || ty != I32 && ty != I64 { return false }
-  return if t.bits { isLongChoice(t) && shiftsPast(t, ty) } else { leaves(t, ty, null) }
-}
-
-// Whether a shift in `t` that the program computes may have a count that `ty` has no bit for.
-function shiftsPast(t: Tree, ty: i32): boolean {
-  if !isRun(t) { return false }
-  return isShiftOp(t.op) && countLeaves(t.kids[1], ty)
-    || t.kids.some((k) => shiftsPast(k, ty))
+  return leaves(readTree(t, ty), ty, null)
 }
 
 // The bits at which `t`, a `>>>`, reads what may be a negative number, so that its result depends on them, or else 0.
@@ -966,10 +964,7 @@ function leaves(t: Tree, ty: i32, given: Reading | null): boolean {
   const r = readingIn(t, ty, given)
   if !isRun(t) {
     if r == null || !isLow(r) { return partAt(t, ty, r).amiss == "range" }
-    return !cexFitsSigned(
-      valueOf(t, r.width, r.at),
-      if ty == I32 { 32 } else { 64 },
-    )
+    return !cexFitsSigned(valueOf(t, r), if ty == I32 { 32 } else { 64 })
   }
   if t.op == "pick" { return t.kids.some((k) => leaves(k, ty, r)) }
   const all = rangeAt(t, ty, r)
@@ -1023,7 +1018,7 @@ function rangeAt(t: Tree, ty: i32, given: Reading | null): Range | null {
     if r == null { return null }
     const c = partAt(t, ty, r)
     if c.amiss != "none" && c.amiss != "range" || c.run { return null }
-    const n = roughly(valueOf(t, r.width, r.at))
+    const n = roughly(valueOf(t, r))
     return rangeOf(n, n)
   }
   if t.kids.length == 0 { return null }

@@ -8,8 +8,8 @@
 first place it is put in ([T9.5b](../../spec/functions.md#t9-5b)), or for a whole number an `i64` that one of the
 functions needs, where nothing outside the call gets another type ([T9.5a](../../spec/functions.md#t9-5a)).
 
-**Class prevented.** A literal handed on at a type that depends on which call, module or build reached the function first,
-but for what Gaps says of variables that functions share and of calls through a function type.
+**Class prevented.** A literal, or a constant of one, handed on at a type that depends on which call, module or build
+reached the function first, but for what Gaps says of variables that functions share and of calls through a function type.
 
 ## Interface
 
@@ -24,7 +24,8 @@ but for what Gaps says of variables that functions share and of calls through a 
 ## How it works
 
 Where a function only hands a parameter on as it came in (`Called.hands`), the first place of the functions that it
-hands it to counts, in the order of its calls (`calls.vl:useOf`). That is looked up only for a call that is wrong
+hands it to counts, in the order of its calls (`calls.vl:useOf`). A constant that stands for a literal takes that place
+too (`values.vl:takesType`), but not the `i64` below. That is looked up only for a call that is wrong
 otherwise, and never in the walks that the answer goes into, or it would rest on itself and on where a ring of calls was
 entered.
 

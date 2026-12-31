@@ -762,9 +762,10 @@ function first(l) {
 print(first([3])) // prints 1.5
 ```
 
-**Which arguments this works for.** It works for a literal written in the call. It also works for a
-variable with no annotation that holds nothing but a record literal
-([records.md §T4.5](records.md#t4-5)), but not for a variable that holds a list.
+**Which arguments this works for.** It works for a literal written in the call, and for a constant that
+stands for a number, a string, `true` or `false` ([types.md §T2.4](types.md#t2-4)). It also works for a
+variable with no annotation that holds nothing but a record literal ([records.md
+§T4.5](records.md#t4-5)). It does not work for a variable that holds a list.
 
 ```vl
 function halfOf(p) {
@@ -836,6 +837,8 @@ function play(suit) {
 }
 function turn(suit) { play(suit) }
 turn("hearts") // prints hearts
+const card = "spades"
+turn(card) // prints spades
 ```
 
 > Why: A list or record is shared, so it cannot be converted when it reaches the body, and some
@@ -1048,6 +1051,8 @@ const states: ("on" | "off")[] = ["on"]
 const typed: string = "onn"
 print(includes(states, typed)) // prints false
 print(includes(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
+const typo = "onn"
+print(includes(states, typo)) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
 ```
 
 If the result contains it and the list, map, set or record is `readonly`, or the record's field is, the
@@ -1065,8 +1070,9 @@ print(getOr(sizes, "hat", "none")) // prints none
   value that can change never widens ([T6.2](records.md#t6-2), [T7.5](records.md#t7-5)).
 - If the function has no written result type, the type it returns decides. It contains the type
   parameter if a part of it can hold the literal.
-- Only a literal that is the whole argument is checked. The name of a `const`, a literal inside a
-  list or record, and an `if` with a literal in it are accepted through `readonly`.
+- Only an argument that is itself a literal, or a constant that stands for one ([types.md
+  §T2.4](types.md#t2-4)), is checked. A literal inside a list or record, and an `if` with a literal in
+  it, are accepted through `readonly`.
 - A list of literals written in the call holds no literal types, so `includes(["on", "off"], "onn")` is
   accepted. `includes([states[0]], "onn")` is refused, because `states[0]` has the type `"on" | "off"`.
 - If no list, map, set or record in the call holds the literal types, any literal is accepted.
@@ -1560,7 +1566,7 @@ print(f("a")) // prints a
 print(f(null)) // prints none
 ```
 
-There are four such patterns, and `infer` is refused anywhere else, including in a function's
+There are six such patterns, and `infer` is refused anywhere else, including in a function's
 signature or a type alias:
 
 | pattern | what the name stands for |
@@ -1568,6 +1574,8 @@ signature or a type alias:
 | `(infer E)[]` | the element type of a list |
 | `Map<infer K, infer V>` | the key type and value type of a map ([records.md §T7.1](records.md#t7-1)) |
 | `Set<infer E>` | the element type of a set ([records.md §T7.2](records.md#t7-2)) |
+| `IdentityMap<infer K, infer V>` | the key type and value type of an identity map ([records.md §T7.6](records.md#t7-6)) |
+| `IdentitySet<infer E>` | the element type of an identity set ([records.md §T7.6](records.md#t7-6)) |
 | `(infer U) \| null` | `T` without `null`, when `T` accepts `null` and something else |
 
 - **These patterns do not nest.** `Set<(infer E)[]>` is refused. Name the element type first, then
@@ -1590,7 +1598,9 @@ print(holds([1], Map<string, i32>())) // prints yes
 print(holds([1], Map<string, string>())) // prints no
 ```
 
-- **A key's name** can always be used as a key type ([records.md §T7.3](records.md#t7-3)).
+- **A key's name** can be used as a key type of the same kind of map or set: of a `Map` or a `Set`
+  ([records.md §T7.3](records.md#t7-3)), or of an `IdentityMap` or an `IdentitySet`
+  ([records.md §T7.6](records.md#t7-6)).
 - **The name hides** any type of the same name until the arm ends, such as a type parameter, a
   declared type, or an `infer` name of an arm around it ([statements.md §S3.3](statements.md#s3-3)).
 
@@ -1672,7 +1682,7 @@ function dflt<T>(): T {
     _ => refuse "dflt takes a string"
   }
 }
-const k: "b" = dflt() // refused: return: expected "b", got string (in `dflt`
+const k: "b" = dflt() // refused: return: expected "b", got "" (in `dflt`
 ```
 
 **Calling a shape function from inside one.** A shape function can call itself, or another shape function,
