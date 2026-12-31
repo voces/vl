@@ -78,7 +78,9 @@ Parameters and results may be `i32`, `i64`, `f32`, `f64`, `boolean`, `string` or
 extern function ask(question: string): string
 extern function save(name: string, data: readonly u8[]): boolean
 
-export function saveNote() { save("note.txt", ask("What is the note?").bytes()) }
+export function saveNote() {
+  save("note.txt", ask("What is the note?").bytes())
+}
 ```
 
 A string and a `u8[]` are copied, so neither side sees what the other changes later. Write
