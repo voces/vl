@@ -4,18 +4,15 @@
 //
 // `clone` is for a copy to change freely, and for tests that start from one complete value. `patch` is for state that is
 // replaced and never written: what didn't change stays the same object, so `===` finds what did. A copy has the
-// fields that its type names. NOT here: a copy of one level, which `xs.slice()` gives for a list.
+// fields that its type names. NOT here: a copy of one level, which `xs.slice(0)` gives for a list.
 
 import { panic } from "std:panic"
 
-// `self` copied all the way down, with `changes` if given: `unit.clone({ hp: 0, pos: { x: 5 } })`. Records are merged,
-// any other value is replaced. The copy shares only functions with `self` and `changes`. What `self` holds twice is
-// copied twice, and a value that contains itself stops the program.
+// `self` copied all the way down, then `changes` made in the copy: `unit.clone({ hp: 0, pos: { x: 5 } })`. Records are
+// merged, any other value is replaced. The copy shares only functions with `self` and `changes`. A record that `self` holds
+// twice, or that contains itself, is one record in the copy too; a list, map or set held twice is copied twice.
 export function clone<T, P>(self: T, changes: P = null): T {
-  return match P {
-    null => copy<T>(self, null, 0)
-    _ => changed<T, P>(self, changes)
-  }
+  return begin(self, changes, __may_repeat__(self))
 }
 
 // `self` with `changes`, merged as `clone` does, but not copied: only the records on the way to a change are new, and the
@@ -25,36 +22,35 @@ export function patch<T, P>(self: T, changes: P): T {
   return patched<T, P>(self, changes)
 }
 
-// `x` copied with the changes `p`.
-function changed<T, P>(x: T, p: P): T {
+// `x`, which is a copy already, with the changes `p` made in it.
+function changed<T, P, Met>(x: T, p: P, met: Met): T {
   return match P {
     record => match T {
       record => {
         allKnown<T, P>()
-        { for field f: F in T: match F {
-          _ => {
-            const name = f.name
-            changedField<F, P, typeof name>(x.[f], p, name)
-          }
-        } }
+        for field f: F in T {
+          const name = f.name
+          x.[f] = changedField<F, P, typeof name, Met>(x.[f], p, name, met)
+        }
+        x
       }
       _ => {
         const base = __without_new__(x)
-        if base is T { copy<T>(p, null, 0) } else { changed(base, p) as T }
+        if base is T { copy<T, Met>(p, met) } else { changed(base, p, met) as T }
       }
     }
-    _ => copy<T>(p, null, 0)
+    _ => copy<T, Met>(p, met)
   }
 }
 
-// Field `name`, which is `x`, copied with what `p` changes in it.
-function changedField<F, P, Name>(x: F, p: P, name: Name): F {
+// What field `name`, which holds `x`, gets from `p`: `x` itself where that does not name it.
+function changedField<F, P, Name, Met>(x: F, p: P, name: Name, met: Met): F {
   for field g: G in P {
     const other = g.name
     const same: Name = name
-    if same is typeof other { return changed<F, G>(x, p.[g]) } else {}
+    if same is typeof other { return changed<F, G, Met>(x, p.[g], met) } else {}
   }
-  return copy<F>(x, null, 0)
+  return x
 }
 
 function patched<T, P>(x: T, p: P): T {
@@ -141,47 +137,70 @@ function noField<T>() {
   }
 }
 
-// `x` copied. `depth` counts the records around it, and `above` is one of them, a later one each time their number has
-// doubled: in a value that contains itself, the walk meets it again.
-function copy<T>(x: T, above: {} | null, depth: i32): T {
+// The copies of the records met so far, by the record. Null where no record can come twice.
+type Copies = IdentityMap<{}, {}>
+
+function begin<T, P, May>(x: T, p: P, _may: May): T {
+  return match May {
+    null => cloned<T, P, null>(x, p, null)
+    _ => cloned<T, P, Copies>(x, p, IdentityMap())
+  }
+}
+
+function cloned<T, P, Met>(x: T, p: P, met: Met): T {
+  return match P {
+    null => copy<T, Met>(x, met)
+    _ => changed<T, P, Met>(copy<T, Met>(x, met), p, met)
+  }
+}
+
+// `x` copied. A record is copied before what it holds, so a value that contains itself finds the copy.
+function copy<T, Met>(x: T, met: Met): T {
   return match T {
     string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => x
-    (infer U) | null => if x == null { null } else { copy<U>(x, above, depth) }
+    (infer U) | null => if x == null { null } else { copy<U, Met>(x, met) }
     (infer E)[] => {
       const out: E[] = []
-      for v in x { out.push(copy<E>(v, above, depth)) }
+      for v in x { out.push(copy<E, Met>(v, met)) }
       out
     }
     Map<infer K, infer V> => {
       const out = Map<K, V>()
-      for k, v in x { out.set(copy<K>(k, above, depth), copy<V>(v, above, depth)) }
+      for k, v in x { out.set(copy<K, Met>(k, met), copy<V, Met>(v, met)) }
       out
     }
     Set<infer E> => {
       const out = Set<E>()
-      for v in x { out.add(copy<E>(v, above, depth)) }
+      for v in x { out.add(copy<E, Met>(v, met)) }
       out
     }
     IdentityMap<infer K, infer V> => {
       const out = IdentityMap<K, V>()
-      for k, v in x { out.set(copy<K>(k, above, depth), copy<V>(v, above, depth)) }
+      for k, v in x { out.set(copy<K, Met>(k, met), copy<V, Met>(v, met)) }
       out
     }
     IdentitySet<infer E> => {
       const out = IdentitySet<E>()
-      for v in x { out.add(copy<E>(v, above, depth)) }
+      for v in x { out.add(copy<E, Met>(v, met)) }
       out
     }
-    record => {
-      if above != null && x === above { panic("`clone` can't copy a value that contains itself") }
-      const next: {} | null = if depth & (depth - 1) == 0 { x } else { above }
-      { for field f: F in T: copy<F>(x.[f], next, depth + 1) }
+    record => match Met {
+      null => { for field f: F in T: copy<F, Met>(x.[f], met) }
+      _ => {
+        const had = met[x]
+        if had is T { had } else {
+          const r: T = { for field f: F in T: x.[f] }
+          met[x] = r
+          copyParts<T, Met>(r, met)
+          r
+        }
+      }
     }
     union => {
       for member M in T {
         match M {
-          record => if x is M && !isMore<M, T>(x) { return copy<M>(x, above, depth) }
-          _ => if x is M { return copy<M>(x, above, depth) }
+          record => if x is M && !isMore<M, T>(x) { return copyMember<M, T, Met>(x, met) }
+          _ => if x is M { return copy<M, Met>(x, met) }
         }
       }
       // Some member fits, whatever they are.
@@ -190,7 +209,39 @@ function copy<T>(x: T, above: {} | null, depth: i32): T {
     function => x
     _ => {
       const base = __without_new__(x)
-      if base is T { x } else { copy(base, above, depth) as T }
+      if base is T { x } else { copy(base, met) as T }
+    }
+  }
+}
+
+// Puts a copy of what each field of `r` holds in its place.
+function copyParts<T, Met>(r: T, met: Met) {
+  for field f: F in T {
+    match F {
+      string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
+      function => {}
+      _ => {
+        r.[f] = copy<F, Met>(r.[f], met)
+      }
+    }
+  }
+}
+
+// `x` copied as the member `M` of its union, which it is. It may be another member too, so it is read field by field.
+function copyMember<M, T, Met>(x: T, met: Met): M {
+  const r: M = { for field f: F in M: if x is M {
+    const v = x.[f]
+    if v is F { v } else { panic("std:copy lost a field") }
+  } else { panic("std:copy lost a member") } }
+  return match Met {
+    null => copy<M, Met>(r, met)
+    _ => {
+      const had = met[x]
+      if had is M { had } else {
+        met[x] = r
+        copyParts<M, Met>(r, met)
+        r
+      }
     }
   }
 }

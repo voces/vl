@@ -311,6 +311,7 @@ program's exports, on every host, also on one that you write.
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
+| `std:copy` | copies of a value, as it is or with changes ([STD3.11](#std3-11)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
@@ -1074,3 +1075,75 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 > Status: partial: `toJson` refuses some unions of two records where a field, or one inside it, is `readonly` in one and
 > has another number type in the other, such as `{ readonly n: f64 | string }` and `{ n: i32 | string }`, as a test
 > between them is ([records.md §T4.9](records.md#t4-9)). The error names a line of `std:json` and not the call.
+
+### <a id="std3-11"></a>**STD3.11** Copying a value, with changes
+
+`x.clone()` from `std:copy` is a copy of `x` all the way down. `x.clone(changes)` is a copy with some fields changed.
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { hp: i32, pos: { x: f64, y: f64 }, tags: string[], target: string | null }
+const base: Unit = { hp: 10, pos: { x: 1, y: 2 }, tags: ["a"], target: "z" }
+const a = base.clone()
+a.pos.x = 9
+print(base.pos.x) // prints 1
+const b = base.clone({ hp: 0, pos: { x: 5 }, target: null })
+print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
+```
+
+**Changes.** Where a field has one record type, the changes to it are merged: a field that they do not name keeps its
+value. Any other value is replaced, also a list, a map, a union and a record that may be `null`, so the changes give
+it whole. Each value has to fit its field, and an error is at the field:
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { hp: i32, pos: { x: f64, y: f64 } | null }
+const base: Unit = { hp: 10, pos: null }
+const a = base.clone({ hq: 0 }) // refused: this object literal sets `hq`, which Unit does not declare
+const b = base.clone({ hp: "x" }) // refused: field `hp`: expected i32, got "x"
+const c = base.clone({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
+```
+
+The changes can also be a variable or a parameter without a type, for a function that makes test values. An error is then
+at the call:
+
+```vl
+import { clone } from "std:copy"
+
+const base = { hp: 10, name: "n" }
+function unit(changes) { return base.clone(changes) }
+print(unit({ hp: 3 }).hp) // prints 3
+```
+
+**What `clone` copies:**
+- **Records, lists, maps, sets, and the keys of maps**, also those of an `IdentityMap`, which therefore does not find
+  the original's keys. The copy shares none of them with `x` or with the changes.
+- **A function** is shared, with the variables that it uses.
+- **A record** has the fields that its type names. A field that only the value has is left out, as in `toJson`
+  ([STD3.10a](#std3-10a)).
+- **A value that `x` holds twice** is copied twice.
+- **A value that contains itself** stops the program with an error.
+
+**`x.patch(changes)`** gives `x` with the same changes and shares what did not change. Only the records on the way to a
+change are new:
+
+```vl
+import { patch } from "std:copy"
+
+const state = { pos: { x: 1, y: 2 }, tags: ["a"] }
+const next = state.patch({ pos: { x: 5 } })
+print(next.pos === state.pos) // prints false
+print(next.tags === state.tags) // prints true
+print(state.patch({ pos: { x: 1 } }) === state) // prints true
+```
+
+If no field gets another value, the result is `x` itself, and the same holds for each record in it. Records, lists, maps,
+sets and functions are the same if `===` says so, and other values if `==` does. A NaN is the same as a NaN, and `0.0` is not
+the same as `-0.0`.
+
+> Why: Records are shared and can be written, so a copy of one level would still share what is inside it. `patch` is for
+> state that is replaced and never written, where `===` then finds what changed. Merging stops at a union and at
+> `null`, because there may be no record to merge into. The changes have no type that you could write, since the compiler sees
+> which fields a call names.

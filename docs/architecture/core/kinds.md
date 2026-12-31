@@ -97,6 +97,11 @@ gives a node in a copy a number of its own, and every such table is read and wri
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
 the spec leaves free to change (STD3.10a).
 
+**The changes that a call of `std:copy` writes** (`records.vl:changesAt`): the second argument of `clone` or `patch` is
+read at the type of the first. A record written out for one record type is made of the fields that it names, each at the
+type it has there, and any other value goes to the whole type. So the record that std merges by a walk already has the
+right types, and an error is told at its field (STD3.11).
+
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
 that its name gives in `x` there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
@@ -153,4 +158,5 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - An instance walks at most 500 copies.
 - Only a variable of the function is read as the record walked by a test. A variable of the module, `r.at.[f]` after `r.at is M`, `(x).[f]`,
   a copy of `x`, `x.[f]` past a call of a function that tests it, and one in a function inside the test go by the type alone.
-- A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).
+- A walk that sets a record's fields one by one refuses one that holds a function, and a walk's body holds no function
+  (T9.12, T9.12a, S2.3a).
