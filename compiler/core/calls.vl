@@ -83,6 +83,7 @@ import {
   isStd,
   noteAsk,
 } from "./record"
+import { notesTyped } from "./redundant"
 import { isSpread, lookedAt, restOf } from "./build_lists"
 import { isBare, isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
@@ -245,12 +246,10 @@ import {
   isGone,
   isNum,
   isTemp,
-  isTypedNumber,
   mayBeNull,
   meets,
   noValue,
   noteRises,
-  notesNeeded,
   nothing,
   operand,
   placeName,
@@ -1953,14 +1952,12 @@ function run(
     os,
   )
   for p, k in i.params {
-    // Without its annotation it would be an `i64` there.
-    const by = vs[k].read
+    // A constant with no type written would be an `i64` there.
     if p == I32
       && loose[k]
-      && by != null
-      && isTypedNumber(w, by)
+      && !isNumberSaid(vs[k])
       && useOf(w, i, k, Set(), (x) => x.wide) != null {
-      notesNeeded(w, by)
+      notesTyped(w, textAt(nodes, left_, k), 0)
     }
   }
   if i.result == VOID || i.result == NEVER {
@@ -2443,6 +2440,13 @@ function nearest(
     }
   }
   if wide.length == 0 { return done(at(types), types) }
+  // Notes that the try of `k` at an `i64` is dropped. What it gave the variables that functions share goes with it.
+  const dropped = (k: i32) => {
+    const by = w.i.key + " " + noteOf(k)
+    if w.i.near || w.run.dropped.has(by) { return }
+    w.run.dropped.add(by)
+    w.run.drops = true
+  }
   // Where a use needs the result as an `i32`, those that make it an `i64` stay `i32`s.
   if w.i.narrow.has(factAt(w, node)) {
     const result = at(types)?.result ?? -1
@@ -2451,6 +2455,7 @@ function nearest(
       const one = at(types)
       if one == null || !isRight(w, one) || one.result != result {
         types[k] = I32
+        dropped(k)
       }
     }
     return done(at(types), types)
@@ -2458,21 +2463,15 @@ function nearest(
   // As many of them as the body takes at an `i64`. One that it does not take stays an `i32`.
   const all = types.slice(0, types.length)
   for k in wide { all[k] = I64 }
-  // A walk that is `near` leaves nothing of a try that is dropped. Where no call looked further it says the same.
-  const isNear = !w.i.near && !isBent(w, own)
-  const takes = (types: i32[]): boolean => {
-    const isTaken = () => {
-      const i = ask(types)
-      return i == null || isRight(w, i)
-    }
-    return (!isNear || searched(w, isTaken)) && isTaken()
-  }
-  if takes(all) { return done(at(all), all) }
+  const most = at(all)
+  if most == null || isRight(w, most) { return done(most, all) }
   for k in wide {
     types[k] = I64
-    if wide.length == 1 || !takes(types) {
+    const one = if wide.length == 1 { null } else { at(types) }
+    if one == null || !isRight(w, one) {
       types[k] = I32
       w.i.shorts.add(noteOf(k))
+      dropped(k)
     }
   }
   return done(at(types), types)

@@ -607,8 +607,8 @@ print(half(n)) // prints 1
 print(half(3)) // prints 1
 ```
 
-A literal argument is different, because it has no other use that fixes its type. It can take the
-type the body needs: see [T9.5a](#t9-5a) for whole numbers and [T9.5b](#t9-5b) for the rest.
+A literal argument, or a constant that stands for one ([types.md §T2.4](types.md#t2-4)), is different,
+because it has no other use that fixes its type. It can take the type the body needs: see [T9.5a](#t9-5a) for whole numbers and [T9.5b](#t9-5b) for the rest.
 
 **Assigning to a nullable variable.** Assigning the parameter to a nullable variable, field or
 element does not fix the parameter's type for other calls. An argument with a type of its own keeps it,
@@ -630,7 +630,7 @@ if s != null {
 [T9.5b](#t9-5b) also hold for a parameter annotated with a type parameter that has no bound, such as
 `T`, `T[]` or `{ v: T }`, when the call writes no type arguments. They hold for a function nothing
 calls, too.
-- If a literal argument takes a type from the body, `T` is that type, and every other argument for
+- If such an argument takes a type from the body, `T` is that type, and every other argument for
   `T` must convert to it. With `n: i32`, `f(1, n)` makes `T` an `i64` when the body assigns the first
   parameter to an `i64`.
 - Otherwise `T` is found as [T9.6](#t9-6) says. An existing `{ x: i32 }` never becomes
@@ -661,7 +661,8 @@ print(outer(k)) // prints 2147483648
 **What needs an `i64`.** The function assigns, passes or returns the parameter where `i64` or
 `i64 | null` is declared. It may do so directly or through an unannotated variable. Passing the
 parameter on to an unannotated parameter that needs an `i64` is such a use too, through any number of
-functions. Arithmetic on the parameter, as in `const b: i64 = x + 1`, `next(x + 1)` or `t += x`, is not.
+functions. Arithmetic on the parameter, as in `const b: i64 = x + 1`, `next(x + 1)` or `t += x`, is not,
+and neither is passing on an `if` or a `match` that gives it.
 
 **Which numbers this works for.** A literal, a constant ([types.md §T2.4](types.md#t2-4)), and
 arithmetic on these. An `if`, a `match`, and a variable that is not a constant keep the type they have.
@@ -672,12 +673,14 @@ When a hexadecimal, octal or binary literal becomes an `i64` it is read as one, 
 an `i64`:
 - an index, or the start or end of a range;
 - a place declared `i32`, or arithmetic that goes to one;
+- a comparison by `==` or `!=` with an `i32`;
 - a place declared `f64`, or arithmetic with a float ([types.md §T2.6](types.md#t2-6)).
 
 Such a use counts wherever it is:
 - in the function itself;
 - in a function that the parameter is passed to;
-- where the result of the call goes, even through a variable or out of the function that the call is in.
+- where the result of the call goes, also through a variable that is used in the same function, or out of
+  the function that the call is in.
 
 ```vl
 function at(x) {
@@ -695,9 +698,12 @@ print(r) // prints -2147483648
 
 A type test does not keep it an `i32`, so `x is i32` is false for a number that became an `i64`.
 
-**What a call gives can become an `i64` too.** Where the result is first put in a record or a list, or
-passed through another function, a later use that needs an `i32` no longer reaches the number, and is
-refused:
+**What a call gives or stores can become an `i64` too.** Then a use that needs an `i32` is refused where
+the value was first
+- put in a record or a list;
+- passed through another function, or read from a variable inside one;
+- chosen by an `if` or a `match` beside a literal;
+- stored by the function in an unannotated variable from outside it.
 
 ```vl
 function next(x) {
@@ -706,19 +712,27 @@ function next(x) {
 }
 const p = { a: next(1) }
 print([10, 20, 30][p.a]) // refused: index: expected i32, got i64
+let last = 0
+function keep(x) {
+  last = x // an i64, so `last` is one
+  return next(x)
+}
+print(keep(2)) // prints 3
+print([10, 20, 30][last]) // refused: index: expected i32, got i64
 ```
 
-To fix that, write the type where the result is stored, as in `const p: { a: i32 } = { a: next(1) }`.
+To fix that, write the type where the value is stored, as in `const p: { a: i32 } = { a: next(1) }` or
+`let last: i32 = 0`.
 
 > Why: A literal has no width of its own, so it takes the one the function needs, and arithmetic on it
 > does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. Passing a
-> parameter on counts as a use, so a function gives the same answer called directly or through another
-> one.
+> parameter on counts as a use, so a function gives the same answer called directly or through one that
+> only passes the number on.
 
 > Status: partial: numbers whose types must agree with each other may all stay `i32`s. A number stays an
 > `i32` if a function written in the call has the same type parameter, as in `ap(1, (v) => v)` for
-> `ap<T>(x: T, f: (t: T) => T)`. It may also stay one if a function stores it in an unannotated list or map
-> from outside it.
+> `ap<T>(x: T, f: (t: T) => T)`. It may also stay one if it, or what the call gives, is stored in an
+> unannotated list, map or record field, even where the list then holds `i64`s.
 
 ### <a id="t9-5b"></a>**T9.5b** Other literal arguments take the type the body needs
 

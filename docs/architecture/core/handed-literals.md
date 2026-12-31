@@ -17,7 +17,9 @@ reached the function first, but for what Gaps says of variables that functions s
 | Asks | Of | Read by |
 |---|---|---|
 | which parameter an argument is, as it came in | `Called.hands` (`compiler/core/calls.vl:handedOn`) | `calls.vl:useOf`, `reuse.vl:usesText`, `solve.vl:saysOf` |
-| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen` |
+| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen`, `calls.vl:nearest`, `calls.vl:run` |
+| whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
+| which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
 | the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
@@ -29,10 +31,11 @@ answer goes into, or it would rest on itself and on where a ring of calls was en
 
 A whole number, written in the call or a constant that stands for one (`calls.vl:isNumberSaid`), is an `i32` that the
 call may take. So `calls.vl:nearest` asks of every such call whether the function called, or one that it hands the
-number on to, puts it in an `i64`, by the same `calls.vl:useOf`. It then tries the number as an `i64`, first among
-instances that leave nothing of a try that is dropped (below), and keeps that where nothing is wrong in what runs. Where
-a use of the result needs an `i32`, the walk of the caller notes it for the call (`Instance.narrow`), and the number is
-an `i64` only if the result stays as it is. Of the uses of a function that is being walked in the same ring of calls
+number on to, puts it in an `i64`, by the same `calls.vl:useOf`. It then tries the number as an `i64`, and keeps that
+where nothing is wrong in what runs. A try that is dropped may have given a variable that functions share a type, so the
+first one of each call has the module begin its rounds again without those types (`Run.dropped`,
+`module.vl:settleModule`). Where a use of the result needs an `i32`, the walk of the caller notes it for the call
+(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Of the uses of a function that is being walked in the same ring of calls
 nothing may be known yet: the walks go on until no answer changes, and each of them asks again.
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
@@ -45,8 +48,10 @@ Nor does it count there how often functions are made ([Functions made from what 
 `self_made.vl:rise`). The names of shared variables, of functions inside others and of open parts tell of the walk that
 made them, so `chosen` takes only types without such names out of the search, but for those that the call's own
 arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in which a call took such a type. Where
-nothing that a call reaches is bent, near walks would say what these say. So none are made for the first place of a
-literal, and what they say of an `i64` counts.
+nothing that a call reaches is bent, near walks would say what these say, so none are made.
+
+The annotation of a `const` keeps its number from being an `i64`, so it is never told redundant where a call would take
+the number as one (`redundant.vl:notesTyped`).
 
 A record of a build has the questions about near instances and not the instances, so `reuse.vl:nearStands` asks them again
 once the program's instances are filled.
@@ -58,11 +63,13 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A call tries its literals at other types (`calls.vl:nearest`). Where something that it reaches is bent, what a try that
-  it drops stores in a variable that functions share gives that variable a type, and a store of another type is then
-  refused. A whole number stays an `i32` where a function stores it in a list or a map from outside that began empty: the
-  walk at an `i32` gave that a type first, which refuses the `i64` in the same round. What a try calls through a
-  function type counts as run in the check of what a start reads too early.
+- A whole number stays an `i32` where a function stores it in a list or a map from outside that began empty: the walk at
+  an `i32` gave that a type first, which refuses the `i64` in the same round.
+- Where a use needs the result of a call as an `i32`, a variable that the function stored the number in stays an `i64`.
+- In a ring of functions of which one refuses an `i64` that a call in the ring gave, the order of the functions may decide
+  whether the program is refused.
+- What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
+  too early.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
 - A literal that is handed on is not built at a type that needs the name of a function made inside another, or of one

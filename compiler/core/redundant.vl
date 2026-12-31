@@ -5,12 +5,14 @@
 import { keyedNamed } from "./table"
 import {
   ArrayLit,
+  BinExpr,
   Call,
   FuncDecl,
   Ident,
   LetDecl,
   ObjLit,
   StrLit,
+  Unary,
   declExported,
   tsTypeofOps,
   tsWritesParamNames,
@@ -24,6 +26,7 @@ import { walkedAt } from "./place"
 import { Instance, asideOf, isInside, newInstance } from "./record"
 import { namesKey, shapeOf } from "./shapes"
 import { settle } from "./solve"
+import { I32 } from "./table"
 import { funcOf, heldAt, slotType } from "./types"
 import {
   Binding,
@@ -31,6 +34,7 @@ import {
   Value,
   Walk,
   bare,
+  bindingOf,
   finds,
   holderOf,
   isGone,
@@ -66,6 +70,28 @@ export function findsGiver(w: Walk, b: Binding, v: Value) {
   if n is LetDecl {
     finds(w, b.node, false, plainly("redundant-type", b.ty, b.node, n.letName))
   }
+}
+
+// How many constants named by one another `notesTyped` goes through.
+const MOST_NAMES = 20
+
+// Notes that the annotation of each `const` that the number at `node` reads says more than its value does: `node` goes to
+// a parameter that would take the number as an `i64`. `depth` counts the constants on the way.
+export function notesTyped(w: Walk, node: i32, depth: i32) {
+  if node < 0 || depth > MOST_NAMES { return }
+  const n = nodeAt(bare(node))
+  if n is Unary { notesTyped(w, n.unArg, depth) }
+  if n is BinExpr {
+    notesTyped(w, n.binLeft, depth)
+    notesTyped(w, n.binRight, depth)
+  }
+  if !(n is Ident) { return }
+  const at = bindingOf(w, n.identName)?.node
+    ?? answerOf(w, w.m, n.identName).node
+  const d = if at < 0 { null } else { nodeAt(at) }
+  if !(d is LetDecl) || d.letKw != "const" { return }
+  if d.letType < 0 { return notesTyped(w, d.letInit, depth + 1) }
+  finds(w, at, false, plainly("redundant-type", I32, at, d.letName))
 }
 
 // Whether this walk leaves out the annotation of the binding at `node`.
