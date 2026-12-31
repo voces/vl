@@ -113,6 +113,13 @@ once the call is.
   hexadecimal number.
 - A type parameter bounded by a small integer type (`<T: u8>`) can't be called with a `u8`, which binds it to an `i32`
   (`generics.vl:smallOrWide`). A type argument that is written, or a `u8[]` beside it, works.
+- A generic function doesn't go to a function type with a small integer in it: `const g: (a: u8) => u8 = id`, or `id` for
+  the `(t: T) => T` of a call with a `u8[]`. For a parameter `T | T[]` such a call takes the `u8[]` whole. `id<u8>` and
+  `(x) => id(x)` work, and so do `xs.map(id)` and an `i32[]`.
+- A call that only its second choice for `T` fits ([T9.6](../../spec/functions.md#t9-6)) is refused where a function in the
+  argument says a `u8[]`: `{ on: (x: T) => void } | { on: (x: T[]) => void, all: boolean }`.
+- A list or a record written out in a generic call holds an `i32` for each small integer, also where another argument says
+  that `T` is a `u8`: `f([xs, xs[0]])` for `(T | T[])[]`. A `const` of the written type works.
 - `const K = 65` is an `i32` in what a generic call gives: `const c: u8 = id(K)` is refused, where `id(65)` is not.
 - A function declared in a generic body, or a named lambda, keeps a `u8` parameter where the call hands it one and the
   type parameter is a `u8`, so `c += 1000` in it is then refused.
