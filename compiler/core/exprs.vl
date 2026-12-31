@@ -1,7 +1,7 @@
 // Expressions: each is typed and its code written in one step.
 
 import { isCalled, isOthersEnd, saysNothing } from "./stands"
-import { EARLY, holdsLate } from "./common_records"
+import { refusesLate } from "./common_records"
 import { commonFrom } from "./common_vars"
 import { awaitsType, given, hasNoValue, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
@@ -80,7 +80,7 @@ import {
 } from "./joints"
 import {
   asOwn,
-  asTyped,
+  asTaken,
   byNumber,
   eachNumber,
   isNull,
@@ -165,7 +165,7 @@ import { findsDeep, findsEndless, findsZero, plainly } from "./costs"
 import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
-import { alsoSays, noteOperator, parameterOf, saidOf } from "./says"
+import { alsoSays, noteOperator, parameterOf, saidOf, wideAt } from "./says"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -247,7 +247,6 @@ import {
   Way,
   alikeBase,
   asDeclared,
-  asTaken,
   asWide,
   asked,
   badConstant,
@@ -328,7 +327,6 @@ import {
   toSlot,
   twinsMeet,
   unbuilt,
-  wideHere,
   widen,
   widerOf,
   writtenLike,
@@ -688,9 +686,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     return if f == null { noValue() } else { functionValue(w, f, node, null) }
   }
   if isFinished(w, b, node) { return noValue() }
-  if holdsLate(w, b.ty) && !w.kept.includes(node) {
-    return unbuilt(w, node, EARLY)
-  }
+  if !w.kept.includes(node) && refusesLate(w, b.ty, node) { return noValue() }
   if w.unset.includes(b.slot) {
     halfBuilt(w, b, node, false)
     if b.parts != null { return noValue() }
@@ -796,9 +792,7 @@ function firstStore(
     return noValue()
   }
   const was = v.ty
-  const shown = if asTyped(w, v, node) { was } else { -1 }
-  asOwn(w, v, node)
-  asTaken(w, v)
+  const shown = if asTaken(w, v, node, true) { was } else { -1 }
   if b.cell != "" {
     // Only a store of the module itself types it, wherever the functions stand that store in it too.
     if w.i.decl >= 0 {
@@ -831,7 +825,7 @@ function firstStore(
 
 // Whether a store of `v` makes `b`, a `let` with neither a type nor a value, one that may be null too, from the
 // next round on.
-function addsNull(w: Walk, b: Binding, v: Value): boolean {
+function addsNull(w: Walk, b: Binding, v: Value, node: i32): boolean {
   // One of a record that no value can be yet takes null, and a value says what that record is.
   if !b.bare || isGone(v.ty) || v.ty == VOID || leftOut(w.ts, b.ty).length > 0 {
     return false
@@ -848,7 +842,7 @@ function addsNull(w: Walk, b: Binding, v: Value): boolean {
   // What another store of this round said of it stays.
   const now = h.raised[factIn(w, h, b.node)]
   if isNull && now != null && now != NULL { return true }
-  const own = if !isNull { now ?? b.ty } else if v.tree == null { wideHere(w, takenType(v)) } else { aloneType(v.tree) }
+  const own = if !isNull { now ?? b.ty } else if v.tree == null { wideAt(w, takenType(v), node) } else { aloneType(v.tree) }
   raise(w, h, b.node, nullable(w.ts, own))
   return true
 }
@@ -861,7 +855,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.named >= 0 && isOpen(w.opens, b.ty) {
     meets(w, v.named, b.ty, "place", node)
   }
-  if addsNull(w, b, v) { return plain(b.ty, ovOf(-1)) }
+  if addsNull(w, b, v, node) { return plain(b.ty, ovOf(-1)) }
   let o: Opnd = ovOf(-1)
   const h = keeperOf(w, b, b.width)
   if b.width >= 0 && canChange(w, h) {
@@ -933,7 +927,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     && hasPart(w.ts, v.ty, [UNKNOWN]) {
     return noValue()
   }
-  const full = fills(w, b, v)
+  const full = fills(w, b, v, node)
   addsWord(w, b, v)
   if b.width >= 0
     && !canChange(w, h)
@@ -1024,7 +1018,7 @@ function addsLeft(ts: Types, to: i32, from: i32): boolean {
 // no type written, the `let` is that value's type or null from the next round on. This round still
 // refuses the value, so a round that is not walked again leaves no store out. Gives that type where `v` is that first
 // one, else `NEVER`.
-function fills(w: Walk, b: Binding, v: Value): i32 {
+function fills(w: Walk, b: Binding, v: Value, node: i32): i32 {
   if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return NEVER }
   if isGone(v.ty)
     || v.ty == VOID
@@ -1033,7 +1027,7 @@ function fills(w: Walk, b: Binding, v: Value): i32 {
   }
   const h = keeperOf(w, b, b.node)
   if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return NEVER }
-  const own = if v.tree == null { wideHere(w, takenType(v)) } else { aloneType(v.tree) }
+  const own = if v.tree == null { wideAt(w, takenType(v), node) } else { aloneType(v.tree) }
   const full = nullable(w.ts, own)
   raise(w, h, b.node, full)
   return full
@@ -3635,7 +3629,7 @@ function choiceOfFunctions(w: Walk, a: Arm, b: Arm, want: i32): i32 {
       const t = knownAs(w.ts, d.at)
       if !types.includes(t) { types.push(t) }
       all.push(
-        if isKnown(w.ts, m) && w.run.fitsSeveral(w, ownOf(w.ts, m), places, arm.node) { m } else { t },
+        if isKnown(w.ts, m) && w.run.fitsSeveral(w, ownOf(w.ts, m), places) { m } else { t },
       )
     }
   }

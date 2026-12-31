@@ -42,7 +42,16 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { every, find, findIndex, mapIndexed, some } from "std:array"
+import {
+  concat,
+  every,
+  find,
+  findIndex,
+  includes,
+  mapIndexed,
+  reduce,
+  some,
+} from "std:array"
 import { deliver } from "./deliver"
 import { isAssigned } from "./free_names"
 import { asideFor } from "./grants"
@@ -54,8 +63,16 @@ import { given, isOpen } from "./opens"
 import { testedTo } from "./nulls"
 import { meaningsOf } from "./overloads"
 import { Answer, Holes } from "./record"
-import { hasPart, membersOf, same, unionOf } from "./shapes"
-import { I32, NEVER, NULL, intText, setBody } from "./table"
+import {
+  hasPart,
+  isSmall,
+  membersOf,
+  same,
+  shapeMembers,
+  unionOf,
+  wideOf,
+} from "./shapes"
+import { I32, NEVER, NULL, STR, intText, setBody } from "./table"
 import { asideIn, isBelow, partAt } from "./tops"
 import {
   annTsOf,
@@ -100,11 +117,11 @@ export function unsaid(w: Walk): i32 { return sign(w, "?") }
 
 export function ownMark(w: Walk): i32 { return sign(w, "-") }
 
-// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound, or a plain `as`
-// in it asks what it hands back.
+// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound or stands for a
+// small integer, or a plain `as` in it asks what it hands back.
 export function isSaying(w: Walk): boolean {
   const own = typeNames(w)
-  return own.casts || own.list.some((p) => p.bounded)
+  return own.casts || own.small || own.list.some((p) => p.bounded)
 }
 
 // The marks of a value of which the text says nothing and of one of each type parameter.
@@ -132,6 +149,7 @@ export function typeNames(w: Walk): TypeNames {
     list: [],
     firsts: Map(),
     casts: texts.casting.has(w.i.decl),
+    small: false,
   }
   w.typeNames = out
   for f in texts.around[w.i.decl] ?? [] {
@@ -152,6 +170,7 @@ export function typeNames(w: Walk): TypeNames {
       )
     }
   }
+  out.small = out.list.some((p) => wideOf(w.ts, p.arg) != p.arg)
   return out
 }
 
@@ -406,9 +425,9 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
     if part < 0 {
       // A function that the program declares for `[]` may give what it is asked with.
       const had = if around.deep > 0 { null } else { w.says[factAt(w, bare(node))] }
-      const isOwn = same(w.ts, from, ownMark(w))
+      const isOwn = [ownMark(w), STR].some((m) => same(w.ts, from, m))
         && (step.field != "" || around.deep == 0)
-      return had ?? (if isOwn { from } else { unsaid(w) })
+      return had ?? (if isOwn { ownMark(w) } else { unsaid(w) })
     }
     const orNull = isMaybe
       || step.field == "" && kindOf(w.ts, from).form == "map"
@@ -673,6 +692,21 @@ function parameterIn(w: Walk, said: i32, t: i32): string {
     return if t < 0 || arg < 0 || staysWithin(w, t, arg) { intText(at) } else { "" }
   }
   return if isUnclear(w, one) { "" } else { NONE }
+}
+
+// Type `t` of the value of `node` as a place takes it that has no written type and may hold another value later: with an
+// `i32` for a small integer (T1.3). One that the text says is of a type parameter is stored where the body writes that,
+// and stays; where the text doesn't say, one of a type that a type parameter stands for counts as such.
+export function wideAt(w: Walk, t: i32, node: i32): i32 {
+  const wide = wideOf(w.ts, t)
+  if wide == t || !typeNames(w).small { return wide }
+  const p = if node < 0 { "" } else { parameterOf(w, node, t) }
+  if p != "" { return if p == NONE { wide } else { t } }
+  const own = typeNames(w).list.reduce(
+    (all: i32[], x) => all.concat(shapeMembers(w.ts, x.arg)),
+    [],
+  )
+  return if shapeMembers(w.ts, t).every((m) => !isSmall(m) || own.includes(m)) { t } else { wide }
 }
 
 // For each type parameter of function `a`, the one of the instance being walked that the arguments say it is, as

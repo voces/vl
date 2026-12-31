@@ -42,6 +42,10 @@ export function rev(b: u8[]): u8[] {
   }
   return out
 }
+export function next(b: u8) { return b + 1 }
+export function same(b: i8, w: i16) { return if b == 0 { w } else { b } }
+export function first(s: string) { return s[0] }
+export const top: u16 = 65535
 type Box = { v: i32 }
 export function box(v: i32): Box { return { v: v } }
 export function unbox(b: Box): i32 { return b.v }
@@ -73,6 +77,7 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
     assertEq(x.wide(21n), 42n, "i64");
     assertEq(x.half(3), 1.5, "f64");
     assertEq(x.narrow(0.5), 0.5, "f32");
+    assertEq([x.next(255), x.same(-128, 0), x.same(0, -32768), x.first("a"), x.top], [256, -128, -32768, 97, 65535], "small integers");
     assertEq(x.not(false), true, "boolean both ways");
     assertEq(x.isPos(3), true, "an inferred boolean result");
     assertEq(x.shout("héllo"), "héllo!", "string both ways");
@@ -104,6 +109,9 @@ test("loader: a value outside its kind is refused by name", { skip: SKIP }, asyn
   const x = (await load(build(KINDS), { print: () => {} })).exports;
   await refused("i32 1.5", () => x.add(1.5, 1), "export `add` argument 0");
   await refused("i32 2^31", () => x.add(2 ** 31, 1), "export `add` argument 0");
+  await refused("u8 256", () => x.next(256), "256 is not a u8");
+  await refused("i8 -129", () => x.same(-129, 0), "-129 is not a i8");
+  await refused("i16 0.5", () => x.same(0, 0.5), "export `same` argument 1");
   await refused("i64 number", () => x.wide(1), "export `wide` argument 0");
   await refused("i64 2^63", () => x.wide(2n ** 63n), "export `wide` argument 0");
   await refused("boolean 1", () => x.not(1), "export `not` argument 0");

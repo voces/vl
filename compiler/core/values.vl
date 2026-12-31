@@ -195,7 +195,6 @@ import {
   unionOf,
   unnamed,
   wideOf,
-  wideTaken,
 } from "./shapes"
 import { givingAny, split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
@@ -448,6 +447,7 @@ export type TypeNames = {
   list: TypeName[],
   firsts: Map<i32, i32>,
   casts: boolean,
+  small: boolean,
 }
 
 // The type texts of a module that name a type parameter by the scope they are in, with the function that declares it and
@@ -775,6 +775,8 @@ export type Run = {
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   loopValue: (w: Walk, node: i32, want: i32) => Value,
+  // Type `t` of the value of `node`, or -1, as a new place takes it that may hold another value later (`says.vl:wideAt`).
+  wideAt: (w: Walk, t: i32, node: i32) => i32,
   // The statements of a block, the last of them by the function given.
   block: (w: Walk, nodes: i32[], last: (s: i32) => void) => void,
   walk: (i: Instance) => void,
@@ -796,8 +798,8 @@ export type Run = {
   // Whether a call through `to`, a function type, of a value of type `from` gives what one through the function
   // type that `from` has beside its function would (stands.vl).
   staysKnown: (w: Walk, from: i32, to: i32) => boolean,
-  // Whether function `own`, the value of `node`, fits several of the function types `to`, and its own types pick none.
-  fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
+  // Whether function `own` lacks the types that say which of the function types `to` it goes to.
+  fitsSeveral: (w: Walk, own: i32, to: i32[]) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
   lacks: (w: Walk, from: i32, to: i32) => string,
   noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
@@ -2372,17 +2374,8 @@ export function asWide(ts: Types, v: Value): Value {
   return widenedTo(ts, v, wideOf(ts, v.ty))
 }
 
-// Gives `v` the type that a new place without a type takes from it: a `let`, or a part of a new list, map or record.
-export function asTaken(w: Walk, v: Value): Value {
-  return widenedTo(w.ts, v, wideHere(w, v.ty))
-}
-
-// Type `t` as such a place takes it.
-export function wideHere(w: Walk, t: i32): i32 {
-  return wideTaken(w.ts, t, w.i.types.values())
-}
-
-function widenedTo(ts: Types, v: Value, to: i32): Value {
+// `v` at type `to`, which `wideOf` or `says.vl:wideAt` gave for its own.
+export function widenedTo(ts: Types, v: Value, to: i32): Value {
   if to == v.ty { return v }
   const small = smallRange(shapeOf(ts, v.ty))
   if v.room < 0 && small != null && small.least == 0 {
@@ -2759,7 +2752,7 @@ function functionsInside(
       )
       if all.length > 1
         && isKnown(w.ts, own)
-        && w.run.fitsSeveral(w, own, all, node) {
+        && w.run.fitsSeveral(w, own, all) {
         fault(w, node, { q: "several fit", on: to })
         return false
       }

@@ -7,7 +7,8 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
 `intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
-no refusal but one under Gaps depends on it.
+no refusal but one under Gaps depends on it. A place of a small integer type holds only numbers of that type, and a
+place without a written type that may be written later never has one.
 
 ## Interface
 
@@ -28,6 +29,8 @@ no refusal but one under Gaps depends on it.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
   `compiler/core/unit.vl:objectOf` makes it the variable's first value and `readFixed` has the code read it.
+- `compiler/core/shapes.vl`: `isSmall`, `smallRange` and `isWithin` say what a small integer type holds, and `wideOf`
+  gives a type with an `i32` for each.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
 
 ## How it works
@@ -81,10 +84,12 @@ e` computes the place once.
 
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) is a type of its own that has the
 room of an `i32` everywhere but in a list, which stores each element in one or two bytes. Since only a number that is
-shown to fit becomes one (`fits.vl:isWithin`, and `values.vl:asSmall` by the bits that `joints.vl:roomOf` counts), no
+shown to fit becomes one (`shapes.vl:isWithin`, and `values.vl:asSmall` by the bits that `joints.vl:roomOf` counts), no
 store cuts anything. A list of them is stored apart from every other list, and `fits.vl:isPackedApart` keeps the two
-from standing in for each other. What makes an `i32` of one is asked in two places: `values.vl:asWide` for operators,
-and `asTaken` for a place that has no written type and can be written later. A list literal at a union of lists of small
+from standing in for each other. `values.vl:asWide` makes an `i32` of one for an operator. `says.vl:wideAt` answers
+what a place without a written type that may be written later takes: an `i32`, but for a value that the program's text
+says is of a type parameter ([lent](lent.md)). `unions.vl:asTaken` gives a value that type for a `let` or a part of a new
+container, and `lists.vl:intoSlot` for a write to one that began empty. A list literal at a union of lists of small
 integers is the one that holds each number written in it, and is refused where none or several do
 (`build_lists.vl:smallIn`).
 

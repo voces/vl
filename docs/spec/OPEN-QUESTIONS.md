@@ -53,7 +53,7 @@ Raised by [functions.md §T10.2](functions.md#t10-2).
 
 **Today.** A literal written at the delivery is admitted directly, and a record literal counts
 as one. Every other value needs `as`, including a `const` whose type is a literal type.
-The `u8` element rule reads a constant the other way: a constant holding a literal is checked
+A small integer ([T1.3a](types.md#t1-3a)) reads a constant the other way: a constant holding a literal is checked
 as that literal at every read, so the two rules disagree on whether a `const` is its literal.
 
 ```vl
@@ -301,6 +301,26 @@ print(box(10)[1]) // prints 11
 field in a `type`, and an order between a field and a declared operator.
 
 **Recommendation: (a) for now.** (b) can be added later without breaking a program that uses (a).
+
+### <a id="q29"></a>Q29. The type of arithmetic on two small integers
+
+Raised by [types.md §T1.3](types.md#t1-3).
+
+**Today.** It is an `i32`, whatever the operands are, and storing the result needs a cast if it may not fit.
+
+```vl
+const bs: u8[] = [200]
+print(bs[0] + bs[0]) // prints 400
+```
+
+**Options.**
+(a) An `i32`, as today: `bs[0] = (bs[0] + 1) as! u8`.
+(b) The small type, and the program stops if the result does not fit: `bs[0] += 1`.
+(c) The small type, and the result wraps: the program above prints 144.
+
+**Recommendation: (a).** Our own code has 58 calculations, such as `c << 8` and `c - '0'`, that (c) would change
+silently, and neither (b) nor (c) removes a cast from it. A change from (a) later alters what programs print, so it
+gets harder with time.
 
 ### <a id="q16"></a>Q16. Tuple types
 

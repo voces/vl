@@ -931,6 +931,9 @@ function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` write
 | a union | a union with more members that stores its values in the same way, such as `A \| B \| C` for an `A \| B` of records |
 | a list, map or set | a `readonly` one, if this table allows it for the elements or values |
 
+A list of small integers is the exception: only a list of the same small type takes it, `readonly` or not
+([T1.3](types.md#t1-3)). Its elements are packed, and code that reads an `i32[]` is made for elements that are not.
+
 The last line at work:
 
 ```vl

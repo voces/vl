@@ -136,8 +136,7 @@ through the same bytes (`record.vl:Saved`).
   one function (`Run.makers`); one that did itself rests on none of the others for it.
 - **The variables that functions share are in the file of the module whose walk made them** (`Module.commons`), with
   the types that uses gave them.
-- An editor asks about bodies, so its builds walk a module with functions inside others again (`Before.whole`), and
-  so does one whose start runs out of order.
+- An editor asks about bodies, so its builds walk a module with functions inside others again (`Before.whole`).
 - **Where types grow, a build takes nothing and saves nothing** (`growth.vl:noteGrowing`). A call that grows is
   refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
   each build looks for an instance that comes to three of its function at wider and wider types, or to half as
@@ -246,7 +245,6 @@ its lambda), and the code of a function, whose key holds how the program stores 
 
 - A file of a module holds the instances and the code of the last program that walked or generated any, so programs
   that use different functions of `std` in turn each make theirs again. In a parallel batch the last to write wins.
-- A module is walked by each build where its top level runs out of order beside a function inside another.
 - A function that another module asks for first, and that makes or takes a function inside another, is walked by each
   build (`saved.vl:isTellable`), and what it calls with it. Its code is still kept.
 - So is a module that knows a function made inside such a one, and one whose file `Run.lost` leaves out, with all that

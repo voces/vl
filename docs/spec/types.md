@@ -47,6 +47,8 @@ in [expressions.md §E2.3](expressions.md#e2-3).
 
 ### <a id="t1-3"></a>**T1.3** Small integers: `u8`, `i8`, `u16`, `i16`
 
+Use these for whole numbers in a small range, and to save memory in lists and `flat` records.
+
 | type | holds |
 | --- | --- |
 | `u8` | 0 to 255 |
@@ -67,17 +69,21 @@ print(twice(bs[0])) // prints 400
 print(bs[0] + bs[0]) // prints 400
 ```
 
-> Open question: whether arithmetic on two values of one small type should give that type.
+> Open question: whether arithmetic on two values of one small type should give that type. Today it gives an `i32`
+> ([Q29](OPEN-QUESTIONS.md#q29)).
 
-A `u8[]` is not an `i32[]`, not even a `readonly` one, since its elements take another size. `.map((x) => x)`
-makes an `i32[]` of it.
+A `u8[]` is not an `i32[]`, not even a `readonly` one ([records.md §T6.2](records.md#t6-2)). `.map((x) => x)` makes an
+`i32[]` of it.
 
-**A number can be stored in a small type if its type or the code that gives it shows that it fits.** These do:
+### <a id="t1-3a"></a>**T1.3a** Storing a number in a small integer type
+
+A number can be stored in a small type if its type or the code that gives it shows that it fits. These do:
 
 - a value of a type that has no other numbers, such as a `u8` for an `i16`, or a `1 | 2` for a `u8`
 - a constant in the range
-- `x & y`, `x | y`, `x ^ y`, `x % n` or `x >>> n` that can have no bits past the type, by the constants and small
-  integers in it: `x & 255`, or `128 | (x & 63)`
+- `x & y`, `x | y`, `x ^ y`, `x % n` or `x >>> n` on `i32`s, if the constants and types in it show that the result is
+  not negative and not too large: `x & 255`, `x >>> 24`, or `128 | (x & 63)`. `x % 256` is not enough for an `i32`
+  `x`, since it can be negative.
 - an `if`, `match` or `??` that gives one of these in each branch
 
 ```vl
@@ -86,8 +92,10 @@ print(low(300)) // prints 44
 const n: i8 = 128 // refused: constant 128 does not fit an `i8`: it holds -128 to 127
 ```
 
-Any other number is refused. Say with a cast what happens if it does not fit: `as!` stops the program
-([expressions.md §E8.3](expressions.md#e8-3)), and `as%` keeps the low bits ([§E8.4](expressions.md#e8-4)):
+Any other number is refused, also one that a comparison such as `x < 256` has tested, and a `const` that began with
+`x & 255`. Say with a cast what happens if it does not fit: `as!` stops the program
+([expressions.md §E8.3](expressions.md#e8-3)), and `as%` keeps the low bits ([§E8.4](expressions.md#e8-4)). Or test
+it with `is` ([T1.3c](#t1-3c)).
 
 ```vl
 function put(bs: u8[], v: i32) { bs[0] = v } // refused: a `u8` holds 0 to 255: write `as! u8`
@@ -103,8 +111,18 @@ print(bs[0]) // prints 44
 bs[0] += 1 // refused: a `u8` holds 0 to 255: write `as! u8`
 ```
 
-**Without a written type, a place that can be written later takes an `i32`:** a `let`, and an element, value or
-field of a new list, map or record. A `const`, a loop variable and an inferred result keep the small type.
+> Why: A store that silently drops bits hides a mistake, and an `i64` is not cut to an `i32` either. Which of the
+> two you want can't be guessed, so the cast says it.
+
+### <a id="t1-3b"></a>**T1.3b** A small integer where no type is written
+
+A place without a written type that can be written later takes an `i32` from a small integer:
+
+- a `let`, and a parameter or loop variable that the code assigns to
+- an element, value or field of a new list, map or record
+
+A `const`, another parameter or loop variable, and an inferred result keep the small type. So does a copy of a whole
+list: `[...bs]` and `bs.slice(0, 2)` are `u8[]`s, and `[...bs, 7]` is an `i32[]`.
 
 ```vl
 const bs: u8[] = [200]
@@ -117,10 +135,28 @@ print(both[0]) // prints 1000
 ```
 
 **Generic functions.** For a `u8[]`, the `T` of a `T[]` is `u8`, and the function works on bytes. A `T` that only
-a single number decides is an `i32`, as in `id(bs[0])` for `function id<T>(x: T): T`. A type written at the call
-decides otherwise: `id<u8>(bs[0])`.
+a single number decides is an `i32`, as in `id(bs[0])` for `function id<T>(x: T): T`. A type written at the call, or
+at the place that takes the result, decides otherwise: `id<u8>(bs[0])`, or `const a: u8 = id(bs[0])`.
 
-**Testing.** For an `i32`, `x is u8` tests the range, and `x` is a `u8` where it holds:
+Inside such a function a variable that begins with a `T` holds `T`s, also a `let`. So a sum needs a type that you name:
+
+```vl
+function sum<T>(xs: T[]): T {
+  let t = xs[0]
+  for i in 1 until xs.length { t = t + xs[i] }
+  return t
+}
+print(sum([1, 2])) // prints 3
+const bs: u8[] = [200, 100]
+print(sum(bs)) // refused: `t`: expected u8, got i32
+```
+
+> Why: A sum that begins with a byte can grow past 255, so a place that can change makes room for it. In a generic
+> function the name `T` promises the caller's own type.
+
+### <a id="t1-3c"></a>**T1.3c** Testing for a small integer
+
+For an `i32`, `x is u8` tests the range, and `x` is a `u8` where it holds:
 
 ```vl
 function f(x: i32) {
@@ -135,9 +171,9 @@ f(7) // prints 7
 f(256) // prints no byte
 ```
 
-> Why: A store that silently drops bits hides a mistake, and an `i64` is not cut to an `i32` either. Which of the
-> two you want can't be guessed, so the cast says it. Places without a written type take an `i32`, so that a sum
-> begun with a byte can grow past 255.
+A small integer is also an `i32`, and any other small type that holds its value. An `i64` or a float is never a `u8`:
+cast it with `as?` ([expressions.md §E8.3](expressions.md#e8-3)). In a `match` on types, put the `u8` arm before the
+`i32` arm, which takes a `u8` too.
 
 ### <a id="t1-4"></a>**T1.4** `void`: functions that return nothing
 
@@ -638,7 +674,8 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 
 VL converts a number for you only when no information can be lost. There are three such conversions,
 and they work everywhere a value goes to a typed place and in arithmetic: `i32` to `i64`, `i32` to
-`f64`, and `f32` to `f64`. A small integer converts as the `i32` that it is ([T1.3](#t1-3)).
+`f64`, and `f32` to `f64`. A small integer converts as the `i32` that it is ([T1.3](#t1-3)), so not
+to an `f32`.
 
 ```vl
 const a: i32 = 3
@@ -1074,6 +1111,7 @@ Records join by [records.md §T4.10](records.md#t4-10).
 | `i32`, `f32` | `i32 \| f32` | neither converts to the other exactly |
 | `u8`, `i16` | `i16` | `i16` holds every `u8` |
 | `u8`, `7` | `u8` | the literal fits a `u8`; `300` gives an `i32` |
+| `u8`, `i8` | `u8 \| i8` | neither holds every value of the other |
 | `f32`, `0.1` | `f32` | the literal takes the `f32`, rounded as in `let x: f32 = 0.1` ([T2.2](#t2-2)) |
 | `i32`, `2.5` | `f64` | `2.5` does not fit `i32`, so it is an `f64`, and `i32` converts to that |
 | `f32`, `9000000000` | `i64 \| f32` | the literal does not fit `f32` exactly, so it is an `i64` |
@@ -1095,6 +1133,9 @@ function show(c: boolean, i: i32, s: f32, l: i64) {
 }
 show(true, 3, 1.5, 7)
 ```
+
+The elements of a list literal join in the same way, and then a small integer becomes an `i32`
+([T1.3b](#t1-3b)): `[b, 7]` for a `u8` `b` is an `i32[]`.
 
 - **A number with a type** converts as in [T2.6](#t2-6). An `i32` beside both an `i64` and an `f64`
   becomes the `i64`.

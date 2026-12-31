@@ -125,15 +125,7 @@ import {
 import { isSpread } from "./build_lists"
 import { Tree, constAt, isFixed, literalTree, namedTree } from "./consts"
 import { knowHanded } from "./handed_facts"
-import {
-  Answer,
-  Event,
-  Instance,
-  Step,
-  bodiesOf,
-  restOn,
-  takenAt,
-} from "./record"
+import { Answer, Event, Instance, bodiesOf, restOn, takenAt } from "./record"
 import {
   BOOL,
   F64,
@@ -158,6 +150,7 @@ import {
   shapeOf,
   showType,
   unnamed,
+  wideOf,
 } from "./shapes"
 import { deliver, isBetween } from "./deliver"
 import {
@@ -249,7 +242,7 @@ import {
 } from "./lists"
 import { isMaps, keyAt, valueAt, walkedIn } from "./maps"
 import { WALK_COUNT, WALK_LIVE, WALK_MARK, WALK_MOVED, WALK_ON } from "./code"
-import { eachWay, literalOf } from "./unions"
+import { asTaken, eachWay, literalOf } from "./unions"
 import { heldAt, slotType } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsDone } from "./building"
@@ -283,7 +276,6 @@ import {
   Unset,
   Value,
   Walk,
-  asTaken,
   asWide,
   askAmong,
   asked,
@@ -727,7 +719,7 @@ function isVariable(node: i32): boolean {
 }
 
 // The lambda that the variable of `n` always is, or -1. Making it does nothing else, so a function above may
-// call it, as it may one declared by name (S3.6).
+// call it, as it may one declared by name.
 function lambdaOf(w: Walk, n: LetDecl): i32 {
   if n.letType >= 0 { return -1 }
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
@@ -848,11 +840,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   // What a test showed of the value that it begins with stays known of it (N2.3).
   const was = v.ty
-  const shown = if written < 0 && asTyped(w, v, n.letInit) { was } else { -1 }
-  if written < 0 {
-    asOwn(w, v, n.letInit)
-    if !fixed { asTaken(w, v) }
-  }
+  const shown = if written < 0 && asTaken(w, v, n.letInit, !fixed) { was } else { -1 }
   const tree = v.tree
   if self == null && written < 0 && fixed && tree != null && isFixed(tree) {
     // Each read takes it at its own type, so whether a whole number fits is judged there.
@@ -1084,11 +1072,7 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   // What uses gave the open parts of the type, the value is made with.
   const raised = raisedTo(w, i.decl)
   const v = expr(w, n.letInit, raised ?? -1)
-  if n.letType < 0 {
-    asTyped(w, v, n.letInit)
-    asOwn(w, v, n.letInit)
-    if n.letKw == "let" { asTaken(w, v) }
-  }
+  if n.letType < 0 { asTaken(w, v, n.letInit, n.letKw == "let") }
   i.born = v.tree != null && isFixed(v.tree)
   i.generic = n.letKw == "let" && n.letType < 0 && isGeneric(w, v.ty)
   const m = v.made
@@ -1951,9 +1935,12 @@ function turnVar(
   said: i32,
   made: Made | null,
 ) {
-  const x = local(w.b, e.ty)
-  if e.ty != NEVER { assign(w.b, x, e.op) }
-  const b = binding(name, node, e.ty, x, false, -1)
+  const ty = if isAssigned(w, body, name) { wideOf(w.ts, e.ty) } else { e.ty }
+  const x = local(w.b, ty)
+  if ty != NEVER {
+    assign(w.b, x, if ty == e.ty { e.op } else { deliverTo(w, e, ty, node) })
+  }
+  const b = binding(name, node, ty, x, false, -1)
   b.made = made
   b.declared = said
   b.open = e.open
@@ -2493,30 +2480,10 @@ function sameParameter(vs: Value[]): i32 {
 function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
   if p is Program {
-    const i = w.i
-    if i.order.length == 0 { i.order = p.progStmts }
-    i.steps = []
-    let last: Step = { node: -1, events: 0, code: 0, vars: 0 }
-    for s in i.order {
-      statement(w, s)
-      const now: Step = {
-        node: s,
-        events: w.events.length,
-        code: w.b.code.body.length,
-        vars: w.b.code.vars.length,
-      }
-      if now.events > last.events
-        || now.code > last.code
-        || now.vars > last.vars {
-        i.steps.push(now)
-        last = now
-      }
-    }
-    walkDropped(w, i.order)
+    for s in p.progStmts { statement(w, s) }
+    walkDropped(w, p.progStmts)
     checkTypeofs(w)
     event(w, "end", "", w.m.root)
-    if i.steps.length == 0 { i.steps.push(last) }
-    last.events += 1
   }
 }
 
@@ -2581,7 +2548,14 @@ function functionBody(w: Walk, i: Instance) {
     if q is Param {
       const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
       const at = unproved(w.ts, ty)
-      const b = binding(q.parName, p, at, param(w.b, at), false, -1)
+      const slot = param(w.b, at)
+      // One without a written type that the body assigns to takes an `i32` from a small integer.
+      const wide = if q.parType < 0 && isAssigned(w, i.decl, q.parName) { wideOf(w.ts, at) } else { at }
+      const x = if wide == at { slot } else { local(w.b, wide) }
+      if x != slot {
+        assign(w.b, x, deliverTo(w, plain(at, ovOf(slot)), wide, p))
+      }
+      const b = binding(q.parName, p, wide, x, false, -1)
       if q.parType < 0 {
         b.declared = everySays(
           w,

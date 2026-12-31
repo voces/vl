@@ -12,7 +12,7 @@ import { repeated } from "./fmt_util"
 import { findingSeverity } from "./finding_sev"
 import { engineFailOffset } from "./engine_msg"
 import { tokenize } from "./lexer"
-import { codeToks, mapTypeEdits } from "./map_respell"
+import { mapTypeEdits } from "./map_respell"
 import { sortStable, u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
@@ -593,8 +593,7 @@ type CliFixEdit = {
   on: boolean,
 }
 // An edit this file's own errors ask for, over a span with 1-based lines and 0-based columns: the
-// span becomes its first `keep` characters, then `txt`; for `FIX_ZERO_BYTES`, what
-// `cliZeroBytesEdit` makes of it. `what` names the fix.
+// span becomes its first `keep` characters, then `txt`. `what` names the fix.
 type CliFixAsk = {
   what: string,
   line: i32,
@@ -609,7 +608,6 @@ const FIX_BRACES = "missing braces"
 const FIX_BRACES_END = ""
 // The names of the asked fixes.
 const FIX_RETURN = "missing return"
-const FIX_ZERO_BYTES = "zero bytes"
 const FIX_CAST = "redundant cast"
 const FIX_STRICT_EQ = "strict equality"
 const FIX_ANNOTATE = "annotate the binding"
@@ -3291,7 +3289,7 @@ function cliCollectFixes(cli: Cli, src: string) {
     rq = rq + 1
   }
   // Of two edits at one offset, the one listed earlier is applied first.
-  for w in [FIX_ZERO_BYTES, FIX_CAST, FIX_STRICT_EQ, FIX_ANNOTATE, FIX_NAME_ARG] {
+  for w in [FIX_CAST, FIX_STRICT_EQ, FIX_ANNOTATE, FIX_NAME_ARG] {
     cliAskedEdits(cli.fix, src, starts, w)
   }
   cliMissingImportEdits(cli.fix, src, clauses, starts, moves)
@@ -3559,9 +3557,6 @@ function cliAskFix(cli: Cli, i: i32) {
   const data = vcDiagData(i)
   if code == "missing-import" || code == "ufcs-not-imported" {
     cliAskImport(cli.fix, data, code == "ufcs-not-imported")
-  } else if code == "filled-zero-bytes" {
-    // A `filled(n, 0)` delivered into a `u8[]`.
-    cliAskSpan(cli.fix, i, FIX_ZERO_BYTES, 0)
   } else if code == "missing-return" && data == "" {
     // A block body's value tail.
     cliAskInsert(cli.fix, FIX_RETURN, diagLine(i), diagCol(i), "return ")
@@ -3647,8 +3642,6 @@ function cliAskedEdits(
     const eo = cliOffOf(starts, a.endLine, a.endCol)
     if a.what != what || so < 0 || eo < so || eo > src.length {
       // Another fix's, or a span outside this source.
-    } else if what == FIX_ZERO_BYTES {
-      cliZeroBytesEdit(fix, src, starts, so, eo)
     } else if what == FIX_RETURN {
       cliPushReturn(fix, so, starts)
     } else if a.txt != "" || (a.keep > 0 && so + a.keep < eo) {
@@ -3736,50 +3729,6 @@ function cliDistinctFiles(cli: Cli): i32 {
     if !seen.includes(k) { seen.push(k) }
   }
   return seen.length
-}
-
-// The edit for the `filled(n, 0)` call spanning `[so, eo)`: it becomes `zeroBytes(n)`, and
-// `zeroBytes` is asked of `std:bytes`. Left alone when the span is no plain `filled(<n>, <fill>)`,
-// or holds a string, a char literal or a comment, which the rewrite would drop or move.
-function cliZeroBytesEdit(
-  fix: CliFixes,
-  src: string,
-  starts: i32[],
-  so: i32,
-  eo: i32,
-) {
-  const call = src.slice(so, eo)
-  if call.slice(0, 7) != "filled("
-    || call.includes("//")
-    || call.includes("\"")
-    || call.includes("'") {
-    return
-  }
-  const toks = codeToks(call)
-  const commas: i32[] = []
-  let depth = 0
-  for t, i in toks {
-    match t.text {
-      "(" | "[" | "{" => {
-        depth = depth + 1
-      }
-      ")" | "]" | "}" => {
-        depth = depth - 1
-      }
-      "," => {
-        if depth == 1 { commas.push(i) }
-      }
-      _ => {}
-    }
-  }
-  const n = commas.length
-  if n == 0 || n > 2 || (n == 2 && commas[1] != toks.length - 3) { return }
-  const last = toks[commas[0] - 1]
-  const txt = "zeroBytes("
-    + call.slice(toks[2].start, last.start + last.text.length)
-    + ")"
-  cliPushFixRepl(fix, so, eo - so, txt, FIX_ZERO_BYTES, starts)
-  cliImpAdd(fix, "zeroBytes", "std:bytes", false)
 }
 
 // Asks for `item` to be imported from `spec`, once. Two method calls (`s.lastIndexOf`,
