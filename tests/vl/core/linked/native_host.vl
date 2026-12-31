@@ -4,6 +4,7 @@ import { IoError, readTextFile } from "std:fs"
 import { expect, fail, it, toEqual } from "std:test"
 import { includes } from "std:array"
 import { startsWith } from "std:str"
+import { ProcessOutput } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   SYSTEM_MODULE,
@@ -12,6 +13,8 @@ import {
   systemName,
 } from "../../../../compiler/check_intrinsics"
 import { compileCore } from "../../../../compiler/core/program"
+import { Import } from "../../../../compiler/core/record"
+import { FLOATS_MODULE } from "../../../../compiler/core/served"
 import { PLAIN, shapeOf } from "../../../../compiler/native/collect"
 import { nativeFile } from "../../../../compiler/native/program"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
@@ -49,9 +52,44 @@ function systemAs(key: string): Text[] {
   ]
 }
 
-// The modules of a program that has the clocks and the system's module, with `src` for its text.
+// The module that prints floats, behind those it imports.
+function floats(): Text[] {
+  const instruction = (local: string, name: string): Import => ({ local, key: "vl:intrinsics", name })
+  return [
+    { key: "std:bytes", src: read("std/bytes.vl"), uses: [] },
+    {
+      key: "std:str",
+      src: read("std/str.vl"),
+      uses: [
+        use("decodeUtf8Unchecked", "std:bytes"),
+        use("zeroBytes", "std:bytes"),
+      ],
+    },
+    {
+      key: "std:fmt",
+      src: read("std/fmt.vl"),
+      uses: [
+        use("padStart", "std:str"),
+        use("decodeUtf8Unchecked", "std:bytes"),
+        instruction("abs", "__abs__"),
+        instruction("clz", "__clz__"),
+        instruction("f64bits", "__f64bits__"),
+        instruction("f64fromBits", "__f64fromBits__"),
+        instruction("floor", "__floor__"),
+      ],
+    },
+    {
+      key: FLOATS_MODULE,
+      src: read("compiler/native/floats.vl"),
+      uses: [use("toString", "std:fmt")],
+    },
+  ]
+}
+
+// The modules of a program that has the clocks and the native modules, with `src` for its text.
 function programOf(src: string): Text[] {
   return [
+    ...floats(),
     ...systemAs(SYSTEM_MODULE),
     { key: "std:time", src: CLOCKS, uses: [] },
     {
@@ -63,6 +101,12 @@ function programOf(src: string): Text[] {
 }
 
 function ran(src: string, moves: boolean, args: string[]): string {
+  const p = result(src, moves, args)
+  expect(decodeUtf8Lossy(p.stderr)).toEqual("")
+  return decodeUtf8Lossy(p.stdout) + "\{p.code}"
+}
+
+function result(src: string, moves: boolean, args: string[]): ProcessOutput {
   forgetTexts()
   const r = compileCore(
     sourcesOf(programOf(src)),
@@ -81,9 +125,7 @@ function ran(src: string, moves: boolean, args: string[]): string {
     fail("has no native code for " + n.refused.join(", "))
   }
   expect(n.wrong.join("\n")).toEqual("")
-  const p = ranNative("host", n.file, args)
-  expect(decodeUtf8Lossy(p.stderr)).toEqual("")
-  return decodeUtf8Lossy(p.stdout) + "\{p.code}"
+  return ranNative("host", n.file, args)
 }
 
 it("the system's module has no error, which a build of std doesn't say", () => {
@@ -168,3 +210,26 @@ it(
     expect(n.refused.includes("the host's proc_id")).toEqual(true)
   },
 )
+
+it("floats have the digits that the hosts print, among other prints", () => {
+  const src = "print(-0.0); print(0.1 + 0.2); print(\"a\"); print(1); print(0.1 as f32)\n"
+    + "const n = 0.0\nfor x in [n / n, 1.0 / n, -1.0 / n, 5e-324, 1.7976931348623157e308, 1e21, 1e-7, 123456789.0] { print(x) }\n"
+    + "for x in [3.4028235e38 as f32, 1e-45 as f32, 16777216.0 as f32, 0.3 as f32] { print(x) }\n"
+    + "const some: (f64 | string | null)[] = [2.5, \"b\", null]\nfor x in some { print(x) }\n"
+  const want = "0\n0.30000000000000004\na\n1\n0.1\n"
+    + "NaN\nInfinity\n-Infinity\n5e-324\n1.7976931348623157e+308\n1e+21\n1e-7\n123456789\n"
+    + "3.4028235e+38\n1e-45\n16777216\n0.3\n2.5\nb\nnull\n0"
+  for moves in [false, true] { expect(ran(src, moves, [])).toEqual(want) }
+})
+
+it("a cast that fails says which number it had", () => {
+  const cast = "function whole(x: f64): i32 { return x as! i32 }\nprint(whole(3.0)); "
+  const end = "\ntrap: wasm `unreachable` instruction executed\n"
+  for w in [["2.75", "2.75 is not a whole number"], ["-1e300", "-1e+300 is out of range"]] {
+    const r = result(cast + "print(whole(\{w[0]}))\n", false, [])
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("3\n")
+    const said = decodeUtf8Lossy(r.stderr)
+    if !said.endsWith(w[1] + end) { fail(said) }
+    expect(r.code).toEqual(1)
+  }
+})
