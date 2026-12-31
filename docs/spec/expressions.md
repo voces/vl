@@ -291,6 +291,8 @@ print(max(a, b)) // prints 9
 - **Maps** are equal when they hold the same keys with equal values, in any order.
 - **Sets** are equal when they have the same members, in any order. Whether two members are the same is
   decided as for keys ([records.md §T7.3](records.md#t7-3)).
+- **Identity maps and sets** compare their keys and members with `===` instead
+  ([records.md §T7.6](records.md#t7-6)).
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
@@ -570,7 +572,7 @@ print(true < false) // refused: operator '<' is not defined for boolean and bool
 ### <a id="e3-4"></a>**E3.4** `===` and `!==`
 
 `===` tells whether two values are the very same object. It takes a record, list, map, set or
-function, or one of these that may be `null`.
+function, or a union of these or with `null`.
 
 A list, map or set used as `readonly` is not a copy ([records.md §T6.2](records.md#t6-2),
 [§T7.5](records.md#t7-5)), so it is `===` to the original and to every other `readonly` use of it.

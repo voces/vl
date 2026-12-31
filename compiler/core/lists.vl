@@ -72,6 +72,7 @@ import {
   VOID,
   intText,
   isContainer,
+  isOneForm,
   pairKey,
   sortOf,
   typeAt,
@@ -147,15 +148,17 @@ export function slotOf(w: Walk, t: i32): i32 {
   return if n == null { NEVER } else { n.kids[0] }
 }
 
-// The one type of form `form` among the members of `want`, at which a literal is built, or -1.
+// The one type of form `form` among the members of `want`, a map or set with the node name `name`, at which a literal is built, or -1.
 export function builtAt(
   w: Walk,
   want: i32,
   form: "list" | "record" | "map" | "set",
+  name: string = "",
 ): i32 {
   if want < 0 { return -1 }
   const ms = allMembers(w.ts, want).filter((m) => {
-    return madeAs(w, m).form == form
+    const n = madeAs(w, m)
+    return n.form == form && (form == "record" || n.name == name)
   })
   return if ms.length == 1 { knownAs(w.ts, ms[0]) } else { -1 }
 }
@@ -362,7 +365,7 @@ function takeIn(w: Walk, own: i32, slot: i32, seen: Set<i64>) {
   if types.length == 0 {
     const a = kindOf(w.ts, own)
     const b = kindOf(w.ts, slot)
-    if a.form != b.form || a.kids.length != b.kids.length { return }
+    if !isOneForm(a, b) || a.kids.length != b.kids.length { return }
     for k, i in b.kids {
       if holdsFunc(w.ts, k) { takeIn(w, a.kids[i], k, seen) }
     }
@@ -790,9 +793,8 @@ export function isOneStored(w: Walk, t: i32): boolean {
   if t < 0 || isBox(w.ts, t) { return false }
   const ms = membersOf(w.ts, t)
   if ms.length < 2 { return false }
-  const form = madeAs(w, ms[0]).form
-  if form != "list" && form != "map" && form != "set"
-    || !ms.every((m) => madeAs(w, m).form == form) {
+  const n = madeAs(w, ms[0])
+  if !isContainer(n) || !ms.every((m) => isOneForm(madeAs(w, m), n)) {
     return false
   }
   // The lists alone may tell what one element does not.
@@ -823,8 +825,8 @@ export function asOne(w: Walk, v: Value): Value {
 // The type for all of the lists, the maps or the sets that `t` may be, which is only read.
 function oneFor(w: Walk, t: i32): i32 {
   const e = elementOf(w.ts, t)
-  const form = madeAs(w, membersOf(w.ts, t)[0]).form
-  return if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, t), e, true) }
+  const n = madeAs(w, membersOf(w.ts, t)[0])
+  return if n.form == "list" { listOf(w.ts, e, true) } else if n.form == "set" { setOf(w.ts, e, true, n.name) } else { mapOf(w.ts, keyOf(w.ts, t), e, true, n.name) }
 }
 
 // `asOne` for a `v` that is declared an `at`, where only a test showed what its elements are. A write can still end it.
@@ -921,7 +923,7 @@ export function madeElement(w: Walk, list: Value, v: Value): Made | null {
   const n = asWritten(w.ts, m.ty)
   if !isContainer(n) { return null }
   const x = if m.exact == null { null } else { asWritten(w.ts, m.exact) }
-  const exact = if x == null || x.form != n.form { null } else { x.kids[x.kids.length - 1] }
+  const exact = if x == null || !isOneForm(x, n) { null } else { x.kids[x.kids.length - 1] }
   return {
     at: [],
     ty: n.kids[n.kids.length - 1],

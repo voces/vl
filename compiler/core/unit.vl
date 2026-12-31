@@ -1,6 +1,7 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
+import { isCounted } from "./identity_keys"
 import { repValtype } from "../gen_types"
 import { ovDeclPlain } from "../ast"
 import { retagFits } from "../ir_verify"
@@ -119,7 +120,7 @@ import {
   RUnsup,
   RepNode,
 } from "../rep_node"
-import { KEY_OP_HASH_NUM, helpKeyFn } from "../ir_eq"
+import { KEY_OP_HASH_NUM, helpKeyFn, identityKeyRep } from "../ir_eq"
 import {
   REP_NEVER,
   REP_U8,
@@ -239,7 +240,9 @@ import {
   hashPartKey,
   isKeyLeaf,
   modeOf,
+  objectHashKey,
   sameKey,
+  sameObjectKey,
   typesOf,
 } from "./glance"
 import { fill } from "./saved_code"
@@ -270,6 +273,7 @@ import {
   U8,
   VOID,
   intText,
+  isByIdentity,
   typeAt,
 } from "./table"
 import { Layouts, canHold, repAt, repType, storageOf } from "./storage"
@@ -1186,6 +1190,7 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   const heap = unitType(p.gen, key)
   const own = opened(p, r, heap, -1)
   const fields = n.rrFields.map((f) => minted(p, f))
+  if isCounted(p.ts, p.layouts, t) { fields.push(repOf(p, I32)) }
   p.kids[own] = fields
   const open = same(p.ts, t, functionObject(p.ts))
   p.later.push({ heap, parts: fields, isArray: false, over, open })
@@ -1226,16 +1231,18 @@ function mintedMap(p: Build, r: i32): i32 {
     return own
   })
   const set = n.form == "set"
+  const k = ownKeyAt(p.ts, p.layouts, r)
+  const isIdentity = isByIdentity(n) && k >= 0
   p.kids[own] = kids
   p.keyLists[own] = lists[0]
   const all: RepNode = {
     rmVal: if set { REP_NEVER } else { kids[1] },
-    rmKey: kids[0],
+    rmKey: if isIdentity { identityKeyRep(p.gen.reps, kids[0]) } else { kids[0] },
   }
   const at = filled(p, r, own, all)
   if at == own {
-    const k = ownKeyAt(p.ts, p.layouts, r)
-    const fns = if k < 0 { null } else { [numberOf(p, hashKey(p.ts, k)), numberOf(p, sameKey(p.ts, k))] }
+    const names = if k < 0 { [] } else if isIdentity { [objectHashKey(p.ts, k), sameObjectKey(p.ts, k)] } else { [hashKey(p.ts, k), sameKey(p.ts, k)] }
+    const fns = if k < 0 { null } else { names.map((name) => numberOf(p, name)) }
     p.maps.push(
       { own, keys: lists[0], vals: if set { -1 } else { lists[1] }, fns },
     )
@@ -2038,6 +2045,14 @@ function stepsIn(
   }
 }
 
+// Gives new record `r` of rep `own` the 0 of one without a number, where its layout has a field for that.
+function addCount(p: Build, r: RMakeRec, own: i32) {
+  const at = r.mrFields.length
+  if (p.kids[own] ?? []).length == at { return }
+  r.mrFields.push(oiOf(repOf(p, I32), 0))
+  r.mrLayout = r.mrLayout.concat([at])
+}
+
 // An operation that puts nothing in a slot.
 function noSlot(_r: Rhs) {}
 
@@ -2056,10 +2071,9 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
       if r is RDeliver && r.dvOp == "retag" {
         return { lDst: n.lDst, lRhs: restored(p, c, r.dvV, c.vars[n.lDst].ty) }
       }
-      return {
-        lDst: n.lDst,
-        lRhs: viewCall(p, f, c, n) ?? rhsOf(p, f, c, n.lRhs),
-      }
+      const to = viewCall(p, f, c, n) ?? rhsOf(p, f, c, n.lRhs)
+      if to is RMakeRec { addCount(p, to, f.irVars[n.lDst].vRep) }
+      return { lDst: n.lDst, lRhs: to }
     }
     SEffect => {
       return { efRhs: rhsOf(p, f, c, n.efRhs) }
@@ -2390,7 +2404,12 @@ function objectOf(p: Build, x: Fixed): First | null {
   const n = repNodeAt(p.gen.reps, r)
   const kids = if n is RList && x.list { [n.rlsElem] } else if n is RRecord && !x.list { n.rrFields } else { [] }
   if p.nullable.has(r) || p.several.has(r) || p.structs.has(r) { return null }
-  if kids.length != (if x.list { 1 } else { x.parts.length }) { return null }
+  // The number of a record that has none yet.
+  const more = if !x.list
+    && isCounted(p.ts, p.layouts, repType(p.layouts, storageOf(p.ts, p.layouts, x.ty))) { 1 } else { 0 }
+  if kids.length != (if x.list { 1 } else { x.parts.length + more }) {
+    return null
+  }
   const parts: First[] = []
   for e, i in x.parts {
     const at = kids[if x.list { 0 } else { i }]
@@ -2411,6 +2430,7 @@ function objectOf(p: Build, x: Fixed): First | null {
     if o is OStr { parts.push({ ftText: o.osText, ftFilled: false }) }
     else if o is OImm { parts.push(firstNum(kindOf(p, has), o.oiBits)) }
   }
+  if more > 0 { parts.push(firstNum("i32", 0)) }
   const heap = repStoreHeap(p.gen.reps, r)
   return if x.list { { flHeap: heap, flBack: repStoreBack(p.gen.reps, r), flElems: parts } } else { { rcHeap: heap, rcFields: parts } }
 }

@@ -1,6 +1,6 @@
 // Maps for a producer with no checker types (docs/architecture/ir-unit.md): how a map rep comes to have
 // the storage that the map operations and their helpers read.
-import { RMap, RRaw } from "./rep_node"
+import { RMap, RNullable, RRaw } from "./rep_node"
 import { i32ToStr } from "./ast"
 import { mapKeyCodeOf } from "./map_shapes"
 import { HeapType, heapNum, heapRecord, heapRef } from "./heap_types"
@@ -17,7 +17,7 @@ import {
 } from "./rep_table"
 import { part, repName, typeName } from "./ir_unit_store"
 import { refHeapOf, unitType, unitTypeNamed, unitTypeSet } from "./ir_unit"
-import { eqRepElem, keyCompares, keyFnsAre } from "./ir_eq"
+import { eqRepElem, keyCompares, keyFnsAre, plainKeyRep } from "./ir_eq"
 import {
   repHeapType,
   repKeyAt,
@@ -51,7 +51,7 @@ export function unitMapType(
     && (!plainKey(k)
     || on[1] == (if p == "str" { mkArrTy(gen) } else { aTy(gen) }))
   if !(n is RMap)
-    || n.rmKey != k
+    || plainKeyRep(gen.reps, n.rmKey) != k
     || n.rmVal != v
     || !fits
     || !own && !keyCompares(gen, k, []) {
@@ -59,7 +59,7 @@ export function unitMapType(
   }
   let name = (if vals < 0 { "mapset" } else { "map" })
     + part(
-    if plainKey(k) { i32ToStr(mapKeyCodeOf(p, -1)) } else { repName(gen, k) },
+    if plainKey(k) { i32ToStr(mapKeyCodeOf(p, -1)) } else if n.rmKey == k { repName(gen, k) } else { identityName(gen, k) },
   )
   for h in on { name = name + part(typeName(gen, h)) }
   const had = unitTypeNamed(gen, name)
@@ -71,6 +71,14 @@ export function unitMapType(
   const at = if had >= 0 { had } else { unitType(gen, name) }
   repStoreNote(gen.reps, m, at, -1)
   return at
+}
+
+// What names keys of rep `k` that a map finds by identity: a record may hold such a map of its own kind, so this asks
+// for the heap type alone, which has its name before its parts.
+function identityName(gen: Module, k: i32): string {
+  const name = typeName(gen, repStoreHeap(gen.reps, k))
+  const null_ = if repNodeAt(gen.reps, k) is RNullable { "?" } else { "" }
+  return if name == "" { "" } else { "===" + null_ + name }
 }
 
 // The noted wrapper and backing of list rep `keys` and of `vals`, or of the numbers a set has in its
@@ -109,11 +117,14 @@ export function unitMap(
   const val = elemStored(gen, on[3], v)
   const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(gen, m, keys, vals, own != null) }
   if mapTy < 0 { return -1 }
+  const m0 = repNodeAt(gen.reps, m)
+  const by = if m0 is RMap { m0.rmKey } else { k }
+  if by != k { repStoreNote(gen.reps, by, repStoreHeap(gen.reps, k), -1) }
   const kind = mapKeyCodeOf(
     repPrim(k),
-    if plainKey(k) { -1 } else { repKeyNote(gen.reps, keyLike(gen, k), on[1]) },
+    if plainKey(k) { -1 } else { repKeyNote(gen.reps, keyLike(gen, by), on[1]) },
   )
-  if own != null { keyFnsAre(gen, keyLike(gen, k), own[0], own[1]) }
+  if own != null { keyFnsAre(gen, keyLike(gen, by), own[0], own[1]) }
   const isSet = vals < 0
   let slot = repMapFind(gen.reps, kind, on.slice(0, 2), on.slice(2), isSet)
   if slot < 0 {

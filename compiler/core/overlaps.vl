@@ -46,6 +46,8 @@ import {
   UNKNOWN,
   V128,
   isContainer,
+  isObjectKey,
+  isOneForm,
   pairKey,
   sortOf,
   typeAt,
@@ -152,7 +154,7 @@ function overlapIn(
   if s == V128 || t == V128 {
     return said(if s == t { "vectors" } else { "apart" })
   }
-  if x.form != y.form { return said("apart") }
+  if !isOneForm(x, y) { return said("apart") }
   if x.form == "prim" {
     return said(
       if s == t || byValue && isInt(s) && isInt(t) { "some" } else if s != BOOL && s != STR && t != BOOL && t != STR { "numbers" } else { "apart" },
@@ -170,6 +172,10 @@ function overlapIn(
   const hasKeys = x.form == "map" || x.form == "set"
   let worst = said("some")
   for k, i in x.kids {
+    if isObjectKey(x, i) {
+      if !mayBeOne(ts, k, y.kids[i], Map()) { worst = said("apart") }
+      continue
+    }
     const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
     const o = overlapIn(
       ts,
@@ -187,6 +193,17 @@ function overlapIn(
   }
   known[key] = worst
   return worst
+}
+
+// Whether one object, or null, may be both an `a` and a `b`, the key types of two maps that find keys with `===`: a record
+// may have the fields of both, and a list may be read at two number types. `known` is as for `equalIn`, of such questions.
+function mayBeOne(
+  ts: Types,
+  a: i32,
+  b: i32,
+  known: Map<string, boolean>,
+): boolean {
+  return equalIn(ts, a, b, true, known, "object")
 }
 
 // The same for members `ms` and `ks` of two unions, each beside each: numbers of two types there are no fault, and
@@ -243,20 +260,22 @@ export function canBeEqual(
 
 // `known` has the answers so far. A pair inside itself adds nothing to its own. `byBase`: nominal types keep nothing
 // apart. By "text" and as "kept", an empty list, map or set has its own type; as "kept", so has each
-// number, and a literal type is its base, as what is stored in a part says no more.
+// number, and a literal type is its base, as what is stored in a part says no more. As an "object", what both types may
+// show of one object: a `readonly` part at any two number types, and any two functions.
 function equalIn(
   ts: Types,
   a: i32,
   b: i32,
   byBase: boolean,
   known: Map<string, boolean>,
-  by: "text" | "storage" | "kept",
+  by: "text" | "storage" | "kept" | "object",
 ): boolean {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
   if s == NOTHING || t == NOTHING || s == UNKNOWN || t == UNKNOWN {
     return true
   }
+  if by == "object" && s == t { return true }
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
@@ -264,16 +283,19 @@ function equalIn(
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
-  if by != "kept" && l != s && r != t && l == r { return s == t }
+  if by != "kept" && by != "object" && l != s && r != t && l == r {
+    return s == t
+  }
   if l != s || r != t { return equalIn(ts, l, r, byBase, known, by) }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
   if x.form == "new" || y.form == "new" {
     // A storage has no nominal types, so one beside a type without a name is what it is made of.
-    return (byBase || s == t || x.form != y.form)
+    return (byBase || s == t || !isOneForm(x, y))
       && equalIn(ts, rootOf(ts, s), rootOf(ts, t), byBase, known, by)
   }
-  if x.form != y.form { return false }
+  if by == "object" && isFunction(ts, s) && isFunction(ts, t) { return true }
+  if !isOneForm(x, y) { return false }
   if x.form == "prim" {
     // No place reads both an `i64` and a float as one type.
     const isApart = s == I64 && [F32, F64].includes(t)
@@ -283,7 +305,7 @@ function equalIn(
       || by != "kept"
       && isNumber(s)
       && isNumber(t)
-      && (by == "text" || !isApart)
+      && (by != "storage" || !isApart)
   }
   const isRecord = x.form == "record"
   if !isRecord && !["list", "map", "set"].includes(x.form) { return false }
@@ -296,7 +318,15 @@ function equalIn(
   known[key] = true
   for kid, i in x.kids {
     const j = if isRecord { y.names.indexOf(x.names[i]) } else { i }
-    if j >= 0 && !equalIn(ts, kid, y.kids[j], byBase, known, by) {
+    const meets = () => if isObjectKey(x, i) { mayBeOne(ts, kid, y.kids[i], if by == "object" { known } else { Map() }) } else { equalIn(ts, kid, y.kids[j], byBase, known, by) }
+    // What a list or a field that can be written holds is of its own number type.
+    const mark = (n: TypeNode, at: i32) => n.marks[if isRecord { at } else { 0 }]
+    const isApart = by == "object"
+      && j >= 0
+      && !mark(x, i)
+      && !mark(y, j)
+      && areOtherNumbers(ts, kid, y.kids[j])
+    if j >= 0 && (isApart || !meets()) {
       known[key] = false
       return false
     }
@@ -362,7 +392,7 @@ export function differInside(ts: Types, a: i32, b: i32): boolean {
     const x = madeKind(ts, m)
     return placeMembers(ts, b).some((k) => {
       const y = madeKind(ts, k)
-      if x.form != y.form { return false }
+      if !isOneForm(x, y) { return false }
       if x.form != "record" { return isContainer(x) }
       for name, i in x.names {
         const j = y.names.indexOf(name)
@@ -411,7 +441,7 @@ export function areLinked(ts: Types, all: i32[]): boolean {
 function areListsApart(ts: Types, a: i32, b: i32): boolean {
   const x = madeKind(ts, a)
   return ["list", "map", "set"].includes(x.form)
-    && madeKind(ts, b).form == x.form
+    && isOneForm(madeKind(ts, b), x)
     && areNeverOne(ts, a, b, [])
 }
 
@@ -483,7 +513,7 @@ export function showAlike(
   }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
-  if !isHolder(ts, s) || x.form != y.form || x.kids.length != y.kids.length {
+  if !isHolder(ts, s) || !isOneForm(x, y) || x.kids.length != y.kids.length {
     return false
   }
   for k, i in x.kids {
@@ -577,8 +607,9 @@ function partsDiffer(
   if differ(ts, s, t) { return true }
   const x = typeAt(ts, structure(ts, rootOf(ts, s)))
   const y = typeAt(ts, structure(ts, rootOf(ts, t)))
-  if x.form != y.form { return false }
+  if !isOneForm(x, y) { return false }
   for k, i in x.kids {
+    if isObjectKey(x, i) { continue }
     const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
     if j >= 0
       && j < y.kids.length
@@ -797,11 +828,12 @@ export function areNeverOne(
   const x = typeAt(ts, structure(ts, literalBase(ts, ms[0])))
   const y = typeAt(ts, structure(ts, literalBase(ts, ks[0])))
   const pair = typeKey(ts, a) + "," + typeKey(ts, b)
-  if x.form != y.form || open.includes(pair) { return false }
+  if !isOneForm(x, y) || open.includes(pair) { return false }
   if x.form == "prim" { return overlap(ts, a, b, true).how == "numbers" }
   if !["record", "list", "map", "set"].includes(x.form) { return false }
   const around = open.concat([pair])
   for k, i in x.kids {
+    if isObjectKey(x, i) { continue }
     const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
     if j >= 0 && areNeverOne(ts, k, y.kids[j], around) { return true }
   }
