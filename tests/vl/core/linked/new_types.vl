@@ -1860,3 +1860,165 @@ it(
     )
   },
 )
+
+it(
+  "refuses a choice of records or lists where one arm holds a variable of the base",
+  () => {
+    const start = [
+      "type Id = new i32",
+      "type User = { id: Id, name: string }",
+      "const one = 1",
+    ]
+    const choice = (form: string, type_: string, a: string, b: string) => {
+      const said = form.replaceAll("<A>", a).replaceAll("<B>", b)
+      return start
+        .concat(
+          [
+            "function f(c: boolean, k: i32, i: i32, u: "
+              + type_
+              + "): boolean { return "
+              + said
+              + " }",
+          ],
+        )
+        .join("\n")
+    }
+    const shapes = [
+      { t: "User", a: "{ id: #, name: \"x\" }" },
+      { t: "User[]", a: "[{ id: #, name: \"x\" }]" },
+      { t: "{ u: User }", a: "{ u: { id: #, name: \"x\" } }" },
+      { t: "{ u: User[] }", a: "{ u: [{ id: #, name: \"x\" }] }" },
+    ]
+    const forms = [
+      "u == if c { <A> } else { <B> }",
+      "(if c { <A> } else { <B> }) == u",
+      "u == match k { 1 => <A>, _ => <B> }",
+    ]
+    for s in shapes {
+      for form in forms {
+        for constant in ["1", "one"] {
+          const a = s.a.replaceAll("#", constant)
+          const b = s.a.replaceAll("#", "i")
+          for said in [wrong(choice(form, s.t, a, b)), wrong(choice(form, s.t, b, a))] {
+            expect(said.includes("not built yet: an equality of these types")).toEqual(
+              true,
+            )
+          }
+          expect(wrong(choice(form, s.t, a, a))).toEqual("")
+        }
+      }
+    }
+  },
+)
+
+it(
+  "compares a choice between two members of a union of records, also as a part",
+  () => {
+    const start = [
+      "type Id = new i32",
+      "type User = { id: Id, name: string }",
+      "type Item = { id: i32, size: i32 }",
+      "type X = User | Item",
+      "const x: X = { id: 1, name: \"x\" }",
+      "const m: Map<string, X> = Map()",
+      "m[\"k\"] = { id: 1, name: \"x\" }",
+      "function f(c: boolean, k: i32, x: X, n: X | null, xs: X[], g: User[] | Item[]): string {",
+    ]
+    const a = "{ id: 1, name: \"x\" }"
+    const b = "{ id: 2, size: 3 }"
+    const either = "(if c { " + a + " } else { " + b + " })"
+    const other = "(if c { " + b + " } else { " + a + " })"
+    const forms = [
+      "x == " + either,
+      either + " == x",
+      "x == match k { 1 => " + a + ", _ => " + b + " }",
+      "n == " + either,
+      "m[\"k\"] == " + either,
+      "xs == [" + either + "]",
+      "[x] == [" + either + "]",
+      "[" + either + "] == [x]",
+      "{ t: x } == { t: " + either + " }",
+      "[[x]] == [[" + either + "]]",
+      "g == if c { [" + a + "] } else { [" + b + "] }",
+      "x == " + other,
+      "[x] == [" + other + "]",
+    ]
+    const lines = start
+      .concat(forms.map((e) => "  print(" + e + ")"))
+      .concat(
+        [
+          "  return \"\"",
+          "}",
+          "const same = f(true, 1, x, x, [x], [{ id: 1, name: \"x\" }])",
+        ],
+      )
+    expect(prints("new-types-two-members", lines).split("\n").join(" ")).toEqual(
+      "true true true true true true true true true true true false false",
+    )
+  },
+)
+
+it(
+  "compares a choice in a record whose fields are written in any order",
+  () => {
+    const start = [
+      "type M = new i32",
+      "type X = { id: M, name: string } | { id: i32, size: i32 }",
+      "const x: X = { id: 1, name: \"n\" }",
+      "function f(c: boolean): string {",
+    ]
+    const either = "if c { { id: 1, name: \"n\" } } else { { id: 2, size: 2 } }"
+    const lines = start.concat(
+      [
+        "  const one = { b: x, a: 1 } == { b: " + either + ", a: 1 }",
+        "  const two = { c: { b: "
+          + either
+          + ", a: [1] }, b: 2 } == { c: { b: x, a: [1] }, b: 2 }",
+        "  const three = { b: x, a: 1 } == { b: "
+          + either
+          + ", a: 2 }",
+        "  return \"\\{one} \\{two} \\{three}\"",
+        "}",
+        "print(f(true) + \" \" + f(false))",
+      ],
+    )
+    expect(prints("new-types-any-order", lines)).toEqual(
+      "true true false false false false",
+    )
+  },
+)
+
+it(
+  "refuses two written lists where one element comes from elsewhere at another type",
+  () => {
+    const said = wrong(
+      "type M = new i32\ntype X = { b: M | null } | { d: i32 }\nconst x: X = { b: 5 }\nprint([{ b: 5 }, { b: 5 }] == [x, { b: 5 }])",
+    )
+    expect(said.includes("not built yet: an equality of these types")).toEqual(
+      true,
+    )
+  },
+)
+
+it("compares a choice of constants beside a new type past `??` and `!`", () => {
+  const lines = [
+    "type S = new string",
+    "type I = new i32",
+    "const s: S = \"a\"",
+    "const i: I = 1",
+    "const rs: { n: S }[] = [{ n: \"a\" }]",
+    "function f(c: boolean): string {",
+    "  const one = [(if c { \"a\" } else { null }) ?? \"b\"] == [s]",
+    "  const two = [(if c { 1 } else { null }) ?? 2] == [i]",
+    "  const three = rs == [{ n: (if c { \"a\" } else { null }) ?? \"b\" }]",
+    "  const four = [(if c { \"b\" } else { null }) ?? (if c { null } else { \"a\" }) ?? \"b\"] == [s]",
+    "  return \"\\{one} \\{two} \\{three} \\{four}\"",
+    "}",
+    "function g(c: boolean): boolean { return [(if c { \"a\" } else { null })!] == [s] }",
+    "function h(c: boolean): boolean { return rs == [(if c { { n: \"a\" } } else { null })!] }",
+    "print(\"\\{f(true)} \\{f(false)} \\{g(true)} \\{h(true)}\")",
+  ]
+  expect(prints("new-types-past-null", lines)).toEqual(
+    "true true true false false false false true true true",
+  )
+})

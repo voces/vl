@@ -29,7 +29,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   are written where they are used, from the same form (`compiler/ir_text_help.vl`,
   `compiler/ir_lower.vl:irLowerInPlace`).
   What else a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
-  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals, printing and the calls of helpers.
+  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers.
   None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
@@ -42,7 +42,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
 |---|---|---|
 | size of references and header | 4 bytes each, set in one table; 8 can be built | trap door |
 | may objects move | yes, from the first collector | trap door |
-| addresses into the middle of an object | never kept over a call or in an object | trap door |
+| addresses into the middle of an object | good until the next call or new object, never stored in an object | trap door |
 | writing a reference into an object | one function of the compiler makes every such write | trap door |
 | module variables | reached through one reserved register | trap door |
 | what threads share | raw memory only; records are copied | trap door |
@@ -70,20 +70,26 @@ With 8-byte references and header a `Node` takes 24 bytes, with 4 and 4 it takes
 the start of the thread's heap in steps of 8 bytes. That reaches 32 GB, of which half stays free for a collection's
 copies.
 
-| header + reference | allocated in a self-build | most in use |
+| header + reference | allocated in a self-build | in use |
 |---|---|---|
-| 4 + 4 | 13.5 GB | 456 MB |
-| 8 + 4 | 14.4 to 16.2 GB | 471 to 523 MB |
-| 8 + 8 | 17.6 to 17.8 GB | 585 to 604 MB |
-| 12 + 4 (wasmtime) | 16.3 GB | 523 MB |
+| 4 + 4 | 12.6 GB | 341 MB |
+| 8 + 4, an array's length in the header | 14.2 GB | 377 MB |
+| 8 + 4, the length behind it | 14.8 GB | 386 MB |
+| 8 + 8, the length in the header | 16.3 GB | 447 MB |
+| 12 + 4 (wasmtime) | 15.5 GB | 399 MB |
 
-One table holds both sizes, and the header has 4 bytes: with 8 no program ran faster (see "Measurements"). A small set
-of programs still runs with 8 + 8 in the tests, and `scripts/native.vl` builds all three. A public flag for 8-byte
-references waits until a program needs more than 16 GB.
+One table holds both sizes, and the header has 4 bytes. With 8 no program ran faster (see "Measurements"), and a
+self-build allocates 13% more. Arrays take the same with both, since the length fills the rest of a header of 8. Of the
+1.6 GB between the two, 1.2 are the headers of lists: a reference and two numbers behind a type take 16 bytes, and 24
+behind a header of 8. If a list kept its length there too, 4% would be left, for a header that says nothing more.
 
-The header has 24 bits for the type. One bit each says: has moved (the new place is in the second 4 bytes), was seen,
-is on the list of old objects written to, doesn't move, can never change. Three are free. There is no identity number
-in it: a type used as a key by identity gets a hidden field, which wasm needs too.
+A small set of programs runs with 8 + 8 in the tests, one of them in blocks that 4 bytes don't reach, and
+`scripts/native.vl` builds all three. A public flag for 8-byte references waits until a program needs more than 14 GB.
+
+The header has 24 bits for the type, of which 23 are used, so that it is no negative number. One bit each says: has
+moved (the new place is in the second 4 bytes), was seen, is on the list of old objects written to, doesn't move, can
+never change. Three are free. There is no identity number in it: a type used as a key by identity gets a hidden field,
+which wasm needs too.
 
 ### Moving objects
 
@@ -96,7 +102,29 @@ for item in items { out.push({ name: item.name }) } // `push` may move `items`
 ```
 
 A loop that calls something keeps the list and a position, not an address. Part of a list or text is always the object
-plus a position, also when stored.
+plus a position, also when stored. A loop that calls nothing and makes nothing may keep the address of the elements: one
+instruction can't name the heap's start, the object and the element at once. The checker forgets every such address, and all that is calculated from one, at each call and new object, so a later read of it is a mistake that it finds, and so is storing one in an object. It doesn't see one that a function hands to another.
+
+### Arrays
+
+What lists, texts and maps keep their elements in:
+
+- **What the collector knows of a type.** For a record its size and where its references are; for an array how wide an
+  element is, where the first one stands, and whether they are references. The length is right behind the header, where
+  a moved object says its new place, so it is read before that is written.
+- **Arrays without references** are copied to a chain of blocks of their own, which nothing reads for references. In a
+  self-build they are 83 of 108 million arrays, and half of the bytes in use.
+- **Arrays over 128 KiB** get pages of 32 KiB of their own and don't move. An entry in the table of pages says whether a
+  collection reached one, and its pages are free otherwise. They need no room for copies, but count for when the next
+  collection comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Whole blocks of 1 MiB for
+  each took half as much memory again where 550 lists of 256 KB are in use. Every other object is at most an eighth of a block,
+  so the copies of seven full blocks fit in eight, and 7/16 of a heap can be in use whatever their sizes, less a few blocks
+  and the constants.
+- **Growth of a list** is code behind the function, like a new object that finds no room. So a `push` that finds room is
+  no call, and the list stays in its register.
+- **Several references at once** (`array.copy` into an array that the program had) are one write, told the array and the
+  stretch. So is the first filling of an array over 128 KiB once a collector looks only at new objects, since it isn't
+  made among those.
 
 ### Writes of references
 
@@ -108,7 +136,8 @@ function append(n: i32) { list.next = { value: n, next: list.next } }
 A collector that looks only at new objects has to hear of this write. One function of the compiler makes all of them
 and is told the object, the place and the value; filling a record that was just made is not such a write. Until step
 10 it adds nothing. `list` is a constant that doesn't move, yet it points to a record that does, so every collection
-starts from the stack, all module variables and all constants.
+starts from the stack, all module variables and the constants with a reference that can change. The others refer to
+constants for good. In the compiler those are about 11,000 objects, most of them texts.
 
 ### Registers and variables
 
@@ -155,8 +184,8 @@ depends on its callees, which a kept result has to record. Up to four results ma
 - **Collector.** Two halves first, made of blocks; it stays as the simple version to compare with. Then an area of
   about 16 MB for new objects: 7.0% of new bytes survive it, 5.8% survive 64 MB, so a second round for survivors would
   save little. About 640 MB of the survivors of a self-build die later, so old objects are collected too, by copying
-  or by reusing gaps, whichever keeps a self-build below 1 GB. Large lists and texts get blocks of their own and don't
-  move.
+  or by reusing gaps, whichever keeps a self-build below 1 GB. Large lists and texts don't move
+  (see "Arrays").
 - **Constants** are copied from the file into a part of the heap that doesn't move, because a 4-byte reference can't
   point into the file.
 - **Out of memory.** The program ends with the error, never with a heap half moved. Where the system refuses the large
@@ -236,8 +265,7 @@ wasmtime.
 | 5a | the table of sizes and places; frame facts | a second calculation gives the same places |
 | 5b | records, boxes, null and type tests, with the lists of references; constants; one function for reference writes | programs agree in all three sizes; a pretended collection that wipes registers and moves objects changes nothing; measured on x86-64 and ARM |
 | 6 | the collector with two halves | programs agree while everything moves at each allocation; the header is settled |
-| review | the code and the measurements of 4b to 6, by reviewers from outside | their points are settled |
-| 7 | lists, text, maps | programs agree in the same test mode; wasm no slower |
+| 7 | lists, text, maps, as "Arrays" says: the kinds of types, blocks for large arrays, growth behind the function, writes of several references | programs agree in the same test mode, also with arrays of every size in a nearly full heap; wasm no slower; a loop over bytes measured with and without a kept address, and the longest pause with 400 MB in use |
 | 8 | files, arguments, clock, processes side by side, counters | the `std` tests pass |
 | 9 | inlining ahead of both targets; the compiler builds itself | the wasm compiler's bytes, twice in a row, with no other tool present |
 | 10 | the area for new objects, old objects, marks for writes, deep stacks | a self-build stays below 1 GB; the default sizes are confirmed |
@@ -271,6 +299,8 @@ print(a === b)
 | identity numbers stored when an object moves | the object grows during a collection |
 | a protected area for bounds of raw memory | needs signal handlers |
 | a table of functions, to replace one alone | every call pays; hot reload restarts the program with its state |
+| a sixth register for arguments, rdx | 1.7% of the compiler's calls have six whole numbers or references, and the operations work in rdx, so the function would move it first |
+| room for registers in the collector's lists, before one holds a reference over a call | nobody writes those lists by hand, so step 10 can add it as easily |
 | finalizers | run late, on any thread, or never |
 | counting references | wasmtime's counting collector ran three programs 3 to 15 times slower |
 | guessing which stack values are references | guessed objects can't move |
@@ -293,8 +323,9 @@ print(a === b)
 
 ## Measurements
 
-The self-build is the `-O` compiler building itself (727695f1) under a wasmtime with counters: about 350 million
-objects and 275 million reference writes. Other sizes are worked out from the real objects, not run. Pauses of
+The self-build is the `-O` compiler building the compiler (6ffe9343) under a wasmtime with counters: 259 million records
+and 108 million arrays, and about 275 million reference writes. Its sizes are exact: how many objects of each type, and
+arrays of each length, times what one takes. What is in use is the most that a collection every 16 MB found. Pauses of
 wasmtime's copying collector were 0.28 to 0.41 s at most. A C program that builds and copies trees took 2.49 s with 8
 + 8, 2.09 s with 8 + 4 and 1.93 s with 4 + 4, on x86-64 only; trees are the best case. Marking memory at each write
 costs the compiler 0 to 1%, most benchmarks 0 to 4%, `record-sort` 25%. Taking three registers away changed 14
@@ -314,5 +345,13 @@ are small programs for the collector; the others are in `bench/`.
 | `struct-field` | 0.78 s, 13 MB | 0.79 s, 13 MB | 0.78 s, 13 MB | 0.60 s, 37 MB |
 | `treewalk` | 0.83 s, 16 MB | 0.83 s, 24 MB | 1.12 s, 32 MB | 0.71 s, 60 MB |
 
-The time under wasmtime includes the start of `vl`. In `short`, `-O` leaves no object to make. The 14 benchmarks without records take the same time as before
-step 5, 0.3% more on average.
+The time under wasmtime includes the start of `vl`. In `short`, `-O` leaves no object to make. The 14 benchmarks without
+records take the same time as before step 5, 0.3% more on average.
+
+Small programs with lists and texts, measured the same way with 4 + 4, native and then wasmtime: the bytes of a text
+added up 1.43 and 1.98 s, a list of `i32` 0.38 and 0.50 s, products of two lists of `f64` 0.37 and 0.71 s, primes in a
+list of 5 million `boolean` 1.00 and 1.15 s, merges with `push` 0.78 and 0.85 s, a text cut into words and joined 0.20
+and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and lists of all sizes, replaced while about 400
+MB are in use, take 6.5 s and 1.5 GB, and 7.2 s and 4.1 GB. There 2.7 s are 15 collections, the longest 0.34 s and most 0.2 s. A loop over bytes that keeps the address of
+the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
+that.

@@ -6,10 +6,9 @@
 writes, walks, `==`, `===` and the methods of each. Every other operation is refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
-`intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and no
-refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or the stop, of calls that take the
-parts one after another, in a stack that doesn't depend on the value. Two empty lists, maps or sets of one union are
-compared by the types that they were made with, whichever place, test or key asks.
+`intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
+no refusal but one under Gaps depends on it. Two empty lists, maps or sets of one union are compared by the types that
+they were made with, whichever place, test or key asks.
 
 ## Interface
 
@@ -88,8 +87,6 @@ so what goes into it is cut first (`compiler/core/lists.vl:intoField`), or as it
 until the record is made (`build_records.vl:asKept`). A list literal at a union of such lists is
 the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
-**Lists that start empty** have [a page of their own](empty-lists.md).
-
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
 that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and
@@ -124,7 +121,7 @@ A variable that functions share is made at a wider type by a use of its own name
 (`Made.held`), and is never made at a type which that value does not have. A `const` with no type that begins as another
 name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
-**Tests of an empty container** give it a type in their arm: [tested-empty.md](tested-empty.md).
+**Containers that start empty** have [a page of their own](empty-lists.md), and so have [tests of them](tested-empty.md).
 
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
@@ -212,10 +209,9 @@ beside several list types stays without one (`beside.vl:undecided`), and so does
 type (`exprs.vl:isOpenBeside`): it is equal to every empty one. A list beside a union in which no list shares a value
 with it is refused (`tests.vl:haveCommon`).
 Two members with numbers of two types in the same part are equal only where that part is null in both
-(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
-parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
-maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
-are stored. A value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
+(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two maps
+that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they are
+stored. A value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
 walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
 types, a number that the narrow width does not have, or several members of a union that it could be. What comes from
 elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and
@@ -339,5 +335,18 @@ compared, and used as keys, where the answer is known from how they were made.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
   one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`; a text beside
   `{ a: S | null } | { a: string | f64 }`; a null and a number for `(M[][] | N[] | f64)[]` with `N` as `new (M | null)`.
-- So is a choice of two lists of records beside a `new` type where a field is a constant in one and a variable of the base in
-  the other.
+- So is a choice of two records written out beside a `new` type where a part is a constant in one arm and a variable of the
+  base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`. Two lists of such records are refused
+  too; two lists of plain values have the type of the variable and are unequal.
+- So are some choices whose arms are made as one type, beside a union with a `new` type in it (`type Id = new i32`), where
+  the parts of each arm are not told apart. Examples of `x == if c { … } else { … }`:
+  - the same fields, a whole number in one: `{ k: 1 }` and `{ k: 2.5 }`, `x: { k: Id } | { k: f64 }`;
+  - the same fields, two of which differ: `{ k: "a", v: 1 }` and `{ k: 2.5, v: 1 }`, `x: { k: string, v: i32 } | { k: f64, v: Id }`;
+  - one with the fields of the other and more: `{ id: 1 }` and `{ id: 2, n: "a" }`, `x: { id: Id } | { id: Id, n: string }`;
+  - two lists: `[1]` and `["a"]`, `x: Id[] | (string | f64)[]`.
+- So are two lists written out where one has an element from elsewhere and another with the same fields that is written there,
+  if the elements are a union or a part of theirs may be null: `[{ name: "o", id: 1 }, { name: "p", id: 2 }] == [op, { name:
+  "p", id: 2 }]` for an `op: { name: string, id: Id | null }`. Most other lists of this form are compared.
+- A wrong answer: a choice inside a list or a record written out, whose arms have different fields and one of which holds a
+  named constant, beside a `new` type. For `const ADMIN = "admin"` and an `ns: { n: S }[]` that holds "admin", `type S = new
+  string`, `ns == [if c { { n: ADMIN } } else { { size: 1 } }]` is false. With `"admin"` written out it is true.

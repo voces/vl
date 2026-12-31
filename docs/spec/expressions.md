@@ -349,11 +349,29 @@ f(3)
 ```
 
 **Values that contain themselves**, such as nodes in a ring, can stop the program with an error when you
-compare them. VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
+compare them. This happens only if both sides are, or hold, such a value. If VL comes to a difference before it goes
+round, the answer is `false`. Otherwise the program stops, even if there is a difference elsewhere, unless both
+sides hold the same object there. The order in which the parts are compared is not fixed. Values without a ring never stop the program, however deep they are.
+
+```vl
+type Node = { v: i32, next: Node | null }
+function ring(v: i32): Node {
+  const n: Node = { v, next: null }
+  n.next = n
+  return n
+}
+print(ring(1) == ring(2)) // prints false
+print(ring(1) == { v: 1, next: null }) // prints false
+print(ring(1) == ring(1)) // traps
+```
+
+VL warns about most of these comparisons (`deep-record-compare`, [diagnostics.md
 §D3.1](diagnostics.md#d3-1)). Write one of these instead:
 
 - `===` asks whether two values are the same object.
 - `deepEqual` compares their contents ([std.md §STD3.11](std.md#std3-11)).
+
+A map key or set element that is or holds such a value can stop the program in the same way.
 
 An object equals itself, unless it holds a NaN.
 
@@ -508,8 +526,9 @@ print(-0.0 == 0.0) // prints true
 
 ### <a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=`
 
-These compare two numbers or two strings. Strings are compared by code point. A string may also be a
-literal type or a union of them.
+These compare two numbers or two strings. Strings are compared byte by byte, and if one starts with the
+other, the shorter one comes first. For valid UTF-8 this is the order of the code points. A string may also
+be a literal type or a union of them.
 
 ```vl
 print("Z" < "a") // prints true
@@ -896,13 +915,16 @@ print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 
 ### <a id="e8-3"></a>**E8.3** Casting to a small integer
 
-`x as u8` is the same cast, with the range 0 to 255. The result is an `i32` in that range
-([types.md §T1.3](types.md#t1-3)).
+`x as u8`, `x as i8`, `x as u16` and `x as i16` are the same cast, each with the range of its type
+([types.md §T1.3](types.md#t1-3)), such as 0 to 255 for `u8`. The result is an `i32` in that range.
 
 ```vl
 const v: i32 = 300
 print(v as? u8) // prints null
 print(200 as! u8) // prints 200
+const n: i32 = -1
+print(n as? u16) // prints null
+print(n as? i16) // prints -1
 ```
 
 > Why: Storing a number in a `u8` field already keeps only the low byte, and so do `& 0xff` and `as%`. What
@@ -917,6 +939,7 @@ that works with bits, such as a hash or a packed format.
 print(0xb81a1aaa as% i32) // prints -1206248790
 print(300 as% u8) // prints 44
 print(-1 as% u8) // prints 255
+print(200 as% i8) // prints -56
 ```
 
 A float is refused:
@@ -1442,6 +1465,18 @@ print(xs.length) // prints 1
 
 If two operands have no side effects and both would stop the program, either one may be the one that
 does.
+
+An operand has a side effect if working it out does something that the rest of the program or the host can see:
+it prints, calls another function of the host, or writes to a variable, field, element or map entry. If one of the
+two has one, the order of [E10.1](#e10-1) holds:
+
+```vl
+function t(n: i32): i32 { print(n); return n }
+const xs: i32[] = []
+print(t(1) + xs[0] + t(2)) // traps: index 0 is out of range for length 0
+```
+
+This prints 1 before it stops, and never 2.
 
 > Why: Fixing the order of error messages would make every record and list literal slower.
 
@@ -2156,8 +2191,12 @@ There is no `? :`. Write `if c { a } else { b }`.
 const await = 1 // refused: `await` is a keyword and can't name a constant — rename it
 ```
 
-> Why: In VL a function that waits is called like any other, so no call needs a mark. The word is reserved so
-> that a program written with it out of habit is refused, and not read as a name.
+A function may have to wait for something outside the program, such as a read of `stdin` for the next line or
+`runProgram` for the other program to end. It is called like any other function. The call returns when the
+result is there, and the code after it runs then.
+
+> Why: No call needs a mark, as each one returns its result. The word is reserved so that a program written with
+> it out of habit is refused, and not read as a name.
 
 > Status: partial: `await f()` is refused as a plain parse error that does not say `await` is reserved.
 

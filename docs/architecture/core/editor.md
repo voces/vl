@@ -57,9 +57,6 @@ rename, lenses and colors all read it.
 gives, and the parameter's name before a literal argument. Where the calls of a function give a parameter different
 types, there is none.
 
-**What `vl type` lists** (`compiler/core_listing.vl`): `saidAt` of every name in the file, with the path and the kind that
-`declared.vl` reads off the syntax tree. So a declaration that no walk meets has a row too, with no type.
-
 **What it offers while a name is typed** (`compiler/core/offers.vl`). The text holds some name at the
 place, the part already typed or one that the editor puts there.
 
@@ -128,7 +125,8 @@ The faults known beside these are in [core-open-work.md](../../internals/core-op
 | the fields of a record that a generic function takes at `T` | the type that the other arguments give `T`, as `Listener.dues` of an open type |
 | the signature of a method that a bound asks for | the bound's own member, told at the call |
 | names inside a lambda or a local function of the statement being typed | the instances that the walk of that statement makes, kept for `around` |
-| the line on what a function writes, reads and costs | the core's own effects, which it has for the start order alone |
 | the type of a constant of a std module that the program doesn't use | a walk of that module's top level |
 | a name inside `typeof`, or in a function that nothing calls where its type rests on the call | a walk of those places |
+| the type that uses in other functions give a list that starts empty in the statement being typed | a walk of those functions before the next check |
+| the first question in a top level, at the cost of one statement | a walk of a part of it: it is walked as one function |
 | a hover on the very statement that doesn't parse, without a check | what `mend.vl` leaves of that statement, read by `coreEdit` |

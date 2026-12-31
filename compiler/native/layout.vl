@@ -20,6 +20,20 @@ export const STEP_BITS = 3
 export const HEAD_MOVED = 1
 export const HEAD_STAYS = 16
 export const HEAD_BITS = 8
+// What fills an old object while everything moves: as a header it hasn't moved, and has a number that no type gets.
+export const OLD = 0x7bad7bac
+// A type's number stays below this, so a header is no negative `i32`.
+const MOST_NUMBERS = OLD >> HEAD_BITS
+
+// The steps in a page of the heap, 32 KiB, and that as a power of 2; and in a block, a mebibyte, with its pages.
+export const PAGE = 4096
+export const PAGE_BITS = 12
+export const BLOCK_PAGES = 32
+export const BLOCK = PAGE * BLOCK_PAGES
+
+// The largest object that a collection copies; a larger one has pages of its own. It is an eighth of a block, so a
+// block ends with less than that left over, and the copies of what fills seven blocks fit in eight.
+export const LARGEST = BLOCK * STEP ~/ 8
 
 // An object's size in bytes, by part its distance from the object's start, and the distances of the references. An array
 // has one part, its first element, `each` bytes from the next, and its length, an `i32`, at `count`; `size` is what it
@@ -47,9 +61,10 @@ export type Table = {
 // The place `at` in the code behind a call, and the distances from rbp of the references that the frame there holds.
 export type Site = { at: i32, refs: i32[] }
 
-// The tables that the collector reads, each number an `i32`. `lists` has one for each kind of object, its size, how many
-// references it has and where, and one for each kind of site, how many and where; `types` and `sites` say by type number
-// and by place in the code where in `lists` theirs begins. The first list is that of the module's variables.
+// The tables that the collector reads, each number an `i32`. `lists` has one for each kind of object, for a record its
+// size, how many references it has and where, for an array `arrayWord` and where its length is; and one for each kind of
+// site, how many references and where. `types` and `sites` say by type number and by place in the code where in `lists`
+// theirs begins. The first list is that of the module's variables.
 export type Lists = { types: i32[], sites: i32[], lists: i32[] }
 
 export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
@@ -60,7 +75,11 @@ export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
     if l == null { continue }
     while types.length <= x.first[i] { types.push(0) }
     types[x.first[i]] = lists.length
-    lists.push(l.size, l.refs.length, ...l.refs)
+    if l.each > 0 {
+      lists.push(arrayWord(l), l.count)
+    } else {
+      lists.push(l.size, l.refs.length, ...l.refs)
+    }
   }
   // Many places hold references at the same distances.
   const had: Map<string, i32> = Map()
@@ -75,6 +94,32 @@ export function listsOf(x: Table, sites: Site[], variables: i32[]): Lists {
     at.push(s.at, known)
   }
   return { types, sites: at, lists }
+}
+
+// What the collector is told of an array instead of a size, which is even: whether its elements are references, how wide
+// one is, as a power of 2, and where the first one stands.
+export const WORD_REFS = 2
+export const WORD_WIDE = 3
+export const WORD_FIRST = 8
+function arrayWord(l: Layout): i32 {
+  const refs = if l.refs.length > 0 { WORD_REFS } else { 0 }
+  return 1 | refs | wideOf(l) << WORD_WIDE | l.size << WORD_FIRST
+}
+
+// The width of an array's elements as a power of 2.
+export function wideOf(l: Layout): i32 {
+  return match l.each {
+    1 => 0
+    2 => 1
+    4 => 2
+    8 => 3
+    _ => 4
+  }
+}
+
+// The bytes that an array with `n` elements takes.
+export function arrayBytes(l: Layout, n: i32): i32 {
+  return up(l.size + n * l.each, STEP)
 }
 
 export function partBytes(p: HeapPart, sizes: Sizes): i32 {
@@ -170,6 +215,12 @@ export function tableOf(types: (HeapType | null)[], sizes: Sizes): Table {
   return x
 }
 
+// The header of a new object of type `heap`, or null where a header can't say its number.
+export function headOf(x: Table, heap: i32): i32 | null {
+  const n = if heap < 0 { 0 } else { x.first[heap] }
+  return if n <= 0 || n >= MOST_NUMBERS { null } else { n << HEAD_BITS }
+}
+
 // The least and the greatest number of a type that is a `heap`, or null for a kind that no object here can be told by.
 export function numbersOf(x: Table, heap: i32): i32[] | null {
   if heap == HEAP_STRUCT { return [1, x.records] }
@@ -194,11 +245,14 @@ export function layoutMistake(x: Table): string | null {
       }
       return at % (if n > 8 { 8 } else { n }) == 0
     }
+    // By width, where the lowest place for such a part can be at best.
+    const lowest: Map<i32, i32> = Map()
     const put = (at: i32, n: i32): string | null => {
       if !fits(at, n) { return name + " has two parts at one place" }
-      for lower in 0 until at {
+      for lower in lowest[n] ?? 0 until at {
         if fits(lower, n) { return name + " has a part too high" }
       }
+      lowest[n] = at
       while taken.length < at + n { taken.push(false) }
       for k in at until at + n { taken[k] = true }
       return null

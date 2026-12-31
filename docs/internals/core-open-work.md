@@ -290,6 +290,8 @@ With another message:
   `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`.
 - A hint on a redundant annotation is left out for a function's variable that one inside it shares, and for a function or lambda
   inside another whose result isn't written.
+- `stmts.vl:boundValue` and `bind.vl` hand on only `Value.made` of a value, not `arms` and `constants` as `values.vl:writtenLike`
+  does, and `records.vl`, `functions.vl` and `values.vl:goesOn` clear `made` and leave `arms`. No wrong answer is known from it.
 
 ## Slow compiles
 
@@ -360,4 +362,7 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [T6.2a](../spec/records.md#t6-2a), a list literal used at an `f64[]` | `const xs = [1]`, `const f = () => xs`, `const ys: f64[] = xs` | refused, as without the lambda | takes it, and `xs` is an `f64[]` |
 | [T6.2a](../spec/records.md#t6-2a), an element that holds a list literal, used at an `i64[]` | `const a = [1]`, `const m = [a]`, `const c: i64[] = m[0]` | refused, as for a field `r.list` | takes it, and all have an `i64[]` |
 | [E3.1](../spec/expressions.md#e3-1), a choice of numbers beside a map value of a `new` type over `i64` | `m[k] == if c { 1 } else { 2 }` for a `Map<string, Id>` with `type Id = new i64` | compares at `Id`, as `m[k] == 1` | refused: "cannot compare Id \| null with i32" |
-| [E3.1](../spec/expressions.md#e3-1), a map whose keys are of a `new` type made of a list and a text | `m.has(["a"])` for keys of `new (readonly S[] \| S)` | looks the key up | the compiler stops |
+| [E3.1](../spec/expressions.md#e3-1), a number beside a union that holds a `new` union with another one inside | `v == 5` for `const v: P \| null = 5`, `type P = new (M \| N)`, `type M = new i32`, `type N = new (string \| f64)`; also `P \| boolean` and `new (P \| boolean)` | true, as for a `P` alone | false |
+| [E3.1](../spec/expressions.md#e3-1), a map whose keys are of a `new` union with a list or a record inside | `m.has(["a"])` for keys of `new (readonly S[] \| S)` | looks the key up | the compiler stops |
+| [E3.1](../spec/expressions.md#e3-1), a choice of three equal records beside a choice of two | `(if a { { c: "a" } } else if b { { c: "a" } } else { { c: "a" } }) == (if d { { c: null } } else { { c: "a" } })` in a program with a `new string` | compares | the compiler says that the types "do not settle" |
+| [E3.1](../spec/expressions.md#e3-1), a named number in a record of a list written out, beside a union of records | `l == [v, { b: "b", a: c4, z: 1 }]` for `const c4 = 4`, an `l: X[]` and a `v: X`, `X = { b: boolean, a: M } \| { b: string, a: M \| null, z: i32 }`, `type M = new i32` | compares, as with `4` | refused as a type error |

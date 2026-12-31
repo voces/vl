@@ -114,6 +114,7 @@ import {
   replaced,
   twinsMeet,
   unbuilt,
+  writtenLike,
   wrote,
 } from "./values"
 import {
@@ -169,13 +170,15 @@ export function readOf(w: Walk, t: i32): i32 {
   return givenSoFar(w.opens, elementOf(w.ts, t))
 }
 
-// The least and the most that small integer type `t` holds, or null for any other type.
-export function smallRange(t: i32): { least: i64, most: i64 } | null {
+// The bits that small integer type `t` takes, and the least and the most that it holds, or null for any other type.
+export function smallRange(
+  t: i32,
+): { bits: i32, least: i64, most: i64 } | null {
   return match t {
-    U8 => ({ least: 0, most: 255 })
-    I8 => ({ least: -128, most: 127 })
-    U16 => ({ least: 0, most: 65535 })
-    I16 => ({ least: -32768, most: 32767 })
+    U8 => ({ bits: 8, least: 0, most: 255 })
+    I8 => ({ bits: 8, least: -128, most: 127 })
+    U16 => ({ bits: 16, least: 0, most: 65535 })
+    I16 => ({ bits: 16, least: -32768, most: 32767 })
     _ => null
   }
 }
@@ -227,20 +230,16 @@ export function intoSlot(w: Walk, got: Value, slot: i32, node: i32): Opnd {
 // cut out, as a list's elements cut them by their own width.
 export function intoField(w: Walk, v: Value, slot: i32, node: i32): Opnd {
   const o = intoSlot(w, v, slot, node)
-  const cut = (gone: i32, back: "shr" | "shru"): Opnd => {
-    if o is OImm { return o }
-    return atEnd(w, v, () => {
-      const top = binary(w.b, I32, "shl", o, imm(I32, gone))
-      return binary(w.b, I32, back, top, imm(I32, gone))
-    })
-  }
-  return match shapeOf(w.ts, slot) {
-    U8 => cut(24, "shru")
-    I8 => cut(24, "shr")
-    U16 => cut(16, "shru")
-    I16 => cut(16, "shr")
-    _ => o
-  }
+  const small = smallRange(shapeOf(w.ts, slot))
+  if small == null || o is OImm { return o }
+  return atEnd(w, v, () => lowOf(w, o, small.bits, small.least < 0))
+}
+
+// The low `bits` of `i32` `o`, the highest of them as the sign if `signed`.
+export function lowOf(w: Walk, o: Opnd, bits: i32, signed: boolean): Opnd {
+  if !signed { return binary(w.b, I32, "and", o, imm(I32, (1 << bits) - 1)) }
+  const top = binary(w.b, I32, "shl", o, imm(I32, 32 - bits))
+  return binary(w.b, I32, "shr", top, imm(I32, 32 - bits))
 }
 
 // Puts `got` in part `name` ("" for an element) of a value of type `to`, whose place knows that part at
@@ -490,11 +489,33 @@ export function partMade(w: Walk, v: Value): i32 {
   return if own < 0 { v.ty } else { own }
 }
 
+// The arms of `v` where it is a choice of new lists and records that are written out there, or of such and null; else null.
+function armsMade(w: Walk, v: Value): Made[] | null {
+  const arms = v.arms
+  if v.read != null
+    || v.tree != null
+    || v.made != null
+    || arms == null
+    || arms.some((m) => m.named || m.parts == null) {
+    return null
+  }
+  const isOther = (m: i32) => shapeOf(w.ts, m) != NULL
+    && kindOf(w.ts, m).form != "record"
+    && !isContainer(kindOf(w.ts, m))
+  return if membersOf(w.ts, v.ty).some(isOther) { null } else { arms }
+}
+
 // The type of the literal that `v` is, or of what `v` has in it (`Made.exact`), or null.
 export function partExact(w: Walk, v: Value): i32 | null {
   if holdsFunc(w.ts, v.ty) { return null }
   if v.tree == null && v.made != null { return exactly(w, v.made).exact }
   if v.tree == null && v.words >= 0 { return v.words }
+  const arms = armsMade(w, v)
+  if arms != null {
+    let out: i32 | null = if mayBeNull(w.ts, v.ty) { NULL } else { NOTHING }
+    for m in arms { out = eitherExact(w.ts, out, exactly(w, m).exact) }
+    return out
+  }
   // A choice between literals is each of them.
   const ways = if v.tree == null { [] } else { waysOf(v.tree) }
   let all: i32 | null = NOTHING
@@ -527,16 +548,7 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
     if isShared(w, m) {
       all.push({ path: [name], ty: v.ty })
     } else {
-      for h in m.held {
-        all.push(
-          {
-            path: [name].concat(h.path),
-            ty: h.ty,
-            short: h.short,
-            constants: h.constants,
-          },
-        )
-      }
+      addHeld(all, name, m.held)
     }
   }
   return all
@@ -554,6 +566,11 @@ export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
       all.push({ path: [name], ty: partMade(w, v), short: true })
       continue
     }
+    const arms = armsMade(w, v)
+    if arms != null {
+      for arm in arms { addHeld(all, name, arm.parts ?? []) }
+      continue
+    }
     if m == null {
       all.push(
         {
@@ -567,18 +584,23 @@ export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
     const parts = m.parts
     if parts == null { return null }
     if v.read != null { all.push({ path: [name], ty: m.ty, short: true }) }
-    for h in parts {
-      all.push(
-        {
-          path: [name].concat(h.path),
-          ty: h.ty,
-          short: h.short,
-          constants: h.constants,
-        },
-      )
-    }
+    addHeld(all, name, parts)
   }
   return all
+}
+
+// Adds `parts`, those of what is at `name`, to `all`.
+function addHeld(all: Held[], name: string, parts: Held[]) {
+  for h in parts {
+    all.push(
+      {
+        path: [name].concat(h.path),
+        ty: h.ty,
+        short: h.short,
+        constants: h.constants,
+      },
+    )
+  }
 }
 
 // The operands that `give` makes of `vs`, each value as it is where its code ends: `marks` are
@@ -613,6 +635,7 @@ export function isNamed(v: Value): boolean {
 export function named(w: Walk, v: Value): Value {
   if v.tree != null || isNamed(v) || !(v.op is OVar) { return v }
   const x = plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
+  writtenLike(x, v)
   x.made = handedBack(v)
   x.read = v.read
   x.reads = v.reads
@@ -650,7 +673,7 @@ export function rightSide(
   }
   const x = named(w, v)
   x.named = v.named
-  x.made = v.made
+  writtenLike(x, v)
   x.wide = v.wide
   x.beside = v.beside
   return x

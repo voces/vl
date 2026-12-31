@@ -17,7 +17,7 @@ what a name at a place means.
 
 **The core makes the rows.** `compiler/core_listing.vl` asks `saidAt` of each name of the file, which is what a hover
 shows there ([what the editor asks](core/editor.md)), and takes the paths and kinds from the syntax tree
-(`compiler/core/declared.vl`). A path is the declaration's name behind the names of the declarations that enclose it
+(`compiler/core/declared.vl`), so a declaration that no walk meets has a row too, with no type. A path is the declaration's name behind the names of the declarations that enclose it
 (`fn.local`, `foos.v`, `Type.field`).
 
 **One listing per file.** `vl type` (`compiler/cli_type.vl`) adds no type logic. Every query is a filter over the rows:

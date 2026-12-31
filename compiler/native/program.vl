@@ -1,17 +1,17 @@
-// A program's closed IR as an ELF file for x86-64 Linux: numbers, booleans, control flow, calls and prints of those and of
-// literals. Whatever else a program needs is refused by name.
+// A program's closed IR as an ELF file for x86-64 Linux: numbers, booleans, records, lists, texts, control flow, calls and
+// prints. Whatever else a program needs is refused by name.
 import { Closed } from "../core/closed"
 import { HELP_F64_REM } from "../gen_state"
 import { sortStable } from "../listutil"
 import { writeFn } from "./code"
 import { findChains } from "./chains"
 import { READ, RUN, Segment, elfFile } from "./elf"
-import { FULL, PLAIN, Shape, collector } from "./collect"
-import { FirstNum } from "../first_value"
-import { BLOCK_TABLE, Gen, globalAt } from "./gen"
+import { FULL, PLAIN, Shape, collector, mostBlocks } from "./collect"
+import { Gen, blockTable, fnLabel, globalAt } from "./gen"
 import { constantsOf, putBits } from "./constants"
 import { layoutMistake, listsOf, tableOf } from "./layout"
 import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
+import { rawClosed } from "./raw"
 import { bind, link, newAsm, newLabel } from "./x64"
 
 // The file, or with no byte in it what the program needs and has no code here.
@@ -19,13 +19,14 @@ import { bind, link, newAsm, newLabel } from "./x64"
 export type Native = { file: u8[], refused: string[], wrong: string[] }
 
 export function nativeFile(
-  p: Closed,
+  closed: Closed,
   checks: boolean,
   shape: Shape = PLAIN,
 ): Native {
+  const p = rawClosed(closed)
   const a = newAsm()
   const table = tableOf(p.reps.types, shape.sizes)
-  const { firsts, constants } = constantsOf(table, p.globals)
+  const { firsts, constants } = constantsOf(table, p.globals, p.strings)
   const g: Gen = {
     a,
     p,
@@ -48,9 +49,13 @@ export function nativeFile(
     table,
     firsts,
     constants,
+    roots: Set(),
     sites: [],
     checks,
     wrong: [],
+  }
+  if shape.most > mostBlocks(shape.sizes) {
+    g.refused.add("a heap of so many blocks")
   }
   if checks {
     const wrong = layoutMistake(table)
@@ -62,7 +67,7 @@ export function nativeFile(
   }
   const rem = p.helper(HELP_F64_REM)
   if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
-  const own = collector(p.reps, shape, BLOCK_TABLE)
+  const own = collector(p.reps, shape, blockTable(p.globals.length), table.all)
   for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
   g.labels[FULL] = newLabel(a)
   findChains(g)
@@ -70,7 +75,7 @@ export function nativeFile(
   bind(a, g.tables.code)
   const start = newLabel(a)
   const first = newLabel(a)
-  writeStart(g, start, first)
+  for s in p.starts { fnLabel(g, s) }
   writeRuntime(g)
   while true {
     const at = g.todo.pop()
@@ -78,6 +83,8 @@ export function nativeFile(
     const f = g.fns[at]
     if f == null { g.refused.add("a shared helper") } else { writeFn(g, at, f) }
   }
+  // The code has named all its texts, so the constants are all there.
+  writeStart(g, start, first)
   writeTraps(g)
   if g.refused.length > 0 {
     const refused = g.refused.values()
@@ -87,7 +94,8 @@ export function nativeFile(
   // What the module's variables begin with, then the heap's first objects, then the texts.
   bind(a, first)
   for x in firsts { putBits(a.code, x ?? 0, 8) }
-  for x in constants { a.code.push(x) }
+  for x in constants.walked { a.code.push(x) }
+  for x in constants.fixed { a.code.push(x) }
   writeTables(g)
   for text in g.texts.keys() {
     bind(a, g.texts[text] ?? __trap__())
@@ -109,13 +117,11 @@ export function nativeFile(
 
 // Writes what the collector reads of the program (`layout.vl:Lists`).
 function writeTables(g: Gen) {
-  const variables: i32[] = []
-  for v, i in g.p.globals {
-    if v != null && g.firsts[i] != null && !(v.vrFirst is FirstNum) {
-      variables.push(globalAt(i).disp)
-    }
-  }
-  const x = listsOf(g.table, g.sites, variables)
+  const x = listsOf(
+    g.table,
+    g.sites,
+    g.roots.values().map((i) => globalAt(i).disp),
+  )
   const put = (label: i32, words: i32[]) => {
     bind(g.a, label)
     for w in words { putBits(g.a.code, w as i64, 4) }

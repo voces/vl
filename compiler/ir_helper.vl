@@ -71,6 +71,7 @@ import {
   HELP_MAP_COMPACT,
   HELP_MAP_PROBE,
   HELP_MAP_RESIZE,
+  HELP_PRINT_TEXT,
   HELP_STR_EQ,
   HELP_STR_HASH,
   HELP_UTF8_DEC,
@@ -1079,7 +1080,6 @@ function printNumber(
   v: OVar,
   kind: OVar,
   floats: boolean,
-  p: OVar,
   at: i32,
 ) {
   const pw = self.local(I64, at)
@@ -1183,7 +1183,7 @@ function printNumber(
     self.open()
     self.printText("+")
     self.put(sIf(down, minus, self.close(), -1, true))
-    self.printDecimal(e, p)
+    self.printDecimal(e, self.local(I32, at + 6))
     const exps = self.close()
     self.open()
     // A fraction, which is below 2^53, that printed no point: the rounding dropped it.
@@ -1207,6 +1207,21 @@ function printNumber(
   self.put({ bkLabel: 10, bkBody: self.close(), bkOut: -1 })
 }
 
+// `__print_text__(s)`: the bytes of `s` streamed through `__print_char__` (import 2), unflushed.
+export function irPrintTextFnCode(gen: Module, out: u8[]): IrFn | null {
+  const hb = begin(gen, REP_NEVER)
+  const s = hb.param(str(gen))
+  const bk = hb.keep(hb.strBack(s))
+  const at = hb.keep(hb.strStart(s))
+  const end = hb.keep(hb.add(at, hb.strLen(s)))
+  hb.loopDo(0, () => {
+    hb.exitIf(hb.test("ge", at, end), 0)
+    hb.eff("call", -1, [hb.byteAt(bk, at)], 2)
+    hb.set(at, hb.add(at, i32(1)))
+  })
+  return hb.finish("__print_text__", out)
+}
+
 // `__int_fail__(text, v)` and, with `floats`, `__num_fail__(text, v, kind)`: `text`, which says where, then
 // the number `v` that a cast can't hold and why. A site traps after it.
 export function irNumFailFnCode(
@@ -1218,24 +1233,13 @@ export function irNumFailFnCode(
   const text = hb.param(str(gen))
   const v = hb.param(I64)
   const kind = if floats { hb.param(I32) } else { hb.local(I32, 2) }
-  const p = hb.local(I32, 3)
-  hb.set(p, i32(0))
-  hb.open()
-  hb.exitIf(hb.test("ge", p, hb.strLen(text)), 0)
-  hb.eff(
-    "call",
-    -1,
-    [hb.byteAt(hb.strBack(text), hb.add(hb.strStart(text), p))],
-    2,
-  )
-  hb.set(p, hb.add(p, i32(1)))
-  hb.loopIn(0, hb.close())
+  hb.eff("call", -1, [text], helpFn(gen, HELP_PRINT_TEXT))
   if floats {
-    const whole = hb.local(BOOL, 4)
-    const x = hb.local(F64, 5)
+    const whole = hb.local(BOOL, 3)
+    const x = hb.local(F64, 4)
     hb.set(x, hb.instr(F64, 0xbf, [v]))
     hb.set(whole, hb.test("eq", hb.instr(F64, 0x9d, [x]), x))
-    hb.printNumber(v, kind, true, p, 6)
+    hb.printNumber(v, kind, true, 5)
     hb.open()
     hb.printText(" is " + AS_FAIL_RANGE)
     const range = hb.close()
@@ -1244,7 +1248,7 @@ export function irNumFailFnCode(
     hb.put(sIf(whole, range, hb.close(), -1, true))
   } else {
     hb.set(kind, i32(0))
-    hb.printNumber(v, kind, false, p, 4)
+    hb.printNumber(v, kind, false, 3)
     hb.printText(" is " + AS_FAIL_RANGE)
   }
   hb.eff("call", -1, [], hb.gen.unit.umFuncs.indexOf(TRAP_FLUSH))
@@ -2517,7 +2521,7 @@ export function irIdxFailFnCode(gen: Module, out: u8[]): IrFn | null {
 }
 
 // The most records a zeroed flat backing takes: 8 numbers each still count in an `i32`.
-const FLAT_MAX_RECORDS = 1 << 27
+export const FLAT_MAX_RECORDS = 1 << 27
 
 // The helper that does `h.fhOp` on a flat backing (`flat-lists`), counted in records as a boxed one is:
 // `get(b, i)` gives the record's numbers, `set(b, i, ...numbers)` stores them, `copy(b, i, from, j, n)` moves
