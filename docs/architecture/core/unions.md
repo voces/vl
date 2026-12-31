@@ -204,10 +204,10 @@ in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec
 written out is made at the member that it would be at as the value of a place of the other side's type: of several
 records that have the same types for its fields, the one with just those. Where the types leave several
 (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
-refused as two such numbers are. A `new` type's value is compared as what the type is made of: `M | null` with `i32 |
-null`, or with a constant that has a name (`tests.vl:asBase`). Two declared types that share no value but for that are
-refused, as `M` with `i32` or with another `new` type. Two records in unions count as sharing a value whatever their
-fields are, but for two that only a `new` type in a part keeps apart: those are refused unless both sides may be null.
+refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
+(`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
+refused. A constant (`values.vl:isOfConstants`) is compared as the `new` type beside it (`exprs.vl:nominalFor`). Two
+records in unions share a value whatever their fields, but two that only a `new` type keeps apart need a null in both.
 
 ## Prevents by construction
 
@@ -224,10 +224,10 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
   records keeps what passed by its base (`passedAs`). One read as its base past a test that guards nothing: `pastTest`. One
   read so after or in a test that names the type: `ownAgain` and `askedOf`, by the rule of `pastTest` (`namedAgain`).
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
+- A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false because a place knows one member of a value as several types: `haveCommon` and
   `equals.vl:oneOf` ask each of them.
-- An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
+- An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
   leaves of one is also of its member's type, and is compared with that. Where tests alone keep two sides apart, and the types of their places share a value, the answer is a constant with a warning (`exprs.vl:areShownApart`). It is asked after a value written out was made for the other side. A number beside a union takes its member only later, so numbers of two types never count as apart there.
@@ -301,8 +301,8 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 - A text or boolean that is computed, as `"a" + ""`, with a value of a nominal type over several.
 - A record written out in a field of a `new` type: `{ f: { id: 3 } }` in an `{ f: NB }` for `NB` a `new { id: i64 }`.
 - `[v] == [x]` for an `i32` beside an `i64`, as `v == x` is. So are a `(i32 | null)[]` and an `(i64 | null)[]`.
-- A record with a part typed as the base of a `new` type: `v == { id: q }` for a `v: { id: M }` and a `q: i32`. With `| null` in
-  the type of `v` it is compared.
+- Beside an arm that has a type, a named constant or a choice or sum of texts: `if b { k } else { c }`. Two `new` types over
+  the same several types, each beside null or another member, are compared by what they are made of.
 - `x == y` or `x == 3` where a test left a member that shares nothing with the other side (`newtypes.vl:atBase`). Where the
   places share a type E3.1a asks for a warning.
 - A record in a variable that holds an `i32[]`, with a union of which a member has an `i64[]` there, is not built.

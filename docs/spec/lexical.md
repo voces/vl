@@ -285,8 +285,21 @@ Any other character after a `\` is refused:
 print("a\qb") // refused: Unknown escape sequence
 ```
 
-> Open question: what an escape for a surrogate means, `0xD800` to `0xDFFF` ([Q29](OPEN-QUESTIONS.md#q29)). These
-> numbers stand for no character. Today `"\u{D800}"` is U+FFFD, and `'\u{D800}'` is 55296.
+The numbers `0xD800` to `0xDFFF` stand for no character, so an escape with one is refused. JavaScript and JSON write
+a character above `0xFFFF` as two of them. In VL it is one escape:
+
+```vl
+print("\u{1F600}".cpLen()) // prints 1
+```
+
+```vl
+print("\uD83D\uDE00") // refused: a surrogate (0xD800 to 0xDFFF) is half of a character
+```
+
+For the number itself, write `0xD83D`, not a char literal.
+
+> Why: A string literal is always valid UTF-8 ([types.md §T1.7](types.md#t1-7)), which has no form for half a character.
+> Reading a pair as one character would be a second way to write it.
 
 ### <a id="l7-3"></a>**L7.3** Values in a string
 
