@@ -11,6 +11,7 @@ import { arrive, deliver } from "./deliver"
 import { startsWith } from "std:str"
 import {
   elementOf,
+  isByBase,
   isIntegerOp,
   join,
   settle,
@@ -45,6 +46,7 @@ import {
   typeTaken,
   unfolded,
   valueless,
+  wholeAt,
   writtenOf,
 } from "./tests"
 import {
@@ -71,10 +73,12 @@ import {
   writtenType,
 } from "./joints"
 import {
+  asKeptAlone,
   asOwn,
   asTyped,
   byNumber,
   eachNumber,
+  isHidden,
   isNull,
   landsAs,
   literalOf,
@@ -90,6 +94,7 @@ import {
   holdsAny,
   holdsAnyValue,
   holdsFunc,
+  holdsName,
   isAllKnown,
   isAny,
   isApart,
@@ -527,11 +532,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     NullLit => nullValue()
     Member => atTypeArgs(w, part(w, n, node, want), node)
     Index => atTypeArgs(w, element(w, n, node), node)
-    OptMember => asKnown(
-      w,
-      boundPart(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node, want),
-      node,
-    )
+    OptMember => partIn(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node, want)
     ObjLit => madeInside(w, want, node, (t) => recordLiteral(w, n, node, t))
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
@@ -888,7 +889,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     && (!isBox(w.ts, b.ty)
       || !isAt(w.ts, deliver(w.ts, v.ty, b.ty, false).at, b.ty)) {
     const to = placed(w, v, known)
-    if b.node < 0 && !same(w.ts, to, b.ty) {
+    // A field that a walk gives keeps the type that it is written at.
+    if b.node < 0 && !same(w.ts, slotType(w.ts, to), slotType(w.ts, b.ty)) {
       return unbuilt(
         w,
         node,
@@ -1306,11 +1308,42 @@ function part(w: Walk, n: Member, node: i32, want: i32): Value {
   const l = layoutPart(w, n, node) ?? ofField(w, n.memObj, n.memProp)
   if l != null { return l }
   const b = underWay(w, n.memObj)
-  return asKnown(
-    w,
-    if b != null { readPart(w, b, n.memProp, n.memObj, node) } else { boundPart(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node, want) },
-    node,
-  )
+  if b != null {
+    return asKnown(w, readPart(w, b, n.memProp, n.memObj, node), node)
+  }
+  return partIn(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node, want)
+}
+
+// Whether a record of type `t`, the value of `of`, may have a field by what a test alone says. The type of a variable alone
+// says so in a function that takes it along past the test: a record type that nothing declared there is read as is the test's.
+function isShownAlone(w: Walk, t: i32, of: i32): boolean {
+  const { ts } = w
+  const ms = membersOf(ts, t)
+  if ms.length < 2 { return false }
+  if ms.some((m) => isHidden(ts, m)) { return true }
+  const whole = wholeAt(w, of, t)
+  if isGone(whole) || whole == t { return false }
+  const recordOf = (m: i32) => knownAs(ts, ownOf(ts, m))
+  const own = membersOf(ts, whole).map(recordOf)
+  return ms.some((m) => !own.some((k) => same(ts, k, recordOf(m))))
+}
+
+// Part `name` of `x`, the value of `of`, as what a test showed at `node`.
+function partIn(
+  w: Walk,
+  x: Value,
+  name: string,
+  of: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const { ty: from, within } = x
+  const v = asKnown(w, boundPart(w, x, name, of, node, want), node)
+  // Only a nominal type in it makes `unions.vl:asKeptAlone` ask.
+  if w.ts.brands.length > 0 && !isGone(from) && !isGone(v.ty) {
+    v.within = holdsName(w.ts, v.ty) && (within || isShownAlone(w, from, of))
+  }
+  return v
 }
 
 // Part `name` of `x`, the value of `of`, with each function in it as the bound of a type parameter says it (T9.2). A place
@@ -2015,6 +2048,20 @@ function mayMeet(w: Walk, a: i32, b: i32): boolean {
   return x == null && y == null && (mayFit(w.ts, a, b) || mayFit(w.ts, b, a))
 }
 
+// `l` and `r`, the sides of a `==`, at their own types where only those have a value in common: a test passed one by its
+// base.
+function besideBase(w: Walk, l: Value, r: Value) {
+  const { ts } = w
+  const isPassed = (v: Value) => membersOf(ts, v.ty).some((m) => isByBase(ts, m))
+  if !isPassed(l) && !isPassed(r) || overlap(ts, l.ty, r.ty).how != "apart" {
+    return
+  }
+  const own = (v: Value) => unionOf(ts, membersOf(ts, v.ty).map((m) => ownOf(ts, m)))
+  if overlap(ts, own(l), own(r)).how == "apart" { return }
+  asDeclared(w, l)
+  asDeclared(w, r)
+}
+
 function equal(
   w: Walk,
   op: string,
@@ -2025,6 +2072,7 @@ function equal(
 ): Value {
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
+  if w.ts.brands.length > 0 { besideBase(w, left_, right_) }
   const left = readBeside(w, bareNull(left_), typeTaken(right_))
   const right = readBeside(w, bareNull(right_), typeTaken(left_))
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
@@ -3158,7 +3206,12 @@ function chosen(
   if want < 0 {
     besideShown(w, a, b.value)
     besideShown(w, b, a.value)
-    for arm in [a, b] { asDeclared(w, arm.value) }
+    const at = w.b.at
+    for arm in [a, b] {
+      w.b.at = arm.body
+      asKeptAlone(w, arm.value, arm.node)
+    }
+    w.b.at = at
   }
   const ends = [a, b].filter((arm) => arm.live)
   if ends.length > 0 && ends.every((arm) => arm.value.ty == VOID) {

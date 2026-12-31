@@ -1,0 +1,255 @@
+// Preflight: yes
+// The checker of the machine form (`compiler/native/machine.vl`): it takes a right function as it is, and finds each
+// mistake planted in one.
+
+import { expect, it, toEqual } from "std:test"
+import {
+  NONE,
+  Place,
+  Saves,
+  Step,
+  mistakeIn,
+  tagPlace,
+  tagged,
+} from "../../../compiler/native/machine"
+import {
+  ADD,
+  Asm,
+  CC_E,
+  CC_NE,
+  CMP,
+  MOV,
+  MOV_TO,
+  R12,
+  R14,
+  RAX,
+  RBP,
+  RBX,
+  RDI,
+  RSI,
+  RSP,
+  SUB,
+  bind,
+  call,
+  does,
+  ins,
+  insImm,
+  jcc,
+  memAt,
+  newAsm,
+  newLabel,
+  pop,
+  push,
+  ret,
+} from "../../../compiler/native/x64"
+
+const SAVES: Saves = {
+  saved: [RBX, R12, RBP],
+  always: [RSP, R14],
+  stack: RSP,
+  frame: RBP,
+}
+
+// Register `r` or place `p`, read for variable `v` or written with a new value of it.
+function old(r: i32, v: i32): i32 { return tagged(r, 2 * v) }
+function new_(r: i32, v: i32): i32 { return tagged(r, 2 * v + 1) }
+function oldAt(p: Place, v: i32): Place { return tagPlace(p, 2 * v) }
+function newAt(p: Place, v: i32): Place { return tagPlace(p, 2 * v + 1) }
+function settle(a: Asm, v: i32) { does(a, "settle", NONE, NONE, v) }
+
+const SLOT = memAt(RBP, -24)
+
+// Variable 0 comes in rdi and lives in rbx, variable 1 comes in rsi and lives in the frame. In a loop, 0 is lowered by 1
+// after a call that is handed both, and variable 2, in r12, adds up what the calls give. It returns 2.
+function right(): Asm {
+  const a = newAsm()
+  const again = newLabel(a)
+  push(a, RBP)
+  ins(a, MOV, true, RBP, RSP)
+  push(a, RBX)
+  push(a, R12)
+  insImm(a, SUB, true, RSP, 8)
+  for v, r in [RDI, RSI] {
+    does(a, "name", new_(v, r), NONE, 0)
+    settle(a, r)
+  }
+  ins(a, MOV, true, new_(RBX, 0), old(RDI, 0))
+  settle(a, 0)
+  ins(a, MOV_TO, true, old(RSI, 1), newAt(SLOT, 1))
+  settle(a, 1)
+  ins(a, MOV, true, new_(R12, 2), old(RBX, 0))
+  settle(a, 2)
+  bind(a, again)
+  ins(a, MOV, true, RDI, old(RBX, 0))
+  ins(a, MOV, true, RSI, oldAt(SLOT, 1))
+  does(a, "ask", old(RDI, 0), old(RSI, 1), 0)
+  call(a, newLabel(a), 0)
+  ins(a, ADD, true, RAX, old(R12, 2))
+  ins(a, MOV, true, new_(R12, 2), RAX)
+  settle(a, 2)
+  ins(a, MOV, true, RAX, old(RBX, 0))
+  insImm(a, SUB, true, RAX, 1)
+  ins(a, MOV, true, new_(RBX, 0), RAX)
+  settle(a, 0)
+  insImm(a, CMP, true, old(RBX, 0), 0)
+  jcc(a, CC_NE, again)
+  ins(a, MOV, true, RAX, old(R12, 2))
+  insImm(a, ADD, true, RSP, 8)
+  pop(a, R12)
+  pop(a, RBX)
+  pop(a, RBP)
+  does(a, "ask", NONE, old(RAX, 2), 0)
+  ret(a)
+  return a
+}
+
+function check(steps: Step[]): string {
+  return mistakeIn(steps, SAVES, [RDI, RSI], 8, []) ?? "right"
+}
+
+it("a right function has no mistake", () => {
+  expect(check(right().steps)).toEqual("right")
+})
+
+// Three can't be missed: two variables stay where they came too, and the value that `SUB` starts from has no name.
+it(
+  "each step that writes, names or moves the stack is missed where it is left out",
+  () => {
+    const steps = right().steps
+    const missed: string[] = []
+    for x, i in steps {
+      if x.doing == "ask"
+        || x.doing == "branch"
+        || x.doing == "change"
+        || x.doing == "bind" {
+        continue
+      }
+      if check(steps.filter((y) => y !== x)) == "right" {
+        missed.push("\{i} \{x.doing}")
+      }
+    }
+    expect(missed.join(", ")).toEqual("13 settle, 15 settle, 26 copy")
+  },
+)
+
+// `planted` stands where `at` stood, in a function that ends by giving what it was given back.
+function short(planted: (a: Asm) => void): string {
+  const a = newAsm()
+  for v, r in [RDI, RSI] {
+    does(a, "name", new_(v, r), NONE, 0)
+    settle(a, r)
+  }
+  planted(a)
+  ret(a)
+  return check(a.steps)
+}
+
+it("knows what a collection does to references", () => {
+  // Variable 1 is a reference, in rbx, in the slot below it, and in both, over a call behind which the frame holds a
+  // reference at `kept`; then the register or the slot is read.
+  const over = (kept: i32[], after: Place): string => {
+    const a = newAsm()
+    for v, r in [RDI, RSI] {
+      does(a, "name", new_(v, r), NONE, 0)
+      settle(a, r)
+    }
+    push(a, RBP)
+    ins(a, MOV, true, RBP, RSP)
+    push(a, RBX)
+    push(a, RSI)
+    ins(a, MOV, true, RBX, old(RSI, 1))
+    call(a, newLabel(a), 0, kept)
+    does(a, "ask", NONE, tagPlace(after, 2), 0)
+    ins(a, MOV, true, RBX, memAt(RBP, -8))
+    insImm(a, ADD, true, RSP, 16)
+    pop(a, RBP)
+    ret(a)
+    return mistakeIn(a.steps, SAVES, [RDI, RSI], 8, [false, true]) ?? "right"
+  }
+  const slot = memAt(RBP, -16)
+  expect(
+    [over([-16], slot), over([-16], RBX), over([], slot), over([-8, -16], slot)],
+  ).toEqual(
+    [
+      "right",
+      "step 13, ask: register 3 does not hold v1",
+      "step 13, ask: frame -16 does not hold v1",
+      "step 12, call: frame -8 holds no reference",
+    ],
+  )
+})
+
+it("says what is wrong", () => {
+  const found = [
+    // 0 - 1 into the register of 1, which is written before it is read.
+    short((a) => {
+      ins(a, MOV, true, new_(RSI, 1), old(RDI, 0))
+      ins(a, SUB, true, new_(RSI, 1), old(RSI, 1))
+      settle(a, 1)
+    }),
+    // An argument's register after a call.
+    short((a) => {
+      call(a, newLabel(a), 0)
+      ins(a, CMP, true, RAX, old(RDI, 0))
+    }),
+    // A variable that one of two ways gives another place.
+    short((a) => {
+      const past = newLabel(a)
+      insImm(a, CMP, true, old(RDI, 0), 0)
+      jcc(a, CC_E, past)
+      insImm(a, ADD, true, RDI, 1)
+      bind(a, past)
+      insImm(a, CMP, true, old(RDI, 0), 0)
+    }),
+    // A stack argument over a call that may use its space, and a store below the stack.
+    short((a) => {
+      insImm(a, SUB, true, RSP, 8)
+      ins(a, MOV_TO, true, old(RDI, 0), memAt(RSP, 0))
+      call(a, newLabel(a), 8)
+      ins(a, MOV, true, RAX, oldAt(memAt(RSP, 0), 0))
+      insImm(a, ADD, true, RSP, 8)
+    }),
+    short((a) => ins(a, MOV_TO, true, RDI, memAt(RSP, -8))),
+    // The first place for an argument is its own to write, and the one above it the caller's.
+    short((a) => {
+      ins(a, MOV_TO, true, RDI, memAt(RSP, 8))
+      ins(a, MOV_TO, true, RDI, memAt(RSP, 16))
+    }),
+    // The caller's rbx, frame and stack.
+    short((a) => ins(a, MOV, true, RBX, RDI)),
+    short((a) => ins(a, MOV, true, RAX, memAt(RBP, -8))),
+    short((a) => push(a, RDI)),
+    // The heap's register, a scratch value as the frame pointer, and a store over half of two places.
+    short((a) => ins(a, MOV, true, R14, RDI)),
+    short((a) => {
+      push(a, RBP)
+      ins(a, MOV, true, RBP, RSP)
+      ins(a, MOV, true, RBP, RDI)
+      ins(a, MOV_TO, true, RDI, memAt(RBP, 0))
+    }),
+    short((a) => ins(a, MOV_TO, true, RDI, memAt(RSP, 4))),
+    short((a) => ins(a, ADD, true, RSP, RDI)),
+    // An operation that writes nothing, and one that writes to what others still read.
+    short((a) => settle(a, 1)),
+    short((a) => ins(a, MOV, true, old(RSI, 1), RDI)),
+  ]
+  expect(found).toEqual(
+    [
+      "step 5, change: register 6 does not hold v1",
+      "step 5, ask: register 7 does not hold v0",
+      "step 8, ask: register 7 does not hold v0",
+      "step 7, copy: frame 0 does not hold v0",
+      "step 4, copy: a write below the stack",
+      "step 5, copy: a write to the caller's frame",
+      "step 5, leave: register 3 is not given back",
+      "step 4, copy: there is no frame",
+      "step 6, leave: the stack is not as it was",
+      "step 4, copy: register 14 is written",
+      "step 8, copy: there is no frame",
+      "step 4, copy: a place across two others",
+      "step 4, change: register 4 is written",
+      "step 4, settle: nothing is written to v1",
+      "step 4, copy: a write to v1",
+    ],
+  )
+})

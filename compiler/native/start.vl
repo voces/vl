@@ -2,16 +2,39 @@
 // and the end by a trap. All of it calls Linux directly.
 import {
   Gen,
-  OUT_AT,
+  HEAP,
   OUT_BYTES,
   OUT_DONE,
   OUT_LEN,
   Runtime,
   STACK_LIMIT,
+  blockBytes,
   fnLabel,
+  globalAt,
+  loadText,
   mov,
-  textAt,
+  outAt,
+  refuse,
 } from "./gen"
+import { max } from "std:math"
+import { mostRoom } from "./chains"
+import {
+  BLOCK,
+  BLOCKS_AT,
+  CODE_AT,
+  CONSTANTS_END_AT,
+  FIRST_LIMIT,
+  FRESH_AT,
+  FULL,
+  HALF_AT,
+  LIMIT_AT,
+  LISTS_AT,
+  ROOM,
+  SITES_AT,
+  SITES_END_AT,
+  TYPES_AT,
+} from "./collect"
+import { STEP, STEP_BITS } from "./layout"
 import {
   ADD,
   AND,
@@ -29,17 +52,24 @@ import {
   MOVSXD,
   NEG,
   R10,
+  R11,
+  R12,
+  R14,
+  R15,
   R8,
   R9,
   RAX,
+  RBP,
   RBX,
   RCX,
   RDI,
   RDX,
   RSI,
   RSP,
+  SHR,
   SUB,
   TEST,
+  XMM0,
   XOR,
   bind,
   call,
@@ -49,6 +79,7 @@ import {
   insImm,
   jcc,
   jmp,
+  leaLabel,
   memAt,
   movImm,
   newLabel,
@@ -56,6 +87,7 @@ import {
   push,
   repMovsb,
   ret,
+  shift,
   storeImm,
   storeImm8,
   syscall,
@@ -70,6 +102,8 @@ const STACK_SPARE = 65536
 const SYS_WRITE = 1
 const SYS_MMAP = 9
 const SYS_EXIT = 60
+// The fewest blocks of a heap that a program starts with.
+const LEAST_BLOCKS = 64
 const EINTR = 4
 
 function system(a: Asm, n: i32) {
@@ -80,11 +114,6 @@ function system(a: Asm, n: i32) {
 function exit(a: Asm, code: i32) {
   movImm(a, RDI, code as i64)
   system(a, SYS_EXIT)
-}
-
-function say(g: Gen, text: string) {
-  movImm(g.a, RSI, textAt(g, text) as i64)
-  movImm(g.a, RDX, text.bytes().length as i64)
 }
 
 export function newRuntime(a: Asm): Runtime {
@@ -99,18 +128,42 @@ export function newRuntime(a: Asm): Runtime {
     line: newLabel(a),
     reason: newLabel(a),
     flush: newLabel(a),
+    send: newLabel(a),
+    more: newLabel(a),
   }
 }
 
 // Writes the code of `g.runtime`. It changes the registers that any call may.
 export function writeRuntime(g: Gen) {
   const a = g.a
-  const send = newLabel(a)
-  writeSend(a, send)
-  writeOutput(g, send)
-  writeText(g, send)
+  writeSend(a, g.runtime.send)
+  writeOutput(g)
+  writeText(g)
   writeDigits(g)
   writePrints(g)
+  bind(a, g.labels[FULL] ?? __trap__())
+  stopFor(g, "out of memory\n")
+  writeMore(g)
+}
+
+// Asks the collector for room for the object from rax to rcx, in steps, of the function whose frame is rbp.
+function writeMore(g: Gen) {
+  const a = g.a
+  bind(a, g.runtime.more)
+  mov(a, RDI, R15)
+  mov(a, RSI, RBP)
+  mov(a, R8, memAt(RSP, 0))
+  mov(a, R9, RCX)
+  ins(a, SUB, true, R9, RAX)
+  call(a, fnLabel(g, ROOM), 0)
+  if g.shape.moves {
+    // What a call may change is gone.
+    for r in [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11] {
+      movImm(a, r, 0x7bad7bad7bad7bad)
+    }
+    for k in [0, 1, 2, 3, 4, 5, 6, 7, 15] { mov(a, XMM0 + k, RAX) }
+  }
+  ret(a)
 }
 
 // Writes the rdx bytes at rsi to file rdi. What the system refuses is lost, as it has no one to tell.
@@ -126,47 +179,51 @@ function writeSend(a: Asm, send: i32) {
   ins(a, TEST, true, RAX, RAX)
   jcc(a, CC_G, sent)
   bind(a, done)
-  ret(a, 0)
+  ret(a)
   bind(a, sent)
   ins(a, ADD, true, RSI, RAX)
   ins(a, SUB, true, RDX, RAX)
   jmp(a, send)
 }
 
-function writeOutput(g: Gen, send: i32) {
+function writeOutput(g: Gen) {
   const a = g.a
+  const send = g.runtime.send
+  const out = outAt(g)
   const empty = newLabel(a)
   bind(a, g.runtime.flush)
   movImm(a, RDI, 1)
-  movImm(a, RSI, OUT_AT as i64)
+  ins(a, LEA, true, RSI, out)
   mov(a, RDX, OUT_LEN)
-  call(a, send)
+  call(a, send, 0)
   bind(a, empty)
   storeImm(a, true, OUT_LEN, 0)
   storeImm(a, true, OUT_DONE, 0)
-  ret(a, 0)
+  ret(a)
   bind(a, g.runtime.reason)
   movImm(a, RDI, 1)
-  movImm(a, RSI, OUT_AT as i64)
+  ins(a, LEA, true, RSI, out)
   mov(a, RDX, OUT_DONE)
-  call(a, send)
+  call(a, send, 0)
   movImm(a, RDI, 2)
   mov(a, RCX, OUT_DONE)
-  ins(a, LEA, true, RSI, memAt(RCX, OUT_AT))
+  ins(a, LEA, true, RSI, out)
+  ins(a, ADD, true, RSI, RCX)
   mov(a, RDX, OUT_LEN)
   ins(a, SUB, true, RDX, RCX)
-  call(a, send)
+  call(a, send, 0)
   jmp(a, empty)
   bind(a, g.runtime.line)
   mov(a, RAX, OUT_LEN)
   mov(a, OUT_DONE, RAX)
-  ret(a, 0)
+  ret(a)
 }
 
 // Where a text finds the buffer full, only what `line` ended goes to stdout, since the rest may be a trap's reason; the
 // rest moves to the front. A text longer than the buffer goes out as it is.
-function writeText(g: Gen, send: i32) {
+function writeText(g: Gen) {
   const a = g.a
+  const out = outAt(g)
   const room = newLabel(a)
   const done = newLabel(a)
   const some = newLabel(a)
@@ -185,13 +242,13 @@ function writeText(g: Gen, send: i32) {
   mov(a, OUT_DONE, RDX)
   bind(a, some)
   movImm(a, RDI, 1)
-  movImm(a, RSI, OUT_AT as i64)
-  call(a, send)
+  ins(a, LEA, true, RSI, out)
+  call(a, g.runtime.send, 0)
   mov(a, RAX, OUT_DONE)
   mov(a, RCX, OUT_LEN)
   ins(a, SUB, true, RCX, RAX)
-  ins(a, LEA, true, RSI, memAt(RAX, OUT_AT))
-  movImm(a, RDI, OUT_AT as i64)
+  ins(a, LEA, true, RDI, out)
+  ins(a, LEA, true, RSI, { base: RDI, index: RAX, scale: 0, disp: 0 })
   mov(a, OUT_LEN, RCX)
   storeImm(a, true, OUT_DONE, 0)
   repMovsb(a)
@@ -204,14 +261,15 @@ function writeText(g: Gen, send: i32) {
   ins(a, SUB, true, RCX, RAX)
   ins(a, CMP, true, RCX, RDX)
   cmov(a, CC_G, true, RCX, RDX)
-  ins(a, LEA, true, RDI, memAt(RAX, OUT_AT))
+  ins(a, LEA, true, RDI, out)
+  ins(a, ADD, true, RDI, RAX)
   ins(a, ADD, true, RAX, RCX)
   mov(a, OUT_LEN, RAX)
   ins(a, SUB, true, RDX, RCX)
   repMovsb(a)
   jmp(a, g.runtime.text)
   bind(a, done)
-  ret(a, 0)
+  ret(a)
 }
 
 function writeDigits(g: Gen) {
@@ -246,9 +304,9 @@ function writeDigits(g: Gen) {
   bind(a, all)
   ins(a, LEA, true, RDX, memAt(RSP, size))
   ins(a, SUB, true, RDX, RSI)
-  call(a, g.runtime.text)
+  call(a, g.runtime.text, 0)
   insImm(a, ADD, true, RSP, size)
-  ret(a, 0)
+  ret(a)
 }
 
 function writePrints(g: Gen) {
@@ -259,54 +317,132 @@ function writePrints(g: Gen) {
   at("__print_i32__")
   ins(a, MOVSXD, true, RDI, RDI)
   at("__print_i64__")
-  call(a, g.runtime.digits)
-  say(g, "\n")
+  call(a, g.runtime.digits, 0)
+  loadText(g, "\n")
   bind(a, end)
-  call(a, g.runtime.text)
+  call(a, g.runtime.text, 0)
   jmp(a, g.runtime.line)
   at("__print_bool__")
   ins(a, TEST, false, RDI, RDI)
   jcc(a, CC_E, no)
-  say(g, "true\n")
+  loadText(g, "true\n")
   jmp(a, end)
   bind(a, no)
-  say(g, "false\n")
+  loadText(g, "false\n")
   jmp(a, end)
 }
 
-// The first code that runs: it gives the program a stack, runs its starts in turn, and ends it.
-export function writeStart(g: Gen, start: i32) {
+// The first code that runs: it gives the program a stack with the thread's block above it, runs its starts in turn, and
+// ends it.
+export function writeStart(g: Gen, start: i32, first: i32) {
   const a = g.a
   bind(a, start)
   checkProcessor(g)
-  // Private memory of no file, which costs nothing until it is touched: PROT_READ | PROT_WRITE, and MAP_PRIVATE |
-  // MAP_ANONYMOUS | MAP_NORESERVE.
+  movImm(a, RSI, (STACK_BYTES + blockBytes(g)) as i64)
+  mapMemory(a)
+  const mapped = newLabel(a)
+  // An error is a small number below 0.
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_GE, mapped)
+  stopEarly(g, "no memory for the stack\n")
+  bind(a, mapped)
+  ins(a, LEA, true, R15, memAt(RAX, STACK_BYTES))
+  mov(a, RSP, R15)
+  ins(a, LEA, true, RCX, memAt(RAX, STACK_SPARE))
+  mov(a, STACK_LIMIT, RCX)
+  leaLabel(a, RSI, first)
+  ins(a, LEA, true, RDI, globalAt(0))
+  movImm(a, RCX, 8 * g.p.globals.length as i64)
+  repMovsb(a)
+  makeHeap(g)
+  // The first frame has none above it.
+  movImm(a, RBP, 0)
+  const room = mostRoom(g, g.p.starts)
+  if room > 0 { insImm(a, SUB, true, RSP, room) }
+  for s in g.p.starts { call(a, fnLabel(g, s), room) }
+  call(a, g.runtime.flush, 0)
+  exit(a, 0)
+}
+
+// Maps the rsi bytes of a stack or a heap: private memory of no file, which costs nothing until it is touched. That is
+// PROT_READ | PROT_WRITE, and MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE.
+function mapMemory(a: Asm) {
   movImm(a, RDI, 0)
-  movImm(a, RSI, STACK_BYTES as i64)
   movImm(a, RDX, 3)
   movImm(a, R10, 0x4022)
   movImm(a, R8, -1)
   movImm(a, R9, 0)
   system(a, SYS_MMAP)
+}
+
+// Maps the heap and copies the program's first objects there from rsi, behind the first step, which no
+// reference names. Where the system has too few addresses, it takes a half, and again.
+function makeHeap(g: Gen) {
+  const a = g.a
+  const ask = newLabel(a)
   const mapped = newLabel(a)
-  // An error is a small number below 0.
+  mov(a, R12, RSI)
+  movImm(a, RBX, g.shape.most as i64 * (BLOCK * STEP) as i64)
+  bind(a, ask)
+  mov(a, RSI, RBX)
+  mapMemory(a)
   ins(a, TEST, true, RAX, RAX)
   jcc(a, CC_GE, mapped)
-  stopFor(g, "no memory for the stack\n")
+  shift(a, SHR, true, RBX, 1)
+  insImm(a, CMP, true, RBX, LEAST_BLOCKS * BLOCK * STEP)
+  jcc(a, CC_GE, ask)
+  stopEarly(g, "no memory for the heap\n")
   bind(a, mapped)
-  ins(a, LEA, true, RCX, memAt(RAX, STACK_SPARE))
-  mov(a, STACK_LIMIT, RCX)
-  ins(a, LEA, true, RSP, memAt(RAX, STACK_BYTES))
-  for s in g.p.starts { call(a, fnLabel(g, s)) }
-  call(a, g.runtime.flush)
-  exit(a, 0)
+  mov(a, HEAP, RAX)
+  mov(a, R14, RAX)
+  const n = g.constants.length
+  const end = 1 + n ~/ STEP
+  storeImm(a, true, memAt(R15, CONSTANTS_END_AT), end)
+  // The constants have the first blocks for themselves.
+  const fresh = (end + BLOCK - 1) ~/ BLOCK
+  if fresh > LEAST_BLOCKS - 2 { return refuse(g, "so many constants") }
+  storeImm(a, true, memAt(R15, FRESH_AT), max(fresh, g.shape.skips))
+  shift(a, SHR, true, RBX, STEP_BITS + 17)
+  mov(a, memAt(R15, BLOCKS_AT), RBX)
+  // Half of them for a collection's copies, which may stand less closely.
+  insImm(a, SUB, true, RBX, fresh + 2)
+  shift(a, SHR, true, RBX, 1)
+  mov(a, memAt(R15, HALF_AT), RBX)
+  movImm(a, RAX, FIRST_LIMIT)
+  ins(a, CMP, true, RAX, RBX)
+  cmov(a, CC_G, true, RAX, RBX)
+  mov(a, memAt(R15, LIMIT_AT), RAX)
+  const t = g.tables
+  const tables = [
+    { at: TYPES_AT, label: t.types },
+    { at: SITES_AT, label: t.sites },
+    { at: SITES_END_AT, label: t.sitesEnd },
+    { at: LISTS_AT, label: t.lists },
+    { at: CODE_AT, label: t.code },
+  ]
+  for x in tables {
+    leaLabel(a, RAX, x.label)
+    mov(a, memAt(R15, x.at), RAX)
+  }
+  mov(a, RSI, R12)
+  ins(a, LEA, true, RDI, memAt(R14, STEP))
+  movImm(a, RCX, n as i64)
+  repMovsb(a)
 }
 
 // Ends the program with `text` on stderr.
 function stopFor(g: Gen, text: string) {
-  say(g, text)
-  call(g.a, g.runtime.text)
-  call(g.a, g.runtime.reason)
+  loadText(g, text)
+  call(g.a, g.runtime.text, 0)
+  call(g.a, g.runtime.reason, 0)
+  exit(g.a, 1)
+}
+
+// The same before there is a block.
+function stopEarly(g: Gen, text: string) {
+  loadText(g, text)
+  movImm(g.a, RDI, 2)
+  call(g.a, g.runtime.send, 0)
   exit(g.a, 1)
 }
 
@@ -330,7 +466,7 @@ function checkProcessor(g: Gen) {
   needs(0x80000001, RCX, 1 << 5)
   jmp(a, fine)
   bind(a, bad)
-  stopFor(
+  stopEarly(
     g,
     "this program needs a processor with SSE4.1, POPCNT, BMI1 and LZCNT\n",
   )

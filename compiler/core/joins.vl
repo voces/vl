@@ -65,6 +65,7 @@ import {
   NO,
   holdsAny,
   holdsExactly,
+  holdsFunc,
   holdsHole,
   holdsName,
   isKnown,
@@ -754,11 +755,17 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
     const all = if ks.length == 1 { filledAs(ts, ks[0], x) } else { m }
     return if all == m || all == ks[0] { m } else { provedAs(ts, m, all) }
   }
-  // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
+  // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2). So may a test
+  // before this one have.
+  const byBase = ts.brands.length > 0
+    && holdsName(ts, m)
+    && [x, unionOf(ts, ks)].some(
+    (t) => passesByBase(ts, Set(), unionOf(ts, knownMembers(ts, m)), t),
+  )
   const known = unionOf(
     ts,
     ks.map((k) => {
-      const both = bothRecords(ts, k, x, goes)
+      const both = bothRecords(ts, k, x, goes, byBase)
       if both == NEVER && tests(ts, k, x) != NEVER_FITS { return x }
       const is_ = filledAs(ts, both, x)
       // All that `x` says and no more is an `x`, by its name too: a call then finds what is declared for it.
@@ -766,6 +773,33 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
     }),
   )
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
+}
+
+// Whether a test for `x` passes a part of a value of type `own` by what its nominal type is made of (T10.2). `done` has
+// the pairs looked at.
+function passesByBase(ts: Types, done: Set<i64>, own: i32, x: i32): boolean {
+  const pair = pairKey(own, x)
+  if own == x || !holdsName(ts, own) || done.has(pair) { return false }
+  done.add(pair)
+  const asked = membersOf(ts, x)
+  return membersOf(ts, own).some((m) => {
+    const p = slotType(ts, m)
+    if isNew(ts, p) {
+      return !asked.some((k) => same(ts, p, k))
+        && unnamed(ts, p).some((u) => asked.some((k) => mayFit(ts, u, k)))
+    }
+    const h = typeAt(ts, structure(ts, p))
+    if h.form != "record" && !isContainer(h) { return false }
+    return asked.some((k) => {
+      const n = typeAt(ts, structure(ts, k))
+      if n.form != h.form { return false }
+      for t, i in n.kids {
+        const at = if n.form == "record" { h.names.indexOf(n.names[i]) } else { i }
+        if at >= 0 && passesByBase(ts, done, h.kids[at], t) { return true }
+      }
+      return false
+    })
+  })
 }
 
 // Record type `a` with what `x` says of each field whose value is a container that nothing gave a type yet: a test
@@ -798,8 +832,14 @@ function filledAs(ts: Types, a: i32, x: i32): i32 {
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
 // what both say of it. `goes` says that the value can be delivered as an `x`, and so be written
 // where `x` says; otherwise a test gives no field a write that `a` keeps from it.
-function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
-  const met = meet(ts, [a, x], { made: [], of: [] })
+function bothRecords(
+  ts: Types,
+  a: i32,
+  x: i32,
+  goes: boolean,
+  byBase: boolean,
+): i32 {
+  const met = meet(ts, [a, x], { made: [], of: [], byBase })
   if met == NEVER || goes { return met }
   const n = typeAt(ts, structure(ts, met))
   const has = typeAt(ts, structure(ts, a))
@@ -818,7 +858,8 @@ function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
 
 // The types being met: a name for each set, which a recursive type meets again, and the record of
 // each choice of members, beside the types it is made of.
-type Overlap = { made: i32[], of: i32[][] }
+// `byBase` says whether a nominal type gives way to what it is made of; without it nothing is both.
+type Overlap = { made: i32[], of: i32[][], byBase: boolean }
 
 // The type of a value that tests found to be every one of `types`, or `never`. A type made here
 // stands for the types that made it, so one test more adds to a set of the program's own types,
@@ -833,7 +874,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
   }
   if ops.length == 1 { return ops[0] }
   ops.orderBy((a, b) => compareShapes(ts, a, b) < 0)
-  const self = aliasOf(ts, "met", ops)
+  const self = aliasOf(ts, if w.byBase { "met by base" } else { "met" }, ops)
   if ts.bodies[self] >= 0 { return ts.bodies[self] }
   if w.made.includes(self) { return self }
   w.made.push(self)
@@ -883,7 +924,7 @@ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
       if tests(ts, met, m) == FITS || widens(met, m) { continue }
       if tests(ts, m, met) != FITS && !widens(m, met) {
         const whole = literalOfBoth(ts, met, m)
-        const both = if whole != NEVER { whole } else if isNew(ts, met) || isNew(ts, m) { meetNamed(ts, met, m, w) } else { meetParts(ts, met, m, w) }
+        const both = if whole != NEVER { whole } else if w.byBase && (isNew(ts, met) || isNew(ts, m)) { meetNamed(ts, met, m, w) } else { meetParts(ts, met, m, w) }
         if both == NEVER { return NEVER }
         met = both
       } else {
@@ -1071,6 +1112,71 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   }
   const plain = membersOf(ts, all).filter((m) => !isNew(ts, m))
   return passedPart(ts, all, unionOf(ts, plain))
+}
+
+// The type at which a place of no type of its own keeps a `t`. A record that a test passed by what a nominal type in it is
+// made of, beside another record that has no such type there, is kept as one of a type of theirs that takes it, or else as
+// its own with each nominal type as what that is made of: each field then has one type, as with plain types.
+export function keptBeside(ts: Types, t: i32): i32 {
+  const ms = membersOf(ts, t)
+  if ts.brands.length == 0 || ms.length < 2 { return t }
+  const byBase = (m: i32) => isByBase(ts, m)
+  if !ms.some(byBase) { return t }
+  const others = ms.filter(
+    (x) => isRecord(ts, slotType(ts, ownOf(ts, x))) && !byBase(x),
+  )
+  if others.length == 0 { return t }
+  const kept: i32[] = []
+  for m in ms {
+    if !byBase(m) || hasNamedFunc(ts, ownOf(ts, m)) {
+      kept.push(m)
+    } else if !others.some((x) => isWithin(ts, m, x)) {
+      kept.push(provedAs(ts, byBases(ts, ownOf(ts, m)), typeAt(ts, m).kids[1]))
+    }
+  }
+  return unionOf(ts, kept)
+}
+
+// Whether `m` is a record that a test passed by what a nominal type in it is made of.
+export function isByBase(ts: Types, m: i32): boolean {
+  const n = typeAt(ts, m)
+  return n.form == "proved"
+    && ts.brands.length > 0
+    && isRecord(ts, slotType(ts, ownOf(ts, m)))
+    && passesByBase(ts, Set(), ownOf(ts, m), n.kids[1])
+}
+
+// Whether record `t` has a field with functions in it and a nominal type: a function is called as the type it has.
+function hasNamedFunc(ts: Types, t: i32): boolean {
+  return typeAt(ts, structure(ts, t)).kids.some(
+    (k) => holdsFunc(ts, k) && holdsName(ts, k),
+  )
+}
+
+// `t` with each nominal type in it as what that is made of.
+function byBases(ts: Types, t: i32): i32 {
+  return rewrite(ts, Map(), "by base", t, (s) => rootOf(ts, s))
+}
+
+// Whether `m`, a record that a test found, is one of record type `x`, as `keptBeside` keeps it. Its own type has to say
+// so: a write by another name may put there what the test didn't find. An `x` that the test found too is of the same type.
+function isWithin(ts: Types, m: i32, x: i32): boolean {
+  const n = typeAt(ts, m)
+  const y = typeAt(ts, x)
+  if n.form != "proved"
+    || ![m, x].every((k) => isRecord(ts, slotType(ts, ownOf(ts, k)))) {
+    return false
+  }
+  const own = byBases(ts, ownOf(ts, m))
+  return if y.form == "proved" { same(ts, own, ownOf(ts, x)) && same(ts, n.kids[1], y.kids[1]) } else { tests(ts, own, slotType(ts, x)) == FITS }
+}
+
+// The members of `all` that `keptBeside` keeps `m` as.
+export function readAmong(ts: Types, m: i32, all: i32[]): i32[] {
+  const n = typeAt(ts, m)
+  if n.form != "proved" || all.includes(m) { return [] }
+  const own = provedAs(ts, byBases(ts, ownOf(ts, m)), n.kids[1])
+  return if all.includes(own) { [own] } else { all.filter((x) => isWithin(ts, m, x)) }
 }
 
 // A part of type `own` in a value that a test showed to have a `known` there. A number that no number type

@@ -7,15 +7,16 @@ import { Ident, Member, SHAPE_MEMBERS, ShapeForm } from "../ast"
 import { indexOf } from "std:array"
 import { isFinished } from "./building"
 import { eachArm, isIdle } from "./idle"
-import { forgetWritten } from "./nulls"
+import { forgetWritten, hasPassed } from "./nulls"
 import { literalTree } from "./consts"
 import { ovOf } from "../ir"
 import { fieldOf } from "./joins"
-import { holdsFunc, kindOf, knownAs } from "./fits"
+import { FITS, holdsFunc, kindOf, knownAs, tests } from "./fits"
 import { lookedAt, within } from "./kinds"
 import { newRecord, readField, recordNode } from "./records"
 import { inOrder, intoField } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
+import { slotType } from "./types"
 import { joinVar, let_ } from "./code"
 import { COPY } from "./record"
 import { I32, NEVER, STR, UNKNOWN, VOID, intText } from "./table"
@@ -92,7 +93,8 @@ function eachPart(
       return false
     }
     const types: Map<string, i32> = Map()
-    types[n.shTy] = ty
+    // As the field is written: the body may write `F | null`, which takes more than the field gives.
+    types[n.shTy] = slotType(w.ts, ty)
     w.copies.push(c)
     within(w, { body: n.shB, names: types }, () => { turn(w, n, node, c, body) })
     w.copies.pop()
@@ -235,7 +237,14 @@ export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
   const v = w.run.expr(w, n.shA, -1)
   const c = copyFor(w, n.shName)
   if isGone(v.ty) || c == null { return noValue() }
-  if !same(w.ts, knownAs(w.ts, v.ty), knownAs(w.ts, c.of)) {
+  // The field has the type that its name gives in `x` here, so a wider `x` gives no wrong value. A write
+  // (`walkedPlace`) needs the very type.
+  const x = nodeAt(n.shA)
+  const b = if x is Ident { bindingOf(w, x.identName) } else { null }
+  const isOne = same(w.ts, knownAs(w.ts, v.ty), knownAs(w.ts, c.of))
+    || membersOf(w.ts, v.ty).every((m) => tests(w.ts, m, c.of) == FITS)
+    || b != null && hasPassed(w, b, c.of)
+  if !isOne {
     fault(w, n.shA, { q: "expected", to: c.of, from: v.ty, name: "" })
     return noValue()
   }

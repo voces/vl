@@ -1,9 +1,14 @@
 import {
   irEqRepFnCode,
   irF64RemFnCode,
+  irFlatFnCode,
+  irIdxFailFnCode,
   irKeyHelpFnCode,
+  irListAppendFnCode,
   irListCopyFnCode,
   irListGrowFnCode,
+  irListJoinFnCode,
+  irListSliceFnCode,
   irMapCompactFnCode,
   irMapLiveFnCode,
   irMapOpFnCode,
@@ -12,14 +17,15 @@ import {
   irMapResyncFnCode,
   irMapSeqFnCode,
   irNumFailFnCode,
+  irPrintTextFnCode,
   irStrBytesFnCode,
-  irStrConcatFnCode,
   irStrEqFnCode,
   irStrEqViewFnCode,
   irStrFromBytesFnCode,
   irStrHashFnCode,
   irStrIndexOfFnCode,
   irStrOrderFnCode,
+  irTextFnCode,
   irUtf8CpLenFnCode,
   irUtf8DecFnCode,
   irUtf8EncFnCode,
@@ -31,8 +37,11 @@ import {
   HELP_F64_REM,
   HELP_IDX_FAIL,
   HELP_INT_FAIL,
+  HELP_LIST_APPEND,
   HELP_LIST_COPY,
   HELP_LIST_GROW,
+  HELP_LIST_JOIN,
+  HELP_LIST_SLICE,
   HELP_MAP_COMPACT,
   HELP_MAP_LIVE,
   HELP_MAP_OP,
@@ -43,26 +52,26 @@ import {
   HELP_MAP_RESYNC,
   HELP_MAP_SEQ,
   HELP_NUM_FAIL,
+  HELP_PRINT_TEXT,
   HELP_STR_BYTES,
-  HELP_STR_CONCAT,
   HELP_STR_EQ,
   HELP_STR_EQ_VIEW,
   HELP_STR_FROM_BYTES,
   HELP_STR_HASH,
   HELP_STR_INDEX_OF,
   HELP_STR_ORDER,
+  HELP_TEXT,
   HELP_UTF8_CPLEN,
   HELP_UTF8_DEC,
   HELP_UTF8_ENC,
+  LIST_JOIN_STEP,
   MAP_OP_ROWS,
   Module,
 } from "./gen_state"
 import { KEY_HELP_END, eqRepRowOfKind, keyRowOf } from "./ir_eq"
 import { FLAT_HELP_BASE } from "./ir_flat_rows"
 import { emitFail } from "./emit_bytes"
-import { flatHelpCode, flatHelpType } from "./ir_flat_help"
 import { MAP_KEY_I32, MAP_KEY_STR, MapCompactTys } from "./rep_table"
-import { idxFailCode, idxFailFuncType } from "./ir_index_trap"
 import { mapRowShape } from "./map_shapes"
 
 // A map operation helper kind's `MAP_OP_*`, and the `mapCompactTysOf` of its map row.
@@ -75,12 +84,11 @@ function mapOpTys(gen: Module, kind: i32): MapCompactTys {
   return mapCompactTysOf(gen, mapRowShape(row))
 }
 
-// Writes shared helper `kind`'s code entry to `out`; its function, or null where it refuses (`Writer.why`) or has no `IrFn`.
+// Writes shared helper `kind`'s code entry to `out`; its function, or null where it refuses (`Writer.why`).
 export function tailHelpFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
   if kind == HELP_STR_HASH { return irStrHashFnCode(gen, out) }
   if kind == HELP_STR_EQ { return irStrEqFnCode(gen, out) }
   if kind == HELP_STR_EQ_VIEW { return irStrEqViewFnCode(gen, out) }
-  if kind == HELP_STR_CONCAT { return irStrConcatFnCode(gen, out) }
   if kind == HELP_UTF8_DEC { return irUtf8DecFnCode(gen, out) }
   if kind == HELP_UTF8_ENC { return irUtf8EncFnCode(gen, out) }
   if kind == HELP_UTF8_CPLEN { return irUtf8CpLenFnCode(gen, out) }
@@ -94,18 +102,15 @@ export function tailHelpFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
   if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(gen, out, 0) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(gen, out) }
   if kind >= FLAT_HELP_BASE {
-    flatHelpCode(gen, out, kind - FLAT_HELP_BASE)
-    return null
+    return irFlatFnCode(gen, out, gen.flatHelps[kind - FLAT_HELP_BASE])
   }
   if kind == HELP_STR_ORDER { return irStrOrderFnCode(gen, out) }
   if kind == HELP_F64_REM { return irF64RemFnCode(gen, out) }
   if kind == HELP_STR_FROM_BYTES { return irStrFromBytesFnCode(gen, out) }
   if kind == HELP_INT_FAIL { return irNumFailFnCode(gen, out, false) }
   if kind == HELP_NUM_FAIL { return irNumFailFnCode(gen, out, true) }
-  if kind == HELP_IDX_FAIL {
-    out.push(...idxFailCode(gen))
-    return null
-  }
+  if kind == HELP_PRINT_TEXT { return irPrintTextFnCode(gen, out) }
+  if kind == HELP_IDX_FAIL { return irIdxFailFnCode(gen, out) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(gen, out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return irEqRepFnCode(gen, out, eqRepRowOfKind(kind))
@@ -113,6 +118,24 @@ export function tailHelpFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
   if kind >= KEY_HELP_END {
     emitFail(gen.wr, "a helper of no known kind")
     return null
+  }
+  if kind >= HELP_TEXT {
+    return irTextFnCode(gen, out, gen.texts[kind - HELP_TEXT])
+  }
+  if kind >= HELP_LIST_APPEND {
+    return irListAppendFnCode(gen, out, gen.lists[kind - HELP_LIST_APPEND])
+  }
+  if kind >= HELP_LIST_JOIN {
+    const at = kind - HELP_LIST_JOIN
+    return irListJoinFnCode(
+      gen,
+      out,
+      gen.lists[at % LIST_JOIN_STEP],
+      at ~/ LIST_JOIN_STEP + 1,
+    )
+  }
+  if kind >= HELP_LIST_SLICE {
+    return irListSliceFnCode(gen, out, gen.lists[kind - HELP_LIST_SLICE])
   }
   if kind >= HELP_LIST_COPY {
     return irListCopyFnCode(gen, out, gen.lists[kind - HELP_LIST_COPY])
@@ -128,13 +151,4 @@ export function tailHelpFnCode(gen: Module, out: u8[], kind: i32): IrFn | null {
     out,
     mapCompactTysOf(gen, mapRowShape(kind - HELP_MAP_COMPACT)),
   )
-}
-
-// Writes shared helper `kind`'s functype where its code is written without IR; false, writing nothing,
-// for any other, whose type its IR says (`ir_unit.vl:unitHelper`).
-export function tailHelpFuncType(gen: Module, kind: i32): boolean {
-  if kind == HELP_IDX_FAIL { idxFailFuncType(gen) }
-  else if kind >= FLAT_HELP_BASE { flatHelpType(gen, kind - FLAT_HELP_BASE) }
-  else { return false }
-  return true
 }

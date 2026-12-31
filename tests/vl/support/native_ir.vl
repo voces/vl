@@ -28,13 +28,15 @@ import {
   repsNew,
 } from "../../../compiler/rep_table"
 import { Closed } from "../../../compiler/core/closed"
+import { Variable, firstNum } from "../../../compiler/first_value"
+import { PLAIN, Shape } from "../../../compiler/native/collect"
 import { nativeFile } from "../../../compiler/native/program"
 
 const IMPORTS = [
   "__print_i32__", "__print_i64__", "__print_bool__", "__print_str_flush__",
 ]
 export const FIRST = IMPORTS.length
-const reps = repsNew()
+export const reps = repsNew()
 export const VOID = repMint(reps, { nvNever: false })
 
 // ── the function being built, and the body its nodes go to ───────────────────
@@ -123,12 +125,20 @@ export function ranNative(name: string, file: u8[]): ProcessOutput {
   return r
 }
 
-// What functions `fns` print, the last of them the program's start. A call has `FIRST + i` for function `i`.
-export function run(
-  name: string,
+// The program of functions `fns`, the last of them its start. A call has `FIRST + i` for function `i`.
+export function fileOf(fns: IrFn[], globals: (i64 | null)[]): u8[] {
+  const zeros = globals.map(
+    (x): Variable => ({ vrFirst: firstNum("i64", x ?? 0), vrFixed: false }),
+  )
+  return fileOfAll(fns, zeros, PLAIN)
+}
+
+// The same with variables that begin as `globals`, built as `shape` says.
+export function fileOfAll(
   fns: IrFn[],
-  globals: (i64 | null)[],
-): ProcessOutput {
+  globals: Variable[],
+  shape: Shape,
+): u8[] {
   const numbers: Map<string, i32> = Map()
   for x in IMPORTS { numbers[x] = numbers.length }
   for x, i in fns {
@@ -136,18 +146,29 @@ export function run(
     numbers[x.irName] = numbers.length
   }
   const p: Closed = {
+    reps,
     fns,
     numbers,
     imports: IMPORTS,
     externs: [],
     starts: [FIRST + fns.length - 1],
-    globals,
+    globals: globals.map((x): Variable | null => x),
     helperAt: (_kind) => -1,
     helper: (_kind) => null,
   }
-  const made = nativeFile(p)
+  const made = nativeFile(p, true, shape)
   if made.refused.length > 0 { fail(made.refused.join(", ")) }
-  return ranNative(name, made.file)
+  if made.wrong.length > 0 { fail(made.wrong.join("\n")) }
+  return made.file
+}
+
+// What that program prints.
+export function run(
+  name: string,
+  fns: IrFn[],
+  globals: (i64 | null)[],
+): ProcessOutput {
+  return ranNative(name, fileOf(fns, globals))
 }
 
 export function lines(r: ProcessOutput): string[] {

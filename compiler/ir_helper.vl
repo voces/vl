@@ -1,22 +1,13 @@
-// The shared runtime helpers, built as IR and lowered by `irLowerHelper` into the slot and name
-// the code section gives each. A helper is written against the small builder below: values are
-// operands, each operation appends its node to the body being built, and a reference the helper
-// holds is a raw rep at its wasm heap type. Each body lowers to the bytes its hand-written
-// writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+// The shared runtime helpers, built as IR (`ir_build.vl`) and lowered by `irLowerHelper` into the slot and name
+// the code section gives each.
 import {
   MAP_KEY_I32,
   MAP_KEY_STR,
   MAP_KEY_VAL,
   MapCompactTys,
-  REP_BOOL,
-  REP_F32,
-  REP_F64,
-  REP_I32,
-  REP_I64,
   REP_NEVER,
   Reps,
   repNodeAt,
-  repPrim,
   repRawOf,
 } from "./rep_table"
 import { mapRowShape } from "./map_shapes"
@@ -38,7 +29,6 @@ import {
 } from "./ir_rep_store"
 import {
   IrFn,
-  IrNode,
   MAP_OP_CLEAR,
   MAP_OP_DELETE,
   MAP_OP_FIND,
@@ -46,23 +36,16 @@ import {
   MAP_OP_VALS,
   OVar,
   Opnd,
-  PrimOp,
-  RawEff,
-  RawOp,
-  Rhs,
-  irFnNew,
-  irNodeNew,
-  irOpndRep,
-  irVarNew,
+  irGlobalNote,
   oiOf,
   ovOf,
   sIf,
 } from "./ir"
-import { __f64bits__ as f64bits } from "vl:intrinsics"
 import { TRAP_FLUSH } from "./trap_flush"
 import { irLowerHelper } from "./ir_lower_ref"
 import { irVerify } from "./ir_verify"
-import { emitFail } from "./emit_bytes"
+import { VT_F32, VT_I32, VT_I64, emitFail } from "./emit_bytes"
+import { idxFailAt } from "./ir_index_trap"
 import { RNullable, RRecord } from "./rep_node"
 import {
   KEY_OP_FEQ,
@@ -84,9 +67,11 @@ import {
   mapResizeFnOf,
 } from "./ir_eq"
 import {
+  FlatHelp,
   HELP_MAP_COMPACT,
   HELP_MAP_PROBE,
   HELP_MAP_RESIZE,
+  HELP_PRINT_TEXT,
   HELP_STR_EQ,
   HELP_STR_HASH,
   HELP_UTF8_DEC,
@@ -101,6 +86,7 @@ import {
   bl8Ty,
   helpFn,
   ia64Ty,
+  isOpt,
   mapDeletes,
   mkArrTy,
   pkRowOf,
@@ -109,43 +95,80 @@ import {
 } from "./gen_state"
 import { AS_FAIL_FRACTION, AS_FAIL_RANGE } from "./srcmap"
 import { i32ToStr } from "./ast"
+import {
+  BOOL,
+  Build,
+  F32,
+  F64,
+  I32,
+  I64,
+  KeyNumLocals,
+  add,
+  aget,
+  alen,
+  arr,
+  atLeast0,
+  back,
+  begin,
+  byteAt,
+  clamped,
+  close,
+  eff,
+  eqz,
+  exitIf,
+  f64,
+  field,
+  fresh,
+  geU,
+  gtU,
+  i32,
+  ifValue,
+  instr,
+  jump,
+  keep,
+  local,
+  loop,
+  loopDo,
+  loopIn,
+  ltU,
+  node,
+  op,
+  open,
+  param,
+  plus,
+  put,
+  raw,
+  ret,
+  returnIf,
+  set,
+  shl,
+  str,
+  strBack,
+  strLen,
+  strNew,
+  strStart,
+  sub,
+  tee,
+  test,
+  unless,
+  when,
+  whenDo,
+  yieldIf,
+} from "./ir_build"
+import { textHelp } from "./ir_text_help"
 
-// A helper being built: its function, the bodies open in it, innermost last, and the locals its number key
-// hash and compare use, null where they are calls.
-type Build = {
-  gen: Module,
-  fn: IrFn,
-  bodies: i32[][],
-  keyNum: KeyNumLocals | null,
-  locals: i32,
-}
-
-const I32 = REP_I32
-const F64 = REP_F64
-
-const BOOL = REP_BOOL
-const I64 = REP_I64
-const F32 = REP_F32
-
-function begin(gen: Module, ret: i32): Build {
-  const hb: Build = {
-    gen,
-    fn: irFnNew(gen.reps, ""),
-    bodies: [[]],
-    keyNum: null,
-    locals: 0,
-  }
-  hb.fn.irRetRep = ret
-  return hb
-}
-
-// Lowers helper `hb` onto `out`; its function, or null, with the refusal recorded, when the
-// verifier or the lowering refuses it.
+// Lowers helper `hb` onto `out`; its function, or null where it is refused (`lowered`).
 function finish(self: Build, name: string, out: u8[]): IrFn | null {
   self.fn.irBody = self.close()
-  const vd = irVerify(self.fn)
-  const why = if vd.vfRule != 0 { vd.vfMsg } else { irLowerHelper(self.gen, self.fn, out) }
-  return if why == "" { self.fn } else { refused(self.gen, "helper " + name + ": " + why) }
+  return lowered(self.gen, self.fn, name, out)
+}
+
+// Lowers `f`, helper `name`, onto `out`; `f`, or null, with the refusal recorded, when the verifier or the lowering
+// refuses it.
+function lowered(gen: Module, f: IrFn, name: string, out: u8[]): IrFn | null {
+  const vd = irVerify(f)
+  const why = if vd.vfRule != 0 { vd.vfMsg } else { irLowerHelper(gen, f, out) }
+  return if why == "" { f } else { refused(gen, "helper " + name + ": " + why) }
 }
 
 // Records that no helper is built, for `why`.
@@ -154,161 +177,9 @@ function refused(gen: Module, why: string): IrFn | null {
   return null
 }
 
-function node(self: Build, n: IrNode, rep: i32): i32 {
-  return irNodeNew(self.fn, n, rep)
-}
-
-function put(self: Build, n: IrNode) {
-  self.bodies[self.bodies.length - 1].push(self.node(n, I32))
-}
-
-function param(self: Build, rep: i32): OVar {
-  const v = irVarNew(self.fn, rep, "param", self.fn.irParams.length)
-  self.fn.irParams.push(v)
-  return ovOf(v)
-}
-
-// A local at wasm slot `slot`; -1 for a valued block's out, which stays on the stack.
-function local(self: Build, rep: i32, slot: i32): OVar {
-  return ovOf(irVarNew(self.fn, rep, "local", slot))
-}
-
-// A temp of rep `rep` defined by `r`, for one later use.
-function def(self: Build, rep: i32, r: Rhs): Opnd {
-  const t = irVarNew(self.fn, rep, "temp", -1)
-  self.bodies[self.bodies.length - 1].push(self.node({ lDst: t, lRhs: r }, rep))
-  return ovOf(t)
-}
-
-function op(self: Build, rep: i32, o: PrimOp, a: Opnd, b: Opnd): Opnd {
-  return self.def(rep, { poOp: o, poArgs: [a, b] })
-}
-
-function test(self: Build, o: PrimOp, a: Opnd, b: Opnd): Opnd {
-  return self.op(BOOL, o, a, b)
-}
-
-function add(self: Build, a: Opnd, b: Opnd): Opnd {
-  return self.op(I32, "add", a, b)
-}
-
-function sub(self: Build, a: Opnd, b: Opnd): Opnd {
-  return self.op(I32, "sub", a, b)
-}
-
-// The one instruction `code` over `a`, into rep `rep`.
-function instr(self: Build, rep: i32, code: i32, a: Opnd[]): Opnd {
-  return self.def(
-    rep,
-    {
-      nxArgs: a,
-      nxOp: code,
-      nxSel: "op",
-      nxPrim: repPrim(irOpndRep(self.fn, a[0])) ?? "",
-    },
-  )
-}
-
-function raw(
-  self: Build,
-  rep: i32,
-  o: RawOp,
-  heap: i32,
-  a: Opnd[],
-  imm: i32,
-): Opnd {
-  return self.def(rep, { rwOp: o, rwHeap: heap, rwArgs: a, rwImm: imm })
-}
-
-function eff(self: Build, o: RawEff, heap: i32, a: Opnd[], imm: i32) {
-  self.put({ srOp: o, srHeap: heap, srArgs: a, srImm: imm })
-}
-
-// Field `f` of struct `s` at heap type `heap`, of rep `rep`.
-function field(self: Build, s: Opnd, heap: i32, f: i32, rep: i32): Opnd {
-  return self.raw(rep, "struct.get", heap, [s], f)
-}
-
-// `v`, written to `d` and kept: wasm's `local.tee`.
-function tee(self: Build, d: OVar, v: Opnd): Opnd {
-  const r = if d.ov >= 0 && d.ov < self.fn.irVars.length { self.fn.irVars[d.ov].vRep } else { -1 }
-  return self.raw(r, "tee", -1, [v], d.ov)
-}
-
-function i32(x: i32): Opnd { return oiOf(I32, x) }
-
-function f64(x: f64): Opnd { return oiOf(F64, f64bits(x)) }
-
-function set(self: Build, d: OVar, s: Opnd) {
-  self.put({ asDst: d.ov, asSrc: s })
-}
-
-function ret(self: Build, v: Opnd) { self.put({ rtHas: true, rtV: v }) }
-
-// Opens a nested body, which `close` ends and returns.
-function open(self: Build) { self.bodies.push([]) }
-
-function close(self: Build): i32[] {
-  const b = self.bodies[self.bodies.length - 1]
-  self.bodies.pop()
-  return b
-}
-
-function when(self: Build, c: Opnd, then: i32[]) {
-  self.put(sIf(c, then, [], -1, false))
-}
-
-// `if c {} else { b }`: the hand-written loops' own exit test.
-function unless(self: Build, c: Opnd, b: i32[]) {
-  self.put(sIf(c, [], b, -1, true))
-}
-
-function br(self: Build, label: i32): i32 {
-  return self.node({ brLabel: label, brHas: false, brVal: i32(0) }, I32)
-}
-
-// Ends the open body with a branch to `label`.
-function jump(self: Build, label: i32) {
-  self.bodies[self.bodies.length - 1].push(self.br(label))
-}
-
-// Leaves the block labelled `label` with value `v` when `c` holds.
-function yieldIf(self: Build, c: Opnd, v: Opnd) {
-  self.when(c, [self.node({ brLabel: 0, brHas: true, brVal: v }, I32)])
-}
-
-// Leaves the frame labelled `label` when `c` holds.
-function exitIf(self: Build, c: Opnd, label: i32) {
-  self.when(c, [self.br(label)])
-}
-
-function loop(self: Build, label: i32, b: i32[]) {
-  self.put({ lpLabel: label, lpBody: b })
-}
-
-// A block labelled `label` around a loop labelled `label + 1`, whose body `b` ends by looping.
-function loopIn(self: Build, label: i32, b: i32[]) {
-  b.push(self.br(label + 1))
-  self.put(
-    {
-      bkLabel: label,
-      bkBody: [self.node({ lpLabel: label + 1, lpBody: b }, I32)],
-      bkOut: -1,
-    },
-  )
-}
-
 function returnNanIf(self: Build, c: Opnd) {
   self.open()
   self.ret(self.op(F64, "div", f64(0.0), f64(0.0)))
-  self.when(c, self.close())
-}
-
-// `if c { f }`, or `f` alone where `c` is null.
-function whenDo(self: Build, c: Opnd | null, f: () => void) {
-  if c == null { return f() }
-  self.open()
-  f()
   self.when(c, self.close())
 }
 
@@ -317,37 +188,10 @@ function liveAt(self: Build, lv: Opnd, i: Opnd): Opnd | null {
   return if mapDeletes(self.gen) { self.isLive(lv, i) } else { null }
 }
 
-// `loop { f }` in a block, left by a branch to `label`; `f` ends by going round again.
-function loopDo(self: Build, label: i32, f: () => void) {
-  self.open()
-  f()
-  self.loopIn(label, self.close())
-}
-
-// The next free local, of rep `rep`. A helper takes all its locals so, or gives each its slot (`local`), never both.
-function fresh(self: Build, rep: i32): OVar {
-  self.locals += 1
-  return self.local(rep, self.fn.irParams.length + self.locals - 1)
-}
-
-// A fresh local that holds `v`.
-function keep(self: Build, v: Opnd): OVar {
-  const x = self.fresh(irOpndRep(self.fn, v))
-  self.set(x, v)
-  return x
-}
-
 // `keyNumLocalsAt` for a helper with fresh locals.
 function keepKeyNums(self: Build, e: i32) {
   const n = self.fn.irParams.length
   self.locals = self.keyNumLocalsAt(e, n + self.locals) - n
-}
-
-// `v` must be a variable or an immediate: a temp would be defined outside the arm.
-function returnIf(self: Build, c: Opnd, v: Opnd) {
-  self.open()
-  self.ret(v)
-  self.when(c, self.close())
 }
 
 // `__f64_rem__(x, y) -> f64`: the truncated remainder, with the dividend's sign (JS's `%`, C's
@@ -391,43 +235,6 @@ export function irF64RemFnCode(gen: Module, out: u8[]): IrFn | null {
   hb.loopIn(2, hb.close())
   hb.ret(hb.instr(F64, 0xa6, [a, x]))
   return hb.finish("__f64_rem__", out)
-}
-
-// A string header, and its backing as a local holds it.
-function str(gen: Module): i32 { return repRawOf(gen.reps, sTy(gen), false) }
-function back(gen: Module): i32 {
-  return repRawOf(gen.reps, sBackTy(gen), true)
-}
-
-function strBack(self: Build, s: Opnd): Opnd {
-  return self.field(s, sTy(self.gen), 0, back(self.gen))
-}
-function strStart(self: Build, s: Opnd): Opnd {
-  return self.field(s, sTy(self.gen), 1, I32)
-}
-function strLen(self: Build, s: Opnd): Opnd {
-  return self.field(s, sTy(self.gen), 2, I32)
-}
-
-// A fresh header over `bk[0 .. n]`, its hash not yet computed.
-function strNew(self: Build, bk: Opnd, n: Opnd): Opnd {
-  return self.raw(
-    str(self.gen),
-    "struct.new",
-    sTy(self.gen),
-    [bk, i32(0), n, i32(0)],
-    0,
-  )
-}
-
-// Byte `at` of backing `bk`.
-function byteAt(self: Build, bk: Opnd, at: Opnd): Opnd {
-  return self.raw(I32, "array.get", sBackTy(self.gen), [bk, at], 0)
-}
-
-// `i + k`, or `i` itself for `k` 0.
-function plus(self: Build, i: Opnd, k: i32): Opnd {
-  return if k == 0 { i } else { self.add(i, i32(k)) }
 }
 
 // FNV-1a: where the hash of a string starts, what each byte multiplies it by, and the bits that are kept.
@@ -682,41 +489,13 @@ export function irStrIndexOfFnCode(gen: Module, out: u8[]): IrFn | null {
   return hb.finish("__str_index_of__", out)
 }
 
-// `__str_concat__(a, b) -> (ref str)`: a fresh exact-fit backing holding a's bytes then b's,
-// each copied from its own `start`.
-export function irStrConcatFnCode(gen: Module, out: u8[]): IrFn | null {
-  const hb = begin(gen, str(gen))
-  const a = hb.param(str(gen))
-  const b = hb.param(str(gen))
-  const la = hb.local(I32, 2)
-  const lb = hb.local(I32, 3)
-  const bk = hb.local(arr(gen, sBackTy(gen), false), 4)
-  hb.set(la, hb.strLen(a))
-  hb.set(lb, hb.strLen(b))
-  hb.set(
-    bk,
-    hb.raw(
-      arr(gen, sBackTy(gen), false),
-      "array.new_default",
-      sBackTy(gen),
-      [hb.add(la, lb)],
-      0,
-    ),
-  )
-  hb.eff(
-    "array.copy",
-    sBackTy(gen),
-    [bk, i32(0), hb.strBack(a), hb.strStart(a), la],
-    sBackTy(gen),
-  )
-  hb.eff(
-    "array.copy",
-    sBackTy(gen),
-    [bk, la, hb.strBack(b), hb.strStart(b), lb],
-    sBackTy(gen),
-  )
-  hb.ret(hb.strNew(bk, hb.add(la, lb)))
-  return hb.finish("__str_concat__", out)
+// The helper of text shape `shape` (`ir_text_help.vl:textHelp`).
+export function irTextFnCode(
+  gen: Module,
+  out: u8[],
+  shape: string,
+): IrFn | null {
+  return lowered(gen, textHelp(gen, shape), "text " + shape, out)
 }
 
 // `__str_bytes__(s) -> u8[]`: a copy of the string's bytes in an exact-fit list. A copy, not a
@@ -1301,7 +1080,6 @@ function printNumber(
   v: OVar,
   kind: OVar,
   floats: boolean,
-  p: OVar,
   at: i32,
 ) {
   const pw = self.local(I64, at)
@@ -1405,7 +1183,7 @@ function printNumber(
     self.open()
     self.printText("+")
     self.put(sIf(down, minus, self.close(), -1, true))
-    self.printDecimal(e, p)
+    self.printDecimal(e, self.local(I32, at + 6))
     const exps = self.close()
     self.open()
     // A fraction, which is below 2^53, that printed no point: the rounding dropped it.
@@ -1429,6 +1207,21 @@ function printNumber(
   self.put({ bkLabel: 10, bkBody: self.close(), bkOut: -1 })
 }
 
+// `__print_text__(s)`: the bytes of `s` streamed through `__print_char__` (import 2), unflushed.
+export function irPrintTextFnCode(gen: Module, out: u8[]): IrFn | null {
+  const hb = begin(gen, REP_NEVER)
+  const s = hb.param(str(gen))
+  const bk = hb.keep(hb.strBack(s))
+  const at = hb.keep(hb.strStart(s))
+  const end = hb.keep(hb.add(at, hb.strLen(s)))
+  hb.loopDo(0, () => {
+    hb.exitIf(hb.test("ge", at, end), 0)
+    hb.eff("call", -1, [hb.byteAt(bk, at)], 2)
+    hb.set(at, hb.add(at, i32(1)))
+  })
+  return hb.finish("__print_text__", out)
+}
+
 // `__int_fail__(text, v)` and, with `floats`, `__num_fail__(text, v, kind)`: `text`, which says where, then
 // the number `v` that a cast can't hold and why. A site traps after it.
 export function irNumFailFnCode(
@@ -1440,24 +1233,13 @@ export function irNumFailFnCode(
   const text = hb.param(str(gen))
   const v = hb.param(I64)
   const kind = if floats { hb.param(I32) } else { hb.local(I32, 2) }
-  const p = hb.local(I32, 3)
-  hb.set(p, i32(0))
-  hb.open()
-  hb.exitIf(hb.test("ge", p, hb.strLen(text)), 0)
-  hb.eff(
-    "call",
-    -1,
-    [hb.byteAt(hb.strBack(text), hb.add(hb.strStart(text), p))],
-    2,
-  )
-  hb.set(p, hb.add(p, i32(1)))
-  hb.loopIn(0, hb.close())
+  hb.eff("call", -1, [text], helpFn(gen, HELP_PRINT_TEXT))
   if floats {
-    const whole = hb.local(BOOL, 4)
-    const x = hb.local(F64, 5)
+    const whole = hb.local(BOOL, 3)
+    const x = hb.local(F64, 4)
     hb.set(x, hb.instr(F64, 0xbf, [v]))
     hb.set(whole, hb.test("eq", hb.instr(F64, 0x9d, [x]), x))
-    hb.printNumber(v, kind, true, p, 6)
+    hb.printNumber(v, kind, true, 5)
     hb.open()
     hb.printText(" is " + AS_FAIL_RANGE)
     const range = hb.close()
@@ -1466,7 +1248,7 @@ export function irNumFailFnCode(
     hb.put(sIf(whole, range, hb.close(), -1, true))
   } else {
     hb.set(kind, i32(0))
-    hb.printNumber(v, kind, false, p, 4)
+    hb.printNumber(v, kind, false, 3)
     hb.printText(" is " + AS_FAIL_RANGE)
   }
   hb.eff("call", -1, [], hb.gen.unit.umFuncs.indexOf(TRAP_FLUSH))
@@ -1474,35 +1256,6 @@ export function irNumFailFnCode(
 }
 
 // —— the map index: probes, get, resize, resync ——
-
-function arr(gen: Module, heap: i32, nul: boolean): i32 {
-  return repRawOf(gen.reps, heap, nul)
-}
-
-function eqz(self: Build, x: Opnd): Opnd { return self.instr(BOOL, 0x45, [x]) }
-
-// `a <u b`, `a >u b` and `a >=u b` over i32s.
-function ltU(self: Build, a: Opnd, b: Opnd): Opnd {
-  return self.instr(BOOL, 0x49, [a, b])
-}
-function gtU(self: Build, a: Opnd, b: Opnd): Opnd {
-  return self.instr(BOOL, 0x4b, [a, b])
-}
-function geU(self: Build, a: Opnd, b: Opnd): Opnd {
-  return self.instr(BOOL, 0x4f, [a, b])
-}
-
-function shl(self: Build, x: Opnd, k: i32): Opnd {
-  return self.op(I32, "shl", x, i32(k))
-}
-
-function alen(self: Build, a: Opnd): Opnd {
-  return self.raw(I32, "array.len", aTy(self.gen), [a], 0)
-}
-
-function aget(self: Build, heap: i32, a: Opnd, i: Opnd): Opnd {
-  return self.raw(I32, "array.get", heap, [a, i], 0)
-}
 
 // Index `i`'s pair slot: `2i + 1` for the entry, `2i` for the tag.
 function pairEnt(self: Build, i: Opnd): Opnd {
@@ -1517,13 +1270,6 @@ function slotOf(self: Build, tag: Opnd, mask: Opnd): Opnd {
     self.op(I32, "mul", tag, i32(0x9e3779b9)),
     self.instr(I32, 0x67, [mask]),
   )
-}
-
-// A valued `if c { a } else { b }` whose arms the caller built into `a` and `b`, each ending by
-// writing `o`, a slotless local the value stays on the stack in.
-function ifValue(self: Build, c: Opnd, o: OVar, a: i32[], b: i32[]): Opnd {
-  self.put(sIf(c, a, b, o.ov, true))
-  return o
 }
 
 // Whether entry `at` of a map with live flags `lv` is live. A map that holds no dead entry has no flags.
@@ -2761,6 +2507,185 @@ export function irListGrowFnCode(
   return hb.finish("__grow__", out)
 }
 
+// `__index_fail__(index, length)`: both into the pair of globals that the host reads. A plain build's answers 0,
+// which its guards index with.
+export function irIdxFailFnCode(gen: Module, out: u8[]): IrFn | null {
+  const hb = begin(gen, if isOpt(gen) { REP_NEVER } else { I32 })
+  for k in 0 until 2 {
+    const g = -2 - idxFailAt(gen) - k
+    irGlobalNote(hb.fn, g, I32)
+    hb.put({ gsSym: g, gsSrc: hb.param(I32) })
+  }
+  if !isOpt(gen) { hb.ret(i32(0)) }
+  return hb.finish("__index_fail__", out)
+}
+
+// The most records a zeroed flat backing takes: 8 numbers each still count in an `i32`.
+const FLAT_MAX_RECORDS = 1 << 27
+
+// The helper that does `h.fhOp` on a flat backing (`flat-lists`), counted in records as a boxed one is:
+// `get(b, i)` gives the record's numbers, `set(b, i, ...numbers)` stores them, `copy(b, i, from, j, n)` moves
+// records, `default(n)` makes zeroed ones, and `fixed(...records)` a backing of those it is given.
+export function irFlatFnCode(gen: Module, out: u8[], h: FlatHelp): IrFn | null {
+  const { frBack: bTy, frRec, frNum, frLanes } = gen.flat[h.fhRow]
+  const num = if frNum == VT_I32 { I32 } else if frNum == VT_I64 { I64 } else if frNum == VT_F32 { F32 } else { F64 }
+  const made = arr(gen, bTy, false)
+  const gives = h.fhOp == "default" || h.fhOp == "fixed"
+  const hb = begin(gen, if gives { made } else { REP_NEVER })
+  hb.fn.irLanes = true
+  const from = (x: Opnd) => if frLanes == 1 { x } else { hb.op(I32, "mul", x, i32(frLanes)) }
+  const back = () => hb.param(arr(gen, bTy, true))
+  match h.fhOp {
+    "get" => {
+      const b = back()
+      const i = hb.param(I32)
+      for l in 0 until frLanes {
+        const v = hb.keep(
+          hb.raw(num, "array.get", bTy, [b, hb.plus(from(i), l)], 0),
+        )
+        hb.fn.irRetExtra.push(v.ov)
+      }
+      hb.put({ rtHas: false, rtV: i32(0) })
+    }
+    "set" => {
+      const b = back()
+      const i = hb.param(I32)
+      for l in 0 until frLanes {
+        const v = hb.param(num)
+        hb.eff("array.set", bTy, [b, hb.plus(from(i), l), v], 0)
+      }
+    }
+    "copy" => {
+      const b = back()
+      const i = hb.param(I32)
+      const src = back()
+      const j = hb.param(I32)
+      const n = hb.param(I32)
+      hb.eff("array.copy", bTy, [b, from(i), src, from(j), from(n)], bTy)
+    }
+    "default" => {
+      const n = hb.param(I32)
+      hb.trapIf(hb.test("gtu", n, i32(FLAT_MAX_RECORDS)))
+      hb.ret(hb.raw(made, "array.new_default", bTy, [from(n)], 0))
+    }
+    "fixed" => {
+      const nums: Opnd[] = []
+      for _ in 0 until h.fhArg {
+        const r = hb.param(repRawOf(gen.reps, frRec, true))
+        for l in 0 until frLanes { nums.push(hb.field(r, frRec, l, num)) }
+      }
+      hb.ret(hb.raw(made, "array.new_fixed", bTy, nums, 0))
+    }
+  }
+  return hb.finish("flat " + h.fhOp, out)
+}
+
+// `__list_slice_<row>__(l, from, to) -> backing`: a new backing of `l`'s elements from `from` up to `to`. The caller
+// makes the list of it (`ir_lower.vl:listOf`), so one that stays in its function needs no object.
+export function irListSliceFnCode(
+  gen: Module,
+  out: u8[],
+  shape: ListShape,
+): IrFn | null {
+  const { lsWrap: lTy, lsBack: bTy } = shape
+  const hb = begin(gen, arr(gen, bTy, false))
+  const l = hb.param(arr(gen, lTy, true))
+  const from = hb.param(I32)
+  const to = hb.param(I32)
+  const n = hb.keep(hb.field(l, lTy, 1, I32))
+  hb.set(from, hb.clamped(from, n))
+  hb.set(to, hb.clamped(to, n))
+  hb.set(n, hb.atLeast0(hb.sub(to, from)))
+  const bk = hb.keep(
+    hb.raw(arr(gen, bTy, false), "array.new_default", bTy, [n], 0),
+  )
+  hb.eff(
+    "array.copy",
+    bTy,
+    [bk, i32(0), hb.field(l, lTy, 0, arr(gen, bTy, true)), from, n],
+    bTy,
+  )
+  hb.ret(bk)
+  return hb.finish("__list_slice__", out)
+}
+
+// `__list_join_<row>__(...[backing, length], more) -> backing`: a new backing of the elements of `count` lists, each
+// given as its two parts, with room for `more` after them.
+export function irListJoinFnCode(
+  gen: Module,
+  out: u8[],
+  shape: ListShape,
+  count: i32,
+): IrFn | null {
+  const bTy = shape.lsBack
+  const made = arr(gen, bTy, false)
+  const hb = begin(gen, made)
+  const ls: { from: OVar, n: OVar }[] = []
+  for _ in 0 until count {
+    const from = hb.param(arr(gen, bTy, true))
+    ls.push({ from, n: hb.param(I32) })
+  }
+  const more = hb.param(I32)
+  for l in ls { hb.set(more, hb.add(more, l.n)) }
+  const bk = hb.keep(hb.raw(made, "array.new_default", bTy, [more], 0))
+  const at = ls[0].n
+  for l, i in ls {
+    hb.eff(
+      "array.copy",
+      bTy,
+      [bk, if i == 0 { i32(0) } else { at }, l.from, i32(0), l.n],
+      bTy,
+    )
+    if i > 0 && i + 1 < count { hb.set(at, hb.add(at, l.n)) }
+  }
+  hb.ret(bk)
+  return hb.finish("__list_join__", out)
+}
+
+// `__list_append_<row>__(run, l)`: `run`'s elements after `l`'s. `l` grows to twice its room where that holds
+// them, so repeated appends copy each element few times.
+export function irListAppendFnCode(
+  gen: Module,
+  out: u8[],
+  shape: ListShape,
+): IrFn | null {
+  const { lsWrap: lTy, lsBack: bTy } = shape
+  const back = arr(gen, bTy, true)
+  const hb = begin(gen, REP_NEVER)
+  const run = hb.param(arr(gen, lTy, true))
+  const l = hb.param(arr(gen, lTy, true))
+  const n = hb.keep(hb.field(l, lTy, 1, I32))
+  const more = hb.keep(hb.field(run, lTy, 1, I32))
+  const all = hb.keep(hb.add(n, more))
+  const cap = hb.keep(hb.field(l, lTy, 2, I32))
+  const bk = hb.fresh(arr(gen, bTy, false))
+  hb.whenDo(hb.test("lt", cap, all), () => {
+    // Twice a large room is negative, and the length wins.
+    hb.set(cap, hb.op(I32, "mul", cap, i32(2)))
+    hb.set(
+      cap,
+      hb.raw(I32, "select", -1, [cap, all, hb.test("gt", cap, all)], 0),
+    )
+    hb.set(bk, hb.raw(arr(gen, bTy, false), "array.new_default", bTy, [cap], 0))
+    hb.eff(
+      "array.copy",
+      bTy,
+      [bk, i32(0), hb.field(l, lTy, 0, back), i32(0), n],
+      bTy,
+    )
+    hb.eff("struct.set", lTy, [l, bk], 0)
+    hb.eff("struct.set", lTy, [l, cap], 2)
+  })
+  hb.eff(
+    "array.copy",
+    bTy,
+    [hb.field(l, lTy, 0, back), n, hb.field(run, lTy, 0, back), i32(0), more],
+    bTy,
+  )
+  hb.eff("struct.set", lTy, [l, all], 1)
+  return hb.finish("__list_append__", out)
+}
+
 // `__list_copy_<row>__(dst, d, src, s, n, down) -> i32`, a copy loop's block copy (`irCopyFact`):
 // 0, copying nothing, unless the loop from first-trip indices `d` and `s`, counting down when
 // `down`, would write the same `n` elements without trapping. Unsigned tests catch a wrapped
@@ -3063,9 +2988,6 @@ function keyHashOf(self: Build, e: i32, v: Opnd): Opnd {
   if own >= 0 { return self.raw(I32, "call", -1, [self.keyAsGiven(e, v)], own) }
   return self.raw(I32, "call", -1, [v], helpKeyFn(self.gen, KEY_OP_HASH, e))
 }
-
-// The locals an inline number key hash and compare use (`keyNumLocalsAt`).
-type KeyNumLocals = { kd: OVar, kbits: OVar, ksv: OVar }
 
 // Declares the number key locals at slots `base` to `base + 2` when key rep `e` is a number,
 // so `keyHashOf` and `keyValSameAt` inline it; the next free slot.

@@ -15,8 +15,8 @@ import {
   Fn,
   Gen,
   RegKind,
+  Test,
   XMM1,
-  fnLabel,
   inPlace,
   inReg,
   isFloat,
@@ -82,7 +82,6 @@ import {
   OR,
   ORPS,
   POPCNT,
-  Place,
   R11,
   RAX,
   RCX,
@@ -109,7 +108,6 @@ import {
   XOR,
   XORPS,
   bind,
-  call,
   cmov,
   imulImm,
   ins,
@@ -126,6 +124,9 @@ import {
   signToRdx,
   unary,
 } from "./x64"
+import { callFn } from "./chains"
+import { Place } from "./machine"
+import { refTest } from "./objects"
 
 const DIV_ZERO = "integer divide by zero"
 const OVERFLOW = "integer overflow"
@@ -140,10 +141,6 @@ function form(k: RegKind, double: i32, single: i32): i32 {
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────
-
-// What the flags say: `cc` holds. After a compare of floats `nan` says what a NaN, which sets the parity flag, answers
-// where `cc` alone would say otherwise.
-export type Test = { cc: i32, nan: boolean | null }
 
 // The condition of a compare of whole numbers, or null for another operation.
 function conditionOf(op: PrimOp): i32 | null {
@@ -187,6 +184,7 @@ function small(o: Opnd, wide: boolean): i32 | null {
 // Sets the flags for the boolean that `r` gives, or answers null, with nothing written, where it is no test.
 export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
   if r is RRawOp && r.rwOp == "test" { return testNonZero(g, fn, r.rwArgs[0]) }
+  if r is RRawOp { return refTest(g, fn, r) }
   if !(r is RPrimOp) { return null }
   if r.poOp == "not" {
     testNonZero(g, fn, r.poArgs[0])
@@ -197,7 +195,7 @@ export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
   const x = r.poArgs[0]
   const y = r.poArgs[1]
   const kind = kindIn(g, fn, x, "a compare")
-  return if isFloat(kind) { floatTest(g, fn, cc, x, y, kind) } else { intTest(g, fn, cc, x, y, kind == "i64") }
+  return if isFloat(kind) { floatTest(g, fn, cc, x, y, kind) } else { intTest(g, fn, cc, x, y, kind != "i32") }
 }
 
 export function testNonZero(g: Gen, fn: Fn, o: Opnd): Test {
@@ -348,7 +346,10 @@ function arith(
   if k != null {
     const from = inPlace(g, fn, x, RAX)
     // In place, in memory too.
-    if isSame(from, to) { return insImm(a, op, wide, to, k) }
+    if isSame(from, to) {
+      mov(a, to, from)
+      return insImm(a, op, wide, to, k)
+    }
     const r = workIn(to, [])
     const isSum = op == ADD || op == SUB && k != -2147483648
     if isSum && from is i32 {
@@ -366,11 +367,12 @@ function arith(
     && by is i32
     && to is i32
     && isReg(to)
-    && from != to {
+    && !isSame(from, to) {
     return ins(a, LEA, wide, to, { base: from, index: by, scale: 0, disp: 0 })
   }
   // The target may hold the second operand, which goes first where the order is free.
   if op != SUB && isSame(by, to) && to is i32 {
+    mov(a, to, by)
     return ins(a, op, wide, to, from)
   }
   const r = workIn(to, [by])
@@ -549,7 +551,7 @@ function floatPrim(g: Gen, fn: Fn, r: RPrimOp, kind: RegKind, to: Place) {
   }
   if op == 0 { return refuse(g, "float operation " + r.poOp) }
   const y = inReg(g, fn, r.poArgs[1], XMM1)
-  const t = if to is i32 && isSse(to) && to != y { to } else { XMM0 }
+  const t = if to is i32 && isSse(to) && !isSame(to, y) { to } else { XMM0 }
   load(g, fn, t, r.poArgs[0])
   ins(a, op, false, t, y)
   mov(a, to, t)
@@ -560,7 +562,7 @@ function signBit(g: Gen, kind: RegKind) {
   movBits(g.a, XMM1, kind, if kind == "f64" { LEAST_I64 } else { 0x80000000 })
 }
 
-// `%` of floats is a call of the shared helper, which takes f64s (`homes.vl:calls`).
+// `%` of floats is a call of the shared helper, which takes f64s (`frames.vl:helperOf`).
 function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
   const a = g.a
   load(g, fn, XMM0, args[0])
@@ -569,7 +571,7 @@ function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
     if kind == "f32" { ins(a, CVTSS2SD, false, from, from) }
     mov(a, FLOAT_ARGS[i], from)
   }
-  call(a, fnLabel(g, g.p.helperAt(HELP_F64_REM)))
+  callFn(g, fn, g.p.helperAt(HELP_F64_REM))
   if kind == "f32" { ins(a, CVTSD2SS, false, XMM0, XMM0) }
   mov(a, to, XMM0)
 }
@@ -586,7 +588,7 @@ export function deliver(g: Gen, fn: Fn, r: RDeliver, to: Place) {
     5 => "f32"
     _ => "none"
   }
-  if kind == "none" { return refuse(g, "a conversion to a value on the heap") }
+  if kind == "none" { return refuse(g, "a conversion to no register") }
   convert(g, fn, r.dvV, kind, to)
 }
 

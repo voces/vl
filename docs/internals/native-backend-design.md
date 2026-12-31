@@ -20,9 +20,17 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   reads and writes, which registers a call destroys, where jumps go, which other places it names. It does no
   optimization. A checker reads it and proves that every value is where its next use expects it, also after a
   collection. Both processors use it.
-- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR. About six bulk ones
-  (copy, fill, new from parts) stay an instruction of each target, because a loop over `array.get` is much slower in
-  wasm.
+- **Shared operations.** Operations on lists, text and maps are written once, in Logical IR: every runtime helper
+  (`compiler/gen_helpers.vl:tailHelpFnCode`) is an `IrFn` over records, arrays and references. Six operations on
+  arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
+  zeros (`array.new_default`), of one value (`array.new`) and of given parts (`array.new_fixed`), and in one that is
+  there a copy (`array.copy`), a fill (`array.fill`) and constant bytes (`array.init_data`).
+  Joins and appends of text are such helpers too, with up to 5 results. A slice of text and its compare with a literal
+  are written where they are used, from the same form (`compiler/ir_text_help.vl`,
+  `compiler/ir_lower.vl:irLowerInPlace`).
+  What else a function does where it uses a list, map or text is written in the wasm lowering (`compiler/ir_lower.vl`,
+  `compiler/ir_lower_ref.vl`): short sequences for bounds checks, pushes, literals and the calls of helpers.
+  None of them needs an array operation beside the six and reading, writing and measuring one.
 - **Optimizations** run on Logical IR, ahead of both targets. Copying small functions into their callers comes first,
   because native code has no `wasm-opt`.
 
@@ -69,9 +77,9 @@ copies.
 | 8 + 8 | 17.6 to 17.8 GB | 585 to 604 MB |
 | 12 + 4 (wasmtime) | 16.3 GB | 523 MB |
 
-One table holds both sizes. The tests build 4 + 4, 8 + 4 and 8 + 8 until step 6 settles the header; afterwards a small
-set of programs still runs with 8 + 8. A public flag for 8-byte references waits until a program needs more than 16
-GB.
+One table holds both sizes, and the header has 4 bytes: with 8 no program ran faster (see "Measurements"). A small set
+of programs still runs with 8 + 8 in the tests, and `scripts/native.vl` builds all three. A public flag for 8-byte
+references waits until a program needs more than 16 GB.
 
 The header has 24 bits for the type. One bit each says: has moved (the new place is in the second 4 bytes), was seen,
 is on the list of old objects written to, doesn't move, can never change. Three are free. There is no identity number
@@ -180,7 +188,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | `vl test`, `vl check` and `--batch` on several workers | 900 | starting several processes and waiting for any (step 8) |
 | the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
 | JavaScript engines (`--engine=node`) | 450 | nothing: a driver that can spawn can do it |
-| finding `std` and a module's root | 500 | a carried copy of `std` as VL source |
+| finding `std` and a module's root | 500 | native code; the driver does both |
 
 **The driver.** `tools/vl/main.vl` is the compiler and a host for it in one VL program, which imports the floor.
 `compiler/entry.vl` is the other build of the same source and imports nothing, for the editor, the playground and the
@@ -189,17 +197,15 @@ backend compiles at step 9:
 
 ```sh
 vl build tools/vl/main.vl -o vlc.wasm
-VL_STD=$PWD/std vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
+vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 ```
 
 **Order.** Each step is a PR of its own.
 
-1. Carry `std` in the driver as VL source, so it is one file, and `vl std --list`, `--hash` and `--dump` answer.
-2. Floor rows: the working directory (the driver reads `$PWD`), a real path, a private temporary file, and a child
-   that runs beside others. Each is a row of `FS_FLOOR`; one that becomes a name of `std` needs the owner's approval.
-3. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
-4. The compile cache in the driver, once it starts as fast as a hit answers.
-5. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
+1. A row of `FS_FLOOR` for a child that runs beside others. To become a name of `std` it needs the owner's approval.
+2. `vl run` and `vl test` in the driver: the program built and started as a process, tests on several at once.
+3. The compile cache in the driver, once it starts as fast as a hit answers.
+4. At step 11 the driver is `vl` on linux-x64, and the Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
 
@@ -293,3 +299,20 @@ wasmtime's copying collector were 0.28 to 0.41 s at most. A C program that build
 + 8, 2.09 s with 8 + 4 and 1.93 s with 4 + 4, on x86-64 only; trees are the best case. Marking memory at each write
 costs the compiler 0 to 1%, most benchmarks 0 to 4%, `record-sort` 25%. Taking three registers away changed 14
 benchmarks without records by 0.2%, without the frame pointer's own instructions.
+
+Native programs of step 6 beside the same program built with `-O` under wasmtime with its copying collector, on x86-64
+only: seconds of processor time, the best of three runs, and the most memory. `trees`, `chain`, `short` and `writes`
+are small programs for the collector; the others are in `bench/`.
+
+| program | 4 + 4 | 8 + 4 | 8 + 8 | wasmtime |
+|---|---|---|---|---|
+| `trees`: builds and adds up trees beside a large one | 0.75 s, 164 MB | 0.77 s, 164 MB | 0.93 s, 237 MB | 0.84 s, 550 MB |
+| `chain`: follows 3 million objects 40 times | 0.51 s, 45 MB | 0.52 s, 45 MB | 0.70 s, 128 MB | 0.77 s, 105 MB |
+| `short`: 200 million objects that die at once | 0.43 s, 65 MB | 0.42 s, 65 MB | 0.45 s, 65 MB | 0.15 s, 37 MB |
+| `writes`: 100 million references written | 0.35 s, 13 MB | 0.35 s, 13 MB | 0.35 s, 13 MB | 0.40 s, 37 MB |
+| `struct-alloc` | 0.43 s, 66 MB | 0.43 s, 66 MB | 0.52 s, 66 MB | 0.54 s, 54 MB |
+| `struct-field` | 0.78 s, 13 MB | 0.79 s, 13 MB | 0.78 s, 13 MB | 0.60 s, 37 MB |
+| `treewalk` | 0.83 s, 16 MB | 0.83 s, 24 MB | 1.12 s, 32 MB | 0.71 s, 60 MB |
+
+The time under wasmtime includes the start of `vl`. In `short`, `-O` leaves no object to make. The 14 benchmarks without records take the same time as before
+step 5, 0.3% more on average.

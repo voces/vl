@@ -287,7 +287,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 ## How it is checked
 
-`linked/function_instances.vl` and `linked/functions.vl` compare what programs print, or their refusal, as the corpus does.
+`linked/function_instances.vl` and `linked/functions.vl` compare what programs print, or their refusal.
 
 ## Gaps
 

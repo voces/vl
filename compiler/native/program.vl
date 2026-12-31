@@ -4,82 +4,124 @@ import { Closed } from "../core/closed"
 import { HELP_F64_REM } from "../gen_state"
 import { sortStable } from "../listutil"
 import { writeFn } from "./code"
-import { READ, RUN, WRITE, elfFile } from "./elf"
-import { CODE_AT, DATA_AT, Gen, OUT_AT, OUT_BYTES, WORDS } from "./gen"
+import { findChains } from "./chains"
+import { READ, RUN, Segment, elfFile } from "./elf"
+import { FULL, PLAIN, Shape, collector } from "./collect"
+import { FirstNum } from "../first_value"
+import { BLOCK_TABLE, Gen, globalAt } from "./gen"
+import { constantsOf, putBits } from "./constants"
+import { layoutMistake, listsOf, tableOf } from "./layout"
 import { newRuntime, writeRuntime, writeStart, writeTraps } from "./start"
-import { link, newAsm, newLabel } from "./x64"
+import { bind, link, newAsm, newLabel } from "./x64"
 
 // The file, or with no byte in it what the program needs and has no code here.
-export type Native = { file: u8[], refused: string[] }
+// `wrong`: what the checker of the machine form finds, a mistake of the compiler in every case.
+export type Native = { file: u8[], refused: string[], wrong: string[] }
 
-export function nativeFile(p: Closed): Native {
+export function nativeFile(
+  p: Closed,
+  checks: boolean,
+  shape: Shape = PLAIN,
+): Native {
   const a = newAsm()
+  const table = tableOf(p.reps.types, shape.sizes)
+  const { firsts, constants } = constantsOf(table, p.globals)
   const g: Gen = {
     a,
     p,
     fns: Map(),
     labels: Map(),
     todo: [],
-    data: [],
     texts: Map(),
     traps: [],
     refused: Set(),
     runtime: newRuntime(a),
+    shape,
+    tables: {
+      types: newLabel(a),
+      sites: newLabel(a),
+      sitesEnd: newLabel(a),
+      lists: newLabel(a),
+      code: newLabel(a),
+    },
+    chains: Map(),
+    table,
+    firsts,
+    constants,
+    sites: [],
+    checks,
+    wrong: [],
+  }
+  if checks {
+    const wrong = layoutMistake(table)
+    if wrong != null { g.wrong.push(wrong) }
   }
   for f in p.fns {
     const at = p.numbers[f.irName]
     if at != null { g.fns[at] = f }
   }
+  const rem = p.helper(HELP_F64_REM)
+  if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
+  const own = collector(p.reps, shape, BLOCK_TABLE)
+  for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
+  g.labels[FULL] = newLabel(a)
+  findChains(g)
   for x in p.externs { g.refused.add("the host's " + x) }
-  for _w in 0 until WORDS { word(g.data, 0) }
-  for x in p.globals { word(g.data, x ?? 0) }
+  bind(a, g.tables.code)
   const start = newLabel(a)
-  writeStart(g, start)
+  const first = newLabel(a)
+  writeStart(g, start, first)
   writeRuntime(g)
   while true {
     const at = g.todo.pop()
     if at == null { break }
-    const f = g.fns[at] ?? helperOf(p, at)
+    const f = g.fns[at]
     if f == null { g.refused.add("a shared helper") } else { writeFn(g, at, f) }
   }
   writeTraps(g)
   if g.refused.length > 0 {
     const refused = g.refused.values()
     sortStable(refused, (x, y) => x < y)
-    return { file: [], refused }
+    return { file: [], refused, wrong: [] }
   }
-  if !link(a, CODE_AT) { __trap__() }
-  const file = elfFile(
-    (CODE_AT + a.labels[start]) as i64,
-    [
-      {
-        at: CODE_AT as i64,
-        mode: READ | RUN,
-        bytes: a.code,
-        size: a.code.length as i64,
-      },
-      {
-        at: DATA_AT as i64,
-        mode: READ | WRITE,
-        bytes: g.data,
-        size: g.data.length as i64,
-      },
-      {
-        at: OUT_AT as i64,
-        mode: READ | WRITE,
-        bytes: [],
-        size: OUT_BYTES as i64,
-      },
-    ],
-  )
-  return { file, refused: [] }
+  // What the module's variables begin with, then the heap's first objects, then the texts.
+  bind(a, first)
+  for x in firsts { putBits(a.code, x ?? 0, 8) }
+  for x in constants { a.code.push(x) }
+  writeTables(g)
+  for text in g.texts.keys() {
+    bind(a, g.texts[text] ?? __trap__())
+    for x in text.bytes() { a.code.push(x) }
+  }
+  if !link(a) { __trap__() }
+  const code: Segment = {
+    at: 0,
+    mode: READ | RUN,
+    bytes: a.code,
+    size: a.code.length as i64,
+  }
+  return {
+    file: elfFile(a.labels[start] as i64, [code]),
+    refused: [],
+    wrong: g.wrong,
+  }
 }
 
-// The shared helper of number `at`, of those that an operation calls.
-function helperOf(p: Closed, at: i32) {
-  return if at == p.helperAt(HELP_F64_REM) { p.helper(HELP_F64_REM) } else { null }
-}
-
-function word(out: u8[], x: i64) {
-  for k in 0 until 8 { out.push((x >> (8 * k) as i64) as% u8) }
+// Writes what the collector reads of the program (`layout.vl:Lists`).
+function writeTables(g: Gen) {
+  const variables: i32[] = []
+  for v, i in g.p.globals {
+    if v != null && g.firsts[i] != null && !(v.vrFirst is FirstNum) {
+      variables.push(globalAt(i).disp)
+    }
+  }
+  const x = listsOf(g.table, g.sites, variables)
+  const put = (label: i32, words: i32[]) => {
+    bind(g.a, label)
+    for w in words { putBits(g.a.code, w as i64, 4) }
+  }
+  put(g.tables.types, x.types)
+  put(g.tables.sites, x.sites)
+  put(g.tables.sitesEnd, [])
+  put(g.tables.lists, x.lists)
 }

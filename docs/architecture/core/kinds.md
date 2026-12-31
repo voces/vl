@@ -23,6 +23,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
+| whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
 ## How it works
 
@@ -54,7 +55,9 @@ So a missing arm, or an operator that one of the types lacks, is a mistake of th
 `_`.
 
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
-it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e).
+it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e). So is one for `typeof v` in a
+function with type parameters, where `v` is a variable of the function that has no written type, or one that names a
+type parameter. That it never varies is not asked. A variable of a module has one type in every call.
 
 **A function that chooses by a type, as a value,** needs that type from its place (T9.11g). The type of a value names
 the functions that it may be, so the type of a variable or a result says what it keeps, however the function got
@@ -80,7 +83,9 @@ kind(v) }` leaves nothing open.
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
 **A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
-of their names, with the field's name and type for the walk's variable and its type name. Over a union, it is walked
+of their names, with the field's name and type for the walk's variable and its type name. That name means the type
+that the field is written at (`types.vl:slotType`), and `x.[f]` gives what reading the field does: the body may write
+`F | null`, or store a value that no field gave. `r.[f]` keeps the written type, whatever goes in. Over a union, it is walked
 once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
 that every path leaves is the last. Where nothing calls the function and a path of the one turn walked leaves the
 walk, whether the code after it is reached is open, and its value is of no known type. `values.vl:endsPath` ends each such
@@ -91,6 +96,11 @@ gives a node in a copy a number of its own, and every such table is read and wri
 `r.[f]` name the field of the copy (`walkedPlace`), so a record under construction ([its page](building.md))
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
 the spec leaves free to change (STD3.10a).
+
+**What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
+`fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
+that its name gives in `x` there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
+A write needs the very type, since what the walked record takes may not go into `x`.
 
 **Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
 write through a value of a type parameter that its function looks at is refused by its text (T9.11e).
@@ -106,6 +116,8 @@ write through a value of a type parameter that its function looks at is refused 
 - A kind word taken for a type: `names.vl` accepts `record`, `union` and `function` (`kinds.vl:KINDS`) only as the whole
   pattern of a type match or a type test.
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
+- `x.[f]` of a value that no test showed to be the record walked, or that no longer is it: `hasPassed` reads a fact, which
+  ends as any other.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -139,4 +151,6 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - In a function that nothing calls, a walk that a path leaves hides a missing `return` anywhere in the function
   (`Walk.doubt`), until a call tells it.
 - An instance walks at most 500 copies.
+- Only a variable of the function is read as the record walked by a test. A variable of the module, `r.at.[f]` after `r.at is M`, `(x).[f]`,
+  a copy of `x`, `x.[f]` past a call of a function that tests it, and one in a function inside the test go by the type alone.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).

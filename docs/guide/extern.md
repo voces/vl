@@ -290,7 +290,8 @@ the unit that defines it and re-exports it, then merge the facade as `extern`:
 #   (import "ua" "incr" (func $incr))            (export "incr" (func $incr)))
 wasm-as facade.wat -o facade.wasm
 wasm-merge facade.wasm extern ua.wasm ua ub.wasm ub -o linked.wasm --rename-export-conflicts \
-  --enable-gc --enable-reference-types --enable-bulk-memory --enable-tail-call
+  --enable-gc --enable-reference-types --enable-bulk-memory --enable-tail-call \
+  --enable-multivalue
 ```
 
 After the merge every call is direct and every global access uses the defining unit's global.

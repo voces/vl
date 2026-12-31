@@ -4,13 +4,13 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { irVerify } from "./ir_verify"
 import { repSlotValtype, repValtype } from "./gen_types"
 import {
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
   arrLitWrap,
   emitFail,
-  emitPrintStrFromScratch,
   f64RemCallTail,
   f64RemOperandTail,
   fbArrayCopy,
@@ -94,7 +94,6 @@ import {
   heapStashSlot,
   intMinMaxStashSlot,
   irOnceSlotAt,
-  strScr,
 } from "./gen_slots"
 import { repIsNoValue, repNodeAt, repPackedRow, repPrim } from "./rep_table"
 import {
@@ -106,7 +105,7 @@ import {
   repStoreHeap,
 } from "./ir_rep_store"
 import { flatFn, flatRowOf } from "./ir_flat_rows"
-import { emitClampIdx, emitNumOpOf, listLitCap } from "./gen_ops"
+import { emitNumOpOf, listLitCap } from "./gen_ops"
 import { eqRepElem, eqRepKind, listRepHeaps } from "./ir_eq"
 import {
   DWiden,
@@ -199,6 +198,10 @@ import {
 import {
   ALLOC_LIT_CHUNK,
   HELP_F64_REM,
+  HELP_LIST_APPEND,
+  HELP_LIST_COPY,
+  HELP_LIST_JOIN,
+  HELP_PRINT_TEXT,
   LBK_F32_LIST,
   LBK_F64_LIST,
   LBK_I32_LIST,
@@ -207,6 +210,8 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
+  LIST_JOIN_MAX,
+  LIST_JOIN_STEP,
   LIST_OPEN_CAP,
   Module,
   NEW_FIXED_MAX,
@@ -216,7 +221,7 @@ import {
   aTy,
   fnCtxFresh,
   helpFn,
-  helpListCopyFn,
+  helpListFn,
   ia64Ty,
   mapDeletes,
   synthStrIdx,
@@ -224,7 +229,7 @@ import {
 import { synthConstRefIdx } from "./emit_state"
 import { First, firstNum } from "./first_value"
 
-export { emitListIdxGuardHeld, strSliceTail } from "./wasmEmit"
+export { emitListIdxGuardHeld } from "./wasmEmit"
 
 export { strIsCharBoundaryTail } from "./emit_bytes"
 export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
@@ -748,11 +753,9 @@ export function irLOpnd(lw: Lowering, o: Opnd) {
   }
 }
 
-// A string literal operand of a unit: its text is one global's.
+// A string literal operand: its text is one global's.
 function strOpnd(lw: Lowering, o: OStr) {
-  if !lw.fn.irUnit || repPrim(o.osRep) != "str" {
-    return irLMiss(lw, "string literal")
-  }
+  if repPrim(o.osRep) != "str" { return irLMiss(lw, "string literal") }
   return fbGlobalGet(lw.wr, synthStrIdx(lw.gen, o.osText))
 }
 
@@ -1002,6 +1005,7 @@ function rawOp(lw: Lowering, r: RRawOp) {
     "struct.new" => fbStructNew(lw.wr, h)
     "array.get" => fbArrayGet(lw.gen, h)
     "array.new_default" => fbArrayNewDefault(lw.gen, h)
+    "array.new_fixed" => fbArrayNewFixed(lw.gen, h, r.rwArgs.length)
     "array.len" => fbArrayLen(lw.wr)
     "ref.eq" => fbRefEq(lw.wr)
     "ref.cast" => if r.rwImm == 1 { fbRefCastNull(lw.wr, h) } else { fbRefCast(lw.wr, h) }
@@ -1290,7 +1294,7 @@ function listCopyChecked(lw: Lowering, r: RListCopy) {
     return irLMiss(lw, "list copy refused")
   }
   for a in r.lcArgs { irLOpnd(lw, a) }
-  fbCall(lw.wr, helpListCopyFn(lw.gen, h[0], h[1]))
+  fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_COPY, h[0], h[1]))
 }
 
 // `RMakeList`: a `for` iterable of constants reads its module constant; a literal past its cap
@@ -1401,108 +1405,73 @@ function firstOf(o: Opnd): First | null {
   }
 }
 
-// `RListJoin`: every source, held; a fresh backing of their
-// lengths' sum, each source copied in after the ones before it.
+// `RListJoin`: a call that joins up to `LIST_JOIN_MAX` sources, with room for the others, each appended after it.
 function listJoin(lw: Lowering, r: RListJoin) {
   const h = dstListHeaps(lw)
   if h.length != 2 { return }
-  const ls: Hold[] = []
-  let i = 0
-  while i < r.jnSrcs.length {
-    irLOpnd(lw, r.jnSrcs[i])
-    i = i + 1
-  }
+  for o in r.jnSrcs { irLOpnd(lw, o) }
   // A source read past its null may still be held with it.
-  for _ in r.jnSrcs { ls.push(refNulHold(lw, h[0])) }
-  while i > 0 {
-    i = i - 1
-    fbLocalSet(lw.wr, ls[i].hdSlot)
-  }
-  const n = i32Hold(lw)
-  const at = i32Hold(lw)
-  const bk = refHold(lw, h[1])
-  while i < ls.length {
-    fbLocalGet(lw.wr, ls[i].hdSlot)
-    fbStructGet(lw.wr, h[0], 1)
-    if i > 0 { fbI32Bin(lw.wr, 0x6a) }
-    i = i + 1
-  }
-  fbLocalTee(lw.wr, n.hdSlot)
-  fbArrayNewDefault(lw.gen, h[1])
-  fbLocalSet(lw.wr, bk.hdSlot)
-  i = 0
-  while i < ls.length {
-    fbLocalGet(lw.wr, bk.hdSlot)
-    if i == 0 {
-      fbI32Const(lw.wr, 0)
-    } else {
-      if i > 1 { fbLocalGet(lw.wr, at.hdSlot) }
-      fbLocalGet(lw.wr, ls[i - 1].hdSlot)
-      fbStructGet(lw.wr, h[0], 1)
-      if i > 1 { fbI32Bin(lw.wr, 0x6a) }
-      if i + 1 < ls.length { fbLocalTee(lw.wr, at.hdSlot) }
+  const ls = r.jnSrcs.map((_) => refNulHold(lw, h[0]))
+  for i in 0 until ls.length { fbLocalSet(lw.wr, ls[ls.length - 1 - i].hdSlot) }
+  const first = if ls.length < LIST_JOIN_MAX { ls.length } else { LIST_JOIN_MAX }
+  for l in ls.slice(0, first) {
+    for f in 0 until 2 {
+      fbLocalGet(lw.wr, l.hdSlot)
+      fbStructGet(lw.wr, h[0], f)
     }
-    fbLocalGet(lw.wr, ls[i].hdSlot)
-    fbStructGet(lw.wr, h[0], 0)
-    fbI32Const(lw.wr, 0)
-    fbLocalGet(lw.wr, ls[i].hdSlot)
+  }
+  const rest = ls.slice(first)
+  const more = if rest.length > 0 { i32Hold(lw) } else { null }
+  fbI32Const(lw.wr, 0)
+  for l in rest {
+    fbLocalGet(lw.wr, l.hdSlot)
     fbStructGet(lw.wr, h[0], 1)
-    fbArrayCopy(lw.gen, h[1], h[1])
-    i = i + 1
+    fbI32Bin(lw.wr, 0x6a) // i32.add
+  }
+  if more != null { fbLocalTee(lw.wr, more.hdSlot) }
+  fbCall(
+    lw.wr,
+    helpListFn(lw.gen, HELP_LIST_JOIN + (first - 1) * LIST_JOIN_STEP, h[0], h[1]),
+  )
+  listOf(lw, h, more)
+  if more != null {
+    const made = refHold(lw, h[0])
+    fbLocalSet(lw.wr, made.hdSlot)
+    for l in rest {
+      fbLocalGet(lw.wr, l.hdSlot)
+      fbLocalGet(lw.wr, made.hdSlot)
+      fbCall(lw.wr, helpListFn(lw.gen, HELP_LIST_APPEND, h[0], h[1]))
+    }
+    fbLocalGet(lw.wr, made.hdSlot)
+    holdClose(lw, made)
+    holdClose(lw, more)
   }
   for l in ls { holdClose(lw, l) }
-  return listWrapClose(lw, h[0], bk, n, at)
 }
 
-// Wraps the backing held in `bk` as the list of wrapper `wrap` and length `n`, closing the holds.
-function listWrapClose(lw: Lowering, wrap: i32, bk: Hold, n: Hold, at: Hold) {
-  fbLocalGet(lw.wr, bk.hdSlot)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbStructNew(lw.wr, wrap)
-  for x in [bk, n, at] { holdClose(lw, x) }
-}
-
-// A slice of a list of heaps `h`, its receiver, start and, where `end`, its end on the stack: the
-// range each bound clamps to, copied into a fresh list.
-export function listSliceTail(lw: Lowering, h: i32[], end: boolean) {
-  const e = i32Hold(lw)
-  const s = i32Hold(lw)
-  const n = i32Hold(lw)
-  const l = refHold(lw, h[0])
+// The list of heaps `h` over the new backing on the stack, which has room for as many elements as `more` holds
+// after its last.
+export function listOf(lw: Lowering, h: i32[], more: Hold | null) {
   const bk = refHold(lw, h[1])
-  if end { fbLocalSet(lw.wr, e.hdSlot) }
-  fbLocalSet(lw.wr, s.hdSlot)
-  fbLocalTee(lw.wr, l.hdSlot)
-  fbStructGet(lw.wr, h[0], 1)
-  fbLocalSet(lw.wr, n.hdSlot)
-  emitClampIdx(lw.wr, s.hdSlot, n.hdSlot)
-  fbLocalSet(lw.wr, s.hdSlot)
-  if end {
-    emitClampIdx(lw.wr, e.hdSlot, n.hdSlot)
-  } else {
-    fbLocalGet(lw.wr, n.hdSlot)
-  }
-  fbLocalGet(lw.wr, s.hdSlot)
-  fbI32Bin(lw.wr, 0x6b)
-  fbLocalTee(lw.wr, n.hdSlot)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, n.hdSlot)
-  fbI32Const(lw.wr, 0)
-  fbI32Bin(lw.wr, 0x4a) // i32.gt_s
-  fbSelect(lw.wr)
-  fbLocalTee(lw.wr, n.hdSlot)
-  fbArrayNewDefault(lw.gen, h[1])
+  const n = i32Hold(lw)
   fbLocalTee(lw.wr, bk.hdSlot)
-  fbI32Const(lw.wr, 0)
-  fbLocalGet(lw.wr, l.hdSlot)
-  fbStructGet(lw.wr, h[0], 0)
-  fbLocalGet(lw.wr, s.hdSlot)
+  fbLocalGet(lw.wr, bk.hdSlot)
+  fbArrayLen(lw.wr)
+  const at = flatRowOf(lw.gen, h[1])
+  if at >= 0 {
+    // A flat backing's length counts numbers.
+    fbI32Const(lw.wr, lw.gen.flat[at].frLanes)
+    fbI32Bin(lw.wr, 0x6e) // i32.div_u
+  }
+  fbLocalTee(lw.wr, n.hdSlot)
+  if more != null {
+    fbLocalGet(lw.wr, more.hdSlot)
+    fbI32Bin(lw.wr, 0x6b) // i32.sub
+  }
   fbLocalGet(lw.wr, n.hdSlot)
-  fbArrayCopy(lw.gen, h[1], h[1])
-  holdClose(lw, l)
-  holdClose(lw, e)
-  return listWrapClose(lw, h[0], bk, n, s)
+  fbStructNew(lw.wr, h[0])
+  holdClose(lw, bk)
+  return holdClose(lw, n)
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
@@ -1518,12 +1487,11 @@ function globalGetRhs(lw: Lowering, r: RGlobalGet) {
 // The rep variable `v` is held at.
 function varRepOf(lw: Lowering, v: i32): i32 { return lw.fn.irVars[v].vRep }
 
-// `RPrint`: the string, then its stream.
+// `RPrint`: the helper that streams the string, then what ends it.
 function printOp(lw: Lowering, r: RPrint) {
   irLOpnd(lw, r.pnV)
-  const sb = strScr(lw.wr)
-  fbLocalSet(lw.wr, sb)
-  return emitPrintStrFromScratch(lw.gen, sb, r.pnFlush)
+  fbCall(lw.wr, helpFn(lw.gen, HELP_PRINT_TEXT))
+  if r.pnFlush >= 0 { fbCall(lw.wr, r.pnFlush) }
 }
 
 // `RMapOp`: `size` is the receiver's live entry count.
@@ -1874,7 +1842,9 @@ function body(lw: Lowering, b0: i32[], tail0: boolean, out0: i32): i32[] {
       top.at = i + 1
       continue
     }
-    if lw.miss == "" && pendingOnStack(lw, top.pending) {
+    // A function's own body may leave a value for its end (`retExtra`), which checks this then.
+    const atEnd = walk.length == 1 && lw.fn.irRetExtra.length > 0
+    if lw.miss == "" && !atEnd && pendingOnStack(lw, top.pending) {
       irLMiss(lw, "non-stack temp: unconsumed")
     }
     walk.pop()
@@ -2517,6 +2487,11 @@ function ret(lw: Lowering, n: SReturn, pending: i32[]) {
 // The captures a lifted function hands back after its result (`irRetExtra`), pushed before each exit's `fbReturnOp`.
 function retExtra(lw: Lowering) {
   for v in lw.fn.irRetExtra {
+    // A helper's last value may wait on the stack.
+    if isTemp(lw, v) || varOf(lw, v).staged {
+      irLOpnd(lw, ovOf(v))
+      continue
+    }
     const w = irLBindLocal(lw, v)
     if w < 0 { return irLMiss(lw, "lifted extra result slot") }
     fbLocalGet(lw.wr, w)
@@ -2601,14 +2576,58 @@ function lowerTry(
   const valued = !repIsNoValue(f.irRetRep)
   // Legacy tail-calls a void body's last call, but not the start function's, nor in a lifted
   // body that hands captures back after it (`irRetExtra`).
-  body(lw, f.irBody, !valued && f.irUnit && f.irRetExtra.length == 0, -1)
+  const left = body(
+    lw,
+    f.irBody,
+    !valued && f.irUnit && f.irRetExtra.length == 0,
+    -1,
+  )
   retExtra(lw)
+  if lw.miss == "" && f.irRetExtra.length > 0 { irLSettle(lw, left) }
   fbEnd(gen.wr)
   wTarget(gen.wr, prev)
   // Every frame a builder opened is closed, so the one depth not given back is the function's
   // own `end`'s, which opened none.
   gen.wr.fc.ctrlDepth = gen.wr.fc.ctrlDepth + 1
   return lw
+}
+
+// The tag of the first local of a helper written in place (`irLowerInPlace`): no variable or hold has one so high.
+const IN_PLACE_TAG = 1 << 24
+
+// Writes helper `f` where a function uses it, instead of a call: its operands are on the stack, and it leaves its
+// results there. `f` is a straight run, ended by its `irRetExtra`, and is built for this one place. With `held` its
+// operands are the locals named there instead, which `f` only reads (a view's backing may be a nullable local).
+export function irLowerInPlace(lw: Lowering, f: IrFn, held: i32[]) {
+  const vd = irVerify(f)
+  if vd.vfRule != 0 { return irLMiss(lw, vd.vfMsg) }
+  for v, i in f.irVars {
+    if v.vSlot >= 0 && (held.length == 0 || !f.irParams.includes(i)) {
+      const vt = repValtype(lw.gen.reps, v.vRep)
+      v.vSlot = irOnceSlotAt(lw.wr, vt, IN_PLACE_TAG + v.vSlot)
+    }
+  }
+  for s, i in held { f.irVars[f.irParams[i]].vSlot = s }
+  const taken = if held.length > 0 { 0 } else { f.irParams.length }
+  for i in 0 until taken - 1 {
+    fbLocalSet(lw.wr, f.irVars[f.irParams[f.irParams.length - 1 - i]].vSlot)
+  }
+  const here = lowerTry(lw.gen, f, lw.refs, Map(), false)
+  if here.miss != "" { return irLMiss(lw, here.miss) }
+  // Its first operand is written last, and mostly read first: a `local.tee`.
+  const first: u8[] = []
+  const prev = wTarget(lw.wr, first)
+  if taken > 0 { fbLocalGet(lw.wr, f.irVars[f.irParams[0]].vSlot) }
+  wTarget(lw.wr, prev)
+  const teed = first.length > 0 && here.buf.slice(0, first.length) == first
+  if taken > 0 {
+    const at = f.irVars[f.irParams[0]].vSlot
+    if teed { fbLocalTee(lw.wr, at) } else { fbLocalSet(lw.wr, at) }
+  }
+  // Its last byte is a function's `end`.
+  for i in (if teed { first.length } else { 0 }) until here.buf.length - 1 {
+    wU8(lw.wr, here.buf[i])
+  }
 }
 
 // Notes the stackify marks of `f`. Where the lowering cannot give a local (a
@@ -2683,6 +2702,7 @@ export function irLower(
 ): string {
   const ownFrame = rows != null
   gen.wr.fc = fnCtxFresh()
+  gen.wr.fc.lanes = f.irLanes
   // By run of locals declared alike: how many, their rep, and 1 for ones that need no default.
   const runs: i32[] = []
   let slot = f.irParams.length

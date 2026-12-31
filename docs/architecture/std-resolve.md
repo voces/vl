@@ -77,10 +77,15 @@ build is keyed on the std bytes it actually saw.
 **The LSP and the playground** resolve `std:` from `std/embedded.ts` through one reader wrapper in
 `lsp/src/editorText.ts`, one root for a whole compilation.
 
+**The host in VL** (`tools/vl/main.vl`) resolves as a distribution build does: `$VL_STD`, if set and not
+empty, which it announces, else the copy it carries. So a checkout's `std/` files are program modules
+to it unless `$VL_STD` names them.
+
 **The embedded copies are generated.** `scripts/gen-std.vl` walks `std/` once and writes the
-binary's table (`scripts/vl-host/src/std_embedded.rs`), the LSP's and playground's
-(`std/embedded.ts`), and `compiler/std_receivers.vl`, the export and receiver table the checker's
-missing-import hint names without loading std. That last table is read off the compiler's own
+binary's table (`scripts/vl-host/src/std_embedded.rs`), that of the host in VL
+(`tools/vl/std_carried.vl`), the LSP's and playground's (`std/embedded.ts`), and
+`compiler/std_receivers.vl`, the export and receiver table the checker's missing-import hint names
+without loading std. That last table is read off the compiler's own
 check of each std module (`stdExportsText`), so its types are resolved, not spelled. The hint names the
 module that declares the name, or one that the program imports from already and whose export has that
 declaration as its origin (`driver.vl:modExportOrigin`). `vl std
@@ -92,7 +97,8 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
   (`scripts/vl-host/src/main.rs:dev_tree` finds a development checkout).
 - `scripts/vl-host/src/main.rs:read_module_key`: the host's one reply to every module read;
   `scripts/vl-host/src/main.rs:read_std_module` turns a `std:` key into source.
-- `tools/vl/main.vl:stdDir`: the std of the host in VL, `$VL_STD` or else `std` in the working directory.
+- `tools/vl/main.vl:stdDir`: the std of the host in VL, `$VL_STD`, or "" for `carriedStd`;
+  `tools/vl/main.vl:answerFile` reads from either.
 - `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor`: a file's root.
 - `compiler/driver.vl:modResolve`: a specifier's key or refusal, read by the import scan, the import
   diagnostic and the LSP's `WasmChecker.resolveSpecifier`. `compiler/driver.vl:modResolveSpecifier`
@@ -114,6 +120,8 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
   `resolveSpecifier` to the keys `moduleSurface` reads back.
 - `tests/vl/std_cmd.test.vl` compares the host's std digest with an independent one computed by
   `scripts/gen-std.vl`.
+- `tests/vl-seed/vl_host_in_vl.test.vl` (nightly) holds the host in VL to the native host's answers, and to
+  a build with no std directory.
 - `tests/node/std_embedded.ts` fails when an embedded copy is stale against `std/`, and CI's
   release job refuses a binary built from a stale `std_embedded.rs`.
 
@@ -131,3 +139,5 @@ binding it.
 ## Gaps
 
 Module keys are lexical, so a path through a symlink keys apart from its target.
+
+The host in VL does not say where it looked for a `std:` module it did not find.

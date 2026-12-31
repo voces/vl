@@ -45,6 +45,9 @@ The two with a `u8[]` need one rule for lists of small integers beside lists tha
 - Two lists of one storage are equal where their places read them as lists of two number types in a union, such as
   `{ readonly l: readonly i32[] | string }` and the same with `i64` over two `{ l: i32[] }`.
   [E3.1a](../spec/expressions.md#e3-1a) makes them unequal. So with two maps of one storage.
+- A program stops at `n.a`, which is null, where `n` is a kept `o.n` of a tested `{ n: Wide } | Other`, `type Wide = {
+  a: Id | null, t: i32 }`, and a write by another name put the null there. It takes another function in the program that
+  tests an `{ a: Id, t: i32 }` in the same way: `Wide` then counts as a layout of both members of the kept union.
 - The compiler stops with a fault of its own at a set or map whose key holds a `v128` that the key's type doesn't name.
 
 What an assignment showed of a module's `let` stays refused in a function below it
@@ -136,6 +139,8 @@ the owner, who may change the rule instead.
 
 With "expected …, got …":
 
+- A list or a record in a variable that holds a new record, at a union with a `new` type inside: `const l = [{ a: 1 }]` at an
+  `(N | M)[]` for `type N = new { a: i32 }` and `type M = { a: i32, w: i32 | null }`. `usualIn` asks only the outermost type.
 - A decimal by its name in a call at a place of another number type: `generics/destination-binds-literal-type-param.vl`. So is one whose place
   is that of the result of a function it is passed on to: `function two(x): f64[] { return id(x) }` with `two([3])`.
 - A new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type

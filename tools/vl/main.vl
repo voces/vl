@@ -1,7 +1,7 @@
 // `vl` as a vl program: the compiler with the pump's commands served from `std`, so a build of this file
 // compiles vl with no other host (docs/internals/native-backend-design.md, "Host tool logic in VL"). It serves
-// what reads and writes files; a program is run by the host that has an engine. It keeps no seed and carries no
-// `std`, so `vl seed --path` says `embedded` and `vl std` speaks for the directory it reads.
+// what reads and writes files; a program is run by the host that has an engine. It keeps no seed, so
+// `vl seed --path` says `embedded`, and carries `std`, which `$VL_STD` replaces.
 
 import { programArgs } from "std:args"
 import { getEnv } from "std:env"
@@ -9,11 +9,13 @@ import {
   IoError,
   ensureDir,
   listDir,
+  makeTempDir,
   pathExists,
   pathKind,
   readFile,
   readTextFile,
-  removeFile,
+  realPath,
+  removeTree,
   writeFile,
 } from "std:fs"
 import {
@@ -26,7 +28,7 @@ import {
   writeLine,
 } from "std:io"
 import { dirname, joinPath } from "std:path"
-import { exit, processId, runProgram } from "std:process"
+import { currentDir, exit, runProgram } from "std:process"
 import { join, split, startsWith, trim } from "std:str"
 import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
@@ -38,6 +40,7 @@ import {
   cliNext,
 } from "../../compiler/cli"
 import { argsWantsHelp } from "../../compiler/cli_args"
+import { EMBEDDED_STD } from "../../compiler/cli_build"
 import { coreIsNew } from "../../compiler/core_build"
 import {
   cwdCommit,
@@ -48,12 +51,32 @@ import {
   vlRootCommit,
   vlRootPush,
 } from "../../compiler/driver"
+import { carriedStd } from "./std_carried"
 import { stdHash, stdTree } from "./std_tree"
 
-const cwd = envOr("PWD", "/")
-const stdDir = absolute(envOr("VL_STD", "std"))
-const scratch: string[] = []
+// The directory of this run's temporary files, made for the first of them, and how many there are.
+let scratch = ""
+let scratchFiles = 0
+const cwd = pathOrStop(currentDir())
+// The directory `std` is read from, or "" for the copy this program carries.
+const stdAsked = stdOverride()
+const stdDir = if stdAsked == "" { "" } else { absolute(stdAsked) }
+let stdNoted = false
 let rootFlag = ""
+
+// `$VL_STD`, "" when unset.
+function stdOverride(): string {
+  const v = getEnv("VL_STD")
+  if v is IoError { stop(v.msg) }
+  return v ?? ""
+}
+
+// Says once, before the first read, that `$VL_STD` replaces the carried copy.
+function noteStd() {
+  if stdDir == "" || stdNoted { return }
+  stdNoted = true
+  stderr.writeLine("vl: using std from $VL_STD (\{stdAsked})")
+}
 
 function envOr(name: string, other: string): string {
   const v = getEnv(name)
@@ -67,8 +90,13 @@ function stop(why: string, code: i32 = 1): never {
 }
 
 function finish(code: i32): never {
-  for f in scratch { removeFile(f) }
+  if scratch != "" { removeTree(scratch) }
   exit(code)
+}
+
+function pathOrStop(r: string | IoError): string {
+  if r is IoError { stop(r.msg) }
+  return r
 }
 
 function must(r: IoError | null) {
@@ -106,9 +134,29 @@ function rootOf(key: string): string {
   }
 }
 
+function answerCarried(name: string) {
+  for m in carriedStd {
+    if m.name == name {
+      cliAnswer(true, m.src, [])
+      return
+    }
+  }
+  cliAnswer(false, "", [])
+}
+
 function answerFile(key: string) {
+  if key.startsWith(EMBEDDED_STD) {
+    answerCarried(key.slice(EMBEDDED_STD.length, key.length))
+    return
+  }
   if key.startsWith("std:") {
-    answerText(stdDir.joinPath(key.slice(4, key.length) + ".vl"))
+    noteStd()
+    const name = key.slice(4, key.length)
+    if stdDir == "" {
+      answerCarried(name)
+    } else {
+      answerText(stdDir.joinPath(name + ".vl"))
+    }
     return
   }
   for c in key { modRootKeyPush(c) }
@@ -153,9 +201,10 @@ function answerTool(tool: string, argv: string) {
 }
 
 function answerScratch() {
-  const path = "/tmp/vl-build-\{processId()}-\{scratch.length}"
+  if scratch == "" { scratch = pathOrStop(makeTempDir("vl-build-")) }
+  const path = scratch.joinPath("\{scratchFiles}")
   must(writeFile(path, []))
-  scratch.push(path)
+  scratchFiles = scratchFiles + 1
   cliAnswer(true, path, [])
 }
 
@@ -205,8 +254,12 @@ function serve(cmd: i32) {
       }
     }
     17 => {
-      const path = absolute(ask.path)
-      cliAnswer(pathExists(path) == true, path, [])
+      const path = realPath(ask.path)
+      if path is string {
+        cliAnswer(true, path, [])
+      } else {
+        cliAnswer(false, "", [])
+      }
     }
     // As the native host prints text: a byte that is not UTF-8 is replaced.
     18 => cliAnswer(true, "", decodeUtf8Lossy(stdin.readAll().bytes()).bytes())
@@ -234,18 +287,19 @@ function colors(fd: 1 | 2): boolean {
     && getEnv("TERM") != "dumb"
 }
 
-// What `compiler/cli_build.vl:buildStd` is told: the std read from `stdDir`, and no carried copy.
+// What `compiler/cli_build.vl:buildStd` is told.
 function stdFacts(): string[] {
+  noteStd()
   // As the native host reports a std: what cannot be read is left out.
-  const modules = stdTree(stdDir).modules
-  const asked = envOr("VL_STD", "")
+  const used = if stdDir == "" { carriedStd } else { stdTree(stdDir).modules }
   return [
-    if asked == "" { "development tree (current directory)" } else { "$VL_STD override" },
-    "\{modules.length}",
-    stdHash(modules),
-    "",
-    "0",
-    if asked == "" { stdDir } else { asked },
+    if stdDir == "" { "embedded in this binary" } else { "$VL_STD override" },
+    "\{used.length}",
+    stdHash(used),
+    stdHash(carriedStd),
+    "\{carriedStd.length}",
+    ...carriedStd.map((m) => "\{m.name}\t\{m.src.length}"),
+    stdAsked,
   ]
 }
 
@@ -315,7 +369,9 @@ function main() {
   cliBegin(
     [...argvOf(given), "--color=" + (if colors(1) { "always" } else { "never" })],
   )
-  for c in stdDir.dirname() { vlRootPush(c) }
+  if stdDir != "" {
+    for c in stdDir.dirname() { vlRootPush(c) }
+  }
   vlRootCommit()
   for c in cwd { cwdPush(c) }
   cwdCommit()

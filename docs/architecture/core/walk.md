@@ -8,8 +8,7 @@ host gives and takes, of any number of modules. Anything else is refused by name
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call. What it learns of
 another declaration comes through `answerOf` and the instance it calls, and nothing in what the walk leaves depends on
-storage, on the order of functions (but see Gaps), on their number or on who asked first. A build that takes from
-another gives the bytes of a build from nothing, and its refusals in the same order.
+storage, on the order of functions (but see Gaps), on their number or on who asked first.
 
 ## How it works
 
@@ -82,12 +81,6 @@ slots can hold records with more fields is a slot of its written type.
 program may assign keeps its place but not its value. Code that reads an operand again, or in a loop, takes it
 from `values.vl:lasting`, which holds it in a variable where it doesn't stay.
 
-**Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in order. Whether a call
-comes too early, and which declaration moves up for it, is [a question of its own](start-order.md).
-
-**Numbers.** A calculation over numbers written in the source has no type until its place asks for one, and
-[a page of its own](numbers.md) says how it gets the same number however many choices it has.
-
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
 call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with each
 parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is wrong in the instance and in
@@ -115,8 +108,6 @@ refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a ca
 times, each time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends
 the walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A call
 that hands on a type written out asks for the same instance from everywhere and doesn't grow.
-
-**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md), and what a function at a bound does on [another](bounds.md).
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it
@@ -191,17 +182,12 @@ call's types are part of the instance's key (`record.vl:givenKey`), at any depth
 written type, or a type parameter, then finds what the call's own types bring
 ([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
 
-**Functions as values.** Lambdas, functions inside others and function types are on
-[their own page](functions.md).
-
-**`typeof`.** Whose type it gives, and the rings that it can close, are on [their own page](typeof.md).
-
-**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md). What a
-call ends of that is on [another](calls.md).
-A value of several types, `is` and `match` are on [another](unions.md), `match T` and walks over the fields
-of a type on [a third](kinds.md), and records that get their fields one by one on [a fourth](building.md).
-
-**Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
+**On pages of their own:** the [order of the start](start-order.md), [calculations over written numbers](numbers.md),
+[functions as values](functions.md), [methods that a bound asks for](lent.md) and [functions at a bound](bounds.md),
+[`typeof`](typeof.md), [null and what a test shows](nulls.md), [what a call ends of that](calls.md),
+[values of several types](unions.md), [`match T` and walks over fields](kinds.md),
+[records that get their fields one by one](building.md), [code that does nothing](findings.md),
+[results taken from another build](reuse.md) and [what the editor asks](editor.md).
 
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
@@ -234,11 +220,6 @@ walks at `UNKNOWN` that placing asks for are forgotten after it, so no build tak
 **What nothing reaches.** A statement after every path has left is walked for its mistakes, and its code is
 dropped (`stmts.vl:stmts`). A call in it asks for no instance, so its values have no type to store.
 
-## Taking results from another build
-
-[Its own page](reuse.md): which modules and functions a build takes from the one before, what it asks first, and
-what the cache folder keeps.
-
 ## Compiling for `-O`
 
 `compiler/core/unit.vl:buildProgram` builds every function first, plans them together
@@ -258,26 +239,6 @@ it, eight at most (`text_copies.vl:textCopies`). `caseOf(cp, "upperAscii")` in a
 copies are made of the code that the walk left, so no type and no message depends on them. A parameter that
 its function writes is never taken as known.
 
-## What a function's code holds of other declarations
-
-A caller that keeps a function's code has to walk it again when one of these changes, a signature or
-not:
-
-| Fact | Where it shows |
-|---|---|
-| a parameter's name, place, written type and default | which value goes where, and how it is converted |
-| its type parameters and their bounds | which instance is called, and whether it may be |
-| a constant's value and type | written into the code |
-| what the callee gives, `never` too | the type of the call, and whether what follows it is code at all |
-| how the callee uses a parameter (`Instance.uses`) | the type of a number written in the call |
-| whether anything is wrong in the instance and in all that it calls | whether that number may be an `i64` |
-| whether a number inside gave the callee's result its type (`Instance.wide`) | whether a use may keep it an `i32` |
-
-## What the editor asks
-
-[Its own page](editor.md): a name's type and declaration, and what can stand at a place, come from walking the
-function around it once more.
-
 ## Prevents by construction
 
 - A loop's bound read from a place that its body has given to another value.
@@ -285,8 +246,6 @@ function around it once more.
 - A call on a union that runs another function than one on its member, but where `self` writes that member out.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
-- A calculation with choices of literals that wraps because it had a type before its place asked for one.
-- A calculation whose number depends on whether it has few enough choices to be worked out here.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
@@ -297,8 +256,6 @@ function around it once more.
 
 `tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares their output or
 their refusal, and the shape of a function's code where that is the point. `names.vl` holds the sentences for names.
-`reuse.vl` edits programs and compares each build that takes from the one before with a build from nothing: the bytes,
-the refusals and which modules were walked. `kept.vl` does the same for the functions that were generated.
 `optimized.vl` compiles for `-O`. `scripts/other-builds.vl` builds every program that runs once more with `-O`, and every
 fourth one a second time from the cache folder (`--all` takes all of them), and compares what they do. It also builds one
 program again and again in processes of their own, and harms the files between two builds.
@@ -340,8 +297,3 @@ program again and again in processes of their own, and harms the files between t
   store of a module's shared one takes no elements, and a number that is null first doesn't become an `i64`. The
   store walked first alone types a module's: a later one of a wider number, or a use at an `f32`, is refused.
 - A program's last call leaves no frame for its caller in a trap's trace.
-- `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
-- In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
-  in other functions don't count until the next check.
-- A type that a read takes out of a record or a list is shown by its fields, not by the name it was given.
-- A top level is walked as one function, so the first question there costs as much as all of its code.
