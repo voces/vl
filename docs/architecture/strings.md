@@ -58,7 +58,8 @@ three fields, or an integer whose digits are meant. The parts are the call's arg
 evaluated, each once, before the helper copies any. A helper gives the backing, start and length, not an object: the caller
 makes the header, which `-O` drops where the string stays in its function. A slice and a compare with a literal are the
 same kind of function, but written where they are used (`compiler/ir_lower.vl:irLowerInPlace`), because a call would
-cost as much as their work. A part of one byte, as separators are, is stored without the engine's copy.
+cost as much as their work. A compare of a view reads the view's own locals, so its function never writes a parameter; a
+slice's does, and takes copies. A part of one byte, as separators are, is stored without the engine's copy.
 
 **Building is chosen at emit, per site, from facts the source already proves:**
 
