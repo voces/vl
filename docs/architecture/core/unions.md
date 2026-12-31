@@ -107,15 +107,17 @@ and says nothing of any field then.
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
 [undecided arguments](tested-empty.md). Nothing in a value says a nominal type, so the program looks at the types
-without them (`shapes.vl:nameless`). The same walk also says where such a look takes a value that the types rule out
+without them (`shapes.vl:nameless`). Beside literals of its base, a value equal to one of them is that member and
+any other is of the nominal type: `split` gives a literal to its own member alone, and the look asks for none of them
+(`looks.vl:literalsBeside`). The same walk also says where such a look takes a value that the types rule out
 (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type of value that the program puts in a slot of a tested type or
 of a union with one, also of a record with fields that the slot doesn't name. Where all those stored alike pass, or none
 does, the types answer, and where a look would mistake one the test is refused (`looks.vl:namesSay`).
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
 `types.vl:opened` lists them for every step that reads, fills or compares one. A test for one of them splits it into them
-(`joins.vl:openedFor`), and `Split.at` says the type that the program then looks at, which `testOf` takes. A new list,
-record or function at a place of it is made as one of them (`exprs.vl:madeInside`). A test for a literal looks at what a
+(`joins.vl:openedFor`), and `Split.at` says the type that the program then looks at, which `testOf` takes. One that the
+test names stays whole, however deep it is (`types.vl:openedBut`). A new list, record or function at a place of it is made as one of them (`exprs.vl:madeInside`). A test for a literal looks at what a
 nominal type over one type is made of, and the value stays of the nominal type.
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in one order:
@@ -196,7 +198,9 @@ member at some type binds it there (`closest`). At the types bound, its type has
 (`goesNear`), so none goes to a wider one; a choice of `{ v }` and `{ v, t }` has the type `{ v }`. None stands for a
 function's `void` (`typesFrom`, `usedAt`). For `T | T[]`, a list is a `T` unless another argument decides `T`.
 
-**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
+**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). A record may be read at a
+member with fewer or wider fields and be one of another member too, so two that may be of a member of both sides are compared by
+what they hold (`overlaps.vl:membersOfBoth`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
 in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a record
 written out is made at the member that it would be at as the value of a place of the other side's type: of several
@@ -314,6 +318,9 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 
 **Tests and members**
 
+- A test for a `new` type of several types is refused where a test before it left the parts of one, as `x is N` past `if x is
+  i32 { … }` for an `x: N | string`, `N` a `new (i32 | f64)`. Asked first, it runs.
+- A `==` in a function without types is refused where a call gives numbers of two types, as an `i64 | string` and a `3`.
 - A test that only a nominal type inside a record, a list or a map decides is refused where some value that the program makes
   asks for that. One such value counts in every slot of its type: a `User` and an `Order` pushed to one `{ name: string }[]`
   have a test of `User | { name: string }` for `User` refused.

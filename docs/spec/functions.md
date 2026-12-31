@@ -2389,6 +2389,19 @@ type PlayerSlot = new i32
 type Either = EntityId | PlayerSlot // refused: `EntityId` and `PlayerSlot` are the same at run time
 ```
 
+A `new` type can stand beside literals of its base. A value equal to one of those literals is the
+literal, whatever type it had before, and `is`, `match` and `as?` do not take it for the `new` type:
+
+```vl
+type Id = new string
+function f(x: Id | "none"): string {
+  return if x is Id { "an id" } else { "none" }
+}
+print(f("a7")) // prints an id
+print(f("none")) // prints none
+print(f("none" as Id)) // prints none
+```
+
 > Why: Passing one kind of id where another is expected is the mistake a `new` type exists to catch.
 > A literal needs no `as` because it has no earlier meaning to confuse.
 

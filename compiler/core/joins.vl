@@ -100,6 +100,7 @@ import {
   isByCalls,
   isView,
   numeralOf,
+  openedBut,
   openedType,
   provedAs,
   recordOf,
@@ -502,6 +503,11 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       ms.push(m)
     }
   }
+  const hasNames = ms.some((m) => isNew(ts, m))
+  // A value equal to a literal member of `t` is that member, also beside a nominal type of its base (T10.2).
+  const isMember = (x: i32) => hasNames
+    && literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
+    && ms.some((m) => shapeOf(ts, m) == shapeOf(ts, x))
   const named: i32[] = []
   for m in ms {
     for k in knownMembers(ts, m) { named.push(shapeOf(ts, k)) }
@@ -510,7 +516,7 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
     (x) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x),
   )
   const isLiteral = (x: i32) => hasLiteral && literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
-  const roots = if ms.some((m) => isNew(ts, m)) { ms.map((m) => rootOf(ts, m)) } else { ms }
+  const roots = if hasNames { ms.map((m) => rootOf(ts, m)) } else { ms }
   let at = if opened.length == membersOf(ts, t).length { t } else { NEVER }
   const looked: i32[] = []
   for m, i in ms {
@@ -519,6 +525,7 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
     const named_ = isNew(ts, m)
     let isTaken = false
     for x in qs {
+      if named_ && isMember(x) { continue }
       const lit = literalAt(ts, roots, roots[i], x)
       if lit != -1 {
         if lit >= 0 {
@@ -548,8 +555,15 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       sure = sure || r == FITS
       yes.push(as_)
     }
-    looked.push(if isTaken { roots[i] } else { m })
-    if isTaken { at = NEVER }
+    // Beside a literal of its base, the value is looked at as it is: the base has the literal too.
+    const isBeside = isTaken
+      && ms.some((o) => {
+      const l = shapeOf(ts, o)
+      return l != roots[i] && literalBase(ts, l) == roots[i]
+    })
+    const isOpened = isTaken && !isBeside
+    looked.push(if isOpened { roots[i] } else { m })
+    if isOpened { at = NEVER }
     if !sure { no.push(besides(ts, m, qs)) }
   }
   const legal = qs.every((x) => {
@@ -570,13 +584,21 @@ function openedFor(ts: Types, t: i32, qs: i32[]): i32[] {
   const all = membersOf(ts, whole)
   const roots = all.map((m) => rootOf(ts, m))
   const out: i32[] = []
+  const takes = (p: i32, x: i32) => {
+    const lit = literalAt(ts, roots, rootOf(ts, p), x)
+    return if lit == -1 { tests(ts, p, x) != NEVER_FITS } else { lit >= 0 }
+  }
+  // One that `m` is made of stays whole where `qs` name it, or take no part of it: a later test may name it.
+  const stays = (p: i32) => qs.some((x) => tests(ts, p, x) == FITS)
+    || !membersOf(ts, openedType(ts, p)).some((k) => qs.some((x) => takes(k, x)))
   for m in membersOf(ts, t) {
     const own = openedType(ts, m)
-    const parts = membersOf(ts, own)
-    const takes = (p: i32, x: i32) => {
-      const lit = literalAt(ts, roots, rootOf(ts, p), x)
-      return if lit == -1 { tests(ts, p, x) != NEVER_FITS } else { lit >= 0 }
-    }
+    const kept = openedBut(
+      ts,
+      m,
+      (p) => p != shapeOf(ts, m) && isNew(ts, p) && stays(p),
+    )
+    const parts = if kept.some((p) => isNew(ts, p)) { kept } else { membersOf(ts, own) }
     const opens = allMembers(ts, own).length > 1
       && membersOf(ts, m).length == 1
       && !qs.some((x) => tests(ts, m, x) == FITS)

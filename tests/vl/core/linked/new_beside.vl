@@ -1,0 +1,152 @@
+// `new` types beside literals of what they are made of, and inside other `new` types; records that fit two members.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it(
+  "takes a value equal to a literal member for the literal, not for the `new` type",
+  () => {
+    expect(
+      prints(
+        "new-beside-literal",
+        [
+          "type Id = new string",
+          "type U = Id | \"none\" | \"all\"",
+          "function f(x: U) {",
+          "  if x is Id { const y: Id = x; print(y as string) } else { const z: \"none\" | \"all\" = x; print(\"=\" + z) }",
+          "  print(match x { Id => \"id\", \"none\" => \"n\", \"all\" => \"a\" })",
+          "  if x is \"none\" | Id { print(\"p\") } else { const z: \"all\" = x; print(\"q\") }",
+          "  if x is \"all\" { const z: \"all\" = x; print(\"r\") }",
+          "  print((x as? Id) == null)",
+          "}",
+          "f(\"none\")",
+          "f(\"all\")",
+          "f(\"a7\" as Id)",
+          "f(\"none\" as Id)",
+        ],
+      ),
+    ).toEqual(
+      "=none n p true =all a q r true a7 id p false =none n p true",
+    )
+    expect(
+      prints(
+        "new-beside-number",
+        [
+          "type Id = new i32",
+          "type U = null | Id | 0 | 7 | boolean",
+          "function f(x) { print(x is Id); print(x == 7); print(x is 7 | Id); print((x as? Id) ?? 1) }",
+          "const all: U[] = [null, 0, 7, 5, 0 as Id, true]",
+          "for x in all { f(x) }",
+          "print(all.length)",
+        ],
+      ),
+    ).toEqual(
+      "false false false 1 false false false 1 false true true 1 true false true 5 false false false 1 false false false 1 6",
+    )
+  },
+)
+
+it("finds a `new` type of several types inside another one", () => {
+  expect(
+    prints(
+      "new-in-new",
+      [
+        "type N = new (i32 | f64)",
+        "type B = new (N | string)",
+        "type D = new (B | null)",
+        "function f(x: D) {",
+        "  print(match x { N => \"n\", string => \"s\", null => \"0\" })",
+        "  if x is B { const b: B = x; print(b is N) }",
+        "  print(x is i32)",
+        "}",
+        "function g(x: B): string { if x is string { return \"s\" } else if x is N { return \"n\" }; return \"?\" }",
+        "print(g(\"a\" as B) + g(3 as N as B))",
+        "f(3 as N as B as D)",
+        "f(2.5 as N as B as D)",
+        "f(\"a\" as B as D)",
+        "f(null as D)",
+      ],
+    ),
+  ).toEqual(
+    "n true true n true false s false false 0 false",
+  )
+  // A test before it left the parts, which don't say the name.
+  expect(
+    wrong(
+      "type N = new (i32 | f64)\nfunction f(x: N | string) { if x is i32 { print(1) }; print(x is N) }\nf(3 as N)",
+    ),
+  ).toEqual(
+    "not built yet: a test for a `new` type after a test for a part of what it is made of",
+  )
+})
+
+it("compares a record that fits two members by what it holds", () => {
+  expect(
+    prints(
+      "equal-two-members",
+      [
+        "type T = { x: i64, y: i64 }",
+        "type A = { x: i64 | null } | T",
+        "const a: A = { x: 3, y: 3 }",
+        "const t: T = { x: 3, y: 3 }",
+        "const w: { x: i64, y: i64 | null } = { x: 3, y: 3 }",
+        "print(a == { x: 3, y: 3 })",
+        "print(a == { x: 3, y: 4 })",
+        "print(a == { x: 3 })",
+        "print(a == t)",
+        "print(t == a)",
+        "print(a == w)",
+        "const l: A[] = [a, { x: 3 }]",
+        "print(l[1] == t)",
+        "print([l[0]] == [t])",
+        "type F = { x: f64 | string } | { x: f64, y: f64 } | null",
+        "const f: F = { x: 3, y: 3 }",
+        "const g: { x: f64, y: f64 } = { x: 3, y: 3 }",
+        "print(f == g)",
+        "print(f != g)",
+      ],
+    ),
+  ).toEqual(
+    "true false false true true true false true true false",
+  )
+})
+
+it(
+  "refuses `==` of a union with a number of another type that a call gave",
+  () => {
+    const eq = "function eq(a, b) { return a == b }\nconst x: i64 | string = 3\n"
+    expect(wrong(eq + "print(eq(x, 3))")).toEqual(
+      "cannot compare string | i64 with i32 (in `eq`, at 1:28)",
+    )
+    expect(
+      prints(
+        "equal-by-call",
+        [eq + "const three: i64 = 3", "print(eq(x, three))", "print(eq(x, \"a\"))"],
+      ),
+    ).toEqual(
+      "true false",
+    )
+  },
+)
+
+it("refuses a test that only a function written in a new record passes", () => {
+  const g = "type W = { f: (x: i32 | null) => i32 }\ntype N = { f: (x: i32) => i32 }\nfunction g(x: N | string) { print(x is W) }\n"
+  const why = "not built yet: a test between two function types"
+  expect(wrong(g + "g({ f: (x: i32 | null) => 1 })")).toEqual(why)
+  expect(
+    wrong(
+      g
+        + "function h(x: { a: N } | string) { print(x is { a: W }) }\nh({ a: { f: (x: i32 | null) => 1 } })",
+    ),
+  ).toEqual(
+    why,
+  )
+  expect(
+    prints(
+      "functions-in-records",
+      [g + "g({ f: (x: i32) => 1 })", "g({ f: (x) => 1 })", "g(\"a\")"],
+    ),
+  ).toEqual(
+    "false false false",
+  )
+})
