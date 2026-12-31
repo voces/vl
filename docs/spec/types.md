@@ -329,12 +329,12 @@ print(l) // prints -2147483648
 - **If no type is asked for**, it must fit the type in the last row of the table. So `print(0x7FFFFFFF + 1)` is
   refused, although `print(2147483647 + 1)` is not.
 - **A minus sign** negates the number that was read, so `-0x80000000` is refused at an `i32`. Write `0x80000000`.
-- **Each decimal number** in it must fit the type, so `2147483648 - 0x1` is refused at an `i32`. So must both sides of
-  `~/` and `%`, and the left side of a shift.
+- **Each decimal number** in it must fit the integer type asked for, so `2147483648 - 0x1` is refused at an `i32`. So
+  must both sides of `~/` and `%`, and the left side of a shift. A `const` made from decimal numbers counts as the one
+  number that it holds.
 - **The count of a shift** is a number of its own, so `1 << 0x1F` is a decimal calculation.
-- **`>>>` of a negative number** needs a size. Where a float or several number types are asked for, a left side with a
-  hexadecimal number is refused: write `(-0x1 as i32) >>> 1`. A decimal one has 64 bits if it does not fit an `i32`,
-  or if the union has an `i64` and no `i32`, and otherwise 32.
+- **`>>>` of a negative number** needs a size, so it is refused where a float or several number types are asked for.
+  Write `(-0x1 as i32) >>> 1`.
 
 **In a union**, one number type is the type asked for, whatever else is in the union. For several, or for
 literal types alone, the digits count, and the number takes the member that the decimal one would

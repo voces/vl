@@ -1290,7 +1290,8 @@ const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 21474
 - The result of a path is the calculation with that path's value in place of the `if`. Only that result must fit, so
   in an `i32` variable `(if c() { 2147483648 } else { 5 }) - 1` is allowed.
 - With a hexadecimal number anywhere in the calculation, also in another branch, [types.md §T2.3](types.md#t2-3) holds
-  for every path, so `- 0x1` is refused there. A branch with only decimal numbers counts as the number that it gives.
+  for every path, so `- 0x1` is refused there. A branch with only decimal numbers counts as the one number that it gives,
+  but both sides of a `~/` or `%` in it, and the left side of a shift, must fit too.
 - Before that, the branches get a common type ([types.md §T3.6](types.md#t3-6)): beside a float, an
   integer becomes a float.
 - The condition runs once, when the program runs.
@@ -1313,6 +1314,8 @@ print(y) // prints 2147483648
 
 > Why: Written without the `if`, each path would be checked in this way, so it is checked with the `if`
 > too.
+
+> Status: partial: at an `i32`, `(if c() { 5 } else { 3000000000 - 1500000000 }) - 0x1` is refused, though the same with `0x5` for `5` is not. Where no type is asked for, `if c() { 0xFFFFFFFF } else { 2147483647 + 1 }` is refused, though `2147483648` in that branch makes it an `i64`.
 
 ## <a id="e10"></a>E10. Evaluation order
 
