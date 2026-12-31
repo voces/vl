@@ -350,19 +350,22 @@ export function takesEach(
   stmt(w.b, sIf(holds(w, "lt", imm(I32, 0), depth), part, whole, -1, true))
 }
 
-// Does `then`, which compares one item of the list. What the item gives for its parts is for them alone, and it takes at
-// least one call and some for the parts that it looked at, or the calls would never end.
+// Does `then`, which compares one item of the list, and has it take from the count at its end.
 export function takesItem(w: Walk, then: (end: () => void) => void) {
   const had = lasting(w, readGlobal(w.b, LEFT, I32))
   writeGlobal(w.b, LOOKED, I32, imm(I32, 0))
-  then(() => {
-    const looked = lasting(w, readGlobal(w.b, LOOKED, I32))
-    const some_ = calc(w, "div", looked, imm(I32, PARTS))
-    const most = calc(w, "sub", calc(w, "sub", had, some_), imm(I32, 1))
-    const now = lasting(w, readGlobal(w.b, LEFT, I32))
-    when(w.b, holds(w, "lt", most, now), () => {
-      writeGlobal(w.b, LEFT, I32, most)
-    })
+  then(() => { takesLooked(w, had) })
+}
+
+// Ends a compare that began with a count of `had`. What it gave for its parts was for them alone, and it takes at least
+// one call and some for the parts that it looked at, or the calls would never end.
+function takesLooked(w: Walk, had: Opnd) {
+  const looked = lasting(w, readGlobal(w.b, LOOKED, I32))
+  const some_ = calc(w, "div", looked, imm(I32, PARTS))
+  const most = calc(w, "sub", calc(w, "sub", had, some_), imm(I32, 1))
+  const now = lasting(w, readGlobal(w.b, LEFT, I32))
+  when(w.b, holds(w, "lt", most, now), () => {
+    writeGlobal(w.b, LEFT, I32, most)
   })
 }
 
@@ -471,8 +474,10 @@ export function compareFromOutside(
   const w = newWalk(run, i)
   const args = kind.takes.map((t): Opnd => ovOf(param(w.b, t)))
   const left = lasting(w, readGlobal(w.b, LEFT, I32))
+  const looked = lasting(w, readGlobal(w.b, LOOKED, I32))
   const later = lasting(w, readGlobal(w.b, r.later, r.state))
   writeGlobal(w.b, LEFT, I32, imm(I32, FREE))
+  writeGlobal(w.b, LOOKED, I32, imm(I32, 0))
   writeGlobal(w.b, r.later, r.state, heldAs(w, imm(NULL, 0), NULL, r.state))
   const is_ = local(w.b, BOOL)
   assign(
@@ -480,12 +485,9 @@ export function compareFromOutside(
     is_,
     let_(w.b, BOOL, deepCall(w, kind, BOOL, args.concat([imm(I32, 0)]))),
   )
+  takesLooked(w, imm(I32, FREE))
   const rest = local(w.b, I32)
-  const own = calc(w, "sub", imm(I32, FREE), readGlobal(w.b, LEFT, I32))
-  assign(w.b, rest, calc(w, "sub", left, own))
-  when(w.b, holds(w, "lt", own, imm(I32, 1)), () => {
-    assign(w.b, rest, calc(w, "sub", left, imm(I32, 1)))
-  })
+  assign(w.b, rest, readGlobal(w.b, LEFT, I32))
   when(w.b, ovOf(is_), () => {
     const list = lasting(w, readGlobal(w.b, r.later, r.state))
     const some_ = let_(
@@ -503,11 +505,18 @@ export function compareFromOutside(
       }
       const from = present(w, list, r.state).op
       assign(w.b, is_, let_(w.b, BOOL, call(w.b, walk, [from])))
-      assign(w.b, rest, calc(w, "sub", left, imm(I32, FREE)))
+      assign(w.b, rest, imm(I32, 0))
     })
   })
   writeGlobal(w.b, r.later, r.state, later)
-  writeGlobal(w.b, LEFT, I32, ovOf(rest))
+  // Never less than nothing: a number that gets ever smaller would come out as a large one.
+  const own = calc(w, "sub", imm(I32, FREE), ovOf(rest))
+  const after = calc(w, "sub", left, own)
+  writeGlobal(w.b, LEFT, I32, imm(I32, 0))
+  when(w.b, holds(w, "lt", own, left), () => {
+    writeGlobal(w.b, LEFT, I32, after)
+  })
+  writeGlobal(w.b, LOOKED, I32, looked)
   give(w, ovOf(is_))
   return written(w, i)
 }

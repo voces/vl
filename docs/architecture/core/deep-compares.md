@@ -2,10 +2,11 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-deep-compares`
 
-**Status:** implemented.
+**Status:** partial: the gaps name what is done without taking from the count.
 
-**Invariant.** Every compare and every hash takes what it looks at from one count, which says when a compare begins to
-keep the pairs that it meets and when a hash stops.
+**Invariant.** Each compare and each hash of a value that can hold its own type has one count, from which its calls and
+those of the compares of keys inside it are taken, and which says when a compare begins to keep the pairs that it meets
+and when a hash stops.
 
 So both end for every value, in a stack that doesn't grow with it, and equal keys have one hash.
 
@@ -88,8 +89,11 @@ compare goes through the list and every hash is cut.
 - Objects whose plain fields and sizes are all alike share a bucket, in a ring or not, so a compare takes time that
   grows with the number of links times the number of such objects: about 70 ms for 3,000 with three links each, a second
   for 10,000, and half a minute for 1,000 lists of 1,000 links each.
-- A list whose elements lead no further is in no group and takes nothing from the count. One of 100,000 that many
-  records of a ring share is read again some thousands of times, which takes seconds.
+- A list, map or set whose parts lead no further is in no group and takes nothing from the count of a compare. One that
+  many records of a ring share is read again some thousands of times: seconds for a list of 100,000, and about 20
+  seconds for such a set.
+- Deleted entries that a map still stores are passed one by one and not counted. They can't count in a hash, as an equal
+  map may have none.
 - A text takes one from the count of a hash, whatever its length.
 - A type that is a key of its own map, as in `type K = { s: Set<K> }`, has no functions here and is refused. Its keys
   would be compared inside one another, each with a new depth.
