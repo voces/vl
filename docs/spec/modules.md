@@ -641,7 +641,7 @@ Only these are there from the start. Everything else you declare or import:
 | kind | names |
 | --- | --- |
 | types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `i8`, `u16`, `i16`, `v128` ([types.md §T1.1](types.md#t1-1)) |
-| functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set` |
+| functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set`, `IdentityMap`, `IdentitySet` |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
 So you import what you use from std:
@@ -701,8 +701,8 @@ supported way to what they do.
   only std can import it. (To stop the program, std has `panic`, [statements.md
   §S8.2a](statements.md#s8-2a).)
 - **`__callsite__`** stays, as part of the language. You still cannot declare a `__name__` yourself.
-- **`fromCodePoint` and `fromCodePoints`** move to `std:str`. `Map` and `Set` stay, since they make
-  values of built-in types.
+- **`fromCodePoint` and `fromCodePoints`** move to `std:str`. `Map`, `Set`, `IdentityMap` and
+  `IdentitySet` stay, since they make values of built-in types.
 - **`print`** stays until step 2 of the io plan, now that std has a module for output. Then a call
   of `print` that the module does not declare or import is refused, with the note in
   [STD2.3](std.md#std2-3). A program that declares its own `print` is not affected. Each call can be

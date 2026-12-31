@@ -1,0 +1,50 @@
+// The number that an identity map finds a record by is a field of the records that may be such a key,
+// and of no other (`compiler/core/identity_keys.vl`).
+
+import { expect, it, toEqual } from "std:test"
+import { split } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+const TYPES = "type P = { a: f32, n: i32 }\ntype Q = { a: f32, n: i32, more: f64 }\ntype Other = { a: f64, b: f32 }\ntype Holder = { p: P, b: f64 }\nconst all: P[] = []\nfor i in 0 until 20 {\n  all.push({ a: 1.0, n: i })\n  const q: Q = { a: 1.0, n: i, more: 2.0 }\n  all.push(q)\n}\nconst o: Other[] = [{ a: 1.0, b: 2.0 }, { a: 1.0, b: 2.0 }]\nconst h: Holder[] = [{ p: all[0], b: 2.0 }, { p: all[1], b: 2.0 }]\nprint(o.length + h.length + all.length + all[3].n)\nprint(o[1].b + (h[1].p.a))\n"
+
+// The fields of each record type of `program`, as `wasm-dis` writes them, by whether it has an `f32` or an `f64`.
+function records(program: string): string[] {
+  const d = scratchDir("idn")
+  const w = build(writeIn(d, "m.vl", program), d + "/m.wasm", [])
+  const wat = mustRun(binaryen("wasm-dis"), [w])
+  const out: string[] = []
+  for l in split(wat, "\n") {
+    if l.includes("(type $")
+      && l.includes("(struct")
+      && (l.includes("f32") || l.includes("f64")) {
+      const words = ["f32", "f64", "i32", "(ref"]
+      const fields: string[] = []
+      for f in split(l, "(field").slice(1) {
+        fields.push(words.find((x) => f.includes(x)) ?? "?")
+      }
+      out.push(fields.join(" "))
+    }
+  }
+  out.sort((p, q) => p < q)
+  return out
+}
+
+it("identity number: a program without an identity map has none", () => {
+  expect(records(TYPES)).toEqual(
+    ["f32 f64 i32", "f32 i32", "f64 (ref", "f64 f32"],
+  )
+})
+
+it("identity number: only the records that may be a key have one", () => {
+  const out = records(
+    TYPES
+      + "const s = IdentitySet<P>()\nfor p in all { s.add(p) }\nprint(s.length)\n",
+  )
+  expect(out).toEqual(["f32 f64 i32 i32", "f32 i32 i32", "f64 (ref", "f64 f32"])
+})

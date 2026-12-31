@@ -1194,7 +1194,8 @@ print(m.length) // prints 1
 for k in m.keys() { print(1.0 / k) } // prints -Infinity
 ```
 
-**Do not change a record or list after using it as a key.** The map may then not find it.
+**Do not change a record or list after using it as a key.** The map may then not find it. An
+`IdentityMap` finds it still ([§T7.6](#t7-6)).
 
 **A number written as a key**, in a map whose keys are a union of numbers, has the type that `==`
 and `is` give it ([types.md §T3.4](types.md#t3-4)). If a `Map<f32 | f64, i32>` holds the `f32` key
@@ -1289,3 +1290,57 @@ fewer fields. It is still the same map, so storing a record with other fields is
 > stays the same because every lookup is checked against it.
 
 > Status: partial: a `for` over a `readonly` set whose elements have a wider type than the set's own is refused.
+
+### <a id="t7-6"></a>**T7.6** `IdentityMap` and `IdentitySet`
+
+`IdentityMap<K, V>` is a map whose keys are the same only when they are the very same object, as
+`===` tells it ([expressions.md §E3.4](expressions.md#e3-4)). `IdentitySet<T>` is the set for it.
+Both are built in and have everything that `Map` and `Set` have.
+
+```vl
+type Unit = { hp: i32 }
+const a: Unit = { hp: 5 }
+const b: Unit = { hp: 5 }
+const hit = IdentitySet<Unit>()
+hit.add(a)
+a.hp = 3
+print(hit.has(a)) // prints true
+print(hit.has(b)) // prints false
+const names = IdentityMap<Unit, string>()
+names[a] = "first"
+names[b] = "second"
+print(names.length) // prints 2
+```
+
+- **A change to a key does not matter.** The object stays the same key, whatever its fields or
+  elements are.
+- **A new object is never found**, even if it has the same content as a key.
+
+**A key is a value that `===` takes**: a record, a list, a map, a set or a function, or a union of
+these or with `null`. `null` is one key. Any other key type is refused:
+
+```vl
+const m = IdentityMap<string, i32>() // refused: `string` cannot be the key of an `IdentityMap`
+```
+
+If the key type is a type parameter, each call is checked ([functions.md §T9.1](functions.md#t9-1)).
+
+**They are types of their own.** An `IdentityMap` cannot be used as a `Map`, or a `Map` as an
+`IdentityMap`, and `is` tells them apart. The same holds for the sets.
+
+```vl
+type Unit = { hp: i32 }
+const s: Set<Unit> = IdentitySet<Unit>() // refused: `s`: expected Set<Unit>, got IdentitySet<Unit>
+```
+
+`==` on two identity maps compares them as it does two maps, with this rule for their keys: they are
+equal when they have the same objects as keys, with equal values.
+
+The map keeps its keys alive, as every map does.
+
+> Why: Most programs want equal records to be one key, and `Map` does that. A walk of a graph, or a table of
+> facts about units that change, asks which object it is. A type of its own shows at the declaration which of
+> the two a program means.
+
+> Status: a lookup of a record takes the same time in a map of any size. One of a list, map, set or function
+> looks at each entry in turn, so it gets slower as the map grows.

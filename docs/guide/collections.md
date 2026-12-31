@@ -86,6 +86,25 @@ print(seen.length) // prints 2
 print(seen.has("b")) // prints true
 ```
 
+## Finding an object, not equal content
+
+A `Map` and a `Set` compare keys with `==`, so two records with the same content are one key.
+`IdentityMap<K, V>` and `IdentitySet<T>` compare them with `===`: each object is a key of its own,
+and it stays the same key when its fields change.
+
+```vl
+type Unit = { hp: i32 }
+const a: Unit = { hp: 5 }
+const b: Unit = { hp: 5 }
+const hit = IdentitySet<Unit>()
+hit.add(a)
+a.hp = 3
+print(hit.has(a)) // prints true
+print(hit.has(b)) // prints false
+```
+
+Keys that are lists, maps, sets or functions work too, but each lookup goes through all entries.
+
 ## `.length` is the one size
 
 A list, a map, a set and a string all answer `.length`. Spellings from other languages are

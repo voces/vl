@@ -1615,6 +1615,7 @@ signature or a type alias:
 | `Set<infer E>` | the element type of a set ([records.md §T7.2](records.md#t7-2)) |
 | `(infer U) \| null` | `T` without `null`, when `T` accepts `null` and something else |
 
+- **`IdentityMap` and `IdentitySet`** ([records.md §T7.6](records.md#t7-6)) have the same patterns as `Map` and `Set`.
 - **These patterns do not nest.** `Set<(infer E)[]>` is refused. Name the element type first, then
   `match` on that name.
 - **In a map pattern**, the key or the value can be a written type instead: `Map<string, infer V>`

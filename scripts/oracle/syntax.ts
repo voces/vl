@@ -152,7 +152,7 @@ export function lex(src: string): Tok[] {
 export type Ty =
   | { k: "name"; name: string; args: Ty[] }
   | { k: "list"; el: Ty; ro?: boolean }
-  | { k: "map"; key: Ty; val: Ty }
+  | { k: "map"; key: Ty; val: Ty; ident?: boolean }
   | { k: "union"; arms: Ty[] }
   | { k: "rec"; fields: { name: string; ty: Ty; opt: boolean }[] }
   | { k: "fn"; params: Ty[]; ret: Ty }
@@ -594,8 +594,9 @@ export class Parser {
       }
     }
     // A program's own `type Map` hides the built-in one.
-    const own = name === "Map" && this.t.some((t, i) => t.v === "Map" && this.t[i - 1]?.v === "type");
-    if (name === "Map" && args.length === 2 && !own) return { k: "map", key: args[0], val: args[1] };
+    const isMap = name === "Map" || name === "IdentityMap";
+    const own = isMap && this.t.some((t, i) => t.v === name && this.t[i - 1]?.v === "type");
+    if (isMap && args.length === 2 && !own) return { k: "map", key: args[0], val: args[1], ...(name === "Map" ? {} : { ident: true }) };
     return { k: "name", name, args };
   }
 
