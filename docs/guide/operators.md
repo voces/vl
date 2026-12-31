@@ -345,9 +345,9 @@ print(floor(-2.5) as! i32) // prints -3
 print(roundHalfUp(2.5) as! i32) // prints 3
 ```
 
-`x as u8` is the same cast with the range 0 to 255. Its result is an ordinary `i32` in that
-range: `u8` names a range, and an element type for byte lists, not a type of local or
-parameter. Any number can fail it, an `i32` included, because 300 is a fine `i32` but not a
+`x as u8` is the same cast with the range 0 to 255, and `as i8`, `as u16` and `as i16` have
+the ranges of those types. The result is an ordinary `i32` in that range: `u8` names a range,
+and an element type for byte lists, not a type of local or parameter. Any number can fail it, an `i32` included, because 300 is a fine `i32` but not a
 byte:
 
 ```vl
@@ -390,6 +390,7 @@ from the enclosing function, which makes it the way to pass an error value up to
 | --- | --- |
 | `i64 as% i32` | the low 32 bits, two's complement |
 | `i32 as% u8`, `i64 as% u8` | the low 8 bits, an `i32` in 0 to 255 |
+| the same `as% i8`, `as% u16`, `as% i16` | the low 8 or 16 bits, an `i32` in the range of the type |
 | `i32 as% i64` | sign-extended, the same as `as` |
 | `i32 as% i32`, `i64 as% i64` | unchanged |
 
