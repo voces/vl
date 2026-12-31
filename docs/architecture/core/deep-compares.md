@@ -48,10 +48,10 @@ is only joined to those of the others. A value of ordinary size is done before t
   as there are values, whatever the rings' lengths. An object that is compared as two kinds is two values here, as a
   NaN is equal to itself only in a key.
 
-Classes need a `==` that is transitive, and in a field that no type names it isn't: an empty `(i32 | string)[]` equals
-an empty `i32[]` and an empty `string[]`, and those two differ. Maps and sets do the same. Where the values of a
-program's rings can hold three such types (`equals.vl:holdersBelow`, `overlaps.vl:areLinked`), the walk joins nothing
-and takes a pair as equal only where it has kept that very pair (`Ring.linked`).
+Classes need a `==` that is transitive. In a field that a place doesn't name it may not be: an empty `(i32 | string)[]`
+equals an empty `i32[]` and an empty `string[]`, and those two differ. Maps and sets do the same. Where the program's
+rings can hold three such types in one such field (`equals.vl:mayLink`), the walk joins nothing and takes a pair as
+equal only where it has kept that very pair (`Ring.linked`).
 
 Some steps between the calls are enough to end (Adams and Dybvig, 2008). A list that nothing else waits for gives calls
 for each of its parts, for the item that it is alone, and takes some for its length (`deep.vl:takesItem`), or the
@@ -111,8 +111,9 @@ compare goes through the list and every hash is cut.
 - A text takes one from the count of a hash, whatever its length.
 - A type that is a key of its own map, as in `type K = { s: Set<K> }`, has no functions here and is refused. Its keys
   would be compared inside one another, each with a new depth.
-- In a linked ring, two equal rings of 10,000 and 10,001 values have a hundred million pairs, which may be more than the
-  memory holds. Two rings of one length have only as many pairs as values.
+- In a linked ring, two equal rings of n and n + 1 values have about n² pairs, and each object that looks like others is
+  searched for among them. With one link each, 10,000 and 10,001 take about 20 seconds. With two, 300 and 301 take a
+  second, and 1,000 and 1,001 over a minute. Two rings of one length may have only as many pairs as values.
 - Keys that differ only past what a hash looks into are found one after another.
 - A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal to
   itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are

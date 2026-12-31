@@ -25,7 +25,15 @@ import {
 } from "./code"
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt, sharesLayout } from "./by_layout"
-import { hasOwnHash, holdsRecord, kindOf, knownAs, madeAs, ownOf } from "./fits"
+import {
+  hasOwnHash,
+  holdsRecord,
+  kindOf,
+  knownAs,
+  madeAs,
+  madeKind,
+  ownOf,
+} from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { keyFor, viewFunction, viewOf } from "./map_views"
@@ -413,25 +421,72 @@ function isShownApart(
     && !haveOneNumber(ts, xs.concat(ys))
 }
 
-// The list, map and set types of all that the values of `kinds` may hold, also in fields that no type names.
-function holdersBelow(ts: Types, ls: Layouts, kinds: Kind[]): i32[] {
-  const out: i32[] = []
+// Does `each` for every type that values of types `from` hold a part at, with the types that such a part may be of: those
+// that the place says, and those of its layouts.
+function eachBelow(
+  ts: Types,
+  ls: Layouts,
+  from: i32[],
+  each: (t: i32, parts: i32[]) => void,
+) {
   const done: Set<i32> = Set()
-  const add = (t: i32) => {
+  const go = (t: i32) => {
     const s = shapeOf(ts, t)
     if done.has(s) || s == NOTHING { return }
     done.add(s)
-    for m in membersOf(ts, t).concat(kindsAt(ts, ls, t)) {
-      const n = kindOf(ts, m)
-      const own = shapeOf(ts, m)
-      if isContainer(n) && !out.includes(own) { out.push(own) }
-      for k in n.kids { add(heldAt(ts, k)) }
+    const parts = membersOf(ts, t).concat(kindsAt(ts, ls, t))
+    each(t, parts)
+    for m in parts {
+      for k in kindOf(ts, m).kids { go(heldAt(ts, k)) }
     }
   }
-  for kind in kinds {
-    for t in kind.takes { add(t) }
-  }
-  return out
+  for t in from { go(t) }
+}
+
+// Whether `==` is not transitive for what `kinds` compare: some field that a place doesn't name may be, or hold, a list,
+// map or set of three types, of which one shares a value with two that share none (E3.1b). Where the places name a
+// field, `overlaps.vl:joining` sees to it.
+function mayLink(ts: Types, ls: Layouts, kinds: Kind[]): boolean {
+  const from: i32[] = []
+  for k in kinds { from.push(...k.takes) }
+  const hidden: Set<string> = Set()
+  const fields: Map<string, i32[]> = Map()
+  eachBelow(ts, ls, from, (t, parts) => {
+    for m in parts {
+      const n = madeKind(ts, m)
+      if n.form != "record" { continue }
+      for name, i in n.names {
+        const all = fields[name] ?? []
+        if !all.some((x) => shapeOf(ts, x) == shapeOf(ts, n.kids[i])) {
+          all.push(n.kids[i])
+        }
+        fields[name] = all
+      }
+      for l in kindsAt(ts, ls, t) {
+        const names = kindOf(ts, l).names
+        if !n.names.every((x) => names.includes(x)) { continue }
+        for name in names {
+          if !n.names.includes(name) { hidden.add(name) }
+        }
+      }
+    }
+  })
+  return hidden
+    .values()
+    .some((name) => {
+      const all = fields[name] ?? []
+      if all.length < 2 { return false }
+      const holders: i32[] = []
+      eachBelow(ts, ls, all, (_t, parts) => {
+        for m in parts {
+          const own = shapeOf(ts, m)
+          if isContainer(kindOf(ts, m)) && !holders.includes(own) {
+            holders.push(own)
+          }
+        }
+      })
+      return areLinked(ts, holders)
+    })
 }
 
 // The functions that stand for the compares `kinds`, which are in rings or lead to one.
@@ -444,11 +499,7 @@ function inRing(
   const first = if kinds.length == 0 { null } else { wanted[kinds[0].key] }
   if first == null { return [] }
   const by = first.by
-  const ring = ringOfKinds(
-    run.ts,
-    kinds,
-    areLinked(run.ts, holdersBelow(run.ts, ls, kinds)),
-  )
+  const ring = ringOfKinds(run.ts, kinds, mayLink(run.ts, ls, kinds))
   // Two functions for the same layouts, compared the same way, are one.
   const had: Map<string, string> = Map()
   for kind in kinds {

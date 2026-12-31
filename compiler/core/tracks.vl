@@ -24,6 +24,7 @@ import {
   readGlobal,
   stepOn,
   stmt,
+  unless,
   when,
   writeGlobal,
 } from "./code"
@@ -67,17 +68,21 @@ const MOST = 262144
 // How many buckets there are at first, a power of two.
 const BUCKETS = 64
 
-// The variables that hold what the walk has met. Where `==` is transitive, equal values are joined: item `m` of `items`
-// has the values 2m and 2m + 1, its two sides, so few are kept. In a linked ring item `m` is the one value `m`: a pair is
-// met only as itself, `up` is unused, and there may be as many pairs as one side has values times the other. A value has
-// a `code`, the `next` one of its bucket, and one that it is equal to, or itself (`up`). `heads` has the first of each
-// bucket, and `next` and `heads` count from 1.
+// The variables that hold what the walk has met. Item `m` of `items` has the values 2m and 2m + 1, its two sides. A
+// value has a `code`, the `next` one of its bucket, and one that it is equal to, or itself (`up`). `heads` has the first
+// of each bucket, and `next` and `heads` count from 1.
+//
+// In a linked ring (`Ring.linked`) no values are joined, and a pair is met only as itself. There pair `p` has the value
+// `to[p]` as its other side and `more[p]`, the next pair of the same first side, whose latest is `up` of that value. `up`
+// is -1 for a value that is kept under another number. These count from 1 too.
 type Met = {
   items: i32,
   codes: i32,
   next: i32,
   up: i32,
   heads: i32,
+  to: i32,
+  more: i32,
   // How many steps the searches of the items kept in a row have taken.
   steps: i32,
 }
@@ -117,6 +122,8 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
     next: local(w.b, numbers),
     up: local(w.b, numbers),
     heads: local(w.b, numbers),
+    to: local(w.b, numbers),
+    more: local(w.b, numbers),
     steps: local(w.b, I32),
   }
   assign(w.b, met.items, let_(w.b, r.list, { mlElems: [], mlIter: false }))
@@ -124,6 +131,10 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
   assign(w.b, met.next, newNumbers(w, imm(I32, 0)))
   assign(w.b, met.up, newNumbers(w, imm(I32, 0)))
   assign(w.b, met.heads, newNumbers(w, imm(I32, BUCKETS)))
+  if r.linked {
+    assign(w.b, met.to, newNumbers(w, imm(I32, 0)))
+    assign(w.b, met.more, newNumbers(w, imm(I32, 0)))
+  }
   // How many more are kept, whether they are, and how many the calls between them have left for later.
   const left = local(w.b, I32)
   const keeps = local(w.b, BOOL)
@@ -136,6 +147,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
   assign(w.b, isGraph, imm(BOOL, 0))
   assign(w.b, met.steps, imm(I32, 0))
   assign(w.b, seed, imm(I32, 1))
+  const not = (o: Opnd) => lasting(w, let_(w.b, BOOL, { poOp: "not", poArgs: [o] }))
   const isOver = (o: Opnd) => holds(w, "lt", o, imm(I32, 1))
   let last: Opnd = list
   const isLeft = () => {
@@ -155,7 +167,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
         const some_ = calc(w, "rem", high, imm(I32, FREE))
         const free = local(w.b, I32)
         assign(w.b, free, calc(w, "add", some_, imm(I32, FREE)))
-        when(w.b, not(w, ovOf(isGraph)), () => {
+        when(w.b, not(ovOf(isGraph)), () => {
           const more = local(w.b, I32)
           assign(w.b, more, calc(w, "mul", ovOf(met.steps), imm(I32, STEPS)))
           when(w.b, holds(w, "lt", imm(I32, MOST), ovOf(more)), () => {
@@ -167,7 +179,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
         assign(w.b, met.steps, imm(I32, 0))
       })
     })
-    when(w.b, not(w, wasKept), () => {
+    when(w.b, not(wasKept), () => {
       when(w.b, isOver(readGlobal(w.b, LEFT, I32)), () => {
         assign(w.b, keeps, imm(BOOL, 1))
         assign(w.b, left, imm(I32, KEPT))
@@ -202,7 +214,7 @@ export function trackedWalk(run: Run, r: Ring, by: Instance): Instance {
     })
     takesItem(w, (end) => {
       orFalse(w, compareItem(w, r, item))
-      when(w.b, not(w, ovOf(keeps)), () => {
+      when(w.b, not(ovOf(keeps)), () => {
         end()
         const more = calc(w, "sub", lengthOf(w, list), last)
         assign(w.b, owed, calc(w, "add", ovOf(owed), more))
@@ -220,20 +232,6 @@ function hasParts(w: Walk, code: Opnd): Opnd {
 
 // Whether the two values of `item`, with their codes, are known to be equal. If not, they are from here on.
 function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
-  if r.linked {
-    const code = calc(w, "xor", calc(w, "mul", own[0], imm(I32, 31)), own[1])
-    const found = findIn(w, r, met, item, code, 0)
-    const isMet = holds(w, "le", imm(I32, 0), ovOf(found))
-    when(w.b, not(w, isMet), () => {
-      const count = lasting(w, lengthOf(w, ovOf(met.items)))
-      push(w, met.items, item.op)
-      push(w, met.codes, code)
-      push(w, met.next, imm(I32, 0))
-      putIn(w, met, count, code)
-      growsAt(w, met, count)
-    })
-    return isMet
-  }
   // The two sides are in different buckets.
   const codes = [own[0], calc(w, "xor", own[1], imm(I32, 0x5bd1e995))]
   const found = codes.mapIndexed((c, j): i32 => findIn(w, r, met, item, c, j))
@@ -251,10 +249,19 @@ function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
         assign(w.b, found[j], own)
         putIn(w, met, own, codes[j])
       })
-      push(w, met.up, ovOf(found[j]))
+      if r.linked {
+        push(w, met.up, imm(I32, -1))
+        when(w.b, isNew[j], () => { setNumber(w, met.up, own, imm(I32, 0)) })
+      } else {
+        push(w, met.up, ovOf(found[j]))
+      }
     }
-    growsAt(w, met, count)
+    const size = lasting(w, lengthOf(w, ovOf(met.heads)))
+    when(w.b, holds(w, "lt", size, count), () => {
+      grow(w, r, met, size)
+    })
   })
+  if r.linked { return isPair(w, met, ovOf(found[0]), ovOf(found[1])) }
   const tops = found.map((x) => {
     const args = [ovOf(met.up), ovOf(x)]
     return lasting(w, let_(w.b, I32, call(w.b, topCall(w.ts), args)))
@@ -264,8 +271,29 @@ function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
   return same
 }
 
-function not(w: Walk, o: Opnd): Opnd {
-  return lasting(w, let_(w.b, BOOL, { poOp: "not", poArgs: [o] }))
+// Whether values `one` and `other` are kept as a pair. If not, they are from here on.
+function isPair(w: Walk, met: Met, one: Opnd, other: Opnd): Opnd {
+  const out = local(w.b, BOOL)
+  assign(w.b, out, imm(BOOL, 0))
+  const first = numberAt(w, met.up, one)
+  const at = local(w.b, I32)
+  assign(w.b, at, first)
+  const goes = () => holds(w, "ne", ovOf(at), imm(I32, 0))
+  loop(w.b, goes, (_again, _out) => {
+    stepOn(w.b, met.steps, imm(I32, 1))
+    const p = calc(w, "sub", ovOf(at), imm(I32, 1))
+    assign(w.b, at, numberAt(w, met.more, p))
+    when(w.b, holds(w, "eq", numberAt(w, met.to, p), other), () => {
+      assign(w.b, out, imm(BOOL, 1))
+      assign(w.b, at, imm(I32, 0))
+    })
+  })
+  unless(w.b, ovOf(out), () => {
+    push(w, met.to, other)
+    push(w, met.more, first)
+    setNumber(w, met.up, one, lengthOf(w, ovOf(met.to)))
+  })
+  return ovOf(out)
 }
 
 // A variable with the number of value `j` of `item`, whose code is `code`, or -1 where it is not kept.
@@ -287,20 +315,15 @@ function findIn(
     const x = calc(w, "sub", ovOf(at), imm(I32, 1))
     assign(w.b, at, numberAt(w, met.next, x))
     const isLike = holds(w, "eq", numberAt(w, met.codes, x), code)
-    const isSide = if r.linked { imm(BOOL, 1) } else { holds(w, "eq", calc(w, "and", x, imm(I32, 1)), imm(I32, j)) }
+    const isSide = holds(w, "eq", calc(w, "and", x, imm(I32, 1)), imm(I32, j))
     when(w.b, isSide, () => {
       when(w.b, isLike, () => {
-        const m = if r.linked { x } else { calc(w, "shru", x, imm(I32, 1)) }
+        const m = calc(w, "shru", x, imm(I32, 1))
         const other = itemAt(w, r, ovOf(met.items), m, false)
-        const is_ = isKept(w, item, other, j)
-        when(
-          w.b,
-          if r.linked { holds(w, "and", is_, isKept(w, item, other, 1)) } else { is_ },
-          () => {
-            assign(w.b, out, x)
-            assign(w.b, at, imm(I32, 0))
-          },
-        )
+        when(w.b, isKept(w, item, other, j), () => {
+          assign(w.b, out, x)
+          assign(w.b, at, imm(I32, 0))
+        })
       })
     })
   })
@@ -326,21 +349,21 @@ function putIn(w: Walk, met: Met, x: Opnd, code: Opnd) {
   setNumber(w, met.heads, at, calc(w, "add", x, imm(I32, 1)))
 }
 
-// Has more buckets once there are fewer than `count`.
-function growsAt(w: Walk, met: Met, count: Opnd) {
-  const size = lasting(w, lengthOf(w, ovOf(met.heads)))
-  when(w.b, holds(w, "lt", size, count), () => { grow(w, met, size) })
-}
-
-// Puts all values in twice as many buckets as `size`. One that has two numbers is known to be equal under both.
-function grow(w: Walk, met: Met, size: Opnd) {
+// Puts all values in twice as many buckets as `size`. One that has two numbers is known to be equal under both, or is
+// put there under one.
+function grow(w: Walk, r: Ring, met: Met, size: Opnd) {
   assign(w.b, met.heads, newNumbers(w, calc(w, "mul", size, imm(I32, 2))))
   const x = local(w.b, I32)
   assign(w.b, x, imm(I32, 0))
   const most = lasting(w, lengthOf(w, ovOf(met.codes)))
   const goes = () => holds(w, "lt", ovOf(x), most)
   loop(w.b, goes, (_again, _out) => {
-    putIn(w, met, ovOf(x), numberAt(w, met.codes, ovOf(x)))
+    const puts = () => putIn(w, met, ovOf(x), numberAt(w, met.codes, ovOf(x)))
+    if r.linked {
+      when(w.b, holds(w, "le", imm(I32, 0), numberAt(w, met.up, ovOf(x))), puts)
+    } else {
+      puts()
+    }
     stepOn(w.b, x, imm(I32, 1))
   })
 }
