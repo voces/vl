@@ -200,10 +200,10 @@ in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec
 written out is made at the member that it would be at as the value of a place of the other side's type: of several
 records that have the same types for its fields, the one with just those. Where the types leave several
 (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
-refused as two such numbers are. A `new` type's value is compared as what the type is made of: `M | null` with `i32 |
-null`, or with a constant that has a name (`tests.vl:asBase`). Two declared types that share no value but for that are
-refused, as `M` with `i32` or with another `new` type. Two records in unions count as sharing a value whatever their
-fields are, but for two that only a `new` type in a part keeps apart: those are refused unless both sides may be null.
+refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
+(`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
+refused. A constant (`values.vl:isOfConstants`) is compared as the `new` type beside it (`exprs.vl:nominalFor`). Two
+records in unions share a value whatever their fields, but two that only a `new` type keeps apart need a null in both.
 
 ## Prevents by construction
 
@@ -217,10 +217,10 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
+- A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false because a place knows one member of a value as several types: `haveCommon` and
   `equals.vl:oneOf` ask each of them.
-- An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
+- An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
   leaves of one is also of its member's type, and is compared with that. Where tests alone keep two sides apart, and the types of their places share a value, the answer is a constant with a warning (`exprs.vl:areShownApart`). It is asked after a value written out was made for the other side. A number beside a union takes its member only later, so numbers of two types never count as apart there.
@@ -269,8 +269,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
   says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)`
   isn't. Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
-- A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is a
-  union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the null.
+- Two `new` types over the same several types, each beside null or another member, are compared by what they are made of.
 - The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
   null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g() ?? {
   a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused: the last goes to either.
@@ -289,6 +288,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   null } else { 3 }` is refused unless a type is written.
 - Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed `{
   k: N, j: i32 }` passes the test for each.
+- Beside an arm that has a type, a named constant or a choice or sum of texts in a `==` is refused: `if b { k } else { c }`.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`, `(M |
   string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`, `{ a: M, b: 4 } | { a: i32, b: i32 }` and the
   like for maps. A value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes

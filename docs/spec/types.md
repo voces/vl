@@ -213,6 +213,23 @@ print(s[5]) // traps: index 5 is out of range for length 3
 may not be: a `slice` that cuts a code point in two, `decodeUtf8Unchecked` in `std:bytes`, and text
 read with `std:io`. To check a string, call `decodeUtf8(s.bytes())`.
 
+```vl
+const cut = "é".slice(0, 1)
+print(cut.length) // prints 1
+print(cut[0]) // prints 195
+print(cut.cpLen()) // prints 1
+for c in cut { print(c) } // prints 65533
+```
+
+- **What works on bytes** keeps them as they are: `length`, `s[i]`, `slice`, `bytes()`, `+`, `==`, `<` and
+  `print`.
+- **What works on code points** reads U+FFFD (65533) for each byte that is not part of a valid code point:
+  `cpLen()`, `for c in s` ([statements.md §S5.7](statements.md#s5-7)) and `codePoints`. Three or four bytes
+  that have the form of one code point, but stand for none, give one U+FFFD together. The bytes of a
+  surrogate are such a case.
+- **A std function that gives a changed copy**, such as `toUpperAscii` or `join`, may write U+FFFD in place of
+  such bytes. Do not rely on it to keep them.
+
 > Why: Programs read text from start to end, or measure from its length, and rarely ask for the tenth
 > character. Counting characters would make a loop over the indexes of non-English text very slow.
 
