@@ -153,12 +153,13 @@ have [their own page](declared.md).
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists, strings and
 traps; `numbers.vl:numberOp` builds those on numbers from the table of `compiler/check_intrinsics.vl`. A name in neither
 is undeclared. A cast that can fail (`casts.vl:checked`) tests first that its type holds the number: a float by the
-type's bounds, and by cutting off its fraction unless it was just rounded; a whole number by its low bits, or for a small integer by its least and most. Where the
-type doesn't hold it, one function of the file prints the cast's place, the number and why, and the program traps. The
-report is a call so that a small function around a cast stays small enough to be copied into its callers. A whole number
-in a string is a hole of the join around it (`strings.vl:wholeHole`), which writes its digits in place with std's own
-function. So is a call of `std:fmt`'s `toString` on one (`std_calls.vl:isWholeText`), and no string is made for its
-digits.
+type's bounds, and by cutting off its fraction unless it was just rounded; a whole number by its low bits, or for a
+small integer by its least and most. What a cast names is one `Target` (`casts.vl:targetOf`), its bits and the least and
+the most that it holds, which every such test, the cut of `as%` and the messages read. Where the type doesn't hold it,
+one function of the file prints the cast's place, the number and why, and the program traps. The report is a call so
+that a small function around a cast stays small enough to be copied into its callers. A whole number in a string is a
+hole of the join around it (`strings.vl:wholeHole`), which writes its digits in place with std's own function. So is a
+call of `std:fmt`'s `toString` on one (`std_calls.vl:isWholeText`), and no string is made for its digits.
 
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its own functions and
 those it imports, whose first parameters are of kinds that share no value ([M5.1a](../../spec/modules.md#m5-1a)). The

@@ -238,10 +238,6 @@ number type. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so th
 the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of
 its type, or null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
 
-A number type that a cast names is one `Target` (`casts.vl:targetOf`): the type of its values, its bits, and the least
-and the most that it holds. The tests of whole numbers, of floats and of constants, the cut of `as%` and the messages
-all read it, so no two of them can disagree on a range.
-
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
