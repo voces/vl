@@ -117,6 +117,7 @@ once the call is.
   function, the result of a callback, the operand of a cast, or in a variable of its own.
 - A small integer becomes an `i32` in a new record or an inner list before that meets another: `[{ v: a }, { v: e }]` of a
   `u8` and a `u32` is a `{ v: i32 | u32 }[]`, where `[a, e]` is a `u32[]`.
+- A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
 - A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
