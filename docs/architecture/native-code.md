@@ -12,7 +12,7 @@
 An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
-into an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
+into an object. A raw access that reaches an object. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
 empty.
 
@@ -117,14 +117,18 @@ empty.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
   `driver.vl:setHostModule` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a call
-  of the host's function into one of this module's function of that name, before the passes, so both are checked and
-  inlined like any other. A function that the module lacks stays the host's, and the file is refused.
+  of the host's function into one of this module's function of that name and those types, before the passes, so both are
+  checked and inlined like any other. A function that the module lacks, or has at other types, stays the host's, and the
+  file is refused.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
   program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
-  before it adds to its own (`start.vl:sendAll`), and so do a trap, an exit and the start of a program.
+  before it adds to its own, and `servedHere` sends both before every other call of the host
+  (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not while it stops for
+  another reason. A write to a pipe that nobody reads is an error here; a program that this one
+  starts has the system's default, which ends it.
 - **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
 - **Proof.** With `Shape.moves` every object moves whenever one is made, the old ones are overwritten with what no
@@ -143,11 +147,14 @@ empty.
 ## Status and gaps
 
 It compiles numbers, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, raw memory, prints of whole numbers, booleans and texts, and all that std asks of a
+several types, function values, lists, texts, raw memory, prints of whole numbers, booleans and texts, and what std asks of a
 host. A program has one thread. It
 refuses maps and sets, vectors, atomic operations, a record of more than 128 KiB, one given back of more numbers than there are registers for
-results (`homes.vl:resultHomes`), prints of floats and `extern` functions of a program's own. Raw memory ends at 2 GiB, and what it takes is not counted
-into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too. Memory that a collection
+results (`homes.vl:resultHomes`), `std:wasm`, prints of floats and `extern` functions of a program's own. Raw memory ends at 2 GiB, and what it takes is not counted
+into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
+reason of output that can't be written is the system's number. Where the text of a `__trap__` finds output waiting that
+can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
+in its place. Memory that a collection
 freed is kept for the program and not given back to the system. A failed cast of a float says that it doesn't fit,
 without its value, and a recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).

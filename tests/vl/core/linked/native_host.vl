@@ -2,8 +2,15 @@
 
 import { IoError, readTextFile } from "std:fs"
 import { expect, fail, it, toEqual } from "std:test"
+import { includes } from "std:array"
+import { startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { SYSTEM_MODULE } from "../../../../compiler/check_intrinsics"
+import {
+  SYSTEM_MODULE,
+  fsIntrinsicCount,
+  fsIntrinsicNameAt,
+  systemName,
+} from "../../../../compiler/check_intrinsics"
 import { compileCore } from "../../../../compiler/core/program"
 import { PLAIN, shapeOf } from "../../../../compiler/native/collect"
 import { nativeFile } from "../../../../compiler/native/program"
@@ -78,6 +85,21 @@ it("the system's module has no error, which a build of std doesn't say", () => {
   expect(r.wrong.map((w) => w.text).join("\n")).toEqual("")
 })
 
+it(
+  "the system's module has each function of the host's but those of `std:wasm`",
+  () => {
+    const has = sourcesOf(systemAs(FILE))[2].exports.map((x) => x.name)
+    const none: string[] = []
+    for k in 0 until fsIntrinsicCount() {
+      const name = fsIntrinsicNameAt(k)
+      if !name.startsWith("__wasm_") && !has.includes(systemName(name)) {
+        none.push(name)
+      }
+    }
+    expect(none).toEqual([])
+  },
+)
+
 it("files, programs, trees and clocks are the host's", () => {
   const src = read("tests/vl/support/host_use.vl")
     + "\nfor l in hostLines() { print(l) }\n"
@@ -94,5 +116,22 @@ it(
       + "print(__args_get__(9).length); print(__fs_errno__() != 0)\n"
       + "__proc_exit__(7)\nprint(1)\n"
     expect(ran(src, false, ["ab", "", "c d"])).toEqual("3\n2\n0\n3\n0\ntrue\n7")
+  },
+)
+
+it(
+  "what waits is sent before the host does anything, in the program's order",
+  () => {
+    // `hold` does what `std:io` does with a byte.
+    const src = "const base = __memory_grow__(1) << 16\n__io_window_set__(base)\n"
+    + "function hold(fd: i32, c: i32) {\n  const n = __load_i32__(base)\n"
+    + "  __store_i32__(base + 4, fd); __store_i8__(base + 8 + n, c)\n  __store_i32__(base, n + 1)\n}\n"
+    + "function file(s: string) { __fs_write_at__(\"/dev/stdout\".bytes(), 0, s.bytes(), 2) }\n"
+    + "hold(1, 'a'); file(\"b\"); print(\"c\"); file(\"d\"); hold(1, 'e'); print(\"f\")\n"
+    + "__store_i8__(base + 100, 'g'); __io_write__(1, base + 100, 1)\n"
+    // More than there is room for, and a stream that is none.
+    + "__store_i32__(base, 1000000); print(__io_write__(3, base, 1)); hold(7, 'h'); print(\"i\")\n"
+    + "hold(1, 'j')\n"
+    expect(ran(src, false, [])).toEqual("abc\ndef\ng-8\ni\nj0")
   },
 )

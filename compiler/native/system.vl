@@ -8,6 +8,7 @@ import { Place } from "./machine"
 import { rawAt } from "./memory"
 import {
   ADD,
+  Asm,
   CC_E,
   CC_NE,
   CC_S,
@@ -27,6 +28,7 @@ import {
   RDI,
   RDX,
   RSI,
+  RSP,
   SUB,
   TEST,
   bind,
@@ -48,6 +50,7 @@ import {
 
 // Clone, wait until the child has started its program or ended, and tell when it ends: `CLONE_VM`, `CLONE_VFORK`, `SIGCHLD`.
 const AS_VFORK = 0x4111
+const SYS_SIGACTION = 13
 const SYS_DUP2 = 33
 const SYS_CLONE = 56
 const SYS_EXECVE = 59
@@ -109,9 +112,18 @@ function bytesAddress(g: Gen, fn: Fn, r: RCall) {
   ins(g.a, LEA, true, RAX, inObject(RAX, l.size))
 }
 
+// Does with a write to a pipe that nobody reads what the four words on the stack say (`struct sigaction`). It loses r10.
+export function setPipes(a: Asm) {
+  movImm(a, RDI, 13)
+  mov(a, RSI, RSP)
+  movImm(a, RDX, 0)
+  movImm(a, R10, 8)
+  system(a, SYS_SIGACTION)
+}
+
 // Writes the code of `Runtime.startProgram`: rdi is the address of the block (`linux.vl:startBlock`), and rsi, rdx and r8
 // the files that the program gets as its standard streams. The child runs on this program's memory and stack until its
-// own program starts, so it pushes nothing, and says in the block's first word why it can't start one.
+// own program starts, so it writes only below it, and says in the block's first word why it can't start one.
 export function writeStartProgram(g: Gen) {
   const a = g.a
   const top = newLabel(a)
@@ -148,10 +160,17 @@ export function writeStartProgram(g: Gen) {
   pop(a, RBX)
   ret(a)
   bind(a, child)
-  for fd, i in [R9, R10, R8] {
+  mov(a, R12, R10)
+  // Below this program's stack, which it leaves alone until the child is gone.
+  movImm(a, RAX, 0)
+  for _i in 0 until 4 { push(a, RAX) }
+  setPipes(a)
+  for fd, i in [R9, R12, R8] {
     mov(a, RDI, fd)
     movImm(a, RSI, i as i64)
     system(a, SYS_DUP2)
+    ins(a, TEST, true, RAX, RAX)
+    jcc(a, CC_S, failed)
   }
   mov(a, RDI, memAt(RBX, 8))
   ins(a, TEST, true, RDI, RDI)

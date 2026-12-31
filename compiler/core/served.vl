@@ -3,11 +3,13 @@
 import { SYSTEM_MODULE, systemName } from "../check_intrinsics"
 import { Opnd, ovOf } from "../ir"
 import { call, let_, stmt } from "./code"
-import { Instance, instanceOf, noteAsk } from "./record"
+import { hostCall } from "./hosts"
+import { Host, Instance, instanceOf, noteAsk } from "./record"
 import { settle } from "./solve"
 import { NEVER, VOID } from "./table"
 import { answerOf } from "./tops"
 import { Value, Walk, endsPath, event, plain } from "./values"
+import { every, mapIndexed } from "std:array"
 
 // Function `name` of module `key` of std, whose types are all written, or null where the program
 // doesn't hold it.
@@ -39,29 +41,59 @@ export function stdFunction(
   return i
 }
 
-// The call of the program's own function in place of the host's `name`, or null where it has none.
+// Whether the program has a function of its own for the host's `name`, at just these types; one that ends the program may
+// say so.
+function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
+  if w.m.key == SYSTEM_MODULE { return false }
+  const own = systemName(name)
+  const m = w.run.modules[SYSTEM_MODULE]
+  const s = if m == null || !m.exports.has(own) { null } else { answerOf(w, m, own).sig }
+  return s != null
+    && s.params.length == params.length
+    && s.params.mapIndexed((t, i) => t == params[i]).every((x) => x)
+    && (s.result == result || s.result == NEVER && result == VOID)
+}
+
+// The names of `hosts` that the program has no function for.
+export function unserved(w: Walk, hosts: Host[]): string[] {
+  return hosts
+    .filter(
+      (h) => h.kind != "function" || !isServed(w, h.name, h.params, h.result),
+    )
+    .map((h) => h.name)
+}
+
+// The call of the program's own function in place of the host's `name`, or null where it has none. A host has all that
+// the program wrote before it does anything (STD3.6a), so what waits is sent first.
 export function servedHere(
   w: Walk,
   name: string,
+  params: i32[],
+  result: i32,
   args: Opnd[],
   node: i32,
 ): Value | null {
-  if w.m.key == SYSTEM_MODULE { return null }
-  const own = systemName(name)
-  const m = w.run.modules[SYSTEM_MODULE]
-  if m == null || !m.exports.has(own) { return null }
-  const i = stdFunction(w, SYSTEM_MODULE, own, node)
+  if !isServed(w, name, params, result) { return null }
+  if name != "__io_write__" {
+    hostCall(w, "__send_all__", false, [], VOID, [], node)
+  }
+  const i = stdFunction(w, SYSTEM_MODULE, systemName(name), node)
   if i == null { return null }
   w.b.node = node
-  const { key, params, result } = i
-  const r = call(w.b, { key, host: false, back: false, params, result }, args)
-  if result != VOID && result != NEVER {
-    return plain(result, let_(w.b, result, r))
+  const own = i.result
+  const to = {
+    key: i.key,
+    host: false,
+    back: false,
+    params: i.params,
+    result: own,
   }
+  const r = call(w.b, to, args)
+  if own != VOID && own != NEVER { return plain(own, let_(w.b, own, r)) }
   stmt(w.b, { efRhs: r })
-  if result == NEVER {
+  if own == NEVER {
     endsPath(w)
     stmt(w.b, { tpWhy: 0 })
   }
-  return plain(result, ovOf(-1))
+  return plain(own, ovOf(-1))
 }
