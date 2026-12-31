@@ -207,8 +207,8 @@ it is stored. The round that makes the value notes what it is compared at (`Walk
 differently the program is refused. Beside a small integer, one that isn't written out makes the
 compare go by value (`byValue` in `overlap`).
 
-**Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where both are in boxes and have over
-nine pairs of members. Fewer go in place. It asks of each pair what the code in place asks: whether their types have a
+**Unions.** One function for two union types does their `==` (`exprs.vl:pooled`) where both are in boxes with over nine
+pairs of what they store. Fewer go in place. It asks of each pair what the code in place asks: whether their types have a
 value in common (`overlap`), and whether a member of both unions takes the two (`areOfOne`). It is written once the
 storage is known, so two members whose stored records all have other fields need no code (`equals.vl:neverMeet`), nor
 does an arm that is never equal, unless a record may be of two arms (`by_layout.vl:sharesLayout`). It is made from the

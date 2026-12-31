@@ -43,6 +43,7 @@ import {
   UNSAID,
   areOtherTexts,
   asPlain,
+  baseOfAll,
   equalSeveral,
   givenAt,
   haveCommon,
@@ -88,6 +89,7 @@ import {
   literalOf,
   present,
   takenType,
+  toldApart,
   typedAmong,
 } from "./unions"
 import { writtenAs } from "./export_slots"
@@ -362,6 +364,7 @@ import {
   haveOtherNames,
   haveOtherNumbers,
   holdsParted,
+  namesPart,
   nominalPartsDiffer,
   overlap,
 } from "./overlaps"
@@ -2184,48 +2187,53 @@ function equalNow(
 const PAIRS = 9
 
 // What `l == r` says of the lists that it walks where it is a call of the function for two such unions, or null: neither
-// side is written out or of a nominal type, no pair of their members is refused, and there are many pairs. A side that its
-// place knows as another type is compared there: the function is named by the types that the sides are of, and has to be
-// the same for every place.
+// side is written out, of a nominal type or of one that is still open, no pair of what their members are stored as is
+// refused, and there are many pairs. A side that its place knows as another type is compared there: the function is named
+// by the types that the sides are of, and has to be the same for every place.
 function pooled(w: Walk, l: Value, r: Value): Pooled | null {
-  if [l, r].some(
-      (v) => v.tree != null || !isBox(w.ts, v.ty) || isNew(w.ts, v.ty) || !isAsIs(w.ts, v.ty),
-    ) {
-    return null
-  }
-  const xs = membersOf(w.ts, l.ty)
-  const ys = membersOf(w.ts, r.ty)
+  const ts = w.ts
+  const isTaken = (v: Value) => v.tree == null
+    && isBox(ts, v.ty)
+    && !isNew(ts, v.ty)
+    && isAsIs(ts, v.ty)
+    && !isOpen(w.opens, v.ty)
+  if !isTaken(l) || !isTaken(r) { return null }
+  const xs = toldApart(ts, l.ty)
+  const ys = toldApart(ts, r.ty)
   if xs.length * ys.length <= PAIRS { return null }
   const key = pairKey(l.ty, r.ty)
-  if w.ts.pooled.has(key) { return w.ts.pooled[key] ?? null }
-  const isPlaced = haveOtherNames(w.ts, l.ty, r.ty)
+  if ts.pooled.has(key) { return ts.pooled[key] ?? null }
+  const isPlaced = haveOtherNames(ts, l.ty, r.ty)
   const out: Pooled = { left: -1, right: -1 }
   let isDeep = true
-  const isPrim = (t: i32) => kindOf(w.ts, literalBase(w.ts, shapeOf(w.ts, nameless(w.ts, t)))).form == "prim"
+  const isPrim = (t: i32) => membersOf(ts, nameless(ts, t)).every(
+    (m) => kindOf(ts, literalBase(ts, m)).form == "prim",
+  )
   for x in xs {
     for y in ys {
-      const o = overlap(w.ts, x, y).how
-      // Two numbers of two types are members that have no value in common.
-      const how = if o == "numbers" && isPrim(x) && isPrim(y) { "apart" } else { o }
-      if how != "some" && how != "apart" {
-        w.ts.pooled[key] = null
+      const areOne = isPrim(x)
+      // A number, a text, a boolean or null is never equal to another kind of value.
+      if areOne != isPrim(y) || namesPart(ts, x, y) { continue }
+      const o = overlap(ts, x, y).how
+      if o == "apart" || o == "numbers" && areOne { continue }
+      if o != "some" {
+        ts.pooled[key] = null
         return null
       }
-      // One pair that walks no list is enough to say nothing.
-      if how == "apart"
-        || !isDeep
-        || isPrim(x)
-        || !isPlaced && haveOtherNames(w.ts, x, y) {
-        continue
-      }
-      isDeep = walksList(w, x, y)
+      // One pair that walks no list is enough to say nothing. Those that are compared by what they hold say nothing.
+      if areOne || !isDeep { continue }
+      const isNamed = haveOtherNames(ts, x, y)
+      if isNamed && (!isPlaced || areOfOne(ts, l.ty, r.ty, x, y)) { continue }
+      const a = if isNamed { x } else { baseOfAll(ts, x) }
+      const b = if isNamed { y } else { baseOfAll(ts, y) }
+      isDeep = walksList(w, a, b)
       if out.left < 0 || !isDeep {
-        out.left = x
-        out.right = y
+        out.left = a
+        out.right = b
       }
     }
   }
-  w.ts.pooled[key] = out
+  ts.pooled[key] = out
   return out
 }
 
