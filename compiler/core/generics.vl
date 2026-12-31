@@ -149,9 +149,11 @@ import {
   isOfOne,
   metBySaid,
   namesAll,
+  nearAt,
   saysOther,
   typeOf,
   typesFrom,
+  typesSaid,
 } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
@@ -334,7 +336,7 @@ export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
 // How many times the types of a call are worked out anew from what the functions among its arguments give.
 const MOST_TURNS = 4
 
-// How many choices of members a call tries.
+// How many choices of the types that are said for its type parameters a call tries.
 const MOST_WAYS = 64
 
 // The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
@@ -413,7 +415,7 @@ export function boundBy(
       return goes
     }
     if !fits(typesOf(met), near) {
-      const other = pickedFor(w, h, s, vs, nodes, first, typesOf, fits)
+      const other = pickedFor(w, h, s, vs, nodes, first, met, typesOf, fits)
       if other != null {
         near = other.near
         met = other.met
@@ -588,8 +590,9 @@ export function boundBy(
 // What the arguments of a call say where one member of each union says it, and the types that gives.
 type Picked = { met: Met[][], near: Near[][], types: i32[], ranks: i32[] }
 
-// The one choice of a member for each part of `parts` whose types fit the call (T9.6): of several, the one whose members
-// name all fields of each record, or null where none comes first.
+// What the arguments say at types that fit the call, of those that a member of a union says for one of `parts` or an
+// argument in `met` (T9.6): of several, those of the members that name all fields of each record, or null where none comes
+// first.
 function pickedFor(
   w: Walk,
   h: Holes,
@@ -597,6 +600,7 @@ function pickedFor(
   vs: Value[],
   nodes: i32[],
   parts: Near[][],
+  met: Met[][],
   typesOf: (found: Met[][]) => i32[],
   fits: (args: i32[], at: Near[][]) => boolean,
 ): Picked | null {
@@ -607,27 +611,45 @@ function pickedFor(
     }
   }
   let ways: i32[][] = [[]]
-  for x in asked {
-    if ways.length * x.at.length > MOST_WAYS { return null }
+  for hole, k in h.types {
+    const said: i32[] = []
+    const all = met[k].map((m) => m.v.ty)
+    for x in asked { all.push(...typesSaid(w, x, hole)) }
+    for t in all {
+      if t != VOID && !said.some((o) => same(w.ts, o, t)) { said.push(t) }
+    }
+    if said.length == 0 { said.push(UNKNOWN) }
+    if ways.length * said.length > MOST_WAYS { return null }
     const next: i32[][] = []
     for way in ways {
-      for m in x.at { next.push([...way, m]) }
+      for t in said { next.push([...way, t]) }
     }
     ways = next
   }
+  const rank = (x: Near, m: i32) => if namesAll(w.ts, x.from, m, x.at) { 0 } else { 1 }
   const found: Picked[] = []
   for way in ways {
     const picks: Map<i64, i32> = Map()
-    for m, k in way { picks[asked[k].key] = m }
-    const near: Near[][] = vs.map((_v) => [])
-    const met = metBySaid(w, h, s, vs, nodes, near, picks)
-    const types = typesOf(met)
-    if fits(types, near) {
-      const ranks = way.mapIndexed(
-        (m, k) => if namesAll(w.ts, asked[k].from, m, asked[k].at) { 0 } else { 1 },
+    const ranks: i32[] = []
+    for x in asked {
+      const able = x.at.filter(
+        (m) => h.types
+          .mapIndexed(
+            (hole, k) => saysOther(w, nearAt(x, [m]), hole, way[k], true),
+          )
+          .every((o) => o < 0),
       )
-      found.push({ met, near, types, ranks })
+      if able.length > 0 {
+        const m = able.find((o) => rank(x, o) == 0) ?? able[0]
+        picks[x.key] = m
+        ranks.push(rank(x, m))
+      }
     }
+    if ranks.length < asked.length { continue }
+    const near: Near[][] = vs.map((_v) => [])
+    const now = metBySaid(w, h, s, vs, nodes, near, picks)
+    const types = typesOf(now)
+    if fits(types, near) { found.push({ met: now, near, types, ranks }) }
   }
   const best = found.filter(
     (x) => found.every(
@@ -672,15 +694,18 @@ function goesNear(
         || at.some((m) => tests(w.ts, x.from, m) == FITS)
         || x.from == slotType(w.ts, v.ty) && remade(w, v, all)
       // A member of its own `new` type, or one that names every field of a record, takes it whole, whatever another would say.
-      const isWhole = at.some(
-        (m) => isOfOne(w.ts, x.from, m)
-          || namesAll(w.ts, x.from, m, at) && tests(w.ts, x.from, m) != NEVER_FITS,
+      const own = x.at.filter((m) => isOfOne(w.ts, x.from, m))
+      const full = if own.length > 0 { own } else { x.at.filter((m) => namesAll(w.ts, x.from, m, x.at)) }
+      const isWhole = own.length > 0
+        || full.some(
+        (m) => tests(w.ts, x.from, atArgs(w, h, m, least)) != NEVER_FITS,
       )
-      const other = if isWhole { null } else { h.types
+      const says = if isWhole { nearAt(x, full) } else { x }
+      const other = h.types
         .mapIndexed(
-          (hole, k) => if args[k] < 0 || isOpen(w.opens, args[k]) { -1 } else { saysOther(w, x, hole, args[k], v.made != null) },
+          (hole, k) => if args[k] < 0 || isOpen(w.opens, args[k]) { -1 } else { saysOther(w, says, hole, args[k], v.made != null) },
         )
-        .find((m) => m >= 0) }
+        .find((m) => m >= 0)
       if !goes || other != null {
         const where = if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }
         const to = if other == null { all } else { atArgs(w, h, other, least) }
