@@ -211,9 +211,9 @@ compare go by value (`byValue` in `overlap`).
 pairs of what they store. Fewer go in place. It asks of each pair what the code in place asks: whether their types have a
 value in common (`overlap`), and whether a member of both unions takes the two (`areOfOne`). It is written once the
 storage is known, so two members whose stored records all have other fields need no code (`equals.vl:neverMeet`), nor
-does an arm that is never equal, unless a record may be of two arms (`by_layout.vl:sharesLayout`). It is made from the
-types that name it alone, so a side that its place knows as another type (`isAsIs`) doesn't use it. Nor do a side
-written out, two members that can't be compared, and `deepEqual`.
+does an arm that is never equal, unless a record may be of two arms (`by_layout.vl:sharesLayout`). A compare function
+is named by the own type of each side and, where it differs, the type that its place knows it as (`glance.vl:equalKey`).
+Such a side of a union (`isAsIs`), one written out, two members that can't be compared, and `deepEqual` stay in place.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
