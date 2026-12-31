@@ -288,8 +288,6 @@ export class Parser {
           // an operator function is named by its operator in quotes: function "+"(self: V, o: V)
           const nt = this.peek();
           if (nt.k === "str") { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
-          // or by the bare operator: function +(self: V, o: V)
-          if (nt.k === "p" && ["+", "-", "*", "/", "~/", "%", "<", ">", "<=", ">=", "==", "!="].includes(nt.v)) { this.i++; return { k: "fn", fn: this.fnDecl(nt.v) }; }
           return { k: "fn", fn: this.fnDecl(this.ident()) };
         }
         case "type": {

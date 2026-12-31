@@ -37,7 +37,7 @@ These are read first, before the rest of the grammar. The longest one that fits 
 | `CHAR` | `'c'` ([lexical.md L6.1](lexical.md#l6-1)) |
 | `STRING` | `"…"` without a `\{` in it ([lexical.md L7.1](lexical.md#l7-1)) |
 | `STRING_START`, `STRING_MIDDLE`, `STRING_END` | the parts of a string around its `\{…}`: from the `"` to the first `\{`, from a `}` to the next `\{`, and from the last `}` to the `"` ([lexical.md L7.3](lexical.md#l7-3)) |
-| `LABEL` | `@name`, where the name is no keyword ([lexical.md L8.1](lexical.md#l8-1)) |
+| `LABEL` | `@name`, where the name may be a keyword ([lexical.md L8.1](lexical.md#l8-1)) |
 | `NL` | a line break |
 | `END` | the end of the file |
 | `CLOSE` | a `>` that ends type arguments or parameters. It can be the first part of a longer symbol: `>>` in `Box<Box<i32>>` is two of them |
@@ -57,8 +57,10 @@ If a statement can go on after a line break, it does. The grammar has a `_` at e
 - **Before** an operator between two values, `as`, `is`, `.` and `?.`.
 - **After** an operator between two values, the `=` of a type declaration, and the `:` of a field in a
   record literal or of a named argument.
-- **Around** the parts of a list, a record literal, a call's arguments, a parameter list and the names
-  of an `import`, and around the arms of a `match`.
+- **Around** the parts of a list, a record literal, a call's arguments, a parameter list, a type
+  argument list, a record type, a pattern and the names of an `import`, and around the arms of a `match`.
+  A type argument list after a value may span lines only if a line break directly follows its `<`.
+  The `{` of a `for` pattern has none after it.
 - **Before** `else`.
 
 There is none after the `=` of a `let` or `const`, after the `=>` of a lambda, or before the `{` of a
@@ -113,15 +115,15 @@ emptyValue = emptyBlock &( [ end ] "}" )
 
 variable = ( "let" | "const" ) pattern [ ":" type ] "=" expression
          | ( "let" | "const" ) NAME [ ":" type ] [ "=" expression ]
-pattern = "{" patternField { "," patternField } [ "," ] "}"
-patternField = NAME [ ":" NAME ]
+pattern = "{" _ patternField { _ "," _ patternField } _ [ "," _ ] "}"
+patternField = fieldName ":" NAME | NAME
 
 if = "if" expression branch [ _ "else" ( if | branch ) ]
 branch = &recordStart expression | block
 
 loop = [ LABEL ] while | fieldWalk | memberWalk | [ LABEL ] for | LABEL block
 while = "while" expression block
-for = "for" ( pattern | NAME ) [ "," NAME ] "in" expression [ range ] block
+for = "for" ( !( "{" NL ) pattern | NAME ) [ "," NAME ] "in" expression [ range ] block
 range = ( "to" | "until" ) expression [ "step" expression ]
 fieldWalk = "for" "field" NAME ":" NAME "in" NAME block
 memberWalk = "for" "member" !"in" NAME "in" NAME block
@@ -156,7 +158,7 @@ function = "function" functionName [ typeParameters ] parameters [ ":" type ] fu
 functionName = NAME | STRING
 functionBody = block | !( "{" | "let" | "const" | "return" ) expression
 
-typeParameters = "<" typeParameter { "," typeParameter } [ "," ] CLOSE
+typeParameters = "<" _ typeParameter { _ "," _ typeParameter } _ [ "," _ ] CLOSE
 typeParameter = NAME [ ":" type ]
 
 parameters = "(" _ [ parameter { _ "," _ parameter } _ [ "," _ ] ] ")"
@@ -167,7 +169,7 @@ parameter = "..." NAME ":" type
 lambda = parameters [ ":" type ] "=>" lambdaBody
 lambdaBody = &fieldList expression | block | !"{" expression
 fieldList = "{" _ listedField { _ "," _ listedField } _ [ "," _ ] "}"
-listedField = NAME [ _ ":" _ expression ]
+listedField = NAME [ _ ":" _ expression ] | fieldKeyword ":" _ expression
 ```
 
 A `STRING` as a name is an operator, such as `"+"` or `"[]"` ([expressions.md E17.1](expressions.md#e17-1)). See [functions.md T8.2](functions.md#t8-2) for
@@ -176,7 +178,7 @@ E14.1](expressions.md#e14-1) for lambdas.
 
 **A `{` after the `=>` of a lambda** starts a record if it holds only fields of the form `name` or
 `name: value`, as in `=> { a, b: 1 }` and `=> { name }`. Otherwise it is a block, as in `=> { f() }`
-and `=> {}`. Any other record needs parentheses: `=> ({ type: 1 })`. A `match` arm has a `branch`
+and `=> {}`. Any other record needs parentheses: `=> ({ "a": 1 })`. A `match` arm has a `branch`
 ([G5](#g5)), where `{ name }` is a block.
 
 ## <a id="g7"></a>G7. Expressions
@@ -217,7 +219,8 @@ access = _ "." "[" NAME "]"
        | index
        | "!" !"is"
 givenTypes = "<" type { "," type } CLOSE
-index = "[" expression "]"
+           | "<" NL _ type { _ "," _ type } _ CLOSE
+index = "[" _ expression _ "]"
 
 arguments = "(" _ [ argument { _ "," _ argument } _ [ "," _ ] ] ")"
 argument = NAME ":" _ expression | [ "..." _ ] expression
@@ -290,20 +293,19 @@ plainType = "!" typeAtom
           | "typeof" NAME { "." NAME } [ givenTypes ]
           | "infer" NAME
           | NAME ( typeArguments | !"<" )
-typeArguments = "<" type { "," type } [ "," ] CLOSE
+typeArguments = "<" _ type { _ "," _ type } _ [ "," _ ] CLOSE
 
 functionType = "(" _ [ typeOfParameter { _ "," _ typeOfParameter } _ [ "," _ ] ] ")" "=>" type
 typeOfParameter = [ NAME ":" ] type
 
-recordType = "{" [ member { "," member } [ "," ] ] "}"
+recordType = "{" _ [ member { _ "," _ member } _ [ "," _ ] ] "}"
 member = [ "readonly" &fieldName ] fieldName ":" type
-       | fieldName "(" [ typeOfParameter { "," typeOfParameter } [ "," ] ] ")" ":" type
+       | fieldName "(" _ [ typeOfParameter { _ "," _ typeOfParameter } _ [ "," _ ] ] ")" ":" type
 
 typeDeclaration = [ "flat" ] "type" NAME [ aliasParameters ] "=" _ [ "new" &( NAME | "{" | "(" ) ] declaredType
-aliasParameters = "<" NAME { "," NAME } [ "," ] CLOSE
+aliasParameters = "<" _ NAME { _ "," _ NAME } _ [ "," _ ] CLOSE
 declaredType = firstMember { _ "|" _ intersection }
-firstMember = declaredRecord { "[" "]" } [ _ "&" typeAtom { "&" typeAtom } ] | intersection
-declaredRecord = "{" _ [ member { _ "," _ member } _ [ "," _ ] ] "}"
+firstMember = recordType { "[" "]" } [ _ "&" typeAtom { "&" typeAtom } ] | intersection
 ```
 
 See [types.md](types.md), [records.md T4.1](records.md#t4-1) for record types,
@@ -312,9 +314,8 @@ declarations and [T11.1](functions.md#t11-1) for `typeof`.
 
 - **A type goes as far to the right as it can.** So `(i32) => i32 | null` is a function that returns
   `i32 | null`.
-- **Only a declaration** can write the fields of its record, or the members of its union, on lines of
-  their own. Everywhere else, also in a record inside that one, a type stays on one line, except after a
-  `(`, before a `)` and around the commas in `( )`, though not in the `( )` of a method.
+- **Only a declaration** can write the members of its union on lines of their own. Everywhere else a
+  type stays on one line, except for the parts inside `{ }`, `< >` and `( )`.
 - **After `as` there is one `typeAtom`**, so `x as i32 | y` is `(x as i32) | y`. A `<` after a type that
   takes no type arguments is a comparison, as in `x as f64 < y`. After one that takes them, write
   `(x as Box) < y`.
@@ -344,8 +345,3 @@ These fit the grammar and are refused all the same:
 | [T9.2](functions.md#t9-2) | a record type with a method beside `&`, `\|` or `[]`, or a `readonly` method |
 | [T9.11f](functions.md#t9-11f) | `infer` outside a pattern or a type test |
 | [T9.12](functions.md#t9-12) | a label on a field or member walk |
-
-> Status: partial: the compiler also accepts an operator without quotes as a function's
-> name, `<>` where type parameters are declared, `()` as a type, a
-> `;` where some `_` stand, `match` arms or taken fields with nothing between them, extra commas in the
-> names of an `import`, and a `>` too many after `is` and a type.

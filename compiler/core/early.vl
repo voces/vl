@@ -1,0 +1,501 @@
+// The start of a module (S3.2): each function that the top level runs must find every variable that it uses
+// with a value.
+//
+// Most calls can't reach a variable that has no value yet, and marking each function once by the last
+// variable that it reaches shows which. Only the others are looked into.
+
+import { startsWith } from "std:str"
+import { LetDecl, hostMayCallBack } from "../ast"
+import { Event, Instance, Module, isInside } from "./record"
+import { Run } from "./values"
+import { Export } from "./exports"
+import { hostKey } from "./hosts"
+import { AlsoEarly, AskedEarly, Fault, faultAt } from "./asked"
+import { nodeAt } from "./tree"
+
+// A variable that has no value where the start begins, and the event that declares it, or -1 for one of
+// another module. It has a value from there on, unless it is `bare`: declared with none. `last` is the last
+// event that may come before its value.
+type Late = { key: string, node: i32, at: i32, last: i32, bare: boolean }
+
+// Who calls each function from number `base` on: those from `from[i]` to `from[i + 1]` in `by`.
+type Callers = { from: i32[], by: i32[] }
+
+// A variable of another module that has no value here, and its declaration where that gives it one when
+// its module runs, or -1.
+type Left = { key: string, node: i32 }
+
+// What is asked of a start. `base` is the number of the first instance that may use a variable that is late.
+type Asking = {
+  run: Run,
+  // The variables of other modules that have no value anywhere in the start.
+  left: Left[],
+  start: Instance,
+  base: i32,
+  // The functions that the host may call back wherever it is called, and, where `ends`, once the start
+  // has run.
+  exports: i32[],
+  ends: boolean,
+  late: Map<string, Late>,
+  // The last event before which each function uses a variable that may have no value, or -1: of those
+  // whose declaration gives them one, and of the others.
+  far: i32[],
+  bare: i32[],
+  // The functions looked into: a later call finds no more variables late than an earlier one did.
+  looked: Map<i32, boolean>,
+  // An instance of each function by its key without types, once a call that nothing reaches asks.
+  named: Map<string, i32>,
+}
+
+// What the start of `m` runs too early. `base` is the number of the first instance of `m`, and `exports` are
+// the program's. `later` is null for the module that has them. For one below, it has the starts that run
+// after, whose variables have no value yet.
+export function earlyIn(
+  run: Run,
+  m: Module,
+  start: Instance,
+  base: i32,
+  exports: Export[],
+  later: Instance[] | null,
+): Fault[] {
+  const left: Left[] = leftBelow(run, m).map((key) => ({ key, node: -1 }))
+  for s in later ?? [] {
+    for e in s.events {
+      if declares(e) {
+        left.push(
+          { key: e.key, node: if e.does == "write" { e.node } else { -1 } },
+        )
+      }
+    }
+  }
+  const a: Asking = {
+    run,
+    start,
+    left,
+    base: if left.length > 0 || callsBack(run) { 0 } else { base },
+    exports: [],
+    ends: later == null,
+    late: Map(),
+    far: [],
+    bare: [],
+    looked: Map(),
+    named: Map(),
+  }
+  for x in exports {
+    const k = if x.code == null { null } else { run.all.byKey[x.code.key] }
+    if k != null && k >= a.base { a.exports.push(k) }
+  }
+  const wrong = ask(a)
+  if wrong.length > 0 { return wrong }
+  noteLeft(a, m)
+  m.calm = a.looked.length == 0 && left.length + m.left.length == 0
+  return []
+}
+
+// Whether the program has a host function that may call its exports.
+export function callsBack(run: Run): boolean {
+  for _k, h in run.hosts {
+    if h.kind == "function" && hostMayCallBack(h.name) { return true }
+  }
+  return false
+}
+
+// ── asking ──────────────────────────────────────────────────────────────────
+
+// What is wrong so far, one for each run that reaches a variable too early. `also` belongs to the last one.
+// `told` has the variables that one of them names.
+type Found = { wrong: Fault[], also: AlsoEarly[], told: Map<string, boolean> }
+
+// Notes that the variable `l` is used too early: in what is wrong with the run looked into if there is something
+// already, which `wrong` has the number of before it, and else as `say` has it.
+function tell(
+  found: Found,
+  l: Late,
+  wrong: i32,
+  say: (also: AlsoEarly[]) => Fault,
+) {
+  if found.told.has(l.key) { return }
+  found.told[l.key] = true
+  if found.wrong.length == wrong {
+    found.also = []
+    found.wrong.push(say(found.also))
+  } else {
+    found.also.push({ name: nameOf(l.key), decl: l.node, bare: l.bare })
+  }
+}
+
+// The uses of variables before their values.
+function ask(a: Asking): Fault[] {
+  const found: Found = { wrong: [], also: [], told: Map() }
+  const events = a.start.events
+  let first = -1
+  for x in a.left {
+    a.late[x.key] = {
+      key: x.key,
+      node: x.node,
+      at: -1,
+      last: events.length,
+      bare: x.node < 0,
+    }
+  }
+  let bares = a.left.some((x) => x.node < 0)
+  for e, k in events {
+    if declares(e) {
+      const bare = e.does == "declare"
+      if bare { bares = true }
+      if first >= 0 || bare {
+        a.late[e.key] = { key: e.key, node: e.node, at: k, last: k, bare }
+      }
+    } else if first < 0 && (counts(e) || e.does == "read") {
+      first = k
+    }
+  }
+  if first < 0 || a.late.length == 0 { return [] }
+  if bares { lastUnset(a) }
+  mark(a, bares)
+  for e, k in events {
+    if e.does == "end" || e.does == "back" {
+      for i in if e.does == "end" && !a.ends { [] } else { a.exports } {
+        look(a, i, e, k, found)
+      }
+    } else if counts(e) {
+      const i = calleeOf(a, e)
+      if i >= 0 || e.does == "call" {
+        look(a, i, e, k, found)
+      } else {
+        const why = unwalked(a, e, e, k)
+        if why != null {
+          if found.wrong.length == 0 { found.wrong.push(why) }
+          return found.wrong
+        }
+      }
+    } else if e.does == "read" {
+      // One that names it here: a default of a call, or a variable of another module.
+      const l = a.late[e.key]
+      if l == null || !isLate(l, e, k) { continue }
+      tell(
+        found,
+        l,
+        found.wrong.length,
+        (also) => early(a, l, e, [], false, also),
+      )
+    }
+  }
+  return found.wrong
+}
+
+// Whether `e` gives a variable of the module its value, or declares it with none.
+function declares(e: Event): boolean {
+  return e.does == "declare"
+    || e.does == "write" && e.node >= 0 && nodeAt(e.node) is LetDecl
+}
+
+// Whether `e` runs a function of the program, or hands one on that may be run from there on.
+function runs(e: Event): boolean { return e.does == "call" || e.does == "end" }
+
+// Whether `e` counts as running a function: each call that is written does (S3.2).
+function counts(e: Event): boolean {
+  return runs(e) || e.does == "unreached" || e.does == "back"
+}
+
+// The number of the instance that `e` calls, or -1. A call that nothing reaches has the types of none,
+// and any one of its function answers for it.
+function calleeOf(a: Asking, e: Event): i32 {
+  if e.does != "unreached" { return a.run.all.byKey[e.key] ?? -1 }
+  if a.named.length == 0 {
+    for i, k in a.run.all.list {
+      const name = i.key.slice(0, i.key.indexOf("("))
+      if !a.named.has(name) { a.named[name] = k }
+    }
+  }
+  return a.named[e.key] ?? -1
+}
+
+// Refuses `e`, which leads to `x`, a call of a function that no walk has gone through, where a variable has no value yet.
+function unwalked(a: Asking, x: Event, e: Event, k: i32): Fault | null {
+  // A function of another module uses only what that leaves without one.
+  if a.left.length == 0 && !startsWith(x.key, a.start.home.key + "#") {
+    return null
+  }
+  for _key, l in a.late {
+    if isLate(l, e, k) {
+      return faultAt(
+        e.node,
+        {
+          q: "unbuilt",
+          name: "a call, before a variable has its value, that reaches a function which only unreached code calls",
+        },
+      )
+    }
+  }
+  return null
+}
+
+// Finds for each variable declared with no value the last event that may come before it has one.
+function lastUnset(a: Asking) {
+  const by: Map<i32, Late> = Map()
+  for _key, l in a.late {
+    if l.bare && l.at >= 0 { by[-2 - l.node] = l }
+  }
+  for e, k in a.start.events {
+    if !counts(e) { continue }
+    for slot in e.unset {
+      const l = by[slot]
+      if l != null { l.last = k + 1 }
+    }
+  }
+}
+
+// Whether `l` may have no value where event `e`, the `k`th, is.
+function isLate(l: Late, e: Event, k: i32): boolean {
+  return k < l.at || l.at < 0 || l.bare && e.unset.includes(-2 - l.node)
+}
+
+// `more` are further calls, each the caller and the function, counted from `base`. The number after the
+// last function is the host.
+function callersOf(run: Run, base: i32, more: i32[][]): Callers {
+  const list = run.all.list
+  const n = list.length - base + 1
+  const from = filled(n + 1, 0)
+  const to: i32[] = []
+  for k in base until list.length {
+    for c in list[k].code.calls {
+      const at = if c.host { -1 } else { run.all.byKey[c.key] ?? -1 }
+      to.push(at - base)
+      if at >= base { from[at - base] += 1 }
+    }
+  }
+  for m in more { from[m[1]] += 1 }
+  let sum = 0
+  for k in 0 to n {
+    const own = from[k]
+    from[k] = sum
+    sum += own
+  }
+  const next = from.slice(0, n)
+  const by = filled(sum, 0)
+  let j = 0
+  for k in base until list.length {
+    for _c in list[k].code.calls {
+      const at = to[j]
+      j += 1
+      if at < 0 { continue }
+      by[next[at]] = k - base
+      next[at] += 1
+    }
+  }
+  for m in more {
+    by[next[m[1]]] = m[0]
+    next[m[1]] += 1
+  }
+  return { from, by }
+}
+
+// The calls that go through the host, for `callersOf` from `base` on: of the host by each function that
+// calls one that may call back, and of each export by the host.
+function throughHost(a: Asking, base: i32): i32[][] {
+  const out: i32[][] = []
+  if !callsBack(a.run) { return out }
+  const list = a.run.all.list
+  const host = list.length - base
+  for k in base until list.length {
+    if list[k].events.some((x) => x.does == "back") {
+      out.push([k - base, host])
+    }
+  }
+  for k in a.exports { out.push([host, k - base]) }
+  return out
+}
+
+function filled(n: i32, x: i32): i32[] {
+  const out: i32[] = []
+  for _k in 0 until n { out.push(x) }
+  return out
+}
+
+function mark(a: Asking, bares: boolean) {
+  const list = a.run.all.list
+  const more = throughHost(a, a.base)
+  const n = list.length - a.base + 1
+  a.far = filled(n, -1)
+  a.bare = if bares { filled(n, -1) } else { [] }
+  for k in a.base until list.length {
+    for x in list[k].events {
+      if x.does == "unreached" {
+        const to = calleeOf(a, x)
+        if to < 0 { a.far[k - a.base] = a.start.events.length }
+        else if to >= a.base { more.push([k - a.base, to - a.base]) }
+      }
+      if x.does != "read" && x.does != "write" { continue }
+      const l = a.late[x.key]
+      if l == null || l.bare && x.does == "write" { continue }
+      const to = if l.bare { a.bare } else { a.far }
+      if to[k - a.base] < l.last { to[k - a.base] = l.last }
+    }
+  }
+  const c = callersOf(a.run, a.base, more)
+  spread(c, a.far, a.start.events.length + 1)
+  if bares { spread(c, a.bare, a.start.events.length + 1) }
+}
+
+// Raises what each function has in `far`, below `top`, to the most that one it calls has. From the
+// highest down, so that each is raised once.
+function spread(c: Callers, far: i32[], top: i32) {
+  const first = filled(top + 1, -1)
+  const next = filled(far.length, -1)
+  for r, i in far {
+    if r < 0 { continue }
+    next[i] = first[r]
+    first[r] = i
+  }
+  const todo: i32[] = []
+  for r in top to 0 step -1 {
+    let i = first[r]
+    while i >= 0 {
+      if far[i] == r { todo.push(i) }
+      i = next[i]
+    }
+    while todo.length > 0 {
+      const f = todo.pop()
+      for j in c.from[f] until c.from[f + 1] {
+        if far[c.by[j]] < r {
+          far[c.by[j]] = r
+          todo.push(c.by[j])
+        }
+      }
+    }
+  }
+}
+
+function reaches(far: i32[], a: Asking, i: i32, k: i32): boolean {
+  return i >= a.base && far.length > 0 && far[i - a.base] > k
+}
+
+// ── a function that reaches one ─────────────────────────────────────────────
+
+// Looks into function `i` and all that it calls, run by event `e`, the `k`th.
+function look(a: Asking, i: i32, e: Event, k: i32, found: Found) {
+  if !reaches(a.far, a, i, k) && !reaches(a.bare, a, i, k) { return }
+  const before = found.wrong.length
+  const list = a.run.all.list
+  // The function that calls each one here.
+  const by: Map<i32, i32> = Map()
+  by[i] = -1
+  const todo = [i]
+  while todo.length > 0 {
+    const f = todo.pop()
+    const bare = reaches(a.bare, a, f, k)
+    if a.looked.has(f) && !bare { continue }
+    a.looked[f] = true
+    for x in list[f].events {
+      if x.does == "back" {
+        for c in a.exports {
+          if !by.has(c)
+            && (reaches(a.far, a, c, k) || reaches(a.bare, a, c, k)) {
+            by[c] = f
+            todo.push(c)
+          }
+        }
+        continue
+      }
+      if counts(x) {
+        const c = calleeOf(a, x)
+        if c < 0 && x.does == "unreached" {
+          const why = unwalked(a, x, e, k)
+          if why != null {
+            if found.wrong.length == 0 { found.wrong.push(why) }
+            return
+          }
+          continue
+        }
+        if !by.has(c) && (reaches(a.far, a, c, k) || reaches(a.bare, a, c, k)) {
+          by[c] = f
+          todo.push(c)
+        }
+        continue
+      }
+      const write = x.does == "write"
+      const l = if write || x.does == "read" { a.late[x.key] } else { null }
+      if l == null || !isLate(l, e, k) || l.bare && write { continue }
+      const said = (also: AlsoEarly[]): Fault => {
+        const chain: i32[] = []
+        let g = f
+        while g >= 0 {
+          chain.push(g)
+          g = by[g] ?? -1
+        }
+        return early(a, l, e, chain.reversed(), write, also)
+      }
+      tell(found, l, before, said)
+    }
+  }
+}
+
+function early(
+  a: Asking,
+  l: Late,
+  e: Event,
+  chain: i32[],
+  write: boolean,
+  also: AlsoEarly[],
+): Fault {
+  const list = a.run.all.list
+  const asked: AskedEarly = {
+    q: "early",
+    name: nameOf(l.key),
+    decl: l.node,
+    run: if e.does == "end" { "after" } else if e.does == "back" { "back" } else { "here" },
+    by: chain.map((i) => shownName(list[i])),
+    bare: l.bare,
+    write,
+    also,
+  }
+  return faultAt(
+    if e.does == "end" { list[chain[0]].decl } else { e.node },
+    asked,
+  )
+}
+
+// The name in the key of a variable or an instance.
+function nameOf(key: string): string {
+  if startsWith(key, hostKey("")) {
+    return key.slice(hostKey("").length, key.length)
+  }
+  const name = key.slice(key.indexOf("#") + 1, key.length)
+  const end = name.indexOf("(")
+  return if end < 0 { name } else { name.slice(0, end) }
+}
+
+// The name of function `i` as its module has it, or "" for a lambda: that of one inside another holds the functions around
+// it and the place it is written, and may end in the type that it is handed on at.
+function shownName(i: Instance): string {
+  if !isInside(i.home, i.name) { return i.name }
+  const at = i.name.indexOf("/at ")
+  const whole = if at < 0 { i.name } else { i.name.slice(0, at) }
+  if !isInside(i.home, whole) { return whole }
+  const last = whole.slice(whole.lastIndexOf("/") + 1, whole.length)
+  const end = last.indexOf("@")
+  return if end < 0 { last } else { last.slice(0, end) }
+}
+
+// Notes in `m` the variables that may still have no value where its start ends.
+function noteLeft(a: Asking, m: Module) {
+  const events = a.start.events
+  if events.length == 0 { return }
+  const end = events[events.length - 1]
+  for key, l in a.late {
+    if l.bare && l.at >= 0 && end.unset.includes(-2 - l.node) {
+      m.left[key] = true
+    }
+  }
+}
+
+// The variables of the modules other than `m` that no start gives a value.
+export function leftBelow(run: Run, m: Module): string[] {
+  const out: string[] = []
+  for _key, x in run.modules {
+    if x === m || x.left.length == 0 { continue }
+    for key in x.left.keys() { out.push(key) }
+  }
+  return out
+}
