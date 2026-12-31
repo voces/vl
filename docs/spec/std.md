@@ -902,8 +902,8 @@ const r = fromJson<Person | Company>("{\"name\": \"Ann\"}") // refused: JSON can
 
 An object is read as the one record whose literals it matches and whose needed members it has. The types of the
 other fields do not count, and a member that is `null` counts as missing. An object that fits more than one record
-is a `"mismatch"`. So is one that fits none, unless there is exactly one record whose literals it matches and which
-only lacks members: then the error is `"missing"`.
+is a `"mismatch"`. So is one that fits none, unless exactly one record has a literal that the object matches, none
+that it contradicts, and only lacks members: then the error is `"missing"`.
 
 ```vl
 import { JsonError, fromJson } from "std:json"
@@ -949,7 +949,8 @@ order:
   record has no field for. Then it goes through the fields, missing ones included, in the order of a field
   walk ([functions.md §T9.12](functions.md#t9-12)).
 
-For a union of records, both first choose the record, so an error in that choice comes before one inside a field.
+For a union of records, both first choose the record, so an error in that choice comes before one inside a field,
+and in `fromJson` before a name that comes twice.
 `fromJson` can choose by the first literal field in the text, and `fromJsonValue` looks at all of them, so the `path`
 can differ if two literal fields disagree.
 
