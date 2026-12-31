@@ -1,0 +1,50 @@
+// scripts/migrate-division.vl names each file that the compiler didn't check because an import of it fails.
+
+import { expect, it, toEqual } from "std:test"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+import { root, run } from "./support/meta"
+
+const START = "import { labelOf } from \"./labels\"\nfunction middle(lo: i32, hi: i32): i32 { return (lo + hi) / 2 }\nprint(middle(2, 9))\nprint(labelOf(0))\n"
+const LABELS = "import { LABELS } from \"./made/labels\"\nexport function labelOf(i: i32): string { return LABELS[i] }\n"
+
+function migrated(dir: string): string {
+  const r = run(
+    dir,
+    [
+      env("VL_BIN"),
+      "run",
+      root() + "/scripts/migrate-division.vl",
+      "--",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "app",
+    ],
+  )
+  expect(r.code).toEqual(0)
+  return r.out
+}
+
+it(
+  "a file behind a failing import is named, and changed once the import resolves",
+  () => {
+    const dir = scratchDir("migrate-division")
+    makeDir(dir + "/app/made")
+    writeIn(dir, "app/labels.vl", LABELS)
+    const start = writeIn(dir, "app/start.vl", START)
+    expect(migrated(dir)).toEqual(
+      "look: app/labels.vl:1:24 Cannot resolve import \"./made/labels\" (no module \"app/made/labels.vl\")\nnot checked: app/start.vl, since app/labels.vl fails\n0 divisions changed in 0 files, 1 to look at, 1 not checked because of another file\n",
+    )
+    expect(readOrFail(start)).toEqual(START)
+    writeIn(dir, "app/made/labels.vl", "export const LABELS = [\"a\", \"b\"]\n")
+    expect(migrated(dir)).toEqual(
+      "1 divisions changed in 1 files, 0 to look at, 0 not checked because of another file\n",
+    )
+    expect(readOrFail(start)).toEqual(START.replace(") / 2", ") ~/ 2"))
+  },
+)
