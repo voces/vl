@@ -1,7 +1,7 @@
 // Functions declared inside others, and lambdas that a `const` names. A call by name runs an instance of
 // the function that takes the variables it reads around it as parameters after its own.
 
-import { findIndex, includes, mapIndexed, some } from "std:array"
+import { every, findIndex, includes, mapIndexed, reduce, some } from "std:array"
 import { join as joinText } from "std:str"
 import {
   ArrayLit,
@@ -31,7 +31,8 @@ import {
 } from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, given, isOpen, isShown, openIn } from "./opens"
-import { asWritten, holdsHole, isKnown, ownOf } from "./fits"
+import { agreeing, ofResult } from "./deliver"
+import { NO, asWritten, holdsHole, isKnown, ownOf, stands } from "./fits"
 import {
   assignsIn,
   freeIn,
@@ -41,7 +42,7 @@ import {
   typeofNames,
   usesWhole,
 } from "./free_names"
-import { Answer, Instance, Shown, takenAt } from "./record"
+import { Answer, Instance, Shown, Signature, takenAt } from "./record"
 import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
 import { openedType, unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
@@ -112,10 +113,10 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const b = localFunction(w, "", decl)
   const d = funcAt(decl)
   const f = b.func
-  const count = if d == null { -1 } else { countAt(w, d, decl, want) }
-  if d != null && count < 0 { return null }
-  const func = placeFor(w, count, want)
   if d == null || f == null { return calledLocal(w, b, decl) }
+  const place_ = placeFor(w, d, f, want)
+  if place_ == null { return null }
+  const { count, func } = place_
   if func < 0 {
     if count > d.fnParams.length {
       for _k in 0 until count { f.takes.push(-1) }
@@ -258,37 +259,82 @@ function countOf(w: Walk, func: i32): i32 {
   return typeAt(w.ts, structure(w.ts, func)).kids.length - 1
 }
 
-// The one function type in `want` with `count` parameters, or -1.
-function placeFor(w: Walk, count: i32, want: i32): i32 {
-  const found = funcsIn(w, want).filter((m) => countOf(w, m) == count)
-  return if found.length == 1 { found[0] } else { -1 }
+// Whether what a function with signature `s` is written with allows function type `t`, whose parameters it all takes (T8.3).
+export function takesWritten(w: Walk, s: Signature, t: i32): boolean {
+  const kids = typeAt(w.ts, structure(w.ts, t)).kids
+  const last = kids.length - 1
+  const goes = (from: i32, to: i32) => from < 0
+    || to < 0
+    || holdsHole(w.ts, from)
+    || holdsHole(w.ts, to)
+    || stands(w.ts, from, to, "value") != NO
+  return last <= s.params.length
+    && s.params
+    .mapIndexed(
+      (p, i) => if i < last { goes(kids[i], p) } else { s.defaults[i] >= 0 || s.rest && i == s.params.length - 1 },
+    )
+    .every((x) => x)
+    && (kids[last] == VOID || goes(s.result, kids[last]))
 }
 
-// How many parameters lambda `d`, at `decl`, has at a place of type `want`: its own, and those of the place that it
-// leaves out (T8.3). It leaves none out where its own number fits a type there, or where a type parameter there may take
-// it. -1 after a fault, where the types there have different numbers of them.
-function countAt(w: Walk, d: FuncDecl, decl: i32, want: i32): i32 {
+// What a lambda takes of its place (T8.3): how many parameters it has there, with those that it leaves out, and the function
+// type there that says what it takes and gives. That is -1 where its body may have a say, as that of a named function has.
+type Taken = { count: i32, func: i32 }
+
+// What lambda `d` of `f` takes at a place of type `want`. Null after a fault.
+function placeFor(w: Walk, d: FuncDecl, f: Local, want: i32): Taken | null {
   const own = d.fnParams.length
-  const least = d.fnParams.filter(isAsked).length
-  const last = if own == 0 { null } else { nodeAt(d.fnParams[own - 1]) }
   const known = knownCount(w, want)
-  if known > own && least == own { return known }
-  const counts = funcsIn(w, want).map((m) => countOf(w, m))
+  const funcs = funcsIn(w, want)
+  const most = funcs
+    .map((m) => countOf(w, m))
+    .reduce((x, y) => if x > y { x } else { y }, own)
+  const sized = (count: i32): Taken => {
+    const found = funcs.filter((m) => countOf(w, m) == count)
+    return { count, func: if found.length == 1 { found[0] } else { -1 } }
+  }
+  if known > own && d.fnParams.every(isAsked) { return sized(known) }
   // A type parameter there may take the lambda as it is, or did in the round before.
   const isOwn = (m: i32) => isKnown(w.ts, m)
     || isOpen(w.opens, m) && typeAt(w.ts, structure(w.ts, m)).form != "func"
+  const last = if own == 0 { null } else { nodeAt(d.fnParams[own - 1]) }
   if last is Param && last.parRest != 0
-    || counts.length == 0
-    || counts.some((n) => n >= least && n <= own)
+    || funcs.length == 0
     || mayBeHole(w, want)
     || membersOf(w.ts, want).some(isOwn) {
-    return own
+    return sized(own)
   }
-  const more = counts.filter((n) => n > own)
-  if more.length == 0 { return own }
-  if more.every((n) => n == more[0]) { return more[0] }
-  fault(w, decl, { q: "several fit", on: want })
-  return -1
+  if funcs.length == 1 { return sized(most) }
+  const s = holedSignature(newWalk(w.run, w.i), f.key, f.decl, d)
+  if s == null || s.params.includes(UNKNOWN) || s.result == UNKNOWN {
+    return { count: own, func: -1 }
+  }
+  // A body that gives nothing may lack a `return`.
+  if d.fnRet < 0 { s.result = -1 }
+  for _k in own until most {
+    s.params.push(-1)
+    s.defaults.push(0)
+  }
+  // It leaves parameters out only where it fits none otherwise.
+  const some_ = funcs.filter((m) => takesWritten(w, s, m))
+  const full = some_.filter((m) => countOf(w, m) <= own)
+  const all = if full.length > 0 { full } else { some_ }
+  const count = if full.length > 0 || all.length == 0 { own } else { countOf(w, all[0]) }
+  if count > own && all.some((m) => countOf(w, m) != count) {
+    fault(w, f.decl, { q: "several fit", on: want })
+    return null
+  }
+  if all.length > 1 && s.result < 0 { return { count, func: -1 } }
+  const leaves = s.defaults.map((x) => x >= 0)
+  const one = if all.length == 1 { all[0] } else { ofResult(
+    w.ts,
+    agreeing(w.ts, s.params.slice(0, count), leaves, all),
+    () => s.result,
+  ) }
+  return {
+    count,
+    func: if one >= 0 && countOf(w, one) == count { one } else { -1 },
+  }
 }
 
 // How many parameters each function takes that a place of type `want` holds, where one that the program knows has a
