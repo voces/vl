@@ -701,7 +701,8 @@ print(v is i64) // prints true
 ```
 
 **Any value** takes the member with its own type. For `0.5` that is `f64`. If there is none, a number
-takes the nearest type it converts to without loss ([T2.6](#t2-6)), with `i64` before `f64`.
+takes the nearest type it converts to without loss ([T2.6](#t2-6)), with `i64` before `f64`. A value of a
+`new` type takes a literal of its base that it is equal to ([T10.2](functions.md#t10-2)).
 
 **A whole number written in the code**, such as `1` or `-1`, takes the member that is that very literal,
 if there is one. Otherwise it takes a number type, as above. An unannotated constant counts as the
