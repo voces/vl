@@ -87,6 +87,7 @@ operand; no literal type is one past an `i64`.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
+- A constant with `~`, `>>>` or `<<` that takes its value from a typed value beside it, at a place of one number type.
 - A constant that has the type it has alone because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
