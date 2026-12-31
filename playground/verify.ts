@@ -293,6 +293,20 @@ const main = async (): Promise<void> => {
       `OK: clean run -> logs ${JSON.stringify(ok.logs)}, WAT emitted`,
     );
 
+    // 1a. A module with two types that differ only by a GC feature also renders as WAT.
+    const gc = await mod.runProgram(
+      `function inc(a) { return a + 1 }
+function dec(a) { return a - 1 }
+function useK(k: (a: i32) => i32 | string) { print(k(4)) }
+const top = if 1 < 2 { inc } else { dec }
+useK(top)`,
+      runChecker,
+      { execute, wat: true },
+    );
+    if (gc.logs.join(",") !== "5") fail(`GC types run: want logs ["5"], got ${JSON.stringify(gc.logs)}`);
+    if (!gc.wat?.includes("(module")) fail(`WAT was not emitted for GC types: ${gc.wat?.slice(0, 200)}`);
+    console.error("OK: WAT emitted for a module with GC types");
+
     // 1b. The same program under `-O`: the compiler's optimizer on a fresh seed, with the
     // BUNDLED binaryen answering its requests. It must log the same and shrink the module.
     const seedModule = new WebAssembly.Module(readFileSync(SEED) as BufferSource);
