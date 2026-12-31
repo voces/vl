@@ -175,8 +175,8 @@ that type where its literals do, a choice being each of its own (`bind.vl:Met.fi
 `(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The call's
 result, callbacks and other arguments then have it too. A value with a name or a call in it keeps its say, as does a choice
 between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an `A[]`. What is
-written out is made by its literals (`lists.vl:partExact`). A literal written for `T` comes last and adds nothing to literal
-types that a container holds if the result has no `T` (T9.6a), which `calls.vl:unseenAt` asks of an unwritten one.
+written out is made by its literals (`lists.vl:partExact`). A literal for `T`, or a constant of one (`isConstant`), comes
+last and adds nothing to literal types that a container holds if the result has no `T` (T9.6a; `calls.vl:unseenAt`).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type (`exprs.vl:takesConstant`), so `[m,
@@ -210,7 +210,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
 - A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
-- A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
+- A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the string's hash, unless two of the texts share it.

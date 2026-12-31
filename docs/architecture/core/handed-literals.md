@@ -6,7 +6,8 @@
 
 **Invariant.** The type of a literal that a function hands on follows from the text of the program alone: that of the
 first place it is put in ([T9.5b](../../spec/functions.md#t9-5b)), or for a whole number an `i64` that one of the
-functions needs, where nothing outside the call gets another type ([T9.5a](../../spec/functions.md#t9-5a)).
+functions needs, where nothing outside the call gets another type ([T9.5a](../../spec/functions.md#t9-5a)). A constant
+that stands for a literal takes the first place too (`values.vl:takesType`), but not the `i64`.
 
 **Class prevented.** A literal handed on at a type that depends on which call, module or build reached the function first,
 but for what Gaps says of variables that functions share and of calls through a function type.

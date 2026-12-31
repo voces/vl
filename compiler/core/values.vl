@@ -816,6 +816,7 @@ export type Run = {
   // `unions.vl:narrowedTo`.
   narrowed: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
   literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
+  literalOf: (ts: Types, v: Value) => i32,
   // Whether an operand of the first type is of the second (tests.vl).
   isOne: (w: Walk, o: Opnd, t: i32, x: i32) => Opnd,
   // Returns `rest`, what the cast at `node` did not take of a value of type `t`, or null, from the function around it
@@ -2545,7 +2546,11 @@ function deliveredNow(
       return v.op
     }
     w.run.noteRefused(w, v, from, to, node)
-    fault(w, node, torn ?? { q: "expected", to: to, from: from, name: "" })
+    fault(
+      w,
+      node,
+      torn ?? { q: "expected", to, from: shownAt(w, v, to), name: "" },
+    )
     return v.op
   }
   if holdsFunc(w.ts, to)
@@ -3505,6 +3510,19 @@ export function lambdaAt(node: i32): i32 {
   return if at >= 0 && nodeAt(at) is FuncDecl { at } else { -1 }
 }
 
+// The type that a message gives for `v` where a place of type `to` refuses it: of a constant the literal it stands for, if
+// the place takes literals.
+function shownAt(w: Walk, v: Value, to: i32): i32 {
+  const takes = shapeMembers(w.ts, to).some((m) => literalBase(w.ts, m) != m)
+  return if takes && isConstant(v) { w.run.literalOf(w.ts, v) } else { v.ty }
+}
+
+// Whether `v`, which `node` writes, may take the type that the function called puts it at (T9.5b): a literal, or a
+// constant that stands for one.
+export function takesType(v: Value, node: i32): boolean {
+  return isLiteralAt(v, node) || isConstant(v)
+}
+
 // Whether `v`, which `node` writes, is a literal.
 export function isLiteralAt(v: Value, node: i32): boolean {
   return v.tree != null || literalKind(node) == "word"
@@ -3603,8 +3621,7 @@ export function argumentsAt(
       if params[i] != OWN { asked(w, vs[i], types[i]) }
       out[i] = deliverFrom(w, v, types[i], nodes[i], text)
     } else {
-      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, text) || isConstant(v))
-        && !same(w.ts, v.ty, types[i]) { deliverFrom(w, v, types[i], nodes[i], text) } else { operand(w, v, nodes[i]) }
+      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || takesType(v, text)) && !same(w.ts, v.ty, types[i]) { deliverFrom(w, v, types[i], nodes[i], text) } else { operand(w, v, nodes[i]) }
     }
     // The call has no text for it: what doesn't fit is the default.
     if own != null {
