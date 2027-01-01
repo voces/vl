@@ -17,15 +17,20 @@ test whose arm has no use decides nothing.
 - `Walk.drawn`, `Walk.drawnAt`: the expression that the code around it takes values out of, and the way to each that it
   uses. `Walk.waysOut` is the same for what is walked.
 - `Walk.lent`: the last expression whose value is good for a look alone.
-- `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `takenUnder` both ask it.
-- `free_names.vl:takenUnder`: the ways to what a function uses of a variable that it takes along, by its text, also in the
-  functions below the test that it calls (`functions.vl:waysOf`). `takenByLambda` is the same for what a method hands a
-  function that it is given.
+- `free_names.vl:lookedAtBy`: the expression that a node only looks at.
 - `values.vl:goesAlong`: the same as `goesOn` for what is at one such way. Nothing beside it is told.
 - `receivers.vl:ASKED`: the way to the subject of `is` and `match`.
-- `free_names.vl:takenByCall`: what a call of a built-in method uses of its receiver. `methodOf` and `takenUnder` both
-  ask it, and `takenUnder` asks `calls.vl:methodKind` what a method means for the type that is there.
-  `calls.vl:takenByReader` is the same for a function of std that only reads.
+- `calls.vl:usesByMethod`: what a call of a built-in method uses of its receiver. `calls.vl:usesByReader` is the same for a
+  function of std that only reads.
+- `Instance.usedOf`: the ways to what a lambda uses of its parameters, and any function of what it gets from around it.
+  `receivers.vl:usesTurn` notes each as the walk of the body meets it.
+- `receivers.vl:handsPart`, `receivers.vl:handsAround`: what a call gives such a function of a container that is good for a
+  look alone. `usesHanded` asks `usedOf` of it at the end of the walk, and has that be used.
+- `closures.vl:keptType`, `opens.vl:anyShown`: what a function holds of a variable around it, or a call hands it, with what
+  a test showed of the open parts. Its walk begins with that.
+- `opens.vl:apartIn`: tells the open parts of what a call hands over what the walk of the function found used, and in which
+  arm.
+- `Local.before`: the variables around a function of which only a test past its declaration showed something.
 - `opens.vl:usesOpen`: whether such a way leads to something with an open part, or that had one before a use gave it a type.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
@@ -63,10 +68,13 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    field that holds an open container, by each member of a field of several types.
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
-   function captures is no expression, and neither is what a call hands a local function: `functions.vl:takesAlong` says
-   so for both. There a function uses a container that it names whole for more than a look (`free_names.vl:takenUnder`),
-   a field that it gives or hands on, `() => b.v`, and a container that it takes another out of to use that
-   (`functions.vl:usesIn`), in the arm that the function is written in, wherever it is called or read.
+   function captures is no expression, and neither is what a call hands a local function: both are looks
+   (`functions.vl:lookedAlong`). The function gets the value with what the test showed of it, so the walk of its body
+   meets its uses as it meets any others, and where the call ends the parts of the variable hear of them (`apartIn`), in
+   the arm of that test. A function that is kept as a value has the same in its type, and one that nothing calls is
+   walked by itself (`uncalled.vl:walkAlone`). One that goes to a place with a written function type is asked there, where it
+   is made, as that type calls it (`stands.vl:stood`). Where the function is declared before the test, its uses stand outside
+   the arm (`functions.vl:isBefore`).
 3. **Looks,** a closed list: the object of `.length`, an index or a method (`Walk.passed`), the list of a `for`, the
    subject of `is`, `match` and `== null`, a spread and a hole in a text. What `!` is written after is looked at
    where the whole is (`free_names.vl:assertedIn`). What a function does with its argument is not
@@ -141,7 +149,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
   (`fits.vl:tests`).
 - A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
 - A call of a built-in method that counts otherwise in a loop or in what another method takes: one table says what it uses
-  (`values.vl:yieldOf`, `isWriter`, `free_names.vl:takenByCall`). In a function two methods of Gaps do.
+  (`values.vl:yieldOf`, `isWriter`, `calls.vl:usesByMethod`).
+- A use that counts in the arm and not in a function there, or the other way round: nothing but the walk of the code that
+  runs says what is used.
 - A walk that goes by what a dropped one learnt: what a receiver is used for is known before the walk that counts begins.
 - Two arms that disagree and aren't refused, also where the value is one of several or an arm is in a function that is
   called: `usedIn` and `apartIn` both compare by `usedInArm`. A module's own value is a gap.
@@ -192,7 +202,11 @@ in records, are compared with outputs worked out from the rule.
 - Of two records that differ in one field, an open container in one and null or a text in the other, a test decides
   nothing: `if b is { v: i32[] } { b.v }` for `const b = if q { { v: [] } } else { { v: null } }` is "not built yet: a list
   that nothing was put in, at another type". The step that removes it: the two join to one record with a field of both
-  types, as `{ v: if q { [] } else { null } }` is.
+  types, as `{ v: if q { [] } else { null } }` is. With another record or list in the other, `{ v: { w: [] } }` beside
+  `{ v: { u: 1 } }`, a use in an arm gives the container no type, so a test for another one still passes after it.
+- A function that may run later knows nothing of a test of a field alone, or of one that the variable's own type hides in
+  it: past `if e.v is i32[]` for `const e = { v: [] }`, `keep(() => e.v.get(0) ?? "x")` makes `e.v` a `string[]`. The step
+  that removes it: a part that nothing gave a type keeps, in such a function, what the test showed of it.
 - Of two records in one field, `{ u: [], n: 1 }` or `{ u: [], s: "s" }`, a use after a test for the first gives the list of
   the second the same type, so a later test for `{ u: string[], s: string }` is refused. The step that removes it: what a
   test shows is told to the tested member alone.
@@ -216,13 +230,6 @@ in records, are compared with outputs worked out from the rule.
   come before what an arm said.
 - A write to a list in a field, in a function that is declared outside the arm (`r.v.push(7)`), doesn't come before what
   the arm said of `r.v`.
-- A function in an arm uses nothing there where it is called above its declaration. A method in it that only reads,
-  `() => b.v.get(0)`, is a use where `b` is one of several records, and on a list in a list, `() => b.v[0].get(0)`, it is refused. The
-  step that removes both: as in the one on a captured record below.
-- A function in an arm that only looks at an undecided container tells it what its elements meet: for `const b = []`,
-  `if b is i32[] { const g = () => b.get(0) ?? "x"; g() }` makes `b` a `string[]`, so the arm isn't entered. So do
-  `["a", ...b]` and a `push` to a copy, `b.slice(0).push(3)`, in such a function. The step that removes it: what a function
-  takes of a tested container is read there at the tested type.
 - An open container of another module takes no write in an arm: past `if other is { l: string[] }` for an imported
   `const other = { l: [] }`, `other.l.push("t")` is refused. The step that removes it: a use in a module that imports the
   container tells the open part of the module that declares it.
@@ -244,10 +251,6 @@ in records, are compared with outputs worked out from the rule.
   `b: { v: T[], k: i32 | string } | B`, `b.k` in the arm of `b is { v: boolean[], k: i32 | string }` after
   `if b is { v: string[] } { }` and `if b is { k: i32 } { }`. The step that removes it: `lookOf` reads the field as the
   record's own type says and then as the test does.
-- `free_names.vl:takenUnder` says by the text what a function will use, beside what the walk finds used (`Walk.waysOut`),
-  since a function's type is asked before its body is walked. `calls.vl:methodKind` says there again what `methodOf` finds
-  a method to be. Where the two disagree, an arm uses too much or too little.
-  The step that removes it: the walk of a body records the ways, and the call asks that record.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
 - In one of several records, a use of a field that holds functions gives every open field that the test named its type:
@@ -259,5 +262,5 @@ in records, are compared with outputs worked out from the rule.
   `if b is { v: i32[], n: i32 } { b.v } else { ["p", "q"] }` gives the second list, and `b.v.push(1)` there is "not built
   yet: a method of one of several lists". The step that removes it: `opens.vl:usedIn` counts a use as one outside where
   `opens.vl:tellIn` gives the part a type.
-- A function written in an arm can't read a field of one of several records that the test showed, `() => b.v`, where the
-  type of `b` isn't written. The step that removes it: a captured record keeps what its tests showed.
+- A lambda in an arm at the top of a module can't read a field of one of several records that the test showed, `() => b.v`,
+  where the type of `b` isn't written. The step that removes it: a captured record keeps what its tests showed.
