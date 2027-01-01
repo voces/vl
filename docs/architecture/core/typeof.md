@@ -26,6 +26,7 @@ Also one type for a place whose functions have none of their own, at any depth.
 - A variable of the function being walked: `tops.vl:askedOf` reads it from its binding. For a `const` with no written
   type that begins with a string, a whole number or a boolean it is that literal's type (`tops.vl:literalNamed`). One
   that begins with a `const` whose type is written is no constant (`Value.annotated`).
+- `f.name` and `f.index` of a field walk's `f`: the literal type of the turn's name or position (`tops.vl:partType`).
 - One around the function: `free_names.vl:typeofNames` finds the names, those of the functions inside included.
   `functions.vl:askedBy` puts their types into `Within.types`, as those of type parameters are, so the walks of the
   head and of the body have them. In a function inside another the binding of such a variable may hold what a test

@@ -12,10 +12,11 @@ import {
   readTextFile,
   removeFile,
   removeTree,
+  rename,
   writeFile,
 } from "std:fs"
 import { flush, stderr, stdout, write, writeLine } from "std:io"
-import { IoError } from "std:process"
+import { IoError, processId } from "std:process"
 import { dirname, joinPath } from "std:path"
 import { join, split, trim } from "std:str"
 import { monotonicNanos } from "std:time"
@@ -34,19 +35,22 @@ import {
   cliTestRan,
 } from "../../compiler/cli"
 import { NoProgram } from "../../compiler/cli_build"
-import { keepClosed } from "../../compiler/core_build"
+import { keepClosed, recordTake, recordsKeep } from "../../compiler/core_build"
 import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
 import { setHostModules, setOptimized } from "../../compiler/driver"
 import {
+  PAUSED,
   TESTS,
   become,
   closeFile,
   endBeside,
   endWithStarter,
   endsWithin,
+  goOn,
   letRun,
   newFile,
   nextEnded,
+  pause,
   processors,
   programName,
   sharedErrors,
@@ -59,6 +63,7 @@ import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
   colorFlag,
   finish,
+  must,
   noteStd,
   osError,
   scratchFile,
@@ -73,14 +78,26 @@ import { newProfile, profileText, timesLine, topLines, watch } from "./profile"
 // When this program began.
 const started = monotonicNanos()
 
-// The name that this program starts itself by to compile one file, before the path of what it writes: the program
-// there, and beside it, where it made none, `.why`.
+// The names that this program starts itself by to compile files. Behind them are its process and the path of what the
+// copy writes for the first file: the program there, or beside it `.why` it made none, and then `.done`. By the first
+// name it goes on with others (`Copy`), by the second it ends.
 const COMPILES = "vl compile "
+const COMPILES_ONE = "vl compile one "
 // The name that it starts itself by to check some of the files of a `vl check`. Behind it are the numbers of the first
 // one and of the one after the last, then the path of the list of all, and beside that path goes the report.
 const CHECKS = "vl check "
 const ownName = decodeUtf8Lossy(programName())
-const compilesTo = behind(COMPILES)
+// Where a copy writes, the first of those paths, and whether it goes on.
+let compilesTo = behind(COMPILES_ONE)
+const goesOn = compilesTo == ""
+if goesOn { compilesTo = behind(COMPILES) }
+if compilesTo != "" {
+  const at = compilesTo.indexOf(" ")
+  endWithStarter(parseI64(compilesTo.slice(0, at)) ?? 0)
+  compilesTo = compilesTo.slice(at + 1, compilesTo.length)
+  if goesOn { recordsKeep(1) }
+}
+const copiesAt = compilesTo
 const checksSome = behind(CHECKS)
 function behind(name: string): string {
   return if ownName.startsWith(name) { ownName.slice(name.length, ownName.length) } else { "" }
@@ -104,7 +121,8 @@ function begin(given: string[]) {
   const cmd = if given.length == 0 { "" } else { given[0] }
   line = given
   roots = given.filter((a) => a.startsWith("--root="))
-  if compilesTo != "" || checksSome != "" { endWithStarter() }
+  if checksSome != "" { endWithStarter() }
+  isMade = false
   if cmd == "check" { beginCheck() }
   if cmd != "test" { return }
   cliTestPoolStage(if compilesTo == "" { 1 } else { 2 })
@@ -128,12 +146,14 @@ function isNative(asks: string): boolean {
 // Has the compiler keep the program for the native backend, with the modules that stand in for a host.
 function serveSystem(isTest: boolean) {
   setOptimized(1)
-  keepClosed()
+  keepClosed(true)
   setHostModules(
     [
       ...servedNatively,
-      { key: TESTS_MODULE, serves: (name) => isTest && name == "vltServe" },
-    ],
+      { key: TESTS_MODULE, serves: (name: string) => name == "vltServe" },
+    ].filter(
+      (h) => isTest || h.key != TESTS_MODULE,
+    ),
   )
 }
 
@@ -169,11 +189,11 @@ function refuseProfile(fields: string[]) {
 }
 
 // The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
-function run(fields: string[], given: readonly string[]) {
+function run(fields: string[], given: readonly string[]): boolean {
   refuseFields(fields)
   if !isNative(fields[0]) {
     refuseProfile(fields)
-    return
+    return false
   }
   if fields[2] == "perfmap" || fields[2] == "jitdump" {
     stop(
@@ -185,7 +205,10 @@ function run(fields: string[], given: readonly string[]) {
     unserved("--profile=\{fields[2]}")
   }
   refuseMemory(given)
-  if compilesTo != "" { compiled() }
+  if compilesTo != "" {
+    compiled()
+    return true
+  }
   const made = program()
   if made is NoProgram {
     stderr.writeLine("Error: \{made.why}")
@@ -227,13 +250,14 @@ function engineFor(asks: string, path: string): Engine | string {
   return "vl run: `\{path}` is a wasm module, and none of `node`, `bun` or `deno`, one of which this `vl` needs to run it, is on PATH (install one, set $VL_NODE, $VL_BUN or $VL_DENO to its path, or run the program's `.vl` file)"
 }
 
-function runModule(path: string, module: u8[], fields: string[]): never {
+function runModule(path: string, module: u8[], fields: string[]) {
   refuseFields(fields)
   refuseProfile(fields)
   if compilesTo != "" {
     const bad = writeFile(compilesTo + ".wasm", module)
     if bad != null { stop(bad.msg) }
-    finish(0)
+    isMade = true
+    return
   }
   const engine = engineFor(fields[0], path)
   if engine is string {
@@ -261,10 +285,11 @@ function runModule(path: string, module: u8[], fields: string[]): never {
 // ── programs beside this one ─────────────────────────────────────────────────
 
 // The programs that this one started and that run now, by their process: what to do once each has ended, with its exit
-// code.
+// code, or has paused.
 const running: Map<i64, (code: i32) => void> = Map()
 function leave() {
   for process, _then in running { endBeside(process) }
+  endIdle()
 }
 
 // Waits for the end of one of them, or of a program that this one was given by the one it took the place of.
@@ -272,9 +297,120 @@ function awaitOne() {
   const e = nextEnded()
   if e.process < 0 { stop("cannot wait for a program: os error \{-e.process}") }
   const then = running[e.process]
+  const copy = copies[e.process]
+  if e.code == PAUSED {
+    if then == null || copy == null { return }
+    // It paused before it saw what it has to do.
+    if !isDone(copy.exe) {
+      goOn(e.process)
+      return
+    }
+  } else if copy != null {
+    copies.delete(e.process)
+    idle = idle.filter((c) => c.process != e.process)
+  }
   if then == null { return }
   running.delete(e.process)
   then(e.code)
+}
+
+// A copy of this program that compiles files, one at a time. What it has checked of `std` for one serves the next. Done
+// with a file, it pauses until there is a file at `next`, which has the path for its next program and the command line,
+// and which it removes. What wakes it says nothing, so each side looks for the other's file.
+type Copy = {
+  process: i64,
+  exe: string, // where its program goes
+  next: string,
+  err: string, // what it writes to stderr
+  said: i32,   // how much of that is of files before this one
+}
+const copies: Map<i64, Copy> = Map()
+// Those that have paused, and have none to compile.
+let idle: Copy[] = []
+function endIdle() {
+  for c in idle {
+    endBeside(c.process)
+    copies.delete(c.process)
+  }
+  idle = []
+}
+
+// Has a copy of this program write the program of command line `argv` to `exe`, and then calls `then` with what it said
+// and its exit code. It gives the process.
+function compile(
+  exe: string,
+  argv: string[],
+  goesOn: boolean,
+  then: (said: string, code: i32) => void,
+  isFresh: boolean = false,
+): i64 {
+  const had = if isFresh || !goesOn { null } else { idle.pop() }
+  const c = had ?? newCopy(exe, argv, goesOn)
+  if had != null {
+    c.exe = exe
+    const text = join([exe, ...argvOfCopy(argv)], "\0")
+    must(writeFile(c.next + ".new", text.bytes()))
+    must(rename(c.next + ".new", c.next))
+    goOn(c.process)
+  }
+  running[c.process] = (code) => {
+    const all = readFile(c.err)
+    const text = if all is IoError { [] } else { all }
+    const said = saidBy(decodeUtf8Lossy(text.slice(c.said, text.length)))
+    c.said = text.length
+    if code == PAUSED { idle.push(c) }
+    if isDone(exe) {
+      then(said, if pathExists(exe + ".why") == true { 1 } else { 0 })
+    } else if had != null {
+      // It may have ended for what it kept of other files, or while it had none, so a fresh one tries again.
+      removeFile(exe + ".why")
+      compile(exe, argv, goesOn, then, true)
+    } else {
+      then(said, code)
+    }
+  }
+  return c.process
+}
+
+function newCopy(exe: string, argv: string[], goesOn: boolean): Copy {
+  const err = scratchFile()
+  const name = if goesOn { COMPILES } else { COMPILES_ONE }
+  const process = startCopy("\{name}\{processId()} \{exe}", argv, err)
+  const c: Copy = { process, exe, next: exe + ".next", err, said: 0 }
+  copies[process] = c
+  return c
+}
+
+// Whether a copy has written what came of the file whose program goes to `exe`.
+function isDone(exe: string): boolean {
+  return pathExists(exe + ".done") == true
+}
+
+// The pages of memory that a copy may have and go on with another file: half of what `copiesAtOnce` counts for it.
+const PAGES_AT_MOST = 131072
+function pagesNow(): i32 {
+  const text = readTextFile("/proc/self/statm")
+  return if text is IoError { 0 } else { parseI32(split(text, " ")[1]) ?? 0 }
+}
+
+// The one that compiles a file is done with it: its next command line, or null where it ends.
+function done(): string[] | null {
+  if compilesTo == "" { return null }
+  if !isMade { why(cliAsked().data) }
+  must(writeFile(compilesTo + ".done", []))
+  if !goesOn || pagesNow() > PAGES_AT_MOST { return null }
+  while recordTake() != 0 {}
+  const path = copiesAt + ".next"
+  while true {
+    const next = readTextFile(path)
+    if next is string {
+      must(removeFile(path))
+      const words = split(next, "\0")
+      compilesTo = words[0]
+      return words.slice(1, words.length)
+    }
+    pause()
+  }
 }
 
 function serve(cmd: i32, ask: CliAsk) {
@@ -289,10 +425,9 @@ function serve(cmd: i32, ask: CliAsk) {
   }
 }
 
-// What a copy of this program wrote to stderr at `path`, less its note that `$VL_STD` replaces the carried `std`, which
+// What a copy of this program wrote to stderr, `said`, less its note that `$VL_STD` replaces the carried `std`, which
 // this program says once for all.
-function saidBy(path: string): string {
-  const said = textOf(path)
+function saidBy(said: string): string {
   if !said.startsWith("vl: using std from ") { return said }
   noteStd()
   return said.slice(said.indexOf("\n") + 1, said.length)
@@ -368,25 +503,23 @@ function test(cmd: i32, ask: CliAsk) {
   }
 }
 
-// The one that compiles a test file made no program: the file's part of the report says why.
-function done() {
-  if compilesTo != "" {
-    writeFile(compilesTo + ".why", cliAsked().data.bytes())
-  }
+// Whether the one that compiles a file has written what came of it.
+let isMade = false
+function why(text: string) {
+  must(writeFile(compilesTo + ".why", text.bytes()))
+  isMade = true
 }
 
-// The one that compiles a file is done with it.
-function compiled(): never {
+// The one that compiles a file has done so.
+function compiled() {
   const made = program()
   if made is NoProgram {
-    const why = if made.isBug { "\0" + made.why } else { made.why }
-    writeFile(compilesTo + ".why", why.bytes())
-    finish(1)
+    why(if made.isBug { "\0" + made.why } else { made.why })
+    return
   }
-  const bad = writeFile(compilesTo, made.file)
-  if bad != null { stop(bad.msg) }
+  must(writeFile(compilesTo, made.file))
   letRun(compilesTo.bytes())
-  finish(0)
+  isMade = true
 }
 
 // How many programs run at once: as `--jobs` or `$VL_JOBS` says, or one for each processor.
@@ -445,18 +578,19 @@ function runAll(flags: string[]) {
         }
       } else if next < files.length && compiling < most {
         const file = files[next]
-        const err = scratchFile()
         next += 1
         compiling += 1
-        running[startCompile(file.exe, err, ["test", ...own, ...roots, file.path])] = (code) => {
+        const argv = ["test", ...own, ...roots, file.path]
+        compile(file.exe, argv, true, (said, code) => {
           compiling -= 1
-          file.why = whyNone(file.path, file.exe, err, code)
+          file.why = whyNone(file.path, file.exe, said, code)
           if file.why == null { waiting.push(jobOf(file, 0)) }
-        }
+        })
       } else {
         break
       }
     }
+    if next == files.length { endIdle() }
     if running.length == 0 { return }
     awaitOne()
   }
@@ -506,22 +640,22 @@ function startOr(
   return pid
 }
 
-// Starts a copy of this program by `name` with command line `argv`. It can't see whether this one's stdout is a terminal, so
-// it is told in place of `--color=auto`; `always` and `never` stand behind that and win.
+// Starts a copy of this program by `name` with command line `argv`.
 function startCopy(name: string, argv: string[], err: string): i64 {
-  const rest = argv.slice(1, argv.length).filter((a) => a != "--color=auto")
   return start(
     "/proc/self/exe",
-    [name, argv[0], colorFlag(), ...rest],
+    [name, ...argvOfCopy(argv)],
     made("/dev/null"),
     made(err),
     [],
   )
 }
 
-// Starts the one that writes the program of command line `argv` to `exe`.
-function startCompile(exe: string, err: string, argv: string[]): i64 {
-  return startCopy(COMPILES + exe, argv, err)
+// Command line `argv` for a copy of this program. It can't see whether this one's stdout is a terminal, so it is told in
+// place of `--color=auto`; `always` and `never` stand behind that and win.
+function argvOfCopy(argv: string[]): string[] {
+  const rest = argv.slice(1, argv.length).filter((a) => a != "--color=auto")
+  return [argv[0], colorFlag(), ...rest]
 }
 
 // The line of `lines` that begins what a trap says (`start.vl:writeTraps`), or -1.
@@ -540,14 +674,13 @@ function trapped(said: string, code: i32): boolean {
   return code > 128 || trapIn(split(said, "\n")) >= 0
 }
 
-// Why there is no program at `exe` for the file at `path`, whose compile ended with `code`, or null.
+// Why there is no program at `exe` for the file at `path`, whose compile said `said` and ended with `code`, or null.
 function whyNone(
   path: string,
   exe: string,
-  err: string,
+  said: string,
   code: i32,
 ): string | null {
-  const said = saidBy(err)
   if code == 0 { return null }
   const why = readTextFile(exe + ".why")
   if why is string { return why }
@@ -789,6 +922,7 @@ function runBatch(fields: string[]) {
       compileCase(c, flags, seconds != null)
     }
     while running.length > 0 { awaitOne() }
+    if from + BATCH_CHUNK >= cases.length { endIdle() }
     for c in some {
       runCase(c, seconds != null, fields[0])
       while running.length > 0 { awaitOne() }
@@ -821,18 +955,19 @@ function awaitCase(
 
 function compileCase(c: Case, flags: string[], isTimed: boolean) {
   c.exe = scratchFile()
-  const err = scratchFile()
   const argv = ["run", ...flags, ...roots, c.path]
-  awaitCase(c, isTimed, startCompile(c.exe, err, argv), (code, isLate) => {
-    c.why = if isLate { TOO_LONG } else { whyNoCase(c, err, code) }
-    removeFile(err)
+  const process = compile(c.exe, argv, !isTimed, (said, code) => {
+    c.why = whyNoCase(c, trimEnd(said), code)
+  })
+  const ended = running[process]
+  awaitCase(c, isTimed, process, (code, isLate) => {
+    if isLate { c.why = TOO_LONG } else if ended != null { ended(code) }
   })
 }
 
-// Why case `c` has no program, as its `.err` says it, or null.
-function whyNoCase(c: Case, err: string, code: i32): string | null {
+// Why case `c`, whose compile said `said`, has no program, as its `.err` says it, or null.
+function whyNoCase(c: Case, said: string, code: i32): string | null {
   // A file with a mistake is refused on stderr with exit code 1.
-  const said = trimEnd(saidBy(err))
   const hasWhy = pathExists(c.exe + ".why") == true
   if code == 1 && !hasWhy && !trapped(said, code) {
     for head in ["Error: ", "vl: "] {
@@ -840,7 +975,7 @@ function whyNoCase(c: Case, err: string, code: i32): string | null {
     }
     return said
   }
-  const why = whyNone(c.path, c.exe, err, code)
+  const why = whyNone(c.path, c.exe, said, code)
   if why == null || !why.startsWith("\0") { return why }
   return "the compiler made a mistake: " + why.slice(1, why.length)
 }
@@ -854,6 +989,7 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
     if why != null && bad != null { stop(bad.msg) }
     removeFile(c.exe)
     removeFile(c.exe + ".why")
+    removeFile(c.exe + ".done")
   }
   const fd = made(out)
   if c.why != null {
@@ -996,7 +1132,7 @@ function checkAll(owed: string) {
       const name = "\{CHECKS}\{some.from} \{some.end} \{list}"
       running[startCopy(name, line, err)] = (code) => {
         const from = readChecked("\{list}.\{some.from}", some.from, did)
-        const said = saidBy(err)
+        const said = saidBy(textOf(err))
         if from == some.end { return }
         // One that has checked others first may have ended for what it kept of them, so a fresh one tries again.
         const isFresh = from == some.from

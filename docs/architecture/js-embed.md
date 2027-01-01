@@ -4,10 +4,10 @@
 
 **Status:** partial
 
-**Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
-section, from the checked type and the rep that the import or export signature is written from.
-`runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module
-into an instance.
+**Invariant.** Everything a JavaScript host needs to know of a value that crosses, and of the records and lists it reads
+in place, is in the module's `vl-abi` section, written from the checked type and the rep that the signatures are
+written from, and `runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module into an
+instance.
 
 ## Prevents by construction
 
@@ -24,6 +24,7 @@ into an instance.
 - **Dependence on cross-module type canonicalisation.** A JS host reads a `u8[]` through
   readers the program exports itself, so no second module copies its type section, and nothing
   rests on an engine canonicalising two type sections to the same types.
+- **A host copy of a record that goes stale.** JavaScript has the record itself: each read of a field asks the module.
 - **Copies of the same glue.** The print sinks, `renderF32` and the print stubs exist once, in the
   loader, and every JS host marshals `u8[]` through it.
 
@@ -76,8 +77,8 @@ code-offset delta to the trap renderer.
 
     | generation | the file |
     |---|---|
-    | 1 | its extern rows carry kinds 0-5 only, and no kind has a flag |
-    | 2 | an extern row carries a later kind, which a loader of generation 1 passes as it is, or a kind has a flag |
+    | 1 | its extern rows carry kinds 0-5 only, no kind has a flag, and it has no live types |
+    | 2 | an extern row carries a later kind, which a loader of generation 1 passes as it is, a kind has a flag, or an export returns a record or list that JavaScript reads in place |
   - The package has its own semver. A minor release reads new kinds; a major release drops a
     generation.
   - The loader refuses a generation or kind it does not read, says to update the package, and names
@@ -102,7 +103,9 @@ code-offset delta to the trap renderer.
 - the generation, as one `u8`;
 - four vectors: exported functions, exported globals, extern functions and extern globals;
 - each vector's rows are `name, vec(kind), kind`, where the last kind is the result, or the
-  global's type (a global has no parameters).
+  global's type (a global has no parameters);
+- in generation 2, a vector of the live types (below): a byte that is 1 for a list, the number of its type, and
+  `vec(name, kind)`, its fields, or one element with the name "".
 
 The export rows are those the export section is written from (`compiler/core/abi.vl:shownOf`), so duplicate public
 names and `memory` are dropped exactly as the section drops them.
@@ -117,7 +120,7 @@ names and `memory` are dropped exactly as the section drops them.
 | 5 | `boolean` | `true`/`false` | not a boolean, except that an extern may return 0 or 1 (out: a raw value not 0 or 1) |
 | 6 | `string` | JS string | not a string, or not well-formed (`isWellFormed`); out: not UTF-8 (`TextDecoder` with `fatal`) |
 | 7 | `u8[]` | `Uint8Array`, copied | not a `Uint8Array` |
-| 8 | any other reference | opaque, branded | not a value this instance handed out |
+| 8 | any other reference | a live object for a live type (below), else opaque, branded | not a value this instance handed out |
 | 9 | any other type held as a wasm scalar | a token object | not a token this instance handed out at a position of the same domain key |
 | 10, 11, 12, 13 | `u8`, `i8`, `u16`, `i16` | number | not an integer that the type holds |
 | 14 | `u32` | number | not an integer in [0, 2^32) |
@@ -144,8 +147,8 @@ names and `memory` are dropped exactly as the section drops them.
 - A build stores many types as one reference type, such as `{ k: "a" }` and `{ k: string }`. So after the
   four vectors it writes which kind-8 type may stand in for which, and a loader that finds
   that part refuses the rest by name:
-  - for each position of the export and global rows, in order, the number of its type, or 0 where
-    it is no kind 8;
+  - for each position of the export and global rows, and then of the live types, in order, the number of its
+    type, or 0 where it is no kind 8. `null` beside a type doesn't change its number;
   - for each type, from number 1, `vec(number)`: the types whose positions take its values.
 
   A type goes where its values fit as they are, with `null` left out, since the host can test for it
@@ -201,6 +204,37 @@ allocates nothing in them, so the two rules above hold for it. A long text costs
 what it does by the byte on V8. The last few bytes, a shorter list, and a module built
 without the word helpers go a byte a call.
 
+**Live objects.** JavaScript reads a record or a list that an export returns in place, and can't write it. A *live
+type* is a record or list type, alone or beside `null`, that the result of an exported function has, or a part of
+another live type. Maps, sets, functions, unions of several types and `flat type` records are opaque. So is a record type that
+only parameters have, since no value of it gets out. `compiler/core/live.vl:livesOf` finds them, and the module exports for live type *n*:
+
+- `__vl_live<n>_<i>__` for each field of a record, which reads it, and `__vl_live<n>_size__` and
+  `__vl_live<n>_at__` for a list. They are functions of the program, like those of `nullHelpers`, so they follow however
+  the program stores the type;
+- `__vl_live<n>_read__` and `__vl_live<n>_write__` for a record, which read and write its *slot*.
+
+The slot is a last field `(mut externref)` in each struct that stores a live record type, `null` in a new record. Nothing of the
+program reads it, so it is no part of `==`, a field walk or `toJson`. The loader keeps the record's JavaScript object there,
+so one record is one object. A `WeakMap` would do the same, but one that gets thousands of new keys per frame stops V8's
+collector for 0.1 to 3 s. A list has no slot and uses a `WeakMap`, since a program makes few lists that reach JavaScript.
+Native builds have no live types.
+
+`runtime/loader.js:liveObjects` makes the objects:
+
+- A record's object has an accessor of its own for each field, so `{ ...u }`, `JSON.stringify` and `structuredClone` work.
+  Each setter throws. The prototype is a `Proxy` with only a `set` trap, so that a write to a name that no field has throws too;
+  freezing each object instead takes 1.5 times as long to make one.
+- A list is a `Proxy` over an array, so index reads, loops and the array methods that don't write work. `structuredClone`
+  refuses a `Proxy`; it takes `[...list]`.
+- One record handed out at two live types has an object for each, which shows that type's fields. The second one is in a
+  `WeakMap`. A list has an object for each type too.
+- An object crosses back as its record, to a position that takes its type by the `goes` table. An opaque reference has every
+  type that it was handed out at, and a live object the one it shows. So the table lists, of the types that a value may go
+  to, only those of signatures.
+
+A program whose exports return no record or list has none of this, and keeps its bytes.
+
 **The loader.**
 
 ```js
@@ -238,7 +272,8 @@ vl.instance;               // the raw instance
 ## Interface
 
 - **Producer:** `compiler/core/crossing.vl:crossingOf`, which `abi.vl:abiOf`, `hosts.vl:declareHosts`, `host_entries.vl:nullHelpers`,
-  `unit.vl:helpersOf` and `boundary.vl` read. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
+  `live.vl:livesOf`, `unit.vl:helpersOf` and `boundary.vl` read. `livesOf` gives `Walked.lives`, and `live.vl:slotLives` writes
+  `Layouts.slotted`, which says which structs have a slot. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
   as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**
@@ -251,6 +286,14 @@ vl.instance;               // the raw instance
 ## Gaps
 
 - A record, another list and a union of several types don't cross an extern.
+- A union of several types, a map, a set and a `flat type` record are opaque to JavaScript, which can't read them in place.
+  A `null` in a union that is stored as a box, such as `1 | "a" | null` or two records beside `null`, is opaque with it.
+- A live record costs the program one more reference in each record, which slows loops over many records, most where a
+  loop makes them anew.
+- A kind-9 value is a new token at each read, so a field of a `new` number type or a function never equals itself in
+  JavaScript. A field whose type is `null` alone is such a token too.
+- An exported parameter's own storage may be narrower than the types `goes` allows: `first()` gives `{ hp, pos }`, and handing it
+  to a parameter `{ hp: i32 }` is the engine's `TypeError`.
 - An extern's type that uses `typeof` is refused as not built yet: externs are declared before the values of their module.
   Reading those types where a function's signature is read removes this.
 - A `boolean` extern global is checked when the module loads. A later write by the host to a
@@ -264,6 +307,8 @@ vl.instance;               // the raw instance
 ## How it is checked
 
 - `tests/node/dts.ts`: the rows, `VlApi` and the module's own exports and imports are equal.
+- `tests/node/live.ts`: records and lists read in place at each build level, what each refuses, identity, and that the slot
+  is in no comparison, walk or JSON.
 - `tests/node/loader.ts`: every kind in both directions at the default build and at `-O3`, each refused
   value by name, an unknown generation, a module with no section, and memory after growth.
 - `tests/vl-scripts/runtime_sites.test.vl` refuses a JS or TS file outside the loader that instantiates a

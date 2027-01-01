@@ -196,7 +196,8 @@ How the values of exports and externs cross:
 * A `u8[]` is a `Uint8Array`.
 * A value of a choice, such as `"on" | "off"`, is that string or number.
 * `null` is `null`. `undefined` is not.
-* Any other value of an export (a record, another list) is an opaque object you can pass back to the same instance.
+* A record or another list that an export returns is an object that reads it in place ([Exported records](#exported-records)).
+* Any other value of an export is an opaque object you can pass back to the same instance.
 
 The loader refuses, by name, a value outside its type. Examples are an `i32` argument of `1.5`,
 an extern that returns `undefined` for a `string | null`, a string holding a lone surrogate, such as half an emoji,
@@ -204,7 +205,7 @@ or a string of the program that is not valid UTF-8. The call throws a `VlLoadErr
 rejects with it when the program's top level made the call.
 
 Version 0.1 of the loader knows only `i32`, `i64`, `f32`, `f64` and `boolean` in an extern, and no
-choice or `| null` in an export. It refuses to load a module with more and names the
+choice, `| null` or returned record or list in an export. It refuses to load a module with more and names the
 `vl-abi generation`: update the package to 0.2.0 or later.
 
 `nowMillis`, `monotonicNanos` and `entropyU64` have defaults, so a program using `std:time` or
@@ -223,12 +224,17 @@ await load(bytes, {
 
 `vl.memory.u8()` is a view that follows the memory when it grows.
 
-`vl build --dts app.d.ts` writes a TypeScript declaration with four parts:
+`vl build --dts app.d.ts` writes a TypeScript declaration with these parts:
 
 * `VlApi`: the exports as `load` gives them;
 * `VlExterns`: the `externs` that `load` takes;
 * `VlExports`: the raw wasm exports;
-* `VlImports`: the raw wasm imports.
+* `VlImports`: the raw wasm imports;
+* an interface for each type of [records read in place](#exported-records), under the type's name. A type without a name
+  that TypeScript can use is `VlRecord` and a number, which may change when you add an export: give the type a name.
+  A list that holds itself, such as `type Nest = Nest[]`, has an interface too: `VlList` and a number, without a usable name.
+
+TypeScript also accepts a plain object where a parameter has one of these interfaces, and the loader then refuses it.
 
 **Without the loader.** A compiled module has two import namespaces:
 
@@ -358,13 +364,48 @@ number after its name.
 
 ## Exported records
 
-An entry-module `export function` may take or return a record, a list or a union. A JS host
-gets each one as an opaque object: it can keep it, compare it with `===` and pass it back, but
-it cannot read its fields.
+An entry-module `export function` may take or return a record, a list or a union. With the
+[JavaScript loader](#running-a-module-from-javascript), a host reads a returned record or list in place:
+
+```vl
+type Pos = { x: f64, y: f64 }
+type Unit = { hp: i32, pos: Pos, target: Unit | null }
+const units: Unit[] = [{ hp: 100, pos: { x: 1.0, y: 2.0 }, target: null }]
+
+export function all(): Unit[] { return units }
+export function hurt(u: Unit, by: i32) { u.hp -= by }
+```
+
+```js
+const units = vl.exports.all();
+const u = units[0];
+u.hp; // 100
+vl.exports.hurt(u, 5);
+u.hp; // 95: `u` is the record itself, not a copy
+for (const { pos, hp } of units) draw(pos.x, pos.y, hp);
+```
+
+* **Changes go through exported functions.** `u.hp = 1` and `units.push(u)` throw.
+* **One record is one object**, so `units[0] === units[0]`. If one function returns it as a `Unit` and another as a
+  `{ hp: i32 }`, there are two objects, and each has the fields of its type. The same holds for a list at two types.
+* **A list acts like an array that can't change.** `units[3]`, `length`, `for`, `map` and `filter` work.
+* **Copies:** `{ ...u }`, `JSON.stringify(units)` and `structuredClone(u)` work. `structuredClone` throws for a list, and
+  for a record that holds a list or an opaque value; `structuredClone([...units])` works where the records hold none.
+* **Arguments:** a parameter takes an object that the same instance returned. A plain object or a copy throws.
+* **Opaque:** maps, sets, `flat type` records and unions of several types, such as `Unit | string` or `i32 | string`.
+  A host can keep one, compare it with `===` and pass it back. A function, a number of a `new` type and a choice such as
+  `1 | "a"` are opaque too, and each read may give another object, so `===` does not work on them. Export a function that gives the plain number or compares two.
+* **Only results of functions** are read in place. An `export const` that holds a record isn't on `vl.exports`.
+
+Reading a field calls the module, which takes about 30 ns. To give the host many numbers each frame, or records that the
+program replaces each frame, `storeRows` in `std:buffer` is faster ([std.md](../spec/std.md#std3-3)).
+
+Without the loader, each of these is an opaque object.
 
 `-O` and `-O3` keep the memory layout of every record type an export's or import's signature
 can reach, through fields, list elements and union members. A list of small records that no
 signature reaches may be stored as one array of their fields.
 
 So another wasm module can link against your unit and read those records field by field, whichever
-way each of the two is built.
+way each of the two is built. A record type that JavaScript reads in place has one more field at its end,
+a `(mut externref)` for the loader, which is `null` in a record that wasm makes.
