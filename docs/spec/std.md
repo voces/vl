@@ -355,6 +355,7 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 | `std:str` | string operations that are not built in |
 | `std:task` | `Task`, work that runs already and gives its answer later; what gives one needs no import of it ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `std:test` | writing tests in VL, run by `vl test` |
+| `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16) to [STD3.16b](#std3-16b)) |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later ([STD3.11](#std3-11)) |
 | `std:utf16` | strings as UTF-16 code units, and back |
@@ -1977,3 +1978,145 @@ t.assign({ at: { x: 5, y: 6 } }) // refused: `at` is read-only
 
 > Why: `clone` and `with` may set a `readonly` field, because the record that they set it in is new. `assign` writes a
 > record that others may hold, so it may do what an assignment may ([functions.md §T9.12b](functions.md#t9-12b)).
+
+### <a id="std3-16"></a>**STD3.16** A loop over several threads
+
+`parallel(n, input, job)` from `std:thread` gives the list of `job(input, i)` for each `i` from 0 until `n`, in that order.
+Several threads may share the calls. The result doesn't depend on how many did:
+
+```vl
+import { parallel } from "std:thread"
+
+type Unit = { x: f64, y: f64 }
+type World = { units: readonly Unit[], reach: f64 }
+
+function nearby(w: World, i: i32): i32 {
+  const me = w.units[i]
+  let n = 0
+  for u in w.units {
+    if (u.x - me.x).abs() + (u.y - me.y).abs() <= w.reach { n += 1 }
+  }
+  return n
+}
+const units: Unit[] = [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 9, y: 9 }]
+const counts = parallel(units.length, { units, reach: 3 }, nearby)
+print("\{counts[0]} \{counts[1]} \{counts[2]}") // prints 2 2 1
+```
+
+- `job` is a function that only calculates ([STD3.16a](#std3-16a)).
+- The jobs read a copy of `input` as `clone` makes it ([STD3.15](#std3-15)), from the time of the call. So a record in it
+  has only the fields that its type names.
+- Each result is a copy too, made on its own. Two results share no record, list, map or set, also where both jobs gave the
+  same part of the input. What one result holds in two places is one value in it ([STD3.15a](#std3-15a)).
+- `parallel` returns when all results are there. No other code of the program runs in the meantime.
+- If a job stops the program, the program stops as in a loop: on the first such `i`, with the same message, once all jobs
+  before it have ended.
+- With an `n` of 0 or less, `job` isn't called, and the list is empty.
+- When the program runs out of stack or memory isn't fixed ([diagnostics.md §D6.6](diagnostics.md#d6-6)). Copies and more
+  threads can make that happen sooner.
+
+> Why: How many threads there are differs from one computer to the next. A program that is right on one has to be right on
+> all.
+
+> Status: partial: all calls run on the thread of the caller. An input or a result that `clone` can't copy is refused with
+> an error that points into `std`, and so is a job that gives no value.
+
+### <a id="std3-16a"></a>**STD3.16a** What a job may do
+
+The result of a job rests only on its input, its number and constants. So neither it nor a function that it calls may:
+
+- write to the input, or to a variable outside the job;
+- read a `let` of a module, or a `const` with a list, map, set or record that other code could write to;
+- print, read a clock or a file, or call the host in any other way;
+- ask whether an object of the input is one that a constant holds, by `===` or in an identity map, as it never is in a copy.
+
+The input and the result hold no function, and a job that is a lambda uses no variable of the function around it. Otherwise a
+job is a function as any other: it changes what it made, passes lambdas that use its variables to other functions, calls
+itself, and calls `parallel`:
+
+```vl
+import { parallel } from "std:thread"
+
+const LIMIT = 10
+const scores = [[3, 12], [7, 8, 20]]
+const tops = parallel(scores.length, scores, (all, i) => {
+  const low = all[i].filter((x) => x < LIMIT + i)
+  low.push(i)
+  return low
+})
+print("\{tops[0].length} \{tops[1].length}") // prints 2 3
+```
+
+A call with any other function is refused, and the message says what the job does:
+
+```vl
+import { parallel } from "std:thread"
+
+let bonus = 0
+bonus += 1
+function score(points: readonly i32[], i: i32): i32 { return points[i] + bonus }
+print(parallel(2, [3, 4], score)[0]) // refused: `score` can't be a job: it reads `bonus`, which can change
+```
+
+The call has to name the function or hold a lambda. A value of a written function type is refused, since it may be any
+function:
+
+```vl
+import { parallel } from "std:thread"
+
+function total(job: (i32, i32) => i32): i32 {
+  let sum = 0
+  for x in parallel(3, 1, job) { sum += x } // refused: a job has to be a function that the call names
+  return sum
+}
+print(total((q, i) => q + i))
+```
+
+A function of yours can pass a job on if its parameter for the job has no type, or one with type parameters. Each call of it
+is then checked by itself.
+
+> Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.
+
+### <a id="std3-16b"></a>**STD3.16b** Writing results to the items of a list
+
+`list.parallelInto(input, job)` from `std:thread` writes the result of `job(input, i)` to item `i` of `list`, for each item:
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { name: string, x: f64, vx: f64 }
+const units: Unit[] = [{ name: "a", x: 1, vx: 2 }, { name: "b", x: 5, vx: -1 }]
+units.parallelInto({ units, dt: 0.5 }, (w, i) => {
+  const u = w.units[i]
+  return { x: u.x + u.vx * w.dt }
+})
+print("\{units[0].name} \{units[0].x} \{units[1].x}") // prints a 2 4.5
+```
+
+- If the job's result type is a record, each item has to be one too. The result sets the fields that this type names, and the
+  item keeps the others and stays the same record. A field that the item's type lacks or has as `readonly` is an error.
+- With any other result type, also a union or `Unit | null`, the result takes the item's place in the list.
+- Nothing is written until all results are there. So `input` may hold the list, and each job sees every item as it was.
+- The writes go in the order of the list. A record that is in the list twice keeps the later result.
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { name: string, hp: i32 }
+const units: Unit[] = [{ name: "a", hp: 3 }]
+units.parallelInto(2, (q, _i) => ({ mana: q })) // refused: no field 'mana' on Unit
+```
+
+A result is a copy ([STD3.16](#std3-16)), with all that it holds. So an item can't get a reference to another item this way.
+Give its place in the list or its id instead:
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { hp: i32, target: Unit | null }
+const units: Unit[] = [{ hp: 5, target: null }, { hp: 5, target: null }]
+units.parallelInto(units, (us, i) => ({ target: us[1 - i] }))
+print(units[0].target === units[1]) // prints false
+```
+
+> Why: Every job sees the same input and the caller alone writes, so the order in which the jobs ran never shows.
