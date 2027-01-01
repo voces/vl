@@ -111,7 +111,7 @@ An `extern function` can't take or return the last two rows, and the compiler sa
 A record or a list is not a copy: `vl.exports.cart()[0].price` is the value at that moment. JavaScript can't write to it,
 so export a function that makes the change. To keep a copy of a list, use `structuredClone([...list])`.
 
-## Timers and WebSockets
+## Timers, WebSockets and requests
 
 A program can use `after` and `every` from `std:timer`. They run on the page's or Node's own event loop, the first one
 after `load` has returned, and Node stays alive while one is left. A program with a timer that repeats for ever should
@@ -120,10 +120,13 @@ export a function that cancels it.
 `connect` from `std:websocket` opens a WebSocket with the page's or Node's own `WebSocket`, which Node has from version 22.
 Its functions are called as those of timers are. A page that came over `https:` can only open `wss:` addresses.
 
-`await vl.ended` waits until no timer and no WebSocket is left. Read `vl.ended` again after a call that makes one.
+`fetch` from `std:http` asks a server with the page's or Node's own `fetch`, by the rules of the page: another site's server has to
+allow the page to read its answer.
 
-If a function of a timer or a WebSocket fails, `vl.ended` rejects with the error, and no timer of the program is called again, also none that
-an export makes later, and its WebSockets are closed: load the program anew. An error that nobody handles is an unhandled rejection, which ends Node. So
+`await vl.ended` waits until no timer, WebSocket or request is left. Read `vl.ended` again after a call that makes one.
+
+If a function of a timer, a WebSocket or a request fails, `vl.ended` rejects with the error, and no timer of the program is called again, also none that
+an export makes later, and its WebSockets and requests are closed: load the program anew. An error that nobody handles is an unhandled rejection, which ends Node. So
 attach to `vl.ended` right after `load`, and after each call of an export that makes timers, as it is a new promise each
 time the program gets a timer while it has none:
 

@@ -3617,9 +3617,14 @@ fn register_fs_imports(
         if lacking(name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
             if *mark == "loader" {
+                // `fetch` has no native body.
+                let (what, instead) = match module {
+                    "http" => ("`fetch` of ", ""),
+                    _ => ("", ", or build it with `vl build --target=linux-x64`"),
+                };
                 bail!(
-                    "the program uses `std:{module}`, which this engine does not provide: run it with \
-                     `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
+                    "the program uses {what}`std:{module}`, which this engine does not provide: run it with \
+                     `vl run --engine=node`{instead}"
                 );
             }
             bail!(

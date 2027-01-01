@@ -1,4 +1,4 @@
-// `std:http` — an HTTP server: a function from a request to its response.
+// `std:http` — requests to a server with `fetch`, and an HTTP server: a function from a request to its response.
 //
 //     import { Request, json, serve, text } from "std:http"
 //     const app = (q: Request) => if q.path == "/" { json([1, 2]) } else { text("none", status: 404) }
@@ -7,11 +7,14 @@
 // Most tests call `app` with `testRequest`, on any host. `serve` needs `vl build --target=linux-x64`, and only this machine
 // reaches it unless a `host` is given. An error that stops a handler ends the whole server. `text` and `json` are short
 // since every handler has them: import them `as` another name if yours clash. NOT here: HTTPS and HTTP/2, which a server
-// such as nginx in front adds, streaming (bodies are whole, in memory), the client's address, a client, files, routing.
+// such as nginx in front adds, streaming (bodies are whole, in memory), the client's address, files, routing.
 
 import {
   Connection,
   EADDRINUSE,
+  EINVAL,
+  EIO,
+  ETIMEDOUT,
   Handlers,
   IoError,
   Listener,
@@ -23,9 +26,11 @@ import {
   resume,
   send,
 } from "std:net"
+import { parseI32 } from "std:fmt"
 import { Instant, epochMillis, toPlainDateTimeUtc } from "std:date"
 import { JsonError, fromJson, toJson } from "std:json"
-import { Timer, ask } from "std:loop"
+import { Task, finish, newTask } from "std:work"
+import { Timer, ask, eachTurn } from "std:loop"
 import { Utf8Error, decodeUtf8, decodeUtf8At, decodeUtf8Lossy } from "std:utf8"
 import { after, cancel, every } from "std:timer"
 import { decodeUtf8Unchecked, zeroBytes } from "std:bytes"
@@ -360,6 +365,217 @@ export type Server = new {
   isMaking: boolean,
 }
 
+// ── asking a server ────────────────────────────────────────────────────────
+//
+// `fetch(url)` asks a server, in a web page and in Node, with the host's own `fetch`. It gives a `Task`, so the program goes
+// on meanwhile:
+//
+// ```vl
+// import { IoError, fetch, readText } from "std:http"
+//
+// fetch("https://example.com/news").onDone((r) => {
+//   if r is IoError { print(r.msg); return }
+//   if r.status != 200 { print("status \{r.status}"); return }
+//   print(r.readText())
+// })
+// ```
+//
+// - **A status such as 404 is an answer.** An `IoError` means that there is none. Its `code` is one of `std:net`:
+//   `ETIMEDOUT` after the time limit, `EINVAL` for a request that can't be made, and `EIO` for a lost connection, an
+//   answer that is too large, and all else.
+// - **In a page the browser may withhold an answer** from another site, whose server has to allow the page with a header
+//   such as `access-control-allow-origin`. It doesn't tell the program so: this looks like a lost connection.
+// - **`limits`** holds `requestSeconds`, 60 for all of the request, and `bodyBytes`, 16777216 for the answer's body, which is
+//   counted while it comes, after unpacking. Passing one ends the request. Each is at least 1, `bodyBytes` at least 0, and
+//   anything else stops the program. In a page the time also counts while the browser has others to the same server to do
+//   first.
+// - **`method`, `headers` and `body`** are sent as given, and a text as UTF-8. Nothing says what a body is, so add a
+//   `content-type`. A page can't set some headers, such as `cookie` and `host`, and the browser leaves them out.
+// - **`cancel()` of the task** closes the request at once.
+// - **Redirects are followed**, and the `Response` is that of the last address. Its body is unpacked, so
+//   `content-encoding` and `content-length` may not fit it. A page never sees `cookies`.
+// - An `url` without a host, such as `/news`, is one of the page's own server. Node has none.
+//
+// ```vl
+// import { fetch } from "std:http"
+//
+// const headers = Map<string, string>()
+// headers["content-type"] = "application/json"
+// const saving = fetch(
+//   "/notes",
+//   method: "POST",
+//   headers: headers,
+//   body: "[1, 2]",
+//   limits: { requestSeconds: 5 },
+// )
+// saving.detach()
+// ```
+//
+// Not yet: native programs, and an answer that is read while it comes.
+
+// What an answer of `fetch` may take, at most: bytes of its body once unpacked (16777216), and seconds for the whole request
+// (60). What is left out has the value in brackets. `fetch` stops the program if `requestSeconds` is below 1 or `bodyBytes`
+// below 0.
+export type FetchLimits = {
+  bodyBytes: i32 | null,
+  requestSeconds: i32 | null,
+}
+
+type Asked = {
+  task: Task<Response | IoError>,
+  most: i32,
+  clock: Timer,
+}
+
+// The requests without an answer, by the host's number.
+const asked: Map<i32, Asked> = Map()
+let isAsking = false
+
+// Asks the server at `url`, in a web page and in Node: a native program can't yet. Any status is a `Response`, also 404, and an
+// `IoError` says why there is none. In a page it may also be that the browser withholds the answer of another site. `cancel` of
+// the task closes the request. Header names and `method` are those of HTTP; say with a `content-type` what a `body` is.
+export function fetch(
+  url: string,
+  method: string = "GET",
+  headers: readonly Map<string, string> | null = null,
+  body: string | readonly u8[] = "",
+  limits: FetchLimits | null = null,
+): Task<Response | IoError> {
+  const most = limits?.bodyBytes ?? 16777216
+  const seconds = limits?.requestSeconds ?? 60
+  if most < 0 || seconds < 1 {
+    __trap__(
+      "std:http.fetch: `requestSeconds` is at least 1, and `bodyBytes` at least 0",
+    )
+  }
+  let id = -1
+  const task = newTask<Response | IoError>(() => { forget(id) })
+  const head = headOf(url, method, headers)
+  if head is IoError {
+    finish(task, head)
+    return task
+  }
+  if !isAsking {
+    isAsking = true
+    eachTurn(takeAnswers)
+  }
+  id = __http_begin__(
+    head,
+    if body is string { body.bytes() } else { body },
+    most,
+  )
+  const clock = after(seconds as i64 * 1000, (_) => {
+    forget(id)
+    finish(
+      task,
+      failure(
+        "no whole answer within the limit `requestSeconds: \{seconds}`",
+        ETIMEDOUT,
+      ),
+    )
+  })
+  asked[id] = { task, most, clock }
+  return task
+}
+
+function failure(msg: string, code: i32 = EIO): IoError { return { code, msg } }
+
+// Ends a request at the host, and its clock.
+function forget(id: i32) {
+  const a = asked[id]
+  if a == null { return }
+  asked.delete(id)
+  __http_abort__(id)
+  a.clock.cancel()
+}
+
+// What the host needs beside the body. A line feed is what separates the parts.
+function headOf(
+  url: string,
+  method: string,
+  headers: readonly Map<string, string> | null,
+): u8[] | IoError {
+  const scheme = url.indexOf(":")
+  const path = url.indexOf("/")
+  if scheme >= 0 && (path < 0 || scheme < path) {
+    const s = url.slice(0, scheme).toLowerAscii()
+    if s != "http" && s != "https" {
+      return failure(
+        "the address doesn't begin with `http:` or `https:`",
+        EINVAL,
+      )
+    }
+  }
+  const out: u8[] = []
+  const add = (part: string): boolean => {
+    for b in part.bytes() {
+      if b < ' ' && b != '\t' || b == 127 { return false }
+      out.push(b)
+    }
+    return true
+  }
+  if !add(method) {
+    return failure("a method with a control character", EINVAL)
+  }
+  out.push('\n')
+  if !add(url) { return failure("an address with a control character", EINVAL) }
+  if headers != null {
+    for name, value in headers {
+      out.push('\n')
+      const isName = add(name)
+      out.push('\n')
+      if !isName || !add(value) {
+        return failure("a header with a control character", EINVAL)
+      }
+    }
+  }
+  return out
+}
+
+// Ends the tasks of the requests that the host is done with.
+function takeAnswers() {
+  while true {
+    const event = __http_next__()
+    if event < 0 { return }
+    const id = event ~/ 4
+    const head = __http_head__()
+    const a = asked[id]
+    if a == null { continue }
+    asked.delete(id)
+    a.clock.cancel()
+    finish(a.task, answerOf(event % 4, head, a.most))
+  }
+}
+
+function answerOf(kind: i32, head: u8[], most: i32): Response | IoError {
+  if kind == 3 {
+    return failure("an answer longer than the limit `bodyBytes: \{most}`")
+  }
+  const said = head.decodeUtf8Lossy()
+  if kind == 1 { return failure(said, EINVAL) }
+  if kind == 2 {
+    return failure(
+      if said != "" { said } else { "no connection, or the browser withholds the answer, as the server doesn't allow this page's site to read it (CORS)" },
+    )
+  }
+  const parts = said.split("\n")
+  const headers = Map<string, string>()
+  const cookies: string[] = []
+  for i in 1 until parts.length step 2 {
+    if parts[i] == "set-cookie" {
+      cookies.push(parts[i + 1])
+    } else {
+      headers[parts[i]] = parts[i + 1]
+    }
+  }
+  return {
+    status: parts[0].parseI32() ?? 0,
+    headers,
+    cookies,
+    body: __http_body__(),
+  }
+}
+
 // ── what a handler uses ──────────────────────────────────────────────────────
 
 // A response of text, or of HTML: `text(page, contentType: "text/html; charset=utf-8")`.
@@ -385,7 +601,7 @@ export function json<T>(value: T, status: i32 = 200): Response {
 }
 
 // The body as text.
-export function readText(self: Request): string | Utf8Error {
+export function readText(self: Request | Response): string | Utf8Error {
   return decodeUtf8(self.body)
 }
 
@@ -393,7 +609,7 @@ export function readText(self: Request): string | Utf8Error {
 // field `badBody` is refused when compiling. The content type isn't looked at: a server that knows its users by cookies has to
 // test `q.headers["content-type"]` or `"origin"`, as any site's page can send it text.
 export function readJson<T>(
-  self: Request,
+  self: Request | Response,
   strict: boolean = false,
 ): T | BadBody {
   noBadBody<T>()

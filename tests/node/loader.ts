@@ -26,6 +26,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { defaultExterns, load, printImports, VlLoadError } from "../../runtime/loader.js";
 import { assertEq, binaryen, build, ROOT, SKIP } from "./support/vl.ts";
 
@@ -765,12 +766,12 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
     };
     try {
       const a = await begun(url);
-      a.x.send("fr\u00fch");
+      a.x.send("früh");
       a.x.bytes(300);
       assertEq(a.x.unsent(), 305n, "what waits before the socket is open");
       a.x.send("end");
       await a.vl.ended;
-      assertEq(a.lines, ["open false", "fr\u00fch false", "300 bytes false", "closed 4001 enough false"], "what came");
+      assertEq(a.lines, ["open false", "früh false", "300 bytes false", "closed 4001 enough false"], "what came");
       a.x.send("late");
       a.x.open(url, 1000);
       a.x.close(4000, "x");
@@ -871,6 +872,181 @@ test("loader: a socket that the host ends with the code 0 has failed, and says w
     globalThis.WebSocket = own;
   }
   assertEq(lines, ["1006 refused"], "what `close` gets");
+});
+
+// A server with an answer of each kind. `cut` counts the requests whose client left before the end.
+async function answeringServer() {
+  const seen = { asked: 0, cut: 0 };
+  const server = createServer((q, r) => {
+    seen.asked++;
+    r.on("close", () => {
+      if (!r.writableFinished) seen.cut++;
+    });
+    if (q.url === "/echo") {
+      r.setHeader("x-sent", Buffer.from(String(q.headers["x-sent"] ?? "-"), "latin1").toString("latin1"));
+      r.setHeader("set-cookie", ["a=1", "b=2"]);
+      const parts: Buffer[] = [Buffer.from(`${q.method} `)];
+      q.on("data", (b: Buffer) => parts.push(b));
+      q.on("end", () => r.end(Buffer.concat(parts)));
+    } else if (q.url === "/zip") {
+      r.setHeader("content-encoding", "gzip");
+      r.end(gzipSync(Buffer.alloc(5000, 65)));
+    } else if (q.url === "/drip") {
+      r.write("a");
+      const t = setInterval(() => r.write("a"), 10);
+      r.on("close", () => clearInterval(t));
+    } else if (q.url === "/cut") {
+      r.write("a");
+      setTimeout(() => r.destroy(), 20);
+    } else if (q.url === "/moved") r.writeHead(302, { location: "/echo" }).end();
+    else if (q.url === "/some") setTimeout(() => r.end("some"), 20);
+    else if (q.url !== "/never") r.writeHead(404).end("none");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const close = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  return { seen, at: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close };
+}
+
+const REQUESTS = `
+import { IoError, Response, fetch } from "std:http"
+import { Task } from "std:task"
+import { decodeUtf8Lossy } from "std:utf8"
+let inside = false
+let last: Task<Response | IoError> | null = null
+export let answers = 0
+export function ask(url: string, method: string, body: string, most: i32, seconds: i32) {
+  inside = true
+  const headers = Map<string, string>()
+  headers["x-sent"] = "früh"
+  const t = fetch(url, method: method, headers: headers, body: body, limits: { bodyBytes: most, requestSeconds: seconds })
+  t.onEnd(() => { print("end") })
+  t.onDone((r) => {
+    answers += 1
+    if r is IoError { print("\\{r.code} \\{r.msg} \\{inside}"); return }
+    const text = if r.body.length > 100 { "\\{r.body.length} bytes" } else { r.body.decodeUtf8Lossy() }
+    print("\\{r.status} \\{r.headers["x-sent"] ?? "-"} \\{r.cookies.length} \\{text} \\{inside}")
+  })
+  last = t
+  inside = false
+}
+export function cancel() { inside = true; last?.cancel(); inside = false }
+`;
+
+for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
+  test(`loader: requests ${flags.join(" ")}`, { skip: SKIP }, async () => {
+    const bytes = build(REQUESTS, flags);
+    const server = await answeringServer();
+    const begun = async (path: string, method = "GET", body = "", most = 10000, seconds = 30) => {
+      const lines: string[] = [];
+      const vl = await load(bytes, { print: (l) => lines.push(l), trap: () => {} });
+      vl.exports.ask(path.startsWith("/") ? server.at + path : path, method, body, most, seconds);
+      return { vl, x: vl.exports, lines };
+    };
+    const answer = async (...a: Parameters<typeof begun>) => {
+      const b = await begun(...a);
+      await b.vl.ended;
+      assertEq(b.lines[0], "end", "`onEnd` comes first");
+      return b.lines.slice(1).join("|");
+    };
+    const until = async (f: () => boolean) => {
+      for (let k = 0; !f(); k++) {
+        if (k > 1000) throw new Error("it never came");
+        await pause(5);
+      }
+    };
+    try {
+      assertEq(await answer("/echo"), "200 früh 2 GET  false", "an answer, its headers and cookies");
+      assertEq(await answer("/echo", "POST", "hé"), "200 früh 2 POST hé false", "a body");
+      assertEq(await answer("/echo", "HEAD"), "200 früh 2  false", "an answer without a body");
+      assertEq(await answer("/gone"), "404 - 0 none false", "a status is an answer");
+      assertEq(await answer("/moved"), "200 früh 2 GET  false", "a redirect is followed");
+      assertEq(await answer("/zip", "GET", "", 5000), "200 - 0 5000 bytes false", "a body as large as the limit, unpacked");
+      assertEq(await answer("/zip", "GET", "", 4999), "29 an answer longer than the limit `bodyBytes: 4999` false", "one that is larger");
+      assertEq((await answer("/cut")).startsWith("29 "), true, "a connection that is lost");
+      assertEq((await answer("http://127.0.0.1:9/")).startsWith("29 "), true, "no server");
+      assertEq((await answer("/echo", "A B")).startsWith("28 "), true, "a method that is none");
+      assertEq((await answer("/echo", "GET", "x")).startsWith("28 "), true, "a body that GET can't have");
+      assertEq(await answer("file:///etc/passwd"), "28 the address doesn't begin with `http:` or `https:` false", "a file");
+      assertEq(await answer("/a\nb"), "28 an address with a control character false", "a line feed");
+
+      const before = server.seen.cut;
+      assertEq(await answer("/drip", "GET", "", 10000, 1), "73 no whole answer within the limit `requestSeconds: 1` false", "one that never ends");
+      await until(() => server.seen.cut === before + 1);
+      for (const [n, path] of ["/never", "/drip"].entries()) {
+        const asked = server.seen.asked;
+        const b = await begun(path);
+        await until(() => server.seen.asked > asked);
+        await pause(30);
+        b.x.cancel();
+        assertEq(b.lines, ["end"], "`onEnd` runs inside `cancel`");
+        await b.vl.ended;
+        await until(() => server.seen.cut === before + 2 + n);
+        assertEq(b.lines, ["end"], "no answer comes after `cancel`");
+      }
+
+      const many = await begun("/some");
+      for (let k = 1; k < 1000; k++) many.x.ask(`${server.at}/some`, "GET", "", 4, 30);
+      await many.vl.ended;
+      assertEq([many.x.answers, new Set(many.lines)], [1000, new Set(["end", "200 - 0 some false"])], "a thousand at once");
+    } finally {
+      server.close();
+    }
+  });
+}
+
+test("loader: an error ends the requests, and a socket and a request go together", { skip: SKIP || !hasWebSocket }, async () => {
+  const server = await answeringServer();
+  try {
+    const both = build(`
+import { connect } from "std:websocket"
+import { fetch } from "std:http"
+const few = [1]
+let n = 0
+connect("ws://127.0.0.1:1/", (_) => ({ close: (_) => { print("closed") } }))
+fetch("${server.at}/some").onDone((_) => { print("answer"); connect("ws://127.0.0.1:1/", (_) => ({ close: (_) => { print("closed") } })) })
+export function fail() {
+  fetch("${server.at}/never").detach()
+  fetch("${server.at}/some").onDone((_) => { n = 7; print(few[n]) })
+}
+`);
+    const lines: string[] = [];
+    const vl = await load(both, { print: (l) => lines.push(l), trap: () => {} });
+    await vl.ended;
+    assertEq(lines, ["closed", "answer", "closed"], "each hears of its own");
+    vl.exports.fail();
+    const e = await vl.ended.then(() => null, (e: unknown) => e);
+    assertEq(e instanceof WebAssembly.RuntimeError, true, "`ended` rejects with the error");
+    for (let k = 0; server.seen.cut === 0; k++) {
+      if (k > 200) throw new Error("the other request goes on");
+      await pause(5);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("loader: where a page hears no reason, the error says what it may be", { skip: SKIP }, async () => {
+  const own = globalThis.fetch;
+  const g = globalThis as unknown as { document?: unknown; fetch: unknown };
+  const lines: string[] = [];
+  try {
+    g.document = {};
+    g.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+    const vl = await load(build(REQUESTS), { print: (l) => lines.push(l) });
+    vl.exports.ask("http://a.example/", "GET", "", 1, 1);
+    await vl.ended;
+  } finally {
+    delete g.document;
+    g.fetch = own;
+  }
+  assertEq(
+    lines[1],
+    "29 no connection, or the browser withholds the answer, as the server doesn't allow this page's site to read it (CORS) false",
+    "what it says",
+  );
 });
 
 test("loader: a program without timers has ended once it is loaded", { skip: SKIP }, async () => {

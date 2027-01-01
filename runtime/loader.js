@@ -883,39 +883,106 @@ function copierFor(raw) {
   };
 }
 
-// ── WebSockets ───────────────────────────────────────────────────────────────
+// ── sockets and requests, and what comes of them ─────────────────────────────
+
+/** @typedef {{ bytesOf: (list: unknown) => Uint8Array, listOf: (bytes: Uint8Array) => unknown, opened: () => void, arrived: () => void }} ToProgram */
 
 /**
- * The page's or Node's own WebSockets, as `std:websocket` opens them: the floor's `__websocket_…__` rows, by which std sends, and
- * takes what came. `arrived` is called for an event, never while a row runs, and `opened` for a new socket.
- * @param {{ bytesOf: (list: unknown) => Uint8Array, listOf: (bytes: Uint8Array) => unknown, opened: () => void, arrived: () => void }} to
+ * What a program has open at the host, such as sockets, and what came of it, which std takes by events. `arrived` is
+ * called for an event, never while a row runs, and `opened` for a new thing. `T` is what the host holds for one, and `D` is
+ * what an event brings. An event is 4 times the thing's number, and its kind, below 4.
+ * @template T, D
+ * @param {ToProgram} to
+ * @param {string} many what they are called in an error
+ * @param {number} last the least kind after which nothing more comes of a thing
+ * @param {(held: T) => void} end ends one
  */
-function hostSockets(to) {
-  /** @typedef {{ ws: WebSocket | null, early: (string | Uint8Array)[], waiting: number, isClosing: boolean, why: string }} Held */
-  /** @type {Map<number, Held>} */
+function hostThings(to, many, last, end) {
+  /** @type {Map<number, T>} */
   const open = new Map();
-  /** @type {{ event: number, data: Uint8Array }[]} */
+  /** @type {{ event: number, data: D }[]} */
   let events = [];
   // How many of them the turn takes: none that came of the turn itself, so that the event loop gets its time.
   let toTake = 0;
-  /** @type {Uint8Array} */
-  let data = new Uint8Array(0);
+  /** @type {D | undefined} */
+  let data;
   let made = 0;
   let isInRow = false;
   let isDropped = false;
-  // How many sockets were opened by what still runs, which may be `load`: one that fails at once may say so too early.
+  // How many things were opened by what still runs, which may be `load`: one that fails at once may say so too early.
   let fresh = 0;
-  /** @param {number} id @param {number} kind @param {Uint8Array} [bytes] */
-  const add = (id, kind, bytes = new Uint8Array(0)) => {
-    if (!open.has(id)) return;
-    events.push({ event: id * 4 + kind, data: bytes });
-    if (isInRow) setTimeout(arrive, 0);
-    else if (fresh === 0) arrive();
-  };
   // What a turn before took is no event any more.
   const arrive = () => {
     if (events.length > 0) to.arrived();
   };
+  /** @template R @param {() => R} f @returns {R} */
+  const row = (f) => {
+    isInRow = true;
+    try {
+      return f();
+    } finally {
+      isInRow = false;
+    }
+  };
+  return {
+    open,
+    row,
+    /** @param {number} id @param {number} kind @param {D} brought */
+    add(id, kind, brought) {
+      if (!open.has(id)) return;
+      events.push({ event: id * 4 + kind, data: brought });
+      if (isInRow) setTimeout(arrive, 0);
+      else if (fresh === 0) arrive();
+    },
+    /** Gives a new thing its number, and begins it. @param {T} held @param {(id: number) => void} begin */
+    make: (held, begin) =>
+      row(() => {
+        // std counts in `i32`, with the kind of an event beside the number.
+        if (made === 2 ** 29) throw new VlLoadError(`the program has opened 536870912 ${many}, and can't open another`);
+        const id = made++;
+        if (isDropped) return id;
+        open.set(id, held);
+        to.opened();
+        fresh++;
+        setTimeout(() => {
+          fresh--;
+          arrive();
+        }, 0);
+        begin(id);
+        return id;
+      }),
+    /** A turn begins. */
+    begin() {
+      toTake = events.length;
+    },
+    /** Ends them all, tells nothing more of them, and opens none from now on. */
+    drop() {
+      isDropped = true;
+      const all = [...open.values()];
+      open.clear();
+      events = [];
+      for (const held of all) row(() => end(held));
+    },
+    /** Takes the next event, or gives -1. `data` has what it brought. */
+    next() {
+      const e = toTake > 0 ? events.shift() : undefined;
+      if (!e) return -1;
+      toTake--;
+      data = e.data;
+      if (e.event % 4 >= last) open.delete(Math.floor(e.event / 4));
+      return e.event;
+    },
+    data: () => /** @type {D} */ (data),
+  };
+}
+
+/** The page's or Node's own WebSockets, as `std:websocket` opens them by the floor's `__websocket_…__` rows. @param {ToProgram} to */
+function hostSockets(to) {
+  /** @typedef {{ ws: WebSocket | null, early: (string | Uint8Array)[], waiting: number, isClosing: boolean, why: string }} Held */
+  const own = hostThings(to, "WebSockets", 3, (/** @type {Held} */ s) => s.ws?.close());
+  const { open, row } = own;
+  /** @param {number} id @param {number} kind @param {Uint8Array} [bytes] */
+  const add = (id, kind, bytes = new Uint8Array(0)) => own.add(id, kind, bytes);
   /** @param {number} id @param {number} code @param {string} reason */
   const over = (id, code, reason) => {
     const s = enc.encode(reason);
@@ -953,49 +1020,15 @@ function hostSockets(to) {
       over(id, code, e.reason || (code === 1006 ? s.why : ""));
     };
   };
-  /** @template T @param {() => T} f @returns {T} */
-  const row = (f) => {
-    isInRow = true;
-    try {
-      return f();
-    } finally {
-      isInRow = false;
-    }
-  };
   return {
-    isLeft: () => open.size > 0,
-    /** A turn begins. */
-    begin() {
-      toTake = events.length;
-    },
-    /** Ends them all, tells nothing more of them, and opens none from now on. */
-    drop() {
-      isDropped = true;
-      const all = [...open.values()];
-      open.clear();
-      events = [];
-      for (const s of all) row(() => s.ws?.close());
-    },
+    ...own,
     rows: {
       /** @param {unknown} url */
-      __websocket_open__: (url) =>
-        row(() => {
-          // std counts in `i32`, with the kind of an event beside the number.
-          if (made === 2 ** 29) throw new VlLoadError("the program has opened 536870912 WebSockets, and can't open another");
-          const id = made++;
-          if (isDropped) return id;
-          /** @type {Held} */
-          const s = { ws: null, early: [], waiting: 0, isClosing: false, why: "" };
-          open.set(id, s);
-          to.opened();
-          fresh++;
-          setTimeout(() => {
-            fresh--;
-            arrive();
-          }, 0);
-          begin(id, utf8(false).decode(to.bytesOf(url)), s);
-          return id;
-        }),
+      __websocket_open__: (url) => {
+        /** @type {Held} */
+        const s = { ws: null, early: [], waiting: 0, isClosing: false, why: "" };
+        return own.make(s, (id) => begin(id, utf8(false).decode(to.bytesOf(url)), s));
+      },
       /** @param {number} id @param {unknown} list @param {number} isText */
       __websocket_send__: (id, list, isText) =>
         row(() => {
@@ -1036,15 +1069,96 @@ function hostSockets(to) {
           over(id, code, why);
           return 0;
         }),
-      __websocket_next__: () => {
-        const e = toTake > 0 ? events.shift() : undefined;
-        if (!e) return -1;
-        toTake--;
-        data = e.data;
-        if (e.event % 4 === 3) open.delete(Math.floor(e.event / 4));
-        return e.event;
+      __websocket_next__: own.next,
+      __websocket_data__: () => to.listOf(own.data()),
+    },
+  };
+}
+
+/** A text whose characters are the bytes `b`, as the host's headers have them. @param {Uint8Array} b */
+const byteText = (b) => {
+  let s = "";
+  for (const x of b) s += String.fromCharCode(x);
+  return s;
+};
+/** The same back. @param {string} s */
+const textBytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+
+/** Why a request failed, as far as the host says. @param {any} e @returns {string} */
+const whyFailed = (e) => e?.cause?.message || e?.cause?.code || e?.message || String(e);
+
+/** Requests by the page's or Node's own `fetch`, as `std:http` makes them by the floor's `__http_…__` rows. @param {ToProgram} to */
+function hostRequests(to) {
+  /** @typedef {{ head: Uint8Array, body: Uint8Array }} Came */
+  const own = hostThings(to, "requests", 0, (/** @type {AbortController} */ stop) => stop.abort());
+  const { open } = own;
+  const NONE = new Uint8Array(0);
+  /** @param {number} id @param {number} kind @param {Uint8Array} head @param {Uint8Array} [body] */
+  const over = (id, kind, head, body = NONE) => own.add(id, kind, /** @type {Came} */ ({ head, body }));
+  /** @param {number} id @param {string[]} asked @param {Uint8Array} sent @param {number} most @param {AbortController} stop */
+  const begin = async (id, asked, sent, most, stop) => {
+    /** @type {Request} */
+    let q;
+    try {
+      const [method, url] = asked;
+      const headers = new Headers();
+      for (let k = 2; k < asked.length; k += 2) headers.append(asked[k], asked[k + 1]);
+      const body = sent.length > 0 ? /** @type {BodyInit} */ (sent) : undefined;
+      q = new Request(utf8(false).decode(textBytes(url)), { method, headers, body, signal: stop.signal });
+    } catch (e) {
+      return over(id, 1, enc.encode(whyFailed(e)));
+    }
+    let isAnswered = false;
+    try {
+      const r = await fetch(q);
+      isAnswered = true;
+      const parts = [];
+      let size = 0;
+      const from = r.body?.getReader();
+      for (let p = await from?.read(); from && p && !p.done; p = await from.read()) {
+        size += p.value.length;
+        if (size > most) {
+          over(id, 3, NONE);
+          return stop.abort();
+        }
+        parts.push(p.value);
+      }
+      const body = new Uint8Array(size);
+      let at = 0;
+      for (const p of parts) {
+        body.set(p, at);
+        at += p.length;
+      }
+      const lines = [String(r.status)];
+      for (const [name, value] of r.headers) lines.push(name, value);
+      over(id, 0, textBytes(lines.join("\n")), body);
+    } catch (e) {
+      // A page's own words say neither that the server can't be reached nor that the browser withholds the answer.
+      const isPage = typeof document !== "undefined" || typeof (/** @type {any} */ (globalThis).importScripts) === "function";
+      over(id, 2, enc.encode(isPage && !isAnswered ? "" : whyFailed(e)));
+    }
+  };
+  return {
+    ...own,
+    rows: {
+      /** @param {unknown} asked @param {unknown} sent @param {number} most */
+      __http_begin__: (asked, sent, most) => {
+        const stop = new AbortController();
+        const lines = byteText(to.bytesOf(asked)).split("\n");
+        const body = to.bytesOf(sent);
+        return own.make(stop, (id) => void begin(id, lines, body, most, stop));
       },
-      __websocket_data__: () => to.listOf(data),
+      /** @param {number} id */
+      __http_abort__: (id) =>
+        own.row(() => {
+          const stop = open.get(id);
+          open.delete(id);
+          stop?.abort();
+          return 0;
+        }),
+      __http_next__: own.next,
+      __http_head__: () => to.listOf(own.data().head),
+      __http_body__: () => to.listOf(own.data().body),
     },
   };
 }
@@ -1053,7 +1167,7 @@ function hostSockets(to) {
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
-const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer", websocket: "std:websocket" };
+const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer", websocket: "std:websocket", http: "std:http" };
 // Those that only a native program has.
 const FLOOR_NATIVE = ["net"];
 const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
@@ -1129,7 +1243,7 @@ export async function load(source, options = {}) {
     if (isStarted) setTurn();
     return 0;
   };
-  const isLeft = () => nextIn >= 0 || sockets.isLeft();
+  const isLeft = () => nextIn >= 0 || things.some((t) => t.open.size > 0);
   const keepWaiting = () => {
     if (!waits && !isOver) ended = new Promise((end, endWith) => (waits = { end, endWith }));
   };
@@ -1147,13 +1261,13 @@ export async function load(source, options = {}) {
   // An error ends the later calls, since the program's data may be half changed.
   const takeTurn = () => {
     clearIndex();
-    sockets.begin();
+    for (const t of things) t.begin();
     try {
       rawExports?.__vl_turn__();
     } catch (e) {
       isOver = true;
       clearTimeout(nextTurn);
-      sockets.drop();
+      for (const t of things) t.drop();
       waits?.endWith(e);
       failed(e);
       atRest();
@@ -1177,16 +1291,19 @@ export async function load(source, options = {}) {
     failedIndex();
     if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
   };
-  const sockets = hostSockets({
+  const toProgram = {
     bytesOf: (l) => cx.fromU8(l),
     listOf: (b) => cx.toU8(b),
     opened: () => {
       if (isStarted) keepWaiting();
     },
     arrived: takeTurn,
-  });
+  };
+  const sockets = hostSockets(toProgram);
+  const requests = hostRequests(toProgram);
+  const things = [sockets, requests];
   /** @type {Record<string, Function>} */
-  const socketRows = sockets.rows;
+  const thingRows = { ...sockets.rows, ...requests.rows };
   const prints = printImports(sink, trapWith, write);
   const ioWrite = ioWriteImport(write, () => ioMem());
   // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
@@ -1329,7 +1446,7 @@ export async function load(source, options = {}) {
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
       else if (imp.name === "__timer_next__") imports.imports[imp.name] = turnIn;
-      else if (Object.hasOwn(socketRows, imp.name)) imports.imports[imp.name] = socketRows[imp.name];
+      else if (Object.hasOwn(thingRows, imp.name)) imports.imports[imp.name] = thingRows[imp.name];
       else if (FLOOR.test(imp.name)) {
         // One that only a native program has comes first, as no other advice would help.
         const row = all.find((i) => i.module === "imports" && FLOOR_NATIVE.includes(FLOOR.exec(i.name)?.[1] ?? ""));
@@ -1440,7 +1557,7 @@ export async function load(source, options = {}) {
       raw[startExport]();
     } catch (e) {
       isOver = true;
-      sockets.drop();
+      for (const t of things) t.drop();
       failed(e);
       throw e;
     } finally {
