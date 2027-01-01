@@ -157,6 +157,12 @@ the same fields before any other (`opens.vl:pairedWith`). So no module that is r
 The open parts of a result that no argument has are told apart by their order among themselves (`opens.vl:resultAt`),
 which stays when an argument's part gets its type.
 
+**What a variable of the module holds outlives every walk.** So a part in it is the module's too: one that belongs to a
+walk or to its caller becomes one of the variable's (`opens.vl:outliving`). A caller whose argument or asked result had
+that part joins its own to it (`toldBy`, `hearsOuts`), and a call that gives such a variable gives the part itself
+(`resultAt`), so a use of any of them says it of all. A variable whose type goes on growing around what it was, in one round after
+another, holds itself: `growth.vl:holdsItself` ends the rounds there, and `module.vl:refuseRing` says so.
+
 **A type parameter that a call leaves out** ([T9.6](../../spec/functions.md#t9-6)), as `none(null)` does for
 `function none<T>(t: T | null): T[]`, takes its type from later uses like any other open part
 (`opens.vl:rise`), and is `never` where none says it. Its mark, `OpenType.isLeft`, is set by `generics.vl:isLeftOut` where
