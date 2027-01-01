@@ -2,6 +2,7 @@
 // Only std imports it. The bytes are read by the same program, so nothing in them says what they are. A record or list
 // that stands in two places is written twice. Who calls makes sure that nobody can tell, and that no type contains itself.
 
+import { isMore } from "std:member"
 import { panic } from "std:panic"
 
 // Where the next byte goes or comes from, and the end of the room for it. A value that doesn't fit leaves `at` behind
@@ -112,7 +113,7 @@ export function putParcel<T>(x: T) {
     union => {
       let k = 0
       for member M in T {
-        if x is M {
+        if x is M && !isMore<M, T>(x) {
           putCount(k)
           putParcel<M>(x)
           return
@@ -243,14 +244,35 @@ export function getParcelAt<T, R>(items: T[], i: i32) {
   }
 }
 
-// Whether `x` holds a record, list, map or set in two places, which the bytes don't say. Nobody may use `x` for more than reading
-// it afterwards, since each list that was met keeps a mark in the place of its room.
+// Whether `x` holds a record, list, map or set in two places, which the bytes don't say.
 export function isInTwo<T>(x: T): boolean {
   const met = __copies__(x)
-  return if met == null { false } else { isMet(x, met) }
+  if met == null { return false }
+  const isTwice = isMet(x, met)
+  unmark(met)
+  return isTwice
 }
 
+// A list that was met holds a number in the place of its room, until `isInTwo` is done: `MARK` less its place in `rooms`.
 const MARK = -3
+const rooms: i32[] = []
+
+// Gives the lists that were met their room back.
+function unmark<Met>(met: Met) {
+  for field f: Copies in Met {
+    match Copies {
+      record => {
+        unmarkAll<Copies>(met.[f])
+      }
+      _ => {}
+    }
+  }
+  rooms.clear()
+}
+
+function unmarkAll<Copies>(copies: Copies) {
+  for xs in copies.kept { __set_room__(xs, rooms[MARK - __room__(xs)]) }
+}
 
 // Whether `x`, or something in it, was met before.
 function isMet<T, Met>(x: T, met: Met): boolean {
@@ -285,7 +307,7 @@ function isMet<T, Met>(x: T, met: Met): boolean {
     }
     union => {
       for member M in T {
-        if x is M { return isMet<M, Met>(x, met) }
+        if x is M && !isMore<M, T>(x) { return isMet<M, Met>(x, met) }
       }
     }
     _ => {
@@ -297,12 +319,15 @@ function isMet<T, Met>(x: T, met: Met): boolean {
 }
 
 // The same for list `x`, which is marked where nothing says that no two places can hold it.
-function isMarked<T, Copies>(x: T, _copies: Copies): boolean {
+function isMarked<T, Copies>(x: T, copies: Copies): boolean {
   return match Copies {
     null => false
     _ => {
-      if __room__(x) == MARK { return true }
-      __set_room__(x, MARK)
+      const room = __room__(x)
+      if room <= MARK { return true }
+      copies.kept.push(x)
+      __set_room__(x, MARK - rooms.length)
+      rooms.push(room)
       false
     }
   }

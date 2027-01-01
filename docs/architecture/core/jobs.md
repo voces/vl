@@ -140,7 +140,7 @@ that wait for the last part are with the loader (`KEEP`).
 
 **Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
 stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
-with lists, the result holds no object in
+with lists, a loop's result holds no object in
 another, neither type holds itself, a function or a `new` type, and the job reads only variables that are written into the code as numbers and texts, or are of a module that `isSilent` names.
 A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
 
@@ -172,7 +172,8 @@ they leave no objects for the collector.
 ## Jobs in the background
 
 `background` gives a helper one job with a copy of its input, and a `Task` ends with what comes back. The compiler asks the same
-questions about the job. `std/thread.vl:given` is the program's side, `serveAlone` the helper's, and `runtime/loader.js:hostJobs` has
+questions about the job. **A task ends with the same value, with the same objects in two places, whether or not a helper ran the job.**
+`std/thread.vl:given` is the program's side, `serveAlone` the helper's, and `runtime/loader.js:hostJobs` has
 the workers, which are others than those of the loops.
 
 - **Nothing is shared.** The input and the result go as messages. So a page needs no headers for it, and a job that is
@@ -180,7 +181,11 @@ the workers, which are others than those of the loops.
 - **One job each.** The loader keeps the other jobs in line, so a job behind one that is cancelled still runs.
 - **The program runs what no helper brings back:** a job that stopped, one whose worker is gone, and a result with an object in two
   places, which the helper looks for (`std/parcel.vl:isInTwo`). The loader keeps the input for that. So a job that stops the program
-  does so on the program's own thread, with its reason, and `canBeSent` may let results with objects inside go.
+  does so on the program's own thread, with its reason.
+- **An input with an object in two places** goes to no helper if the result may have parts of the input (`std/thread.vl:mayShow`): on the helper
+  they would be two, and nobody could see it there. These two looks are why `canBeSent` may let results with objects inside go.
+- **A record that is several members of a union** is the same one of them in a copy, in the bytes and for `isInTwo`, since all three
+  ask `std/member.vl:isMore`.
 - **A result comes as an event** (`hostThings`), which the program takes in a turn (`std/loop.vl:eachTurn`).
 - **Without helpers** the job waits in a line of its own (`std/thread.vl:here`), and one runs a turn, so that the host gets its time between two.
 
@@ -194,6 +199,9 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 | which calls ask for a job | `compiler/core/job_calls.vl:jobAnswers` | `program.vl` |
 | does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
 | may a helper run the job | `compiler/core/job_copies.vl:canBeSent` | `job_calls.vl` |
+| does a value have an object in two places | `std/parcel.vl:isInTwo` | `std:thread` |
+| which member of its union is a record | `std/member.vl:isMore` | `std:copy`, `std:parcel` |
+| who runs a job in the background | `runtime/loader.js:hostJobs` | `std:thread` |
 | where is the function of a type declared | `compiler/core/functions.vl:placeOf` | `job_calls.vl`, `jobs.vl`, `program.vl` |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
@@ -206,7 +214,7 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 - An importer that makes a library's function stop being a job.
 - A new kind of statement that is let through because nobody thought of it.
 - A new kind of operation that can tell a copy from the original, and is run without one.
-- A job sent to a helper that can tell its bytes from its input.
+- A job sent to a helper that can tell its bytes from its input, or whose result shows the difference.
 
 ## How it is checked
 
@@ -224,6 +232,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
   computed, clones a list, or compares objects, nor a loop whose results have a record in them. Nothing tells the author.
 - A type that holds itself has no bytes, so a job with linked records runs on the program's thread. In the background the page stands
   still for it.
+- Where memory runs out as a result in the background arrives, the program stops, also if the job itself would have had enough.
 - Bun can't end a worker that is in an endless loop of a module. `cancel()` works, but the process doesn't end by itself.
 - Nothing checks that the modules of `HELPS` start without other modules' variables.
 - A helper reads the whole input, also the fields that the job doesn't look at.

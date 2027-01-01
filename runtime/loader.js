@@ -1031,8 +1031,9 @@ const [CALL, READERS, NEXT, FRONT, PARTS, ITEMS, SIZE, ENTRY, STATES, PLACES] = 
 const [SLOTS, MOST_PARTS, HEAD] = [4, 32, 1024];
 // Work of less than so many milliseconds stays on the page's thread.
 const WORTH = 0.3;
-// So many milliseconds may pass until the helpers that `always` asks for are there.
+// So many milliseconds may pass until a helper is there.
 const LONGEST_START = 20000;
+const LOOKS = 20;
 
 /** @param {number[]} xs */
 const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
@@ -1653,8 +1654,14 @@ function hostJobs(to, module, memory, options) {
     if (worker.on) worker.on("message", (/** @type {unknown} */ d) => done(h, d));
     else worker.onmessage = (/** @type {MessageEvent} */ e) => done(h, e.data);
     whenLost(worker, () => lost(h));
+    // It looks again and again, since the word of a helper waits too while the program is busy: that time counts as one look.
+    let looks = 0;
     /** @type {any} */
-    const late = setTimeout(() => h.isReady || lost(h), LONGEST_START);
+    const late = setInterval(() => {
+      if (!h.isReady && all.has(h) && ++looks < LOOKS) return;
+      clearInterval(late);
+      if (!h.isReady) lost(h);
+    }, LONGEST_START / LOOKS);
     late.unref?.();
     return h;
   };

@@ -6,7 +6,8 @@
 //   3. A job that stops the program stops it with its own reason.
 //   4. A job without an end costs its helper alone once it is cancelled, and then nothing is left to wait for.
 //   5. Bytes that outgrow their room, and helpers that can't be had.
-//   6. Which jobs the compiler lets go to a helper.
+//   6. What is one object stays one, and a record of a union the same member of it.
+//   7. Which jobs the compiler lets go to a helper.
 //
 // @test-timing native
 
@@ -78,7 +79,9 @@ export function start(n: i32, s: i32) {
     const m = Map<string, i32[]>()
     m["k"] = [id, 2]
     const u: P = { x: 5, y: 5 }
-    ps.push(u, u)
+    // One point in two places of some inputs.
+    ps.push(u)
+    if id % 3 == 0 { ps.push(u) }
     const q: In = { ps, n: id, name: "n\\{id}", m, s: Set(), k: if id % 2 == 0 { { b: 2 } } else { { t: "x" } }, o: [1, 2] }
     const t = background(work, q)
     t.onDone((o) => {
@@ -152,17 +155,19 @@ test("std:thread: a job in the background leaves the program its thread", { skip
   await vl.ended;
   vl.exports.forever();
   vl.exports.trap(2);
-  await pause(50);
-  assertEq(out.join(), "1,2", "the job behind it has the other helper");
+  for (let i = 0; i < 1000 && out.length < 2; i++) await pause(10);
+  // Before any check, since the process lives as long as the job does.
   vl.exports.stop();
+  assertEq(out.join(), "1,2", "the job behind it has the other helper");
   await vl.ended;
   const one = await loaded(1);
   one.vl.exports.forever();
   one.vl.exports.trap(3);
   await pause(50);
-  assertEq(one.out.join(), "", "the job waits for the helper");
+  const early = one.out.join();
   one.vl.exports.stop();
   await one.vl.ended;
+  assertEq(early, "", "the job waits for the helper");
   assertEq(one.out.join(), "3", "the job behind a cancelled one runs");
 });
 
@@ -191,6 +196,59 @@ test("std:thread: jobs in the background with much to carry, and without helpers
     for (const n of [0, 1, 2, 3]) vl.exports.trap(n);
     await vl.ended;
     assertEq(out.sort().join(), "0,1,2,3", "the program runs them");
+  }
+});
+
+const SHARED = `
+import { background } from "std:thread"
+type P = { x: f64 }
+type Unit = { id: i32, at: P }
+type World = { units: Unit[], chosen: Unit | null, byName: Map<string, Unit> }
+type A = { a: i32 }
+type B = { a: i32, b: i32 }
+type U = A | B
+const p: P = { x: 1 }
+const a: Unit = { id: 1, at: p }
+const w: World = { units: [a], chosen: a, byName: Map<string, Unit>() }
+w.byName["a"] = a
+const row = [1, 2]
+const b: U = { a: 1, b: 2 }
+export function run() {
+  background((q: P[]) => ({ a: q[0], b: q[1] }), [p, p]).onDone((o) => { o.a.x = 9; print("pair \\{o.a === o.b} \\{o.b.x}") })
+  background((q: P[]) => q.map((r) => ({ at: r, by: 1 })), [p, p]).onDone((o) => { print("map \\{o[0].at === o[1].at}") })
+  background((q: i32[][]) => q, [row, row]).onDone((o) => { o[0].push(3); print("rows \\{o[1].length}") })
+  background((q: World) => ({ best: q.chosen, all: q.units.filter((u) => u.id > 0) }), w).onDone((o) => {
+    const c = o.best
+    if c != null { c.at.x = 5 }
+    print("world \\{o.all[0].at.x}")
+  })
+  background((q: P[]) => { const n: P = { x: 7 }; return { a: q[0], b: q[1], c: n, d: n } }, [p, p]).onDone((o) => {
+    o.a.x = 9
+    o.c.x = 8
+    print("both \\{o.b.x} \\{o.d.x}")
+  })
+  background((q: P[]) => ({ a: q[0], b: q[0] }), [{ x: 1 }]).onDone((o) => { print("twice \\{o.a === o.b}") })
+  background((q: i32): U[] => [{ a: q, b: 2 }, { a: q }], 1).onDone((o) => { print("union \\{o[0] is B} \\{o[1] is B}") })
+  background((q: U[]) => ({ k: q[0] }), [b]).onDone((o) => { print("field \\{o.k is B}") })
+  background((q: U) => { const r: U = { a: 1, b: 3 }; return { k: r, l: r, n: q is B } }, b).onDone((o) => { print("one \\{o.k === o.l} \\{o.n}") })
+  // What was looked through for sharing can still grow.
+  row.push(4)
+  print("row \\{row.length} \\{row[2]}")
+}
+`;
+
+test("std:thread: a result has the same objects in two places with and without helpers", { skip: SKIP }, async () => {
+  const module = await build(SHARED);
+  for (const helpers of [0, 2]) {
+    const out: string[] = [];
+    const vl = await load(module, { helpers, print: (l: string) => out.push(l) });
+    vl.exports.run();
+    await vl.ended;
+    assertEq(
+      out.sort().join("; "),
+      "both 9 8; field true; map true; one true true; pair true 9; row 3 4; rows 3; twice true; union true false; world 5",
+      `${helpers} helpers`,
+    );
   }
 });
 
