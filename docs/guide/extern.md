@@ -382,13 +382,15 @@ for (const { pos, hp } of units) draw(pos.x, pos.y, hp);
 
 * **Changes go through exported functions.** `u.hp = 1` and `units.push(u)` throw.
 * **One record is one object**, so `units[0] === units[0]`. If one function returns it as a `Unit` and another as a
-  `{ hp: i32 }`, there are two objects, and each has the fields of its type.
+  `{ hp: i32 }`, there are two objects, and each has the fields of its type. The same holds for a list at two types.
 * **A list acts like an array that can't change.** `units[3]`, `length`, `for`, `map` and `filter` work.
-* **Copies:** `{ ...u }`, `JSON.stringify(units)` and `structuredClone(u)` work. `structuredClone` of a list, or of a
-  record that holds one, throws; `structuredClone([...units])` works where the records hold none.
+* **Copies:** `{ ...u }`, `JSON.stringify(units)` and `structuredClone(u)` work. `structuredClone` throws for a list, and
+  for a record that holds a list or an opaque value; `structuredClone([...units])` works where the records hold none.
 * **Arguments:** a parameter takes an object that the same instance returned. A plain object or a copy throws.
-* **Maps, sets, functions and unions of records** are opaque: a host can keep one, compare it with `===` and pass
-  it back.
+* **Opaque:** maps, sets, unions of records and `flat type` records. A host can keep one, compare it with `===` and pass
+  it back. A function, a number of a `new` type and a choice such as `1 | "a"` are opaque too, and each read gives another
+  object, so `===` does not work on them. Export a function that gives the plain number or compares two.
+* **Only results of functions** are read in place. An `export const` that holds a record isn't on `vl.exports`.
 
 Reading a field calls the module, which takes about 30 ns. To give the host many numbers each frame, or records that the
 program replaces each frame, `storeRows` in `std:buffer` is faster ([std.md](../spec/std.md#std3-3)).

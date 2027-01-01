@@ -702,9 +702,9 @@ function liveObjects(abi, helpers, out) {
     const index = (k) => {
       if (typeof k !== "string") return -1;
       const c = k.charCodeAt(0);
-      if (!(c >= 48 && c <= 57) || c === 48 && k.length > 1) return -1;
+      if (!(c >= 48 && c <= 57)) return -1;
       const i = Number(k);
-      return Number.isInteger(i) ? i : -1;
+      return Number.isInteger(i) && String(i) === k ? i : -1;
     };
     /** @type {Record<string | symbol, unknown>} */
     const own = {
@@ -726,13 +726,13 @@ function liveObjects(abi, helpers, out) {
     };
     /** @type {ProxyHandler<any>} */
     const handler = {
-      get(t, k) {
+      get(t, k, self) {
         const i = index(k);
         if (i >= 0) return i < size(t[RAW]) ? one(t[RAW], i) : undefined;
         if (k === "length") return size(t[RAW]);
         if (k === RAW) return t[RAW];
         if (k === TYPE) return live.type;
-        return Object.hasOwn(own, k) ? own[k] : Reflect.get(Array.prototype, k);
+        return Object.hasOwn(own, k) ? own[k] : Reflect.get(Array.prototype, k, self);
       },
       has(t, k) {
         const i = index(k);

@@ -7,7 +7,8 @@
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
 `runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module
-into an instance.
+into an instance. A record that JavaScript reads in place is one object at each type, and nothing in the program
+reads the slot that holds it.
 
 ## Prevents by construction
 
@@ -24,6 +25,7 @@ into an instance.
 - **Dependence on cross-module type canonicalisation.** A JS host reads a `u8[]` through
   readers the program exports itself, so no second module copies its type section, and nothing
   rests on an engine canonicalising two type sections to the same types.
+- **A host copy of a record that goes stale.** JavaScript has the record itself: each read of a field asks the module.
 - **Copies of the same glue.** The print sinks, `renderF32` and the print stubs exist once, in the
   loader, and every JS host marshals `u8[]` through it.
 
@@ -205,7 +207,7 @@ without the word helpers go a byte a call.
 
 **Live objects.** JavaScript reads a record or a list that an export returns in place, and can't write it. A *live
 type* is a record or list type, alone or beside `null`, that the result of an exported function has, or a part of
-another live type. Maps, sets, functions and unions of records are opaque. So is a record type that only parameters have, since
+another live type. Maps, sets, functions, unions of records and `flat type` records are opaque. So is a record type that only parameters have, since
 no value of it gets out. `compiler/core/live.vl:livesOf` finds them, and the module exports for live type *n*:
 
 - `__vl_live<n>_<i>__` for each field of a record, which reads it, and `__vl_live<n>_size__` and
@@ -227,8 +229,10 @@ Native builds have no live types.
 - A list is a `Proxy` over an array, so index reads, loops and the array methods that don't write work. `structuredClone`
   refuses a `Proxy`; it takes `[...list]`.
 - One record handed out at two live types has an object for each, which shows that type's fields. The second one is in a
-  `WeakMap`.
-- An object crosses back as its record, under the same rule for types as an opaque reference.
+  `WeakMap`. A list has an object for each type too.
+- An object crosses back as its record, to a position that takes its type by the `goes` table. An opaque reference has every
+  type that it was handed out at, and a live object the one it shows. So the table lists, of the types that a value may go
+  to, only those of signatures.
 
 A program whose exports return no record or list has none of this, and keeps its bytes.
 
@@ -269,7 +273,8 @@ vl.instance;               // the raw instance
 ## Interface
 
 - **Producer:** `compiler/core/crossing.vl:crossingOf`, which `abi.vl:abiOf`, `hosts.vl:declareHosts`, `host_entries.vl:nullHelpers`,
-  `live.vl:livesOf`, `unit.vl:helpersOf` and `boundary.vl` read. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
+  `live.vl:livesOf`, `unit.vl:helpersOf` and `boundary.vl` read. `livesOf` gives `Walked.lives`, and `live.vl:slotLives` writes
+  `Layouts.slotted`, which says which structs have a slot. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
   as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**
@@ -282,8 +287,10 @@ vl.instance;               // the raw instance
 ## Gaps
 
 - A record, another list and a union of several types don't cross an extern.
-- A live record costs the program one more reference in each record: 2 to 8% in loops over 3,000 records on V8, 10 to 16% over
-  100,000, and 12 to 17% where a loop replaces each record by a new one.
+- A live record costs the program one more reference in each record, which slows loops over many records, most where a
+  loop makes them anew.
+- A kind-9 value is a new token at each read, so a field of a `new` number type or a function never equals itself in
+  JavaScript. A field whose type is `null` alone is such a token too.
 - An exported parameter's own storage may be narrower than the types `goes` allows: `first()` gives `{ hp, pos }`, and handing it
   to a parameter `{ hp: i32 }` is the engine's `TypeError`.
 - An extern's type that uses `typeof` is refused as not built yet: externs are declared before the values of their module.

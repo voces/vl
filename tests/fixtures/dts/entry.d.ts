@@ -69,7 +69,7 @@ export interface VlExports {
   __vl_live3_1__(value: unknown): number;
   __vl_live4_size__(value: unknown): number;
   __vl_live4_at__(value: unknown, index: number): unknown;
-  /** The object that the VL loader shows a `{hit: boolean}` as. */
+  /** The object that the VL loader shows a `VlRecord1` as. */
   __vl_live1_read__(record: unknown): unknown;
   __vl_live1_write__(record: unknown, shown: unknown): void;
   /** The object that the VL loader shows a `Player` as. */

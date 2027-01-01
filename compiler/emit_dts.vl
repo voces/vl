@@ -27,7 +27,7 @@ import {
   ABI_VOID,
 } from "./abi_kinds"
 import { findIndex, mapIndexed } from "std:array"
-import { join } from "std:str"
+import { join, startsWith } from "std:str"
 
 // A `vl-abi` kind with its flags: whether the value may be null, and the values that it is one of, as TypeScript
 // writes them, or none for any. `live`: which of `Boundary.lives` it is, or -1.
@@ -205,14 +205,12 @@ function dtsOfLive(lives: DtsLive[], at: i32): string {
   return "ReadonlyArray<" + dtsOfCrossing(lives, x.parts[0].abi) + ">"
 }
 
-// The name of the interface for live type `at`: its own where it has one that no type before it has.
+// The name of the interface for live type `at`: its own where no type before it has that, and TypeScript and this file
+// don't either, which begin their type names with a small letter and with `Vl`.
 function dtsLiveName(lives: DtsLive[], at: i32): string {
   const name = lives[at].name
   const isOwn = isDtsName(name)
-    && ![
-    "Array", "ReadonlyArray", "Uint8Array", "WebAssembly", "VlImports",
-    "VlExports", "VlApi", "VlExterns",
-  ].includes(
+    && !["Array", "ReadonlyArray", "Uint8Array", "WebAssembly"].includes(
     name,
   )
     && lives.findIndex((x) => x.name == name) == at
@@ -221,10 +219,12 @@ function dtsLiveName(lives: DtsLive[], at: i32): string {
 
 function isDtsName(name: string): boolean {
   for c, i in name {
-    const isLetter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
-    if !isLetter && !(i > 0 && c >= '0' && c <= '9') { return false }
+    const isLetter = c >= 'A' && c <= 'Z'
+      || i > 0
+      && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_')
+    if !isLetter { return false }
   }
-  return name != ""
+  return name != "" && !startsWith(name, "Vl")
 }
 
 // An interface for each type of records that JavaScript reads in place.
@@ -234,9 +234,16 @@ function dtsRecords(lives: DtsLive[]): string {
     if x.isList { continue }
     out = out
       + "\n/** A record of the program's, read in place: each field has its value of that moment. */\n"
-      + "export interface \{dtsLiveName(lives, at)} {\n"
+      + "export interface "
+      + dtsLiveName(lives, at)
+      + " {\n"
     for p in x.parts {
-      out = out + "  readonly \{p.name}: \{dtsOfCrossing(lives, p.abi)};\n"
+      out = out
+        + "  readonly "
+        + p.name
+        + ": "
+        + dtsOfCrossing(lives, p.abi)
+        + ";\n"
     }
     out = out + "}\n"
   }
@@ -382,8 +389,14 @@ function dtsExports(b: Boundary): string {
   for x, at in b.lives {
     if x.isList { continue }
     out = out
-      + "  /** The object that the VL loader shows a `\{x.name}` as. */\n  __vl_live\{at}_read__(record: unknown): unknown;\n"
-      + "  __vl_live\{at}_write__(record: unknown, shown: unknown): void;\n"
+      + "  /** The object that the VL loader shows a `"
+      + dtsLiveName(b.lives, at)
+      + "` as. */\n  __vl_live"
+      + i32ToStr(at)
+      + "_read__(record: unknown): unknown;\n"
+      + "  __vl_live"
+      + i32ToStr(at)
+      + "_write__(record: unknown, shown: unknown): void;\n"
   }
   if b.ownMemory { out = out + "  memory: WebAssembly.Memory;\n" }
   if !b.traps { return out }

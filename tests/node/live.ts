@@ -82,7 +82,7 @@ for (const flags of LEVELS) {
     x.hurt(u, 5);
     assertEq([u.hp, less.hp], [95, 95], "a field after the program wrote it");
     x.grow();
-    assertEq([us.length, us[3].name, us.at(-1) === us[3], us[4], us[-1], us["1.5"], us["01"]], [4, "u3", true, undefined, undefined, undefined, undefined], "a list after it grew");
+    assertEq([us.length, us[3].name, us.at(-1) === us[3], us[4], us[-1], us["1.5"], us["01"], us["1.0"], us.__proto__ === Array.prototype], [4, "u3", true, undefined, undefined, undefined, undefined, undefined, true], "a list after it grew");
     assertEq([x.count(us), x.aimed(u) === us[1], x.aimed(null)], [4, true, null], "live objects as arguments");
 
     assertEq(us.filter((v: { hp: number }) => v.hp < 102).map((v: { name: string }) => v.name), ["u0", "u1"], "filter and map");
