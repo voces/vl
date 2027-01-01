@@ -45,11 +45,13 @@ import { stderr, writeLine } from "std:io"
 // The errors of `readJson` and `readText`.
 export { JsonError } from "std:json"
 export { Utf8Error } from "std:utf8"
+// The reason in `close` of `RawHandlers`.
+export { IoError } from "std:net"
 
-// What a client asks. `path` and `query` are decoded: `/a%20b?c=d+e` gives `"/a b"` and `c`, `"d e"`. `query` has the first
-// value of a name; `target` has both as they were sent. Header names are in lower case, and values sent under one name
-// are joined. A `path` may hold `..`, control characters and, from `%2F`, a `/` inside a part: check it before it names
-// a file.
+// What a client asks. `path` and `query` are decoded: `/a%20b?c=d+e` gives `"/a b"` and `c`, `"d e"`; `target` is as it was
+// sent. `query` has the first value of a name. Header names are in lower case, and values of one name joined; `upgrade` is
+// there only if `connection` names it. A `path` may hold `..`, control characters and, from `%2F`, a `/` inside a part: check
+// it before it names a file.
 export type Request = new {
   method: string,
   path: string,
@@ -61,12 +63,33 @@ export type Request = new {
 
 // What the client gets. Write header names in lower case, as `text` does. Each of `cookies` is sent as a `set-cookie`
 // header, and `serve` adds the length and the date. One that can't be sent, as with a line break in a header or a name in
-// two cases, becomes status 500, and stderr says why.
+// two cases, becomes status 500, and stderr says why. To compare two, compare their fields: `takeOver` is a function.
 export type Response = {
   status: i32,
   headers: Map<string, string>,
   cookies: string[],
   body: u8[],
+  // For another protocol, such as that of `std:websocket`; left out otherwise. With status 101, no body and a header `upgrade`
+  // that names a protocol the request's has, `serve` sends the headers and calls this. What it gives is called from then on.
+  takeOver: ((RawConnection) => RawHandlers) | null,
+}
+
+// A connection that is handed over. `send`, `end` and `drop` are as in `std:net`, and `unsent` gives the bytes that still
+// wait to be sent; there is no `pause`. They are functions so that a test, or another host, can stand in for a real connection.
+export type RawConnection = {
+  send: (readonly u8[]) => void,
+  unsent: () => i64,
+  end: () => void,
+  drop: () => void,
+}
+
+// What is called for it: `data`, `drained` and `close` as by `std:net`, and `everySecond` until it is closed, which spares a
+// protocol a timer for each connection.
+export type RawHandlers = {
+  data: (u8[]) => void,
+  drained: (() => void) | null,
+  everySecond: (() => void) | null,
+  close: ((IoError | null) => void) | null,
 }
 
 // Why bytes are no request, and the status to answer with.
@@ -451,6 +474,11 @@ function readHead(
     headers[name] = if before == null || name == "host" { value } else if name == "cookie" { "\{before}; \{value}" } else { "\{before}, \{value}" }
     i = lineEnd + 2
   }
+  if isOld
+    || q.method == "HEAD"
+    || !hasOption(headers["connection"], "upgrade") {
+    headers.delete("upgrade")
+  }
   const coding = headers["transfer-encoding"]
   const isChunked = coding != null
   if isChunked && (hasLength || isOld) {
@@ -466,7 +494,7 @@ function readHead(
   const expect = headers["expect"]
   return {
     request: q,
-    keeps: !isOld && !asksToClose(headers["connection"]),
+    keeps: !isOld && !hasOption(headers["connection"], "close"),
     waits: !isOld && expect != null && expect.toLowerAscii() == "100-continue",
     length: if isChunked { -1 } else { length },
     chunk: SIZE,
@@ -474,10 +502,11 @@ function readHead(
   }
 }
 
-function asksToClose(connection: string | null): boolean {
-  if connection == null { return false }
-  for part in connection.split(",") {
-    if part.trim().toLowerAscii() == "close" { return true }
+// Whether a header that is a list has `name`, which is in lower case.
+function hasOption(list: string | null, name: string): boolean {
+  if list == null { return false }
+  for part in list.split(",") {
+    if part.trim().toLowerAscii() == name { return true }
   }
   return false
 }
@@ -730,6 +759,7 @@ function lineEnd(b: u8[], from: i32): i32 | RequestError {
 // What goes behind a status for a person to read. It may be empty.
 function reasonOf(status: i32): string {
   return match status {
+    101 => "Switching Protocols"
     200 => "OK"
     201 => "Created"
     202 => "Accepted"
@@ -753,6 +783,7 @@ function reasonOf(status: i32): string {
     414 => "URI Too Long"
     415 => "Unsupported Media Type"
     422 => "Unprocessable Content"
+    426 => "Upgrade Required"
     429 => "Too Many Requests"
     431 => "Request Header Fields Too Large"
     500 => "Internal Server Error"
@@ -765,9 +796,19 @@ function reasonOf(status: i32): string {
   }
 }
 
-// Why `r` can't be sent, or null.
-function faultOf(r: Response): string | null {
-  if r.status < 200 || r.status > 599 {
+// Why `r` can't be sent to answer `q`, or null.
+function faultOf(r: Response, q: Request): string | null {
+  if r.takeOver != null {
+    const to = r.headers["upgrade"]
+    if r.status != 101 || to == null || r.body.length > 0 {
+      return "with `takeOver`, it needs status 101, the header `upgrade` and no body"
+    }
+    if !hasOption(q.headers["upgrade"], to.toLowerAscii()) {
+      return "it has `takeOver`, and the request's `upgrade` doesn't name `\{to}`"
+    }
+  } else if r.status == 101 {
+    return "its status is 101, and it has no `takeOver`"
+  } else if r.status < 200 || r.status > 599 {
     return "its status is \{r.status}, not 200 to 599"
   }
   if (r.status == 204 || r.status == 205 || r.status == 304)
@@ -833,7 +874,8 @@ function put(
   let head = "HTTP/1.1 \{r.status} \{reasonOf(r.status)}\r\ndate: \{date}\r\n"
   for name, value in r.headers { head = "\{head}\{name}: \{value}\r\n" }
   for c in r.cookies { head = "\{head}set-cookie: \{c}\r\n" }
-  if r.status != 204 && r.status != 304 {
+  if r.headers.has("upgrade") { head = head + "connection: upgrade\r\n" }
+  if r.status != 101 && r.status != 204 && r.status != 304 {
     head = "\{head}content-length: \{r.body.length}\r\n"
   }
   if !keeps { head = head + "connection: close\r\n" }
@@ -858,6 +900,8 @@ type Client = {
   // Whether its requests are being answered, and whether that waits until it reads.
   isBusy: boolean,
   isStuck: boolean,
+  // What a response has put in the place of this module.
+  other: RawHandlers | null,
 }
 
 // Bytes of responses that are sent at once, and how many may be unsent before the client's next request is read.
@@ -900,13 +944,16 @@ export function serve(options: ServeOptions): Server {
   return s
 }
 
-// Takes no more connections, answers the requests that have begun to come, and then lets the program end.
+// Takes no more connections, answers the requests that have begun to come, and then lets the program end. Connections that
+// were handed over, as WebSockets are, stay open, and the program with them.
 export function close(self: Server) {
   if self.isClosed { return }
   self.isClosed = true
   self.listener.closeListener()
   for c in self.clients.slice(0, self.clients.length) {
-    if !c.isBusy && !c.isStuck && isIdle(c) { c.connection.end() }
+    if !c.isBusy && !c.isStuck && c.other == null && isIdle(c) {
+      c.connection.end()
+    }
   }
   rest(self)
 }
@@ -933,29 +980,42 @@ function begin(s: Server, connection: Connection): Handlers {
     place: s.clients.length,
     isBusy: false,
     isStuck: false,
+    other: null,
   }
   s.clients.push(c)
   admit(s)
   return {
     data: (bytes) => {
+      const f = c.other?.data
+      if f != null {
+        f(bytes)
+        return
+      }
       // The wait for a request doesn't count towards the time for it.
       if isIdle(c) { c.since = s.second }
       if c.bytes.length == 0 { c.bytes = bytes } else { c.bytes.push(...bytes) }
       answer(s, c)
     },
     drained: () => {
+      if c.other != null {
+        const f = c.other?.drained
+        if f != null { f() }
+        return
+      }
       if !c.isStuck { return }
       c.isStuck = false
       c.since = s.second
       answer(s, c)
       if c.isStuck { return }
-      if s.isClosed && isIdle(c) {
+      if c.other == null && s.isClosed && isIdle(c) {
         connection.end()
       } else {
         connection.resume()
       }
     },
-    close: (_) => {
+    close: (why) => {
+      const f = c.other?.close
+      if f != null { f(why) }
       const last = s.clients.pop()
       if last != null && last !== c {
         s.clients[c.place] = last
@@ -975,6 +1035,8 @@ function admit(s: Server) {
   if isFull == s.isFull || source == null { return }
   if source.ask(if isFull { 0 } else { 1 }) >= 0 { s.isFull = isFull }
 }
+
+const GO_ON = "HTTP/1.1 100 Continue\r\n\r\n"
 
 // Answers the requests that have come from `c`, in order.
 function answer(s: Server, c: Client) {
@@ -1003,7 +1065,7 @@ function answer(s: Server, c: Client) {
     if !whole {
       if h.waits {
         h.waits = false
-        out.push(..."HTTP/1.1 100 Continue\r\n\r\n".bytes())
+        out.push(...GO_ON.bytes())
       }
       break
     }
@@ -1013,6 +1075,37 @@ function answer(s: Server, c: Client) {
     const isHead = q.method == "HEAD"
     if isHead { q.method = "GET" }
     const sent = checked(handler(q), q)
+    const takeOver = sent.takeOver
+    if takeOver != null {
+      if h.waits { out.push(...GO_ON.bytes()) }
+      put(out, sent, s.date, true, true)
+      const rest = c.bytes.slice(r.at, c.bytes.length)
+      c.bytes = []
+      c.reading = fresh(0)
+      c.connection.send(out)
+      const n = c.connection
+      const other = takeOver(
+        {
+          send: (b) => { n.send(b) },
+          unsent: () => n.unsent,
+          end: () => {
+            isOver = true
+            n.end()
+          },
+          drop: () => {
+            isOver = true
+            n.drop()
+          },
+        },
+      )
+      c.other = other
+      c.isBusy = false
+      if rest.length > 0 && !isOver {
+        const f = other.data
+        f(rest)
+      }
+      return
+    }
     isOver = !keeps || s.isClosed
     put(out, sent, s.date, isHead, !isOver)
     c.reading = fresh(r.at)
@@ -1054,7 +1147,7 @@ function asksHead(c: Client): boolean {
 // The response to send for what the handler gave.
 function checked(r: Response | JsonError, q: Request): Response {
   if r is JsonError { return text(said(r), status: 400) }
-  const fault = faultOf(r)
+  const fault = faultOf(r, q)
   if fault == null { return r }
   stderr.writeLine(
     "std:http: the response to \{q.method} \{q.target} can't be sent: \{fault}",
@@ -1069,6 +1162,12 @@ function tick(s: Server) {
   admit(s)
   const b = s.bounds
   for c in s.clients.slice(0, s.clients.length) {
+    const other = c.other
+    if other != null {
+      const f = other.everySecond
+      if f != null { f() }
+      continue
+    }
     const unsent = c.connection.unsent
     if unsent != c.unsent {
       c.unsent = unsent

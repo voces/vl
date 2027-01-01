@@ -1,0 +1,555 @@
+// Twenty loops written as jobs: the first ten do what programs of bench/ do, the others work of the compiler.
+// `tests/vl/core/linked/jobs.vl` asks the check about each.
+
+import { filled, sorted } from "std:array"
+import { cos, sin } from "std:math"
+import { Json, JsonError, parseJson } from "std:json"
+import { digestOfText, quickDigest } from "../../../compiler/core/digest"
+import { tyEditUnder, tySuggestBudget } from "../../../compiler/check_suggest"
+import { cpsToUtf8, decodeStr, strToCps } from "../../../compiler/strutil"
+import {
+  cexAdd,
+  cexLexeme,
+  cexMul,
+  cexOfLexeme,
+} from "../../../compiler/const_exact"
+import { internIdIn, internNew } from "../../../compiler/intern"
+
+// ── bench/ ──────────────────────────────────────────────────────────────────
+
+type Mandel = { w: i32, h: i32, iter: i32 }
+
+// algorithms/mandelbrot: one row.
+function mandelRow(input: Mandel, y: i32): { row: i32[], inSet: i32 } {
+  const row: i32[] = []
+  let inSet = 0
+  const ci = 2.0 * (y as f64) / (input.h as f64) - 1.0
+  let byteAcc = 0
+  for x in 0 until input.w {
+    const cr = 2.0 * (x as f64) / (input.w as f64) - 1.5
+    let zr = 0.0
+    let zi = 0.0
+    let tr = 0.0
+    let ti = 0.0
+    let i = 0
+    while i < input.iter && tr + ti <= 4.0 {
+      zi = 2.0 * zr * zi + ci
+      zr = tr - ti + cr
+      tr = zr * zr
+      ti = zi * zi
+      i = i + 1
+    }
+    byteAcc = byteAcc << 1
+    if tr + ti <= 4.0 {
+      byteAcc = byteAcc | 1
+      inSet = inSet + 1
+    }
+    if x % 8 == 7 {
+      row.push(byteAcc)
+      byteAcc = 0
+    }
+  }
+  return { row, inSet }
+}
+
+function aij(i: i32, j: i32): f64 {
+  const s = i + j
+  return 1.0 / ((s * (s + 1) ~/ 2 + i + 1) as f64)
+}
+
+// algorithms/spectralnorm: one element of the product.
+function spectralRow(v: readonly f64[], i: i32): f64 {
+  let sum = 0.0
+  for j in 0 until v.length { sum = sum + aij(i, j) * v[j] }
+  return sum
+}
+
+type Body = {
+  x: f64,
+  y: f64,
+  z: f64,
+  vx: f64,
+  vy: f64,
+  vz: f64,
+  mass: f64,
+}
+
+// algorithms/nbody: one body's next place.
+function nbodyStep(input: { bodies: readonly Body[], dt: f64 }, i: i32): Body {
+  const b = input.bodies[i]
+  let { vx, vy, vz } = b
+  for o, k in input.bodies {
+    if k == i { continue }
+    const dx = b.x - o.x
+    const dy = b.y - o.y
+    const dz = b.z - o.z
+    const d2 = dx * dx + dy * dy + dz * dz
+    const mag = input.dt / (d2 * d2.sqrt())
+    vx -= dx * o.mass * mag
+    vy -= dy * o.mass * mag
+    vz -= dz * o.mass * mag
+  }
+  return {
+    x: b.x + input.dt * vx,
+    y: b.y + input.dt * vy,
+    z: b.z + input.dt * vz,
+    vx,
+    vy,
+    vz,
+    mass: b.mass,
+  }
+}
+
+type Grid = { w: i32, h: i32, wall: readonly boolean[], from: i32, to: i32 }
+
+function heapPush(h: i64[], k: i64) {
+  h.push(k)
+  let i = h.length - 1
+  while i > 0 {
+    const p = (i - 1) >> 1
+    if h[p] <= k { break }
+    h[i] = h[p]
+    i = p
+  }
+  h[i] = k
+}
+
+function heapPop(h: i64[]): i64 {
+  const top = h[0]
+  const last = h.pop()!
+  const n = h.length
+  if n > 0 {
+    let i = 0
+    while true {
+      let c = 2 * i + 1
+      if c >= n { break }
+      if c + 1 < n && h[c + 1] < h[c] { c = c + 1 }
+      if last <= h[c] { break }
+      h[i] = h[c]
+      i = c
+    }
+    h[i] = last
+  }
+  return top
+}
+
+const DX = [1, -1, 0, 0]
+const DY = [0, 0, 1, -1]
+
+// algorithms/astar: one search, over tables of its own.
+function astarRoute(input: Grid): i32 {
+  const { w, h } = input
+  const tx = input.to % w
+  const ty = input.to ~/ w
+  const g = filled(w * h, 1 << 30)
+  const done = filled(w * h, false)
+  const heap: i64[] = []
+  const guess = (n: i32) => (n % w - tx).abs() + (n ~/ w - ty).abs()
+  g[input.from] = 0
+  heapPush(heap, (guess(input.from) as i64) * 4194304 + input.from)
+  while heap.length > 0 {
+    const c = (heapPop(heap) % 4194304) as% i32
+    if done[c] { continue }
+    done[c] = true
+    if c == input.to { return g[c] }
+    for k in 0 until DX.length {
+      const x = c % w + DX[k]
+      const y = c ~/ w + DY[k]
+      if x < 0 || y < 0 || x >= w || y >= h { continue }
+      const n = y * w + x
+      if input.wall[n] || g[n] <= g[c] + 1 { continue }
+      g[n] = g[c] + 1
+      heapPush(heap, ((g[n] + guess(n)) as i64) * 4194304 + n)
+    }
+  }
+  return -1
+}
+
+type Move = { from: i32, to: i32, promo: boolean }
+type Game = { board: i32[], kings: i32[] }
+
+const OFF = 99
+const VALUE = [0, 100, 320, 330, 500, 900, 0]
+const KNIGHT = [-21, -19, -12, -8, 8, 12, 19, 21]
+const DIAG = [-11, -9, 9, 11]
+const ORTHO = [-10, -1, 1, 10]
+const ALL = [-11, -10, -9, -1, 1, 9, 10, 11]
+
+function slide(
+  self: Game,
+  out: Move[],
+  from: i32,
+  side: i32,
+  dirs: i32[],
+  far: boolean,
+) {
+  for d in dirs {
+    let t = from + d
+    while true {
+      const p = self.board[t]
+      if p == OFF || p * side > 0 { break }
+      out.push({ from, to: t, promo: false })
+      if p != 0 || !far { break }
+      t = t + d
+    }
+  }
+}
+
+function moves(self: Game, side: i32): Move[] {
+  const out: Move[] = []
+  for sq in 21 until 99 {
+    const p = self.board[sq] * side
+    if p <= 0 || p == OFF { continue }
+    match p {
+      2 => self.slide(out, sq, side, KNIGHT, false)
+      3 => self.slide(out, sq, side, DIAG, true)
+      4 => self.slide(out, sq, side, ORTHO, true)
+      5 => self.slide(out, sq, side, ALL, true)
+      _ => self.slide(out, sq, side, ALL, false)
+    }
+  }
+  return out
+}
+
+function make(self: Game, m: Move): i32 {
+  const taken = self.board[m.to]
+  self.board[m.to] = self.board[m.from]
+  self.board[m.from] = 0
+  return taken
+}
+
+function unmake(self: Game, m: Move, taken: i32) {
+  self.board[m.from] = self.board[m.to]
+  self.board[m.to] = taken
+}
+
+function evaluate(self: Game, side: i32): i32 {
+  let score = 0
+  for sq in 21 until 99 {
+    const p = self.board[sq]
+    if p != 0 && p != OFF { score += if p > 0 { VALUE[p] } else { -VALUE[-p] } }
+  }
+  return score * side
+}
+
+function search(
+  self: Game,
+  side: i32,
+  depth: i32,
+  alpha0: i32,
+  beta: i32,
+): i32 {
+  if depth == 0 { return self.evaluate(side) }
+  let alpha = alpha0
+  for m in self.moves(side) {
+    const taken = self.make(m)
+    const s = -self.search(-side, depth - 1, -beta, -alpha)
+    if s > alpha { alpha = s }
+    self.unmake(m, taken)
+    if alpha >= beta { return alpha }
+  }
+  return alpha
+}
+
+// games/chess: what one move is worth, tried out on a board of the job's own.
+function chessMove(
+  input: { board: readonly i32[], side: i32, move: Move },
+): i32 {
+  const g: Game = { board: input.board.slice(0), kings: [0, 0] }
+  g.make(input.move)
+  return -g.search(-input.side, 2, -100_000, 100_000)
+}
+
+type Unit = { owner: i32, x: i32, y: i32, hp: i32, kind: "worker" | "soldier" }
+
+// games/rts: what one soldier aims at.
+function rtsTarget(input: { units: readonly Unit[], reach: i32 }, i: i32): i32 {
+  const u = input.units[i]
+  if u.hp <= 0 || u.kind == "worker" { return -1 }
+  let best = -1
+  let bestD = input.reach
+  for e, k in input.units {
+    if e.owner == u.owner || e.hp <= 0 { continue }
+    const d = (e.x - u.x).abs() + (e.y - u.y).abs()
+    if d < bestD {
+      bestD = d
+      best = k
+    }
+  }
+  return best
+}
+
+type Bullet = { x: f64, y: f64, vx: f64, vy: f64 }
+
+// games/bullet-hell: how dangerous one place is.
+function bulletDanger(
+  input: { bullets: readonly Bullet[], px: f64, py: f64 },
+  i: i32,
+): f64 {
+  const cx = input.px + ((i % 3 - 1) as f64) * 3.0
+  const cy = input.py + ((i ~/ 3 - 1) as f64) * 3.0
+  let danger = 0.0
+  for b in input.bullets {
+    const dx = b.x + 4.0 * b.vx - cx
+    const dy = b.y + 4.0 * b.vy - cy
+    const d2 = dx * dx + dy * dy
+    if d2 < 2304.0 { danger += 1.0 / (d2 + 16.0) }
+  }
+  return danger
+}
+
+type View = { map: readonly i32[], n: i32, x: f64, y: f64, angle: f64 }
+
+// games/raycast-fps: the distance to the wall in one column.
+function rayColumn(v: View, col: i32): f64 {
+  const a = v.angle + (col as f64) * 0.01
+  const rx = cos(a)
+  const ry = sin(a)
+  let mx = v.x.trunc() as! i32
+  let my = v.y.trunc() as! i32
+  const ddx = if rx == 0.0 { 1.0e30 } else { (1.0 / rx).abs() }
+  const ddy = if ry == 0.0 { 1.0e30 } else { (1.0 / ry).abs() }
+  let sideX = (if rx < 0.0 { v.x - mx as f64 } else { mx as f64 + 1.0 - v.x })
+    * ddx
+  let sideY = (if ry < 0.0 { v.y - my as f64 } else { my as f64 + 1.0 - v.y })
+    * ddy
+  while true {
+    if sideX < sideY {
+      sideX = sideX + ddx
+      mx += if rx < 0.0 { -1 } else { 1 }
+      if v.map[my * v.n + mx] != 0 { return sideX - ddx }
+    } else {
+      sideY = sideY + ddy
+      my += if ry < 0.0 { -1 } else { 1 }
+      if v.map[my * v.n + mx] != 0 { return sideY - ddy }
+    }
+  }
+}
+
+type Count = { word: string, n: i32 }
+
+// collections/word-freq: the words of one text, the most frequent first.
+function wordCounts(text: string): Count[] {
+  const freq: Map<string, i32> = Map()
+  let start = 0
+  for j in 0 to text.length {
+    if j == text.length || text[j] == ' ' {
+      if j > start {
+        const w = text.slice(start, j)
+        freq[w] = (freq[w] ?? 0) + 1
+      }
+      start = j + 1
+    }
+  }
+  const out: Count[] = []
+  for word, n in freq { out.push({ word, n }) }
+  return out.sorted((a, b) => a.n > b.n)
+}
+
+// strings/json-parse: a sum over one document.
+function jsonSum(text: string): { sum: f64, error: string | null } {
+  const t = parseJson(text)
+  if t is JsonError { return { sum: 0.0, error: t.msg } }
+  let sum = 0.0
+  if t is Json[] {
+    for o in t {
+      if o is Map<string, Json> {
+        const n = o.get("n")
+        if n is f64 { sum += n }
+      }
+    }
+  }
+  return { sum, error: null }
+}
+
+// ── the compiler ────────────────────────────────────────────────────────────
+
+// core_build.vl: the digest of one module's text.
+function digestJob(text: string): string { return digestOfText(text) }
+
+// core/kept.vl: the quick digest of one function's code.
+function unitDigest(code: u8[]): string { return quickDigest(code) }
+
+// check_suggest.vl: the names that are near a misspelt one, the nearest first.
+function suggestNames(
+  input: { typed: string, names: readonly string[] },
+): string[] {
+  const max = tySuggestBudget(input.typed.length) + 1
+  const near: { name: string, far: i32 }[] = []
+  for name in input.names {
+    const far = tyEditUnder(input.typed, name, max)
+    if far < max { near.push({ name, far }) }
+  }
+  return near.sorted((a, b) => a.far < b.far).map((x) => x.name)
+}
+
+// strutil.vl: one string literal without its escapes, as bytes.
+function decodeLiteral(text: string): i32[] {
+  return cpsToUtf8(decodeStr(strToCps(text)))
+}
+
+// const_exact.vl: a product and a sum of written numbers, without loss.
+function exactSum(input: { a: string, b: string, c: string }): string {
+  const product = cexMul(cexOfLexeme(input.a), cexOfLexeme(input.b))
+  return cexLexeme(cexAdd(product, cexOfLexeme(input.c), false))
+}
+
+// core/table.vl:orderBy, over keys.
+function mergeOrder(keys: readonly string[]): i32[] {
+  let from: i32[] = []
+  for i in 0 until keys.length { from.push(i) }
+  let run = 1
+  while run < keys.length {
+    const to: i32[] = []
+    let lo = 0
+    while lo < from.length {
+      const mid = (lo + run).min(from.length)
+      const end = (mid + run).min(from.length)
+      let a = lo
+      let b = mid
+      while a < mid || b < end {
+        const second = a == mid || b < end && keys[from[b]] < keys[from[a]]
+        to.push(from[if second { b } else { a }])
+        if second { b += 1 } else { a += 1 }
+      }
+      lo = end
+    }
+    from = to
+    run *= 2
+  }
+  return from
+}
+
+// core/early.vl:spread: the highest mark that each function reaches by its calls.
+function spreadMarks(
+  input: { calls: readonly i32[][], marks: readonly i32[] },
+): i32[] {
+  const out = input.marks.slice(0)
+  const todo: i32[] = []
+  for i in 0 until out.length { todo.push(i) }
+  while todo.length > 0 {
+    const f = todo.pop()!
+    for by in input.calls[f] {
+      if out[by] < out[f] {
+        out[by] = out[f]
+        todo.push(by)
+      }
+    }
+  }
+  return out
+}
+
+// intern.vl: the numbers of the parts of one list of types.
+function internTypes(rows: readonly i32[][]): i32[] {
+  const t = internNew()
+  return rows.map((r) => internIdIn(t, r.length, r, 0))
+}
+
+type Node = { op: "num" | "add" | "if", kids: i32[], n: i32 }
+const KINDS = ["num", "add", "if"]
+
+// Later stages: folds the constants of one function's tree, then writes it as bytes.
+function foldTree(nodes: readonly Node[]): u8[] {
+  const known: Map<i32, i32> = Map()
+  const out: u8[] = []
+  const write = (n: i32) => {
+    let rest = n
+    while rest >= 128 {
+      out.push((rest % 128 + 128) as% u8)
+      rest = rest ~/ 128
+    }
+    out.push(rest as% u8)
+  }
+  function fold(at: i32): i32 | null {
+    const n = nodes[at]
+    const all = n.kids.map((k) => fold(k))
+    const v = match n.op {
+      "num" => n.n
+      "add" => {
+        let sum: i32 | null = 0
+        for x in all {
+          sum = if sum == null || x == null { null } else { sum + x }
+        }
+        sum
+      }
+      "if" => if all[0] == 0 { all[2] } else { null }
+    }
+    if v != null { known[at] = v }
+    return v
+  }
+  fold(nodes.length - 1)
+  for n, i in nodes {
+    const v = known[i]
+    write(if v == null { KINDS.indexOf(n.op) } else { v.abs() })
+  }
+  return out
+}
+
+type Token = { kind: string, text: string }
+const KEYWORDS = ["const", "let", "if", "else", "while", "function", "return"]
+
+// lexer.vl: the tokens of one text.
+function lexText(src: string): Token[] {
+  const out: Token[] = []
+  const isWord = (c: i32) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+  let i = 0
+  while i < src.length {
+    const from = i
+    if isWord(src[i]) {
+      while i < src.length && isWord(src[i]) { i += 1 }
+      const text = src.slice(from, i)
+      out.push(
+        { kind: if KEYWORDS.includes(text) { text } else { "name" }, text },
+      )
+    } else {
+      i += 1
+      if src[from] != ' ' {
+        out.push({ kind: "sign", text: src.slice(from, i) })
+      }
+    }
+  }
+  return out
+}
+
+// ── one call of each ────────────────────────────────────────────────────────
+
+print(mandelRow({ w: 32, h: 32, iter: 20 }, 16).inSet)
+print(spectralRow([1.0, 2.0], 1))
+const bodyAt = (x: f64): Body => ({ x, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 1.0 })
+print(nbodyStep({ bodies: [bodyAt(0.0), bodyAt(1.0)], dt: 0.5 }, 0).x)
+print(astarRoute({ w: 4, h: 4, wall: filled(16, false), from: 0, to: 15 }))
+const board = filled(120, OFF)
+for r in 2 until 10 {
+  for f in 1 until 9 { board[r * 10 + f] = 0 }
+}
+board[21] = 4
+board[95] = -6
+print(chessMove({ board, side: 1, move: { from: 21, to: 31, promo: false } }))
+const soldier = (owner: i32, x: i32): Unit => ({ owner, x, y: 0, hp: 1, kind: "soldier" })
+print(rtsTarget({ units: [soldier(0, 0), soldier(1, 2)], reach: 9 }, 0))
+print(
+  bulletDanger(
+    { bullets: [{ x: 0.0, y: 0.0, vx: 0.0, vy: 0.0 }], px: 0.0, py: 0.0 },
+    4,
+  ),
+)
+print(
+  rayColumn(
+    { map: [1, 1, 1, 1, 0, 1, 1, 1, 1], n: 3, x: 1.5, y: 1.5, angle: 0.0 },
+    0,
+  ),
+)
+print(wordCounts("a b a")[0].word)
+print(jsonSum("[{\"n\": 2}]").sum)
+print(digestJob("a"))
+print(unitDigest([1, 2, 3]))
+print(suggestNames({ typed: "lenght", names: ["length", "slice"] }).join(" "))
+print(decodeLiteral("a\\n").length)
+print(exactSum({ a: "0.1", b: "3", c: "0.7" }))
+print(mergeOrder(["b", "a", "c"])[0])
+print(spreadMarks({ calls: [[1], [2], []], marks: [5, 0, 1] })[2])
+print(internTypes([[1, 2], [3], [1, 2]])[2])
+print(
+  foldTree([{ op: "num", kids: [], n: 3 }, { op: "add", kids: [0, 0], n: 0 }]).length,
+)
+print(lexText("let a = b").length)

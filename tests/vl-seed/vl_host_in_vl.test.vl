@@ -23,6 +23,7 @@ import {
   binaryen,
   env,
   makeDir,
+  readOrFail,
   runIn,
   scratchDir,
   writeIn,
@@ -89,16 +90,12 @@ it("the vl host builds a program, and itself, as the native host does", () => {
   expect(built(root, [...inVl, "build", small], b) == plain).toEqual(true)
   const laidOut = ran(root, [...inVl, "fmt", small]).stdout
   expect(laidOut).toEqual(ran(root, ["fmt", small]).stdout)
-  for flags in [["--codegen"], ["--compiler", first]] {
-    expect(ran(root, [...inVl, "check", small, ...flags]).code == 0).toEqual(
-      false,
-    )
-  }
-  // A fix rests on the engine's verdict, so none is written.
-  const once = "let x = 1\nprint(x)\n"
-  const fixed = writeIn(dir, "fix.vl", once)
+  expect(ran(root, [...inVl, "check", small, "--codegen"]).code).toEqual(0)
+  const other = ran(root, [...inVl, "check", small, "--compiler", first])
+  expect(other.code == 0).toEqual(false)
+  const fixed = writeIn(dir, "fix.vl", "let x = 1\nprint(x)\n")
   ran(root, [...inVl, "check", "--fix", fixed])
-  expect(readTextFile(fixed) == once).toEqual(true)
+  expect(readTextFile(fixed)).toEqual("const x = 1\nprint(x)\n")
   // `root:` is found through `..`, and a `vl.json` that says anything is refused.
   const sub = scratchDir("vl-host-in-vl/sub")
   const up = sub + "/../small.vl"
@@ -463,6 +460,56 @@ function runsPrograms(vl: string) {
     true,
   )
   runsModules(vl)
+  judges(vl)
+}
+
+// It judges the modules that it makes, and refuses one that isn't valid in the words of the engine's host.
+function judges(vl: string) {
+  const dir = scratchDir("vl-native-judges")
+  const small = "type P = { x: i32 }\nfunction f(p: P): i32 { return p.x }\nprint(f({ x: 1 }))\n"
+  const one = writeIn(dir, "one.vl", small)
+  const two = writeIn(dir, "two.vl", "print(6 * 7)\n")
+  const std = env("VL_STD")
+  const answer = (exe: string, fault: string, argv: string[]) => {
+    const text = said(
+      [exe, ...argv],
+      ["VL_STD=" + std, "VL_FAULT_INJECT=" + fault],
+      false,
+    )
+    return text.replace("vl: using std from $VL_STD (\{std})\n", "")
+  }
+  const out = dir + "/out.wasm"
+  const lines = [
+    ["check", "--codegen", one],
+    ["check", "--codegen", "--no-validate", one],
+    ["check", "--codegen", "--json", one, two],
+    ["check", "--batch", "--codegen", one, two],
+    ["build", one, "-o", out],
+    ["build", one, "-o", out, "--no-validate"],
+  ]
+  for fault in ["", "corrupt-validate-bytes", "wrong-ref:1", "nope"] {
+    for argv in lines {
+      expect(answer(vl, fault, argv)).toEqual(
+        answer(env("VL_BIN"), fault, argv),
+      )
+    }
+  }
+  const refused = answer(
+    vl,
+    "corrupt-validate-bytes",
+    ["build", one, "-o", out],
+  )
+  expect(refused.startsWith("70\n") && refused.includes("inside `f`")).toEqual(
+    true,
+  )
+  // A fix stays if what it makes compiles, to a module that is valid.
+  const text = "let n: i32 = 1\nprint(n)\n"
+  const fixed = (exe: string) => {
+    const path = writeIn(dir, "fix.vl", text)
+    return "\{answer(exe, "", ["check", "--fix", path])}\{readOrFail(path)}"
+  }
+  expect(fixed(vl)).toEqual(fixed(env("VL_BIN")))
+  expect(fixed(vl).includes("const n = 1")).toEqual(true)
 }
 
 // It runs a wasm module, and a program for an engine, on Node as the host with an engine does.
