@@ -1,0 +1,471 @@
+// The variables of modules that a job may read: those that hold the same wherever and whenever it runs. That is judged from
+// the module that declares one alone, so no importer changes the answer.
+//
+// A number or a text in a `const` stays what it is. Anything that code can change has to be made by the module itself and
+// left nowhere else (`effects.vl:keptAlone`). Then either its type lets nobody write it, or nothing exports it
+// and each mention in the module is known to only read.
+
+import { some } from "std:array"
+import {
+  BinExpr,
+  Call,
+  FieldDef,
+  ForIn,
+  FuncDecl,
+  Ident,
+  Index,
+  LetDecl,
+  Member,
+  Param,
+  Program,
+  TypeDecl,
+  TypeRef,
+  getDeclExported,
+} from "../ast"
+import { ensure, isOwnOfStd, keptAlone, leaksAll, newEffects } from "./effects"
+import { reachedBy } from "./job_reach"
+import { Instance, Module, isStd, startOf } from "./record"
+import { THROUGH } from "./routes"
+import { close, open } from "./saved_code"
+import { baseOf, literalBase, shapeMembers, shapeOf, structure } from "./shapes"
+import { NULL, Types, UNKNOWN, intText, typeAt } from "./table"
+import { namesOf, nodeAt, nodeChildren } from "./tree"
+import { slotType } from "./types"
+import { Run, bare } from "./values"
+
+// `alone` has what `keptAlone` gave for the top level of each module, and `why` each answer.
+export type Constants = {
+  run: Run,
+  alone: Map<string, string[]>,
+  why: Map<string, string>,
+}
+
+export function newConstants(run: Run): Constants {
+  return { run, alone: Map(), why: Map() }
+}
+
+// The std modules whose variables nobody outside can tell the state of: each keeps a buffer, a table or the second part
+// of a result there, and no export tells of it. Those of any other module are judged as a program's are.
+const SILENT = [
+  "std:compress#",
+  "std:fmt#",
+  "std:hash#",
+  "std:json#",
+  "std:math#",
+]
+
+export function isSilent(key: string): boolean {
+  return SILENT.some((s) => key.startsWith(s))
+}
+
+// Whether a value of type `t` is a number, a text, a boolean or `null`, and no object.
+export function isPlain(ts: Types, t: i32): boolean {
+  return shapeMembers(ts, t).every((m) => {
+    const b = if typeAt(ts, m).form == "new" { baseOf(ts, m) } else { m }
+    if b != m { return isPlain(ts, b) }
+    const n = typeAt(ts, literalBase(ts, m))
+    return n.form == "prim" && m != UNKNOWN
+  })
+}
+
+// Whether no code can write a value of type `t`, nor anything in it. `open` has the types asked about around this one.
+function isFixed(ts: Types, t: i32, open: Set<i32>): boolean {
+  if isPlain(ts, t) { return true }
+  const s = shapeOf(ts, t)
+  if open.has(s) { return true }
+  open.add(s)
+  const n = typeAt(ts, structure(ts, s))
+  if n.form == "new" { return isFixed(ts, baseOf(ts, s), open) }
+  const holds = ["list", "map", "set", "record"].includes(n.form)
+  if !holds && n.form != "union" || holds && !n.marks.every((fixed) => fixed) {
+    return false
+  }
+  return n.kids.every((k) => isFixed(ts, k, open))
+}
+
+// Why a job can't read variable `key`, which holds a `ty`, or "" where it can.
+export function whyNotRead(c: Constants, key: string, ty: i32): string {
+  const had = c.why[key]
+  if had != null { return had }
+  // What the place holds is what its type lets code do with it.
+  const why = ask(c, key, slotType(c.run.ts, ty))
+  c.why[key] = why
+  return why
+}
+
+function ask(c: Constants, key: string, ty: i32): string {
+  const cut = key.indexOf("#")
+  const m = if cut < 0 { null } else { c.run.modules[key.slice(0, cut)] }
+  const name = key.slice(cut + 1, key.length)
+  const at = if m == null { -1 } else { m.tops[name] ?? -1 }
+  const d = if at < 0 { null } else { nodeAt(at) }
+  if m == null || !(d is LetDecl) {
+    return "which is no constant of the program"
+  }
+  if d.letKw != "const" { return "which can change" }
+  const ts = c.run.ts
+  if isPlain(ts, ty) { return "" }
+  if !aloneIn(c, m).includes(key) { return "which other code may hold too" }
+  if isFixed(ts, ty, Set()) { return "" }
+  if isExported(m, name, at) {
+    return "which is exported, so that another module could change it"
+  }
+  return if onlyRead(
+    { m, run: c.run, ts, asked: Set(), name, types: [ty], decl: at, steps: 0 },
+    m.root,
+  ) { "" } else { "which its module may change or hand on" }
+}
+
+function isExported(m: Module, name: string, decl: i32): boolean {
+  return getDeclExported(decl)
+    || m.exports.values().some((x) => x.key == m.key && x.name == name)
+}
+
+function aloneIn(c: Constants, m: Module): string[] {
+  const had = c.alone[m.key]
+  if had != null { return had }
+  const k = c.run.all.byKey[startOf(m).key]
+  const start = if k == null { m.start } else { c.run.all.list[k] }
+  const out = if start == null { [] } else { madeIn(c.run, start) }
+  c.alone[m.key] = out
+  return out
+}
+
+function madeIn(run: Run, start: Instance): string[] {
+  const fx = newEffects(run.ts, run.all)
+  const code = start.code
+  const r = reachedBy(run, start, [])
+  fx.through = r.runs
+  if r.finds {
+    // A function that another module left in a variable may run too, and keep what it gets.
+    for at in r.order {
+      const i = if at < 0 { start } else { run.all.list[at] }
+      for f in i.code.calls {
+        if f.key.startsWith(THROUGH) { leaksAll(fx, f.key, f.params.length) }
+      }
+    }
+  }
+  // What std keeps for itself is not made here either.
+  for key in r.globals {
+    if isOwnOfStd(key) { fx.asked.add(key) }
+  }
+  const said = open(run.ts, code)
+  const keys = code.calls.filter((f) => !f.host).map((f) => f.key)
+  ensure(fx, keys)
+  const out = keptAlone(fx, code)
+  close(run.ts, code, said)
+  return out
+}
+
+// ── mentions ────────────────────────────────────────────────────────────────
+
+// Name `name`, declared at `decl`, for an object of one of `types`. `asked` has the parameters asked about so far.
+type Named = {
+  m: Module,
+  run: Run,
+  ts: Types,
+  asked: Set<string>,
+  name: string,
+  types: i32[],
+  decl: i32,
+  // How many names lead to it from the variable.
+  steps: i32,
+}
+
+// The methods of lists, maps and sets that change nothing and hand nothing on but elements, keys and numbers.
+const READS = [
+  "at", "entries", "every", "get", "has", "includes", "indexOf", "join", "keys",
+  "lastIndexOf", "some",
+]
+
+// Whether the code at `node` only reads what `x` names: each mention leads to a number or a text, or gives a
+// name to a part that is only read too. Another variable of that name counts as `x`.
+function onlyRead(x: Named, node: i32): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  if n is Ident { return n.identName != x.name }
+  const at = typesAt(x, node)
+  if at != null { return allPlain(x.ts, at) && insideRead(x, node) }
+  if n is LetDecl {
+    if node == x.decl { return onlyRead(x, n.letInit) }
+    const part = typesAt(x, n.letInit)
+    if part != null && n.letKw == "const" {
+      return insideRead(x, n.letInit) && partRead(x, n.letName, part, node)
+    }
+  }
+  if n is BinExpr && n.binOp == "=" {
+    // It writes what is on its left, and a compound one has that in its right side too.
+    return typesAt(x, n.binLeft) == null
+      && onlyRead(x, n.binLeft)
+      && onlyRead(x, n.binRight)
+  }
+  if n is ForIn {
+    const of = typesAt(x, n.fiIter)
+    if of != null {
+      return insideRead(x, n.fiIter)
+        && elements(x.ts, of).every((t) => {
+        return partRead(x, n.fiVar, [t], n.fiBody)
+          && (n.fiVar2 == "" || partRead(x, n.fiVar2, [t], n.fiBody))
+      })
+        && onlyRead(x, n.fiBody)
+    }
+  }
+  if n is Call {
+    const f = nodeAt(bare(n.callFn))
+    const of = if f is Member { typesAt(x, f.memObj) } else { null }
+    const reads = f is Member
+      && of != null
+      && READS.includes(f.memProp)
+      && !isNamed(x.m, f.memProp)
+      && allPlain(x.ts, elements(x.ts, of))
+      && !isNamedBehind(x, f.memProp)
+    const name = if f is Member { f.memProp } else if f is Ident { f.identName } else { "" }
+    const first = if f is Member && of != null { [f.memObj] } else { [] }
+    if first.length == 0 && !onlyRead(x, n.callFn) { return false }
+    // What stands before the dot is the first argument.
+    const before = if f is Member && of == null { 1 } else { 0 }
+    for a, k in first.concat(n.callArgs) {
+      const types = typesAt(x, a)
+      if types == null {
+        if !onlyRead(x, a) { return false }
+      } else if !insideRead(x, a)
+        || !allPlain(x.ts, types)
+          && !(k < first.length && reads)
+          && !(n.callArgNames.every((s) => s == "")
+          && takesToRead(
+          x,
+          node,
+          if f is Member { f.memObj } else { -1 },
+          name,
+          k + before,
+          types,
+        )) {
+        return false
+      }
+    }
+    return true
+  }
+  return nodeChildren(node).every((k) => onlyRead(x, k))
+}
+
+// Whether the function that the module calls by `name` only reads its parameter `k`, for a part of one of `types`: its
+// body does, or the type written there lets it do no more. `on` is what stands before the dot of a method call, or -1.
+function takesToRead(
+  x: Named,
+  node: i32,
+  on: i32,
+  name: string,
+  k: i32,
+  types: i32[],
+): boolean {
+  const from = x.m.imports[name]
+  const home = if from == null { x.m } else { x.run.modules[from.key] }
+  const own = if from == null { name } else { from.name }
+  if home == null || home.shared.has(own) || isHidden(x.m.root, name) {
+    return false
+  }
+  const top = home.tops[own] ?? -1
+  const d = if top < 0 { null } else { nodeAt(top) }
+  const p = if d is FuncDecl && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+  if !(d is FuncDecl) || !(p is Param) || p.parRest == 1 { return false }
+  // A field, the module of a named type or the compiler can have a method of that name too.
+  if on >= 0 && (from != null || !isOwnMethod(x, node, on, name, d)) {
+    return false
+  }
+  const ty = if p.parType < 0 { null } else { nodeAt(p.parType) }
+  if ty is TypeRef
+    && ty.tyName.startsWith("readonly ")
+    && allPlain(x.ts, elements(x.ts, types)) {
+    return true
+  }
+  const key = [d.fnBody, k].concat(types).map((n) => intText(n)).join(" ")
+  if home !== x.m || x.asked.has(key) { return home === x.m }
+  x.asked.add(key)
+  return partRead(x, p.parName, types, d.fnBody)
+}
+
+// Whether the call at `node` of method `name` on `on` can only mean the module's own function `d` of that name: `on` names a
+// parameter that is written to be what the `self` of `d` is, a number or text or a record of the module with no such
+// field. It is read off the text, since who imports the module may bring calls of its own.
+function isOwnMethod(
+  x: Named,
+  node: i32,
+  on: i32,
+  name: string,
+  d: FuncDecl,
+): boolean {
+  const from = nodeAt(bare(on))
+  const self = nodeAt(d.fnParams[0])
+  if !(from is Ident) || !(self is Param) || self.parName != "self" {
+    return false
+  }
+  const own = writtenType(self)
+  const by = holderOf(x.m.root, node, from.identName)
+  if own == ""
+    || by == null
+    || isInGeneric(x.m.root, node)
+    || d.fnTyParams.length > 0
+    || timesNamed(by.fnBody, from.identName) > 0
+    || !by.fnParams.some((k) => {
+      const p = nodeAt(k)
+      return p is Param && p.parName == from.identName && writtenType(p) == own
+    }) {
+    return false
+  }
+  if ["i32", "i64", "f64", "f32", "string", "boolean"].includes(own) {
+    return true
+  }
+  return nodeChildren(x.m.root).some((k) => {
+    const t = nodeAt(k)
+    return t is TypeDecl
+      && t.tdName == own
+      && t.tdFields.every((f) => {
+      const part = nodeAt(f)
+      return part is FieldDef && part.fdName != name
+    })
+  })
+}
+
+function writtenType(p: Param): string {
+  const t = if p.parType < 0 { null } else { nodeAt(p.parType) }
+  return if t is TypeRef { t.tyName } else { "" }
+}
+
+// The innermost function at or below `at` with a parameter `name` and `node` in it, or null.
+function holderOf(at: i32, node: i32, name: string): FuncDecl | null {
+  const n = nodeAt(at)
+  for k in nodeChildren(at) {
+    if k < 0 || !holdsNode(k, node) { continue }
+    const own = holderOf(k, node, name)
+    if own != null { return own }
+  }
+  return if n is FuncDecl && namesOf(n).includes(name) { n } else { null }
+}
+
+// Whether a function at or below `at` that has type parameters has `node` in it. Such a parameter may be named as a type of
+// the module is.
+function isInGeneric(at: i32, node: i32): boolean {
+  const n = nodeAt(at)
+  return holdsNode(at, node)
+    && (n is FuncDecl && n.fnTyParams.length > 0
+    || nodeChildren(at).some((k) => k >= 0 && isInGeneric(k, node)))
+}
+
+function holdsNode(at: i32, node: i32): boolean {
+  return at == node
+    || nodeChildren(at).some((k) => k >= 0 && holdsNode(k, node))
+}
+
+// How often code at or below `at` declares a `name`.
+function timesNamed(at: i32, name: string): i32 {
+  let n = namesOf(nodeAt(at)).filter((s) => s == name).length
+  for k in nodeChildren(at) {
+    if k >= 0 { n += timesNamed(k, name) }
+  }
+  return n
+}
+
+// Whether a module that `m` gets names from, by any number of steps, has a function or variable `name`, but for
+// std's. A method call may mean that of the module that names the type.
+function isNamedBehind(x: Named, name: string): boolean {
+  const met: Set<string> = Set()
+  const todo = [x.m]
+  while todo.length > 0 {
+    const m = todo.pop()
+    for i in m.imports.values() {
+      const to = x.run.modules[i.key]
+      if to == null || isStd(to) || met.has(i.key) { continue }
+      if to.tops.has(name) { return true }
+      met.add(i.key)
+      todo.push(to)
+    }
+  }
+  return false
+}
+
+// Whether code at or below `node`, but not at the top of the module, declares a `name` of its own.
+function isHidden(node: i32, name: string): boolean {
+  const n = nodeAt(node)
+  return !(n is Program) && namesOf(n).includes(name)
+    || nodeChildren(node).some((k) => k >= 0 && isHidden(k, name))
+}
+
+// Whether the module has a function or a variable called `name`, which a method call may mean.
+function isNamed(m: Module, name: string): boolean {
+  return m.tops.has(name) || m.imports.has(name) || m.shared.has(name)
+}
+
+// Whether `name` for a part of one of `types` is only read: everywhere in the module, since names are all that is asked.
+function partRead(x: Named, name: string, types: i32[], decl: i32): boolean {
+  if name == "" || name == "_" || allPlain(x.ts, types) { return true }
+  // A part of a part of the same name would be asked about without end.
+  if name == x.name || x.steps > 16 { return false }
+  // A name for it at the top of the module is there for others too.
+  if (x.m.tops[name] ?? -1) == decl && isExported(x.m, name, decl) {
+    return false
+  }
+  const part: Named = {
+    m: x.m,
+    run: x.run,
+    ts: x.ts,
+    asked: x.asked,
+    name,
+    types,
+    decl,
+    steps: x.steps + 1,
+  }
+  const d = nodeAt(decl)
+  return onlyRead(part, if d is LetDecl { x.m.root } else { decl })
+}
+
+// Whether what stands in the brackets of the place at `node` only reads.
+function insideRead(x: Named, node: i32): boolean {
+  const n = nodeAt(bare(node))
+  if n is Index { return insideRead(x, n.idxArr) && onlyRead(x, n.idxIndex) }
+  return if n is Member { insideRead(x, n.memObj) } else { true }
+}
+
+// The types that the place at `node` may have where it is `x` or a part of it, or null where it is neither.
+function typesAt(x: Named, node: i32): i32[] | null {
+  if node < 0 { return null }
+  const n = nodeAt(bare(node))
+  if n is Ident { return if n.identName == x.name { x.types } else { null } }
+  if n is Index {
+    const of = typesAt(x, n.idxArr)
+    return if of == null { null } else { elements(x.ts, of) }
+  }
+  if !(n is Member) { return null }
+  const of = typesAt(x, n.memObj)
+  if of == null { return null }
+  const out: i32[] = []
+  for t in of {
+    for m in shapeMembers(x.ts, t) {
+      const s = typeAt(x.ts, structure(x.ts, m))
+      const at = s.names.indexOf(n.memProp)
+      // A getter takes the whole, and `length` is a number.
+      if s.form == "record" && at >= 0 { out.push(s.kids[at]) }
+      else if s.form == "record" || n.memProp != "length" { out.push(t) }
+    }
+  }
+  return out
+}
+
+// What is in the lists, maps and sets among `types`. Anything else counts as in itself.
+function elements(ts: Types, types: i32[]): i32[] {
+  const out: i32[] = []
+  for t in types {
+    for m in shapeMembers(ts, t) {
+      const n = typeAt(ts, structure(ts, m))
+      if ["list", "map", "set"].includes(n.form) {
+        for k in n.kids { out.push(k) }
+      } else if m != NULL {
+        out.push(m)
+      }
+    }
+  }
+  return out
+}
+
+function allPlain(ts: Types, types: i32[]): boolean {
+  return types.every((t) => isPlain(ts, t))
+}
