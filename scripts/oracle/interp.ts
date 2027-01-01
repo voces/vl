@@ -5152,7 +5152,7 @@ export class Interp {
       if (x.k !== "bin") throw new Unsupported("spec gap: wrapTree leaf");
       // No type is asked for in a shift's count (T2.3).
       const own = SHIFTS.has(x.op) ? this.eval(x.r, env, null) : null;
-      const p = at(x.l), q = own instanceof Lit ? ownCount(own).i : at(x.r);
+      const p = at(x.l), q = (own instanceof Lit ? ownCount(own).i : null) ?? at(x.r);
       switch (x.op) {
         case "+": return p + q;
         case "-": return p - q;
