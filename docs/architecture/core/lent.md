@@ -29,9 +29,18 @@ what an untyped callback gives is no union.
 For `x.m()` on an untyped `x` that function is the module's own `m` with a `self`. Without one, what it gives is no union
 either, as for `xs.pop()`. Each name, parameter and type parameter has a mark of its own, so a choice of two is a union.
 
+What something unknown runs may write anything. So in such a walk a call, a method, an operator, an index or a text of a
+mark, a turn of a loop over one and a call of a function value end every fact that code elsewhere may change
+(`exprs.vl:runsCode`, `values.vl:Walk.isText`), and each gives the union of what the functions that it may mean are
+written to give (`readings.vl:resultAt`). A call that hands in a function that writes nothing gets the same answer as one
+whose function writes: the value, if the place is of a union. Only `==`, `!=` and the language's own `&&`, `||`, `??` and
+`in` of a mark run no code of the program.
+
 The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
-a mark, and a function value that nothing in the text calls, as something unknown may (`readings.vl:callMade`). An
-instance that is walked while the readings of its function still go on is walked again after (`readings.vl:walkEarly`).
+a mark or over its fields or members, and a function value that nothing in the text calls, as something unknown may
+(`readings.vl:callMade`). An instance that is walked while the readings of its function still go on is walked again after
+(`readings.vl:walkEarly`). Of several walks of one function value, those that the last round asked for answer, as an
+earlier one may have known less. A cast that no reading reaches is refused.
 
 A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
 with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for

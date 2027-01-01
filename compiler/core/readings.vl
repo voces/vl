@@ -4,24 +4,35 @@
 // parameter without a type. The type that the operand has there answers for every call.
 
 import { concat, every, find, includes, mapIndexed, some } from "std:array"
-import { join, split, startsWith } from "std:str"
-import { Call, FuncDecl, Ident, Member, OptMember } from "../ast"
+import { join, split } from "std:str"
+import {
+  BinExpr,
+  Call,
+  FuncDecl,
+  Ident,
+  Index,
+  Member,
+  OptMember,
+} from "../ast"
 import { nodeOr } from "./around"
 import { isKnown, kindOf, knownAs } from "./fits"
 import { isPlaced } from "./functions"
 import { signatureAt } from "./generics"
 import { asideFor, grantedBy } from "./grants"
+import { meaningsOf } from "./overloads"
 import { beginAgain, settle } from "./solve"
 import { Answer, Instance, NEW, SETTLED, instanceOf } from "./record"
 import { castsIn, hasCasts } from "./says"
 import { membersOf, shapeOf, unionOf } from "./shapes"
 import { NEVER, UNKNOWN, intText, isContainer, setBody } from "./table"
 import { callAtNothing } from "./open_values"
+import { reachedFrom } from "./place"
 import { hasBareParam } from "./tests"
 import { answerOf, functionOf, partAt } from "./tops"
 import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
 import { markOf, slotType } from "./types"
 import {
+  AS_TEXT,
   TextWalk,
   TextWalks,
   Value,
@@ -32,9 +43,6 @@ import {
   nothing,
   nullable,
 } from "./values"
-
-// Ends the name of a function inside one that is walked so.
-const AS_TEXT = "~text"
 
 // In the name of a function inside another, before the numbers of the readings that it stands for.
 const READ_AS = "~read "
@@ -82,6 +90,8 @@ function readingsOf(w: Walk): TextWalks | null {
   const top = w.run.walkedAt(w.run, w.i.home, a.node, name, params, args)
   callMade(out)
   // The last round says what calls what: an earlier one may have known less.
+  const live: Set<string> = Set()
+  for i in reachedFrom(w.run, [top]) { live.add(i.key) }
   const todo = [top.key]
   const met: Set<string> = Set()
   while todo.length > 0 {
@@ -89,8 +99,11 @@ function readingsOf(w: Walk): TextWalks | null {
     todo.pop()
     if met.has(at) { continue }
     met.add(at)
-    for x in out.all {
-      if x.key == at || x.name == at { todo.push(x.key, ...x.calls.values()) }
+    // Of several walks of one function value, those that an earlier round asked for may have known less too.
+    const ran = out.all.filter((x) => x.key == at || x.name == at)
+    const now = ran.filter((x) => live.has(x.key))
+    for x in if now.length > 0 { now } else { ran } {
+      todo.push(x.key, ...x.calls.values())
     }
   }
   out.all = out.all.filter((x) => met.has(x.key))
@@ -183,7 +196,7 @@ export function inText(w: Walk, node: i32, v: Value, orNull: boolean): Value {
   }
   const n = nodeAt(node)
   if n is Call { walkArguments(w, r, n.callArgs) }
-  const says = if n is Call { resultAt(w, n, node) } else { -1 }
+  const says = resultAt(w, node)
   const t = if says >= 0 && !isGone(says) { says } else { markOf(w.ts, w.i.home.key + " at " + intText(node)) }
   return nothing(w, if orNull { nullable(w.ts, t) } else { t })
 }
@@ -214,17 +227,31 @@ function callMade(r: TextWalks) {
   }
 }
 
-// What the function that `n` at `node` calls by its name is written to give, with marks for its type parameters, or -1.
-function resultAt(w: Walk, n: Call, node: i32): i32 {
-  const f = nodeOr(n.callFn)
-  const name = if f is Ident { f.identName } else if f is Member { f.memProp } else if f is OptMember { f.omProp } else { "" }
+// What a call or an operator at `node` is written to give, with marks for the type parameters of its function, or -1. Of
+// several functions, and of an operator, which the language has too, that is known where one gives a union: a cast in the
+// text goes by it.
+function resultAt(w: Walk, node: i32): i32 {
+  const n = nodeAt(node)
+  const f = if n is Call { nodeOr(n.callFn) } else { n }
+  if f is Ident {
+    const own = bindingOf(w, f.identName)
+    return if own != null { own.func?.sig?.result ?? -1 } else { givenBy(w, answerOf(w, w.m, f.identName), node) }
+  }
+  const op = if n is BinExpr { n.binOp } else if n is Index { "[]" } else { "" }
+  const name = if f is Member && n is Call { f.memProp } else if f is OptMember && n is Call { f.omProp } else { op }
   if name == "" { return -1 }
-  const own = if f is Ident { bindingOf(w, name) } else { null }
-  if own != null { return own.func?.sig?.result ?? -1 }
-  const a = answerOf(w, w.m, name)
+  const all = meaningsOf(w, name)
+    .filter((a) => op != "" || (a.sig?.self ?? false))
+    .map((a) => givenBy(w, a, node))
+    .filter((t) => t >= 0 && !isGone(t))
+  if all.length == 1 && op == "" { return all[0] }
+  return if all.some((t) => told(w, t) == "value") { unionOf(w.ts, all) } else { -1 }
+}
+
+// What function `a` is written to give, called at `node`, or -1.
+function givenBy(w: Walk, a: Answer, node: i32): i32 {
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
   if a.means != "function" || !(d is FuncDecl) { return -1 }
-  if !(f is Ident) && !(a.sig?.self ?? false) { return -1 }
   const s = if d.fnTyParams.length == 0 { a.sig } else { signatureAt(w, a, marksOf(w, a, d, "call " + intText(node)), node) }
   return s?.result ?? -1
 }
@@ -233,11 +260,6 @@ function resultAt(w: Walk, n: Call, node: i32): i32 {
 export function notesCast(w: Walk, node: i32, t: i32) {
   const r = readingsOf(w)
   if r == null || !isReading(w, r) { return }
-  // A function value is also walked with the record of a shared variable that it captures without its name, as nothing calls it.
-  const n = kindOf(w.ts, t)
-  if n.form == "record" && n.names.length == 1 && startsWith(n.names[0], "0") {
-    return
-  }
   readingAt(w, r).casts[node] = told(w, t)
 }
 
@@ -299,8 +321,9 @@ export function nameHere(
   for x, k in r.all {
     if to.includes(x.key) || to.includes(x.name) { own.push(intText(k)) }
   }
+  // Where no reading came here, it stands for none.
   const all = r.all.filter((x) => x.decl == decl).length
-  return if own.length == 0 || own.length == all { "" } else { READ_AS + join(own, ",") }
+  return if own.length == all { "" } else { READ_AS + join(own, ",") }
 }
 
 // Notes that the code at `node` calls `i`, an instance of function `a` inside another. One with type parameters or
