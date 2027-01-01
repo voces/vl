@@ -303,7 +303,7 @@ print(s[5]) // traps: index 5 is out of range for length 3
 **A string can hold bytes that are not valid UTF-8.** A literal and the result of `decodeUtf8` in
 `std:utf8` are always valid, and so is what `+` or a `"\{…}"` hole makes from valid strings. These
 may not be: a `slice` that cuts a code point in two, `decodeUtf8Unchecked` in `std:bytes`, and text
-read with `std:io`. To check a string, call `decodeUtf8(s.bytes())`.
+read with `std:io`. To check a string, call `isUtf8(s.bytes())`.
 
 ```vl
 const cut = "é".slice(0, 1)

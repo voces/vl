@@ -880,7 +880,7 @@ it back.
 ```vl
 import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
 
-type Config = { port: i32, mode: "dark" | "light", host: string | null }
+type Config = { port: u16, mode: "dark" | "light", host: string | null }
 const c = fromJson<Config>(
   "{\"port\": 8080.0, \"mode\": \"dark\", \"extra\": 1}",
 )
@@ -889,6 +889,9 @@ const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
 if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
 const e = fromJson<Config>("{\"prot\": 1}", strict: true)
 if e is JsonError { print("\{e.kind} \{e.path}") } // prints unknown /prot
+const f = fromJson<Config>("{\"port\": 65536, \"mode\": \"dark\"}")
+if f is JsonError { print("\{f.path}: \{f.msg}") }
+// prints /port: expected a whole number that fits `u16`, found 65536
 const j = parseJson("{\"ports\": [80, null]}")
 if j is JsonError { print(j.msg) } // `at` would make it `null`
 const p = j.at("ports").fromJsonValue<i32[]>()
@@ -897,20 +900,21 @@ if p is JsonError { print("\{p.path}: \{p.msg}") }
 ```
 
 **What `T` can be:**
-- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, a literal, `Json`, and
-  lists, maps with `string` keys and records of these;
+- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, a small integer such as `u8` ([types.md §T1.3](types.md#t1-3)),
+  `null`, a literal, `Json`, and lists, maps with `string` keys and records of these;
 - a union of these, such as `string[] | "auto" | null`, if JSON can tell its members apart.
 
-Any other `T` is refused at the call: a `new` type, a small integer, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
+Any other `T` is refused at the call: a `new` type, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
 
 **Unions.** The text decides which member it is. So a union can have only one number type, one list type, and
-either one map type or any number of record types. A literal counts as its type: `1` is an `i32`, so `1 | f64` has
-two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`, and the same type twice counts once.
+either one map type or any number of record types. A literal counts as its type, and a small integer as an `i32`: so
+`1 | f64` and `u8 | f64` have two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`.
+The same type twice counts once, so `u8 | i32` is fine, but `u8[] | i32[]` has two list types.
 
 For any two records, one of these must hold, or the union is refused at the call:
 - **A literal tells them apart.** Both have a field of the same name whose type is a literal or a union of
-  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one of
-  them is a single literal.
+  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one
+  of them is a single literal.
 - **Each has a field of its own**, which the other lacks and which can't be `null`.
 
 ```vl
@@ -950,7 +954,7 @@ if r is JsonError { print(r.msg) } // prints the value fits more than one record
 **Numbers:**
 - **For an integer type or an integer literal**, the value counts and not how it is written:
   `8080.0` and `1e3` can be `i32`s, and `2.0` is read as the literal `2`. A fraction or a value out
-  of range is an error.
+  of range is an error, such as `256` for a `u8`.
 - **An `f32`** is rounded from the `f64`. A number past its range is an error.
 - **An `i64`** is read exactly by `fromJson`, since it looks at the text. `fromJsonValue` looks at
   the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past
@@ -1019,8 +1023,7 @@ if ring is JsonError { print(ring.kind) } // prints depth
 
 **What it takes:**
 - every type that `fromJson` reads ([STD3.10](#std3-10));
-- a union with several number types;
-- a `flat` record that also has small integers.
+- a union with several number types.
 
 Any other type is refused at the call:
 
