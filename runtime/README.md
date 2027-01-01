@@ -5,6 +5,10 @@ Deno, Bun). The module's `vl-abi` section tells the loader how each value crosse
 `string` or `u8[]` parameter takes a JS string or a `Uint8Array`, and a `boolean` result is
 `true` or `false`.
 
+```sh
+npm install @voces/vl-runtime
+```
+
 ```js
 import { load } from "@voces/vl-runtime";
 
@@ -26,15 +30,22 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
   precondition, a list or string index out of range), just before `load` or the call rejects.
 - `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
   `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
-  defaults. A `string` or `u8[]` that an extern takes or returns is a JS string or a `Uint8Array`, as
-  for an export. A missing extern is refused by name before the module loads. Pass a function
-  `(vl) => ({ ... })` to reach `vl.memory` and `vl.exports` from an extern. A `boolean` global's
+  defaults. An extern takes and returns every number type, `boolean`, `string` and `u8[]`, a choice such as
+  `"on" | "off"`, and each of these beside `null`, all as an export does. A missing extern is refused by name before
+  the module loads. Pass a function `(vl) => ({ ... })` to reach `vl.memory` and `vl.exports` from an extern. A `boolean` global's
   value is checked when the module loads; a later write to a mutable one is not checked.
+- An `i64` or a `u64` is a `BigInt`, and any other number a `number`. A `string` is a JS string, a `u8[]` a
+  `Uint8Array` copy, and a choice (`"on" | "off"`, `1 | 2`) that string or number. `null` beside one of these, or beside a
+  record or a list, is `null`.
 - A value outside its kind is refused by name (`VlLoadError`): an `i32` argument of `1.5`, a
   `boolean` argument of `1`, a string with a lone surrogate.
-- A record, list or other reference crosses as an opaque value. It can be passed back only to
-  the instance that returned it. So does a value the module holds as a number but whose type is
-  not one (`boolean | null`, a literal union, a function value): JS gets a token object.
+- A record or a list that an export returns is read in place: `vl.exports.units()[0].hp` is the value of that moment.
+  JavaScript can't change it: a write throws, and a program exports functions that make changes. `structuredClone` takes
+  a record, but not a list: clone `[...list]`. This needs version 0.2.0.
+- Any other value is opaque, as an export's result and as a field or an element: a map, a set, a function, a number of a
+  `new` type, a `flat type` record, and a union of several types, such as `i32 | string`, `1 | "a"` or two records. JS
+  gets an object without fields, which can be passed back only to the instance that returned it. A `null` in such a
+  union is `null`, in both directions.
 - The program's top level runs after the instance exists, so an extern it calls can read
   `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`) is not provided:
@@ -56,7 +67,7 @@ its `ABI_GENERATION`, or with a crossing kind it does not know, and says to upda
 reads new kinds and generations; a major release drops a generation.
 
 Generation 2 is a module with an extern that takes or returns more than an `i32`, `i64`, `f32`, `f64` or
-`boolean`, or with an export that has a choice (`"on" | "off"`) or `| null`. It needs
+`boolean`, with an export that has a choice (`"on" | "off"`) or `| null`, or with one that returns a record or a list. It needs
 version 0.2.0. Any other module is of generation 1.
 
 ## Publishing
@@ -64,7 +75,8 @@ version 0.2.0. Any other module is of generation 1.
 Releases are published by the `publish-runtime` job of `.github/workflows/release.yml` when a `runtime-v<version>` tag
 is pushed. The workflow uses npm trusted publishing: GitHub's OIDC token stands in for an npm
 token, and npm attaches the provenance attestation itself. The tag must match the `version` in
-`package.json`. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
+`package.json`. npm knows the publisher by the workflow's file name, so renaming `release.yml` needs
+step 2 below again. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
 `tsc`, so run `npm ci` at the repo root first.
 
 npm sets up a trusted publisher only for a package that already exists, so the owner does these

@@ -271,9 +271,10 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module |
-| `vl run --engine=node`, `bun`, `deno` or `js` | every one but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args` or `std:wasm` |
+| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)) and `std:timer` ([STD3.11](#std3-11)) |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `std:timer` |
+| a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
 
@@ -285,12 +286,13 @@ nothing.
 statements, its exports, and every function that those reach by name or by type. A compiler may
 leave out code that it can prove never runs. A later compiler never leaves out less.
 
-**If the host does not provide it**, the program is refused when it is loaded, and the error names
-the module. So the JavaScript loader refuses a program that calls `readTextFile`, and names
-`std:fs`.
+**If the host does not provide it**, the program is refused when it is loaded, or built where it
+is a native one, and the error names the module. So the JavaScript loader refuses a program that
+calls `readTextFile`, and names `std:fs`.
 
 **No std host function calls back into your program.** It returns without running any of the
-program's exports, on every host, also on one that you write.
+program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call
+later is called by std, after the top-level code has ended ([STD3.11](#std3-11)).
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
@@ -323,6 +325,7 @@ program's exports, on every host, also on one that you write.
 | `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
 | `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the number operations of [modules.md §M5.3](modules.md#m5-3) by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
+| `std:net` | connections between programs over TCP and Unix sockets ([STD3.12](#std3-12)) |
 | `std:options` | long command-line options, read from a list of arguments |
 | `std:panic` | stopping the program on a bug |
 | `std:path` | POSIX-style paths as text: directory, file name, extension, joining |
@@ -334,6 +337,7 @@ program's exports, on every host, also on one that you write.
 | `std:str` | string operations that are not built in |
 | `std:test` | writing tests in VL, run by `vl test` |
 | `std:time` | the host's clock, and one that never goes back |
+| `std:timer` | functions that are called later ([STD3.11](#std3-11)) |
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
@@ -1242,3 +1246,170 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 > Status: partial: `toJson` refuses some unions of two records where a field, or one inside it, is `readonly` in one and
 > has another number type in the other, such as `{ readonly n: f64 | string }` and `{ n: i32 | string }`, as a test
 > between them is ([records.md §T4.9](records.md#t4-9)). The error names a line of `std:json` and not the call.
+
+### <a id="std3-11"></a>**STD3.11** Calling a function later
+
+`after(ms, f)` from `std:timer` calls `f` once, `ms` milliseconds from now. `every(ms, f)` calls it every
+`ms` milliseconds, the first time `ms` from now. Both return a `Timer`, and `f` receives it.
+
+```vl
+import { after, every } from "std:timer"
+
+let n = 0
+every(1000, (t) => {
+  n += 1
+  if n == 3 { t.cancel() }
+})
+after(500, (_) => { print("half a second") })
+print("first")
+```
+
+**When the calls come.** Nothing that is called later runs while the top-level code does. Once that has
+ended, std makes the calls, of `std:timer` and `std:net` alike:
+- one at a time, each to its end, so no call comes while another one waits;
+- a timer never before its time, and timers that are due in the order of their times, and of their
+  making where these are equal;
+- until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A
+  connection that was ended counts as open until the other side has closed too, but, once everything is
+  sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
+
+`exit` and an error that stops the program end it at once.
+
+**`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
+
+**A call that comes late** doesn't move the later ones of `every`. Times that have passed by then are
+skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at 250, 300 and 400.
+
+**An `ms` below 0** counts as 0, and `every(0, f)` calls `f` again and again, with the other calls in between.
+
+**`f` can't read a variable that has no value yet where `f` is written**
+([statements.md §S3.2a](statements.md#s3-2a)), also where it would run later:
+
+```vl
+import { every } from "std:timer"
+
+const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before its initializer runs
+```
+
+**Two functions named `every`**: if a file also imports that of `std:array`, one of them needs another name:
+`import { every as repeat } from "std:timer"`.
+
+> Why: Top-level code often makes several things that belong together, and a call before all of them are there
+> would find some missing. `f` receives the timer, since it can't read the variable that `every` is to fill.
+
+### <a id="std3-12"></a>**STD3.12** Connections to other programs
+
+`listen(at, start)` from `std:net` takes connections from other programs, and `connect(at, start)`
+makes one. `start` receives each connection and returns the functions to call for it. `connect` calls
+`start` before it returns, and `listen` when a connection comes, as [STD3.11](#std3-11) says.
+
+```vl
+import { IoError, connect, listen } from "std:net"
+
+const l = listen(
+  { port: 9000 },
+  (c) => ({ data: (bytes) => { c.send(bytes) } }),
+)
+if l is IoError { print(l.msg) }
+
+connect({ port: 9000 }, (c) => {
+  c.send("hello".bytes())
+  return { data: (bytes) => { c.end() }, close: (error) => { print("over") } }
+})
+```
+
+**The address** is a TCP port, `{ port, host }`, or the path of a Unix socket, `{ path }`.
+- `host` is `localhost` if it is left out, which only programs on the same machine reach. Otherwise it is
+  an IPv4 or IPv6 address in numbers. Listening at `0.0.0.0` or `::` takes connections from other machines.
+  Listening at `localhost` takes IPv4 connections alone, and `::1` the IPv6 ones.
+- Port 0 has the system choose one, which is the listener's `port`.
+- A socket's file that no program listens at any more is replaced. Any other file is left, and is an error.
+  To tell them apart, `listen` connects to a socket that is there, which a program that listens at it sees as
+  a connection that ends at once.
+
+**Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and
+`close` receives the reason if the other side can't be reached.
+
+**`l.close()`** ends a listener, and removes the file of its Unix socket, unless another file has taken its
+place. Its connections stay. `start` also receives the listener, as `(c, l) => …`.
+
+Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended. Those
+that still wait when the listener is closed are refused.
+
+> Why: Most programs want to serve their own machine first, and a port that is open to all by mistake is a
+> danger.
+
+### <a id="std3-12a"></a>**STD3.12a** What is called for a connection
+
+`start` ([STD3.12](#std3-12)) returns these functions. Only `data` is required. They are called as
+[STD3.11](#std3-11) says:
+
+| function | called |
+| --- | --- |
+| `open()` | when `connect` has reached the other side |
+| `data(bytes)` | with bytes that came; where one `send` ended doesn't show |
+| `drained()` | when bytes had to wait, and all are sent |
+| `close(error)` | once, when the connection is over, and nothing after it; `error` is `null` unless it broke |
+
+Once the program has called `c.end()` or `c.drop()`, only `close` is called.
+
+When the other side has sent everything and ends, the connection ends as by `c.end()`.
+
+```vl
+import { connect } from "std:net"
+
+let n = 0
+connect(
+  { path: "log.sock" },
+  (_) => ({
+    open: () => { print("there") },
+    data: (bytes) => { n += bytes.length },
+    close: (error) => { print(error?.msg ?? "\{n} bytes") },
+  }),
+)
+```
+
+```vl
+import { connect } from "std:net"
+
+connect({ port: 1 }, (_) => ({ open: () => {} })) // refused: this object literal leaves out `data`
+```
+
+### <a id="std3-12b"></a>**STD3.12b** Sending, pausing and ending
+
+- **`c.send(bytes)`** sends, and never waits. What the other side doesn't take yet is kept, and
+  `c.unsent` counts it. There is no limit, so a program that sends much has to look at `c.unsent`. The list
+  may be changed afterwards.
+- **`c.end()`** closes the connection once everything is sent, and **`c.drop()`** at once. After either,
+  `send` does nothing. There is no limit to how long the other side takes to read what is sent: if it
+  reads nothing, the connection stays open until `c.drop()`.
+- **Once everything is sent** after `c.end()`, `close` is called, and the other side has 2 seconds to close
+  too, or until `c.drop()`. If it still sends after that, it may not receive the rest.
+- **`c.pause()`** has `data` not called until **`c.resume()`**. That the other side has ended also shows only
+  then, or if it has closed fully, after something is sent: then the connection is over, and what came during
+  the pause is lost.
+
+```vl
+import { connect, listen } from "std:net"
+
+listen({ port: 9000 }, (from) => {
+  const to = connect(
+    { path: "app.sock" },
+    (_) => ({
+      data: (bytes) => { from.send(bytes) },
+      drained: () => { from.resume() },
+      close: (_) => { from.end() },
+    }),
+  )
+  return {
+    data: (bytes) => {
+      to.send(bytes)
+      if to.unsent > 1000000 { from.pause() }
+    },
+    close: (_) => { to.end() },
+  }
+})
+```
+
+> Why: `send` that waited would stop every other connection. A limit would have to throw bytes away or end the
+> connection, which only the program can choose.

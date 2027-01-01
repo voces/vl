@@ -27,12 +27,14 @@ import {
   IsExpr,
   LetDecl,
   Member,
+  Node,
   NullLit,
   NumLit,
   ObjLit,
   OptMember,
   P,
   Paren,
+  SHAPE_FIELD,
   ShapeForm,
   Spread,
   StrLit,
@@ -134,6 +136,7 @@ import {
   bare,
   bindingOf,
   comesAs,
+  copyFor,
   endsPath,
   factAt,
   fault,
@@ -1104,7 +1107,7 @@ type Spot = {
 
 function spotOf(w: Walk, node: i32): Spot | null {
   const n = nodeAt(bare(node))
-  const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+  const field = partName(w, n)
   if field != "" {
     // What a getter gives may change with any field that it reads.
     if w.gotten.has(bare(node)) { return null }
@@ -1318,7 +1321,21 @@ function kindIn(ts: Types, m: i32): i32 {
 // The node that the field read at `node` reads from, or -1.
 function objectOf(node: i32): i32 {
   const n = nodeAt(bare(node))
-  return if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
+  const walked = walkedFrom(n)
+  return if walked >= 0 { walked } else if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
+}
+
+// The name of the field that `n` reads or writes, for `x.[f]` that of the copy, or "".
+function partName(w: Walk, n: Node): string {
+  if walkedFrom(n) >= 0 && n is ShapeForm {
+    return copyFor(w, n.shName)?.name ?? ""
+  }
+  return if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+}
+
+// The node that `n` reads from where it is an `x.[f]`, or -1.
+function walkedFrom(n: Node): i32 {
+  return if n is ShapeForm && n.shKind == SHAPE_FIELD { n.shA } else { -1 }
 }
 
 // The part that a test of `node` is about. An assignment stands for what it writes.
@@ -1999,21 +2016,22 @@ function begunAs(w: Walk, b: Binding, node: i32, ty: i32): boolean {
   if p == null || p.steps.length == 0 { return false }
   const name = p.steps[p.steps.length - 1]
   if endedAt(w, name) >= 0 || callEnds(w, -1, p.steps) { return false }
-  const t = partIn(w.ts, first, node)
+  const t = partIn(w, first, node)
   if t < 0 || isGone(t) || mayBeNull(w.ts, t) { return false }
   restsOver(w, overCalls(w, -1, []), p.steps, false, ty, node)
   return true
 }
 
 // The type of the part that `node` reads of a variable that is a `t`, or -1.
-function partIn(ts: Types, t: i32, node: i32): i32 {
+function partIn(w: Walk, t: i32, node: i32): i32 {
   const n = nodeAt(bare(node))
-  const within = if n is Member { n.memObj } else if n is Index { n.idxArr } else { -1 }
+  const name = if n is OptMember { "" } else { partName(w, n) }
+  const within = if name != "" { objectOf(node) } else if n is Index { n.idxArr } else { -1 }
   if within < 0 { return if n is Ident { t } else { -1 } }
-  const of = partIn(ts, t, within)
+  const of = partIn(w, t, within)
   if of < 0 { return -1 }
-  const k = kindOf(ts, of)
-  const at = if n is Member && k.form == "record" { k.names.indexOf(n.memProp) } else if n is Index && k.form == "list" { 0 } else { -1 }
+  const k = kindOf(w.ts, of)
+  const at = if name != "" && k.form == "record" { k.names.indexOf(name) } else if n is Index && k.form == "list" { 0 } else { -1 }
   return if at < 0 { -1 } else { k.kids[at] }
 }
 
@@ -2310,18 +2328,21 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     if g != null && g.at >= 0 && (g.exact || g.some == yes) {
       showSplit(w, g.at, NULL, g.some != yes, out)
     }
-  } else if n is Member && tellsByTruth(w, n) {
+  } else if tellsByTruth(w, node) {
     showSplit(w, node, boolLit(w.ts, true), yes, out)
   }
 }
 
-// Whether field `n` is written `true` or `false` in the type of a member of its record (N2.4).
-function tellsByTruth(w: Walk, n: Member): boolean {
-  const p = spotOf(w, n.memObj)
+// Whether `node` is a field written `true` or `false` in the type of a member of its record (N2.4).
+function tellsByTruth(w: Walk, node: i32): boolean {
+  const n = nodeAt(node)
+  if n is OptMember { return false }
+  const name = partName(w, n)
+  const p = if name == "" { null } else { spotOf(w, objectOf(node)) }
   const t = if p == null { -1 } else { typeOf(w, p) }
   return t >= 0
     && membersOf(w.ts, t).some((m) => {
-    const f = fieldOf(w.ts, m, n.memProp)
+    const f = fieldOf(w.ts, m, name)
     return f >= 0 && typeNode(w.ts, shapeOf(w.ts, f)).form == "boolLit"
   })
 }
@@ -2775,7 +2796,7 @@ export function sawCall(w: Walk, node: i32) {
   if at < 0 { return }
   const n = nodeAt(at)
   if n is Unary && n.unOp == "!" { return sawCall(w, n.unArg) }
-  if n is Member && tellsByTruth(w, n) {
+  if tellsByTruth(w, at) {
     sawTest(w, at, BOOL)
     return
   }

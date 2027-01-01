@@ -13,8 +13,7 @@ import {
   StrLit,
 } from "../ast"
 import { addAssigned, freeNames, isAssigned } from "./free_names"
-import { signatureAt } from "./generics"
-import { Binding, Run, Stirs, Walk, funcAt, mayBeNull, newWalk } from "./values"
+import { Binding, Run, Stirs, Walk, mayBeNull, newWalk } from "./values"
 import { hasParts } from "./nulls"
 import { openIn, unknownAt } from "./place"
 import { Answer, Instance, Module, asideOf, isInside, isStd } from "./record"
@@ -28,7 +27,7 @@ import {
   nodeStartTok,
   statementAt,
 } from "./tree"
-import { valueAt } from "./uncalled"
+import { mayWalk, valueAt } from "./uncalled"
 
 // Function value `ty` that instance `by` makes.
 type Stored = { by: Instance, a: Answer, ty: i32 }
@@ -212,13 +211,9 @@ export function takesUnknown(run: Run, i: Instance): boolean {
     .some((t) => t >= 0 && hasPart(run.ts, t, [UNKNOWN]))
 }
 
-// How many walks of one stored function are made: where each of a chain of functions makes several of the next, the walks
-// double at every step.
-const MOST_WALKS = 64
-
 // The walks of the functions that those among `base` store, called or not, and of what they call and store. The
 // functions around them are walked again, with nothing known of what a caller chooses at any depth. None are
-// given of a statement of the top level where one function takes more than `MOST_WALKS`, since what is found has to hold in all.
+// given of a statement of the top level where one function takes more walks than `mayWalk` lets it, since what is found has to hold in all.
 export function walkedStored(run: Run, base: Instance[]): Instance[] {
   const called = declsOf(base)
   // The statements with a function whose callers there are don't say all of what is found.
@@ -263,16 +258,14 @@ export function walkedStored(run: Run, base: Instance[]): Instance[] {
     for g in storedIn(run, from, Set()) {
       const top = topOf(g.by.home, g.a.node)
       if full.has(top) || !asked.has(top) { continue }
-      const many = (walks[g.a.node] ?? 0) + 1
-      walks[g.a.node] = many
-      if many > MOST_WALKS {
+      if !mayWalk(walks, g.a.node) {
         full.add(top)
         continue
       }
       const w = newWalk(run, asideOf(g.by.home))
       // By whom it is asked for says whether its types grow.
       w.i.asker = g.by
-      const x = valueAt(w, g.a, g.ty, unknownParams(w, g.a))
+      const x = valueAt(w, g.a, g.ty)
       if x == null { continue }
       const all = reachedPast(run, known, asked, x)
       // Mistakes at types that nobody knows are not told, and what stands behind one says nothing.
@@ -334,12 +327,4 @@ export function isWithin(i: Instance, o: Instance): boolean {
 
 function topOf(m: Module, node: i32): i32 {
   return if node < 0 { -1 } else { statementAt(m.root, node) }
-}
-
-// The types of the parameters of function `a`, `UNKNOWN` where its text leaves one open.
-function unknownParams(w: Walk, a: Answer): i32[] {
-  const d = funcAt(a.node)
-  const args = if d == null { [] } else { d.fnTyParams.map((_p) => UNKNOWN) }
-  const sig = if args.length == 0 { a.sig } else { signatureAt(w, a, args, a.node) }
-  return (sig?.params ?? []).map((p) => if p < 0 { UNKNOWN } else { p })
 }

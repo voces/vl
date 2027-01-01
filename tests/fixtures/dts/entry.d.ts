@@ -34,6 +34,10 @@ export interface VlExports {
   total(a: number, b: number): number;
   label(n: number): unknown;
   scratch(bytes: number): void;
+  everyone(): unknown;
+  nest(): unknown;
+  odd(): unknown;
+  strike(p: unknown, by: unknown): unknown;
   /** The module binding's `i32` cell. */
   score: WebAssembly.Global;
   /** Builds and reads a `u8[]` the host crosses; called by a host, not by a program. */
@@ -47,14 +51,86 @@ export interface VlExports {
   /** The string conversions the VL loader crosses a `string` through. */
   __vl_str_of_u8__(list: unknown): unknown;
   __vl_u8_of_str__(s: unknown): unknown;
-  /** Builds and reads a number that may be null, where it isn't. */
+  /** The VL loader makes nulls and numbers that may be null with these, and reads values of the program's. */
   __vl_some_u64__(value: bigint): unknown;
   __vl_value_u64__(value: unknown): bigint;
+  __vl_some_i32__(value: number): unknown;
+  __vl_value_i32__(value: unknown): number;
+  __vl_live0_size__(value: unknown): number;
+  __vl_live0_at__(value: unknown, index: number): unknown;
+  __vl_live1_size__(value: unknown): number;
+  __vl_live1_at__(value: unknown, index: number): unknown;
+  __vl_live2_0__(value: unknown): unknown;
+  /** The result is a VL boolean: the raw ABI passes 0 or 1. */
+  __vl_live3_0__(value: unknown): number;
+  __vl_live4_0__(value: unknown): unknown;
+  __vl_live4_1__(value: unknown): unknown;
+  __vl_live4_2__(value: unknown): unknown;
+  __vl_live4_3__(value: unknown): unknown;
+  __vl_live4_4__(value: unknown): unknown;
+  __vl_live4_5__(value: unknown): unknown;
+  __vl_live4_6__(value: unknown): number;
+  __vl_live5_size__(value: unknown): number;
+  __vl_live5_at__(value: unknown, index: number): unknown;
+  __vl_live6_0__(value: unknown): number;
+  __vl_live6_1__(value: unknown): number;
+  __vl_live7_size__(value: unknown): number;
+  __vl_live7_at__(value: unknown, index: number): unknown;
+  __vl_live8_size__(value: unknown): number;
+  __vl_live8_at__(value: unknown, index: number): unknown;
+  /** The object that the VL loader shows a `VlRecord2` as. */
+  __vl_live2_read__(record: unknown): unknown;
+  __vl_live2_write__(record: unknown, shown: unknown): void;
+  /** The object that the VL loader shows a `VlRecord3` as. */
+  __vl_live3_read__(record: unknown): unknown;
+  __vl_live3_write__(record: unknown, shown: unknown): void;
+  /** The object that the VL loader shows a `Player` as. */
+  __vl_live4_read__(record: unknown): unknown;
+  __vl_live4_write__(record: unknown, shown: unknown): void;
+  /** The object that the VL loader shows a `Spot` as. */
+  __vl_live6_read__(record: unknown): unknown;
+  __vl_live6_write__(record: unknown, shown: unknown): void;
   memory: WebAssembly.Memory;
   /** After a call traps on an index: that index, and the length it was checked against, else -1. */
   __vl_trap_index__: WebAssembly.Global;
   __vl_trap_length__: WebAssembly.Global;
 }
+
+/** A list of the program's, read in place. */
+export interface Nest extends ReadonlyArray<Nest> {}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface VlRecord2 {
+  readonly in: Odd;
+}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface VlRecord3 {
+  readonly hit: boolean;
+}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface Player {
+  readonly at: Spot;
+  readonly best: number | null;
+  readonly foe: Player | null;
+  readonly name: string;
+  readonly seen: unknown;
+  readonly tags: ReadonlyArray<string>;
+  readonly team: 1 | 2;
+}
+
+/** A list of the program's, read in place. */
+export interface Odd extends ReadonlyArray<Even | null> {}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface Spot {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** A list of the program's, read in place. */
+export interface Even extends ReadonlyArray<Odd> {}
 
 /** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */
 export interface VlApi {
@@ -62,6 +138,10 @@ export interface VlApi {
   total(a: number, b: number): number;
   label(n: number): string;
   scratch(bytes: number): void;
+  everyone(): ReadonlyArray<Player>;
+  nest(): Nest;
+  odd(): VlRecord2;
+  strike(p: Player, by: unknown): VlRecord3 | null;
   readonly score: number;
 }
 
