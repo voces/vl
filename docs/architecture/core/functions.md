@@ -15,6 +15,7 @@ walk of the call, gives its types.
   place gives it types.
 - `calls.vl:callValue`: every call of a value. It goes to a known function by name, to `sets.vl:callOneOf` for one of
   several, and to `stands.vl:callThrough` for one of a written type.
+- `values.vl:typeArgsAt`: the type arguments written at a call, for the function that the call runs.
 - `stands.vl:stood`: every function that goes to a written type.
 - `deliver.vl:agreeing` and `ofResult`: which of several function types a function takes, for every caller that asks.
 - `values.vl:isAt` and `values.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
@@ -287,6 +288,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 - A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
+- A type argument written for one function and read by another that the same call hands over.
 
 ## How it is checked
 
@@ -311,7 +313,8 @@ Each of these is refused by name.
   `all[0] is { n: i32, v: i32 }`: no, whatever was given. For `v: v128 | v128[]`, stored as a `G`, yes, and a read can trap.
 - `let g = w; g = s` at `W | S`, where `s` fits `W` too. To remove it, ask which functions come to `W` (`looks.vl:functionsAt`).
 - Accepted, not refused: a return, a `let` or a field that joins functions to one type before such a union has them go as that.
-- Accepted, not refused: a call that leaves out a type argument which only the body names, where the result isn't written.
+- A call that leaves out a type argument which only the body names, where the result isn't written: accepted, or "not built
+  yet" where the body chooses by it. The step that removes it: judge it once the body's result is known.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.
