@@ -63,7 +63,7 @@ walk again. What the first leaves is written before `mend` changes a function. S
 **A shared variable whose type grows** ([functions.md](functions.md)). Every walk that read the type before is done
 again, alone or with its whole module, before anything outside the module's walks reads what it left. `Run.readers` has
 who read it (`common_records.vl:commonRaised`), and `values.vl:changed` alone reads that. Such a function begins again
-from nothing (`stmts.vl:walkRounds`). The whole module is walked again where others may have what the function said and
+(`stmts.vl:walkRounds`) with nothing but [the sizes of its numbers](numbers.md), as it does where one of those changes. The whole module is walked again where others may have what the function said and
 won't ask again: its walk is over, its ring read its result, or a part of its own that is still open is known elsewhere
 (`Run.fed`). So it is where the reader is no function, where the variable is known by its name alone and takes
 functions, and after `MOST_RETOLD` times.

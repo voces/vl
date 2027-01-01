@@ -90,8 +90,8 @@ once the program's instances are filled.
 
 ## Gaps
 
-- Of functions handed over within a record, a list or a union nothing is asked: `ap(1, { f: (v) => xs[v] })` is refused
-  where `ap` puts the number in an `i64`, and `ap(1, (v) => xs[v])` is not.
+- Of functions handed over within a record, a list or a union, `((t: T) => T) | null` among them, nothing is asked:
+  `ap(1, { f: (v) => xs[v] })` is refused where `ap` puts the number in an `i64`, and `ap(1, (v) => xs[v])` is not.
 - A whole number stays an `i32` where the function stores it, or its caller the result, in an unannotated list, map or
   field that began with an `i32`: that refuses an `i64`, as a declared one does.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the

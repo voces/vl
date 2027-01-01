@@ -18,7 +18,18 @@ import { OImm, OStr, Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Remade, Types, UNKNOWN, VOID, intText, typeAt } from "./table"
+import {
+  F32,
+  I32,
+  I64,
+  NEVER,
+  Remade,
+  Types,
+  UNKNOWN,
+  VOID,
+  intText,
+  typeAt,
+} from "./table"
 import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
@@ -843,6 +854,8 @@ export type Instances = {
   asks: Map<string, Ask>,
   // `Instance.reaches` by the key of the instance, for those walked after it is let go of.
   reaches: Map<string, Set<i32>>,
+  // What uses made of the numbers of an instance, by its key, for the next round of its module.
+  widths: Map<string, Widths>,
   // The same by `Ask.module`, then by `Ask.name`.
   asksOf: Map<string, Map<string, Ask[]>>,
   // How many instances the run has let go of.
@@ -880,6 +893,7 @@ function instancesOf(near: boolean): Instances {
     walked: 0,
     asks: Map(),
     reaches: Map(),
+    widths: Map(),
     asksOf: Map(),
     lost: 0,
     probes: false,
@@ -1274,6 +1288,25 @@ export function takeWalked(i: Instance, o: Walked) {
 
 // The instance of `home`'s declaration `name` at `params`, its body still to be walked where it is
 // new. `result` is the type written for what it gives, or -1.
+// What uses made of the numbers of an instance: `Instance.raised` and `Instance.narrow`.
+export type Widths = { raised: Map<i32, i32>, narrow: Map<i32, boolean> }
+
+// What a walk of `i` that begins with nothing else keeps. The functions in `i` are made at these types, and one that
+// another holds would change its type back and forth without them.
+export function widthsOf(i: Instance): Widths | null {
+  if i.raised.length == 0 && i.narrow.length == 0 { return null }
+  const raised: Map<i32, i32> = Map()
+  for node, t in i.raised {
+    if t == I32 || t == I64 || t == F32 { raised[node] = t }
+  }
+  return { raised, narrow: i.narrow }
+}
+
+export function keepWidths(i: Instance, all: Widths) {
+  for node, t in all.raised { i.raised[node] = t }
+  for node, yes in all.narrow { i.narrow[node] = yes }
+}
+
 export function instanceOf(
   ts: Types,
   all: Instances,
@@ -1330,6 +1363,8 @@ export function instanceOf(
   f.asked = asked
   const reaches = all.reaches[shared]
   if reaches != null { f.reaches = reaches }
+  const widths = if f.near { null } else { all.widths[key] }
+  if widths != null { keepWidths(f, widths) }
   addInstance(all, f)
   return f
 }

@@ -4,8 +4,8 @@
 
 **Status:** partial. The gaps are below.
 
-**Invariant.** A number has the same value and the same type however many choices it goes through and whichever of their
-branches leave, or the program is refused.
+**Invariant.** A number has the same value and the same type however many choices it goes through, whichever of their
+branches leave, and whether a use of it stands in its own function or in one inside that, or the program is refused.
 
 ## Interface
 
@@ -13,6 +13,8 @@ branches leave, or the program is refused.
 |---|---|---|
 | which variable a value is, as it was read or where a test showed its number | `compiler/core/values.vl:variableOf` | `values.vl:asked`, `calls.vl:handedOn`, `exprs.vl:begins`, `stmts.vl:commonDeclared` |
 | what a function inside needs a number from around it as | the record of `values.vl:needsName`, written by `widen`, `narrowed` and `saysNeeds` | `values.vl:hearsNeeds` |
+| the name that this record has | `values.vl:needsName` | `values.vl:handsNumbers`, `functions.vl:bringAround` |
+| whether a use keeps a parameter an `i32` | `compiler/core/calls.vl:isBlamed`, over `Code.calls` and `Code.checks` | `calls.vl:nearest` |
 | what a variable or a parameter is used as | `Instance.raised`, `Instance.narrow`, `Instance.uses` | `values.vl:holderOf`, `calls.vl:useOf` |
 
 ## How it works
@@ -66,14 +68,14 @@ without a type.
 decimal is no constant: it takes the count modulo the size of its place or cast
 ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 
-**A `let` that a number begins.** Its type can change to the other one of its kind
-([T2.5](../../spec/types.md#t2-5)). A use asks for that by `values.vl:widen`, from the type of the place that the variable
-goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it
-for each value that is stored and for an arm of a choice whose place is known. A choice says itself which variables its
-arms read (`Value.reads`, which `namesMeeting` notes), for a place that is known only later, as the element type of a
-generic call is. A value that a cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:readKnown`). A copy that the compiler makes of a
-value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
-variable of its own, whose uses say nothing of the first.
+**A `let` that a number begins.** Its type can change to the other one of its kind ([T2.5](../../spec/types.md#t2-5)). A
+use asks for that by `values.vl:widen`, from the type of the place that the variable goes to: where the place takes an
+`i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it for each value that is stored and
+for an arm of a choice whose place is known. A choice says itself which variables its arms read (`Value.reads`, which
+`namesMeeting` notes), for a place that is known only later, as the element type of a generic call is. A value that a
+cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:readKnown`). A copy that the
+compiler makes of a value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program
+begins with it is a variable of its own, whose uses say nothing of the first.
 
 **Needs of functions inside.** A function that is handed a number from around it says what it needs the number as, and
 the function that hands it over takes that as a use of its own. The needs stand under the name of the one that has them
@@ -87,6 +89,12 @@ them at the end of its own walk (`hearsNeeds`), and is walked again if that is o
 is asked too (`uncalled.vl:walkAlone`). `handsNumbers` notes which functions it handed numbers to. So needs go outwards
 one function at a time, and no function's name tells of who made it, but that a number was widened and may go back.
 Where functions share the variable itself (`commonHolder`), its record keeps them.
+
+**A new size begins the function again.** What a walk found before a number changed its size rests on a type that is no
+more: the element type of a list that began empty, or a function value that captured the number. So the function begins
+again (`values.vl:startOver`) with nothing but the sizes of its numbers (`record.vl:widthsOf`), and a round of the whole
+module begins each function with those of the round before (`Instances.widths`). A number grows once, and goes back once
+where a use refuses it (`Instance.narrow`), so this ends.
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -106,8 +114,9 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside that is called or handed over, or below a test of it: a tested number keeps its variable in
-  `Value.reads` (`nulls.vl:goesAs`), which `widen` and `variableOf` follow.
+- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside that is called or handed
+  over, or below a test of it: a tested number keeps its variable in `Value.reads` (`nulls.vl:goesAs`), which `widen`
+  and `variableOf` follow.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -135,11 +144,13 @@ inside and below tests.
 
 ## Gaps
 
-- What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }` leaves
-  `total` an `i32` where only `add` is called. `uncalled.vl:walkStored` walks such a function once all types stand.
-- Functions nested in each other that each put a number of the one around them in an `i64`, as
-  `let x = 1; ap(() => { to64(x); let y = 2; ap(() => { to64(y); … }) })`, take about three times as long with each level:
-  10 levels take 0.7 seconds, and 12 take 8.
+- What a function value that nothing calls does with a number says nothing of it, of a `let` or a parameter: `{ add,
+  save: () => to64(total) }` leaves `total` an `i32` where only `add` is called. `uncalled.vl:walkStored` walks such a
+  function once all types stand.
+- A parameter that a test shows to be one number, and a function inside needs as a `u32`, stays an `i32` and is refused:
+  `if x == 1 { ap(() => toU32(x)) }`. `toU32(x)` right there makes it a `u32`.
+- Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
+  with each level: 12 levels take 1.4 seconds.
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.
 - At a place of several number types a constant beside a typed value takes the type that the two meet at: `~0` beside a
   `u32` is 4294967295 in an `i64 | f64`. So it does where the place is not known yet: as the argument of a generic
