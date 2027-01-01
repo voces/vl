@@ -624,12 +624,19 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
 test("loader: `ended` rejects also when the `trap` option throws", { skip: SKIP }, async () => {
   const bytes = build(`import { after } from "std:timer"\nconst a = [1]\nlet n = 3\nafter(1, (_) => { print(a[n]) })\n`);
   const thrown: unknown[] = [];
-  const note = (e: unknown) => thrown.push(e);
-  process.once("uncaughtException", note);
+  // What the event loop would report.
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms: number) =>
+    real(() => {
+      try {
+        f();
+      } catch (e) {
+        thrown.push(e);
+      }
+    }, ms)) as typeof setTimeout;
   const vl = await load(bytes, { print: () => {}, trap: () => { throw new Error("from trap"); } });
   const e = await vl.ended.then(() => null, (e: unknown) => e);
-  await pause(5);
-  process.off("uncaughtException", note);
+  globalThis.setTimeout = real;
   assertEq([e instanceof WebAssembly.RuntimeError, String(thrown)], [true, "Error: from trap"], "both errors");
 });
 
