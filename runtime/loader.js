@@ -897,6 +897,65 @@ function copierFor(raw) {
  * its text is the program of the workers that the loader makes.
  */
 function helperMain() {
+  /** @type {any} */
+  const g = globalThis;
+  const port = g.process?.getBuiltinModule?.("node:worker_threads").parentPort;
+  /**
+   * Instances of `module` that ask by `asks`. What a job prints goes nowhere, also why it stops: the caller runs it then and says it.
+   * @param {WebAssembly.Module} module @param {((a: number, b: number, c: number) => number)[]} asks
+   */
+  const maker = (module, asks) => {
+    /** @type {Record<string, Record<string, any>>} */
+    const imports = {};
+    for (const { module: m, name } of WebAssembly.Module.imports(module)) {
+      (imports[m] ??= {})[name] = name === "__thread_jobs__"
+        ? (/** @type {number[]} */ ...[what, p, q, r]) => asks[what](p, q, r)
+        : () => 0;
+    }
+    return () => {
+      const x = /** @type {any} */ (new WebAssembly.Instance(module, imports).exports);
+      x.__vl_ready__();
+      return x;
+    };
+  };
+  /** One job of `background` after another: the page sends the module with the first, and gets `null` for a job without a result. */
+  /** @type {(() => any) | null} */
+  let make = null;
+  /** @type {any} */
+  let own = null;
+  /** @type {Uint8Array} */
+  let input = new Uint8Array(0);
+  /** @type {Uint8Array[]} the result, where there is one */
+  let results = [];
+  /** @param {{ module?: WebAssembly.Module, entry: number, input: Uint8Array }} d */
+  const runOne = (d) => {
+    const to = port ?? g;
+    results = [];
+    input = d.input;
+    try {
+      if (d.module) {
+        /** @type {((a: number, b: number, c: number) => number)[]} */
+        const asks = [];
+        asks[4] = () => input.length;
+        asks[5] = (at) => {
+          new Uint8Array(own.memory.buffer).set(input, at);
+          return 0;
+        };
+        asks[7] = (_, at, size) => {
+          results = [new Uint8Array(own.memory.buffer, at, size).slice()];
+          return 0;
+        };
+        make = maker(d.module, asks);
+        to.postMessage("ready");
+      }
+      own ??= make?.();
+      own[`__vl_job${d.entry}__`]();
+    } catch {
+      // The job may have left a module of std half-way.
+      own = null;
+    }
+    to.postMessage(results[0] ?? null, results.map((r) => r.buffer));
+  };
   /** @param {{ module: WebAssembly.Module, shared: SharedArrayBuffer, me: number, slots: number, head: number, slotSize: number, outAt: number, outSize: number }} d */
   const run = ({ module, shared, me, slots, head, slotSize, outAt, outSize }) => {
     const wake = new Int32Array(shared, 0, 16);
@@ -933,19 +992,8 @@ function helperMain() {
       Atomics.store(a, 16 + part, size + 1);
       return 0;
     };
-    // What a job prints goes nowhere, also why it stops: the caller comes to that part and says it.
-    /** @type {Record<string, Record<string, any>>} */
-    const imports = {};
-    for (const { module: m, name } of WebAssembly.Module.imports(module)) {
-      (imports[m] ??= {})[name] = name === "__thread_jobs__"
-        ? (/** @type {number[]} */ ...[what, p, q, r]) => asks[what](p, q, r)
-        : () => 0;
-    }
-    const fresh = () => {
-      x = new WebAssembly.Instance(module, imports).exports;
-      x.__vl_ready__();
-    };
-    fresh();
+    const fresh = maker(module, asks);
+    x = fresh();
     Atomics.add(wake, 2, 1);
     for (;;) {
       Atomics.wait(wake, 0, num);
@@ -963,17 +1011,15 @@ function helperMain() {
           x[`__vl_job${a[7]}__`]();
         } catch {
           // The job may have left a module of std half-way.
-          fresh();
+          x = fresh();
         }
       }
       Atomics.sub(a, 1, 1);
     }
   };
-  /** @type {any} */
-  const g = globalThis;
-  const port = g.process?.getBuiltinModule?.("node:worker_threads").parentPort;
-  if (port) port.on("message", run);
-  else g.addEventListener("message", (/** @type {MessageEvent} */ e) => run(e.data));
+  const take = (/** @type {any} */ d) => (d.shared ? run(d) : runOne(d));
+  if (port) port.on("message", take);
+  else g.addEventListener("message", (/** @type {MessageEvent} */ e) => take(e.data));
 }
 
 /** What the script of a worker calls that `LoadOptions.makeWorker` makes. */
@@ -986,11 +1032,52 @@ const [CALL, READERS, NEXT, FRONT, PARTS, ITEMS, SIZE, ENTRY, STATES, PLACES] = 
 const [SLOTS, MOST_PARTS, HEAD] = [4, 32, 1024];
 // Work of less than so many milliseconds stays on the page's thread.
 const WORTH = 0.3;
-// So many milliseconds may pass until the helpers that `always` asks for are there.
+// So many milliseconds may pass until a helper is there.
 const LONGEST_START = 20000;
+const LOOKS = 20;
 
 /** @param {number[]} xs */
 const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+
+/** Node's and Bun's module for workers, or none in a page. */
+const workerThreads = () => /** @type {any} */ (globalThis).process?.getBuiltinModule?.("node:worker_threads");
+
+/**
+ * How many helpers a program may have, and `always`. A memory or a variable of the page's own isn't a helper's to have, and
+ * without `deferStart` an instance runs the program's top level when it is made.
+ * @param {WebAssembly.Module} module
+ * @param {LoadOptions} options
+ */
+const helpersGiven = (module, options) => {
+  const given = typeof options.helpers === "object" ? options.helpers ?? {} : { count: options.helpers };
+  const g = /** @type {any} */ (globalThis);
+  const isAble = options.deferStart !== false && (workerThreads() || g.Worker)
+    && !WebAssembly.Module.imports(module).some((i) => i.kind !== "function");
+  return { ...given, isAble, most: isAble ? given.count ?? Math.min(4, (g.navigator?.hardwareConcurrency ?? 1) - 1) : 0 };
+};
+
+/** @param {LoadOptions} options @returns {any} */
+const newHelper = (options) => {
+  if (options.makeWorker) return options.makeWorker();
+  const text = `(${helperMain})()`;
+  const threads = workerThreads();
+  if (threads) return new threads.Worker(text, { eval: true });
+  const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+  const w = new Worker(url);
+  URL.revokeObjectURL(url);
+  return w;
+};
+
+/** Calls `f` with why helper `w` has ended by itself, or never began. @param {any} w @param {(why: unknown) => void} f */
+const whenLost = (w, f) => {
+  if (w.on) {
+    w.on("error", f);
+    w.on("exit", () => f("its script has ended"));
+  } else w.onerror = (/** @type {ErrorEvent} */ e) => {
+    e.preventDefault();
+    f(e.message || "its script didn't load");
+  };
+};
 
 /**
  * The host's side of `std:thread`: what `__thread_jobs__` answers.
@@ -999,16 +1086,11 @@ const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
  * @param {LoadOptions} options
  */
 function helpersFor(module, memory, options) {
-  const given = typeof options.helpers === "object" ? options.helpers ?? {} : { count: options.helpers };
+  const given = helpersGiven(module, options);
   const isAlways = given.always ?? false;
-  /** @type {any} */
-  const g = globalThis;
-  const threads = g.process?.getBuiltinModule?.("node:worker_threads");
-  // A page has shared bytes only with its two headers. A memory or a variable of the page's own isn't a helper's to have.
-  // Without `deferStart` an instance runs the program's top level when it is made.
-  const isAble = options.deferStart !== false && typeof SharedArrayBuffer === "function" && g.crossOriginIsolated !== false && (threads || g.Worker)
-    && !WebAssembly.Module.imports(module).some((i) => i.kind !== "function");
-  let count = isAble ? given.count ?? Math.min(4, (g.navigator?.hardwareConcurrency ?? 1) - 1) : 0;
+  // A page has shared bytes only with its two headers.
+  const isAble = typeof SharedArrayBuffer === "function" && /** @type {any} */ (globalThis).crossOriginIsolated !== false;
+  let count = isAble ? given.most : 0;
   /** @type {any[]} */
   let workers = [];
   /** @type {SharedArrayBuffer | null} */
@@ -1021,15 +1103,6 @@ function helpersFor(module, memory, options) {
   const over = [];
   const slotSize = () => HEAD + inSize;
 
-  const makeWorker = () => {
-    if (options.makeWorker) return options.makeWorker();
-    const text = `(${helperMain})()`;
-    if (threads) return new threads.Worker(text, { eval: true });
-    const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
-    const w = new Worker(url);
-    URL.revokeObjectURL(url);
-    return w;
-  };
   // Gives the helpers new shared bytes. The old ones are never written again: a helper may still be at them.
   const share = () => {
     if (shared) {
@@ -1048,19 +1121,12 @@ function helpersFor(module, memory, options) {
   const start = () => {
     try {
       for (let i = 0; i < count; i++) {
-        const w = makeWorker();
+        const w = newHelper(options);
         workers.push(w);
         // A program ends though its helpers wait.
         w.unref?.();
         // The calls go on without it.
-        if (w.on) {
-          w.on("error", (/** @type {unknown} */ e) => (why = e));
-          w.on("exit", () => (why ??= "its script has ended"));
-        }
-        else w.onerror = (/** @type {ErrorEvent} */ e) => {
-          e.preventDefault();
-          why = e.message || "its script didn't load";
-        };
+        whenLost(w, (e) => (why ??= e));
       }
       share();
     } catch (e) {
@@ -1220,7 +1286,7 @@ function helpersFor(module, memory, options) {
       }
       if (why === null && wanted > 0) return;
       end();
-      const none = isAble ? "this computer has one core" : "this needs shared memory, workers and `deferStart`, and a program that gets no memory or variable from the page";
+      const none = isAble && given.isAble ? "this computer has one core" : "this needs shared memory, workers and `deferStart`, and a program that gets no memory or variable from the page";
       const reason = why === null ? none : why instanceof Error ? why.message : String(why);
       throw new VlLoadError(`\`helpers.always\`: no helper can start: ${reason}`);
     },
@@ -1229,11 +1295,11 @@ function helpersFor(module, memory, options) {
 
 // ── sockets and requests, and what comes of them ─────────────────────────────
 
-/** @typedef {{ bytesOf: (list: unknown) => Uint8Array, listOf: (bytes: Uint8Array) => unknown, opened: () => void, arrived: () => void }} ToProgram */
+/** @typedef {{ bytesOf: (list: unknown) => Uint8Array, listOf: (bytes: Uint8Array) => unknown, opened: () => void, closed: () => void, arrived: () => void }} ToProgram */
 
 /**
  * What a program has open at the host, such as sockets, and what came of it, which std takes by events. `arrived` is
- * called for an event, never while a row runs, and `opened` for a new thing. `T` is what the host holds for one, and `D` is
+ * called for an event, never while a row runs, `opened` for a new thing, and `closed` for one that ends without an event. `T` is what the host holds for one, and `D` is
  * what an event brings. An event is 4 times the thing's number, and its kind, below 4.
  * @template T, D
  * @param {ToProgram} to
@@ -1295,6 +1361,11 @@ function hostThings(to, many, last, end) {
         begin(id);
         return id;
       }),
+    /** Forgets a thing, of which nothing more comes. @param {number} id */
+    forget(id) {
+      open.delete(id);
+      to.closed();
+    },
     /** A turn begins. */
     begin() {
       toTake = events.length;
@@ -1507,7 +1578,7 @@ function hostRequests(to) {
       __http_abort__: (id) =>
         own.row(() => {
           const stop = open.get(id);
-          open.delete(id);
+          own.forget(id);
           stop?.abort();
           return 0;
         }),
@@ -1515,6 +1586,152 @@ function hostRequests(to) {
       __http_head__: () => to.listOf(own.data().head),
       __http_body__: () => to.listOf(own.data().body),
     },
+  };
+}
+
+/**
+ * The jobs that `background` of `std:thread` gives to helpers, each of which has one at a time and nothing in common with the
+ * page. So they need none of its headers, and a job that is cancelled ends with its helper.
+ * @param {ToProgram} to
+ * @param {WebAssembly.Module} module
+ * @param {() => WebAssembly.Memory} memory
+ * @param {LoadOptions} options
+ */
+function hostJobs(to, module, memory, options) {
+  /** @typedef {{ worker: any, job: number, isReady: boolean }} Helper */
+  /** @typedef {{ entry: number, input: Uint8Array, by: Helper | null }} Job */
+  let { most } = helpersGiven(module, options);
+  /** @type {Set<Helper>} */
+  const all = new Set();
+  /** @type {number[]} the jobs that wait for a helper */
+  let line = [];
+  /** @param {Helper} h */
+  const end = (h) => {
+    all.delete(h);
+    h.worker.terminate();
+  };
+  /** @type {ReturnType<typeof hostThings<Job, Uint8Array | null>>} */
+  const own = hostThings(to, "jobs in the background", 0, (/** @type {Job} */ job) => {
+    if (job.by) end(job.by);
+  });
+  const { open } = own;
+  // An event of kind 0 has the result, and one of kind 1 none: then the program runs the job itself.
+  /** @param {number} id @param {Uint8Array | null} result */
+  const over = (id, result) => own.add(id, result ? 0 : 1, result ?? open.get(id)?.input ?? null);
+  /** @param {Helper} h @param {unknown} result */
+  const done = (h, result) => {
+    if (!all.has(h)) return;
+    if (result === "ready") {
+      h.isReady = true;
+      return;
+    }
+    const id = h.job;
+    h.job = -1;
+    // A program ends though its helpers wait.
+    h.worker.unref?.();
+    give();
+    // The last, as it runs the program.
+    over(id, /** @type {Uint8Array | null} */ (result));
+  };
+  /** @param {Helper} h */
+  const lost = (h) => {
+    if (!all.has(h)) return;
+    end(h);
+    const failed = h.job < 0 ? [] : [h.job];
+    // One that never began says that none will.
+    if (!h.isReady) {
+      most = 0;
+      failed.push(...line);
+      line = [];
+    }
+    give();
+    for (const id of failed) over(id, null);
+  };
+  const add = () => {
+    /** @type {Helper} */
+    const h = { worker: newHelper(options), job: -1, isReady: false };
+    all.add(h);
+    const { worker } = h;
+    if (worker.on) worker.on("message", (/** @type {unknown} */ d) => done(h, d));
+    else worker.onmessage = (/** @type {MessageEvent} */ e) => done(h, e.data);
+    whenLost(worker, () => lost(h));
+    // It looks again and again, since the word of a helper waits too while the program is busy: that time counts as one look.
+    let looks = 0;
+    /** @type {any} */
+    const late = setInterval(() => {
+      if (!h.isReady && all.has(h) && ++looks < LOOKS) return;
+      clearInterval(late);
+      if (!h.isReady) lost(h);
+    }, LONGEST_START / LOOKS);
+    late.unref?.();
+    return h;
+  };
+  const give = () => {
+    while (line.length > 0) {
+      let h = [...all].find((h) => h.job < 0);
+      const isNew = !h;
+      if (!h) {
+        if (all.size >= most) return;
+        try {
+          h = add();
+        } catch {
+          most = 0;
+          const failed = line;
+          line = [];
+          for (const id of failed) over(id, null);
+          return;
+        }
+      }
+      const id = /** @type {number} */ (line.shift());
+      const job = /** @type {Job} */ (open.get(id));
+      h.job = id;
+      job.by = h;
+      h.worker.ref?.();
+      h.worker.postMessage({ entry: job.entry, input: job.input, ...(isNew ? { module } : {}) });
+    }
+  };
+  /** @type {((a: number, b: number, c: number) => number)[]} */
+  const answers = [];
+  answers[5] = (at) => {
+    const bytes = own.data();
+    if (bytes) new Uint8Array(memory().buffer).set(bytes, at);
+    return 0;
+  };
+  answers[11] = (entry, at, size) => {
+    if (most < 1) return 0;
+    /** @type {Job} */
+    const job = { entry, input: new Uint8Array(memory().buffer, at, size).slice(), by: null };
+    return own.make(job, (id) => {
+      line.push(id);
+      give();
+    }) + 1;
+  };
+  answers[12] = (id) =>
+    own.row(() => {
+      const job = open.get(id);
+      own.forget(id);
+      line = line.filter((x) => x !== id);
+      if (job?.by?.job === id) end(job.by);
+      give();
+      return 0;
+    });
+  let came = 0;
+  answers[13] = () => {
+    came = own.next();
+    return came < 0 ? 0 : Math.floor(came / 4) + 1;
+  };
+  answers[14] = () => {
+    const size = own.data()?.length ?? 0;
+    return came % 4 === 0 ? size : -1 - size;
+  };
+  return {
+    ...own,
+    drop() {
+      own.drop();
+      for (const h of all) end(h);
+    },
+    /** @type {(what: number, a: number, b: number, c: number) => number} */
+    ask: (what, a, b, c) => answers[what](a, b, c),
   };
 }
 
@@ -1653,6 +1870,8 @@ export async function load(source, options = {}) {
     opened: () => {
       if (isStarted) keepWaiting();
     },
+    // Code that runs now may make another.
+    closed: () => queueMicrotask(atRest),
     arrived: takeTurn,
   };
   const sockets = hostSockets(toProgram);
@@ -1660,6 +1879,7 @@ export async function load(source, options = {}) {
   // What the host's own rows have open: for each, what ends it.
   /** @type {Map<object, () => void>} */
   const waited = new Map();
+  /** @type {{ open: Map<any, unknown>, begin: () => void, drop: () => void }[]} */
   const things = [sockets, requests, {
     open: waited,
     begin() {},
@@ -1822,7 +2042,13 @@ export async function load(source, options = {}) {
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
       else if (imp.name === "__timer_next__") imports.imports[imp.name] = turnIn;
-      else if (imp.name === "__thread_jobs__") imports.imports[imp.name] = (jobs = helpersFor(module, ioMem, options)).ask;
+      else if (imp.name === "__thread_jobs__") {
+        const loops = (jobs = helpersFor(module, ioMem, options));
+        const alone = hostJobs(toProgram, module, ioMem, options);
+        things.push(alone);
+        imports.imports[imp.name] = (/** @type {[number, number, number, number, number]} */ ...a) =>
+          (a[0] === 5 || a[0] > 10 ? alone : loops).ask(...a);
+      }
       else if (Object.hasOwn(thingRows, imp.name)) imports.imports[imp.name] = thingRows[imp.name];
       else if (FLOOR.test(imp.name)) {
         // One that only a native program has comes first, as no other advice would help.
