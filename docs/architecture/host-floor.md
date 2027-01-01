@@ -62,7 +62,7 @@ picks one, and `compiler/core/stmts.vl:armWhere` leaves the other out of the pro
 one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it began. So no event of a socket calls into the program by itself, and none comes inside a call. An open
 socket keeps `vl.ended` waiting, as a timer does.
 
-**Requests of the host's.** `fetch` of `std:http` has two ways to ask in the same manner: `askHost`, over the `__http_*` rows, marked `loader`, and in a native program `std/client.vl:ask`, over `std:net` ([native-code](native-code.md)). `__http_begin__` gives the host all of a request
+**Requests of the host's.** `fetch` of `std:http` has two ways to ask in the same manner: `askHost`, over the `__http_*` rows, marked `loader`, and in a native program `std/client.vl:ask`, over `std:net` ([native-c](native-c.md)). `__http_begin__` gives the host all of a request
 at once, and the whole answer, or why there is none, comes back as one event, by a queue of the same kind (`runtime/loader.js:hostRequests`). The
 loader counts the body while it comes and ends a request that passes the limit; std has the time limit, as a timer of `std:loop`. `__http_abort__` ends a request
 by its `AbortController`. Headers cross as their bytes, which a host's own text has one to a character, and a line feed separates
