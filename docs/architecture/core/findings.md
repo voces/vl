@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Twenty-one findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Twenty-two findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
-`inferred-export-param`, `redundant-type`, `comment-cuts-expression`, `filled-shares-value` and, for calls,
+`inferred-export-param`, `redundant-type`, `comment-cuts-expression`, `filled-shares-value`, `debug-call` and, for calls,
 `unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
@@ -70,6 +70,9 @@ name means (`quotients.vl`), in the module that declares it for an imported one.
 of the value and of the slots: something has to be open to change through both, at any depth, so an `i32[]` in the
 slots of a `(readonly i32[])[]` is not told, and a record with a `readonly` field that holds an `i32[]` is. Whether the
 program does change it is not asked. A count written as `0` or `1` shares nothing.
+
+`debug-call` is asked of each call of `debug` of `std:debug`, by where the called function is declared
+(`costs.vl:findsDebug`), so one that the program declares under that name is not told.
 
 `comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
