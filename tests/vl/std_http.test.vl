@@ -182,7 +182,10 @@ describe("what is refused", () => {
     () => {
       for h in [
         "a, b", "a b", "a/b", "a@b", "http://a", "a:b", "a:123456", "[::1",
-        "[]", "[::g]", ":80", "é", "a?",
+        "[]", "[::g]", "[123]", "[...]", "[:::]", "a:65536", "[1:2:3]",
+        "[::1::2]", "[12345::]", "[1.2.3.4::]", "[1:2:3:4:5:6:7:8:9]",
+        "[::1.2.3.256]", "[::01.2.3.4]", "[1:2:3:4:5:6:7:1.2.3.4]", ":80", "é",
+        "a?",
       ] {
         reads("GET / HTTP/1.1|host: \{h}||", "400 a `host` that is no host")
       }
@@ -201,7 +204,11 @@ describe("what is refused", () => {
           "400 a `host` other than that of the address",
         )
       }
-      for h in ["", "a-b.c_d:80", "a:", "1.2.3.4", "[::ffff:1.2.3.4]:8"] {
+      for h in [
+        "", "a-b.c_d:80", "a~b", "a:65535", "a:", "1.2.3.4",
+        "[::ffff:1.2.3.4]:8", "[::]", "[1::]", "[1:2:3:4:5:6:7:8]",
+        "[1:2:3:4:5:6:1.2.3.4]",
+      ] {
         reads("GET / HTTP/1.1|host: \{h}||", "GET /")
       }
       reads("GET / HTTP/1.1||", "400 no `host` header")
@@ -210,6 +217,25 @@ describe("what is refused", () => {
       reads("GET / HTTP/1.1|host:|host: b||", "400 two `host` headers")
     },
   )
+  it("two values where there is one, and wishes it can't meet", () => {
+    for name in ["authorization", "content-type", "origin", "range", "referer", "user-agent"] {
+      reads(
+        "GET / HTTP/1.1|host: a|\{name}: x|\{name}: x||",
+        "400 two `\{name}` headers",
+      )
+    }
+    reads(post("expect: 100-Continue", ""), "POST / expect:100-Continue")
+    reads(
+      post("expect: 100-continue, |expect: 100-continue", ""),
+      "POST / expect:100-continue,, 100-continue",
+    )
+    reads(
+      post("expect: 100-continue, x", ""),
+      "417 an `expect` other than `100-continue`",
+    )
+    reads(post("expect: x", ""), "417 an `expect` other than `100-continue`")
+    reads("GET / HTTP/1.0|expect: x||", "GET / expect:x")
+  })
   it("text that is not UTF-8, as it is or in percent-encoding", () => {
     for p in ["%", "%4", "%4g", "%g4", "%%41", "%ff", "%C3", "%ED%A0%80", "%C0%AF"] {
       reads(
@@ -238,12 +264,22 @@ describe("what is refused", () => {
   it("chunks that are not right", () => {
     const te = "transfer-encoding: chunked"
     const size = "400 a chunk without a size"
-    for s in [
-      "|", "g|", ";a|", " 1|a|", "1 |a|", "-1|a|", "0x1|a|",
-      "00000000000000001|a|0||",
-    ] {
+    for s in ["|", "g|", ";a|", " 1|a|", "-1|a|", "0x1|a|", "00000000000000001|a|0||"] {
       reads(post(te, s), size)
     }
+    for e in [
+      " ", ";", ";;", ";a;", ";a=", ";a=;b", ";a b", ";a=\"b", ";a=\"b\\",
+      ";a=\"b\\\"", ";a=\"b\"c", ";a=b ", ";é", " a",
+    ] {
+      reads(post(te, "1\{e}|a|0||"), "400 a chunk with a wrong extension")
+      reads(post(te, "1|a|0\{e}||"), "400 a chunk with a wrong extension")
+    }
+    for e in [";a", ";a=b", ";a=\"\"", ";a=\"b;\\\"c\"", " ;\ta = b ; c", ";a;b=c"] {
+      reads(post(te, "1\{e}|a|0\{e}||"), "POST / transfer-encoding:chunked [a]")
+    }
+    const b = bytesOf(post(te, "0|a: ~||"))
+    b[b.indexOf('~')] = 255
+    expect(shown(b)).toEqual("400 a header behind the body is not UTF-8")
     reads(post(te, "2|abc|0||"), "400 a chunk that is longer than its size")
     reads(post(te, "1|a0||"), "400 a chunk that is longer than its size")
     reads(post(te, "1\na|0||"), "400 a control character beside the chunks")
@@ -278,11 +314,19 @@ describe("the limits", () => {
     reads(post("transfer-encoding: chunked", "1|a|100000|"), large)
     reads(post("transfer-encoding: chunked", "ffffffffffffffff|"), large)
     const beside = "431 the chunks have more than 16384 bytes beside the body"
-    reads(post("transfer-encoding: chunked", "1;" + "a".repeat(16384)), beside)
-    reads(
-      post("transfer-encoding: chunked", "0|" + "a: b|".repeat(4097)),
-      beside,
+    reads(post("transfer-encoding: chunked", "1;" + "a".repeat(16394)), "more")
+    reads(post("transfer-encoding: chunked", "1;" + "a".repeat(16395)), beside)
+    // Small chunks are no fault, but sizes that are longer than they need to be.
+    const small = post("transfer-encoding: chunked", "1|a|".repeat(50000))
+    reads(small, "more")
+    const long = post(
+      "transfer-encoding: chunked",
+      "0000000000000001|a|".repeat(5000),
     )
+    reads(long, beside)
+    const many = post("transfer-encoding: chunked", "0|" + "a:|".repeat(100))
+    reads(many, "more")
+    reads(many + "a:|", "431 more than 100 headers behind the body")
     reads(
       "GET / HTTP/1.1|host: a|\{"a: b|".repeat(100)}|",
       "431 more than 100 headers",

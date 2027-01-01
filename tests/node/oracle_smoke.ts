@@ -231,6 +231,8 @@ test("oracle: the size a constant is read at", () => {
     ["const x: u8 = 256 - 0x1\nprint(x)", "255"],
     ["const x: u8 = 0xFFFFFFFF ~/ 0x1000000\nprint(x)", "0"],
     ["print(1 << (0xFFFFFFFF + 3))", "4"],
+    ["const c = true\nprint((if c { 2.5 } else { 0.5 }) as? i64)", "null"],
+    ["const n: i32 = 1\nprint(n + ((0xFFFFFFFF >> 33) >>> n))", "1"],
     ["const c = false\nprint([2.5, if c { 1.5 } else { 0xFFFFFFFF }][1])", "4294967295"],
   ]) {
     const o = interpret(src + "\n");
