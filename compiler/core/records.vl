@@ -16,7 +16,6 @@ import {
   Node,
   ObjLit,
   OptMember,
-  ShapeForm,
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
@@ -304,25 +303,21 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
 // The changes `node` that a call of `std:copy` has for a value of type `t`.
 export function changesFor(w: Walk, node: i32, t: i32): Value {
   const v = changesAt(w, node, t, "")
-  if isPartly(w, t) || !saysType(w, v.ty) || v.ty == VOID { return v }
+  if recordIn(w, t) != null || !saysType(w, v.ty) || v.ty == VOID { return v }
   return plain(t, intoSlot(w, v, t, node))
 }
 
-// The same, or a part of them, for field `of`, "" for the whole value. A record written out for one record type sets some
-// of its fields, each at that field's type (STD3.11). Any other value goes to a whole `t`.
+// The same, or a part of them, for field `of`, "" for the whole value. This alone decides whether a change is merged: one
+// that replaces what is there has the very type `t`, and a record that is merged lacks a field of it, or has a part that is merged
+// (STD3.11). The record for a whole value is always merged.
 function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
   const n = nodeAt(bare(node))
-  const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
+  const own = recordIn(w, t)
   if own == null { return w.run.expr(w, node, t) }
   if !(n is ObjLit) {
-    const v = w.run.expr(w, node, -1)
-    return if saysType(w, v.ty) && !areChanges(w, node, v.ty, t, of) { noValue() } else { v }
+    return changesOf(w, w.run.expr(w, node, -1), node, t, of)
   }
-  const names: string[] = []
-  const nodes: i32[] = []
-  const vs: Value[] = []
-  const marks: i32[] = []
-  const types: i32[] = []
+  const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
   let known = true
   for f in n.objFields {
     const init = nodeAt(f)
@@ -332,78 +327,150 @@ function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
     if at < 0 { fault(w, f, { q: "extra", on: t, name }) }
     const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name) }
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
-    if at < 0 || isGone(v.ty) || v.ty == VOID || names.includes(name) {
+    if at < 0 || isGone(v.ty) || v.ty == VOID || p.names.includes(name) {
       known = false
       continue
     }
-    names.push(name)
-    nodes.push(init.fiValue)
-    vs.push(if isMoved(n, own) && !isNamed(v) { inVariable(w, v) } else { v })
-    marks.push(w.b.at.length)
-    types.push(if isPartly(w, own.kids[at]) { v.ty } else { own.kids[at] })
+    addChange(
+      w,
+      p,
+      name,
+      if isMoved(n, own) && !isNamed(v) { inVariable(w, v) } else { v },
+      own.kids[at],
+      init.fiValue,
+    )
   }
-  if !known { return noValue() }
-  const ty = recordOf(
-    w.ts,
-    names.mapIndexed(
-      (name, i) => ({ name, ty: types[i], readonly_: false }),
-    ),
+  return if known { changed(w, p, node, t, of, isMoved(n, own)) } else { noValue() }
+}
+
+// The fields that changes name, with the type that each has in them.
+type Changed = {
+  names: string[],
+  types: i32[],
+  nodes: i32[],
+  vs: Value[],
+  marks: i32[],
+}
+
+// Adds change `v` of field `name`, which holds a `t`.
+function addChange(
+  w: Walk,
+  p: Changed,
+  name: string,
+  v: Value,
+  t: i32,
+  node: i32,
+) {
+  p.names.push(name)
+  p.types.push(if recordIn(w, t) == null { t } else { v.ty })
+  p.nodes.push(node)
+  p.vs.push(v)
+  p.marks.push(w.b.at.length)
+}
+
+// The changes `p` as one value: a `t` where they give all of it, or a record with the fields that they name.
+function changed(
+  w: Walk,
+  p: Changed,
+  node: i32,
+  t: i32,
+  of: string,
+  moved: boolean,
+): Value {
+  const own = recordIn(w, t)
+  const isAll = of != ""
+    && own != null
+    && p.names.length == own.names.length
+    && !p.names.some(
+    (name) => p.types[p.names.indexOf(name)] != own.kids[own.names.indexOf(name)],
   )
+  const ty = if isAll { rootOf(w.ts, t) } else { recordOf(
+    w.ts,
+    p.names.mapIndexed((name, i) => ({ name, ty: p.types[i], readonly_: false })),
+  ) }
   const made = recordNode(w, ty)
   if made == null { return noValue() }
-  const give = (v: Value, k: i32) => intoSlot(w, v, types[k], nodes[k])
-  const taken = if isMoved(n, own) { anyOrder(w, vs, marks, give) } else { inOrder(w, vs, marks, give) }
+  const give = (v: Value, k: i32) => intoSlot(w, v, p.types[k], p.nodes[k])
+  const taken = if moved { anyOrder(w, p.vs, p.marks, give) } else { inOrder(w, p.vs, p.marks, give) }
   w.b.node = node
   return plain(
-    ty,
+    if isAll { t } else { ty },
     let_(
       w.b,
       ty,
-      newRecord(made.names.map((name) => taken[names.indexOf(name)])),
+      newRecord(made.names.map((name) => taken[p.names.indexOf(name)])),
     ),
   )
 }
 
-// Whether changes of type `got`, the value of `node`, go to a `t`, which is what field `name` holds, or "" for the whole
-// value. Tells of each part that does not.
-function areChanges(
+// `changesAt` for changes that are a value, `v` of `node`.
+export function changesOf(
   w: Walk,
+  v: Value,
   node: i32,
-  got: i32,
   t: i32,
-  name: string,
-): boolean {
-  const isIn = deliver(w.ts, got, t, false).how != "refused"
-  if name != "" && isIn { return true }
-  const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
-  const n = if isPartly(w, got) { recordNode(w, rootOf(w.ts, got)) } else { null }
-  if own == null || n == null {
-    if isIn { return true }
-    // A field whose own functions are known by their names takes one more, from the next round on.
-    if holdsFunc(w.ts, t) && blind(w.ts, got) == blind(w.ts, t) {
-      unbuilt(w, node, BY_NAME)
-      setsTake(w, t, got)
-      return false
+  of: string,
+): Value {
+  if !saysType(w, v.ty) || v.ty == VOID { return v }
+  const own = recordIn(w, t)
+  const n = recordIn(w, v.ty)
+  if own == null || n == null || of != "" && givesAll(w, v.ty, t) {
+    return replacing(w, v, node, t, of)
+  }
+  const x = plain(v.ty, lasting(w, v.op))
+  const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
+  for name in n.names {
+    const at = own.names.indexOf(name)
+    if at < 0 {
+      fault(w, node, { q: "member", on: t, name })
+      continue
     }
-    fault(
+    const f = changesOf(
       w,
+      readField(w, x, name, node),
       node,
-      {
-        q: "expected",
-        to: t,
-        from: got,
-        name: if name == "" { "" } else { "field `" + name + "`" },
-      },
+      own.kids[at],
+      name,
     )
-    return false
+    if isGone(f.ty) { continue }
+    addChange(w, p, name, inVariable(w, f), own.kids[at], node)
   }
-  let ok = true
-  for x, i in n.names {
-    const at = own.names.indexOf(x)
-    if at < 0 { fault(w, node, { q: "member", on: t, name: x }) }
-    if at < 0 || !areChanges(w, node, n.kids[i], own.kids[at], x) { ok = false }
+  return if p.names.length == n.names.length { changed(w, p, node, t, of, true) } else { noValue() }
+}
+
+// `v` as the whole `t` that field `of` holds from then on.
+function replacing(w: Walk, v: Value, node: i32, t: i32, of: string): Value {
+  if deliver(w.ts, v.ty, t, false).how != "refused" {
+    return plain(t, intoSlot(w, v, t, node))
   }
-  return ok
+  // A field whose own functions are known by their names takes one more, from the next round on.
+  if holdsFunc(w.ts, t) && blind(w.ts, v.ty) == blind(w.ts, t) {
+    setsTake(w, t, v.ty)
+    return unbuilt(w, node, BY_NAME)
+  }
+  fault(
+    w,
+    node,
+    {
+      q: "expected",
+      to: t,
+      from: v.ty,
+      name: if of == "" { "" } else { "field `" + of + "`" },
+    },
+  )
+  return noValue()
+}
+
+// Whether a record of type `got` has every field of a `t`, and so has each record in it that could be merged.
+function givesAll(w: Walk, got: i32, t: i32): boolean {
+  const own = recordIn(w, t)
+  const n = recordIn(w, got)
+  return own == null
+    || n == null
+    || own.names.every((name) => {
+    const k = n.names.indexOf(name)
+    return k >= 0 && givesAll(w, n.kids[k], own.kids[own.names.indexOf(name)])
+  })
 }
 
 // Whether `t` is known.
@@ -479,10 +546,9 @@ export function copiesOf(w: Walk, copies: Value, t: i32): Value {
   return nullValue()
 }
 
-// Whether the changes for a value of type `t` are fields of it, and no whole `t`.
-function isPartly(w: Walk, t: i32): boolean {
-  return membersOf(w.ts, t).length == 1
-    && recordNode(w, rootOf(w.ts, t)) != null
+// The record that a `t` is, whose fields changes can name, or null where they give a whole `t`.
+function recordIn(w: Walk, t: i32): TypeNode | null {
+  return if membersOf(w.ts, t).length == 1 { recordNode(w, rootOf(w.ts, t)) } else { null }
 }
 
 // Notes the records written in the literal at `node`, where uses gave that its type.
@@ -917,11 +983,6 @@ function writeEach(
   return if x.tree != null && isNum(shapeOf(w.ts, seen)) { numbered(w, x, seen, node) } else { x }
 }
 
-// Whether `w` walks code of `std:copy`. Opened by its path, a file of std has no name that says which it is.
-function isOfCopy(w: Walk): boolean {
-  return w.m.key == "std:copy" || !w.m.dep && w.run.entryIsStd
-}
-
 // `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
 // something reads the value of the assignment, and `isBarred` refuses a write to an `x` of its type.
 export function writeField(
@@ -981,10 +1042,7 @@ export function writeField(
     return wrote
   }
   const known = recordNode(w, o.ty)
-  // `std:copy` writes `r.[f]` of a record that it made, of this very type, so no other place stores a field of it
-  // narrower, and the program has read nothing of it yet.
-  const isNew = nodeAt(n.binLeft) is ShapeForm && isOfCopy(w)
-  if known != null && known.marks[known.names.indexOf(to.memProp)] && !isNew {
+  if known != null && known.marks[known.names.indexOf(to.memProp)] {
     fault(w, n.binLeft, { q: "read-only", on: o.ty, name: to.memProp })
     return noValue()
   }
@@ -992,7 +1050,7 @@ export function writeField(
   if own == null || known == null { return noValue() }
   const slot = known.kids[known.names.indexOf(to.memProp)]
   v = rightSide(w, v, p.seen, n.binRight, used)
-  const s = if isNew { intoSlot(w, v, slot, n.binRight) } else { intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight) }
+  const s = intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight)
   if s == null { return noValue() }
   const y = writtenPart(
     w,
