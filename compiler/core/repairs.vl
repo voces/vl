@@ -12,11 +12,14 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
+  Index,
   LetDecl,
   MatchExpr,
   Member,
+  Node,
   OptMember,
   Param,
+  RetStmt,
   STRICT_EQ_CODE,
   WhileStmt,
   tokStreamLen,
@@ -33,13 +36,14 @@ import {
   unreturned,
 } from "./advice"
 import { paramName } from "./name_words"
-import { nameIn } from "./place_words"
+import { nameIn, signBefore } from "./place_words"
 import {
   Asked,
   AskedBound,
   AskedFit,
   AskedLabel,
   AskedName,
+  AskedPair,
   AskedPart,
   AskedTakers,
   AskedType,
@@ -99,6 +103,9 @@ export function repairOf(
       true,
     )
   }
+  if asked is AskedPair {
+    return if asked.q == "whole" { wholeAt(ix, a) } else { null }
+  }
   if !(asked is AskedPart) { return null }
   if asked.q == "identity" {
     return { code: STRICT_EQ_CODE, tok: -1, fields: [] }
@@ -133,6 +140,49 @@ function edit(from: i32, at: i32, to: i32, end: i32, text: string): string[][] {
     ["endCol", intText(tokCol(to) + end)],
     ["text", text],
   ]
+}
+
+// The `/` or `/=` at `ix` between two integers as `~/`, unless it is stored where no type is written, which could hold the
+// fraction too.
+function wholeAt(ix: i32, a: Around): Repair | null {
+  const n = nodeOr(ix)
+  if !(n is BinExpr) || isLoose(ix, a) { return null }
+  const t = signBefore(n.binRight)
+  const op = tokText(t)
+  if op != "/" && op != "/=" { return null }
+  return {
+    code: "whole-division",
+    tok: -1,
+    fields: edit(t, 0, t, op.length, "~" + op),
+  }
+}
+
+// Whether `ix` goes, by whatever branches or literals, into an assignment to anything but a variable with a written type. What a
+// call, an index, a declaration or a result takes isn't the assignment's.
+function isLoose(ix: i32, a: Around): boolean {
+  let from = ix
+  let up = a.up[ix]
+  while up >= 0 {
+    const h = nodeAt(up)
+    if isOwnPlace(h, from) { return false }
+    if h is BinExpr && h.binOp == "=" {
+      const d = nodeOr(a.uses.get(h.binLeft) ?? -1)
+      return !(d is Param || d is LetDecl && d.letType >= 0)
+    }
+    from = up
+    up = a.up[up]
+  }
+  return false
+}
+
+// Whether `h`, whose part `from` is, gives that part a place of its own.
+function isOwnPlace(h: Node, from: i32): boolean {
+  return h is Call
+    || h is LetDecl
+    || h is RetStmt
+    || h is FuncDecl
+    || h is ForRange
+    || h is Index && h.idxIndex == from
 }
 
 // What the `await` at `ix` stands before, or -1.
