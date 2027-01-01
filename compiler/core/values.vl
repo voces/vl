@@ -94,6 +94,7 @@ import {
   Takes,
   Use,
   Write,
+  dropStored,
   isStd,
   newInstance,
   noPlaces,
@@ -958,6 +959,10 @@ export type Run = {
   // one waits in this round.
   doubted: Map<string, i32>,
   doubting: Set<string>,
+  // Whether one went back to an `i32` in this round.
+  shrank: boolean,
+  // By `numberKey`, those that went back although an `i64` was stored in them, which they do once.
+  retried: Set<string>,
   waited: boolean,
   takes: Takes,
   walks: i32,
@@ -1987,7 +1992,8 @@ export function hearsNeeds(
       if h.narrow[b.node] == true {
         const v = plain(b.ty, ovOf(-1))
         v.wide = b.wide
-        narrowed(w, v)
+        // Its use is refused in the next walk, which hands the number over as one that stays an `i64`.
+        if !narrowed(w, v) && isFirm(w, v.wide) { w.again = true }
       } else if to != null {
         widen(w, b, to)
       }
@@ -2099,14 +2105,28 @@ export function narrowed(w: Walk, v: Value): boolean {
     w.run.clears = true
     return true
   }
-  if h.narrow.has(v.wide) || !canChange(w, h) { return false }
+  if h.narrow[v.wide] == true || isFirm(w, v.wide) || !canChange(w, h) {
+    return false
+  }
+  // What was stored in it may have been an `i64` for its own sake alone. If not, the store says so once more.
+  if h.narrow.has(v.wide) { w.run.retried.add(at) }
   if !mayTell(w, h) { return true }
   h.narrow[v.wide] = true
   if h.raised.has(v.wide) { h.raised[v.wide] = I32 }
+  // What another was stored may have been this one.
+  w.run.shrank = true
+  dropStored(h)
+  if h !== w.i && canChange(w, w.i) { dropStored(w.i) }
   changed(w, h)
   resized(w, h, I32)
   if h === w.i { w.shortened = true }
   return true
+}
+
+// Whether the number of the variable at `node` stays an `i64` for what is stored in it, whatever a use needs.
+export function isFirm(w: Walk, node: i32): boolean {
+  const h = holderOf(w, node)
+  return h.narrow[node] == false && w.run.retried.has(numberKey(h, node))
 }
 
 // Whether `b` lives apart from the code's own variables, so that other code can write it at a call.

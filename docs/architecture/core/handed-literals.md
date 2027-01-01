@@ -99,6 +99,9 @@ once the program's instances are filled.
   `ap(1, { f: (v) => xs[v] })` is refused where `ap` puts the number in an `i64`, and `ap(1, (v) => xs[v])` is not.
 - A whole number stays an `i32` where the function stores it, or its caller the result, in an unannotated list, map or
   field that began with an `i32`: that refuses an `i64`, as a declared one does.
+- A whole number that the function puts in an `i64` and one handed over in the call stores in an unannotated variable,
+  list or field from outside is an `i64` there, and refused where that goes to an `i32`: `keep(1, (q) => { at = q })`,
+  `xs[at]`. A `let` in its place stays an `i32` (`module.vl:asksOwn`).
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads

@@ -67,6 +67,7 @@ import {
   again,
   asideOf,
   beforeOf,
+  dropStored,
   forget,
   holdNames,
   instanceOf,
@@ -293,6 +294,8 @@ export function newRun(
     short: Set(),
     doubted: Map(),
     doubting: Set(),
+    shrank: false,
+    retried: Set(),
     waited: false,
     takes: { on: false, wanted: false },
     endless: Set(),
@@ -615,6 +618,7 @@ function settleModule(
   run.grown = false
   run.forgot = 0
   run.doubted = Map()
+  run.retried = Set()
   run.filled = Map()
   run.bases = Map()
   m.start = start
@@ -697,6 +701,8 @@ function settleModule(
       break
     }
     if run.waited { waits += 1 } else { rounds += 1 }
+    // A place may have the `i64` of a number that went back.
+    if run.shrank && run.stale { run.clears = true }
     const isReset = tellsMore || run.drops || trial.goes
     if isReset || run.clears || !isFilled {
       // The start and the variables may know functions that filled a list of another type, or what a call gave before
@@ -704,18 +710,19 @@ function settleModule(
       const shared = [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length))
-      clearShared(shared, !isReset)
+      clearShared(run, shared, !isReset)
       if tellsMore {
         for i in shared { i.shorts = Set() }
       }
       if run.clears || trial.goes {
         run.filled = Map()
         fills = 0
-        forgets(run)
+        forgets(run, trial)
       }
       if trial.goes {
         for i in shared { freshen(i) }
         run.doubted = Map()
+        run.retried = Set()
         trial.goes = false
       }
       if tellsMore {
@@ -772,6 +779,7 @@ function beginRound(run: Run, mayWait: boolean) {
   run.drops = false
   run.clears = false
   run.doubting = Set()
+  run.shrank = false
   run.stale = false
   run.takes.wanted = false
   run.anew = Set()
@@ -975,8 +983,9 @@ function withChecks(run: Run, from: Instance[]): Instance[] {
 
 // Has `shared`, places that outlive a round, forget what they took from numbers that had another size, but where it `keeps`
 // them for the sizes of their own numbers.
-function clearShared(shared: Instance[], keeps: boolean) {
+function clearShared(run: Run, shared: Instance[], keeps: boolean) {
   for i in shared {
+    if run.shrank { dropStored(i) }
     const widths = if keeps { widthsOf(i) } else { null }
     i.raised = Map()
     if widths != null { keepWidths(i, widths) }
@@ -987,9 +996,10 @@ function clearShared(shared: Instance[], keeps: boolean) {
 
 // Notes that the places which functions share forgot what they took, and that the uses which waited for it did so once
 // more. All wait together, so the rounds do not grow with the numbers.
-function forgets(run: Run) {
+function forgets(run: Run, trial: Trial) {
   run.grown = false
-  if run.clears { run.forgot += 1 }
+  if trial.goes { run.forgot = 0 }
+  else if run.doubting.length > 0 { run.forgot += 1 }
   for at in run.doubting { run.doubted[at] = (run.doubted[at] ?? 0) + 1 }
 }
 
@@ -1007,6 +1017,7 @@ function goRound(run: Run, count: i32, isReset: boolean) {
   const { length } = list
   run.all.widths = Map()
   for k in (if isReset { length } else { count }) until length {
+    if run.shrank { dropStored(list[k]) }
     const widths = widthsOf(list[k])
     if widths != null { run.all.widths[list[k].key] = widths }
   }
@@ -1072,6 +1083,7 @@ function askStill(
   run.grown = false
   run.forgot = 0
   run.doubted = Map()
+  run.retried = Set()
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
@@ -1092,17 +1104,20 @@ function askStill(
     const isDone = !run.stale
       && !tellsMore
       && !asksOwn(run, trial, [], out, commons)
+    // A place may have the `i64` of a number that went back.
+    if run.shrank && run.stale { run.clears = true }
     const isReset = tellsMore || trial.goes
     if run.clears || trial.goes {
       const shared = run.commons.values().slice(commons, run.commons.length)
-      clearShared(shared, !trial.goes)
+      clearShared(run, shared, !trial.goes)
       for name in run.filled.keys().slice(filled, run.filled.length) {
         run.filled.delete(name)
       }
-      forgets(run)
+      forgets(run, trial)
       if trial.goes {
         for i in shared { freshen(i) }
         run.doubted = Map()
+        run.retried = Set()
         trial.goes = false
       }
       rounds = 0
