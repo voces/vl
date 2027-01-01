@@ -13,16 +13,15 @@ import {
   RRawOp,
   RValEq,
   Rhs,
-  SAssign,
   SBlock,
   SIf,
   SLet,
   SLoop,
-  SReturn,
   irRhsOf,
 } from "../ir"
 import { Fault, faultAt } from "./asked"
 import { Callee, Code, Global, JOB_FACT } from "./code"
+import { Effects, ensure, givesOwn, newEffects } from "./effects"
 import { knownAs, ownOf } from "./fits"
 import { isPlain } from "./job_constants"
 import { findingsOf, jobWords, newJobs } from "./jobs"
@@ -47,6 +46,7 @@ export function jobFaults(run: Run, seen: Instance[]): Fault[] {
   if !asksForJobs(run) { return out }
   const j = newJobs(run)
   const told: Set<i32> = Set()
+  const fx = newEffects(run.ts, run.all)
   for by in seen {
     if by.home.key != THREAD { continue }
     const said = open(run.ts, by.code)
@@ -66,7 +66,7 @@ export function jobFaults(run: Run, seen: Instance[]): Fault[] {
       if job == null || words != "" {
         if !told.has(a.node) { out.push(faultAt(a.node, { q: "job", name: words })) }
         told.add(a.node)
-      } else if !(if isOnInput { readsAlike(run, by, job) } else { givesNew(run, job) }) {
+      } else if !(if isOnInput { readsAlike(run, by, job) } else { givesNew(run, fx, job) }) {
         isSame = false
       }
     }
@@ -75,30 +75,38 @@ export function jobFaults(run: Run, seen: Instance[]): Fault[] {
   return out
 }
 
-// Whether `job` gives a record that it has made in that call, with nothing in it that other code may hold.
-function givesNew(run: Run, job: Instance): boolean {
+// Whether what `job` gives is as good as a copy: all objects in it were made in that call, each record with no more fields
+// than its type names.
+function givesNew(run: Run, fx: Effects, job: Instance): boolean {
   const ts = run.ts
-  const made = structure(ts, rootOf(ts, job.result))
-  const n = typeAt(ts, made)
-  if n.form != "record" || !n.kids.every((k) => isPlain(ts, k)) { return false }
-  const code = job.code
-  const said = open(ts, code)
-  const news: Map<i32, i32> = Map()
-  const gone: Set<i32> = Set()
-  let isNew = true
-  for s in code.stmts {
-    if s is SLet && s.lRhs is RMakeRec { news[s.lDst] = code.vars[s.lDst].ty }
-    if s is SAssign { gone.add(s.asDst) }
+  if isPlain(ts, job.result) { return true }
+  ensure(fx, [job.key])
+  if !givesOwn(fx, job.key) { return false }
+  const given: string[][] = []
+  recordsIn(ts, job.result, Set(), given)
+  return reachedBy(run, job, []).order.every((k) => {
+    const code = run.all.list[k].code
+    const said = open(ts, code)
+    const isWider = code.stmts.some((s) => {
+      if !(s is SLet && s.lRhs is RMakeRec) { return false }
+      const has = typeAt(ts, structure(ts, rootOf(ts, code.vars[s.lDst].ty))).names
+      return given.some((g) => g.length < has.length && g.every((n) => has.includes(n)))
+    })
+    close(ts, code, said)
+    return !isWider
+  })
+}
+
+// Adds the names of the fields of each record that a value of type `t` can be, or hold.
+function recordsIn(ts: Types, t: i32, met: Set<i32>, out: string[][]) {
+  const s = shapeOf(ts, knownAs(ts, t))
+  if met.has(s) { return }
+  met.add(s)
+  for m in shapeMembers(ts, s) {
+    const n = typeAt(ts, structure(ts, rootOf(ts, m)))
+    if n.form == "record" { out.push(n.names) }
+    for k in partsOf(ts, m) { recordsIn(ts, k, met, out) }
   }
-  for s in code.stmts {
-    if !(s is SReturn) { continue }
-    const v = s.rtV
-    const t = if v is OVar && !gone.has(v.ov) { news[v.ov] } else { null }
-    // One with more fields than the type names isn't what a copy of it is.
-    if t == null || structure(ts, rootOf(ts, t)) != made { isNew = false }
-  }
-  close(ts, code, said)
-  return isNew
 }
 
 // Puts `isCopied` in the place of the question in `c`: the `if` over it leaves the statements of the arm that runs.
@@ -263,18 +271,14 @@ function readsAlike(run: Run, by: Instance, job: Instance): boolean {
 function comparesObjects(ts: Types, code: Code, h: Rhs): boolean {
   if h is RRawOp { return h.rwOp == "ref.eq" }
   if !(h is RValEq) { return false }
-  return [h.veL, h.veR].some((o) => o is OVar && holdsRecord(ts, code.vars[o.ov].ty, Set()))
+  return [h.veL, h.veR].some((o) => o is OVar && holdsRecord(ts, code.vars[o.ov].ty))
 }
 
 // Whether a value of type `t` can be, or hold, a record.
-function holdsRecord(ts: Types, t: i32, met: Set<i32>): boolean {
-  const s = shapeOf(ts, knownAs(ts, t))
-  if met.has(s) { return false }
-  met.add(s)
-  return shapeMembers(ts, s).some((m) => {
-    const n = typeAt(ts, structure(ts, rootOf(ts, m)))
-    return n.form == "record" || partsOf(ts, m).some((k) => holdsRecord(ts, k, met))
-  })
+function holdsRecord(ts: Types, t: i32): boolean {
+  const found: string[][] = []
+  recordsIn(ts, t, Set(), found)
+  return found.length > 0
 }
 
 // The types of what an object of type `m` holds.
@@ -291,7 +295,7 @@ function tellsCopy(ts: Types, t: i32, met: Set<i32>): boolean {
   if met.has(s) { return false }
   met.add(s)
   const all = shapeMembers(ts, s)
-  const objects = all.filter((m) => holdsRecord(ts, m, Set()))
+  const objects = all.filter((m) => holdsRecord(ts, m))
   for a, i in objects {
     for k in i + 1 until objects.length {
       if mayBeOne(ts, a, objects[k], Map()) { return true }
