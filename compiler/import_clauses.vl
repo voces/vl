@@ -1,0 +1,54 @@
+// The `import` clauses of a source file, for the edits of `vl check --fix`.
+
+import { tokenize } from "./lexer"
+
+// An `import { … } from "<spec>"` that opens its line, up to `end`, just past that line (-1 when a
+// comment ends it): its braces at `lb` and `rb`, its path at `at`, and its specifiers. One with a
+// comment in the clause or more code on its line is left out, so no edit guesses at it.
+export type CliSpan = { at: i32, end: i32 }
+export type CliClause = {
+  lb: i32,
+  rb: i32,
+  at: i32,
+  spec: string,
+  end: i32,
+  names: CliSpan[],
+}
+export function cliClauses(src: string): CliClause[] {
+  const out: CliClause[] = []
+  const toks = tokenize(src).tokens
+  for t, i in toks {
+    if t.kind != "IMPORT" || t.col != 0 || toks[i + 1].kind != "LBRACE" {
+      continue
+    }
+    const names: CliSpan[] = []
+    let j = i + 2
+    let from = j
+    while toks[j].kind != "RBRACE" && toks[j].kind != "EOF" {
+      const k = toks[j].kind
+      if k == "COMMA" || k == "NEWLINE" {
+        from = j + 1
+      } else if from == j {
+        names.push({ at: toks[j].start, end: toks[j].start })
+      }
+      if from <= j {
+        names[names.length - 1].end = toks[j].start + toks[j].text.length
+      }
+      j = j + 1
+    }
+    const lb = toks[i + 1].start
+    const rb = toks[j].start
+    if j + 3 >= toks.length || src.slice(lb, rb).includes("/") { continue }
+    const path = toks[j + 2]
+    let e = j + 3
+    if toks[e].text == ";" { e = e + 1 }
+    if path.kind != "STRING" || path.line != toks[j].line { continue }
+    if toks[e].kind != "NEWLINE" && e + 1 < toks.length { continue }
+    const past = if e + 1 < toks.length { toks[e].start } else { src.length }
+    const kept = src.slice(path.start + path.text.length, past).includes("/")
+    const end = if kept { -1 } else { past + toks[e].text.length }
+    const spec = path.text.slice(1, path.text.length - 1)
+    out.push({ lb, rb, at: path.start + 1, spec, end, names })
+  }
+  return out
+}
