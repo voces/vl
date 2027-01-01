@@ -22,7 +22,7 @@ A second decider beside one of these is what reviews block, and what gives wrong
 ## Rules about values that meet
 
 - They cover every maker of a type: `armType`, `choice`, `boundBy`, a function's `self` (`callTo`), reads of a part, `asTyped`, and function types.
-- Compare union members pairwise, never each with the first (`records.vl:storedApart`). Two members hide the fault.
+- Compare union members pairwise, never each with the first (`records.vl:memberAsked`). Two members hide the fault.
 - A relation that looks at number members also looks into lists, maps and sets beside them (`fits.vl:isOtherNumber`).
 - Where a value can't tell which type it has, refuse (`tests.vl:untold`). Answering case by case fails.
 - A walk over types needs a stop for types that hold themselves, and one map for the whole walk, not the path so far: five types with five links each never finish otherwise.

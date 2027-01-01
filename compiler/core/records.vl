@@ -3,7 +3,14 @@
 
 import { ownFunctions } from "./own_records"
 import { replaceAll } from "std:str"
-import { asAny, givenAlone, givenSoFar, isOpen, openFunctions } from "./opens"
+import {
+  asAny,
+  given,
+  givenAlone,
+  givenSoFar,
+  isOpen,
+  openFunctions,
+} from "./opens"
 import {
   ArrayLit,
   BinExpr,
@@ -22,6 +29,7 @@ import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
 import { every, includes, mapIndexed, some } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
+import { makesOne } from "./storage"
 import { nodeOr } from "./around"
 import { elementOf, fieldOf, split } from "./joins"
 import {
@@ -54,7 +62,6 @@ import {
   rootOf,
   same,
   shapeOf,
-  structure,
   unionOf,
 } from "./shapes"
 import { growsPart } from "./strings"
@@ -75,11 +82,13 @@ import {
   NO,
   holdsFunc,
   holdsTask,
-  isOtherNumber,
   kindOf,
   knownAs,
+  madeKind,
   numeralAlone,
   ownOf,
+  readAt,
+  readTwoWays,
   stands,
 } from "./fits"
 import {
@@ -126,6 +135,7 @@ import {
   placeName,
   plain,
   raisedTo,
+  readsBy,
   replaced,
   unbuilt,
 } from "./values"
@@ -145,13 +155,15 @@ export function recordNode(w: Walk, t: i32): TypeNode | null {
   return if n.form == "record" { n } else { null }
 }
 
-// A new record that holds `fields`, in the order of its type.
-export function newRecord(fields: Opnd[]): RMakeRec {
-  return {
+// A new record of type `ty` that holds `fields`, in the order of its type.
+export function newRecord(w: Walk, ty: i32, fields: Opnd[]): Opnd {
+  makesOne(w.ts, w.puts, given(w.opens, ty), w.b.node)
+  const r: RMakeRec = {
     mrFields: fields,
     mrLayout: fields.mapIndexed((_f, i) => i),
     mrBuiltRow: -1,
   }
+  return let_(w.b, ty, r)
 }
 
 // What `__callsite__` is for the call `node` of `callee`, as a value of type `ty` (E11.3): where the name
@@ -181,7 +193,7 @@ export function callSite(w: Walk, ty: i32, node: i32, callee: i32): Value {
     },
   )
   w.b.node = node
-  return plain(at, let_(w.b, at, newRecord(fields)))
+  return plain(at, newRecord(w, at, fields))
 }
 
 // The source text of the first argument of call `node`, or of what is before its dot, on one line.
@@ -280,7 +292,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   w.b.node = node
   // One of several is what its own fields say, and no other record that it meets says more of it.
   const is_ = if open != NEVER && open >= 0 { givenAlone(w.opens, ty) } else { ty }
-  const v = plain(is_, let_(w.b, is_, newRecord(fields)))
+  const v = plain(is_, newRecord(w, is_, fields))
   const exact = vs.map((x) => partExact(w, x))
   v.made = {
     at: [factAt(w, node)],
@@ -433,10 +445,10 @@ function changed(
   w.b.node = node
   return plain(
     if isAll { t } else { ty },
-    let_(
-      w.b,
+    newRecord(
+      w,
       ty,
-      newRecord(made.names.map((name) => taken[p.names.indexOf(name)])),
+      made.names.map((name) => taken[p.names.indexOf(name)]),
     ),
   )
 }
@@ -557,10 +569,7 @@ function newOf(w: Walk, fields: NewField[], vs: Opnd[]): Value {
   const ty = recordOf(w.ts, fields)
   const names = recordNode(w, ty)?.names ?? []
   const all = fields.map((f) => f.name)
-  return plain(
-    ty,
-    let_(w.b, ty, newRecord(names.map((name) => vs[all.indexOf(name)]))),
-  )
+  return plain(ty, newRecord(w, ty, names.map((name) => vs[all.indexOf(name)])))
 }
 
 function noLists(w: Walk, r: i32, at: i32): Value {
@@ -939,8 +948,17 @@ export function readField(
 
 function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
   const v = viewed(w, from, node)
-  const one = storedApart(w.ts, v.ty, name)
+  const one = memberAsked(w.ts, v.ty, name)
   if one == NEVER && isBox(w.ts, v.ty) { return readInBox(w, v, name, node) }
+  if one == UNTOLD {
+    return unbuilt(
+      w,
+      node,
+      "a read of `"
+        + name
+        + "` as a number of two types, where no test tells which: give the value one of the record types first",
+    )
+  }
   if one != NEVER {
     const why = untold(w.ts, v.ty, one)
     if why != "" { return unbuilt(w, node, why) }
@@ -951,6 +969,7 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
       const f = readField(w, plain(t, narrowedTo(w, o, v.ty, t)), name, node)
       return if f.ty == NEVER { f.op } else { w.run.restored(w, f.op, f.ty, seen) }
     }
+    readsBy(w, v.ty, name, one, node)
     const is_ = lasting(w, testOf(w, o, v.ty, one))
     return plain(
       seen,
@@ -965,28 +984,76 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
   return f
 }
 
-// The first of the records that a `t` may be, which are or may be stored alike, where field `name` has types that a union tells
-// apart by a number that no field holds, as those of functions, or where one of them is `readonly` and they have numbers of
-// two types to read; or NEVER. Only a test of the record then says which it is.
-function storedApart(ts: Types, t: i32, name: string): i32 {
+// Whether fields of types `f` and `g`, -1 for one that isn't there, have numbers that are read as two types.
+function isOther(ts: Types, f: i32, g: i32): boolean {
+  return f >= 0 && g >= 0 && !same(ts, f, g) && readTwoWays(ts, f, g)
+}
+
+// Whether two of records `ms` have such a field `name`. Mostly the field has one type in all.
+function haveOthers(ts: Types, ms: i32[], name: string): boolean {
+  const first = fieldOf(ts, ms[0], name)
+  let at = 1
+  while at < ms.length && first >= 0 && fieldOf(ts, ms[at], name) == first {
+    at += 1
+  }
+  if at == ms.length { return false }
+  const fs = ms.map((m) => fieldOf(ts, m, name))
+  return fs.some((f) => fs.some((g) => isOther(ts, f, g)))
+}
+
+// A record that a `t` may be and another may not, where they are or may be stored alike and field `name` has types that a
+// union tells apart by a number that no field holds, as those of functions, or one of them is `readonly` and they have
+// numbers of two types to read; `UNTOLD` where no test tells two such numbers, or NEVER. Only a test of the record then
+// says which it is.
+function memberAsked(ts: Types, t: i32, name: string): i32 {
   const ms = membersOf(ts, t)
-  if ms.length < 2 { return NEVER }
+  if ms.length > 1 { return oneAsked(ts, t, ms, name) }
+  // One record that is known as several is stored in one way.
+  const form = if ms.length == 0 { "none" } else { typeAt(ts, ms[0]).form }
+  if form != "seen" && form != "proved" { return NEVER }
+  const places = readAt(ts, ms[0])
+  return if places.length > 1 && haveOthers(ts, places, name) { UNTOLD } else { NEVER }
+}
+
+// The same for a `t` of several members `ms`. Apart from it, since its lambdas cost every read of a field an object.
+function oneAsked(ts: Types, t: i32, ms: i32[], name: string): i32 {
   const own = ms.map((m) => fieldOf(ts, ownOf(ts, m), name))
   if own.some((f) => f < 0) { return NEVER }
   const all = unionOf(ts, own)
   const isHeld = !isBox(ts, t)
     && isBox(ts, all)
     && own.some((f) => erased(ts, f) != erased(ts, all))
-  const isRead = own.some((f) => own.some((g) => isOtherNumber(ts, f, g, [])))
-    && ms.some((m) => {
-    const n = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  if !isHeld && !haveOthers(ts, ms, name) { return NEVER }
+  const reads = ms.map((m) => fieldOf(ts, m, name))
+  const isMarked = (k: i32) => {
+    const n = madeKind(ts, k)
     const at = n.names.indexOf(name)
     return at >= 0 && n.marks[at]
-  })
-  // A test asks for the type itself, whatever holds the value.
-  const one = slotType(ts, ownOf(ts, ms[0]))
-  return if (isHeld || isRead) && split(ts, t, one).no != NEVER { one } else { NEVER }
+  }
+  // The place of each says how it is read. What two records store that no place marks tells them by itself.
+  const marked = ms.map((m) => isMarked(slotType(ts, ownOf(ts, m))))
+  const placed = ms.map((m) => readAt(ts, m).some(isMarked))
+  let isRead = false
+  if marked.includes(true) || placed.includes(true) {
+    for m, i in ms {
+      for f, j in reads {
+        const isMixed = marked[i]
+          || marked[j]
+          || placed[i] && same(ts, ownOf(ts, m), ownOf(ts, ms[j]))
+        if isMixed && isOther(ts, reads[i], f) { isRead = true }
+      }
+    }
+  }
+  if !isHeld && !isRead { return NEVER }
+  // A test asks for the type itself, whatever holds the value. One that every other member fits tells nothing.
+  const one = ms
+    .map((m) => slotType(ts, ownOf(ts, m)))
+    .find((m) => split(ts, t, m).no != NEVER)
+  return one ?? (if isRead { UNTOLD } else { NEVER })
 }
+
+// No test tells which of the records of one layout a value is, and a field of them reads in two ways.
+const UNTOLD = -3
 
 // What field `p` of record `o` holds.
 function partAt(w: Walk, p: Part, o: Opnd, node: i32): Value {

@@ -1208,6 +1208,88 @@ export function isOtherNumber(ts: Types, a: i32, b: i32, open: i64[]): boolean {
   return false
 }
 
+// Whether some number is read as one of two types, as an `a` and as a `b`.
+export function readTwoWays(ts: Types, a: i32, b: i32): boolean {
+  return isOtherNumber(ts, a, b, []) || isOtherNumber(ts, b, a, [])
+}
+
+// Whether places of types `a` and `b` have records, at any depth, that read a number in a field as one of two types. A place
+// holds records with more fields than it says, so unlike `readsOther` it doesn't ask what fields each names.
+export function areReadApart(ts: Types, a: i32, b: i32): boolean {
+  const key = pairKey(shapeOf(ts, a), shapeOf(ts, b))
+  const had = keptAt(ts, ts.readApart, key)
+  if had != null { return had }
+  const around = begin(ts)
+  const met: Set<i64> = Set()
+  const answer = partsReadApart(ts, a, b, met)
+  // Where no pair on the way is, none of them is.
+  if !answer {
+    const leaned = ts.leaned
+    for k in met {
+      ts.leaned = leaned
+      keep(ts, ts.readApart, k, false, around)
+    }
+    ts.leaned = leaned
+  }
+  return keep(ts, ts.readApart, key, answer, around)
+}
+
+// Whether a record that a `t`, as it is known, may be reads a number in it as another type than one of `x`.
+export function isReadApart(ts: Types, t: i32, x: i32): boolean {
+  if hasNoParts(ts, x) { return false }
+  const key = pairKey(t, x)
+  const had = keptAt(ts, ts.comesApart, key)
+  if had != null { return had }
+  const around = begin(ts)
+  const answer = membersOf(ts, t).some(
+    (m) => readAt(ts, m).some((k) => !hasNoParts(ts, k) && areReadApart(ts, k, x)),
+  )
+  return keep(ts, ts.comesApart, key, answer, around)
+}
+
+// Whether a value of type `t` holds no other, as a number and a text don't.
+export function hasNoParts(ts: Types, t: i32): boolean {
+  return typeAt(ts, structure(ts, t)).kids.length == 0
+}
+
+// The same, in a walk that has asked about the pairs `met`.
+function partsReadApart(ts: Types, a: i32, b: i32, met: Set<i64>): boolean {
+  const pair = pairKey(shapeOf(ts, a), shapeOf(ts, b))
+  if met.has(pair) { return false }
+  const had = keptAt(ts, ts.readApart, pair)
+  if had != null { return had }
+  met.add(pair)
+  const ks = shapeMembers(ts, slotType(ts, b))
+  for m in shapeMembers(ts, slotType(ts, a)) {
+    const n = typeAt(ts, structure(ts, m))
+    const isOne = n.form == "record"
+    if !isOne && !isContainer(n) { continue }
+    for k in ks {
+      const y = typeAt(ts, structure(ts, k))
+      if same(ts, m, k) || !isOneForm(n, y) { continue }
+      for kid, i in y.kids {
+        const at = if isOne { n.names.indexOf(y.names[i]) } else { i }
+        if at < 0 { continue }
+        if isOne && readTwoWays(ts, n.kids[at], kid)
+          || partsReadApart(ts, n.kids[at], kid, met) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+// Whether a field of type `t` may hold a number, also in a list, a map or a set, of a narrower type than it says: where it
+// or what holds the number is `readonly`.
+function mayHoldOther(ts: Types, marked: boolean, t: i32): boolean {
+  return marked
+    || shapeMembers(ts, slotType(ts, t)).some((m) => {
+    const n = typeAt(ts, structure(ts, m))
+    return isContainer(n) && n.kids.some((k) => mayHoldOther(ts, n.marks[0], k))
+  })
+}
+
 // Whether a value may be of record `a` and of record `x`, which read a `readonly` field of it as numbers of two types.
 // `inPart` says that these are the types of such a field, and `isRead` that it is `readonly` in `a`.
 export function readsOther(
@@ -1276,8 +1358,10 @@ function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
     }
     const t = unionTest(ts, q, own, y.kids[i])
     const isMarked = n.marks[at] || y.marks[i]
-    // The record may store a number that reads as each of the two, and a narrower type than a `readonly` field says.
-    const isOpen = if t == NEVER_FITS { isMarked && isOtherNumber(ts, own, y.kids[i], []) } else { t == FITS && n.marks[at] && !y.marks[i] }
+    // A `readonly` field may hold a number of a narrower type than it says, which reads as each of the two.
+    const isOpen = if t == NEVER_FITS { isMarked
+      && mayHoldOther(ts, n.marks[at], own)
+      && isOtherNumber(ts, own, y.kids[i], []) } else { t == FITS && n.marks[at] && !y.marks[i] }
     r = least(r, if isOpen { MAY_FIT } else { t })
   }
   return r
