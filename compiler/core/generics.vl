@@ -4,6 +4,7 @@
 import { join as joined } from "std:str"
 import { AskedLeft, Lack } from "./asked"
 import {
+  Call,
   FuncDecl,
   TS_ISECT,
   TS_METHOD,
@@ -18,8 +19,14 @@ import {
   tsToName,
 } from "../ast"
 import { madeAt, partsStay } from "./made"
+import {
+  hasUntyped,
+  isTyped,
+  numbersIn,
+  numbersSaying,
+} from "./written_numbers"
 import { every, mapIndexed, some } from "std:array"
-import { constAt } from "./consts"
+import { constAt, waysOf } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
@@ -36,6 +43,7 @@ import {
   widens,
 } from "./fits"
 import { fieldOf, join } from "./joins"
+import { holdsNumber, readsWider } from "./joints"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
 import { asSpelled, memberAt, methodAt } from "./bound_funcs"
@@ -106,6 +114,7 @@ import {
   NOTHING,
   NULL,
   TypeNode,
+  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -135,6 +144,7 @@ import {
   typeAt as writtenAt,
 } from "./tops"
 import {
+  NumberSource,
   Value,
   Walk,
   factAt,
@@ -145,6 +155,7 @@ import {
   newWalk,
   placeName,
   plain,
+  raisedTo,
   remade,
   twinsMeet,
   unbuilt,
@@ -548,7 +559,7 @@ export function boundBy(
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
   const alone = out
-  out = atPlace(w, a, s, h.types, vs, met, out, want, node)
+  out = atPlace(w, a, s, h.types, vs, met, out, want, nodes, node)
   out = out.mapIndexed((t, k) => {
     if t >= 0 { return t }
     // Which code a function has that looks at a type parameter can't wait for a use of its result.
@@ -577,6 +588,7 @@ export function boundBy(
     return openAt(w.opens, placeOfHole(k), "walk")
   })
   if nodes.length > 0 {
+    hears(w, s, h, vs, out, nodes, node)
     for hole, k in h.types {
       leaves(w.opens, placeOfHole(k), said[k] < 0 && isLeftOut(w, s, vs, hole))
     }
@@ -645,7 +657,7 @@ function pickedFor(
       const t = bound(of, k)
       return if names != null { t } else { atWrittenType(w, of, t, -1) }
     })
-    return atPlace(w, a, s, h.types, vs, found, own, want, node)
+    return atPlace(w, a, s, h.types, vs, found, own, want, nodes, node)
   }
   const fits = (args: i32[], at: Near[][]) => {
     const types = args.map((t) => if t < 0 { UNKNOWN } else { t })
@@ -990,6 +1002,7 @@ function atPlace(
   met: Met[][],
   own: i32[],
   want: i32,
+  nodes: i32[],
   node: i32,
 ): i32[] {
   // One that is still open takes its type from the place by itself.
@@ -1013,8 +1026,18 @@ function atPlace(
       || at.result < 0
       || deliver(w.ts, at.result, want, false).how != "refused"
   }
-  if goes(own) { return own }
-  const asPlace = (told: boolean) => own.mapIndexed((t, k) => {
+  const isFit = goes(own)
+  if isFit && !isTold { return own }
+  const numbers = holes.map(
+    (hole): NumberSource => if isTold && hasPart(w.ts, s.result, [hole]) { numbersSaying(w, s, vs, hole).all } else { "typed" },
+  )
+  // The place says the numbers in what these stand for.
+  const isFree = numbers.mapIndexed(
+    (x, k) => x != "typed" && own[k] >= 0 && holdsNumber(w.ts, own[k]),
+  )
+  const isOther = numbers.includes("hex")
+  if isFit && !isOther { return own }
+  const asPlace = (told: boolean, alone: boolean) => own.mapIndexed((t, k) => {
     if t < 0 || met[k].length == 0 || !hasPart(w.ts, s.result, [holes[k]]) {
       return t
     }
@@ -1022,17 +1045,96 @@ function atPlace(
     const goThere = asked >= 0
       && asked != NEVER
       && met[k].every(
-      (m) => isWrittenOut(w, m) || told && staysAs(w, m.v.ty, asked),
+      (m) => isWrittenOut(w, m)
+        || told && (m.v.tree != null || staysAs(w, m.v.ty, asked))
+        || isFree[k],
     )
-    return if goThere { asked } else { t }
+    if !goThere { return t }
+    // The one number type of a place such as `i64 | null` is what reads a number (T2.3).
+    const one = if alone && met[k].every((m) => m.v.tree != null) { numberIn(w.ts, asked) } else { -1 }
+    const to = if one >= 0 { one } else { asked }
+    // What the arguments hold beside such numbers stays: `null` for a `T` of `T | null`, say.
+    const beside = if isFree[k] { membersOf(w.ts, t).filter(
+      (m) => !holdsNumber(w.ts, m) && deliver(w.ts, m, to, false).how == "refused",
+    ) } else { [] }
+    return if beside.length > 0 { unionOf(w.ts, [to, ...beside]) } else { to }
   })
   if isTold {
-    const at = asPlace(true)
-    if goes(at) && areTaken(w, a, vs, at, node) { return at }
+    const one = asPlace(true, true)
+    const all = asPlace(true, false)
+    const at = if goes(one) || !goes(all) { one } else { all }
+    // What no typed number is in is made again for its parameter (`hears`), which is tried once.
+    const isMade = vs.mapIndexed(
+      (v, i) => isUntyped(w, v)
+        && (i >= nodes.length
+        || nodes[i] < 0
+        || raisedTo(w, heardAt(nodes[i], node)) == null),
+    )
+    if (goes(at) || !isFit && isOther)
+      && areTaken(w, a, vs, at, node, false, isMade) {
+      return at
+    }
     if holes.includes(s.result) { return own }
   }
-  const at = asPlace(false)
+  const at = asPlace(false, false)
   return if goes(at) { at } else { own }
+}
+
+// Has the arguments `vs` at `nodes` whose numbers are all written be walked from the next round on at their parameters' types,
+// where the type parameters `h` stand for `args`: each with a hexadecimal number that may be another one there (T2.3),
+// and each that doesn't go there as it is.
+function hears(
+  w: Walk,
+  s: Signature,
+  h: Holes,
+  vs: Value[],
+  args: i32[],
+  nodes: i32[],
+  node: i32,
+) {
+  for v, i in vs {
+    if nodes[i] < 0 || !isUntyped(w, v) { continue }
+    const said = s.params[i]
+    if !readsWider(w.ts, said) && !args.some((t) => readsWider(w.ts, t))
+      || !hasPart(w.ts, said, h.types)
+      || raisedTo(w, heardAt(nodes[i], node)) != null {
+      continue
+    }
+    const p = atArgs(
+      w,
+      h,
+      said,
+      args.map((t) => if t < 0 { UNKNOWN } else { t }),
+    )
+    if !readsWider(w.ts, p)
+      || numbersIn(w, v).all != "hex" && (v.ty == p || isTaken(w, v, p, false))
+      || !isSaid(w, p) {
+      continue
+    }
+    w.i.raised[factAt(w, heardAt(nodes[i], node))] = p
+    w.again = true
+  }
+}
+
+// Where `Instance.raised` has the type of the argument at `arg` of the call at `node`: that of the list of a rest parameter,
+// which stands at the call itself, is at the function's name.
+export function heardAt(arg: i32, node: i32): i32 {
+  const n = nodeAt(node)
+  return if arg == node && n is Call { n.callFn } else { arg }
+}
+
+// Whether `v`, which is no constant, has a part with numbers none of which is a typed one.
+function isUntyped(w: Walk, v: Value): boolean {
+  return v.tree == null
+    && !isTyped(w, v)
+    && hasUntyped(numbersIn(w, v))
+    && holdsNumber(w.ts, v.ty)
+}
+
+// The one member of `t` that is a number type, or -1.
+function numberIn(ts: Types, t: i32): i32 {
+  const all = membersOf(ts, t).filter((m) => isNum(shapeOf(ts, m)))
+  return if all.length == 1 { all[0] } else { -1 }
 }
 
 // Whether each of the arguments `vs` of the call of `a` at `node` goes to its parameter, where the type parameters stand for
@@ -1044,10 +1146,20 @@ function areTaken(
   args: i32[],
   node: i32,
   isWhole: boolean = false,
+  isMade: boolean[] | null = null,
 ): boolean {
   const at = signatureAt(w, a, args, node)
   if at == null { return false }
   for p, k in at.params {
+    if isMade != null && isMade[k] {
+      const others = membersOf(w.ts, vs[k].ty).filter(
+        (m) => !holdsNumber(w.ts, m),
+      )
+      if others.every((m) => deliver(w.ts, m, p, false).how != "refused") {
+        continue
+      }
+      return false
+    }
     const one = literalOf(w.ts, vs[k])
     if !isTaken(w, vs[k], p, isWhole)
       && (one < 0 || deliver(w.ts, one, p, false).how == "refused") {
@@ -1074,7 +1186,7 @@ export function isTaken(
   const own = unnamed(w.ts, p)
   return v.tree != null
     && (!isWhole || isNum(own))
-    && constAt(v.tree, own).amiss == "none"
+    && waysOf(v.tree).every((k) => constAt(k, own).amiss == "none")
     || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 

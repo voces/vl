@@ -4,6 +4,7 @@
 // list written there is made for that type.
 
 import { isTaken, placeSays, signatureAt } from "./generics"
+import { readsWider } from "./joints"
 import { reachedFrom } from "./place"
 import { Answer, Instance, PlaceOfCall, Signature, withTold } from "./record"
 import { NEVER } from "./table"
@@ -41,7 +42,9 @@ export function reached(
 
 // How many calls of this walk take something of their place in the next.
 export function toldIn(w: Walk): i32 {
-  return w.places.refused.length + w.places.broken.length
+  return w.places.refused.length
+    + (w.places.read?.length ?? 0)
+    + w.places.broken.length
 }
 
 // Notes that the call at `node`, of a function with signature `s`, is to hand its arguments what its place of type `want`
@@ -72,11 +75,21 @@ export function reaches(
     want,
   }
   const isWrong = v.ty == NEVER || w.faults.length > wrong
-  if !isWrong && (v.ty == want || isTaken(w, v, want)) {
+  const isOther = v.numbers.all == "hex"
+    && place.holes.some(
+    (hole) => readsWider(w.ts, placeSays(w, place.result, hole, want)),
+  )
+  if !isWrong && !isOther && (v.ty == want || isTaken(w, v, want)) {
     w.places.rest.push(place)
   } else if saysAny(w, place) {
-    if !isWrong { w.places.refused.push(factAt(w, node)) }
-    else if toldIn(w) == told { w.places.broken.push(factAt(w, node)) }
+    const at = factAt(w, node)
+    if isWrong {
+      if toldIn(w) == told { w.places.broken.push(at) }
+    } else if isOther {
+      w.places.read = [at].concat(w.places.read ?? [])
+    } else {
+      w.places.refused.push(at)
+    }
   }
 }
 
@@ -96,25 +109,34 @@ export function refusedAt(w: Walk, v: Value, node: i32) {
   }
 }
 
+// Whether `i` has something wrong in it, or a call that its place reads otherwise.
+export function isUnsettled(i: Instance): boolean {
+  return i.faults.length > 0 || i.places.read != null
+}
+
 // Whether a call in `all`, the instances that the program reaches, doesn't take what its place says yet, and is to: a walk
-// of them from here on has it do so. Asked once all their types stand, since what a call gives may be refused only
-// because one of them isn't known yet. Where no place refuses anything, a call that has or runs something wrong is
-// next, if this `mayGuess`: `isRight` says which, and of two such the one that the other runs.
+// of them from here on has it do so. Asked once all their types stand, as a place may refuse one because a type isn't known.
+// Without a mistake each place took what it seemed to refuse (a `let` of functions), and only numbers read otherwise count.
+// Else, where none refuses, a call with something wrong is next if this `mayGuess`, the inner one by `isRight`.
 export function reachesMore(
   run: Run,
   all: Instance[],
   mayGuess: boolean,
   isRight: (w: Walk, i: Instance) => boolean,
 ): "no" | "refused" | "guessed" {
-  if all.every((i) => i.faults.length == 0) { return "no" }
+  if !all.some(isUnsettled) { return "no" }
+  const isWrong = all.some((i) => i.faults.length > 0)
   let isRefused = false
   for i in all {
-    if i.places.refused.length == 0 { continue }
+    const more = (i.places.read ?? []).concat(
+      if isWrong { i.places.refused } else { [] },
+    )
+    if more.length == 0 { continue }
     isRefused = true
-    tell(run, i, i.places.refused)
+    tell(run, i, more)
   }
   if isRefused { return "refused" }
-  if !mayGuess { return "no" }
+  if !isWrong || !mayGuess { return "no" }
   const wrong: Wrong[] = []
   for i in all { wrong.push(...wrongIn(run, i, isRight)) }
   const keys: Set<string> = Set()
