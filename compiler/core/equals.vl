@@ -1447,24 +1447,28 @@ function hashed(w: Walk, ls: Layouts, v: Value, code: Opnd): Opnd {
   if isSeveral(w.ts, v.ty) {
     return hashed(w, ls, asPlain(w, plain(v.ty, v.op)), code)
   }
-  const leaf = isKeyLeaf(s)
-  const h = let_(
+  if !isKeyLeaf(s) { return hashCall(w, v, code) }
+  return folded(w, code, hashCall(w, v, null))
+}
+
+// `hashed` by the function of the type of `v`, or the hash of a leaf, which has no code.
+function hashCall(w: Walk, v: Value, code: Opnd | null): Opnd {
+  return let_(
     w.b,
     I32,
     {
       rwOp: "call",
       rwHeap: KEY_HASH,
-      rwArgs: if leaf { [v.op] } else { [v.op, code] },
-      rwImm: s,
+      rwArgs: if code == null { [v.op] } else { [v.op, code] },
+      rwImm: shapeOf(w.ts, v.ty),
     },
   )
-  return if leaf { folded(w, code, h) } else { h }
 }
 
 // `hashed` for `v`, a record of a union of `sharesLayout`, whose records are stored as `all`. Two that are one key may be
 // taken as two members, so it goes by what is stored: each number as an `f64`, and no part that some of `all` store in
-// another way, as a record with a narrower number in it. A part with another such union in it is left out, since this is
-// written in place, once for each way to it.
+// another way, as a record with a narrower number in it. This is written in place, once for each way to it, so a part that
+// may be another such union has a function of its own.
 function hashAsStored(
   w: Walk,
   ls: Layouts,
@@ -1478,30 +1482,15 @@ function hashAsStored(
     for name, k in inOrder(kindOf(w.ts, one.ty).names) {
       const ts = all.map((t) => fieldOf(w.ts, t, name)).filter((t) => t >= 0)
       const isNumber = ts.every((t) => isNum(shapeOf(w.ts, t)))
-      const isNested = holdsShared(w.ts, ls, ts[0], Set())
-      if isNested || !isNumber && ts.some((t) => !same(w.ts, t, ts[0])) {
-        continue
-      }
+      if !isNumber && ts.some((t) => !same(w.ts, t, ts[0])) { continue }
       const part = readField(w, one, name, -1)
       const x = if isNumber { widest(w, part) } else { part }
       const at = lasting(w, folded(w, code, imm(I32, k + 1)))
-      assign(w.b, h, binary(w.b, I32, "add", hashed(w, ls, x, at), ovOf(h)))
+      const add = if isParted(w.ts, x.ty) { hashCall(w, x, at) } else { hashed(w, ls, x, at) }
+      assign(w.b, h, binary(w.b, I32, "add", add, ovOf(h)))
     }
   })
   return ovOf(h)
-}
-
-// Whether a `t` may hold a union of `sharesLayout`. `done` has the types that need no other look.
-function holdsShared(ts: Types, ls: Layouts, t: i32, done: Set<i32>): boolean {
-  const s = shapeOf(ts, t)
-  if done.has(s) { return false }
-  done.add(s)
-  return sharesLayout(ts, ls, t)
-    || membersOf(ts, t)
-    .concat(kindsAt(ts, ls, t))
-    .some(
-      (k) => kindOf(ts, k).kids.some((x) => holdsShared(ts, ls, heldAt(ts, x), done)),
-    )
 }
 
 // The only layout that a `t` has, or `t`.
