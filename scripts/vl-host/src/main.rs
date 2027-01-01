@@ -3610,9 +3610,12 @@ fn register_fs_imports(
         .filter(|i| i.module() == "imports")
         .filter_map(|i| Some((i.name().to_string(), i.ty().func()?.clone())))
         .collect();
-    for (name, _) in &declared {
+    let lacking = |name: &str| !HOST_FLOOR.iter().any(|(n, _)| *n == name);
+    // What std does for another module may need a timer too.
+    let (timers, others): (Vec<_>, Vec<_>) = declared.iter().partition(|(n, _)| n.starts_with("__timer_"));
+    for (name, _) in others.into_iter().chain(timers) {
         let Some((_, _, mark)) = FLOOR_SIGS.iter().find(|(n, _, _)| n == name) else { continue };
-        if !HOST_FLOOR.iter().any(|(n, _)| n == name) {
+        if lacking(name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
             if *mark == "loader" {
                 bail!(

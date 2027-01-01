@@ -202,7 +202,7 @@ exports. The helpers are:
 - `__vl_u8_load8__` and `__vl_u8_store8__`, which read and write eight bytes as an `i64`;
 - `__vl_str_of_u8__`, which makes a `string` over a `u8[]`'s bytes;
 - `__vl_u8_of_str__`, which gives a string's bytes as a `u8[]`;
-- `__vl_turn__`, in a module with timers, which calls those that are due;
+- `__vl_turn__`, in a module with timers or sockets, which calls what is due;
 - `__vl_ready__` and `__vl_job0__` and on, in a module with jobs that helpers may run, for a helper to call
   ([`core-jobs`](core/jobs.md#helpers));
 - `__vl_some_T__` and `__vl_value_T__` for each number type `T` and `boolean` that crosses beside `null`, which make the
@@ -271,9 +271,9 @@ vl.instance;               // the raw instance
   module's helpers.
 - **Start.** The program's top level runs after the instance exists, so an extern it calls can read `memory`.
   `vl.codeOffsetDelta` is how far that moved every code offset in a trap's stack.
-- **Later calls.** In a module with timers the loader calls `__vl_turn__` from `setTimeout`
-  ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` is a promise for the timers of the moment: it
-  resolves once none is left and rejects with the error that ended a call. An export that makes a timer where none is left starts a new one.
+- **Later calls.** In a module with timers or sockets the loader calls `__vl_turn__` from `setTimeout` and from the events of its `WebSocket`s
+  ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` is a promise for the timers and sockets of the moment: it
+  resolves once none is left and rejects with the error that ended a call. An export that makes one where none is left starts a new one.
 - **Helpers of `std:thread`.** `helpersFor` serves `__thread_jobs__` and makes the workers
   ([`core-jobs`](core/jobs.md#helpers)). Each has an instance of the same module, with imports that do nothing.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
@@ -284,7 +284,7 @@ vl.instance;               // the raw instance
   the same sink, read from the exported globals `__vl_trap_index__` and `__vl_trap_length__`.
 - **`std:io`.** The loader serves `__io_write__` itself: fd 1 to the `print` sink, fd 2 to the
   `stderr` sink. The sinks take lines, so text short of a newline waits per stream and goes out
-  when the program body returns or throws, or with timers once none is left, before a trap's reason, and (stdout's) before a print
+  when the program body returns or throws, or with timers or sockets once none is left, before a trap's reason, and (stdout's) before a print
   or a stderr line, which keeps call order. Any other fd writes nothing. It serves `__io_read__`
   from the `stdin` option's bytes, empty unless given (a browser has no standard input); any fd
   but 0 reads empty.

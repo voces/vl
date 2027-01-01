@@ -113,16 +113,19 @@ An `extern function` can't take or return the last two rows, and the compiler sa
 A record or a list is not a copy: `vl.exports.cart()[0].price` is the value at that moment. JavaScript can't write to it,
 so export a function that makes the change. To keep a copy of a list, use `structuredClone([...list])`.
 
-## Timers
+## Timers and WebSockets
 
 A program can use `after` and `every` from `std:timer`. They run on the page's or Node's own event loop, the first one
 after `load` has returned, and Node stays alive while one is left. A program with a timer that repeats for ever should
 export a function that cancels it.
 
-`await vl.ended` waits until no timer is left. Read `vl.ended` again after a call that makes timers.
+`connect` from `std:websocket` opens a WebSocket with the page's or Node's own `WebSocket`, which Node has from version 22.
+Its functions are called as those of timers are. A page that came over `https:` can only open `wss:` addresses.
 
-If a timer's function fails, `vl.ended` rejects with the error, and no timer of the program is called again, also none that
-an export makes later: load the program anew. An error that nobody handles is an unhandled rejection, which ends Node. So
+`await vl.ended` waits until no timer and no WebSocket is left. Read `vl.ended` again after a call that makes one.
+
+If a function of a timer or a WebSocket fails, `vl.ended` rejects with the error, and no timer of the program is called again, also none that
+an export makes later, and its WebSockets are closed: load the program anew. An error that nobody handles is an unhandled rejection, which ends Node. So
 attach to `vl.ended` right after `load`, and after each call of an export that makes timers, as it is a new promise each
 time the program gets a timer while it has none:
 
@@ -191,7 +194,7 @@ The loader throws a `VlLoadError` for these:
 | ``the module needs extern `discount`; pass it in `externs` `` | Add the function to `externs` |
 | ``export `add` argument 1: "4" is not a f64`` | Pass a value of the type in the table above |
 | ``extern `discount` result: undefined is not a f64`` | Return a value. An extern can't be `async` |
-| ``the module imports `std:fs`, which this host does not provide`` | Files, processes, environment variables and arguments need `vl run`. Connections need `vl build --target=linux-x64` |
+| ``the module imports `std:fs`, which this host does not provide`` | Files, processes, environment variables and arguments need `vl run`. `std:net` and `serve` need `vl build --target=linux-x64` |
 | ``the module was built by a newer vl than this loader reads`` | Update this package |
 
 A failed check in the program itself, such as a list index out of range, throws a `WebAssembly.RuntimeError`. The reason
@@ -203,7 +206,7 @@ Use the newest version of this package: it also loads modules from older compile
 return records or lists, or whose externs take strings, among others. Its error is `built by a vl whose vl-abi generation
 is 2; this loader reads generation 1`. Update to 0.2.
 
-Programs with timers or `std:thread` need version 0.3. Version 0.2.1 says ``the module imports `std:timer`, which this host does
+Programs with timers, WebSockets or `std:thread` need version 0.3. Version 0.2.1 says ``the module imports `std:timer`, which this host does
 not provide``, and earlier ones ``the module imports `__timer_next__`, which this loader does not know``. Update the
 package: you don't need the native build that 0.2.1 names.
 

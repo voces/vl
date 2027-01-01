@@ -19,7 +19,10 @@
 //
 // @test-timing native
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
@@ -638,6 +641,236 @@ test("loader: `ended` rejects also when the `trap` option throws", { skip: SKIP 
   const e = await vl.ended.then(() => null, (e: unknown) => e);
   globalThis.setTimeout = real;
   assertEq([e instanceof WebAssembly.RuntimeError, String(thrown)], [true, "Error: from trap"], "both errors");
+});
+
+// A server that sends back what comes, and ends a socket that sends "end". `open` has those that stand.
+async function echoServer() {
+  const open = new Set<Socket>();
+  const frame = (kind: number, body: Buffer) =>
+    Buffer.concat([
+      Buffer.from(body.length < 126 ? [0x80 | kind, body.length] : [0x80 | kind, 126, body.length >> 8, body.length & 255]),
+      body,
+    ]);
+  const server = createServer((_, r) => r.writeHead(403).end());
+  server.on("upgrade", (q, s: Socket) => {
+    open.add(s);
+    const isSilent = q.url === "/silent";
+    s.on("close", () => open.delete(s));
+    s.on("error", () => {});
+    const accept = createHash("sha1").update(`${q.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    s.write(`HTTP/1.1 101 x\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
+    let had = Buffer.alloc(0);
+    s.on("data", (b: Buffer) => {
+      had = Buffer.concat([had, b]);
+      for (;;) {
+        const long = (had[1] & 127) === 126 ? 2 : 0;
+        if (had.length < 6 + long) return;
+        const n = long ? had.readUInt16BE(2) : had[1] & 127;
+        const at = 6 + long;
+        if (had.length < at + n) return;
+        const body = Buffer.from(had.subarray(at, at + n).map((x, k) => x ^ had[at - 4 + (k & 3)]));
+        const kind = had[0] & 15;
+        had = had.subarray(at + n);
+        if (isSilent) continue;
+        if (kind === 8) return void s.end(frame(8, body));
+        if (body.toString() === "end") s.write(frame(8, Buffer.concat([Buffer.from([4001 >> 8, 4001 & 255]), Buffer.from("enough")])));
+        else s.write(frame(kind, body));
+      }
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const seen = (f: () => void) => server.on("upgrade", f);
+  return { seen, at: `127.0.0.1:${(server.address() as AddressInfo).port}`, open, close: () => server.close() };
+}
+
+const SOCKETS = `
+import { Socket, connect } from "std:websocket"
+const few = [1]
+let s: Socket | null = null
+let inside = false
+function shown(m: string | u8[]): string { return if m is string { m } else { "\\{m.length} bytes" } }
+export function open(url: string, most: i32) {
+  s = connect(url, (own) => ({
+    open: () => { print("open \\{inside}") },
+    message: (m) => {
+      print("\\{shown(m)} \\{inside}")
+      if m == "fail" { print(few[3]) }
+      if m == "flood" {
+        own.send([1, 2, 3])
+        own.send("lost")
+        print("waits \\{own.unsent()}")
+      }
+    },
+    close: (c) => { print("closed \\{c.code} \\{c.reason} \\{inside}") },
+  }), { unsentBytes: most })
+}
+export function send(text: string) { inside = true; s?.send(text); inside = false }
+export function bytes(n: i32) {
+  const b: u8[] = []
+  for i in 0 until n { b.push((i & 255) as! u8) }
+  s?.send(b)
+}
+export function unsent(): i64 { return s?.unsent() ?? -1 }
+export function close(code: i32, reason: string) { inside = true; s?.close(code, reason); inside = false }
+`;
+
+// An event that comes of the turn itself waits for the next turn, and a new socket leaves the timers as they are.
+test("loader: sockets that fail at once, and new ones, leave the timers their time", { skip: SKIP || typeof WebSocket === "undefined" }, async () => {
+  const bytes = build(`
+import { connect } from "std:websocket"
+import { after } from "std:timer"
+let isLate = false
+let n = 0
+export function again() {
+  n += 1
+  connect("ws://a:b/", (_) => ({ close: (_) => { if !isLate && n < 100000 { again() } } }))
+}
+export function other(url: string) { connect(url, (_) => ({})) }
+export function fails() { connect("ws://127.0.0.1:1/", (_) => { const few = [1]; print(few[n + 1]); return {} }) }
+after(60, (_) => { isLate = true })
+export function late(): boolean { return isLate }
+`);
+  const busy = await load(bytes, { print: () => {} });
+  busy.exports.again();
+  const from = performance.now();
+  await busy.ended;
+  assertEq([busy.exports.late(), performance.now() - from < 2000], [true, true], "the timer came between the sockets");
+
+  const many = await load(bytes, { print: () => {}, trap: () => {} });
+  for (let k = 0; k < 10; k++) {
+    many.exports.other("ws://127.0.0.1:1/");
+    await pause(20);
+  }
+  assertEq(many.exports.late(), true, "a timer that is due while sockets are opened");
+  await many.ended;
+  try {
+    many.exports.fails();
+  } catch {
+    // The index.
+  }
+  await many.ended;
+});
+
+const hasWebSocket = typeof WebSocket !== "undefined";
+for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
+  test(`loader: WebSockets ${flags.join(" ")}`, { skip: SKIP || !hasWebSocket }, async () => {
+    const bytes = build(SOCKETS, flags);
+    const server = await echoServer();
+    const url = `ws://${server.at}/`;
+    const begun = async (to: string, most = 1000) => {
+      const lines: string[] = [];
+      const vl = await load(bytes, { print: (l) => lines.push(l), trap: () => {} });
+      vl.exports.open(to, most);
+      return { vl, x: vl.exports, lines };
+    };
+    try {
+      const a = await begun(url);
+      a.x.send("fr\u00fch");
+      a.x.bytes(300);
+      assertEq(a.x.unsent(), 305n, "what waits before the socket is open");
+      a.x.send("end");
+      await a.vl.ended;
+      assertEq(a.lines, ["open false", "fr\u00fch false", "300 bytes false", "closed 4001 enough false"], "what came");
+      a.x.send("late");
+      a.x.open(url, 1000);
+      a.x.close(4000, "x");
+      a.x.close(4002, "y");
+      assertEq(a.x.unsent(), 0n, "closed before it was open");
+      await a.vl.ended;
+      assertEq(a.lines.slice(4), ["closed 1006 closed before it was open false"], "only its end");
+
+      const b = await begun(url);
+      b.x.send("one");
+      while (b.lines.length < 2) await pause(5);
+      b.x.send("unheard");
+      b.x.close(4000, "é".repeat(70));
+      const from = performance.now();
+      await b.vl.ended;
+      assertEq(performance.now() - from < 900, true, "`ended` comes with the end of the last socket");
+      assertEq(b.lines.slice(2), [`closed 4000 ${"é".repeat(61)} false`], "a long reason is cut, and no message comes");
+
+      const slow = await begun(url, 2);
+      slow.x.send("flood");
+      await slow.vl.ended;
+      assertEq(slow.lines.slice(2), ["waits 0", "closed 1006 more than 2 bytes unread false"], "a server that is too slow");
+
+      for (const [to, why] of [["http://a/", "the address doesn't begin with `ws://` or `wss://`"], ["ws://a/#b", "the address has a `#`"]]) {
+        const bad = await begun(to);
+        bad.x.send("lost");
+        assertEq(bad.lines, [], "nothing is called inside `connect`");
+        await bad.vl.ended;
+        assertEq(bad.lines, [`closed 1006 ${why} false`], to);
+      }
+      for (const to of ["ws://a:b/", "ws://127.0.0.1:1/"]) {
+        const bad = await begun(to);
+        await bad.vl.ended;
+        assertEq(bad.lines.map((l) => l.slice(0, 11)), ["closed 1006"], to);
+      }
+
+      // A server that never answers the goodbye.
+      const silent = await begun(`${url}silent`);
+      while (silent.lines.length < 1) await pause(5);
+      silent.x.close(4000, "x");
+      await silent.vl.ended;
+      assertEq(silent.lines.slice(1), ["closed 1006 no answer to the goodbye false"], "a goodbye without an answer");
+      // Node can't cut the connection itself.
+      for (const s of server.open) s.destroy();
+
+      const own = await begun(url);
+      let threw = false;
+      try {
+        own.x.close(1001, "");
+      } catch {
+        threw = true;
+      }
+      own.x.close(1000, "");
+      await own.vl.ended;
+      assertEq([threw, ...own.lines], [true, "closed 1006 closed before it was open false"], "a code that only a server sends");
+
+      const c = await begun(url);
+      c.x.send("fail");
+      const e = await c.vl.ended.then(() => null, (e: unknown) => e);
+      assertEq(e instanceof WebAssembly.RuntimeError, true, "`ended` rejects with the error of a socket's function");
+      while (server.open.size > 0) await pause(5);
+      c.x.open(url, 1000);
+      await pause(50);
+      assertEq(c.lines, ["open false", "fail false"], "its sockets are closed, and nothing is called after an error");
+
+      const failing = build(`import { connect } from "std:websocket"\nconst a = [1]\nlet n = 3\nconnect("${url}", (_) => ({}))\nprint(a[n])\n`, flags);
+      let tried = 0;
+      server.seen(() => tried++);
+      await load(failing, { print: () => {}, trap: () => {} }).then(() => assertEq(1, 0, "want an error"), () => {});
+      await pause(50);
+      assertEq([server.open.size, tried], [0, 0], "no socket stays of a program that failed at its start, or after an error");
+    } finally {
+      server.close();
+    }
+  });
+}
+
+test("loader: a socket that the host ends with the code 0 has failed, and says why", { skip: SKIP }, async () => {
+  const own = globalThis.WebSocket;
+  class Failing {
+    readyState = 0;
+    onerror = (_: unknown) => {};
+    onclose = (_: unknown) => {};
+    constructor() {
+      setTimeout(() => {
+        this.readyState = 3;
+        this.onerror({ message: "refused" });
+        this.onclose({ code: 0, reason: "" });
+      }, 0);
+    }
+  }
+  const lines: string[] = [];
+  try {
+    (globalThis as { WebSocket: unknown }).WebSocket = Failing;
+    const bytes = build(`import { connect } from "std:websocket"\nconnect("ws://a/", (_) => ({ close: (c) => { print("\\{c.code} \\{c.reason}") } }))\n`);
+    await (await load(bytes, { print: (s: string) => lines.push(s) })).ended;
+  } finally {
+    globalThis.WebSocket = own;
+  }
+  assertEq(lines, ["1006 refused"], "what `close` gets");
 });
 
 test("loader: a program without timers has ended once it is loaded", { skip: SKIP }, async () => {
