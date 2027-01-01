@@ -1356,108 +1356,63 @@ export function isBodyTyDecl(nodeIx: i32): boolean {
   return false
 }
 
-// ── extern declarations: link rows and declaration rows ──────────────────────
+// ── extern declarations ─────────────────────────────────────────────────────
 
-// One `extern function` as a module wrote it.
+// One `extern function` as a module wrote it, by its name, which is the host's too.
 export type ExternDecl = {
-  // The import name the author wrote, and the name VL resolves: the module merge mangles the
-  // second, so a module-private extern is private to name lookup while its link stays shared.
   imp: string,
-  vl: string,
-  // Its row in the link table.
-  link: i32,
-  // Its parameters' type spellings and names, its return spelling, and the signature those
-  // render to, which the checker compares against its link row's.
-  parTys: string[],
+  // The annotations of its parameters, their names, and the annotation of its result; -1 for one
+  // that it doesn't write.
+  parTys: i32[],
   parNms: string[],
-  ret: string,
-  sig: string,
+  ret: i32,
   tokIx: i32,
   mod: i32,
 }
 
-// One `extern let`/`extern const`: its import name, the `LetDecl` it mints (whose name the module
-// merge mangles), its row in the link table, its type, and 1 for `extern let` (a mutable import).
+// One `extern let`/`extern const`: its name, its `LetDecl`, and 1 for `extern let` (a mutable import).
 export type ExternGlobalDecl = {
   imp: string,
   declIx: i32,
-  link: i32,
-  ty: string,
   isMut: i32,
   tokIx: i32,
 }
 
-// The extern declarations of the whole module graph. A link row is the first declaration of its
-// import name, so two modules declaring one extern share an import. Link rows stand in
-// first-declaration order, the order the import section writes, which fixes each extern's wasm
-// function index, and a global's index since imported globals precede every defined one.
+// The extern declarations of the whole module graph, in the order they are parsed.
 type ExternTables = {
-  links: ExternDecl[],
   decls: ExternDecl[],
-  gLinks: ExternGlobalDecl[],
   gDecls: ExternGlobalDecl[],
-  // Each VL name's first declaration row. Rebuilt when a rename has
-  // made it stale, extended in place by `externAdd` otherwise.
-  vlIx: Map<string, i32>,
-  vlIxStale: boolean,
   // The module index `externAdd` stamps on a declaration. The driver's per-module parse loop
   // sets it; a single-source program never does, and its one module is 0 by construction.
   curMod: i32,
 }
 
 function newExternTables(): ExternTables {
-  return {
-    links: [],
-    decls: [],
-    gLinks: [],
-    gDecls: [],
-    vlIx: Map(),
-    vlIxStale: true,
-    curMod: 0,
-  }
+  return { decls: [], gDecls: [], curMod: 0 }
 }
 
-export function externLinks(): ExternDecl[] { return P.externs.links }
 export function externDecls(): ExternDecl[] { return P.externs.decls }
-export function externGlobals(): ExternGlobalDecl[] { return P.externs.gLinks }
 export function externGlobalDecls(): ExternGlobalDecl[] {
   return P.externs.gDecls
 }
 
 export function externSetMod(m: i32) { P.externs.curMod = m }
 
-// The link row the top-level `LetDecl` at `nodeIx` imports, or -1 for an ordinary binding.
-export function externGlobalLinkOfNode(nodeIx: i32): i32 {
-  for d in P.externs.gDecls {
-    if d.declIx == nodeIx { return d.link }
-  }
-  return -1
+// Whether the top-level `LetDecl` at `nodeIx` is an `extern let` or `extern const`.
+export function isExternGlobal(nodeIx: i32): boolean {
+  return P.externs.gDecls.some((d) => d.declIx == nodeIx)
 }
 
-// Record one `extern let`/`extern const` whose `LetDecl` is `nodeIx`. A name already linked
-// reuses that row, so two modules declaring one global are one import and only a disagreement
-// reaches the checker.
+// Records one `extern let`/`extern const` whose `LetDecl` is `nodeIx`.
 export function externGlobalAdd(
   name: string,
-  ty: string,
   mut: i32,
   pos: i32,
   nodeIx: i32,
 ) {
-  let link = 0
-  while link < P.externs.gLinks.length && P.externs.gLinks[link].imp != name {
-    link = link + 1
-  }
-  const d: ExternGlobalDecl = {
-    imp: name,
-    declIx: nodeIx,
-    link: link,
-    ty: ty,
-    isMut: mut,
-    tokIx: pos,
-  }
-  if link == P.externs.gLinks.length { P.externs.gLinks.push(d) }
-  P.externs.gDecls.push(d)
+  P.externs.gDecls.push(
+    { imp: name, declIx: nodeIx, isMut: mut, tokIx: pos },
+  )
 }
 
 // The host imports std declares (`std:time`, `std:random`), whoever declares them; std.md STD2.7
@@ -1470,41 +1425,24 @@ export function hostMayCallBack(imp: string): boolean {
   return !STD_HOST_IMPORTS.includes(imp)
 }
 
-// Record one `extern function`. A name already linked reuses that link row rather than
-// appending a second import, so two modules declaring one extern agree by construction and only
-// a DISAGREEMENT of signatures reaches the checker.
+// Records one `extern function`.
 export function externAdd(
   name: string,
-  params: string[],
+  params: i32[],
   names: string[],
-  ret: string,
+  ret: i32,
   pos: i32,
 ) {
-  let sig = "("
-  for i in 0 until params.length {
-    if i > 0 { sig = sig + "," }
-    sig = sig + params[i]
-  }
-  let link = 0
-  while link < P.externs.links.length && P.externs.links[link].imp != name {
-    link = link + 1
-  }
-  const d: ExternDecl = {
-    imp: name,
-    vl: name,
-    link: link,
-    parTys: params,
-    parNms: names,
-    ret: ret,
-    sig: sig + ")->" + ret,
-    tokIx: pos,
-    mod: P.externs.curMod,
-  }
-  if link == P.externs.links.length { P.externs.links.push(d) }
-  if !P.externs.vlIxStale && !P.externs.vlIx.has(name) {
-    P.externs.vlIx[name] = P.externs.decls.length
-  }
-  P.externs.decls.push(d)
+  P.externs.decls.push(
+    {
+      imp: name,
+      parTys: params,
+      parNms: names,
+      ret,
+      tokIx: pos,
+      mod: P.externs.curMod,
+    },
+  )
 }
 
 export function setFnTpBound(fnIx: i32, k: i32, annIx: i32, end: i32) {
@@ -3461,16 +3399,13 @@ function ptAppend(
   }
 }
 
-// Row `d` as a bank keeps it: its token moved by `toks`, and no link.
-function externBankRow(d: ExternDecl, toks: PbShift): ExternDecl {
+// Row `d` as a bank keeps it: its annotations moved by `nodes` and its token by `toks`.
+function externBankRow(d: ExternDecl, nodes: PbShift, toks: PbShift): ExternDecl {
   return {
     imp: d.imp,
-    vl: d.vl,
-    link: -1,
-    parTys: d.parTys,
+    parTys: pbMvList(d.parTys, 0, nodes),
     parNms: d.parNms,
-    ret: d.ret,
-    sig: d.sig,
+    ret: pbMv(d.ret, nodes),
     tokIx: pbMv(d.tokIx, toks),
     mod: 0,
   }
@@ -3484,8 +3419,6 @@ function externGlobalBankRow(
   return {
     imp: d.imp,
     declIx: pbMv(d.declIx, nodes),
-    link: -1,
-    ty: d.ty,
     isMut: d.isMut,
     tokIx: pbMv(d.tokIx, toks),
   }
@@ -3529,7 +3462,7 @@ export function pbSideTake(o: i32[]): PbSide {
   const exs: ExternDecl[] = []
   let r = o[PB_EXTERN]
   while r < P.externs.decls.length {
-    exs.push(externBankRow(P.externs.decls[r], toks))
+    exs.push(externBankRow(P.externs.decls[r], nodes, toks))
     r = r + 1
   }
   const egs: ExternGlobalDecl[] = []
@@ -3596,16 +3529,20 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
   pbExternPut(s, nodes, toks)
 }
 
-// The module's extern rows, re-added in declaration order so the link rows dedupe against
-// the modules parsed ahead of it exactly as a fresh parse's would.
+// The module's extern rows, re-added in declaration order.
 function pbExternPut(s: PbSide, nodes: PbShift, toks: PbShift) {
   for d in s.exs {
-    externAdd(d.vl, d.parTys, d.parNms, d.ret, pbMv(d.tokIx, toks))
+    externAdd(
+      d.imp,
+      pbMvList(d.parTys, 0, nodes),
+      d.parNms,
+      pbMv(d.ret, nodes),
+      pbMv(d.tokIx, toks),
+    )
   }
   for d in s.egs {
     externGlobalAdd(
       d.imp,
-      d.ty,
       d.isMut,
       pbMv(d.tokIx, toks),
       pbMv(d.declIx, nodes),

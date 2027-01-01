@@ -6,7 +6,6 @@ import {
   ABI_I32,
   ABI_REF,
   ABI_SCALAR,
-  ABI_STR,
   ABI_U8S,
 } from "../../../../compiler/abi_kinds"
 import { boundaryOf } from "../../../../compiler/core/boundary"
@@ -117,23 +116,47 @@ function kindsOf(types: string[]): i32[] {
   expect(r.wrong.map((w) => w.text).join("; ")).toEqual("")
   const side = r.side
   if side == null { return [] }
-  return boundaryOf(r.run.ts, side).fns.map((f) => f.result.abi)
+  return boundaryOf(r.run.ts, side).fns.map((f) => f.result.abi.kind)
 }
+
+it("a choice and a value that may be null have their own types in the file", () => {
+  const text = dtsOf(
+    "type C = \"b\" | \"a\"\nextern function pick(last: C | null): C\nextern function level(n: 1 | 2): i64 | null\nextern function when(): 5000000000 | 6000000000\nexport function f(x: u8[] | null, y: true | null): C {\n  level(2)\n  when()\n  return pick(null)\n}\n",
+  )
+  expect(part(text, "VlExterns")).toEqual(
+    "  pick(last: \"a\" | \"b\" | null): \"a\" | \"b\";\n  level(n: 1 | 2): bigint | null;\n  when(): 5000000000n | 6000000000n;",
+  )
+  expect(part(text, "VlApi")).toEqual(
+    "  f(x: Uint8Array | null, y: true | null): \"a\" | \"b\";",
+  )
+  expect(
+    part(text, "VlImports").includes(
+      "    pick(last: unknown): unknown;\n    level(n: number): unknown;\n    when(): bigint;\n",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    part(text, "VlExports").includes(
+      "  __vl_some_i64__(value: bigint): unknown;\n  __vl_value_i64__(some: unknown): bigint;",
+    ),
+  ).toEqual(
+    true,
+  )
+})
 
 it("a value whose storage doesn't tell its type crosses as a token", () => {
   expect(
     kindsOf(
-      ["1 | 2", "\"a\" | \"b\"", "\"a\" | null", "1 | \"a\"", "(x: i32) => i32"],
+      ["1 | \"a\"", "1 | 5000000000", "(x: i32) => i32"],
     ),
   ).toEqual(
-    [ABI_SCALAR, ABI_SCALAR, ABI_SCALAR, ABI_SCALAR, ABI_SCALAR],
+    [ABI_SCALAR, ABI_SCALAR, ABI_SCALAR],
   )
   expect(
-    kindsOf(
-      ["\"a\"", "string | null", "1 | null", "boolean | null", "i32 | string"],
-    ),
+    kindsOf(["1 | \"a\" | null", "i32 | string", "string | i32 | null"]),
   ).toEqual(
-    [ABI_STR, ABI_REF, ABI_REF, ABI_REF, ABI_REF],
+    [ABI_REF, ABI_REF, ABI_REF],
   )
   expect(kindsOf(["u8[]", "readonly u8[]", "i32[]"])).toEqual(
     [ABI_U8S, ABI_U8S, ABI_REF],
@@ -148,7 +171,7 @@ it(
     const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
     const side = r.side
     const fns = if side == null { [] } else { boundaryOf(r.run.ts, side).fns }
-    expect(fns.map((f) => f.result.abi)).toEqual(
+    expect(fns.map((f) => f.result.abi.kind)).toEqual(
       [ABI_SCALAR, ABI_SCALAR, ABI_I32],
     )
   },

@@ -20,6 +20,7 @@ export interface VlImports {
     /** The result is a VL boolean: the raw ABI passes 0 or 1. */
     isReady(): number;
     caption(text: unknown, icon: unknown): unknown;
+    choose(last: unknown, level: number): unknown;
     /** An immutable `i32` global (`extern const`). */
     frameBudget: WebAssembly.Global;
     /** A mutable `i64` global (`extern let`). */
@@ -46,6 +47,9 @@ export interface VlExports {
   /** The string conversions the VL loader crosses a `string` through. */
   __vl_str_of_u8__(list: unknown): unknown;
   __vl_u8_of_str__(s: unknown): unknown;
+  /** Builds and reads a number that may be null, where it isn't. */
+  __vl_some_u64__(value: bigint): unknown;
+  __vl_value_u64__(some: unknown): bigint;
   memory: WebAssembly.Memory;
   /** After a call traps on an index: that index, and the length it was checked against, else -1. */
   __vl_trap_index__: WebAssembly.Global;
@@ -69,6 +73,7 @@ export interface VlExterns {
   drawRect(x: number, y: number, w: number, h: number): void;
   isReady(): boolean;
   caption(text: string, icon: Uint8Array): string;
+  choose(last: "off" | "on" | null, level: number): bigint | null;
   /** An immutable `i32` global (`extern const`). */
   frameBudget: WebAssembly.Global;
   /** A mutable `i64` global (`extern let`). */

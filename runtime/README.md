@@ -14,7 +14,7 @@ const vl = await load(bytes, {
   trap: (reason) => console.error(reason), // the default
   externs: {
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
-    ask: (question) => prompt(question) ?? "", // `extern function ask(question: string): string`
+    ask: (question) => prompt(question), // `extern function ask(question: string): string | null`
   },
 });
 vl.exports.shout("hi"); // "hi!" for `export function shout(s: string): string`
@@ -55,7 +55,8 @@ The module's `vl-abi` section carries a generation. A loader refuses a module of
 its `ABI_GENERATION`, or with a crossing kind it does not know, and says to update. A minor release
 reads new kinds and generations; a major release drops a generation.
 
-Generation 2 is a module with an extern that takes or returns a `string` or a `u8[]`. It needs
+Generation 2 is a module with an extern that takes or returns more than an `i32`, `i64`, `f32`, `f64` or
+`boolean`, or with an export that has a choice (`"on" | "off"`) or `| null`. It needs
 version 0.2.0. Any other module is of generation 1.
 
 ## Publishing
