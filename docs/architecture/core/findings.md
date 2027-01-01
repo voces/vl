@@ -150,7 +150,8 @@ such a variable is walked twice more, once as it is and once with each of them r
 (`Run.exact`, `exprs.vl:asExact`). Every expression has to have the same type and number in both, and every call the same
 function. A number that goes to a place of several number types has to go there as the same kind of value in both
 (`Exact.places`), and so has the first value of a variable that functions share, since a use in another may give that its
-type. The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
+type. Where a body names such a variable, each variable that a use made an `i64` is kept, since the shared one may have its
+type of it (`Exact.shares`). The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
 `i32` and an `i64` read otherwise, since what stands beside it decides. The rest are walked again, until nothing differs. A
 kept `let` is a site for the linter (`reads typed`), which `prefer-const` passes over.
 

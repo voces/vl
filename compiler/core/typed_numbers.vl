@@ -17,7 +17,7 @@ import {
   declExported,
 } from "../ast"
 import { Said } from "./asked"
-import { Tree } from "./consts"
+import { Tree, aloneType } from "./consts"
 import { plainly } from "./costs"
 import {
   addNames,
@@ -38,13 +38,17 @@ import { Exact, Run, bare, besideFact, isLoose } from "./values"
 const TURNS = 8
 
 // What a walk came to: the type of each expression, the constant that it is, which variables it read as a constant, by the
-// expression, the function of each call, and `Exact.places` and `stored`.
+// expression, the function of each call, and `Exact.places`, `stored` and `shares`.
 type Seen = {
   types: Map<i32, i32>,
   trees: Map<i32, Tree>,
   reads: Map<i32, i32>,
   places: Map<i32, i32>,
   stored: Set<i32>,
+  shares: boolean,
+  // Whether this walk, which starts with nothing known, has other calls or types of uses than the one that the program has:
+  // that one went on from what its earlier rounds had found.
+  drifts: boolean,
   calls: Set<string>,
   faults: i32,
   result: i32,
@@ -79,6 +83,13 @@ export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
   // One that is assigned to can't be a `const`.
   for x in walked {
     for node in x.as.stored { left.delete(node) }
+  }
+  // One that a use made an `i64` and another use an `i32` again may have left that type elsewhere.
+  for node in names.keys() {
+    if run.cells[node]?.narrow[node] == true
+      || its.some((i) => i.narrow[node] == true) {
+      keep(node, left, out)
+    }
   }
   const reads: Map<i32, i32> = Map()
   for turn in 0 until TURNS {
@@ -202,6 +213,15 @@ function keeps(node: i32): Said {
   }
 }
 
+// The calls in `i`, by node and function, without the `more` that `againOf` puts behind its key.
+function callsOf(i: Instance, more: string): Set<string> {
+  const out: Set<string> = Set()
+  for c in i.calls {
+    out.add(intText(c.node) + " " + c.key.split(more).join(""))
+  }
+  return out
+}
+
 // What a walk of `i` comes to where the variables of `exact` are read as the constants in `first`. Adds to `first` what each
 // variable begins with that this walk declares.
 function seenOf(
@@ -221,22 +241,30 @@ function seenOf(
     reads: Map(),
     places: Map(),
     stored: Set(),
+    shares: false,
+    drifts: false,
   }
   run.exact = now
   settle(run.solve, of, null, run.walk)
   run.exact = null
   asksToo(i, of)
-  const calls: Set<string> = Set()
-  for c in of.calls {
-    calls.add(intText(c.node) + " " + c.key.split(key).join(""))
-  }
-  const { types, trees, reads, places, stored } = now
+  const calls = callsOf(of, key)
+  const own = callsOf(i, key)
+  const drifts = now.drifts
+    || i.narrow.values().some((x) => x)
+    || own.length != calls.length
+    || [...own.values()].some((c) => !calls.has(c))
+    || i.raised.length != of.raised.length
+    || [...i.raised.keys()].some((k) => i.raised[k] != of.raised[k])
+  const { types, trees, reads, places, stored, shares } = now
   return {
     types,
     trees,
     reads,
     places,
     stored,
+    shares,
+    drifts,
     calls,
     faults: of.faults.length,
     result: of.result,
@@ -259,7 +287,8 @@ function addUnlike(
     if was == null { return false }
     return if t == null || a.trees[node] != null { isSame(was, ty) } else if b.reads.has(node) && t.float { was == F64 } else { isAlike(t, was) }
   }
-  let isOther = a.faults != b.faults
+  let isOther = a.drifts
+    || a.faults != b.faults
     || a.types.length != b.types.length
     || a.calls.length != b.calls.length
     || [...a.calls.values()].some((c) => !b.calls.has(c))
@@ -283,6 +312,16 @@ function addUnlike(
   for node, room in b.places {
     if a.places[node] != room {
       tell(if node < -1 { besideFact(node) } else { node })
+    }
+  }
+  // A use made one an `i64`, and a shared variable may have that type of it.
+  if a.shares || b.shares {
+    for node in b.reads.keys() {
+      const t = b.trees[node]
+      const ty = a.types[node]
+      if t != null && ty != null && !isSame(aloneType(t), ty) {
+        addReads(node, reads, bad)
+      }
     }
   }
   // What no expression shows may come from each.
