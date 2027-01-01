@@ -319,6 +319,14 @@ const ITEMS = load()
 function tag(x: Item | Own) { if x is Own { x.tags.push("b") } }
 function tags(x: Item | Seen): i32 { return if x is Seen { x.tags.length } else { -1 } }
 `;
+  // Its type holds itself.
+  const MENU = `type Menu = { readonly title: string, readonly keys: readonly string[], readonly items: readonly Menu[] }
+type Draft = { readonly title: string, readonly keys: string[] }
+type Head = { readonly title: string }
+const MENU: Menu = { title: "file", keys: ["f"], items: [{ title: "open", keys: ["o"], items: [] }] }
+function add(x: Head | Draft) { if x is Draft { x.keys.push("alt") } }
+`;
+  const UNITS = "type Unit = { readonly cost: readonly i32[] }\n";
   for (const [isSent, top, input, body] of [
     [true, P, "p", "({ a: { x: q.x }, b: [q, q] })"],
     [true, P, "[p, p]", "q.map((r) => ({ at: r, by: 1 }))"],
@@ -333,7 +341,11 @@ function tags(x: Item | Seen): i32 { return if x is Seen { x.tags.length } else 
     // A test at the type `Own` lets `tag` write into the constant.
     [false, WRITTEN + "tag(ITEMS[0])", "0", "tags(ITEMS[q])"],
     [false, WRITTEN + "const held: (Item | Own)[] = [ITEMS[0]]\nfor e in held { if e is Own { e.tags.push(\"b\") } }", "0", "tags(ITEMS[q])"],
-    [true, WRITTEN.replace("x is Own", "x is Seen").replace("x.tags.push(\"b\")", "print(x.id)").replace("| Own)", "| Seen)"), "0", "tags(ITEMS[q])"],
+    [false, MENU + "add(MENU)", "0", "MENU.keys.length + q"],
+    // So it does in a function with no types.
+    [false, WRITTEN + "function any(x) { if x is Own { x.tags.push(\"b\") } }\nany(ITEMS[0])", "0", "tags(ITEMS[q])"],
+    [true, `${UNITS}const COSTS: readonly Unit[] = [{ cost: [1, 2] }]`, "0", "COSTS[q].cost[1]"],
+    [false, `${UNITS}export const COSTS: readonly Unit[] = [{ cost: [1, 2] }]`, "0", "COSTS[q].cost[1]"],
   ] as [boolean, string, string, string][]) {
     const text = `import { background } from "std:thread"\n${top}\nexport function run() { background((q) => ${body}, ${input}).detach() }\n`;
     const module = new WebAssembly.Module(await build(text) as BufferSource);

@@ -20,32 +20,28 @@ import {
 } from "../ir"
 import { JOB_MAKERS } from "../check_intrinsics"
 import { ALIKE, Callee, Code, Global, isFunctionObject, newCode } from "./code"
-import { isPlain, isSilent, settledRecords } from "./job_constants"
-import { standsAt } from "./job_copies"
-import { reachedBy } from "./job_reach"
 import { objectsIn } from "./fits"
-import { Jobs, onlyMakes } from "./jobs"
+import { isOnlyNamed, isPlain, isSilent, settledRecords } from "./job_constants"
+import { reachedBy } from "./job_reach"
+import { Jobs, bareName, onlyMakes } from "./jobs"
 import { Instance, Module, newInstance, startOf } from "./record"
 import { close, open, pack } from "./saved_code"
-import { baseOf, shapeMembers, shapeOf, structure } from "./shapes"
+import { structure } from "./shapes"
 import { Types, VOID, intText, typeAt } from "./table"
 
 // The statements at the top level of a module's start that make a constant, and the other constants that they need.
 type Making = { m: Module, start: Instance, at: Set<i32>, needs: string[] }
 
 // The answers so far, by the key of the constant: null where no helper can make it, or while that is being asked.
-// `seen` has the instances of the program, `writable` the types by which a test may hand out a part of a constant,
-// and `opened` the constants that one may.
+// `opened` has the constants that a test may let code change, or that are made from such a one, each with that one's name.
 export type Makings = {
   jobs: Jobs,
   of: Map<string, Making | null>,
-  seen: Instance[],
-  writable: i32[] | null,
-  opened: Set<string>,
+  opened: Map<string, string>,
 }
 
-export function newMakings(jobs: Jobs, seen: Instance[]): Makings {
-  return { jobs, of: Map(), seen, writable: null, opened: Set() }
+export function newMakings(jobs: Jobs): Makings {
+  return { jobs, of: Map(), opened: Map() }
 }
 
 // Whether a helper finds variable `g` as the program has it, once it has made what `makersOf` gives.
@@ -58,67 +54,27 @@ function makingOf(x: Makings, g: Global): Making | null {
   if !x.of.has(key) {
     // One that needs itself is made by nobody.
     x.of[key] = null
-    if isOpened(x, g) { x.opened.add(key) } else { x.of[key] = asked(x, key) }
+    if isOpened(x, g) {
+      x.opened[key] = bareName(key)
+    } else {
+      x.of[key] = asked(x, key)
+    }
   }
   return x.of[key] ?? null
 }
 
-// Whether a test for a type may let the program write into constant `g`: it takes a record with a `readonly` list, map or set in
-// a field for one of a type that may write that. Code writes through a type that some variable has, by itself or as a part, so
-// without such a type for a record of `g` there is no write.
+// Whether the program may write into constant `g`, which its type says that nobody can: a test takes a record with a `readonly`
+// list, map or set in a field for one of a type that may write that. A constant that is only read by its name meets no test.
 function isOpened(x: Makings, g: Global): boolean {
   const { run, constants } = x.jobs
   const { ts } = run
-  const records = (settledRecords(constants, g.key, g.ty) ?? []).filter((m) => {
+  const records = settledRecords(constants, g.key, g.ty) ?? []
+  const hasLists = records.some((m) => {
     return objectsIn(ts, m).some(
       (o) => typeAt(ts, structure(ts, o)).form != "record",
     )
   })
-  if records.length == 0 { return false }
-  const writable = x.writable ?? writableIn(ts, x.seen)
-  x.writable = writable
-  return records.some((m) => writable.some((t) => standsAt(ts, m, t)))
-}
-
-// The types of records, in the types of the variables of `by`, that have a list, map or set to write in a field.
-function writableIn(ts: Types, by: Instance[]): i32[] {
-  const out: i32[] = []
-  const asked: Set<i32> = Set()
-  const had: Set<i32> = Set()
-  for i in by {
-    const said = open(ts, i.code)
-    const all = i.code.vars
-      .map((v) => v.ty)
-      .concat(i.code.globals.map((g) => g.ty))
-    for ty in all {
-      if ty < 0 || asked.has(ty) { continue }
-      asked.add(ty)
-      for o in objectsIn(ts, ty) {
-        const t = structure(ts, o)
-        if had.has(t) { continue }
-        had.add(t)
-        const n = typeAt(ts, t)
-        if n.form == "record" && n.kids.some((k) => hasOpen(ts, k, Set())) {
-          out.push(t)
-        }
-      }
-    }
-    close(ts, i.code, said)
-  }
-  return out
-}
-
-// Whether a value of type `t` may be or hold a list, map or set that the type lets code write.
-function hasOpen(ts: Types, t: i32, around: Set<i32>): boolean {
-  if isPlain(ts, t) { return false }
-  const s = shapeOf(ts, t)
-  if around.has(s) { return false }
-  around.add(s)
-  const n = typeAt(ts, structure(ts, s))
-  if n.form == "new" { return hasOpen(ts, baseOf(ts, s), around) }
-  return ["list", "map", "set"].includes(n.form)
-    && !n.marks.every((fixed) => fixed)
-    || n.kids.some((k) => hasOpen(ts, k, around))
+  return hasLists && !isOnlyNamed(constants, g.key, g.ty)
 }
 
 function asked(x: Makings, key: string): Making | null {
@@ -155,7 +111,11 @@ function judged(
   if !onlyMakes(x.jobs, probe) { return null }
   const needs: string[] = []
   for other, ty in r.globals {
-    if !isThere(x, { key: other, ty }) { return null }
+    if !isThere(x, { key: other, ty }) {
+      const from = x.opened[other]
+      if from != null { x.opened[key] = from }
+      return null
+    }
     if x.of.has(other) { needs.push(other) }
   }
   return if needs.includes(key) { null } else { { m, start, at, needs } }
@@ -288,7 +248,13 @@ export function whyNotThere(x: Makings, g: Global): string {
     || makingOf(x, g) != null {
     return ""
   }
-  return if x.opened.has(g.key) { "which a test for a type with a list, map or set to write may let code change" } else { "which another thread can't make by calculating alone" }
+  const from = x.opened[g.key]
+  if from == null {
+    return "which another thread can't make by calculating alone"
+  }
+  const what = if from == bareName(g.key) { "which" } else { "which is made from `" + from + "`, and that" }
+  return what
+    + " is handed on or exported, so that a test for a type may let code change a list, map or set in its records"
 }
 
 // The functions that make the constants `keys` and all that those need, in the order to run them.
