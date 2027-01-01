@@ -48,10 +48,12 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: `functions.vl:takesAlong` says
    so for both. There a function uses a container that it names whole for more than a look (`free_names.vl:usesWhole`),
-   or that it takes a container out of to use that, in the arm that the function is written in, wherever it is called or
-   read. One that takes the container along only for another function uses nothing.
+   a field that it gives or hands on, `() => b.v`, and a container that it takes another out of to use that
+   (`functions.vl:usesIn`), in the arm that the function is written in, wherever it is called or read. One that takes
+   the container along only for another function uses nothing.
 3. **Looks,** a closed list: the object of `.length`, an index or a method (`Walk.passed`), the list of a `for`, the
-   subject of `is`, `match` and `== null`, a spread and a hole in a text. What a function does with its argument is not
+   subject of `is`, `match` and `== null`, a spread and a hole in a text. What `!` is written after is looked at
+   where the whole is (`free_names.vl:assertedIn`). What a function does with its argument is not
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
    (`calls.vl:callTo`). A built-in method that writes (`isWriter`) is a use as well. For `push` the value that goes in
    decides. To stand beside null or a value made of another kind is no use (`values.vl:used`): they say no type. The
@@ -70,6 +72,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    its own, or the same again where another of them is open. `lookOf` says before, for all of them, what the read gives.
    A container of others that are open may hand one out. What the code does with it decides (`handsOut`):
    `b.v[0].length` and `for r in b.v { print(r.length) }` only look, and `b.v[0].push(1)` and `const c = b.v[0]` use it.
+   An element of a container that nothing is ever put in has no value, whatever the test says of it: no read gets past
+   the bounds check (`lists.vl:elementAt`).
    The record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it is, since
    what is read of it may be given another function.
 5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
@@ -115,7 +119,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A test and its arm that disagree about an undecided nominal type: the arm asks `isUndecidedOf`, which asks the test
   (`fits.vl:tests`).
 - A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
-- A method that is a look for a list alone and a use for one in a field, or that goes by its name: both ask the resolved one.
+- A method that goes by its name: a look or a use is what the function that the call means does.
 - Two arms that disagree and aren't refused, where the value is one of several: `usedIn` takes each member by its own type.
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
@@ -146,9 +150,14 @@ in records, are compared with outputs worked out from the rule.
   `const m = Map()`, `g(m)` for `g<T: Map<string, i32>>(x: T)`, and `h(mk())` for `h<T: N<string>>(x: T)`, also in a
   field. The step that removes it: `listed_bounds.vl:staysAs` takes each as it takes an open list.
 - A function of std called on a container of containers uses what it holds, also where it only looks: past `if c is
-  i32[][] { c.some((x) => x.length == 0) }` for `const c = [[]]`, `c is string[][]` is false. So do `get` and `slice` on
-  such a list in one of several records. The step that removes it: `calls.vl:run` hands a parameter that is only read
-  the container at the tested type.
+  i32[][] { c.some((x) => x.length == 0) }` for `const c = [[]]`, `c is string[][]` is false. So do a spread,
+  `[...r.v].length`, of such a list in a record alone, and `get`, `slice`, `filter` and `map` on one, or on a list in a
+  record in a list, `b.p[0].v.get(0)`, in one of several records. The step that removes it: `calls.vl:run`,
+  `calls.vl:methodOf` and `build_lists.vl:partsOf` hand code that only reads the container at the tested type.
+- A write to a list in one of several records isn't built where another of them holds a typed list in that field and a
+  third has none: `b.v.push("q")` in an arm for `{ v: string[] }`, for a `b` that is `{ v: [], n: 1 }`,
+  `{ v: ["p"], s: "s" }` or `{ z: "z" }`. Neither is a read of an undecided map or set in a record in a list, in one of
+  several records. The step that removes both: `unions.vl:eachWay` takes each such part by its own type for every method.
 - Where a record is also tested as an alias with a function that takes the open argument,
   `type N<T> = { v: T[], f: ((x: T) => i32) | null }`, an arm that only looks into it gives the type. The step that removes
   it: `lookedField` tells such records apart without their functions in every read.
@@ -181,7 +190,7 @@ in records, are compared with outputs worked out from the rule.
 - A write to a list in a field, in a function that is declared outside the arm (`r.v.push(7)`), doesn't come before what
   the arm said of `r.v`.
 - A function in an arm uses nothing there where it is called above its declaration, or only by another function of the
-  arm, or takes no more than a part or a method of the container (`xs.pop()`, `r.v`).
+  arm, or takes no more than a method of the container (`xs.pop()`).
 - An alias that holds a nominal type with the open argument in its name alone, `type N<T> = { v: T[], next: Id<T> }`, fails
   the test, though a place takes it. The step that removes it: a field's test takes each open argument at what the tested
   type says for it.

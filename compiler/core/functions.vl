@@ -32,7 +32,16 @@ import {
 import { ovOf } from "../ir"
 import { adopted, given, handsOut, isOpen, isShown, openIn } from "./opens"
 import { agreeing, ofResult } from "./deliver"
-import { NO, asWritten, holdsHole, isKnown, ownOf, stands } from "./fits"
+import {
+  NO,
+  asWritten,
+  holdsHole,
+  isKnown,
+  madeKind,
+  ownOf,
+  stands,
+} from "./fits"
+import { fieldOf } from "./joins"
 import {
   assignsIn,
   freeIn,
@@ -102,6 +111,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  isContainer,
   orderBy,
   typeAt,
 } from "./table"
@@ -857,9 +867,9 @@ export function takesAlong(
   const now = w.known
   if there != null { w.known = there }
   const shown = knownAt(w, b, "")
-  if shown >= 0 && isShown(w.opens, shown) && usesAlong(w, a, b, shown) {
+  if shown >= 0 && isShown(w.opens, shown) {
     const x = plain(shown, v.op)
-    goesOn(w, x, node)
+    usesIn(w, a, b, x, node)
     if x.ty != shown {
       v.ty = given(w.opens, v.ty)
       v.made = null
@@ -869,19 +879,38 @@ export function takesAlong(
   return v
 }
 
-// Whether function `a` uses variable `b`, known to be a `t`, or what it takes out of a container in that.
-function usesAlong(w: Walk, a: Answer, b: Binding, t: i32): boolean {
-  if usesWhole(a.node, b.name) { return true }
-  const own = if t < 0 { -1 } else { given(w.opens, ownOf(w.ts, t)) }
-  return own >= 0
-    && isOpen(w.opens, own)
-    && takenUnder(a.node, b.name, []).some(
-    (way) => membersOf(w.ts, own).some((m) => handsOut(w.opens, m, way)),
-  )
+// Notes that function `a`, made or called at `node`, uses `x`, which variable `b` holds: whole, or a part that `a` reads for
+// more than a look, or that it takes something open out of.
+function usesIn(w: Walk, a: Answer, b: Binding, x: Value, node: i32) {
+  if usesWhole(a.node, b.name) { return goesOn(w, x, node) }
+  for way in takenUnder(a.node, b.name, []) {
+    for m in membersOf(w.ts, x.ty) {
+      let t = m
+      let k = 0
+      while k < way.length
+        && !isContainer(madeKind(w.ts, t))
+        && fieldOf(w.ts, t, way[k]) >= 0 {
+        t = fieldOf(w.ts, t, way[k])
+        k += 1
+      }
+      if !isOpen(w.opens, t) { continue }
+      const rest = way.slice(k, way.length)
+      // A method of the part itself says by what it is given whether it uses that.
+      if rest.length > 0
+        && !handsOut(w.opens, given(w.opens, ownOf(w.ts, t)), rest) {
+        continue
+      }
+      const part = plain(t, x.op)
+      goesOn(w, part, node)
+      // The type of a record in a list is told with the whole value alone.
+      if isShown(w.opens, part.ty) { return goesOn(w, x, node) }
+    }
+  }
+  x.ty = given(w.opens, x.ty)
 }
 
-// What `go` gives of variable `b`, which function `a`, made or called at `node`, takes along: no use of it where `a` only
-// looks at it. What `a` does with the parts is decided in its own body.
+// What `go` gives of variable `b`, which function `a`, made or called at `node`, takes along: no use of it where `a`
+// only reads parts of it (`usesIn`).
 export function lookedAlong(
   w: Walk,
   a: Answer,
@@ -890,7 +919,7 @@ export function lookedAlong(
   go: () => Value,
 ): Value {
   const { looked } = w
-  if !usesAlong(w, a, b, knownAt(w, b, "")) { w.looked = bare(node) }
+  if !usesWhole(a.node, b.name) { w.looked = bare(node) }
   const v = go()
   w.looked = looked
   return v

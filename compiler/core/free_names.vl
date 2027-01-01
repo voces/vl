@@ -18,6 +18,7 @@ import {
   Param,
   Spread,
   TPL_RENDER_LOCAL,
+  Unary,
 } from "../ast"
 import { Path, nodeOr } from "./around"
 import {
@@ -91,7 +92,8 @@ function addTaken(node: i32, name: string, way: Path, out: Path[]) {
   const looked = lookedAtBy(node)
   const at = wayTo(looked, name, way)
   // A method may write to what it is called on, and a pattern may give it a name.
-  if at != null && (n is Call || n is MatchExpr) { out.push(at) }
+  if at != null && n is Call { out.push(at.concat(["()"])) }
+  if at != null && n is MatchExpr { out.push(at) }
   if n is BinExpr && n.binOp == "=" {
     const to = wayTo(objectOf(n.binLeft), name, way)
     if to != null { out.push(to) }
@@ -115,6 +117,8 @@ function addTaken(node: i32, name: string, way: Path, out: Path[]) {
 function wayTo(node: i32, name: string, way: Path): Path | null {
   const n = if node < 0 { null } else { nodeAt(bare(node)) }
   if n is Ident { return if n.identName == name { way } else { null } }
+  const inner = assertedIn(node)
+  if inner >= 0 { return wayTo(inner, name, way) }
   const object = if n is Index { n.idxArr } else if n is Member && n.memProp != "length" { n.memObj } else if n is OptMember && n.omProp != "length" { n.omObj } else { -1 }
   const to = if object < 0 { null } else { wayTo(object, name, way) }
   return if to == null { null } else { to.concat([stepOf(node)]) }
@@ -130,6 +134,8 @@ export function stepOf(node: i32): string {
 // The indexes that `wayTo` goes past in `node`.
 function indexesIn(node: i32): i32[] {
   const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  const inner = assertedIn(node)
+  if inner >= 0 { return indexesIn(inner) }
   if n is Index { return indexesIn(n.idxArr).concat([n.idxIndex]) }
   if n is Member { return indexesIn(n.memObj) }
   return if n is OptMember { indexesIn(n.omObj) } else { [] }
@@ -142,6 +148,18 @@ export function objectOf(node: i32): i32 {
   if at is Member { return bare(at.memObj) }
   if at is OptMember { return bare(at.omObj) }
   return if at is Index && !(n is Call) { bare(at.idxArr) } else { -1 }
+}
+
+// What `x!` has before the `!`, or -1 for any other `node`. Code that only looks at the one only looks at the other.
+export function assertedIn(node: i32): i32 {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  return if n is Unary && n.unOp == "p!" { bare(n.unArg) } else { -1 }
+}
+
+// Whether `node` is a name, or one with a `!` after it.
+function isNamed(node: i32): boolean {
+  const inner = assertedIn(node)
+  return if inner >= 0 { isNamed(inner) } else { nodeAt(node) is Ident }
 }
 
 // The expression that `node` only looks at, which gives an empty container no type (T6.1a), or -1.
@@ -246,14 +264,14 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
     for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out, which) }
     return addFree(n.frBody, inner, out, which)
   } else if n is ForIn {
-    if which != "uses" || !(nodeAt(lookedAtBy(node)) is Ident) {
+    if which != "uses" || !isNamed(lookedAtBy(node)) {
       addFree(n.fiIter, own, out, which)
     }
     return addFree(n.fiBody, inner, out, which)
   }
   const looked = if which == "uses" { lookedAtBy(node) } else { -1 }
   for k in nodeChildren(node) {
-    if looked >= 0 && bare(k) == looked && nodeAt(looked) is Ident { continue }
+    if looked >= 0 && bare(k) == looked && isNamed(looked) { continue }
     const arm = if n is MatchExpr { n.matchBodies.indexOf(k) } else { -1 }
     const names = if arm >= 0 && n is MatchExpr { boundIn(n, arm) } else { [] }
     addFree(
