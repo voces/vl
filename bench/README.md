@@ -43,7 +43,7 @@ bench/
 | key | meaning |
 |---|---|
 | `expect` | exact stdout every full-N runtime must produce |
-| `expect<Variant>` | exact stdout for `<variant>.vl`, e.g. `expectOpt` for `opt.vl` (falls back to `expect`) |
+| `expect<Variant>` | exact stdout for `<variant>.vl`, e.g. `expectOpt` for `opt.vl` (falls back to `expect`). A variant with an `await` runs in Node, beside `v8-vl` |
 | `void` | a non-empty string **excludes** the benchmark from the sweep; the string is the reason and is reproduced verbatim in `summary.md` |
 | `axis` | one-line description of what is being measured |
 

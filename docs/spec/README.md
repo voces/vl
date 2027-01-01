@@ -84,11 +84,12 @@ start of the check error, enough to tell it from other refusals, about 60 charac
 ` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
 erase its point. Its `// prints` claims still run.
 
-Every `vl` code fence in `docs/spec/`, `docs/guide/`, `README.md` and `docs/README.md` is graded, not only
-the ones that say what they print: a fence with no claim must `vl check` clean (and `// warns:` alone
-is graded too). A real fragment, an elided `{ … }` body or syntax the language does not have, takes the
-fence info `vl sketch` and is exempt; the number of sketches may not rise over the change's base. A
-free-variable fragment is written as a complete program instead.
+Every `vl` code fence in `docs/spec/`, `docs/guide/`, the comments of `std/*.vl`, `README.md` and
+`docs/README.md` is graded, not only the ones that say what they print: a fence with no claim must
+`vl check` clean (and `// warns:` alone is graded too). A real fragment, an elided `{ … }` body or
+syntax the language does not have, takes the fence info `vl sketch` and is exempt; the number of
+sketches may not rise over the change's base. A free-variable fragment is written as a complete
+program instead.
 
 ```vl
 const x = 0x10 + 1
@@ -133,8 +134,9 @@ reference left unlinked.
 **Sources, in order of authority.** The order is:
 
 1. The spec's rules, as rulings set them.
-2. `docs/guide/` and the design documents in `docs/`.
-3. The compiler's observed behaviour.
+2. The comments in `std/*.vl`, for what its rules leave to one module ([std.md STD2.1](std.md#std2-1)).
+3. `docs/guide/` and the design documents in `docs/`.
+4. The compiler's observed behaviour.
 
 Behaviour that contradicts a rule is a defect, and is filed as an inventory row.
 A defect whose right behaviour a plain reading of an existing rule already decides cites that rule

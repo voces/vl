@@ -149,11 +149,12 @@ of its own is refused if one of its members is, and only then.
 
 ### <a id="std2-1"></a>**STD2.1** The source says what a module does
 
-The comments in a module's source are its contract. What holds for one module alone is described
-there. The comment at the top says what the module is for, how to import it and what it does not do. A section between
-the exports says what several of them have in common, with examples. The one to four lines above each `export` say what it
-does, what its arguments mean, what it returns, and what a caller must watch out for. They are
-written for people who use VL.
+The comments in a module's source are its contract. What a module can't do by its own code, because
+the compiler checks it or the whole program takes part, is a rule in [STD3](#std3). The comment at
+the top says what the module is for, how to import it and what it does not do. A section between the
+exports says what several of them have in common, with examples. The one to four lines above each
+`export` say what it does, what its arguments mean, what it returns, and what a caller must watch
+out for. They are written for people who use VL.
 
 `vl std --dump <dir>` writes the sources out. In a copy of VL's own repository they are in
 `std/<name>.vl`.
@@ -599,8 +600,9 @@ function score(points: readonly i32[], i: i32): i32 { return points[i] + bonus }
 print(parallel(2, [3, 4], score)[0]) // refused: `score` can't be a job: it reads `bonus`, which can change
 ```
 
-The call has to name the function or hold a lambda. A value of a written function type is refused, since it may be any
-function:
+The call names the function, holds a lambda, or has a value of which vl can tell which function it is, such as a `const` set to
+a lambda. Where vl can't tell, the call is refused. That can happen with each variable, parameter or result that has a written
+function type, since it may be any function:
 
 ```vl
 import { parallel } from "std:thread"
@@ -613,7 +615,18 @@ function total(job: (i32, i32) => i32): i32 {
 print(total((q, i) => q + i))
 ```
 
-A function of yours can pass a job on if its parameter for the job has no type, or one with type parameters. Each call of it
-is then checked by itself.
+A function of yours can pass a job on if its parameter for the job has no type, or one with type parameters, and if vl can tell
+which function it is given, as with a function's name or a lambda. Each call of it is then checked by itself:
+
+```vl
+import { parallel } from "std:thread"
+
+function pair<R>(job: (input: i32, i: i32) => R): R[] {
+  return parallel(2, 5, job)
+}
+print("\{pair((q, i) => q + i)[1]} \{pair((_q, i) => "no. \{i}")[1]}") // prints 6 no. 1
+```
+
+> Why: A program that is right on one thread is then right on any number of them, and a mistake shows when it is compiled.
 
 > Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.
