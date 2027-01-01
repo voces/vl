@@ -129,8 +129,10 @@ and `findAnew` keeps the number of a function that is not walked again. `exprs.v
 **What an `i64` makes wrong keeps an `i32`.** A number may go on to where only an `i32` or a float fits by a way that
 tells nothing of it any more: through a place that began empty, the result of a call, or a function value that another
 function calls. So where a module that has settled has something wrong, whatever it is, and a number in it became an
-`i64`, `module.vl:asksOwn` finds the numbers to blame among all that did (`suspects`): each `let`, and each literal that
-a call hands over (`Run.wideArgs`). A number of another module's function is only among them for what is wrong within
+`i64`, `module.vl:asksOwn` finds the numbers to blame (`suspects`): among each `let` that did, and each literal that a call
+hands over (`Run.wideArgs`) where something is wrong in what the call runs or hands over. A call finds the blame among its
+own numbers itself, and leaves it to this search where a `let` may be to blame too ([Literals that are handed
+on](handed-literals.md)). A number of another module's function is only among them for what is wrong within
 that function. Others share the function, and nothing in its key would tell them that one caller has its number as an
 `i32`. For the same reason a call has a captured number of such a function as it is (`calls.vl`, `isOthers`). What a
 place still has of a number's old size is no reason, so a round first begins the shared places empty. Each round of the
@@ -145,7 +147,9 @@ its `i64` back. Else two rounds for each bit of a number's place among them have
 the others: the rounds in which a fault shows spell a number that is alone to blame. Then the rest are `i64`s together,
 or, where that is wrong, one half after the other, each beside those that are right. A number that a use takes back
 itself was no `i64` in that round, so the round says nothing for it, and it is tried once more at the end. In the end
-all but those to blame are `i64`s, as where a use takes the one to blame back itself. If no less is wrong than before
+all but those to blame may be `i64`s, as where a use takes the one to blame back itself. A last round has only those to
+blame begin as `i32`s, and the uses say of the others which are `i64`s: one may have become an `i64` only for a number
+that is none in the end (`closes`). If no less is wrong than before
 the search, or more than `MOST_HALVES` groups were, all are, and the program is refused. So the rounds grow with the
 logarithm of the numbers. Only a program that is wrong with each of its numbers an `i64` pays for them, so one that is
 refused for such a reason does too. The one to blame stays an `i32` also where a list or record was written with it.

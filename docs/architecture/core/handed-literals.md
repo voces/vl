@@ -66,8 +66,14 @@ most `MOST_DOUBTS` times).
 A number may still be to blame for what is wrong where the call itself doesn't lead: in a function that the call hands
 over, by itself or in a record, a list or a choice, or in one that the function called returns. Once the module has
 settled, its search for the numbers to blame ([Numbers](numbers.md)) tries those of calls too, and the call keeps one to
-blame an `i32` (`Run.shortArgs`), whatever `nearest` finds. So there are two steps, and the second has the last word:
-what the call runs (`Instance.shorts`, and in a ring `Solve.firm`), and then what the module as a whole refuses.
+blame an `i32` (`Run.shortArgs`), whatever `nearest` finds.
+
+Nor does a call know that a variable in the function that it runs may be to blame and not its number: `f(2147483647)`,
+with `let a = 1`, `l.push(a)`, `l.push(p)`, `to64(p)` and `to32(a)` in `f`. So where a use made a number of a variable an
+`i64` in what the call runs (`calls.vl:hasGrown`), the call notes the one that it took to be to blame
+(`Run.blamedArgs`). The search then has those of the module be `i64`s (`Run.longArgs`), and decides between them and the
+variables. Where more is wrong in the end than with what the calls found, the module goes back to that
+(`module.vl:givesUp`). So `nearest` only decides alone where the numbers of its call are all that may be to blame.
 
 A use of what the call gives keeps none of its numbers an `i32` once the program stored it or passed it on (T9.5a), and
 nor does a use of a variable outside that the function stored the number in. So the search asks only about a number for
