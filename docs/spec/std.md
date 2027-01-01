@@ -1567,7 +1567,7 @@ const image: Response = {
 Write header names in lower case. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length
 and the date. If the program has made a mistake, the client gets status 500, and stderr says why:
 - `json` gets a value that JSON can't hold, such as a NaN.
-- The response can't be sent. Its status is below 200, but for 101 with `takeOver`, or above 599, or has no body (204, 205 and 304) but there is one. Or a
+- The response can't be sent. Its status isn't 200 to 599, or 101 with `takeOver`. Or it has a body with status 204, 205 or 304. Or a
   header has a name with other characters than HTTP allows, a control character in its value, the name of another in upper
   case, or the name `content-length`, `connection`, `transfer-encoding` or `date`, which only `serve` sets.
 
@@ -1581,7 +1581,9 @@ a protocol which the request's `upgrade` names too. Otherwise the client gets st
 import { Request, Response, serve, text } from "std:http"
 
 function app(q: Request): Response {
-  if q.headers["upgrade"] != "echo" { return text("only for echo", status: 426) }
+  if q.headers["upgrade"] != "echo" {
+    return text("only for echo", status: 400)
+  }
   const headers = Map<string, string>()
   headers["upgrade"] = "echo"
   return {
@@ -1653,7 +1655,8 @@ const _ = serve({ port: 8080, request: app })
   be 1000 to 1003, 1007 to 1014 but not 1010, 3000 to 3999 for a registered meaning, or 4000 to 4999 for one of your own.
   Another one stops the program. A `reason` is cut after 123 bytes.
 - **`close` gets a `Closed`**, `{ code, reason }`. Both are the client's, with 1005 if it gave no code, or what a client was
-  sent that broke a rule of the protocol. If the connection ended without a goodbye, the code is 1006, and the reason says why.
+  sent that broke a rule of the protocol. If the connection ended without a goodbye, the code is 1006, and the
+  reason says why as far as it is known.
 - **Cookies and headers** can be added to the response, such as `sec-websocket-protocol` where the client offers protocols.
 - `std` answers pings, and joins the parts of a split message.
 
@@ -1678,7 +1681,10 @@ const _ = serve({ port: 8080, request: app })
 | --- | --- | --- |
 | `messageBytes` | 1048576 for one message | the client gets code 1009 |
 | `unsentBytes` | 16777216 that still wait when another message is sent | the connection ends at once, with 1006 |
-| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, or it took nothing of what waits, the connection ends, with 1006 |
+| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, or, while bytes wait for it, it took none of them, the connection ends, with 1006 |
+
+The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So a slow client that
+gets much at once may need more than 30 seconds.
 
 An app with sockets is tested as any other, on any host: `app` gives the response, and `start` isn't called:
 

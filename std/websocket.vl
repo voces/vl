@@ -278,10 +278,10 @@ function textBytes(s: string): u8[] {
   return if b.isUtf8() { b } else { b.decodeUtf8Lossy().bytes() }
 }
 
-// Sends one frame, or drops a client for which too much waits. The goodbye still goes out to that one.
+// Sends one frame. A client for which too much waits already gets no other message, and is dropped.
 function give(s: Peer, kind: i32, content: readonly u8[]) {
   const waiting = s.link.unsent()
-  if waiting > s.bounds.unsentBytes && kind != CLOSE {
+  if waiting > s.bounds.unsentBytes && kind < CLOSE {
     lose(s, "more than \{s.bounds.unsentBytes} bytes unread")
     return
   }
@@ -404,16 +404,16 @@ function pass(s: Peer) {
   s.next -= 1
   if s.next > 0 { return }
   const gone = s.given - s.link.unsent()
-  if s.isLate && gone == s.gone {
-    lose(s, "nothing read for \{s.bounds.pingSeconds} seconds")
-    return
-  }
-  if !s.isLate && !s.isHeard && !s.isClosing {
+  // A client for which something waits shows that it is there by taking some of it, whatever it sends.
+  if if s.isLate { gone == s.gone } else { !s.isHeard && !s.isClosing } {
     if s.isDoubted {
-      lose(s, "no answer to a ping")
+      lose(
+        s,
+        if s.isLate { "too little read in \{s.bounds.pingSeconds} seconds" } else { "no answer to a ping" },
+      )
       return
     }
-    // The answer may have come and not be read yet, if the program was busy.
+    // If the program was busy, what came of it isn't known yet.
     s.isDoubted = true
     s.next = 1
     return
@@ -522,7 +522,10 @@ function finish(s: Peer, first: u8) {
   if kind == CLOSE {
     goodbye(s)
   } else if kind == PING {
-    if !s.isClosing { give(s, PONG, s.control) }
+    // One who asks again and again while too much waits gets no answer, which would add to it.
+    if !s.isClosing && s.link.unsent() <= s.bounds.unsentBytes {
+      give(s, PONG, s.control)
+    }
   } else if kind != PONG && first >= 128 {
     const isText = s.kind == TEXT
     const bytes = s.whole
