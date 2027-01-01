@@ -65,6 +65,7 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   SHAPE_WALK,
+  ShapeForm,
   TS_APP,
   TS_ARR,
   TS_ERR,
@@ -86,6 +87,7 @@ import {
   TS_UNION,
   Tok,
   TypeRef,
+  annTsOf,
   arenaEpochBump,
   braceNameAdd,
   builtinTyNames,
@@ -189,6 +191,7 @@ import {
   tsNoteParamNames,
   tsPop,
   tsSetText,
+  tsTextAt,
   tsTop,
   tsTypeofAnySet,
   tsWrap,
@@ -2757,7 +2760,8 @@ function parsePostfix(cx: ParseCx) {
       && (nodeAt(node) is Ident
         || nodeAt(node) is Member
         || nodeAt(node) is Index
-        || nodeAt(node) is OptMember)
+        || nodeAt(node) is OptMember
+        || isWalkedField(node))
     ) {
       advance()
       const postOp = if pk2 == "MINUSMINUS" { "--" } else { "++" }
@@ -2814,6 +2818,12 @@ function parseFinish(p0: i32): i32 {
 
 // The refusal of `x.[e]` whose `e` is no field walk's variable (types.md T9.12).
 const WALK_FIELD_MSG = "`x.[e]` reads a field only through a field walk's variable"
+
+// Whether `node` is an `obj.[f]`.
+function isWalkedField(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is ShapeForm && n.shKind == SHAPE_FIELD
+}
 
 // `obj.[f]`, the cursor on the `.`: a `SHAPE_FIELD` form, which the check refuses unless `f`
 // is a walk's field variable. Any `e` but a name is refused here.
@@ -5743,14 +5753,16 @@ function skipToBody() {
   return 0
 }
 
-// Whether token `i` opens a field walk head, `for field f: …` (types.md T9.12): `field` is a
-// keyword only before a name and a colon, so `for field in xs` stays an ordinary loop.
+// Whether token `i` opens a field walk head, `for field f: F in …` or `for field f in …` (functions.md T9.12):
+// `field` is a keyword only before another name, so `for field in xs` stays an ordinary loop.
 function atFieldWalk(i: i32): boolean {
   return kindAt(i) == "FOR"
     && kindAt(i + 1) == "IDENT"
     && tokText(i + 1) == "field"
     && kindAt(i + 2) == "IDENT"
-    && kindAt(i + 3) == "COLON"
+    && tokText(i + 2) != "in"
+    && (kindAt(i + 3) == "COLON"
+    || kindAt(i + 3) == "IDENT" && tokText(i + 3) == "in")
 }
 
 // Whether token `i` opens a member walk, `for member M …` (functions.md T9.12a): `member` is a keyword
@@ -5764,16 +5776,28 @@ function atMemberWalk(i: i32): boolean {
 }
 
 // Whether the walk head at token `i` (`atFieldWalk`) ends in the `:` of a walk-built record,
-// `{ for field f: F in T: e }`, rather than a statement's body.
+// `{ for field f: F in T: e }`, rather than a statement's body. That begins with the first `{` that follows a type.
 function walkHeadIsRecord(i: i32): boolean {
-  return kindAt(i + 4) == "IDENT"
-    && tokText(i + 5) == "in"
-    && kindAt(i + 6) == "IDENT"
-    && kindAt(i + 7) == "COLON"
+  let at = if kindAt(i + 3) == "COLON" { i + 5 } else { i + 3 }
+  if tokText(at) != "in" { return false }
+  let depth = 0
+  while kindAt(at + 1) != "EOF" {
+    const goesOn = ["in", "<", ",", "|", "&"].includes(tokText(at))
+    at += 1
+    const text = tokText(at)
+    if depth == 0 && (text == ":" || text == "{" && !goesOn) {
+      return text == ":"
+    }
+    if ["{", "(", "["].includes(text) { depth += 1 }
+    if ["}", ")", "]"].includes(text) { depth -= 1 }
+    if depth < 0 { return false }
+  }
+  return false
 }
 
-// A walk's head, `for field f: F in T` or `for member F in T`, the cursor on `for`: the variable, or
-// "" for a member walk, the type name `F`, and the walked type `T` with its `Ident`.
+// A walk's head, `for field f: F in T` or `for member F in T`, the cursor on `for`: the variable, or "" for a member
+// walk, the type name `F`, or "" where the head has none, and the walked type: its name, or "" for one with more to
+// it, and its `TypeRef`.
 type WalkHead = {
   wv: string,
   wty: string,
@@ -5781,31 +5805,28 @@ type WalkHead = {
   wsubjIx: i32,
 }
 
-function parseWalkHead(kind: i32): WalkHead {
+function parseWalkHead(cx: ParseCx, kind: i32): WalkHead {
   advance() // "for"
   advance() // "field" or "member"
   let v = ""
+  let ty = ""
+  let named = true
   if kind != SHAPE_MEMBERS {
     v = advance().text
-    advance() // ":"
+    named = peekKind() == "COLON"
+    if named { advance() }
   }
-  let ty = ""
-  if peekKind() == "IDENT" { ty = advance().text } else { expect("IDENT") }
+  if named {
+    if peekKind() == "IDENT" { ty = advance().text } else { expect("IDENT") }
+  }
   if peekKind() == "IDENT" && peekTok().text == "in" {
     advance()
   } else {
     parseErr("expected `in` in for-loop")
   }
-  let subj = ""
-  let subjIx = -1
-  const sp = peekTok().start
-  if peekKind() == "IDENT" {
-    subj = advance().text
-    subjIx = mkIdent(subj, sp)
-  } else {
-    expect("IDENT")
-    subjIx = mkErr("walked type", -1, sp)
-  }
+  const subjIx = parseType(cx)
+  const of = annTsOf(subjIx)
+  const subj = if of >= 0 && tsKindAt(of) == TS_NAME { tsTextAt(of) } else { "" }
   return { wv: v, wty: ty, wsubj: subj, wsubjIx: subjIx }
 }
 
@@ -5816,7 +5837,7 @@ function parseWalk(cx: ParseCx, label: string, p0: i32, kind: i32): i32 {
       if kind == SHAPE_WALK { "a field walk takes no label" } else { "a member walk takes no label" },
     )
   }
-  const h = parseWalkHead(kind)
+  const h = parseWalkHead(cx, kind)
   cx.shapeScope.push(h.wty)
   const body = parseBracedBody(
     cx,
@@ -5829,7 +5850,7 @@ function parseWalk(cx: ParseCx, label: string, p0: i32, kind: i32): i32 {
 
 // `{ for field f: F in T: e }`, the cursor on `for`: a `SHAPE_REC` form whose body is `e`.
 function parseWalkRecord(cx: ParseCx, p0: i32): i32 {
-  const h = parseWalkHead(SHAPE_REC)
+  const h = parseWalkHead(cx, SHAPE_REC)
   expect("COLON")
   skipNewlines()
   cx.shapeScope.push(h.wty)
