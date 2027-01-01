@@ -374,7 +374,7 @@ print(t.left?.v ?? 0) // prints 2
 
 `flat type P = { … }` declares a record whose layout in bytes you control. Use it for data that must
 match a format outside the program, such as a file, a network message or a buffer shared with the
-host. You can also use it to keep many records in one byte buffer ([std.md §STD3.3](std.md#std3-3)).
+host. You can also use it to keep many records in one byte buffer of `std:buffer`.
 
 ```vl
 flat type TValue = { value: i64, tt: i32, pad: i32 }
@@ -391,7 +391,7 @@ print(Odd.size) // prints 13
   it is a shared record ([T4.2](#t4-2)).
 
 **Reading and writing a buffer** is done one field at a time, or a whole record at a time with
-`storeRow` and `loadRow` ([std.md §STD3.3a](std.md#std3-3a)).
+`storeRow` and `loadRow` from `std:buffer`.
 
 ```vl
 import { Buffer, loadI32, storeI32 } from "std:buffer"

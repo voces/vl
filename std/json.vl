@@ -597,6 +597,76 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
   }
 }
 
+// ── writing JSON ───────────────────────────────────────────────────────────
+//
+// ```vl
+// import { JsonError, toJson } from "std:json"
+//
+// type User = { name: string, age: i32, tags: string[], boss: User | null }
+// const ann: User = { name: "Ann", age: 40, tags: ["a"], boss: null }
+// const t = toJson(ann)
+// if t is JsonError { print(t.msg) } else { print(t) }
+// // prints {"age":40,"boss":null,"name":"Ann","tags":["a"]}
+// const bad = toJson({ sizes: [1.5, 0.0 / 0.0] })
+// if bad is JsonError { print("\{bad.kind} \{bad.path}") } // prints nonfinite /sizes/1
+// ann.boss = ann
+// const ring = toJson(ann)
+// if ring is JsonError { print(ring.kind) } // prints depth
+// ```
+//
+// What it takes:
+// - every type that `fromJson` reads;
+// - a union with several number types.
+//
+// Any other type is refused at the call:
+//
+// ```vl
+// import { toJson } from "std:json"
+//
+// type Meters = new f64
+// const m = 1.5 as Meters
+// const t = toJson(m) // refused: `toJson` writes strings, numbers
+// ```
+//
+// ```vl
+// import { toJson } from "std:json"
+//
+// type Person = { name: string, email: string | null }
+// type Company = { name: string, website: string | null }
+// const p: Person | Company = { name: "Ann", email: "a@b.c" }
+// const t = toJson(p) // refused: argument 1: JSON can't tell two records
+// ```
+//
+// A literal without records that has an empty list or map, or different ones, can say that it is a `Json`:
+//
+// ```vl
+// import { Json, JsonError, toJson } from "std:json"
+//
+// const t = toJson<Json>(["a", [1, 2], ["x"], []])
+// if t is JsonError { print(t.msg) } else { print(t) } // prints ["a",[1,2],["x"],[]]
+// ```
+//
+// - A record has the members that its type names, in the byte order of their names, or for a `flat` type in the
+//   order that it declares. This order is provisional: it may change. A field that only the value has is left out. A
+//   field that is `null` is written as `null`.
+// - A string that is not valid UTF-8 has U+FFFD in place of each bad character.
+// - A map has its entries in the order of the map.
+// - An `i64` is written with all its digits. Some readers, such as JavaScript's, round a number past
+//   `2^53`.
+// - An `f64` or `f32` has the fewest digits that tell it from every other number of its type, and `-0.0` is `-0`.
+// - A union is written as the member that the value is, and nothing is added to the text. So test for an error
+//   first: in a `string | E`, an `E` is written like any record.
+// - An error has the `kind` `"nonfinite"` for a NaN or an infinity, `"depth"` for lists, maps and records
+//   nested more than 128 deep, such as a value that contains itself, and `"mismatch"` for a value that fits more than
+//   one record of a union, since it has the fields of both. `path` leads to the value, and `at` is 0.
+//
+// If `fromJson` reads the text as the type of `x`, it gives a value with the same content, unless a string is not
+// valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `fromJson` rounds it from an `f64`.
+//
+// Not yet: some unions of two records are refused where a field, or one inside it, is `readonly` in one and has another
+// number type in the other, such as `{ readonly n: f64 | string }` and `{ n: i32 | string }`, as a test between them is.
+// The error names a line of `std:json` and not the call.
+
 // `self` as compact RFC 8259 text with the fields its type names, in name order (which may change), or an error: a NaN, an
 // infinity, values nested past 128, as in a ring, or one that fits two records of a union. It takes the types of `fromJson`,
 // but for a few unions with a `readonly` number, and unions with several number types. A mixed literal wants its type:
@@ -1218,6 +1288,25 @@ export function parseJson(self: string): Json | JsonError {
   if p.err != null { return p.err }
   return asResult(v)
 }
+
+// ── finding a value ────────────────────────────────────────────────────────
+//
+// Without a path, `at` gives the `Json` that it is called on, and `null` for a `JsonError`.
+//
+// ```vl
+// import { at, parseJson } from "std:json"
+//
+// const j = parseJson("{\"hosts\":[{\"name\":\"a\"},{\"name\":\"b\"}]}")
+// const name = j.at("hosts", 1, "name")
+// if name is string { print(name) } // prints b
+// print(j.at("hosts", -1) == null) // prints true
+// ```
+//
+// ```vl
+// import { at, parseJson } from "std:json"
+//
+// const n: f64 = parseJson("[3]").at(0) // refused: `n`: expected f64, got Json
+// ```
 
 // The value `path` leads to from `self`, not a copy: `parseJson(t).at("hosts", 0, "port")`.
 // A string steps to an object's member, a number to an array's element, from 0. `null` when a
@@ -2056,6 +2145,129 @@ function needsLiterals<T, L>() {
     _ => refuse "`fromJson` and `fromJsonValue` need a newer compiler than this one: read the text with `parseJson`, and test its result with `is`"
   }
 }
+
+// ── reading JSON as a type ─────────────────────────────────────────────────
+//
+// `fromJson` reads a text, and `fromJsonValue` a value that the program already has, such as one that `at` found.
+//
+// ```vl
+// import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
+//
+// type Config = { port: u16, mode: "dark" | "light", host: string | null }
+// const c = fromJson<Config>(
+//   "{\"port\": 8080.0, \"mode\": \"dark\", \"extra\": 1}",
+// )
+// if c is JsonError { print(c.msg) } else { print(c.value.port) } // prints 8080
+// const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
+// if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
+// const e = fromJson<Config>("{\"prot\": 1}", strict: true)
+// if e is JsonError { print("\{e.kind} \{e.path}") } // prints unknown /prot
+// const f = fromJson<Config>("{\"port\": 65536, \"mode\": \"dark\"}")
+// if f is JsonError { print("\{f.path}: \{f.msg}") }
+// // prints /port: expected a whole number that fits `u16`, found 65536
+// const j = parseJson("{\"ports\": [80, null]}")
+// if j is JsonError { print(j.msg) } // `at` would make it `null`
+// const p = j.at("ports").fromJsonValue<i32[]>()
+// if p is JsonError { print("\{p.path}: \{p.msg}") }
+// // prints /1: expected a whole number that fits `i32`, found null
+// ```
+//
+// What `T` can be:
+// - `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, a small integer (`u8`, `i8`, `u16` or `i16`),
+//   `null`, a literal, `Json`, and lists, maps with `string` keys and records of these;
+// - a union of these, such as `string[] | "auto" | null`, if JSON can tell its members apart.
+//
+// Any other `T` is refused at the call: a `new` type, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
+//
+// Unions. The text decides which member it is. So a union can have only one number type, one list type, and
+// either one map type or any number of record types. A literal counts as its type, and a small integer as an `i32`: so
+// `1 | f64` and `u8 | f64` have two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`.
+// The same type twice counts once, so `u8 | i32` is fine, but `u8[] | i32[]` has two list types.
+//
+// For any two records, one of these must hold, or the union is refused at the call:
+// - A literal tells them apart. Both have a field of the same name whose type is a literal or a union of
+//   literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one
+//   of them is a single literal.
+// - Each has a field of its own, which the other lacks and which can't be `null`.
+//
+// ```vl
+// import { JsonError, fromJson } from "std:json"
+//
+// type Added = { kind: "added", path: string }
+// type Renamed = { kind: "renamed", path: string, to: string }
+// const r = fromJson<Added | Renamed>(
+//   "{\"kind\": \"renamed\", \"path\": \"a\", \"to\": \"b\"}",
+// )
+// if r is JsonError { print(r.msg) }
+// else if r.value is Renamed { print(r.value.to) } // prints b
+// const s = fromJson<Added | Renamed>("{\"kind\": \"moved\", \"path\": \"a\"}")
+// if s is JsonError { print("\{s.kind} \{s.path}") } // prints mismatch /kind
+// ```
+//
+// ```vl
+// import { fromJson } from "std:json"
+//
+// type Person = { name: string, email: string | null }
+// type Company = { name: string, website: string | null }
+// const r = fromJson<Person | Company>("{\"name\": \"Ann\"}") // refused: JSON can't tell two records
+// ```
+//
+// An object is read as the one record whose literals it matches and whose needed members it has. The types of the
+// other fields do not count, and a member that is `null` counts as missing. An object that fits more than one record
+// is a `"mismatch"`. For an object that fits none, the error is `"missing"` if it matches a literal of exactly one
+// record, contradicts none of that record's literals, and only lacks members, and else `"mismatch"`.
+//
+// ```vl
+// import { JsonError, fromJson } from "std:json"
+//
+// const r = fromJson<{ a: i32 } | { b: i32 }>("{\"a\": 1, \"b\": 2}")
+// if r is JsonError { print(r.msg) } // prints the value fits more than one record that the type lists
+// ```
+//
+// Numbers:
+// - For an integer type or an integer literal, the value counts and not how it is written:
+//   `8080.0` and `1e3` can be `i32`s, and `2.0` is read as the literal `2`. A fraction or a value out
+//   of range is an error, such as `256` for a `u8`.
+// - An `f32` is rounded from the `f64`. A number past its range is an error.
+// - An `i64` is read exactly by `fromJson`, since it looks at the text. `fromJsonValue` looks at
+//   the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past
+//   `2^53 - 1` in either direction.
+//
+// Objects:
+// - A missing member is `null` if its field can be `null`, and otherwise an error.
+// - A member that the record has no field for is dropped, since whoever wrote the text may have a newer version of the
+//   type. So a misspelled member that may be missing goes unnoticed, unless `strict` is `true`.
+// - A name that comes twice is an error, as for `parseJson`.
+//
+// Strict reading. Both functions have a parameter `strict`, which is `false` if you leave it out. Pass it
+// by name: with `strict: true`, a member that the record has no field for is an error. This holds for every record
+// inside `T`, also one in a list or a map. A map still takes any name and a `Json` any value, and nothing
+// else changes: `8080.0` can be an `i32` either way.
+//
+// What is shared. A part that `fromJsonValue` reads as `Json`, or as a union of members of `Json` that has both
+// `Json[]` and `Map<string, Json>`, is that part itself and not a copy. Every other list, map and record is new.
+//
+// The error is the first one found:
+// - `kind` is `"mismatch"` for a value that does not fit, `"missing"` for a missing member,
+//   `"unknown"` for a member that has no field, and otherwise one of `parseJson`'s. After any of these
+//   three, the rest of the text may not even be JSON.
+// - `path`, for these three, is a JSON Pointer to the value, or to where a missing member would be.
+// - `at` is the position in bytes of the value, of the unknown member's name, or of the object that
+//   lacks a member or is none of a union's records. From `fromJsonValue` it is 0.
+//
+// If several things are wrong, the two functions may give different errors, because they look in a different
+// order:
+// - `fromJson` goes through the text, and looks for missing members at the end of each object.
+// - `fromJsonValue` takes one record at a time. With `strict: true` it first looks for members that the
+//   record has no field for. Then it goes through the fields, missing ones included, in the byte order of
+//   their names, or as declared for a `flat type`.
+//
+// For a union of records, both first choose the record, so an error in that choice comes before one inside a field,
+// and in `fromJson` before a name that comes twice.
+// `fromJson` can choose by the first literal field in the text, and `fromJsonValue` looks at all of them, so the `path`
+// can differ if two literal fields disagree.
+//
+// Not yet: a whole-number literal that does not fit an `i32` doesn't tell two records apart.
 
 // `self` read as a `T`, or the first error met: `fromJson<Config>(text)`. A key that `T` has no field for is dropped, or
 // "unknown" with `strict: true`; a missing one is `null` where the field takes it; `8080.0` is an `i32`. `T` is built of

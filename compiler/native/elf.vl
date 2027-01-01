@@ -1,4 +1,4 @@
-// A static ELF file for x86-64 Linux: a header, the parts of memory that it fills, and sections for the tools that ask for
+// A static ELF file for Linux: a header, the parts of memory that it fills, and sections for the tools that ask for
 // them, with no linker behind it. The system loads it where it likes: addresses here count from there.
 
 // `size` bytes of memory at address `at`, a multiple of `PAGE`: `bytes`, no more than `size`, then zeros. `mode` adds up `READ`,
@@ -24,7 +24,6 @@ export const WRITE = 2
 export const READ = 4
 export const PAGE = 4096
 
-const EM_X86_64 = 62
 const PT_LOAD = 1
 // Its mode is that of the stack the system gives: without it, code there may run.
 const PT_GNU_STACK = 0x6474e551
@@ -47,6 +46,7 @@ function putEntry(
   from: i32,
   size: i64,
   s: Segment,
+  page: i32,
 ) {
   put(out, kind as i64, 4)
   put(out, mode as i64, 4)
@@ -55,15 +55,23 @@ function putEntry(
   put(out, s.at, 8)
   put(out, size, 8)
   put(out, s.size, 8)
-  put(out, PAGE as i64, 8)
+  put(out, page as i64, 8)
 }
 
 function pageUp(n: i32): i32 { return (n + PAGE - 1) & -PAGE }
 
-// The file of a program whose first instruction is at `start`. Each segment's bytes begin on a page of the file, as the
-// system maps them. One that breaks the rules of `Segment` traps. Where the first segment leaves the first page free, the
-// headers are mapped there.
+// Where the bytes of `s` stand in the file, from `from` on: as far into a page of the system's as in memory.
+function placeIn(from: i32, s: Segment, page: i32): i32 {
+  const at = pageUp(from)
+  return at + ((s.at as% i32 - at) & (page - 1))
+}
+
+// The file of a program for `processor`, whose systems have pages of up to `page` bytes, with its first instruction at
+// `start`. Each segment's bytes stand where the system can map them (`placeIn`). One that breaks the rules of
+// `Segment` traps. Where the first segment leaves the first page free, the headers are mapped there.
 export function elfFile(
+  processor: i32,
+  page: i32,
   start: i64,
   segments: Segment[],
   sections: Section[] | null = null,
@@ -74,7 +82,7 @@ export function elfFile(
   const out: u8[] = [0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   // A program for any address.
   put(out, 3, 2)
-  put(out, EM_X86_64 as i64, 2)
+  put(out, processor as i64, 2)
   put(out, 1, 4)
   put(out, start, 8)
   put(out, HEADER as i64, 8)
@@ -94,22 +102,26 @@ export function elfFile(
       0,
       size,
       { at: 0, mode: READ, bytes: [], size },
+      page,
     )
   }
-  let from = pageUp(head)
+  let from = head
   for s in segments {
     if s.at % PAGE as i64 != 0 || s.size < s.bytes.length as i64 { __trap__() }
-    putEntry(out, PT_LOAD, s.mode, from, s.bytes.length as i64, s)
-    from = pageUp(from + s.bytes.length)
+    from = placeIn(from, s, page)
+    putEntry(out, PT_LOAD, s.mode, from, s.bytes.length as i64, s, page)
+    from += s.bytes.length
   }
   const stack: Segment = { at: 0, mode: READ | WRITE, bytes: [], size: 0 }
-  putEntry(out, PT_GNU_STACK, stack.mode, 0, 0, stack)
+  putEntry(out, PT_GNU_STACK, stack.mode, 0, 0, stack, page)
+  from = head
   for s in segments {
+    from = placeIn(from, s, page) + s.bytes.length
     if s.bytes.length == 0 { continue }
-    while out.length % PAGE != 0 { out.push(0) }
+    while out.length < from - s.bytes.length { out.push(0) }
     for x in s.bytes { out.push(x) }
   }
-  if sections != null { putSections(out, segments, sections) }
+  if sections != null { putSections(out, segments, sections, page) }
   return out
 }
 
@@ -120,7 +132,12 @@ function set(out: u8[], at: i32, x: i64, size: i32) {
 
 // Puts the sections and their table behind the segments, and says so in the header. The first is none, as the format has
 // it, and the last holds the names.
-function putSections(out: u8[], segments: Segment[], sections: Section[]) {
+function putSections(
+  out: u8[],
+  segments: Segment[],
+  sections: Section[],
+  page: i32,
+) {
   const names: u8[] = [0]
   const table: u8[] = []
   put(table, 0, SECTION)
@@ -132,13 +149,14 @@ function putSections(out: u8[], segments: Segment[], sections: Section[]) {
     const bytes = s.bytes
     if bytes == null {
       // The segments' bytes stand in the file in their order.
-      from = pageUp(HEADER)
+      from = HEADER
       for p in segments {
+        from = placeIn(from, p, page)
         if s.at >= p.at && s.at < p.at + p.size {
           from += (s.at - p.at) as% i32
           break
         }
-        from = pageUp(from + p.bytes.length)
+        from += p.bytes.length
       }
     } else {
       while out.length % 8 != 0 { out.push(0) }

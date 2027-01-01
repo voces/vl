@@ -1,4 +1,4 @@
-// A program's closed IR as an ELF file for x86-64 Linux. What a program needs and has no code here is refused by name.
+// A program's closed IR as an ELF file for Linux. What a program needs and has no code here is refused by name.
 import { Closed } from "../core/closed"
 import { HELP_F64_REM } from "../gen_state"
 import { sortStable } from "../listutil"
@@ -27,10 +27,10 @@ import {
   writeStart,
   writeTraps,
 } from "./start"
-import { rawClosed } from "./raw"
+import { Raw, rawClosed } from "./raw"
 import { X64 } from "./x64_machine"
-import { bind, link, newAsm, newLabel, trapLabel } from "./asm"
-import { newLines } from "../source_places"
+import { Machine, bind, link, newAsm, newLabel, trapLabel } from "./asm"
+import { Lines, newLines } from "../source_places"
 
 // Where the code stands in memory, behind the page of the file's headers, whose place debuggers compare.
 export const CODE_PAGE: i64 = PAGE as i64
@@ -52,10 +52,38 @@ export function nativeFile(
   shape: Shape = PLAIN,
   colors: boolean = false,
   folder: string | null = null,
+  machine: Machine = X64,
 ): Native {
   const lines = newLines()
-  const { closed: p, wides, ats } = rawClosed(closed, lines)
-  const a = newAsm(X64)
+  const raw = rawClosed(closed, lines)
+  const near = tryFile(
+    raw,
+    lines,
+    checks,
+    shape,
+    colors,
+    folder,
+    machine,
+    false,
+  )
+  return near
+    ?? tryFile(raw, lines, checks, shape, colors, folder, machine, true)
+    ?? __trap__()
+}
+
+// The same, or null where a short branch of the processor doesn't reach its label and `isFar` has not ruled them out.
+function tryFile(
+  raw: Raw,
+  lines: Lines,
+  checks: boolean,
+  shape: Shape,
+  colors: boolean,
+  folder: string | null,
+  machine: Machine,
+  isFar: boolean,
+): Native | null {
+  const { closed: p, wides, ats } = raw
+  const a = newAsm(machine, isFar)
   const table = tableOf(p.reps.types, shape.sizes)
   const { firsts, constants } = constantsOf(
     table,
@@ -151,7 +179,7 @@ export function nativeFile(
     bind(a, g.texts[text] ?? __trap__())
     for x in text.bytes() { a.code.push(x) }
   }
-  if !link(a) { __trap__() }
+  if !link(a) { return null }
   if a.torn != "" { g.wrong.push(a.torn + ": a place with two ways back") }
   const map = () => mapOf(g, a.labels[start], codeEnd)
   const code: Segment = {
@@ -162,9 +190,11 @@ export function nativeFile(
   }
   return {
     file: elfFile(
+      machine.elf,
+      machine.page,
       CODE_PAGE + a.labels[start] as i64,
       [code],
-      if folder == null { null } else { debugSections(map(), CODE_PAGE, a.code.length, folder) },
+      if folder == null { null } else { debugSections(map(), CODE_PAGE, a.code.length, folder, machine) },
     ),
     refused: [],
     wrong: g.wrong,
