@@ -120,7 +120,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
   and the native build. A loop in the host that calls `__vl_turn__` would close it. Until then no host runs a program with both `std:timer` and `std:wasm`, and each names
   another one. `vl test` names `--engine=node` too, which it doesn't take.
 - The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `messageBytes`, gives a server 20 seconds to
-  agree, and ends a connection that a server leaves open behind its own goodbye. Where a server never answers a goodbye, std tells the
+  agree, and ends a connection whose server takes too little of what waits, or leaves it open behind its own goodbye. Where a server never answers a goodbye, std tells the
   end after 2 to 3 seconds, but Node has no call that cuts the connection, so a Node process stays alive until the server does.
 - `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports
   of `std:net` that pause and resume a listener would give this one place.

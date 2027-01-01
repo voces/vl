@@ -1786,7 +1786,9 @@ s.send("hello") // goes out once it is open
 ```
 
 If there is no connection, or `s.close` comes before `open`, `close` gets 1006, and what was sent before is lost. `s.close` takes
-only the codes 1000 and 3000 to 4999 here. What differs by host, such as `limits` and `wss:`, is in the module's source.
+only the codes 1000 and 3000 to 4999 here. A native program can't
+open `wss:` addresses so far, and a page that came over `https:` can open no others. Only a native program keeps to
+`messageBytes` and `pingSeconds`. In a page and in Node a server that broke a rule gives 1006.
 
 > Why: A browser lets each page open a WebSocket to each server and sends the user's cookies along, so a server that
 > took every page would let other websites act for its users. Functions for `message` and `close`, and not a loop that waits,

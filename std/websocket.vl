@@ -20,7 +20,7 @@ import {
   send as sendTo,
 } from "std:net"
 import { callSoon, eachTurn } from "std:loop"
-import { cancel, every } from "std:timer"
+import { Timer, cancel, every } from "std:timer"
 import { randomBytes } from "std:random"
 import { stderr, writeLine } from "std:io"
 import {
@@ -177,8 +177,7 @@ export function upgrade(
 // Opens a WebSocket to `url`, as `"ws://127.0.0.1:8080/play"`: in a web page and in Node with the host's own, and in a native
 // Linux program, which so far has no TLS and reaches only a host in numbers or `localhost`. `start` is called at once for
 // what to call later. What is sent before `open` goes out with it, unless `close` comes first. If there is no connection, or
-// the server refuses, `close` gets 1006, and the reason as far as the host tells it. A native program waits 20 seconds, and it
-// alone keeps to all of `limits`.
+// the server refuses, `close` gets 1006, and the reason as far as the host tells it. Only a native program keeps to all of `limits`.
 export function connect(
   url: string,
   start: (Socket) => SocketHandlers,
@@ -349,7 +348,8 @@ function pushBig(out: u8[], x: i64, n: i32) {
 // - In a page (`vl build --target=browser`) and in Node (`--target=node`, from version 22) the host opens the socket. So it
 //   can be a `wss:` one, and from a page of `https:` it has to be. The host may send cookies and an `origin`. A page doesn't
 //   learn why a connection failed.
-// - A native program (`--target=linux-x64`) sends no `origin` and offers no compression.
+// - A native program (`--target=linux-x64`) sends no `origin` and offers no compression. It waits 20 seconds for a
+//   connection.
 // - An address that is none doesn't stop the program: `close` gets 1006 and the reason, as for a server that isn't there.
 // - It offers no protocols and follows no redirects. A server that chooses a protocol is refused.
 // - The server pings, and ends a connection on which nothing comes back. So does a native program. A page and Node don't, so
@@ -927,6 +927,8 @@ type Hosted = {
   handlers: SocketHandlers | null,
   isOpen: boolean,
   isClosing: boolean,
+  // Runs from this side's goodbye to the end.
+  clock: Timer | null,
 }
 
 // Those that haven't ended, by the host's number.
@@ -943,6 +945,7 @@ function openByHost(
     handlers: null,
     isOpen: false,
     isClosing: fault != null,
+    clock: null,
   }
   eachTurn(takeEvents)
   const id = if fault == null { __websocket_open__(url.bytes()) } else { -1 }
@@ -973,13 +976,10 @@ function openByHost(
       end(code, reason)
       // A host may wait for ever for the server's goodbye.
       let passed = -1
-      every(1000, (t) => {
-        if !hosted.has(id) {
-          t.cancel()
-        } else if __websocket_unsent__(id) == 0 {
-          passed += 1
-          if passed == PARTING { end(BROKEN, NO_GOODBYE) }
-        }
+      own.clock = every(1000, (_) => {
+        if __websocket_unsent__(id) > 0 { return }
+        passed += 1
+        if passed == PARTING { end(BROKEN, NO_GOODBYE) }
       })
     },
   }
@@ -1017,6 +1017,7 @@ function takeEvents() {
       if f != null { f() }
     } else if kind == 3 {
       own.isClosing = true
+      own.clock?.cancel()
       hosted.delete(id)
       const reason = data.slice(2, data.length).decodeUtf8Lossy()
       const f = own.handlers?.close

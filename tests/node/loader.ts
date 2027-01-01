@@ -784,7 +784,9 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
       while (b.lines.length < 2) await pause(5);
       b.x.send("unheard");
       b.x.close(4000, "é".repeat(70));
+      const from = performance.now();
       await b.vl.ended;
+      assertEq(performance.now() - from < 900, true, "`ended` comes with the end of the last socket");
       assertEq(b.lines.slice(2), [`closed 4000 ${"é".repeat(61)} false`], "a long reason is cut, and no message comes");
 
       const slow = await begun(url, 2);
