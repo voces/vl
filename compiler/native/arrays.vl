@@ -6,25 +6,13 @@ import {
   NOTE_LOSES,
   behind,
   findRoom,
-  inObject,
-  isYoung,
   loadPart,
   newObject,
   objectIn,
   putPart,
   putRef,
+  unlessYoung,
 } from "./objects"
-import {
-  Fn,
-  Gen,
-  NEXT,
-  ROOM_END,
-  XMM1,
-  inReg,
-  mov,
-  refuse,
-  trapTo,
-} from "./gen"
 import {
   HEAD_STAYS,
   LARGEST,
@@ -33,65 +21,38 @@ import {
   STEP_BITS,
   arrayBytes,
   headOf,
+  inObject,
   wideOf,
 } from "./layout"
+import { Fn, Gen, NEXT, ROOM_END, inReg, refuse } from "./gen"
 import { FULL, MARKS_AT, NOTED_END_AT, youngEnd } from "./collect"
 import { Mem, Place } from "./machine"
 import {
-  ADD,
-  AND,
+  A0,
+  A1,
   Asm,
-  CC_A,
-  CC_AE,
-  CC_B,
-  CC_BE,
-  CC_E,
-  CC_L,
-  CC_NE,
-  CMP,
-  LEA,
-  MOV,
-  MOV8_TO,
-  MOVD,
-  MOVD_TO,
-  MOVSD,
-  MOVSD_TO,
-  MOVUPS,
-  MOVUPS_TO,
-  MOVZX8,
-  MOV_TO,
-  OR,
-  R11,
-  R14,
-  R15,
-  RAX,
-  RCX,
-  RDI,
-  RDX,
-  RSI,
-  SHL,
-  SHR,
-  SUB,
-  TEST,
-  XMM0,
-  XORPS,
+  F0,
+  F1,
+  HEAP_START,
+  T0,
+  T1,
+  T2,
+  T3,
+  THREAD,
   bind,
-  callSmall,
+  change,
+  changeBy,
   enter,
-  ins,
-  insImm,
-  jcc,
-  jmp,
   memAt,
+  mov,
+  movBits,
   movImm,
   newLabel,
-  pop,
-  push,
-  ret,
-  shift,
-  shiftCl,
-  storeImm,
-} from "./x64"
+  read32,
+  trapTo,
+  when,
+  whenIs,
+} from "./asm"
 
 const OUT_OF_BOUNDS = "out of bounds array access"
 
@@ -114,16 +75,15 @@ function kindOfArray(g: Gen, heap: i32): Kind | null {
 function mustHave(g: Gen, fn: Fn, k: Kind, r: i32, at: Opnd) {
   if !g.shape.moves { return }
   const a = g.a
-  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  ins(a, CMP, false, RCX, inObject(r, k.l.count))
-  jcc(a, CC_AE, trapTo(g, OUT_OF_BOUNDS))
+  read32(a, T1, inReg(g, fn, at, T1))
+  when(a, T1, "geu", inObject(r, k.l.count), trapTo(g.a, OUT_OF_BOUNDS), "i32")
 }
 
 // The place `rcx` elements behind register `r`. It changes rcx.
 function stepped(a: Asm, k: Kind, r: i32): Mem {
-  if k.wide <= 3 { return { base: r, index: RCX, scale: k.wide, disp: 0 } }
-  ins(a, ADD, true, RCX, RCX)
-  return { base: r, index: RCX, scale: 3, disp: 0 }
+  if k.wide <= 3 { return { base: r, index: T1, scale: k.wide, disp: 0 } }
+  change(a, "add", T1, T1)
+  return { base: r, index: T1, scale: 3, disp: 0 }
 }
 
 // The place of element `at` of array `o`, by way of rax and rcx.
@@ -137,10 +97,10 @@ function elementOf(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd): Mem {
       return inObject(r, k.l.size + n * k.l.each)
     }
   }
-  ins(a, LEA, true, RAX, inObject(r, k.l.size))
+  a.m.address(a, T0, inObject(r, k.l.size))
   // An `i32` may have anything in the other half of its register.
-  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  return stepped(a, k, RAX)
+  read32(a, T1, inReg(g, fn, at, T1))
+  return stepped(a, k, T0)
 }
 
 // The operation `r` on an array, whose value goes to `to`.
@@ -151,20 +111,20 @@ export function rawArray(g: Gen, fn: Fn, r: RRawOp, to: Place) {
   if r.rwOp == "array.get" {
     loadPart(g, k.of, elementOf(g, fn, k, x[0], x[1]), to, r.rwImm == 1)
   } else if r.rwOp == "array.len" {
-    ins(g.a, MOV, false, RAX, inObject(objectIn(g, fn, x[0]), k.l.count))
-    mov(g.a, to, RAX)
+    read32(g.a, T0, inObject(objectIn(g, fn, x[0]), k.l.count))
+    mov(g.a, to, T0)
   } else if r.rwOp == "array.new_default" {
     newZeros(g, fn, k, r.rwHeap, x[0])
-    mov(g.a, to, RAX)
+    mov(g.a, to, T0)
   } else {
     const size = arrayBytes(k.l, x.length)
     if size > LARGEST { return refuse(g, "an array of so many given elements") }
     newObject(g, fn, r.rwHeap, size)
-    storeImm(g.a, false, inObject(RAX, k.l.count), x.length)
+    g.a.m.write(g.a, "i32", { bits: x.length }, inObject(T0, k.l.count), T3)
     for o, i in x {
-      putPart(g, fn, k.of, inObject(RAX, k.l.size + i * k.l.each), o, RCX, true)
+      putPart(g, fn, k.of, inObject(T0, k.l.size + i * k.l.each), o, T1, true)
     }
-    mov(g.a, to, RAX)
+    mov(g.a, to, T0)
   }
 }
 
@@ -177,9 +137,9 @@ export function effArray(g: Gen, fn: Fn, n: SRawOp) {
     "array.set" => {
       const to = elementOf(g, fn, k, x[0], x[1])
       if k.of.hpAs == "ref" {
-        putRef(g, fn, x[0], k.of, to, x[2], RDX)
+        putRef(g, fn, x[0], k.of, to, x[2], T2)
       } else {
-        putPart(g, fn, k.of, to, x[2], RDX)
+        putPart(g, fn, k.of, to, x[2], T2)
       }
     }
     "array.copy" => copyArray(g, fn, k, x)
@@ -201,32 +161,26 @@ function addressIn(
 ) {
   const a = g.a
   const r = objectIn(g, fn, o, t)
-  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  ins(a, MOV, false, R11, inReg(g, fn, n, R11))
-  ins(a, ADD, true, RCX, R11)
-  ins(a, MOV, false, R11, inObject(r, k.l.count))
-  ins(a, CMP, true, RCX, R11)
-  jcc(a, CC_A, trapTo(g, OUT_OF_BOUNDS))
-  ins(a, LEA, true, t, inObject(r, k.l.size))
+  read32(a, T1, inReg(g, fn, at, T1))
+  read32(a, T3, inReg(g, fn, n, T3))
+  change(a, "add", T1, T3)
+  read32(a, T3, inObject(r, k.l.count))
+  when(a, T1, "gtu", T3, trapTo(g.a, OUT_OF_BOUNDS))
+  a.m.address(a, t, inObject(r, k.l.size))
   if at is OImm && at.oiBits == 0 { return }
-  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  ins(a, LEA, true, t, stepped(a, k, t))
+  read32(a, T1, inReg(g, fn, at, T1))
+  a.m.address(a, t, stepped(a, k, t))
 }
 
 // Copies as wasm's `array.copy` does: to array `x[0]` from element `x[1]` on, `x[4]` elements of array `x[2]` from `x[3]` on.
 // Where they are references, that is one write of several to `x[0]`.
 function copyArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   const a = g.a
-  addressIn(g, fn, k, x[0], x[1], x[4], RDX)
-  addressIn(g, fn, k, x[2], x[3], x[4], RAX)
-  ins(a, MOV, false, RCX, inReg(g, fn, x[4], RCX))
-  if k.wide > 0 { shift(a, SHL, true, RCX, k.wide) }
-  callSmall(
-    a,
-    g.runtime.copy,
-    [RAX, RDX, RCX],
-    [RAX, RCX, RDX, R11, XMM0, XMM1],
-  )
+  addressIn(g, fn, k, x[0], x[1], x[4], T2)
+  addressIn(g, fn, k, x[2], x[3], x[4], T0)
+  read32(a, T1, inReg(g, fn, x[4], T1))
+  if k.wide > 0 { changeBy(a, "shl", T1, k.wide) }
+  a.m.callSmall(a, g.runtime.copy, [T0, T2, T1], [T0, T1, T2, T3, F0, F1])
   noteSeveral(g, fn, k, x[0], x[1], x[4])
 }
 
@@ -235,16 +189,17 @@ function noteSeveral(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd) {
   if k.of.hpAs != "ref" { return }
   const a = g.a
   const done = newLabel(a)
-  insImm(a, CMP, true, inReg(g, fn, o, RAX), youngEnd(g.shape))
-  jcc(
+  whenIs(
     a,
-    CC_AE,
+    inReg(g, fn, o, T0),
+    "geu",
+    youngEnd(g.shape),
     behind(g, fn, () => {
-      addressIn(g, fn, k, o, at, n, RAX)
-      ins(a, MOV, false, RCX, inReg(g, fn, n, RCX))
-      ins(a, LEA, true, RCX, { base: RAX, index: RCX, scale: k.wide, disp: 0 })
-      callSmall(a, g.runtime.note, [RAX, RCX], NOTE_LOSES)
-      jmp(a, done)
+      addressIn(g, fn, k, o, at, n, T0)
+      read32(a, T1, inReg(g, fn, n, T1))
+      a.m.address(a, T1, { base: T0, index: T1, scale: k.wide, disp: 0 })
+      a.m.callSmall(a, g.runtime.note, [T0, T1], NOTE_LOSES)
+      a.m.jump(a, done)
     }),
   )
   bind(a, done)
@@ -255,23 +210,22 @@ function fillArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   const a = g.a
   const top = newLabel(a)
   const done = newLabel(a)
-  addressIn(g, fn, k, x[0], x[1], x[3], RAX)
-  ins(a, MOV, false, RCX, inReg(g, fn, x[3], RCX))
-  ins(a, LEA, true, RCX, stepped(a, k, RAX))
+  addressIn(g, fn, k, x[0], x[1], x[3], T0)
+  read32(a, T1, inReg(g, fn, x[3], T1))
+  a.m.address(a, T1, stepped(a, k, T0))
   bind(a, top)
-  ins(a, CMP, true, RAX, RCX)
-  jcc(a, CC_AE, done)
-  const to = memAt(RAX, 0)
-  putPart(g, fn, k.of, to, x[2], RDX, true)
-  insImm(a, ADD, true, RAX, k.l.each)
-  jmp(a, top)
+  when(a, T0, "geu", T1, done)
+  const to = memAt(T0, 0)
+  putPart(g, fn, k.of, to, x[2], T2, true)
+  changeBy(a, "add", T0, k.l.each)
+  a.m.jump(a, top)
   bind(a, done)
   noteSeveral(g, fn, k, x[0], x[1], x[3])
 }
 
 // ── new arrays ───────────────────────────────────────────────────────────────
 
-const SMALL = [RAX, RCX, RDX, R11, XMM0]
+const SMALL = [T0, T1, T2, T3, F0]
 
 // Puts a new array of `n` zeros in rax.
 function newZeros(g: Gen, fn: Fn, k: Kind, heap: i32, n: Opnd) {
@@ -281,21 +235,22 @@ function newZeros(g: Gen, fn: Fn, k: Kind, heap: i32, n: Opnd) {
   const have = newLabel(a)
   const id = fn.now
   const ready = () => {
-    ins(a, MOV, false, RAX, inReg(g, fn, n, RAX))
-    movImm(a, RCX, head as i64)
+    read32(a, T0, inReg(g, fn, n, T0))
+    movImm(a, T1, head as i64)
   }
   ready()
-  callSmall(a, g.runtime.arrays[k.wide], [RAX, RCX], SMALL)
-  ins(a, TEST, true, RAX, RAX)
-  jcc(
+  a.m.callSmall(a, g.runtime.arrays[k.wide], [T0, T1], SMALL)
+  whenIs(
     a,
-    CC_E,
+    T0,
+    "eq",
+    0,
     behind(g, fn, () => {
       findRoom(g, fn, id)
-      mov(a, RDX, RAX)
+      mov(a, T2, T0)
       ready()
-      callSmall(a, g.runtime.fills[k.wide], [RAX, RCX, RDX], SMALL)
-      jmp(a, have)
+      a.m.callSmall(a, g.runtime.fills[k.wide], [T0, T1, T2], SMALL)
+      a.m.jump(a, have)
     }),
   )
   bind(a, have)
@@ -318,39 +273,36 @@ function writeNote(g: Gen) {
   const had = newLabel(a)
   const done = newLabel(a)
   enter(a, g.runtime.note, "__note_writes__")
-  push(a, RSI)
-  push(a, RDI)
-  mov(a, RSI, RCX)
+  a.m.push(a, A1)
+  a.m.push(a, A0)
+  mov(a, A1, T1)
   bind(a, top)
-  ins(a, CMP, true, RAX, RSI)
-  jcc(a, CC_AE, done)
-  ins(a, MOV, sizes.ref == 8, RDX, memAt(RAX, 0))
-  isYoung(g, RDX, RDX)
-  jcc(a, CC_AE, next)
-  mov(a, RCX, RAX)
-  ins(a, SUB, true, RCX, R14)
-  shift(a, SHR, true, RCX, if sizes.ref == 8 { 3 } else { 2 })
-  mov(a, RDI, RCX)
-  shift(a, SHR, true, RDI, 6)
-  mov(a, R11, memAt(R15, MARKS_AT))
-  ins(a, LEA, true, R11, { base: R11, index: RDI, scale: 3, disp: 0 })
-  movImm(a, RDX, 1)
-  shiftCl(a, SHL, true, RDX)
-  insImm(a, CMP, true, memAt(R11, 0), 0)
-  jcc(a, CC_NE, had)
-  mov(a, RCX, memAt(R15, NOTED_END_AT))
-  mov(a, memAt(RCX, 0), RDI)
-  insImm(a, ADD, true, memAt(R15, NOTED_END_AT), 8)
+  when(a, T0, "geu", A1, done)
+  a.m.read(a, if sizes.ref == 8 { "i64" } else { "i32" }, memAt(T0, 0), 0, T2)
+  unlessYoung(g, T2, T2, next)
+  mov(a, T1, T0)
+  change(a, "sub", T1, HEAP_START)
+  changeBy(a, "shru", T1, if sizes.ref == 8 { 3 } else { 2 })
+  mov(a, A0, T1)
+  changeBy(a, "shru", A0, 6)
+  mov(a, T3, memAt(THREAD, MARKS_AT))
+  a.m.address(a, T3, { base: T3, index: A0, scale: 3, disp: 0 })
+  movImm(a, T2, 1)
+  change(a, "shl", T2, T1)
+  whenIs(a, memAt(T3, 0), "ne", 0, had)
+  mov(a, T1, memAt(THREAD, NOTED_END_AT))
+  mov(a, memAt(T1, 0), A0)
+  changeBy(a, "add", memAt(THREAD, NOTED_END_AT), 8)
   bind(a, had)
-  ins(a, OR, true, RDX, memAt(R11, 0))
-  mov(a, memAt(R11, 0), RDX)
+  change(a, "or", T2, memAt(T3, 0))
+  mov(a, memAt(T3, 0), T2)
   bind(a, next)
-  insImm(a, ADD, true, RAX, sizes.ref)
-  jmp(a, top)
+  changeBy(a, "add", T0, sizes.ref)
+  a.m.jump(a, top)
   bind(a, done)
-  pop(a, RDI)
-  pop(a, RSI)
-  ret(a)
+  a.m.pop(a, A0)
+  a.m.pop(a, A1)
+  a.m.giveBack(a)
 }
 
 function writeNew(g: Gen, wide: i32) {
@@ -369,58 +321,58 @@ function writeNew(g: Gen, wide: i32) {
   const last = newLabel(a)
   const done = newLabel(a)
   enter(a, g.runtime.arrays[wide], "__new_array__")
-  mov(a, R11, RAX)
-  if wide > 0 { shift(a, SHL, true, R11, wide) }
-  insImm(a, ADD, true, R11, first + STEP - 1)
-  shift(a, SHR, true, R11, STEP_BITS)
-  insImm(a, CMP, true, RAX, most)
-  jcc(a, CC_A, none)
-  mov(a, RDX, NEXT)
-  ins(a, ADD, true, R11, RDX)
-  ins(a, CMP, true, R11, ROOM_END)
-  jcc(a, CC_A, full)
-  mov(a, NEXT, R11)
-  jmp(a, fill)
+  mov(a, T3, T0)
+  if wide > 0 { changeBy(a, "shl", T3, wide) }
+  changeBy(a, "add", T3, first + STEP - 1)
+  changeBy(a, "shru", T3, STEP_BITS)
+  whenIs(a, T0, "gtu", most, none)
+  mov(a, T2, NEXT)
+  change(a, "add", T3, T2)
+  when(a, T3, "gtu", ROOM_END, full)
+  mov(a, NEXT, T3)
+  a.m.jump(a, fill)
   bind(a, full)
-  ins(a, SUB, true, R11, RDX)
+  change(a, "sub", T3, T2)
   bind(a, none)
   // A length below 0 is what a sum too large for an `i32` wraps to. No array reaches 4 GB, or 2^31 elements: so four
   // bytes for each of a list of characters, and one byte more behind a text, never wrap to a length above 0.
   const longest = if wide == 0 { 0x7fff0000 } else { 0x7fff8000 >> (wide - 1) }
-  insImm(a, CMP, false, RAX, longest)
-  jcc(a, CC_A, g.labels[FULL] ?? __trap__())
-  mov(a, RCX, R11)
-  movImm(a, RAX, 0)
-  ret(a)
+  whenIs(a, T0, "gtu", longest, g.labels[FULL] ?? __trap__(), "i32")
+  mov(a, T1, T3)
+  movImm(a, T0, 0)
+  a.m.giveBack(a)
   enter(a, g.runtime.fills[wide], "__fill_array__")
-  insImm(a, CMP, true, RAX, most)
-  jcc(a, CC_BE, fill)
-  insImm(a, OR, false, RCX, HEAD_STAYS)
+  whenIs(a, T0, "leu", most, fill)
+  changeBy(a, "or", T1, HEAD_STAYS, false)
   bind(a, fill)
-  ins(a, LEA, true, RDX, { base: R14, index: RDX, scale: STEP_BITS, disp: 0 })
-  ins(a, MOV_TO, sizes.header == 8, RCX, memAt(RDX, 0))
+  a.m.address(a, T2, { base: HEAP_START, index: T2, scale: STEP_BITS, disp: 0 })
+  a.m.write(
+    a,
+    if sizes.header == 8 { "i64" } else { "i32" },
+    T1,
+    memAt(T2, 0),
+    T3,
+  )
   // Zeros from behind the first eight bytes to the end, from the end down, and then the length, which may stand there.
-  mov(a, RCX, RAX)
-  if wide > 0 { shift(a, SHL, true, RCX, wide) }
-  insImm(a, ADD, true, RCX, first - 1)
-  insImm(a, AND, true, RCX, -STEP)
-  ins(a, LEA, true, R11, memAt(RDX, STEP))
-  ins(a, XORPS, false, XMM0, XMM0)
+  mov(a, T1, T0)
+  if wide > 0 { changeBy(a, "shl", T1, wide) }
+  changeBy(a, "add", T1, first - 1)
+  changeBy(a, "and", T1, -STEP)
+  a.m.address(a, T3, memAt(T2, STEP))
+  movBits(a, F0, "f64", 0)
   bind(a, top)
-  insImm(a, SUB, true, RCX, 16)
-  jcc(a, CC_L, last)
-  ins(a, MOVUPS_TO, false, XMM0, { base: R11, index: RCX, scale: 0, disp: 0 })
-  jmp(a, top)
+  a.m.take(a, T1, 16, "lt", last)
+  a.m.write(a, "v128", F0, { base: T3, index: T1, scale: 0, disp: 0 }, T3)
+  a.m.jump(a, top)
   bind(a, last)
-  insImm(a, CMP, true, RCX, -STEP)
-  jcc(a, CC_NE, done)
-  ins(a, MOVSD_TO, false, XMM0, memAt(R11, 0))
+  whenIs(a, T1, "ne", -STEP, done)
+  a.m.write(a, "f64", F0, memAt(T3, 0), T3)
   bind(a, done)
-  ins(a, MOV_TO, false, RAX, memAt(RDX, count))
-  mov(a, RAX, RDX)
-  ins(a, SUB, true, RAX, R14)
-  shift(a, SHR, true, RAX, STEP_BITS)
-  ret(a)
+  a.m.write(a, "i32", T0, memAt(T2, count), T3)
+  mov(a, T0, T2)
+  change(a, "sub", T0, HEAP_START)
+  changeBy(a, "shru", T0, STEP_BITS)
+  a.m.giveBack(a)
 }
 
 // The two ends are read before anything is written, so it is right for places that overlap. What is longer goes from the
@@ -434,80 +386,70 @@ function writeCopy(g: Gen) {
   const done = newLabel(a)
   enter(a, g.runtime.copy, "__copy__")
   const at = (r: i32, disp: i32): Mem => memAt(r, disp)
-  const end = (r: i32, disp: i32): Mem => ({ base: r, index: RCX, scale: 0, disp })
-  insImm(a, CMP, true, RCX, 16)
-  jcc(a, CC_B, under16)
-  insImm(a, CMP, true, RCX, 32)
-  jcc(a, CC_A, over32)
-  ins(a, MOVUPS, false, XMM0, at(RAX, 0))
-  ins(a, MOVUPS, false, XMM1, end(RAX, -16))
-  ins(a, MOVUPS_TO, false, XMM0, at(RDX, 0))
-  ins(a, MOVUPS_TO, false, XMM1, end(RDX, -16))
-  ret(a)
+  const end = (r: i32, disp: i32): Mem => ({ base: r, index: T1, scale: 0, disp })
+  whenIs(a, T1, "ltu", 16, under16)
+  whenIs(a, T1, "gtu", 32, over32)
+  a.m.read(a, "v128", at(T0, 0), 0, F0)
+  a.m.read(a, "v128", end(T0, -16), 0, F1)
+  a.m.write(a, "v128", F0, at(T2, 0), T3)
+  a.m.write(a, "v128", F1, end(T2, -16), T3)
+  a.m.giveBack(a)
   bind(a, under16)
-  insImm(a, CMP, true, RCX, 8)
-  jcc(a, CC_B, under8)
-  ins(a, MOVSD, false, XMM0, at(RAX, 0))
-  ins(a, MOVSD, false, XMM1, end(RAX, -8))
-  ins(a, MOVSD_TO, false, XMM0, at(RDX, 0))
-  ins(a, MOVSD_TO, false, XMM1, end(RDX, -8))
-  ret(a)
+  whenIs(a, T1, "ltu", 8, under8)
+  a.m.read(a, "f64", at(T0, 0), 0, F0)
+  a.m.read(a, "f64", end(T0, -8), 0, F1)
+  a.m.write(a, "f64", F0, at(T2, 0), T3)
+  a.m.write(a, "f64", F1, end(T2, -8), T3)
+  a.m.giveBack(a)
   bind(a, under8)
-  insImm(a, CMP, true, RCX, 4)
-  jcc(a, CC_B, under4)
-  ins(a, MOV, false, R11, at(RAX, 0))
-  ins(a, MOV, false, RAX, end(RAX, -4))
-  ins(a, MOV_TO, false, R11, at(RDX, 0))
-  ins(a, MOV_TO, false, RAX, end(RDX, -4))
-  ret(a)
+  whenIs(a, T1, "ltu", 4, under4)
+  read32(a, T3, at(T0, 0))
+  read32(a, T0, end(T0, -4))
+  a.m.write(a, "i32", T3, at(T2, 0), T3)
+  a.m.write(a, "i32", T0, end(T2, -4), T3)
+  a.m.giveBack(a)
   bind(a, under4)
-  ins(a, TEST, true, RCX, RCX)
-  jcc(a, CC_E, done)
+  whenIs(a, T1, "eq", 0, done)
   // One to three bytes: the first, the last and the one between.
   const two = newLabel(a)
-  insImm(a, CMP, true, RCX, 3)
-  jcc(a, CC_B, two)
-  ins(a, MOVZX8, false, R11, at(RAX, 1))
-  ins(a, MOVD, true, XMM0, R11)
+  whenIs(a, T1, "ltu", 3, two)
+  a.m.read(a, "i8", at(T0, 1), 0, T3)
+  mov(a, F0, T3)
   bind(a, two)
-  ins(a, MOVZX8, false, R11, at(RAX, 0))
-  ins(a, MOVZX8, false, RAX, end(RAX, -1))
-  ins(a, MOV8_TO, false, R11, at(RDX, 0))
-  ins(a, MOV8_TO, false, RAX, end(RDX, -1))
-  insImm(a, CMP, true, RCX, 3)
-  jcc(a, CC_B, done)
-  ins(a, MOVD_TO, true, XMM0, R11)
-  ins(a, MOV8_TO, false, R11, at(RDX, 1))
+  a.m.read(a, "i8", at(T0, 0), 0, T3)
+  a.m.read(a, "i8", end(T0, -1), 0, T0)
+  a.m.write(a, "i8", T3, at(T2, 0), T3)
+  a.m.write(a, "i8", T0, end(T2, -1), T3)
+  whenIs(a, T1, "ltu", 3, done)
+  mov(a, T3, F0)
+  a.m.write(a, "i8", T3, at(T2, 1), T3)
   bind(a, done)
-  ret(a)
+  a.m.giveBack(a)
   bind(a, over32)
   const back = newLabel(a)
   const up = newLabel(a)
   const down = newLabel(a)
   // The target begins inside the source: from its end down.
-  mov(a, R11, RDX)
-  ins(a, SUB, true, R11, RAX)
-  ins(a, CMP, true, R11, RCX)
-  jcc(a, CC_B, back)
-  ins(a, MOVUPS, false, XMM1, end(RAX, -16))
-  ins(a, LEA, true, R11, end(RDX, -16))
-  ins(a, SUB, true, RAX, RDX)
+  mov(a, T3, T2)
+  change(a, "sub", T3, T0)
+  when(a, T3, "ltu", T1, back)
+  a.m.read(a, "v128", end(T0, -16), 0, F1)
+  a.m.address(a, T3, end(T2, -16))
+  change(a, "sub", T0, T2)
   bind(a, up)
-  ins(a, MOVUPS, false, XMM0, { base: RAX, index: RDX, scale: 0, disp: 0 })
-  ins(a, MOVUPS_TO, false, XMM0, at(RDX, 0))
-  insImm(a, ADD, true, RDX, 16)
-  ins(a, CMP, true, RDX, R11)
-  jcc(a, CC_B, up)
-  ins(a, MOVUPS_TO, false, XMM1, at(R11, 0))
-  ret(a)
+  a.m.read(a, "v128", { base: T0, index: T2, scale: 0, disp: 0 }, 0, F0)
+  a.m.write(a, "v128", F0, at(T2, 0), T3)
+  changeBy(a, "add", T2, 16)
+  when(a, T2, "ltu", T3, up)
+  a.m.write(a, "v128", F1, at(T3, 0), T3)
+  a.m.giveBack(a)
   bind(a, back)
-  ins(a, MOVUPS, false, XMM1, at(RAX, 0))
+  a.m.read(a, "v128", at(T0, 0), 0, F1)
   bind(a, down)
-  ins(a, MOVUPS, false, XMM0, end(RAX, -16))
-  ins(a, MOVUPS_TO, false, XMM0, end(RDX, -16))
-  insImm(a, SUB, true, RCX, 16)
-  insImm(a, CMP, true, RCX, 16)
-  jcc(a, CC_A, down)
-  ins(a, MOVUPS_TO, false, XMM1, at(RDX, 0))
-  ret(a)
+  a.m.read(a, "v128", end(T0, -16), 0, F0)
+  a.m.write(a, "v128", F0, end(T2, -16), T3)
+  changeBy(a, "sub", T1, 16)
+  whenIs(a, T1, "gtu", 16, down)
+  a.m.write(a, "v128", F1, at(T2, 0), T3)
+  a.m.giveBack(a)
 }

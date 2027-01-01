@@ -2,9 +2,18 @@
 //
 // A change is one loop for every kind and width: read the old value, work out the new one, and write that where the old
 // one still stands (`lock cmpxchg`). A program has one thread, so nobody can wake a wait and every wait is a trap.
-import { Gen, Raw, Source, mov, regFrom, trapTo } from "./gen"
-import { Place } from "./machine"
-import { memoryAt } from "./x64_memory"
+import {
+  Asm,
+  RegKind,
+  Source,
+  bind,
+  memAt,
+  mov,
+  newLabel,
+  regFrom,
+  trapTo,
+} from "./asm"
+import { Mem, Place } from "./machine"
 import {
   ADD,
   AND,
@@ -23,66 +32,53 @@ import {
   RDX,
   SUB,
   XOR,
-  bind,
   casLocked,
   ins,
-  insImm,
   jcc,
   jmp,
-  memAt,
   mfence,
   movImm,
-  newLabel,
 } from "./x64"
 
-export function fence(g: Gen) { mfence(g.a) }
+export function fence(a: Asm) { mfence(a) }
 
 export function atomic(
-  g: Gen,
+  a: Asm,
   op: i32,
-  from: Raw,
+  bytes: i32,
+  place: Mem,
   x: Source[],
+  kind: RegKind,
   to: Place | null,
 ) {
-  const a = g.a
-  // The width as a power of 2, which is also what the address is a multiple of.
-  const bytes = from.bytes
-  if bytes > 0 {
-    const at = memAt(regFrom(a, x[0], "i32", RAX), (from.off & 7) as i32)
-    ins(a, LEA, true, R11, at)
-    insImm(a, AND, false, R11, (1 << bytes) - 1)
-    jcc(a, CC_NE, trapTo(g, "unaligned atomic"))
-  }
-  const place = memoryAt(g, from)
   const wide = bytes == 3
-  const of = if wide { "i64" } else { "i32" }
   const read = if bytes == 0 { MOVZX8 } else if bytes == 1 { MOVZX16 } else { MOV }
   if op < 0x10 {
-    if op != 0 { jmp(a, trapTo(g, "atomic wait on non-shared memory")) }
+    if op != 0 { jmp(a, trapTo(a, "atomic wait on non-shared memory")) }
     movImm(a, RAX, 0)
   } else if op < 0x17 {
     ins(a, read, wide, RAX, place)
   } else if op < 0x1e {
-    const v = regFrom(a, x[1], of, RDX)
+    const v = regFrom(a, x[1], kind, RDX)
     const write = if bytes == 0 { MOV8_TO } else if bytes == 1 { MOV16_TO } else { MOV_TO }
     ins(a, write, wide, v, place)
     return mfence(a)
   } else {
-    const kind = (op - 0x1e) ~/ 7
+    const way = (op - 0x1e) ~/ 7
     ins(a, LEA, true, RCX, place)
-    if kind == 6 {
-      ins(a, read, wide, RAX, regFrom(a, x[1], of, RAX))
-      casLocked(a, bytes, memAt(RCX, 0), regFrom(a, x[2], of, RDX))
+    if way == 6 {
+      ins(a, read, wide, RAX, regFrom(a, x[1], kind, RAX))
+      casLocked(a, bytes, memAt(RCX, 0), regFrom(a, x[2], kind, RDX))
     } else {
-      const v = regFrom(a, x[1], of, RDX)
+      const v = regFrom(a, x[1], kind, RDX)
       const again = newLabel(a)
       ins(a, read, wide, RAX, memAt(RCX, 0))
       bind(a, again)
-      if kind == 5 {
+      if way == 5 {
         mov(a, R11, v)
       } else {
         mov(a, R11, RAX)
-        ins(a, [ADD, SUB, AND, OR, XOR][kind], wide, R11, v)
+        ins(a, [ADD, SUB, AND, OR, XOR][way], wide, R11, v)
       }
       casLocked(a, bytes, memAt(RCX, 0), R11)
       jcc(a, CC_NE, again)
