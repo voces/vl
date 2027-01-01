@@ -600,7 +600,7 @@ print(k) // prints 1000
 - If the type asked for cannot hold the exact value, that use is refused.
 - If no type is asked for, the constant has its default type ([T2.1](#t2-1), [T2.2](#t2-2)).
 - An unannotated parameter, or one annotated with a type parameter that has no bound, asks for the type
-  that the body needs ([functions.md §T9.5a](functions.md#t9-5a), [§T9.5b](functions.md#t9-5b)).
+  that the body needs ([functions.md §T9.5a](functions.md#t9-5a), [§T9.5b](functions.md#t9-5b), [§T9.5c](functions.md#t9-5c)).
 
 **A float constant never becomes an integer by itself**, even when it is whole. That holds for a number
 written with a fraction or an exponent, and for arithmetic with one.

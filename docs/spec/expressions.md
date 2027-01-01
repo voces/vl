@@ -1032,7 +1032,7 @@ print(f("x")) // prints -1
 
 **A union of numbers is converted** if no member can fail. That is always so for a float type. For `i32`, `i64`, `u32`
 and `u64` it is so if the type holds every value of every member. Otherwise `as`, `as?` and `as!` pick a member, as
-above, and the type must be one. `as%` converts every member:
+above, and `T` must be one if it is one of these four types. `as%` converts every member of a union of integers:
 
 ```vl
 function wide(x: u32 | i32): i64 { return x as i64 }

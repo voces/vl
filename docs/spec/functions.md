@@ -898,8 +898,8 @@ function next(x) {
 print(next(4294967295)) // prints 0
 ```
 
-- **An `i64` beside a `u64`** is refused, since neither converts to the other.
-- **An `i32`.** A use that needs one is refused, such as an index:
+- **Any other use** must take a `u32` or a `u64` ([types.md §T2.6](types.md#t2-6)), or it is refused. An `i32` place
+  does not, such as an index, and a `u64` does not go to an `i64` or an `f64`:
 
 ```vl
 function at(x) {
@@ -909,8 +909,9 @@ function at(x) {
 print(at(1)) // refused: argument 1: index: expected i32, got u32
 ```
 
-> Status: partial: a parameter that is needed as an `i64` or a `u64` first and as a `u32` after that is refused, and so
-> is a literal for one that goes to a `u32 | null` or a `u64 | null`.
+> Status: partial: if the function first needs the parameter as another number type, and as a `u32` or a `u64` after
+> that, the number is refused, or stays an `i32` where the first type is a small integer. A literal is also refused for
+> one that goes to a `u32 | null` or a `u64 | null`.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
