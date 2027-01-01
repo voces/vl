@@ -46,19 +46,19 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 3. **Looks,** a closed list: the object of `.length`, an index or a method (`Walk.passed`), the list of a `for`, the
    subject of `is`, `match` and `== null`, a spread and a hole in a text. What a function does with its argument is not
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
-   (`calls.vl:callTo`). A built-in method that writes (`isWriter`) is a use as well. For `push` the value that goes in decides. To stand beside null
-   or a value made of another kind is no use (`values.vl:used`): they say no type.
-   The object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
-   `b.p`. The receiver of a method is walked as a look. Once its type
-   says which method is called, `onlyLooks` tells whether that one writes or is the program's own, and then the receiver is
-   walked again as a use. A std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
-   `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
+   (`calls.vl:callTo`). A built-in method that writes (`isWriter`) is a use as well. For `push` the value that goes in
+   decides. To stand beside null or a value made of another kind is no use (`values.vl:used`): they say no type. The
+   object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
+   `b.p`. The receiver of a method is walked as a look. Once its type says which method is called, `onlyLooks` tells
+   whether that one writes or is the program's own, and then the receiver is walked again as a use. A std method is a
+   look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a `readonly` list, map or set
+   (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
-   field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest
-   gives its own. A container of others that are open may hand one out, so code that takes its elements uses the record.
-   The record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it
-   is, since what is read of it may be given another function.
+   field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest gives
+   its own. A container of others that are open may hand one out, so code that takes its elements uses the record. The
+   record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it is, since
+   what is read of it may be given another function.
 5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
    elsewhere does, which drops what the arms gave (`opens.vl:usedOutside`). A write by a key, `m[k] = e` or `m.set(k, e)`,
    notes itself before `e` is read at the type of the entries (`values.vl:fills`).
