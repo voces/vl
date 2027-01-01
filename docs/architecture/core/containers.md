@@ -239,11 +239,12 @@ each kind of read and type of slot: it tests which layout the map has (`by_layou
 and gives the result at the slot's. A part goes there by how the two are stored, as an element of such a list does
 (`unions.vl:inSlotOf`, `boxes.vl:crossed`): a storage's type doesn't say which text a field is. Which member of a union
 it goes to is asked of the types, without the literals and nominal types that a storage doesn't keep
-(`unions.vl:memberFor`), and it is then delivered as that member. `unit.vl:viewCall` calls it in place of the read. A
-record stored as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Where the walk knows the set's
-own type, `compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a type that the set can't hold
-gives false. A number of a wider type is one of the set's where converting it to the set's own loses nothing
-(`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
+(`unions.vl:memberFor`), and it is delivered as that. `unit.vl:viewCall` calls it in place of the read. A record stored
+as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Where the walk knows the set's own type,
+`compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a type that the set can't hold gives false.
+A key is walked at the view's type, and a number is one of those (`maps.vl:typeOfKey`), and where the stored set would
+take it as another (`isPastKeys`), `hasEach` answers or refuses it. A number of a wider type is in the set if it
+converts to the set's own exactly (`compiler/core/casts.vl:exactly`). No write goes through a `readonly` slot.
 
 **Containers in a slot of a union.** A list, map or set put there is logged at the members of its own layout alone
 (`storage.vl:pairsFresh`), since a test keeps a container's own type (`types.vl:provedAs`). So where the slot's type has
@@ -267,7 +268,7 @@ into. A layout whose part the field's storage can't hold or convert is another m
 - An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
-- A number read from a map as another type than the one that it is stored as.
+- A number read from a map, or asked of a set through a view, as another type than it is stored as, or than the view gives it.
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 - Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
