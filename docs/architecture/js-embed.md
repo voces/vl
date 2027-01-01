@@ -206,8 +206,8 @@ without the word helpers go a byte a call.
 
 **Live objects.** JavaScript reads a record or a list that an export returns in place, and can't write it. A *live
 type* is a record or list type, alone or beside `null`, that the result of an exported function has, or a part of
-another live type. Maps, sets, functions, unions of records and `flat type` records are opaque. So is a record type that only parameters have, since
-no value of it gets out. `compiler/core/live.vl:livesOf` finds them, and the module exports for live type *n*:
+another live type. Maps, sets, functions, unions of several types and `flat type` records are opaque. So is a record type that
+only parameters have, since no value of it gets out. `compiler/core/live.vl:livesOf` finds them, and the module exports for live type *n*:
 
 - `__vl_live<n>_<i>__` for each field of a record, which reads it, and `__vl_live<n>_size__` and
   `__vl_live<n>_at__` for a list. They are functions of the program, like those of `nullHelpers`, so they follow however
@@ -286,7 +286,8 @@ vl.instance;               // the raw instance
 ## Gaps
 
 - A record, another list and a union of several types don't cross an extern.
-- A union of records, a map, a set and a `flat type` record are opaque to JavaScript, which can't read them in place.
+- A union of several types, a map, a set and a `flat type` record are opaque to JavaScript, which can't read them in place.
+  A `null` in a union that is stored as a box, such as `1 | "a" | null` or two records beside `null`, is opaque with it.
 - A live record costs the program one more reference in each record, which slows loops over many records, most where a
   loop makes them anew.
 - A kind-9 value is a new token at each read, so a field of a `new` number type or a function never equals itself in
