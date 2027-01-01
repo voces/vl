@@ -2,7 +2,7 @@
 //
 //     import { Request, json, serve, text } from "std:http"
 //     const app = (q: Request) => if q.path == "/" { json([1, 2]) } else { text("none", status: 404) }
-//     const server = serve({ port: 8080, request: app })
+//     const server = serve(app, port: 8080)
 //
 // Most tests call `app` with `testRequest`, on any host. `serve` needs `vl build --target=linux-x64`, and only this machine
 // reaches it unless a `host` is given. An error that stops a handler ends the whole server. `text` and `json` are short
@@ -45,48 +45,50 @@ import { stderr, writeLine } from "std:io"
 // The errors of `readJson` and `readText`.
 export { JsonError } from "std:json"
 export { Utf8Error } from "std:utf8"
-// The reason in `close` of `RawHandlers`.
+// The error of `tryServe`, and the reason in `close` of `RawHandlers`.
 export { IoError } from "std:net"
 
 // ── starting and closing a server ──────────────────────────────────────────
 //
-// `serve(options)` starts a server. Its `request` is a function from a request to a response:
+// `serve(app, port: 8080)` starts a server. `app` is a function from a request to a response:
 //
 // ```vl
-// import { JsonError, Request, Response, json, serve, text } from "std:http"
+// import { BadBody, Request, Response, json, serve, text } from "std:http"
 //
 // type Note = { title: string, stars: i32 }
 // const notes: Note[] = []
 //
-// function app(q: Request): Response | JsonError {
+// function app(q: Request): Response | BadBody {
 //   if q.path != "/notes" { return text("nothing here", status: 404) }
 //   if q.method == "GET" { return json(notes) }
 //   if q.method != "POST" { return text("GET or POST", status: 405) }
 //   const note = q.readJson<Note>()
-//   if note is JsonError { return note } // the client gets status 400 and the reason
+//   if note is BadBody { return note } // the client gets status 400 and the reason
 //   notes.push(note)
 //   return json(note, status: 201)
 // }
 //
-// const server = serve({ port: 8080, request: app })
+// const server = serve(app, port: 8080)
 // print("http://localhost:\{server.port}")
 // ```
 //
-// - **`serve` returns at once.** `request` is called when the top-level code has ended, as the functions of
-//   `std:timer` and `std:net` are, for one request at a time. The program stays until the server is closed and its
-//   connections are over.
-// - **A returned `JsonError`** is answered with status 400 and its path and message, such as
-//   `/stars: missing member`.
+// - **`serve` returns at once.** `app` is called when the top-level code has ended, as the functions of `std:timer` and
+//   `std:net` are, for one request at a time. The program stays until the server is closed and its connections are
+//   over.
+// - **A returned `BadBody`**, which `q.readJson` gives for a wrong body, is answered with status 400 and its path and
+//   message, such as `/stars: missing member`. An error of `fromJson` can't be returned: it may be the program's own.
 // - **`port` and `host`** are those of `listen` of `std:net`: without a `host`, only programs on the same machine
 //   reach the server. If the port can't be opened, the program ends with exit code 1 and the reason.
+// - **`tryServe`** takes the same and gives `Server | IoError`, for a program that goes on without the port. If it
+//   doesn't look at the error, it ends at once, as if all were well.
 // - **`server.close()`** takes no more connections, and ends those that wait for a request. On each of the others,
 //   the first request that has begun to come is still answered. What is left after `requestSeconds` ends, except
 //   connections that were handed over.
 // - **The requests of one connection** are answered in their order, also if they come at once.
-// - **An error that stops the program** in `request` stops the whole server. One that went on without an answer would
+// - **An error that stops the program** in `app` stops the whole server. One that went on without an answer would
 //   hide the bug.
 //
-// Clients speak HTTP/1.1, or 1.0 with one request for each connection. For `HEAD`, `request` gets the method `"GET"`,
+// Clients speak HTTP/1.1, or 1.0 with one request for each connection. For `HEAD`, `app` gets the method `"GET"`,
 // and the client gets the headers of the response alone. So a handler can't tell the two apart. `serve` answers
 // `Expect: 100-continue` before the body comes.
 //
@@ -98,13 +100,11 @@ export { IoError } from "std:net"
 //
 // let running: Server | null = null
 // running = serve(
-//   {
-//     port: 8080,
-//     request: (q) => {
-//       if q.path == "/stop" { running?.close() }
-//       return text("bye")
-//     },
+//   (q) => {
+//     if q.path == "/stop" { running?.close() }
+//     return text("bye")
 //   },
+//   port: 8080,
 // )
 // ```
 
@@ -117,21 +117,25 @@ export { IoError } from "std:net"
 // - `headers` has the names in lower case. Values sent under one name are joined with `, `, and those of `cookie`
 //   with `; `.
 // - `body` is the bytes, all of them. `q.readText()` gives `string | Utf8Error`.
-// - `q.readJson<T>()` gives `T | JsonError`, and takes `strict`, by the rules of `fromJson` of `std:json`. Bytes that
-//   aren't UTF-8 are a `"syntax"` error. A record `T` is refused if it has all of the fields `at`, `kind`, `path` and
-//   `msg`, or no others, and so is a union with one: an error could be taken for it, or it for an error. `readJson`
-//   doesn't look at the content type. So a server that knows its users by cookies has to check
+// - `q.readJson<T>()` gives `T | BadBody`, and takes `strict`, by the rules of `fromJson` of `std:json`. Bytes that
+//   aren't UTF-8 are a `"syntax"` error. `BadBody` is `{ badBody: JsonError }`, so `e.badBody.msg` is the reason. A
+//   record `T` with a field `badBody` is refused, and so is a union with one: it could be taken for the error.
+//   `readJson` doesn't look at the content type. So a server that knows its users by cookies has to check
 //   `q.headers["content-type"]` or `origin` itself: a page on another site can send text to a server without the
 //   browser asking first, and the browser may add the user's cookies.
+// - `q.query` can only be read. A test writes the query into the address.
 // - There is no address of the client. A proxy in front can send it in a header.
 //
 // ```vl
-// import { testRequest } from "std:http"
+// import { BadBody, testRequest } from "std:http"
 //
-// type Place = { at: i32, kind: string, path: string, msg: string }
-// const q = testRequest("POST", "/places?near=a&near=b", "[1, 2]")
-// print("\{q.path} \{q.queryAll("near").length}") // prints /places 2
-// const p = q.readJson<Place>() // refused: `readJson` gives `T | JsonError`, and this record has only field names of a `JsonError`
+// type Chat = { msg: string }
+// type Wrong = { badBody: string }
+// const q = testRequest("POST", "/chats?near=a&near=b", "{\"text\": \"hi\"}")
+// print("\{q.path} \{q.queryAll("near").length}") // prints /chats 2
+// const c = q.readJson<Chat>()
+// print(if c is BadBody { c.badBody.path } else { c.msg }) // prints /msg
+// const w = q.readJson<Wrong>() // refused: this record could be taken for a `BadBody`, since it has a field `badBody`
 // ```
 
 // What a client asks. `path` and `query` are decoded: `/a%20b?c=d+e` gives `"/a b"` and `c`, `"d e"`; `target` is as it was
@@ -141,7 +145,7 @@ export { IoError } from "std:net"
 export type Request = new {
   method: string,
   path: string,
-  query: Map<string, string>,
+  query: readonly Map<string, string>,
   headers: Map<string, string>,
   body: u8[],
   target: string,
@@ -168,20 +172,24 @@ export type Request = new {
 // }
 // ```
 //
-// Write header names in lower case. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the
-// length and the date. If the program has made a mistake, the client gets status 500, and stderr says why:
+// Header names may have any case, and are sent in lower case. `text` and `json` write `content-type`. If you add
+// `Content-Type`, the map has both, and `serve` sends the one that was added last. Writing to a name that is there
+// already doesn't count as adding.
+//
+// Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length and the date. If the program has made a mistake, the client gets status 500, and stderr says why:
 // - `json` gets a value that JSON can't hold, such as a NaN.
 // - The response can't be sent. Its status isn't 200 to 599, or 101 with `takeOver`. Or it has a body with status
 //   204, 205 or 304. Or a header has a name with other characters than HTTP allows, a control character in its value,
-//   the name of another in upper case, or the name `content-length`, `connection`, `transfer-encoding` or `date`,
+//   or the name `content-length`, `connection`, `transfer-encoding` or `date`,
 //   which only `serve` sets.
 //
 // **Two responses can't be compared** with `==` or `toEqual`, since a function has no value to compare. Compare their
 // fields.
 
-// What the client gets. Write header names in lower case, as `text` does. Each of `cookies` is sent as a `set-cookie`
-// header, and `serve` adds the length and the date. One that can't be sent, as with a line break in a header or a name in
-// two cases, becomes status 500, and stderr says why. To compare two, compare their fields: `takeOver` is a function.
+// What the client gets. Header names may have any case, and `text` and `json` write `content-type`. If you add
+// `Content-Type`, both are there, and `serve` sends the one that was added last. Each of `cookies` is sent as a `set-cookie`
+// header, and `serve` adds the length and the date. One that can't be sent, as with a line break in a header, becomes status
+// 500, and stderr says why.
 export type Response = {
   status: i32,
   headers: Map<string, string>,
@@ -217,7 +225,7 @@ export type Response = {
 //     takeOver: (c) => ({ data: (bytes) => { c.send(bytes) } }),
 //   }
 // }
-// const _ = serve({ port: 8080, request: app })
+// const _ = serve(app, port: 8080)
 // ```
 //
 // - The time limits of `serve` no longer count, but the connection counts among `connections`. `server.close()`
@@ -326,22 +334,16 @@ export type ServeLimits = {
   connections: i32 | null,
 }
 
-// What to serve. `host` is as for `listen` of `std:net`: only this machine unless it is given, and every IPv4 network
-// with `0.0.0.0`. `request` is called for one request at a time, and for a `HEAD` with method `GET`; a `JsonError` from it is
-// status 400 and its message.
-export type ServeOptions = {
-  port: i32,
-  host: string | null,
-  request: (Request) => Response | JsonError,
-  limits: ServeLimits | null,
-}
+// The body wasn't what `readJson` was asked for, and `badBody` says why. A handler that returns it answers with status 400 and
+// that reason.
+export type BadBody = { badBody: JsonError }
 
 // What `serve` started. `port` is its port, which the system chose if 0 was asked for: read it, and don't write it. The
 // other fields are private: do not read them, write them, or build a `Server` from a literal.
 export type Server = new {
   port: i32,
   listener: Listener,
-  request: (Request) => Response | JsonError,
+  request: (Request) => Response | BadBody,
   bounds: Bounds,
   clients: Client[],
   // Seconds since the start, and the `date` header of this one.
@@ -387,20 +389,20 @@ export function readText(self: Request): string | Utf8Error {
   return decodeUtf8(self.body)
 }
 
-// The body read as a `T`, by the rules of `fromJson` of `std:json`. A byte that isn't UTF-8 is a "syntax" error. A record `T`
-// with all four field names of `JsonError`, or no others, is refused when compiling. The content type isn't looked at: a server
-// that knows its users by cookies has to test `q.headers["content-type"]` or `"origin"`, as any site's page can send it text.
+// The body read as a `T`, by the rules of `fromJson` of `std:json`. A byte that isn't UTF-8 is a "syntax" error. A `T` with a
+// field `badBody` is refused when compiling. The content type isn't looked at: a server that knows its users by cookies has to
+// test `q.headers["content-type"]` or `"origin"`, as any site's page can send it text.
 export function readJson<T>(
   self: Request,
   strict: boolean = false,
-): T | JsonError {
-  noError<T>()
+): T | BadBody {
+  noBadBody<T>()
   const body = self.readText()
   if body is Utf8Error {
-    return { at: body.at, kind: "syntax", path: "", msg: body.msg }
+    return { badBody: { at: body.at, kind: "syntax", path: "", msg: body.msg } }
   }
   const r = fromJson<T>(body, strict)
-  return if r is JsonError { r } else { r.value }
+  return if r is JsonError { { badBody: r } } else { r.value }
 }
 
 // Every value that the query has for `name`, decoded, in order.
@@ -421,15 +423,14 @@ export function queryAll(self: Request, name: string): string[] {
 // Both make a request without a server, on any host:
 // - **`testRequest(method, target, body)`** makes a request, with a `host` and, if there is a body, a
 //   `content-length`. It stops the program where `serve` would refuse the first line. The length of the body isn't
-//   checked.
+//   checked. For `"HEAD"` the method is `"GET"`, as `serve` gives it to `app`.
 // - **`readRequest(bytes)`** reads one from the bytes that a client would send, with the default limits of `serve`,
 //   and takes no others. It gives `{ request, used }`, where `used` is how many bytes it takes, a `RequestError`,
-//   `{ status, msg }`, or `null` if more has to come.
-//
-// Both keep the method `HEAD`, which `serve` gives to `request` as `GET`.
+//   `{ status, msg }`, or `null` if more has to come. It keeps the method `HEAD`.
 
 // A request for tests: `testRequest("POST", "/notes?tag=a", "[1]")`. Its `headers` have a `host`, and with a body a
-// `content-length`; add what else the test needs. It stops the program where `serve` would refuse the first line.
+// `content-length`; add what else the test needs. For `"HEAD"` the method is `"GET"`, as `serve` has it. It stops the program
+// where `serve` would refuse the first line, and has no limit for the body.
 export function testRequest(
   method: string,
   target: string,
@@ -444,6 +445,7 @@ export function testRequest(
     r.request.body = body.bytes()
     r.request.headers["content-length"] = "\{body.length}"
   }
+  if method == "HEAD" { r.request.method = "GET" }
   return r.request
 }
 
@@ -451,60 +453,33 @@ function said(e: JsonError): string {
   return if e.path == "" { e.msg } else { "\{e.path}: \{e.msg}" }
 }
 
-function noError<T>() {
+// Refuses a type that could be taken for a `BadBody`.
+function noBadBody<T>() {
   match T {
-    record => hasAll<T>()
-    union => noErrors<T>()
+    record => noField<T>()
+    union => noneBad<T>()
     _ => {}
   }
 }
 
-function noErrors<T>() {
-  for member M in T { noError<M>() }
+function noneBad<T>() {
+  for member M in T { noBadBody<M>() }
 }
 
-// Refuses a record that has a field for each of `JsonError`'s, which would pass for an error, and one that has no other
-// fields, as an error would pass for it.
-function hasAll<T>() {
-  hasOther<T>()
-  for field e: _E in JsonError {
-    const n = e.name
-    @next {
-      for field f: _F in T {
-        const m = f.name
-        const k: typeof n = n
-        if k is typeof m { break @next }
-      }
-      return
-    }
-  }
-  isAnError<T>()
-}
-
-function hasOther<T>() {
+function noField<T>() {
   for field f: _F in T {
     const m = f.name
-    @next {
-      for field e: _E in JsonError {
-        const n = e.name
-        const k: typeof n = n
-        if k is typeof m { break @next }
-      }
+    const k: "badBody" = "badBody"
+    if k is typeof m {
+      isTaken<T>()
       return
     }
   }
-  takesAnError<T>()
 }
 
-function takesAnError<T>() {
+function isTaken<T>() {
   match T {
-    _ => refuse "`readJson` gives `T | JsonError`, and this record has only field names of a `JsonError`, which could be taken for it; use `readText` and `fromJson`, which wraps what it read"
-  }
-}
-
-function isAnError<T>() {
-  match T {
-    _ => refuse "`readJson` gives `T | JsonError`, and this record could be taken for a `JsonError`, since it has fields named `at`, `kind`, `path` and `msg`; use `readText` and `fromJson`, which wraps what it read"
+    _ => refuse "`readJson` gives `T | BadBody`, and this record could be taken for a `BadBody`, since it has a field `badBody`; use `readText` and `fromJson`, which wraps what it read"
   }
 }
 
@@ -1183,7 +1158,7 @@ function reasonOf(status: i32): string {
   }
 }
 
-// Why `r` can't be sent to answer `q`, or null.
+// Why `r`, whose header names are in lower case, can't be sent to answer `q`, or null.
 function faultOf(r: Response, q: Request): string | null {
   if r.takeOver != null {
     const to = r.headers["upgrade"]
@@ -1204,26 +1179,37 @@ function faultOf(r: Response, q: Request): string | null {
   }
   for name, value in r.headers {
     if !isToken(name.bytes()) { return "a header can't be named `\{name}`" }
-    const low = name.toLowerAscii()
-    if low == "content-length"
-      || low == "date"
-      || low == "connection"
-      || low == "transfer-encoding" {
-      return "`serve` writes the header `\{low}` itself"
+    if name == "content-length"
+      || name == "date"
+      || name == "connection"
+      || name == "transfer-encoding" {
+      return "`serve` writes the header `\{name}` itself"
     }
-    if low != name {
-      for other in r.headers {
-        if other != name && other.toLowerAscii() == low {
-          return "it has the header `\{low}` twice, in upper and lower case"
-        }
-      }
-    }
-    if !isLine(value) { return "its header `\{low}` has a control character" }
+    if !isLine(value) { return "its header `\{name}` has a control character" }
   }
   for c in r.cookies {
     if !isLine(c) { return "a cookie has a control character" }
   }
   return null
+}
+
+// `r` with the names of its headers in lower case. Of one that is there in two cases, the one added last stays.
+function lowered(r: Response): Response {
+  const headers = Map<string, string>()
+  let isLow = true
+  for name, value in r.headers {
+    const low = name.toLowerAscii()
+    if low != name { isLow = false }
+    headers[low] = value
+  }
+  if isLow { return r }
+  return {
+    status: r.status,
+    headers,
+    cookies: r.cookies,
+    body: r.body,
+    takeOver: r.takeOver,
+  }
 }
 
 function isLine(s: string): boolean {
@@ -1298,29 +1284,47 @@ const MOST_UNSENT = 1048576
 // How many bytes a second a client has to take of what waits for it.
 const SLOWEST = 1000
 
-// Starts a server and returns at once: requests are answered when the top-level code has ended. It may take
-// connections from then until `close`, and the program stays as long. If the port can't be opened, the program ends with
-// exit code 1 and the reason on stderr.
-export function serve(options: ServeOptions): Server {
-  const bounds = boundsOf(options.limits)
-  const at = { port: options.port, host: options.host }
+// Starts a server and returns at once: `app` is called for one request at a time when the top-level code has ended. `host`
+// is as for `listen` of `std:net`: only this machine unless it is given, and every IPv4 network with `0.0.0.0`. The program
+// stays until `close`. For a `HEAD`, `app` gets the method `GET`, and the body isn't sent. If the port can't be opened, the
+// program ends with exit code 1 and the reason on stderr.
+export function serve(
+  app: (Request) => Response | BadBody,
+  port: i32,
+  host: string | null = null,
+  limits: ServeLimits | null = null,
+): Server {
+  const s = tryServe(app, port, host, limits)
+  if s is IoError {
+    stderr.writeLine(
+      if s.code == EADDRINUSE { "port \{port} is already in use" } else { s.msg },
+    )
+    exit(1)
+  }
+  return s
+}
+
+// The same for a program that goes on without the port: an error says why it can't be opened, with the `code` `EADDRINUSE` of
+// `std:net` for one that is taken. One who doesn't look at the result gets no word of it.
+export function tryServe(
+  app: (Request) => Response | BadBody,
+  port: i32,
+  host: string | null = null,
+  limits: ServeLimits | null = null,
+): Server | IoError {
+  const bounds = boundsOf(limits)
   const clients: Client[] = []
   let self: Server | null = null
-  const l = listen(at, (c) => {
+  const l = listen({ port, host }, (c) => {
     const s = self
     if s == null { __trap__("std:http.serve: a connection before the server") }
     return begin(s, c)
   })
-  if l is IoError {
-    stderr.writeLine(
-      if l.code == EADDRINUSE { "port \{options.port} is already in use" } else { l.msg },
-    )
-    exit(1)
-  }
+  if l is IoError { return l }
   const s: Server = {
     port: l.port,
     listener: l,
-    request: options.request,
+    request: app,
     bounds,
     clients,
     second: 0,
@@ -1595,8 +1599,9 @@ function asksHead(c: Client): boolean {
 }
 
 // The response to send for what the handler gave.
-function checked(r: Response | JsonError, q: Request): Response {
-  if r is JsonError { return text(said(r), status: 400) }
+function checked(given: Response | BadBody, q: Request): Response {
+  if given is BadBody { return text(said(given.badBody), status: 400) }
+  const r = lowered(given)
   const fault = faultOf(r, q)
   if fault == null { return r }
   stderr.writeLine(
