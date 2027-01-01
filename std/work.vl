@@ -1,84 +1,198 @@
 // `std:work` — work that runs and gives an answer once. Only std imports it: `std:task` has the part for programs, and the
 // modules that begin work, such as one that asks a server, make and finish their tasks here.
+//
+// The compiler calls `begin`, `pauses`, `gives`, `leaves`, `resumes`, `shares` and `owns` for a function with an `await`. They
+// are no methods, so no program finds them on a task, and but for `begin` and `shares` they hold only while `begin` or a step
+// runs. Handing a task to a function of this module doesn't count as letting others have it: one that keeps it calls `shares`.
 
 import { callSoon } from "std:loop"
 
-// Work that runs already and gives a `T` once. It ends once: with its answer, or cancelled. Only std makes and finishes
-// tasks; there is no public way yet. The fields of a `Task` are private: do not read them, write them, or build one
+// Work that runs already and gives a `T` once. It ends once: with its answer, or cancelled. Std and functions with an `await`
+// make tasks; there is no other way yet. The fields of a `Task` are private: do not read them, write them, or build one
 // from a literal. One whose result nobody uses is an error: keep it, or write `.detach()`.
-export type Task<T> = new {
+export type Task<T> = new { work: Work, given: { value: T } | null }
+
+// How a task stands, whatever its answer is. The fields from `go` on are those of a function with an `await`.
+type Work = {
   state: "running" | "answered" | "cancelled",
-  given: { value: T } | null,
   // Whether `cancel` was called, after which no function of `onDone` runs.
   isMuted: boolean,
-  hears: ((T) => void)[],
-  ends: (() => void)[],
+  // Whether code other than the function that holds the task may have it, so that the end of that function leaves it alone.
+  isShared: boolean,
+  hears: (() => void)[] | null,
+  ends: (() => void)[] | null,
   stop: (() => void) | null,
+  // The functions that wait for the answer.
+  waits: Work[] | null,
+  // Takes the function on from where it stands.
+  go: (() => void) | null,
+  // Where it stands: what the compiler keeps of it between two steps.
+  frame: (() => void) | null,
+  // Whether its code runs at this moment, and whether `cancel` came while it did.
+  isActive: boolean,
+  isOver: boolean,
+  // The task that it waits for, and those that it keeps.
+  on: Work | null,
+  owned: Work[] | null,
+}
+
+// The function whose code runs at this moment, and the frame that it goes on from.
+let now: Work | null = null
+let from: (() => void) | null = null
+
+function newWork(stop: (() => void) | null): Work {
+  return {
+    state: "running",
+    isMuted: false,
+    isShared: false,
+    hears: null,
+    ends: null,
+    stop,
+    waits: null,
+    go: null,
+    frame: null,
+    isActive: false,
+    isOver: false,
+    on: null,
+    owned: null,
+  }
 }
 
 // A task that runs until `finish` or `cancel`. `stop` ends the work itself, is called in `cancel` alone, and must not run code of
 // the program. The task doesn't keep the program alive: what works for it has to, as a timer or a socket does.
 export function newTask<T>(stop: () => void): Task<T> {
-  return {
-    state: "running",
-    given: null,
-    isMuted: false,
-    hears: [],
-    ends: [],
-    stop,
-  }
+  return { work: newWork(stop), given: null }
 }
 
 // Ends `task` with its answer. It does nothing for one that has ended. It is no method, so no program finds it on a task.
 export function finish<T>(task: Task<T>, value: T) {
-  if task.state != "running" { return }
-  task.state = "answered"
+  const w = task.work
+  if w.state != "running" { return }
   task.given = { value }
-  const hears = task.hears
+  w.state = "answered"
+  const hears = w.hears
+  const waits = w.waits
+  w.waits = null
   // They come before those that a function of `onEnd` adds.
-  for f in hears { tellSoon(task, value, f) }
-  close(task)
+  if hears != null {
+    for f in hears { callSoon(f) }
+  }
+  if waits != null {
+    for r in waits { goSoon(r) }
+  }
+  const owned = w.owned
+  w.owned = null
+  if owned != null {
+    for o in owned {
+      if !o.isShared { endWork(o) }
+    }
+  }
+  close(w)
 }
 
-function tellSoon<T>(task: Task<T>, value: T, f: (T) => void) {
-  callSoon(() => {
-    if !task.isMuted { f(value) }
-  })
+function goSoon(w: Work) {
+  const go = w.go
+  if go != null { callSoon(go) }
 }
 
 // Calls what is to run at the end, and lets go of all that the task held for it.
-function close<T>(task: Task<T>) {
-  const ends = task.ends
-  task.hears = []
-  task.ends = []
-  task.stop = null
-  for f in ends { f() }
+function close(w: Work) {
+  const ends = w.ends
+  w.hears = null
+  w.ends = null
+  w.stop = null
+  w.waits = null
+  w.go = null
+  w.frame = null
+  if ends != null {
+    for f in ends { f() }
+  }
+}
+
+type Left = { w: Work, does: "end" | "end own" | "close" }
+
+// Has those that wait for `w` end next.
+function endWaits(w: Work, left: Left[]) {
+  const waits = w.waits ?? []
+  w.waits = null
+  for k in waits.length - 1 to 0 step -1 {
+    left.push({ w: waits[k], does: "end" })
+  }
+}
+
+// Cancels `first`, what it waits for and keeps to itself, and then those that wait for it, who get no answer. The list has what
+// is left to do, its last first, so that a long chain takes no deep calls.
+function endWork(first: Work) {
+  first.isMuted = true
+  const left: Left[] = []
+  if first.state == "running" {
+    left.push({ w: first, does: "end" })
+  }
+  // It is ending and still has to run these, as one of the functions called this.
+  else if first.ends != null {
+    left.push({ w: first, does: "close" })
+  }
+  while left.length > 0 {
+    const { w, does } = left.pop()!
+    if does == "close" {
+      endWaits(w, left)
+      close(w)
+      continue
+    }
+    // One that is ending already is closed after what it keeps.
+    if w.state != "running" || (does == "end own" && w.isShared) { continue }
+    w.isMuted = true
+    if w.isActive {
+      w.isOver = true
+      continue
+    }
+    w.state = "cancelled"
+    const stop = w.stop
+    if stop != null { stop() }
+    const on = w.on
+    const owned = w.owned
+    w.on = null
+    w.owned = null
+    left.push({ w, does: "close" })
+    for k in (owned?.length ?? 0) - 1 to 0 step -1 {
+      left.push({ w: owned![k], does: "end own" })
+    }
+    if on != null { left.push({ w: on, does: "end own" }) }
+  }
 }
 
 // For the answer: calls `f` with it, once other code has ended, also if the answer is there already. Several are called in
-// the order in which they were added, and none after `cancel`.
+// the order in which they were added, and none after `cancel`. Since `f` wants the answer, the end of the function that made
+// the task leaves it running.
 export function onDone<T>(self: Task<T>, f: (T) => void) {
-  const given = self.given
-  if self.state == "running" { self.hears.push(f) }
-  else if given != null { tellSoon(self, given.value, f) }
+  const w = self.work
+  w.isShared = true
+  const hear = () => {
+    const given = self.given
+    if given != null && !w.isMuted { f(given.value) }
+  }
+  if w.state == "answered" {
+    callSoon(hear)
+  } else if w.state == "running" {
+    const hears = w.hears
+    if hears == null { w.hears = [hear] } else { hears.push(hear) }
+  }
 }
 
 // For cleaning up: calls `f` at the moment the task ends, by its answer or inside `cancel`, and before any function of
 // `onDone`. Several run in the order in which they were added. If the task has ended, `f` runs at once.
 export function onEnd<T>(self: Task<T>, f: () => void) {
-  if self.state == "running" { self.ends.push(f) } else { f() }
+  const w = self.work
+  const ends = w.ends
+  if ends != null { ends.push(f) }
+  else if w.state == "running" { w.ends = [f] }
+  else { f() }
 }
 
 // Ends the work, and no function of `onDone` runs any more, also if the answer had just come. On a task that has ended it
-// changes nothing else.
-export function cancel<T>(self: Task<T>) {
-  self.isMuted = true
-  if self.state != "running" { return }
-  self.state = "cancelled"
-  const stop = self.stop
-  if stop != null { stop() }
-  close(self)
-}
+// changes nothing else. A function with an `await` stops at the one where it stands, and the tasks that it kept to itself
+// are cancelled too. One that cancels itself goes on to its next `await` or its end.
+export function cancel<T>(self: Task<T>) { endWork(self.work) }
 
 // The answer as `{ value }`, or how it stands with a task that has none. It is a record because a `T` may itself be one
 // of these words.
@@ -87,8 +201,88 @@ export function answer<T>(
 ): { value: T } | "running" | "cancelled" {
   const given = self.given
   if given != null { return { value: given.value } }
-  return if self.state == "running" { "running" } else { "cancelled" }
+  return if self.work.state == "running" { "running" } else { "cancelled" }
 }
 
 // Lets the work run on with nobody waiting for its answer. `cancel` from elsewhere still ends it.
-export function detach<T>(self: Task<T>) { const _ = self }
+export function detach<T>(self: Task<T>) { self.work.isShared = true }
+
+// ── functions that wait ───────────────────────────────────────────────────────
+// The compiler calls these for a function with an `await`.
+
+// Runs `body`, all of such a function, as a task: at once up to its first `await`.
+export function begin<T>(body: (Work) => T): Task<T> {
+  const w = newWork(null)
+  const task: Task<T> = { work: w, given: null }
+  const go = () => {
+    if w.state != "running" { return }
+    const around = now
+    now = w
+    from = w.frame
+    w.frame = null
+    w.on = null
+    w.isActive = true
+    const r = __go__(body, w)
+    w.isActive = false
+    now = around
+    if w.isOver { endWork(w) } else if r != null { finish(task, r.value) }
+  }
+  w.go = go
+  go()
+  return task
+}
+
+// Has the function that runs go on once `task` has its answer, and not before the code that runs now has ended.
+export function pauses<T>(task: Task<T>) {
+  const w = now
+  if w == null { return }
+  const on = task.work
+  if on.state == "running" {
+    const waits = on.waits
+    if waits == null { on.waits = [w] } else { on.waits = withRoom(waits, w) }
+    w.on = on
+  } else if on.state == "answered" {
+    goSoon(w)
+  } else {
+    w.isOver = true
+  }
+}
+
+// The answer of `task`, for which a function has waited.
+export function gives<T>(task: Task<T>): T {
+  const given = task.given
+  return if given == null { __trap__("internal error in std:work: an `await` with no answer; please report") } else { given.value }
+}
+
+// Takes `frame` from the function that runs, which stops there.
+export function leaves(frame: () => void) {
+  const w = now
+  if w != null { w.frame = frame }
+}
+
+// The frame to go on from, or null for a function that begins.
+export function resumes(): (() => void) | null {
+  const f = from
+  from = null
+  return f
+}
+
+// Notes that others may have the task of `w` from here on.
+export function shares(w: Work) { w.isShared = true }
+
+// Notes that the function that runs keeps the task of `w`.
+export function owns(w: Work) {
+  const me = now
+  if me == null || w.state != "running" { return }
+  const owned = me.owned
+  me.owned = if owned == null { [w] } else { withRoom(owned, w) }
+}
+
+// `all` with `w`. A loop that waits, or many that stop waiting for one task, leave those that have ended, which go when the list
+// has doubled.
+function withRoom(all: Work[], w: Work): Work[] {
+  const isFull = all.length >= 16 && (all.length & (all.length - 1)) == 0
+  const out = if isFull { all.filter((x) => x.state == "running") } else { all }
+  out.push(w)
+  return out
+}

@@ -5,6 +5,7 @@ import { bare } from "./values"
 import {
   ArrayLit,
   BinExpr,
+  Block,
   Call,
   FieldInit,
   ForIn,
@@ -26,6 +27,7 @@ import {
   TypeRef,
   Unary,
   WhileStmt,
+  hasWaits,
 } from "../ast"
 import {
   Asked,
@@ -86,7 +88,7 @@ import {
 import { rangeNeverRunsMsg } from "../refusal_text"
 import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
-import { dropsTask, funcAt, kindOf, widens } from "./fits"
+import { dropsTask, funcAt, kindOf, mayBeTask, widens } from "./fits"
 import { isWhole, literalBase, membersOf, shapeOf, showType } from "./shapes"
 import {
   BOOL,
@@ -103,7 +105,15 @@ import {
   isNumber,
   isUnsigned,
 } from "./table"
-import { GIVEN_TASK, castNote, kindShown, wholeQuotient, words } from "./words"
+import {
+  GIVEN_TASK,
+  TASK_COPY,
+  castNote,
+  forgetsWait,
+  kindShown,
+  wholeQuotient,
+  words,
+} from "./words"
 import { nearest } from "./name_words"
 import { stdRemovedNote } from "../std_removed"
 import {
@@ -194,6 +204,34 @@ export function operatorOver(a: Around, ix: i32): string {
 
 // What `f` says at its place.
 export function sentence(ts: Types, f: Fault, a: Around): string {
+  const text = placed(ts, f, a)
+  if (f.asked is AskedFit
+      && (forgetsWait(ts, f.asked) || wantsAnswer(ts, f.asked.to))
+      || f.asked is AskedName && f.asked.name == TASK_COPY)
+    && waitsAt(f.at.node, a) {
+    return "this function has an `await`, so it gives its answer later, and its caller needs it at once: wait before, and use the answers here"
+  }
+  return if forgetsWait(ts, f.asked) && !text.includes("await") { text + " — write `await` before it for its answer" } else { text }
+}
+
+// Whether function type `to` gives something, and no task.
+function wantsAnswer(ts: Types, to: i32): boolean {
+  const f = if to < 0 { null } else { funcAt(ts, to) }
+  if f == null { return false }
+  const gives = f.kids[f.kids.length - 1]
+  return gives != VOID && !mayBeTask(ts, gives)
+}
+
+// Whether the value at `ix` is a function with an `await`, or its name, or `ix` the body of one.
+function waitsAt(ix: i32, a: Around): boolean {
+  const d = if ix >= 0 && ix < a.uses.length && nodeAt(ix) is Ident { a.uses[ix] } else { ix }
+  const above = (x: i32) => if x < 0 || x >= a.up.length { -1 } else { a.up[x] }
+  return hasWaits(d)
+    || hasWaits(above(ix))
+    || hasWaits(above(above(ix))) && nodeAt(above(ix)) is Block
+}
+
+function placed(ts: Types, f: Fault, a: Around): string {
   const by = f.by
   a.turns = f.turns
   if by == null { return wordsAt(ts, f.asked, f.at.node, a) }

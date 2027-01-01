@@ -308,6 +308,11 @@ export type ForPat = {
 // `opName?: T` (functions.md T8.2): its slot is the `Param` of `opName: T | null = null`, the slot
 // before it that `null`. `opType` is the `T | null` annotation, its span `T`'s.
 export type OptParam = { opName: string, opType: i32, pos: i32 }
+// `await awTask`: its slot is the call `awTask.$await()`, the slot before it that call's `Member`.
+export type Await = { awTask: i32, pos: i32 }
+// Function `wtFn` has an `await` in its body: lowering gives it the body `$begin(() => …)`, its slot, around the one that
+// the author wrote. The slots before it are the call's `Ident`, the function inside and the call.
+export type Waits = { wtFn: i32, pos: i32 }
 export type Syn = CompoundAssign
   | PreIncr
   | PostIncr
@@ -320,6 +325,8 @@ export type Syn = CompoundAssign
   | BreakVal
   | ExprBody
   | OptParam
+  | Await
+  | Waits
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -640,13 +647,13 @@ export function synPush(s: Syn, pos: i32): i32 {
 // How many slots before its own `s`'s lowering fills: the children today's desugaring creates.
 export function synReserveOf(s: Syn): i32 {
   match s {
-    CompoundAssign | OptParam => {
+    CompoundAssign | OptParam | Await => {
       return 1
     }
     PreIncr => {
       return 2
     }
-    PostIncr => {
+    PostIncr | Waits => {
       return 3
     }
     TemplateLit => {
@@ -1851,6 +1858,11 @@ export function assignRecord(
 // merge rewrites it to `toStr$mN` through an ordinary rename row.
 export const TPL_RENDER_LOCAL = "$tpl$render"
 
+// The names of what an `await` and a function with one are lowered to, unspellable like the one above: the method that
+// waits for a task, and the function that runs a body as a task.
+export const AWAIT = "$await"
+export const BEGIN = "$begin"
+
 // A template's root `+`: the concatenation marked as the template the author wrote.
 export function tplConcatRecord(left: i32, right: i32, pos: i32): Node {
   const n: Node = {
@@ -1879,6 +1891,28 @@ export function mkTplRender(nodeIx: i32) {
   if nodeIx < 0 { return }
   while P.rows.tplHole.length <= nodeIx { P.rows.tplHole.push(0) }
   P.rows.tplHole[nodeIx] = 2
+}
+
+// Mark `nodeIx` as the function inside one that waits, which holds the body that the author wrote.
+export function mkWaiting(nodeIx: i32) {
+  while P.rows.tplHole.length <= nodeIx { P.rows.tplHole.push(0) }
+  P.rows.tplHole[nodeIx] = 3
+}
+
+// Whether `nodeIx` is the function inside one that waits.
+export function isWaiting(nodeIx: i32): boolean {
+  return nodeIx >= 0
+    && nodeIx < P.rows.tplHole.length
+    && P.rows.tplHole[nodeIx] == 3
+}
+
+// The function that the program wrote, for the one inside it, `nodeIx`, that waits. Both end in a node for the body
+// (`lower_syntax.vl:lowerWaits`), so they stand 3 apart.
+export function aroundWaiting(nodeIx: i32): i32 { return nodeIx + 3 }
+
+// Whether `nodeIx` is a function with an `await` in its body.
+export function hasWaits(nodeIx: i32): boolean {
+  return isWaiting(nodeIx - 3) && nodeAt(nodeIx) is FuncDecl
 }
 
 // Record that the field named at anchor `dupIx` repeats the one at anchor `firstIx`.

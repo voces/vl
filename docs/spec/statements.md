@@ -74,6 +74,8 @@ it: `const _ = state().cur` is refused.
 **A variable that holds a task and is never read** gives the warning `unused-variable` ([diagnostics.md §D3.1](diagnostics.md#d3-1)),
 also if it is only used for `onEnd`. A name that starts with `_` silences it ([D3.2](diagnostics.md#d3-2)).
 
+To wait for the answer, write `await` ([expressions.md §E18](expressions.md#e18)).
+
 `std:task` describes what a program can call on a task (`vl std --dump` writes its text out).
 
 > Why: Work whose end nobody hears of fails in silence.
@@ -1495,7 +1497,8 @@ function f(c: boolean): i32 {
 function f(): i32 { return } // refused: this function gives i32, so `return` needs a value
 ```
 
-The exception is a return type that allows `null`. Reaching the end then returns `null`. In a body
+The exception is a return type that allows `null`, or, for a function with an `await`, a `Task` of one
+([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`. In a body
 with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
 
 **Code after a `return`** in the same block never runs. It is allowed, and `vl check` warns:

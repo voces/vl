@@ -22,7 +22,7 @@ import type {
   WasmTypeName,
   WasmUfcsCandidate,
 } from "./wasmChecker.ts";
-import { isStdKey } from "./editorText.ts";
+import { INNER_STD, isStdKey } from "./editorText.ts";
 import { type ImportStatement, specAt, type Token, type TokenKind } from "./tokens.ts";
 
 // ---- semantic tokens (D5) ---------------------------------------------------
@@ -867,7 +867,7 @@ export const importSpecifierForKey = (
   resolve: (spec: string, fromKey: string) => string,
 ): string => {
   if (moduleKey === "" || moduleKey === entryKey) return "";
-  if (isStdKey(moduleKey)) return moduleKey;
+  if (isStdKey(moduleKey)) return INNER_STD.get(moduleKey) ?? moduleKey;
   const spelled = imports.find((s) => resolve(s.path, entryKey) === moduleKey);
   if (spelled !== undefined) return spelled.path;
   if (!moduleKey.endsWith(".vl")) return "";

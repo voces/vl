@@ -63,7 +63,7 @@ print(m["b"] ?? 2 + 1) // prints 3
 
 From first to last:
 1. What follows a value: a field, an index, a call, `x++`, `x--` and `x!`.
-2. The prefix operators `-`, `!`, `~`, `++` and `--`.
+2. The prefix operators `-`, `!`, `~`, `++`, `--` and `await` ([E18.1](#e18-1)).
 3. The casts `as`, `as?`, `as!` and `as%`.
 4. Every operator between two values.
 
@@ -2222,23 +2222,6 @@ There is no `? :`. Write `if c { a } else { b }`.
 > Why: `if` is already an expression, so this would be a second way to write it. It also keeps `?` free for
 > `null` operators such as `?.`.
 
-### <a id="e16-3"></a>**E16.3** `await`
-
-`await` is a keyword without a meaning. You cannot use it as a name.
-
-```vl
-const await = 1 // refused: `await` is a keyword and can't name a constant — rename it
-```
-
-A function may have to wait for something outside the program, such as a read of `stdin` for the next line or
-`runProgram` for the other program to end. It is called like any other function. The call returns when the
-result is there, and the code after it runs then.
-
-> Why: No call needs a mark, as each one returns its result. The word is reserved so that a program written with
-> it out of habit is refused, and not read as a name.
-
-> Status: partial: `await f()` is refused as a plain parse error that does not say `await` is reserved.
-
 ## <a id="e17"></a>E17. Operator declarations
 
 ### <a id="e17-1"></a>**E17.1** Declaring an operator
@@ -2376,3 +2359,209 @@ function "=="(self: V, o: V): boolean { return true } // refused: `==` is not ov
 > the outside, one comparison would have two answers.
 
 > Status: partial: the refusal says the declaration "would be ignored", though it is refused.
+
+## <a id="e18"></a>E18. Waiting
+
+A call that reads from the program's own system, such as a read of `stdin` for the next line, returns when its result is
+there, and no other code runs in the meantime. Work that gives its answer later is a `Task`
+([statements.md §S1.2a](statements.md#s1-2a)), and `await` waits for it while other code goes on.
+
+### <a id="e18-1"></a>**E18.1** `await`
+
+`await t` gives the answer of the task `t`: a `T` for a `Task<T>`, and for a `Task<Task<T>>` the inner task. It is a prefix
+operator ([E1.3](#e1-3)). So `await load(a).b` waits for `load(a).b`, and `await t is string` tests the answer.
+
+```vl
+import { Task } from "std:task"
+
+function sum(a: Task<i32>, b: Task<i32>) { return await a + await b }
+
+export function show(load: (string) => Task<i32>) {
+  const a = load("/a") // both run at the same time
+  const b = load("/b")
+  sum(a, b).onDone((n) => { print(n) })
+}
+```
+
+A value that is no task is refused, and so is one that may be something else, such as `null`:
+
+```vl
+function one() { return 1 }
+
+export function f() { return await one() } // refused: there is nothing to wait for
+```
+
+`await` stands only in the body of a function. At the top level, write a function and call it, as in `main().detach()`.
+
+### <a id="e18-2"></a>**E18.2** A function that waits gives a task
+
+A function with an `await` in its own body returns a `Task<T>`, where `T` is the type of what its `return`s give, or `null`
+if they give nothing. An `await` in a function inside it counts for that one alone. If the result type is written, it is the
+`Task`:
+
+```vl
+import { Task } from "std:task"
+
+function twice(t: Task<i32>): Task<i32> { return 2 * await t }
+function wrong(t: Task<i32>): i32 { return 2 * await t } // refused: a function with an `await` gives a task at once
+```
+
+An exported function that waits has to write its result type, and so has a lambda that is the value of an exported variable.
+
+> Why: The body shows that a function waits, so no word such as `async` says it again. VL could work out the type of an
+> exported one too. But adding the first `await` turns an `i32` into a `Task<i32>` for every importer, and the
+> written type makes that a change of the first line, which its author sees.
+
+### <a id="e18-3"></a>**E18.3** In which order code runs
+
+- A call of a function that waits runs at once, up to its first `await`. Then the caller goes on.
+- `await` always pauses, also if the answer is there already.
+- A function goes on once its answer is there and the code that runs then has ended. Those that can go on do so one at a time, in
+  the order in which their answers came.
+
+```vl
+import { Task } from "std:task"
+
+function step(t: Task<i32>): Task<null> {
+  print("begins")
+  print(await t)
+}
+
+export function f(t: Task<i32>) {
+  step(t).detach() // begins
+  print("goes on") // then this, and the answer comes later
+}
+```
+
+So no other code runs between two `await`s. An `await` ends what a test showed of anything that others can change, as a call of an
+unknown function does ([narrowing.md §N5.1a](narrowing.md#n5-1a)).
+
+### <a id="e18-4"></a>**E18.4** Nothing out of date
+
+A statement cannot read something that other code may change, then wait, and then use what it read. Other code runs during the
+`await`, so the value may be an old one:
+
+```vl
+import { Task } from "std:task"
+
+let total = 0
+
+export function add(price: Task<i32>): Task<null> {
+  total += await price // refused: other code runs during this `await`, and may change `total`
+}
+```
+
+Wait on a line before:
+
+```vl
+import { Task } from "std:task"
+
+let total = 0
+
+export function add(price: Task<i32>): Task<null> {
+  const p = await price
+  total += p
+}
+```
+
+**What others can change:**
+- a `let` of the module
+- what is in a list, a map or a record that others may have
+- a `let` or a parameter of the function itself that a function inside it writes, and one of a function around it that anything
+  writes after the function inside is made
+- what a call gives, if the function that it runs reads one of these, or if it is not known which function runs.
+
+**What counts as a read:** also the left side of `+=`, and all that leads to the place where something is stored or called
+([E10.1](#e10-1)):
+
+```vl
+import { Task } from "std:task"
+
+type Team = { names: string[] }
+
+export function add(team: Team, name: Task<string>): Task<null> {
+  team.names.push(await name) // refused: other code runs during this `await`, and may change `team.names`
+}
+```
+
+**What is fine:** a `const`, a parameter and any other `let` of the function itself, as in `names.push(await name)` for a parameter
+`names`; a list, a map or a record of the module that nothing writes; the answer of an earlier `await`; and a value that is not used
+after the `await`, as in `cache[key] ?? await load(key)`. The elements of `[...xs, await t]` are read when the list is made, after
+the `await`.
+
+The rule looks at one statement. Of an `if`, a loop or a `match`, its condition is one, and each statement inside is its own. An
+old value that is kept on a line before, as in `const before = total`, is not refused.
+
+> Status: partial: a read of a list that the function made itself or that a call has just made, or of a record of the module that nothing writes, is refused in some
+> places where it is fine.
+
+> Why: `total += await price` in two functions at the same time loses one of the two prices. That shows only now and then,
+> so no test finds it.
+
+### <a id="e18-5"></a>**E18.5** How waiting ends
+
+`t.cancel()` on the task of a function that waits ends it at its `await`: nothing else in it runs. If it is running, it goes on to
+its next `await` or its end. Functions given to `onEnd` run in each case. A function that waits for a task that is cancelled ends
+in the same way, since no answer will come. If the answer had come before the cancel, it goes on with that.
+
+**The tasks a function keeps to itself** are cancelled when the function ends, by a `return`, by its last line or by a cancel.
+The end of a block or a loop inside it cancels nothing.
+
+```vl
+import { Task } from "std:task"
+
+export function either(load: (string) => Task<i32>): Task<i32> {
+  const a = load("/a")
+  const b = load("/b")
+  const x = await a
+  if x > 0 { return x } // `b` is cancelled here
+  return await b
+}
+```
+
+A function keeps a task to itself if it got it from a call and then does no more than this:
+- hold it in its own variables that no function inside uses
+- wait for it, also right where it is made, as in `await load("/a")`
+- call `onEnd`, `answer` or `cancel` on it.
+
+**Others may have a task** after anything else, and then it runs on:
+- It is in a variable of the module, a field, a list or a map.
+- It is returned by a function that waits, or passed to a function. After `log(t)`, others may have `t`.
+- A function inside uses it, also one given to its own `onEnd`.
+- `onDone` or `detach` was called on it.
+
+With `onDone`, a task goes on behind the end of the function:
+
+```vl
+import { Task } from "std:task"
+
+export function f(load: (string) => Task<i32>, first: Task<null>): Task<null> {
+  load("/a").onDone((n) => { print(n) }) // runs on
+  const b = load("/b") // ends with the function
+  b.onEnd(() => { print("b has ended") })
+  await first
+}
+```
+
+So `await shared()` never ends a task that `shared` keeps somewhere.
+
+> Why: A function that returns early would leave work behind that nobody hears of. A task that others wait for is not its
+> to end.
+
+### <a id="e18-6"></a>**E18.6** Where `await` is refused
+
+- at the top level of a module ([E18.1](#e18-1))
+- in a job of `parallel` and in all that it calls, as a job runs to its end at once
+- in a function that calls `bufferRelease`, which would take away what other code made during the `await`.
+
+A function that waits gives a task, so it doesn't fit where a plain result is wanted:
+
+```vl
+import { Task } from "std:task"
+
+export function big(xs: i32[], load: (i32) => Task<i32>) {
+  return xs.filter((x) => await load(x) > 1) // refused: this function has an `await`
+}
+```
+
+> Status: partial: a function that waits is accepted if a helper, or a function inside, calls `bufferRelease`.
