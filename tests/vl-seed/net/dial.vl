@@ -1,0 +1,237 @@
+// WebSockets that this program opens, to servers that are right, wrong, slow or silent.
+import {
+  Request,
+  Server,
+  close as closeServer,
+  serve,
+  testRequest,
+  text,
+} from "std:http"
+import {
+  IoError,
+  close as closeListener,
+  end as endOf,
+  listen,
+  send as sendTo,
+} from "std:net"
+import { Socket, close, connect, send, unsent, upgrade } from "std:websocket"
+import { after } from "std:timer"
+import { zeroBytes } from "std:bytes"
+import { monotonicNanos } from "std:time"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOf, join, repeat, replaceAll, startsWith } from "std:str"
+
+// How the server saw its sockets end.
+const told: string[] = []
+const steps: (() => void)[] = []
+let done = 0
+function next() {
+  done += 1
+  if done <= steps.length { const f = steps[done - 1]; f() }
+}
+
+const server = serve(
+  {
+    port: 0,
+    request: (q: Request) => {
+      if q.path == "/no" { return text("no", status: 403) }
+      return upgrade(q, (s) => {
+        s.send(
+          "\{q.target} \{q.headers["host"]?.startsWith("localhost:") ?? false}",
+        )
+        return {
+          open: () => { print("never") },
+          message: (m) => {
+            if m == "end" { s.close(4001, "enough") } else { s.send(m) }
+          },
+          close: (c) => { told.push("\{c.code} \{c.reason}") },
+        }
+      })
+    },
+  },
+)
+
+function shown(m: string | u8[]): string {
+  return if m is string { if m.length > 40 { "\{m.length} characters" } else { m } } else { "\{m.length} bytes" }
+}
+
+// Opens `url`, sends `all`, and prints what comes. `then` is called with each message.
+function opens(
+  name: string,
+  url: string,
+  all: (string | u8[])[],
+  then: ((Socket, string | u8[]) => void) | null = null,
+) {
+  steps.push(() => {
+    print(name)
+    const s = connect(
+      url.replaceAll("PORT", "\{server.port}"),
+      (s) => ({
+        open: () => { print("  open \{s.unsent()}") },
+        message: (m) => {
+          print("  " + shown(m))
+          if then != null { then(s, m) }
+        },
+        close: (c) => {
+          print("  \{c.code} \{c.reason}")
+          if s.unsent() > 0 { print("  \{s.unsent()} bytes still wait") }
+          next()
+        },
+      }),
+    )
+    for m in all { s.send(m) }
+    print("  waiting \{s.unsent() > 0}")
+  })
+}
+const big = "é".repeat(40000)
+opens(
+  "echo",
+  "ws://LocalHost:PORT/a b?c=é&d=%20<",
+  ["a", "", [1, 2, 3], big, "last"],
+  (s, m) => {
+    if m == "last" { s.close(3000, "bye") }
+  },
+)
+opens("the server ends", "WS://127.0.0.1:PORT?x", ["end"])
+opens("refused", "ws://127.0.0.1:PORT/no", ["a"])
+opens("nobody there", "ws://127.0.0.1:1/", [])
+for u in [
+  "", "localhost", "http://a/", "wss://a/", "ws://", "ws:///a", "ws://a:0/",
+  "ws://a:70000/", "ws://a:x/", "ws://u@a/", "ws://a/#b", "ws://a b/",
+  "ws://[::1/", "ws://[]/", "ws://[localhost]/",
+] {
+  opens("address '\{u}'", u, ["a"])
+}
+steps.push(() => {
+  print("closed at once")
+  const s = connect(
+    "ws://127.0.0.1:\{server.port}/",
+    (_) => ({
+      open: () => { print("never") },
+      close: (c) => { print("  \{c.code} \{c.reason}"); next() },
+    }),
+  )
+  s.close()
+  s.close()
+  s.send("a")
+})
+
+// Servers that send `answer`, in which ACCEPT stands for what is right, and then `frames`.
+const good = "HTTP/1.1 101 x|Upgrade: WebSocket|connection: keep-alive, Upgrade|Sec-WebSocket-Accept: ACCEPT||"
+let answer = ""
+let frames: u8[] = []
+let isCut = false
+const wrong = listen({ port: 0 }, (c) => {
+  const head: u8[] = []
+  return {
+    data: (b) => {
+      if head.length > 0 { head.push(...b); return }
+      head.push(...b)
+      const asked = head.decodeUtf8Lossy()
+      const from = asked.indexOf("sec-websocket-key: ") + 19
+      const all = answer
+        .replaceAll("|", "\r\n")
+        .replaceAll("ACCEPT", accept(asked.slice(from, from + 24)))
+        .bytes()
+      all.push(...frames)
+      // A server that has nothing to say hangs up.
+      if all.length == 0 { c.endOf(); return }
+      if !isCut { c.sendTo(all); return }
+      for x, i in all { after(i ~/ 20, (_) => { c.sendTo([x]) }) }
+    },
+  }
+})
+if wrong is IoError { print(wrong.msg) }
+const at = if wrong is IoError { 0 } else { wrong.port }
+
+function accept(key: string): string {
+  const q = testRequest("GET", "/")
+  q.headers["upgrade"] = "websocket"
+  q.headers["sec-websocket-version"] = "13"
+  q.headers["sec-websocket-key"] = key
+  return upgrade(q, (_) => ({})).headers["sec-websocket-accept"] ?? ""
+}
+
+function meets(
+  name: string,
+  a: string,
+  f: u8[] | null = null,
+  cut: boolean = false,
+) {
+  steps.push(() => { answer = a; frames = f ?? []; isCut = cut; next() })
+  opens(name, "ws://127.0.0.1:\{at}/", [])
+}
+const hi: u8[] = [0x81, 2, 104, 105]
+const bye: u8[] = [0x88, 4, 3, 233, 111, 107]
+const all: u8[] = [
+  ...hi,
+  0x01,
+  1,
+  97,
+  0x89,
+  1,
+  120,
+  0x80,
+  1,
+  98,
+  0x82,
+  126,
+  0,
+  126,
+  ...zeroBytes(126),
+  ...bye,
+]
+meets("frames behind the answer", good, all)
+meets("the same byte by byte", good, all, true)
+meets("no answer", "")
+meets("no HTTP", "SSH-2.0-x||")
+meets("a status of four digits", "HTTP/1.1 1012 x||")
+meets("another status", "HTTP/1.1 200 OK||", hi)
+meets("a wrong key", good.replaceAll("ACCEPT", "x"), hi)
+meets("no upgrade", good.replaceAll("WebSocket|", "h2c|"), hi)
+meets("no connection", good.replaceAll(", Upgrade", ""), hi)
+meets(
+  "an extension",
+  good.replaceAll("||", "|sec-websocket-extensions: permessage-deflate||"),
+  hi,
+)
+meets(
+  "a protocol",
+  good.replaceAll("||", "|sec-websocket-protocol: chat||"),
+  hi,
+)
+meets("a wrong header", good.replaceAll("||", "|x||"), hi)
+meets("an endless answer", "HTTP/1.1 101 x|" + "a: b|".repeat(5000))
+meets("a mask", good, [0x81, 0x81, 1, 2, 3, 4, 5])
+meets("a reserved bit", good, [0xc1, 1, 97])
+meets("no UTF-8", good, [0x81, 1, 255])
+meets("too long", good, [0x82, 127, 0, 0, 0, 0, 0, 32, 0, 0])
+
+// One that agrees and then is silent is dropped after two pings, and one that never answers after 20 seconds.
+steps.push(() => {
+  answer = good
+  frames = []
+  isCut = false
+  const began = monotonicNanos()
+  connect(
+    "ws://127.0.0.1:\{at}/",
+    (_) => ({
+      close: (c) => {
+        const took = (monotonicNanos() - began) ~/ 1000000000
+        print("silent: \{c.code} \{c.reason} \{took >= 1 && took < 5}")
+        answer = "HTTP/1.1 101 x|"
+        connect(
+          "ws://127.0.0.1:\{at}/",
+          (_) => ({ close: (c) => { print("slow: \{c.code} \{c.reason}"); next() } }),
+        )
+      },
+    }),
+    limits: { pingSeconds: 1 },
+  )
+})
+steps.push(() => {
+  print("server: \{join(told, ", ")}")
+  server.closeServer()
+  if !(wrong is IoError) { wrong.closeListener() }
+})
+next()
