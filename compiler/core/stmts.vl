@@ -1355,11 +1355,12 @@ function allowsNull(w: Walk, d: FuncDecl, result: i32): boolean {
   return shapeOf(w.ts, t) == NULL || mayBeNull(w.ts, t)
 }
 
-// Whether this is a function without a written result to which its place gave one that allows null, so that `return` alone is
-// as reaching the end.
-function isPlaced(w: Walk): boolean {
+// Whether nothing is null as what the function at hand gives, whose result is `result`: in a body that waits, and in a function
+// without a written result to which its place gave one that allows null.
+function isNullable(w: Walk, result: i32): boolean {
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
-  return d is FuncDecl && d.fnRet < 0 && allowsNull(w, d, w.result)
+  return isWaiting(w.i.decl) && mayBeNull(w.ts, result)
+    || d is FuncDecl && d.fnRet < 0 && allowsNull(w, d, result)
 }
 
 function giveBack(w: Walk, arg: i32, node: i32) {
@@ -1381,15 +1382,15 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     comesBack(w, arg, node)
     return
   }
-  if arg < 0
-    && (isWaiting(w.i.decl) && mayBeNull(w.ts, w.result) || isPlaced(w)) {
+  if arg < 0 && isNullable(w, w.result) {
     giveValue(w.b, deliverTo(w, nullValue(), w.result, node))
   } else if arg < 0 {
     if w.result != VOID { fault(w, node, { q: "bare return", on: w.result }) }
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
-    const v = expr(w, arg, w.result)
-    findsVoid(w, v.ty, node)
+    const said = expr(w, arg, w.result)
+    findsVoid(w, said.ty, node)
+    const v = if said.ty == VOID && isNullable(w, w.result) { nullValue() } else { said }
     asked(w, v, w.result)
     const o = deliverTo(w, v, w.result, arg)
     w.b.node = node
@@ -1505,15 +1506,14 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
 // `giveOpen` where a type is written, and which values of that type come back is the body's to say.
 function giveBound(w: Walk, arg: i32, node: i32) {
   const bound = w.i.bound
-  if arg < 0 && !(isWaiting(w.i.decl) && mayBeNull(w.ts, bound)) {
+  const isNull = isNullable(w, bound)
+  if arg < 0 && !isNull {
     fault(w, node, { q: "bare return", on: bound })
     return
   }
   const live = w.live
-  const v = asGiven(
-    w,
-    if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, bound) },
-  )
+  const said = if arg < 0 { nullValue() } else { expr(w, arg, bound) }
+  const v = if said.ty == VOID && isNull { nullValue() } else { asGiven(w, said) }
   findsVoid(w, v.ty, node)
   if v.ty == NEVER && live { w.i.stuck = true }
   // One that nothing reaches still says what the function may give, unless the types of the call say so.
