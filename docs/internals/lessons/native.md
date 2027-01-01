@@ -22,7 +22,7 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - Native skips the wasm link step. What that step did on the side, such as flat types and the refusal of an export named `memory`, is called for it.
 - `raw.vl` turns list, text and map operations into raw steps. Whatever `copyRun` copies in place is spelled out again (`Spell.one`).
 - `array.copy` asks its bounds and a new array stops at a length below 0: sums of lengths wrap, and the limits of wasm engines hide that.
-- Loops have their test at the end. They and functions start at a multiple of 64 (`x64.vl:toLine`). Loops alone at 64, or functions alone, gain little; a bad place costs up to a factor of 2.
+- A loop that begins with a test the flags can say (`numbers.vl:isTest`) has it at the end. Loops and functions start at a multiple of 64 (`x64.vl:toLine`): either alone gains little, and a bad place costs up to a factor of 2. A new kind of loop is looked at in the disassembly: its branch back goes behind the filler, not before it.
 - A copied tail call keeps its caller's frame, and calls that come with a copy are not copied into again. Test early returns inside an `if` or `match` that gives a value.
 - A pass that copies, replaces or drops a statement moves its source lines. Nothing checks that, and `grade` trusts wasm's lines: add exact frames to `tests/vl/core/linked/native.vl`.
 - A new routine of the runtime begins with `enter`, not `bind`. "A place with two ways back" means that one label is reached with two stack depths.
