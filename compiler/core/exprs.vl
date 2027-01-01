@@ -189,6 +189,7 @@ import {
   isFixed,
   isZeroAt,
   literalTree,
+  namedTree,
   needsTwoWidths,
   noConstant,
   opTree,
@@ -308,6 +309,7 @@ import {
   isEmptyList,
   isFunction,
   isGone,
+  isLoose,
   isNum,
   isOfConstants,
   isTemp,
@@ -329,6 +331,7 @@ import {
   namesMeeting,
   narrowed,
   noValue,
+  noteShared,
   nothing,
   nullable,
   numberAt,
@@ -525,6 +528,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   if takesParts(node) && !isPassed { twinsMeet(w, v.ty, node) }
   if !isLooked { goesOn(w, v, node) }
   if v.tick < 0 { v.tick = w.tick }
+  const e = w.run.exact
+  if e != null && e.of === w.i {
+    e.types[node] = v.ty
+    if v.tree == null { e.trees.delete(node) } else { e.trees[node] = v.tree }
+  }
   const h = heard(w)
   if h != null {
     h.types[node] = ownType(v.tree, v.ty)
@@ -700,6 +708,8 @@ function asMachine(w: Walk, a: Answer, name: string): Answer {
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
   const b = bindingOf(w, n.identName)
+  const exact = asExact(w, n, node, b)
+  if exact != null { return nameOf(constant(exact, true)) }
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
     const a = asMachine(w, answerOf(w, w.m, n.identName), n.identName)
@@ -739,6 +749,26 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     if b.parts != null { return noValue() }
   }
   return atTypeArgs(w, readNamed(w, b, node), node)
+}
+
+// The constant as which the walk of `Run.exact` reads name `n` of variable `b`, or null.
+function asExact(w: Walk, n: Ident, node: i32, b: Binding | null): Tree | null {
+  const e = w.run.exact
+  if e == null || e.of !== w.i { return null }
+  const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
+  if w.run.cells[at]?.narrow[at] == true { e.drifts = true }
+  // A `const` with no annotation that begins with one of them is a constant too.
+  const d = if at < 0 { null } else { nodeAt(at) }
+  const t = if d is LetDecl && isLoose(d) || e.exact.has(at) { e.first[at] } else { null }
+  if t == null {
+    if b != null { noteShared(w, b) }
+    // One of the module that no name here stands for yet.
+    if b == null && d is LetDecl && d.letType < 0 { e.shares = true }
+    return null
+  }
+  if e.exact.length == 0 { return null }
+  e.reads[node] = at
+  return namedTree(t)
 }
 
 // `v`, which a name stands for.
@@ -897,6 +927,11 @@ function addsNull(w: Walk, b: Binding, v: Value, node: i32): boolean {
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  const e = w.run.exact
+  if e != null {
+    e.stored.add(b.node)
+    noteShared(w, b)
+  }
   if !b.written { asOwn(w, v, node) }
   // A null out of a variable has the parts of the record that the variable may hold later.
   if v.named >= 0 && isOpen(w.opens, b.ty) {

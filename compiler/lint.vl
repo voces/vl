@@ -119,6 +119,8 @@ export type LintSites = {
   scalar: Map<i32, i32>,
   // The variables that hold a task, and the reads of one that only add to `onEnd`: 1.
   task: Map<i32, i32>,
+  // The `let`s whose number a `const` would change: 1 at the declaration.
+  typed: Map<i32, i32>,
 }
 
 // What one `lint` knows and has found.
@@ -194,6 +196,8 @@ type LintRun = {
   // Per declaration: some occurrence READ it (not a write or a mutator receiver), and some
   // occurrence is anything other than the object of a `.f` access (`unused-field`).
   declRead: i32[],
+  // The declarations that a `typeof` names: as a `const` one may have another type.
+  declTyping: Set<i32>,
   declEscaped: i32[],
   // The lexical scope stack: parallel (name id, declNodes-index) entries; `-1` marks
   // a shadowing-only entry (a loop variable). Innermost binding = highest index.
@@ -292,6 +296,7 @@ function newLintRun(
     declUsed: [],
     declWritten: [],
     declRead: [],
+    declTyping: Set(),
     declEscaped: [],
     visNames: [],
     visIds: [],
@@ -2953,6 +2958,7 @@ function typeofReadsMark(run: LintRun) {
       if id >= 0 {
         run.declUsed[id] = 1
         run.declRead[id] = 1
+        run.declTyping.add(id)
       }
     }
   }
@@ -3726,10 +3732,13 @@ function preferConst(run: LintRun) {
         // A record pattern's names share one keyword, and a `for` pattern's are element
         // variables (statements.md S2.6): no one name can become `const` on its own.
 
-        // Used (else unused-variable owns it) and never written.
-        if run.declUsed[i] != 0 && run.declWritten[i] == 0 {
+        // Used (else unused-variable owns it), never written, and no `typeof` of it.
+        if run.declUsed[i] != 0
+          && run.declWritten[i] == 0
+          && !run.declTyping.has(i) {
           const nameTok = declNameTokOf(ix)
           const kwTok = nameTok - 1
+          if run.sites?.typed[tokStart(nodeTokOf(ix))] == 1 { continue }
           lintEmitAtTok(
             run,
             "prefer-const",
