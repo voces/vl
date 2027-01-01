@@ -353,19 +353,28 @@ function asUsed(w: Walk, v: Value, node: i32): Value {
   )
 }
 
-// What a read of field `name` that is no use of the record gives for a record of several types. `yes` are those alike of
-// which a test showed what nothing said before, told from the others, `no`, by a test for `one`. Their field is an `own`,
-// or where `taken` isn't -1 another container of that type. `ty` is what the read gives for all.
-type Look = { one: i32, yes: i32, no: i32, own: i32, taken: i32, ty: i32 }
+// What a read of field `name` that is no use of the record's other fields gives for a record of several types. `yes` are
+// those alike of which a test showed what nothing said before, told from the others, `no`, by a test for `one`. Their field
+// is an `own`, or where `taken` isn't -1 another container of that type. `ty` is what the read gives for all. `uses` says
+// that the read uses the field's value itself (T6.1a).
+type Look = {
+  one: i32,
+  yes: i32,
+  no: i32,
+  own: i32,
+  taken: i32,
+  ty: i32,
+  uses: boolean,
+}
 
-// `Look` for a record of type `t` read at `node`; null where the read uses a record of it (T6.1a), or can't tell them. Where
-// no test showed such a thing of any, `one` is -1.
+// `Look` for a record of type `t` read at `node`; null where the read is of the whole record, or can't tell them. Where no
+// test showed such a thing of any, `one` is -1.
 function lookOf(w: Walk, t: i32, name: string, node: i32): Look | null {
   const ts = w.ts
   const shown = membersOf(ts, t).filter((k) => isShown(w.opens, k))
   if shown.length == 0 {
     const ty = fieldOf(ts, t, name)
-    return if ty < 0 { null } else { { one: -1, yes: NEVER, no: t, own: ty, taken: -1, ty } }
+    return if ty < 0 { null } else { { one: -1, yes: NEVER, no: t, own: ty, taken: -1, ty, uses: false } }
   }
   const one = withoutFunctions(ts, slotType(ts, ownOf(ts, shown[0])))
   const s = split(ts, t, one)
@@ -383,12 +392,14 @@ function lookOf(w: Walk, t: i32, name: string, node: i32): Look | null {
   const hasOpen = isContainer(madeKind(ts, now))
     && isOpen(w.opens, now)
     && !isUnsaid(w, now)
-  if hasOpen && w.isDrawn { return null }
   // A function that it holds may be given another one, as in `lookedAt`.
-  if isOpen(w.opens, own) && (w.looked != bare(node) || holdsFunc(ts, own)) {
+  const uses = isOpen(w.opens, own) && w.looked != bare(node)
+  if isOpen(w.opens, own) && holdsFunc(ts, own)
+    || hasOpen && (uses || w.isDrawn) {
     return null
   }
-  const isTaken = (n.form == "proved" || n.form == "seen")
+  const isTaken = !uses
+    && (n.form == "proved" || n.form == "seen")
     && isUnsaid(w, now)
     && !isOpen(w.opens, n.kids[1])
   // Read as its own type says, the record is used for no more than this field.
@@ -408,7 +419,7 @@ function lookOf(w: Walk, t: i32, name: string, node: i32): Look | null {
   const first = if isTaken { n.kids[1] } else { own }
   const taken = if isTaken { first } else { -1 }
   if s.no == NEVER {
-    return { one, yes: passed, no: NEVER, own, taken, ty: first }
+    return { one, yes: passed, no: NEVER, own, taken, ty: first, uses }
   }
   const rest = lookOf(w, s.no, name, node)
   if rest == null { return null }
@@ -423,15 +434,24 @@ function lookOf(w: Walk, t: i32, name: string, node: i32): Look | null {
     own,
     taken,
     ty: if isAlike { rest.ty } else { unionOf(ts, [first, rest.ty]) },
+    uses: uses || rest.uses,
   }
 }
 
-// Field `name` of `v`, one of several records, where the read, at `node`, is no use of `v` (T6.1a); else null, as where no
-// member of its type is one that a test showed to be what nothing said before. A container that nothing said is read by
-// code that only looks at it, and is another one of the tested type, as `lookedAt` gives.
+// Field `name` of `v`, one of several records, where the read, at `node`, says nothing of its other fields; else null, as
+// where no member of its type is one that a test showed to be what nothing said before. A container that nothing said is
+// another one of the tested type where the code only looks at it, as `lookedAt` gives, and is used else.
 function lookedField(w: Walk, v: Value, name: string, node: i32): Value | null {
   const look = lookOf(w, v.ty, name, node)
-  return if look == null || look.one < 0 { null } else { plain(look.ty, lookedOp(w, v, look, look.ty, name, node)) }
+  if look == null || look.one < 0 { return null }
+  const x = plain(look.ty, lookedOp(w, v, look, look.ty, name, node))
+  if look.uses {
+    goesOn(w, plain(look.own, x.op), node)
+    x.ty = given(w.opens, x.ty)
+  } else if w.looked == bare(node) {
+    w.lent = bare(node)
+  }
+  return x
 }
 
 // The same as a value of type `ty`, where `look` is that of `v`.
@@ -443,7 +463,6 @@ function lookedOp(
   name: string,
   node: i32,
 ): Opnd {
-  const ts = w.ts
   const o = lasting(w, v.op)
   const first = () => {
     // All that passes holds nothing there, in whichever record it is.
@@ -478,13 +497,49 @@ export function fieldRead(
   of: i32,
   node: i32,
 ): Value {
-  const looked = lookedField(w, v, name, node)
-  if looked != null {
-    if w.looked == bare(node) { w.lent = bare(node) }
-    return looked
-  }
   // Any other read is of the record as its test showed it.
-  return readField(w, asUsed(w, v, of), name, node)
+  return lookedField(w, v, name, node)
+    ?? readField(w, asUsed(w, v, of), name, node)
+}
+
+// `v`, a record or one of several, for a write at `node` to field `name` that says nothing of what is open beside it
+// (T6.1a): each that a test showed to be what nothing said before is of its own type. Null where the test showed something
+// of a field that isn't open.
+export function besideOpen(
+  w: Walk,
+  v: Value,
+  name: string,
+  node: i32,
+): Value | null {
+  const ts = w.ts
+  const isUnsaidOf = (m: i32) => {
+    const own = fieldOf(ts, ownOf(ts, m), name)
+    const now = given(w.opens, own)
+    return isOpen(w.opens, own)
+      && isContainer(madeKind(ts, now))
+      && (isUnsaid(w, now) || !isOpen(w.opens, now))
+      && !holdsFunc(ts, own)
+  }
+  const isBeside = (m: i32) => {
+    const own = fieldOf(ts, ownOf(ts, m), name)
+    return own >= 0
+      && !isOpen(w.opens, own)
+      && same(ts, own, fieldOf(ts, knownAs(ts, m), name))
+  }
+  const ms = membersOf(ts, v.ty)
+  const shown = ms.filter((m) => isShown(w.opens, m))
+  if shown.length == 0 || !shown.every((m) => isBeside(m) || isUnsaidOf(m)) {
+    return null
+  }
+  // What is open in the field itself is of the tested type from here.
+  for m in shown {
+    if isUnsaidOf(m) { goesOn(w, plain(fieldOf(ts, m, name), v.op), node) }
+  }
+  const to = unionOf(
+    ts,
+    ms.map((m) => if shown.includes(m) { ownOf(ts, m) } else { m }),
+  )
+  return plain(to, narrowedTo(w, v.op, v.ty, to))
 }
 
 // The new list of `vs` that literal `node`, or the call with rest list `restAt`, makes, whose elements are stored at `slot`.

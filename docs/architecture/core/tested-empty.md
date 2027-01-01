@@ -20,8 +20,8 @@ test whose arm has no use decides nothing.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
-- `build_lists.vl:fieldRead`: every read of a field. `lookedField` reads one that is no use of the record, or of one of
-  several records, and `asUsed` makes the record ready for any other read.
+- `build_lists.vl:fieldRead`: every read of a field. `lookedField` reads one of a tested record, or of one of several, and
+  a use of it is one of that field alone. `asUsed` makes the whole record ready for any other read.
 - `values.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `methodOf` and
   the checks of a write through a type parameter ask it.
 - `calls.vl:methodOf`: which function a method call means, and with it whether the receiver is used (`isReader`, `isWriter`).
@@ -53,10 +53,11 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    `b.p`. The receiver of a method is walked as a look. Each way in which `methodOf` finds what the call means then says
    whether that is one, and where it isn't the receiver is walked again as a use. A record is used by every method.
    `x.f()` for a field `f` that holds a function is no method: it reads the field, as `(x.f)()` does
-   (`build_lists.vl:fieldRead`). Nor does a write to a field use the record, where nothing in the field is open and the
-   test showed nothing of it (`records.vl:isBeside`). A method of std is a use, unless `isReader` finds that it only
-   reads. Where the method's body only reads its receiver (`bodies.vl:looksIn`), or takes it as a `readonly` list, map
-   or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
+   (`build_lists.vl:fieldRead`). A use of a field is one of what that field holds, and so is a write to it: neither says
+   anything of the fields beside it (`build_lists.vl:fieldRead`, `besideOpen`). A method of std is a use, unless
+   `isReader` finds that it only reads. Where the method's body only reads its receiver (`bodies.vl:looksIn`), or takes
+   it as a `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet
+   decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
    field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest gives
@@ -194,7 +195,15 @@ in records, are compared with outputs worked out from the rule.
   record's own type says and then as the test does.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
-- A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`. So does a write to
-  another field of one of several records, `b.n = 4` past `b is { v: i32[], n: i32 }` for a
-  `b: { v: T[], n: i32 } | { z: string }`. The step that removes the second: `isBeside` takes the members that pass the
-  test, as `lookedField` does.
+- A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
+- In one of several records, a use of a field that holds functions, or a container of others that nothing said the type of,
+  gives every open field that the test named its type: `const c = b.w` past `b is { v: i32[], w: string[][] }` for
+  `w: [[]]` decides `b.v`. The step that removes it: `lookOf` reads such a field as it reads the others.
+- Of records that meet where one of them is open and two others have the field, one of them typed, the join counts as a
+  use outside every arm and gives no type, so what an arm says is lost: for
+  `b = if k == 0 { { v: [], n: 1 } } else { x }` and an `x: { v: i32[], t: boolean } | { z: string }`,
+  `if b is { v: i32[], n: i32 } { b.v } else { ["p", "q"] }` gives the second list, and `b.v.push(1)` there is "not built
+  yet: a method of one of several lists". The step that removes it: `opens.vl:usedIn` counts a use as one outside where
+  `opens.vl:tellIn` gives the part a type.
+- A function written in an arm can't read a field of one of several records that the test showed, `() => b.v`, where the
+  type of `b` isn't written. The step that removes it: a captured record keeps what its tests showed.
