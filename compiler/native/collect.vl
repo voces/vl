@@ -321,12 +321,15 @@ export type Shape = {
   young: i32,
   // For short pauses: old objects are marked in steps, and each write to one asks whether that is under way.
   short: boolean,
+  // As a test of the collector at the pace that programs have: the area for new objects is the smallest that every object
+  // fits, a marking is always due, and with `short` a step has a changing length.
+  checked: boolean,
 }
 // The first step behind the area for new objects, which begins at step 1.
 export function youngEnd(s: Shape): i32 { return s.young * AREA * BLOCK }
 // The steps of the area that new objects fill at least before a collection.
 export function leastRoom(s: Shape): i32 {
-  return if s.short { BLOCK ~/ 2 } else { s.young * BLOCK }
+  return if s.checked { BLOCK ~/ 7 } else if s.short { BLOCK ~/ 2 } else { s.young * BLOCK }
 }
 // The first constant's step. The one before it stays empty, so that not every number is one of an object that may move.
 export function constantsFrom(s: Shape): i32 { return youngEnd(s) + 1 }
@@ -345,8 +348,9 @@ export function shapeOf(
   skips: i32 = 0,
   young: i32 = YOUNG,
   short: boolean = false,
+  checked: boolean = false,
 ): Shape {
-  return { sizes, moves, most, skips, young, short }
+  return { sizes, moves, most, skips, young, short, checked }
 }
 export const PLAIN: Shape = shapeOf(SMALL_SIZES, false)
 
@@ -359,6 +363,7 @@ export function collector(
   types: i32,
 ): Map<i32, IrFn> {
   const out: Map<i32, IrFn> = Map()
+  const tests = s.moves || s.checked
   const none = repMint(reps, { nvNever: false })
   const write = (
   at: i32,
@@ -586,7 +591,7 @@ export function collector(
   // Where the table says what an object of header `head` is.
   const typeAt = (w: Write, t: OVar, head: OVar): OVar => {
     const n = let_(w, op(w, "shru", head, HEAD_BITS))
-    if s.moves {
+    if tests {
       // No type has number 0, and what a collection overwrote is above them all.
       const known = asks(w, "ltu", op(w, "sub", n, 1), types)
       if_(w, known, () => {}, () => stmt(w, { tpWhy: 0 }))
@@ -855,8 +860,8 @@ export function collector(
         set(w, bits, op(w, "and", bits, op(w, "sub", bits, 1)))
       })
     })
+    if tests { call(w, WIPE, [t, from, until], false) }
     if s.moves {
-      call(w, WIPE, [t, from, until], false)
       const begin = let_(w, side)
       if_(w, asks(w, "eq", begin, 0), () => set(w, begin, 1))
       store(w, t, BEGIN_AT, op(w, "sub", begin, 1))
@@ -879,8 +884,15 @@ export function collector(
     const b = x[1]
     const e = let_(w, entry(w, t, b))
     const pages = let_(w, load(w, e, PAGES, LOAD_U32))
-    if s.moves {
+    if tests {
       const from = let_(w, times(w, b, PAGE))
+      // Nothing clears the bits of free pages, so none may be left there.
+      const m = let_(w, liveAt(w, t, from))
+      const end = let_(w, plus(w, m, times(w, pages, PAGE ~/ 8)))
+      while_(w, () => asks(w, "lt", m, end), () => {
+        if_(w, asks(w, "ne", load(w, m), 0), () => stmt(w, { tpWhy: 0 }))
+        set(w, m, plus(w, m, 8))
+      })
       call(w, WIPE, [t, from, plus(w, from, times(w, pages, PAGE))], false)
     }
     store(w, e, STATE, FREE, STORE_U32)
@@ -1052,7 +1064,7 @@ export function collector(
   const swept = (w: Write, t: OVar, b: OVar, e: OVar, m: OVar): OVar => {
     const at = let_(w, times(w, b, PAGE))
     const last = let_(w, plus(w, at, BLOCK))
-    if s.moves {
+    if tests {
       const p = let_(w, at)
       while_(w, () => asks(w, "lt", p, last), () => {
         const hole = let_(w, call(w, SEEK, [t, p, last, -1], true))
@@ -1095,8 +1107,8 @@ export function collector(
       set(w, at, plus(w, at, 64))
     })
     add(at)
-    // With `moves` even a small program is to fill holes.
-    const most = if s.moves { BLOCK } else { BLOCK ~/ 8 * 7 }
+    // In a test even a small program is to fill holes.
+    const most = if tests { BLOCK } else { BLOCK ~/ 8 * 7 }
     set(w, wide, plus(w, wide, count))
     if_(w, asks(w, "ltu", op(w, "sub", wide, 1), most), () => {
       store(w, e, LINK, load(w, t, HOLEY_AT), STORE_U32)
@@ -1194,6 +1206,7 @@ export function collector(
     store(w, t, TOP_AT, load(w, t, NEW_TOP_AT))
     const next = let_(w, op(w, "shru", load(w, t, LIVING_AT), 1))
     if_(w, asks(w, "lt", next, FIRST_LIMIT), () => set(w, next, FIRST_LIMIT))
+    if s.checked { set(w, next, 0) }
     store(w, t, LIMIT_AT, next)
   })
 
@@ -1216,12 +1229,13 @@ export function collector(
       call(w, ROOTS, [t, x[1], x[2]], false)
     })
     if_(w, asks(w, "eq", load(w, t, PHASE_AT), MARKING), () => { call(w, STEP_ON, [t, all], false) })
+    if s.checked { call(w, CHECK, [t, x[1], x[2]], false) }
     call(w, STEP_ON, [t, all], false)
   })
 
-  // A test of the marking that has just ended, where there are no new objects: whatever is reachable now has its bits. What
+  // A test of the marking that has just ended, where whatever is reachable now without a new object has its bits. What
   // it has seen says so in its header, until the end.
-  if s.moves && s.short {
+  if s.moves && s.short || s.checked {
     write(CHECK, "check", 3, false, (w, x) => {
       const t = x[0]
       const from = let_(w, load(w, t, TODO_END_AT))
@@ -1333,6 +1347,10 @@ export function collector(
       while_(w, () => asks(w, "eq", fits(room), 0), mark)
       store(w, t, areaEnd, room)
     }
+    // For tests: what to do between marking and freeing.
+    const testEnd = (f: () => void) => if_(w, phaseIs(SWEEPING), () => {
+      if_(w, asks(w, "eq", load(w, t, CURSOR_AT), load(w, t, FRESH_AT)), f)
+    })
     if s.moves {
       const half = youngEnd(s) ~/ 2
       const begins = let_(w, plus(w, load(w, t, BEGIN_AT), 1))
@@ -1352,14 +1370,8 @@ export function collector(
       if s.short {
         // Steps of changing size. Between marking and freeing stands the test.
         const go = let_(w, 1)
-        if_(
-          w,
-          phaseIs(SWEEPING),
-          () => if_(
-            w,
-            asks(w, "eq", load(w, t, CURSOR_AT), load(w, t, FRESH_AT)),
-            () => if_(w, asks(w, "eq", side, 0), () => atFrame(CHECK), () => set(w, go, 0)),
-          ),
+        testEnd(
+          () => if_(w, asks(w, "eq", side, 0), () => atFrame(CHECK), () => set(w, go, 0)),
         )
         if_(
           w,
@@ -1403,7 +1415,13 @@ export function collector(
           set(w, owed, 0)
           set(w, until, 0)
         })
-        call(w, STEP_ON, [t, STEP_WORK], false)
+        if s.checked {
+          const less = op(w, "and", load(w, t, DONE_AT), 7)
+          call(w, STEP_ON, [t, op(w, "shru", STEP_WORK, less)], false)
+          testEnd(() => atFrame(CHECK))
+        } else {
+          call(w, STEP_ON, [t, STEP_WORK], false)
+        }
       })
       store(w, t, OWED_AT, owed)
       if_(w, asks(w, "ne", filled, 0), refill)

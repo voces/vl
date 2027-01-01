@@ -97,3 +97,4 @@ await cleanDist(DIST);
 await writeSeedModule(await emitSeed());
 await writeRunWorkerModule();
 await writeIndexHtml(await build());
+await esbuild.stop();

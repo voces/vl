@@ -333,6 +333,14 @@ for meta in $metas; do
     fi
     # ---- extra VL spellings (opt.vl, toplevel.vl, globals.vl, ...) ---------
     for v in $variants; do
+      # One that waits needs a host with timers, so it runs in Node and is read beside `v8-vl`.
+      if grep -q 'await ' "$d/$v.vl"; then
+        if build_step "$bench" "$cat_" "$nm" "vl-$v-build" "vl" \
+             "$VL" build -O "$d/$v.vl" -o "$W/$v.wasm" && [ "$have_node" = "1" ]; then
+          measure "$bench" "$cat_" "$nm" "v8-$v" "js" "$EX.$v.expect" "$VL" run --engine=node "$W/$v.wasm"
+        fi
+        continue
+      fi
       if build_step "$bench" "$cat_" "$nm" "vl-$v-build" "vl" \
            "$VL" build "$d/$v.vl" -o "$W/$v.wasm"; then
         measure "$bench" "$cat_" "$nm" "vl-$v" "vl" "$EX.$v.expect" "$VL" run "$W/$v.wasm"

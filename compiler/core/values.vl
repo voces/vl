@@ -97,6 +97,7 @@ import {
   Store,
   Tags,
   Takes,
+  UNLOST,
   Write,
   isStd,
   newInstance,
@@ -268,6 +269,7 @@ export function binding(
     words: -1,
     written: false,
     bare: false,
+    left: UNLOST,
     declared: -1,
     cell: "",
     constant: "",
@@ -366,8 +368,9 @@ export type Value = {
   shown: Value | null,
   // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
   ways: Way[] | null,
-  // Whether it chooses from constants, beside which other arms give nothing of what nominal types are made of.
-  constants: boolean,
+  // The arms of a choice with constants in it, beside which no other gives a number, a text or a `boolean` of no nominal type.
+  // Else null.
+  constants: Value[] | null,
   // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
   reads: Binding[] | null,
   // Whether each function that it may be is written in the program where the module's text says which: none came from
@@ -521,6 +524,10 @@ export type Used = { at: i32, since: i32, ty: i32, over: string[] }
 // A node that runs or hands on a function, and the declaration of the variable that holds it.
 export type Held = { node: i32, of: i32 }
 
+// What the text says of calls by what tests left of their operands, by node as in `Walk.says`, or `LOST`. `on` while the
+// text is read so, and `lost` where that met a value of which it doesn't say what is left.
+export type Lefts = { says: Map<i32, i32>, on: boolean, lost: boolean }
+
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
@@ -635,6 +642,8 @@ export type Walk = {
   // What the text says (`says.vl`): of what each call gives, by `factAt`; of the parameters of each lambda in the call
   // being walked; and of what a function gets that an argument names, where that is not the argument.
   says: Map<i32, i32>,
+  // The same by what tests left of the values that it is made of, where they took something off. Only a cast asks.
+  lefts: Lefts,
   takes: Map<i32, i32[]>,
   handed: Map<i32, i32>,
   // What is known of variables where the walk stands, the newest last.
@@ -884,6 +893,10 @@ export type Run = {
   wideAt: (w: Walk, t: i32, node: i32) => i32,
   // Whether a plain `as` in the function that is walked asks what it hands back (`says.vl:isCasting`).
   isCasting: (w: Walk) => boolean,
+  // The same of function `decl` or one in it (`says.vl:castsIn`).
+  castsIn: (w: Walk, decl: i32) => boolean,
+  // `Binding.left` of variable `b` as a function that stands here reads it, with a type for `LOST` (`says.vl:handsLeft`).
+  handsLeft: (w: Walk, b: Binding) => i32,
   // The statements of a block, the last of them by the function given.
   block: (w: Walk, nodes: i32[], last: (s: i32) => void) => void,
   walk: (i: Instance) => void,
@@ -1124,6 +1137,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     loose: [],
     sits: Map(),
     says: Map(),
+    lefts: { says: Map(), on: false, lost: false },
     takes: Map(),
     handed: Map(),
     known: newKnown(),
@@ -1267,7 +1281,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     also: null,
     shown: null,
     ways: null,
-    constants: false,
+    constants: null,
     reads: null,
     ours: b.ours,
   }
@@ -1535,7 +1549,7 @@ export function plain(ty: i32, op: Opnd): Value {
     also: null,
     shown: null,
     ways: null,
-    constants: false,
+    constants: null,
     reads: null,
     ours: false,
   }
@@ -1582,7 +1596,7 @@ export function constant(t: Tree, called: boolean): Value {
     also: null,
     shown: null,
     ways: null,
-    constants: false,
+    constants: null,
     reads: null,
     ours: false,
   }
@@ -3255,7 +3269,7 @@ function holdsBase(ts: Types, t: i32): boolean {
 // Whether `v` is a constant, also one that a name stands for, or a choice of such; of a list or a record that is written out
 // its own parts say it (`Made.parts`).
 export function isOfConstants(v: Value): boolean {
-  return v.constants
+  return v.constants != null
     || v.called
     || v.tree != null
     || v.ty == NULL
@@ -3318,8 +3332,10 @@ export function isOfSeveral(ts: Types, v: Value): boolean {
 // Gives `v`, the meeting of `arms` at `node`, the type that it has by its name, and what the arms read.
 export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
   if arms.length == 0 || isGone(v.ty) || v.ty == VOID { return }
-  v.constants = arms.some(isOfConstants)
-    && arms.every((x) => isOfConstants(x) || !holdsBase(w.ts, x.ty))
+  if arms.some(isOfConstants)
+    && arms.every((x) => isOfConstants(x) || !holdsBase(w.ts, x.ty)) {
+    v.constants = arms
+  }
   const reads: Binding[] = []
   for x in arms {
     const r = x.read
