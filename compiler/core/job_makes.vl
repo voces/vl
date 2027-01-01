@@ -20,9 +20,10 @@ import {
 } from "../ir"
 import { JOB_MAKERS } from "../check_intrinsics"
 import { ALIKE, Callee, Code, Global, isFunctionObject, newCode } from "./code"
-import { Constants, isPlain, isSilent, settledRecords } from "./job_constants"
+import { isPlain, isSilent, settledRecords } from "./job_constants"
 import { standsAt } from "./job_copies"
 import { reachedBy } from "./job_reach"
+import { objectsIn } from "./fits"
 import { Jobs, onlyMakes } from "./jobs"
 import { Instance, Module, newInstance, startOf } from "./record"
 import { close, open, pack } from "./saved_code"
@@ -33,24 +34,23 @@ import { Types, VOID, intText, typeAt } from "./table"
 type Making = { m: Module, start: Instance, at: Set<i32>, needs: string[] }
 
 // The answers so far, by the key of the constant: null where no helper can make it, or while that is being asked.
-// `seen` has the instances of the program, and `writable` the types by which a test may hand out a part of a constant.
+// `seen` has the instances of the program, `writable` the types by which a test may hand out a part of a constant,
+// and `opened` the constants that one may.
 export type Makings = {
   jobs: Jobs,
   of: Map<string, Making | null>,
   seen: Instance[],
   writable: i32[] | null,
+  opened: Set<string>,
 }
 
 export function newMakings(jobs: Jobs, seen: Instance[]): Makings {
-  return { jobs, of: Map(), seen, writable: null }
+  return { jobs, of: Map(), seen, writable: null, opened: Set() }
 }
 
 // Whether a helper finds variable `g` as the program has it, once it has made what `makersOf` gives.
-export function isThere(x: Makings, g: Global): boolean {
-  return isSilent(g.key)
-    || isFunctionObject(x.jobs.run.ts, g)
-    || g.key.startsWith(ALIKE)
-    || makingOf(x, g) != null
+function isThere(x: Makings, g: Global): boolean {
+  return whyNotThere(x, g) == ""
 }
 
 function makingOf(x: Makings, g: Global): Making | null {
@@ -58,37 +58,43 @@ function makingOf(x: Makings, g: Global): Making | null {
   if !x.of.has(key) {
     // One that needs itself is made by nobody.
     x.of[key] = null
-    if !isWritten(x, g) { x.of[key] = asked(x, key) }
+    if isOpened(x, g) { x.opened.add(key) } else { x.of[key] = asked(x, key) }
   }
   return x.of[key] ?? null
 }
 
-// Whether the program may change `g` by a way that the check lets pass. On one thread a job sees that too, and on another it can't.
-function isWritten(x: Makings, g: Global): boolean {
+// Whether a test for a type may let the program write into constant `g`: it takes a record with a `readonly` list, map or set in
+// a field for one of a type that may write that. Code writes through a type that some variable has, by itself or as a part, so
+// without such a type for a record of `g` there is no write.
+function isOpened(x: Makings, g: Global): boolean {
   const { run, constants } = x.jobs
-  const writable = x.writable ?? writableIn(run.ts, x.seen)
+  const { ts } = run
+  const records = (settledRecords(constants, g.key, g.ty) ?? []).filter((m) => {
+    return objectsIn(ts, m).some(
+      (o) => typeAt(ts, structure(ts, o)).form != "record",
+    )
+  })
+  if records.length == 0 { return false }
+  const writable = x.writable ?? writableIn(ts, x.seen)
   x.writable = writable
-  return isOpened(constants, writable, g.key, g.ty)
+  return records.some((m) => writable.some((t) => standsAt(ts, m, t)))
 }
 
-// Whether a test for a type of `seen` may hand out a part of constant `key` to be written: it takes a record with a `readonly`
-// list, map or set in a field for one whose type may write that.
-function isOpened(c: Constants, seen: i32[], key: string, ty: i32): boolean {
-  const { ts } = c.run
-  const records = settledRecords(c, key, ty) ?? []
-  return records.some((m) => seen.some((t) => standsAt(ts, m, t)))
-}
-
-// The types of records that the variables of `by` may hold and that have a list, map or set to write in a field.
+// The types of records, in the types of the variables of `by`, that have a list, map or set to write in a field.
 function writableIn(ts: Types, by: Instance[]): i32[] {
   const out: i32[] = []
+  const asked: Set<i32> = Set()
   const had: Set<i32> = Set()
   for i in by {
     const said = open(ts, i.code)
-    for v in i.code.vars {
-      if v.ty < 0 { continue }
-      for m in shapeMembers(ts, shapeOf(ts, v.ty)) {
-        const t = structure(ts, m)
+    const all = i.code.vars
+      .map((v) => v.ty)
+      .concat(i.code.globals.map((g) => g.ty))
+    for ty in all {
+      if ty < 0 || asked.has(ty) { continue }
+      asked.add(ty)
+      for o in objectsIn(ts, ty) {
+        const t = structure(ts, o)
         if had.has(t) { continue }
         had.add(t)
         const n = typeAt(ts, t)
@@ -272,6 +278,17 @@ function calleeIn(c: Code, f: Callee): i32 {
 function globalIn(c: Code, g: Global): i32 {
   const at = c.globals.findIndex((x) => x.key == g.key)
   return if at < 0 { c.globals.push(g) - 1 } else { at }
+}
+
+// Why a helper lacks `g`, as a part of a sentence about a constant, or "".
+export function whyNotThere(x: Makings, g: Global): string {
+  if isSilent(g.key)
+    || isFunctionObject(x.jobs.run.ts, g)
+    || g.key.startsWith(ALIKE)
+    || makingOf(x, g) != null {
+    return ""
+  }
+  return if x.opened.has(g.key) { "which a test for a type with a list, map or set to write may let code change" } else { "which another thread can't make by calculating alone" }
 }
 
 // The functions that make the constants `keys` and all that those need, in the order to run them.

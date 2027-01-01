@@ -141,7 +141,7 @@ that wait for the last part are with the loader (`KEEP`).
 **Who may go to a helper** is settled by `whyNotSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
 stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
 with lists, a loop's result holds no object in
-another, neither type holds itself or a function, and the helper has each variable that the job reads (`job_makes.vl:isThere`).
+another, neither type holds itself or a function, and the helper has each variable that the job reads (`job_makes.vl:whyNotThere`).
 A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
 
 **The entry.** Each job that may be sent has a number, which `__job_entry__(f)` gives, and an export `__vl_job<number>__`
@@ -156,7 +156,7 @@ looked for: `whyNotRead` refuses each one that code could write. A helper makes 
 only calculate (`jobs.vl:onlyMakes`) and read only what a helper has. They go into one function per module, `__vl_make<number>__`, and `__vl_ready__` runs these in the order of
 the modules. So each helper has its own objects, which are the program's to a job, as it tells no objects apart. A constant that rests on a clock, the host or a `let` is not
 there, nor is one that `parallel` makes, which asks the host. A test lets code write into a `readonly` list of a record (see Gaps), so a constant is not there either
-if its records may be of a type with a list, map or set to write that some variable of the program has (`isOpened`). A job that reads one of these stays.
+if its records have a list, map or set and fit a type with one to write that is in the type of some variable of the program (`isOpened`). Code can write through no other type. A job that reads one of these stays.
 
 **A job that stays** on the thread of a `background` is a warning at the call, `job-stays-on-thread`, since a page stands still for it. `whyNotSent` gives the reason, and `jobAnswers` gives the
 warnings for every host alike, so that `vl check` has them. A `parallel` has none: its caller waits in any case.
@@ -211,7 +211,7 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 | which calls ask for a job | `compiler/core/job_calls.vl:jobAnswers` | `program.vl` |
 | does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
 | why can no helper run the job | `compiler/core/job_copies.vl:whyNotSent` | `job_calls.vl` |
-| has a helper this constant, and what makes it | `compiler/core/job_makes.vl:isThere`, `compiler/core/job_makes.vl:makersOf` | `job_calls.vl` |
+| has a helper this constant, and what makes it | `compiler/core/job_makes.vl:whyNotThere`, `compiler/core/job_makes.vl:makersOf` | `job_calls.vl` |
 | does a value have an object in two places | `std/parcel.vl:isInTwo` | `std:thread` |
 | which member of its union is a record | `std/member.vl:isMore` | `std:copy`, `std:parcel` |
 | who runs a job in the background | `runtime/loader.js:hostJobs` | `std:thread` |
@@ -247,6 +247,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Each helper makes all constants that any job of the program reads, before its first job.
 - A constant made from a `let` is not made on helpers, also where nothing changes the `let` before, nor is one made by `parallel`, or one cut out of a union by a
   test at the top level.
+- A constant whose records only look like those of a type with a list to write is not made on helpers either, also where no test asks for that type.
 - A function whose types each call chooses can't go to a helper where the call names it, only in a lambda: its argument has the function type that `std:thread`
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - Whether an input is too large, or has an object in two places, is known only as the program runs, so no warning says it.
@@ -268,7 +269,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - The input is one copy of all arguments of a call. What else can tell it from the original rests on how it is copied, such as a record that the
   input holds at two types, and is for whoever copies it to settle.
 - A test takes a record with a `readonly` list, map or set in a field for one of a type that may write it. Where a program uses that to write a constant that
-  counts as settled, a job that reads the constant passes, and runs on the caller's thread. A job that writes one so itself is refused.
+  counts as settled, a job that reads the constant passes. It runs on the caller's thread, and finds what the constant holds when it runs, which rests on the host for a write in a later
+  event. A job that writes one so itself is refused. To close this, such a test would have to be refused, as one for a list that may be `readonly` is (`tests.vl:tellsViews`).
 - A `===` in a function of std counts too, as the one by which `inspect` of `std:debug` finds a record inside itself. It is refused
   for a value that holds both a part of the input and a constant.
 - The elements of a list are one to `effects.vl`. A job that puts a part of its input into a list and then writes another

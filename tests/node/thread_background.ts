@@ -332,6 +332,7 @@ function tags(x: Item | Seen): i32 { return if x is Seen { x.tags.length } else 
     [false, "let n = 1\nconst T: readonly i32[] = [n]\nn = 2", "0", "T[q]"],
     // A test at the type `Own` lets `tag` write into the constant.
     [false, WRITTEN + "tag(ITEMS[0])", "0", "tags(ITEMS[q])"],
+    [false, WRITTEN + "const held: (Item | Own)[] = [ITEMS[0]]\nfor e in held { if e is Own { e.tags.push(\"b\") } }", "0", "tags(ITEMS[q])"],
     [true, WRITTEN.replace("x is Own", "x is Seen").replace("x.tags.push(\"b\")", "print(x.id)").replace("| Own)", "| Seen)"), "0", "tags(ITEMS[q])"],
   ] as [boolean, string, string, string][]) {
     const text = `import { background } from "std:thread"\n${top}\nexport function run() { background((q) => ${body}, ${input}).detach() }\n`;
