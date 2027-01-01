@@ -81,7 +81,7 @@ many members at many places.
   `{ j: true, readonly n: f64 }`. Two such records are equal if they are as either member, so one may be equal to two
   others that are not equal, and how many of the three a set keeps depends on which comes first.
 - A set or a map may take two records for one key whose hidden fields hold one number at two types, as it compares them by
-  another member's fields (D21181).
+  another member's fields.
 - A set or a map doesn't know the names of `new` types. With `type M = new { readonly k: f64 }` beside `{ k: i32 }` it
   takes the two records that hold 3 for one, and `==` doesn't.
 - Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, also by one that
