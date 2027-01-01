@@ -7,8 +7,7 @@
 // target first. `wide` asks for 64 bits of a general register. An operand that an instruction can't have traps.
 //
 // Each also adds what it does to `Asm.steps`, the machine form that `machine.vl` checks.
-import { Asm, Fix, bind, does, isIt, memAt, newLabel } from "./asm"
-import { Mem, NONE, Place, regOf } from "./machine"
+import { Does, Mem, NONE, Place, Step, regOf } from "./machine"
 
 export const RAX = 0
 export const RCX = 1
@@ -28,8 +27,11 @@ export const R14 = 14
 export const R15 = 15
 // The first SSE register.
 export const XMM0 = 16
-export const XMM1 = 17
-export const XMM15 = 31
+
+// An index of `rsp` is none.
+export function memAt(base: i32, disp: i32): Mem {
+  return { base, index: -1, scale: 0, disp }
+}
 
 // An instruction's constant holds its opcode in the low three bytes, then the prefix it always has, whether the place, or
 // the register, is one byte wide, and what it does; with none of those four the register changes by the place.
@@ -110,7 +112,7 @@ export const CVTTSD2SI = 0x0f2c | PF2 | INTO
 export const CVTTSS2SI = 0x0f2c | PF3 | INTO
 export const MOVD = 0x0f6e | P66 | COPY
 export const MOVD_TO = 0x0f7e | P66 | STORE
-// Lanes of a vector (`x64_vectors.vl`). The place is a register, since one in memory would have to be aligned.
+// Lanes of a vector (`vectors.vl`). The place is a register, since one in memory would have to be aligned.
 export const PCMPEQB = 0x0f74 | P66
 export const PCMPEQW = 0x0f75 | P66
 export const PCMPEQD = 0x0f76 | P66
@@ -263,6 +265,197 @@ export const CC_GE = 13
 export const CC_LE = 14
 export const CC_G = 15
 
+// Four bytes of the code, at `at`, that hold the distance to a label from the place `from`.
+type Fix = { at: i32, label: i32, from: i32 }
+
+// A stretch of code that stands at one place of the source, and goes to the next: from byte `from`, at `at`.
+export type Row = { from: i32, at: i32 }
+// `labels[l]` is where label `l` stands in `code`, or -1. `place` is where the next code stands (`lines.vl:Lines`), and
+// `rows` has it for every call. `runs` has for all code where it stands as a debugger shows it (`stand`).
+export type Asm = {
+  code: u8[],
+  labels: i32[],
+  fixes: Fix[],
+  steps: Step[],
+  place: i32,
+  rows: Row[],
+  runs: Row[],
+  // The functions, in their order.
+  pieces: Piece[],
+  // How to leave the function at each byte: the bytes from the stack pointer to behind the return address, or `BY_FRAME`.
+  rules: Row[],
+  // The one that holds now, the one behind the function's start, the one at each label, and a function where a place has two.
+  rule: i32,
+  body: i32,
+  arrive: i32[],
+  torn: string,
+}
+
+// A function whose code begins at byte `from`, where it makes its frame, and goes on at `body`: its number, or -1 for code
+// of `start.vl` and the like, and its place as a whole (`lines.vl:Lines`).
+export type Piece = {
+  from: i32,
+  body: i32,
+  name: string,
+  fn: i32,
+  place: i32,
+}
+
+// The rule of a function that has its frame: the return address stands behind the caller's rbp, which rbp points to.
+export const BY_FRAME = -1
+// The rule of code that nothing called.
+export const NO_CALLER = -2
+// Of code that nothing written so far comes to.
+const UNKNOWN = -3
+
+export function newAsm(): Asm {
+  return {
+    code: [],
+    labels: [],
+    fixes: [],
+    steps: [],
+    place: 0,
+    rows: [],
+    runs: [],
+    rules: [],
+    pieces: [],
+    rule: NO_CALLER,
+    body: NO_CALLER,
+    arrive: [],
+    torn: "",
+  }
+}
+
+function addRow(rows: Row[], from: i32, at: i32) {
+  if rows.length > 0 && rows[rows.length - 1].from == from { rows.pop() }
+  if rows.length == 0 || rows[rows.length - 1].at != at {
+    rows.push({ from, at })
+  }
+}
+
+// The code from here on stands at `place`, and a debugger shows it there or, from 0 on, at `shown`.
+export function stand(a: Asm, place: i32, shown: i32 = -1) {
+  a.place = place
+  addRow(a.runs, a.code.length, (if shown < 0 { place } else { shown }) ~/ 2)
+}
+
+// The code from here on is left by `rule`.
+function leaveBy(a: Asm, rule: i32) {
+  a.rule = rule
+  if rule != UNKNOWN { addRow(a.rules, a.code.length, rule) }
+}
+// The function now written has a place with two rules.
+function tear(a: Asm) { a.torn = a.pieces[a.pieces.length - 1].name }
+// Code comes to `label` from here, or from before it, by the rule that holds, the same one from everywhere.
+function comeTo(a: Asm, label: i32) {
+  if a.rule == UNKNOWN { return }
+  if a.arrive[label] == UNKNOWN { a.arrive[label] = a.rule }
+  if a.arrive[label] != a.rule { tear(a) }
+}
+
+// What a step means for the way back, which follows the code as it branches.
+function follow(a: Asm, what: Does, target: Place, source: Place, arg: i32) {
+  match what {
+    "stack" => {
+      if a.rule >= 0 { leaveBy(a, a.rule - arg) }
+    }
+    "copy" => {
+      if !isIt(target, RBP) { return }
+      if a.rule == 16 && isIt(source, RSP) {
+        a.body = BY_FRAME
+        leaveBy(a, BY_FRAME)
+      } else if a.rule == BY_FRAME && !(source is i32) && source.base == RSP {
+        // The stack pointer is back where it saved rbp.
+        leaveBy(a, 16)
+      }
+    }
+    "branch" => comeTo(a, arg)
+    "jump" => {
+      comeTo(a, arg)
+      a.rule = UNKNOWN
+    }
+    "bind" => {
+      // Where only code further on comes to it, it has the function's own rule, and that code is held to it.
+      if a.arrive[arg] == UNKNOWN {
+        a.arrive[arg] = if a.rule == UNKNOWN { a.body } else { a.rule }
+      }
+      if a.rule == UNKNOWN { leaveBy(a, a.arrive[arg]) } else { comeTo(a, arg) }
+    }
+    "leave" => {
+      if ![8, NO_CALLER, UNKNOWN].includes(a.rule) { tear(a) }
+      a.rule = UNKNOWN
+    }
+    "stop" => {
+      a.rule = UNKNOWN
+    }
+    "into" | "address" | "change" | "ask" | "call" | "name" | "settle" => {}
+  }
+}
+
+// Function `name` starts at `label`, with its return address at the stack's top, or with none where nothing calls it. `fn`
+// and `place` are those of `Piece`.
+export function enter(
+  a: Asm,
+  label: i32,
+  name: string,
+  isCalled: boolean = true,
+  fn: i32 = -1,
+  place: i32 = 0,
+) {
+  a.body = if isCalled { 8 } else { NO_CALLER }
+  // The code in front may already go on in this function.
+  if ![UNKNOWN, a.body].includes(a.arrive[label]) { tear(a) }
+  const from = a.code.length
+  a.pieces.push({ from, body: from, name, fn, place })
+  a.rule = UNKNOWN
+  a.arrive[label] = a.body
+  bind(a, label)
+}
+// From here on nothing leads back.
+export function endHere(a: Asm) {
+  a.body = NO_CALLER
+  leaveBy(a, NO_CALLER)
+}
+
+export function does(
+  a: Asm,
+  what: Does,
+  target: Place,
+  source: Place,
+  arg: i32,
+  kept: i32[] | null = null,
+) {
+  a.steps.push({ doing: what, target, source, arg, kept })
+  follow(a, what, target, source, arg)
+}
+
+export function newLabel(a: Asm): i32 {
+  a.labels.push(-1)
+  a.arrive.push(UNKNOWN)
+  return a.labels.length - 1
+}
+
+export function bind(a: Asm, label: i32) {
+  a.labels[label] = a.code.length
+  does(a, "bind", NONE, NONE, label)
+}
+
+// Whether nothing runs what would be written here: the code in front has ended, and none written so far goes to `label`, if
+// one is given.
+export function isOver(a: Asm, label: i32 = -1): boolean {
+  return a.rule == UNKNOWN && (label < 0 || a.arrive[label] == UNKNOWN)
+}
+
+// Fills in every use of a label. False where a used label has no place.
+export function link(a: Asm): boolean {
+  for f in a.fixes {
+    const to = a.labels[f.label]
+    if to < 0 { return false }
+    for k in 0 until 4 { a.code[f.at + k] = ((to - f.from) >> (8 * k)) as% u8 }
+  }
+  return true
+}
+
 function must(ok: boolean) {
   if !ok { __trap__() }
 }
@@ -327,6 +520,11 @@ function encode(a: Asm, code: i32, wide: boolean, reg: i32, place: Place) {
   if (code & 0xffff00) != 0 { byte(a, code >> 8) }
   byte(a, code)
   operands(a, reg, place)
+}
+
+// Whether `place` is register `reg`, which such an instruction asks for alone.
+function isIt(place: Place, reg: i32): boolean {
+  return place is i32 && regOf(place) == regOf(reg)
 }
 
 // Instruction `code` with register `reg` and `place`.
@@ -563,6 +761,12 @@ export function syscall(a: Asm) {
   for r in [RCX, R11] { does(a, "into", r, NONE, 0) }
 }
 
+// The system call `n`, whose arguments are in place.
+export function system(a: Asm, n: i32) {
+  movImm(a, RAX, n as i64)
+  syscall(a)
+}
+
 // Writes `r` to `at`, of `1 << bytes` bytes, where they are those of rax, and says so with the flag for equal. Else rax
 // gets them. No other thread comes between.
 export function casLocked(a: Asm, bytes: i32, at: Mem, r: i32) {
@@ -601,10 +805,4 @@ export function ud2(a: Asm) {
   byte(a, 0x0f)
   byte(a, 0x0b)
   does(a, "stop", NONE, NONE, 0)
-}
-
-// Fills in the distance to byte `to` at `f`, whose four bytes reach all code that a file can have.
-export function aim(code: u8[], f: Fix, to: i32): boolean {
-  for k in 0 until 4 { code[f.at + k] = ((to - f.from) >> (8 * k)) as% u8 }
-  return true
 }
