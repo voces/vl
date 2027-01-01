@@ -23,9 +23,33 @@ export type Solve = {
   changed: boolean,
   // Whether one writes more than its callers may have read.
   grew: boolean,
+  // The numbers of calls in rings that are still walked, by `tryKey`, whose function is wrong at an `i64` by now, and those
+  // that are `firm`.
+  tries: Map<string, Try>,
+  // By `tryKey`: whether the number is an `i64` whatever is wrong with that, or an `i32` since it is to blame.
+  firm: Map<string, boolean>,
+  // A function of a ring with more than `MOST_TRIES` such numbers, or -1. The program is refused, and no more is asked.
+  crowded: i32,
+  // Whether something is wrong in `wide` that isn't in `own`, asked by `by` (`calls.vl:isBlamed`).
+  isBlamed: (by: Instance, wide: Instance, own: Instance) => boolean,
+  // What settles while `isBlamed` asks, or null.
+  asked: Instance[] | null,
+}
+
+// A number that a call in `by` gives, noted as `at`: what the call runs where it is an `i64`, and where it is an `i32`,
+// beside the others that may be `i64`s. Where there are others: what it runs with this one `alone`, and with `none`.
+export type Try = {
+  by: Instance,
+  at: string,
+  wide: Instance,
+  own: Instance,
+  alone: Instance | null,
+  none: Instance | null,
 }
 
 const MOST_ROUNDS = 5000
+// Each number asked for by itself is one more function to walk, whose calls ask the same.
+const MOST_TRIES = 10000
 
 // No open instance: past every place in the stack.
 const NONE = 2147483647
@@ -40,6 +64,11 @@ export function newSolve(ts: Types): Solve {
     most: 0,
     changed: false,
     grew: false,
+    tries: Map(),
+    firm: Map(),
+    crowded: -1,
+    isBlamed: (_by, _wide, _own) => true,
+    asked: null,
   }
 }
 
@@ -67,6 +96,8 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
   const grew = s.grew
   const from = s.waiting.length
   const at = s.stack.length
+  // One that a ring asked for and let go of kept numbers short until that ring had settled.
+  if i.at == NEW { i.shorts = Set() }
   i.at = at
   s.stack.push(i)
   // One limit for a ring and those inside it, whose rounds multiply.
@@ -108,7 +139,7 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
   }
   s.stack.pop()
   if i.low == at && goesFirst(s, i, from, walk) {
-    s.changed = changed
+    s.changed = changed || i.at == WAITS
     s.grew = grew
     s.round = outer
     return
@@ -120,6 +151,7 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
     s.changed = changed || any
     s.grew = grew || anyGrew
   } else {
+    const ring = [i]
     i.at = SETTLED
     i.ring = i.key
     done(i)
@@ -132,10 +164,16 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
       w.at = if w.round == s.round { SETTLED } else { NEW }
       w.ring = i.key
       if w.at != SETTLED { continue }
+      ring.push(w)
       done(w)
       checkEnds(w)
     }
-    s.changed = changed
+    if s.asked != null {
+      for x in ring { s.asked.push(x) }
+    }
+    if i.low == at { asksFirm(s, ring, walk) }
+    // Walked anew, it may wait for one further out, which has to go round again.
+    s.changed = changed || i.at == WAITS
     s.grew = grew
   }
   s.round = outer
@@ -165,6 +203,72 @@ function goesFirst(
     return false
   }
   while s.waiting.length > from { s.waiting.pop() }
+  walkAnew(s, ring, walk)
+  return true
+}
+
+// In a ring, what is wrong where a number is an `i64` may be the fault of another number in the ring, which then would stay
+// an `i32` for nothing, and wrap. So the walks of `ring` take all such numbers as `i64`s. Once it has settled, those that
+// are to blame for something are `i32`s in the next walk, which the others are asked for again after, until none is.
+function asksFirm(s: Solve, ring: Instance[], walk: (i: Instance) => void) {
+  if s.asked != null || s.tries.length == 0 { return }
+  const tries = s.tries.values().filter((t) => ring.some((x) => x === t.by))
+  if tries.length == 0 { return }
+  for t in tries { s.tries.delete(tryKey(t.by, t.at)) }
+  const asked: Instance[] = []
+  s.asked = asked
+  const blamed = blamedOf(s, tries)
+  s.asked = null
+  if blamed.length == 0 || s.crowded >= 0 { return }
+  for t in blamed { s.firm[tryKey(t.by, t.at)] = false }
+  for x in asked {
+    if !ring.some((r) => r === x) { ring.push(x) }
+  }
+  walkAnew(s, ring, walk)
+}
+
+// Those of `tries` that are to blame: each that makes something wrong beside the others, or else each that does alone, as
+// two do that a use needs as an `i32` together (`xs[a + b]`).
+export function blamedOf(s: Solve, tries: Try[]): Try[] {
+  const each = tries.filter((t) => s.isBlamed(t.by, t.wide, t.own))
+  if each.length > 0 { return each }
+  return tries.filter((t) => {
+    const { alone, none } = t
+    return alone != null
+      && none != null
+      && s.isBlamed(t.by, t.wide, none)
+      && s.isBlamed(t.by, alone, none)
+  })
+}
+
+// Notes `tries` of a ring that is still walked. Their numbers are `i64`s until it has settled.
+export function noteTries(s: Solve, tries: Try[]) {
+  for t in tries {
+    const key = tryKey(t.by, t.at)
+    s.tries[key] = t
+    if s.firm[key] == null {
+      s.firm[key] = true
+      s.changed = true
+    }
+  }
+  if s.tries.length > MOST_TRIES && tries.length > 0 {
+    const all = s.tries.values()
+    s.crowded = (all.find((t) => nameOf(t.by.decl) != "") ?? tries[0]).by.decl
+  }
+}
+
+// Refuses the program for `s.crowded`.
+export function crowdedIn(s: Solve, home: Instance): Fault {
+  const at = if s.crowded < 0 { home.home.root } else { s.crowded }
+  return faultAt(at, { q: "crowded", name: nameOf(at) })
+}
+
+export function tryKey(by: Instance, at: string): string {
+  return by.key + " " + at
+}
+
+// Walks `ring` as if nothing had, in the order of the text.
+function walkAnew(s: Solve, ring: Instance[], walk: (i: Instance) => void) {
   for x in ring {
     beginAnew(x)
     x.at = NEW
@@ -174,7 +278,14 @@ function goesFirst(
   for x in ring {
     if x.at == NEW { rounds(s, x, walk) }
   }
-  return true
+  // They may reach one further out now. What asks for one of them rests on that, not on where the first of them stands.
+  let low = NONE
+  for x in ring {
+    if x.at == WAITS { low = min(low, x.low) }
+  }
+  for x in ring {
+    if x.at == WAITS { x.low = low }
+  }
 }
 
 // Leaves nothing of what the walks of `i` so far found of its types to the next.
@@ -189,6 +300,8 @@ function beginAnew(i: Instance) {
   i.stuck = false
   i.tied = false
   i.begun = false
+  i.proof = "unknown"
+  i.bends = null
   i.was = []
   i.depth = 0
   i.deeper = 0
@@ -202,7 +315,6 @@ function beginAnew(i: Instance) {
   i.uses = i.uses.map((_u) => ({ first: -1, wide: false }))
   i.calls = []
   i.bent = false
-  i.leaks = false
   i.fed = []
 }
 
