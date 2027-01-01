@@ -72,14 +72,20 @@ print(simulate(4, (done) => print(done)))
 
 ## Types that cross
 
-Parameters and results may be `i32`, `i64`, `f32`, `f64`, `boolean`, `string` or `u8[]`:
+Parameters and results may be numbers of any type, `boolean`, `string` and `u8[]`, a choice of
+written strings or whole numbers, and any of these or `null`:
 
 ```vl
-extern function ask(question: string): string
-extern function save(name: string, data: readonly u8[]): boolean
+type Format = "text" | "markdown"
+
+extern function ask(question: string): string | null
+extern function format(): Format
+extern function save(name: string, data: readonly u8[], format: Format): boolean
 
 export function saveNote() {
-  save("note.txt", ask("What is the note?").bytes())
+  const note = ask("What is the note?")
+  if note == null { return }
+  save("note", note.bytes(), format())
 }
 ```
 
@@ -107,6 +113,8 @@ export function show(id: i32) {
 ```vl
 extern function draw(units: i32[]): void // refused: cannot cross a host boundary
 ```
+
+A `new` type doesn't cross either. Write the type it is made of, and convert the value with `as`.
 
 To share many bytes without a copy, pass a `Buf`'s `base` and `length` as two `i32`s. The host
 reads the bytes through the module's exported `memory`.
@@ -173,7 +181,7 @@ const vl = await load(bytes, {
   externs: {
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
     log: (code) => console.log(code), // `: void`, so the return value is ignored
-    ask: (question) => prompt(question) ?? "", // a JS string in, and one out
+    ask: (question) => prompt(question), // a JS string in, and one out, or null
     save: (name, data) => store(name, data), // `data` is a Uint8Array
   },
 });
@@ -182,19 +190,22 @@ vl.exports.shout("hi"); // a `string` parameter takes a JS string, and a `string
 
 How the values of exports and externs cross:
 
-* An `i64` is a `BigInt`.
+* An `i64` or a `u64` is a `BigInt`, and any other number a `number`.
 * A `boolean` is `true` or `false`.
 * A `string` is a JS string.
 * A `u8[]` is a `Uint8Array`.
-* Any other value of an export (a record, a list) is an opaque object you can pass back to the same instance.
+* A value of a choice, such as `"on" | "off"`, is that string or number.
+* `null` is `null`. `undefined` is not.
+* Any other value of an export (a record, another list) is an opaque object you can pass back to the same instance.
 
 The loader refuses, by name, a value outside its type. Examples are an `i32` argument of `1.5`,
-an extern that returns `null` for a `string`, a string holding a lone surrogate, such as half an emoji,
+an extern that returns `undefined` for a `string | null`, a string holding a lone surrogate, such as half an emoji,
 or a string of the program that is not valid UTF-8. The call throws a `VlLoadError`, and `load`
 rejects with it when the program's top level made the call.
 
-A module whose externs take or return a `string` or a `u8[]` needs version 0.2.0 or later of the
-loader. An older one refuses to load it and names the `vl-abi generation`: update the package.
+Version 0.1 of the loader knows only `i32`, `i64`, `f32`, `f64` and `boolean` in an extern, and no
+choice or `| null` in an export. It refuses to load a module with more and names the
+`vl-abi generation`: update the package to 0.2.0 or later.
 
 `nowMillis`, `monotonicNanos` and `entropyU64` have defaults, so a program using `std:time` or
 `std:random` runs without passing them.
@@ -225,9 +236,9 @@ await load(bytes, {
 * `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`.
 
 `WebAssembly.Module.imports(module)` lists the ones this module needs. At this level a string, a
-list or a record is an opaque reference, and a `boolean` is 0 or 1. A module whose externs take or
-return a `string` or a `u8[]` exports the `__vl_*__` functions that read and build one. `VlExports`
-lists them.
+list, a record or a number that may be `null` is an opaque reference, and a `boolean` is 0 or 1. A
+module exports the `__vl_*__` functions that read and build the values its externs and exports take
+or return. `VlExports` lists them.
 
 **Wire up `__trap_flush__` to see why a module trapped.** A failed runtime check, such as a failed
 `as!` cast, sends its reason one byte at a time to `__print_char__`, calls `__trap_flush__` and

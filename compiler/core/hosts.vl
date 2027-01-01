@@ -1,14 +1,21 @@
 // What a program takes from its host: the functions and variables that its modules declare `extern`,
 // and the calls of them. The host functions behind std are in machine.vl.
 
-import { ExternDecl, ExternGlobalDecl, hostMayCallBack } from "../ast"
+import { ABI_BOOL, ABI_F32, ABI_F64, ABI_I32, ABI_I64 } from "../abi_kinds"
+import { ExternDecl, ExternGlobalDecl, LetDecl, hostMayCallBack } from "../ast"
 import { Opnd, ovOf } from "../ir"
+import { typeOfAnnotation, typeOfResult } from "./annotations"
+import { faultAt } from "./asked"
 import { call, let_, stmt } from "./code"
+import { crossingOf, mayCross } from "./crossing"
 import { Host, Module, Signature } from "./record"
-import { BOOL, F32, F64, I32, I64, NEVER, STR, Types, U8, VOID } from "./table"
-import { heldAt, listOf } from "./types"
+import { baseOf, hasPart, isNew, membersOf, same, showType } from "./shapes"
+import { NEVER, Problem, Types, UNKNOWN, VOID } from "./table"
+import { nodeAt } from "./tree"
+import { heldAt, varies } from "./types"
 import { Value, Walk, endsPath, event, plain } from "./values"
-import { startsWith } from "std:str"
+import { every, find, includes, mapIndexed } from "std:array"
+import { join, startsWith } from "std:str"
 
 // What code calls the host's function or variable `name`.
 export function hostKey(name: string): string { return "extern " + name }
@@ -18,16 +25,30 @@ export function hostName(key: string): string {
   return if startsWith(key, hostKey("")) { key.slice(7, key.length) } else { key }
 }
 
-function typeNamed(ts: Types, name: string): i32 {
-  if name == "string" { return STR }
-  if name == "u8[]" { return listOf(ts, U8, false) }
-  // It takes any list that may be read as one, as a parameter that the host fills does (exports.vl).
-  if name == "readonly u8[]" { return heldAt(ts, listOf(ts, U8, true)) }
-  const at = ["i32", "i64", "f32", "f64", "boolean"].indexOf(name)
-  return if at < 0 { NEVER } else { [I32, I64, F32, F64, BOOL][at] }
+// What to write for an extern's type `t` that the host can't take, as an error says it.
+function wayAround(ts: Types, t: i32): string {
+  const named = membersOf(ts, t).find((m) => isNew(ts, m))
+  if named != null && mayCross(ts, baseOf(ts, named)) {
+    return "the host knows nothing of a `new` type; write `" + showType(ts, baseOf(ts, named)) + "`, and convert the value with `as`"
+  }
+  return "an extern function carries numbers, booleans, strings and `u8[]`, each also as `| null`, and choices of written strings or whole numbers; pass a record or another list as text, with `toJson` from `std:json`"
 }
 
-// Adds the imports that `m` declares to `all`, in the order they are first declared.
+// `h` as its declaration has it.
+function shownHost(ts: Types, h: Host): string {
+  const result = showType(ts, h.result)
+  return if h.kind == "function" { "(" + h.params.map((t) => showType(ts, t)).join(", ") + ") => " + result } else { h.kind + ": " + result }
+}
+
+function agree(ts: Types, a: Host, b: Host): boolean {
+  return a.kind == b.kind
+    && a.params.length == b.params.length
+    && a.params.mapIndexed((t, i) => same(ts, t, b.params[i])).every((x) => x)
+    && same(ts, a.result, b.result)
+}
+
+// Adds what `m` declares `extern` to `all`, in the order it is first declared. One name is one import of the whole
+// program, so every declaration of it has to agree with the first.
 export function declareHosts(
   ts: Types,
   m: Module,
@@ -35,41 +56,110 @@ export function declareHosts(
   functions: ExternDecl[],
   variables: ExternGlobalDecl[],
 ) {
-  // syntax.vl refuses a second one that differs.
-  const add = (h: Host) => {
-    if !all.has(h.name) { all[h.name] = h }
+  const wrong = (node: i32, tok: i32, name: string) => {
+    m.faults.push({ asked: { q: "host", name }, at: { node, tok }, by: null })
+  }
+  const add = (h: Host, tok: i32) => {
+    const had = all[h.name]
+    if had == null {
+      all[h.name] = h
+      return
+    }
+    if agree(ts, had, h) { return }
+    const isMixed = (had.kind == "function") != (h.kind == "function")
+    wrong(
+      -1,
+      tok,
+      "extern `"
+        + h.name
+        + (if isMixed { "` is declared both as a function and as a global — one name is one host import" } else { "` is declared `"
+        + shownHost(ts, h)
+        + "` here and `"
+        + shownHost(ts, had)
+        + "` elsewhere — one name is one host import, so every declaration of it must agree" }),
+    )
+  }
+  const read = (node: i32, isResult: boolean): i32 => {
+    const problems: Problem[] = []
+    const scope = { names: m.names, vars: Map(), problems, reading: m.reading }
+    const t = if isResult { typeOfResult(ts, node, scope) } else { typeOfAnnotation(ts, node, scope) }
+    for p in problems {
+      m.faults.push(faultAt(node, { q: "annotation", name: p.text }))
+    }
+    // It takes any list that may be read as one, as a parameter that the host fills does (exports.vl).
+    return if varies(ts, t) && mayCross(ts, t) { heldAt(ts, t) } else { t }
+  }
+  const carried = (d: ExternDecl, node: i32, t: i32, does: string) => {
+    // What is wrong with a name in it is told where that stands.
+    if mayCross(ts, t) || hasPart(ts, t, [UNKNOWN]) { return }
+    wrong(
+      node,
+      -1,
+      "extern `"
+        + d.imp
+        + "` "
+        + does
+        + " `"
+        + showType(ts, t)
+        + "`, which cannot cross a host boundary — "
+        + wayAround(ts, t),
+    )
   }
   for d in functions {
-    m.hosts[d.vl] = {
-      params: d.parTys.map((t) => typeNamed(ts, t)),
-      result: if d.ret == "void" || d.ret == "" { VOID } else { typeNamed(ts, d.ret) },
+    const params = d.parTys.map((at) => if at < 0 { UNKNOWN } else { read(at, false) })
+    const result = if d.ret < 0 { VOID } else { read(d.ret, true) }
+    for t, i in params { carried(d, d.parTys[i], t, "takes") }
+    carried(d, d.ret, result, "returns")
+    m.hosts[d.imp] = {
+      params,
+      result,
       names: d.parNms,
-      defaults: d.parTys.map((_t) => -1),
+      defaults: params.map((_t) => -1),
       rest: false,
       self: false,
     }
+    if d.ret < 0 {
+      wrong(
+        -1,
+        d.tokIx,
+        "extern `"
+          + d.imp
+          + "` has no return type — an extern has no body to infer one from; write `: void` for an extern that returns nothing",
+      )
+      continue
+    }
     add(
-      {
-        name: d.imp,
-        kind: "function",
-        params: d.parTys.map((t) => typeNamed(ts, t)),
-        names: d.parNms,
-        result: if d.ret == "void" || d.ret == "" { VOID } else { typeNamed(ts, d.ret) },
-        text: d.sig,
-      },
+      { name: d.imp, kind: "function", params, names: d.parNms, result },
+      d.tokIx,
     )
   }
   for d in variables {
     m.hostVars[d.declIx] = d.imp
+    const n = nodeAt(d.declIx)
+    if !(n is LetDecl) || n.letType < 0 { continue }
+    const result = read(n.letType, false)
+    const c = crossingOf(ts, result)
+    const isCell = [ABI_I32, ABI_I64, ABI_F32, ABI_F64, ABI_BOOL].includes(c.kind)
+    if result != UNKNOWN && !(isCell && mayCross(ts, result) && !c.orNull && c.only.length == 0) {
+      wrong(
+        n.letType,
+        -1,
+        "extern `"
+          + d.imp
+          + "` is typed `"
+          + showType(ts, result)
+          + "`, which cannot cross a host boundary — an imported global holds i32, i64, f32, f64 or boolean only",
+      )
+    }
     add(
       {
         name: d.imp,
         kind: if d.isMut == 1 { "let" } else { "const" },
         params: [],
         names: [],
-        result: typeNamed(ts, d.ty),
-        text: (if d.isMut == 1 { "let " } else { "const " }) + d.ty,
+        result,
       },
+      d.tokIx,
     )
   }
 }

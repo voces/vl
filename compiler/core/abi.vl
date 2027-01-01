@@ -3,33 +3,23 @@
 
 import {
   ABI_BOOL,
-  ABI_F32,
-  ABI_F64,
+  ABI_CHOICE,
   ABI_GEN,
-  ABI_GEN_EXTERN_TEXT,
-  ABI_I16,
-  ABI_I32,
-  ABI_I64,
-  ABI_I8,
+  ABI_GEN_WIDE,
+  ABI_LAST,
+  ABI_OR_NULL,
   ABI_REF,
   ABI_SCALAR,
-  ABI_STR,
-  ABI_U16,
-  ABI_U32,
-  ABI_U64,
-  ABI_U8,
-  ABI_U8S,
-  ABI_VOID,
 } from "../abi_kinds"
 import { mapIndexed } from "std:array"
 import { putUleb } from "../wasm_names"
+import { crossingOf } from "./crossing"
 import { deliver } from "./deliver"
 import { Export } from "./exports"
 import { madeKind } from "./fits"
 import { Walked } from "./module"
 import { Host } from "./record"
 import {
-  SMALLS,
   isSmall,
   membersOf,
   rootOf,
@@ -38,7 +28,6 @@ import {
   structure,
   typeKey,
   unionOf,
-  unnamed,
 } from "./shapes"
 import { Layouts, armAt } from "./storage"
 import {
@@ -47,19 +36,14 @@ import {
   F64,
   I32,
   I64,
-  NEVER,
   NULL,
   STR,
   Types,
   U32,
   U64,
-  U8,
-  VOID,
   machineOf,
-  sortOf,
   typeAt,
 } from "./table"
-import { slotType } from "./types"
 
 // The exports of `w` that the host sees: a variable named `memory` gives way to the program's `own`.
 export function shownOf(w: Walked, own: boolean): Export[] {
@@ -83,49 +67,6 @@ export type HostSide = {
 export function numberIn(ts: Types, t: i32): i32 {
   const n = structure(ts, rootOf(ts, t))
   return if [I32, I64, U32, U64, F32, F64, BOOL].includes(n) { machineOf(n) } else if isSmall(n) { I32 } else { -1 }
-}
-
-// Whether `t` is a choice of literals. Their storage doesn't say which of them a value may be, so
-// the engine can't refuse one of another choice. `1 | null` is stored as `i32 | null` is, and a
-// host may ask it for null.
-function isChoice(ts: Types, t: i32): boolean {
-  const ms = membersOf(ts, rootOf(ts, t))
-  const forms = ms
-    .filter((m) => m != NULL)
-    .map((m) => sortOf(ts, structure(ts, m)))
-  const whole = forms.length == ms.length
-  return forms.length > 0
-    && forms.every((f) => f == "strLit" || f == "intLit" && whole)
-}
-
-// How a value of type `t` crosses.
-export function kindOf(ts: Types, t: i32): i32 {
-  if t == VOID || t == NEVER { return ABI_VOID }
-  const known = [I32, I64, F32, F64, BOOL, ...SMALLS, U32, U64].indexOf(
-    unnamed(ts, t),
-  )
-  if known >= 0 {
-    return [
-      ABI_I32,
-      ABI_I64,
-      ABI_F32,
-      ABI_F64,
-      ABI_BOOL,
-      ABI_U8,
-      ABI_I8,
-      ABI_U16,
-      ABI_I16,
-      ABI_U32,
-      ABI_U64,
-    ][known]
-  }
-  if rootOf(ts, t) == STR { return ABI_STR }
-  const n = typeAt(ts, structure(ts, rootOf(ts, slotType(ts, t))))
-  if n.form == "list" && shapeOf(ts, n.kids[0]) == U8 { return ABI_U8S }
-  if n.form == "strLit" { return ABI_STR }
-  if n.form == "func" || isChoice(ts, t) { return ABI_SCALAR }
-  // What is left of the primitives is a number type with a name of its own, or a vector.
-  return if sortOf(ts, structure(ts, rootOf(ts, t))) == "prim" { ABI_SCALAR } else { ABI_REF }
 }
 
 // Whether a host may hand a value that it got at type `from` to a place of type `to`. `null` is left out,
@@ -166,9 +107,21 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   // The types of the references that cross, and the number of each place that has one, 0 for any other.
   const refs: i32[] = []
   const places: i32[] = []
+  const label = (text: string) => {
+    const bytes = text.bytes()
+    putUleb(out, bytes.length)
+    for b in bytes { out.push(b) }
+  }
   const put = (t: i32) => {
-    const k = kindOf(ts, t)
-    out.push(k as% u8)
+    const c = crossingOf(ts, t)
+    const k = c.kind
+    out.push(
+      (k | (if c.orNull { ABI_OR_NULL } else { 0 }) | (if c.only.length > 0 { ABI_CHOICE } else { 0 })) as% u8,
+    )
+    if c.only.length > 0 {
+      putUleb(out, c.only.length)
+      for m in c.only { label(typeAt(ts, m).name) }
+    }
     if k == ABI_REF {
       const s = shapeOf(ts, t)
       if !refs.includes(s) { refs.push(s) }
@@ -181,11 +134,6 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
     if !domains.includes(key) { domains.push(key) }
     putUleb(out, domains.indexOf(key) + 1)
   }
-  const label = (text: string) => {
-    const bytes = text.bytes()
-    putUleb(out, bytes.length)
-    for b in bytes { out.push(b) }
-  }
   const row = (text: string, params: i32[], result: i32) => {
     label(text)
     putUleb(out, params.length)
@@ -197,11 +145,16 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   const calls = w.hosts.filter((h) => h.kind == "function")
   const taken = w.hosts.filter((h) => h.kind != "function")
   label("vl-abi")
-  // A loader of generation 1 passes what an extern takes as it is, so it must not load a text there.
-  const hasText = calls.some(
-    (h) => [...h.params, h.result].some((t) => [ABI_STR, ABI_U8S].includes(kindOf(ts, t))),
-  )
-  out.push((if hasText { ABI_GEN_EXTERN_TEXT } else { ABI_GEN }) as% u8)
+  // A loader of generation 1 reads none of the flags, and passes what an extern takes as it is.
+  const isWide = (t: i32, most: i32): boolean => {
+    const c = crossingOf(ts, t)
+    return c.orNull || c.only.length > 0 || c.kind > most
+  }
+  const wide = calls.some((h) => [...h.params, h.result].some((t) => isWide(t, ABI_BOOL)))
+    || functions.some(
+      (x) => x.code != null && [...x.code.params, x.code.result].some((t) => isWide(t, ABI_LAST)),
+    )
+  out.push((if wide { ABI_GEN_WIDE } else { ABI_GEN }) as% u8)
   putUleb(out, functions.length)
   for x in functions {
     if x.code != null { row(x.name, x.code.params, x.code.result) }

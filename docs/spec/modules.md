@@ -162,9 +162,9 @@ program uses of the host.
 
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
 > would keep code that nobody calls. A number crosses to the host as it is, a `u32` or a `u64` as
-> its bits, which JavaScript reads as signed. A string, list or record crosses
+> its bits, which JavaScript reads as signed. A string, a list, a record or a number that may be `null` crosses
 > as a reference that the host cannot read or build itself. The module has helper functions, with which the
-> JavaScript loader copies a string or a `u8[]`.
+> JavaScript loader copies a string or a `u8[]` and turns such a number into a JavaScript one.
 
 ## <a id="m3"></a>M3. Imports
 
@@ -1006,14 +1006,37 @@ The host's function may call what the entry module exports before it returns ([s
 
 ### <a id="m8-2"></a>**M8.2** What can cross
 
-The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `u8[]`
-or `readonly u8[]`. The result can also be `void` or `never` ([M8.1](#m8-1)). No other type is accepted, not even one
-made from these, such as `string | null`, `1 | 2` or a `new` type:
+The parameters and the result of an `extern function` can be:
+
+- **a number** of any type, a `boolean`, a `string`, a `u8[]` or a `readonly u8[]`;
+- **a choice** of written strings, or of whole numbers that one number type holds: `"red" | "blue"`, `1 | 2 | 3`;
+- **any of these or `null`**: `string | null`.
+
+Another name for such a type is fine too. The result can also be `void` or `never` ([M8.1](#m8-1)).
 
 ```vl
-extern function ask(question: string): string
+type Color = "red" | "blue"
+
+extern function ask(question: string): string | null
+extern function pick(last: Color | null): Color
+extern function setPixel(at: i32, value: u8): void
 extern function save(name: string, data: readonly u8[]): boolean
 extern function show(names: string[]): void // refused: extern `show` takes `string[]`, which cannot cross a host boundary
+```
+
+No other type is accepted. To share bytes without a copy, put them in a buffer and pass its `base` and `length`
+([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md
+§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)). For a `new` type, pass the type it is made of.
+
+**What JavaScript sees.** An `i64` or a `u64` is a `BigInt`, any other number a `number`, a `u8[]` a `Uint8Array`, and a
+written string or `null` is itself. The loader checks each value that comes from JavaScript: if it doesn't fit its
+type, the call fails, and the error names the function. Nothing is converted, so `undefined` is not `null`:
+
+```js
+const externs = {
+  ask: (question) => prompt(question), // the text, or null
+  pick: (last) => "green", // the call fails: "green" is not one of "blue", "red"
+};
 ```
 
 **A string or list is copied.** If one side changes the list later, the other doesn't see it. With
@@ -1029,20 +1052,13 @@ export function saveTwice(data: u8[]) {
 }
 ```
 
-The JavaScript loader makes the copy. It also checks the values: the call fails if a string is not valid UTF-8
-([types.md §T1.7](types.md#t1-7)), or if the host returns a value of another type where a result is expected. The error
-names the function. Two programs that are linked without the loader can share the list, so pass only numbers and
-booleans between them.
+The JavaScript loader makes the copy. The call also fails if a string is not valid UTF-8 ([types.md
+§T1.7](types.md#t1-7)). Two programs that are linked without the loader can share the list, so pass only plain numbers
+and booleans between them.
 
-To share bytes without a copy, put them in a buffer and pass its `base` and `length`
-([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md
-§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)).
-
-> Why: Every host has numbers, text and bytes of its own, so these can be copied. It has nothing that matches a
-> record of VL.
-
-> Status: partial: another way to write one of these types, as `type Id = i32` or `Array<u8>`, is refused too. In a
-> program with its own `type string = i32`, an extern's `string` is still text.
+> Why: Every host has numbers, text, bytes and some form of null of its own, so these can be copied. It has nothing that
+> matches a record of VL. A JavaScript function that forgets its `return` gives `undefined`, so taking that for `null`
+> would hide the mistake.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 
@@ -1068,5 +1084,3 @@ extern let counter: i64 = 0 // refused: `extern let counter` has no initializer
 ```
 
 `vl run` takes the values from `--extern counter=5`.
-
-> Status: partial: another name for one of these types, as `type Id = i32`, is refused.

@@ -1,17 +1,33 @@
 // The host's side of a file as `vl build --dts` tells it.
 
 import { FuncDecl, Param } from "../ast"
-import { Boundary, DtsFn, DtsValue } from "../emit_dts"
+import { ABI_I64 } from "../abi_kinds"
+import { Boundary, DtsCell, DtsFn, DtsKind, DtsValue } from "../emit_dts"
 import { mapIndexed } from "std:array"
-import { HostSide, kindOf, numberIn } from "./abi"
-import { showType, unnamed } from "./shapes"
+import { HostSide, numberIn } from "./abi"
+import { crossingOf } from "./crossing"
+import { literalBase, showType, unnamed } from "./shapes"
 import { I64, NEVER, Types, VOID } from "./table"
 import { nodeAt } from "./tree"
+import { startsWith } from "std:str"
+
+const SOME = "__vl_some_"
+
+// How a value of type `t` crosses, its written values as TypeScript has them.
+function abiOf(ts: Types, t: i32): DtsKind {
+  const c = crossingOf(ts, t)
+  return {
+    kind: c.kind,
+    orNull: c.orNull,
+    only: c.only.map((m) => showType(ts, m) + (if c.kind == ABI_I64 { "n" } else { "" })),
+  }
+}
 
 function crossing(ts: Types, name: string, t: i32): DtsValue {
-  const n = numberIn(ts, t)
+  const c = crossingOf(ts, t)
+  const n = numberIn(ts, if c.only.length > 0 && !c.orNull { literalBase(ts, c.only[0]) } else { t })
   const raw = if t == VOID || t == NEVER { "void" } else if n < 0 { "unknown" } else if n == I64 { "bigint" } else { "number" }
-  return { name, raw, abi: kindOf(ts, t) }
+  return { name, raw, abi: abiOf(ts, t) }
 }
 
 export function boundaryOf(ts: Types, s: HostSide): Boundary {
@@ -26,8 +42,15 @@ export function boundaryOf(ts: Types, s: HostSide): Boundary {
     })
     fns.push({ name: x.name, params, result: crossing(ts, "", f.result) })
   }
+  const cells: DtsCell[] = []
+  for h in s.hosts {
+    if h.kind != "function" {
+      cells.push({ name: h.name, ty: showType(ts, unnamed(ts, h.result)), isLet: h.kind == "let" })
+    }
+  }
   return {
     floor: s.floor,
+    cells,
     externs: s.hosts
       .filter((h) => h.kind == "function")
       .map(
@@ -41,8 +64,11 @@ export function boundaryOf(ts: Types, s: HostSide): Boundary {
     vars: s.shown
       .filter((x) => x.code == null)
       .map(
-        (x) => ({ name: x.name, ty: showType(ts, unnamed(ts, x.ty)), abi: kindOf(ts, x.ty) }),
+        (x) => ({ name: x.name, ty: showType(ts, unnamed(ts, x.ty)), abi: abiOf(ts, x.ty) }),
       ),
+    some: s.helpers
+      .filter((h) => startsWith(h, SOME))
+      .map((h) => h.slice(SOME.length, h.length - 2)),
     bytes: s.helpers.includes("__vl_u8_new__"),
     text: s.helpers.includes("__vl_str_of_u8__"),
     ownMemory: s.ownMemory,

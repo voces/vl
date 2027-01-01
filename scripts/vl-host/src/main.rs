@@ -4679,11 +4679,18 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
     const ABI_GENS: std::ops::RangeInclusive<u8> = 1..=2;
     const ABI_BOOL: u8 = 5;
     const ABI_SCALAR: u8 = 9;
-    // A kind-9 byte is followed by its domain key, a ULEB.
+    // The value is one of those listed behind its kind.
+    const ABI_CHOICE: u8 = 0x20;
+    // A kind-9 byte is followed by its domain key, a ULEB, and a choice by its values.
     fn kind(r: &mut BinaryReader) -> wasmparser::Result<u8> {
         let k = r.read_u8()?;
         if k == ABI_SCALAR {
             r.read_var_u32()?;
+        }
+        if k & ABI_CHOICE != 0 {
+            for _ in 0..r.read_var_u32()? {
+                r.read_string()?;
+            }
         }
         Ok(k)
     }
