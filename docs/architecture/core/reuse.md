@@ -168,7 +168,8 @@ through the same bytes (`record.vl:Saved`).
   nothing in them again. The folder's size limit and `VL_NO_CACHE` are those of the
   [caches](../../cli.md#caches).
 - **A copy of the native `vl` holds the records in memory** (`tools/vl/native.vl:Copy`). It compiles several files one
-  after the other, and each takes what the ones before it checked. It writes none to disk, and ends with its starter.
+  after the other, and each takes what the ones before it checked. It writes none to disk. It ends with its starter,
+  or after a file that leaves it with more than 512 MB, since the next would add to that.
 - `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
 
 ## Reading only what changed
@@ -227,6 +228,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 
 - Code kept from a build whose storage or callees were different.
 - A tree read with a body missing from it.
+- A module that the text needs and a scan without its bodies doesn't see.
 - A walk that rests on what a call reads in another module's body, or a type written with `typeof`, with nothing in its
   record.
 - An instance's record that differs with the program it was built in.
@@ -238,6 +240,8 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 `tests/vl/core/linked/reuse.vl` edits programs and compares each build that takes from the one before with a
 build from nothing: the bytes, the refusals and which modules were walked. `kept.vl` does the same for the
 functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says what `scripts/other-builds.vl` builds twice.
+`tests/vl-seed/vl_host_in_vl.test.vl` compiles programs that share modules in one copy of the native `vl`, which has
+modules that serve in place of a host.
 
 ## What a program pays for `std`
 

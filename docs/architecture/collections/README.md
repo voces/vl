@@ -35,8 +35,8 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
 **Lists.**
 
 1. A list is a struct `{backing, len, cap}`. The backing is a mutable array whose element type is
-   the element's rep: `i32` (also `boolean` and literal-union atoms), a packed `i8` for `u8[]`,
-   `i64`, `f32`, `f64`, `v128`, a string reference, or a nullable reference to the element's heap.
+   the element's rep: `i32` (also `boolean` and literal-union atoms), a packed `i8` for `u8[]` (the array type
+   of [`strings`](../strings.md)), `i64`, `f32`, `f64`, `v128`, a string reference, or a nullable reference to the element's heap.
    A nullable scalar element is a union box. Every slot below a list's length holds a value of its
    element type; only the slots from the length to the capacity are default.
 2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
