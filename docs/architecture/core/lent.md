@@ -202,6 +202,8 @@ the caller's for a value of its own, and a function value that does what another
   which can't take the other arguments.
 - Where several methods of one name take a lambda at different types, each level of such calls of one mark in another
   (`o.el((h) => o.el(…))`) is walked once for each of them, so ten levels take seconds.
+- A variable of the module without a written type, whose value rests on a call of the function with the cast, is refused
+  where only an arm that no call enters reads it.
 - A method of a mark that only the module of its type has (`o.val()`, not imported) gives a mark, which is no union.
 - A function inside another is walked in each reading of the one around it, and has an instance for each set of readings
   that its calls stand for.
