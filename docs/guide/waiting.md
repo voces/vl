@@ -170,7 +170,9 @@ export function app(q: Request): Response {
   const t = startProgram("bin/work", ["--all"])
   work = t
   t.onEnd(() => { work = null })
-  t.onDone((r) => { if r is IoError { print(r.msg) } })
+  t.onDone((r) => {
+    if r is IoError { print(r.msg) }
+  })
   return text("started", status: 202)
 }
 ```
