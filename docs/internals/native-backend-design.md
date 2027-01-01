@@ -20,6 +20,10 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   reads and writes, which registers a call destroys, where jumps go, which other places it names. It does no
   optimization. A checker reads it and proves that every value is where its next use expects it, also after a
   collection. Both processors use it.
+- **Operations.** A processor is a value: its registers, and a function for each operation, which is named by its meaning and
+  takes places and constants. It writes the bytes, and a step of the machine form for each instruction that it writes.
+  The shared code says what to do and where the operands are, never how: it sees no flags, no form of address and no
+  question which processor it is. So the checker reads what was really written.
 - **Shared operations.** Operations on lists, text and maps are written once, in Logical IR: every runtime helper
   (`compiler/gen_helpers.vl:tailHelpFnCode`) is an `IrFn` over records, arrays and references. Six operations on
   arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
@@ -324,8 +328,10 @@ A test file can have no function `vltServe` of its own.
 - **`vl run`** needs a file on macOS and Windows. macOS signs and Windows may scan every new file, so a thousand starts
   are timed there first; if that is slow, `vl` loads the code itself.
 - **Processors.** x86-64-v2, checked at the start, and all 64-bit ARM, where division by zero and conversions that
-  don't fit are tested in the code.
-- **Files.** ELF; Mach-O with 16 KB pages and a signature that the compiler writes; PE with a table of frames.
+  don't fit are tested in the code. ARM code keeps to ARMv8.0. Macs with an Intel processor get no native `vl`, and
+  their download ends with the Rust host.
+- **Files.** ELF, for ARM with parts on multiples of 64 KB, the largest page of its kernels; Mach-O with 16 KB pages and a
+  signature that the compiler writes; PE with a table of frames. Code is never both writable and runnable.
 - **C libraries** are not reachable from VL. A Linux program without a system library can't load one, so this would be
   a second kind of program. Threads start in one place, and the system's thread register is left alone, to keep it
   possible.
@@ -347,7 +353,7 @@ wasmtime.
 | 9 | inlining ahead of both targets; the compiler builds itself | the wasm compiler's bytes, twice in a row, with no other tool present |
 | 10 | the area for new objects, old objects, marks for writes, deep stacks | a self-build stays below 1 GB; the default sizes are confirmed |
 | 11 | `vl` on linux-x64 without the Rust host | everything in `scripts/gate.sh` runs on it |
-| 12 | Linux ARM, macOS ARM and x64, Windows x64 and ARM | as step 11, on each |
+| 12 | Linux ARM, then macOS ARM, then Windows x64 and ARM | as step 11, on each |
 | 13 | workers in `std`, native and browser | one program agrees on both |
 | 14 | tasks and network | a proposal of its own |
 

@@ -8,8 +8,8 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
 `intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
 no refusal but one under Gaps depends on it. A place of a small integer type holds only numbers of that type, and a
-place without a written type that may be written later never has one. `==` tells empty
-ones of one union apart alike for places, tests and keys.
+place without a written type that may be written later never has one. `==` tells empty ones of one union apart alike for
+places, tests and keys. A key is hashed, compared and looked up as what its type is made of, each `new` union in it opened.
 
 ## Interface
 
@@ -310,7 +310,7 @@ compared, and used as keys, where the answer is known from how they were made.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- Refused: a key with a `readonly` number that a view reads as another type.
+- Refused: a key with a `readonly` number that a view reads as another type, or a `new` union with a number beside a literal one.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
