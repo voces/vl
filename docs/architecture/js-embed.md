@@ -88,10 +88,14 @@ code-offset delta to the trap renderer.
     extern is given a string as a reference.
   - Neither side moves in lockstep with the other: each side
     names what it lacks.
-- **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `release.yml`
-  stages the release through npm trusted publishing, so no CI job holds a token; it goes live when
-  a maintainer approves it with 2FA. The first version is published by hand (`runtime/README.md`,
-  "Publishing").
+- **A tag stages, a maintainer publishes.** To release the package:
+  1. push the tag `runtime-v<version>`, with the `version` of `runtime/package.json`;
+  2. wait for the `publish-runtime` job of `release.yml`, which stages the release through npm trusted publishing, so no
+     CI job holds a token;
+  3. approve the release on npm with 2FA, which makes it public.
+
+  npm's trusted publisher names the workflow file, so after a rename of `release.yml` it has to name the new file, or
+  the release fails.
 - **The `vl` binary embeds the same file** (`include_str!`, and `tools/vl/native_carried.vl` in the native one) for `engine_shim.mjs`. So
   `vl run --engine=node` and an npm user run the same bytes.
 
@@ -262,6 +266,8 @@ vl.instance;               // the raw instance
   import. A host that implements the floor (the node shim) passes its rows as `imports`. The
   loader's handle gives such a host `u8In` and `u8Out`, which cross a `u8[]` through the
   module's helpers.
+- **Start.** The program's top level runs after the instance exists, so an extern it calls can read `memory`.
+  `vl.codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
 - **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,

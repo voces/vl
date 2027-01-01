@@ -461,7 +461,7 @@ test("seed: a WORKSPACE module's exported self-function is offered, its private 
 
 test("seed: a plain struct gets only what takes any value", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
-  // `Box` is local. `toJson` of `std:json`, and `debug` and `inspect` of `std:debug`, take any type.
+  // `Box` is local. `clone` and `with` of `std:copy`, `toJson` of `std:json`, and `debug` and `inspect` of `std:debug` take any type.
   const src = "type Box = { n: i32 }\n\nconst b: Box = { n: 1 }\nb.\n";
   const cursor = { line: 3, character: 2 };
   const probe = ufcsProbeSource(src, file(src).imports, stdProbeModules(checker), cursor);
@@ -473,7 +473,7 @@ test("seed: a plain struct gets only what takes any value", { skip: SEED_SKIP },
     cursor.character,
   );
   assert(
-    candidates.map((c) => c.name).sort().join() === "debug,inspect,toJson",
+    candidates.map((c) => c.name).sort().join() === "clone,debug,inspect,toJson,with",
     `no other candidates for a plain struct; got ${JSON.stringify(candidates.map((c) => c.name))}`,
   );
 });
