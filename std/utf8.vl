@@ -8,8 +8,6 @@
 // stopping. UTF-16 is `std:utf16`; no other encodings, no byte-order-mark handling and no
 // normalization.
 
-import { toString } from "std:fmt"
-
 // Why a decode failed. `at` is a byte offset RELATIVE to the `off` handed in,
 // so it stays meaningful over a slice and is also the length of the valid
 // prefix; `byte` is the lead byte that failed; `msg` is prose for a human.
@@ -53,41 +51,20 @@ function seqAt(self: u8[], at: i32, end: i32): i32 {
   return size
 }
 
-// The one decode loop; `lossy` picks which of the two public spellings it is
-// serving, so they cannot disagree about what ill-formed means. A well-formed
-// range is copied as it stands; a lossy repair copies its valid runs around
-// one U+FFFD per maximal ill-formed subpart.
-function decodeCore(
-  self: u8[],
-  off: i32,
-  len: i32,
-  lossy: boolean,
-): string | Utf8Error {
-  const end = off + len
+// Where the first ill-formed sequence of `self[off .. end]` begins, or -1. Every
+// decoder asks it, so they cannot disagree about what ill-formed means.
+function firstBad(self: u8[], off: i32, end: i32): i32 {
   let i = off
   while i < end {
     if self[i] < 0x80 {
       i = i + 1
     } else {
       const n = seqAt(self, i, end)
-      if n < 0 {
-        if !lossy {
-          const b0 = self[i]
-          return {
-            at: i - off,
-            byte: b0,
-            msg: "invalid UTF-8: byte "
-              + toString(b0)
-              + " at offset "
-              + toString(i - off),
-          }
-        }
-        return repairLossy(self, off, end, i)
-      }
+      if n < 0 { return i }
       i = i + n
     }
   }
-  return __str_from_bytes__(self, off, len)
+  return -1
 }
 
 // The lossy result of `self[off .. end]`, whose first ill-formed sequence is at
@@ -120,11 +97,17 @@ function repairLossy(self: u8[], off: i32, end: i32, bad: i32): string {
   return __str_from_bytes__(out, 0, out.length)
 }
 
+// Whether all of `self` is well-formed UTF-8, so that `decodeUtf8` gives a string; an empty list is. It makes no
+// string: where you want the text, call `decodeUtf8` alone.
+export function isUtf8(self: u8[]): boolean {
+  return firstBad(self, 0, self.length) < 0
+}
+
 // The whole array as a string, or a `Utf8Error` locating the first ill-formed
 // sequence. Overlong forms, surrogates, values past U+10FFFF and truncated
 // tails are all refused.
 export function decodeUtf8(self: u8[]): string | Utf8Error {
-  return decodeCore(self, 0, self.length, false)
+  return decodeUtf8At(self, 0, self.length)
 }
 
 // The same over one range, so a caller splitting a byte block into records can
@@ -134,19 +117,17 @@ export function decodeUtf8At(
   off: i32,
   len: i32,
 ): string | Utf8Error {
-  return decodeCore(self, off, len, false)
+  const bad = firstBad(self, off, off + len)
+  if bad < 0 { return __str_from_bytes__(self, off, len) }
+  const byte = self[bad]
+  const at = bad - off
+  return { at, byte, msg: "invalid UTF-8: byte \{byte} at offset \{at}" }
 }
 
 // The whole array with one U+FFFD per MAXIMAL ill-formed subpart, which is the
 // WHATWG rule. Total — no input is rejected — and the result is guaranteed
 // well-formed UTF-8, the original bytes gone. Use `decodeUtf8` to find out.
 export function decodeUtf8Lossy(self: u8[]) {
-  const r = decodeCore(self, 0, self.length, true)
-  // Unreachable: the lossy path substitutes rather than failing.
-  if r is Utf8Error {
-    __trap__(
-      "internal error in std:utf8: the lossy decode rejected an input it must accept; please report",
-    )
-  }
-  return r
+  const bad = firstBad(self, 0, self.length)
+  return if bad < 0 { __str_from_bytes__(self, 0, self.length) } else { repairLossy(self, 0, self.length, bad) }
 }
