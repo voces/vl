@@ -736,6 +736,8 @@ To fix that, write the type where the value is stored, as in `const p: { a: i32 
 > `ap<T>(x: T, f: (t: T) => T)`. It may also stay one if it, or what the call gives, is stored in an
 > unannotated list, map or record field, even where the list then holds `i64`s. Where the result keeps a
 > number an `i32`, an unannotated variable that the function stored it in may be an `i64` all the same.
+> Functions that call one another and pass very many whole numbers (about ten in each call) can be refused
+> with a message that asks for the types of their parameters.
 
 ### <a id="t9-5b"></a>**T9.5b** Other literal arguments take the type the body needs
 
