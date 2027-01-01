@@ -36,7 +36,7 @@ field can be it. The field then counts in no record that one test tells from tha
 Each mistake is asked about once, and a field only goes from asked to counting to not counting, so the walks end.
 
 Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
-names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or
+names that place (`program.vl:barredNote`), and says so where what is there is about another field of these records (`OffBy.isBeside`). A store through a type that the program spells, to a record that a list, map or
 field of that type holds, shows only after the walks, and is refused itself (`through_writes.vl`).
 
 What a function takes by `typeof` of such a record is read again in each of these walks (`module.vl:forgetTypeofs`).
