@@ -1,0 +1,271 @@
+// The calls that ask for a job: whether what each names can be one, and whether it has to be given a copy of its input.
+// `check_intrinsics.vl:JOB` asks, in a function of std that calls the job. What is wrong is told at the program's own call.
+// The answer takes the place of the question in the code before a build looks at it, so that no list is stored in another
+// way for a copy that is never made.
+
+import { Call, FuncDecl, Ident } from "../ast"
+import { JOB } from "../check_intrinsics"
+import {
+  OVar,
+  RCall,
+  RGlobalGet,
+  SBlock,
+  SFlat,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SLoop,
+  irRhsOf,
+} from "../ir"
+import { Fault, faultAt } from "./asked"
+import { Callee, Code, Global, JOB_FACT } from "./code"
+import { Effects, newEffects } from "./effects"
+import { holdsFunc, ownOf } from "./fits"
+import { Made, givesNew, madeBy, readsAlike } from "./job_copies"
+import { reachedBy } from "./job_reach"
+import { Finding, Jobs, findingsOf, jobWords, newJobs } from "./jobs"
+import { Instance, isStd } from "./record"
+import { close, open } from "./saved_code"
+import { structure } from "./shapes"
+import { Types, typeAt } from "./table"
+import { nodeAt } from "./tree"
+import { Run, bare } from "./values"
+
+// The module whose functions ask.
+const THREAD = "std:thread"
+
+// Whether a program may ask for a job.
+export function asksForJobs(run: Run): boolean {
+  return run.modules.has(THREAD)
+}
+
+// What the functions that ask have in common: the instances that are walked, the faults so far with the calls that have one,
+// and the functions whose question is answered, or being answered.
+type Asked = {
+  run: Run,
+  seen: Instance[],
+  jobs: Jobs,
+  fx: Effects,
+  made: Made,
+  faults: Fault[],
+  told: Set<i32>,
+  done: Set<string>,
+}
+
+// The faults of the calls among `seen`. Where there are none, the functions that ask have their answers.
+export function jobFaults(run: Run, seen: Instance[]): Fault[] {
+  if !asksForJobs(run) { return [] }
+  const a: Asked = {
+    run,
+    seen,
+    jobs: newJobs(run),
+    fx: newEffects(run.ts, run.all),
+    made: madeBy(run.ts, seen),
+    faults: [],
+    told: Set(),
+    done: Set(),
+  }
+  for by in seen { settle(a, by) }
+  return a.faults
+}
+
+// Answers the question of `by`, if it has one. A job that asks for jobs itself is judged by what is left of it then.
+function settle(a: Asked, by: Instance) {
+  if by.home.key != THREAD || a.done.has(by.key) { return }
+  a.done.add(by.key)
+  const { run } = a
+  const said = open(run.ts, by.code)
+  const g = by.code.globals.find((g) => g.key.startsWith(JOB_FACT))
+  close(run.ts, by.code, said)
+  if g == null { return }
+  const f = typeAt(run.ts, structure(run.ts, ownOf(run.ts, g.ty)))
+  const own = if f.form == "known" { run.funcs[f.name] } else { null }
+  const named = if own == null { null } else { jobOf(run, by, own.node) }
+  // One question stands in a function.
+  const isOnInput = g.key.startsWith(JOB_FACT + JOB + " ")
+  let isSame = true
+  for c in askedAt(a.seen, by) {
+    const job = named ?? handedAt(run, c)
+    if job != null {
+      for k in reachedBy(run, job, []).order { settle(a, run.all.list[k]) }
+    }
+    const found = if job == null { [] } else { findingsOf(a.jobs, job, []) }
+    if job == null || found.length > 0 {
+      if !a.told.has(c.node) {
+        const name = if job == null { NOT_NAMED } else { jobWords(job, found[0]) + wayOut(run, job, found[0]) }
+        a.faults.push(faultAt(c.node, { q: "job", name }))
+      }
+      a.told.add(c.node)
+      continue
+    }
+    const alike = if isOnInput { readsAlike(run, by.params[1], job, a.made) } else { givesNew(run, a.fx, elementOf(run.ts, by.result), job) }
+    if !alike { isSame = false }
+  }
+  answer(run.ts, by.code, !isSame)
+}
+
+// What to do about finding `f` of `job`.
+function wayOut(run: Run, job: Instance, f: Finding): string {
+  const of = f.why.slice(f.why.indexOf("`") + 1, f.why.length)
+  const name = of.slice(0, of.indexOf("`").max(0))
+  if f.why.startsWith("uses `") {
+    return if job.around.some((b) => b.name == name && holdsFunc(run.ts, b.ty)) { ": a job can't be given a function, so call the one that you need by its name" } else { ": pass it in the input" }
+  }
+  if f.why.startsWith("reads `") {
+    // Nobody can pass what std keeps to itself.
+    return if reachedBy(run, job, []).globals
+      .keys()
+      .some((k) => k.endsWith("#" + name) && !k.startsWith("std:")) { ": pass it in the input" } else { "" }
+  }
+  return if f.why == "changes the input" { ": give what is new as the result" } else { "" }
+}
+
+function elementOf(ts: Types, list: i32): i32 {
+  return typeAt(ts, structure(ts, ownOf(ts, list))).kids[0]
+}
+
+// Puts `isCopied` in the place of the question in `c`: the `if` over it leaves the statements of the arm that runs.
+function answer(ts: Types, c: Code, isCopied: boolean) {
+  const ends = open(ts, c)
+  // Nothing of what another build has of it stands for this code.
+  if ends != null { c.digest = "" }
+  const at = c.globals.findIndex((g) => g.key.startsWith(JOB_FACT))
+  let asked = -1
+  const body: i32[] = []
+  for id in c.body {
+    const n = c.stmts[id]
+    if n is SLet {
+      const h = n.lRhs
+      if h is RGlobalGet && h.ggSym == at {
+        asked = n.lDst
+        continue
+      }
+    }
+    if n is SIf && asked >= 0 {
+      const on = n.siCond
+      if on is OVar && on.ov == asked {
+        if isCopied { body.push(...n.siThen) }
+        continue
+      }
+    }
+    body.push(id)
+  }
+  c.body = body
+  keepOnly(c)
+}
+
+// Lets go of the statements of `c` that its body lacks, and of the functions and variables that only they name.
+function keepOnly(c: Code) {
+  const left: Set<i32> = Set()
+  const todo = c.body.slice(0)
+  while todo.length > 0 {
+    const id = todo.pop()
+    if id == null { continue }
+    left.add(id)
+    const n = c.stmts[id]
+    match n {
+      SIf => {
+        todo.push(...n.siThen, ...n.siElse)
+      }
+      SBlock => {
+        todo.push(...n.bkBody)
+      }
+      SLoop => {
+        todo.push(...n.lpBody)
+      }
+      SFlat | SIntSwitch => {}
+    }
+  }
+  const calls: Callee[] = []
+  const globals: Global[] = []
+  for n, id in c.stmts {
+    if !left.has(id) {
+      c.stmts[id] = { tpWhy: 0 }
+      continue
+    }
+    const h = irRhsOf(n)
+    if h is RCall {
+      const f = c.calls[h.caCallee]
+      let k = calls.findIndex((x) => x.key == f.key)
+      if k < 0 { k = calls.push(f) - 1 }
+      h.caCallee = k
+    } else if h is RGlobalGet {
+      const g = c.globals[h.ggSym]
+      let k = globals.findIndex((x) => x.key == g.key)
+      if k < 0 { k = globals.push(g) - 1 }
+      h.ggSym = k
+    }
+  }
+  c.calls = calls
+  c.globals = globals
+}
+
+const NOT_NAMED = "a job has to be a function that the call names, or a lambda written there, since a value of a function type may be any function"
+
+// A call outside std that asks for a job, as a node in the code of `of`.
+type Asking = { node: i32, of: Instance }
+
+// The calls outside std that lead to `to`.
+function askedAt(seen: Instance[], to: Instance): Asking[] {
+  const out: Asking[] = []
+  const todo = [to]
+  const had: Set<string> = Set()
+  while todo.length > 0 {
+    const i = todo.pop()
+    if i == null || had.has(i.key) { continue }
+    had.add(i.key)
+    for of in seen {
+      for c in of.calls {
+        if c.key != i.key { continue }
+        if isStd(of.home) {
+          todo.push(of)
+        } else {
+          out.push({ node: c.node, of })
+        }
+      }
+    }
+  }
+  return out
+}
+
+// The instance of the function declared at `decl` that `by` has called, itself or by another of its module.
+function jobOf(run: Run, by: Instance, decl: i32): Instance | null {
+  const all = [by]
+  let next = 0
+  while next < all.length {
+    for i in calledBy(run, all[next]) {
+      if i.decl == decl { return i }
+      if i.home.key == THREAD && !all.some((x) => x === i) { all.push(i) }
+    }
+    next += 1
+  }
+  return null
+}
+
+// The functions of the program that `i` calls by their names.
+function calledBy(run: Run, i: Instance): Instance[] {
+  const out: Instance[] = []
+  for c in i.code.calls {
+    const k = run.all.byKey[c.key]
+    if k != null && run.all.list[k].stands == null { out.push(run.all.list[k]) }
+  }
+  return out
+}
+
+// The function that call `a` hands on at a function type, where the argument is a lambda or a name: what stands for it there
+// is noted at the argument. Any other argument may be one of several.
+function handedAt(run: Run, a: Asking): Instance | null {
+  const n = if a.node < 0 { null } else { nodeAt(a.node) }
+  const args = if n is Call { n.callArgs.map(bare) } else { [] }
+  for c in a.of.calls {
+    const k = run.all.byKey[c.key]
+    const at = bare(c.node)
+    if k == null || !args.includes(at) { continue }
+    const i = run.all.list[k]
+    const arg = if at < 0 { null } else { nodeAt(at) }
+    if i.stands != null && (arg is FuncDecl || arg is Ident) {
+      return calledBy(run, i).get(0) ?? null
+    }
+  }
+  return null
+}
