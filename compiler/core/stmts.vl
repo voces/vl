@@ -1,5 +1,7 @@
 // Statements, and the walk of a whole body.
 
+import { keepTasks } from "./owned"
+import { cut, stepType } from "./pieces"
 import { isOperator } from "./name_words"
 import { noteCalls } from "./growth"
 import { readied } from "./late"
@@ -84,6 +86,7 @@ import {
   WhileStmt,
   exprBodyOf,
   getDeclPropOf,
+  isWaiting,
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsCutAssign } from "./cuts"
@@ -1326,7 +1329,9 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     comesBack(w, arg, node)
     return
   }
-  if arg < 0 {
+  if arg < 0 && isWaiting(w.i.decl) && mayBeNull(w.ts, w.result) {
+    giveValue(w.b, deliverTo(w, nullValue(), w.result, node))
+  } else if arg < 0 {
     if w.result != VOID { fault(w, node, { q: "bare return", on: w.result }) }
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
@@ -1359,11 +1364,19 @@ function comesBack(w: Walk, arg: i32, node: i32) {
   endsPath(w)
 }
 
+// What the function at hand gives for `v`: a body that waits gives null for nothing, since a task has a value.
+function asGiven(w: Walk, v: Value): Value {
+  return if v.ty == VOID && isWaiting(w.i.decl) { nullValue() } else { v }
+}
+
 // A `return` in a function whose body gives its result: at the type that the last round found, or
 // at the value's own.
 function giveOpen(w: Walk, arg: i32, node: i32) {
   const live = w.live
-  const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
+  const v = asGiven(
+    w,
+    if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) },
+  )
   asTyped(w, v, node)
   asOwn(w, v, arg)
   findsVoid(w, v.ty, node)
@@ -1439,12 +1452,15 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
 // `giveOpen` where a type is written, and which values of that type come back is the body's to say.
 function giveBound(w: Walk, arg: i32, node: i32) {
   const bound = w.i.bound
-  if arg < 0 {
+  if arg < 0 && !(isWaiting(w.i.decl) && mayBeNull(w.ts, bound)) {
     fault(w, node, { q: "bare return", on: bound })
     return
   }
   const live = w.live
-  const v = expr(w, arg, bound)
+  const v = asGiven(
+    w,
+    if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, bound) },
+  )
   findsVoid(w, v.ty, node)
   if v.ty == NEVER && live { w.i.stuck = true }
   // One that nothing reaches still says what the function may give, unless the types of the call say so.
@@ -1577,7 +1593,10 @@ function inOrderOfSay(ts: Types, given: Given[]): Given[][] {
 
 // The type that all of `given` have, or -1 after a fault.
 function resultOf(w: Walk): i32 {
-  if w.given.length == 0 { return NEVER }
+  if w.given.length == 0 {
+    // A task whose function never ends is one that gives nothing.
+    return if isWaiting(w.i.decl) && !w.i.stuck { NULL } else { NEVER }
+  }
   const each: Given[] = []
   for alike in inOrderOfSay(w.ts, w.given) {
     const v = metAll(w, alike)
@@ -2447,10 +2466,18 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
         )
       }
     }
+    w.b.code.result = i.result
+    if i.stands == null && w.faults.length == 0 { keepTasks(w, i.decl) }
+    if isWaiting(i.decl) && w.faults.length == 0 && !isGone(i.result) {
+      if i.stands == null {
+        cut(w, i.result, i.decl)
+      } else {
+        w.b.code.result = stepType(w, i.result)
+      }
+    }
     ownBuffers(w.b.code)
     i.ends = endsOf(w, i.ends)
     i.code = w.b.code
-    i.code.result = i.result
     i.puts = donePuts(w.puts)
     i.writes = w.writes
     i.stores = w.stores
@@ -2461,6 +2488,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     i.faults = endless(w.faults)
     i.said = w.said
     i.drops = w.drops
+    i.stale = w.stale
     i.typed = typedIn(w)
     i.keeps = w.keeps
     i.calls = w.calls
@@ -2681,14 +2709,16 @@ function functionBody(w: Walk, i: Instance) {
     w.live = false
   } else if w.live && w.i.open && w.i.bound < 0 {
     // The end of a body that gives a value elsewhere gives null.
-    const some_ = w.given.find((g) => g.value.ty != VOID)
+    const waits = isWaiting(i.decl)
+    // A `return` with no value gives the null of a task, and tells of no other.
+    const some_ = w.given.find((g) => g.value.ty != VOID && !(waits && g.bare))
     const last = lastIn(d.fnBody)
     if some_ != null && leavesValue(w, last) {
       fault(w, last, { q: "tail", on: some_.value.ty, name: d.fnName })
     } else if some_ != null && testsOnly(w, last) {
       // Its author took the chain for whole (N3.4).
       fault(w, d.fnBody, fallsOff(w, d))
-    } else if w.given.length == 0 || some_ != null {
+    } else if w.given.length == 0 || some_ != null || waits {
       giveNow(w, nullValue(), d.fnBody, d.fnBody)
       w.live = false
     }
@@ -2696,7 +2726,9 @@ function functionBody(w: Walk, i: Instance) {
     const isNull = allowsNull(w, d, result)
     const end = tailOf(d.fnBody)
     // What ends in no value is there for what it does, and null is a result (E13.1).
-    const does = isNull && !leavesValues(w, end)
+    const does = isNull
+      && (!leavesValues(w, end)
+      || isWaiting(i.decl) && shapeOf(w.ts, result) == NULL)
     const tail = if does { -1 } else { end }
     if tail < 0 && !w.i.open && isNull {
       // A body that ends with no `return` gives null where the result may be null.

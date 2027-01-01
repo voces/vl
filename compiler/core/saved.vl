@@ -55,6 +55,7 @@ import {
   skipBytes,
   textNo,
 } from "./bytes_io"
+import { reachedFrom } from "./place"
 import { digestOf, digestOfText } from "./digest"
 import { nodesOf, putBody } from "./saved_code"
 import {
@@ -75,6 +76,7 @@ import {
   OpenType,
   Owed,
   Place,
+  Stale,
   Standing,
   Store,
   Use,
@@ -86,7 +88,7 @@ import {
   newModule,
   takeWalked,
 } from "./record"
-import { Code, newCode } from "./code"
+import { Code, Global, newCode } from "./code"
 import { Puts } from "./storage"
 import { NEVER, Types, pairKey } from "./table"
 import { Run, besideFact } from "./values"
@@ -169,6 +171,8 @@ function sortsOf<T>(): string {
     AskedLabel => "##..."
     AskedNoMethod => "n.."
     AskedArms => "n..n"
+    Stale => "..n.n"
+    Global => ".t"
     AskedTakers => ".t.t"
     _ => ""
   }
@@ -758,15 +762,28 @@ function thrownOf(m: Module, group: Map<string, Instance>): Map<string, Ask> {
 // where something is wrong in a program that tests such a field, a module above it says so too.
 function restsOnTags(run: Run, m: Module): boolean {
   if run.tags.counted.has(m.key) { return true }
-  const isWrong = (x: Module) => {
-    const own = (i: Instance) => i.home.key == x.key && i.faults.length > 0
-    return x.start != null && own(x.start)
-      || x.cells.some(own)
-      || run.all.list.some(own)
-  }
   const all = run.modules.values()
-  return all.some((x) => x.testsTags)
-    && if isStd(m) { isWrong(m) } else { all.some(isWrong) }
+  if !all.some((x) => x.testsTags) { return false }
+  const wrong = wrongIn(run)
+  return if isStd(m) { wrong.some((i) => i.home.key == m.key) } else { wrong.length > 0 }
+}
+
+// The walks with something wrong in them. One of std's that an earlier round gave up keeps its faults, but nothing reaches
+// it any more.
+function wrongIn(run: Run): Instance[] {
+  const starts: Instance[] = []
+  const from: Instance[] = []
+  for x in run.modules.values() {
+    if x.start != null { starts.push(x.start) }
+    starts.push(...x.cells)
+    from.push(...x.asked)
+  }
+  const isWrong = (i: Instance) => i.faults.length > 0
+  const all = starts.concat(run.all.list).filter(isWrong)
+  if !all.some((i) => isStd(i.home)) { return all }
+  const live: Set<string> = Set()
+  for i in reachedFrom(run, starts.concat(from)) { live.add(i.key) }
+  return all.filter((i) => !isStd(i.home) || live.has(i.key))
 }
 
 // Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.

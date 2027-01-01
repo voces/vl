@@ -1,0 +1,262 @@
+// Which tasks a function that waits keeps to itself: its end cancels those (E18.5). A task carries a mark once other code may
+// have it, which is set here wherever one is stored, handed on, or used in a function inside. What is left is noted
+// for the function that runs. `std:work` cancels at the end what it noted and nobody marked.
+
+import {
+  IrNode,
+  OVar,
+  Opnd,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RPrimOp,
+  RRawOp,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SLoop,
+  SReturn,
+  irNodeOpnds,
+  irRhsOf,
+  sIf,
+} from "../ir"
+import { isWaiting } from "../ast"
+import {
+  Callee,
+  assign,
+  call,
+  closeBody,
+  let_,
+  openBody,
+  orderSlots,
+  stmt,
+} from "./code"
+import { TASK_MODULE, mayBeTask } from "./fits"
+import { isStd } from "./record"
+import { readField } from "./records"
+import { stdFunction } from "./served"
+import { membersOf } from "./shapes"
+import { testOf } from "./tests"
+import { narrowedTo } from "./unions"
+import { Walk, plain } from "./values"
+
+type Keeping = {
+  w: Walk,
+  node: i32,
+  // By type, whether a value of it may be a task.
+  kinds: Map<i32, boolean>,
+  uses: Map<i32, i32[]>,
+  // The variables that are read once more than the walk reads them.
+  again: Set<i32>,
+  isWaits: boolean,
+  shares: Callee,
+  owns: Callee,
+}
+
+// Adds to the code that `w` has just written what marks and notes its tasks.
+export function keepTasks(w: Walk, node: i32) {
+  const c = w.b.code
+  const kinds: Map<i32, boolean> = Map()
+  let isAny = false
+  for v in c.vars {
+    if v.ty < 0 || kinds.has(v.ty) { continue }
+    const is_ = mayBeTask(w.ts, v.ty)
+    kinds[v.ty] = is_
+    isAny = isAny || is_
+  }
+  // The modules of std that make tasks say themselves who has one.
+  const makes = isStd(w.m)
+    && (w.m.key == TASK_MODULE
+    || w.m.imports.values().some((i) => i.key == TASK_MODULE))
+  if !isAny || makes { return }
+  const shares = workCallee(w, "shares", node)
+  const owns = workCallee(w, "owns", node)
+  if shares == null || owns == null { return }
+  const k: Keeping = {
+    w,
+    node,
+    kinds,
+    uses: Map(),
+    again: Set(),
+    isWaits: isWaiting(w.i.decl),
+    shares,
+    owns,
+  }
+  for n, id in c.stmts {
+    for o in irNodeOpnds(n) {
+      if !(o is OVar) || !isTaskIn(k, o) { continue }
+      const had = k.uses[o.ov]
+      if had == null { k.uses[o.ov] = [id] } else { had.push(id) }
+    }
+  }
+  const again = (o: Opnd) => {
+    if o is OVar && isTaskIn(k, o) && c.vars[o.ov].role == "temp" {
+      k.again.add(o.ov)
+    }
+  }
+  for n in c.stmts {
+    if leaves(k, n) {
+      for o in irNodeOpnds(n) { again(o) }
+    }
+    if n is SLet && isKept(k, n) { again({ ov: n.lDst }) }
+  }
+  for v in k.again {
+    c.vars[v].role = "local"
+    c.vars[v].slot = c.slots
+  }
+  // The body is complete, and what is added to it stands before its end.
+  w.b.ended = null
+  w.b.at = []
+  c.body = kept(k, c.body)
+  w.b.at = c.body
+  orderSlots(c)
+}
+
+// Function `name` of `std:work`, whose types are all written, or null where the program doesn't hold it.
+export function workCallee(w: Walk, name: string, node: i32): Callee | null {
+  const i = stdFunction(w, TASK_MODULE, name, node)
+  return if i == null || i.faults.length > 0 { null } else { { key: i.key, host: false, back: false, params: i.params, result: i.result } }
+}
+
+function isTaskIn(k: Keeping, o: Opnd): boolean {
+  return o is OVar && o.ov >= 0 && (k.kinds[k.w.b.code.vars[o.ov].ty] ?? false)
+}
+
+function isOfWork(k: Keeping, h: RCall): boolean {
+  return k.w.b.code.calls[h.caCallee].key.startsWith(TASK_MODULE + "#")
+}
+
+// `body` with what it lacks, and so in what is in it.
+function kept(k: Keeping, body: i32[]): i32[] {
+  const b = k.w.b
+  const out: i32[] = []
+  const add = (o: Opnd, to: Callee, id: i32) => {
+    const outer = openBody(b)
+    b.node = b.code.ats[id]
+    noteTask(k, o, to)
+    for x in closeBody(b, outer) { out.push(x) }
+  }
+  for id in body {
+    const n = b.code.stmts[id]
+    if n is SBlock {
+      b.code.stmts[id] = {
+        bkLabel: n.bkLabel,
+        bkBody: kept(k, n.bkBody),
+        bkOut: n.bkOut,
+      }
+    } else if n is SLoop {
+      b.code.stmts[id] = { lpLabel: n.lpLabel, lpBody: kept(k, n.lpBody) }
+    } else if n is SIf {
+      b.code.stmts[id] = sIf(
+        n.siCond,
+        kept(k, n.siThen),
+        kept(k, n.siElse),
+        n.siOut,
+        n.siElseKw,
+      )
+    } else if n is SIntSwitch {
+      b.code.stmts[id] = {
+        isTail: n.isTail,
+        isOut: n.isOut,
+        isOn: n.isOn,
+        isWide: n.isWide,
+        isLo: n.isLo,
+        isTable: n.isTable,
+        isArms: n.isArms.map((arm) => kept(k, arm)),
+        isElse: kept(k, n.isElse),
+      }
+    } else if leaves(k, n) {
+      // The test of an index and what it is for stay together.
+      const last = if out.length == 0 { -1 } else { out[out.length - 1] }
+      const isTested = last >= 0 && b.code.stmts[last] is SBoundsCheck
+      if isTested { out.pop() }
+      for o in irNodeOpnds(n) {
+        if isTaskIn(k, o) { add(o, k.shares, id) }
+      }
+      if isTested { out.push(last) }
+    }
+    out.push(id)
+    if !(n is SLet) { continue }
+    if k.again.has(n.lDst) {
+      const outer = openBody(b)
+      b.node = b.code.ats[id]
+      assign(b, n.lDst, let_(b, b.code.vars[n.lDst].ty, n.lRhs))
+      const made = closeBody(b, outer)
+      out.pop()
+      for x in made { out.push(x) }
+    }
+    if isKept(k, n) { add({ ov: n.lDst }, k.owns, id) }
+  }
+  return out
+}
+
+// Whether `n` begins a task that the function may still have at its end.
+function isKept(k: Keeping, n: SLet): boolean {
+  const h = n.lRhs
+  return k.isWaits
+    && h is RCall
+    && isTaskIn(k, { ov: n.lDst })
+    && !isOfWork(k, h)
+    && !isOnlyAwaited(k, n.lDst)
+}
+
+// Whether other code may have a task that statement `n` uses. What only moves it to another variable of the function is no such
+// use, nor what asks `std:work` about it.
+function leaves(k: Keeping, n: IrNode): boolean {
+  // A variable that a function inside uses is no variable of the code, but is kept in a record.
+  if n is SBr || n is SDrop || n is SAssign { return false }
+  // An ordinary function hands the task to its caller. That of one that waits is an answer, which comes after its end.
+  if n is SReturn { return k.isWaits }
+  const h = irRhsOf(n)
+  if h is RCall { return !isOfWork(k, h) }
+  return !isMove(h)
+}
+
+function isMove(h: Rhs | null): boolean {
+  return h is RCopy | RDeliver | RGetField | RPrimOp | RRawOp | RValEq
+}
+
+// Whether all that is done with variable `v` is to wait for it.
+function isOnlyAwaited(k: Keeping, v: i32): boolean {
+  const uses = k.uses[v] ?? []
+  return uses.length > 0
+    && uses.every((id) => {
+    const n = k.w.b.code.stmts[id]
+    if n is SAssign {
+      return !k.w.named.has(n.asDst) && isOnlyAwaited(k, n.asDst)
+    }
+    const h = irRhsOf(n)
+    return h is RCall && isOfWork(k, h)
+  })
+}
+
+// Calls `to` with what `std:work` keeps of `o`, where that is a task.
+function noteTask(k: Keeping, o: Opnd, to: Callee) {
+  const { w } = k
+  if !(o is OVar) { return }
+  const ty = w.b.code.vars[o.ov].ty
+  const note = (x: Opnd, at: i32) => {
+    const work = readField(w, plain(at, x), "work", k.node)
+    stmt(w.b, { efRhs: call(w.b, to, [work.op]) })
+  }
+  const members = membersOf(w.ts, ty)
+  if members.length == 1 {
+    note(o, ty)
+    return
+  }
+  for m in members {
+    if !mayBeTask(w.ts, m) { continue }
+    const isIt = testOf(w, o, ty, m)
+    const outer = openBody(w.b)
+    note(narrowedTo(w, o, ty, m), m)
+    stmt(w.b, sIf(isIt, closeBody(w.b, outer), [], -1, false))
+  }
+}
