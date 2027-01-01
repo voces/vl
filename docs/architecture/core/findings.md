@@ -39,6 +39,10 @@ value put in. So no finding in a stored function rests on which callers there ar
 any walk at unknown types, as a path that the walk doesn't follow may store in it. These walks share no instance with the
 others (`Instances.probes`), so they have no part in what is built or refused.
 
+**How the walks of stored functions end.** A walk may lead to another stored function, or to the same one at a larger type, as in `(n) => mk({ a: x })` out of `mk(x)`.
+So one that is met again on a way isn't walked where the types on the way grew three times (`growth.vl:hasGrown`), and
+the ways from one instance of the program walk each function 64 times at most (`uncalled.vl:mayFollow`).
+
 In every walk, an operation that has no type since nothing is known of one of its operands gives an unknown value, not none
 (`exprs.vl:expr`, by `Walk.gone`), or an `if` with such an arm beside a `null` would always be null. It gives none where another
 operand does, or waits for what a call in a ring gives.

@@ -122,9 +122,7 @@ the same one. What a call leaves open (`first([], 1)`) is named by its place, as
 a function that calls itself with an empty list has one instance, not one for each level. Its body ties such a type
 parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it (`uncalled.vl:walkAlone`). Its type parameters, and the types that its parameters leave out, are unknown there. One that is only stored, and has a written type for each parameter, is called as itself
 once its module is walked (`uncalled.vl:walkStored`), unless it uses a variable without a written type that it assigns or that has parts. Nothing is known of
-its type parameters there. A walk may lead to another stored function, or to the same one at a larger type, as in `(n) => mk({ a: x })` out of `mk(x)`.
-So one that is met again on a way isn't walked where the types on the way grew three times (`growth.vl:hasGrown`), and
-the ways from one instance of the program walk each function 64 times at most (`uncalled.vl:mayFollow`).
+its type parameters there. [Findings](findings.md) says how these walks end.
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
