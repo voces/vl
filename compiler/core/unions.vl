@@ -97,10 +97,8 @@ import {
   STR,
   TypeNode,
   Types,
-  U16,
   U32,
   U64,
-  U8,
   VOID,
   Way,
   begin,
@@ -114,7 +112,7 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { fieldOf, join, mixes, readAlike, split, works } from "./joins"
+import { join, mixes, readAlike, split, works } from "./joins"
 import { wholeOf } from "./number_ops"
 import { nodeAt } from "./tree"
 import { given } from "./opens"
@@ -1138,32 +1136,50 @@ export function someWay(
 ): Opnd {
   const o = lasting(w, v.op)
   const out = local(w.b, BOOL)
-  const fits = local(w.b, BOOL)
-  for v in [out, fits] { assign(w.b, v, imm(BOOL, 0)) }
-  const shared = sharedIn(w.ts, v.ty)
-  const isNamed = (x: Way) => shared.includes(x.from)
-    && membersOf(w.ts, x.ty).some(
-    (m) => isNew(w.ts, slotType(w.ts, ownOf(w.ts, nameOf(m)))),
-  )
+  const none = local(w.b, BOOL)
+  assign(w.b, out, imm(BOOL, 0))
+  assign(w.b, none, imm(BOOL, 1))
   const ways = waysIn(w.ts, v.ty)
-  const named = ways.filter(isNamed)
+  const shared = ways.filter((x) => sharedIn(w.ts, v.ty).includes(x.from))
+  const own = shared.map((_x) => local(w.b, BOOL))
+  for x, i in shared {
+    assign(w.b, own[i], isOfWay(w, o, x))
+    when(w.b, ovOf(own[i]), () => { assign(w.b, none, imm(BOOL, 0)) })
+  }
+  // The types alone may not say that a record with a link can be read as any member, and then its layout does.
+  when(w.b, ovOf(none), () => {
+    for x, i in shared { assign(w.b, own[i], step(w, BOOL, BOX_IS, o, x.from)) }
+  })
+  const unless_ = (had: i32, does: () => void) => {
+    when(w.b, binary(w.b, BOOL, "eq", ovOf(had), imm(BOOL, 0)), does)
+  }
   const ask = (x: Way) => {
-    when(w.b, isOfWay(w, o, v.ty, x), () => {
-      assign(w.b, fits, imm(BOOL, 1))
+    const at = shared.indexOf(x)
+    const is_ = if at >= 0 { ovOf(own[at]) } else { step(w, BOOL, BOX_IS, o, x.from) }
+    when(w.b, is_, () => {
       assign(w.b, out, build(plain(x.ty, take(w, o, v.ty, x))))
     })
   }
-  const unless_ = (had: Opnd, does: () => void) => {
-    when(w.b, binary(w.b, BOOL, "eq", had, imm(BOOL, 0)), does)
+  const isNamed = (x: Way) => shared.includes(x)
+    && membersOf(w.ts, x.ty).some(
+    (m) => isNew(w.ts, slotType(w.ts, ownOf(w.ts, nameOf(m)))),
+  )
+  const named = ways.filter(isNamed)
+  const others = ways.filter((x) => !named.includes(x))
+  for x, i in others {
+    if i == 0 { ask(x) } else { unless_(out, () => { ask(x) }) }
   }
-  for x, i in ways.filter((x) => !named.includes(x)) {
-    if i == 0 { ask(x) } else { unless_(ovOf(out), () => { ask(x) }) }
+  if named.length == 0 { return ovOf(out) }
+  const fits = local(w.b, BOOL)
+  assign(w.b, fits, imm(BOOL, 0))
+  for x in others {
+    const at = shared.indexOf(x)
+    if at < 0 { continue }
+    when(w.b, ovOf(own[at]), () => { assign(w.b, fits, imm(BOOL, 1)) })
   }
-  if named.length > 0 {
-    unless_(ovOf(fits), () => {
-      for x in named { unless_(ovOf(out), () => { ask(x) }) }
-    })
-  }
+  unless_(fits, () => {
+    for x in named { unless_(out, () => { ask(x) }) }
+  })
   return ovOf(out)
 }
 
@@ -1225,13 +1241,9 @@ function onlyBase(ts: Types, t: i32): i32 {
   return out
 }
 
-// Whether `o`, in the box of a union `from`, is `x`, one of its members. Mostly its layout says it. A record may have one
-// that two members hold, as one with an `i32` does where both have a `readonly` field of a wider number, and then it is
-// each of them that it can be read as.
-function isOfWay(w: Walk, o: Opnd, from: i32, x: Way): Opnd {
-  if !sharedIn(w.ts, from).includes(x.from) {
-    return step(w, BOOL, BOX_IS, o, x.from)
-  }
+// Whether `o`, in a box, can be read as `x`, one of the members that may share a layout. One with an `i32` is stored alike
+// where both have a `readonly` field of a wider number, and then what it stores says it.
+function isOfWay(w: Walk, o: Opnd, x: Way): Opnd {
   const out = local(w.b, BOOL)
   assign(w.b, out, step(w, BOOL, BOX_ALONE, o, x.from))
   when(w.b, step(w, BOOL, BOX_SHARED, o, x.from), () => {

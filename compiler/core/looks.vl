@@ -177,12 +177,18 @@ function readAsOne(
     (m) => isOneForm(placeOf(m), n) || isFunction(ts, own) && isFunction(ts, m),
   )
   if n.form != "record" {
-    // A member has the value if its places may hold one that is stored so.
+    // A member has the value if its places may hold one that is stored so, with whatever such a one may hold.
     const isOne = alike.some((m) => {
       const r = storageOf(ts, ls, heldAt(ts, m))
       const at = repAt(ls, r)
       const ways = if at is RLayouts { at.rlOf } else { [r] }
-      return ways.some((l) => shapeOf(ts, repType(ls, l)) == b)
+      if !ways.some((l) => shapeOf(ts, repType(ls, l)) == b) { return false }
+      if n.form == "func" { return true }
+      const kids = placeOf(m).kids
+      for x, k in kids {
+        if !opens(ts, ls, heldAt(ts, n.kids[k]), x, met) { return false }
+      }
+      return true
     })
     return if isOne { { how: "yes" } } else { { how: "no" } }
   }
@@ -196,6 +202,15 @@ function readAsOne(
     sets.push(parts)
   }
   return if sets.length == 0 { { how: "no" } } else { { how: "parts", sets } }
+}
+
+// Whether each value of type `t` can be read as an `x`, whatever its literals are. `met` are the questions that this one is
+// a part of: one of them asked again adds nothing.
+function opens(ts: Types, ls: Layouts, t: i32, x: i32, met: string[]): boolean {
+  const ask: Ask = { t, x, by: "opens" }
+  const key = askKey(ts, ask)
+  return met.includes(key)
+    || lookOf(ts, ls, ask, met.concat([key])).how == "yes"
 }
 
 // What `readAsOne` asks of the fields of a record stored as `n` for it to be read as a `y`, or null where no such record is.
@@ -221,21 +236,13 @@ function fieldsRead(
       return null
     }
     // The way through a link may have no end, so it is asked about by the types alone.
-    const isLink = holdsItself(ts, t, (k) => [k], [], Set())
-    const ask: Ask = {
-      t,
-      x: y.kids[i],
-      by: if isLink { "opens" } else { a.by },
+    if holdsItself(ts, t, (k) => [k], [], Set()) {
+      if !opens(ts, ls, t, y.kids[i], met) { return null }
+      continue
     }
-    const key = askKey(ts, ask)
-    if isLink && met.includes(key) { continue }
-    const then = lookOf(
-      ts,
-      ls,
-      ask,
-      if isLink { met.concat([key]) } else { met },
-    )
-    if then.how == "no" || isLink && then.how != "yes" { return null }
+    const ask: Ask = { t, x: y.kids[i], by: a.by }
+    const then = lookOf(ts, ls, ask, met)
+    if then.how == "no" { return null }
     if then.how != "yes" { out.push({ at, ask }) }
   }
   return out

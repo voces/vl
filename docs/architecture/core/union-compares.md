@@ -34,8 +34,11 @@ so its layout doesn't say which it is. Three steps do (`unions.vl:isOfWay`), wri
 - `BOX_TELLS`, behind `BOX_SHARED`: what the record stores can be read as this member (`looks.vl:readLook`). Each field of
   the member is stored, with null, a number, a literal or a record that the field's type has, or a list, map, set or
   function that its storage may hold. It doesn't ask for which member the box names, since the record may have come in as
-  another. The way through a field that leads to its own type may have no end, so that one is asked about by the types
-  alone: each value that the record's own type may hold there can be read as the member's, whatever its literals are.
+  another. What is in a list, map or set, or behind a field that leads to its own type, isn't looked at. It is asked
+  about by the types alone (`opens`): each value that the record's own type may hold there can be read as the member's,
+  whatever its literals are.
+
+Where that gives no member at all, the record is the one that `BOX_IS` names.
 
 `unions.vl:sharedIn` says by the types which members may share a layout, and `by_layout.vl:sharesLayout` by the storage
 which do. A compare asks each member on both sides until one says yes (`someWay`), so its answer doesn't depend on
