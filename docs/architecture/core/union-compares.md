@@ -48,9 +48,9 @@ a member, such as a read of a field, goes by the layout alone (`BOX_IS`) and tak
 
 Keys and the values of maps are compared by the types of their storage, which have no literals and no names: there the
 literals are parts like others, and only the right member has those of both. The hash of such a record goes by what it
-stores (`equals.vl:hashAsStored`), with each number as an `f64`, and a field that some record stores in another way is read as
-its member says. It is written in place, so a field that may be another
-union has a function of its own, and the code doesn't grow with the nesting.
+stores (`equals.vl:hashAsStored`), with each number as an `f64`, and a field that some record stores in another way is read
+as its member says. It is written in place, so a field that may be another union has a function of its own, and the code
+doesn't grow with the nesting.
 
 The order of the members is a part of the function's name, as are the own type of each side and, where it differs, the
 type that its place knows it as (`glance.vl:equalKey`).
