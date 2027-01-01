@@ -723,8 +723,8 @@ export function memOffsetLexValue(t: string): i64 {
 // ── the host floor: one ordered table, every reader derives from it ──────────
 
 // One row per host-floor import: its name, its signature, and `memory` if the host reads or writes linear memory by address,
-// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, `loader alone` if also
-// no native program can do what it is for, or `everywhere` if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A
+// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, or
+// `everywhere` if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A
 // parameter is `u8[]`, `readonly u8[]`, `i64` or `i32`; a result is one of those or `void`, which the checker reads as `never`.
 const FS_FLOOR: string[] = [
   "__fs_read__", "(u8[]) => u8[]", "",
@@ -834,16 +834,32 @@ const FS_FLOOR: string[] = [
   // The requests that the JavaScript loader makes for a program, each a number that is never given twice. The first list is the
   // method, the address and then the name and value of each header, with a line feed between them; the second is the body, and
   // the number the most bytes that the answer's body may have. The end comes as an event.
-  "__http_begin__", "(u8[], readonly u8[], i32) => i32", "loader alone",
+  "__http_begin__", "(u8[], readonly u8[], i32) => i32", "loader",
   // Ends a request, of which nothing comes any more. Gives 0.
-  "__http_abort__", "(i32) => i32", "loader alone",
+  "__http_abort__", "(i32) => i32", "loader",
   // Takes the next event: 4 times the request's number, and 0 for its answer, 1 for a request that can't be made, 2 for one
   // without an answer or 3 for a body that is too large; or -1 for none. The loader calls `__vl_turn__` when there is one.
-  "__http_next__", "() => i32", "loader alone",
+  "__http_next__", "() => i32", "loader",
   // What that event brought: the status and the name and value of each header, with line feeds as above, or what the host says
   // of the error, which is empty where a page doesn't learn it.
-  "__http_head__", "() => u8[]", "loader alone",
-  "__http_body__", "() => u8[]", "loader alone",
+  "__http_head__", "() => u8[]", "loader",
+  "__http_body__", "() => u8[]", "loader",
+  // One side of connections with TLS, each a number, by the system's library: no byte goes to the other side but by way of
+  // the program. The name or the address of the server is what its certificate has to be for. -1 with a fault if there
+  // is no library.
+  "__tls_open__", "(u8[]) => i32", "native",
+  // Takes what came from the other side: 1 once both sides agree, 0 before, or -1 with a fault.
+  "__tls_take__", "(i32, readonly u8[]) => i32", "native",
+  // What is to go to the other side by now.
+  "__tls_give__", "(i32) => u8[]", "native",
+  // Reads some of what the other side sent, as far as it is there: how many bytes, 0 for none yet, -1 for its goodbye, or -2
+  // with a fault. And sends bytes: 0, or -2 with a fault.
+  "__tls_read__", "(i32, u8[]) => i32", "native",
+  "__tls_write__", "(i32, readonly u8[]) => i32", "native",
+  // Says goodbye if the last number isn't 0, or else forgets the connection. Gives 0.
+  "__tls_end__", "(i32, i32) => i32", "native",
+  // What went wrong last.
+  "__tls_fault__", "() => u8[]", "native",
 ]
 
 // How many floor slots exist. Every parallel table the emitter keeps (`gFsUse`, `gFsIdx`) is
@@ -874,7 +890,7 @@ export function fsIntrinsicNameAt(k: i32): string { return fsFloorCell(k, 0) }
 
 // Whether only the JavaScript loader serves slot `k`.
 export function fsIsLoaders(k: i32): boolean {
-  return fsFloorCell(k, 2).startsWith("loader")
+  return fsFloorCell(k, 2) == "loader"
 }
 
 // Whether that loader serves slot `k`, in a page and in Node.
@@ -950,9 +966,18 @@ export function fsSlotTouchesMemory(k: i32) {
 // by the name that `systemName` gives, and one for each `extern` function that the hosts give std.
 export const SYSTEM_MODULE = "std:native/linux"
 
-// Whether `key` is that module, also where its file is checked alone.
+// The one that has the functions of the system's TLS library.
+export const TLS_MODULE = "std:native/tls"
+
+// The start of the names of the floor's functions that it serves.
+export const TLS_PREFIX = "__tls_"
+
+// Whether `key` is one of both, also where its file is checked alone.
 export function isSystemModule(key: string): boolean {
-  return key == SYSTEM_MODULE || key == "compiler/native/linux.vl"
+  return key == SYSTEM_MODULE
+    || key == TLS_MODULE
+    || key == "compiler/native/linux.vl"
+    || key == "compiler/native/tls.vl"
 }
 
 // `fs_read` for `__fs_read__`, and any other name as it is.
