@@ -327,6 +327,16 @@ const MENU: Menu = { title: "file", keys: ["f"], items: [{ title: "open", keys: 
 function add(x: Head | Draft) { if x is Draft { x.keys.push("alt") } }
 `;
   const UNITS = "type Unit = { readonly cost: readonly i32[] }\n";
+  // A constant list that other code puts into a record, where the test lets `tag` write it.
+  const HANDED = `${WRITTEN}const TAGS: readonly string[] = ["a"].map((x) => x + "!")
+const BY: readonly Map<string, i32> = Map<string, i32>()
+type Held = { readonly m: readonly Map<string, i32>, readonly id: i32 }
+function wrap(t: readonly string[]) {
+  const w: Seen = { tags: t, id: 1 }
+  tag(w)
+}
+function size(t: readonly string[]): i32 { return t.length }
+`;
   for (const [isSent, top, input, body] of [
     [true, P, "p", "({ a: { x: q.x }, b: [q, q] })"],
     [true, P, "[p, p]", "q.map((r) => ({ at: r, by: 1 }))"],
@@ -344,6 +354,12 @@ function add(x: Head | Draft) { if x is Draft { x.keys.push("alt") } }
     [false, MENU + "add(MENU)", "0", "MENU.keys.length + q"],
     // So it does in a function with no types.
     [false, WRITTEN + "function any(x) { if x is Own { x.tags.push(\"b\") } }\nany(ITEMS[0])", "0", "tags(ITEMS[q])"],
+    [false, HANDED + "const w: Seen = { tags: TAGS, id: 1 }\ntag(w)", "0", "TAGS.length + q"],
+    [false, HANDED + "wrap(TAGS)", "0", "TAGS.length + q"],
+    [false, HANDED + "const SEEN: readonly Seen[] = [{ tags: [\"a\"], id: 1 }]\nwrap(SEEN[0].tags)", "0", "SEEN[q].tags.length"],
+    [false, HANDED + "const h: Held = { m: BY, id: 1 }\nprint(\"\\{h.id}\")", "0", "BY.length + q"],
+    [true, HANDED + "print(\"\\{size(TAGS)}\")", "0", "TAGS.length + q"],
+    [true, "export const TABLE: readonly i32[] = [1, 2].map((x) => x + 1)", "0", "TABLE[q]"],
     [true, `${UNITS}const COSTS: readonly Unit[] = [{ cost: [1, 2] }]`, "0", "COSTS[q].cost[1]"],
     [false, `${UNITS}export const COSTS: readonly Unit[] = [{ cost: [1, 2] }]`, "0", "COSTS[q].cost[1]"],
   ] as [boolean, string, string, string][]) {

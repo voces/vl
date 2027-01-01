@@ -155,8 +155,9 @@ have a part in what it is set to: what writes a local of the start code that the
 looked for: `whyNotRead` refuses each one that code could write. A helper makes the constant if those statements
 only calculate (`jobs.vl:onlyMakes`) and read only what a helper has. They go into one function per module, `__vl_make<number>__`, and `__vl_ready__` runs these in the order of
 the modules. So each helper has its own objects, which are the program's to a job, as it tells no objects apart. A constant that rests on a clock, the host or a `let` is not
-there, nor is one that `parallel` makes, which asks the host. A test may let code write into a `readonly` list, map or set in a record (see Gaps), whatever holds the record. So a constant with such records is there only
-where all that the program does with it is to read it by its name (`job_constants.vl:isOnlyNamed`), so that no test gets a part of it. A job that reads one of these stays.
+there, nor is one that `parallel` makes, which asks the host. A test may let code write into a `readonly` list, map or set that is in a record (see Gaps). So where the program makes a record with such
+a field that may hold a list, map or set of the constant, the constant is there only if all that the program does with it is to read it by its name, also in the functions that it is handed to
+(`job_makes.vl:isOpened`, `job_constants.vl:isOnlyNamed`). A job that reads one of these stays.
 
 **A job that stays** on the thread of a `background` is a warning at the call, `job-stays-on-thread`, since a page stands still for it. `whyNotSent` gives the reason, and `jobAnswers` gives the
 warnings for every host alike, so that `vl check` has them. A `parallel` has none: its caller waits in any case.
@@ -247,8 +248,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Each helper makes all constants that any job of the program reads, before its first job.
 - A constant made from a `let` is not made on helpers, also where nothing changes the `let` before, nor is one made by `parallel`, or one cut out of a union by a
   test at the top level.
-- A constant with a list, map or set in its records that is exported, put into another value or handed to a function that does more than read is not made on helpers,
-  also where no test meets it.
+- A constant list, map or set that is exported, put into another value or handed to a function that does more than read is not made on helpers where the program makes a
+  record with a `readonly` field of such a type, also where no test meets it.
 - A function whose types each call chooses can't go to a helper where the call names it, only in a lambda: its argument has the function type that `std:thread`
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - Whether an input is too large, or has an object in two places, is known only as the program runs, so no warning says it.
