@@ -2845,13 +2845,15 @@ function besideWritten(
     return null
   }
   // One whose parts all come from elsewhere has a type, at which the other is made.
-  // What a test took at the base of a nominal type is made as what the other has.
+  // What a test took at the base of a nominal type is made as the nominal type that the other has.
   const isTypedL = areNew
-    && ls.every((p) => p.part.also < 0)
+    && (ls.every((p) => p.part.also < 0)
+    || !holdsNew(w.ts, r.ty, r.ty))
     && isOfOthers(w, l)
   const isTypedR = areNew
     && !isTypedL
-    && rs.every((p) => p.part.also < 0)
+    && (rs.every((p) => p.part.also < 0)
+    || !holdsNew(w.ts, l.ty, l.ty))
     && isOfOthers(w, r)
   // One that is written out in one element and comes from elsewhere in another has no one type to make the other at.
   if areNew
@@ -2965,7 +2967,7 @@ function refusedByNames(
 function isMadeHere(v: Value): boolean {
   if v.read != null { return false }
   if v.arms != null { return !v.arms.some((m) => m.named) }
-  return if v.made == null { v.constants } else { !v.made.named }
+  return if v.made == null { v.constants >= 0 } else { !v.made.named }
 }
 
 // Whether `a` or `b` has a nominal type in it.
@@ -2973,23 +2975,35 @@ function holdsNew(ts: Types, a: i32, b: i32): boolean {
   return [a, b].some((t) => !same(ts, basesIn(ts, t), t))
 }
 
-// A part of a new list or record with no parts of its own, and the `path` to it.
-type Leaf = { path: string, part: Part }
+// A part of a new list or record with no parts of its own, and the `path` to it: the names of the fields, and the numbers of
+// the elements (`Part.nth`).
+type Leaf = { path: string, nths: i32[], part: Part }
 
 function partsByName(v: Value): Leaf[] {
   const out: Leaf[] = []
   for m in v.arms ?? (if v.made == null { [] } else { [v.made] }) {
-    addByName(out, m.parts ?? [], "")
+    addByName(out, m.parts ?? [], "", [])
   }
   return out
 }
 
-function addByName(out: Leaf[], parts: Part[], path: string) {
+function addByName(out: Leaf[], parts: Part[], path: string, nths: i32[]) {
   for p in parts {
     const at = path + "." + p.name
-    if p.parts.length == 0 { out.push({ path: at, part: p }) }
-    addByName(out, p.parts, at)
+    const all = nths.concat([p.nth])
+    if p.parts.length == 0 { out.push({ path: at, nths: all, part: p }) }
+    addByName(out, p.parts, at, all)
   }
+}
+
+// Whether `a` and `b` may be at one place: nothing says that they are two elements.
+function meetAt(a: Leaf, b: Leaf): boolean {
+  if a.path != b.path { return false }
+  for n, i in a.nths {
+    const k = b.nths[i]
+    if n >= 0 && k >= 0 && n != k { return false }
+  }
+  return true
 }
 
 // The types of two parts at one place, one of `ls` and one of `rs`, where a test took one at the base of a nominal type, and
@@ -2998,8 +3012,8 @@ function addByName(out: Leaf[], parts: Part[], path: string) {
 function clashOf(w: Walk, ls: Leaf[], rs: Leaf[]): i32[] | null {
   if !ls.concat(rs).some((l) => l.part.also >= 0) { return null }
   for l in ls {
-    const own = ls.filter((p) => p.path == l.path).map((p) => p.part)
-    const met = rs.filter((p) => p.path == l.path).map((p) => p.part)
+    const own = ls.filter((p) => meetAt(p, l)).map((p) => p.part)
+    const met = rs.filter((p) => meetAt(p, l)).map((p) => p.part)
     if own.some(
         (p) => met.some((q) => asksUnsure(w, p, q) || asksUnsure(w, q, p)),
       ) {
@@ -3091,7 +3105,7 @@ function madeNext(
   const rest = membersOf(w.ts, v.ty).filter(
     (m) => kindOf(w.ts, m).kids.length == 0 && kindOf(w.ts, m).form != "record",
   )
-  const others = if rest.length == 0 { NEVER } else if v.constants { besideConstants(w.ts, unionOf(w.ts, rest), other.ty).told } else { unionOf(w.ts, rest) }
+  const others = if rest.length == 0 { NEVER } else if v.constants >= 0 { besideConstants(w.ts, unionOf(w.ts, rest), other.ty).told } else { unionOf(w.ts, rest) }
   const met = unionOf(w.ts, os.map((o) => o.at).concat(rest))
   // Beside a value of its base, one of a nominal type is made as that.
   const hasTwins = holdsTwins(w.ts, met)

@@ -527,7 +527,10 @@ export function partsIn(
     const name = if i < names.length { names[i] } else { "" }
     const own = valuesOf(w, v, name, exact[i] ?? -1)
     if own == null { return null }
-    for p in own { all.push(p) }
+    for p in own {
+      if names.length == 0 { p.nth = i }
+      all.push(p)
+    }
   }
   const isBare = (p: Part) => p.comes == "written" && p.parts.length == 0
   return if all.every(isBare) { [] } else { all }
@@ -564,6 +567,7 @@ function partAs(
     parts: [],
     also: if also != null { unionOf(w.ts, also.each.map((x) => x.ty)) } else if v.named >= 0 { v.named } else { -1 },
     unsure: also != null,
+    nth: -1,
   }
 }
 
@@ -576,7 +580,7 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   const m = v.made
   const arms = armsMade(w, v) ?? (if m == null { [] } else { [m] })
   if arms.length == 0 {
-    return if v.called { one("constants", partMade(w, v)) } else if v.constants { one("constants", v.ty) } else { one("fixed", v.ty) }
+    return if v.called { one("constants", partMade(w, v)) } else if v.constants < 0 { one("fixed", v.ty) } else { constantsIn(w.ts, v, one) }
   }
   const all: Part[] = []
   for arm in arms {
@@ -596,6 +600,7 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         parts,
         also: -1,
         unsure: false,
+        nth: -1,
       },
     )
   }
@@ -609,10 +614,30 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         parts: [],
         also: -1,
         unsure: false,
+        nth: -1,
       },
     )
   }
   return all
+}
+
+// The parts that `one` makes of `v`, a choice with constants in it. A list or a record that one of its arms only reads stays as
+// it is, and so does one written out in another arm where it is of the same type.
+function constantsIn(
+  ts: Types,
+  v: Value,
+  one: (comes: Origin, ty: i32) => Part[],
+): Part[] {
+  const read = membersOf(ts, v.constants)
+  const isRead = (m: i32) => read.some((k) => deliver(ts, k, m, false).how != "refused")
+  const ms = membersOf(ts, v.ty)
+  const fixed = ms.filter(isRead)
+  if fixed.length == 0 { return one("constants", v.ty) }
+  const parts = one("fixed", unionOf(ts, fixed))
+  if fixed.length == ms.length { return parts }
+  return parts.concat(
+    one("constants", unionOf(ts, ms.filter((m) => !fixed.includes(m)))),
+  )
 }
 
 // Adds `parts`, those of what is at `name`, to `all`.
