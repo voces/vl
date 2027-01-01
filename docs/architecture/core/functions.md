@@ -148,7 +148,7 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). Beside the
 parameter by itself, as in `T | (() => T)`, a function binds the same types with and without a written result:
-`bind.vl:addWritten` asks what it gives where none is written (`Met.asked`). While no walk knows that yet, the parameter by
+`bind.vl:addWritten` asks what it gives where none is written, and what the other arguments say comes first (`Met.asked`). While no walk knows that yet, the parameter by
 itself says nothing either, and waits for a later round (`Shared.waits`). One that gives
 nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). One that several
 functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter `(f: F)` that gives
