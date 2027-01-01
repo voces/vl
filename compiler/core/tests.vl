@@ -92,9 +92,11 @@ import {
   isNull,
   landsAs,
   literalOf,
+  mayShare,
   numberTypes,
   present,
   readNumber,
+  someWay,
   step,
 } from "./unions"
 import { BOX_LOOK } from "./code"
@@ -772,7 +774,15 @@ export function equalSeveral(
     && b.tree == null
     && namesPart(w.ts, m, k)
     && namesPart(w.ts, namedIn(w.ts, p, a.ty), namedIn(w.ts, q, b.ty))
-  const both = () => pair(w, asWhole(w, l), asWhole(w, r), at, same, apart)
+  const both = () => pair(
+    w,
+    asWhole(w, l),
+    asWhole(w, r),
+    at,
+    same,
+    apart,
+    if [l, r].some((v) => mayShare(w.ts, v.ty)) { "each" } else { "first" },
+  )
   if told { return both() }
   const several = (v: Value) => shapeOf(w.ts, v.ty) == NULL || isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
   if !several(l) && !several(r) { return null }
@@ -899,7 +909,8 @@ export function baseOfAll(ts: Types, t: i32): i32 {
 
 // Whether `l` equals `r`, each member of the one beside each of the other. A constant among them is a number of
 // type `at`, or of any where that is -1. `apart` says of two members, of types `m` and `k` by their names, that no value is of both.
-// `isAlone` says that a value is of one arm of its box alone, so that pairs which are never equal need no code.
+// `by` says which arms of its box a value is taken as: the first that it fits, its only one, so that pairs which are never
+// equal need no code, or each that it fits.
 export function pair(
   w: Walk,
   left: Value,
@@ -907,7 +918,7 @@ export function pair(
   at: i32,
   same: (l: Value, r: Value) => Value,
   apart: ((l: Value, r: Value, m: i32, k: i32) => boolean) | null = null,
-  isAlone: boolean = false,
+  by: "first" | "alone" | "each" = "first",
 ): Value {
   const l = unfolded(w, left)
   const r = unfolded(w, right)
@@ -923,15 +934,16 @@ export function pair(
     )
     y.tree = if many(l) { r.tree } else { l.tree }
     y.named = if many(l) { q_ } else { p_ }
+    const nameOf = (t: i32) => namedIn(w.ts, if many(l) { p_ } else { q_ }, t)
     const one = (k: Value) => {
-      k.named = namedIn(w.ts, if many(l) { p_ } else { q_ }, k.ty)
+      k.named = nameOf(k.ty)
       // The sides stay where they are: `same` and `apart` ask of each by its own place.
-      const both = if many(l) { pair(w, k, y, at, same, apart, isAlone) } else { pair(w, y, k, at, same, apart, isAlone) }
+      const both = if many(l) { pair(w, k, y, at, same, apart, by) } else { pair(w, y, k, at, same, apart, by) }
       return both.op
     }
     return plain(
       BOOL,
-      if isAlone { anyWay(w, x, one) } else { eachWay(w, x, BOOL, one, y.named) },
+      if by == "alone" { anyWay(w, x, one) } else if by == "each" && isBox(w.ts, x.ty) { someWay(w, x, nameOf, one) } else { eachWay(w, x, BOOL, one, y.named) },
     )
   }
   if apart != null && apart(l, r, p_, q_) { return plain(BOOL, imm(BOOL, 0)) }

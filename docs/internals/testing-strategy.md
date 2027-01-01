@@ -20,7 +20,7 @@ A deletion PR lists the faults the deleted check caught with the surviving check
 
 The LSP, playground, and case suite compile multiple programs on one instance:
 
-- **Behavioural guard**: `tests/vl-instruments/shared_instance_diff.test.vl`.
+- **Behavioural guard**: `tests/node/instance_state_leak.ts`.
 - **Shape ratchet**: the `inner-state` rows of `scripts/arch-ratchets-check.vl` refuse new checker state, or a new table keyed by node or type index, that no per-program reset clears.
 
 ## 4. Measuring cost & test budgets
@@ -32,7 +32,7 @@ The LSP, playground, and case suite compile multiple programs on one instance:
   - `tests/vl` — language, std, and compiler behaviour.
   - `tests/vl-opt` — release/optimizer and GC headroom checks.
   - `tests/vl-scripts` — `scripts/` tools, lint/phase ratchets, queue/land-check tooling.
-  - `tests/vl-instruments` — instrument controls (`emitter_state_audit`, `shared_instance_diff`).
+  - `tests/vl-instruments` — instrument controls (`test_runner`).
   - `tests/vl-seed` — seed cache and recovery (nightly).
   - `tests/vl-oracle`, `tests/vl-scaling` — corpus oracle and scaling-shape guards.
 - **Gate-only rows**: a check that catches real breakages runs in CI. A row CI does not run is tagged `local`, with the reason in its comment.
