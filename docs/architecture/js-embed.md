@@ -2,7 +2,7 @@
 
 [Architecture](README.md) › `js-embed`
 
-**Status:** built
+**Status:** partial
 
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
@@ -69,22 +69,28 @@ code-offset delta to the trap renderer.
 - **The compiler is not published to npm.** `vl` stays a native binary. The package has no
   dependencies and carries no seed.
 - **Two independent version numbers.**
-  - The section carries an ABI *generation*: one byte, starting at 1. It changes only when an
-    existing kind's meaning or a helper's signature changes. A new kind does not change it.
+  - The section carries an ABI *generation*: one byte. A new kind does not raise it, since a loader
+    refuses a kind it does not know. What such a loader would pass wrongly in silence does. The
+    emitter writes the lowest generation that holds for the file:
+
+    | generation | the file |
+    |---|---|
+    | 1 | its extern rows carry kinds 0-5 only |
+    | 2 | an extern row carries kind 6 or 7, which a loader of generation 1 passes as raw references |
   - The package has its own semver. A minor release reads new kinds; a major release drops a
     generation.
-  - The loader states which generations and kinds it reads, and refuses any others by name:
-    "built by a newer vl: export `f` has crossing kind 14; this loader reads generation 1,
-    kinds 0-13". Nothing is passed raw.
-  - A module with no section, because it was built earlier or stripped, still loads. Print and
-    externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
+  - The loader refuses a generation or kind it does not read, says to update the package, and names
+    both: "(vl-abi generation 3; this loader reads 1 to 2)". Nothing is passed raw.
+  - A module with no section, because it was built earlier or stripped, still loads. Print works,
+    and every export and extern is raw, as the `.d.ts`'s `VlExports` and `VlImports` describe: an
+    extern is given a string as a reference.
   - Neither side moves in lockstep with the other: each side
     names what it lacks.
 - **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `release.yml`
   stages the release through npm trusted publishing, so no CI job holds a token; it goes live when
   a maintainer approves it with 2FA. The first version is published by hand (`runtime/README.md`,
   "Publishing").
-- **The `vl` binary embeds the same file** (`include_str!`) for `engine_shim.mjs`. So
+- **The `vl` binary embeds the same file** (`include_str!`, and `tools/vl/native_carried.vl` in the native one) for `engine_shim.mjs`. So
   `vl run --engine=node` and an npm user run the same bytes.
 
 ## How it works
@@ -141,8 +147,10 @@ names and `memory` are dropped exactly as the section drops them.
   doesn't go to an `i32 | string`. A loader of an earlier release doesn't read this part.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
-- Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
+- Extern function rows carry kinds 0-7, and extern global rows 1-5
   ([extern guide](../guide/extern.md)); the other kinds occur only on export rows.
+- An extern's strings and `u8[]`s go through the same helpers as an export's, so the loader can
+  pass one only once the instance exists.
 
 **One producer of the kind.** `kindOf` in `compiler/core/abi.vl` gives the kind of a signature position from its type,
 never from an annotation's spelling. Types that differ may be stored as one reference, where the engine can't tell a
@@ -154,8 +162,7 @@ its type's own domain key, and a function value crosses back into a position of 
 `boolean` in both; neither reads an annotation's spelling.
 
 Extern rows and exported globals pass their declared type through the same function. The checker
-admits only the five scalar types there, and records them by name. Any other name is an internal
-error, not a fallback.
+admits only the types of [M8.2](../spec/modules.md#m8-2) there, and finds them by name ([Gaps](#gaps)).
 
 **Boundary helpers.** The module exports the helpers when either of these holds:
 
@@ -220,7 +227,8 @@ vl.instance;               // the raw instance
 ## Interface
 
 - **Producer:** `compiler/core/abi.vl:kindOf`, which `abiOf` reads. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
-  of the module, written from the same rows as `VlExports`: its `Boundary`.
+  of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
+  as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**
   - `runtime/loader.js`, and through it the playground (`playground/src/runtime.ts`),
     `engine_shim.mjs` and `tests/node/*`;
@@ -230,6 +238,10 @@ vl.instance;               // the raw instance
 
 ## Gaps
 
+- An extern's type is read by its spelling (`core/syntax.vl:CROSSING`, `core/hosts.vl:typeNamed`), before any
+  type is resolved. So another name for an admitted type is refused, and a program's own `type string = i32`
+  does not reach its externs. A name that only one of the two lists has would cross as `void`. Reading the
+  annotation as a type, which records at an extern need, removes both lists.
 - A `boolean` extern global is checked when the module loads. A later write by the host to a
   mutable one is not checked, because the JS API cannot tell a mutable `WebAssembly.Global` from an
   immutable one.

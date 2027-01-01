@@ -2,18 +2,9 @@
 // one member per import-section module, and `VlExports`. Written after a compile from what that build
 // says of its boundary (`Boundary`) and the program's `extern`s.
 // Scalars map to their JS marshalling (`i64` is a `bigint`); a WasmGC value is `unknown`.
-// `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind.
-import {
-  externArityAt,
-  externCount,
-  externGlobalCount,
-  externGlobals,
-  externNameAt,
-  externParamAt,
-  externParamNameAt,
-  externRetAt,
-  i32ToStr,
-} from "./ast"
+// `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind, and
+// `VlExterns` the `externs` that it takes.
+import { externGlobals, hostMayCallBack, i32ToStr } from "./ast"
 import {
   fsIntrinsicCount,
   fsIntrinsicNameAt,
@@ -48,6 +39,8 @@ export type DtsVar = { name: string, ty: string, abi: i32 }
 export type Boundary = {
   // What the file imports from the std host floor, in the import section's order.
   floor: string[],
+  // Its `extern` functions, and the functions that it exports.
+  externs: DtsFn[],
   fns: DtsFn[],
   vars: DtsVar[],
   // Whether it exports the helpers that make and read a `u8[]`, and those of a `string`.
@@ -182,57 +175,7 @@ function dtsImportsFloor(floor: string[]): string {
   return out + "  };\n"
 }
 
-// One `extern function` link row as a method signature, named by its first declaration.
-function dtsExternFn(r: i32): string {
-  let sig = ""
-  const boolPs: string[] = []
-  let i = 0
-  while i < externArityAt(r) {
-    const nm = dtsParamName(externParamNameAt(r, i), i)
-    const ty = externParamAt(r, i)
-    if ty == "boolean" { boolPs.push(nm) }
-    if i > 0 { sig = sig + ", " }
-    sig = sig + nm + ": " + dtsOfSpelling(ty)
-    i = i + 1
-  }
-  const ret = externRetAt(r)
-  return dtsBoolNote(boolPs, ret == "boolean", "    ")
-    + "    "
-    + externNameAt(r)
-    + "("
-    + sig
-    + "): "
-    + dtsOfSpelling(ret)
-    + ";\n"
-}
-
-// The `extern` member: every `extern function` and `extern let`/`extern const`, by link name.
-function dtsExternMember(): string {
-  if externCount() == 0 && externGlobalCount() == 0 { return "" }
-  let out = "  /** Every `extern` the program declares, under its link name. */\n  extern: {\n"
-  let r = 0
-  while r < externCount() {
-    out = out + dtsExternFn(r)
-    r = r + 1
-  }
-  for g in externGlobals() {
-    let mut = "An immutable"
-    if g.isMut == 1 { mut = "A mutable" }
-    out = out
-      + "    /** "
-      + mut
-      + " `"
-      + g.ty
-      + "` global (`"
-      + (if g.isMut == 1 { "extern let" } else { "extern const" })
-      + "`). */\n    "
-      + g.imp
-      + ": WebAssembly.Global;\n"
-  }
-  return out + "  };\n"
-}
-
-// The TS type crossing kind `k` takes through the loader's `VlApi`.
+// The TS type crossing kind `k` takes through the loader.
 function dtsOfAbiKind(k: i32): string {
   if [ABI_I32, ABI_F32, ABI_F64, ABI_U8, ABI_I8, ABI_U16, ABI_I16, ABI_U32].includes(
       k,
@@ -247,9 +190,9 @@ function dtsOfAbiKind(k: i32): string {
   return "unknown"
 }
 
-// One exported function as a raw wasm export (`api` false: typed as the wasm value) or as the
-// loader's `VlApi` member (`api` true: typed by crossing kind).
-function dtsExportFn(f: DtsFn, api: boolean): string {
+// `f` as a member of an interface: typed as the wasm values, or with `api` as the loader gives and
+// takes them, by crossing kind. `mark` stands behind its name.
+function dtsMember(f: DtsFn, api: boolean, ind: string, mark: string): string {
   let sig = ""
   const boolPs: string[] = []
   for p, i in f.params {
@@ -259,14 +202,59 @@ function dtsExportFn(f: DtsFn, api: boolean): string {
     sig = sig + nm + ": " + (if api { dtsOfAbiKind(p.abi) } else { p.raw })
   }
   const ret = if api { dtsOfAbiKind(f.result.abi) } else { f.result.raw }
-  const note = if api { "" } else { dtsBoolNote(boolPs, f.result.abi == ABI_BOOL, "  ") }
-  return note + "  " + f.name + "(" + sig + "): " + ret + ";\n"
+  const note = dtsBoolNote(boolPs, !api && f.result.abi == ABI_BOOL, ind)
+  return note + ind + f.name + mark + "(" + sig + "): " + ret + ";\n"
+}
+
+// The `extern` member: every `extern function` and `extern let`/`extern const`, by link name.
+function dtsExternMember(externs: DtsFn[]): string {
+  if externs.length == 0 && externGlobals().length == 0 { return "" }
+  let out = "  /** Every `extern` the program declares, under its link name. */\n  extern: {\n"
+  for f in externs { out = out + dtsMember(f, false, "    ", "") }
+  return out + dtsExternVars("    ") + "  };\n"
+}
+
+// Every `extern let` and `extern const`, which the loader takes as wasm does.
+function dtsExternVars(ind: string): string {
+  let out = ""
+  for g in externGlobals() {
+    let mut = "An immutable"
+    if g.isMut == 1 { mut = "A mutable" }
+    out = out
+      + ind
+      + "/** "
+      + mut
+      + " `"
+      + g.ty
+      + "` global (`"
+      + (if g.isMut == 1 { "extern let" } else { "extern const" })
+      + "`). */\n"
+      + ind
+      + g.imp
+      + ": WebAssembly.Global;\n"
+  }
+  return out
+}
+
+// The `VlExterns` members: what `load` from the JS loader takes as `externs`. It has its own of std's.
+function dtsExterns(externs: DtsFn[]): string {
+  let out = ""
+  for f in externs {
+    out = out
+      + dtsMember(
+      f,
+      true,
+      "  ",
+      if hostMayCallBack(f.name) { "" } else { "?" },
+    )
+  }
+  return out + dtsExternVars("  ")
 }
 
 // The `VlApi` members: what `load` from the JS loader gives for each exported function and global.
 function dtsApi(b: Boundary): string {
   let out = ""
-  for f in b.fns { out = out + dtsExportFn(f, true) }
+  for f in b.fns { out = out + dtsMember(f, true, "  ", "") }
   for v in b.vars {
     out = out + "  readonly " + v.name + ": " + dtsOfAbiKind(v.abi) + ";\n"
   }
@@ -275,7 +263,7 @@ function dtsApi(b: Boundary): string {
 
 function dtsExports(b: Boundary): string {
   let out = ""
-  for f in b.fns { out = out + dtsExportFn(f, false) }
+  for f in b.fns { out = out + dtsMember(f, false, "  ", "") }
   for v in b.vars {
     out = out
       + "  /** The module binding's `"
@@ -314,7 +302,7 @@ export function dtsBuild(b: Boundary): i32 {
   out = out
     + "export interface VlImports {\n"
     + dtsImportsFloor(b.floor)
-    + dtsExternMember()
+    + dtsExternMember(b.externs)
   if b.givenMemory {
     out = out + "  env: {\n    memory: WebAssembly.Memory;\n  };\n"
   }
@@ -323,6 +311,9 @@ export function dtsBuild(b: Boundary): i32 {
     + "\n/** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */\n"
     + "export interface VlApi {\n"
     + dtsApi(b)
+    + "}\n\n/** The `externs` that `load` takes. It has functions of its own for the optional ones. */\n"
+    + "export interface VlExterns {\n"
+    + dtsExterns(b.externs)
     + "}\n"
   dtsText = out
   return dtsText.length
