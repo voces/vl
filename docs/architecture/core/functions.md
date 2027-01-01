@@ -257,6 +257,10 @@ one list. A default that the call leaves out is filled in as in a call by name, 
 parameter left out is an empty list (`calls.vl:fillsIn`, [E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
 function too (`closures.vl:hasNoName`).
 
+**The type of a rest parameter** is a list ([T8.2](../../spec/functions.md#t8-2)): `tops.vl:signatureOf` refuses any other where it is
+written, so no call asks what it is. A type parameter of the function itself is none, whatever its bound. One of a generic function
+around it is what the call of that function says.
+
 **What a call of a set gives** is the join of the results ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives
 `f64`. A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that
 call ([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the write of the
@@ -290,6 +294,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
   [open work](../../internals/core-open-work.md)).
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
+- A call that packs its arguments into something that is no list.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 - A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
 - A type argument written for one function and read by another that the same call hands over.
