@@ -670,8 +670,8 @@ calls, too.
 ### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`
 
 A whole number passed to an unannotated parameter is normally an `i32`. It is an `i64` instead when the
-function needs the parameter as an `i64`, and nothing needs it to be an `i32`. It becomes a `u32` or
-a `u64` that the function needs as well, but there a use that needs an `i32` is refused.
+function needs the parameter as an `i64`, and nothing needs it to be an `i32`, a `u32` or a `u64`. For these last two,
+see [T9.5c](#t9-5c).
 
 ```vl
 function next(x) {
@@ -751,7 +751,7 @@ print([10, 20, 30][last]) // refused: index: expected i32, got i64
 To fix that, write the type where the value is stored, as in `const p: { a: i32 } = { a: next(1) }` or
 `let last: i32 = 0`.
 
-> Why: A literal has no width of its own, so it takes the one the function needs, and arithmetic on it
+> Why: A literal has no width of its own, so it takes the one the function needs, and arithmetic on an `i64`
 > does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. Passing a
 > parameter on counts as a use, so a function gives the same answer called directly or through one that
 > only passes the number on.
@@ -872,6 +872,48 @@ turn(card) // prints spades
 > is itself a parameter keeps its own type.
 > A number literal is not built as an `f32` at an `f32 | null` place, and is refused there.
 
+### <a id="t9-5c"></a>**T9.5c** A whole-number argument can become a `u32` or a `u64`
+
+A literal or a constant passed to an unannotated parameter is a `u32` or a `u64` if the function assigns, passes or
+returns the parameter where that type is declared ([types.md §T1.8](types.md#t1-8)). This works through any number of
+functions, as for an `i64` ([T9.5a](#t9-5a)). Arithmetic on the parameter then wraps as for any other number of that type.
+
+```vl
+function next(x) {
+  const u: u32 = x
+  return x + 1
+}
+print(next(7)) // prints 8
+print(next(4294967295)) // prints 0
+```
+
+- **A `u32` beside an `i64` or a `u64`.** A parameter that is needed as both is a `u32`, which converts to the other.
+  So its arithmetic wraps at 32 bits:
+
+```vl
+function next(x) {
+  const u: u32 = x
+  const b: i64 = x
+  return x + 1
+}
+print(next(4294967295)) // prints 0
+```
+
+- **Any other use** must take a `u32` or a `u64` ([types.md §T2.6](types.md#t2-6)), or it is refused. An `i32` place
+  does not, such as an index, and a `u64` does not go to an `i64` or an `f64`:
+
+```vl
+function at(x) {
+  const u: u32 = x
+  return [10, 20][x]
+}
+print(at(1)) // refused: argument 1: index: expected i32, got u32
+```
+
+> Status: partial: if the function first needs the parameter as another number type, and as a `u32` or a `u64` after
+> that, the number is refused, or stays an `i32` where the first type is a small integer. A literal is also refused for
+> one that goes to a `u32 | null` or a `u64 | null`.
+
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
 A call works out each type parameter that it does not write ([T9.1](#t9-1)) from its arguments.
@@ -883,9 +925,9 @@ const n: i32 = 7
 print(last(0.5, n)) // prints 7
 ```
 
-**Arguments with different number types.** If one type converts to the other without loss, the wider
-one is used, whatever the order of the arguments. In `last(0.5, n)`, `T` is `f64`. An `i32` converts to an `i64` or
-an `f64`, and an `f32` to an `f64`. The result of a function argument counts too:
+**Arguments with different number types.** If one type converts to the other without loss
+([types.md §T2.6](types.md#t2-6)), the wider one is used, whatever the order of the arguments. In `last(0.5, n)`, `T`
+is `f64`. The result of a function argument counts too:
 
 ```vl
 function f<T>(x: T, g: (i32) => T) { return g(2) }
@@ -893,13 +935,14 @@ const two: i32 = 2
 print(f(two, (i) => i * 1.5)) // prints 3
 ```
 
-If the function has no written result, a list or record that it makes is built at the type that the other
-arguments say:
+If the function has no written result, a list or record that is made in what it returns is built at the type that the
+other arguments say. One that a variable holds already keeps its type ([records.md §T6.2](records.md#t6-2)):
 
 ```vl
 function make<T>(f: () => T, _or: T): T { return f() }
 const half: f64[] = [0.5]
 print(make(() => [3], half)[0] + 0.5) // prints 3.5
+make(() => { const xs = [3]; return xs }, half) // refused: argument 1: expected () => f64[], got () => i32[]
 ```
 
 If neither converts, the call is refused:
@@ -918,96 +961,14 @@ types, see [T9.6a](#t9-6a).
 the arguments give, or the call is refused at it, the type parameters take their types from the place
 ([T9.6b](#t9-6b)).
 
-**A union of type parameters.** An argument that fits only the union as a whole gives each of them its
-type. Below, `A` and `B` are both `i32`.
-
-```vl
-function G<A, B>(v: A | B): A | B { return v }
-print(G(5)) // prints 5
-```
-
-**When another member of the union asks for less.** A member with the type parameter inside it, such as
-`D<T>`, can decide it even if another member takes the argument too. It does if a value of the argument's
-type can pass the `is` test for that member at some type, and one of the others asks for less. Below, `P`
-asks only for `v`, so a `D<string>` makes `T` a `string`. The call is refused if not every value of the
-argument's type passes the test at the type decided. A type argument, as in `get<string>(x, y)`, allows it.
-
-```vl
-type P = { v: i32 }
-type D<T> = { v: i32, t: T }
-function get<T>(x: P | D<T>, _y: P | D<T>): T | null {
-  return if x is D<T> { x.t } else { null }
-}
-const a: D<string> = { v: 1, t: "a" }
-const b: D<i32> = { v: 1, t: 2 }
-print(get(a, a)) // prints a
-get(a, b) // refused: argument 2: expected D<string>, got D<i32>
-```
-
-Every member that the argument can pass the test for has a say, not only one. Of two number types, the wider
-one is used, as with two arguments. Below, `T` is an `f64`:
-
-```vl
-type P = { v: i32 }
-type A<T> = { v: i32, a: T }
-type B<T> = { v: i32, b: T }
-function list<T>(_x: P | A<T> | B<T>): T[] { return [] }
-const d = { v: 1, a: 1, b: 2.5 }
-const fs = list(d) // an f64[]
-fs.push(0.5)
-print(fs[0]) // prints 0.5
-```
-
-**When members of a union say different types.** `T` has to fit the whole call: every argument, its bound, and
-the place where the result goes. If several types do, the member whose fields cover those of the others decides,
-and any other member comes before a `T` by itself. If none comes first, as with `T[] | T[][]`, the call is
-refused. So a function passed for `T | (() => T)` says `T` by its result, written or not. Below, `Many<T>`
-covers the fields of `One<T>`, so `T` is an `i32` unless another argument needs the `i32[]` that `One<T>` says:
-
-```vl
-type One<T> = { v: T }
-type Many<T> = { v: T[], many: boolean }
-function pick<T>(_x: One<T> | Many<T>, or: T): T { return or }
-function only<T>(_x: One<T> | Many<T>): T[] { return [] }
-const r = { v: [1, 2], many: true }
-print(pick(r, 5)) // prints 5
-print(pick(r, [6])[0]) // prints 6
-const ns = only(r) // an i32[]
-ns.push(7)
-print(ns[0]) // prints 7
-```
-
-```vl
-function listOf<T>(_x: T | T[]): T[] { return [] }
-const xs = listOf([1, 2]) // an i32[]
-xs.push(3)
-print(xs[0]) // prints 3
-```
-
-```vl
-function or<T>(_x: T | (() => T), y: T): T { return y }
-function listOf<T>(_x: T | (() => T)): T[] { return [] }
-const xs = listOf(() => 1) // an i32[]
-xs.push(3)
-print(xs[0]) // prints 3
-const n: i32 = 2
-or(() => "s", n) // refused: argument 1: expected () => i32, got () => string
-```
-
-```vl
-type A<T> = { a: T }
-type B<T> = { b: T }
-function get<T>(x: A<T> | B<T>): T | null {
-  return if x is A<T> { x.a } else { null }
-}
-get({ a: 1, b: "s" }) // refused: argument 1: expected B<i32>, got {a: i32, b: string}
-```
+**When a parameter's type is a union.** Of the types that members of a union such as `T | T[]` say, the member
+that describes more of the argument decides ([T9.6c](#t9-6c)).
 
 **When no argument says anything about it.** This is so if no parameter mentions the type parameter, or if
 each argument for it is one of these:
 - an empty `[]`
 - a value that another member of a union accepts whole, as `null` does for `A | null`, or `5` for `A | i32`,
-  where no member decides it as above
+  where no member with the type parameter inside it decides ([T9.6c](#t9-6c))
 
 The first of these that says something then decides:
 1. The type expected where the call's result goes.
@@ -1108,8 +1069,8 @@ print(fs[0]("a")) // prints a
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its
 > result at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two
-> conflicting uses does not name the use that decided the parameter. For a `T | ((x: A) => T)` whose
-> `A` is a type parameter too, a function without a written result is a `T` as a whole.
+> conflicting uses does not name the use that decided the parameter. A literal list argument does not
+> take the type that the others need beside a function's own list: `make(() => [3], [0.5])` is refused.
 
 ### <a id="t9-6a"></a>**T9.6a** A literal beside a list of literal types
 
@@ -1210,6 +1171,127 @@ const g: f64[] = filled(2, k) // refused: `g`: expected f64[], got i32[]
 > give, a variable or a literal passed by itself keeps its type though the call is refused at it:
 > `half(7)` at an `f64`, for `function half<T>(x: T): T { return x / 2 }`. In `pair(k, null)` at an
 > `(f64 | null)[]`, an `i32` variable `k` becomes an `f64`.
+> Two arguments whose types only the place's union takes are refused: an `i64` and a `string` passed to
+> `last`, for an `i64 | string`.
+
+### <a id="t9-6c"></a>**T9.6c** When a parameter's type is a union
+
+A parameter can take one of several types that have the type parameter in them, such as a value or a list of
+values. The members of the union that the argument can belong to then say what `T` is:
+
+```vl
+function listOf<T>(_x: T | T[]): T[] { return [] }
+const xs = listOf([1, 2]) // an i32[], so `T` is an i32
+xs.push(3)
+print(xs[0]) // prints 3
+```
+
+**Which member decides.** A member has a say if a value of the argument's type can pass the `is` test for it at
+some `T`. `T` has to fit the whole call: every argument, its bound, and the place where the result goes. If several
+types do, the first of these members decides:
+
+1. A member with `T` inside it whose fields cover those of all the others: it names every field of the argument that
+   another of them names. Only the names of the fields count, not their types.
+2. Any other member with `T` inside it, also one that covers only some of the others.
+3. A `T` by itself.
+
+Each argument has its own order. Of the types that fit the whole call, two arguments may put different ones first.
+These are then settled as the types of several arguments are ([T9.6](#t9-6)): the wider one of two number types is
+used, and types that can't go together are refused.
+
+The member that covers the fields decides, also against a wider number type:
+
+```vl
+type One<T> = { w: T }
+type Many<T> = { v: T, w: f64 }
+function list<T>(_x: One<T> | Many<T>): T[] { return [] }
+const fs = list({ v: 1, w: 2.5 }) // an i32[], from `v`
+fs.push(0.5) // refused: constant 0.5 is a float, so i32 cannot hold it
+```
+
+Another argument can rule out its type, and then the next member decides:
+
+```vl
+type One<T> = { v: T }
+type Many<T> = { v: T[], many: boolean }
+function pick<T>(_x: One<T> | Many<T>, or: T): T { return or }
+const r = { v: [1, 2], many: true }
+print(pick(r, 5)) // prints 5
+print(pick(r, [6])[0]) // prints 6
+```
+
+**When members of the same step say different types.** These types are settled as those of several arguments are
+([T9.6](#t9-6)): of two number types, the wider one is used.
+
+```vl
+type A<T> = { a: T }
+type B<T> = { b: T }
+function list<T>(_x: A<T> | B<T>): T[] { return [] }
+const fs = list({ a: 1, b: 2.5 }) // an f64[]
+fs.push(0.5)
+print(fs[0]) // prints 0.5
+```
+
+If arguments of these types can't go together, as an `i32` and an `i32[]` can't, the call is refused. Write the type
+argument, as in `deep<i32>([[1]])`:
+
+```vl
+function deep<T>(_x: T[] | T[][]): T[] { return [] }
+print(deep<i32>([[1]]).length) // prints 0
+deep([[1]]) // refused: argument 1: expected i32[], got i32[][]
+```
+
+**A function or its result.** A `T` by itself comes last, so a function passed for `T | (() => T)` says `T` by its
+result, written or not:
+
+```vl
+function or<T>(_x: T | (() => T), y: T): T { return y }
+function listOf<T>(_x: T | (() => T)): T[] { return [] }
+const xs = listOf(() => 1) // an i32[]
+xs.push(3)
+print(xs[0]) // prints 3
+const n: i32 = 2
+or(() => "s", n) // refused: argument 1: expected () => i32, got () => string
+```
+
+**A member without a type parameter.** Such a member has no say. If it takes the argument too, a `T` by itself has
+none either, and a member with `T` inside it has one only if the other one asks for less. Below, `P` asks only for
+`v`, so a `D<string>` makes `T` a `string`. The call is refused if not every value of the argument's type passes the
+test for the member at the type decided. A written type argument, as in `get<string>(a, b)`, allows it.
+
+```vl
+type P = { v: i32 }
+type D<T> = { v: i32, t: T }
+function get<T>(x: P | D<T>, _y: P | D<T>): T | null {
+  return if x is D<T> { x.t } else { null }
+}
+const a: D<string> = { v: 1, t: "a" }
+const b: D<i32> = { v: 1, t: 2 }
+print(get(a, a)) // prints a
+get(a, b) // refused: argument 2: expected D<string>, got D<i32>
+```
+
+**Several type parameters by themselves.** An argument that fits only the union as a whole gives each of them its
+type. Below, `A` and `B` are both `i32`.
+
+```vl
+function G<A, B>(v: A | B): A | B { return v }
+print(G(5)) // prints 5
+```
+
+> Why: The member that describes more of the argument is most likely the one meant. Where none does, a guess
+> would hide that the call can be read in two ways.
+
+> Status: partial: for `T | ((a: i32) => T)`, a function that leaves the parameter out, as `() => 3` does, is the `T`
+> itself. So `upd(n, () => 0)` is refused for `upd<T>(old: T, next: T | ((prev: T) => T))`, and so is
+> `upd(1, (p) => p + 0.5)`. For a `T | ((x: A) => T)` whose `A` is a type parameter too, a function without a
+> written result is a `T` as a whole. It says nothing for a union of function types alone, as
+> `(() => T) | ((a: string) => T)`. An `i32[] | string[]` is refused at `T | T[]`. Where only a bound rules out the
+> first type, the call is refused, and the next member isn't tried. The same holds where the first member says an `i32`,
+> and a literal such as `0.5`, or the place for an argument whose type is written, needs an `f64`. If members of the same
+> step, or two arguments, say an `i64` and an `f64`, `T` is one of the two, where the call should be refused. If they say
+> a type and the same one with `null`, their order decides. The error of a refused call names one member, and not that
+> there is a choice.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 

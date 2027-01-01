@@ -180,7 +180,7 @@ inside and below tests.
 - A generic function doesn't go to a function type with a small integer in it: `const g: (a: u8) => u8 = id`, or `id` for
   the `(t: T) => T` of a call with a `u8[]`. For a parameter `T | T[]` such a call takes the `u8[]` whole. `id<u8>` and
   `(x) => id(x)` work, and so do `xs.map(id)` and an `i32[]`.
-- A call that only its second choice for `T` fits ([T9.6](../../spec/functions.md#t9-6)) is refused where a function in the
+- A call that only its second choice for `T` fits ([T9.6c](../../spec/functions.md#t9-6c)) is refused where a function in the
   argument says a `u8[]`: `{ on: (x: T) => void } | { on: (x: T[]) => void, all: boolean }`.
 - A list or a record written out in a generic call holds an `i32` for each small integer, also where another argument says
   that `T` is a `u8`: `f([xs, xs[0]])` for `(T | T[])[]`. A `const` of the written type works.
