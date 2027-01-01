@@ -3605,9 +3605,15 @@ fn register_fs_imports(
         .filter_map(|i| Some((i.name().to_string(), i.ty().func()?.clone())))
         .collect();
     for (name, _) in &declared {
-        let row = FLOOR_SIGS.iter().any(|(n, _)| n == name);
-        if row && !HOST_FLOOR.iter().any(|(n, _)| n == name) {
+        let Some((_, _, mark)) = FLOOR_SIGS.iter().find(|(n, _, _)| n == name) else { continue };
+        if !HOST_FLOOR.iter().any(|(n, _)| n == name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
+            if *mark == "loader" {
+                bail!(
+                    "the program uses `std:{module}`, which this engine does not provide: run it with \
+                     `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
+                );
+            }
             bail!(
                 "the program uses `std:{module}`, which only a native program has: build it with \
                  `vl build --target=linux-x64`"
@@ -3616,7 +3622,7 @@ fn register_fs_imports(
     }
     for &(name, handler) in HOST_FLOOR {
         let Some((_, ft)) = declared.iter().find(|(n, _)| n == name) else { continue };
-        let Some((_, sig)) = FLOOR_SIGS.iter().find(|(n, _)| *n == name) else {
+        let Some((_, sig, _)) = FLOOR_SIGS.iter().find(|(n, _, _)| *n == name) else {
             bail!("host import `{name}` has no row in FS_FLOOR");
         };
         if sig.ends_with("=> u8[]") && floor.list.is_none() {
