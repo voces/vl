@@ -74,7 +74,9 @@ stand (`settleModule`), and then they are closed: a later module reads them and 
 ([M7.1](../../spec/modules.md#m7-1)). A function whose types are not all written is walked there with those left out,
 so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
 uses it, so no other function of it counts. A top-level variable that no function holds and no import names is a local
-of the module's start. A shared list that starts empty takes its type from the uses in its own module, and one whose
+of the module's start. The walk of a cell begins with what the tests above its declaration showed of the variables that
+its first value names. The start finds that out (`handed_facts.vl:handToCell`), and where it is news the module is walked
+again, so the cell and the start see one type. A shared list that starts empty takes its type from the uses in its own module, and one whose
 slots can hold records with more fields is a slot of its written type.
 
 **A value read again.** A temp and the variable that an `if` leaves its value in are read once, and one that the
