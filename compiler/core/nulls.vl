@@ -62,6 +62,7 @@ import {
   holdsAny,
   isAny,
   kindOf,
+  madeKind,
   ownOf,
   plainOf,
   readAt,
@@ -112,8 +113,11 @@ import {
   boolLit,
   heldAt,
   intLit,
+  listOf,
+  mapOf,
   openedType,
   provedAs,
+  recordOf,
   unproved,
 } from "./types"
 import {
@@ -1364,6 +1368,40 @@ function walkedFrom(n: Node): i32 {
   return if n is ShapeForm && n.shKind == SHAPE_FIELD { n.shA } else { -1 }
 }
 
+// Has the values that hold part `p`, an undecided container that passed a test for `x`, pass the one that says that of
+// them: `s is { v: i32[] }` past `s.v is i32[]`. So what is used of them in the arm, or in a function there, is told by one
+// rule. False where the nearest doesn't pass it.
+function showsAround(
+  w: Walk,
+  p: Spot,
+  x: i32,
+  add: (of: Spot, s: Split, whole: i32) => void,
+): boolean {
+  let part = p
+  let asked = x
+  let any = false
+  while true {
+    const of = holderOf(part)
+    const o = if of == null { -1 } else { typeOf(w, of) }
+    if of == null || o < 0 { return any }
+    asked = holding(w.ts, o, part, asked)
+    const s = if asked < 0 { null } else { split(w.ts, o, asked) }
+    if s == null || !isOpenShown(w.opens, s.yes) { return any }
+    add(of, s, NEVER)
+    any = true
+    part = of
+  }
+}
+
+// The type that says of a value of type `o` that `part` in it is an `x`, and no more, or -1.
+function holding(ts: Types, o: i32, part: Spot, x: i32): i32 {
+  const name = part.plain[part.plain.length - 1]
+  if name != "[at]" { return recordOf(ts, [{ name, ty: x, readonly_: false }]) }
+  const n = madeKind(ts, membersOf(ts, o)[0])
+  if n.form == "list" { return listOf(ts, x, n.marks[0]) }
+  return if n.form == "map" { mapOf(ts, n.kids[0], x, n.marks[0], n.name) } else { -1 }
+}
+
 // The part that a test of `node` is about. An assignment stands for what it writes.
 function testedSpot(w: Walk, node: i32): Spot | null {
   const n = nodeAt(bare(node))
@@ -1532,7 +1570,7 @@ export function declares(w: Walk, decl: i32) {
   if !w.declared.has(decl) {
     const k = newKnown()
     for f, at in w.known.facts {
-      if f.path != "" && !isOpenShown(w.opens, f.ty) { continue }
+      if f.path != "" { continue }
       learn(k, f)
       k.whole[k.whole.length - 1] = w.known.whole[at]
     }
@@ -2709,6 +2747,7 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
   const name = p.plain[p.plain.length - 1]
   const o = typeOf(w, of)
   asksTag(w, o, name, x, node)
+  if yes && isOpenShown(w.opens, s.yes) && showsAround(w, p, x, add) { return }
   if o >= 0 && allMembers(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
     add(of, splitByField(w.ts, o, name, x), NEVER)
   }
@@ -2718,6 +2757,17 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
 function holderOf(p: Spot): Spot | null {
   if p.path == "" { return null }
   const name = p.plain[p.plain.length - 1]
+  if name == "[at]" {
+    const key = p.plain[p.plain.length - 2]
+    return {
+      b: p.b,
+      path: p.path.slice(0, p.path.length - key.length),
+      steps: p.steps.slice(0, p.steps.length - 2),
+      plain: p.plain.slice(0, p.plain.length - 2),
+      own: false,
+      keyed: "",
+    }
+  }
   return {
     b: p.b,
     path: p.path.slice(0, p.path.length - name.length - 1),

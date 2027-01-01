@@ -67,12 +67,14 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 
 1. **What a test shows.** A value that passed a test has a type of form `proved` or `seen`: its own, with the open
    parts, and the tested one. For a record that already has a type, `joins.vl:filledAs` adds the tested type of each
-   field that holds an open container, by each member of a field of several types.
+   field that holds an open container, by each member of a field of several types. A test of a part, `s.v is i32[]` or
+   `s[0] is i32[]`, also says of each value around it that this passes the test for one with such a part
+   (`nulls.vl:showsAround`), by the same `split` as a test written for the whole. So `take(s)` and `const t = s` use the
+   part, in the arm as in a function there.
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: both are looks
-   (`functions.vl:lookedAlong`). The function gets the value with what the test showed of it, and what a test of a field
-   alone showed as one of the whole record says it (`functions.vl:withParts`), so the walk of its body
+   (`functions.vl:lookedAlong`). The function gets the value with what the test showed of it, so the walk of its body
    meets its uses as it meets any others, and where the call ends the parts of the variable hear of them (`apartIn`), in
    the arm of that test. A function that is kept as a value has the same in its type, and one that nothing calls is
    walked by itself (`uncalled.vl:walkAlone`). One that goes to a place with a written function type is asked there, where it
@@ -134,7 +136,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    type. What arms said outlives the round that ends with them (`opens.vl:saidAs`), and what
    a function said in an arm outlives a round of its caller that is given up (`opens.vl:untell`). An element read in the
    second arm is used at the type of that arm's test, though the first gave the container its type in the same round
-   (`exprs.vl:element`).
+   (`joins.vl:isAtOdds`).
 9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is of
@@ -222,13 +224,9 @@ in records, are compared with outputs worked out from the rule.
   that nothing was put in, at another type". The step that removes it: the two join to one record with a field of both
   types, as `{ v: if q { [] } else { null } }` is. With another record or list in the other, `{ v: { w: [] } }` beside
   `{ v: { u: 1 } }`, a use in an arm gives the container no type, so a test for another one still passes after it.
-- A function that may run later knows nothing of a test of a field alone in a value of the module, in one of several
-  records of which one has no undecided container there, or where the variable's own type hides it: past
-  `if e.v is i32[]` for the module's `const e = { v: [] }`, `keep(() => e.v.get(0) ?? "x")` makes `e.v` a `string[]`. The
-  step that removes it: a part that nothing gave a type keeps, in such a function, what the test showed of it.
-- Two arms that disagree aren't refused where the test is of an element alone, `s[0] is i32[]`, and one of the uses is in a
-  function that is handed on, nor where a map of lists comes by a parameter and the first use is in a function: the second
-  arm isn't entered. The step that removes both: `functions.vl:withParts` takes an element as it takes a field.
+- Two arms that disagree aren't refused where one of the uses is of an element of a list or map that stands alone, in the
+  function that `map` runs or through `values()`: the second arm isn't entered. In a field they are refused. The step that
+  removes it: `listCall` and `mapMethod` hand out the elements of the container itself, as an index does.
 - Of two records in one field, `{ u: [], n: 1 }` or `{ u: [], s: "s" }`, a use after a test for the first gives the list of
   the second the same type, so a later test for `{ u: string[], s: string }` is refused. The step that removes it: what a
   test shows is told to the tested member alone.
@@ -239,8 +237,7 @@ in records, are compared with outputs worked out from the rule.
   `xs = [mk()]` and `mk<T>(): N<(T | null)[]>`, `xs[0] is N<(i32 | null)[]>` is false. The step that removes both: the
   shape of every container and record keeps the open members of its parts.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
-  answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
-  a module's container in a lambda.
+  answer a name holds (`const c = xs is i32[]`), and a module's container in a lambda.
 - Two arms that each write a function into one `let` aren't refused where the functions need the list at two types:
   `if s is i32[] { hold = () => ints(s); hold() }` and then `if s is string[] { hold = () => texts(s); hold() }`. The step
   that removes it: a `let` keeps the functions of all its writes in one round.
@@ -290,5 +287,3 @@ in records, are compared with outputs worked out from the rule.
   `if b is { v: i32[], n: i32 } { b.v } else { ["p", "q"] }` gives the second list, and `b.v.push(1)` there is "not built
   yet: a method of one of several lists". The step that removes it: `opens.vl:usedIn` counts a use as one outside where
   `opens.vl:tellIn` gives the part a type.
-- A lambda in an arm at the top of a module can't read a field of one of several records that the test showed, `() => b.v`,
-  where the type of `b` isn't written. The step that removes it: a captured record keeps what its tests showed.
