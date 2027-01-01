@@ -6,7 +6,15 @@ import { IoError, readTextFile } from "std:fs"
 import { expect, fail, it } from "std:test"
 import { runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
-import { RCall, irPushBodies, irRhsOf } from "../../../../compiler/ir"
+import {
+  IrFn,
+  IrNode,
+  Opnd,
+  RCall,
+  RRawOp,
+  irPushBodies,
+  irRhsOf,
+} from "../../../../compiler/ir"
 import { compileCore } from "../../../../compiler/core/program"
 import { nodeTokOf, tokLine } from "../../../../compiler/core/tree"
 import { PLAIN, Shape, shapeOf } from "../../../../compiler/native/collect"
@@ -85,6 +93,64 @@ it("cases do natively what they say", () => {
   expect(names.length > 100).toEqual(true)
 })
 
+// The statements of `fns`, those inside others too.
+function nodesOf(fns: IrFn[]): IrNode[] {
+  const all: IrNode[] = []
+  for f in fns {
+    const bodies = [f.irBody]
+    while bodies.length > 0 {
+      for id in bodies.pop() ?? [] {
+        all.push(f.irNodes[id])
+        irPushBodies(f, id, bodies, [])
+      }
+    }
+  }
+  return all
+}
+
+it(
+  "a loop over a flat list makes no record and works out one index for each, also where several turns stand in a row",
+  () => {
+    const src = "type M = { from: i32, to: i32, promo: boolean }\nconst ms: M[] = []\n"
+      + "for i in 0 until 11 { ms.push({ from: i, to: i * 2, promo: i % 3 == 0 }) }\n"
+      + "function sum(by: i32): i32 {\n  let n = 0\n  for m in ms { if m.promo { n += m.from } else { n = n ^ (m.to + by) } }\n"
+      + "  return if by == 0 { n } else { sum(by - 1) + n }\n}\nprint(sum(2))\n"
+    forgetTexts()
+    const a = compileCore(
+      sourcesOf([{ key: "m", src, uses: [] }]),
+      null,
+      false,
+      true,
+      true,
+      native: true,
+    )
+    const p = (a.closed ?? __trap__())()
+    const r = ranNative("flat", nativeFile(p, true).file)
+    let want = 0
+    for by in 0 to 2 {
+      let n = 0
+      for i in 0 until 11 {
+        if i % 3 == 0 { n += i } else { n = n ^ (i * 2 + by) }
+      }
+      want += n
+    }
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("\{want}\n")
+    const made: IrNode[] = []
+    const reads: Opnd[][] = []
+    for n in nodesOf(p.fns.filter((f) => f.irName.startsWith("m#sum"))) {
+      const x = irRhsOf(n)
+      if x is RRawOp && x.rwOp == "struct.new" { made.push(n) }
+      if x is RRawOp && x.rwOp == "array.get" { reads.push(x.rwArgs) }
+    }
+    expect(made.length).toEqual(0)
+    expect(reads.length >= 12).toEqual(true)
+    // Each turn has one of its own, and its other fields name that with a constant.
+    expect(reads.filter((x) => x.length == 2).length * 3 <= reads.length).toEqual(
+      true,
+    )
+  },
+)
+
 it(
   "small functions are copied into their callers, but not a call that takes its caller's place",
   () => {
@@ -106,15 +172,9 @@ it(
     )
     const p = (a.closed ?? __trap__())()
     const called: Set<i32> = Set()
-    for f in p.fns {
-      const bodies: i32[][] = [f.irBody]
-      while bodies.length > 0 {
-        for id in bodies.pop() ?? [] {
-          const r = irRhsOf(f.irNodes[id])
-          if r is RCall { called.add(r.caCallee) }
-          irPushBodies(f, id, bodies, [])
-        }
-      }
+    for n in nodesOf(p.fns) {
+      const r = irRhsOf(n)
+      if r is RCall { called.add(r.caCallee) }
     }
     const names = p.fns
       .map((f) => f.irName)

@@ -61,6 +61,12 @@ a place that has two is not made (`Asm.torn`).
   variable holds, stays an object, and so does one with a part of 1, 2 or 16 bytes. An object of nothing or of one constant is
   a constant of the module, in a function of up to 2,000 statements, as in the wasm output
   (`compiler/gen_constants.vl:constantBoxIdx`).
+- **Indexes.** `compiler/native/indexes.vl:shareIndexes` then finds the element reads and writes whose indexes are one
+  value times one factor, each plus a constant: the fields of a record in an array of numbers, and the elements that the
+  copies of a loop's body read. They name one variable, and each a constant from 0 to 65,536. This is right however the
+  sums wrapped, because the bounds were asked first: an index that isn't below 0 and a variable that is at most that far
+  below it differ by the constant itself. A variable that the program didn't name is named only in the body that makes
+  it, so that none is kept in a register for an arm that may not run.
 - **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
   Its code stands behind the function and saves the registers itself, so what surrounds it is written as if nothing were
   called.
@@ -83,7 +89,9 @@ a place that has two is not made (`Asm.torn`).
   reference into an object that the program had before, and is told that object ("Marks"). An object's parts are read when there
   is room for it, not before.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
-  array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
+  array is all zeros. Reads and writes of one array and index variable that follow each other use one address, in rax and
+  rcx, with the constant in the instruction: `compiler/native/arrays.vl:isNear` looks through the steps written since, and a
+  call, a jump, a label or a write to either register or variable ends it. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
   among, asks itself. A sum of lengths too large for an `i32` wraps: to less than 0, and the new array ends the program as
   one without room, or to more, and the copy into it stops. No array
   reaches 4 GB, or 2^31 elements, so what is written one by one never passes a length that wrapped. The new array and the copy are routines of
@@ -223,7 +231,8 @@ a place that has two is not made (`Asm.torn`).
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
   and arrays of every size,
-  and `machine.test.vl` plants mistakes for the checker, and `melt.test.vl` counts the objects left. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
+  `machine.test.vl` plants mistakes for the checker, `melt.test.vl` counts the objects left, and `indexes.test.vl` the
+  indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
   host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler

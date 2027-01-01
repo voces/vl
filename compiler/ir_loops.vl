@@ -1,7 +1,8 @@
 // What a loop is written as, decided from its rolled IR whatever built it: its trips written out
 // where they are few and known, a block copy or a main loop of several turns per test before it, or
 // the loop alone. Limits are chosen in docs/architecture/ir-loops.md.
-import { repPrim } from "./rep_table"
+import { RRecord } from "./rep_node"
+import { repNodeAt, repPrim } from "./rep_table"
 import {
   IrFn,
   IrNode,
@@ -37,7 +38,13 @@ import {
 } from "./ir"
 import { RunCopy, copyRun, copySpans } from "./ir_copy"
 import { irWritesOnly } from "./ir_bce"
-import { irDuOf, irDuSetFirst, irWritesIn, irWrittenIn } from "./ir_defuse"
+import {
+  irDuDefs,
+  irDuOf,
+  irDuSetFirst,
+  irWritesIn,
+  irWrittenIn,
+} from "./ir_defuse"
 import { irSliceDef } from "./ir_str_view"
 import { CopyFact, irLoopStep, irLoopTest, letRhsIn } from "./ir_loop_copy"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
@@ -65,7 +72,7 @@ export type LoopSite = {
   // What the statements before a loop of a unit write, by node: a function of many loops asks it at each. `loopsIn`
   // is done with a statement before a later one asks.
   lsWrites: Map<i32, Map<i32, boolean>>,
-  // The locals that each written-out turn has its own of (`slicesIn`).
+  // The locals that each written-out turn has its own of (`ownIn`).
   lsOwn: Map<i32, boolean>,
 }
 
@@ -422,6 +429,7 @@ function unrolledMain(
   const spans = f.irSpanAst.length
   for k in 0 until UNROLL_COPIES {
     const cp = copyNew(w, v, null, k, null)
+    cp.cpOwn = w.lsOwn
     copyRun(f, cp, run, mb)
     copySpans(f, cp, run, w.lsSpans, spans)
   }
@@ -506,11 +514,11 @@ export function unitSite(
   }
 }
 
-// The locals that a turn of loop body `body` sets to a slice before it reads them, where its turns may be written
-// out. Each copy needs its own: a slice is read without an object only from a local set in one place
-// (`irStrViewSplit`). The loop still stands in its function, after `before`.
-function slicesIn(w: LoopSite, before: i32[], body: i32[]): Map<i32, boolean> {
-  const f = w.lsF
+// The locals that a turn of loop body `body` sets, in one place, before it reads them, where its turns may be written out:
+// those of a slice, and those of a record. Each copy needs its own, since what is read without an object is a local set in
+// one place (`irStrViewSplit`, `native/melt.vl`), and the fields that one copy reads are that copy's alone
+// (`flatMarkReads`). The loop still stands in its function.
+function ownIn(f: IrFn, body: i32[]): Map<i32, boolean> {
   const out: Map<i32, boolean> = Map()
   const sets: i32[] = []
   const bodies: i32[][] = [body]
@@ -518,18 +526,20 @@ function slicesIn(w: LoopSite, before: i32[], body: i32[]): Map<i32, boolean> {
     for id in bodies.pop() ?? [] {
       irPushBodies(f, id, bodies, [])
       const n = f.irNodes[id]
-      if n is SAssign && repPrim(f.irVars[n.asDst].vRep) == "str" {
+      if n is SAssign
+        && (repPrim(f.irVars[n.asDst].vRep) == "str"
+          || repNodeAt(f.reps, f.irVars[n.asDst].vRep) is RRecord) {
         sets.push(id)
       }
     }
   }
-  if sets.length == 0 || constTrips(w, before, body) == null { return out }
+  if sets.length == 0 { return out }
   const d = irDuOf(f)
   for id in sets {
     const n = f.irNodes[id]
-    if n is SAssign
-      && irSliceDef(f, d, n.asDst) == id
-      && irDuSetFirst(f, d, n.asDst) {
+    if !(n is SAssign) || !irDuSetFirst(f, d, n.asDst) { continue }
+    const isText = repPrim(f.irVars[n.asDst].vRep) == "str"
+    if if isText { irSliceDef(f, d, n.asDst) == id } else { irDuDefs(d, n.asDst).length == 1 } {
       out[n.asDst] = true
     }
   }
@@ -548,7 +558,15 @@ function loopsIn(gen: Module, f: IrFn, b: i32[], noValue: i32, label: Labels) {
     const site = unitSite(f, lp.lpLabel, n.bkLabel, noValue, label)
     const at = b.length - (all - j)
     const after = b.slice(at, b.length)
-    site.lsOwn = slicesIn(site, b.slice(0, at), lp.lpBody)
+    const cost = runCost(
+      site,
+      lp.lpBody.slice(0, lp.lpBody.length - 1),
+      -1,
+      false,
+    )
+    if cost >= 0 && cost <= UNROLL_MAX_NODES {
+      site.lsOwn = ownIn(f, lp.lpBody)
+    }
     while b.length > at { b.pop() }
     lengthBefore(site, b, id, lp.lpBody)
     const end = lp.lpBody.length - 3

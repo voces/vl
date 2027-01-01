@@ -1,0 +1,195 @@
+// Preflight: yes
+// Elements read and written at indexes that share a variable (`compiler/native/indexes.vl`), in IR built by hand: how many
+// of them name another variable and a constant, and that the program prints the same.
+
+import { expect, it, toEqual } from "std:test"
+import { includes } from "std:array"
+import { heapArray, heapNum, heapRecord } from "../../../compiler/heap_types"
+import {
+  IrFn,
+  Opnd,
+  RRawOp,
+  SLet,
+  SRawOp,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../../../compiler/ir"
+import { shareIndexes } from "../../../compiler/native/indexes"
+import { REP_BOOL, REP_I32, repRawOf } from "../../../compiler/rep_table"
+import {
+  VOID,
+  body,
+  count,
+  done,
+  let_,
+  local,
+  prim,
+  print_,
+  printed,
+  reps,
+  set,
+  start,
+  stmt,
+} from "../support/native_ir"
+
+const NUMS = reps.types.length
+reps.types.push(
+  heapArray(heapNum("i32")),
+  heapRecord([heapNum("i32")], -1, true),
+)
+const CELL = NUMS + 1
+
+function int(n: i64): Opnd { return oiOf(REP_I32, n) }
+function plus(x: Opnd, n: i64): Opnd { return prim(REP_I32, "add", x, int(n)) }
+function times(x: Opnd, n: i64): Opnd { return prim(REP_I32, "mul", x, int(n)) }
+function get(a: Opnd, i: Opnd): Opnd {
+  return let_(
+    REP_I32,
+    { rwOp: "array.get", rwHeap: NUMS, rwArgs: [a, i], rwImm: 0 },
+  )
+}
+function put(a: Opnd, i: Opnd, x: Opnd) {
+  stmt({ srOp: "array.set", srHeap: NUMS, srArgs: [a, i, x], srImm: 0 })
+}
+function show(a: Opnd, i: Opnd) { print_(REP_I32, get(a, i)) }
+// An `i32` that no pass knows.
+function unknown(n: i64): i32 {
+  const v = local(REP_I32)
+  set(v, int(n))
+  const other = prim(REP_BOOL, "gt", ovOf(v), int(2147483646))
+  stmt(sIf(other, body(() => set(v, int(0))), [], -1, false))
+  return v
+}
+
+// How many accesses of `f` name a variable and a constant.
+function named(f: IrFn): i32 {
+  return f.irNodes
+    .filter(
+      (n) => n is SLet
+        && n.lRhs is RRawOp
+        && n.lRhs.rwOp == "array.get"
+        && n.lRhs.rwArgs.length == 3
+        || n is SRawOp && n.srOp == "array.set" && n.srArgs.length == 4,
+    )
+    .length
+}
+
+// That `n` accesses of what `build` does with an array of 10, 11, 12 and so on are named by another variable, and that it
+// prints `out` with and without that.
+function shares(n: i32, out: i32[], build: (a: Opnd) => void) {
+  const program = (): IrFn => {
+    start(VOID)
+    const a = let_(
+      repRawOf(reps, NUMS, true),
+      {
+        rwOp: "array.new_default",
+        rwHeap: NUMS,
+        rwArgs: [int(8)],
+        rwImm: 0,
+      },
+    )
+    for k in 0 until 8 { put(a, int(k), int(10 + k)) }
+    build(a)
+    return done()
+  }
+  const f = program()
+  shareIndexes(f)
+  expect(named(f)).toEqual(n)
+  const want = out.map((x) => "\{x}\n").join("")
+  expect(printed("indexes", [program()], [])).toEqual(want)
+  expect(printed("indexes", [f], [])).toEqual(want)
+}
+
+it(
+  "the fields of a record share its first one's index, also where the product wraps",
+  () => {
+    for i in [2 as i64, 1431655766, -1431655764] {
+      const at = (i * 3) as% i32
+      shares(2, [10 + at, 11 + at, 99], (a) => {
+        const first = times(ovOf(unknown(i)), 3)
+        const second = plus(first, 1)
+        show(a, first)
+        show(a, second)
+        put(a, second, int(99))
+        show(a, int(at + 1))
+      })
+    }
+  },
+)
+
+it("a variable below 0 stands for the elements behind it", () => {
+  shares(3, [10, 11, 15], (a) => {
+    const i = ovOf(unknown(-3))
+    show(a, plus(i, 3))
+    show(a, plus(i, 4))
+    show(a, plus(plus(i, 10), -2))
+  })
+})
+
+it(
+  "an index too far from the others, or less than all of them, keeps its own",
+  () => {
+    shares(0, [13, 12], (a) => {
+      show(a, plus(ovOf(unknown(-99997)), 100000))
+      show(a, plus(ovOf(unknown(3)), -1))
+    })
+  },
+)
+
+it("a variable that a loop writes is another one in each turn", () => {
+  shares(0, [11, 11, 11], (a) => {
+    const j = unknown(0)
+    const before = local(REP_I32)
+    set(before, plus(ovOf(j), 1))
+    const t = local(REP_I32)
+    count(t, 3, () => {
+      show(a, ovOf(before))
+      set(j, prim(REP_I32, "add", ovOf(j), ovOf(t)))
+    })
+  })
+})
+
+it("one that an arm or a tee writes is another one from there on", () => {
+  shares(3, [11, 11, 15], (a) => {
+    const j = unknown(0)
+    const before = local(REP_I32)
+    set(before, plus(ovOf(j), 1))
+    show(a, ovOf(before))
+    const go = prim(REP_BOOL, "gt", get(a, int(0)), int(5))
+    stmt(sIf(go, body(() => set(j, plus(ovOf(j), 4))), [], -1, false))
+    show(a, ovOf(before))
+    show(a, plus(ovOf(j), 1))
+  })
+  shares(0, [11, 16], (a) => {
+    const j = unknown(0)
+    const next = plus(ovOf(j), 1)
+    show(a, next)
+    let_(REP_I32, { rwOp: "tee", rwHeap: -1, rwArgs: [int(5)], rwImm: j })
+    show(a, plus(ovOf(j), 1))
+  })
+})
+
+it("an address is worked out again behind what changes it", () => {
+  shares(2, [12, 13, 13, 15, 12, 1], (a) => {
+    const i = unknown(2)
+    const first = ovOf(i)
+    show(a, first)
+    show(a, plus(first, 1))
+    // A new object may move every other.
+    const c = let_(
+      repRawOf(reps, CELL, false),
+      { rwOp: "struct.new", rwHeap: CELL, rwArgs: [int(1)], rwImm: 0 },
+    )
+    show(a, plus(first, 1))
+    const x = get(a, first)
+    set(i, int(5))
+    const y = get(a, first)
+    print_(REP_I32, y)
+    print_(REP_I32, x)
+    print_(
+      REP_I32,
+      let_(REP_I32, { rwOp: "struct.get", rwHeap: CELL, rwArgs: [c], rwImm: 0 }),
+    )
+  })
+})
