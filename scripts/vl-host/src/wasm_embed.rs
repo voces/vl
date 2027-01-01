@@ -697,6 +697,7 @@ const PROGRAM_IMPORTS: &[&str] = &[
     "__io_write__",
     "__io_read__",
     "__io_terminal__",
+    "__thread_jobs__",
     "__print_i32__",
     "__print_i64__",
     "__print_f32__",
@@ -734,6 +735,8 @@ fn program_linker(engine: &Engine, io: &Arc<GuestIo>) -> Result<Linker<()>> {
         drain_caller(&mut c, &s);
         0
     })?;
+    // No helpers: every call of `std:thread` runs on this thread.
+    l.func_wrap("imports", "__thread_jobs__", |_: i32, _: i32, _: i32, _: i32, _: i32| 0i32)?;
     let s = io.clone();
     crate::bind_value_prints(&mut l, move |c, text| {
         drain_caller(c, &s);

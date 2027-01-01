@@ -149,6 +149,16 @@ the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes
 A repair is given only where the text says the same thing to do: an import where one module has the name and
 nothing in the file is called so, and a variable's type where what it begins with can be held at it.
 
+**A task that nothing keeps** is a fault, told where the value is lost. Invariant: a value whose type may be a task, and that
+no variable, field or element holds, never reaches a place that drops it, and the core alone decides both halves. The first is
+a question about the type (`fits.vl:mayBeTask`), and the second one about the code that made the value (`tasks.vl:isOld`).
+Only a call makes a task, so what any other operation gives is held where all that it takes is: a field of a record that is
+written right there, both sides of a `??`, every branch of an `if`. A getter is a call there, however it is spelled. It is asked
+at a statement and at `const _ =` (`tasks.vl:refuseDropped`), at `onEnd` (`refuseUnheard`) and where a variable gets one
+(`findsKept`), which notes a site for the linter, since only that knows that nothing reads the variable. At a place that wants a
+function with no result, `fits.vl:dropsTask` says that one whose result may be a task doesn't fit, so `void` needs no second
+kind. A call of one of several functions asks it of what each gives (`sets.vl:callOneOf`).
+
 `unused-pure-expression` is the linter's for a value without a call in it. The core adds a call whose result
 nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such call made
 (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has settled, the
@@ -185,6 +195,7 @@ A test against null of what a write just put in a variable is not found: a reade
 
 - A check that never ends because a stored function that nothing calls makes another at a larger type (but see Gaps).
 - A test told dead because one of its values is made from something unknown.
+- A task lost because the expression that gave it is spelled like a read.
 
 ## How it is checked
 
@@ -290,3 +301,11 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - An empty map given a value of a second type gets no edit in an editor, since the type of its keys isn't at hand, nor
   does a list whose text would name a declared type, which may be unknown where the list begins.
 - `test-cannot-tell` is not found where the tested place is a field.
+- A dropped task is not seen in a list or a record, as `urls.map(load)` gives one, where a parameter, a pattern or a loop
+  ignores it, where `pop` takes it out of a list, or where a variable that holds one gets another.
+- `onEnd` on a task of a call is accepted where the call takes something with a task in it, or gives a record or a list with the
+  new one: `api.fresh.onEnd(f)` with a task in a field of `api`. So is one on a variable of a block that has ended, as in
+  `(if c { const q = load(); q } else { t })`. `(s.cur = load()).onEnd(f)` is refused, though `s.cur` holds the task.
+  It is refused too on a held task of a call that takes none, as `now()?.onEnd(f)` where `now` gives a variable of the module, and a
+  variable that gets it only for `onEnd` is told as unused. `tasks.pop()?.onEnd(f)` is accepted.
+- A function that gives a task is refused for a bound that wants one without a result by a message that only names the two types.

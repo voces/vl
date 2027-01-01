@@ -1,6 +1,6 @@
 // Arrays: what lists and texts keep their elements in. One is a header, its length and the elements, which are all of one
 // width. Whoever reads or writes one element has asked for its bounds, which `Shape.moves` asks for again.
-import { includes } from "std:array"
+import { includes, reversed } from "std:array"
 import { min } from "std:math"
 import { HeapPart } from "../heap_types"
 import { OImm, OVar, Opnd, RRawOp, SRawOp } from "../ir"
@@ -27,7 +27,17 @@ import {
   wideOf,
 } from "./layout"
 import { Fn, Gen, NEXT, ROOM_END, inReg, refuse } from "./gen"
-import { FULL, MARKS_AT, NOTED_END_AT, youngEnd } from "./collect"
+import {
+  CONSTANTS_END_AT,
+  FULL,
+  LIVE_AT,
+  MARKING,
+  MARKS_AT,
+  NOTED_END_AT,
+  PHASE_AT,
+  TODO_END_AT,
+  youngEnd,
+} from "./collect"
 import { Mem, Place, regOf } from "./machine"
 import {
   A0,
@@ -213,6 +223,7 @@ function addressIn(
 // Where they are references, that is one write of several to `x[0]`.
 function copyArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   const a = g.a
+  shadeSeveral(g, fn, k, x[0], x[1], x[4])
   addressIn(g, fn, k, x[0], x[1], x[4], T2)
   addressIn(g, fn, k, x[2], x[3], x[4], T0)
   read32(a, T1, inReg(g, fn, x[4], T1))
@@ -223,6 +234,24 @@ function copyArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
 
 // Marks what `n` elements of array `o` from `at` on have of new objects, where the array is an old one.
 function noteSeveral(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd) {
+  severalOf(g, fn, k, o, at, n, g.runtime.note)
+}
+
+// Gives the marking under way those elements, which are about to be overwritten.
+function shadeSeveral(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd) {
+  if g.shape.short { severalOf(g, fn, k, o, at, n, g.runtime.shade) }
+}
+
+// Calls `what` with the addresses of these elements of `o`, where they are references and it is an old array.
+function severalOf(
+  g: Gen,
+  fn: Fn,
+  k: Kind,
+  o: Opnd,
+  at: Opnd,
+  n: Opnd,
+  what: i32,
+) {
   if k.of.hpAs != "ref" { return }
   const a = g.a
   const done = newLabel(a)
@@ -232,10 +261,13 @@ function noteSeveral(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd, n: Opnd) {
     "geu",
     youngEnd(g.shape),
     behind(g, fn, () => {
+      if what == g.runtime.shade {
+        whenIs(a, memAt(THREAD, PHASE_AT), "ne", MARKING, done)
+      }
       addressIn(g, fn, k, o, at, n, T0)
       read32(a, T1, inReg(g, fn, n, T1))
       a.m.address(a, T1, { base: T0, index: T1, scale: k.wide, disp: 0 })
-      a.m.callSmall(a, g.runtime.note, [T0, T1], NOTE_LOSES)
+      a.m.callSmall(a, what, [T0, T1], NOTE_LOSES)
       a.m.jump(a, done)
     }),
   )
@@ -247,6 +279,7 @@ function fillArray(g: Gen, fn: Fn, k: Kind, x: Opnd[]) {
   const a = g.a
   const top = newLabel(a)
   const done = newLabel(a)
+  shadeSeveral(g, fn, k, x[0], x[1], x[3])
   addressIn(g, fn, k, x[0], x[1], x[3], T0)
   read32(a, T1, inReg(g, fn, x[3], T1))
   a.m.address(a, T1, stepped(a, k, T0))
@@ -298,6 +331,55 @@ export function writeArrays(g: Gen) {
   for wide in 0 to 4 { writeNew(g, wide) }
   writeCopy(g)
   writeNote(g)
+  if g.shape.short { writeShade(g) }
+}
+
+// Gives the marking under way each old object that the references from address `T0` to `T1` are to: one without its first bit
+// gets that and goes on the list of those to read. It changes `T0`, `T1`, `T2` and `T3`.
+function writeShade(g: Gen) {
+  const a = g.a
+  const sizes = g.table.sizes
+  const top = newLabel(a)
+  const next = newLabel(a)
+  const done = newLabel(a)
+  enter(a, g.runtime.shadeOne, "__shade_one__")
+  const kept = [T0, T1, T2]
+  for r in kept { a.m.push(a, r) }
+  mov(a, T0, T3)
+  a.m.address(a, T1, memAt(T3, 1))
+  a.m.callSmall(a, g.runtime.shade, [T0, T1], NOTE_LOSES)
+  for r in kept.reversed() { a.m.pop(a, r) }
+  a.m.giveBack(a)
+  enter(a, g.runtime.shade, "__shade__")
+  a.m.push(a, A1)
+  a.m.push(a, A0)
+  mov(a, A1, T1)
+  bind(a, top)
+  when(a, T0, "geu", A1, done)
+  a.m.read(a, if sizes.ref == 8 { "i64" } else { "i32" }, memAt(T0, 0), 0, A0)
+  when(a, A0, "ltu", memAt(THREAD, CONSTANTS_END_AT), next)
+  mov(a, T3, A0)
+  changeBy(a, "shru", T3, 6)
+  mov(a, T1, memAt(THREAD, LIVE_AT))
+  a.m.address(a, T3, { base: T1, index: T3, scale: 3, disp: 0 })
+  movImm(a, T2, 1)
+  mov(a, T1, A0)
+  change(a, "shl", T2, T1)
+  mov(a, T1, memAt(T3, 0))
+  change(a, "and", T1, T2)
+  whenIs(a, T1, "ne", 0, next)
+  change(a, "or", T2, memAt(T3, 0))
+  mov(a, memAt(T3, 0), T2)
+  mov(a, T1, memAt(THREAD, TODO_END_AT))
+  mov(a, memAt(T1, 0), A0)
+  changeBy(a, "add", memAt(THREAD, TODO_END_AT), 8)
+  bind(a, next)
+  changeBy(a, "add", T0, sizes.ref)
+  a.m.jump(a, top)
+  bind(a, done)
+  a.m.pop(a, A0)
+  a.m.pop(a, A1)
+  a.m.giveBack(a)
 }
 
 // Marks each reference to a new object among those from address `T0` to `T1`, which stand in old ones. A word of 64 marks

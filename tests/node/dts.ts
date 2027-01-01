@@ -139,6 +139,7 @@ const imports: VlImports = {
       __io_write__: (_fd: number, _addr: number, _len: number) => 0,
       __io_read__: (_fd: number, _addr: number, _cap: number) => 0,
       __io_terminal__: (_fd: number) => 0,
+      __thread_jobs__: () => 0,
     },
   },
   extern: {

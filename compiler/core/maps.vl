@@ -57,7 +57,7 @@ import {
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
-import { canBeEqual, overlap } from "./overlaps"
+import { canBeEqual, namesElement, overlap } from "./overlaps"
 import { plainly } from "./costs"
 import {
   isBox,
@@ -88,7 +88,7 @@ import {
   typeAt,
 } from "./table"
 import { heldAt, listOf, mapOf, openedType, setOf, slotType } from "./types"
-import { asSeen, eachWay, literalOf, putAs } from "./unions"
+import { asSeen, eachWay, landsAs, literalOf, putAs } from "./unions"
 import {
   Value,
   Walk,
@@ -259,20 +259,58 @@ function keyOperand(w: Walk, v: Value, m: i32, node: i32): Opnd {
   return intoSlot(w, v, ownSlot(w, m, 0), node)
 }
 
-// Whether key `p.at` may be one that view `p.list` has and what it reads can't hold.
+// Whether some number of type `at` is none of `own`'s as it is, so that it would go there as one of another type.
+function landsApart(ts: Types, at: i32, own: i32): boolean {
+  const all = shapeMembers(ts, own)
+  return shapeMembers(ts, at).some((m) => {
+    const base = literalBase(ts, m)
+    return isNum(base)
+      && !all.some(
+      (k) => literalBase(ts, k) == base && deliver(ts, m, k, false).how != "refused",
+    )
+  })
+}
+
+// Whether key `p.at` may be one that view `p.list` has and what it reads can't hold, or holds as another number.
 function isPastKeys(w: Walk, p: Place): boolean {
   const n = mapNode(w, p.list.ty)
-  const at = typeOfKey(w, p.at)
-  return n != null
-    && n.marks[0]
-    && deliver(w.ts, at, ownSlot(w, p.list.ty, 0), false).how == "refused"
+  if n == null || !n.marks[0] { return false }
+  const at = typeOfKey(w, p, n.kids[0])
+  const own = ownSlot(w, p.list.ty, 0)
+  return (deliver(w.ts, at, own, false).how == "refused"
+    || landsApart(w.ts, at, own))
     && deliver(w.ts, at, n.kids[0], false).how != "refused"
 }
 
-// The type of key `v`: the one of its value alone where it is a literal that has one.
-function typeOfKey(w: Walk, v: Value): i32 {
-  const one = literalOf(w.ts, v)
-  return if one >= 0 && literalBase(w.ts, one) != one { one } else { v.ty }
+// The number types of `t`'s members, for a literal the one that it is of.
+function numbersIn(ts: Types, t: i32): i32[] {
+  return shapeMembers(ts, t).map((m) => literalBase(ts, m)).filter(isNum)
+}
+
+// The type of key `p.at` among `keys`, those that the map's type says, whatever the map that it views stores: a number
+// that is none of them goes there as one of them (T7.3), and another literal has the type of its value alone.
+function typeOfKey(w: Walk, p: Place, keys: i32): i32 {
+  const ts = w.ts
+  const v = p.at
+  const at = if v.tree == null { v.ty } else { landsAs(ts, v, keys) }
+  const one = literalOf(ts, v)
+  const isOne = one >= 0 && literalBase(ts, one) != one
+  // The value of a literal says more than the number type that it goes there as, if it is of that type.
+  if isOne
+    && (numbersIn(ts, at).length == 0
+      || numbersIn(ts, at).includes(literalBase(ts, one))) {
+    return one
+  }
+  if numbersIn(ts, at).length > 0 {
+    return unionOf(
+      ts,
+      membersOf(ts, at).map((m) => {
+        const d = if numbersIn(ts, m).length == 0 { null } else { deliver(ts, m, keys, false) }
+        return if d == null || d.how == "refused" { m } else { d.at }
+      }),
+    )
+  }
+  return v.ty
 }
 
 // The number type that every key of type `t` is stored as, numbers written out in a type among them, or -1.
@@ -287,7 +325,9 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
   // The key comes as what a nominal type made of a union is made of, so the set's own keys are asked about as that too.
   const own = openedType(w.ts, slot)
   const base = alikeBase(w.ts, own)
-  const at = plain(typeOfKey(w, p.at), lasting(w, operand(w, p.at, p.node)))
+  const ty = typeOfKey(w, p, mapNode(w, p.list.ty)?.kids[0] ?? slot)
+  const op = if numbersIn(w.ts, ty).length == 0 { operand(w, p.at, p.node) } else { intoSlot(w, p.at, ty, p.node) }
+  const at = plain(ty, lasting(w, op))
   const m = lasting(w, mapIn(w, p))
   const has = (x: Value): Opnd => {
     const source = shapeOf(w.ts, x.ty)
@@ -422,6 +462,7 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     () => {
       const v = valueAt(w, p.list.ty, m, ovOf(at), 1)
       v.made = madeElement(w, p.list, v)
+      namesElement(w.ts, v, p.list)
       return v
     },
     p.list.ty,
@@ -463,7 +504,9 @@ function eachEntry(w: Walk, p: Place, node: i32): Value {
     return if isGone(got.ty) { got.op } else { w.run.restored(w, got.op, got.ty, ty) }
   })
   w.asks = asks
-  return plain(ty, v)
+  const out = plain(ty, v)
+  namesElement(ts, out, p.list)
+  return out
 }
 
 // Whether no value of map type `ty` is null, whatever the caller chose.
@@ -681,7 +724,13 @@ export function mapMethod(
   }
   if many == 0 { return partsOf(w, m, name == "keys" || set, node) }
   const from = w.b.at.length
-  const k = w.run.expr(w, n.callArgs[0], keysOf(w, v.ty))
+  // A `readonly` set or map is asked for a key that its view has, whatever it stores.
+  const view = if name == "has" { mapNode(w, v.ty) } else { null }
+  const k = w.run.expr(
+    w,
+    n.callArgs[0],
+    if view != null && view.marks[0] { view.kids[0] } else { keysOf(w, v.ty) },
+  )
   if k.ty == VOID { fault(w, n.callArgs[0], { q: "novalue" }) }
   if k.ty == NEVER || k.ty == VOID { return noValue() }
   stillKnown(w, m, v.tick)

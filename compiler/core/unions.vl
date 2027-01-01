@@ -3,6 +3,7 @@
 // another, `restored` writes what that takes.
 
 import { every, find, includes, some } from "std:array"
+import { eachProved } from "./overlaps"
 import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
@@ -25,9 +26,13 @@ import {
 import { agrees, arrive, deliver } from "./deliver"
 import {
   NO,
+  Place,
+  hasNoParts,
   holdsFunc,
+  holdsName,
   isAny,
   isKnown,
+  isOtherNumber,
   isRecord,
   kindOf,
   knownAs,
@@ -53,6 +58,7 @@ import {
   layoutsIn,
   literalBase,
   membersOf,
+  nameless,
   placesIn,
   rootOf,
   same,
@@ -105,6 +111,7 @@ import { nodeAt } from "./tree"
 import { given } from "./opens"
 import { readAs, testedAs } from "./storage"
 import {
+  Field,
   boolLit,
   heldAt,
   intLit,
@@ -133,6 +140,7 @@ import {
   isFunction,
   isGone,
   isNum,
+  isOfSeveral,
   isTemp,
   lasting,
   mayBeNull,
@@ -627,7 +635,9 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
     goesOn(w, v, node)
   }
   const to = viewOf(w.ts, v.ty)
-  return if to == NEVER { viewedApart(w, v, node) } else { viewedAs(w, v, to, node) }
+  // Who holds a member by its own type may write what a test didn't find.
+  const isOne = to != NEVER && !ms.some((m) => isGivenWider(w.ts, ms, m))
+  return if isOne { viewedAs(w, v, to, node) } else { viewedApart(w, v, node) }
 }
 
 // `v`, a record that a test found, as slots of record type `to` hold it.
@@ -695,15 +705,16 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
 }
 
-// The type that a new variable, list or map takes from `v`.
-export function takenType(v: Value): i32 {
-  return if v.named >= 0 { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
+// The type that a new variable, list or map takes from `v`. What a test took at the base of a nominal type over one type goes
+// there as the base.
+export function takenType(ts: Types, v: Value): i32 {
+  return if isOfSeveral(ts, v) { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
 }
 
 // Gives `v`, which a new variable, list or record takes its type from, the type that it is typed as there
 // (`Value.typed`), and says whether it had one. `node` is asked for a `new` type beside its base, unless it is -1.
 export function asTyped(w: Walk, v: Value, node: i32): boolean {
-  if v.named < 0 { return ofLiteral(w, v, node) }
+  if !isOfSeveral(w.ts, v) { return ofLiteral(w, v, node) }
   const own = asNamed(w, v)
   v.ty = own.ty
   v.op = own.op
@@ -796,21 +807,45 @@ function isHidden(ts: Types, m: i32): boolean {
     && ks.some((k) => !hasAll(ts, ownOf(ts, m), k))
 }
 
-// `v` with each member that `isHidden` as the one of its types that a test finds it to be.
+// Whether a test found member `m` to have a part of nominal type as what that is made of, without the name.
+function isUnnamed(ts: Types, m: i32): boolean {
+  if ts.brands.length == 0 || sortOf(ts, m) != "proved" { return false }
+  return readAt(ts, m).some((k) => {
+    const y = typeAt(ts, structure(ts, k))
+    return y.names
+      .mapIndexed((name, i) => {
+        const at = fieldIn(ts, ownOf(ts, m), name)
+        return at != NEVER && losesName(ts, at, y.kids[i])
+      })
+      .includes(true)
+  })
+}
+
+// Whether a nominal type is in `t`, and none in `found`, what a test found it to be.
+function losesName(ts: Types, t: i32, found: i32): boolean {
+  return !same(ts, nameless(ts, t), t) && same(ts, nameless(ts, found), found)
+}
+
+// `v` with each member that `isHidden` as the one of its types that a test finds it to be. Beside one, a part of nominal
+// type that is read at its own type is that without the name, since no test tells the two apart.
 function viewedApart(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
   const ms = membersOf(ts, v.ty)
   if !ms.some((m) => isHidden(ts, m)) { return v }
+  // What one member gives without its name, where who holds it may write more, all of them do.
+  const isBare = ms.some((m) => isUnnamed(ts, m) && isGivenWider(ts, ms, m))
+  const isRemade = (m: i32) => isHidden(ts, m) || isBare && isUnnamed(ts, m)
   testedAs(ts, w.puts, v.ty, node)
+  const asGiven = (m: i32, k: i32) => if isGivenWider(ts, ms, m) { foundAs(ts, m, k) } else { heldAt(ts, k) }
   const all: i32[] = []
   for m in ms {
-    if !isHidden(ts, m) {
+    if !isRemade(m) {
       all.push(m)
       continue
     }
     for k in readAt(ts, m) {
-      const at = heldAt(ts, k)
-      puts(w, m, at, node)
+      const at = asGiven(m, k)
+      puts(w, m, ownOf(ts, at), node)
       all.push(at)
     }
   }
@@ -824,11 +859,19 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   // What a test finds in one record is several members, which are stored alike.
   const each = (x: Value) => {
     const xs = membersOf(ts, x.ty)
-    const found = xs.filter((m) => isHidden(ts, m))
+    const found = xs.filter(isRemade)
     if found.length == 0 { return w.run.restored(w, x.op, x.ty, to) }
-    const ks: i32[] = []
-    for m in found.concat(xs.filter((m) => !isHidden(ts, m))) {
-      ks.push(...readAt(ts, m))
+    const ks: Found[] = []
+    for m in found.concat(xs.filter((m) => !isRemade(m))) {
+      for k in readAt(ts, m) {
+        const at = asGiven(m, k)
+        const had = ks.find((o) => same(ts, o.k, k))
+        if had == null {
+          ks.push({ k, at })
+        } else {
+          had.at = unionOf(ts, [had.at, at])
+        }
+      }
     }
     return oneOfThese(w, plain(x.ty, lasting(w, x.op)), ks, to)
   }
@@ -838,14 +881,86 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   )
 }
 
+// What a test found a record to be, `k`, and the type that what reads it is given it at.
+type Found = { k: i32, at: i32 }
+
+// Whether who holds a value by type `own` may write more to it than a `known` holds. A name says nothing of what is there.
+function takesMore(ts: Types, own: i32, known: i32, place: Place): boolean {
+  return !agrees(ts, nameless(ts, own), nameless(ts, known), place, [], true)
+}
+
+// Whether another of `ms` takes in a field of `m` what an `m` doesn't: a record that fits both may be in a box as
+// either (`by_layout.vl:sharesLayout`), so it is read by its layout. A list, map, set or record beside one of the same
+// form isn't counted: a record that fits one member alone would lose its own type.
+function isBesideOther(ts: Types, ms: i32[], m: i32): boolean {
+  const own = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  return own.names.some((name) => {
+    const had = shapeMembers(ts, fieldIn(ts, ownOf(ts, m), name))
+    const isHad = (k: i32) => had.includes(k)
+      || !hasNoParts(ts, k) && had.some((h) => isOneForm(kindOf(ts, h), kindOf(ts, k)))
+    return ms.some((x) => {
+      const at = fieldIn(ts, ownOf(ts, x), name)
+      return at != NEVER && !shapeMembers(ts, at).every(isHad)
+    })
+  })
+}
+
+// Whether others may write more to an `m` of `ms` than the test found, and what reads it is given it so.
+function isGivenWider(ts: Types, ms: i32[], m: i32): boolean {
+  return mayTakeMore(ts, m) && !isBesideOther(ts, ms, m)
+}
+
+// Whether a test found `m` to be a record that what reads it is given at another type, as others may write more there.
+function mayTakeMore(ts: Types, m: i32): boolean {
+  const had = keptAt(ts, ts.takesMore, m)
+  if had != null { return had }
+  const around = begin(ts)
+  const more = readAt(ts, m).some((k) => foundAs(ts, m, k) != heldAt(ts, k))
+  return keep(ts, ts.takesMore, m, more, around)
+}
+
+// The type of field `name` of record type `t`, or `NEVER` where it says none.
+function fieldIn(ts: Types, t: i32, name: string): i32 {
+  const n = typeAt(ts, structure(ts, slotType(ts, t)))
+  const at = n.names.indexOf(name)
+  return if at < 0 { NEVER } else { n.kids[at] }
+}
+
+// Record `m`, which a test found to be a `k`, as what reads it is given it. A field that `m` itself names is a `k`'s only
+// where no one who holds it as an `m` may write more there, or where the test asked for what an `m` can't have.
+function foundAs(ts: Types, m: i32, k: i32): i32 {
+  if !takesMore(ts, plainOf(ts, m), k, "value") { return heldAt(ts, k) }
+  const y = typeAt(ts, structure(ts, k))
+  let isWider = false
+  const own = y.names.mapIndexed((name, i): Field => {
+    const known = y.kids[i]
+    const readonly_ = y.marks[i]
+    const at = fieldIn(ts, ownOf(ts, m), name)
+    const isMore = at != NEVER
+      && takesMore(
+      ts,
+      at,
+      known,
+      if readonly_ { "part" } else { "field" },
+    )
+      && membersOf(ts, known).every(
+      (x) => !isOtherNumber(ts, x, at, []) && split(ts, at, x).yes != NEVER,
+    )
+    isWider = isWider || isMore
+    const ty = if !isMore { known } else if losesName(ts, at, known) { nameless(ts, at) } else { at }
+    return { name, ty, readonly_ }
+  })
+  return if isWider { provedAs(ts, heldAt(ts, recordOf(ts, own)), k) } else { heldAt(ts, k) }
+}
+
 // Record `x` in a value of type `to`, as the first of `ks` that it is. It is one of them.
-function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
-  const at = heldAt(w.ts, ks[0])
+function oneOfThese(w: Walk, x: Value, ks: Found[], to: i32): Opnd {
+  const { k, at } = ks[0]
   const own = unionOf(w.ts, membersOf(w.ts, x.ty).map((m) => ownOf(w.ts, m)))
-  const view = () => if same(w.ts, own, at) { x.op } else { step(w, at, BOX_VIEW, x.op, at) }
+  const view = () => if same(w.ts, own, at) { x.op } else if isBox(w.ts, at) { let_(w.b, at, { dvV: x.op, dvOp: "retag" }) } else { step(w, at, BOX_VIEW, x.op, at) }
   const first = () => w.run.restored(w, view(), at, to)
   if ks.length == 1 { return first() }
-  const has = lasting(w, w.run.isOne(w, x.op, own, ks[0]))
+  const has = lasting(w, w.run.isOne(w, x.op, own, k))
   const others = () => oneOfThese(w, x, ks.slice(1, ks.length), to)
   return choice(w, to, has, first, others)
 }
@@ -1262,7 +1377,15 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 // holds a member by its own type may write what that one can't have, or a member that has every field of it
 // does not go where it is asked for (N1.2).
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
-  return if isShown(w.ts, v.ty) { viewed(w, v, node) } else { v }
+  if !isShown(w.ts, v.ty) { return v }
+  const all = if w.ts.brands.length == 0 { [] } else { eachProved(w.ts, v.ty) }
+  if all.length < 2 || !all.some((x) => holdsName(w.ts, x.ty)) {
+    return viewed(w, v, node)
+  }
+  const shown = plain(v.ty, lasting(w, v.op))
+  const out = viewed(w, shown, node)
+  if out.ty != v.ty { out.shown = shown }
+  return out
 }
 
 // Whether a value of type `t` is read as what its tests showed.
@@ -1432,13 +1555,35 @@ export function readNumber(
   // At one whole type its value has to fit too.
   const isWhole = tys.length == 1 && isInteger(tys[0])
   const bad = if isWhole { constAt(t, tys[0]) } else { misread(t, tys) }
-  return if badConstant(w, bad.amiss, node, if isWhole { tys[0] } else { to }, bad.text) { noValue() } else { readFor(v, tys) }
+  return if badConstant(
+    w,
+    bad.amiss,
+    node,
+    if isWhole || tys.length == 1 && isSmall(tys[0]) { tys[0] } else { to },
+    bad.text,
+  ) { noValue() } else { readFor(v, tys) }
 }
 
 // The number types among the members of `t`, where a literal is none and a nominal type is what it is made of.
 export function numberTypes(ts: Types, t: i32): i32[] {
   const all = membersOf(ts, openedType(ts, t)).map((m) => rootOf(ts, m))
   return [I32, I64, U32, U64, F32, F64].filter((n) => all.includes(n))
+}
+
+// The types that a place of type `t` reads a radix constant for: its number types, or where it has small integers alone, one
+// of those.
+export function readingTypes(ts: Types, t: i32): i32[] {
+  const all = numberTypes(ts, t)
+  if all.length > 0 { return all }
+  const small = membersOf(ts, openedType(ts, t))
+    .map((m) => rootOf(ts, m))
+    .find((m) => isSmall(m))
+  return if small == null { all } else { [small] }
+}
+
+// The same beside a value of type `t`, where a small integer is an `i32`.
+export function besideTypes(ts: Types, t: i32): i32[] {
+  return readingTypes(ts, t).map((n) => if isSmall(n) { I32 } else { n })
 }
 
 // The number type at which a place of type `to` takes `t`, a long choice, where that isn't the one that it has alone, or -1.
@@ -1475,7 +1620,7 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
     )
   }
   if t.bits && !t.float {
-    return landsAs(ts, readFor(v, numberTypes(ts, to)), to)
+    return landsAs(ts, readFor(v, readingTypes(ts, to)), to)
   }
   const long = longAt(ts, t, to)
   if long >= 0 { return long }
@@ -1571,7 +1716,7 @@ export function literalInto(
     })
   }
   if t != null && t.bits && !t.float {
-    const read = if t.whole { readFor(v, []) } else { readNumber(w, v, numberTypes(w.ts, to), to, node) }
+    const read = if t.whole { readFor(v, []) } else { readNumber(w, v, readingTypes(w.ts, to), to, node) }
     const x = read.tree
     // What takes it is never to read it again.
     return if x == null { ovOf(-1) } else { literalInto(w, read, to, node) ?? refusedAt(w, read, x, to, node) }

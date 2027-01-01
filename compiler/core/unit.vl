@@ -213,6 +213,8 @@ import {
   TRAP_END,
   isFunctionObject,
 } from "./code"
+import { JOB_ENTRIES } from "../check_intrinsics"
+import { isSilent } from "./job_constants"
 import { addReads, hasReads } from "./map_steps"
 import { readArgs, viewOf } from "./map_views"
 import { shownName } from "../wasm_funcs"
@@ -317,6 +319,9 @@ const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 export type Built = {
   why: string,
   at: i32 | null,
+  // The function that is exported as `memory` beside the program's own memory, or null. Every other name that a file adds
+  // begins and ends with `__`, which none of a program's do.
+  taken: i32 | null,
   bytes: u8[],
   entries: CodeEntry[],
   units: KeptUnit[],
@@ -945,14 +950,25 @@ export function buildProgram(
         .map((v) => variableOf(p, w, v)),
       psStarts: w.starts.map((i) => numberOf(p, i.key)),
     },
+    ready: if w.helpers.some((h) => h.name.startsWith(JOB_ENTRIES)) { w.starts
+      .filter((i) => isSilent(i.home.key + "#") || HELPS.includes(i.home.key))
+      .map((i) => numberOf(p, i.key)) } else { null },
     taken,
     helpers,
     memory: if g.memory || io { memory } else { null },
   }
   const externs = if optimized { w.unserved.map((h) => externOf(p, h)) } else { [] }
-  const named = w.exports.some((e) => e.code != null && e.name == "memory")
-  if named && x.memory != null {
-    p.missing = "an exported function named `memory` beside the program's own memory"
+  const isOwnMemory = x.memory != null && !native && !memGiven()
+  const named = if isOwnMemory { w.exports.find((e) => e.code != null && e.name == "memory") } else { null }
+  if named?.code != null {
+    return {
+      why: "`memory` names two exports",
+      taken: named.code.decl,
+      bytes: [],
+      entries: [],
+      units: [],
+      side: null,
+    }
   }
   if p.missing != "" {
     return { why: p.missing, bytes: [], entries: [], units: [], side: null }
@@ -2725,11 +2741,16 @@ function sourcesOf(
   return out
 }
 
+// The modules that serve a job on a helper.
+const HELPS = ["std:buffer", "std:parcel", "std:thread"]
+
 // What a file has beside its code: its imports, what it holds before its code runs, how many of its variables are the
 // host's, which come first, the helpers it gives the host, and its memory where it has one.
 type Outside = {
   imports: Import[],
   start: ProgramStart,
+  // The starts that a helper of `std:thread` runs in place of the program's, where the program may have helpers.
+  ready: i32[] | null,
   taken: i32,
   helpers: string[],
   memory: MemFacts | null,
@@ -2851,6 +2872,10 @@ function fileOf(
   const from = x.imports.length + code.length
   putUleb(funcs, sigIndex(sigs, sigOf(p, l, [], VOID)))
   code.push(startsCode(x.start.psStarts, data, from - 1))
+  if x.ready != null {
+    putUleb(funcs, sigIndex(sigs, sigOf(p, l, [], VOID)))
+    code.push(startsCode(x.ready, data, from - 1))
+  }
   const types: u8[] = []
   putUleb(types, sigs.entries.length + (if heap > 0 { 1 } else { 0 }))
   if heap > 0 {
@@ -2910,6 +2935,9 @@ function fileOf(
       }
     }
   }
+  if x.ready != null {
+    shown.push({ name: "__vl_ready__", kind: 0, at: from + 1 })
+  }
   if shown.length > 0 {
     section(out, 7, listed(shown.map((s) => shownEntry(l, s))))
   }
@@ -2927,7 +2955,7 @@ function fileOf(
     entries.push(
       {
         index: x.imports.length + i,
-        name: if f != null { declaredName(f) } else if i == code.length - 1 { "__start__" } else { "" },
+        name: if f != null { declaredName(f) } else if x.imports.length + i == from { "__start__" } else { "" },
         node: if f == null { -1 } else { f.decl },
         from: at,
         to: at + e.length,

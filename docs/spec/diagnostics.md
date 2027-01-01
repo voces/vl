@@ -38,6 +38,8 @@ print(b) // prints 8
 A warning, info or hint never changes what a program means. If you do what an info or a hint says,
 by hand or with `vl check --fix`, the program still builds and prints the same.
 
+> Status: partial: `prefer-const` and `redundant-type` are also reported where a number would be another one as an exact constant, as for `let m = 100000` before `const y: i64 = m * 100000`.
+
 ## <a id="d2"></a>D2. Errors
 
 ### <a id="d2-1"></a>**D2.1** Every error is reported
@@ -78,6 +80,10 @@ print(10 ~/ a) // refused: integer division by zero: the divisor of `~/` is a co
 If `vl check` finds no error, the program builds and runs. If the build refuses it all the same,
 that is a defect in the compiler and not a rule: either the program is legal and must build, or
 `vl check` should have reported the error.
+
+A refusal because of the host is no such defect: `vl check` knows neither the host nor whether a file is the entry module. So a build
+alone refuses what `--target` names ([std.md §STD2.7](std.md#std2-7)) and an export that gives a task
+([modules.md §M2.5](modules.md#m2-5)).
 
 > Why: A check promises two things: no value ever has the wrong type when the program runs, and nothing is
 > refused because the compiler cannot do it yet.
@@ -196,7 +202,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a variable or parameter that is never read or named by `typeof` ([D3.5](#d3-5)), other than `self` |
+| `unused-variable` | warning | a variable or parameter that is never read or named by `typeof` ([D3.5](#d3-5)), other than `self`, and a variable that holds a task and is only used for `onEnd` ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `unused-function` | warning | a function that is not exported and never called, used or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-field` | warning | a record field that is never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-container` | warning | a list, map or set that is written but never read or named by `typeof` ([D3.5](#d3-5)) |

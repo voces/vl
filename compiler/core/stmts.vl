@@ -165,6 +165,7 @@ import {
   typeBegun,
   wordsAmong,
 } from "./exprs"
+import { findsKept, findsTask, refuseDropped } from "./tasks"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
 import { namesOne } from "./annotations"
@@ -272,7 +273,7 @@ import {
   typeAt,
 } from "./tops"
 import { asOwn, asTyped } from "./unions"
-import { Fact } from "./known"
+import { AS_WRITTEN, Fact } from "./known"
 import {
   Binding,
   Given,
@@ -387,10 +388,9 @@ export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
     if left(w, s, i, nodes) { break }
-    const outer = if w.live { null } else { openBody(w.b) }
-    if i < nodes.length - 1 { statement(w, s) } else { last(s) }
-    // Code that nothing reaches is walked for its mistakes, and has no part in the function.
-    if outer != null { closeBody(w.b, outer) }
+    onPath(w, () => {
+      if i < nodes.length - 1 { statement(w, s) } else { last(s) }
+    })
     if filling >= 0 { w.stored[filling] = -1 }
     filling = if d is LetDecl { countStored(w, d) } else { -1 }
   }
@@ -403,6 +403,17 @@ export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
     }
   }
   walkDropped(w, nodes)
+}
+
+// Walks a statement with `walk`. One that nothing reaches is walked for its mistakes, and has no part in the function.
+function onPath(w: Walk, walk: () => void) {
+  if w.live {
+    walk()
+    return
+  }
+  const outer = openBody(w.b)
+  walk()
+  closeBody(w.b, outer)
 }
 
 // Walks each function that a `_` among the statements `nodes` drops, which nothing can call.
@@ -665,6 +676,7 @@ export function statement(w: Walk, node: i32) {
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
       w.dropped = outer
       findsCutAssign(w, node, v)
+      refuseDropped(w, bare(node), v)
       const m = v.maybe
       if m != null || v.ty != VOID {
         w.valued[bare(node)] = m != null || v.ty != NEVER
@@ -786,6 +798,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   if n.letInit < 0 {
+    findsTask(w, node, written)
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0"), false) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
     if common && zero == null && written >= 0 {
@@ -824,6 +837,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   if self != null { w.kept = [] }
   if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  keepsTask(w, n, node, v, written)
   // A type parameter that stands for a function is its signature here, and the variable holds the function that
   // is written to it (T9.10).
   const hole = if common { "" } else { holeAt(w, n.letType) }
@@ -1017,10 +1031,20 @@ function storedIn(w: Walk, init: i32, above: i32, write: () => void) {
   }
 }
 
+// Judges `v`, with which declaration `n` of a variable of type `ty` begins, as a task: `_` keeps none.
+function keepsTask(w: Walk, n: LetDecl, node: i32, v: Value, ty: i32) {
+  if isDiscard(n) {
+    refuseDropped(w, n.letInit, v, "discarded task")
+  } else {
+    findsKept(w, node, ty, v)
+  }
+}
+
 // Declares `b`, a variable of the module that functions share, and stores what it begins with.
 function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if n.letInit < 0 {
     bind(w, b)
+    findsTask(w, node, b.ty)
     // The host gives its own a value before the program starts.
     if w.m.hostVars.has(node) { return }
     event(w, "declare", b.cell, node)
@@ -1044,6 +1068,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     if b.written && !dropped || wider && b.made != null { b.ty } else { -1 },
   )
   if b.written { findsWritten(w, n, node, slotType(w.ts, b.ty)) }
+  keepsTask(w, n, node, v, if b.written { b.ty } else { -1 })
   if !b.written || dropped { asOwn(w, v, n.letInit) }
   if dropped { gotShared(w, node, v) }
   bind(w, b)
@@ -1499,7 +1524,7 @@ export function missed(
     unbuilt(
       w,
       node,
-      "a plain `as` of a value whose type may be a union only in this call: write `as?` and test for `null`, or give the value a name with a type",
+      "a plain `as` where the text doesn't say whether the value is of a union: write `as?` and test for `null`, or give the value a name with a type",
     )
     return
   }
@@ -2491,7 +2516,7 @@ function sameParameter(vs: Value[]): i32 {
 function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
   if p is Program {
-    for s in p.progStmts { statement(w, s) }
+    for s in p.progStmts { onPath(w, () => { statement(w, s) }) }
     walkDropped(w, p.progStmts)
     checkTypeofs(w)
     event(w, "end", "", w.m.root)
@@ -2621,7 +2646,7 @@ function functionBody(w: Walk, i: Instance) {
     }
     bind(w, b)
     if to != null { nowHolds(w, b, given_[k]) }
-    else if b.ty != given_[k] { cameKnown(w, b, given_[k]) }
+    else if b.ty != given_[k] { cameKnown(w, b, given_[k], AS_WRITTEN) }
   }
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }

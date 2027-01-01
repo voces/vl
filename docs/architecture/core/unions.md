@@ -14,6 +14,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 |---|---|---|
 | what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
 | what a part of a nominal type is for a test that doesn't name it | `compiler/core/joins.vl:passedPart` | a read past the test (`shownPart`), what stays of it past the test (`pastTest`, `ownAgain`), a second test (`askedOf`), two records that meet (`passedAs`) |
+| what a part that a test took at a base is by its name, which a read, a choice, `!`, `??` and a new list or record of it carry | `compiler/core/overlaps.vl`, in `Value.named`, or in `Value.also` where the records differ: `partsBehind` of a field, an element or an entry, `passNames` of what a test, `!` or `??` leaves | deliveries (`nameFor`), `namesMeeting`, new lists and records (`Part.also`), `==` (`byName`, `equalPair` with `hasName`, `clashOf`) |
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | whether a literal is a member beside a `new` type | `compiler/core/fits.vl:isLiteralMember`, `literalsOf` | `split`, looks, `==`, casts |
@@ -90,21 +91,20 @@ one type that is no whole number, string or `boolean`, with no union inside, has
 for one whose type a call gave. A test for `true` or `false` leaves the other of the two (`joins.vl:split`), so a `match` with
 both is full, and a record's `true` or `false` field tells its member of a union (`nulls.vl:tellsByTruth`).
 
-**What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts that a test against
-`null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its place lacks is read at that type, or,
-where it may be several, by the fields that each is known to have (`unions.vl:viewOf`). A container keeps its own type beside
-what the test showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again: a record is stored
-as itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A part of a nominal type that
-passed as what it is made of reads as that (`joins.vl:passedPart`), unless the test is for a literal, and past the test as
-before it (`joins.vl:pastTest`, `paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes to a place
-of the type the test found where its own type takes no more in the fields both name; else it is only read there, since who
-holds it by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call and
-at a write to an element, or to a field of that name whose value does not pass the test there (`looked.vl:leaves`), whatever
-object the write went to; which member of its own type the value is stays known (`nulls.vl:standing`). A field that the
-value's own type doesn't name is one no write there is seen to reach, so a write of another type to such a field of any record
-that comes there is refused (`storage.vl:testedAs`, `brokenBy`). Where a record of one type fails a test by one field alone,
-that field is known to have none of what the test asked for there (`nulls.vl:onlyField`). A test that asks to write a
-[`readonly`](readonly.md) field can fail by what the field stores, and says nothing of any field then.
+**What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by [facts](nulls.md). A
+record found to be a type whose fields its place lacks is read at that, or as each that it may be (`unions.vl:viewOf`).
+A container keeps its type beside what was shown (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks
+nothing again (`unions.vl:isSameIn`). A part of a nominal type that passed as what it is made of reads as that
+(`joins.vl:passedPart`), unless the test is for a literal, and past the test as before it (`joins.vl:pastTest`,
+`paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes to a place of the type found where
+its own takes no more in the fields both name; else it is only read there (`deliver.vl:agrees`). What a test found in
+its parts ends at a call and at a write to an element, or to a field of that name whose value doesn't pass there
+(`looked.vl:leaves`); which member of its type the value is stays known (`nulls.vl:standing`). A field that its own type
+doesn't name isn't seen written, so a write of another type to it in a record that comes there is refused
+(`storage.vl:testedAs`, `brokenBy`). One that it names keeps its type where others may write more than the test found
+(`unions.vl:foundAs`), but not in a new list or record, nor beside a member with other values there: a box may hold one
+that fits both as either (`by_layout.vl:sharesLayout`). A record of one type that fails a test by one field alone has
+nothing it asked for (`nulls.vl:onlyField`). A test that would write a [`readonly`](readonly.md) field tells nothing.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
@@ -229,13 +229,13 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
   records keeps what passed by its base (`passedAs`). One read as its base past a test that guards nothing: `pastTest`. One
   read so after or in a test that names the type: `ownAgain` and `askedOf`, by `namedAgain`; else `inParts` refuses.
 - A literal taken for the `new` type beside it, or the reverse: all ask `fits.vl:isLiteralMember` or `literalsOf`.
+- A tested part read as less than others may write there: `foundAs` and a delivery ask one question, `deliver.vl:agrees`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
-- An answer of `==` that rests on whether a test looked at a side before: `tests.vl:equalSeveral` asks what nominal types are
-  made of, and `exprs.vl:namesApart` the nominal types that the values are of, then those of their places (E3.1a). What has
-  parts keeps their names (`asNamed`), but for two [rows](../../internals/core-open-work.md). Chosen: a value of a nominal type
-  over several, tested for some of them, may equal one of either type, unless both sides are tested down to one type (refused).
+- A `==` that is false only as a test took a part at its base, alone or in a new list or record, or that differs from its swapped
+  one: `hasName` finds the record before the other side runs, for a hidden field by the name there (without one it is the base).
+  Chosen, in `typeBeside`: a part may equal one of its base, as may what is made of it; one of `new (A | B)` only alone, tested to an A.
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
@@ -320,8 +320,8 @@ type of the base, and is then refused beside `m`. A value of the type before it,
   test is refused. As a part it passes as each type that it has the fields of.
 - A `new` type over one type counts only where all else in two members is the same: `(M | string)[] | i32[]` is accepted,
   and a value whose parts are all `M` passes the test for each (`alike.vl:isSeveral`). So with records and maps.
-- A part of a nominal type is its base in the arm of a test at the base and after such a guard, so it is refused where its
-  own type is asked for. A guard in both arms of an `if` that test other fields too is forgotten past it.
+- Past a test at the base of a nominal part, a variable made of the part, one that another member may hide, or a list made of a
+  tested one (`[...xs]`, `slice`) is of the base. A guard in both arms of an `if` that test other fields too is forgotten.
 - A kept `o` or `o.n` is of its declared type again past such a test, so its `a` is an `M`. Where another member of `o` has an
   `n: { a: i32 }` or hides a nested one, that `a` may be either and is refused. So is a choice of two such, one of three types
   two records deep, and `w.t` of a `const w = o` past `o is { a: i32 | null, t: i32 }` where another member has no `t`.

@@ -223,9 +223,9 @@ await load(bytes, {
 });
 ```
 
-Functions that the program gives to `after` and `every` of `std:timer`, and to `connect` of `std:websocket`, are called from the
-event loop, after `load` has returned. `await vl.ended` waits until no timer and no WebSocket is left, and throws the error that
-such a function ended in. Read `vl.ended` again after a call that makes one ([more on both](../../runtime/README.md#timers-and-websockets)).
+Functions that the program gives to `after` and `every` of `std:timer`, and to `connect` of `std:websocket`, and to `onDone` of a task, are called from the
+event loop, after `load` has returned. `await vl.ended` waits until no timer, WebSocket or request is left, and throws the error that
+such a function ended in. Read `vl.ended` again after a call that makes one ([more on them](../../runtime/README.md#timers-websockets-and-requests)).
 
 `vl.memory.u8()` is a view that follows the memory when it grows.
 
@@ -247,7 +247,8 @@ TypeScript also accepts a plain object where a parameter has one of these interf
 * `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`. A module with timers also has
   `__timer_next__(ms)`, which asks you to call the export `__vl_turn__` in so many milliseconds in place of when it asked
   before, and below 0 not at all. Return 0, and call `__vl_turn__` only while no code of the program runs. The first
-  request comes while the top-level code runs. If `__vl_turn__` throws, don't call it again.
+  request comes while the top-level code runs. If `__vl_turn__` throws, don't call it again. A module that uses `std:thread` may
+  have `__thread_jobs__`, which takes five numbers: return 0, and all its jobs run in the call.
 
 `WebAssembly.Module.imports(module)` lists the ones this module needs. At this level a string, a
 list, a record, or a number or `boolean` that may be `null`, is an opaque reference, and a `boolean` is 0 or 1. A
@@ -344,9 +345,9 @@ Watch the mutability:
   `extern const` fails with a `LinkError`.
 
 An `export let` of any other type (a string, a list, a record) is not exported to the host. An
-`export let` in an imported module, not the entry module, stays an ordinary VL export. A
-binding named `memory` is not exported when the module uses linear memory, because the memory
-takes that name.
+`export let` in an imported module, not the entry module, stays an ordinary VL export. When
+the module uses linear memory, the memory takes the name `memory`: a variable of that name is
+not exported, and a function of that name is refused.
 
 ### Linking units with `wasm-merge`
 

@@ -1,0 +1,246 @@
+// `std:parcel` — values as bytes of raw memory and back, for what `std:thread` sends to other threads and gets from them.
+// Only std imports it. The bytes are read by the same program, so nothing in them says what they are. A record or list
+// that stands in two places is written twice. Who calls makes sure that nobody can tell, and that no type contains itself.
+
+import { panic } from "std:panic"
+
+// Where the next byte goes or comes from, and the end of the room for it. A value that doesn't fit leaves `at` behind
+// `end`, and then nothing more is written.
+let at = 0
+let end = 0
+
+// Begins with the bytes from address `from` until `to`, to write or to read them.
+export function openParcel(from: i32, to: i32) {
+  at = from
+  end = to
+}
+
+// The place behind the last byte, or -1 where there was too little room.
+export function parcelEnd(): i32 { return if at > end { -1 } else { at } }
+
+// The place of `size` bytes to write, or -1 without room for them.
+function roomFor(size: i32): i32 {
+  const from = at
+  if size > end - from {
+    at = end + 1
+    return -1
+  }
+  at = from + size
+  return from
+}
+
+function putCount(n: i32) {
+  const p = roomFor(4)
+  if p >= 0 { __store_i32__(p, n) }
+}
+
+function getCount(): i32 {
+  at += 4
+  return __load_i32__(at - 4)
+}
+
+// Writes `x`, and stops the program on a type that no parcel holds, such as a function. The compiler sends no job that has one
+// (`job_copies.vl:canBeSent`). A number type comes before those that it fits into.
+export function putParcel<T>(x: T) {
+  match T {
+    string => {
+      const text: string = x
+      const bytes = text.bytes()
+      const n = bytes.length
+      const p = roomFor(4 + n)
+      if p >= 0 {
+        __store_i32__(p, n)
+        for i in 0 until n { __store_i8__(p + 4 + i, bytes[i]) }
+      }
+    }
+    boolean => {
+      const p = roomFor(1)
+      if p >= 0 { __store_i8__(p, if x { 1 } else { 0 }) }
+    }
+    null => {}
+    u8 | i8 => {
+      const p = roomFor(1)
+      if p >= 0 { __store_i8__(p, x) }
+    }
+    u16 | i16 => {
+      const p = roomFor(2)
+      if p >= 0 { __store_i16__(p, x) }
+    }
+    i32 => putCount(x)
+    u32 => putCount(x as% i32)
+    f32 => {
+      const p = roomFor(4)
+      if p >= 0 { __store_f32__(p, x) }
+    }
+    i64 => {
+      const p = roomFor(8)
+      if p >= 0 { __store_i64__(p, x) }
+    }
+    u64 => {
+      const p = roomFor(8)
+      if p >= 0 { __store_i64__(p, x as% i64) }
+    }
+    f64 => {
+      const p = roomFor(8)
+      if p >= 0 { __store_f64__(p, x) }
+    }
+    (infer U) | null => {
+      putParcel<boolean>(x != null)
+      if x != null { putParcel<U>(x) }
+    }
+    (infer E)[] => {
+      putCount(x.length)
+      for v in x {
+        if at > end { return }
+        putParcel<E>(v)
+      }
+    }
+    Map<infer K, infer V> => {
+      putCount(x.length)
+      for k, v in x {
+        putParcel<K>(k)
+        putParcel<V>(v)
+      }
+    }
+    Set<infer E> => {
+      putCount(x.length)
+      for v in x { putParcel<E>(v) }
+    }
+    record => {
+      for field f: F in T { putParcel<F>(x.[f]) }
+    }
+    union => {
+      let k = 0
+      for member M in T {
+        if x is M {
+          putCount(k)
+          putParcel<M>(x)
+          return
+        }
+        k += 1
+      }
+    }
+    _ => {
+      const base = __without_new__(x)
+      if base is T {
+        panic("std:parcel can't send this")
+      } else {
+        putParcel(base)
+      }
+    }
+  }
+}
+
+// Reads the value that `putParcel<T>` wrote here.
+export function getParcel<T>(): T {
+  return match T {
+    string => {
+      const n = getCount()
+      const bytes: u8[] = []
+      for i in 0 until n { bytes.push(__load_u8__(at + i) as% u8) }
+      at += n
+      const text = __str_take_bytes__(bytes, n)
+      if text is T { text } else { lost() }
+    }
+    boolean => {
+      at += 1
+      const b = __load_u8__(at - 1) != 0
+      if b is T { b } else { lost() }
+    }
+    null => null
+    u8 => {
+      at += 1
+      const n = __load_u8__(at - 1) as% u8
+      if n is T { n } else { lost() }
+    }
+    i8 => {
+      at += 1
+      const n = __load_i8__(at - 1) as% i8
+      if n is T { n } else { lost() }
+    }
+    u16 => {
+      at += 2
+      const n = __load_u16__(at - 2) as% u16
+      if n is T { n } else { lost() }
+    }
+    i16 => {
+      at += 2
+      const n = __load_i16__(at - 2) as% i16
+      if n is T { n } else { lost() }
+    }
+    i32 => {
+      at += 4
+      const n = __load_i32__(at - 4)
+      if n is T { n } else { lost() }
+    }
+    u32 => {
+      at += 4
+      const n = __load_i32__(at - 4) as% u32
+      if n is T { n } else { lost() }
+    }
+    f32 => {
+      at += 4
+      const n = __load_f32__(at - 4)
+      if n is T { n } else { lost() }
+    }
+    i64 => {
+      at += 8
+      const n = __load_i64__(at - 8)
+      if n is T { n } else { lost() }
+    }
+    u64 => {
+      at += 8
+      const n = __load_i64__(at - 8) as% u64
+      if n is T { n } else { lost() }
+    }
+    f64 => {
+      at += 8
+      const n = __load_f64__(at - 8)
+      if n is T { n } else { lost() }
+    }
+    (infer U) | null => if getParcel<boolean>() { getParcel<U>() } else { null }
+    (infer E)[] => {
+      const out: E[] = []
+      for _ in 0 until getCount() { out.push(getParcel<E>()) }
+      out
+    }
+    Map<infer K, infer V> => {
+      const out = Map<K, V>()
+      for _ in 0 until getCount() {
+        const k = getParcel<K>()
+        out.set(k, getParcel<V>())
+      }
+      out
+    }
+    Set<infer E> => {
+      const out = Set<E>()
+      for _ in 0 until getCount() { out.add(getParcel<E>()) }
+      out
+    }
+    record => { for field _f: F in T: getParcel<F>() }
+    union => {
+      let k = getCount()
+      for member M in T {
+        if k == 0 { return getParcel<M>() }
+        k -= 1
+      }
+      lost()
+    }
+    _ => lost()
+  }
+}
+
+// Reads an `R` into item `i`: a record field by field, and anything else in the item's place.
+export function getParcelAt<T, R>(items: T[], i: i32) {
+  match R {
+    record => {
+      const item = items[i]
+      for field f: F in R { item.[f] = getParcel<F>() }
+    }
+    _ => {
+      items[i] = getParcel<R>()
+    }
+  }
+}
+
+function lost(): never { panic("std:parcel read what it didn't write") }
