@@ -652,10 +652,10 @@ if s != null {
 }
 ```
 
-**A parameter annotated with `T` works the same way.** This rule, [T9.5a](#t9-5a) and
-[T9.5b](#t9-5b) also hold for a parameter annotated with a type parameter that has no bound, such as
-`T`, `T[]` or `{ v: T }`, when the call does not write `T`. They hold for a function nothing
-calls, too.
+**A parameter annotated with `T` works the same way.** This rule, [T9.5a](#t9-5a), [T9.5b](#t9-5b) and [T9.5c](#t9-5c)
+also hold for a parameter annotated with a type parameter that has no bound, such as `T`, `T[]` or `{ v: T }`, when the
+call does not write `T`. They hold for a function nothing calls, too. But a use in the body does not make a small
+integer of a `T` that only a single number decides ([types.md §T1.3b](types.md#t1-3b)).
 - If such an argument takes a type from the body, `T` is that type, and every other argument for
   `T` must convert to it. With `n: i32`, `f(1, n)` makes `T` an `i64` when the body assigns the first
   parameter to an `i64`.
@@ -669,9 +669,9 @@ calls, too.
 
 ### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`
 
-A whole number passed to an unannotated parameter is normally an `i32`. It is an `i64` instead when the
-function needs the parameter as an `i64`, and nothing needs it to be an `i32`, a `u32` or a `u64`. For these last two,
-see [T9.5c](#t9-5c).
+A whole number passed to an unannotated parameter is normally an `i32`. It is an `i64` instead when the function needs
+the parameter as an `i64`, and nothing needs it to be an `i32` or one of the types in [T9.5c](#t9-5c): a small integer,
+a `u32`, a `u64`, or a union such as `1 | 2`.
 
 ```vl
 function next(x) {
@@ -813,6 +813,8 @@ print(first(xs)) // refused: argument 1: `fs`: expected f64[], got i32[]
 - If that place accepts the argument's own type, the parameter keeps it. A `3` that goes to an `f64`
   first stays an `i32`, because an `i32` converts to an `f64`.
 - Otherwise the literal is built at that place's type, and the parameter has that type.
+- A whole number is an exception. If any place needs a small or an unsigned integer, or a union of whole numbers such as
+  `1 | 2`, that one decides, in any order ([T9.5c](#t9-5c)).
 
 Every other place in the body must then accept the parameter's type.
 
@@ -871,11 +873,13 @@ turn(card) // prints spades
 > is itself a parameter keeps its own type.
 > A number literal is not built as an `f32` at an `f32 | null` place, and is refused there.
 
-### <a id="t9-5c"></a>**T9.5c** A whole-number argument can become a `u32` or a `u64`
+### <a id="t9-5c"></a>**T9.5c** A whole-number argument can become a small or an unsigned integer
 
-A literal or a constant passed to an unannotated parameter is a `u32` or a `u64` if the function assigns, passes or
-returns the parameter where that type is declared ([types.md §T1.8](types.md#t1-8)). This works through any number of
-functions, as for an `i64` ([T9.5a](#t9-5a)). Arithmetic on the parameter then wraps as for any other number of that type.
+A literal or a constant passed to an unannotated parameter takes another whole-number type if the function assigns,
+passes or returns the parameter where that type is declared: a `u32` or a `u64` ([types.md §T1.8](types.md#t1-8)), a
+small integer ([types.md §T1.3](types.md#t1-3)), or a union of whole numbers such as `1 | 2`. The type may have `| null`.
+This works through any number of functions, as for an `i64` ([T9.5a](#t9-5a)). Arithmetic on the parameter is then that of
+its type:
 
 ```vl
 function next(x) {
@@ -886,8 +890,8 @@ print(next(7)) // prints 8
 print(next(4294967295)) // prints 0
 ```
 
-- **A `u32` beside an `i64` or a `u64`.** A parameter that is needed as both is a `u32`, which converts to the other.
-  So its arithmetic wraps at 32 bits:
+- **A `u32` beside an `i64`.** A parameter that is needed as both is a `u32`, which converts to the other. So its
+  arithmetic wraps at 32 bits:
 
 ```vl
 function next(x) {
@@ -898,8 +902,22 @@ function next(x) {
 print(next(4294967295)) // prints 0
 ```
 
-- **Any other use** must take a `u32` or a `u64` ([types.md §T2.6](types.md#t2-6)), or it is refused. An `i32` place
-  does not, such as an index, and a `u64` does not go to an `i64` or an `f64`:
+- **Several of these types.** The parameter is the one that converts to all the others ([types.md §T2.6](types.md#t2-6),
+  [§T1.3a](types.md#t1-3a)), in any order of the uses. So one needed as a `u32` and as a `u8` is a `u8`, whose
+  arithmetic is that of an `i32`:
+
+```vl
+function before(x) {
+  const u: u32 = x
+  const b: u8 = x
+  return x - 1
+}
+print(before(0)) // prints -1
+```
+
+- **Any other use** must take the type that the parameter gets, or the call is refused. A `u32` or a `u64` is no index, and
+  a `u64` does not go to an `i64` or an `f64`. If none of several types converts to the others, such as a `u32` and an
+  `i8`, the call is refused too:
 
 ```vl
 function at(x) {
@@ -908,10 +926,6 @@ function at(x) {
 }
 print(at(1)) // refused: argument 1: index: expected i32, got u32
 ```
-
-> Status: partial: if the function first needs the parameter as another number type, and as a `u32` or a `u64` after
-> that, the number is refused, or stays an `i32` where the first type is a small integer. A literal is also refused for
-> one that goes to a `u32 | null` or a `u64 | null`.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
