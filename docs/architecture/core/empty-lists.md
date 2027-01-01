@@ -49,7 +49,7 @@ Null alone says nothing of what else is there. The first other value `T` in the 
 from the next walk on the name is null beside an open part of its own (`opens.vl:typeNow`, `OpenType.isRest`), which a
 later use gives its type. Each part is split so before a walk begins (`opens.vl:besideNulls`), so a list of such lists
 has the open part too, whichever comes first. A part of a module's variable that took null alone from a list takes what that
-list holds later (`opens.vl:rise`). The part beside null never hears null. Where no use says it, no value has its type: a
+list holds later (`opens.vl:rise`), also where a written `null[]` said the null: the next round checks that place again and refuses it. The part beside null never hears null. Where no use says it, no value has its type: a
 test for the rest leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so
 it says nothing of the list, wherever it goes (`lists.vl:elementAt`, `opens.vl:isNullSoFar`). A choice of a new list and
 null, as `if c { [] } else { null }`, says both to the list that it goes into (`lists.vl:intoSlot`). Of the elements of
