@@ -45,7 +45,6 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 
 | What | Example | What to write |
 |---|---|---|
-| a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
 | a `let` begun by a number that a generic call makes an `i64` is refused where a function inside, a list of another such call, a named choice or a variable that it was stored in needs an `i32` ([T2.5](../spec/types.md#t2-5)) | `let x = 5`, `l.fill(x)`, `m.fill(x)` for `l: i64[]`, `m: i32[]` | `let x: i32 = 5`, `l.fill(x as i64)` |
 | a literal in a field doesn't tell new records apart ([T4.10](../spec/records.md#t4-10)) where another module makes them in a function without a result type, where an untyped function makes and tests them that only another module calls, or where one field is an `i32` and the other an `i64`. Nor does it where nothing tests the field, so that `const s: R = r` is refused | `mk` in `lib.vl` gives `{ k: "a", v: 1 }` or `{ k: "b", w: "s" }`; `const r = mk(c)`, `if r.k == "a" { print(r.v) }` in the file that imports it. So with `k: 1` and `k: 5000000000` in one file | the type of `r`, or the result type of the function |
 | an element at a `const` index doesn't narrow ([N1.1](../spec/narrowing.md#n1-1)) | `const i = 0`, `if xs[i] != null { xs[i] + 1 }` for an `xs: (i32 \| null)[]` | `xs[0]` |
@@ -146,8 +145,8 @@ With "expected …, got …":
 
 - A list or a record in a variable that holds a new record, at a union with a `new` type inside: `const l = [{ a: 1 }]` at an
   `(N | M)[]` for `type N = new { a: i32 }` and `type M = { a: i32, w: i32 | null }`. `usualIn` asks only the outermost type.
-- A decimal by its name in a call at a place of another number type: `generics/destination-binds-literal-type-param.vl`. So is one whose place
-  is that of the result of a function it is passed on to: `function two(x): f64[] { return id(x) }` with `two([3])`.
+- New numbers that a function hands on to another one at the place of its own result:
+  `function two(x): f64[] { return id(x) }` with `two([3])`.
 - A new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
   and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
   `gb<T>(v: { p: T[], n: f32 })`. So is one of a parameter without a type, put in a list literal for one call and passed as
@@ -334,9 +333,9 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 |---|---|---|---|
 | [T4.5b](../spec/records.md#t4-5b), a field read in a function at the top of a module | `const g = () => r.f + 1` for `const r = { f: 7 }`, after `show(r)` for `function show(j: { f: i32 \| null })` | reads as `i32` | "not built yet: a field at the type that its record's literal gave it, in another function or list". Inside a function it works |
 | [T4.10](../spec/records.md#t4-10), a new record with more fields than the other | `const xs = [{ a: 1 }, { a: 1, b: 2 }]`, `xs[1] is { a: i32, b: i32 }` | a union, so the test may be made | an `{a: i32}`: the test is refused |
-| [T2.3](../spec/types.md#t2-3), a hexadecimal number in a record at a union of records | `const v: { x: i32 } \| { x: f64 } = { x: 0xFFFFFFFF }` | refused, as at an `i32 \| f64` | an `i32`, -1. A list or record literal beside `==` has the same gap: `[x] == [0xFFFFFFFF]` is false for a `1 \| 4294967295` that has it. A direct call `toString(0xFFFFFFFF)` gives "-1". In `(if c { 0xFFFFFFFF } else { null }) ?? x` for an `f64` `x` it is an `i32` too: the left side is walked with no place. |
+| [T2.3](../spec/types.md#t2-3), a hexadecimal number in a record at a union of records | `const v: { x: i32 } \| { x: f64 } = { x: 0xFFFFFFFF }` | refused, as at an `i32 \| f64` | an `i32`, -1. A list or record literal beside `==` has the same gap: `[x] == [0xFFFFFFFF]` is false for a `1 \| 4294967295` that has it. In `(if c { 0xFFFFFFFF } else { null }) ?? x` for an `f64` `x` it is an `i32` too: the left side is walked with no place. |
 | [T3.6](../spec/types.md#t3-6), a number that the `f32` beside an inner join cannot hold | `if c { s } else if d { 2.5 } else { 0xFFFFFFFF }` for an `f32` `s` at an `f64` or `f64 \| null`, or with `3` at `f64 \| null` | the `f64` 4294967295 | refused. 4294967295 in decimal is refused with either, also at an `f64` |
-| [T3.6](../spec/types.md#t3-6), a hexadecimal number given for a type parameter that the place of the result decides | `const w: i64 = keep(0xFFFFFFFF)` | 4294967295 | -1, with no message: the number is read before the parameter's type is its place |
+| [T9.6b](../spec/functions.md#t9-6b), a hexadecimal number that only a lambda in a call gives, that stands beside a generic function by its name, or that goes to a function with no written result | `const w: i64 = run(() => 0xFFFFFFFF)` for `function run<T>(f: () => T): T`, and `keep(0xFFFFFFFF)` for `function keep(x) { return x }` | 4294967295 | -1, with no message |
 | [T2.3](../spec/types.md#t2-3), a number of more than 32 bits after a test for a literal that the union has beside an `i64` | `if x == -1 { print(x == 0xFFFFFFFFFFFFFFFF) }` for an `x: -1 \| i64` | true, as without the test | refused: "integer literal 18446744073709551615 overflows i64". So it is as a pattern, and for a `5 \| i64` after `x == 5` |
 | [T2.3](../spec/types.md#t2-3), a calculation with hexadecimal numbers at a small integer type | `const x: u8 = 0xFFFFFFFF ~/ 0x1000000`, `const y: i16 = 0x1F % 0xFFFFFFFF` | 0 and 0, worked out as at an `i32` | 255 and 31: the numbers are read by their digits. So `2147483648 & 0x1F` is taken at a `u8`, and `0xFFFFFFFF + 2` is refused there |
 | [T2.3](../spec/types.md#t2-3), `>>>` of a negative number where a float or several number types are asked for | `const x: f64 = -0xFFFFFFFE >>> 31`, `-0x10 >>> 60` | refused, as `-0x1 >>> 1` is | 8589934590 and 15: it takes 64 bits where the count is 32 or more, or the number does not fit an `i32` |

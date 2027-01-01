@@ -213,6 +213,9 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
     if spawns {
         out.push("--allow-run");
     }
+    if any(&["__websocket_open__"]) {
+        out.push("--allow-net");
+    }
     out
 }
 

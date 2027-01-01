@@ -1,0 +1,276 @@
+// How the numbers in a value came there, which says what a place that is told later may still read them as (T9.6b). Each
+// part of a record, a list or a map says it for itself, and a call hands on what its arguments say of each type parameter.
+
+import { every, includes, some } from "std:array"
+import { holdsBits, holdsNumber, holdsType } from "./joints"
+import { Signature } from "./record"
+import { membersOf, same, structure } from "./shapes"
+import { I32, Sort, Types, typeAt } from "./table"
+import { functionOf } from "./tops"
+import { numberTypes } from "./unions"
+import {
+  CHOSEN_BITS,
+  HEX,
+  NumberSource,
+  Numbers,
+  TYPED,
+  Value,
+  Walk,
+  isFunction,
+} from "./values"
+
+const WRITTEN: Numbers = { all: "written", parts: null }
+
+// Names of parts that are no fields: what a list, a set or a map holds, and the keys of a map.
+const HELD = "[]"
+const KEYS = "[key]"
+
+// Of several sources for the numbers of one place, which one says what they are: of arguments for one type parameter a typed
+// number does, and parts of a new value each go to their place, so that one written otherwise there has the value made again.
+type First = "typed" | "hex"
+
+const TYPED_LIST = ofParts([HELD], [TYPED])
+const WRITTEN_LIST = ofParts([HELD], [WRITTEN])
+
+// How the numbers in `v` came there.
+export function numbersIn(w: Walk, v: Value): Numbers {
+  if v.tree != null { return if holdsBits(v) { HEX } else { WRITTEN } }
+  // A function says a number where one of its types is written.
+  if isFunction(w.ts, v.ty) {
+    const s = functionOf(w, v.ty)?.sig
+    const said = if s != null { s.params.concat([s.result]) } else { [v.ty] }
+    return if said.some((p) => holdsNumber(w.ts, p)) { TYPED } else { WRITTEN }
+  }
+  if v.numbers === CHOSEN_BITS { return HEX }
+  return if v.numbers.all == "typed" && !holdsNumber(w.ts, v.ty) { WRITTEN } else { v.numbers }
+}
+
+// Whether numbers `n` of a value, or those of a part of it, have no typed one.
+export function hasUntyped(n: Numbers): boolean {
+  if n.all != "typed" { return true }
+  for _name, part in n.parts ?? Map() {
+    if hasUntyped(part) { return true }
+  }
+  return false
+}
+
+// Whether `v` is or holds a hexadecimal number that is read by its place.
+export function hasHex(v: Value): boolean {
+  return holdsBits(v) || v.numbers.all == "hex"
+}
+
+// Whether `v` says nothing of its numbers, as most values do: each that it may have is a typed one.
+export function isTyped(w: Walk, v: Value): boolean {
+  return v.tree == null
+    && v.numbers.all == "typed"
+    && v.numbers.parts == null
+    && !isFunction(w.ts, v.ty)
+}
+
+// Whether each of `vs` is so. An empty list has no number at all.
+function areTyped(w: Walk, vs: Value[]): boolean {
+  return vs.length > 0 && vs.every((v) => isTyped(w, v))
+}
+
+// The same of a choice between `vs`.
+export function numbersAmong(w: Walk, vs: Value[]): Numbers {
+  let one = WRITTEN
+  for v in vs {
+    const n = numbersIn(w, v)
+    if n === WRITTEN || n === one { continue }
+    if one !== WRITTEN {
+      return metNumbers(vs.map((x) => numbersIn(w, x)), "hex")
+    }
+    one = n
+  }
+  return one
+}
+
+// The same of a new list of `vs`.
+export function numbersOfList(w: Walk, vs: Value[]): Numbers {
+  const n = numbersAmong(w, vs)
+  return if n === TYPED { TYPED_LIST } else if n === WRITTEN { WRITTEN_LIST } else { ofParts([HELD], [n]) }
+}
+
+// The same of a new record with `vs` in the fields `names`.
+export function numbersOfRecord(
+  w: Walk,
+  names: string[],
+  vs: Value[],
+): Numbers {
+  return ofParts(names, vs.map((v) => numbersIn(w, v)))
+}
+
+// The same of what the function with signature `s` gives for the arguments `vs`, its result `v`. A number that the function
+// says itself is a typed one.
+export function numbersGiven(
+  w: Walk,
+  s: Signature,
+  vs: Value[],
+  v: Value,
+): Numbers {
+  const h = s.holes
+  if s.result < 0 || h == null || h.types.length == 0 { return TYPED }
+  const holes = h.types
+  const isHole = holes.includes(s.result)
+  if isHole && areTyped(w, vs) || !holdsNumber(w.ts, v.ty) { return TYPED }
+  const own = numberTypes(w.ts, v.ty)
+  if own.length > 0 && !own.includes(I32) { return TYPED }
+  if isHole { return numbersSaying(w, s, vs, s.result) }
+  const given = holes.map((hole) => numbersSaying(w, s, vs, hole))
+  if !given.every((n) => n === TYPED) {
+    return handed(w.ts, s.result, holes, given, Map())
+  }
+  const had = w.run.typedResults[s.result]
+  if had != null { return had }
+  const out = handed(w.ts, s.result, holes, given, Map())
+  w.run.typedResults[s.result] = out
+  return out
+}
+
+// The same of what the arguments `vs` have where the parameters of `s` have type parameter `hole`.
+export function numbersSaying(
+  w: Walk,
+  s: Signature,
+  vs: Value[],
+  hole: i32,
+): Numbers {
+  const all: Numbers[] = []
+  for v, i in vs {
+    const n = numbersIn(w, v)
+    // One taken out of a type that holds itself has no known parts.
+    if n.parts?.length == 0 && n.all != "written" {
+      if holdsType(w.ts, s.params[i], hole) {
+        all.push({ all: n.all, parts: null })
+      }
+    } else {
+      all.push(...saying(w.ts, s.params[i], n, hole))
+    }
+  }
+  return metNumbers(all, "typed")
+}
+
+// What a value with numbers `n` says at a place of type `p` of each `hole` in it.
+function saying(ts: Types, p: i32, n: Numbers, hole: i32): Numbers[] {
+  if p < 0 || !holdsType(ts, p, hole) { return [] }
+  if same(ts, p, hole) { return [n] }
+  const all = membersOf(ts, p)
+  const ms = if all.length == 1 { all } else { all.filter((m) => holdsType(ts, m, hole)) }
+  const inner = if all.length == 1 { all } else { ms.filter((m) => !same(ts, m, hole)) }
+  const parts = n.parts
+  if inner.length == 0 { return [n] }
+  const isBeside = ms.length > inner.length
+  if parts == null {
+    // Which part has which numbers isn't known.
+    return [
+      if isBeside { n } else if n.all == "written" { WRITTEN } else { TYPED },
+    ]
+  }
+  const out: Numbers[] = []
+  let isPart = false
+  for m in inner {
+    const node = typeAt(ts, structure(ts, m))
+    for name, k in partNames(node.form, node.names) {
+      const part = parts[name]
+      if part == null { continue }
+      isPart = true
+      out.push(...saying(ts, node.kids[k], part, hole))
+    }
+  }
+  // A record given to a `T | T[]` is the `T` itself (T9.6c).
+  return if !isPart && isBeside { [n] } else { out }
+}
+
+// The numbers in a result of type `t`, where `given` has those that each of `holes` stands for. `had` has those of the types
+// met so far, and null for one that `t` is inside.
+function handed(
+  ts: Types,
+  t: i32,
+  holes: i32[],
+  given: Numbers[],
+  had: Map<i32, Numbers | null>,
+): Numbers {
+  const at = holes.indexOf(t)
+  if at >= 0 { return given[at] }
+  const inside = holes
+    .filter((hole) => holdsType(ts, t, hole))
+    .map((hole) => given[holes.indexOf(hole)])
+  if inside.length == 0 {
+    return if holdsNumber(ts, t) { TYPED } else { WRITTEN }
+  }
+  if had.has(t) {
+    // In a type that holds itself, the one around it says all that the inner one can.
+    return had[t] ?? { all: sourceAmong(inside, "typed"), parts: Map() }
+  }
+  had[t] = null
+  const ms = membersOf(ts, t)
+  const node = typeAt(ts, structure(ts, t))
+  const names = partNames(node.form, node.names)
+  const isUnion = ms.length > 1
+  const kids = if isUnion { ms } else if names.length > 0 { node.kids } else { [] }
+  const its = kids.map((kid) => handed(ts, kid, holes, given, had))
+  const all = if isUnion { metNumbers(its, "typed") } else if names.length > 0 { ofParts(names, its) } else { metNumbers(inside, "typed") }
+  had[t] = all
+  return all
+}
+
+// What `Numbers.parts` calls the parts of a type of this form, in the order of its `kids`; none where it has no parts.
+function partNames(form: Sort, names: string[]): string[] {
+  return match form {
+    "record" => names
+    "list" | "set" => [HELD]
+    "map" => [KEYS, HELD]
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "func" | "known" | "new" | "alias" | "knot" | "seen" | "proved" | "held" => []
+  }
+}
+
+function ofParts(names: string[], all: Numbers[]): Numbers {
+  const parts: Map<string, Numbers> = Map()
+  for name, k in names { parts[name] = all[k] }
+  return { all: sourceAmong(all, "hex"), parts }
+}
+
+// The numbers of values with numbers `all` that meet, where `first` says what the place reads.
+function metNumbers(all: Numbers[], first: First): Numbers {
+  let isOne = all.length > 0
+  for n in all {
+    if n !== all[0] { isOne = false }
+  }
+  if isOne { return all[0] }
+  const how = sourceAmong(all, first)
+  const some_ = all.filter((n) => n.parts != null || n.all != "written")
+  if some_.length == 0 { return WRITTEN }
+  if some_.length == 1 { return some_[0] }
+  if some_.some((n) => n.parts == null) { return { all: how, parts: null } }
+  const parts: Map<string, Numbers> = Map()
+  for one in some_ {
+    for name, _part in one.parts ?? Map() {
+      if parts.has(name) { continue }
+      const same: Numbers[] = []
+      for n in some_ {
+        const its = n.parts
+        const part = if its == null { null } else { its[name] }
+        if part != null { same.push(part) }
+      }
+      parts[name] = metNumbers(same, first)
+    }
+  }
+  return { all: how, parts }
+}
+
+function sourceAmong(all: Numbers[], first: First): NumberSource {
+  let isTyped = false
+  let isHex = false
+  for n in all {
+    match n.all {
+      "typed" => {
+        isTyped = true
+      }
+      "hex" => {
+        isHex = true
+      }
+      "written" => {}
+    }
+  }
+  return if isHex && (first == "hex" || !isTyped) { "hex" } else if isTyped { "typed" } else { "written" }
+}
