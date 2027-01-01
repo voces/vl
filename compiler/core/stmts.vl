@@ -165,6 +165,7 @@ import {
   typeBegun,
   wordsAmong,
 } from "./exprs"
+import { findsKept, findsTask, refuseDropped } from "./tasks"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
 import { namesOne } from "./annotations"
@@ -665,6 +666,7 @@ export function statement(w: Walk, node: i32) {
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
       w.dropped = outer
       findsCutAssign(w, node, v)
+      refuseDropped(w, bare(node), v)
       const m = v.maybe
       if m != null || v.ty != VOID {
         w.valued[bare(node)] = m != null || v.ty != NEVER
@@ -786,6 +788,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   if n.letInit < 0 {
+    findsTask(w, node, written)
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0"), false) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
     if common && zero == null && written >= 0 {
@@ -824,6 +827,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   if self != null { w.kept = [] }
   if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  keepsTask(w, n, node, v, written)
   // A type parameter that stands for a function is its signature here, and the variable holds the function that
   // is written to it (T9.10).
   const hole = if common { "" } else { holeAt(w, n.letType) }
@@ -1017,10 +1021,20 @@ function storedIn(w: Walk, init: i32, above: i32, write: () => void) {
   }
 }
 
+// Judges `v`, with which declaration `n` of a variable of type `ty` begins, as a task: `_` keeps none.
+function keepsTask(w: Walk, n: LetDecl, node: i32, v: Value, ty: i32) {
+  if isDiscard(n) {
+    refuseDropped(w, n.letInit, v, "discarded task")
+  } else {
+    findsKept(w, node, ty, v)
+  }
+}
+
 // Declares `b`, a variable of the module that functions share, and stores what it begins with.
 function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if n.letInit < 0 {
     bind(w, b)
+    findsTask(w, node, b.ty)
     // The host gives its own a value before the program starts.
     if w.m.hostVars.has(node) { return }
     event(w, "declare", b.cell, node)
@@ -1044,6 +1058,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     if b.written && !dropped || wider && b.made != null { b.ty } else { -1 },
   )
   if b.written { findsWritten(w, n, node, slotType(w.ts, b.ty)) }
+  keepsTask(w, n, node, v, if b.written { b.ty } else { -1 })
   if !b.written || dropped { asOwn(w, v, n.letInit) }
   if dropped { gotShared(w, node, v) }
   bind(w, b)

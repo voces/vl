@@ -274,9 +274,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `serve` of `std:http` and `connect` of `std:websocket` |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer` and `connect` of `std:websocket`, but not `std:wasm` |
-| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer` and `connect` of `std:websocket`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
+| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `onDone` of `std:task`, `serve` of `std:http` and `connect` of `std:websocket` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `onDone` of `std:task` and `connect` of `std:websocket`, but not `std:wasm` |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task` and `connect` of `std:websocket`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -353,6 +353,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
+| `std:task` | `Task`, work that runs already and gives its answer later; you import it only to write the type ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `std:test` | writing tests in VL, run by `vl test` |
 | `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16)) |
 | `std:time` | the host's clock, and one that never goes back |

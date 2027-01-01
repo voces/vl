@@ -2002,7 +2002,8 @@ print(count(7)) // prints null
 **If the function returns no value**, a pure expression at the end only warns
 (`discarded-tail-value`), with the same fix. If the function is declared to return nothing, as with
 `: void`, the warning offers no `return`. A call there warns only if it does nothing else
-(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)).
+(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)), and one that gives a task is refused
+([statements.md §S1.2a](statements.md#s1-2a)).
 
 ```vl
 function f(x: i32) {
