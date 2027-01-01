@@ -16,7 +16,8 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
 other ignores; a build flag that one command that runs a program takes and another drops; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
-compiler in a worker losing another root's record; a wasm module that a command calls good and no rule has judged;
+compiler in a worker losing another root's record; a wasm module that a command calls good and no rule has judged; a program that gets another value, or another refusal, for an `extern` by whether it runs as machine
+code, as a module on an engine, in a batch or as a test;
 under `tools/vl/native.vl`, a kept result that outlives a change of any file, folder, tool or other kept result that its
 compile was told of.
 
@@ -84,6 +85,9 @@ compile was told of.
   have compiled (`compile_then_test`), so a file's tests may run before another file is compiled or its
   top level runs. With one worker, `-t` or `--no-capture`, every file is compiled, then every top level
   runs, then the tests. With under 4 GB free no test starts beside a compile. The seed plans and reports in file order either way.
+  A copy of the native `vl` compiles its file in the seed's own instance, which sets the memory flags itself (`cliTestStart`).
+- **`--extern`.** The seed reads the specs, and a host gives them their types (`main.rs:define_value`,
+  `tools/vl/externs.vl`). Where one command line serves many programs, the host says at the end which name none of them has.
 - **Host readers of the arguments.** `compiler_flag`, `root_flag`, `slash_path_args`, `seed_forms`, and
   `session_result`, which keys a run on its arguments up to the `--`.
 
@@ -113,7 +117,8 @@ compile was told of.
 - Which `vl` compiled is known by what the system says of its file, not by its bytes, so two builds to which a file system
   gives the same inode, size and times are taken for one. It ends when a build writes its own digest into the program.
 - `tools/vl/engine.vl` finds an engine, reads what a module needs and starts it as `js_engine.rs` does. The Rust copy
-  goes with that host.
+  goes with that host. So does its copy of how an `--extern` value is read and refused (`tools/vl/externs.vl`).
+- `tools/vl/version.vl` repeats the version of `scripts/vl-host/Cargo.toml`, which goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
   when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own

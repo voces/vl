@@ -6,11 +6,22 @@
 //
 // Nothing here waits: functions are called once the top-level code has ended, one at a time, until
 // every listener and connection is closed and no timer of `std:timer` is left. Only programs built
-// with `vl build --target=linux-x64` have it. No names but `localhost`, no TLS and no UDP.
+// with `vl build --target=linux-x64` have it. No TLS, and no UDP for programs.
 
-import { EINVAL, IoError, errnoName } from "std:fs"
+import {
+  EINVAL,
+  EIO,
+  ENOENT,
+  ETIMEDOUT,
+  IoError,
+  errnoName,
+  readFile,
+} from "std:fs"
 import { includes } from "std:array"
-import { zeroBytes } from "std:bytes"
+import { u16be, zeroBytes } from "std:bytes"
+import { randomBytes } from "std:random"
+import { split, startsWith, toLowerAscii } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
 import {
   Source,
   Timer,
@@ -30,6 +41,7 @@ export {
   ECONNREFUSED,
   ECONNRESET,
   EINVAL,
+  EIO,
   ENOENT,
   ETIMEDOUT,
   IoError,
@@ -59,13 +71,23 @@ export {
 //
 // **The address** is a TCP port, `{ port, host }`, or the path of a Unix socket, `{ path }`.
 // - `host` is `localhost` if it is left out, which only programs on the same machine reach. Otherwise it is an IPv4
-//   or IPv6 address in numbers. Listening at `0.0.0.0` or `::` takes connections from other machines, and a port that
-//   is open to all by mistake is a danger. Listening at `localhost` takes IPv4 connections alone, and `::1` the IPv6
-//   ones.
+//   or IPv6 address in numbers, or for `connect` also a name. Listening at `0.0.0.0` or `::` takes connections from
+//   other machines, and a port that is open to all by mistake is a danger. Listening at `localhost` takes IPv4
+//   connections alone, and `::1` the IPv6 ones.
 // - Port 0 has the system choose one, which is the listener's `port`.
 // - A socket's file that no program listens at any more is replaced. Any other file is left, and is an error. To tell
 //   them apart, `listen` connects to a socket that is there, which a program that listens at it sees as a connection
 //   that ends at once.
+//
+// **A name**, such as `example.com`, is looked up by each `connect`, in `/etc/hosts` and then by the name servers of
+// `/etc/resolv.conf`, without waiting.
+// - Its addresses are tried in turn, those of IPv4 first, and each but the last for 5 seconds.
+// - `localhost`, and a name that ends in `.localhost`, is always this machine.
+// - The ends that `/etc/resolv.conf` lists under `search` are added to a name as the system does it, and never to one
+//   that ends in a dot. A name server whose address has a `%`, as `fe80::1%eth0`, is left out.
+// - `close` gets `ENOENT` if a name has no address, `ETIMEDOUT` if no name server answers, and `EIO` if they fail.
+// - It gets `EINVAL` for what is no name: one with an empty part, a part of more than 63 characters, a last part that
+//   is a number, or others than ASCII letters, digits, `-` and `_`. Write other letters as `xn--…`.
 //
 // **Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and `close`
 // receives the reason if the other side can't be reached.
@@ -77,8 +99,8 @@ export {
 // still wait when the listener is closed are refused.
 
 // Where to listen or connect: a TCP port, or the path of a Unix socket. `host` is `localhost` unless
-// given, which only this machine reaches, or a numeric address; listening at `0.0.0.0` takes
-// connections from every IPv4 network, and at `::` from IPv6 ones too.
+// given, which only this machine reaches, or a numeric address; listening at `0.0.0.0` takes connections from
+// every IPv4 network, and at `::` from IPv6 ones too. `connect` also takes a name, as `example.com`.
 export type Address = { port: i32, host: string | null } | { path: string }
 
 // ── what is called for a connection ────────────────────────────────────────
@@ -138,6 +160,8 @@ export type Connection = new {
   sent: i32,
   // Where `connect` still has to try.
   tries: Place[],
+  // Stops what `connect` waits for.
+  stop: (() => void) | null,
   isOpen: boolean,
   isPaused: boolean,
   // No more is taken to be sent.
@@ -180,7 +204,7 @@ function failed(what: string, code: i32): IoError {
 
 // The same for an address that is none.
 function noPlace(what: string, a: Address): IoError {
-  const why = if a is { port: i32 } && (a.port < 0 || a.port > 65535) { "a port is 0 to 65535" } else { "the host is no address in numbers, and names are not looked up" }
+  const why = if a is { port: i32 } && !isPort(a.port) { "a port is 0 to 65535" } else if what == "listen" { "the host is no address in numbers" } else { "the host is no address and no name" }
   return { code: EINVAL, msg: "net.\{what} \{shown(a)}: EINVAL (\{why})" }
 }
 
@@ -228,17 +252,23 @@ export function close(self: Listener) {
   __net_close__(s.fd, self.path)
 }
 
-// Connects to `at` and calls `start` for what to call for the connection, which is also the result.
-// What is sent before `open` goes out first. If it can't connect, `close` gets the reason.
+// Connects to `at` and calls `start` for what to call for the connection, which is also the result. What is sent before
+// `open` goes out first. If it can't connect, `close` gets the reason. A name is looked up each time, in `/etc/hosts` or by
+// name servers, and its addresses are tried in turn: `ENOENT` says that it has none, `ETIMEDOUT` that no name server
+// answers, and `EIO` that they fail.
 export function connect(
   at: Address,
   start: (Connection) => Handlers,
 ): Connection {
   const c = newConnection(placesOf(at))
-  if c.tries.length == 0 {
-    over(c, noPlace("connect", at))
-  } else {
+  if c.tries.length > 0 {
     tryNext(c, 0, shown(at))
+  } else if !(at is { path: string })
+    && isPort(at.port)
+    && isName(at.host ?? "") {
+    lookUp(c, (at.host ?? "").toLowerAscii(), at.port, shown(at))
+  } else {
+    over(c, noPlace("connect", at))
   }
   c.handlers = start(c)
   return c
@@ -340,6 +370,7 @@ function newConnection(tries: Place[]): Connection {
     first: 0,
     sent: 0,
     tries,
+    stop: null,
     isOpen: false,
     isPaused: false,
     isEnding: false,
@@ -388,6 +419,9 @@ function rest(l: Listener, s: Source) {
   })
 }
 
+// How long a place may take if there is another one, in milliseconds.
+const PATIENCE = 5000
+
 // Connects to the next place. `first` is why the first one failed, or 0.
 function tryNext(c: Connection, first: i32, name: string) {
   let why = first
@@ -406,6 +440,7 @@ function tryNext(c: Connection, first: i32, name: string) {
           ready(c, what)
           return
         }
+        halt(c)
         const e = __net_error__(fd)
         if e < 0 {
           shut(c)
@@ -416,6 +451,15 @@ function tryNext(c: Connection, first: i32, name: string) {
       })
       if !(s is i32) {
         c.source = s
+        // This machine itself answers sooner or later.
+        if c.tries.length > 0 && p.at !== HERE {
+          const late = startTimer(PATIENCE, false, (_) => {
+            c.stop = null
+            shut(c)
+            tryNext(c, if why == 0 { -ETIMEDOUT } else { why }, name)
+          })
+          c.stop = () => { late.cancel() }
+        }
         return
       }
       __net_close__(fd, noPath)
@@ -561,6 +605,12 @@ function leave(c: Connection, fd: i32) {
   c.part = () => { gone(s) }
 }
 
+function halt(c: Connection) {
+  const f = c.stop
+  c.stop = null
+  if f != null { f() }
+}
+
 function shut(c: Connection) {
   const s = c.source
   if s == null { return }
@@ -576,6 +626,7 @@ function over(c: Connection, why: IoError | null) {
   c.waits = []
   c.unsent = 0
   c.tries = []
+  halt(c)
   shut(c)
   callSoon(() => {
     const f = c.handlers?.close
@@ -588,11 +639,13 @@ function over(c: Connection, why: IoError | null) {
 const HERE: u8[] = [127, 0, 0, 1]
 const HERE_6: u8[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
 
+function isPort(n: i32): boolean { return n >= 0 && n <= 65535 }
+
 // The places that `a` names, in the order to try them: none if it is no address.
 function placesOf(a: Address): Place[] {
   if a is { path: string } { return [{ at: a.path.bytes(), port: -1 }] }
   const port = a.port
-  if port < 0 || port > 65535 { return [] }
+  if !isPort(port) { return [] }
   const host = a.host ?? "localhost"
   if host == "localhost" { return [{ at: HERE, port }, { at: HERE_6, port }] }
   const at = fourOf(host) ?? sixOf(host)
@@ -657,4 +710,420 @@ function groupsOf(s: string, mayEndInFour: boolean): u8[] | null {
 
 function digitOf(c: i32): i32 {
   return if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { -1 }
+}
+
+// ── names ────────────────────────────────────────────────────────────────────
+
+// Whether `s` can be the name of a host. What ends in a number is meant as an address, as `127.1`.
+function isName(s: string): boolean {
+  const parts = s.split(".")
+  // One dot at the end says that nothing is to be added.
+  if parts.length > 1 && parts[parts.length - 1] == "" { parts.pop() }
+  let length = 0
+  let hasLetter = false
+  for part in parts {
+    if part == "" || part.length > 63 { return false }
+    length += part.length + 1
+    hasLetter = false
+    for c in part.bytes() {
+      if c < '0' || c > '9' { hasLetter = true }
+      if digitOf(c) < 0
+        && !(c >= 'g' && c <= 'z')
+        && !(c >= 'G' && c <= 'Z')
+        && c != '-'
+        && c != '_' {
+        return false
+      }
+    }
+  }
+  const last = parts[parts.length - 1]
+  return hasLetter && length <= 254 && !last.toLowerAscii().startsWith("0x")
+}
+
+// What the system says of name servers: where they are, what to add to a name, from how many dots on it is tried as it is
+// first, how many milliseconds a server has, and how often each is asked.
+type Resolver = {
+  servers: u8[][],
+  ends: string[],
+  dots: i32,
+  wait: i32,
+  rounds: i32,
+}
+
+// A search for the addresses of a name.
+type Search = {
+  by: Resolver,
+  // The names still to ask for, the one that is asked for first.
+  names: string[],
+  // How many servers were asked for it.
+  asked: i32,
+  // The two questions, for IPv4 and for IPv6, and the addresses each has brought, or null without an answer.
+  questions: u8[][],
+  found: (u8[][] | null)[],
+  // Which of them are asked again over TCP.
+  isWhole: boolean[],
+  sources: Source[],
+  late: Timer | null,
+  // Whether this server failed at one of them, whether any server has said something for this name, and whether the
+  // servers failed at one of the names.
+  hasFault: boolean,
+  isHeard: boolean,
+  isUnsure: boolean,
+  done: (u8[][], IoError | null) => void,
+}
+
+const DNS = 53
+// Type A and type AAAA.
+const KINDS = [1, 28]
+
+// Connects to the addresses of `host`, which is in lower case.
+function lookUp(c: Connection, host: string, port: i32, name: string) {
+  const name0 = if host.endsWith(".") { host.slice(0, host.length - 1) } else { host }
+  const go = (found: u8[][]) => {
+    for at in found { c.tries.push({ at, port }) }
+    tryNext(c, 0, name)
+  }
+  if name0 == "localhost" || name0.endsWith(".localhost") {
+    go([HERE, HERE_6])
+    return
+  }
+  const here = inHosts(name0)
+  if here.length > 0 {
+    go(here)
+    return
+  }
+  const by = resolver()
+  const isFirst = name0.split(".").length > by.dots
+  const names: string[] = if isFirst { [name0] } else { [] }
+  if name0 == host {
+    for e in by.ends {
+      if name0.length + e.length < 253 { names.push("\{name0}.\{e}") }
+    }
+  }
+  if !isFirst { names.push(name0) }
+  const r: Search = {
+    by,
+    names,
+    asked: 0,
+    questions: [],
+    found: [],
+    isWhole: [],
+    sources: [],
+    late: null,
+    hasFault: false,
+    isHeard: false,
+    isUnsure: false,
+    done: (found, why) => {
+      c.stop = null
+      if why == null {
+        go(found)
+      } else {
+        over(c, { code: why.code, msg: "net.connect \{name}: \{why.msg}" })
+      }
+    },
+  }
+  c.stop = () => { leaveServer(r) }
+  // `start` of `connect` comes first.
+  callSoon(() => {
+    if !c.isOver { askNext(r) }
+  })
+}
+
+function wordsOf(line: string): string[] {
+  const out: string[] = []
+  for a in line.split(" ") {
+    for b in a.split("\t") {
+      if b != "" && b != "\r" { out.push(b) }
+    }
+  }
+  return out
+}
+
+// A file of the system, in which not everyone writes UTF-8: "" if it can't be read.
+function textOf(path: string): string {
+  const b = readFile(path)
+  return if b is IoError { "" } else { b.decodeUtf8Lossy() }
+}
+
+// The addresses that `/etc/hosts` has for `name`, those of IPv4 first.
+function inHosts(name: string): u8[][] {
+  const text = textOf("/etc/hosts")
+  const four: u8[][] = []
+  const six: u8[][] = []
+  const all = text.toLowerAscii()
+  // Some of these files have a hundred thousand lines.
+  if !all.includes(name) { return four }
+  for line in all.split("\n") {
+    if !line.includes(name) { continue }
+    const words = wordsOf(line.split("#")[0].split("\r")[0])
+    if words.length < 2 || !words.slice(1, words.length).includes(name) {
+      continue
+    }
+    const a = fourOf(words[0])
+    const b = if a == null { sixOf(words[0]) } else { null }
+    if a != null { four.push(a) }
+    if b != null { six.push(b) }
+  }
+  return [...four, ...six]
+}
+
+function resolver(): Resolver {
+  const r: Resolver = { servers: [], ends: [], dots: 1, wait: 5, rounds: 2 }
+  for line in textOf("/etc/resolv.conf").split("\n") {
+    const words = wordsOf(line.split("\r")[0])
+    if words.length < 2 { continue }
+    const rest = words.slice(1, words.length)
+    if words[0] == "nameserver" {
+      const at = fourOf(rest[0]) ?? sixOf(rest[0])
+      if at != null && r.servers.length < 3 { r.servers.push(at) }
+    } else if words[0] == "search" || words[0] == "domain" {
+      r.ends = []
+      for w in rest {
+        // Here a dot at the end adds nothing.
+        const e = if w.endsWith(".") { w.slice(0, w.length - 1) } else { w }
+        if isName(e) { r.ends.push(e.toLowerAscii()) }
+      }
+    } else if words[0] == "options" {
+      for w in rest {
+        r.dots = option(w, "ndots:", r.dots, 0, 15)
+        r.wait = option(w, "timeout:", r.wait, 1, 30)
+        r.rounds = option(w, "attempts:", r.rounds, 1, 5)
+      }
+    }
+  }
+  if r.servers.length == 0 { r.servers.push(HERE) }
+  r.wait *= 1000
+  return r
+}
+
+// The number behind `name` in `word`, from `least` to `most`, or `old` if `word` is another option.
+function option(
+  word: string,
+  name: string,
+  old: i32,
+  least: i32,
+  most: i32,
+): i32 {
+  if !word.startsWith(name) || word.length == name.length { return old }
+  let n = 0
+  for c in word.slice(name.length, word.length).bytes() {
+    if c < '0' || c > '9' { return old }
+    n = n * 10 + (c - '0')
+    if n > most { n = most }
+  }
+  return if n < least { least } else { n }
+}
+
+// Ends what goes on with one server.
+function leaveServer(r: Search) {
+  r.late?.cancel()
+  for s in r.sources {
+    s.release()
+    __net_close__(s.fd, noPath)
+  }
+  r.sources = []
+}
+
+// Asks the next server for the addresses of the first name.
+function askNext(r: Search) {
+  leaveServer(r)
+  const servers = r.by.servers
+  if r.asked == servers.length * r.by.rounds {
+    if r.isHeard {
+      r.isUnsure = true
+      nextName(r)
+    } else {
+      fail(r, ETIMEDOUT, "ETIMEDOUT (no name server answers)")
+    }
+    return
+  }
+  const server = servers[r.asked % servers.length]
+  r.asked += 1
+  r.found = [null, null]
+  r.isWhole = [false, false]
+  r.hasFault = false
+  // An answer that is made up has to guess these numbers and the port.
+  r.questions = KINDS.map((kind) => question(r.names[0], kind))
+  const fd = __net_datagrams__(server, DNS)
+  if fd < 0 {
+    unasked(r, fd)
+    return
+  }
+  const s = hold(fd, READ, (_, _) => {
+    const n = __net_read__(fd, buffer)
+    if n == EAGAIN { return }
+    if n < 0 {
+      giveUp(r)
+    } else {
+      answered(r, server, buffer.slice(0, n), false)
+    }
+  })
+  if s is i32 {
+    __net_close__(fd, noPath)
+    unasked(r, s)
+    return
+  }
+  r.sources.push(s)
+  r.late = startTimer(r.by.wait, false, (_) => { giveUp(r) })
+  for q in r.questions {
+    if __net_send__(fd, q, 0) < 0 {
+      askNext(r)
+      return
+    }
+  }
+}
+
+// Without room for a socket, no server can be asked.
+function unasked(r: Search, e: i32) {
+  if NO_ROOM.includes(e) { fail(r, -e, errnoName(-e)) } else { askNext(r) }
+}
+
+// Goes on without what this server still owes.
+function giveUp(r: Search) {
+  if r.found.some((f) => f != null && f.length > 0) {
+    settle(r)
+  } else {
+    askNext(r)
+  }
+}
+
+// Ends the search with the addresses that are found.
+function settle(r: Search) {
+  leaveServer(r)
+  const f = r.done
+  f([...(r.found[0] ?? []), ...(r.found[1] ?? [])], null)
+}
+
+function fail(r: Search, code: i32, msg: string) {
+  leaveServer(r)
+  const f = r.done
+  f([], { code, msg })
+}
+
+function nextName(r: Search) {
+  r.names = r.names.slice(1, r.names.length)
+  r.asked = 0
+  r.isHeard = false
+  if r.names.length > 0 { askNext(r) }
+  else if r.isUnsure { fail(r, EIO, "EIO (the name servers failed)") }
+  else { fail(r, ENOENT, "ENOENT (no such host, or one without an address)") }
+}
+
+// How long the other answer may take once there is an address, in milliseconds.
+const LATER = 100
+
+// Takes what a server said. What is no answer to one of the questions is as if it hadn't come.
+function answered(r: Search, server: u8[], b: u8[], isWhole: boolean) {
+  const k = r.questions.findIndex(
+    (q) => b.length >= 12 && b[0] == q[0] && b[1] == q[1],
+  )
+  if k < 0 || r.found[k] != null { return }
+  const a = addressesIn(b, r.questions[k], if k == 0 { 4 } else { 16 })
+  if a == null { return }
+  r.isHeard = true
+  // One that is cut short at its first address has to come again, over TCP.
+  if !isWhole && (b[2] & 2) != 0 && !(a is string) && a.length == 0 {
+    if !r.isWhole[k] {
+      r.isWhole[k] = true
+      askWhole(r, server, k)
+    }
+    return
+  }
+  if a is string { r.hasFault = true }
+  r.found[k] = if a is string { [] } else { a }
+  const other = r.found[1 - k]
+  if other == null {
+    // The one for IPv4 comes first also in use, so it has its full time.
+    if k == 0 && !(a is string) && a.length > 0 {
+      r.late?.cancel()
+      r.late = startTimer(LATER, false, (_) => { giveUp(r) })
+    }
+  } else if other.length > 0 || !(a is string) && a.length > 0 {
+    settle(r)
+  } else if r.hasFault {
+    askNext(r)
+  } else {
+    nextName(r)
+  }
+}
+
+// Asks question `k` again over TCP, where the length stands before each message.
+function askWhole(r: Search, server: u8[], k: i32) {
+  const fd = __net_connect__(server, DNS)
+  if fd < 0 {
+    giveUp(r)
+    return
+  }
+  const q = r.questions[k]
+  const got: u8[] = []
+  let isSent = false
+  const s = hold(fd, WRITE, (s, _) => {
+    if !isSent {
+      isSent = true
+      const n = __net_send__(fd, [0, q.length as! u8, ...q], 0)
+      if n < q.length + 2 || s.ask(READ) < 0 { giveUp(r) }
+      return
+    }
+    const n = __net_read__(fd, buffer)
+    if n == EAGAIN { return }
+    if n <= 0 {
+      giveUp(r)
+      return
+    }
+    got.push(...buffer.slice(0, n))
+    if got.length < 2 || got.length < 2 + got.u16be(0) { return }
+    s.ask(0)
+    answered(r, server, got.slice(2, 2 + got.u16be(0)), true)
+  })
+  if s is i32 {
+    __net_close__(fd, noPath)
+    giveUp(r)
+  } else {
+    r.sources.push(s)
+  }
+}
+
+// Asks for the addresses of one kind that `name` has.
+function question(name: string, kind: i32): u8[] {
+  const q: u8[] = [...randomBytes(2), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+  for part in name.split(".") { q.push(part.length as! u8, ...part.bytes()) }
+  q.push(0, 0, kind as! u8, 0, 1)
+  return q
+}
+
+// How many addresses of one kind are used.
+const MOST = 16
+
+// The addresses of `size` bytes in the answer `b` to `q`: null if it is none, and a text if the server failed.
+function addressesIn(b: u8[], q: u8[], size: i32): u8[][] | string | null {
+  if b[2] < 128 { return null }
+  const code = b[3] & 15
+  // A server that doesn't understand the question may leave it out.
+  if code != 0 && code != 3 && b.length == 12 { return "fault" }
+  if b.length < q.length || b.u16be(4) != 1 { return null }
+  for i in 12 until q.length {
+    const c = b[i]
+    if c != q[i] && (c < 'A' || c > 'Z' || c + 32 != q[i]) { return null }
+  }
+  if code != 0 && code != 3 { return "fault" }
+  const out: u8[][] = []
+  let at = q.length
+  // One that says it is cut short may end anywhere.
+  let isBroken = false
+  for _ in 0 until b.u16be(6) {
+    // The name, whose end may be elsewhere.
+    while at < b.length && b[at] != 0 && b[at] < 192 { at += b[at] + 1 }
+    if at >= b.length { isBroken = true; break }
+    at += if b[at] == 0 { 1 } else { 2 }
+    if at + 10 > b.length { isBroken = true; break }
+    const isOurs = b.u16be(at) == q.u16be(q.length - 4) && b.u16be(at + 2) == 1
+    const n = b.u16be(at + 8)
+    at += 10
+    if at + n > b.length { isBroken = true; break }
+    if isOurs && n == size && out.length < MOST {
+      out.push(b.slice(at, at + n))
+    }
+    at += n
+  }
+  return if isBroken && out.length == 0 && (b[2] & 2) == 0 { "fault" } else { out }
 }

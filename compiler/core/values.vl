@@ -91,6 +91,7 @@ import {
   OpenType,
   Places,
   SETTLED,
+  Shown,
   Store,
   Takes,
   Write,
@@ -153,6 +154,7 @@ import {
 } from "./made"
 import {
   NO,
+  areReadApart,
   functionsIn,
   holdsAny,
   holdsFunc,
@@ -160,6 +162,7 @@ import {
   isAny,
   isKnown,
   isOneOf,
+  isReadApart,
   isRecord,
   isSlotAny,
   isUnsaid,
@@ -212,7 +215,7 @@ import {
   wideOf,
 } from "./shapes"
 import { givingAny, split } from "./joins"
-import { Puts, newPuts, putInto } from "./storage"
+import { Puts, foundAs, newPuts, putInto } from "./storage"
 import {
   heldAt,
   isView,
@@ -939,6 +942,9 @@ export type Run = {
   // the try gave the variables that functions share goes then (`module.vl:settleModule`).
   dropped: Set<string>,
   drops: boolean,
+  // What the start finds of the variables that functions share and that their own walks didn't have, by the variable's key
+  // (`handed_facts.vl:handToCell`).
+  hands: Map<string, { cell: Instance, shown: Shown[] }>,
   waited: boolean,
   takes: Takes,
   walks: i32,
@@ -2793,12 +2799,14 @@ function deliveredNow(
     && !functionsGo(w, from, to, node) {
     return v.op
   }
-  // Functions are stored alike whatever a type says of them, so only this tells which come to a place.
+  // Functions are stored alike whatever a type says of them, so only this tells which come to a place. So for a record that
+  // another member of the place reads a number in as another type: a test may find it to be that one.
   if !slot
     && isHeld(w.ts, to)
-    && holdsFunc(w.ts, to)
-    && (namesFunc(w.ts, from)
-      || !same(w.ts, slotType(w.ts, from), slotType(w.ts, to))) {
+    && (holdsFunc(w.ts, to)
+      && (namesFunc(w.ts, from)
+      || !same(w.ts, slotType(w.ts, from), slotType(w.ts, to)))
+      || membersOf(w.ts, to).length > 1 && isReadApart(w.ts, from, to)) {
     puts(w, v.ty, slotType(w.ts, to), node)
   }
   if isBox(w.ts, to) || isBox(w.ts, from) {
@@ -3320,9 +3328,61 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
   }
   for m in membersOf(w.ts, ownOf(w.ts, to)) {
     w.writes.push(
-      { to: given(w.opens, m), name, value: given(w.opens, v.ty), node },
+      {
+        to: given(w.opens, m),
+        name,
+        value: given(w.opens, v.ty),
+        node,
+        isRead: false,
+      },
     )
   }
+}
+
+// Logs that a test found a value of type `t` to be an `x`: a member with a record that reads a number as another type than
+// one of `x` comes as an `x` from there on.
+export function comesAs(w: Walk, t: i32, x: i32, node: i32) {
+  if !isReadApart(w.ts, t, x) { return }
+  for m in membersOf(w.ts, t) {
+    if readAt(w.ts, m).some((k) => areReadApart(w.ts, k, x)) {
+      foundAs(w.ts, w.puts, given(w.opens, m), given(w.opens, x), node)
+    }
+  }
+}
+
+// Forgets that read `node` asks which record it is of, where a cast makes one type of every number that it may give: what
+// that gives is the same by each. The walk of `node` began after the first `had` logs: another walk of it, as for another
+// field of a record, may ask. Of a record of a nominal type the code asks for the name, which no test tells.
+export function readAsOne(w: Walk, node: i32, had: i32) {
+  if w.writes.length == had { return }
+  const at = bare(node)
+  const asks = (x: Write) => !x.isRead
+    || x.node != at
+    || membersOf(w.ts, x.to).some((m) => isNew(w.ts, slotType(w.ts, m)))
+  const left = w.writes.slice(had, w.writes.length).filter(asks)
+  w.writes = w.writes.slice(0, had).concat(left)
+}
+
+// The same where the text of `node`, of type `t`, is asked for: a number has one text at each of these types. That of an
+// `f32` is another as an `f64`.
+export function readAsText(w: Walk, t: i32, node: i32, had: i32) {
+  const isPlain = (m: i32) => isSmall(m) || [I32, I64, U32, U64, F64, NULL].includes(m)
+  if membersOf(w.ts, t).every((m) => isPlain(shapeOf(w.ts, m))) {
+    readAsOne(w, node, had)
+  }
+}
+
+// Logs that field `name` of a value of type `t` is read by whether that is a `one`.
+export function readsBy(w: Walk, t: i32, name: string, one: i32, node: i32) {
+  w.writes.push(
+    {
+      to: given(w.opens, t),
+      name,
+      value: given(w.opens, one),
+      node,
+      isRead: true,
+    },
+  )
 }
 
 // Logs that a value of type `ty` went to field `name` of a record, `NEVER` where that isn't told.

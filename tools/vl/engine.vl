@@ -2,15 +2,20 @@
 // into a directory with the JavaScript that serves it (`scripts/vl-host/src/engine_shim.mjs`, `runtime/loader.js`) and
 // what that is told, `config.json`. A trap comes back as `trap.txt` there.
 
+import { mapIndexed } from "std:array"
+import { encodeHexI64 } from "std:bytes"
 import { getEnv } from "std:env"
-import { ensureDir, readTextFile, stat, writeFile } from "std:fs"
+import { ensureDir, readTextFile, removeFile, stat, writeFile } from "std:fs"
 import { IoError } from "std:process"
-import { dirname, joinPath } from "std:path"
+import { joinPath } from "std:path"
 import { join, split } from "std:str"
 import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import { parseI32 } from "std:fmt"
+import { JsonError, toJson } from "std:json"
+import { ABI_BOOL, ABI_CHOICE, ABI_SCALAR } from "../../compiler/abi_kinds"
+import { Extern } from "../../compiler/core/closed"
 import { SERVED_EXTERNS } from "../../compiler/core/served"
-import { variables } from "../../compiler/native/linux"
+import { makeDirs, variables } from "../../compiler/native/linux"
 import { trapReportOf } from "../../compiler/trap_report"
 import {
   WasmCursor,
@@ -21,6 +26,7 @@ import {
   wcU32,
   wcValType,
 } from "../../compiler/wasm_read"
+import { Define, Wrong, valuesOf } from "./externs"
 import { carriedEngine } from "./native_carried"
 
 type Kind = { name: string, variable: string, shown: string }
@@ -74,21 +80,24 @@ function canRun(path: string): boolean {
 
 // ── what a module asks of its host ───────────────────────────────────────────
 
-// Its functions of the floor, its `extern` functions and globals, and whether it has a memory that threads share.
+// Its functions of the floor, what it takes from the module `extern` that no host has, and whether it has a memory that
+// threads share. `varied` are the variables among them that it may change.
 type Needs = {
   floor: string[],
-  functions: string[],
-  globals: string[],
+  externs: Extern[],
+  varied: Set<string>,
   isShared: boolean,
+  booleans: Set<string>,
 }
 
 // Null for a module that does not read.
 function needsOf(module: u8[]): Needs | null {
   const needs: Needs = {
     floor: [],
-    functions: [],
-    globals: [],
+    externs: [],
+    varied: Set(),
     isShared: false,
+    booleans: Set(),
   }
   const c = wcNew(module, 0, module.length)
   wcPreamble(c)
@@ -99,6 +108,7 @@ function needsOf(module: u8[]): Needs | null {
     if c.failed || size < 0 || size > c.end - c.pos { return null }
     const end = c.pos + size
     const part = wcNew(module, c.pos, end)
+    if id == 0 && readName(part) == "vl-abi" { readBooleans(part, needs) }
     if id == 2 { readImports(part, needs) }
     if id == 5 {
       for _i in 0 until wcU32(part) {
@@ -121,8 +131,11 @@ function readImports(c: WasmCursor, needs: Needs) {
     match wcByte(c) {
       0 | 0x20 => {
         wcU32(c)
-        if isExtern { needs.functions.push(name) }
-        else if from == "imports" { needs.floor.push(name) }
+        if isExtern && !SERVED_EXTERNS.includes(name) {
+          needs.externs.push({ name, isFunction: true, type: "" })
+        } else if from == "imports" {
+          needs.floor.push(name)
+        }
       }
       1 => {
         wcValType(c)
@@ -130,9 +143,14 @@ function readImports(c: WasmCursor, needs: Needs) {
       }
       2 => readMemory(c, needs)
       3 => {
+        const at = c.pos
         wcValType(c)
-        wcByte(c)
-        if isExtern { needs.globals.push(name) }
+        const number = numberOf(c.b[at])
+        const isVaried = wcByte(c) == 1
+        if isExtern {
+          needs.externs.push({ name, isFunction: false, type: number })
+          if isVaried { needs.varied.add(name) }
+        }
       }
       4 => {
         wcByte(c)
@@ -153,6 +171,46 @@ function readName(c: WasmCursor): string {
   }
   c.pos += size
   return decodeUtf8Lossy(c.b.slice(c.pos - size, c.pos))
+}
+
+// The type of a number by its byte, or "".
+function numberOf(byte: i32): string {
+  return match byte {
+    0x7f => "i32"
+    0x7e => "i64"
+    0x7d => "f32"
+    0x7c => "f64"
+    _ => ""
+  }
+}
+
+// Reads section `vl-abi` (`docs/architecture/js-embed.md`), which says which of the module's variables of the host's are
+// booleans: four lists of rows, each a name and the kinds of what it takes and of what it gives, the last of variables.
+function readBooleans(c: WasmCursor, needs: Needs) {
+  const kind = (): i32 => {
+    const k = wcByte(c)
+    if k == ABI_SCALAR { wcU32(c) }
+    if (k & ABI_CHOICE) != 0 {
+      for _i in 0 until wcU32(c) {
+        if c.failed { break }
+        readName(c)
+      }
+    }
+    return k
+  }
+  const generation = wcByte(c)
+  if generation != 1 && generation != 2 { return }
+  for list in 0 until 4 {
+    for _i in 0 until wcU32(c) {
+      const name = readName(c)
+      for _j in 0 until wcU32(c) {
+        if c.failed { return }
+        kind()
+      }
+      if kind() == ABI_BOOL && list == 3 { needs.booleans.add(name) }
+      if c.failed { return }
+    }
+  }
 }
 
 function readMemory(c: WasmCursor, needs: Needs) {
@@ -215,13 +273,16 @@ function rawVariables(): string {
 // Why a module can't run, and the exit code of a `vl run` of it: 2 where the command line asks for what can't be.
 export type Refusal = { why: string, code: i32 }
 
-// Writes what `engine` needs to run `module` with arguments `args` into the new directory `dir`: the command line that
-// starts it, or why it can't run.
+// Writes what `engine` needs to run `module` with arguments `args` into the directory `dir`: the command line that starts
+// it, or why it can't run. `defines` has the values of its host's variables, whose names it adds to `used`, which is null
+// where no other module gets them.
 export function commandOf(
   engine: Engine,
   module: u8[],
-  args: readonly string[],
+  args: readonly u8[][],
   dir: string,
+  defines: readonly Define[],
+  used: Set<string> | null = null,
 ): string[] | Refusal {
   const needs = needsOf(module)
   if needs == null { return { why: "the module does not decode", code: 1 } }
@@ -231,16 +292,26 @@ export function commandOf(
       code: 2,
     }
   }
-  const unknown = needs.functions.find((f) => !SERVED_EXTERNS.includes(f))
-  if unknown != null { return { why: notProvided(unknown), code: 1 } }
-  if needs.globals.length > 0 {
-    return {
-      why: "extern `\{needs.globals[0]}` is not supplied, and `--extern` is not served by this build of the compiler",
-      code: 1,
-    }
-  }
+  const externs = needs.externs.map(
+    (x) => if needs.booleans.has(x.name) { { name: x.name, isFunction: false, type: "boolean" } } else { x },
+  )
+  const values = valuesOf(externs, defines, false, used == null)
+  if values is Wrong { return { why: values.why, code: 1 } }
+  const variables = needs.externs.filter((x) => !x.isFunction)
+  for x in variables { used?.add(x.name) }
+  const given = toJson(
+    variables.mapIndexed(
+      (x, i) => ({
+        name: x.name,
+        type: x.type,
+        mutable: needs.varied.has(x.name),
+        value: "0x" + encodeHexI64(values[i]),
+      }),
+    ),
+  )
+  if given is JsonError { return { why: given.msg, code: 1 } }
   const allows = getEnv("VL_DENO_FLAGS")
-  const config = "{\"engine\":\"\{engine.name}\",\"denoFlagsOverridden\":\{allows != null},\"args\":[\{join(args.map((a) => jsonBytes(a.bytes())), ",")}],\"rawEnv\":[\{rawVariables()}],\"externs\":[]}\n"
+  const config = "{\"engine\":\"\{engine.name}\",\"denoFlagsOverridden\":\{allows != null},\"args\":[\{join(args.map((a) => jsonBytes(a)), ",")}],\"rawEnv\":[\{rawVariables()}],\"externs\":\{given}}\n"
   const files = [
     { name: "program.wasm", bytes: module },
     { name: "config.json", bytes: config.bytes() },
@@ -248,7 +319,10 @@ export function commandOf(
     { name: "vl-bunfig.toml", bytes: [] },
     ...carriedEngine.map((m) => ({ name: m.name, bytes: m.src.bytes() })),
   ]
-  let bad = ensureDir(dir)
+  // It is the user's alone, as the program's arguments and some variables are in it.
+  let bad = if makeDirs(dir.bytes(), 0o700) == 0 { null } else { ensureDir(dir) }
+  // One that an earlier run left.
+  removeFile(dir.joinPath("trap.txt"))
   for f in files { bad = bad ?? writeFile(dir.joinPath(f.name), f.bytes) }
   if bad != null { return { why: bad.msg, code: 1 } }
   return [
@@ -257,10 +331,6 @@ export function commandOf(
     dir.joinPath("shim.mjs"),
     dir,
   ]
-}
-
-export function notProvided(name: string): string {
-  return "extern function `\{name}` is declared but this host does not provide it (`vl` implements: \{join(SERVED_EXTERNS, ", ")})"
 }
 
 function flagsOf(

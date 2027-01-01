@@ -1314,7 +1314,8 @@ export async function load(source, options = {}) {
   const externGlobalRows = new Map((abi?.externGlobals ?? []).map((r) => [r.name, r]));
   /** @type {Record<string, Record<string, any>>} */
   const imports = { imports: {}, extern: {}, env: {} };
-  for (const imp of WebAssembly.Module.imports(module)) {
+  const all = WebAssembly.Module.imports(module);
+  for (const imp of all) {
     if (imp.module === "imports") {
       if (imp.name in prints) imports.imports[imp.name] = prints[/** @type {keyof typeof prints} */ (imp.name)];
       else if (imp.name in hostImports) imports.imports[imp.name] = hostImports[imp.name];
@@ -1326,13 +1327,13 @@ export async function load(source, options = {}) {
       else if (imp.name === "__timer_next__") imports.imports[imp.name] = turnIn;
       else if (Object.hasOwn(socketRows, imp.name)) imports.imports[imp.name] = socketRows[imp.name];
       else if (FLOOR.test(imp.name)) {
-        const prefix = FLOOR.exec(imp.name)?.[1] ?? "";
+        // One that only a native program has comes first, as no other advice would help.
+        const row = all.find((i) => i.module === "imports" && FLOOR_NATIVE.includes(FLOOR.exec(i.name)?.[1] ?? ""));
+        const prefix = FLOOR.exec((row ?? imp).name)?.[1] ?? "";
         const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (prefix)];
         throw new VlLoadError(
           `the module imports \`${mod}\`, which this host does not provide; ${
-            FLOOR_NATIVE.includes(prefix)
-              ? "build it with `vl build --target=linux-x64`"
-              : "run it with `vl run`"
+            row ? "build it with `vl build --target=linux-x64`" : "run it with `vl run`"
           }`,
         );
       } else throw new VlLoadError(`the module imports \`${imp.name}\`, which this loader does not know`);
