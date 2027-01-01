@@ -331,6 +331,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:buffer` | byte buffers, and records as rows of bytes in one |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
+| `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.15](#std3-15)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program |
 | `std:env` | the environment that the program started with |
@@ -506,3 +507,53 @@ code 1. A read never traps, and never gives you an error.
 > stops, so `vl run gen.vl | head` ends. 141 is what a shell reports in that case, and it is an exit code so
 > that every engine can give it. It replaces the code of `exit`, because without holding output back, the
 > program would have stopped at the write. It does not replace a trap, because a bug must not be hidden.
+
+### <a id="std3-15"></a>**STD3.15** Changes to a record
+
+`clone`, `with` and `assign` of `std:copy` take changes for a value `x`, which only these three functions check like this:
+
+**Changes.** In a record, the changes give some of its fields:
+- A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value,
+  also a field that can be `null`. The same goes for one whose inner record leaves out a field.
+- Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
+  unit as its player.
+- A whole record that exists already has to fit its field as anywhere. It is refused if it stores a field differently, as an
+  `i32` for an `f64`, unless that field is `readonly` ([records.md §T4.5](records.md#t4-5)).
+- A record of a `new` type is never merged into one of another type, and replaces one only with `as`
+  ([functions.md §T10.2](functions.md#t10-2)).
+- A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
+  no record, the changes are its new value.
+
+Each value has to fit its field, and an error is at the field, or at the
+argument where the changes are a variable. Changes cannot name a field that the record does not have, also not in a
+variable. Only a whole record that replaces a field may have more fields ([records.md §T4.6](records.md#t4-6)).
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { hp: i32, pos: { x: f64, y: f64 } | null }
+const base: Unit = { hp: 10, pos: null }
+const a = base.clone({ hq: 0 }) // refused: this object literal sets `hq`, which Unit does not declare
+const b = base.clone({ hp: "x" }) // refused: field `hp`: expected i32, got "x"
+const c = base.clone({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
+```
+
+```vl
+import { clone } from "std:copy"
+
+const base: { pos: { x: f64, y: f64 } } = { pos: { x: 1, y: 2 } }
+const v: { x: i32, y: i32 } = { x: 7, y: 8 }
+const b = base.clone({ pos: v }) // refused: they store field `x` differently
+```
+
+The changes can also be a variable or a parameter without a type.
+
+> Why: Merging stops at a union and at `null`, because there may be no record to merge into. No type says "any of these
+> fields". A function of yours takes them as a parameter without a type.
+
+> Status: partial: a call with the changes first, as `clone(changes: c, self: x)`, is refused for some changes that fit, and so
+> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record that an
+> `if` or a `match` gives, if it has some of the fields or holds one of a `new` type, what you write out has the type that it
+> would have alone. So it may be refused where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an
+> `f64[]`, a record for a `new` type, or a whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of
+> `clone`, `with` or `assign` itself, or give it its type first.
