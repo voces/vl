@@ -315,8 +315,9 @@ declarations and [T11.1](functions.md#t11-1) for `typeof`.
 - **A type goes as far to the right as it can.** So `(i32) => i32 | null` is a function that returns
   `i32 | null`.
 - **Only a declaration** can write the members of its union on lines of their own, and a `|` before the
-  first one. That `|` means nothing, and `vl fmt` removes it. Everywhere else a type stays on one line,
-  except for the parts inside `{ }`, `< >` and `( )`, and after a `=>`.
+  first one. That `|` means nothing, and `vl fmt` removes it unless a comment stands beside it.
+  Everywhere else a type stays on one line, except for the parts inside `{ }`, `< >` and `( )`, and
+  after a `=>`.
 - **After `as` there is one `typeAtom`**, so `x as i32 | y` is `(x as i32) | y`. A `<` after a type that
   takes no type arguments is a comparison, as in `x as f64 < y`. After one that takes them, write
   `(x as Box) < y`.
