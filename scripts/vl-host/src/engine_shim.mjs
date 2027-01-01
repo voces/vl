@@ -726,14 +726,23 @@ for (const g of cfg.externs) {
     value,
   );
 }
+// What the program wrote goes out once the event loop has control again: it may have calls that come later.
+let isFlushSet = false;
 try {
-  await load(fs.readFileSync(path.join(dir, "program.wasm")), {
+  const vl = await load(fs.readFileSync(path.join(dir, "program.wasm")), {
     // `print`'s lines as bytes, as written, into the buffer `flushOut` sends. `std:io`'s writes
     // come through this shim's own `__io_write__`, so nothing else reaches here.
     write: (_fd, b) => {
       outBuf.push(Buffer.from(b));
       outLen += b.length;
       if (outLen > 1 << 16) flushOut(vlh.quiet);
+      if (!isFlushSet) {
+        isFlushSet = true;
+        queueMicrotask(() => {
+          isFlushSet = false;
+          flushOut();
+        });
+      }
     },
     // A trap's reason goes to stderr after the stdout printed before it, as the native host's does.
     trap: (reason) => {
@@ -746,6 +755,7 @@ try {
       return floor;
     },
   });
+  await vl.ended;
 } catch (e) {
   if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) reportTrap(e);
   flushOut();

@@ -44,3 +44,9 @@ test("std:time: both clocks through the playground's runtime", { skip: SKIP }, a
   if (back !== 0) throw new Error(`monotonicNanos went backwards ${back} times`);
   if (advanced <= 0n) throw new Error(`monotonicNanos did not advance (${out[2]})`);
 });
+
+test("std:timer: a run in the playground goes on until no timer is left", { skip: SKIP }, async () => {
+  const src = `import { after } from "std:timer"\nafter(20, (_) => { print("later") })\nprint("top")\n`;
+  const out = await runWasmBytes(build(src));
+  if (out.join() !== "top,later") throw new Error(`want top and later, got ${out}`);
+});
