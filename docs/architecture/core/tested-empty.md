@@ -173,14 +173,16 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - Two arms that disagree and aren't refused, also where the value is one of several or an arm is in a function that is
   called, or kept as a value there: `usedIn` and `apartIn` both compare by `usedInArm`. Gaps
   names the ways for which this doesn't hold.
+- An arm that hides a use outside the arms for another part: a use fills in only the parts that its own test shows
+  (`opens.vl:givenShown`).
 - A use past the arms that counts as one and gives no type: once no test shows a part, what decides it outside is told to it
   (`opens.vl:tellIn`).
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
 ## How it is checked
 
-`tests/vl/core/linked/containers.vl` runs each way out of an arm. Random programs with lists, maps and sets, alone and
-in records, are compared with outputs worked out from the rule.
+`tests/vl/core/linked/containers.vl` runs each way out of an arm, and `open_tests.vl` there the tests of values of several
+types. Random programs with lists, maps and sets, alone and in records, are compared with outputs worked out from the rule.
 
 ## Gaps
 
@@ -193,6 +195,10 @@ in records, are compared with outputs worked out from the rule.
   list: `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for a parameter `{ v: string[] } | { k: string }`
   and a `b` that is `{ v: [] }` or `{ k: "s" }`, prints 7. The step that removes it: a place tells the members that a test
   took out of a value, too.
+- A method that takes the record of a field decides its undecided parts only where the test shows each. Past
+  `if b is { r: { w: string[] } } { const a = b.r.w }` and in `if b is { r: { v: string[] } } { b.r.up() }`, for a `b`
+  that is `{ r: { v: [], w: [] } }` and an `up(self: { v: string[], w: i32[] })`, the call is refused. The step that
+  removes it: `opens.vl:tellIn` asks of each part whether a use outside every arm decides it.
 - For a union in a field, `r.w` of type `{ v: T[], n: i32 } | { v: string[], z: string } | null`, a test that a record
   with an open list and one without may both pass shows nothing. Past
   `if r is { w: { v: i32[], n: i32 } } { } else if r is { w: { v: string[], z: string } } { } else { return }`, where
