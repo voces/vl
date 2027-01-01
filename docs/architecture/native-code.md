@@ -39,7 +39,7 @@ made, or that a call of one of those made, is still open.
   runtime's own routines are written in the same operations, so each processor has all of them. Where a
   processor needs to know more, the shared code says it by an operation of its own, and never asks which processor it is.
   `compiler/native/x64_machine.vl:X64` is x86-64, whose operations are in the files `x64_*.vl`,
-  and `arm64_machine.vl:ARM64` is 64-bit ARM, in `arm64_*.vl`.
+  and `arm64_machine.vl:ARM64` is 64-bit ARM, in `arm64_*.vl`. The system is part of a machine (`armUnder`).
 - **Instructions of x86-64.** An instruction is a constant that holds its opcode, its fixed prefix and which operand is one byte
   wide. `compiler/native/x64.vl:ins` alone turns it, a register and a place into bytes, so that REX, ModRM, SIB and
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
@@ -65,6 +65,7 @@ made, or that a call of one of those made, is still open.
   static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
   the code, then what the module's variables begin with, then the texts. Those could run as code, which nothing jumps
   to; one part keeps every distance known here.
+- **macOS.** [`native-macos`](native-macos.md): its file, and its library in place of system calls.
 - **The thread's block.** `THREAD` points to it from the moment the first code has made it, right above the stack in one
   mapping; before that only `Runtime.send` may be called. It holds the state of the prints, the stack's limit, the
   heap's words, the module's variables, the bytes that wait to be printed and an entry for each of the heap's blocks,
@@ -259,7 +260,7 @@ made, or that a call of one of those made, is still open.
   every byte (`asm.vl:stand`), and `Asm.rules`, how each byte's function is left. `Asm.pieces` names the functions, of the
   runtime too, each by the text given where its code is made (`asm.vl:enter`, `ir_build.vl:begin`).
   `map.vl:mapOf` joins them with the names, for `dwarf.vl` and for `--profile`. The code stands one page into memory
-  (`program.vl:CODE_PAGE`) behind the file's headers, since gdb compares those with the file to learn where the system
+  (`elf.vl:CODE_PAGE`) behind the file's headers, since gdb compares those with the file to learn where the system
   put the program. A stop on a line whose whole code is a copied function lands in that function under gdb, and on the
   next line under LLDB.
 - **Profiles.** `vl run --profile` starts the program beside the driver, which stops it once in a millisecond by `ptrace`,
@@ -313,7 +314,7 @@ made, or that a call of one of those made, is still open.
   and `numbers.vl` run programs of IR built by hand, `objects.vl` and `arrays.vl` do the same with objects
   and arrays of every size,
   `ends.vl` with constructs at random whose arms all end, `machine.test.vl` plants mistakes for the checker,
-  `melt.vl` counts the objects left, and `indexes.vl` the
+  `macho.test.vl` reads the file for macOS back, `melt.vl` counts the objects left, and `indexes.vl` the
   indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
@@ -322,14 +323,13 @@ made, or that a call of one of those made, is still open.
   reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
-  `--arm64` does it for ARM under `qemu-aarch64-static`. The tests above build their programs for ARM too, and run those
+  `--arm64` does it for ARM under `qemu-aarch64-static`, and `--macos pack` writes programs to compare on a Mac. The tests above build their programs for ARM too, and run those
   instead where `VL_ARM64_RUN` holds the command that runs one. CI sets none, so it only builds them.
 
 ## Status and gaps
 
-Programs are made for Linux on x86-64 and on 64-bit ARM. `system.vl:forProcessor` gives `linux.vl` the numbers of its
-processor (`Machine.linux`), and a file says that processor's number and page (`elf.vl`). `vl run --profile` reads
-x86-64 alone (`tools/vl/profile.vl`).
+Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:forProcessor` gives `linux.vl` the numbers of its
+processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
