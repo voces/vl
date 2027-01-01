@@ -743,7 +743,7 @@ function isNamed(node: i32, name: string): boolean {
     || nodeChildren(node).some((c) => isNamed(c, name)))
 }
 
-// What the text says of the list that `of` gives, by the types that tests left where it was of several, and else nothing.
+// What the text says of the list that `of` gives, by the types that tests left of several, or nothing where these aren't known.
 function listSays(w: Walk, of: i32): i32 {
   const says = saidOf(w, of)
   const all = membersOf(w.ts, says)
@@ -1255,9 +1255,14 @@ export function beginSays(
 // `Binding.left` of variable `name`, declared without a type, which begins with the value of `init`.
 export function beginLeft(w: Walk, name: string, init: i32): i32 {
   if !typeNames(w).casts || !holdsShown(w, init) { return UNLOST }
-  const left = if isAssigned(w, w.i.decl, name) { null } else { leftSays(w, init) }
+  const left = if mayChange(w, name) { null } else { leftSays(w, init) }
   // Something else may be put into a new list or record.
   return if left == null || !isRead(init) && left.some((m) => hasParts(w, m)) { LOST } else { unionOf(w.ts, left) }
+}
+
+// Whether variable `name` may get another value later. Nothing says that of one of the module.
+function mayChange(w: Walk, name: string): boolean {
+  return w.i.decl < 0 || isAssigned(w, w.i.decl, name)
 }
 
 function isRead(node: i32): boolean {
@@ -1271,7 +1276,7 @@ function hasParts(w: Walk, t: i32): boolean {
 // The same of variable `name` of a loop over the value of `iter`. `key` as in `elementSays`.
 export function turnLeft(w: Walk, name: string, iter: i32, key: boolean): i32 {
   const left = if holdsShown(w, iter) { leftSays(w, iter) } else { [] }
-  const isLost = left == null || isAssigned(w, w.i.decl, name)
+  const isLost = left == null || mayChange(w, name)
   const all = if left != null && left.length == 0 { UNLOST } else if left == null || isLost { LOST } else { unionOf(w.ts, left) }
   const e = if all < 0 { all } else { elementSays(w, all, key) }
   return if e >= 0 && same(w.ts, e, unsaid(w)) { LOST } else { e }
@@ -1499,8 +1504,8 @@ export function handsBack(
   const t = slotType(w.ts, own)
   const isSeveral = membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t)
   const now = if isSeveral { "value" } else { "null" }
-  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
-  if !(d is FuncDecl) { return now }
+  const d = walkedFunction(w)
+  if d == null { return now }
   const says = mostSays(w, node)
   const all = membersOf(w.ts, says)
   if !all.some((m) => hasMark(w, m)) { return now }
@@ -1575,10 +1580,8 @@ function isWhole(w: Walk, b: Binding, all: i32[]): boolean {
     && (d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0) {
     return true
   }
-  const own = nodeAt(w.i.decl)
-  if d is Param && own is FuncDecl && own.fnParams.includes(b.node) {
-    return true
-  }
+  const own = walkedFunction(w)
+  if d is Param && own != null && own.fnParams.includes(b.node) { return true }
   const ms = all.map((m) => inCall(w, m))
   const holds = slotType(w.ts, b.ty)
   for m, k in all {
@@ -1818,11 +1821,17 @@ function mayAnswer(
   return (if yes { s.yes } else { s.no }) != NEVER
 }
 
+// The function that `w` walks, or null for what a module runs itself.
+function walkedFunction(w: Walk): FuncDecl | null {
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  return if d is FuncDecl { d } else { null }
+}
+
 // Whether `node` reads a parameter without a type, which is as one of a type parameter (T9.5), but for a lambda, whose
 // place may give it one.
 function isOwnParam(w: Walk, node: i32): boolean {
-  const d = nodeAt(w.i.decl)
-  return d is FuncDecl && d.fnName != "" && isBareParam(w, node)
+  const d = walkedFunction(w)
+  return d != null && d.fnName != "" && isBareParam(w, node)
 }
 
 // Whether `node` reads a part of what `isOwnParam`, of which the text says nothing, tested or not.
@@ -1834,9 +1843,9 @@ function isPartOfOwn(w: Walk, node: i32): boolean {
 // Whether expression `node` reads a parameter without a type of the function that `w` walks.
 function isBareParam(w: Walk, node: i32): boolean {
   const n = nodeAt(bare(node))
-  const d = nodeAt(w.i.decl)
+  const d = walkedFunction(w)
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  if b == null || b.node < 0 || !(d is FuncDecl) { return false }
+  if b == null || b.node < 0 || d == null { return false }
   const p = nodeAt(b.node)
   return p is Param && p.parType < 0 && d.fnParams.includes(b.node)
 }
@@ -1860,9 +1869,9 @@ function isShownIn(w: Walk, node: i32): boolean {
 
 // Whether a value of type `t` may be of a type that the call gave, as far as the walk sees that.
 function mayComeOf(w: Walk, t: i32): boolean {
-  const d = nodeAt(w.i.decl)
+  const d = walkedFunction(w)
   const isBare = (k: i32) => {
-    const p = if d is FuncDecl && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+    const p = if d != null && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
     return p is Param && p.parType < 0
   }
   const bares = w.i.params.mapIndexed(
