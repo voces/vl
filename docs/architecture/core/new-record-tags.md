@@ -21,20 +21,31 @@ union ([unions.md](unions.md)), a test splits it ([N2.4](../../spec/narrowing.md
 type. This is the last try, so a module that is right without it never has it.
 
 **When one is taken back.** What is wrong in such a walk and was not in the one before the first (`Tags.base`) needs more
-than the literals, if it is at a value that goes to the field or is read from it (`Tags.uses`), or names a type with such a
-record: a store, a wider place, a list that takes another record (`tags.vl:turnsOff`, `asked.vl:typesOf`). The question
-doesn't matter, but for a pattern that no record has, which the literals rightly refuse.
+than the literals. `tags.vl:turnsOff` asks which field that is of: the one that the value goes to (`Tags.uses`), else each
+whose records have other values on the two sides of what doesn't fit (`asked.vl:typesOf`), else any in the types it names. The
+question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. The field then counts in
+no record that one test tells from that one (`Tags.beside`, `tags.vl:spreadOff`), and the module is walked once more. So a
+field only goes from asked to counting to not counting, and the walks end.
 
-A read of the field gives its base, unless a `match` tests it or a written type asks for it (`tags.vl:tagRead`). So a
-literal is never outside its record without a place that the walk knows, and what is wrong there says which field it is of.
- The field then counts in no record that one test tells from that one (`Tags.beside`,
-`tags.vl:spreadOff`), and the module is walked once more. So a field only goes from asked to counting to not counting, and the
-walks end. Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the
-tested record names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a
-list, map or field of that type holds, shows only after the walks, and is refused itself (`through_writes.vl`).
+Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
+names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or
+field of that type holds, shows only after the walks, and is refused itself (`through_writes.vl`).
 
-**A build after another.** A module that is refused after a walk with tags is not saved (`saved.vl:savedModule`), since its
-words rest on the walks before the last. One that is accepted is.
+**What a read gives.** The field's base, unless a `match` tests it or a written type asks for it (`tags.vl:tagRead`). So a
+list or variable that holds what was read takes any value, and a read never takes a field back.
+
+**A build after another.** The modules where a test asked for a field or a walk had any (`Tags.rested`) are not saved where
+something is wrong in one of them (`saved.vl:savedModule`): what is wrong, and what is said of it, rests on the walks before
+the last of all of these.
+
+| What | Who makes it | Who reads it |
+|---|---|---|
+| `Tags.asked`, `Tags.beside` | `asksTag`, at each test (`nulls.vl`) | `wanted`, `spreadOff` |
+| `Tags.uses` | `makesTag`, `storesTag`, at each store (`records.vl`) | `turnsOff` |
+| `Tags.on` | `keepsTags`, between rounds (`module.vl:tellsIn`) | `tagOf`, `tagRead` |
+| `Tags.off` | `turnsOff`, `spreadOff` | `wanted`, `asksTag` |
+| `Tags.barred` | `asksTag`, of a field that is off | `barredNote` |
+| `Tags.rested` | `asksTag`, `keepsTags` | `savedModule` |
 
 ## How it is checked
 
