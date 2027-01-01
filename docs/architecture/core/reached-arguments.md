@@ -69,9 +69,9 @@ arguments stay.
 type of the place's elements (`list_calls.vl:listCall`).
 
 An annotation may be all that says that a number is typed. `redundant.vl` keeps the hint, which `vl check --fix` follows, off
-a variable that a generic call reads beside a hexadecimal number, and off one that begins with such a number where the
-place would read it otherwise (`findsNeeded`), and off all in a function whose walk without them has a call in
-`Places.read` (`keptIn`).
+a variable that a generic call reads beside a hexadecimal number, and off one that begins with such a number, or reads a
+variable in its first value, where the place would read it otherwise (`findsNeeded`), and off all in a function whose walk
+without them has a call in `Places.read` (`keptIn`).
 
 ## How it is checked
 
