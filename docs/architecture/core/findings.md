@@ -167,7 +167,8 @@ the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes
 A repair is given only where the text says the same thing to do: an import where one module has the name and
 nothing in the file is called so, a variable's type where what it begins with can be held at it, and `~/` for `/` where
 the walk wanted an integer of it (`exprs.vl:asksWhole`). Invariant: the types that the walk found, and not the spelling of
-what stands around, say that a repair means what its message offers.
+what stands around, say that a repair means what its message offers. A `/` stays in an assignment to a place without a written type, which could
+be made a float's (`repairs.vl:isLoose`).
 An import of what std had stops the check before the walk, so its repair is made from the tokens, by the same rows that give
 the message (`std_removed.vl:REMOVED`, `std_respell.vl:stdRespellings`).
 
@@ -218,6 +219,7 @@ A test against null of what a write just put in a variable is not found: a reade
 - A check that never ends because a stored function that nothing calls makes another at a larger type (but see Gaps).
 - A test told dead because one of its values is made from something unknown.
 - A task lost because the expression that gave it is spelled like a read.
+- A repair that changes what a program means because a name or a place is only spelled like the one it is for (but see Gaps).
 
 ## How it is checked
 
@@ -228,6 +230,8 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 
 - The repair of a name that std had knows no types. So it leaves a method call alone where a file of the program declares
   the name, whatever it is called on. The rows, and with them this, go at v1.
+- `exprs.vl:asksWhole` is silent in a function with type parameters or with a parameter of no written type, whose walks may
+  differ. So no `/` is repaired there.
 - `unused-field` goes by the name alone: a field `name` that `x.name` or a walk reads in one record is told in none.
 - `b ?? n` for a boolean `b` offers an "or" also for an `n` that is no boolean, since the type of a default that is never
   used is not known. It offers none for `x!`, `(x ?? c)`, an `if` or a cast, which may be booleans too.

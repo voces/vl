@@ -12,12 +12,13 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
+  Index,
   LetDecl,
   MatchExpr,
   Member,
   OptMember,
   Param,
-  Paren,
+  RetStmt,
   STRICT_EQ_CODE,
   WhileStmt,
   tokStreamLen,
@@ -140,16 +141,11 @@ function edit(from: i32, at: i32, to: i32, end: i32, text: string): string[][] {
   ]
 }
 
-// The `/` or `/=` at `ix` between two integers as `~/`. It stays in what is stored in a variable without a written type, which
-// could hold the fraction too.
+// The `/` or `/=` at `ix` between two integers as `~/`, unless it is stored where no type is written, which could hold the
+// fraction too.
 function wholeAt(ix: i32, a: Around): Repair | null {
   const n = nodeOr(ix)
-  if !(n is BinExpr) { return null }
-  let up = a.up[ix]
-  while nodeOr(up) is Paren { up = a.up[up] }
-  const h = nodeOr(up)
-  const d = if h is BinExpr && h.binOp == "=" { nodeOr(a.uses.get(h.binLeft) ?? -1) } else { null }
-  if d is LetDecl && d.letType < 0 { return null }
+  if !(n is BinExpr) || isLoose(ix, a) { return null }
   const t = signBefore(n.binRight)
   const op = tokText(t)
   if op != "/" && op != "/=" { return null }
@@ -158,6 +154,31 @@ function wholeAt(ix: i32, a: Around): Repair | null {
     tok: -1,
     fields: edit(t, 0, t, op.length, "~" + op),
   }
+}
+
+// Whether `ix` goes, by whatever branches or literals, into an assignment to anything but a variable with a written type. What a
+// call, an index, a declaration or a result takes is no longer the assignment's.
+function isLoose(ix: i32, a: Around): boolean {
+  let from = ix
+  let up = a.up[ix]
+  while up >= 0 {
+    const h = nodeAt(up)
+    if h is Call
+      || h is LetDecl
+      || h is RetStmt
+      || h is FuncDecl
+      || h is ForRange
+      || h is Index && h.idxIndex == from {
+      return false
+    }
+    if h is BinExpr && h.binOp == "=" {
+      const d = nodeOr(a.uses.get(h.binLeft) ?? -1)
+      return !(d is Param || d is LetDecl && d.letType >= 0)
+    }
+    from = up
+    up = a.up[up]
+  }
+  return false
 }
 
 // What the `await` at `ix` stands before, or -1.

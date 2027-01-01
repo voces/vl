@@ -649,14 +649,14 @@ keeps a change, and drops one that would stop a building file from building.
   the new name for something else, or if `s.indexOfFrom(x, i)` may call something of your own. This goes at v1 with
   the notes it follows ([std.md §STD2.3](std.md#std2-3)).
 - **Division.** A refused `/` or `/=` between two integers becomes `~/` or `~/=` if its result goes to a place whose type
-  is an integer, as in `xs[n / 2]` or `const half: i32 = n / 2`. Anywhere else it stays, because you may want the
-  fraction ([expressions.md §E2.3](expressions.md#e2-3)): in a variable without a written type, and as a part of a larger
-  expression, where `done / all * 100` would become 0.
-  > Status: partial: it also stays in a function with type parameters, or with a parameter that has no written type,
-  > and a `/=` stays if it writes a field or an element.
+  is `i32`, `i64`, `u32` or `u64`, as in `xs[n / 2]`, `ys.push(n / 2)` or `const half: i32 = n / 2`. Anywhere else it stays,
+  because you may want the fraction ([expressions.md §E2.3](expressions.md#e2-3)): in a variable without a written type, in an
+  assignment to a field or an element, and as a part of a larger expression, where `done / all * 100` would become 0.
 - **Values in strings.** A reported `${n}` becomes `\{n}`, so the string then holds the value. This
   is the only change that makes the program do something else, and is made only in a file without
   errors.
+
+> Status: partial: a refused `/` also stays in a function with type parameters, or with a parameter that has no written type.
 
 ### <a id="d4-6"></a>**D4.6** The order of messages
 
