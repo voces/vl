@@ -3,20 +3,12 @@
 // Whether something still holds a task is asked of the code that made the value, not of how the source is written: a getter
 // is a call there, and both sides of a `??` lead to what gave them.
 
-import { Call, Unary } from "../ast"
+import { Unary } from "../ast"
 import {
   OVar,
   Opnd,
-  RCopy,
-  RDeliver,
-  RGetField,
-  RGlobalGet,
+  RCall,
   RListElem,
-  RListGet,
-  RMakeList,
-  RMakeRec,
-  RMapEntryRead,
-  RRawOp,
   Rhs,
   SAssign,
   SLet,
@@ -36,10 +28,7 @@ export function refuseDropped(
   v: Value,
   q: "dropped task" | "discarded task" = "dropped task",
 ) {
-  if !isTask(w, v) || !(nodeAt(bare(node)) is Call) && isHeld(w, v, false) {
-    return
-  }
-  fault(w, node, { q })
+  if isTask(w, v) && !isHeld(w, v, false) { fault(w, node, { q }) }
 }
 
 // Judges a call `node` of `a` that is `onEnd` of the task `v` at `self`: where nothing else holds the task, nobody hears its
@@ -65,9 +54,17 @@ export function refuseUnheard(
   }
 }
 
+// Notes the variable `node` of type `ty`, or for -1 of the type of `v`, where it gets a task that nothing else holds or may get
+// one later.
+export function findsKept(w: Walk, node: i32, ty: i32, v: Value) {
+  if !isTask(w, v) || !isHeld(w, v, true) {
+    findsTask(w, node, if ty < 0 { v.ty } else { ty })
+  }
+}
+
 // Notes that variable `node` holds a task, for what the linter says where nothing reads it.
 export function findsTask(w: Walk, node: i32, ty: i32) {
-  if ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty) {
+  if ty >= 0 && ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty) {
     finds(w, node, true, plainly("holds task", VOID, node, ""))
   }
 }
@@ -77,22 +74,39 @@ function isTask(w: Walk, v: Value): boolean {
   return ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty)
 }
 
-// Whether a variable, a field or an element holds `v`. With `passed`, a call gives one that is held where it takes a value with
-// a task in it, as `all.get(id)` does.
+// Whether something else holds the task `v`: a variable, a field or an element. With `passed`, a call is taken to give one that
+// is held where it gives a record or a list with it, or takes one that is, as `all.get(id)` does.
 function isHeld(w: Walk, v: Value, passed: boolean): boolean {
   return v.read != null || v.maybe != null || isOld(w, v.op, passed)
 }
 
+// The same of `o`, which may be a part of the value or what a part is read out of. Only a call makes a task, so what any other
+// operation gives is held where all that it takes is.
 function isOld(w: Walk, o: Opnd, passed: boolean): boolean {
   if !(o is OVar) { return true }
   const made = w.b.code.vars[o.ov]
   if made.slot >= 0 || made.role == "param" { return true }
   const from = sourceOf(w, o.ov)
-  if from.rhs != null { return comesOld(w, from.rhs, passed) }
-  for s in from.puts {
-    if !isOld(w, s, passed) { return false }
+  const r = from.rhs
+  if r == null { return from.puts.length > 0 && areOld(w, from.puts, passed) }
+  if r is RListElem && r.elTake && !passed { return false }
+  if !(r is RCall) { return areOld(w, irRhsOpnds(r), passed) }
+  if !passed { return false }
+  if !mayBeTask(w.ts, made.ty) { return true }
+  const given = irRhsOpnds(r).filter((x) => isOfTask(w, x))
+  return given.length > 0 && areOld(w, given, passed)
+}
+
+// Whether each of `all` that has a task in it is held.
+function areOld(w: Walk, all: Opnd[], passed: boolean): boolean {
+  for o in all {
+    if isOfTask(w, o) && !isOld(w, o, passed) { return false }
   }
-  return from.puts.length > 0
+  return true
+}
+
+function isOfTask(w: Walk, o: Opnd): boolean {
+  return o is OVar && holdsTask(w.ts, w.b.code.vars[o.ov].ty)
 }
 
 // What gives variable `v` its value: the one right side that makes it, or what each branch puts there.
@@ -105,39 +119,4 @@ function sourceOf(w: Walk, v: i32): { rhs: Rhs | null, puts: Opnd[] } {
     if put != null { puts.push(put) }
   }
   return { rhs: null, puts }
-}
-
-// Whether what `r` gives is older than the expression, as what it reads out of a record or a list is that it doesn't write itself.
-function comesOld(w: Walk, r: Rhs, passed: boolean): boolean {
-  if isRead(r) { return !isWritten(w, irRhsOpnds(r)[0]) }
-  if r is RGlobalGet { return true }
-  if isSame(r) { return isOld(w, irRhsOpnds(r)[0], passed) }
-  if !passed { return false }
-  for o in irRhsOpnds(r) {
-    if o is OVar && holdsTask(w.ts, w.b.code.vars[o.ov].ty) { return true }
-  }
-  return false
-}
-
-// Whether `r` reads a field or an element of its first operand.
-function isRead(r: Rhs): boolean {
-  return r is RGetField | RListGet | RListElem | RMapEntryRead
-}
-
-// Whether `r` gives its first operand itself.
-function isSame(r: Rhs): boolean {
-  return r is RDeliver | RCopy
-    || r is RRawOp && (r.rwOp == "ref.cast" || r.rwOp == "ref.as_non_null")
-}
-
-// Whether `o` is a record or a list that the expression itself writes out, or a part of one.
-function isWritten(w: Walk, o: Opnd): boolean {
-  if !(o is OVar) || w.b.code.vars[o.ov].slot >= 0 { return false }
-  const from = sourceOf(w, o.ov)
-  const r = from.rhs
-  if r != null {
-    return r is RMakeRec | RMakeList
-      || (isRead(r) || isSame(r)) && isWritten(w, irRhsOpnds(r)[0])
-  }
-  return from.puts.length > 0 && isWritten(w, from.puts[0])
 }

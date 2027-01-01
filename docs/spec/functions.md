@@ -2555,7 +2555,7 @@ after the calls ([T9.14](#t9-14)). Apart from this, later assignments follow [T8
 
 > Why: If calls give a value, some caller may read it, so a function that returns nothing cannot be
 > added. If calls give nothing, no caller reads a result, so a function that returns one can be added
-> and its result is dropped, as in a call statement ([T1.4](types.md#t1-4)). A task is never dropped, there or here. A use at a written function type
+> and its result is dropped, as in a call statement ([T1.4](types.md#t1-4)). A use at a written function type
 > says itself whether a result is read, so it needs no rule for the variable.
 
 > Status: partial: passing the variable to an unannotated parameter that the function calls is refused too,

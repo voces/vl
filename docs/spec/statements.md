@@ -24,7 +24,7 @@ print("end")
 ### <a id="s1-2"></a>**S1.2** Separating statements
 
 A new line or a `;` separates statements ([lexical.md §L4.1](lexical.md#l4-1)). Any expression can
-be a statement. Its value is then dropped.
+be a statement. Its value is then dropped, which a task cannot be ([S1.2a](#s1-2a)).
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
@@ -59,11 +59,16 @@ export function f(load: (string) => Task<i32>) {
 - A statement whose value it is, also in a branch of an `if` or a `match`, and one that only may be a task, as `user?.load()`.
 - `const _ = load("/a")` ([S2.7](#s2-7)).
 - `load("/a").onEnd(f)`: `f` hears that the work has ended, but nobody hears its answer.
-- A function that gives a task, at a place for a function with no result ([types.md §T1.4](types.md#t1-4)), and a call of one
-  that stands in a variable beside a function with no result ([functions.md §T9.14](functions.md#t9-14)).
+- A function that gives a task, at a place for a function with no result ([types.md §T1.4](types.md#t1-4)).
+- A call of a variable that holds a function with no result and one that gives a task ([functions.md §T9.14](functions.md#t9-14),
+  [§T9.15](functions.md#t9-15)).
+- A list or a record with a task in it that is dropped, `tasks.pop()` as a statement, and a task given to `_` anywhere else.
 
-**What doesn't:** reading one from a variable, a field or an element, as in `const _ = t`, since it is still there. For `onEnd`,
-a call that is given a value with a task in it counts as such a read: `all.get(id)?.onEnd(f)`.
+**What doesn't:** reading one from a variable, a field, a list or a map, as in `const _ = t`, since it is still there. So
+`t.onEnd(f)` and `all.get(id)?.onEnd(f)` are fine. For `onEnd`, a call that takes a task, or a list or a record with one, counts
+as such a read, since it may give back one that is still held.
+
+**Giving a variable another task** is not checked: cancel or detach the old one first.
 
 **A variable that holds a task and is never read** gives the warning `unused-variable` ([diagnostics.md §D3.1](diagnostics.md#d3-1)),
 also if it is only used for `onEnd`. A name that starts with `_` silences it ([D3.2](diagnostics.md#d3-2)).
@@ -72,9 +77,7 @@ also if it is only used for `onEnd`. A name that starts with `_` silences it ([D
 
 > Why: Work whose end nobody hears of fails in silence.
 
-> Status: partial: no error yet where a list or a record with a task in it is dropped, as by `urls.map(load)` on a line of its own,
-> where another `_` takes a task (a parameter, a part of a pattern, a loop variable), and where a variable that holds one gets
-> another.
+> Status: partial: the last of what drops a task, lists and records, `tasks.pop()` and another `_`, is no error yet.
 
 ### <a id="s1-3"></a>**S1.3** `return` only in a function
 
@@ -435,8 +438,7 @@ print("done") // prints done
 ```
 
 Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)), but `_` cannot
-drop a task ([S1.2a](#s1-2a)). `e`
-must have a value:
+drop a task ([S1.2a](#s1-2a)). `e` must have a value:
 
 ```vl
 function f() {}
