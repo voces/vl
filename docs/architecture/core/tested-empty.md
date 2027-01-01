@@ -69,9 +69,13 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    doesn't, since the records may have more fields.
 7. **Past the arm.** Where two paths meet, what a test on one of them showed stays, as far as both know it, but for the
    open parts: each is open again (`opens.vl:untold`). So an arm without a use says nothing to the tests after it, and a
-   field beside the container that both paths tested is still of the tested type.
-8. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
-   which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
+   field beside the container that both paths tested is still of the tested type. Within the arm no write elsewhere ends
+   what a test showed of an undecided container: nothing is put in it anywhere, so the test looked at no element
+   (`looked.vl:looksBetween`).
+8. **Arms that disagree.** What two arms need is compared as the type that each test says the open part is, whatever holds
+   the part: `b is N<string>` and `b.v is string[]` agree. Where the two aren't one type, what holds them in neither test
+   fits the other, and no use outside a test says which, the second use is refused, or the call where a function has both
+   (`opens.vl:apartIn`).
 9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is
@@ -98,6 +102,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
 - A method that is a look for a list alone and a use for one in a field, or that goes by its name: both ask the resolved one.
 - Two arms that disagree and aren't refused, where the value is one of several: `usedIn` takes each member by its own type.
+- Two arms that agree and are refused, since their tests name the part through different holders.
 
 ## How it is checked
 
@@ -122,9 +127,12 @@ in records, are compared with outputs worked out from the rule.
 - A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
   for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
   step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
-- The bound of a type parameter refuses a map or a set that nothing said the type of: `const m = Map()`, `g(m)` for
-  `g<T: Map<string, i32>>(x: T)`. The step that removes it: `listed_bounds.vl:staysAs` takes an open map as it takes an
-  open list.
+- The bound of a type parameter refuses a map, a set, a `new` type or a list of lists that nothing said the type of:
+  `const m = Map()`, `g(m)` for `g<T: Map<string, i32>>(x: T)`, and `h(mk())` for `h<T: N<string>>(x: T)`, also in a
+  field. The step that removes it: `listed_bounds.vl:staysAs` takes each as it takes an open list.
+- A method called on a container of containers in a record counts as taking elements, also one that gives none:
+  `if b is { m: Map<string, i32[]> } { b.m.has("a") }` for an `m: Map<string, T[]>` decides `T`. The step that removes
+  it: `calls.vl:methodOf` says which methods hand out elements, as it says which write.
 - Where a record is also tested as an alias with a function that takes the open argument,
   `type N<T> = { v: T[], f: ((x: T) => i32) | null }`, an arm that only looks into it gives the type. The step that removes
   it: `lookedField` tells such records apart without their functions in every read.

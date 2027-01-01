@@ -147,6 +147,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     owner: ownerOf(x.i),
     near: x.i.near,
     arm: -1,
+    armSays: -1,
     armTy: -1,
     apart: null,
     outside: false,
@@ -571,6 +572,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         owner: "",
         near: false,
         arm: -1,
+        armSays: -1,
         armTy: -1,
         apart: null,
         outside: false,
@@ -1094,15 +1096,20 @@ export function hearsOuts(x: Opens, to: i32, opens: Map<string, OpenType>) {
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
 export type Shows = { at: i32, ty: i32 }
 
-// What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map, set or record that
-// `o` is a part of, or `known` where `o` is the value, -1 where it says nothing, or -2 where it has no such part, or only
-// names `o` itself. A nominal type beside one of another declaration counts as what it is made of, as in `tellIn`. A place
-// that says a type comes before the others.
+// What type `known` of a value of type `own` says that the open part `o` in it is, -1 where it says nothing, or -2 where it
+// has no such part, or only names `o` itself. A nominal type beside one of another declaration counts as what it is made
+// of, as in `tellIn`. A place that says a type comes before the others.
 function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
-  return saidIn(x, own, known, known, o, Set())
+  return saidIn(x, own, known, known, o, Set(), false)
+}
+
+// The type in `known` that says so: of the list, map, set or record that `o` is a part of.
+function holderOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
+  return saidIn(x, own, known, known, o, Set(), true)
 }
 
 // The same for a part of a value of type `around`, past the pairs `seen`: two types that hold themselves come round to one.
+// `isHolder` asks for what holds `o` in place of what it is.
 function saidIn(
   x: Opens,
   own: i32,
@@ -1110,6 +1117,7 @@ function saidIn(
   around: i32,
   o: OpenType,
   seen: Set<i64>,
+  isHolder: boolean,
 ): i32 {
   const here = pairKey(own, known)
   if seen.has(here) || !isOpen(x, own) { return -2 }
@@ -1119,7 +1127,7 @@ function saidIn(
   if part != null {
     if allMembers(x.ts, known).some((k) => isPartOf(x, k, o)) { return -2 }
     const rest = if ms.length == 1 { known } else { leftFor(x, known, ms.filter((m) => m != part)) }
-    return if NONE.includes(rest) { -1 } else { around }
+    return if NONE.includes(rest) { -1 } else if isHolder { around } else { rest }
   }
   let best = -2
   for m in ms {
@@ -1131,7 +1139,7 @@ function saidIn(
       for kid, i in n.kids {
         const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
         if at < 0 || at >= y.kids.length { continue }
-        const said = saidIn(x, kid, y.kids[at], k, o, seen)
+        const said = saidIn(x, kid, y.kids[at], k, o, seen, isHolder)
         if said >= 0 { return said }
         if said > best { best = said }
       }
@@ -1257,6 +1265,7 @@ export function usedIn(
     const o = rootOf(x, had)
     if with_ != UNKNOWN && saidOf(x, mine, with_, o) < 0 { continue }
     let at = -1
+    let says = -1
     let needs = -1
     for f in shown {
       for m in membersOf(x.ts, f.ty) {
@@ -1265,7 +1274,8 @@ export function usedIn(
         const said = saidOf(x, n.kids[0], n.kids[1], o)
         if said >= 0 {
           at = f.at
-          needs = said
+          says = said
+          needs = holderOf(x, n.kids[0], n.kids[1], o)
         }
       }
     }
@@ -1274,8 +1284,11 @@ export function usedIn(
       usedOutside(x, o)
     } else if o.arm < 0 {
       o.arm = at
+      o.armSays = says
       o.armTy = needs
-    } else if o.apart == null && !fitEither(x, o.armTy, needs) {
+    } else if o.apart == null
+      && !same(x.ts, o.armSays, says)
+      && !fitEither(x, o.armTy, needs) {
       o.apart = {
         first: o.arm,
         second: at,
@@ -1812,6 +1825,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     into.apart = into.apart ?? part.apart
     if into.arm < 0 && part.arm != -1 {
       into.arm = part.arm
+      into.armSays = part.armSays
       into.armTy = part.armTy
     }
     if ty >= 0 { rise(x, into.name, ty, was) }
