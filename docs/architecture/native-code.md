@@ -260,8 +260,8 @@ made, or that a call of one of those made, is still open.
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
   and arrays of every size,
-  `ends.test.vl` with constructs at random whose arms all end,
-  `machine.test.vl` plants mistakes for the checker, `melt.test.vl` counts the objects left, and `indexes.test.vl` the
+  `ends.test.vl` with constructs at random whose arms all end, `machine.test.vl` plants mistakes for the checker,
+  `melt.test.vl` counts the objects left, and `indexes.test.vl` the
   indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
