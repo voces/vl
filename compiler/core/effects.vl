@@ -102,6 +102,7 @@ const NEW = 3
 const NEW_HERE: Place = place(NEW, 0)
 
 type Places = Map<i32, boolean>
+type By = { key: string, at: Place }
 
 function place(kind: i32, n: i32): Place { return n * 16 + kind * 2 }
 function kindOf(p: Place): i32 { return (p ~/ 2) % 8 }
@@ -130,13 +131,18 @@ type Effect = {
   gives: Places,
   puts: Map<i32, Places>,
   within: Places,
+  // What it leaves where others may find it: in a variable of a module, in an object from elsewhere, or with the host.
+  lost: Places,
+  // By each place of `changes`: the key of the first call that changes it and which place of that one's it is, or ""
+  // for a statement of its own.
+  by: Map<Place, By>,
   // Whether it calls a host function, writes memory, writes a code variable from before the stretch, or may do
   // anything at all.
   acts: boolean,
 }
 
 function size(e: Effect): i32 {
-  let n = e.changes.length + e.gives.length + e.within.length
+  let n = e.changes.length + e.gives.length + e.within.length + e.lost.length
   for _p, ps in e.puts { n += ps.length }
   return if e.acts { n + 1 } else { n }
 }
@@ -222,6 +228,8 @@ type Reading = {
   own: i32,
   held: Map<i32, Places>,
   parts: Map<i32, Map<string, Places>>,
+  // What goes to each variable of a module, by its place in `Code.globals`.
+  stores: Map<i32, Places>,
   out: Effect,
   grew: boolean,
 }
@@ -233,19 +241,53 @@ export function effectOf(
   body: i32[],
   own: i32,
 ): Effect {
+  const r = readingOf(fx, code, body, own)
+  finish(r)
+  return r.out
+}
+
+// The variables of modules in which `code`, the top level of a module, puts an object that it made itself and leaves
+// nowhere else, nor anything in it.
+export function keptAlone(fx: Effects, code: Code): string[] {
+  const r = readingOf(fx, code, code.body, 0)
+  const lost = reach(r, r.out.lost)
+  const held: Map<i32, Places> = Map()
+  for g, ps in r.stores { held[g] = reach(r, ps) }
+  const out: string[] = []
+  for g, ps in held {
+    let alone = true
+    for p, _t in ps {
+      if kindOf(p) != MADE || lost.has(p) { alone = false }
+      for o, qs in held {
+        if o != g && qs.has(p) { alone = false }
+      }
+    }
+    if alone { out.push(code.globals[g].key) }
+  }
+  return out
+}
+
+function nothingDone(): Effect {
+  return {
+    changes: Map(),
+    gives: Map(),
+    puts: Map(),
+    within: Map(),
+    lost: Map(),
+    by: Map(),
+    acts: false,
+  }
+}
+
+function readingOf(fx: Effects, code: Code, body: i32[], own: i32): Reading {
   const r: Reading = {
     fx,
     code,
     own,
     held: Map(),
     parts: Map(),
-    out: {
-      changes: Map(),
-      gives: Map(),
-      puts: Map(),
-      within: Map(),
-      acts: false,
-    },
+    stores: Map(),
+    out: nothingDone(),
     grew: true,
   }
   const ids: i32[] = []
@@ -254,8 +296,16 @@ export function effectOf(
     r.grew = false
     for id in ids { step(r, id) }
   }
-  finish(r)
-  return r.out
+  return r
+}
+
+// The places that `all` has for `k`.
+function into(all: Map<i32, Places>, k: i32): Places {
+  const had = all[k]
+  if had != null { return had }
+  const own: Places = Map()
+  all[k] = own
+  return own
 }
 
 // The statements of `body` and those in them, into `out`.
@@ -352,7 +402,10 @@ function put(r: Reading, to: Places, name: string, what: Places) {
   if what.length == 0 { return }
   for p, _t in to {
     // What is in an object from elsewhere is from elsewhere too, and so is what goes there.
-    if kindOf(p) == ELSEWHERE { continue }
+    if kindOf(p) == ELSEWHERE {
+      addAll(r.out.lost, what)
+      continue
+    }
     if kindOf(p) == PARAM { keep(r.out.puts, p, what) }
     let own = r.parts[p & -2]
     if own == null {
@@ -382,15 +435,17 @@ function keep(all: Map<i32, Places>, to: Place, what: Places) {
   }
 }
 
-// Notes what of `ps` the code around this stretch can see.
-function note(to: Places, ps: Places) {
+// Notes a change of the objects `ps`, by place `at` of the function `key` that is called, or by a statement here.
+function change(
+  r: Reading,
+  ps: Places,
+  key: string = "",
+  at: Place = ELSEWHERE,
+) {
   for p, _t in ps {
-    if kindOf(p) != MADE { add(to, p) }
+    if kindOf(p) != MADE && add(r.out.changes, p) { r.out.by[p] = { key, at } }
   }
 }
-
-// Notes a change of the objects `ps`.
-function change(r: Reading, ps: Places) { note(r.out.changes, ps) }
 
 function fieldName(r: Reading, o: Opnd, ix: i32): string {
   const ts = r.fx.ts
@@ -413,6 +468,8 @@ function step(r: Reading, id: i32) {
   } else if n is SListSet {
     change(r, at(r, n.lsV))
     put(r, at(r, n.lsV), "", at(r, n.lsSrc))
+  } else if n is SGlobalSet {
+    addAll(into(r.stores, n.gsSym), at(r, n.gsSrc))
   } else if n is SReturn && n.rtHas {
     addAll(r.out.gives, at(r, n.rtV))
   }
@@ -542,6 +599,7 @@ function called(r: Reading, h: RCall, id: i32): Places {
   const f = r.code.calls[h.caCallee]
   if f.host {
     r.out.acts = true
+    for o in h.caArgs { addAll(r.out.lost, at(r, o)) }
     return Map()
   }
   return run(r, f.key, h.caArgs.map((o) => at(r, o)), id)
@@ -580,13 +638,14 @@ function run(r: Reading, key: string, args: Places[], id: i32): Places {
   for p, _t in e.changes {
     const one: Places = Map()
     one[p] = true
-    change(r, if kindOf(p) == PARAM { from(one) } else { one })
+    change(r, if kindOf(p) == PARAM { from(one) } else { one }, key, p)
   }
   for p, ps in e.puts {
     const one: Places = Map()
     one[p] = true
     put(r, from(one), "", from(ps))
   }
+  addAll(r.out.lost, from(e.lost))
   const got = from(e.gives)
   if e.within.length > 0 { put(r, made(id), "", from(e.within)) }
   return got
@@ -595,6 +654,7 @@ function run(r: Reading, key: string, args: Places[], id: i32): Places {
 // Names what the stretch made as those that run it see it, and drops what stays in it.
 function finish(r: Reading) {
   const out = r.out
+  for _g, ps in r.stores { addAll(out.lost, ps) }
   const news: Places = Map()
   const seen = (ps: Places): Places => {
     const all: Places = Map()
@@ -612,6 +672,7 @@ function finish(r: Reading) {
     if (p & INSIDE) != 0 && in_.has(p & -2) { in_.delete(p) }
   }
   out.within = seen(in_)
+  out.lost = seen(out.lost)
 }
 
 // ── functions ───────────────────────────────────────────────────────────────
@@ -683,4 +744,31 @@ export function ensure(fx: Effects, keys: string[]) {
       }
     }
   }
+}
+
+// Has the function of `key` count as one that does nothing.
+export function leaveOut(fx: Effects, key: string) {
+  fx.of[key] = nothingDone()
+}
+
+// What a function changes of what it didn't make, once `ensure` has read it: whether that came in as a parameter, and the
+// keys of the functions that lead to the change, without its own.
+export type Change = { isParam: boolean, way: string[] }
+
+export function changeOf(fx: Effects, key: string): Change | null {
+  const e = fx.of[key]
+  if e == null { return null }
+  let at: Place = -1
+  for p, _t in e.changes {
+    if at < 0 || kindOf(p) == PARAM && kindOf(at) != PARAM { at = p }
+  }
+  if at < 0 { return null }
+  const isParam = kindOf(at) == PARAM
+  const way: string[] = []
+  let by = e.by[at]
+  while by != null && by.key != "" && !way.includes(by.key) {
+    way.push(by.key)
+    by = fx.of[by.key]?.by[by.at]
+  }
+  return { isParam, way }
 }

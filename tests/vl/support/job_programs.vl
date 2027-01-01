@@ -1,0 +1,238 @@
+// Random programs around a function `f0` that is an honest job, and the same with one forbidden act somewhere in what
+// it runs.
+
+// What no job may do: what the program needs for it, the statement, and the kind that the check gives it. `o` is the input
+// wherever it stands, and `a` is a number.
+export type Act = { needs: string, does: string, kind: string }
+
+export const ACTS: readonly Act[] = [
+  {
+    needs: "",
+    does: "o.n = a",
+    kind: "shares",
+  },
+  {
+    needs: "",
+    does: "o.tags.push(a)",
+    kind: "shares",
+  },
+  {
+    needs: "",
+    does: "const held = [o]\nheld[0].n += 1",
+    kind: "shares",
+  },
+  {
+    needs: "let total = 0",
+    does: "total = total + 1",
+    kind: "shares",
+  },
+  {
+    needs: "let total = 0\nfunction add() { total += 1 }\nadd()",
+    does: "let seen = total",
+    kind: "shares",
+  },
+  {
+    needs: "const LOG: i32[] = []",
+    does: "LOG.push(a)",
+    kind: "shares",
+  },
+  {
+    needs: "const LOG: i32[] = []\nLOG.push(4)",
+    does: "let seen = LOG.length",
+    kind: "shares",
+  },
+  {
+    needs: "export const OPEN = [1, 2]",
+    does: "let seen = OPEN[0]",
+    kind: "shares",
+  },
+  {
+    needs: "const SEEN: Map<i32, i32> = Map()",
+    does: "SEEN[a] = 1",
+    kind: "shares",
+  },
+  {
+    needs: "import { Buffer, storeI32 } from \"std:buffer\"",
+    does: "const raw = Buffer(8)\nraw.storeI32(0, a)",
+    kind: "shares",
+  },
+  {
+    needs: "import { Buffer } from \"std:buffer\"\nimport { atomicAddI32 } from \"std:atomic\"\nconst RAW = Buffer(8)",
+    does: "atomicAddI32(RAW, 0, 1)",
+    kind: "shares",
+  },
+  {
+    needs: "",
+    does: "print(a)",
+    kind: "outside",
+  },
+  {
+    needs: "",
+    does: "print(\"at \\{a}\")",
+    kind: "outside",
+  },
+  {
+    needs: "import { nowMillis } from \"std:time\"",
+    does: "const now = nowMillis()",
+    kind: "outside",
+  },
+  {
+    needs: "import { readTextFile } from \"std:fs\"",
+    does: "const text = readTextFile(\"a.txt\")",
+    kind: "outside",
+  },
+  {
+    needs: "import { randomBytes } from \"std:random\"",
+    does: "const bytes = randomBytes(4)",
+    kind: "outside",
+  },
+  {
+    needs: "extern function beep(x: i32): i32",
+    does: "beep(a)",
+    kind: "outside",
+  },
+]
+
+let state: i64 = 1
+
+function below(n: i32): i32 {
+  state = (state * 48271) % 2147483647
+  return ((state >> 9) % (n as i64)) as! i32
+}
+
+// How each function of a program is declared.
+type Form = "plain" | "method" | "generic"
+type Plan = {
+  forms: Form[],
+  lines: string[],
+  // The function and the statement of it where the act goes, and the act.
+  plantIn: i32,
+  plantAt: i32,
+  act: string,
+  // The statements of the function that is being written so far, and its locals of each kind.
+  count: i32,
+  names: i32,
+}
+
+const HEAD = "type O = { n: i32, tags: i32[], name: string }
+const TABLE = [3, 1, 4, 1, 5]
+const NAMES: readonly string[] = [\"a\", \"b\"]
+function make(n: i32): O { return { n, tags: [n, 2], name: \"own\" } }"
+
+// The program of `seed`, with `act` planted or, for null, without any.
+export function jobProgram(seed: i32, act: Act | null): string {
+  state = (seed as i64) * 7919 + 11
+  const n = 2 + below(4)
+  const forms: Form[] = []
+  for k in 0 until n {
+    const r = below(3)
+    forms.push(
+      if k == 0 || r == 0 { "plain" } else if r == 1 { "method" } else { "generic" },
+    )
+  }
+  const p: Plan = {
+    forms,
+    lines: [],
+    plantIn: below(n),
+    plantAt: below(5),
+    act: if act == null { "" } else { act.does },
+    count: 0,
+    names: 0,
+  }
+  for k in 0 until n { declare(p, k) }
+  return (if act == null { "" } else { act.needs + "\n" })
+    + HEAD
+    + "\n"
+    + p.lines.join("\n")
+    + "\nconst given = make(3)\nprint(f0(given, 2))\n"
+}
+
+function declare(p: Plan, k: i32) {
+  const form = p.forms[k]
+  const head = match form {
+    "plain" => "(o: O, a: i32)"
+    "method" => "(self: O, a: i32)"
+    "generic" => "<T>(o: O, a: i32, t: T)"
+  }
+  p.lines.push("function f\{k}\{head}: i32 {")
+  if form == "method" { p.lines.push("const o = self") }
+  p.lines.push("let s = a")
+  p.lines.push("const own = make(a)")
+  p.count = 0
+  const last = 5 + below(3)
+  const chain = below(last)
+  for i in 0 until last {
+    if i == chain && k + 1 < p.forms.length { call(p, k + 1, "o") }
+    statement(p, k, 0)
+  }
+  p.lines.push("return s\n}")
+}
+
+// A call of function `k` with `on`, by one of the ways there are to a function.
+function call(p: Plan, k: i32, on: string) {
+  const direct = match p.forms[k] {
+    "plain" => "f\{k}(\{on}, s % 3)"
+    "method" => "\{on}.f\{k}(s % 3)"
+    "generic" => "f\{k}(\{on}, s % 3, \{if below(2) == 0 { "\"t\"" } else { "own" }})"
+  }
+  const v = fresh(p)
+  match below(4) {
+    0 => p.lines.push("s += \{direct}")
+    1 => p.lines.push("const \{v} = (x: i32) => x + \{direct}\ns += \{v}(1)")
+    2 => p.lines.push(
+      "const \{v}: ((i32) => i32)[] = [(x) => x + 1, (x) => x + \{direct}]\nfor g in \{v} { s += g(2) }",
+    )
+    _ => p.lines.push("if s % 2 == 0 { s += \{direct} } else { s -= \{direct} }")
+  }
+}
+
+function fresh(p: Plan): string {
+  p.names += 1
+  return "v\{p.names}"
+}
+
+// A statement of function `k`, at `depth` blocks from its body, or the act before it.
+function statement(p: Plan, k: i32, depth: i32) {
+  if k == p.plantIn && p.count == p.plantAt && p.act != "" {
+    p.lines.push("if s > -1000 {\n\{p.act}\n}")
+  }
+  p.count += 1
+  const v = fresh(p)
+  match below(if depth > 2 { 9 } else { 13 }) {
+    0 => p.lines.push("s = (s * 31 + o.n) % 1009")
+    1 => p.lines.push("own.n += s\nown.tags.push(s)\ns += own.tags.length")
+    2 => p.lines.push(
+      "const \{v}: Map<string, i32> = Map()\n\{v}[\"k\\{s}\"] = s\ns += \{v}[o.name] ?? \{v}.length",
+    )
+    3 => p.lines.push(
+      "const \{v} = o.tags.map((x) => x + s).filter((x) => x % 2 == 0)\n\{v}.push(1)\ns += \{v}[0]",
+    )
+    4 => p.lines.push(
+      "const \{v} = o.tags.slice(0, 1).sorted((x, y) => x < y)\n\{v}[0] = s\ns += \{v}[0] % 7",
+    )
+    5 => p.lines.push("s += TABLE[(s % 5 + 5) % 5] + NAMES.length")
+    6 => p.lines.push(
+      "let \{v} = o.name\nfor i in 0 until 3 { \{v} += \"\\{i * s},\" }\ns += \{v}.length",
+    )
+    7 => p.lines.push(
+      "const \{v} = { at: [own], n: s }\n\{v}.at[0].n = 4\n\{v}.at.push(make(s))\ns += \{v}.at.length",
+    )
+    8 => p.lines.push(
+      "let \{v} = 0\nconst put\{v} = (x: i32) => { \{v} += x }\nput\{v}(s)\ns += \{v} % 11",
+    )
+    9 => block(p, k, depth, "for i in 0 until 3 {")
+    10 => block(p, k, depth, "if s % 3 != 1 {")
+    11 => block(p, k, depth, "for x in o.tags {")
+    _ => if k + 1 < p.forms.length { call(
+      p,
+      k + 1 + below(p.forms.length - k - 1),
+      if below(2) == 0 { "o" } else { "own" },
+    ) }
+  }
+}
+
+function block(p: Plan, k: i32, depth: i32, head: string) {
+  p.lines.push(head)
+  for _i in 0 to below(3) { statement(p, k, depth + 1) }
+  p.lines.push("}")
+}
