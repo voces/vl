@@ -26,6 +26,7 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 | in a union of two records, an arm that only looks into a list that nothing decided gives it the tested type (T6.1a) | `if b is N<boolean> { print(b.v.length) }`, then `if b is N<string> { print("s") }`, for `const b = mk()`, `type N<T> = { v: T[] }` and `mk<T>(): N<T> \| { z: string }` that gives an empty one: the first arm runs, the second doesn't. Refused where the second looks into the list or writes to it | write the type of `b` |
 | a test for a `new` type at `T \| null` or `T \| string`, where a call left `T` open, is false for a value in a list or a union (N2.2) | `xs[0] is N<i32 \| null>` for `const xs = [mk()]` and `mk<T>(): N<T \| null>` | `const xs: N<i32 \| null>[] = [mk()]` |
 | a test for a `new` type whose arguments a call left open is false where it holds another with the argument in its name alone, or a function that takes it and may be missing (N2.2) | `mk() is N<i32>` for `type Id<T> = new i32`, `type N<T> = new { v: T[], next: Id<T> }`, or `new { v: T[], f: ((x: T) => i32) \| null }` with a null | `const b: N<i32> = mk()` |
+| `has` through a wider `readonly` view looks for a number written in place as the set's own number type, not as the one that the view gives it ([T7.3](../spec/records.md#t7-3)): `maps.vl:hasEach` | `r.has(1)` for `r: readonly Set<i64 \| string \| i32>`, over a `Set<i64 \| string>` with an `i64` 1, is true, and false over a set of the wider type | a set made at the wider type |
 
 ### Crashes of the program or the compiler
 
