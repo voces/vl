@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Invariant.** The seed alone parses a command line and decides compile policy, except for a line the
-host answers whole without loading a seed.
+host answers whole without loading a seed. What an earlier command gave stands for a compile only where every fact that
+compile was told is the same.
 
 The host streams the arguments in and serves the commands `compiler/cli.vl:cliNext` answers, one at a
 time. It reads for itself only what it needs before a seed is loaded, or on a cache hit, which loads
@@ -15,7 +16,9 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
 other ignores; a build flag that one command that runs a program takes and another drops; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
-compiler in a worker losing another root's record.
+compiler in a worker losing another root's record; a wasm module that a command calls good and no rule has judged;
+under `tools/vl/native.vl`, a kept result that outlives a change of any file, folder, tool or other kept result that its
+compile was told of.
 
 ## Interface
 
@@ -41,9 +44,17 @@ compiler in a worker losing another root's record.
   doesn't import it refuses the flag. Such a build neither reads nor leaves the kept records of its modules
   (`compiler/core_build.vl:keepClosed`). The host marks the file it writes as one that can be run.
 - **A second host.** `tools/vl/driver.vl` serves `vl build`, `check`, `fmt`, `seed`, `std`, `addr2line` and
-  every help screen from `std`, in one program with the compiler. It has no cache. It is the compiler, so it names
+  every help screen from `std`, in one program with the compiler. It is the compiler, so it names
   no seed, and it carries `std` (`tools/vl/std_carried.vl`), so it is one file. `tools/vl/native.vl`
   is its build that runs programs: `driver.vl:Programs` is all that the two builds differ by.
+- **The verdict on a module.** `CMD_VALIDATE` and `CMD_COMPILED` ask for it. The Rust host asks its engine
+  (`engine_verdict`); `tools/vl/driver.vl:verdictOn` asks `tools/vl/wasm_valid.vl:invalid`, which refuses what it has no
+  rule for and reads the module with the readers of `compiler/wasm_read.vl`, which fail on a number that none has.
+- **Its kept results** (`tools/vl/compile_cache.vl`). A kept result is served only where every fact that its compile was
+  told, of a file, a folder, a tool or by way of another kept result, has the same digest again. Each fact has a key:
+  `driver.vl` notes it as the compiler is told it (`noteRead`), and `driver.vl:askAgain` asks for it anew, without ending
+  or saying anything. What a lookup rests on is noted for whatever takes its result (`compile_cache.vl:kept`). Readers:
+  `driver.vl:beginSession` (a whole command), `lookUpStep` (`-O`), and `native.vl:compileOrTake` (a test file, a case).
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
   `tools/vl/native.vl` makes machine code instead at the end of the compile, and gets a module only for an engine.
@@ -79,15 +90,22 @@ compiler in a worker losing another root's record.
 
 - Both hosts mark a native program as one that can be run, each by its own code (`write_program`, `driver.vl:letRun`).
   The Rust host's goes with that host.
-- `tools/vl/driver.vl` writes the `CMD_*` numbers by hand, builds a module that no engine has judged (it stops where a
-  check asks for a verdict), and has a copy of the rule for a module's root. The numbers end when `compiler/cli.vl`
-  exports them, the verdict with a validator in VL, and the copy when the compiler finds a module's root itself.
+- `tools/vl/driver.vl` writes the `CMD_*` numbers by hand, and has a copy of the rule for a module's root. The
+  numbers end when `compiler/cli.vl` exports them, and the copy when the compiler finds a module's root itself.
 - `tools/vl/driver.vl` has a copy (`argvOf`, `refuse`) of which commands take the host's facts and which take
   `--compiler`. It goes when the compiler exports them.
 - `tools/vl/native.vl` plans `vl test`, `vl run --batch` and `vl check` of several files as the Rust host does: how many
   compile, check and run at once, `$VL_JOBS`, how many cases compile before they run, and going on behind a test or a
   file that ended the program. The Rust host's copy goes with that host. `native.vl` and `native/tests.vl` also
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
+- Two judges can differ on a module: an engine accepts instructions that the validator has no rule for, all of which
+  the compiler never writes. The engine's verdict goes with the Rust host.
+- `tools/vl/compile_cache.vl` has a copy of the cache's rules: which variables count, where the folder is, what is removed
+  from it, and the form of its files. The Rust host's copy (`compile_cache.rs`) goes with that host.
+- A tool is known by its path, its bytes and what it says of its version, so what else it reads (another program, a file,
+  a variable) is not seen. The Rust host knows a tool by the same.
+- Which `vl` compiled is known by what the system says of its file, not by its bytes, so two builds to which a file system
+  gives the same inode, size and times are taken for one. It ends when a build writes its own digest into the program.
 - `tools/vl/engine.vl` finds an engine, reads what a module needs and starts it as `js_engine.rs` does. The Rust copy
   goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes

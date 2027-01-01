@@ -235,6 +235,9 @@ A std error type is an ordinary record and not a `new` type ([functions.md §T10
 If you choose the type of the result with a type argument, as in `fromJson<T>`
 ([STD3.10](#std3-10)), a success is wrapped: `{ value: T } | E`. `E` has no field `value`.
 
+`readJson<T>` of `std:http` ([STD3.13b](#std3-13b)) is the exception: it gives `T | JsonError`, and refuses a `T` that is
+a record with fields of all the names of `JsonError`'s, or a union with one.
+
 > Why: With `T | E`, a `T` with all the fields of `E` would look like the error. `{ value: T }` and the error
 > share no field, so `is` can tell them apart for every `T`. A `new` type would not help: it does not exist
 > when the program runs, so its base type is refused as a `T`, and other types that are stored the same way
@@ -271,9 +274,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)) and `std:timer` ([STD3.11](#std3-11)) |
+| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
 | `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `std:timer` |
+| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net`, `std:timer` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -321,6 +324,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
 | `std:hash` | SHA-256, HMAC-SHA-256, CRC-32, a fast 64-bit hash that is not for security, and comparison in constant time |
+| `std:http` | an HTTP server ([STD3.13](#std3-13)) |
 | `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
 | `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
@@ -341,6 +345,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
+| `std:websocket` | WebSockets for an HTTP server ([STD3.14](#std3-14)) |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
 
@@ -1413,3 +1418,291 @@ listen({ port: 9000 }, (from) => {
 
 > Why: `send` that waited would stop every other connection. A limit would have to throw bytes away or end the
 > connection, which only the program can choose.
+
+### <a id="std3-13"></a>**STD3.13** An HTTP server
+
+`serve(options)` from `std:http` starts a server. Its `request` is a function from a request to a response:
+
+```vl
+import { JsonError, Request, Response, json, serve, text } from "std:http"
+
+type Note = { title: string, stars: i32 }
+const notes: Note[] = []
+
+function app(q: Request): Response | JsonError {
+  if q.path != "/notes" { return text("nothing here", status: 404) }
+  if q.method == "GET" { return json(notes) }
+  if q.method != "POST" { return text("GET or POST", status: 405) }
+  const note = q.readJson<Note>()
+  if note is JsonError { return note } // the client gets status 400 and the reason
+  notes.push(note)
+  return json(note, status: 201)
+}
+
+const server = serve({ port: 8080, request: app })
+print("http://localhost:\{server.port}")
+```
+
+- **`serve` returns at once.** `request` is called as [STD3.11](#std3-11) says, for one request at a time, and the
+  program stays until the server is closed and its connections are over.
+- **A returned `JsonError`** is answered with status 400 and its path and message, such as `/stars: missing member`.
+- **`port` and `host`** are those of `listen` ([STD3.12](#std3-12)): without a `host`, only programs on the same
+  machine reach the server. If the port can't be opened, the program ends with exit code 1 and the reason.
+- **`server.close()`** takes no more connections, and ends those that wait for a request. On each of the others, the first
+  request that has begun to come is still answered.
+- **The requests of one connection** are answered in their order, also if they come at once.
+- **An error that stops the program** in `request` stops the whole server.
+
+Clients speak HTTP/1.1, or 1.0 with one request for each connection. For `HEAD`, `request` gets the method `"GET"`, and
+the client gets the headers of the response alone. So a handler can't tell the two apart. `serve` answers `Expect: 100-continue` before the body comes.
+
+A handler can't read the variable that `serve` is to fill ([STD3.11](#std3-11)). One that closes its server takes
+another variable:
+
+```vl
+import { Server, close, serve, text } from "std:http"
+
+let running: Server | null = null
+running = serve(
+  {
+    port: 8080,
+    request: (q) => {
+      if q.path == "/stop" { running?.close() }
+      return text("bye")
+    },
+  },
+)
+```
+
+> Why: Nearly every test of a server needs only its function, which takes a value and gives one. A server that
+> went on without an answer to one request would hide the bug. A `HEAD` asks for what `GET` would give, and a handler that
+> tests only for `"GET"` would take it for something else.
+
+### <a id="std3-13a"></a>**STD3.13a** What a server refuses
+
+A request that two programs could read in two ways is refused, and never repaired. `serve` answers with a status
+and the reason, and ends the connection:
+
+| request | status |
+| --- | --- |
+| a first line that isn't a method, an address and a version with one space between them, or an address that begins neither with `/` nor as `http://` or `https://` with a host, or has a `#` (`OPTIONS` may also have `*`) | 400 |
+| a line that ends in a line feed or a carriage return alone, not in both; a header that goes on in the next line; a space before its colon; a control character | 400 |
+| `Content-Length` twice, not a whole number, or beside `Transfer-Encoding` | 400 |
+| a `Host` that comes twice, that is neither empty nor a host, that differs from the one in a whole address, or that is missing in HTTP/1.1 | 400 |
+| a path, query or header that is not UTF-8, or a `%` without two hexadecimal digits | 400 |
+| a `Transfer-Encoding` that doesn't end in `chunked`, or in HTTP/1.0, or chunks that are not right | 400 |
+| a `Transfer-Encoding` with another coding before `chunked`; the method `CONNECT` | 501 |
+| a version of HTTP other than 1.1 and 1.0 | 505 |
+
+`limits` changes how much a client may take. Each is at least 1, `bodyBytes` at least 0, and anything else stops the
+program. What is left out is as here:
+
+| limit | without it | past it |
+| --- | --- | --- |
+| `headerBytes` | 16384 for the first line and the headers together, and for what stands beside the chunks of a body | status 431, or 414 for the first line alone |
+| `bodyBytes` | 1048576 | status 413 |
+| `headerSeconds` | 60 until the headers are there, and as long for a connection to wait between two requests | status 408, or only the end if nothing came |
+| `requestSeconds` | 300 until the body is there, or in which a client takes nothing of its responses | status 408, or the end |
+| `connections` | 10000 open at once | the others wait |
+
+More than 100 headers are refused with status 431, whatever `limits` says.
+
+```vl
+import { RequestError, readRequest } from "std:http"
+
+function told(head: string): string {
+  const r = readRequest("\{head}\r\n\r\n".bytes())
+  if r == null { return "more has to come" }
+  return if r is RequestError { "\{r.status} \{r.msg}" } else { r.request.path }
+}
+print(told("GET /a HTTP/1.1\r\nHost: x")) // prints /a
+print(told("GET /a HTTP/1.1")) // prints 400 no `host` header
+```
+
+> Why: Two programs that disagree about where a request ends let one client put a request into another's
+> connection. Without limits, one client can take all the memory.
+
+### <a id="std3-13b"></a>**STD3.13b** Requests and responses
+
+**A `Request`** has `method`, `path`, `query`, `headers`, `body` and `target`:
+- `path` and `query` are decoded: `/a%20b?c=d+e` gives `"/a b"`, and `"d e"` for `c`. `target` is as it was sent.
+  `query` has the first value of a name, and `q.queryAll(name)` gives all. A `path` may hold `..`, control characters and,
+  from `%2F`, a `/` inside a part, so it is no safe file name.
+- `headers` has the names in lower case. Values sent under one name are joined with `, `, and those of `cookie` with `; `.
+- `body` is the bytes, all of them. `q.readText()` gives `string | Utf8Error`.
+- `q.readJson<T>()` gives `T | JsonError`, and takes `strict`, by the rules of `fromJson` ([STD3.10](#std3-10)). Bytes that
+  aren't UTF-8 are a `"syntax"` error. A record `T` with fields named `at`, `kind`, `path` and `msg`, or a union with one, is
+  refused, since it could be taken for a `JsonError` ([STD2.4a](#std2-4a)). `readJson` doesn't look at the content type. So a
+  server that knows its users by cookies has to check `q.headers["content-type"]` or `origin` itself.
+- There is no address of the client. A proxy in front can send it in a header.
+
+```vl
+import { testRequest } from "std:http"
+
+type Place = { at: i32, kind: string, path: string, msg: string }
+const q = testRequest("POST", "/places?near=a&near=b", "[1, 2]")
+print("\{q.path} \{q.queryAll("near").length}") // prints /places 2
+const p = q.readJson<Place>() // refused: `readJson` gives `T | JsonError`, and this record could be taken for a `JsonError`
+```
+
+**A `Response`** is a record with `status`, `headers`, `cookies` and `body`, which is bytes. `text(body)` and `json(value)`
+make one, both with `status` by name, and `text` also with `contentType`:
+
+```vl
+import { Response, json, text } from "std:http"
+
+const page = text("<p>hi</p>", contentType: "text/html; charset=utf-8")
+const made = json([1, 2], status: 201)
+made.headers["location"] = "/lists/7"
+const headers = Map<string, string>()
+headers["content-type"] = "image/gif"
+const image: Response = {
+  status: 200,
+  headers,
+  cookies: [],
+  body: [71, 73, 70],
+}
+```
+
+Write header names in lower case. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length
+and the date. If the program has made a mistake, the client gets status 500, and stderr says why:
+- `json` gets a value that JSON can't hold, such as a NaN.
+- The response can't be sent. Its status isn't 200 to 599, or 101 with `takeOver`. Or it has a body with status 204, 205 or 304. Or a
+  header has a name with other characters than HTTP allows, a control character in its value, the name of another in upper
+  case, or the name `content-length`, `connection`, `transfer-encoding` or `date`, which only `serve` sets.
+
+**A response can hand the connection over** to another protocol, as `upgrade` of `std:websocket` does
+([STD3.14](#std3-14)). It has the field `takeOver`, which may be left out, status 101, no body, and a header `upgrade` that names
+a protocol which the request's `upgrade` names too. Otherwise the client gets status 500. `serve` sends the headers and calls
+`takeOver` with a `RawConnection`, a record of the functions `send`, `unsent`, `end` and `drop`. From then on it calls what
+`takeOver` gave: `data`, and where they are there `drained`, `close` and, once a second, `everySecond`.
+
+```vl
+import { Request, Response, serve, text } from "std:http"
+
+function app(q: Request): Response {
+  if q.headers["upgrade"] != "echo" {
+    return text("only for echo", status: 400)
+  }
+  const headers = Map<string, string>()
+  headers["upgrade"] = "echo"
+  return {
+    status: 101,
+    headers,
+    cookies: [],
+    body: [],
+    takeOver: (c) => ({ data: (bytes) => { c.send(bytes) } }),
+  }
+}
+const _ = serve({ port: 8080, request: app })
+```
+
+- The time limits of `serve` no longer count, but the connection counts among `connections`. `server.close()` leaves it
+  open, and the program with it.
+- `q.headers` has `upgrade` only if `connection` names it too, and never for `HEAD` or HTTP/1.0.
+- **Two responses can't be compared** with `==` or `toEqual`, since a function has no value to compare. Compare their fields.
+
+**For tests**, on any host:
+- **`testRequest(method, target, body)`** makes a request, with a `host` and, if there is a body, a `content-length`. It
+  stops the program where `serve` would refuse the request.
+- **`readRequest(bytes)`** reads one from the bytes that a client would send, with the limits of
+  [STD3.13a](#std3-13a). It gives `{ request, used }`, where `used` is how many bytes it takes, a `RequestError`,
+  `{ status, msg }`, or `null` if more has to come.
+
+Both keep the method `HEAD`, which `serve` gives to `request` as `GET`.
+
+> Why: Asking for a content type would refuse what many tools send. But a page on another site can send text to a
+> server without the browser asking first, which matters where the browser adds cookies.
+
+### <a id="std3-14"></a>**STD3.14** WebSockets
+
+A WebSocket is a connection that stays open after an HTTP request, and both sides send messages at any time. In a handler
+of `serve` ([STD3.13](#std3-13)), `upgrade(q, start)` from `std:websocket` gives the response that opens one:
+
+```vl
+import { Request, Response, serve, text } from "std:http"
+import { Socket, upgrade } from "std:websocket"
+
+const players = IdentitySet<Socket>()
+
+function app(q: Request): Response {
+  if q.path != "/play" { return text("nothing here", status: 404) }
+  const name = q.query["name"] ?? "guest"
+  return upgrade(q, (s) => {
+    players.add(s)
+    s.send("welcome, \{name}")
+    return {
+      message: (m) => {
+        if !(m is string) { s.close(1003, "text only"); return }
+        for p in players { p.send("\{name}: \{m}") }
+      },
+      close: (_) => { players.delete(s) },
+    }
+  })
+}
+
+const _ = serve({ port: 8080, request: app })
+```
+
+- **`start`** is called once the response is sent, with the `Socket`. It gives what to call: `message` with a `string` or a
+  `u8[]`, as the client sent it, and `close` once, when the socket has ended. Each may be left out. Neither is called
+  inside a call of `s.send` or `s.close`.
+- **`s.send(message)`** sends a `string` or a `u8[]`, and never waits. What the client hasn't taken yet is kept, and
+  `s.unsent()` gives the number of its bytes. So a game can skip a client that is behind. Bytes of a `string` that aren't
+  UTF-8 are sent as U+FFFD.
+- **`s.close(code, reason)`** says goodbye after what is sent already. No message comes any more, and `send` does nothing.
+  The connection ends when the client has answered, or 2 to 3 seconds after all has left. `code` is 1000 if left out. It may
+  be 1000 to 1003, 1007 to 1014 but not 1010, 3000 to 3999 for a registered meaning, or 4000 to 4999 for one of your own.
+  Another one stops the program. A `reason` is cut after 123 bytes.
+- **`close` gets a `Closed`**, `{ code, reason }`. Both are the client's, with 1005 if it gave no code, or what a client was
+  sent that broke a rule of the protocol. If the connection ended without a goodbye, the code is 1006, and the
+  reason says why as far as it is known.
+- **Cookies and headers** can be added to the response, such as `sec-websocket-protocol` where the client offers protocols.
+- `std` answers pings, and joins the parts of a split message.
+
+**A request that can't be taken** gets a response as any other: status 426 if it asks for no WebSocket of version 13, 400 if
+its key is wrong, and 403 for a page of another website. That is a request whose `origin` neither has the host and port of
+`host`, nor is in `origins`. One without `origin` is taken, since every browser sends it. Behind a proxy that changes `host`,
+`origins` has to have the public address:
+
+```vl
+import { Request, serve } from "std:http"
+import { upgrade } from "std:websocket"
+
+// The page comes from another port while it is developed.
+const dev = ["http://localhost:5173"]
+const app = (q: Request) => upgrade(q, (s) => ({ message: (m) => { s.send(m) } }), origins: dev)
+const _ = serve({ port: 8080, request: app })
+```
+
+`limits` changes what a client may take. Each is at least 1, and anything else stops the program:
+
+| limit | without it | past it |
+| --- | --- | --- |
+| `messageBytes` | 1048576 for one message | the client gets code 1009 |
+| `unsentBytes` | 16777216 that still wait when another message is sent | the connection ends at once, with 1006 |
+| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, the connection ends, with 1006. While bytes wait for it, what counts instead is whether it took any |
+
+The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So for slow
+clients that get much at once, set `pingSeconds` higher.
+
+An app with sockets is tested as any other, on any host: `app` gives the response, and `start` isn't called:
+
+```vl
+import { testRequest } from "std:http"
+import { upgrade } from "std:websocket"
+
+const q = testRequest("GET", "/play")
+print(upgrade(q, (_) => ({})).status) // prints 426
+q.headers["upgrade"] = "websocket"
+q.headers["sec-websocket-version"] = "13"
+q.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
+q.headers["origin"] = "http://localhost"
+print(upgrade(q, (_) => ({})).status) // prints 101
+q.headers["origin"] = "https://other.example"
+print(upgrade(q, (_) => ({})).status) // prints 403
+```
+
+> Why: A browser lets each page open a WebSocket to each server and sends the user's cookies along, so a server that
+> took every page would let other websites act for its users. Functions for `message` and `close`, and not a loop that waits,
+> are what `std:net` and `std:timer` have too.

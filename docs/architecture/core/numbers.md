@@ -44,6 +44,10 @@ the operator that brings the two together refuses it (`needsTwoWidths`), and so 
 both (`hasLowWay`), a short one with a `>>>` by an unknown count too. A place of several types takes it at the member
 that takes a short one (`unions.vl:longAt`).
 
+**A float cast to a whole type.** `consts.vl:wholeFloat` alone takes a constant float as a whole number, for the test
+whether the type holds it and for the value. It makes an integer of it first (`const_exact.vl:cexWhole`): a float keeps
+the sign of zero and an integer has none, and what reads the bits or the sign of a number takes integers only.
+
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) is a type of its own that has the
 room of an `i32` everywhere but in a list. `shapes.vl:smallRange` says what each holds, and `wideOf` gives a type with an
 `i32` for each. Since only a number that is shown to fit becomes one (`shapes.vl:isWithin`, and
@@ -93,6 +97,8 @@ operand; no literal type is one past an `i64`.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
   out here.
 - A calculation with a hexadecimal number that wraps without `as%`.
+- A finite constant float that a cast to a whole type takes as another number than the same float computed when the program
+  runs, or refuses where that one fits.
 - A decimal branch beside a hexadecimal one that is checked by another size than the choice has, before or after an
   operator.
 
@@ -151,6 +157,8 @@ once the call is.
 - A function declared in a generic body, or a named lambda, keeps a `u8` parameter where the call hands it one and the
   type parameter is a `u8`, so `c += 1000` in it is then refused.
 - `x as? i8` for a `u8 | null`, and `x as? u8` for a `u8 | i64`, are refused. A test, or a cast to `i32` first, works.
+- A constant that is infinite, NaN or needs an exponent below -1400 is refused by `as?` and a plain `as`:
+  `(1.0 / 0.0) as? i32`. `as!` of it works, and so does each cast of it in a variable with a type.
 - The message for `const v: u8 = 0xFFFFFFFF` names -1.
 - A long calculation in a `u8[]` needs a cast, as any computed value, where a short one that fits needs none.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
