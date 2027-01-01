@@ -32,8 +32,9 @@ function, and says that merged checks show one of their lines.
 ## Interface
 
 - **Producers:** `compiler/driver.vl` writes `vl-src`; `compiler/cli_build.vl:bAfterOpt` marks a map, and writes it to
-  a file or into `vl-map`.
-- **Readers:** `compiler/addr2line.vl:a2lResume`, and `compiler/trap_report.vl` for `vl run`, `vl test` and the
+  a file or into `vl-map`, and `compiler/cli_build.vl:bCounting` one for a module that counts its objects
+  ([`line-profile`](line-profile.md)).
+- **Readers:** `compiler/addr2line.vl:a2lResume`, `compiler/cli_build.vl:bCounting`, and `compiler/trap_report.vl` for `vl run`, `vl test` and the
   JavaScript engines. A host only reads the files that they name.
 
 ## How it is checked

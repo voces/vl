@@ -5,11 +5,12 @@
 
 import { repValtype } from "./gen_types"
 import { recHeapOf } from "./ir_reps"
-import { Reps, repCount, repNodeAt } from "./rep_table"
+import { some } from "std:array"
+import { Reps, repCount, repNodeAt, repNodeKids } from "./rep_table"
 import { repMapAt, repStoreBack } from "./ir_rep_store"
 import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
 import { bodyHolding, stepAt } from "./ir_hold"
-import { Recs, recHasKin, recTouched } from "./ir_rec_writes"
+import { Recs, recHasKin, recTouches } from "./ir_rec_writes"
 import { flatDecided, flatRowOf } from "./ir_flat_rows"
 import {
   IrFn,
@@ -70,19 +71,19 @@ import {
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { irLateRead } from "./ir_flat_late"
 import { hiddenVars } from "./ir_rec_sroa"
-import { FlatRow, Module } from "./gen_state"
+import { BoxedCause, BoxedWhy, FlatRow, IrPlace, Module } from "./gen_state"
 
 // The most fields a record stored flat has: a whole-record copy moves them all.
-const MAX_LANES = 8
+export const MAX_LANES = 8
 // A list stays boxed past this many field loads per field stored, counted over the source's reads
 // and writes. It changes speed alone.
-const READS_PER_STORE = 6
+export const READS_PER_STORE = 6
 
-// What the module does to the records at one heap. `ffWhole`: some read keeps or passes on the
-// record itself, where a boxed list hands over one reference.
+// What the module does to the records at one heap. `ffWhole`: a read that keeps or passes on the
+// record itself, if any, where a boxed list hands over one reference.
 type Facts = {
   ffFilled: boolean,
-  ffWhole: boolean,
+  ffWhole: IrPlace | null,
   ffReads: i32,
   ffStores: i32,
 }
@@ -105,6 +106,17 @@ function unitOf(f: IrFn): Unit {
   return { fuFn: f, fuDu: irDuOf(f), fuHidden: hiddenVars(f) }
 }
 
+// What the source calls number or boolean rep `r`, or "" for any other.
+export function numberName(reps: Reps, r: i32): string {
+  const n = repNodeAt(reps, r)
+  if !(n is RPrim) { return "" }
+  return match n.rpK {
+    "bool" => "boolean"
+    "i32" | "i64" | "f32" | "f64" | "u8" => n.rpK
+    "null" | "str" | "v128" => ""
+  }
+}
+
 // The wasm type that a record's field of rep `r` is stored at, or -1 where it is no number.
 function numByte(reps: Reps, r: i32): i32 {
   const n = repNodeAt(reps, r)
@@ -115,21 +127,25 @@ function numByte(reps: Reps, r: i32): i32 {
   }
 }
 
-// A record rep's number type and field count as `type * 16 + count`, or -1 where its fields are
-// not one to `MAX_LANES` numbers of one type or it is a union's arm.
-function shapeOf(reps: Reps, r: i32): i32 {
-  const n = repNodeAt(reps, r)
-  if !(n is RRecord) { return -1 }
-  const lanes = n.rrFields.length
-  if lanes == 0 || lanes > MAX_LANES { return -1 }
-  const t = numByte(reps, n.rrFields[0])
-  for k in n.rrFields {
-    if t < 0 || numByte(reps, k) != t { return -1 }
-  }
-  return t * 16 + lanes
+// What keeps records with fields `fields` from one to `MAX_LANES` numbers of one type each.
+function shapeWhy(reps: Reps, fields: readonly i32[]): BoxedCause[] {
+  const out: BoxedCause[] = []
+  if fields.length == 0 { return ["none"] }
+  if fields.length > MAX_LANES { out.push("many") }
+  const t = numByte(reps, fields[0])
+  if t < 0 || fields.some((k) => numByte(reps, k) != t) { out.push("types") }
+  return out
 }
 
-function nonNull(reps: Reps, r: i32): i32 {
+// A record rep's number type and field count as `type * 16 + count`, or -1 where `shapeWhy` has a
+// reason or it is a union's arm.
+function shapeOf(reps: Reps, r: i32): i32 {
+  const n = repNodeAt(reps, r)
+  if !(n is RRecord) || shapeWhy(reps, n.rrFields).length > 0 { return -1 }
+  return numByte(reps, n.rrFields[0]) * 16 + n.rrFields.length
+}
+
+export function nonNull(reps: Reps, r: i32): i32 {
   const n = repNodeAt(reps, r)
   return if n is RNullable { n.rnInner } else { r }
 }
@@ -145,7 +161,7 @@ function lanesOf(reps: Reps, r: i32): i32 { return shapeOf(reps, r) % 16 }
 function factsAt(sc: Scan, key: i32): Facts {
   const had = sc.scFacts[key]
   if had != null { return had }
-  const f: Facts = { ffFilled: false, ffWhole: false, ffReads: 0, ffStores: 0 }
+  const f: Facts = { ffFilled: false, ffWhole: null, ffReads: 0, ffStores: 0 }
   sc.scFacts[key] = f
   return f
 }
@@ -258,11 +274,21 @@ function byField(sc: Scan, u: Unit, v: i32, seen: i32[]): boolean {
 
 // An element of a list at rep `l` read into variable `v`, by a node `flatMarkReads` marks where
 // `masked`; any other read loads every lane.
-function reads(reps: Reps, sc: Scan, u: Unit, l: i32, v: i32, masked: boolean) {
+function reads(
+  reps: Reps,
+  sc: Scan,
+  u: Unit,
+  l: i32,
+  v: i32,
+  masked: boolean,
+  at: i32,
+) {
   const e = elemOf(reps, l)
   const f = factsOf(reps, sc, e)
   if f == null || v < 0 { return }
-  if !byField(sc, u, v, []) { f.ffWhole = true }
+  if !byField(sc, u, v, []) {
+    f.ffWhole = f.ffWhole ?? { ipFn: u.fuFn, ipNode: at }
+  }
   if !sc.scCounts { return }
   const m = if masked { slotsRead(u, v, []) } else { -1 }
   f.ffReads = f.ffReads + (if m >= 0 { bits(m) } else { lanesOf(reps, e) })
@@ -280,8 +306,8 @@ function scan(sc: Scan, f: IrFn) {
     if u.fuDu.duParent[id] == -2 { continue } // in no body
     sc.scCounts = !f.irAgain.has(id)
     match n {
-      SLet => scanRhs(f.reps, sc, u, n.lRhs, n.lDst)
-      SEffect => scanRhs(f.reps, sc, u, n.efRhs, -1)
+      SLet => scanRhs(f.reps, sc, u, n.lRhs, n.lDst, id)
+      SEffect => scanRhs(f.reps, sc, u, n.efRhs, -1, id)
       SListSet => stores(f.reps, sc, elemOf(f.reps, irOpndRep(f, n.lsV)))
       // these hold no write, compare or read of a record: an arm's are nodes of its body
       SAssign |
@@ -301,12 +327,12 @@ function scan(sc: Scan, f: IrFn) {
   }
 }
 
-function scanRhs(reps: Reps, sc: Scan, u: Unit, r: Rhs, dst: i32) {
+function scanRhs(reps: Reps, sc: Scan, u: Unit, r: Rhs, dst: i32, at: i32) {
   const f = u.fuFn
   const rep = if dst >= 0 { f.irVars[dst].vRep } else { -1 }
   match r {
-    RListGet => reads(reps, sc, u, irOpndRep(f, r.lgV), dst, true)
-    RListElem => reads(reps, sc, u, irOpndRep(f, r.elV), dst, false)
+    RListGet => reads(reps, sc, u, irOpndRep(f, r.lgV), dst, true, at)
+    RListElem => reads(reps, sc, u, irOpndRep(f, r.elV), dst, false, at)
     RListPush => stores(reps, sc, nonNull(reps, irOpndRep(f, r.lpX)))
     RMakeList => if r.mlElems.length > 0 { stores(reps, sc, elemOf(reps, rep)) }
     RListNew => {
@@ -356,8 +382,6 @@ function noteParams(sc: Scan, pos: i32, f: IrFn) {
   }
 }
 
-function staysBoxed(f: Facts): boolean { return f.ffFilled || f.ffWhole }
-
 function hasBack(rows: FlatRow[], back: i32): boolean {
   for r in rows {
     if r.frBack == back { return true }
@@ -369,30 +393,57 @@ function hasBack(rows: FlatRow[], back: i32): boolean {
 // `rs` holds. A list and its record are found by their reps here, since a unit has no list row;
 // `unitLinkRest` gives each flat backing its type.
 export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
+  const reps = rs.gen.reps
   const rows: FlatRow[] = []
   const sc: Scan = { scFacts: Map(), scByField: Map(), scCounts: true }
   for pos, f in of { noteParams(sc, pos, f) }
   for _pos, f in of { scan(sc, f) }
-  const boxed = boxedBacks(rs.gen.reps, of)
-  for l in 0 until repCount(rs.gen.reps) {
-    const n = repNodeAt(rs.gen.reps, l)
-    const back = repStoreBack(rs.gen.reps, l)
-    const s = if n is RList && back >= 0 { shapeOf(rs.gen.reps, n.rlsElem) } else { -1 }
-    if s < 0 || !(n is RList) || hasBack(rows, back) { continue }
-    const h = recHeapOf(rs.gen.reps, n.rlsElem)
-    const own = factsAt(sc, h)
-    if (
-      h >= 0
-      && !recTouched(rs, h)
-      && !recHasKin(rs, h)
-      && !staysBoxed(own)
-      && own.ffReads <= READS_PER_STORE * own.ffStores
-      && !(boxed[back] ?? false)
-    ) {
-      rows.push({ frBack: back, frRec: h, frNum: s ~/ 16, frLanes: s % 16 })
+  const boxed = boxedBacks(reps, of)
+  for l in 0 until repCount(reps) {
+    const n = repNodeAt(reps, l)
+    const back = repStoreBack(reps, l)
+    const rec = if n is RList && back >= 0 { nonNull(reps, n.rlsElem) } else { -1 }
+    const e = if rec < 0 { null } else { repNodeAt(reps, rec) }
+    if !(n is RList) || !(e is RRecord) || hasBack(rows, back) { continue }
+    if !e.rrFields.every((k) => numberName(reps, k) != "") { continue }
+    const why = whyBoxed(rs, sc, n.rlsElem, boxed[back] ?? false)
+    if why.length > 0 {
+      rs.gen.boxed[back] = { bxRec: rec, bxWhy: why }
+      continue
     }
+    const s = shapeOf(reps, n.rlsElem)
+    rows.push(
+      {
+        frBack: back,
+        frRec: recHeapOf(reps, n.rlsElem),
+        frNum: s ~/ 16,
+        frLanes: s % 16,
+      },
+    )
   }
   return flatDecided(rs.gen, rows)
+}
+
+// Each reason why a list of records of numbers and booleans alone, at rep `rec` or null, stays boxed; none for one
+// stored flat. `shared`: something other than such a list names its backing.
+function whyBoxed(rs: Recs, sc: Scan, rec: i32, shared: boolean): BoxedWhy[] {
+  if repNodeAt(rs.gen.reps, rec) is RNullable {
+    return [{ bwWhy: "null", bwAt: null }]
+  }
+  const h = recHeapOf(rs.gen.reps, rec)
+  const shape = shapeWhy(rs.gen.reps, repNodeKids(rs.gen.reps, rec))
+  if h < 0 { shape.push("heap") }
+  if shape.length > 0 { return shape.map((c) => ({ bwWhy: c, bwAt: null })) }
+  const own = factsAt(sc, h)
+  const out = recTouches(rs, h)
+  if recHasKin(rs, h) { out.push({ bwWhy: "kin", bwAt: null }) }
+  if own.ffFilled { out.push({ bwWhy: "filled", bwAt: null }) }
+  if own.ffWhole != null { out.push({ bwWhy: "whole", bwAt: own.ffWhole }) }
+  if own.ffReads > READS_PER_STORE * own.ffStores {
+    out.push({ bwWhy: "read", bwAt: null })
+  }
+  if shared { out.push({ bwWhy: "shared", bwAt: null }) }
+  return out
 }
 
 // The backings that a module of units names some other way than as a list of one record type: in a map,

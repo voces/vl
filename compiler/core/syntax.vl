@@ -9,10 +9,6 @@ import {
   NumLit,
   ObjLit,
   elseIfLink,
-  externDecls,
-  externGlobalDecls,
-  externGlobals,
-  externLinks,
   i32ToStr,
 } from "../ast"
 import { cexIsRadix, cexOfLexeme, cexPatFits } from "../const_exact"
@@ -94,99 +90,4 @@ export function longestChain(roots: i32[]): Wrong | null {
     }
   }
   return found
-}
-
-const SCALARS = ["i32", "i64", "f32", "f64", "boolean"]
-// What a function takes and gives; a variable is a `SCALARS` one.
-const CROSSING = [...SCALARS, "string", "u8[]", "readonly u8[]"]
-
-// What is wrong with the `extern`s of the program. One name is one import of the whole program, so
-// every declaration of it has to agree with the first.
-export function wrongExterns(): Wrong[] {
-  const out: Wrong[] = []
-  const links = externLinks()
-  const add = (tok: i32, text: string) => { out.push({ node: -1, tok, text }) }
-  const taken: Map<string, i32> = Map()
-  for f in links {
-    taken[f.imp] = f.tokIx
-    for t in f.parTys {
-      if t == "void" {
-        add(
-          f.tokIx,
-          "extern `"
-            + f.imp
-            + "` takes `void`, which is not a value — `void` is legal only as an extern's return type",
-        )
-      } else if !CROSSING.includes(t) {
-        add(f.tokIx, crossing("extern `" + f.imp + "` takes `" + t + "`"))
-      }
-    }
-    if f.ret != ""
-      && f.ret != "void"
-      && f.ret != "never"
-      && !CROSSING.includes(f.ret) {
-      add(f.tokIx, crossing("extern `" + f.imp + "` returns `" + f.ret + "`"))
-    }
-  }
-  for d in externDecls() {
-    if d.ret == "" {
-      add(
-        d.tokIx,
-        "extern `"
-          + d.imp
-          + "` has no return type — an extern has no body to infer one from; write `: void` for an extern that returns nothing",
-      )
-    } else if links[d.link].ret != "" && links[d.link].sig != d.sig {
-      add(d.tokIx, apart(d.imp, d.sig, links[d.link].sig))
-    }
-  }
-  for g in externGlobalDecls() {
-    const first = externGlobals()[g.link]
-    if g.ty != "" && !SCALARS.includes(g.ty) {
-      add(
-        g.tokIx,
-        "extern `"
-          + g.imp
-          + "` is typed `"
-          + g.ty
-          + "`, which cannot cross a host boundary — an imported global holds i32, i64, f32, f64 or boolean only",
-      )
-    }
-    if first.ty != g.ty || first.isMut != g.isMut {
-      add(
-        g.tokIx,
-        apart(g.imp, kindOf(g.isMut, g.ty), kindOf(first.isMut, first.ty)),
-      )
-    }
-    const f = taken[g.imp]
-    if f != null {
-      add(
-        f,
-        "extern `"
-          + g.imp
-          + "` is declared both as a function and as a global — one name is one host import",
-      )
-    }
-  }
-  return out
-}
-
-function crossing(what: string): string {
-  return ""
-    + what
-    + ", which cannot cross a host boundary — an extern function carries i32, i64, f32, f64, boolean, string, u8[] and readonly u8[] only, each written by that name; pass a record or another list as text, with `toJson` from `std:json`"
-}
-
-function apart(name: string, here: string, there: string): string {
-  return "extern `"
-    + name
-    + "` is declared `"
-    + here
-    + "` here and `"
-    + there
-    + "` elsewhere — one name is one host import, so every declaration of it must agree"
-}
-
-function kindOf(changes: i32, ty: string): string {
-  return if changes == 1 { "let: " + ty } else { "const: " + ty }
 }

@@ -49,7 +49,6 @@ import {
   Paren,
   Program,
   RetStmt,
-  SHAPE_FIELD,
   ShapeForm,
   Spread,
   StrLit,
@@ -70,10 +69,10 @@ import {
   declKwOf,
   declNameTokOf,
   elseIfLink,
-  externGlobalLinkOfNode,
   getDeclLabel,
   getDeclPropOf,
   i32ToStr,
+  isExternGlobal,
   letInitAt,
   nodeAt,
   nodeChainChildren,
@@ -125,6 +124,9 @@ type LintRun = {
   source: string,
   // Null when the caller has no check of this text: the rules then judge by the syntax alone.
   sites: LintSites | null,
+  // The names of the fields that the program's walks over records come to (functions.md T9.12), or null
+  // where no check of it knows them all.
+  walked: string[] | null,
   found: LintRow[],
   // The declaration that each `Ident` names, by node.
   decl: i32[],
@@ -240,10 +242,15 @@ type LintRun = {
   nuEqSeen: boolean,
 }
 
-function newLintRun(source: string, sites: LintSites | null): LintRun {
+function newLintRun(
+  source: string,
+  sites: LintSites | null,
+  walked: string[] | null,
+): LintRun {
   return {
     source,
     sites,
+    walked,
     found: [],
     decl: [],
     piSeen: [],
@@ -424,12 +431,17 @@ function startsUnderscore(name: string) {
 
 // ── lint entrypoint ──────────────────────────────────────────────────────────
 // Run all AST-derivable rules over the parsed program rooted at `progRoot` (a
-// `Program` arena index) of `source`, with what the types say of it (`sites`), and returns
+// `Program` arena index) of `source`, with what the types say of it (`sites`, `walked`), and returns
 // the finding count. Never traps: every arena access is bounds-checked or guarded by `is`.
-export function lint(progRoot: i32, source: string, sites: LintSites | null) {
+export function lint(
+  progRoot: i32,
+  source: string,
+  sites: LintSites | null,
+  walked: string[] | null,
+) {
   lintReset()
   if progRoot < 0 || progRoot >= P.nodes.length { return 0 }
-  const run = newLintRun(source, sites)
+  const run = newLintRun(source, sites, walked)
   bindInto(progRoot, run.decl)
   const root = nodeAt(progRoot)
   if root is Program {
@@ -3009,9 +3021,6 @@ function nameVisit(run: LintRun, ix: i32) {
   } else if n is OptMember {
     lnMark(run, lnId(run, n.omProp), LN_GETTER)
     nuNoteMember(run, ix, n.omObj, n.omProp)
-  } else if n is ShapeForm && n.shKind == SHAPE_FIELD {
-    // A field walk's `x.[f]` (functions.md T9.12) reads every field of the records it walks.
-    run.nuEqSeen = true
   } else if n is BinExpr {
     // An assignment `x = e` (the parser desugars `x += e` / `x++` to this shape)
     // whose LHS is a bare name marks that BINDING written — prefer-const
@@ -3567,7 +3576,7 @@ function unusedBindings(run: LintRun) {
       // An exported top-level binding is public surface (the native parser drops
       // the `export` keyword; recovered from the token stream). An `extern let` is an
       // import declaration, which is no more dead unused than an `extern function` is.
-      if !declIsExported(ix) && externGlobalLinkOfNode(ix) < 0 {
+      if !declIsExported(ix) && !isExternGlobal(ix) {
         const nameTok = declNameTokOf(ix)
         let noun = "variable"
         if kind == 1 { noun = "parameter" }
@@ -3708,7 +3717,7 @@ function preferConst(run: LintRun) {
         && !declMinted(ix, kind)
         && !startsUnderscore(name)
         && !declIsExported(ix)
-        && externGlobalLinkOfNode(ix) < 0
+        && !isExternGlobal(ix)
         && !letHasNoInit(ix)
         && !patGeneratedAt(ix)
       ) {
@@ -3935,7 +3944,7 @@ function nuPlainLocal(run: LintRun, i: i32) {
     && !declMinted(ix, 0)
     && !startsUnderscore(declNameOf(ix, 0))
     && !declIsExported(ix)
-    && externGlobalLinkOfNode(ix) < 0
+    && !isExternGlobal(ix)
 }
 
 // unused-container: a container that is written but never read. A binding with no
@@ -3961,10 +3970,10 @@ function unusedContainers(run: LintRun) {
   }
 }
 
-// unused-field: a field of a module-private record type, or of an object literal bound to
-// a local that is only ever the object of a `.f` access, that nothing reads. A module
-// with an export or a non-literal equality spares its declared types, and a type a union
-// or an `is` discriminates on is read by its shape.
+// unused-field: a field that nothing reads, of a module-private record type or of a literal in a local
+// that is only ever the object of a `.f`. An export or a non-literal equality spares the module's types,
+// a union or an `is` the type it tells by its shape, and a walk, as in `toJson(x)`, each field it comes
+// to. Where the walks aren't known, no type is told.
 function unusedFields(run: LintRun, stmts: i32[]) {
   let exports = false
   let i = 0
@@ -3975,7 +3984,8 @@ function unusedFields(run: LintRun, stmts: i32[]) {
     i = i + 1
   }
   i = 0
-  while i < stmts.length && !exports && !run.nuEqSeen {
+  const walked = run.walked
+  while walked != null && i < stmts.length && !exports && !run.nuEqSeen {
     const ix = stmts[i]
     if ix >= 0 && ix < P.nodes.length {
       const s = nodeAt(ix)
@@ -3987,7 +3997,7 @@ function unusedFields(run: LintRun, stmts: i32[]) {
           && !lnHas(run, s.tdName, LN_SHAPE)
           && s.tdFlat == 0
         ) {
-          nuReportFields(run, s.tdName, s.tdFields)
+          nuReportFields(run, s.tdName, s.tdFields, walked)
         }
       }
     }
@@ -4001,7 +4011,9 @@ function unusedFields(run: LintRun, stmts: i32[]) {
         const init = unwrapParen(n.letInit)
         if n.letType < 0 && init >= 0 && init < P.nodes.length {
           const o = nodeAt(init)
-          if o is ObjLit { nuReportFields(run, n.letName, o.objFields) }
+          if o is ObjLit {
+            nuReportFields(run, n.letName, o.objFields, walked ?? [])
+          }
         }
       }
     }
@@ -4021,13 +4033,20 @@ function nuFieldNameTok(fix: i32, name: string) {
   return tk
 }
 
-// Reports each of `fields`, a type's declared fields or a literal's, that nothing reads.
-function nuReportFields(run: LintRun, owner: string, fields: i32[]) {
+// Reports each of `fields`, a type's declared fields or a literal's, that nothing reads and no walk
+// comes to.
+function nuReportFields(
+  run: LintRun,
+  owner: string,
+  fields: i32[],
+  walked: string[],
+) {
   for fix in fields {
     if fix < 0 || fix >= P.nodes.length { continue }
     const f = nodeAt(fix)
     const name = if f is FieldDef { f.fdName } else if f is FieldInit { f.fiName } else { "" }
     if name == "" || run.nuRead.has(name) || startsUnderscore(name) { continue }
+    if walked.includes(name) { continue }
     lintEmitAtTok(
       run,
       "unused-field",
