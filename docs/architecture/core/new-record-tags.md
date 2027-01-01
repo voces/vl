@@ -9,34 +9,39 @@ which one does is known only when the whole module is walked.
 **Status:** partial. What tells no records apart though the rule allows it is listed under Gaps.
 
 **Invariant:** no walk that is accepted has both a store of another value to a field and a test of that field that tells
-new records apart. It prevents by construction that a test trusts a tag that a store has changed: in one walk the field has
-one type, its base, where the test shows nothing, or its literals, which refuse the store.
+new records apart. It prevents by construction that a test trusts a tag that a store has changed: in one walk the field
+has one type, its base, where the test shows nothing, or its literals, which refuse the store.
 
 **When literals count.** A module is walked with the bases first. Only if it is refused, with `Run.takes` too
-([empty-lists.md](empty-lists.md)), and a test in what is refused compared such a field with a literal (`tags.vl:asksTag`),
-it is walked again with each new record of those field names keeping its literal in that field (`module.vl:tellsIn`,
-`tags.vl:keepsTags`, `Run.tags`, `tags.vl:tagOf`). First those fields count whose record a mistake reads, and only if that is
-not enough the others (`tags.vl:wanted`). Where the literals put nothing right, a last walk without them says what is wrong. The records are then what a written type would make them: they meet as a
-union ([unions.md](unions.md)), a test splits it ([N2.4](../../spec/narrowing.md#n2-4)), and each store asks the literal
-type. This is the last try, so a module that is right without it never has it.
+([empty-lists.md](empty-lists.md)), and a test in what is refused compared such a field with a literal
+(`tags.vl:asksTag`), it is walked again with each new record of those field names keeping its literal in that field
+(`module.vl:tellsIn`, `tags.vl:keepsTags`, `Run.tags`, `tags.vl:tagOf`). First those fields count whose record a mistake
+reads, and only if that is not enough the others (`tags.vl:wanted`). Where the literals put nothing right, a last walk
+without them says what is wrong. The records are then what a written type would make them: they meet as a union
+([unions.md](unions.md)), a test splits it ([N2.4](../../spec/narrowing.md#n2-4)), and each store asks the literal type.
+This is the last try, so a module that is right without it never has it.
 
-**When one is taken back.** What is wrong in such a walk and was not in the one before the first (`Tags.base`) needs more
-than the literals. `tags.vl:turnsOff` asks which field that is of: the one that the value goes to (`Tags.uses`), else each
-whose records have other values on the two sides of what doesn't fit (`asked.vl:typesOf`), else any in the types it names. The
-question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. The field then counts in
-no record that one test tells from that one (`Tags.beside`, `tags.vl:spreadOff`), and the module is walked once more. So a
-field only goes from asked to counting to not counting, and the walks end.
+**When one is taken back.** What is wrong in such a walk and was not in the one before the first (`Tags.base`) needs
+more than the literals. `tags.vl:turnsOff` asks which field that is of: the one that the value goes to (`Tags.uses`),
+else each whose records have other values on the two sides of what doesn't fit (`asked.vl:typesOf`), else any in the
+types it names. The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse.
+The field then counts in no record that one test tells from that one (`Tags.beside`, `tags.vl:spreadOff`), and the
+module is walked once more. So a field only goes from asked to counting to not counting, and the walks end.
 
 Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
 names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or
 field of that type holds, shows only after the walks, and is refused itself (`through_writes.vl`).
 
-**What a read gives.** The field's base, unless a `match` tests it or a written type asks for it (`tags.vl:tagRead`). So a
-list or variable that holds what was read takes any value, and a read never takes a field back.
+**What a read gives.** In the module whose records these are, the field's base, unless a `match` tests it or a written
+type asks for it (`tags.vl:tagRead`). So a list or variable that holds what was read takes any value, and a read never
+takes a field back. A function of another module reads the literals, as of a written type: its walk is the same whoever
+calls it.
 
-**A build after another.** The modules where a test asked for a field or a walk had any (`Tags.rested`) are not saved where
-something is wrong in one of them (`saved.vl:savedModule`): what is wrong, and what is said of it, rests on the walks before
-the last of all of these.
+**A build after another.** What is saved never rests on a walk with such fields (`saved.vl:restsOnTags`). A module that
+had any is not saved, and where something is wrong in a program with a test of such a field (`Module.testsTags`),
+nothing of it is, but for std's modules. The tests of a walk that is taken from the build before are not known, so a
+module that is refused with one of those in it is walked again with none before its fields are chosen (`Tags.took`,
+`Tags.whole`).
 
 | What | Who makes it | Who reads it |
 |---|---|---|
@@ -45,7 +50,8 @@ the last of all of these.
 | `Tags.on` | `keepsTags`, between rounds (`module.vl:tellsIn`) | `tagOf`, `tagRead` |
 | `Tags.off` | `turnsOff`, `spreadOff` | `wanted`, `asksTag` |
 | `Tags.barred` | `asksTag`, of a field that is off | `barredNote` |
-| `Tags.rested` | `asksTag`, `keepsTags` | `savedModule` |
+| `Tags.counted`, `Module.testsTags` | `keepsTags`, `asksTag` | `restsOnTags` |
+| `Tags.took`, `Tags.whole` | `reuse`, `keepsTags` | `keepsTags`, `reuse` |
 
 ## How it is checked
 
@@ -62,3 +68,6 @@ the last of all of these.
   function that is walked only for a call from another module. Functions asked for after their module is done use what it
   has (`module.vl:askStill`).
 - An `i32` and an `i64` literal don't tell two records apart.
+- A place of a written type where another value could be written to the field, such as a parameter `x: { k: string }`, takes
+  the field back though nothing is written there. A `readonly` field doesn't.
+- A program with such fields walks the modules that have them in every build.
