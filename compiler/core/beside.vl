@@ -58,10 +58,10 @@ export type Beside = {
   name: string,
 }
 
-// Where a part of the written value comes from: it is `written` there; it is `named`, as what is `given` is too, so that no
-// literal in it goes to a nominal type (T10.2); or it is `fixed` at the type that it has, as what is `shared` is too, or one
-// of `constants`, which are compared as the nominal type beside them. `all` are the values that are there, if they are known
-// apart: each has a type `ty` and comes from a place `from` of its own. `kids` are the places of the parts of one.
+// Where a part of the written value comes from: `written` there; `named`, or `given`, so that no literal in it goes to a
+// nominal type (T10.2); `fixed` at its type, or `shared`; of `constants`, compared as the nominal type beside them; or `either`
+// written or fixed. `all` are the values there, if they are known apart: each has a type `ty` and comes from a place `from` of
+// its own. `kids` are the places of the parts of one.
 type From = {
   comes: Origin,
   // The type that a `fixed` one has by its name, as which it is compared too, or -1, and whether it may have none.
@@ -75,6 +75,7 @@ const WRITTEN = 0
 const NAMED = 1
 const FIXED = 2
 const CONSTANTS = 3
+const EITHER = 4
 
 // One walk: `froms` are the places of parts that `Made` tells apart, and `known` has the answer for each pair of types
 // at each of them, so that a pair is looked at once however often the types hold it.
@@ -98,6 +99,7 @@ function newBoth(ts: Types): Both {
       placeOf("named"),
       placeOf("fixed"),
       placeOf("constants"),
+      placeOf("either"),
     ],
     known: Map(),
     wide: false,
@@ -159,8 +161,8 @@ function placeWith(w: Both, comes: Origin, parts: Part[]): i32 {
   w.froms.push(placeOf(comes))
   for p in parts {
     const isNamed = p.comes == "named" || p.comes == "given"
-    const own = if p.also >= 0 { placeAlso(w, p) } else if p.comes == "fixed" || p.comes == "shared" { FIXED } else if p.comes == "constants" { CONSTANTS } else { placeWith(w, if isNamed { "named" } else { "written" }, p.parts) }
-    const ty = if p.also >= 0 || own == FIXED || own == CONSTANTS { p.ty } else { p.exact }
+    const own = if p.also >= 0 { placeAlso(w, p) } else if p.comes == "fixed" || p.comes == "shared" { FIXED } else if p.comes == "constants" { CONSTANTS } else if p.comes == "either" { EITHER } else { placeWith(w, if isNamed { "named" } else { "written" }, p.parts) }
+    const ty = if p.also >= 0 || own == FIXED || own == CONSTANTS || own == EITHER { p.ty } else { p.exact }
     addValue(w, at, p.name, ty, own)
   }
   return at
@@ -533,7 +535,9 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
       const own = shapeOf(ts, x)
       const isByName = f.also >= 0
         && membersOf(ts, f.also).some((m) => same(ts, m, k))
-      if isByName && f.unsure { return severalAt(ts, x, k) }
+      if (isByName && f.unsure) || (f.comes == "either" && o.how == "some") {
+        return severalAt(ts, x, k)
+      }
       const isConstant = f.comes == "constants"
         || isByName
         || f.comes == "named"
@@ -685,9 +689,7 @@ function containers(
   const wrong = all.find(isWrong)
   const fits = all.every((o) => o.fits)
   const takes = all.every((o) => o.takes)
-  if ["fixed", "constants"].includes(w.froms[from].comes) {
-    return stays(ts, x, k, fits, wrong)
-  }
+  if staysAsIs(w, from) { return stays(ts, x, k, fits, wrong) }
   const of = (part: (o: Beside) => i32) => node(
     ts,
     a.form,
@@ -743,7 +745,7 @@ function records(
     if how != "written" || !mayBeNull(ts, b.kids[j]) { isApart = true }
   }
   fits = fits && !isApart
-  if how == "fixed" || how == "constants" {
+  if staysAsIs(w, from) {
     return if isApart { apart(x) } else { stays(ts, x, k, fits, wrong) }
   }
   const own = if fits { k } else { recordOf(ts, fields) }
@@ -776,7 +778,13 @@ function stays(
   return some_(x, fits && deliver(ts, x, k, false).how != "refused")
 }
 
+// Whether what comes from `from` is compared at the type that it has.
+function staysAsIs(w: Both, from: i32): boolean {
+  const how = w.froms[from].comes
+  return how == "fixed" || how == "constants" || how == "either"
+}
+
 // The place of the keys of one at place `from`.
 function keyOf(w: Both, from: i32): i32 {
-  return if ["fixed", "constants"].includes(w.froms[from].comes) { FIXED } else { NAMED }
+  return if staysAsIs(w, from) { FIXED } else { NAMED }
 }

@@ -266,8 +266,11 @@ With another message:
   may come from have it at two types, beside one that may be of its `new` type: `[x.v] == [k]` and `x == { v: x.v }` past
   `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, `k: Id`, and `(if c { x.v } else { n }) == k` for `n: i32` or a
   text for `n`. Compare `x.v` alone. So with `x?.v`, and with such a part beside one of another `new` type where both may be of a third type: `[x.v] == [o]`
-  for `x.v` of `Id | string` and `o: Ot | string`. So with parts of two `new` types over one base, where a spread or a choice of lists
-  hides which meet: `[...e, a.x, a.y] == [b.x, b.y]`.
+  for `x.v` of `Id | string` and `o: Ot | string`. So with lists that hold parts of two `new` types over one base,
+  `[a.x, a.y] == [b.x, b.y]`, and with lists in lists, `[[x.a], [x.a]] == [[g], [k]]` for a `g: string | i32` and a `k: i32 | null`.
+- `==` of a new list or record with a choice in it that reads a list or a record in one arm and has one of its kind written out in
+  another, beside a `new` type over that: `[w ?? { a: 2 }] == [r]` for `w: { a: i32 } | null`, `type Rc = new { a: i32 }` and
+  `r: Rc | null`. Nothing stored says which arm it was. Write the `==` in each arm.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - A test of a float beside other types narrows nothing (N2.3): in `if x == 2.5 { return x * 2.0 }`, an `f64 | null` stays one.

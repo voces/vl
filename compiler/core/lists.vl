@@ -38,7 +38,7 @@ import {
 } from "./code"
 import { Tree, isRun, waysOf, withParts } from "./consts"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
-import { namesElement } from "./overlaps"
+import { namesElement, overlap } from "./overlaps"
 import { OpenType } from "./record"
 import { elementOf, keyOf } from "./joins"
 import { areApart, areOneEach, isGeneric } from "./known_funcs"
@@ -48,6 +48,7 @@ import {
   blind,
   erased,
   isBox,
+  isNew,
   membersOf,
   same,
   shapeOf,
@@ -107,6 +108,7 @@ import {
   isFunction,
   isGone,
   isNum,
+  isOfConstants,
   isOfSeveral,
   isShared,
   isWritten,
@@ -513,14 +515,12 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
   return all
 }
 
-// What a new list or record of `vs` is made of (`Made.parts`), as for `heldIn`. `exact` has the `partExact` of each, and the first
-// `placed` are the elements of those numbers.
+// What a new list or record of `vs` is made of (`Made.parts`), as for `heldIn`. `exact` has the `partExact` of each.
 export function partsIn(
   w: Walk,
   vs: Value[],
   names: string[],
   exact: (i32 | null)[],
-  placed: i32 = 0,
 ): Part[] | null {
   // Most literals have nothing to tell apart, and a long one pays for each element.
   if vs.every((v) => isPlain(w, v)) { return [] }
@@ -529,10 +529,7 @@ export function partsIn(
     const name = if i < names.length { names[i] } else { "" }
     const own = valuesOf(w, v, name, exact[i] ?? -1)
     if own == null { return null }
-    for p in own {
-      if i < placed { p.nth = i }
-      all.push(p)
-    }
+    for p in own { all.push(p) }
   }
   const isBare = (p: Part) => p.comes == "written" && p.parts.length == 0
   return if all.every(isBare) { [] } else { all }
@@ -569,7 +566,6 @@ function partAs(
     parts: [],
     also: if also != null { unionOf(w.ts, also.each.map((x) => x.ty)) } else if v.named >= 0 { v.named } else { -1 },
     unsure: also != null,
-    nth: -1,
   }
 }
 
@@ -582,7 +578,7 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   const m = v.made
   const arms = armsMade(w, v) ?? (if m == null { [] } else { [m] })
   if arms.length == 0 {
-    return if v.called { one("constants", partMade(w, v)) } else if v.constants == null { one("fixed", v.ty) } else { constantsIn(w.ts, v, one) }
+    return if v.called { one("constants", partMade(w, v)) } else if v.constants == null { one("fixed", v.ty) } else { eachOrigin(w.ts, v, (comes, ty) => partAs(w, v, name, comes, ty, exact)) }
   }
   const all: Part[] = []
   for arm in arms {
@@ -602,7 +598,6 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         parts,
         also: -1,
         unsure: false,
-        nth: -1,
       },
     )
   }
@@ -616,30 +611,64 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         parts: [],
         also: -1,
         unsure: false,
-        nth: -1,
       },
     )
   }
   return all
 }
 
-// The parts that `one` makes of `v`, a choice with constants in it. A list or a record that one of its arms only reads stays as
-// it is, and so does one written out in another arm where it is of the same type.
-function constantsIn(
+// Adds to `read` and `written` the lists and records of no nominal type that `arms` only read, and those written out there.
+function addOrigins(ts: Types, arms: Value[], read: i32[], written: i32[]) {
+  for x in arms {
+    if x.constants != null {
+      addOrigins(ts, x.constants, read, written)
+    } else if x.tree == null {
+      const all = if isOfConstants(x) { written } else { read }
+      for m in membersOf(ts, x.ty) {
+        if isNameless(ts, m) { all.push(m) }
+      }
+    }
+  }
+}
+
+// Whether `m` is a list or a record, or another type with parts, of no nominal type.
+function isNameless(ts: Types, m: i32): boolean {
+  return !isNew(ts, m) && kindOf(ts, m).form != "prim"
+}
+
+// The parts that `one` makes of `v`, a choice with constants in it. Nothing that is stored says which arm gave a list or a
+// record that one reads and another has written out.
+function eachOrigin(
   ts: Types,
   v: Value,
-  one: (comes: Origin, ty: i32) => Part[],
+  one: (comes: Origin, ty: i32) => Part,
 ): Part[] {
-  const read = v.constants ?? []
-  const isRead = (m: i32) => read.some((k) => deliver(ts, k, m, false).how != "refused")
   const ms = membersOf(ts, v.ty)
-  const fixed = ms.filter(isRead)
-  if fixed.length == 0 { return one("constants", v.ty) }
-  const parts = one("fixed", unionOf(ts, fixed))
-  if fixed.length == ms.length { return parts }
-  return parts.concat(
-    one("constants", unionOf(ts, ms.filter((m) => !fixed.includes(m)))),
-  )
+  const all = ms.filter((m) => isNameless(ts, m))
+  const reads: i32[] = []
+  const writes: i32[] = []
+  if all.length > 0 { addOrigins(ts, v.constants ?? [], reads, writes) }
+  if reads.length == 0 { return [one("constants", v.ty)] }
+  const isOne = all.length == 1 || writes.length == 0
+  const at = (k: i32) => {
+    if isOne { return all }
+    const near = all.filter((m) => overlap(ts, k, m, true).how != "apart")
+    return if near.length > 0 { near } else { all.filter((m) => deliver(ts, k, m, false).how != "refused") }
+  }
+  const read = reads.map(at)
+  const written = writes.map(at)
+  const fixed: i32[] = []
+  const either: i32[] = []
+  const constants: i32[] = []
+  for m in ms {
+    const to = if !read.some((k) => k.includes(m)) { constants } else if written.some((k) => k.includes(m)) { either } else { fixed }
+    to.push(m)
+  }
+  const out: Part[] = []
+  if fixed.length > 0 { out.push(one("fixed", unionOf(ts, fixed))) }
+  if either.length > 0 { out.push(one("either", unionOf(ts, either))) }
+  if constants.length > 0 { out.push(one("constants", unionOf(ts, constants))) }
+  return out
 }
 
 // Adds `parts`, those of what is at `name`, to `all`.
