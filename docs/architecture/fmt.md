@@ -163,6 +163,7 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   unformatted. So does a `<` list after a value with a line break, but none right behind its `<`
   (`h<i32` then `>(null)`; `g(`, `a < b,`, `c > (d))`): it is comparisons, and on one line type
   arguments.
+- A `=>` whose body or result is missing takes the next line, so a format joins the two.
 - A type written over lines prints on one line (`typeText`), without the comma behind its last
   part. A list of parts too wide for a line stays on it.
 - The drift check does not compare what `emitImports` hoists (imports, `export { … } from` and
