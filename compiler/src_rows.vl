@@ -7,14 +7,20 @@ import { u8ListLoadStaged } from "./listutil"
 import { i32ToStr } from "./ast"
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { spIsFile } from "./src_paths"
+import { putName, putUleb } from "./wasm_names"
 import { quickDigest } from "./core/digest"
 import { WasmFuncs, wfAt, wfName, wfRead } from "./wasm_funcs"
 
 // A range of module byte offsets and the position it is of. Rows nest, a statement's range
 // inside its function's.
-type SrcRow = { from: i32, to: i32, line: i32, col: i32, file: i32 }
+export type SrcRow = { from: i32, to: i32, line: i32, col: i32, file: i32 }
 
 export type SrcRows = { files: string[], rows: SrcRow[] }
+
+// Whether `file`, as a row spells it, is one of the program, not of std.
+export function srcIsOwn(file: string): boolean {
+  return file != "" && file.slice(0, 4) != "std:"
+}
 
 // The section that holds the source map of a module that `vl run -O` made, whose code binaryen moved.
 export const MAP_SECTION = "vl-map"
@@ -67,9 +73,18 @@ export function srcStagedMoved(): boolean { return staged.moved }
 
 // The rows of module `b`'s `vl-src` section, or null when it has no such section or it does
 // not decode.
-export function srcRowsRead(b: u8[]): SrcRows | null {
-  const c = srcSectionOf(b, "vl-src")
+export function srcRowsRead(
+  b: u8[],
+  section: string = "vl-src",
+): SrcRows | null {
+  const c = srcSectionOf(b, section)
   return if c == null { null } else { srReadRows(c, c.end) }
+}
+
+// The text in module `b`'s custom section `name`, or null when it has none.
+export function srcSectionText(b: u8[], name: string): string | null {
+  const c = srcSectionOf(b, name)
+  return if c == null { null } else { __str_from_bytes__(b, c.pos, c.end - c.pos) }
 }
 
 // The bytes of module `b`'s custom section `name`, or null when it has none.
@@ -94,6 +109,21 @@ function srSectionAt(b: u8[], want: i32, name: string): WasmCursor | null {
     c.pos = end
   }
   return null
+}
+
+// Appends the contents of section `section` that has `src`: its name, then what `srcRowsRead` reads.
+export function srcRowsPut(
+  out: u8[],
+  src: SrcRows,
+  section: string = "vl-src",
+) {
+  putName(out, section)
+  putUleb(out, src.files.length)
+  for f in src.files { putName(out, f) }
+  putUleb(out, src.rows.length)
+  for r in src.rows {
+    for x in [r.from, r.to, r.line, r.col, r.file] { putUleb(out, x) }
+  }
 }
 
 // The rows of `src` after a step that moved code, from its moves stream `b`: a count of output
