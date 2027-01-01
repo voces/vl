@@ -139,11 +139,22 @@ helper has finished it. Helpers take parts from the end. So:
 runs. So no `Buffer` holds any of them, `bufferPeak` doesn't count them, and a job that stops leaves nothing behind. Results
 that wait for the last part are with the loader (`KEEP`).
 
-**Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
-stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
-with lists, a loop's result holds no object in
-another, neither type holds itself or a function, and the helper has each variable that the job reads (`job_makes.vl:isThere`).
-A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
+**Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. What a helper gets
+is what `clone` gives, with the same objects in two places. So a job there may compare objects, look them up by identity, clone them and take a type that holds
+itself. What stays is a job with a type that the bytes can't hold (`hasBytes`), such as a function or a map whose keys are records found by what they hold, one that reads a variable
+that the helper lacks (`job_makes.vl:isThere`), and one that reads memory or the layout of a record itself.
+A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any job that stays runs on the caller's thread.
+
+**Which objects are one** is in the bytes of `putLinked`. It writes each object once, and from then on its number: `-1` and the first half of the object
+where it stands first, and its number in every other place. `__numbers__(x)` gives the tables for that, one per type that may stand in two places. The first half is what it takes to make the
+object: of a record all fields but those that may be `null`, and of a list, map or set nothing. The second halves come from a queue once the value
+is through. So a chain through `null` or a list takes no stack, and an object can hold itself. A list has no table that finds it, so
+`std/marks.vl` marks it by its room, for `clone` too. Records that hold each other in a ring by fields that are never `null`, or more than
+400 deep by such fields, have no bytes: the sender sees that (`isParcelStuck`), and the job runs on the caller's thread.
+
+Results are always written so. An input is only where `asksWhichAreOne` says so, as that takes about four times as long as the plain bytes: the job may ask
+which objects are one, its result may have parts of the input in it (`effects.vl:givesOwn`), or the type of the input holds itself. In the plain bytes of
+`putParcel` one object in two places becomes two, which nobody can tell then. A boolean before the input says which bytes they are.
 
 **The entry.** Each job that may be sent has a number, which `__job_entry__(f)` gives, and an export `__vl_job<number>__`
 (`host_entries.vl:jobHelpers`) that calls `serve`. A helper is a second instance of the module, and its top level never runs. In its place
@@ -190,13 +201,9 @@ the workers, which are others than those of the loops.
 - **Nothing is shared.** The input and the result go as messages. So a page needs no headers for it, and a job that is
   cancelled ends with its worker. The next one in line gets a new worker.
 - **One job each.** The loader keeps the other jobs in line, so a job behind one that is cancelled still runs.
-- **The program runs what no helper brings back:** a job that stopped, one whose worker is gone, and a result with an object in two
-  places, which the helper looks for (`std/parcel.vl:isInTwo`). The loader keeps the input for that. So a job that stops the program
-  does so on the program's own thread, with its reason.
-- **An input with an object in two places** goes to no helper if the result may have parts of the input (`std/thread.vl:mayShow`): on the helper
-  they would be two, and nobody could see it there. These two looks are why `canBeSent` may let results with objects inside go.
-- **A record that is several members of a union** is the same one of them in a copy, in the bytes and for `isInTwo`, since all three
-  ask `std/member.vl:isMore`.
+- **The program runs what no helper brings back:** a job that stopped, one whose worker is gone, and a result that has no bytes. The loader
+  keeps the input for that. So a job that stops the program does so on the program's own thread, with its reason.
+- **A record that is several members of a union** is the same one of them in a copy and in the bytes, since both ask `std/member.vl:isMore`.
 - **A result comes as an event** (`hostThings`), which the program takes in a turn (`std/loop.vl:eachTurn`).
 - **Without helpers** the job waits in a line of its own (`std/thread.vl:here`), and one runs a turn, so that the host gets its time between two.
 
@@ -211,7 +218,8 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 | does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
 | may a helper run the job | `compiler/core/job_copies.vl:canBeSent` | `job_calls.vl` |
 | has a helper this constant, and what makes it | `compiler/core/job_makes.vl:isThere`, `compiler/core/job_makes.vl:makersOf` | `job_calls.vl` |
-| does a value have an object in two places | `std/parcel.vl:isInTwo` | `std:thread` |
+| do the bytes of the input say which objects are one | `compiler/core/job_copies.vl:asksWhichAreOne` | `job_calls.vl` |
+| which lists has a walk met | `std/marks.vl:placeIn` | `std:copy`, `std:parcel` |
 | which member of its union is a record | `std/member.vl:isMore` | `std:copy`, `std:parcel` |
 | who runs a job in the background | `runtime/loader.js:hostJobs` | `std:thread` |
 | where is the function of a type declared | `compiler/core/functions.vl:placeOf` | `job_calls.vl`, `jobs.vl`, `program.vl` |
@@ -235,13 +243,14 @@ generic function and a list of functions that the job makes. It has the honest j
 and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). The cases `tests/cases/std/thread-*.vl` run programs that
 would print something else if an input or a result were shared. `tests/node/thread_helpers.ts` compares calls on 0 to 7 helpers that
 are late at random, stop or are ended, with a `Buffer` read after each. `tests/node/thread_background.ts` compares jobs in the background with
-and without helpers, among them cancelled ones and results that hold one object in two places. `tests/vl/support/job_programs.vl` makes random
+and without helpers, among them cancelled ones, trees, rings and results that hold one object in two places. `tests/vl/support/job_programs.vl` makes random
 jobs and plants one act at a random place in what they run; the check has to find it, and to pass the program without it.
 
 ## Gaps
 
-- A job that clones a list or compares objects has no helpers, nor has a loop whose results have a record in them. Nothing tells the
-  author.
+- Nothing tells the author that a job stays on the caller's thread.
+- The value of a constant that a helper can't make isn't sent. Which ones a job reads is known only once the program is walked, and the code that
+  would write them is part of that walk. The program can pass such a value in the input.
 - Each helper makes all constants that any job of the program reads, before its first job.
 - A constant made from a `let` is not made on helpers, also where nothing changes the `let` before, nor is one made by `parallel`, or one cut out of a union by a
   test at the top level.
@@ -251,8 +260,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - A function whose types each call chooses can't go to a helper where the call names it, only in a lambda: its argument has the function type that `std:thread`
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - A `new` type made from a union with a record, list, map or set in it has no bytes, so a job with one has no helpers.
-- A type that holds itself has no bytes, so a job with linked records runs on the program's thread. In the background the page stands
-  still for it.
+- A map or set whose keys are records, lists, maps or sets found by what they hold has no bytes, since a key has to be whole before it goes in.
+- A chain of many thousand records stops the program in `clone` where no helper takes the job, and the bytes have no such end.
 - Where memory runs out as a result in the background arrives, the program stops, also if the job itself would have had enough.
 - Bun can't end a worker that is in an endless loop of a module. `cancel()` works, but the process doesn't end by itself.
 - Nothing checks that the modules of `HELPS` start without other modules' variables.
