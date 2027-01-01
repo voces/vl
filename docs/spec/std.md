@@ -345,6 +345,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
+| `std:websocket` | WebSockets for an HTTP server ([STD3.14](#std3-14)) |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
 
@@ -1566,9 +1567,40 @@ const image: Response = {
 Write header names in lower case. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length
 and the date. If the program has made a mistake, the client gets status 500, and stderr says why:
 - `json` gets a value that JSON can't hold, such as a NaN.
-- The response can't be sent. Its status is below 200 or above 599, or has no body (204, 205 and 304) but there is one. Or a
+- The response can't be sent. Its status isn't 200 to 599, or 101 with `takeOver`. Or it has a body with status 204, 205 or 304. Or a
   header has a name with other characters than HTTP allows, a control character in its value, the name of another in upper
   case, or the name `content-length`, `connection`, `transfer-encoding` or `date`, which only `serve` sets.
+
+**A response can hand the connection over** to another protocol, as `upgrade` of `std:websocket` does
+([STD3.14](#std3-14)). It has the field `takeOver`, which may be left out, status 101, no body, and a header `upgrade` that names
+a protocol which the request's `upgrade` names too. Otherwise the client gets status 500. `serve` sends the headers and calls
+`takeOver` with a `RawConnection`, a record of the functions `send`, `unsent`, `end` and `drop`. From then on it calls what
+`takeOver` gave: `data`, and where they are there `drained`, `close` and, once a second, `everySecond`.
+
+```vl
+import { Request, Response, serve, text } from "std:http"
+
+function app(q: Request): Response {
+  if q.headers["upgrade"] != "echo" {
+    return text("only for echo", status: 400)
+  }
+  const headers = Map<string, string>()
+  headers["upgrade"] = "echo"
+  return {
+    status: 101,
+    headers,
+    cookies: [],
+    body: [],
+    takeOver: (c) => ({ data: (bytes) => { c.send(bytes) } }),
+  }
+}
+const _ = serve({ port: 8080, request: app })
+```
+
+- The time limits of `serve` no longer count, but the connection counts among `connections`. `server.close()` leaves it
+  open, and the program with it.
+- `q.headers` has `upgrade` only if `connection` names it too, and never for `HEAD` or HTTP/1.0.
+- **Two responses can't be compared** with `==` or `toEqual`, since a function has no value to compare. Compare their fields.
 
 **For tests**, on any host:
 - **`testRequest(method, target, body)`** makes a request, with a `host` and, if there is a body, a `content-length`. It
@@ -1581,3 +1613,96 @@ Both keep the method `HEAD`, which `serve` gives to `request` as `GET`.
 
 > Why: Asking for a content type would refuse what many tools send. But a page on another site can send text to a
 > server without the browser asking first, which matters where the browser adds cookies.
+
+### <a id="std3-14"></a>**STD3.14** WebSockets
+
+A WebSocket is a connection that stays open after an HTTP request, and both sides send messages at any time. In a handler
+of `serve` ([STD3.13](#std3-13)), `upgrade(q, start)` from `std:websocket` gives the response that opens one:
+
+```vl
+import { Request, Response, serve, text } from "std:http"
+import { Socket, upgrade } from "std:websocket"
+
+const players = IdentitySet<Socket>()
+
+function app(q: Request): Response {
+  if q.path != "/play" { return text("nothing here", status: 404) }
+  const name = q.query["name"] ?? "guest"
+  return upgrade(q, (s) => {
+    players.add(s)
+    s.send("welcome, \{name}")
+    return {
+      message: (m) => {
+        if !(m is string) { s.close(1003, "text only"); return }
+        for p in players { p.send("\{name}: \{m}") }
+      },
+      close: (_) => { players.delete(s) },
+    }
+  })
+}
+
+const _ = serve({ port: 8080, request: app })
+```
+
+- **`start`** is called once the response is sent, with the `Socket`. It gives what to call: `message` with a `string` or a
+  `u8[]`, as the client sent it, and `close` once, when the socket has ended. Each may be left out. Neither is called
+  inside a call of `s.send` or `s.close`.
+- **`s.send(message)`** sends a `string` or a `u8[]`, and never waits. What the client hasn't taken yet is kept, and
+  `s.unsent()` gives the number of its bytes. So a game can skip a client that is behind. Bytes of a `string` that aren't
+  UTF-8 are sent as U+FFFD.
+- **`s.close(code, reason)`** says goodbye after what is sent already. No message comes any more, and `send` does nothing.
+  The connection ends when the client has answered, or 2 to 3 seconds after all has left. `code` is 1000 if left out. It may
+  be 1000 to 1003, 1007 to 1014 but not 1010, 3000 to 3999 for a registered meaning, or 4000 to 4999 for one of your own.
+  Another one stops the program. A `reason` is cut after 123 bytes.
+- **`close` gets a `Closed`**, `{ code, reason }`. Both are the client's, with 1005 if it gave no code, or what a client was
+  sent that broke a rule of the protocol. If the connection ended without a goodbye, the code is 1006, and the
+  reason says why as far as it is known.
+- **Cookies and headers** can be added to the response, such as `sec-websocket-protocol` where the client offers protocols.
+- `std` answers pings, and joins the parts of a split message.
+
+**A request that can't be taken** gets a response as any other: status 426 if it asks for no WebSocket of version 13, 400 if
+its key is wrong, and 403 for a page of another website. That is a request whose `origin` neither has the host and port of
+`host`, nor is in `origins`. One without `origin` is taken, since every browser sends it. Behind a proxy that changes `host`,
+`origins` has to have the public address:
+
+```vl
+import { Request, serve } from "std:http"
+import { upgrade } from "std:websocket"
+
+// The page comes from another port while it is developed.
+const dev = ["http://localhost:5173"]
+const app = (q: Request) => upgrade(q, (s) => ({ message: (m) => { s.send(m) } }), origins: dev)
+const _ = serve({ port: 8080, request: app })
+```
+
+`limits` changes what a client may take. Each is at least 1, and anything else stops the program:
+
+| limit | without it | past it |
+| --- | --- | --- |
+| `messageBytes` | 1048576 for one message | the client gets code 1009 |
+| `unsentBytes` | 16777216 that still wait when another message is sent | the connection ends at once, with 1006 |
+| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, the connection ends, with 1006. While bytes wait for it, what counts instead is whether it took any |
+
+The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So for slow
+clients that get much at once, set `pingSeconds` higher.
+
+An app with sockets is tested as any other, on any host: `app` gives the response, and `start` isn't called:
+
+```vl
+import { testRequest } from "std:http"
+import { upgrade } from "std:websocket"
+
+const q = testRequest("GET", "/play")
+print(upgrade(q, (_) => ({})).status) // prints 426
+q.headers["upgrade"] = "websocket"
+q.headers["sec-websocket-version"] = "13"
+q.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
+q.headers["origin"] = "http://localhost"
+print(upgrade(q, (_) => ({})).status) // prints 101
+q.headers["origin"] = "https://other.example"
+print(upgrade(q, (_) => ({})).status) // prints 403
+```
+
+> Why: A browser lets each page open a WebSocket to each server and sends the user's cookies along, so a server that
+> took every page would let other websites act for its users. Functions for `message` and `close`, and not a loop that waits,
+> are what `std:net` and `std:timer` have too.
