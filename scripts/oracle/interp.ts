@@ -3335,6 +3335,8 @@ export class Interp {
             v = a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v;
           } else if (p.def && p.def.k === "id" && p.def.name === "__callsite__") {
             if (!site) throw new Unsupported("intrinsic __callsite__");
+            const at = p.ty && this.resolve(p.ty, env);
+            if (at && at.k === "rec" && at.fields.some((f) => f.name === "arg")) throw new Unsupported("the source text in __callsite__");
             v = new Rec(new Map<string, Val>([["file", site.file], ["line", site.line], ["col", site.col]]));
           } else if (p.def) {
             // E11.3: a bare name is the module's `const`, whatever a scope around the function declares.
