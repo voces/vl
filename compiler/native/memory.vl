@@ -164,7 +164,7 @@ export function setMemory(g: Gen, fn: Fn, r: RMemAccess) {
 }
 
 // Atomic `r`, whose result goes to `to`, or nowhere. Its address must be a multiple of its width, which is asked before its
-// end is. A program has one thread, so nobody can wake a wait and every wait is a trap.
+// end is. A program has one thread, so nobody can wake a wait: one that would wait is a trap.
 export function atomic(g: Gen, fn: Fn, r: RAtomic, to: Place | null) {
   const a = g.a
   const op = r.amOp & 0xff
@@ -178,8 +178,15 @@ export function atomic(g: Gen, fn: Fn, r: RAtomic, to: Place | null) {
   }
   const at = memoryAt(g, fn, r.amArgs[0], r.amOff, bytes)
   if op < 0x10 {
-    if op != 0 { a.m.jump(a, trapTo(a, "atomic wait on non-shared memory")) }
-    movImm(a, T0, 0)
+    if op != 0 && !(g.p.memory?.isShared ?? false) {
+      a.m.jump(a, trapTo(a, "atomic wait on non-shared memory"))
+    } else if op != 0 {
+      const held = if bytes == 3 { "i64" } else { "i32" }
+      const why = "atomic wait that no other thread can end"
+      when(a, inReg(g, fn, r.amArgs[1], T2), "eq", at, trapTo(a, why), held)
+    }
+    // No one is woken, or the value is another than the awaited one.
+    movImm(a, T0, if op == 0 { 0 } else { 1 })
     if to != null { mov(a, to, T0) }
     return
   }
