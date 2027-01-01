@@ -65,8 +65,8 @@ import { RBox, RLayouts, RNullable } from "../rep_node"
 import { holdsItself } from "./overlaps"
 import { isNum } from "./values"
 
-// A test of a value of type `t`: `is` for type `x`, or whether what it stores may be read as an `x`, whichever type it came
-// in as. `reads` asks that of all its fields, and `opens` of none of those of a record in it.
+// A test of a value of type `t`: `is` for type `x`, or whether what it stores `reads` as an `x`, whichever type it came in
+// as. `opens` is that past the literals: a yes says that each value of the type can be read so, whatever literal it has.
 export type Ask = { t: i32, x: i32, by: "is" | "reads" | "opens" }
 
 // How a value is told: `one` against literals, `others` the rest it may be, null for any; `but` as none of some literals;
@@ -96,13 +96,19 @@ export function askKey(ts: Types, a: Ask): string {
 }
 
 // How a value of type `a.t` is told to be an `a.x`.
-export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
+export function lookOf(
+  ts: Types,
+  ls: Layouts,
+  a: Ask,
+  around: string[] | null = null,
+): Look {
+  const met = around ?? []
   const r = storageOf(ts, ls, a.t)
   const n = repAt(ls, r)
   const ms = membersOf(ts, a.t)
   if n is RNullable && ms.includes(NULL) {
     const some_ = ms.filter((m) => m != NULL)
-    const then = if a.by != "is" { readLook(ts, ls, n.rnInner, a) } else { lookIn(ts, ls, n.rnInner, some_, some_, a.x, false, hasNew(ts, some_)) }
+    const then = if a.by != "is" { readLook(ts, ls, n.rnInner, a, met) } else { lookIn(ts, ls, n.rnInner, some_, some_, a.x, false, hasNew(ts, some_)) }
     const takesNull = membersOf(ts, a.x).includes(NULL)
     if then.how == "yes" && takesNull || then.how == "no" && !takesNull {
       return then
@@ -110,7 +116,7 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
     return { how: "maybe", takesNull, rep: n.rnInner, then }
   }
   if !(n is RBox) {
-    if a.by != "is" { return readLook(ts, ls, r, a) }
+    if a.by != "is" { return readLook(ts, ls, r, a, met) }
     return lookIn(ts, ls, r, ms, ms, a.x, false, hasNew(ts, ms))
   }
   const held = boxedAt(ts, ls, a.t, r)
@@ -119,7 +125,7 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   for arm, i in ls.arms[r] {
     const { own, alone, named } = held[i]
     // A numbered arm holds no record of another member.
-    const then = if a.by == "is" || armName(ts, arm.at) != "" { lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named) } else { readLook(ts, ls, n.rbArms[i], a) }
+    const then = if a.by == "is" || armName(ts, arm.at) != "" { lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named) } else { readLook(ts, ls, n.rbArms[i], a, met) }
     if then.how != "yes" { all = false }
     if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
   }
@@ -127,20 +133,30 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   return if all { { how: "yes" } } else { { how: "arms", arms } }
 }
 
-// `lookOf` for whether a value stored at `r`, which is no box, may be read as an `a.x`.
-function readLook(ts: Types, ls: Layouts, r: i32, a: Ask): Look {
+// `lookOf` for whether a value stored at `r`, which is no box, may be read as an `a.x`. `met` are the types that it is asked
+// for on the way to one that holds itself.
+function readLook(ts: Types, ls: Layouts, r: i32, a: Ask, met: string[]): Look {
   const n = repAt(ls, r)
-  if !(n is RLayouts) { return readAsOne(ts, ls, repType(ls, r), a) }
+  if !(n is RLayouts) { return readAsOne(ts, ls, repType(ls, r), a, met) }
   const ways: Way[] = []
   for l in n.rlOf {
-    const then = readAsOne(ts, ls, repType(ls, l), a)
+    const then = readAsOne(ts, ls, repType(ls, l), a, met)
     if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
   }
-  return if ways.length == 0 { { how: "no" } } else { { how: "layouts", ways } }
+  if ways.length == 0 { return { how: "no" } }
+  const isAll = ways.length == n.rlOf.length
+    && ways.every((x) => x.then.how == "yes")
+  return if isAll { { how: "yes" } } else { { how: "layouts", ways } }
 }
 
 // The same for one stored as an `own`, a type of one member.
-function readAsOne(ts: Types, ls: Layouts, own: i32, a: Ask): Look {
+function readAsOne(
+  ts: Types,
+  ls: Layouts,
+  own: i32,
+  a: Ask,
+  met: string[],
+): Look {
   const n = typeAt(ts, structure(ts, own))
   const b = shapeOf(ts, own)
   const ms = membersOf(ts, nameless(ts, a.x))
@@ -149,7 +165,9 @@ function readAsOne(ts: Types, ls: Layouts, own: i32, a: Ask): Look {
     for m in ms {
       const s = shapeOf(ts, m)
       const base = literalBase(ts, s)
-      if s == b || widens(b, base) { return { how: "yes" } }
+      if s == b || widens(b, base) || base == b && a.by == "opens" {
+        return { how: "yes" }
+      }
       if base == b { literals.push(s) }
     }
     return if literals.length == 0 { { how: "no" } } else { { how: "one", literals, others: null } }
@@ -159,16 +177,20 @@ function readAsOne(ts: Types, ls: Layouts, own: i32, a: Ask): Look {
     (m) => isOneForm(placeOf(m), n) || isFunction(ts, own) && isFunction(ts, m),
   )
   if n.form != "record" {
-    // The only member of its form is the one that the value is of, and of several the types say which.
-    const isOne = alike.length == 1
-      || alike.some((m) => stands(ts, own, m, "value") != NO)
+    // A member has the value if its places may hold one that is stored so.
+    const isOne = alike.some((m) => {
+      const r = storageOf(ts, ls, heldAt(ts, m))
+      const at = repAt(ls, r)
+      const ways = if at is RLayouts { at.rlOf } else { [r] }
+      return ways.some((l) => shapeOf(ts, repType(ls, l)) == b)
+    })
     return if isOne { { how: "yes" } } else { { how: "no" } }
   }
   const sets: PartAsk[][] = []
   for m in alike {
     const y = placeOf(m)
     if !y.names.every((name) => n.names.includes(name)) { continue }
-    const parts = fieldsRead(ts, ls, n, y, a)
+    const parts = fieldsRead(ts, ls, n, y, a, met)
     if parts == null { continue }
     if parts.length == 0 { return { how: "yes" } }
     sets.push(parts)
@@ -183,9 +205,9 @@ function fieldsRead(
   n: TypeNode,
   y: TypeNode,
   a: Ask,
+  met: string[],
 ): PartAsk[] | null {
   const out: PartAsk[] = []
-  if a.by == "opens" { return out }
   for name, i in y.names {
     const at = n.names.indexOf(name)
     const t = heldAt(ts, n.kids[at])
@@ -198,15 +220,22 @@ function fieldsRead(
       ) {
       return null
     }
-    // The way through a link may have no end.
+    // The way through a link may have no end, so it is asked about by the types alone.
     const isLink = holdsItself(ts, t, (k) => [k], [], Set())
     const ask: Ask = {
       t,
       x: y.kids[i],
-      by: if isLink { "opens" } else { "reads" },
+      by: if isLink { "opens" } else { a.by },
     }
-    const then = lookOf(ts, ls, ask)
-    if then.how == "no" { return null }
+    const key = askKey(ts, ask)
+    if isLink && met.includes(key) { continue }
+    const then = lookOf(
+      ts,
+      ls,
+      ask,
+      if isLink { met.concat([key]) } else { met },
+    )
+    if then.how == "no" || isLink && then.how != "yes" { return null }
     if then.how != "yes" { out.push({ at, ask }) }
   }
   return out

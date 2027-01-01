@@ -9,7 +9,7 @@ places share. Where two members of a union may store a record alike, a compare t
 read as: every field of the member is stored, and holds something that the field's type has. Two records are equal if they
 are as one of the members that both may be.
 
-- `compiler/core/unions.vl:isOfWay`: which member a stored record is taken as.
+- `compiler/core/unions.vl:someWay`, `isOfWay`: which members a compare takes a stored record as.
 - `compiler/core/exprs.vl:pooled`: which compares call the function.
 - `compiler/core/overlaps.vl:between`: how two members are compared, in place and in the function.
 - `compiler/core/equals.vl`: the function (`bothAre`), with the other compares of [containers](containers.md).
@@ -31,16 +31,17 @@ so its layout doesn't say which it is. Three steps do (`unions.vl:isOfWay`), wri
 - `BOX_ALONE`: the record has a layout that only this member holds. It is the member.
 - `BOX_SHARED`: it has one that another holds too. Where no layout is shared, this is no, and what depends on it has no
   code.
-- `BOX_TELLS`, behind `BOX_SHARED`: what the record stores can be read as this member (`looks.vl:readLook`). It looks at
-  each field: null, a literal, which fields a record in it has and what they hold, but not at the elements of a list. A
-  field that leads back to its own type is asked only which fields its record has, since the way may have no end. It
-  doesn't ask for which member the box names, since the record may have come in as another.
+- `BOX_TELLS`, behind `BOX_SHARED`: what the record stores can be read as this member (`looks.vl:readLook`). Each field of
+  the member is stored, with null, a number, a literal or a record that the field's type has, or a list, map, set or
+  function that its storage may hold. It doesn't ask for which member the box names, since the record may have come in as
+  another. The way through a field that leads to its own type may have no end, so that one is asked about by the types
+  alone: each value that the record's own type may hold there can be read as the member's, whatever its literals are.
 
 `unions.vl:sharedIn` says by the types which members may share a layout, and `by_layout.vl:sharesLayout` by the storage
-which do. A read takes a record as the first member that it can be read as, and asks the one with the most fields first
-(`inTurn`). A compare asks each of them on both sides until one says yes (`someWay`), so its answer doesn't depend on
+which do. A compare asks each member on both sides until one says yes (`someWay`), so its answer doesn't depend on
 which side is which. Only its name says that a record is of a `new` type, and the storage doesn't keep that, so a
-compare takes one with a shared layout for that only if it can't be read as another member.
+compare takes one with a shared layout for that only if it can't be read as another member. Everything else that asks for
+a member, such as a read of a field, goes by the layout alone (`BOX_IS`) and takes the first that holds it.
 
 Keys and the values of maps are compared by the types of their storage, which have no literals and no names: there the
 literals are parts like others, and only the right member has those of both. The hash of such a record goes by what it
@@ -58,8 +59,8 @@ a compare reads those as one type.
 
 - A `==` of two unions that answers one thing in its place and another as a call: `between` alone decides about two
   members.
-- In a compare or a read, a record with a shared layout taken as a member whose fields it doesn't have: one function,
-  `isOfWay`, asks for a member.
+- In a compare, a record with a shared layout taken as a member whose fields it doesn't have: one function, `isOfWay`, asks
+  for a member.
 - A compare of two records of a union that depends on which side is which: both are asked as each member.
 - A function that one compare names and that another one, whose sides are read another way, calls.
 
@@ -71,13 +72,13 @@ many members at many places.
 
 ## Gaps
 
-- Nothing says which member a record is where it can be read as two, as `{ k: "a", j: true, n: 3 }` can as a
-  `{ k: "a", readonly n: i64 }` and a `{ j: true, readonly n: f64 }`. A read takes one of them. Two such records are equal
-  if they are as either member, so one may be equal to two others that are not equal, and how many of the three a set
-  keeps depends on which comes first.
+- A record may be read as two members, as `{ k: "a", j: true, n: 3 }` can as a `{ k: "a", readonly n: i64 }` and a
+  `{ j: true, readonly n: f64 }`. Two such records are equal if they are as either member, so one may be equal to two
+  others that are not equal, and how many of the three a set keeps depends on which comes first.
 - A set or a map doesn't know the names of `new` types. With `type M = new { readonly k: f64 }` beside `{ k: i32 }` it
   takes the two records that hold 3 for one, and `==` doesn't.
-- What the elements of a list, a map or a set hold doesn't tell two members apart, nor do two function types.
+- Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, don't tell two members
+  apart, nor do two function types.
 - `anyWay`, which has code only for the ways that may be equal, asks by the layout alone. It is used where no two
   members share one (`equals.vl:bothAre`).
 - The code of a large union with two lists that are stored alike, such as `K[]` and `string[]` or `T[]` and `readonly T[]`,
