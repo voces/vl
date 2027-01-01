@@ -3,11 +3,15 @@
 // placeholder slot after the slots its lowering's children take; `lowerSyntax` writes the lowered
 // records there, so every later reader sees the arena it saw when the parser desugared.
 import {
+  AWAIT,
+  Await,
+  BEGIN,
   Block,
   BreakVal,
   CompoundAssign,
   ExprBody,
   ForPat,
+  FuncDecl,
   Ident,
   IdentEq,
   NegIs,
@@ -21,6 +25,7 @@ import {
   TPL_RENDER_LOCAL,
   TemplateLit,
   TypePat,
+  Waits,
   assignRecord,
   binRecord,
   exprBodyBlock,
@@ -30,6 +35,7 @@ import {
   isRecord,
   letRecord,
   mkTplRender,
+  mkWaiting,
   nodeAt,
   optParamRecord,
   patGeneratedNote,
@@ -67,6 +73,11 @@ export function lowerSyntax(s0: i32, n0: i32) {
         synFill(ix - 1, { nullKw: "null", pos: s.pos })
         synFill(ix, optParamRecord(s, ix))
       }
+      Await => {
+        synFill(ix - 1, { memObj: s.awTask, memProp: AWAIT, pos: s.pos })
+        synFill(ix, callRecord(ix - 1, [], s.pos))
+      }
+      Waits => lowerWaits(s, ix)
       BreakVal => {
         const brk: Node = {
           brkKw: s.bvKw,
@@ -166,6 +177,39 @@ function lowerTemplate(s: TemplateLit, ix: i32) {
   }
   synFill(ix, tplConcatRecord(acc, s.tplOps[s.tplOps.length - 1], s.pos))
   return 0
+}
+
+function callRecord(f: i32, args: i32[], pos: i32): Node {
+  return { callFn: f, callArgs: args, callArgNames: args.map((_a) => ""), pos }
+}
+
+// `function f(ps) { body }` with an `await` in it is `function f(ps) $begin(() => { body })`.
+function lowerWaits(s: Waits, ix: i32) {
+  const f = nodeAt(s.wtFn)
+  if !(f is FuncDecl) { return }
+  const at = ix - 3
+  synFill(at, { identName: BEGIN, pos: s.pos })
+  const inner: Node = {
+    fnName: "",
+    fnTyParams: [],
+    fnParams: [],
+    fnRet: -1,
+    fnBody: f.fnBody,
+    pos: s.pos,
+  }
+  synFill(at + 1, inner)
+  mkWaiting(at + 1)
+  synFill(at + 2, callRecord(at, [at + 1], s.pos))
+  synFill(ix, exprBodyBlock(at + 2))
+  const outer: Node = {
+    fnName: f.fnName,
+    fnTyParams: f.fnTyParams,
+    fnParams: f.fnParams,
+    fnRet: f.fnRet,
+    fnBody: ix,
+    pos: f.pos,
+  }
+  synFill(s.wtFn, outer)
 }
 
 // A record pattern's temporary `const`, then per name its read `rpTemp.f` and its binding.

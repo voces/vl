@@ -1,5 +1,6 @@
 import { redunMsgAt, redunRows, warnNote, warnRows } from "./check_findings"
 import { STD_OWN } from "./core/served"
+import { TASK_MODULE } from "./core/fits"
 import { trapSiteRender } from "./trap_site"
 import { E, errorTokens, errorsReset } from "./type_errors"
 import { findingSeverity } from "./finding_sev"
@@ -2882,10 +2883,17 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
     toks: if clean { toks } else { null },
     docs: if clean { docLinesIn(r.comments) } else { [] },
     known,
-    homes: { holes: false, may: 0, sure: 0, hosts: [] },
+    homes: {
+      holes: false,
+      waits: false,
+      may: 0,
+      sure: 0,
+      hosts: [],
+    },
   }
   let depth = 0
   let sawTplHole = false
+  let waits = false
   let wantHome = 0
   const homeScan = !modKeyIsStd(key)
   let i = 0
@@ -2898,6 +2906,7 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
     }
     // Where a `u64` is printed, or named by a failed cast, its text is made by `std:fmt` too.
     if k == "IDENT" && toks[i].text == "u64" { sawTplHole = true }
+    if k == "AWAIT" { waits = true }
     if k == "TEMPLATE_HEAD" {
       // A template with at least one HOLE. Its desugared render call names a
       // `std:fmt` export, so this module needs `std:fmt` in the merged program —
@@ -2944,12 +2953,16 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
     const hosts = drv.hosts.map(
       (h) => ({ key: h.key, asks: toks.some((t) => asksHost(h, t)) }),
     )
-    file.homes = { holes: sawTplHole, may: wantHome, sure, hosts }
+    file.homes = { holes: sawTplHole, waits, may: wantHome, sure, hosts }
   } else {
     file.homes = known.homes
   }
   if file.homes.holes && key != TPL_RENDER_MODULE {
     modInjectEdge(file, TPL_RENDER_MODULE, 1)
+  }
+  // What an `await` is lowered to names functions of this module.
+  if file.homes.waits && key != TASK_MODULE {
+    modInjectEdge(file, TASK_MODULE, 1)
   }
   for host in drv.hosts {
     if key != host.key
@@ -3378,6 +3391,7 @@ function modVisit(drv: Driver, m: i32, depth: i32): i32 {
         if d >= 0 && !mods[d].held && !isHosts {
         } else if d >= 0
           && STD_OWN.has(key)
+          && r.specEnd > 0
           && !modKeyIsStd(mods[m].key)
           && !isStdFile(drv, mods[m].key) {
           modDiagSpan(
@@ -3661,7 +3675,7 @@ function modSkim(drv: Driver, m: i32): i32 {
   const clean = file != null
     && P.diags.length == open[4]
     && now[24] + now[25] == externs
-  const homes = if file == null { { holes: false, may: 0, sure: 0, hosts: [] } } else { file.homes }
+  const homes = if file == null { { holes: false, waits: false, may: 0, sure: 0, hosts: [] } } else { file.homes }
   drv.load.skims.push(
     {
       open,

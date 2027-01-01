@@ -91,12 +91,39 @@ import { fieldOf, isIntegerOp, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, isNum, placeText } from "./values"
 import { namesOf, tornBetween } from "./deliver"
-import { dropsTask, kindOf, knownAs, noObject, ownOf } from "./fits"
+import {
+  dropsTask,
+  isTask,
+  kindOf,
+  knownAs,
+  mayBeTask,
+  noObject,
+  ownOf,
+} from "./fits"
 import { unproved } from "./types"
 import { DISCARD, nodeAt, nodeTokOf, tokCol, tokLine } from "./tree"
 
 // What a sentence about a value without a text of its own adds.
 const SHOWS_ANY = "; `inspect(x)` from \"std:debug\" is the text of any value, for debugging"
+
+// The methods of a task itself.
+const OF_TASKS = ["onDone", "onEnd", "cancel", "answer", "detach"]
+
+// Whether `a` tells of a task where something else is needed.
+export function forgetsWait(ts: Types, a: Asked): boolean {
+  if a is AskedType { return a.q != "other task" && isTask(ts, a.on) }
+  if a is AskedPart {
+    return a.q != "void tail" && !OF_TASKS.includes(a.name) && isTask(ts, a.on)
+  }
+  if a is AskedFit {
+    return a.from >= 0
+      && a.to >= 0
+      && isTask(ts, a.from)
+      && !membersOf(ts, a.to).some((m) => mayBeTask(ts, m))
+  }
+  return a is AskedPair
+    && [a.left, a.right].some((t) => t >= 0 && isTask(ts, t))
+}
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -141,6 +168,9 @@ export function words(ts: Types, a: Asked): string {
 function ofName(a: AskedName): string {
   return match a.q {
     "unbuilt" => "not built yet: " + a.name
+    "stale read" => "other code runs during this `await`, and may change "
+      + (if a.name == "" { "what was read before it" } else { "`" + a.name + "`, which was read before it" })
+      + ": wait on a line before, such as `const answer = await …`, and use `answer` here"
     "redeclared" => "Duplicate binding \""
       + a.name
       + "\": this module declares it twice — rename one"
@@ -250,7 +280,7 @@ function halfText(of: string): string {
 function taskWords(how: "dropped" | "discarded" | "unheard"): string {
   return "nobody waits for this task: "
     + match how {
-    "dropped" => "keep it, or end the line with `.detach()`"
+    "dropped" => "write `await` before it, keep it, or end the line with `.detach()`"
     "discarded" => "give it a name, or leave out `const _ =` and end the line with `.detach()`"
     "unheard" => "`onEnd` brings no answer, so keep the task in a variable, and use its answer or call `.detach()` on it"
   }
@@ -260,6 +290,9 @@ export const GIVEN_TASK = "nobody waits for the task that this function gives: u
 
 // Why `clone` refuses a value with a task in it.
 export const TASK_COPY = "a task can't be copied: hold it outside of the value, or use `with`, which shares it"
+
+// Why a function with an `await` may not give its buffers back.
+export const RELEASE_WAITS = "`bufferRelease` in a function with an `await` would take away what other code made during it: call it in a function that doesn't wait"
 
 // Why no module can be made that exports function `name`, which gives a task.
 export function taskExportWords(name: string): string {
@@ -285,6 +318,7 @@ function ofPlace(a: AskedPlace): string {
     "dropped task" => taskWords("dropped")
     "discarded task" => taskWords("discarded")
     "unheard task" => taskWords("unheard")
+    "await here" => "`await` is for a function's body: put this in a function, such as `function main() { … }`, and call `main().detach()` here"
     "callsite" => "`__callsite__` is legal only as a parameter default value — write `caller: { file: string, line: i32, col: i32 } = __callsite__`"
     "always null" => "this value is always `null` here, so `!` traps on every run"
     "function field" => "a record under construction holds no field of a function type yet"
@@ -326,6 +360,15 @@ function ofType(ts: Types, a: AskedType, on: string): string {
       + " does not hold"
       + (if a.on == I32 { " — compute it as an `i64`, such as `const n: i64 = …`" } else { "" })
     "index" => "cannot index " + on + operatorNote(ts, a.on, ["[]", "[]="])
+    "task exported" => "this exported function has an `await`, so it gives its answer later: write `"
+      + showType(ts, a.on)
+      + "` as its result, so that other modules see it"
+    "no task given" => "a function with an `await` gives a task at once, and its answer later: write `"
+      + showType(ts, a.on)
+      + "` here"
+    "other task" => if membersOf(ts, a.on).length > 1 { "these are tasks of several types, " + on + ": wait for each by itself" } else { on
+      + " is a type of its own, made of a task's: wait for the task, as in `await (job as Task<i32>)`" }
+    "no task" => if mayBeTask(ts, a.on) { "this is " + on + ", so there may be no task to wait for: test it before" } else { "there is nothing to wait for: this is " + on + ", not a `Task`" }
     "no string" => "the `toString` that a string calls here gives "
       + on
       + ", and it must give a `string`"
@@ -889,14 +932,15 @@ function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
       + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else if isUnsigned(shapeOf(ts, a.left)) { "u64" } else { "i64" })
       + "`)" })
     "part equality" => numbersApart(a.op, left, right)
-    "functions" => "`"
+    "functions" => if isTask(ts, a.left) || isTask(ts, a.right) { "this compares a task, not its answer: write `await` before it"
+      + (if isTask(ts, a.left) && isTask(ts, a.right) { ", or use `" + a.op + "=` to ask for the same task" } else { "" }) } else { "`"
       + a.op
       + "` compares values, and a function has none: `"
       + left
       + "` and `"
       + right
       + "` can both hold a function — "
-      + functionAdvice(ts, a)
+      + functionAdvice(ts, a) }
     "vectors" => vectorText(ts, a, left, right)
     "disjoint" => "cannot compare " + left + " with " + right
   }

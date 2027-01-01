@@ -13,6 +13,8 @@ import {
   SAssign,
   SIf,
   SLet,
+  irNodeOpnds,
+  irNodeWith,
   irRhsOpnds,
 } from "../ir"
 import {
@@ -115,14 +117,16 @@ function passedOn(f: IrFn, count: i32, gone: Map<i32, i32>) {
   }
 }
 
-// Leaves out the code of the first `count` nodes that asks for a read in `gone`, by its variable.
+// Leaves out the code of the first `count` nodes that asks for a read in `gone`, by its variable. What else uses one has
+// its answer: the code of a function that waits keeps some in variables and in its frame.
 function withoutTests(s: Steps, count: i32, gone: Map<i32, i32>) {
   const f = s.f
   passedOn(f, count, gone)
   const unread: Opnd[] = []
   for id in 0 until count {
-    const n = f.irNodes[id]
-    if keeps(n, gone) { s.instead[id] = [] }
+    const n = withAnswers(f, f.irNodes[id], gone)
+    f.irNodes[id] = n
+    if n is SAssign && gone.has(n.asDst) { s.instead[id] = [] }
     if !(n is SIf) { continue }
     if gone.has(n.siOut) {
       s.instead[id] = []
@@ -155,9 +159,22 @@ function withoutReads(s: Steps, count: i32, unread: Opnd[]) {
   }
 }
 
-// Whether `n` keeps the value of a read in `gone` in a variable.
-function keeps(n: IrNode, gone: Map<i32, i32>): boolean {
-  return n is SAssign && n.asSrc is OVar && gone.has(n.asSrc.ov)
+// `n` with what each read in `gone` gives where no entry goes, if it is more than a choice by that.
+function withAnswers(f: IrFn, n: IrNode, gone: Map<i32, i32>): IrNode {
+  const isGone = (o: Opnd): boolean => o is OVar && gone.has(o.ov)
+  if n is SIf
+    || n is SAssign && gone.has(n.asDst)
+    || !irNodeOpnds(n).some(isGone) {
+    return n
+  }
+  const answer = (o: Opnd): Opnd => {
+    if !(o is OVar) || !gone.has(o.ov) { return o }
+    return {
+      oiRep: f.irVars[o.ov].vRep,
+      oiBits: if gone[o.ov] == WALK_LIVE { 1 } else { 0 },
+    }
+  }
+  return irNodeWith(n, { omAt: answer }) ?? n
 }
 
 // The operation that gives what `r`, in node `id`, reads, at rep `to`.

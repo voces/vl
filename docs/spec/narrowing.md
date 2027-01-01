@@ -781,7 +781,8 @@ This is for a write to the tested field or element itself. The place has its dec
 
 ### <a id="n5-1"></a>**N5.1** Calls that may change the place
 
-A call ends the narrowing of a place when the call may run a function that writes the place.
+A call ends the narrowing of a place when the call may run a function that writes the place. So does an
+`await`, if other code may write it ([expressions.md §E18.3](expressions.md#e18-3)).
 
 ```vl
 let v: f64 | boolean = 1.5
