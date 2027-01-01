@@ -91,7 +91,9 @@ reads it.
 - Not built: a read of a field that two records of a union have as numbers of two types, where the program puts a
   record that fits both in a place for the two, or in one for each alone. A record with the fields of one of them is
   taken, and so are a read after a test, one of its text, unless one is an `f32`, and one that a cast makes an `f64`.
-  Of two `new` types the refusal speaks of a test, since the read makes one.
+  Only a read written right in the print, the hole or the cast counts for that, and none of a record of a `new` type,
+  whose code asks for the name. Of two `new` types a check may pass what the build refuses, as a list with such a
+  record, since only a layout says that the code can't tell the name.
 - The message for a record that fits two members may name a type that a test made of one of them.
 - After a test for one of two such records, a test for the other is false for a record that fits both.
 - Not built: a test between records that read a field as numbers of two types, unless their other fields tell them
