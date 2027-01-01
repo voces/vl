@@ -116,11 +116,20 @@ export type VectorRead = {
 // What a place in memory has: a number of so many bits, or a vector.
 export type Width = "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "v128"
 
+// The numbers that debuggers have for `STACK`, `FRAME` and the return address. `isOwn` says that `STACK` is the register
+// which every debugger takes back by itself as it goes to a caller.
+export type DebugNumbers = { stack: i32, frame: i32, back: i32, isOwn: boolean }
+
+// A constant by name.
+export type Constant = { name: string, value: i32 }
+
 // A processor: its numbers for the system's calls, and one function for each operation, by what it means. Nothing that one
 // leaves behind, such as flags, is for another one. Those from `move` to `fence` read their operands wherever they are before
 // they write their target, which may be the place of one of them, and change scratch registers only.
 export type Machine = {
   calls: SystemCalls,
+  // What constants of `linux.vl` are on this processor, where that is not what the file says.
+  linux: readonly Constant[],
   // Puts `from`, of kind `kind`, at `to`, with no meaning in the upper bytes where it has four. Callers of this, `read` and `write` may
   // keep values in scratch registers other than `T0`, `T3` and `F1`, and in those where one place is a register of the kind.
   move: (a: Asm, to: Place, from: Source, kind: RegKind) => void,
@@ -191,19 +200,34 @@ export type Machine = {
   // Goes on in function `label`, which returns to this one's caller; and returns.
   goOn: (a: Asm, label: i32) => void,
   giveBack: (a: Asm) => void,
+  // The first code of what is called: the way back is on the stack's top from there on, where a call leaves it elsewhere. And
+  // the opposite, in front of code that goes on where a call does.
+  arrive: (a: Asm) => void,
+  depart: (a: Asm) => void,
+  // The bytes that a call itself puts on the stack: the way back, or nothing.
+  entry: i32,
+  // Goes on in function `label` where `t` holds, however far that is.
+  goOnIf: (a: Asm, t: Test, label: i32) => void,
   // Makes the frame of a function, and takes it down. Saved register `i` stands at `FRAME - 8 * (i + 1)`.
   openFrame: (a: Asm, x: FrameSize) => void,
   closeFrame: (a: Asm, x: FrameSize) => void,
   // The system call whose number is in `T0` and whose arguments are in `A0`, `A1`, `T2`, `A4`, `A2` and `A3`. What it gives
   // is in `T0`. The arguments stay, and `T1` and `T3` are lost.
   system: (a: Asm) => void,
+  // Has the system's file `A1` be file `A0` too, which may be the same one: what it gives is in `T0`.
+  sameFile: (a: Asm) => void,
   // Stops the program with a signal: what follows it never runs.
   never: (a: Asm) => void,
   // Fills up with instructions that do nothing to where a function or a loop starts best.
   toLine: (a: Asm) => void,
-  // Before all else: goes to `bad` on a processor without the instructions that the code takes for granted, which `needed` names.
+  // Before all else: goes to `bad` on a processor without the instructions that the code takes for granted, which `needed`
+  // names, or is empty where every one has them. From here on `STACK` is the program's.
   checkProcessor: (a: Asm, bad: i32) => void,
   needed: string,
+  debug: DebugNumbers,
+  // What an ELF file says: the processor's number, and the largest page that a system for it has.
+  elf: i32,
+  page: i32,
   // Fills in the distance to byte `to` at `f`, or answers false where that is too far.
   aim: (code: u8[], f: Fix, to: i32) => boolean,
 }
@@ -221,7 +245,6 @@ export type SystemCalls = {
   write: i32,
   mmap: i32,
   sigaction: i32,
-  dup2: i32,
   clone: i32,
   execve: i32,
   exit: i32,
@@ -238,6 +261,8 @@ export type Row = { from: i32, at: i32 }
 export type Asm = {
   code: u8[],
   m: Machine,
+  // Whether a branch may have to reach any distance, as in a program too large for the short ones.
+  isFar: boolean,
   labels: i32[],
   fixes: Fix[],
   steps: Step[],
@@ -277,9 +302,10 @@ export const NO_CALLER = -2
 // Of code that nothing written so far comes to.
 const UNKNOWN = -3
 
-export function newAsm(m: Machine): Asm {
+export function newAsm(m: Machine, isFar: boolean = false): Asm {
   return {
     m,
+    isFar,
     code: [],
     labels: [],
     fixes: [],
@@ -316,6 +342,12 @@ export function stand(a: Asm, place: i32, shown: i32 = -1) {
 function leaveBy(a: Asm, rule: i32) {
   a.rule = rule
   if rule != UNKNOWN { addRow(a.rules, a.code.length, rule) }
+}
+// The way back is now `has` bytes on the stack, and up to here it is `had`.
+export function wayBack(a: Asm, had: i32, has: i32) {
+  if a.rule == UNKNOWN || a.rule == NO_CALLER { return }
+  if a.rule != had { tear(a) }
+  leaveBy(a, has)
 }
 // The function now written has a place with two rules.
 function tear(a: Asm) { a.torn = a.pieces[a.pieces.length - 1].name }
@@ -355,7 +387,7 @@ function follow(a: Asm, what: Does, target: Place, source: Place, arg: i32) {
       if a.rule == UNKNOWN { leaveBy(a, a.arrive[arg]) } else { comeTo(a, arg) }
     }
     "leave" => {
-      if ![8, NO_CALLER, UNKNOWN].includes(a.rule) { tear(a) }
+      if ![a.m.entry, NO_CALLER, UNKNOWN].includes(a.rule) { tear(a) }
       a.rule = UNKNOWN
     }
     "stop" => {
@@ -365,7 +397,7 @@ function follow(a: Asm, what: Does, target: Place, source: Place, arg: i32) {
   }
 }
 
-// Function `name` starts at `label`, with its return address at the stack's top, or with none where nothing calls it. `fn`
+// Function `name` starts at `label`, where only calls and `Machine.goOn` lead, or the code in front. It starts with its return address at the stack's top, or with none where nothing calls it. `fn`
 // and `place` are those of `Piece`.
 export function enter(
   a: Asm,
@@ -376,13 +408,16 @@ export function enter(
   place: i32 = 0,
 ) {
   a.body = if isCalled { 8 } else { NO_CALLER }
+  const entry = if isCalled { a.m.entry } else { NO_CALLER }
   // The code in front may already go on in this function.
-  if ![UNKNOWN, a.body].includes(a.arrive[label]) { tear(a) }
+  if ![UNKNOWN, entry].includes(a.arrive[label]) { tear(a) }
+  if isCalled && a.rule != UNKNOWN && a.rule != NO_CALLER { a.m.depart(a) }
   const from = a.code.length
   a.pieces.push({ from, body: from, name, fn, place })
   a.rule = UNKNOWN
-  a.arrive[label] = a.body
+  a.arrive[label] = entry
   bind(a, label)
+  if isCalled { a.m.arrive(a) }
 }
 // From here on nothing leads back.
 export function endHere(a: Asm) {
@@ -572,4 +607,34 @@ export function callOf(a: Asm, label: i32, room: i32) {
 export function system(a: Asm, n: i32) {
   movImm(a, T0, n as i64)
   a.m.system(a)
+}
+
+// ── divisions by a constant ──────────────────────────────────────────────────
+
+// For a whole number `x` and a constant `k` from 2 up to 2^30, `x / k` is `x * by >> shift`, and 1 more for an `x` below 0. With
+// the least shift where `2^(shift - 31) >= k`, the product cut down is exact for every `i32` (Hacker's Delight, 10-1). `by`
+// is below 2^32, so the product fits in 64 bits.
+export type Reciprocal = { by: i64, shift: i32 }
+export function reciprocal(k: i32): Reciprocal {
+  let s = 32
+  while (1 << (s - 31)) < k { s += 1 }
+  return { by: ((1 as i64) << s as i64) ~/ k as i64 + 1, shift: s }
+}
+
+// The same for an `i64`: `by` is `2^(64 + shift) / k` cut down plus 1, with the least shift where `2^(shift + 1) >= k`. It has
+// 64 bits with the highest set, which a signed product reads as 2^64 less, so `x` is added to the product's upper half.
+export function reciprocalWide(k: i32): Reciprocal {
+  let s = 0
+  while (1 << (s + 1)) < k { s += 1 }
+  let m: i64 = 1
+  let left = ((1 << (s + 1)) - k) as i64
+  for _i in 0 until 63 {
+    left = left * 2
+    m = m << 1
+    if left >= k as i64 {
+      left -= k as i64
+      m = m | 1
+    }
+  }
+  return { by: m + 1, shift: s }
 }

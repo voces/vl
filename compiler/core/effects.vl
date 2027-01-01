@@ -73,11 +73,11 @@ import {
   WALK_KEY,
   isFunctionObject,
 } from "./code"
-import { holdsObjectKeys, ownOf } from "./fits"
+import { holdsFunc, holdsObjectKeys, knownAs, objectsIn, ownOf } from "./fits"
 import { Instance, Instances } from "./record"
 import { THROUGH } from "./routes"
 import { close, open } from "./saved_code"
-import { shapeOf, structure, typeKey } from "./shapes"
+import { baseOf, shapeOf, structure, typeKey } from "./shapes"
 import {
   BOOL,
   F32,
@@ -892,6 +892,32 @@ function calleesOf(fx: Effects, code: Code): string[] {
   return out
 }
 
+// Whether `i` is std's `clone` without changes, of what holds no function: it writes nothing but what it gives.
+function isClone(ts: Types, i: Instance): boolean {
+  if i.home.key != "std:copy" || i.name != "clone" { return false }
+  const given = shapeOf(ts, knownAs(ts, i.params[1]))
+  const changes = formOf(
+    ts,
+    if typeAt(ts, given).form == "new" { baseOf(ts, given) } else { given },
+  )
+  return changes.form == "record"
+    && changes.names.length == 0
+    && !holdsFunc(ts, i.result)
+}
+
+// What a function does that only gives a `t` that it made itself, and all in it. A copy is made at the types of its places.
+function newGiven(ts: Types, t: i32): Effect {
+  const e = nothingDone()
+  const all: Places = Map()
+  add(all, place(NEW, 0))
+  addAll(e.gives, all)
+  keep(e.within, 0, "", all)
+  for o in objectsIn(ts, t) {
+    if formOf(ts, o).form == "record" { add(into(e.records, 0), o) }
+  }
+  return e
+}
+
 // Works out what the functions `keys` do, and all that they call, callees first.
 export function ensure(fx: Effects, keys: string[]) {
   const order: Instance[] = []
@@ -934,7 +960,7 @@ export function ensure(fx: Effects, keys: string[]) {
       waits[k] = false
       const had = fx.of[i.key]
       const said = open(fx.ts, i.code)
-      const e = effectOf(fx, i.code, i.code.body, 0, i.key)
+      const e = if isClone(fx.ts, i) { newGiven(fx.ts, i.result) } else { effectOf(fx, i.code, i.code.body, 0, i.key) }
       close(fx.ts, i.code, said)
       fx.of[i.key] = e
       if had != null && size(had) == size(e) { continue }
@@ -988,6 +1014,16 @@ export function changeOf(fx: Effects, key: string): Change | null {
     by = fx.of[by.key]?.by[by.changed]
   }
   return { isParam, way }
+}
+
+// Whether each object in what a function gives is new in that call, once `ensure` has read it.
+export function givesOwn(fx: Effects, key: string): boolean {
+  const e = fx.of[key]
+  // Of a value that has no place nothing is known.
+  if e == null || e.gives.length == 0 { return false }
+  const isOwn = (ps: Places) => ps.keys().every((p) => kindOf(p) == NEW)
+  return isOwn(e.gives)
+    && e.within.values().every((own) => own.values().every(isOwn))
 }
 
 // The keys of the functions that lead from that of `key`, once `ensure` has read it with `byField`, to where `===`

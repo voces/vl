@@ -1,0 +1,622 @@
+// The operations on vectors of `asm.vl:Machine`, as code for 64-bit ARM. Nearly every one of wasm's is one instruction. What
+// needs more works in `VX`, `VY` and `F15`'s register, and reads both operands before it writes its target.
+import { encodeHexI32 } from "std:bytes"
+import { some } from "std:array"
+import { Asm, Bits, F15, Source, VectorRead, does, noCode } from "./asm"
+import { Mem, NONE, Place } from "./machine"
+import {
+  ADD,
+  AND,
+  BITS_OF,
+  CC_EQ,
+  CC_NE,
+  CSINC,
+  FROM_BITS,
+  LOAD_F32,
+  LOAD_F64,
+  LOAD_U16,
+  LOAD_U8,
+  LSL,
+  LSR,
+  MADD,
+  STORE_V128,
+  SUB,
+  SUBS,
+  V_ABS,
+  V_ADD,
+  V_ADD_S,
+  V_ADD_U,
+  V_ALONE,
+  V_AND,
+  V_BIC,
+  V_CUT_S,
+  V_CUT_S2,
+  V_CUT_U,
+  V_CUT_U2,
+  V_EQ,
+  V_FABS,
+  V_FADD,
+  V_FCUT_S,
+  V_FCUT_U,
+  V_FDIV,
+  V_FEQ,
+  V_FGE,
+  V_FGT,
+  V_FMAX,
+  V_FMIN,
+  V_FMUL,
+  V_FSQRT,
+  V_FSUB,
+  V_GE_S,
+  V_GE_U,
+  V_GREATEST,
+  V_GT_S,
+  V_GT_U,
+  V_HIGH,
+  V_IS_0,
+  V_LEFT,
+  V_MAX_S,
+  V_MAX_U,
+  V_MEAN,
+  V_MIN_S,
+  V_MIN_U,
+  V_MUL,
+  V_NARROW,
+  V_NEG,
+  V_NOT,
+  V_ONES,
+  V_OR,
+  V_PAIRS,
+  V_PICK,
+  V_RIGHT_S,
+  V_RIGHT_U,
+  V_SHIFT_S,
+  V_SHIFT_U,
+  V_SPREAD,
+  V_SUB,
+  V_SUB_S,
+  V_SUB_U,
+  V_SUM,
+  V_SUMS_S,
+  V_SUMS_U,
+  V_TAKE_S,
+  V_TAKE_U,
+  V_TO_FLOAT_S,
+  V_TO_FLOAT_U,
+  V_WIDEN,
+  V_WIDER_S,
+  V_WIDER_S2,
+  V_WIDER_U,
+  V_WIDER_U2,
+  V_WIDE_S,
+  V_WIDE_S2,
+  V_WIDE_U,
+  V_WIDE_U2,
+  V_XOR,
+  V_ZIP,
+  ZR,
+  between,
+  bytesFrom,
+  choose,
+  copyLane,
+  multiply,
+  ofLane,
+  pickBytes,
+  putLane,
+  shiftLanes,
+  shifted,
+  spread,
+  three,
+  vector2,
+  vector3,
+  vectorCopy,
+  withImm,
+} from "./arm64"
+import {
+  BACK,
+  VX,
+  VY,
+  X,
+  Y,
+  access,
+  aimAt,
+  atOf,
+  constantTo,
+  done,
+  inOwn,
+  own,
+  put,
+  upper,
+} from "./arm64_steps"
+
+// ── operands ─────────────────────────────────────────────────────────────────
+
+// The register that has vector `x`: its own, or `t`, which gets it.
+function read(a: Asm, x: Source, t: i32): i32 {
+  const r = inOwn(a, x, "v128", t)
+  if !(x is i32) && !(x is Bits) { does(a, "ask", NONE, upper(x), 0) }
+  return r
+}
+
+// Puts register `r` in place `to` as a new vector.
+function give(a: Asm, to: Place, r: i32) {
+  if to is i32 {
+    if own(to) != r { put(a, vectorCopy(own(to), r)) }
+  } else {
+    access(a, STORE_V128, r, atOf(to))
+    does(a, "into", upper(to), NONE, 0)
+  }
+  does(a, "into", to, NONE, 0)
+}
+
+// The third register for an operation that needs one.
+function third(a: Asm): i32 {
+  does(a, "into", F15, NONE, 0)
+  return own(F15)
+}
+
+// Puts the constant with the halves `low` and `high` in register `r`.
+function constant(a: Asm, r: i32, low: i64, high: i64) {
+  constantTo(a, X, low)
+  if low == high { return put(a, spread(3, r, X)) }
+  put(a, between(FROM_BITS, true, true, r, X))
+  constantTo(a, X, high)
+  put(a, putLane(3, 1, r, X))
+}
+
+function sizeOf(how: VectorRead): i32 {
+  return match how.lane {
+    "i8" => 0
+    "i16" => 1
+    "i32" => 2
+    "i64" => 3
+  }
+}
+
+export function readVector(a: Asm, how: VectorRead, from: Mem, to: Place) {
+  const size = sizeOf(how)
+  const at = atOf(from)
+  const d = aimAt(to, VX)
+  does(a, "ask", NONE, from, 0)
+  if how.fills != "widened" && size < 2 {
+    access(a, if size == 0 { LOAD_U8 } else { LOAD_U16 }, X, at)
+    if how.fills == "everywhere" {
+      put(a, spread(size, d, X))
+    } else {
+      put(a, between(FROM_BITS, true, true, d, X))
+    }
+    return give(a, to, d)
+  }
+  access(
+    a,
+    if how.fills != "widened" && size == 2 { LOAD_F32 } else { LOAD_F64 },
+    d,
+    at,
+  )
+  if how.fills == "everywhere" { put(a, ofLane(V_SPREAD, size, 0, d, d)) }
+  if how.fills == "widened" {
+    put(
+      a,
+      shiftLanes(if how.signed { V_WIDER_S } else { V_WIDER_U }, size, 0, d, d),
+    )
+  }
+  give(a, to, d)
+}
+
+// ── operations ───────────────────────────────────────────────────────────────
+
+// An operation of two vectors that one instruction does: its code, the width of its lanes, whether its operands are turned,
+// and whether the answer is the opposite.
+type One = { code: i32, size: i32, turned: boolean, not: boolean }
+
+function oneOf(op: i32): One | null {
+  const of = (code: i32, size: i32): One => ({ code, size, turned: false, not: false })
+  if op >= 0x23 && op < 0x41 {
+    return compareOf((op - 0x23) % 10, (op - 0x23) ~/ 10)
+  }
+  // Those of 64 bits have no forms without a sign.
+  if op >= 0xd6 && op <= 0xdb {
+    return compareOf([0, 1, 2, 4, 6, 8][op - 0xd6], 3)
+  }
+  match op {
+    0x41 => {
+      return of(V_FEQ, 0)
+    }
+    0x42 => {
+      return { code: V_FEQ, size: 0, turned: false, not: true }
+    }
+    0x43 => {
+      return { code: V_FGT, size: 0, turned: true, not: false }
+    }
+    0x44 => {
+      return of(V_FGT, 0)
+    }
+    0x45 => {
+      return { code: V_FGE, size: 0, turned: true, not: false }
+    }
+    0x46 => {
+      return of(V_FGE, 0)
+    }
+    0x4e => {
+      return of(V_AND, 0)
+    }
+    0x4f => {
+      return of(V_BIC, 0)
+    }
+    0x50 => {
+      return of(V_OR, 0)
+    }
+    0x51 => {
+      return of(V_XOR, 0)
+    }
+    0x82 => {
+      return of(V_HIGH, 1)
+    }
+    0xe4 => {
+      return of(V_FADD, 0)
+    }
+    0xe5 => {
+      return of(V_FSUB, 0)
+    }
+    0xe6 => {
+      return of(V_FMUL, 0)
+    }
+    0xe7 => {
+      return of(V_FDIV, 0)
+    }
+    0xe8 => {
+      return of(V_FMIN, 0)
+    }
+    0xe9 => {
+      return of(V_FMAX, 0)
+    }
+    _ => {}
+  }
+  if op < 0x60 || op > 0xdf { return null }
+  // The others stand 0x20 further for each wider lane.
+  const size = (op - 0x60) >> 5
+  const way = op & 31
+  if way >= 28 {
+    return of([V_WIDE_S, V_WIDE_S2, V_WIDE_U, V_WIDE_U2][way - 28], size - 1)
+  }
+  const code = match way {
+    0x0e => V_ADD
+    0x0f => V_ADD_S
+    0x10 => V_ADD_U
+    0x11 => V_SUB
+    0x12 => V_SUB_S
+    0x13 => V_SUB_U
+    0x15 => if size < 3 { V_MUL } else { 0 }
+    0x16 => V_MIN_S
+    0x17 => V_MIN_U
+    0x18 => V_MAX_S
+    0x19 => V_MAX_U
+    0x1b => V_MEAN
+    _ => 0
+  }
+  return if code == 0 { null } else { of(code, size) }
+}
+
+// The compares in the order of their numbers: equal, unequal, and then less, greater, at most and at least, each with a sign
+// and without.
+function compareOf(k: i32, size: i32): One {
+  const code = if k < 2 { V_EQ } else if k < 6 { [V_GT_S, V_GT_U][k % 2] } else { [V_GE_S, V_GE_U][k % 2] }
+  const turned = k == 2 || k == 3 || k == 6 || k == 7
+  return { code, size, turned, not: k == 1 }
+}
+
+export function vector(
+  a: Asm,
+  op: i32,
+  x: Source[],
+  imm: i32[],
+  isVector: boolean,
+  to: Place,
+) {
+  // Three widenings, in the places of a product, take one vector.
+  const o = if x.length == 2 { oneOf(op) } else { null }
+  if o != null {
+    const n = read(a, x[0], VX)
+    const m = read(a, x[1], VY)
+    const d = aimAt(to, VX)
+    put(
+      a,
+      vector3(
+        o.code,
+        o.size,
+        d,
+        if o.turned { m } else { n },
+        if o.turned { n } else { m },
+      ),
+    )
+    if o.not { put(a, vector2(V_NOT, 0, d, d)) }
+    return give(a, to, d)
+  }
+  if op >= 0x0f && op <= 0x20 {
+    return lane(a, op, x, if imm.length == 0 { 0 } else { imm[0] }, to)
+  }
+  if !isVector { return asked(a, op, x[0], to) }
+  if x.length == 1 { return ofOne(a, op, x[0], to) }
+  if (op & 31) >= 0x0b && (op & 31) <= 0x0d && op >= 0x6b && op < 0xd0 {
+    return shift(a, (op - 0x6b) >> 5, (op & 31) - 0x0b, x[0], x[1], to)
+  }
+  ofMore(a, op, x, imm, to)
+}
+
+// One lane copied to all, read or replaced.
+function lane(a: Asm, op: i32, x: Source[], k: i32, to: Place) {
+  if op <= 0x12 {
+    const n = inOwn(a, x[0], if op == 0x12 { "i64" } else { "i32" }, X)
+    const d = aimAt(to, VX)
+    put(a, spread(op - 0x0f, d, n))
+    return give(a, to, d)
+  }
+  if op == 0x13 {
+    const n = inOwn(a, x[0], "f32", VX)
+    const d = aimAt(to, VX)
+    put(a, ofLane(V_SPREAD, 2, 0, d, n))
+    return give(a, to, d)
+  }
+  const size = if op <= 0x17 { 0 } else if op <= 0x1a { 1 } else if op <= 0x1c || op >= 0x1f { 2 } else { 3 }
+  match op {
+    0x15 | 0x16 | 0x18 | 0x19 | 0x1b | 0x1d => {
+      const n = read(a, x[0], VX)
+      const d = aimAt(to, X)
+      put(
+        a,
+        ofLane(
+          if op == 0x15 || op == 0x18 { V_TAKE_S } else { V_TAKE_U },
+          size,
+          k,
+          d,
+          n,
+        ),
+      )
+      done(a, to, d)
+    }
+    0x1f => {
+      const n = read(a, x[0], VX)
+      const d = aimAt(to, VX)
+      put(a, ofLane(V_ALONE, 2, k, d, n))
+      done(a, to, d)
+    }
+    0x20 => {
+      const n = inOwn(a, x[1], "f32", VY)
+      put(a, vectorCopy(VX, read(a, x[0], VX)))
+      put(a, copyLane(2, k, 0, VX, n))
+      give(a, to, VX)
+    }
+    _ => {
+      const n = inOwn(a, x[1], if size == 3 { "i64" } else { "i32" }, X)
+      put(a, vectorCopy(VX, read(a, x[0], VX)))
+      put(a, putLane(size, k, VX, n))
+      give(a, to, VX)
+    }
+  }
+}
+
+// A number that tells of all lanes of `x`: whether any bit is set, whether every lane has one, or the top bit of each.
+function asked(a: Asm, op: i32, x: Source, to: Place) {
+  const n = read(a, x, VX)
+  const d = aimAt(to, X)
+  const size = (op - 0x60) >> 5
+  if op == 0x53 || (op & 31) == 3 {
+    // Of four lanes, the greatest is 0 where no bit is set. Where every lane has one, no lane is 0.
+    const isAny = op == 0x53
+    if !isAny { put(a, vector2(V_IS_0, size, VX, n)) }
+    put(a, vector2(V_GREATEST, 2, VX, if isAny { n } else { VX }))
+    put(a, between(BITS_OF, false, false, X, VX))
+    put(a, withImm(SUBS, false, ZR, X, 0))
+    put(
+      a,
+      choose(CSINC, false, d, ZR, ZR, (if isAny { CC_NE } else { CC_EQ }) ^ 1),
+    )
+    return done(a, to, d)
+  }
+  match op {
+    0x64 | 0x84 | 0xa4 => {
+      // Each lane keeps a bit of its own, and the sum has all. Of bytes, two at a time are one lane.
+      put(a, shiftLanes(V_RIGHT_S, size, (8 << size) - 1, VY, n))
+      const bits = [
+        0x8040201008040201,
+        0x0008000400020001,
+        0x0000000200000001,
+      ][size]
+      constant(
+        a,
+        VX,
+        bits,
+        if size == 0 { bits } else { bits << (4 - 2 * (size - 1)) },
+      )
+      put(a, vector3(V_AND, 0, VX, VX, VY))
+      if size == 0 {
+        put(a, bytesFrom(8, VY, VX, VX))
+        put(a, vector3(V_ZIP, 0, VX, VX, VY))
+      }
+      put(a, vector2(V_SUM, if size == 2 { 2 } else { 1 }, VX, VX))
+      put(a, between(BITS_OF, false, false, d, VX))
+    }
+    0xc4 => {
+      put(a, ofLane(V_TAKE_U, 3, 0, X, n))
+      put(a, ofLane(V_TAKE_U, 3, 1, Y, n))
+      for r in [X, Y] { put(a, shifted(LSR, true, r, r, 63)) }
+      put(a, three(ADD, false, d, X, Y, LSL, 1))
+    }
+    _ => noCode(a, "vector operation 0x" + encodeHexI32(op))
+  }
+  done(a, to, d)
+}
+
+// The operations of one vector.
+function ofOne(a: Asm, op: i32, x: Source, to: Place) {
+  const n = read(a, x, VX)
+  const d = aimAt(to, VX)
+  const size = (op - 0x60) >> 5
+  const make = (code: i32, size: i32) => put(a, vector2(code, size, d, n))
+  // Lanes widened, the lower half of them or the upper: 0x87 and three more, and so on.
+  if op >= 0x87 && op <= 0xca && (op - 0x87) % 32 < 4 {
+    const code = [V_WIDER_S, V_WIDER_S2, V_WIDER_U, V_WIDER_U2][(op - 0x87) % 32]
+    put(a, shiftLanes(code, size - 1, 0, d, n))
+    return give(a, to, d)
+  }
+  match op {
+    0x4d => make(V_NOT, 0)
+    0x5e => make(V_NARROW, 1)
+    0x5f => make(V_WIDEN, 1)
+    0x62 => make(V_ONES, 0)
+    0x7c => make(V_SUMS_S, 0)
+    0x7d => make(V_SUMS_U, 0)
+    0x7e => make(V_SUMS_S, 1)
+    0x7f => make(V_SUMS_U, 1)
+    0x60 | 0x80 | 0xa0 | 0xc0 => make(V_ABS, size)
+    0x61 | 0x81 | 0xa1 | 0xc1 => make(V_NEG, size)
+    0xe0 => make(V_FABS, 0)
+    0xe3 => make(V_FSQRT, 0)
+    0xf8 => make(V_FCUT_S, 0)
+    0xf9 => make(V_FCUT_U, 0)
+    0xfa => make(V_TO_FLOAT_S, 0)
+    0xfb => make(V_TO_FLOAT_U, 0)
+    0xfe | 0xff => {
+      const signed = op == 0xfe
+      put(a, shiftLanes(if signed { V_WIDER_S } else { V_WIDER_U }, 2, 0, d, n))
+      put(a, vector2(if signed { V_TO_FLOAT_S } else { V_TO_FLOAT_U }, 1, d, d))
+    }
+    _ => noCode(a, "vector operation 0x" + encodeHexI32(op))
+  }
+  give(a, to, d)
+}
+
+// Shifts each lane of `x` by `by` modulo its width: left, or right with the sign, or right with zeros.
+function shift(a: Asm, size: i32, way: i32, x: Source, by: Source, to: Place) {
+  const last = (8 << size) - 1
+  const n = read(a, x, VX)
+  const d = aimAt(to, VX)
+  if by is Bits {
+    const k = by.bits as% i32 & last
+    if k == 0 { return give(a, to, n) }
+    put(a, shiftLanes([V_LEFT, V_RIGHT_S, V_RIGHT_U][way], size, k, d, n))
+    return give(a, to, d)
+  }
+  put(a, withImm(AND, false, X, inOwn(a, by, "i32", X), last as i64))
+  // To the right is to the left by less than 0.
+  if way > 0 { put(a, three(SUB, false, X, ZR, X)) }
+  put(a, spread(size, VY, X))
+  put(a, vector3(if way == 1 { V_SHIFT_S } else { V_SHIFT_U }, size, d, n, VY))
+  give(a, to, d)
+}
+
+// The operations of two vectors that need several instructions, and that of three.
+function ofMore(a: Asm, op: i32, x: Source[], imm: i32[], to: Place) {
+  const n = read(a, x[0], VX)
+  const m = read(a, x[1], VY)
+  const d = aimAt(to, VX)
+  match op {
+    0x0d => {
+      return shuffle(a, n, m, imm, to)
+    }
+    0x0e => put(a, pickBytes(false, d, n, m))
+    0x52 => {
+      const t = third(a)
+      const mask = read(a, x[2], t)
+      if mask != t { put(a, vectorCopy(t, mask)) }
+      put(a, vector3(V_PICK, 0, t, n, m))
+      return give(a, to, t)
+    }
+    0x65 | 0x66 | 0x85 | 0x86 => {
+      const signed = (op & 31) == 5
+      const size = (op - 0x60) >> 5
+      put(a, vector2(if signed { V_CUT_S } else { V_CUT_U }, size, VX, n))
+      put(a, vector2(if signed { V_CUT_S2 } else { V_CUT_U2 }, size, VX, m))
+      return give(a, to, VX)
+    }
+    0xba => {
+      const t = third(a)
+      put(a, vector3(V_WIDE_S2, 1, t, n, m))
+      put(a, vector3(V_WIDE_S, 1, VX, n, m))
+      put(a, vector3(V_PAIRS, 2, d, VX, t))
+    }
+    0xd5 => {
+      put(a, ofLane(V_TAKE_U, 3, 0, X, n))
+      put(a, ofLane(V_TAKE_U, 3, 0, Y, m))
+      put(a, multiply(MADD, true, X, X, Y, ZR))
+      put(a, ofLane(V_TAKE_U, 3, 1, Y, n))
+      put(a, ofLane(V_TAKE_U, 3, 1, BACK, m))
+      put(a, multiply(MADD, true, Y, Y, BACK, ZR))
+      put(a, between(FROM_BITS, true, true, d, X))
+      put(a, putLane(3, 1, d, Y))
+    }
+    // The second where it is less, or greater, than the first, and the first also where one is a NaN.
+    0xea | 0xeb | 0xf6 | 0xf7 => {
+      const isLess = op == 0xea || op == 0xf6
+      const size = if op < 0xf0 { 0 } else { 1 }
+      const t = third(a)
+      put(
+        a,
+        vector3(
+          V_FGT,
+          size,
+          t,
+          if isLess { n } else { m },
+          if isLess { m } else { n },
+        ),
+      )
+      put(a, vector3(V_PICK, 0, t, m, n))
+      return give(a, to, t)
+    }
+    _ => noCode(a, "vector operation 0x" + encodeHexI32(op))
+  }
+  give(a, to, d)
+}
+
+const sixteen: readonly i32[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+]
+
+// The bytes `from` of `n` and `m`, those of `m` from 16 on.
+function shuffle(a: Asm, n: i32, m: i32, from: i32[], to: Place) {
+  const d = aimAt(to, VX)
+  const inA = (at: i32): i32 => if at < 16 { n } else { m }
+  // Bytes that follow each other, also from the end of one to the start of the other or itself.
+  const first = from[0]
+  const turn = 16 - first % 16
+  const next = if turn < 16 { from[turn] } else { first }
+  const follow = (i: i32): i32 => if i < turn { first + i } else { next + i - turn }
+  if next % 16 == (first + turn) % 16
+    && sixteen.every((i) => from[i] == follow(i)) {
+    put(a, bytesFrom(first % 16, d, inA(first), inA(next)))
+    return give(a, to, d)
+  }
+  // Whole lanes of 32 bits: the operand with more of them in their places, and the others one by one.
+  const lanes = [0, 1, 2, 3].map((k) => {
+    const at = from[4 * k]
+    const isWhole = at % 4 == 0
+      && ![1, 2, 3].some((j) => from[4 * k + j] != at + j)
+    return if isWhole { at >> 2 } else { -1 }
+  })
+  if !lanes.includes(-1) {
+    if !lanes.some((l) => l != lanes[0]) {
+      put(a, ofLane(V_SPREAD, 2, lanes[0] & 3, d, inA(4 * lanes[0])))
+      return give(a, to, d)
+    }
+    const stay = (side: i32): i32 => [0, 1, 2, 3].filter((k) => lanes[k] == k + 4 * side).length
+    const side = if stay(1) > stay(0) { 1 } else { 0 }
+    const t = third(a)
+    put(a, vectorCopy(t, if side == 0 { n } else { m }))
+    for l, k in lanes {
+      if l != k + 4 * side { put(a, copyLane(2, k, l & 3, t, inA(4 * l))) }
+    }
+    return give(a, to, t)
+  }
+  // The instruction takes two registers that follow each other.
+  if m != VY { put(a, vectorCopy(VY, m)) }
+  if n != VX { put(a, vectorCopy(VX, n)) }
+  const half = (at: i32): i64 => {
+    let v: i64 = 0
+    for k in 0 until 8 { v = v | from[at + k] as i64 << (8 * k) as i64 }
+    return v
+  }
+  const t = third(a)
+  constant(a, t, half(0), half(8))
+  put(a, pickBytes(true, d, VX, t))
+  give(a, to, d)
+}
