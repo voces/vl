@@ -25,6 +25,7 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 | a test for a `new` type at `T \| null` or `T \| string`, where a call left `T` open, is false for a value in a list or a union (N2.2) | `xs[0] is N<i32 \| null>` for `const xs = [mk()]` and `mk<T>(): N<T \| null>` | `const xs: N<i32 \| null>[] = [mk()]` |
 | a test for a `new` type whose arguments a call left open is false where it holds another with the argument in its name alone, or a function that takes it and may be missing (N2.2) | `mk() is N<i32>` for `type Id<T> = new i32`, `type N<T> = new { v: T[], next: Id<T> }`, or `new { v: T[], f: ((x: T) => i32) \| null }` with a null | `const b: N<i32> = mk()` |
 | a failed plain `as` of a choice by a type test gives `null` also where the text gives the value a union (E8.6) | `(if x is string { 1.5 } else { x }) as i32` for an `x: T \| f64`, called with a `string` for `T` and the value 2.5 | `const y: f64 = if …`, `y as? i32` and a test for `null` |
+| a type test gives a `readonly` list in a field back as one to write, so a function can change a constant ([T6.2](../spec/records.md#t6-2)) | `if u is O { u.l.push(9) }` for `type O = { readonly l: i32[] }`, `u: {} \| O` and a record of type `{ readonly l: readonly i32[] }` given as `{}` | `readonly i32[]` in `O` |
 
 ### Crashes of the program or the compiler
 
