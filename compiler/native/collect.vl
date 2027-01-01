@@ -51,7 +51,8 @@ const AREA = 8
 // The fewest steps of a hole that is used again, and the most of an object that goes to one. Larger ones go to blocks of
 // their own, so that one doesn't pass by many holes.
 const LEAST_HOLE = 16
-const MOST_IN_HOLE = 1024
+const WIDE_BITS = 10
+const MOST_IN_HOLE = 1 << WIDE_BITS
 
 // The collector's part of the thread's block, as distances from its start: the place of the next new object and the end of
 // the room for them. Two words say the same of the room that old objects go to: from `MAIN_AT` on, and from `WIDE_AT` on for
@@ -120,9 +121,12 @@ const NEW_TOP_AT = 392
 // With `short`: the end of the area, of which `ROOM_END_AT` is then a part, and how many steps of marking are due.
 const AREA_END_AT = 400
 const OWED_AT = 408
-// The first hole of `MOST_IN_HOLE` steps or more, 0 for none.
+// The first wide hole, one of `MOST_IN_HOLE` steps or more, 0 for none. Then the same for a quarter more, for two, for
+// three, for twice as many, and so on; the last list has all that are as large as an object in a block can be.
 const WIDES_AT = 416
-export const AFTER_WORDS = 424
+const SIZES = 17
+const LAST_WIDES_AT = WIDES_AT + 8 * (SIZES - 1)
+export const AFTER_WORDS = WIDES_AT + 8 * SIZES
 
 // The phases of a marking: the bits are cleared, in steps, until the next collection of new objects begins the marking, and
 // then the objects without a bit are freed.
@@ -194,7 +198,8 @@ function asks(w: Write, o: PrimOp, x: Val, y: Val): Opnd {
   return op(w, o, x, y, REP_BOOL)
 }
 
-// How many bits of `x` are 0 below its lowest 1, or how many are 1, by wasm's numbers of the two.
+// How many bits of `x` are 0 above its highest 1, how many below its lowest, or how many are 1, by wasm's numbers of the three.
+const LEADING = 0x79
 const TRAILING = 0x7a
 const ONES = 0x7b
 function bitsOf(w: Write, nxOp: i32, x: Val): Opnd {
@@ -484,7 +489,17 @@ export function collector(
     })
   })
 
-  // Gives the chain `c` room for `steps`: the next hole that has it, for the chain of small objects, or a free block.
+  // The address of the list for wide holes of `steps`.
+  const listOf = (w: Write, t: OVar, steps: Val): Opnd => {
+    const top = let_(w, op(w, "sub", 63, bitsOf(w, LEADING, steps)))
+    const part = op(w, "and", op(w, "shru", steps, op(w, "sub", top, 2)), 3)
+    const k = let_(w, plus(w, times(w, op(w, "sub", top, WIDE_BITS), 4), part))
+    if_(w, asks(w, "lt", top, WIDE_BITS), () => set(w, k, 0))
+    if_(w, asks(w, "gt", k, SIZES - 1), () => set(w, k, SIZES - 1))
+    return plus(w, plus(w, t, WIDES_AT), times(w, k, 8))
+  }
+
+  // Gives the chain `c` room for `steps`: a hole in a block already looked through, or a free block.
   write(NEW_BLOCK, "new block", 3, false, (w, x) => {
     const t = x[0]
     const c = x[1]
@@ -529,27 +544,33 @@ export function collector(
       store(w, t, HOLE_AT, 0)
       store(w, t, HOLE_END_AT, 0)
     })
-    // The first wide hole that has the room, of those at the front of their list.
-    const at = let_(w, load(w, t, WIDES_AT))
-    const last = let_(w, 0)
-    const looks = let_(w, 64)
-    while_(w, () => asks(w, "ne", at, 0), () => {
-      const hole = let_(w, address(w, t, at))
-      const next = let_(w, load(w, hole))
-      const size = let_(w, load(w, hole, 8))
-      if_(w, asks(w, "ge", size, steps), () => {
-        if_(
-          w,
-          asks(w, "eq", last, 0),
-          () => store(w, t, WIDES_AT, next),
-          () => store(w, last, 0, next),
-        )
-        give(at, plus(w, at, size))
+    // A wide hole that has the room: one of those at the front of the list for this size, or the first of the next one.
+    const room = let_(w, steps)
+    if_(w, asks(w, "ne", c, plus(w, t, MAIN_AT)), () => {
+      if_(
+        w,
+        asks(w, "lt", room, MOST_IN_HOLE),
+        () => set(w, room, MOST_IN_HOLE),
+      )
+    })
+    const list = let_(w, listOf(w, t, room))
+    while_(w, () => asks(w, "le", list, plus(w, t, LAST_WIDES_AT)), () => {
+      const at = let_(w, load(w, list))
+      const last = let_(w, list)
+      const looks = let_(w, 64)
+      while_(w, () => asks(w, "ne", at, 0), () => {
+        const hole = let_(w, address(w, t, at))
+        const size = let_(w, load(w, hole, 8))
+        if_(w, asks(w, "ge", size, room), () => {
+          store(w, last, 0, load(w, hole))
+          give(at, plus(w, at, size))
+        })
+        set(w, last, hole)
+        set(w, at, load(w, hole))
+        set(w, looks, op(w, "sub", looks, 1))
+        if_(w, asks(w, "eq", looks, 0), () => set(w, at, 0))
       })
-      set(w, last, hole)
-      set(w, at, next)
-      set(w, looks, op(w, "sub", looks, 1))
-      if_(w, asks(w, "eq", looks, 0), () => set(w, at, 0))
+      set(w, list, plus(w, list, 8))
     })
     const b = let_(w, call(w, TAKE, [t, BLOCK_PAGES], true))
     if_(w, asks(w, "eq", b, 0), () => { call(w, FULL, [], false) })
@@ -677,11 +698,21 @@ export function collector(
     const to = let_(w, 0)
     const become = () => {
       set(w, to, load(w, c, NEXT))
-      if_(w, asks(w, "gt", plus(w, to, steps), load(w, c, END)), () => {
+      const end = let_(w, load(w, c, END))
+      const next = let_(w, plus(w, to, steps))
+      if_(w, asks(w, "gt", next, end), () => {
+        const rest = let_(w, to)
         call(w, NEW_BLOCK, [t, c, steps], false)
         set(w, to, load(w, c, NEXT))
+        set(w, next, plus(w, to, steps))
+        // The chain goes on where more room is left.
+        const left = op(w, "sub", load(w, c, END), next)
+        if_(w, asks(w, "gt", op(w, "sub", end, rest), left), () => {
+          set(w, next, rest)
+          store(w, c, END, end)
+        })
       })
-      store(w, c, NEXT, plus(w, to, steps))
+      store(w, c, NEXT, next)
       store(w, t, GREW_AT, plus(w, load(w, t, GREW_AT), steps))
       if s.short {
         if_(w, asks(w, "eq", load(w, t, PHASE_AT), MARKING), () => { call(w, LIVES, [t, to, steps], false) })
@@ -926,7 +957,7 @@ export function collector(
           store(w, t, PHASE_AT, SWEEPING)
           store(w, t, CURSOR_AT, load(w, t, FRESH_AT))
           store(w, t, NEW_TOP_AT, load(w, t, FRESH_AT))
-          store(w, t, WIDES_AT, 0)
+          for k in 0 until SIZES { store(w, t, WIDES_AT + 8 * k, 0) }
           store(w, t, LIVING_AT, 0)
           store(w, t, GREW_AT, 0)
           stmt(w, { rtHas: false, rtV: val(0) })
@@ -1032,16 +1063,17 @@ export function collector(
     const count = let_(w, 0)
     const run = let_(w, 0)
     const wide = let_(w, 0)
-    const add = () => if_(
+    const add = (end: Opnd) => if_(
       w,
       asks(w, "ge", run, MOST_IN_HOLE),
       () => if_(w, asks(w, "lt", run, BLOCK), () => {
-        const first = let_(w, op(w, "sub", at, run))
+        const first = let_(w, op(w, "sub", end, run))
         const hole = let_(w, address(w, t, first))
+        const list = let_(w, listOf(w, t, run))
         call(w, LIVES, [t, first, run], false)
-        store(w, hole, 0, load(w, t, WIDES_AT))
+        store(w, hole, 0, load(w, list))
         store(w, hole, 8, run)
-        store(w, t, WIDES_AT, first)
+        store(w, list, 0, first)
         set(w, wide, plus(w, wide, run))
       }),
     )
@@ -1052,15 +1084,17 @@ export function collector(
         asks(w, "eq", bits, 0),
         () => set(w, run, plus(w, run, 64)),
         () => {
-          add()
-          set(w, run, 0)
+          const low = let_(w, bitsOf(w, TRAILING, bits))
+          set(w, run, plus(w, run, low))
+          add(plus(w, at, low))
+          set(w, run, bitsOf(w, LEADING, bits))
           set(w, count, plus(w, count, bitsOf(w, ONES, bits)))
         },
       )
       set(w, m, plus(w, m, 8))
       set(w, at, plus(w, at, 64))
     })
-    add()
+    add(at)
     // With `moves` even a small program is to fill holes.
     const most = if s.moves { BLOCK } else { BLOCK ~/ 8 * 7 }
     set(w, wide, plus(w, wide, count))
@@ -1263,7 +1297,7 @@ export function collector(
     // How often this one has all old objects marked. In steps, the first time may keep what died since it began.
     const marked = let_(w, 0)
     const mark = () => {
-      if_(w, asks(w, "gt", marked, 1), () => { call(w, FULL, [], false) })
+      if_(w, asks(w, "gt", marked, if s.short { 1 } else { 0 }), () => { call(w, FULL, [], false) })
       atFrame(MARK)
       set(w, marked, plus(w, marked, 1))
     }
@@ -1339,48 +1373,40 @@ export function collector(
         if_(w, asks(w, "eq", side, 0), () => atFrame(MARK))
       }
     } else if s.short {
-      const step = () => { call(w, STEP_ON, [t, STEP_WORK], false) }
+      // An object does as many steps as are due for its size, as far as any are. A large one counts as old at once, so its own
+      // come on top: it leaves eight of them for later, and does eight of those before it.
+      const own = let_(w, plus(w, op(w, "shru", steps, CHUNK_BITS), 1))
+      const owed = let_(w, load(w, t, OWED_AT))
+      const until = let_(w, op(w, "sub", owed, own))
+      if_(w, asks(w, "lt", until, 0), () => set(w, until, 0))
+      const end = plus(w, load(w, t, NEXT_AT), steps)
+      const isPart = asks(w, "le", end, load(w, t, AREA_END_AT))
+      const filled = let_(w, 1)
       if_(
         w,
-        isLarge(),
-        () => {
-          starts()
-          // As many steps are due as for small objects of this size, and some of them may wait, eight at most.
-          const more = plus(w, op(w, "shru", steps, CHUNK_BITS), 1)
-          const owed = let_(w, plus(w, load(w, t, OWED_AT), more))
-          const until = let_(w, op(w, "shru", times(w, owed, 3), 2))
-          if_(w, asks(w, "gt", until, 8), () => set(w, until, 8))
-          while_(w, () => asks(w, "gt", owed, until), () => {
-            set(w, owed, op(w, "sub", owed, 1))
-            if_(w, phaseIs(CLEARED), collect)
-            if_(w, phaseIs(IDLE), () => {
-              set(w, owed, 0)
-              set(w, until, 0)
-            })
-            step()
-          })
-          store(w, t, OWED_AT, owed)
-        },
-        () => {
-          const owed = let_(w, load(w, t, OWED_AT))
-          const end = plus(w, load(w, t, NEXT_AT), steps)
-          const isPart = asks(w, "le", end, load(w, t, AREA_END_AT))
-          if_(
-            w,
-            asks(w, "eq", owed, 0),
-            refill,
-            () => if_(
-              w,
-              isPart,
-              () => {
-                step()
-                store(w, t, OWED_AT, op(w, "sub", owed, 1))
-              },
-              refill,
-            ),
-          )
-        },
+        asks(w, "ne", owed, 0),
+        () => if_(w, isPart, () => set(w, filled, 0)),
       )
+      if_(w, isLarge(), () => {
+        starts()
+        set(w, filled, 0)
+        set(w, until, op(w, "sub", owed, 8))
+        set(w, owed, plus(w, owed, own))
+        const some = let_(w, op(w, "shru", times(w, owed, 3), 2))
+        if_(w, asks(w, "gt", some, 8), () => set(w, some, 8))
+        if_(w, asks(w, "gt", some, until), () => set(w, until, some))
+      })
+      while_(w, () => asks(w, "gt", owed, until), () => {
+        set(w, owed, op(w, "sub", owed, 1))
+        if_(w, phaseIs(CLEARED), () => if_(w, isLarge(), collect))
+        if_(w, phaseIs(IDLE), () => {
+          set(w, owed, 0)
+          set(w, until, 0)
+        })
+        call(w, STEP_ON, [t, STEP_WORK], false)
+      })
+      store(w, t, OWED_AT, owed)
+      if_(w, asks(w, "ne", filled, 0), refill)
     } else {
       if_(w, isLarge(), () => if_(w, isDue(), refill), refill)
     }
@@ -1404,6 +1430,17 @@ export function collector(
         )
       }
       take()
+      // The smallest area leaves more, and its rest is empty behind a marking.
+      if !s.short {
+        if_(
+          w,
+          asks(w, "ne", marked, 0),
+          () => if_(w, asks(w, "eq", b, 0), () => {
+            store(w, t, ROOM_END_AT, least)
+            take()
+          }),
+        )
+      }
       while_(w, () => asks(w, "eq", b, 0), () => {
         if_(w, asks(w, "eq", marked, 0), () => {
           if s.moves { store(w, t, HALF_AT, 0) }

@@ -15,13 +15,14 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 | a read of a `readonly` field that the two records of a union have as numbers of two types is refused where the program puts a record with the fields of both in a place for such a union, also in another one than is read ([T4.9](../spec/records.md#t4-9)) | `type A = { readonly n: i64, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, given `w`, `x.n is f64` is refused, and so it is where only an `(A \| B)[]` that nothing reads, or an `A[]` and a `B[]`, hold `v` | `x.n as f64`; or test first: `if x is A { x.n } else { x.n }`; or a field with a literal of its own in each, as `kind: "a"` |
 | a `match` with an arm for each of two records runs none for a record with the fields of both, where a test found it to be one of them and it went to a place that may be `null` ([T4.9](../spec/records.md#t4-9)) | `type A = { readonly n: i32 \| null, a: i32 }`, `type B = { readonly n: f64 \| null, b: i32 }`: `if x is A { r(x) }`, and in `r(x: A \| B \| null)`, past a test for `null`, `match x { A => …, B => … }` | a field with a literal of its own in each, as `kind: "a"` |
 | a check passes, and the build stops with a fault of its own, where a map found to be a `readonly Map<string, B>` is walked and its records are read as a `B` ([T4.9](../spec/records.md#t4-9)) | `if l is readonly Map<string, B> { for y in l.values() { k(y) } }` for `l: readonly Map<string, A \| B>`, given a `Map<string, A>` | test each record |
+| past a test for a union at the base of a `new` type, as `{ v: i32 \| null }`, a field that its record's type in the union hides counts as none of that type in `is` ([N2.2a](../spec/narrowing.md#n2-2a)) | `if x is { v: i32 \| null } { print(x is { v: Id }) }` is false for `x: { v: Id \| null, p: i32 } \| { b: i32 }`, given `h` with `const h = { b: 1, v: 7 as Id }` | test for `{ v: i32 }`, or compare with `==` |
 | after a test for one such record, a test for the other is false, though the value fits both ([T4.9](../spec/records.md#t4-9)) | `if x is A { if x is B { print(1) } }` prints nothing for `w` above | `const isB = x is B` before the first test |
 | the compiler stops with a fault of its own where a record with a `u8` field is read through a union as an `i64`, a `u32` or a `u16`, or one with a `u16` field as a `u32` ([T4.9](../spec/records.md#t4-9)) | `if x is C { x.n }` for `x: A \| C`, `type A = { readonly n: i64, a: i32 }`, `type C = { readonly n: u32, c: i32 }`, given `{ n: u8, a: i32, c: i32 }` | an `i32` field |
 | a whole number stays an `i32`, and may wrap, where the function stores it in an unannotated list, map or field that holds an `i32`, or where the result of the call goes to an unannotated one, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)): `known/D21179` | `const ys = []`, `ys.push(next(2147483647))` for `function next(x) { const b: i64 = x; return x + 1 }` gives -2147483648 | `const ys: i64[] = []` |
 | a whole number for a type parameter that also types a lambda in the call stays an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `ap(2147483647, (v) => v)` for `function ap<T>(x: T, f: (t: T) => T): i64 { const y: i64 = x; return x * 2 }` gives -2 | `ap<i64>(…)` |
 | `==` beside a new list or record with a choice of new records in it takes a constant by its name at its base, not as the `new` type beside it, where another record of the choice has other fields, also fewer ([E3.1](../spec/expressions.md#e3-1)). | `[if c { { v: one } } else { { id: 9 } }] == [r]` is false for `const one = 1`, `r: { v: Id }` that holds 1, `type Id = new i32` | the choice without the list, or `1` for `one` |
-| `==` of two records in unions is true past a test and false before it, where one has a `new` type in a field in which the other has its base; beside null alone it is refused past the test ([E3.1a](../spec/expressions.md#e3-1a)) | `if x is { v: i32 } { print(x == y) }` for `type A = new (i32 \| string)`, `x: { v: A } \| string`, `y: { v: i32 } \| string` | `x.v as i32 == y.v` |
-| `==` of a field, read past a test of a part of it at the base of a `new` type where the record stands beside another, with a record written out is false or refused, and with a union false where the field holds one too ([N2.2a](../spec/narrowing.md#n2-2a)) | `if o is { n: { a: i32 } } { print(o.n == { a: k, t: 2 }) }` for `type R = { a: Id, t: i32 }`, `o: { n: R } \| { b: i32 }`, `k: Id` | `const r: R = { a: k, t: 2 }`, `o.n == r` |
+| in `==` of new lists or records, a literal beside a value, or in a choice with it, lets that value take the `new` type of the other side too ([E3.1a](../spec/expressions.md#e3-1a)) | `type Ot = new i32`, `type Rc = new { a: i32 }`: `[w ?? { a: 2 }] == [r]` is true for `w: { a: i32 } \| null` and `r: Rc \| null` that hold `{ a: 1 }`. So is `[x, 3] == [y, 3]` for `x: Ot \| string` and `y` of another `new i32` | compare the values, as in `x == y` |
+| `==` of a list made from one that a test took at the base of a `new` type is false by the base ([E3.1a](../spec/expressions.md#e3-1a)) | `[...xs] == ks`, and `xs + xs`, `xs.slice(0, 1)`, `xs.filter(f)` and `xs.map(f)`, past `xs is (i32 \| string)[]` for `xs` and `ks` of `(Id \| string)[]` that hold 1 | `xs == ks`, or make the list before the test |
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
 | an empty list given to a function whose type parameter has a bound that says its type passes a test for any type ([T6.1a](../spec/records.md#t6-1a)) | `b is i32[]` for `const b = []` and `g(b)`, `function g<T: string[]>(x: T) { print("g") }`, is true | `const b: string[] = []` |
 | a record with an empty list, or a `new` type whose argument a call left open, beside a record without that field, or a text or a number: the test for its type is false ([T6.1a](../spec/records.md#t6-1a)) | `const b = if q { { v: [] } } else { { k: "s" } }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y`. So with `if q { mk() } else { "s" }` and `b is N<i32>`, for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` | write the type of `b` |
@@ -81,9 +82,6 @@ the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
-- `==` of a field of a `new` type over one type, read past a test of its record at the base, with a value of the `new` type:
-  `x.a == k` and `x == { a: x.a, t: 2 }` past `x is { a: i32 }`, for `x: { a: Id, t: i32 }`, `k: Id`. The read gives an
-  `i32`. `const a = x.a` before the test works.
 - A `u8`, `i8`, `u16` or `i16` field of a record built field by field, set where the record may be made already, as in a
   loop: `for i in 0 until 2 { r.b = i }` on a `let r: V` for `flat type V = { b: u8 }`
   (`compiler/core/build_records.vl:isWider` takes the `i32` of its variable for a second type). `std:json`'s `fromJson`
@@ -258,9 +256,18 @@ With another message:
   `q.push(() => { print(q.length) })`. Write its type, or a first element.
 - An exported function that keeps its own results in a list and gives a function which uses that list, with no result type
   written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
-- `==` beside a choice of two records written out, of which the other side holds one or none, as
-  `x == (if s { { a: 3 } } else { { a: "3" } })` for `x: { a: i32 } | string`: the types "do not settle". Give the choice a
-  name with a type first.
+- `==` beside a choice of two records written out that name the same fields, with a value of another type in one: the types "do
+  not settle". So `x == (if s { { k: 2, v: 2 } } else { { k: "a", v: 1 } })` for `x: { k: i32, v: i32 } | { k: string, v: i32 }`,
+  and `{ a: 3 }` and `{ a: "3" }` beside an `{ a: i32 } | string`. Give the choice a name with a type first.
+- `==` of a part of a `new` type, read past a test at its base, where only that type tells which record of the union it was read
+  of, as the program stores it and its base, or two `new` types, in records that both have the fields of one: `x.v == k` past
+  `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, given `{ b: 1, v: 2 }` from a variable and one whose `v` is an `Id`
+  (`known/D18926`).
+- `==` of a choice, a new list or a new record with a part that a test took at its base, where the records or arms that the part
+  may come from have it at two types, beside one that may be of its `new` type: `[x.v] == [k]` and `x == { v: x.v }` past
+  `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, `k: Id`, and `(if c { x.v } else { n }) == k` for `n: i32` or a
+  text for `n`. Compare `x.v` alone. So with `x?.v`, and with such a part beside one of another `new` type where both may be of a third type: `[x.v] == [o]`
+  for `x.v` of `Id | string` and `o: Ot | string`.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - A test of a float beside other types narrows nothing (N2.3): in `if x == 2.5 { return x * 2.0 }`, an `f64 | null` stays one.
