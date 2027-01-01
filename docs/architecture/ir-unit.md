@@ -111,8 +111,9 @@ so the name means the same list in any module, and a text's global comes before 
 each of the producer's variables holds first and the functions that start the module, in order. The core starts a list, a text
 or a record of such values as an empty one (`compiler/core/unit.vl:emptyOf`), so that its global has a type without null and no
 read tests it. The program's own code never sees that object: a read before the variable is set is refused
-(`compiler/core/early.vl`), and a job sent to a helper reads no such variable (`compiler/core/job_copies.vl:canBeSent`). A host
-that calls an export before the start has ended, or after it failed, finds the empty object, as it finds zero in a number. A text, constant list,
+(`compiler/core/early.vl`), and a job sent to a helper reads no such variable (`compiler/core/job_copies.vl:canBeSent`). The loader
+refuses an export before the start has ended or after it failed ([`js-embed`](js-embed.md)). A host that makes the instance by hand
+and calls one then finds the empty object, as it finds zero in a number. A text, constant list,
 box or other global that code asks for is a `Variable` too, which `unitLinkRest` gives with its entry. The data names
 numbers by their bits, strings by their text and heap types by number. `compiler/first_wasm.vl:variableEntry` is the one writer of a global's entry from it.
 
