@@ -143,11 +143,26 @@ function hasAsked(ts: Types, log: Puts, all: i64): boolean {
 // What `howOf` says of a value that came as another member.
 const ASIDE = 8
 
+// What a row says of a record that the program makes, which is no put.
+const MAKES = 12
+
 // Whether `t` has a value kept (1) or its parts (2). At a put both are where it is.
 function howOf(t: Trace): i32 {
   return (if t.kept != null { 1 } else { 0 })
     + (if t.parts != null { 2 } else { 0 })
     + (if t.came == null { ASIDE } else { 0 })
+}
+
+// The types of the records that `logs` say are made. What a test shows of a record has the fields of two types, and most such
+// pairs are no record of the program.
+function madeIn(logs: Puts[]): Set<i32> {
+  const out: Set<i32> = Set()
+  for log in logs {
+    for k in 0 until log.rows.length step 3 {
+      if (log.rows[k] & MAKES) == MAKES { out.add(log.rows[k + 1]) }
+    }
+  }
+  return out
 }
 
 // The puts of all `logs`, each once, from the first place that has it, and with `reads` what `readAs` logs too.
@@ -156,7 +171,9 @@ function putsIn(logs: Puts[], reads: boolean): Put[] {
   const at: Map<i64, i32> = Map()
   for log in logs {
     for k in 0 until log.rows.length step 3 {
-      if !reads && (log.rows[k] & 4) != 0 { continue }
+      if !reads && (log.rows[k] & 4) != 0 || (log.rows[k] & MAKES) == MAKES {
+        continue
+      }
       const key = pairKey(log.rows[k], log.rows[k + 1])
       const had = at[key]
       if had != null {
@@ -245,6 +262,26 @@ export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
       }
     }
   }
+}
+
+// Logs that a test found a value of type `value` to be an `x`, which it then comes as.
+export function foundAs(ts: Types, log: Puts, value: i32, x: i32, at: i32) {
+  const place: Place = { module: log.module, at }
+  logPuts(ts, log, value, x, { place, kept: null, parts: null, came: place })
+}
+
+// Logs that the program makes a record of type `t`.
+export function makesOne(ts: Types, log: Puts, t: i32, at: i32) {
+  const own = shapeOf(ts, t)
+  const head = own * 16 + MAKES
+  const key = pairKey(head, own)
+  if hasAsked(ts, log, key) { return }
+  const seen = seenIn(ts, log)
+  if seen.puts.has(key) { return }
+  seen.puts.add(key)
+  log.rows.push(head)
+  log.rows.push(own)
+  log.rows.push(at)
 }
 
 // The fields of record `k` that `a`, the type of what holds a value of it, doesn't name, as a record type, or `NEVER`.
@@ -431,6 +468,8 @@ export type Layouts = {
   given: Map<i32, i32[]>,
   values: Map<i32, Put[]>,
   kept: Map<i32, Put[]>,
+  // The types of the records that the program makes.
+  stored: Set<i32>,
   // By layout: the own types of the records written so.
   owns: Map<i32, i32[]>,
   held: Map<string, Held[]>,
@@ -544,6 +583,7 @@ export function valuesOf(ts: Types, logs: Puts[]): Layouts {
     given: Map(),
     values,
     kept,
+    stored: madeIn(logs),
     owns,
     held: Map(),
     reps: Map(),
