@@ -1,0 +1,501 @@
+// The search for the whole numbers that stay `i32`s (docs/architecture/core/number-search.md): where a module that has settled
+// has something wrong, or a use took a number back, `asksOwn` has the next rounds of its walks begin with other sizes.
+
+import { startsWith } from "std:str"
+import { Instance, Module, codeName, eitherKey } from "./record"
+import { I32, I64, intText } from "./table"
+import { reachedFrom } from "./place"
+import { MOST_DOUBTS, Run, holdsNeeds } from "./values"
+
+// A number: of the variable at `node` of the instance with key `of`, or, where `node` is -1, of the argument with key `of`. And
+// whether the round leaves it an `i64`.
+type Sized = { of: string, node: i32, stays: boolean }
+
+// What `values.vl:numberKey` calls the number `k` of a variable.
+function nameOf(k: Sized): string { return k.of + " " + intText(k.node) }
+
+// How many groups of a search (`asksOwn`) may be wrong before it ends without one to blame.
+const MOST_HALVES = 24
+
+// The numbers of a search that function `name` of the program has, with those in it, or all where `name` is "".
+type Share = {
+  name: string,
+  // Those that are `i64`s for certain, and those that the round has as `i64`s beside them.
+  good: Sized[],
+  now: Sized[],
+  // Groups still to be given back, and the count of wrong ones.
+  left: Sized[][],
+  halved: i32,
+  // Those that a use took back while the search tried them, and whether it tries them once more.
+  back: Sized[],
+  again: boolean,
+  isOver: boolean,
+}
+
+// A search for the numbers that stay `i32`s (`asksOwn`).
+export type Trial = {
+  // How much is wrong before the search, and at best since.
+  first: i32,
+  wrong: i32,
+  // All numbers that it is about.
+  all: Sized[],
+  // Those that a use took back before the search, which begin as `i32`s in all of it.
+  back32: Sized[],
+  // What gives the `i64`s back by groups: one for the numbers of each function first, all in the same rounds, and one for all
+  // numbers where that isn't right together.
+  shares: Share[],
+  // All that they have.
+  rest: Sized[],
+  // By node, what is wrong for one of the numbers, with the bits of the numbers' places in `all` whose rounds show it: in
+  // `ones` a round has the numbers with that bit as `i64`s, and in `zeros` the others.
+  ones: Map<i32, i32>,
+  zeros: Map<i32, i32>,
+  bit: i32,
+  // By node, what is wrong with all of them as `i32`s too.
+  always: Set<i32>,
+  at: "before" | "all" | "ones" | "zeros" | "groups" | "last" | "final" | "over",
+  // Whether the next round begins from nothing.
+  goes: boolean,
+  // How many rounds had the places that outlive one forget what they took, before the search.
+  cleans: i32,
+  // How often calls said anew which of their numbers stay `i32`s.
+  recalls: i32,
+  // Whether it had a look at the arguments of `Run.blamedArgs`, and how much was wrong before that.
+  isLong: boolean,
+  short: i32,
+}
+
+export function newTrial(): Trial {
+  return {
+    first: 0,
+    wrong: 0,
+    all: [],
+    back32: [],
+    shares: [],
+    rest: [],
+    ones: Map(),
+    zeros: Map(),
+    bit: 1,
+    always: Set(),
+    at: "before",
+    goes: false,
+    cleans: 0,
+    recalls: 0,
+    isLong: false,
+    short: 0,
+  }
+}
+
+// Whether another round follows, which has numbers of variables and literals of calls stay `i32`s where something is wrong with
+// the `i64`s that uses made them, or gives some of them the `i64` back. `own` are the top level and the variables of the module,
+// and `others` the functions that it is asked for.
+export function asksOwn(
+  run: Run,
+  t: Trial,
+  own: Instance[],
+  others: Instance[],
+  commons: i32,
+  home: Module,
+): boolean {
+  if t.at == "over" { return false }
+  const reached = withChecks(run, own.concat(others))
+  const faults: i32[] = []
+  for i in reached {
+    for f in i.faults { faults.push(f.at.node) }
+  }
+  const wrong = faults.length
+  if t.at == "before" || t.at == "final" {
+    // A number may stay an `i32` in a call only for another one that hadn't grown yet, so the calls say it anew.
+    if run.widened
+      && t.recalls < MOST_DOUBTS
+      && own.some((i) => i.shorts.length > 0) {
+      t.recalls += 1
+      run.widened = false
+      for i in own { i.shorts = Set() }
+      run.solve.firm = Map()
+      return true
+    }
+    // What a place took from a number that grew since is no reason to have it short.
+    if wrong > t.wrong && run.grown && t.cleans < MOST_DOUBTS {
+      t.cleans += 1
+      run.clears = true
+      return true
+    }
+    if t.at == "final" { return closes(run, t, wrong) }
+    // A call only knows what is wrong in the function that it runs, where another number may be to blame.
+    if !t.isLong && run.blamedArgs.length > 0 {
+      t.isLong = true
+      t.short = wrong
+      t.cleans = 0
+      t.recalls = 0
+      run.longArgs = run.blamedArgs
+      t.goes = true
+      return true
+    }
+    // What was stored in a number may have been an `i64` only for one that went back.
+    const isLeft = run.wentBack && run.tookWide.length > 0
+    if wrong > 0 || isLeft { suspects(run, t, own, reached, commons, home) }
+    t.first = wrong
+    if wrong == 0
+      && t.back32.length > 0
+      && t.all.some((k) => run.tookWide.has(nameOf(k))) {
+      return triesLast(run, t, 0)
+    }
+    if wrong == 0 { t.all = [] }
+    if t.all.length == 0 {
+      t.at = "over"
+      return t.isLong && wrong > t.short && givesUp(run, t)
+    }
+    t.at = "all"
+    for node in faults { t.ones[node] = 0 }
+    return tries(run, t, [])
+  }
+  if t.at == "all" {
+    t.wrong = wrong
+    for node in faults {
+      t.ones.delete(node)
+      t.always.add(node)
+    }
+    if t.ones.length == 0 { return givesUp(run, t) }
+    t.at = "zeros"
+    return triesBit(run, t)
+  }
+  if t.at == "ones" || t.at == "zeros" {
+    // One that a use took back itself may have a fault of its own, which the round doesn't show.
+    const tried = t.all.filter((k) => k.stays)
+    const isHidden = wentBack(run, holders(run, own, reached, commons), tried).length
+      > 0
+    const seen = if t.at == "ones" { t.ones } else { t.zeros }
+    for node in t.ones.keys() {
+      if isHidden || faults.includes(node) {
+        seen[node] = (seen[node] ?? 0) | t.bit
+      }
+    }
+    if t.at == "zeros" { t.bit *= 2 }
+    if t.bit < t.all.length || t.at == "ones" { return triesBit(run, t) }
+    // The bits spell the place of a number that is alone to blame.
+    const bad: Set<i32> = Set()
+    for node, n in t.ones {
+      if n ^ (t.zeros[node] ?? 0) == t.bit - 1
+        && n & (t.zeros[node] ?? 0) == 0 {
+        bad.add(n)
+      }
+    }
+    t.at = "groups"
+    const rest: Sized[] = []
+    for k, n in t.all {
+      if !bad.has(n) { rest.push(k) }
+    }
+    t.rest = rest
+    const names: string[] = []
+    for k in rest {
+      if !names.includes(partOf(k)) { names.push(partOf(k)) }
+    }
+    t.shares = names.map(
+      (name) => newShare(name, rest.filter((k) => partOf(k) == name)),
+    )
+    return triesShares(run, t)
+  }
+  if t.at == "last" {
+    const isWrong = wrong > t.wrong || faults.some((node) => t.ones.has(node))
+    if !isWrong || t.shares.length == 1 { return ends(run, t, wrong) }
+    // Numbers of two functions are only wrong together.
+    t.at = "groups"
+    t.shares = [newShare("", t.rest)]
+    return triesShares(run, t)
+  }
+  // A use may take one back itself in this round, which then shows nothing of it as an `i64`.
+  const gone = wentBack(run, holders(run, own, reached, commons), triedBy(t))
+  const isWrong = wrong > t.wrong || faults.some((node) => t.ones.has(node))
+  const named = if isWrong { faultyIn(run, t, reached) } else { null }
+  let isWorse = false
+  for x in t.shares {
+    if x.isOver { continue }
+    const back = gone.filter((k) => x.now.includes(k) || x.good.includes(k))
+    const isBad = isWrong
+      && (t.shares.length == 1 || named != null && named.has(x.name))
+      || back.some((k) => x.good.includes(k))
+    if isBad { isWorse = true }
+    if x.halved == MOST_HALVES && isBad { return givesUp(run, t) }
+    steps(x, isBad, back)
+  }
+  if t.shares.length == 1 && !isWorse { t.wrong = wrong }
+  if t.shares.some((x) => !x.isOver) { return triesShares(run, t) }
+  if !isWrong && !isWorse && gone.length == 0 { return ends(run, t, wrong) }
+  t.at = "last"
+  return triesShares(run, t)
+}
+
+function newShare(name: string, now: Sized[]): Share {
+  return {
+    name,
+    good: [],
+    now,
+    left: [],
+    halved: 0,
+    back: [],
+    again: false,
+    isOver: false,
+  }
+}
+
+// The function of the program that number `k` is in, or the one called where it is a literal of a call.
+function partOf(k: Sized): string {
+  const at = if k.node < 0 { k.of.lastIndexOf(" ") + 1 } else { 0 }
+  return outerName(k.of.slice(at, k.of.length))
+}
+
+// The function that is not in another one and has the instance with key or `codeName` `of`, or has it in it.
+function outerName(of: string): string {
+  const at = of.indexOf("#") + 1
+  let to = at
+  while to < of.length && !"/(;! ".includes(of.slice(to, to + 1)) { to += 1 }
+  return of.slice(
+    if at > 0 { of.slice(0, at).lastIndexOf(" ") + 1 } else { 0 },
+    to,
+  )
+}
+
+// The shares of `t` that something wrong in this round may come of: the one of the function that it is in, or else of each that
+// runs that.
+function faultyIn(run: Run, t: Trial, reached: Instance[]): Set<string> {
+  const names = Set<string>()
+  for x in t.shares { names.add(x.name) }
+  const out: Set<string> = Set()
+  const others: Set<string> = Set()
+  for i in reached {
+    if i.faults.every((f) => t.always.has(f.at.node)) { continue }
+    const name = outerName(codeName(i))
+    if names.has(name) { out.add(name) } else { others.add(i.key) }
+  }
+  if others.length == 0 { return out }
+  for name in names.values() {
+    const from = reached.filter((i) => outerName(codeName(i)) == name)
+    if withChecks(run, from).some((i) => others.has(i.key)) { out.add(name) }
+  }
+  return out
+}
+
+// Goes on with `x` after a round that is wrong with its numbers as `i64`s, where it `isBad`, and in which uses took `back` some.
+function steps(x: Share, isBad: boolean, back: Sized[]) {
+  if isBad {
+    // Some only make something wrong together: both halves are tried by themselves.
+    const half = x.now.length ~/ 2
+    x.halved += 1
+    if half > 0 {
+      x.left.push(x.now.slice(0, half))
+      x.left.push(x.now.slice(half, x.now.length))
+    }
+  } else {
+    x.good = x.good.concat(x.now.filter((k) => !back.includes(k)))
+    x.back = x.back.concat(back)
+  }
+  x.now = []
+  if x.left.length > 0 {
+    x.now = x.left.pop()
+  } else if x.back.length > 0 && !x.again {
+    // One that stood alone in its round may stay an `i64` beside all that do.
+    x.again = true
+    x.now = x.back
+  } else {
+    x.isOver = true
+  }
+}
+
+// Has the next round try what each share does.
+function triesShares(run: Run, t: Trial): boolean {
+  return tries(run, t, triedBy(t))
+}
+
+// The numbers that the shares of `t` have as `i64`s.
+function triedBy(t: Trial): Sized[] {
+  const out: Sized[] = []
+  for x in t.shares {
+    for k in x.good.concat(x.now) { out.push(k) }
+  }
+  return out
+}
+
+// Ends a search whose last round has `wrong` faults. Where that is less than before it, a "final" round has only the `i32`s said,
+// so that no other number is an `i64` for one that is none, and calls with an `i32` give what they do with one.
+function ends(run: Run, t: Trial, wrong: i32): boolean {
+  return if wrong >= t.first { givesUp(run, t) } else { triesLast(run, t, wrong) }
+}
+
+// Begins the "final" round of a search after one with `wrong` faults.
+function triesLast(run: Run, t: Trial, wrong: i32): boolean {
+  t.wrong = wrong
+  t.at = "final"
+  t.cleans = 0
+  t.recalls = 0
+  return tries(run, t, t.all.filter((k) => k.stays))
+}
+
+// Ends the "final" round with `wrong` faults. Where it has more than the search found, its `i64`s are said too.
+function closes(run: Run, t: Trial, wrong: i32): boolean {
+  if t.isLong && wrong > t.short { return givesUp(run, t) }
+  t.at = "over"
+  return wrong > t.wrong && tries(run, t, t.all.filter((k) => k.stays))
+}
+
+// Ends a search that found nothing to blame: all its numbers are `i64`s again. Where it had `Run.blamedArgs` be `i64`s and more
+// is wrong than without, it begins anew with those as the calls have them.
+function givesUp(run: Run, t: Trial): boolean {
+  t.at = "over"
+  if !t.isLong || t.first <= t.short { return tries(run, t, t.all) }
+  t.at = "before"
+  t.wrong = 0
+  t.all = []
+  t.back32 = []
+  t.shares = []
+  t.ones = Map()
+  t.zeros = Map()
+  t.bit = 1
+  t.always = Set()
+  t.cleans = 0
+  t.recalls = 0
+  sizesGo(run)
+  run.longArgs = Set()
+  t.goes = true
+  return true
+}
+
+// Those of `tried` that a use took back in this round, in one of `all`.
+function wentBack(run: Run, all: Instance[], tried: Sized[]): Sized[] {
+  const gone: Set<string> = Set()
+  for i in all {
+    for node, yes in i.narrow {
+      if yes { gone.add(eitherKey(run.ts, i.key) + " " + intText(node)) }
+    }
+  }
+  return tried.filter((k) => {
+    return if k.node < 0 { !run.wideArgs.has(k.of) } else { gone.has(nameOf(k)) }
+  })
+}
+
+// Has the next round try the numbers by the next bit of their places.
+function triesBit(run: Run, t: Trial): boolean {
+  t.at = if t.at == "ones" { "zeros" } else { "ones" }
+  const isOne = t.at == "ones"
+  const all: Sized[] = []
+  for k, n in t.all {
+    if (n & t.bit != 0) == isOne { all.push(k) }
+  }
+  return tries(run, t, all)
+}
+
+// Has no number begin otherwise than it does alone.
+export function sizesGo(run: Run) {
+  for key in run.all.sizes.keys() { run.all.sizes.delete(key) }
+  run.shortArgs = Set()
+  run.asIfWide = false
+}
+
+// Has the next round begin from nothing but this: those of `wide` are what they are in `Trial.all`, and the others `i32`s.
+function tries(run: Run, t: Trial, wide: Sized[]): boolean {
+  sizesGo(run)
+  for k in t.all.concat(t.back32) { k.stays = false }
+  for k in wide { k.stays = true }
+  for k in t.all.concat(t.back32) {
+    if k.node < 0 {
+      if !k.stays {
+        run.shortArgs.add(k.of)
+        run.asIfWide = t.at != "over" && t.at != "final"
+      }
+      continue
+    }
+    if k.stays && t.at == "final" { continue }
+    const sizes = run.all.sizes[k.of] ?? Map()
+    sizes[k.node] = if k.stays { I64 } else { I32 }
+    run.all.sizes[k.of] = sizes
+  }
+  t.goes = true
+  return true
+}
+
+// Gives `t` the numbers that `asksOwn` tries: all that became `i64`s, if something is wrong. Which function has the number has
+// no say, since it may go through any. But one of another module than `home` is only to blame for what is wrong within that
+// function: others share the function, and it is the same for all of them.
+function suspects(
+  run: Run,
+  t: Trial,
+  own: Instance[],
+  reached: Instance[],
+  commons: i32,
+  home: Module,
+) {
+  const wrong = reached
+    .filter((i) => i.faults.length > 0)
+    .map((i) => codeName(i))
+  const isWrongIn = (name: string) => {
+    return wrong.some((x) => x == name || startsWith(x, name + "/"))
+  }
+  const known: Map<string, boolean> = Map()
+  const isWrongFrom = (i: Instance): boolean => {
+    if wrong.length == 0 { return false }
+    const had = known[i.key]
+    if had != null { return had }
+    const is_ = isWrongIn(codeName(i))
+      || withChecks(run, [i]).some((x) => x.faults.length > 0)
+    known[i.key] = is_
+    return is_
+  }
+  const isOurs = (i: Instance) => i.home === home || isWrongFrom(i)
+  const seen: Set<string> = Set()
+  for i in holders(run, own, reached, commons) {
+    const nodes = i.raised
+      .keys()
+      .filter(
+        (node) => node >= 0
+          && (i.raised[node] == I64 || i.raised[node] == I32 && i.narrow[node] == true),
+      )
+    if nodes.length == 0 || !isOurs(i) { continue }
+    const of = eitherKey(run.ts, i.key)
+    for node in nodes {
+      const key = of + " " + intText(node)
+      if seen.has(key) { continue }
+      seen.add(key)
+      const to = if i.raised[node] == I64 { t.all } else { t.back32 }
+      to.push({ of, node, stays: true })
+    }
+  }
+  // An argument is an `i32` only for what is wrong in the function called or where that hands the number on, and not for a
+  // variable outside that it is stored in (T9.5a).
+  for of, arg in run.wideArgs {
+    if (isWrongFrom(arg.runs) || arg.hands.some(isWrongIn)) && isOurs(arg.by) {
+      t.all.push({ of, node: -1, stays: true })
+    }
+  }
+}
+
+// The instances whose numbers a search is about.
+function holders(
+  run: Run,
+  own: Instance[],
+  reached: Instance[],
+  commons: i32,
+): Instance[] {
+  const seen: Set<string> = Set()
+  for i in reached { seen.add(i.key) }
+  const shared = run.commons
+    .values()
+    .slice(commons, run.commons.length)
+    .filter((h) => !holdsNeeds(h))
+  return reached.concat(shared).concat(own.filter((i) => !seen.has(i.key)))
+}
+
+// The instances in `from`, and those that they call or only look into.
+function withChecks(run: Run, from: Instance[]): Instance[] {
+  const out = reachedFrom(run, from)
+  const seen: Set<string> = Set()
+  for i in out { seen.add(i.key) }
+  for i in out {
+    for key in i.code.checks.concat(i.calls.map((c) => c.key)) {
+      const at = run.all.byKey[key]
+      if at == null || seen.has(key) { continue }
+      seen.add(key)
+      out.push(run.all.list[at])
+    }
+  }
+  return out
+}

@@ -24,7 +24,7 @@ reached the function first, but for what Gaps says of variables that functions s
 | whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
 | which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
 | which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
-| which numbers of calls stay `i32`s, since the settled module refuses an `i64` somewhere else | `Run.shortArgs` (`compiler/core/module.vl:asksOwn`), out of `Run.wideArgs` | `calls.vl:nearest` |
+| which numbers of calls stay `i32`s, since the settled module refuses an `i64` somewhere else | `Run.shortArgs` (`compiler/core/number_search.vl:asksOwn`), out of `Run.wideArgs` | `calls.vl:nearest` |
 | the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
@@ -60,12 +60,12 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
 What such a walk finds rests on the sizes that other numbers had then. So where a number grew since (`Run.widened`), the
-calls forget what they noted once the module has settled, and say it anew beside those sizes (`module.vl:asksOwn`, at
+calls forget what they noted once the module has settled, and say it anew beside those sizes (`number_search.vl:asksOwn`, at
 most `MOST_DOUBTS` times).
 
 A number may still be to blame for what is wrong where the call itself doesn't lead: in a function that the call hands
 over, by itself or in a record, a list or a choice, or in one that the function called returns. Once the module has
-settled, its search for the numbers to blame ([Numbers](numbers.md)) tries those of calls too, and the call keeps one to
+settled, its search for the numbers to blame ([on its own page](number-search.md)) tries those of calls too, and the call keeps one to
 blame an `i32` (`Run.shortArgs`), whatever `nearest` finds.
 
 Nor does a call know that a variable in the function that it runs may be to blame and not its number: `f(2147483647)`,
@@ -73,11 +73,11 @@ with `let a = 1`, `l.push(a)`, `l.push(p)`, `to64(p)` and `to32(a)` in `f`. So w
 `i64` in what the call runs (`calls.vl:hasGrown`), the call notes the one that it took to be to blame
 (`Run.blamedArgs`). The search then has those of the module be `i64`s (`Run.longArgs`), and decides between them and the
 variables. Where more is wrong in the end than with what the calls found, the module goes back to that
-(`module.vl:givesUp`). So `nearest` only decides alone where the numbers of its call are all that may be to blame.
+(`number_search.vl:givesUp`). So `nearest` only decides alone where the numbers of its call are all that may be to blame.
 
 A use of what the call gives keeps none of its numbers an `i32` once the program stored it or passed it on (T9.5a), and
 nor does a use of a variable outside that the function stored the number in. So the search asks only about a number for
-which something is wrong in the functions that the call runs or hands over (`module.vl:suspects`), and while it tries
+which something is wrong in the functions that the call runs or hands over (`number_search.vl:suspects`), and while it tries
 one as an `i32`, the call gives what it does with the `i64` (`calls.vl:notesGiven`). A function in the result is no such
 value: what it does with the number is a use of the number itself.
 
