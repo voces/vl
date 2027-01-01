@@ -224,7 +224,7 @@ A fault that finds no call is reported in the function, so a program with one is
 walks at `UNKNOWN` that placing asks for are forgotten after it, so no build takes one from another.
 
 **What nothing reaches.** A statement after every path has left is walked for its mistakes, and its code is
-dropped (`stmts.vl:stmts`). A call in it asks for no instance, so its values have no type to store.
+dropped, in a block and at the top level alike (`stmts.vl:onPath`). A call in it asks for no instance, so its values have no type to store.
 
 ## Compiling for `-O`
 

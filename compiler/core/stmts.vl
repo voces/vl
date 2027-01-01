@@ -107,6 +107,7 @@ import {
   branch,
   closeBody,
   closeLoop,
+  end,
   giveValue,
   imm,
   leaveUnless,
@@ -387,10 +388,9 @@ export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
     if left(w, s, i, nodes) { break }
-    const outer = if w.live { null } else { openBody(w.b) }
-    if i < nodes.length - 1 { statement(w, s) } else { last(s) }
-    // Code that nothing reaches is walked for its mistakes, and has no part in the function.
-    if outer != null { closeBody(w.b, outer) }
+    onPath(w, () => {
+      if i < nodes.length - 1 { statement(w, s) } else { last(s) }
+    })
     if filling >= 0 { w.stored[filling] = -1 }
     filling = if d is LetDecl { countStored(w, d) } else { -1 }
   }
@@ -403,6 +403,18 @@ export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
     }
   }
   walkDropped(w, nodes)
+}
+
+// Walks a statement with `walk`. One that nothing reaches is walked for its mistakes, and has no part in the function.
+function onPath(w: Walk, walk: () => void) {
+  if w.live {
+    walk()
+    return
+  }
+  const outer = openBody(w.b)
+  end(w.b)
+  walk()
+  closeBody(w.b, outer)
 }
 
 // Walks each function that a `_` among the statements `nodes` drops, which nothing can call.
@@ -2491,7 +2503,7 @@ function sameParameter(vs: Value[]): i32 {
 function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
   if p is Program {
-    for s in p.progStmts { statement(w, s) }
+    for s in p.progStmts { onPath(w, () => { statement(w, s) }) }
     walkDropped(w, p.progStmts)
     checkTypeofs(w)
     event(w, "end", "", w.m.root)

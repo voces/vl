@@ -185,9 +185,7 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
       own.i.types[p] = t
     }
     a.sig = signatureOf(own, node, d)
-    a.asks = own.i.asks
-    a.askings = own.i.askings
-    for f in own.faults { m.faults.push(f) }
+    says(a, own)
     return a
   }
   const lambda = if d is LetDecl && d.letKw == "const" && d.letType < 0 { lambdaAt(d.letInit) } else { -1 }
@@ -196,24 +194,27 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     const own = newWalk(w.run, asideOf(m))
     const a = kept(m, name, "function", lambda)
     a.sig = signatureOf(own, lambda, f)
-    a.asks = own.i.asks
-    a.askings = own.i.askings
-    for x in own.faults { m.faults.push(x) }
+    says(a, own)
     return a
   }
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
-  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
+  const typed = newWalk(w.run, asideOf(m))
+  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(typed, m, d.letInit, d.letType) } else { null }
   if a.known != null {
     a.means = "constant"
   } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
-    const typed = newWalk(w.run, asideOf(m))
     const ann = if d.letType < 0 { -1 } else { typeAt(typed, d.letType) }
-    a.asks = typed.i.asks
-    a.askings = typed.i.askings
-    for x in typed.faults { m.faults.push(x) }
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
+    const had = w.run.cells[node]
+    if had != null {
+      if written >= 0 { had.result = written }
+      had.open = written < 0
+      a.cell = had
+      says(a, typed)
+      return a
+    }
     // Every module that declares a variable of the host's reads the same one.
     const own = m.hostVars[node]
     const cell = newInstance(
@@ -228,6 +229,7 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     m.cells.push(cell)
     w.run.cells[node] = cell
   }
+  says(a, typed)
   return a
 }
 
@@ -243,6 +245,36 @@ export function passedOn(
   const a = kept(m, name, "machine", -1)
   a.name = replaceAll(from.name, "_", "")
   return a
+}
+
+// Has answer `a` keep what the walk `own` of its declaration asked and found wrong.
+function says(a: Answer, own: Walk) {
+  a.asks = own.i.asks
+  a.askings = own.i.askings
+  a.faults = own.faults
+  for f in own.faults { a.home.faults.push(f) }
+}
+
+// Forgets the answers of `m` whose types rest on a variable of `m` or on what a function of it gives: a round of its
+// walk may give those other types, and whoever names one in the next round has it read anew.
+export function forgetTyped(m: Module) {
+  for name in m.answers.keys() {
+    const a = m.answers[name]
+    const asks = a?.asks
+    if a == null || asks == null { continue }
+    if !asks
+        .values()
+        .some(
+          (q) => q.module == m.key && (q.about == "cell" || q.about == "call"),
+        ) {
+      continue
+    }
+    m.answers.delete(name)
+    const wrong = a.faults ?? []
+    if wrong.length > 0 {
+      m.faults = m.faults.filter((f) => !wrong.some((x) => x === f))
+    }
+  }
 }
 
 // What the public name `name` of module `key` is, or null for one that the program doesn't hold.
