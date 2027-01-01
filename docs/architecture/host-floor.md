@@ -5,12 +5,12 @@
 **Status:** partial
 
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*`,
-`__wasm_*`, `__net_*`, `__timer_*`, `__websocket_*` and `__http_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
+`__wasm_*`, `__net_*`, `__timer_*`, `__thread_*`, `__websocket_*` and `__http_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host serves a subset of those names,
 each with its row's signature and nothing else, and refuses at load a module that imports a row it
 does not serve, naming the module the row's prefix names. A row's prefix names its module (`__fs_` is `std:fs`,
 `__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`, `__wasm_`
-`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__websocket_` `std:websocket`, `__http_` `std:http`), so a host that refuses a row names the module from the row alone.
+`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` `std:http`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 

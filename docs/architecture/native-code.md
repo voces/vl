@@ -178,16 +178,32 @@ made, or that a call of one of those made, is still open.
 - **Old objects** never move. When those that came since the last time take half as many steps as it left, and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
-  without such a bit and lists the others that are an eighth empty or more. Objects that become old fill the holes of those
-  from 128 bytes on, and fresh blocks when there are none. The blocks for arrays without references and for
-  what is larger than 8 KiB take holes of 8 KiB or more only, each time the first block whose widest hole has the room. An
-  object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it. Live
-  bits are only read while nothing but the collector runs, so an object can't become reachable behind its back.
+  without such a bit. In the others the holes of 8 KiB or more go on a list and have their bits set, and a block that is an
+  eighth empty beside them goes on another. Objects that become old fill the holes of such blocks from 128 bytes on, then the
+  first hole on the list that has the room, then fresh blocks. Arrays without references and what is larger than 8 KiB take
+  only the last two. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
+- **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that a
+  pause is as long as 512 KiB of new objects take to copy and one step to do. `vl build` doesn't set it. The steps clear the
+  live bits, mark, and then free. One is due for each 16 KiB that became old, and `ROOM` does it when the program has made as
+  much new memory. A large array does all of its own but eight at once. An object is kept by these rules:
+  1. Marking begins right behind a collection of new objects, so there are none (`ROOTS`), with the frames and variables.
+  2. While it lasts, a write to an old object or a constant first puts what stood there on the list of objects to read
+     (`arrays.vl:writeShade`), whatever it writes, null too; a copy or a fill does so for all it overwrites.
+  3. What becomes old while others are marked or freed gets its live bits at once (`COPY`, `NEW_BLOCK`, `ROOM`), and so
+     does the room that is left of the block being filled.
+  4. Holes come from blocks looked through since the last marking. Only the list of those of 8 KiB and more, which says where they
+     are without live bits, lasts until the next freeing begins.
+  5. The next marking begins when all is freed, and first clears the bits of every block and large object.
+  6. A mark for a place that refers to a new object is used up before an object can be freed, since the collection that
+     marking begins behind reads them all, and the program writes only to what is reachable then.
+
+  So what is reachable and has no bit at the end of marking could only be an old object whose every way from a frame,
+  a variable or a constant was cut before it was read, and the first cut put the rest of that way on the list.
 - **The heap's end.** A collection can't stop halfway, so before the program goes on, as many blocks must be free as all that
   the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, the area shrinks to its smallest, then old objects are
   marked, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
   all of the heap can be alive if it is full of small objects. Since old objects stay, one that lives in each block leaves no
-  place for a large array, which ends a program of which little is alive. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
+  place for a large array and none that `FITS` counts, which ends a program of which little is alive. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
 - **Roots.** The collector finds a frame's list by its return address, the frames by `FRAME`, and the variables by what the code reads or writes
   there as references.
 - **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
@@ -289,7 +305,8 @@ made, or that a call of one of those made, is still open.
   doesn't, so the seed, the editor and the playground have none of it (`tests/vl-scripts/ci_needs.test.vl`). The released `vl`
   has it through `tools/vl/linux_target.vl`.
 - **Proof.** With `Shape.moves` every new object moves whenever another is made. Every sixteenth time they become old
-  and a marking follows. The places that objects left and those of dead ones are overwritten with what no object begins
+  and a marking follows, or with `Shape.short` a step of changing length follows each object that is made, and when marking
+  has ended, everything reachable is looked for a second time and must have its bits (`CHECK`). The places that objects left and those of dead ones are overwritten with what no object begins
   with, which a collection stops at, and so are the registers that a call may change. A forgotten reference to an old
   object shows only where nothing else refers to it.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads

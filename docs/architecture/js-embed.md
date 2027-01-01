@@ -203,6 +203,8 @@ exports. The helpers are:
 - `__vl_str_of_u8__`, which makes a `string` over a `u8[]`'s bytes;
 - `__vl_u8_of_str__`, which gives a string's bytes as a `u8[]`;
 - `__vl_turn__`, in a module with timers, sockets or requests, which calls what is due;
+- `__vl_ready__` and `__vl_job0__` and on, in a module with jobs that helpers may run, for a helper to call
+  ([`core-jobs`](core/jobs.md#helpers));
 - `__vl_some_T__` and `__vl_value_T__` for each number type `T` and `boolean` that crosses beside `null`, which make the
   object of one that isn't `null` and read it. `compiler/core/host_entries.vl:nullHelpers` writes these as functions
   of the program, so they follow however it stores such a number.
@@ -272,6 +274,8 @@ vl.instance;               // the raw instance
 - **Later calls.** In a module with timers, sockets or requests the loader calls `__vl_turn__` from `setTimeout` and when something comes of its `WebSocket`s and requests
   ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` is a promise for the timers, sockets and requests of the moment: it
   resolves once none is left and rejects with the error that ended a call. An export that makes one where none is left starts a new one.
+- **Helpers of `std:thread`.** `helpersFor` serves `__thread_jobs__` and makes the workers
+  ([`core-jobs`](core/jobs.md#helpers)). Each has an instance of the same module, with imports that do nothing.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
 - **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,
@@ -328,6 +332,7 @@ vl.instance;               // the raw instance
 - `tests/node/loader.ts`: every kind in both directions at the default build and at `-O3`, each refused
   value by name, an unknown generation, a module with no section, memory after growth, and timers with `ended` and
   an error in a call.
+- `tests/node/thread_helpers.ts`: calls of `std:thread` on 0 to 7 helpers that are late, stop or are ended.
 - `tests/vl-scripts/runtime_sites.test.vl` refuses a JS or TS file outside the loader that instantiates a
   module, unless `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with its reason.
 - `tests/vl/engine.test.vl`: the Node shim on the loader.
