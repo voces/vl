@@ -219,6 +219,9 @@ With another message:
 
 ## Faults
 
+- `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
+  `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
+  written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.
 - A function with an optional parameter, handed to a type parameter whose bound lists function types, is of the shorter one:
   `ap(opt)` for `function ap<T: F>(f: T)`, `type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)` and
   `function opt(a: i32, b?: i32): i32`. By [T9.13](../spec/functions.md#t9-13) it is of neither and refused. A `f: F` takes
