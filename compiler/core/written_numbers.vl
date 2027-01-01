@@ -21,6 +21,9 @@ const KEYS = "[key]"
 // number does, and parts of a new value each go to their place, so that one written otherwise there has the value made again.
 type First = "typed" | "hex"
 
+const TYPED_LIST = ofParts([HELD], [TYPED])
+const WRITTEN_LIST = ofParts([HELD], [WRITTEN])
+
 // How the numbers in `v` came there.
 export function numbersIn(w: Walk, v: Value): Numbers {
   if v.tree != null { return if holdsBits(v) { HEX } else { WRITTEN } }
@@ -62,13 +65,22 @@ function areTyped(w: Walk, vs: Value[]): boolean {
 
 // The same of a choice between `vs`.
 export function numbersAmong(w: Walk, vs: Value[]): Numbers {
-  if areTyped(w, vs) { return TYPED }
-  return metNumbers(vs.map((v) => numbersIn(w, v)), "hex")
+  let one = WRITTEN
+  for v in vs {
+    const n = numbersIn(w, v)
+    if n === WRITTEN || n === one { continue }
+    if one !== WRITTEN {
+      return metNumbers(vs.map((x) => numbersIn(w, x)), "hex")
+    }
+    one = n
+  }
+  return one
 }
 
 // The same of a new list of `vs`.
 export function numbersOfList(w: Walk, vs: Value[]): Numbers {
-  return ofParts([HELD], [numbersAmong(w, vs)])
+  const n = numbersAmong(w, vs)
+  return if n === TYPED { TYPED_LIST } else if n === WRITTEN { WRITTEN_LIST } else { ofParts([HELD], [n]) }
 }
 
 // The same of a new record with `vs` in the fields `names`.
@@ -88,19 +100,23 @@ export function numbersGiven(
   vs: Value[],
   v: Value,
 ): Numbers {
-  const holes = s.holes?.types ?? []
-  if s.result < 0 || holes.length == 0 { return TYPED }
-  if holes.includes(s.result) && areTyped(w, vs) { return TYPED }
-  if !holdsNumber(w.ts, v.ty) { return TYPED }
+  const h = s.holes
+  if s.result < 0 || h == null || h.types.length == 0 { return TYPED }
+  const holes = h.types
+  const isHole = holes.includes(s.result)
+  if isHole && areTyped(w, vs) || !holdsNumber(w.ts, v.ty) { return TYPED }
   const own = numberTypes(w.ts, v.ty)
   if own.length > 0 && !own.includes(I32) { return TYPED }
-  return handed(
-    w.ts,
-    s.result,
-    holes,
-    holes.map((hole) => numbersSaying(w, s, vs, hole)),
-    Map(),
-  )
+  if isHole { return numbersSaying(w, s, vs, s.result) }
+  const given = holes.map((hole) => numbersSaying(w, s, vs, hole))
+  if !given.every((n) => n === TYPED) {
+    return handed(w.ts, s.result, holes, given, Map())
+  }
+  const had = w.run.typedResults[s.result]
+  if had != null { return had }
+  const out = handed(w.ts, s.result, holes, given, Map())
+  w.run.typedResults[s.result] = out
+  return out
 }
 
 // The same of what the arguments `vs` have where the parameters of `s` have type parameter `hole`.
@@ -128,8 +144,10 @@ export function numbersSaying(
 // What a value with numbers `n` says at a place of type `p` of each `hole` in it.
 function saying(ts: Types, p: i32, n: Numbers, hole: i32): Numbers[] {
   if p < 0 || !holdsType(ts, p, hole) { return [] }
-  const ms = membersOf(ts, p).filter((m) => holdsType(ts, m, hole))
-  const inner = ms.filter((m) => m != hole)
+  if p == hole { return [n] }
+  const all = membersOf(ts, p)
+  const ms = if all.length == 1 { all } else { all.filter((m) => holdsType(ts, m, hole)) }
+  const inner = if all.length == 1 { all } else { ms.filter((m) => m != hole) }
   const parts = n.parts
   if inner.length == 0 { return [n] }
   const isBeside = ms.length > inner.length
@@ -205,6 +223,11 @@ function ofParts(names: string[], all: Numbers[]): Numbers {
 
 // The numbers of values with numbers `all` that meet, where `first` says what the place reads.
 function metNumbers(all: Numbers[], first: First): Numbers {
+  let isOne = all.length > 0
+  for n in all {
+    if n !== all[0] { isOne = false }
+  }
+  if isOne { return all[0] }
   const how = sourceAmong(all, first)
   const some_ = all.filter((n) => n.parts != null || n.all != "written")
   if some_.length == 0 { return WRITTEN }
@@ -227,6 +250,11 @@ function metNumbers(all: Numbers[], first: First): Numbers {
 }
 
 function sourceAmong(all: Numbers[], first: First): NumberSource {
-  const has = (x: NumberSource) => all.some((n) => n.all == x)
-  return if has(first) { first } else if has("typed") { "typed" } else if has("hex") { "hex" } else { "written" }
+  let isTyped = false
+  let isHex = false
+  for n in all {
+    if n.all == "typed" { isTyped = true }
+    if n.all == "hex" { isHex = true }
+  }
+  return if isHex && (first == "hex" || !isTyped) { "hex" } else if isTyped { "typed" } else { "written" }
 }
