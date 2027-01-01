@@ -145,8 +145,13 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 ```
 
 **You cannot give a field that the type does not have.** This holds wherever a literal goes to a
-record type: a variable, an argument, a return, a field or an element. If the type is a union, one
-of its members must have the field.
+record type: a variable, an argument, a return, a field or an element. If the type is a union, the
+literal must fit a member that has all of its fields:
+
+```vl
+type Msg = { k: "a", id: i32 } | { k: "b", id: i32, size: string }
+const m: Msg = { k: "a", id: 1, size: "big" } // refused: this object literal sets `size`, which {k: "a", id: i32} does not declare
+```
 
 An existing record may have more fields than the type ([T4.6](#t4-6)). So may a variable that holds a
 literal:
@@ -158,11 +163,13 @@ const big = { h: 1, name: "x" }
 show(big) // prints 1
 ```
 
-A literal passed to an unannotated parameter keeps all its fields.
+A literal passed to an unannotated parameter, or to one whose type is a type parameter, keeps all its fields.
 
-> Why: No code could read the extra field of a new record, so it is a mistake. Often it is a misspelled
+> Why: An extra field in a new record is almost surely a mistake. Often it is a misspelled
 > name, and the field you meant would silently be `null`. A variable may be read elsewhere too, so its
 > extra fields can be useful.
+
+> Status: partial: a literal for a parameter with type parameters can be accepted with a field that its member lacks. This is so if it also leaves out a field of the member that has them all, or if what shows the error is in a variable, a call or a lambda.
 
 ### <a id="t4-5"></a>**T4.5** A new record takes the type it is needed at
 

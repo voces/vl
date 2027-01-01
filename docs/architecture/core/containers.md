@@ -10,6 +10,7 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 no refusal but one under Gaps depends on it. A place of a small integer type holds only numbers of that type, and a
 place without a written type that may be written later never has one. `==` tells empty ones of one union apart alike for
 places, tests and keys. A key is hashed, compared and looked up as what its type is made of, each `new` union in it opened.
+A record literal is made at a member of its place that declares every field it gives, or is refused.
 
 ## Interface
 
@@ -18,7 +19,8 @@ places, tests and keys. A key is hashed, compared and looked up as what its type
 - `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
   `compiler/core/list_methods.vl:listMethod` is a method call on one, or on one of several stored as one.
 - `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
-  `build_records.vl:newOf` one built field by field.
+  `build_records.vl:newOf` one built field by field. `declaring` leaves out the members of a literal's place that lack
+  a field that it, or a literal inside it, gives. Where all do, those that lack one deepest stay. `checkFields` tells it.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common. For two places, `haveOtherNames`
@@ -221,8 +223,7 @@ of two values as keys (`Mode.keys`), where a `NaN` is itself. `withEquals` adds 
 names, and `unit.vl:mintedMap` tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one
 have one hash: a sum over the parts, each mixed with a code of its place (`equals.vl:hashOf`). The code comes from a
 field's place in the order of the names, an element's index, or a map's key, so the order in which the parts are done
-doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
-its type says.
+doesn't matter. Numbers in a list, map or set are hashed as `f64`, as a `readonly` one may hold narrower ones.
 
 **Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==` and a
 key's hash do there. So has [the function for `==` of two large unions](union-compares.md).
@@ -267,6 +268,7 @@ into. A layout whose part the field's storage can't hold or convert is another m
 - An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
+- A record literal at a member of its place that lacks one of its fields, in a list too ([T4.4](../../spec/records.md#t4-4)).
 - A number read from a map, or asked of a set through a view, as another type than it is stored as, or than the view gives it.
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
@@ -288,14 +290,15 @@ directly. Random values of one type are compared, and used as keys, where the an
 - What functions share takes `readonly` from a place that only reads it inside a list, map or set, or as a wider type: with
   `const c: readonly (readonly i32[])[] = r`, `r[0][0] = 2` is refused, and with `const c: { fs: readonly (string | null)[] }
   = r` for `{ fs: ["a"] }` or `{ fs: [] }`, `r.fs.push("b")` is, and `r.fs = ys` for a `string[]` is taken. A list of
-  functions that the place reads as functions of a written type is the other way round; where the place adds null to them, it
-  is as for the others.
+  functions that the place reads as functions of a written type is the other way round, unless the place adds null to them.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
   stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
   made at one of the types and refused.
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
+- A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
+  lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
@@ -315,8 +318,7 @@ directly. Random values of one type are compared, and used as keys, where the an
   type of the first value put in.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
 - Refused: a key with a `readonly` number that a view reads as another type, or a `new` union with a number beside a literal one.
-- The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
-  in a lambda, or beside another type.
+- The variable of a range is of a literal type only where it goes to one as it is: not by another name, in a lambda or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
 - `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
 - The first place decides all fields of a new value: `next: null` is null alone after it, a `readonly` field stays so.
