@@ -169,6 +169,8 @@ nothing in the file is called so, a variable's type where what it begins with ca
 the walk wanted an integer of it (`exprs.vl:asksWhole`). Invariant: the types that the walk found, and not the spelling of
 what stands around, say that a repair means what its message offers. A `/` stays in an assignment to a place without a written type, which could
 be made a float's (`repairs.vl:isLoose`).
+That is read off the nodes around the `/` and can only withhold a repair. A mark on the walk would have to be cleared wherever
+an argument or an index is evaluated. An argument counts as an integer's place also where the list's type was only inferred.
 An import of what std had stops the check before the walk, so its repair is made from the tokens, by the same rows that give
 the message (`std_removed.vl:REMOVED`, `std_respell.vl:stdRespellings`).
 
