@@ -35,9 +35,9 @@ reads it.
   fields does ([containers](containers.md)). The function that reads the field knows the layout, so it can convert a
   number, put a value in a box or take `null` as any reference that may be null. `standsInPart` allows what
   `boxes.vl:crossed` has code for: a list or a map in the field goes where it would as an element of a `readonly` list.
-- The function that writes such a field stops at a layout that stores it in a way that can't take every value of the
-  type. Nothing comes there: only `__fill__` writes one, in a record that has just been made and so stores each field at
-  its type ([kinds](kinds.md)).
+- The function that writes such a field has no code for a layout that stores it in another rep, and stops there. No
+  write comes to a layout that stores the field narrower: only `__fill__` writes one, in a record that has just been made
+  and so stores each field at its type ([kinds](kinds.md)).
 - In a box, a number takes the box's one number type. With two that it could be, nothing says which, and it is refused.
   A `readonly` field may hold a narrower number than it says, so it doesn't go to one with two number types either
   (`fits.vl:losesNumber`). Refused too is a number that the record stores beside other types (`i32 | null` read as
