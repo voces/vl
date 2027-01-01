@@ -521,8 +521,8 @@ const u: u32 = 0xFFFFFFFF
 print(u) // prints 4294967295
 ```
 
-A number with more bits than the integer type, or that a float does not hold exactly, is refused. One of more than
-64 bits is refused everywhere:
+A number with more bits than the integer type is refused. A number of more than 64 bits is refused everywhere. A float
+must hold the number exactly, as with a decimal one ([T2.2](#t2-2)):
 
 ```vl
 const k: i32 = 0x1_0000_0000 // refused: 0x1_0000_0000 does not fit a 32-bit destination
@@ -550,6 +550,17 @@ print(l) // prints -2147483648
   number that it holds.
 - **At a small integer type** ([T1.3a](#t1-3a)) a calculation is worked out as for an `i32`, and its result must fit:
   `256 - 0x1` is a `u8`. Beside a small integer, a number is read as beside an `i32`.
+- **At a float**, a calculation with only whole numbers is worked out first, and the float must hold its result exactly,
+  as with decimal numbers. The numbers in it may be larger. The same goes for such a part beside a float:
+
+```vl
+const q: f32 = 0x100 ~/ 0xFFFFFFFF
+print(q) // prints 0
+const h: f32 = (0xFFFFFFFF + 1) * 0.5
+print(h) // prints 2147483600
+const r: f32 = 0xFFFFFFFF * 0.5 // refused: constant 4294967295 is not exact at f32
+```
+
 - **The count of a shift** is a number of its own, so `1 << 0x1F` is a decimal calculation.
 - **`>>>` of a negative number** needs a size. In a calculation with a hexadecimal number, such as `(-1 >>> 1) + 0x1`, it
   is refused where a float, several number types or only literal types are asked for. Write `(-0x1 as i32) >>> 1`.
@@ -584,7 +595,7 @@ f(-1, 2.5)
 
 > Why: You write hex when you mean bits, so `const k: i32 = 0xb81a1aaa` needs no cast.
 
-> Status: partial: these read the number as if nothing were asked for: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a direct call of `toString` from `std:fmt`; a number in a branch on the left of `??`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true. After `x == -1` for an `x: -1 | i64`, `0xFFFFFFFFFFFFFFFF` is refused, beside `==` and as a pattern.
+> Status: partial: in a calculation at a small integer type, and in the count of a constant's shift, the digits count. `>>>` of a negative number, as in `-0x10 >>> 60`, is accepted where this rule refuses it if the count is 32 or more, or the number does not fit an `i32`. These read the number as if nothing were asked for: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a direct call of `toString` from `std:fmt`; a number in a branch on the left of `??`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true. After `x == -1` for an `x: -1 | i64`, `0xFFFFFFFFFFFFFFFF` is refused, beside `==` and as a pattern.
 
 ### <a id="t2-4"></a>**T2.4** Constants
 
