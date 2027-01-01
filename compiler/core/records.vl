@@ -334,7 +334,6 @@ function changesAt(
     return changesOf(w, w.run.expr(w, node, -1), node, t, of, inPlace)
   }
   const p: Changed = {
-    on: t,
     inPlace,
     names: [],
     types: [],
@@ -355,22 +354,20 @@ function changesAt(
       known = false
       continue
     }
-    known = addChange(
+    addChange(
       w,
       p,
       name,
       if isMoved(n, own) && !isNamed(v) { inVariable(w, v) } else { v },
-      own,
+      own.kids[at],
       init.fiValue,
     )
-      && known
   }
   return if known { changed(w, p, node, t, of, isMoved(n, own)) } else { noValue() }
 }
 
-// The fields that changes of an `on` name, with the type that each has in them.
+// The fields that changes name, with the type that each has in them.
 type Changed = {
-  on: i32,
   inPlace: boolean,
   names: string[],
   types: i32[],
@@ -379,28 +376,22 @@ type Changed = {
   marks: i32[],
 }
 
-// Adds change `v` of field `name` of record `own`, and says whether it may go there.
+// Adds change `v` of field `name`, which holds a `t`.
 function addChange(
   w: Walk,
   p: Changed,
   name: string,
   v: Value,
-  own: TypeNode,
+  t: i32,
   node: i32,
-): boolean {
-  const at = own.names.indexOf(name)
-  const t = own.kids[at]
-  const isWhole = recordIn(w, t) == null || v.ty == heldAt(w.ts, t) || v.ty == t
-  if isWhole && p.inPlace && own.marks[at] {
-    fault(w, node, { q: "read-only", on: p.on, name })
-    return false
-  }
+) {
   p.names.push(name)
-  p.types.push(if isWhole { t } else { v.ty })
+  p.types.push(
+    if recordIn(w, t) == null || v.ty == heldAt(w.ts, t) { t } else { v.ty },
+  )
   p.nodes.push(node)
   p.vs.push(v)
   p.marks.push(w.b.at.length)
-  return true
 }
 
 // The changes `p` as one value: a `t` where they give all of it, or a record with the fields that they name.
@@ -419,6 +410,15 @@ function changed(
     && !p.names.some(
     (name) => p.types[p.names.indexOf(name)] != own.kids[own.names.indexOf(name)],
   )
+  // Merged into the record that is there, they can't replace a `readonly` field of it.
+  const fixed = if isAll || own == null || !p.inPlace { [] } else { p.names.filter((name) => {
+    const at = own.names.indexOf(name)
+    return own.marks[at] && p.types[p.names.indexOf(name)] == own.kids[at]
+  }) }
+  for name in fixed {
+    fault(w, p.nodes[p.names.indexOf(name)], { q: "read-only", on: t, name })
+  }
+  if fixed.length > 0 { return noValue() }
   const ty = if isAll { rootOf(w.ts, t) } else { recordOf(
     w.ts,
     p.names.mapIndexed((name, i) => ({ name, ty: p.types[i], readonly_: false })),
@@ -458,7 +458,6 @@ export function changesOf(
   }
   const x = plain(v.ty, lasting(w, v.op))
   const p: Changed = {
-    on: t,
     inPlace,
     names: [],
     types: [],
@@ -481,7 +480,7 @@ export function changesOf(
       inPlace,
     )
     if isGone(f.ty) { continue }
-    addChange(w, p, name, inVariable(w, f), own, node)
+    addChange(w, p, name, inVariable(w, f), own.kids[at], node)
   }
   return if p.names.length == n.names.length { changed(w, p, node, t, of, true) } else { noValue() }
 }

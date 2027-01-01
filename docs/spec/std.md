@@ -318,7 +318,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
-| `std:copy` | copies of a value, as it is or with changes ([STD3.14](#std3-14) to [STD3.14b](#std3-14b)) |
+| `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.14](#std3-14) to [STD3.14c](#std3-14c)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
@@ -1667,13 +1667,13 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 
 > Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
 > union and at `null`, because there may be no record to merge into. No type says "any of these fields", so only
-> `clone` and `with` check changes like this. A function of yours takes them as a parameter without a type.
+> `clone`, `with` and `assign` ([STD3.14c](#std3-14c)) check changes like this. A function of yours takes them as a parameter without a type.
 
-> Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit, and so
+> Status: partial: a call with the changes first, as `clone(changes: c, self: x)`, is refused for some changes that fit, and so
 > may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record with some of the
 > fields that an `if` or a `match` gives, what you write out has the type that it would have alone. So it may be refused
 > where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an `f64[]`, a record for a `new` type, or a
-> whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of `clone` or `with` itself, or give it its type first.
+> whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of `clone`, `with` or `assign` itself, or give it its type first.
 > A value with a field whose type is a union of a list and a `readonly` list of the same elements cannot be copied.
 
 ### <a id="std3-14a"></a>**STD3.14a** What a value holds in two places, copied
@@ -1737,9 +1737,11 @@ print(next.tags === state.tags) // prints true
 
 ### <a id="std3-14c"></a>**STD3.14c** Changes written into a record
 
-`x.assign(changes)` from `std:copy` writes the changes into `x` itself, and returns nothing. They are read as by `clone`
-([STD3.14](#std3-14)): a record that leaves out a field is merged into the one that is there, so everything that holds that
-record sees the change:
+`x.assign(changes)` from `std:copy` writes the changes into `x` itself, and returns nothing. Use it to set several fields at
+once, also further in, or to apply changes that a function gets as a parameter. For one field, write `x.hp = 0`.
+
+The changes are read as by `clone` ([STD3.14](#std3-14)): a record that leaves out a field is merged into the one that is
+there, so everything that holds that record sees the change:
 
 ```vl
 import { assign } from "std:copy"
@@ -1750,10 +1752,14 @@ unit.assign({ hp: 0, pos: { x: 5 } })
 print("\{unit.hp} \{pos.x} \{pos.y}") // prints 0 5 2
 ```
 
-- The fields of `x` are always written, also if the changes name all of them. Further in, a record that leaves out no field
-  replaces the one that is there, which isn't written. So `unit.assign({ pos: other.pos })` has both units share one `pos`.
+- The fields of `x` are always written, also if the changes name all of them. Further in, a record that gives every field, also
+  in the records inside it, replaces the one that is there, which isn't written. So other names for the old record don't see the
+  change, as when its only field is given. To write a record further in whatever the changes give, call `assign` on it:
+  `unit.pos.assign({ x: 5, y: 6 })`.
 - All changes are worked out before the first is written: `t.assign({ a: t.b, b: t.a })` swaps two fields.
-- If two changes reach the same field of one record, because `x` holds that record in two places, either may count.
+- If `x` holds one record in two places and changes reach it through both, they are written one after the other, in an order
+  that may change. Where both name a field, either may count. Where one replaces a record and the other is merged there, the
+  merge may go into the old record or into the new one, which is the one that you gave.
 - `x` needs one record type: a list, a union or a value that may be `null` is refused.
 
 A change can't replace a `readonly` field. It can be merged into a record that such a field holds, if the fields that it
@@ -1771,3 +1777,6 @@ t.assign({ at: { x: 5, y: 6 } }) // refused: `at` is read-only
 
 > Why: `clone` and `with` may set a `readonly` field, because the record that they set it in is new. `assign` writes a
 > record that others may hold, so it may do what an assignment may ([functions.md §T9.12b](functions.md#t9-12b)).
+
+> Status: partial: inside a test `x is T` of a whole record, `x.assign(…)` is refused, and the error proposes a copy, which
+> the changes would then miss. Call it outside the test.
