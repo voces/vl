@@ -212,7 +212,7 @@ types leave several (`beside.vl:severalAt`), the compare is not built. A variabl
 an `i64` is refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
 (`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
 refused. A constant (`isOfConstants`) is compared as the `new` type beside it (`nominalFor`). What another arm of its choice
-reads is not; `Value.constants` has the arms, and where one may be stored as the other, the compare is not built (`eachOrigin`).
+reads is not: where the two may be stored alike (`lists.vl:eachOrigin`, by `Value.constants`), the compare is not built.
 
 ## Prevents by construction
 

@@ -2830,8 +2830,8 @@ function besideWritten(
   const isNewL = isMadeHere(l)
   const isNewR = isMadeHere(r)
   const areNew = isNewL && isNewR
-  const ls = if areNew { partsByName(l) } else { [] }
-  const rs = if areNew { partsByName(r) } else { [] }
+  const ls = if areNew { partsByName(w.ts, l) } else { [] }
+  const rs = if areNew { partsByName(w.ts, r) } else { [] }
   const clash = clashOf(w, ls, rs)
   if clash != null {
     if clash.length == 0 {
@@ -2867,6 +2867,10 @@ function besideWritten(
   if right != null && right.isNext { return { l, r: right.v, byValue: true } }
   let left = if isNewL && !isTypedL { madeNext(w, l, r, n.binLeft) } else { null }
   if left != null && left.isNext { return { l: left.v, r, byValue: true } }
+  if [left?.o, right?.o].some((o) => o != null && o.how == "untold") {
+    unbuilt(w, node, "an equality of these types")
+    return null
+  }
   if isTypedL { left = { v: l, o: right?.o, isNext: false } }
   if isTypedR { right = { v: r, o: left?.o, isNext: false } }
   // One that is made as the other side has it says enough.
@@ -2975,22 +2979,27 @@ function holdsNew(ts: Types, a: i32, b: i32): boolean {
   return [a, b].some((t) => !same(ts, basesIn(ts, t), t))
 }
 
-// A part of a new list or record with no parts of its own, and the `path` to it, whichever arms it is in.
-type Leaf = { path: string, part: Part }
+// A part of a new list or record with no parts of its own, and the `path` to it, whichever arms it is in. It `isOne` of
+// several where an arm of a choice, or an element beside others, has it in it: another may have no such part.
+type Leaf = { path: string, part: Part, isOne: boolean }
 
-function partsByName(v: Value): Leaf[] {
+function partsByName(ts: Types, v: Value): Leaf[] {
   const out: Leaf[] = []
+  const isOne = membersOf(ts, v.ty).length > 1 || (v.arms ?? []).length > 1
   for m in v.arms ?? (if v.made == null { [] } else { [v.made] }) {
-    addByName(out, m.parts ?? [], "")
+    addByName(out, m.parts ?? [], "", isOne)
   }
   return out
 }
 
-function addByName(out: Leaf[], parts: Part[], path: string) {
+function addByName(out: Leaf[], parts: Part[], path: string, isOne: boolean) {
   for p in parts {
-    const at = if p.name == ARM { path } else { path + "." + p.name }
-    if p.parts.length == 0 { out.push({ path: at, part: p }) }
-    addByName(out, p.parts, at)
+    const isArm = p.name == ARM
+    const isAny = isOne || isArm
+    // With its length before it, no name holds the end of another path.
+    const at = if isArm { path } else { path + intText(p.name.length) + "." + p.name }
+    if p.parts.length == 0 { out.push({ path: at, part: p, isOne: isAny }) }
+    addByName(out, p.parts, at, isAny || p.name == "" && parts.length > 1)
   }
 }
 
@@ -3000,6 +3009,7 @@ function addByName(out: Leaf[], parts: Part[], path: string) {
 function clashOf(w: Walk, ls: Leaf[], rs: Leaf[]): i32[] | null {
   if !ls.concat(rs).some((l) => l.part.also >= 0) { return null }
   for l in ls {
+    const here = ls.concat(rs).filter((p) => p.path == l.path)
     const own = ls.filter((p) => p.path == l.path).map((p) => p.part)
     const met = rs.filter((p) => p.path == l.path).map((p) => p.part)
     if own.some(
@@ -3010,7 +3020,8 @@ function clashOf(w: Walk, ls: Leaf[], rs: Leaf[]): i32[] | null {
     const all = own.concat(met)
     const clash = own.some((p) => met.some((q) => areOfOthers(w, p, q)))
     if !clash { continue }
-    if all.some((p) => p.also < 0 && !hasType(p))
+    if here.some((p) => p.isOne)
+      || all.some((p) => p.also < 0 && !hasType(p))
       || own.some((p) => met.some((q) => mayShare(w, p, q))) {
       return []
     }

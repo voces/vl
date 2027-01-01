@@ -108,7 +108,6 @@ import {
   isFunction,
   isGone,
   isNum,
-  isOfConstants,
   isOfSeveral,
   isShared,
   isWritten,
@@ -578,7 +577,7 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   const m = v.made
   const arms = armsMade(w, v) ?? (if m == null { [] } else { [m] })
   if arms.length == 0 {
-    return if v.called { one("constants", partMade(w, v)) } else if v.constants == null { one("fixed", v.ty) } else { eachOrigin(w.ts, v, (comes, ty) => partAs(w, v, name, comes, ty, exact)) }
+    return if v.called { one("constants", partMade(w, v)) } else if v.constants == null { one("fixed", v.ty) } else { eachOrigin(w, v, (comes, ty) => partAs(w, v, name, comes, ty, exact)) }
   }
   const all: Part[] = []
   for arm in arms {
@@ -617,57 +616,48 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   return all
 }
 
-// Adds to `read` and `written` the lists and records of no nominal type that `arms` only read, and those written out there.
-function addOrigins(ts: Types, arms: Value[], read: i32[], written: i32[]) {
-  for x in arms {
-    if x.constants != null {
-      addOrigins(ts, x.constants, read, written)
-    } else if x.tree == null {
-      const all = if isOfConstants(x) { written } else { read }
-      for m in membersOf(ts, x.ty) {
-        if isNameless(ts, m) { all.push(m) }
-      }
-    }
-  }
-}
-
 // Whether `m` is a list or a record, or another type with parts, of no nominal type.
 function isNameless(ts: Types, m: i32): boolean {
   return !isNew(ts, m) && kindOf(ts, m).form != "prim"
 }
 
+// Adds to `all` the lists and records of no nominal type that one of `arms` reads, or that have something in them which it
+// does not write out.
+function addRead(w: Walk, arms: Value[], all: i32[]) {
+  for x in arms {
+    if x.constants != null {
+      addRead(w, x.constants, all)
+    } else if !isPlain(w, x) {
+      for m in membersOf(w.ts, x.ty) {
+        if isNameless(w.ts, m) { all.push(m) }
+      }
+    }
+  }
+}
+
 // The parts that `one` makes of `v`, a choice with constants in it. Nothing that is stored says which arm gave a list or a
-// record that one reads and another has written out.
+// record, so that one is `either` where it may be stored as one that an arm reads is.
 function eachOrigin(
-  ts: Types,
+  w: Walk,
   v: Value,
   one: (comes: Origin, ty: i32) => Part,
 ): Part[] {
+  const ts = w.ts
   const ms = membersOf(ts, v.ty)
-  const all = ms.filter((m) => isNameless(ts, m))
-  const reads: i32[] = []
-  const writes: i32[] = []
-  if all.length > 0 { addOrigins(ts, v.constants ?? [], reads, writes) }
-  if reads.length == 0 { return [one("constants", v.ty)] }
-  const isOne = all.length == 1 || writes.length == 0
-  const at = (k: i32) => {
-    if isOne { return all }
-    const near = all.filter((m) => overlap(ts, k, m, true).how != "apart")
-    return if near.length > 0 { near } else { all.filter((m) => deliver(ts, k, m, false).how != "refused") }
-  }
-  const read = reads.map(at)
-  const written = writes.map(at)
-  const fixed: i32[] = []
+  const held = ms.filter((m) => isNameless(ts, m))
+  const read: i32[] = []
+  if held.length > 0 { addRead(w, v.constants ?? [], read) }
+  if read.length == 0 { return [one("constants", v.ty)] }
   const either: i32[] = []
-  const constants: i32[] = []
-  for m in ms {
-    const to = if !read.some((k) => k.includes(m)) { constants } else if written.some((k) => k.includes(m)) { either } else { fixed }
-    to.push(m)
+  for k in if held.length == 1 { [] } else { read } {
+    const near = held.filter((m) => overlap(ts, k, m, true).how != "apart")
+    const to = if near.length > 0 { near } else { held.filter((m) => deliver(ts, k, m, false).how != "refused") }
+    for m in to { either.push(m) }
   }
-  const out: Part[] = []
-  if fixed.length > 0 { out.push(one("fixed", unionOf(ts, fixed))) }
-  if either.length > 0 { out.push(one("either", unionOf(ts, either))) }
-  if constants.length > 0 { out.push(one("constants", unionOf(ts, constants))) }
+  const isEither = (m: i32) => held.length == 1 && m == held[0] || either.includes(m)
+  const rest = ms.filter((m) => !isEither(m))
+  const out = [one("either", unionOf(ts, ms.filter(isEither)))]
+  if rest.length > 0 { out.push(one("constants", unionOf(ts, rest))) }
   return out
 }
 
