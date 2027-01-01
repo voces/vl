@@ -3,6 +3,7 @@
 //
 // SQLite gets each text and the bytes of each value for one call, and copies what it keeps.
 
+import { toLowerAscii } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { call, floatGiven, functionsOf } from "std:native/c"
 import { longAt, putLong, steadyNanos, textAt, zeros } from "std:native/linux"
@@ -67,6 +68,7 @@ const SIZE = 18
 // Three numbers of a database and four of a statement, in the order of `__sqlite_count__` and `__sqlite_about__`.
 const COUNTS = 19
 const ABOUT = 22
+const IS_PRAGMA = 4
 const PLACE_NAME = 26
 const COLUMN_NAME = 27
 const PATIENCE = 28
@@ -96,8 +98,9 @@ let late: i64 = 0
 type Table = { at: i64[], free: i32[] }
 const databases: Table = { at: [], free: [] }
 const statements: Table = { at: [], free: [] }
-// The database of each statement, and how many nanoseconds a call of each database may take, 0 for any.
+// The database of each statement and whether it is a pragma, and how many nanoseconds a call of each database may take, 0 for any.
 const owners: i64[] = []
+const pragmas: boolean[] = []
 const limits: i64[] = []
 
 let code = 0
@@ -215,8 +218,18 @@ export function sqlite_begin(id: i32): i32 {
   return 0
 }
 
-export function sqlite_script(id: i32, sql: readonly u8[]): i32 {
+// Runs all statements of `sql`. Only where it `isOurs` may one begin or end a transaction.
+export function sqlite_script(id: i32, sql: readonly u8[], isOurs: i32): i32 {
   const db = atOf(databases, id)
+  if isOurs == 0 {
+    return walk(db, sql, (s, _) => {
+      let r = IS_ROW
+      while r == IS_ROW { r = call(found[STEP], s) as% i32 }
+      const gives = if r == IS_DONE { 0 } else { failed(db) }
+      call(found[FINALIZE], s)
+      return gives
+    })
+  }
   const b: u8[] = [...sql, 0]
   return if call(found[SCRIPT], db, __bytes_address__(b)) as% i32 == 0 { 0 } else { failed(db) }
 }
@@ -225,41 +238,91 @@ export function sqlite_count(id: i32, what: i32): i32 {
   return call(found[COUNTS + (what & 3) % 3], atOf(databases, id)) as% i32
 }
 
-// SQLite gives the address where the next statement begins, so the text stands in C's memory.
-export function sqlite_prepare(id: i32, sql: readonly u8[]): i32 {
-  const db = atOf(databases, id)
+// The statements that begin or end a transaction, which `std:sqlite` does itself.
+const OWN = ["begin", "commit", "end", "rollback", "savepoint", "release"]
+
+// The first word at `from` in the SQL `b`, in small letters, behind what SQLite skips: spaces, comments and the mark 0xfeff.
+function firstWord(b: readonly u8[], from: i32): string {
+  const at = (i: i32) => if i < b.length { b[i] as i32 } else { 0 }
+  let i = from
+  while i < b.length {
+    if at(i) > 0 && at(i) <= ' ' || at(i) == ';' {
+      i += 1
+    } else if at(i) == 0xef && at(i + 1) == 0xbb && at(i + 2) == 0xbf {
+      i += 3
+    } else if at(i) == '-' && at(i + 1) == '-' {
+      while i < b.length && at(i) != '\n' { i += 1 }
+    } else if at(i) == '/' && at(i + 1) == '*' {
+      i += 3
+      while i < b.length && !(at(i - 1) == '*' && at(i) == '/') { i += 1 }
+      i += 1
+    } else {
+      break
+    }
+  }
+  let end = i
+  while (at(end) | 32) >= 'a' && (at(end) | 32) <= 'z' { end += 1 }
+  return decodeUtf8Lossy(b.slice(i, end)).toLowerAscii()
+}
+
+// Hands each statement of `sql`, with its first word, to `use`, which finalizes it and gives 0 to go on. Any other number ends this
+// and is what it gives: -1 for an error of SQLite's, and -4 for a statement of `OWN`. SQLite gives the address where the next one
+// begins, so the text stands in C's memory.
+function walk(db: i64, sql: readonly u8[], use: (i64, string) => i32): i32 {
   const b: u8[] = [...sql, 0]
   const size = b.length as i64
   const text = call(found[TAKE], size)
   if text == 0 { return lacks("no memory for SQLite") }
   call(found[COPY], text, __bytes_address__(b), size)
-  let made: i64 = 0
   let r = 0
   let at: i64 = 0
   while r == 0 && at < size - 1 {
+    const word = firstWord(b, at as% i32)
+    if OWN.includes(word) {
+      r = -4
+      break
+    }
     if call(found[PREPARE], db, text + at, size - at, out, out + 8) as% i32
       != 0 {
       r = failed(db)
       break
     }
-    const one = longAt(out)
     at = longAt(out + 8) - text
-    if one == 0 { continue }
-    if made == 0 {
-      made = one
-    } else {
-      call(found[FINALIZE], one)
-      r = -3
-    }
+    const one = longAt(out)
+    if one != 0 { r = use(one, word) }
   }
   call(found[GIVE], text)
-  if r == 0 && made == 0 { r = -2 }
-  if r != 0 {
+  return r
+}
+
+// The one statement of `sql`, or a number below 0: what `walk` gives, -2 if there is none and -3 if there are more.
+export function sqlite_prepare(id: i32, sql: readonly u8[]): i32 {
+  const db = atOf(databases, id)
+  let made: i64 = 0
+  let isPragma = false
+  const r = walk(db, sql, (s, word) => {
+    if made != 0 {
+      call(found[FINALIZE], s)
+      return -3
+    }
+    made = s
+    isPragma = word == "pragma"
+    return 0
+  })
+  if r != 0 || made == 0 {
+    if made == 0 { return if r == 0 { -2 } else { r } }
     call(found[FINALIZE], made)
-    return r
+    // What follows may rest on what the first would do.
+    return -3
   }
   const s = add(statements, made)
-  if s == owners.length { owners.push(db) } else { owners[s] = db }
+  if s == owners.length {
+    owners.push(db)
+    pragmas.push(isPragma)
+  } else {
+    owners[s] = db
+    pragmas[s] = isPragma
+  }
   return s
 }
 
@@ -270,6 +333,7 @@ export function sqlite_drop(id: i32): i32 {
 }
 
 export function sqlite_about(id: i32, what: i32): i32 {
+  if what == IS_PRAGMA { return if pragmas[id] { 1 } else { 0 } }
   // The last is one of several numbers that SQLite counts.
   return call(found[ABOUT + (what & 3)], atOf(statements, id), 5) as% i32
 }
