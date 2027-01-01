@@ -36,7 +36,10 @@ number on to, puts it in an `i64`, by the same `calls.vl:useOf`. It then tries t
 where nothing is wrong in what runs. A try that is dropped may have given a variable that functions share a type, so the
 first one of each call has the module begin its rounds again without those types (`Run.dropped`,
 `module.vl:settleModule`). Where a use of the result needs an `i32`, the walk of the caller notes it for the call
-(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Of the uses of a function that is
+(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Nothing is noted in a round that
+another follows (`Walk.again`, `Run.stale`), since a place that began empty or as `null` has no type before its uses say
+one, and would refuse the `i64` for that alone. An argument says a type only where it has one: a function written in the
+call has that of the first place of its parameter, which `calls.vl:boundAt` knows as no word of the program's. Of the uses of a function that is
 being walked in the same ring of calls nothing may be known yet: the walks go on until no answer changes, and each of
 them asks again.
 
@@ -86,8 +89,6 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`, and
-  where the result of the call goes to an unannotated one, which has the result of the walk at an `i32` first.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads

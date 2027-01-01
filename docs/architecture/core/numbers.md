@@ -63,9 +63,15 @@ decimal is no constant: it takes the count modulo the size of its place or cast
 goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it
 for each value that is stored and for an arm of a choice whose place is known. A choice says itself which variables its
 arms read (`Value.reads`, which `namesMeeting` notes), for a place that is known only later, as the element type of a
-generic call is. A value that a test, a cast or a store makes says nothing of it. A copy that the compiler makes of a
+generic call is. A value that a cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:readKnown`). A copy that the compiler makes of a
 value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
 variable of its own, whose uses say nothing of the first.
+
+**Who keeps the type.** One instance keeps what the uses said, and `values.vl:keeperOf` and `holderOf` alone name it: that
+of the function the variable is in, or, where a function inside reads it too, the one that stands for the shared variable
+(`values.vl:commonHolder`, `Binding.keeper`). Every function that reads it raises or narrows it there, and is walked
+again when another did. A parameter without a type that a function inside reads has one as well, and the function that
+has the parameter hands on to its caller what was asked there (`stmts.vl:asksCaller`).
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -85,6 +91,7 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
+- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside, or below a test of it.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -107,7 +114,8 @@ forms of the same calculations side by side.
 `tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
-once the call is.
+once the call is. `tests/cases/inference/whole-number-that-a-function-inside-needs-as-an-i64.vl` has the uses in functions
+inside and below tests.
 
 ## Gaps
 
@@ -120,12 +128,9 @@ once the call is.
 - A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
-- A `let` begun by a literal stays an `i32` where nothing writes it later and only a function inside its own one gives it
-  to an `i64` (`const h = (): i64 => x`), and where a test showed which number it is: `if x == 5 { to64(x) }`. Neither
-  read says which variable it is of.
 - A `let` that one use makes an `i64` is refused where another needs an `i32` and `narrowed` can't take it back, which it
   does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
-  of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
+  of it that has a name, or a variable that it was stored in.
 - A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
 - Beside a radix literal in another branch, a sum of more than 256 combinations with a number past 32 bits is an `i64`
   even where its sums all fit an `i32`: `3000000000 - 1500000000` is worked out first, `3000000000 + f - 1500000000` with

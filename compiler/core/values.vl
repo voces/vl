@@ -247,6 +247,7 @@ export function binding(
     starts: null,
     fixed,
     width,
+    keeper: "",
     writes: 0,
     from: -1,
     brought: -1,
@@ -617,6 +618,8 @@ export type Walk = {
   wroteLog: { slot: i32, was: i32 }[],
   // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
   alone: Map<i32, boolean>,
+  // By the `let` that a literal took as an `i64`: its `Binding.keeper`, where it has one.
+  keepers: Map<i32, string>,
   // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
   makers: Map<i32, boolean>,
   // The type that each part read at a node has where no test is counted.
@@ -743,6 +746,8 @@ export type Run = {
   // By name, what keeps the types of the variables of common_vars.vl; and by function, the names of its own.
   commons: Map<string, Instance>,
   commonIn: Map<i32, Set<string>>,
+  // By function: the names around them that the functions inside it read.
+  readIn: Map<i32, Set<string>>,
   // By function, loop body or module, the names that `common_vars.vl:lateIn` finds.
   lateIn: Map<i32, Set<string>>,
   // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
@@ -1050,6 +1055,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     wroteLog: [],
     alone: Map(),
     makers: Map(),
+    keepers: Map(),
     raw: Map(),
     guards: Map(),
     gotten: Map(),
@@ -1792,7 +1798,7 @@ export function givenBy(b: Binding): i32 {
 // Notes that `v` goes to a place written at type `at`, also as an arm of a choice that has another type.
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
-  const r = v.read
+  const r = v.read ?? shownBy(v)
   goesTo(w, v, at)
   if r != null && r.written && isNum(unnamed(w.ts, r.ty)) {
     const all = shapeMembers(w.ts, to)
@@ -1800,17 +1806,30 @@ export function asked(w: Walk, v: Value, at: i32) {
       notesNeeded(w, r)
     }
   }
-  const from = if r == null { -1 } else { givenBy(r) }
-  if r == null || from < 0 || r.writes != v.writes { return }
+  if r == null || givenBy(r) < 0 && r.keeper == "" { return }
+  const all = shapeMembers(w.ts, to).filter((m) => m != NULL)
+  const isLong = all.length == 1 && all[0] == I64
+  // A parameter of a function around this one, which that one's callers ask.
+  if isLong && r.keeper != "" && r.width < 0 && r.ty == I32 {
+    raise(w, commonHolder(w, r.keeper), r.node, I64)
+  }
+  const from = givenBy(r)
+  if from < 0 || r.writes != v.writes { return }
   const among = isAmong(w, to)
-  const places = shapeMembers(w.ts, to).filter((m) => m != NULL)
-  if places.length == 1 && places[0] == I64 { w.i.uses[from].wide = true }
+  if isLong { w.i.uses[from].wide = true }
   if !isNum(to) && !among && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) {
     return
   }
   if isUnsaid(w.ts, r.ty) && holdsUnsaid(w.ts, to) { return }
   const u = w.i.uses[from]
   if u.first < 0 { u.first = to }
+}
+
+// The parameter that `v` is read from where a test shows its value, or null.
+function shownBy(v: Value): Binding | null {
+  const all = v.reads ?? []
+  const r = if all.length == 1 { all[0] } else { null }
+  return if r != null && (givenBy(r) >= 0 || r.keeper != "") { r } else { null }
 }
 
 // Notes that the annotation of `b`, which a constant number begins, keeps it from the type of a use.
@@ -1869,6 +1888,8 @@ function isClosed(w: Walk, t: i32): boolean {
 // round leaves an `i32`.
 export function narrowed(w: Walk, v: Value): boolean {
   if v.wide < 0 { return false }
+  // A place that a use gives a type in this very round has none to ask for yet: the next round says what it takes.
+  if w.again || w.run.stale { return true }
   const h = holderOf(w, v.wide)
   if h.narrow.has(v.wide) || !canChange(w, h) { return false }
   if !mayTell(w, h) { return true }
@@ -1888,12 +1909,13 @@ export function constantOf(b: Binding): string {
   return if b.cell != "" { b.cell } else { b.constant }
 }
 
-// The constants of the module among `around`, as the end of the name of a function that is passed them: the same types
-// at the same places may be those of others.
+// The constants of the module among `around`, and what keeps the types of numbers, as the end of the name of a function
+// that is passed them: the same types at the same places may be those of others.
 export function constantsIn(around: Binding[]): string {
   let s = ""
   for b in around {
     if constantOf(b) != "" { s = s + "?" + b.name }
+    if b.keeper != "" { s = s + "&" + b.keeper }
   }
   return s
 }
@@ -1944,14 +1966,13 @@ export function commonHolder(w: Walk, name: string): Instance {
 
 // What keeps the type of variable `b`, which is declared at `node`.
 export function keeperOf(w: Walk, b: Binding, node: i32): Instance {
-  if b.common < 0 { return holderOf(w, node) }
-  return commonHolder(
-    w,
-    w.ts.nodes[b.common].name.slice(
-      COMMON.length,
-      w.ts.nodes[b.common].name.length,
-    ),
-  )
+  return if b.common < 0 && b.keeper != "" { commonHolder(w, b.keeper) } else if b.common < 0 { holderOf(w, node) } else { commonHolder(w, commonNamed(w, b.common)) }
+}
+
+// The name of the variable that lives in record `rec`.
+export function commonNamed(w: Walk, rec: i32): string {
+  const { name } = w.ts.nodes[rec]
+  return name.slice(COMMON.length, name.length)
 }
 
 // What a function that uses `b` around it is handed: its value, or the record that it lives in.
@@ -1965,7 +1986,9 @@ export function handed(w: Walk, b: Binding, node: i32): Value {
 
 // The instance that keeps the type of the `let` at `node`: its cell, or the one being walked.
 export function holderOf(w: Walk, node: i32): Instance {
-  return w.run.cells[node] ?? w.i
+  const keeper = w.keepers[node]
+  return w.run.cells[node]
+    ?? (if keeper == null { w.i } else { commonHolder(w, keeper) })
 }
 
 // Whether a variable that functions share holds `m`: only a use of its own name may make it anew.
@@ -3124,7 +3147,9 @@ export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
   for x in arms {
     const r = x.read
     if r != null && r.width >= 0 { reads.push(r) }
-    for b in x.reads ?? [] { reads.push(b) }
+    for b in x.reads ?? [] {
+      if b.width >= 0 { reads.push(b) }
+    }
   }
   if reads.length > 0 { v.reads = reads }
   let all = arms[0]

@@ -13,7 +13,14 @@ import {
   nominalIn,
   ownOf,
 } from "./fits"
-import { commonLate, commonOf, isCommon, isDoneBefore } from "./common_vars"
+import {
+  commonLate,
+  commonOf,
+  isBorn,
+  isCommon,
+  isDoneBefore,
+  keeperAt,
+} from "./common_vars"
 import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
 import { holdsOther, holeAt, judgeClosings } from "./closed_params"
 import { writtenAs } from "./export_slots"
@@ -883,7 +890,8 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     beginsWith(w, b, v, n.letInit, since)
     return
   }
-  const ty = if written < 0 { typeBegun(w, node, v) } else if w.i.raised.has(factAt(w, node)) { heldBy(w, raisedTo(w, node), v.ty) } else if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written }
+  const keeper = if written < 0 && !fixed && isBorn(v) { keeperAt(w, n.letName, node, v.ty) } else { "" }
+  const ty = if written < 0 { typeBegun(w, node, v, keeper) } else if w.i.raised.has(factAt(w, node)) { heldBy(w, raisedTo(w, node), v.ty) } else if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written }
   if written >= 0 { asked(w, v, ty) }
   if self != null {
     holdsItself(w, self, v, ty, n.letInit)
@@ -903,6 +911,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   assign(w.b, slot, held)
   const b = binding(n.letName, node, ty, slot, fixed, -1)
   b.written = written >= 0
+  b.keeper = keeper
   if fixed { b.starts = v.tree ?? v.read?.starts }
   if written < 0 { b.declared = beginSays(w, node, n.letName, n.letInit, ty) }
   if written < 0 {
@@ -986,6 +995,10 @@ function commonDeclared(
   if written >= 0 { asked(w, v, ty) }
   const width = if born { node } else { -1 }
   const b = commonOf(w, n.letName, name, node, ty, v, n.letInit, width)
+  if born && ty == I64 && v.ty == I32 {
+    b.wide = node
+    w.keepers[node] = name
+  }
   b.written = written >= 0
   b.generic = written < 0 && namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
   if written < 0 { b.begins = v.ty }
@@ -2534,6 +2547,12 @@ function fallsOff(w: Walk, d: FuncDecl): AskedName | AskedPart {
   return if left < 0 || left == NEVER { { q: "falls", name: d.fnName } } else { { q: "left", on: left, name: d.fnName } }
 }
 
+// Notes that the callers are asked for parameter `b` as an `i64` where a function inside this one puts it in one, which
+// `keeper` keeps.
+function asksCaller(w: Walk, b: Binding, keeper: string) {
+  if commonRaised(w, keeper, b.node) == I64 { w.i.uses[b.from].wide = true }
+}
+
 function functionBody(w: Walk, i: Instance) {
   if i.decl < 0 || i.decl >= P.nodes.length { return }
   const d = nodeAt(i.decl)
@@ -2605,8 +2624,17 @@ function functionBody(w: Walk, i: Instance) {
         -1,
       )
       x.written = true
+      if b.from >= 0 && b.ty == I32 {
+        // The variable keeps its own type, and what the argument is asked for stands beside it.
+        x.keeper = name + ","
+        asksCaller(w, b, x.keeper)
+      }
       bind(w, x)
       continue
+    }
+    if b.from >= 0 && b.ty == I32 && to == null {
+      b.keeper = keeperAt(w, b.name, b.node, b.ty)
+      if b.keeper != "" { asksCaller(w, b, b.keeper) }
     }
     if to != null {
       const o = deliverTo(w, plain(b.ty, ovOf(b.slot)), to, b.node)
