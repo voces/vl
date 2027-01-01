@@ -1,0 +1,130 @@
+// `vl build --target=linux-x64` with the compiler that a released `vl` holds (`scripts/lib/native_entry.vl`): the
+// programs run by themselves and do what `vl run` does, whatever this compiler compiled before, and what has no machine
+// code is refused by name. Building that compiler takes a minute.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { readFile, stat } from "std:fs"
+import { IoError, ProcessOutput } from "std:process"
+import { endsWith, includes, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import { writeNativeEntry } from "../../scripts/lib/native_entry"
+
+const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
+const TARGET = "--target=linux-x64"
+const dir = scratchDir("native-target")
+const compiler = dir + "/compiler.wasm"
+
+// `vl` with that compiler and a cache of its own, so that the second build of a file meets what the first one kept.
+function ran(argv: string[]): ProcessOutput {
+  return runIn(
+    dir,
+    [
+      "env",
+      "-u",
+      "VL_NO_CACHE",
+      "VL_CACHE_DIR=\{dir}/cache",
+      env("VL_BIN"),
+      ...argv,
+      "--compiler",
+      compiler,
+    ],
+  )
+}
+function text(r: ProcessOutput): string {
+  return "\{r.code} \{decodeUtf8Lossy(r.stdout)}\{decodeUtf8Lossy(r.stderr)}"
+}
+
+const USES = "import { programArgs } from \"std:args\"\nimport { readTextFile } from \"std:fs\"\nconst own = readTextFile(\"part.txt\")\nif own is string { print(own) }\nconst a = programArgs()\nif a is string[] { for x in a { print(x) } }\nprint(2.5)\n"
+
+it("the released compiler builds programs that run by themselves", () => {
+  const entry = writeNativeEntry(root)
+  if entry is IoError { fail(entry.msg) }
+  const made = runIn(
+    root,
+    [
+      "env",
+      "VL_NO_HOST_IMPORTS=1",
+      env("VL_BIN"),
+      "build",
+      entry,
+      "-o",
+      compiler,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if made.code != 0 { fail(decodeUtf8Lossy(made.stderr)) }
+  writeIn(dir, "uses.vl", USES)
+  writeIn(dir, "part.txt", "read")
+  // A module before and after: neither build changes the other's file.
+  const module = () => {
+    expect(ran(["build", "uses.vl", "-o", "uses.wasm"]).code).toEqual(0)
+    return readFile(dir + "/uses.wasm")
+  }
+  const before = module()
+  const said = ran(["build", "uses.vl", TARGET])
+  expect(said.code).toEqual(0)
+  expect(
+    text(said).startsWith("0 wrote uses (") && text(said).endsWith(" bytes)\n"),
+  ).toEqual(
+    true,
+  )
+  expect(module() == before).toEqual(true)
+  const alone = ["env", "-i", "PATH=/nowhere", "./uses", "x", "y z"]
+  expect(text(runIn(dir, alone))).toEqual("0 read\nx\ny z\n2.5\n")
+  // The same build from what the cache kept of it is again a file that runs.
+  runIn(dir, ["rm", "uses"])
+  expect(ran(["build", "uses.vl", TARGET]).code).toEqual(0)
+  const kept = stat(dir + "/uses")
+  if kept is IoError { fail(kept.msg) }
+  expect((kept.mode & 73) != 0).toEqual(true)
+})
+
+it("a program that runs can be built again, and a device stays one", () => {
+  writeIn(
+    dir,
+    "waits.vl",
+    "import { readLine, stdin } from \"std:io\"\nprint(stdin.readLine() ?? \"\")\n",
+  )
+  const build = "\"$0\" build waits.vl --target=linux-x64 --compiler compiler.wasm -o"
+  const line = "\{build} waits; sleep 3 | ./waits & sleep 1; \{build} waits; wait; \{build} /dev/null; [ -c /dev/null ] && [ ! -x /dev/null ] && echo device"
+  const said = text(runIn(dir, ["bash", "-c", line, env("VL_BIN")]))
+  expect(said.includes("busy")).toEqual(false)
+  expect(said.includes("device")).toEqual(true)
+})
+
+it("a program that stops says where, and ends with exit code 1", () => {
+  writeIn(dir, "stops.vl", "const xs = [1]\nlet i = 5\nprint(xs[i])\n")
+  expect(ran(["build", "stops.vl", TARGET, "-o", "other"]).code).toEqual(0)
+  const r = runIn(dir, ["./other"])
+  expect(r.code).toEqual(1)
+  expect(decodeUtf8Lossy(r.stderr).includes("stops.vl:3:")).toEqual(true)
+})
+
+it("what only a host can give is refused by name, and leaves no file", () => {
+  const refuses = (src: string, why: string) => {
+    writeIn(dir, "asks.vl", src)
+    const r = ran(["build", "asks.vl", TARGET])
+    expect(r.code).toEqual(1)
+    expect(text(r).includes(why)).toEqual(true)
+    expect(readFile(dir + "/asks") is IoError).toEqual(true)
+  }
+  refuses(
+    "extern function tick(x: i32): i32\nprint(tick(1))\n",
+    "`tick` is `extern`",
+  )
+  refuses("extern let SIZE: i32\nprint(SIZE)\n", "`SIZE` is `extern`")
+  refuses(
+    "import { compileWasm } from \"std:wasm\"\nconst r = compileWasm([0])\nprint(\"x\")\n",
+    "`std:wasm` runs modules on the engine of a host",
+  )
+  refuses("extern let __size: i32\nprint(__size)\n", "`__size` is `extern`")
+  for m in ["linux", "floats", "floats_colored", "tests"] {
+    refuses(
+      "import { x } from \"std:native/\{m}\"\nprint(1)\n",
+      "Cannot resolve import \"std:native/\{m}\"",
+    )
+  }
+  refuses("print(1", "expected `)`")
+})

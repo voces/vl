@@ -1,16 +1,15 @@
 // `vl run --profile=lines`: a finished module that also counts the objects it makes, by the source line that makes them.
 // `countLines` puts a count before each allocation. The counts are the numbers of one array, exported as `vl:counts`, two to
 // a row: how many objects, and their bytes as wasmtime lays them out. The section `vl-lines` says what each row is of
-// (`line_report.vl` reads it), and `vl-src` where the code now stands.
+// (`line_report.vl` reads it).
 //
 // A runtime helper, and a function of std, stands for the line of the program that called it: a call from the program to one
 // sets the global that their counts go by. Code of std that `wasm-opt` copied into a function of the program stands for
 // that function, since nothing says which call it belongs to. `vl-line` has the rows of the code by what they stand for: a line, or
 // for line 0 the name in place of a file.
-import { SrcMap } from "./addr2line"
 import { i32ToStr } from "./ast"
 import { reversed } from "std:array"
-import { SrcRow, srcIsOwn, srcRowsPut } from "./src_rows"
+import { SrcRow, SrcRows, srcIsOwn, srcRowsPut } from "./src_rows"
 import { shownName, wfRead } from "./wasm_funcs"
 import { copyBytes, putName, putSleb, putUleb } from "./wasm_names"
 import { wcNew, wcOp, wcU32 } from "./wasm_read"
@@ -31,16 +30,22 @@ type Rows = {
 // The new globals' indexes, and the type of the array.
 type Slots = { type_: i32, counts: i32, line: i32, length: i32 }
 
+// Where code comes from, by the byte it begins at: a file and a 0-based line, or nowhere.
+type Place = { off: i32, has: boolean, src: i32, line: i32, col: i32 }
+type Places = { sources: string[], places: Place[] }
+
 // What `vl-lines` says beside the rows' own names: the text of each line, and what else to say of one.
 export type LineNote = { file: string, line: i32, text: string }
 
-// `b`, whose source map is `map`, counting; `textOf` gives the text of a line of a file. Null where `b` does not decode.
+// `b`, whose places are `from` in order, counting, and the places of the new code; `textOf` gives the text of a line of a
+// file. Null where `b` does not decode.
 export function countLines(
   b: u8[],
-  map: SrcMap,
+  from: SrcRows,
   textOf: (file: string, line: i32) => string,
   notes: LineNote[],
-): u8[] | null {
+): { bytes: u8[], src: SrcRows } | null {
+  const map = placesOf(from)
   const m = wmRead(b)
   if !m.ok { return null }
   const imported = m.imports.filter((i) => i.kind == 0).length
@@ -200,8 +205,6 @@ export function countLines(
     }
     return { files, rows: all }
   }
-  const moved: u8[] = []
-  srcRowsPut(moved, joined(src, map.sources))
   const lined: u8[] = []
   srcRowsPut(lined, joined(lines, [...map.sources, ...within]), "vl-line")
   const said: u8[] = []
@@ -218,12 +221,29 @@ export function countLines(
   for n in notes {
     putBytes(said, "N" + noteOf(rows, n) + "\t" + n.text + "\n")
   }
-  for sec in [moved, lined, said] {
+  for sec in [lined, said] {
     w.bytes.push(0)
     putUleb(w.bytes, sec.length)
     copyBytes(w.bytes, sec, 0, sec.length)
   }
-  return w.bytes
+  return { bytes: w.bytes, src: joined(src, map.sources) }
+}
+
+// The places of rows that don't nest, as those of a source map, in order.
+function placesOf(from: SrcRows): Places {
+  const places: Place[] = []
+  let end = 0
+  for r in from.rows {
+    if r.from > end {
+      places.push({ off: end, has: false, src: 0, line: 0, col: 0 })
+    }
+    places.push(
+      { off: r.from, has: true, src: r.file, line: r.line - 1, col: r.col },
+    )
+    end = r.to
+  }
+  places.push({ off: end, has: false, src: 0, line: 0, col: 0 })
+  return { sources: from.files, places }
 }
 
 // The `file:line` that `n` stands at, or "" for one of the whole program.
@@ -246,12 +266,12 @@ function ends(here: SrcRow[], at: i32) {
 }
 
 // Ends the last of `here` at `at`, where the code of place `k` begins.
-function placed(here: SrcRow[], map: SrcMap, k: i32, at: i32) {
+function placed(here: SrcRow[], map: Places, k: i32, at: i32) {
   ends(here, at)
   if k >= 0 { here.push(rowFrom(map, k, at)) }
 }
 
-function rowFrom(map: SrcMap, k: i32, at: i32): SrcRow {
+function rowFrom(map: Places, k: i32, at: i32): SrcRow {
   const p = map.places[k]
   return {
     from: at,
@@ -312,7 +332,7 @@ function innerName(name: string): string {
 }
 
 // The last place of `map` at or before byte `off`, or -1.
-function placeAt(map: SrcMap, off: i32): i32 {
+function placeAt(map: Places, off: i32): i32 {
   let lo = 0
   let hi = map.places.length
   while lo < hi {
@@ -323,13 +343,13 @@ function placeAt(map: SrcMap, off: i32): i32 {
 }
 
 // Whether place `k` is a line of the program's own files.
-function isOwn(map: SrcMap, k: i32): boolean {
+function isOwn(map: Places, k: i32): boolean {
   if k < 0 { return false }
   const p = map.places[k]
   return p.has && srcIsOwn(map.sources[p.src])
 }
 
-function lineOf(rows: Rows, map: SrcMap, k: i32): string {
+function lineOf(rows: Rows, map: Places, k: i32): string {
   const p = map.places[k]
   const file = map.sources[p.src]
   const line = file + ":" + i32ToStr(p.line + 1)

@@ -33,14 +33,10 @@ import {
   cliTestPoolStage,
   cliTestRan,
 } from "../../compiler/cli"
-import {
-  SYSTEM_MODULE,
-  nameIsFsIntrinsic,
-} from "../../compiler/check_intrinsics"
-import { closedProgram, keepClosed } from "../../compiler/core_build"
+import { NoProgram } from "../../compiler/cli_build"
+import { keepClosed } from "../../compiler/core_build"
 import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
 import { setHostModules, setOptimized } from "../../compiler/driver"
-import { PLAIN } from "../../compiler/native/collect"
 import {
   TESTS,
   become,
@@ -57,7 +53,7 @@ import {
   startBeside,
   startHere,
 } from "../../compiler/native/linux"
-import { nativeFile } from "../../compiler/native/program"
+import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
   colorFlag,
   finish,
@@ -68,6 +64,7 @@ import {
   stop,
 } from "./driver"
 import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
+import { machineCode, servedNatively } from "./linux_target"
 import { carriedNative } from "./native_carried"
 
 // The name that this program starts itself by to compile one file, before the path of what it writes: the program
@@ -128,11 +125,7 @@ function serveSystem(isTest: boolean) {
   keepClosed()
   setHostModules(
     [
-      {
-        key: SYSTEM_MODULE,
-        serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
-      },
-      { key: FLOATS_MODULE, serves: (name) => name == "print" },
+      ...servedNatively,
       { key: TESTS_MODULE, serves: (name) => isTest && name == "vltServe" },
     ],
   )
@@ -152,24 +145,12 @@ function unserved(flag: string): never {
   stop("`\{flag}` is not served by this build of the compiler", 2)
 }
 
-// The program that was compiled, or why there is none, behind a NUL where that is a mistake of the compiler.
-function machineCode(): u8[] | string {
-  const p = closedProgram()
-  if p == null { return "\0the compiler kept no program" }
-  const n = nativeFile(p, true, PLAIN, inColor)
-  if n.wrong.length > 0 {
-    return "\0the compiler made a mistake: " + join(n.wrong, "; ")
-  }
-  const host = "the host's extern "
-  const unknown = n.refused.find((x) => x.startsWith(host))
-  if unknown != null {
-    return notProvided(unknown.slice(host.length, unknown.length))
-  }
-  if n.file.length == 0 {
-    return "this build of the compiler has no machine code for "
-      + join(n.refused, ", ")
-  }
-  return n.file
+// The program that was compiled, or why there is none.
+function program(): u8[] | NoProgram {
+  return machineCode(inColor, (names) => {
+    const x = names.find((x) => x.startsWith("extern "))
+    return if x == null { null } else { notProvided(x.slice(7, x.length)) }
+  })
 }
 
 // Stops a `vl run` or a `--batch` for what its fields ask that no machine code serves.
@@ -184,13 +165,10 @@ function run(fields: string[], given: readonly string[]) {
   if !isNative(fields[0]) { return }
   refuseMemory(given)
   if compilesTo != "" { compiled() }
-  const file = machineCode()
-  if file is string {
-    const isBug = file.startsWith("\0")
-    stderr.writeLine(
-      "Error: \{if isBug { file.slice(1, file.length) } else { file }}",
-    )
-    finish(if isBug { 70 } else { 1 })
+  const file = program()
+  if file is NoProgram {
+    stderr.writeLine("Error: \{file.why}")
+    finish(if file.isBug { 70 } else { 1 })
   }
   const bad = become(
     file,
@@ -238,7 +216,7 @@ function runModule(path: string, module: u8[], fields: string[]): never {
   let code = 0
   running[pid] = (c) => { code = c }
   while running.length > 0 { awaitOne() }
-  const trap = trapOf(engine, module, dir)
+  const trap = trapOf(engine, module, path, dir)
   if trap != null { stderr.write(trap) }
   finish(if trap == null { code } else { 1 })
 }
@@ -362,9 +340,10 @@ function done() {
 
 // The one that compiles a file is done with it.
 function compiled(): never {
-  const file = machineCode()
-  if file is string {
-    writeFile(compilesTo + ".why", file.bytes())
+  const file = program()
+  if file is NoProgram {
+    const why = if file.isBug { "\0" + file.why } else { file.why }
+    writeFile(compilesTo + ".why", why.bytes())
     finish(1)
   }
   const bad = writeFile(compilesTo, file)
@@ -577,8 +556,13 @@ function textOf(path: string): string {
 }
 
 // What ended the program with exit code `code` in a test or in its top level, by what it wrote before it stopped, as the
-// report of `vl test` says it.
-function whyEnded(err: string, code: i32, isTest: boolean): string {
+// report of `vl test` says it. `path` is its file.
+function whyEnded(
+  path: string,
+  err: string,
+  code: i32,
+  isTest: boolean,
+): string {
   const said = trimEnd(textOf(err))
   if said == "" {
     return if code > 128 { "the program was ended by signal \{code - 128}" } else { "the program ended with exit code \{code}" }
@@ -592,7 +576,17 @@ function whyEnded(err: string, code: i32, isTest: boolean): string {
     return before.slice(failed.length, before.length)
   }
   const cause = lines[at].slice("Error: ".length, lines[at].length)
-  return if at == 0 { cause } else { "\{before}\n\{cause}" }
+  // The places below it, down to what runs the tests. Their files are relative to the file's directory.
+  const shown = [cause]
+  for l in lines.slice(at + 1, lines.length) {
+    const mark = "    at "
+    if l.startsWith(mark + "std:native/tests:") { break }
+    if !l.startsWith(mark) || l.startsWith(mark + "std:test:") { continue }
+    const place = l.slice(mark.length, l.length)
+    const from = if place.startsWith("std:") { "" } else { spParent(path) }
+    shown.push("  at \{spFold(spJoin(from, place))}")
+  }
+  return join(if at == 0 { shown } else { [before, ...shown] }, "\n")
 }
 
 function trimEnd(s: string): string {
@@ -659,7 +653,7 @@ function readReport(job: Job, code: i32): i32 {
     // A test that ends the program ends the run, as where the tests run in this process.
     finish(code)
   }
-  const why = whyEnded(job.err, code, hasTop)
+  const why = whyEnded(job.file.path, job.err, code, hasTop)
   if !hasTop {
     if job.first == 0 {
       f.top = printed(0, out.length)
@@ -852,7 +846,7 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
       return
     }
     awaitCase(c, isTimed, pid, (code, isLate) => {
-      const trap = trapOf(engine, module, dir)
+      const trap = trapOf(engine, module, "", dir)
       const why = if isLate { TOO_LONG } else if trap != null { trap } else if code == 0 { null } else { "the program exited with code \{code}\n\{textOf(err)}" }
       removeFile(err)
       removeTree(dir)
@@ -870,7 +864,7 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
     (code, isLate) => {
       // Only a call of `exit` writes to the report.
       const asked = textOf(report) != ""
-      const why = if isLate { TOO_LONG } else if code == 0 { null } else if asked { "the program exited with code \{code}" } else { whyEnded(err, code, false) }
+      const why = if isLate { TOO_LONG } else if code == 0 { null } else if asked { "the program exited with code \{code}" } else { whyEnded(c.path, err, code, false) }
       removeFile(err)
       removeFile(report)
       told(why)
@@ -1007,7 +1001,7 @@ function readChecked(path: string, from: i32, did: (Checked | null)[]): i32 {
 // and says why.
 function whyUnchecked(said: string, err: string, code: i32): Checked {
   if !trapped(said, code) { return { status: 1, text: "" } }
-  return { status: 2, text: whyEnded(err, code, false) }
+  return { status: 2, text: whyEnded("", err, code, false) }
 }
 
 serveCommand({ source, begin, compiles, run, runModule, serve, done, leave })

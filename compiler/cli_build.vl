@@ -8,7 +8,7 @@
 // the `-O` chain (`opt_pipe.vl`) and its rung, `--wat`, and the engine's verdict.
 
 import { indexOf, join, trim } from "std:str"
-import { a2lParseMap } from "./addr2line"
+import { srcPlacesOf } from "./addr2line"
 import { countLines } from "./line_counts"
 import { CmdLine, argsAll, argsGet, argsHex, argsI64Str } from "./cli_args"
 import { helpStyled } from "./cli_help"
@@ -29,7 +29,7 @@ import {
 import { dtsAt, dtsBuild, dtsLen } from "./emit_dts"
 import { hostArgPush, hostArgReset } from "./host_arg"
 import { invalidOutAt, invalidOutLen, invalidReportOut } from "./invalid_report"
-import { optMapUrlOf, optOutBytes, optStripOf } from "./opt_scan"
+import { optMapUrlOf, optOutBytes, optSectionOf, optStripOf } from "./opt_scan"
 import {
   optPipeArgv,
   optPipeResume,
@@ -37,7 +37,9 @@ import {
   optPipeStartOf,
 } from "./opt_pipe"
 import {
+  MAP_SECTION,
   SrcRows,
+  srcMapMarked,
   srcMapText,
   srcNoRows,
   srcRowsMove,
@@ -110,6 +112,17 @@ const K_RAN = 17
 const K_SEED_READ = 18
 const K_STD_READ = 19
 
+// What makes a native program, in a compiler that has it: `arm` sets the compiler to do so and gives the texts of the
+// modules that such a program gets, by key; `program` is the file of the one just compiled, or why there is none.
+export type NativeTarget = {
+  arm: () => Map<string, string>,
+  program: () => u8[] | NoProgram,
+}
+export type NoProgram = { why: string, isBug: boolean }
+let nativeTarget: NativeTarget | null = null
+export function setNativeTarget(t: NativeTarget) { nativeTarget = t }
+export function buildTarget(): NativeTarget | null { return nativeTarget }
+
 // One build, or one run of `vl seed` or `vl std`.
 export type Build = {
   args: CmdLine,
@@ -120,8 +133,10 @@ export type Build = {
   names: boolean,
   map: boolean,
   lines: boolean, // the module counts its objects by line (`line_counts.vl`), for `vl run --profile=lines`
-  rung: i32,      // 1 for `-O`, 3 for `-O3`, 0 for neither
-  low: i32,       // the `--low-memory-unused` bytes, -1 for none
+  // Whether the chain keeps places: for a map, for the traps of a program that `vl run -O` runs, or for `lines`.
+  placed: boolean,
+  rung: i32, // 1 for `-O`, 3 for `-O3`, 0 for neither
+  low: i32,  // the `--low-memory-unused` bytes, -1 for none
   // The host's facts (`--build-host=`): the chain's option bits, `1` at 2 when `vl run` asked for
   // the module, `macos` at 7 when the install hint is macOS's,
   // and for `vl run` the `--root` directory, `1` when stdin is a terminal and `1` when the source is
@@ -170,7 +185,10 @@ export function buildBegin(
     dts: argsGet(args, "dts"),
     keep: argsGet(args, "keep-invalid"),
     names: lines || argsGet(args, "names") != "",
-    map: lines || argsGet(args, "source-map") != "",
+    map: argsGet(args, "source-map") != "",
+    placed: lines
+      || argsGet(args, "source-map") != ""
+      || opt != "" && facts[2] == "1",
     lines,
     rung: if opt == "O3" { 3 } else if opt != "" { 1 } else { 0 },
     low: bNum(argsGet(args, "low-memory"), -1),
@@ -222,6 +240,7 @@ export function buildAfterCompile(
   faulted: u8[],
   invalid: string,
 ): i32 {
+  if argsGet(bld.args, "target") != "" { return bProgram(bld) }
   const emitted: u8[] = []
   for c in builtChunks() {
     for x in c.b { emitted.push(x) }
@@ -256,10 +275,22 @@ export function buildAfterCompile(
     for i in 0 until dtsLen() { b.push(dtsAt(i) as% u8) }
     bld.dtsText = __str_from_bytes__(b, 0, b.length)
   }
-  if bld.map && !bld.lines {
+  if bld.map {
     return bAsk(bld, BUILD_REALPATH, bDirOf(bld.out), "", [], K_REAL_OUT)
   }
   return bSections(bld)
+}
+
+// Writes the native program just compiled, as a file that can be run.
+function bProgram(bld: Build): i32 {
+  const made: u8[] | NoProgram = if nativeTarget == null { { why: "this compiler makes none", isBug: true } } else { nativeTarget.program() }
+  if made is NoProgram {
+    const code: BuildExit = if made.isBug { EXIT_COMPILER_BUG } else { EXIT_FAILED }
+    return bFail(bld, "Error: no native program: " + made.why, code)
+  }
+  bPut(bld, BUILD_WRITE_BYTES, bld.out, "program", made)
+  bWrote(bld, made.length)
+  return bEnd(bld, 0)
 }
 
 // Resumes with the host's answer to the last request: `found` 0 for a miss, the text and the
@@ -285,7 +316,7 @@ export function buildResume(
   if k == K_OPT_GOT {
     if found != 0 && bUnpack(bld, bytes) { return bAfterOpt(bld) }
     bld.optFresh = true
-    if bld.map { return bAsk(bld, BUILD_SCRATCH, "", "", [], K_MAP_SCRATCH) }
+    if bld.placed { return bAsk(bld, BUILD_SCRATCH, "", "", [], K_MAP_SCRATCH) }
     return bAsk(bld, BUILD_SCRATCH, "", "", [], K_SINK)
   }
   if k == K_MAP_SCRATCH {
@@ -321,7 +352,7 @@ export function buildResume(
   if k == K_RUNG_READ {
     if found == 0 { return bReadBack(bld, bOutLabel(bld)) }
     bld.module = bytes
-    if bld.map {
+    if bld.placed {
       return bAsk(bld, BUILD_READ_BYTES, bld.mapScratch, "", [], K_MAP_READ)
     }
     return bAfterOpt(bld)
@@ -391,7 +422,7 @@ export function buildResume(
 // The source map's rows, then the sections a build does not keep, then the `-O` chain.
 function bSections(bld: Build): i32 {
   bld.module = bld.emitted
-  if bld.map {
+  if bld.placed {
     bld.src = srcRowsRead(bld.emitted) ?? srcNoRows()
     bld.mapText = bMapJson(bld)
     // `vl-src`'s rows describe the emitter's bytes, which binaryen rewrites, so `-O` drops it;
@@ -461,7 +492,7 @@ function bNextStage(bld: Build): i32 {
     const argv: string[] = [bld.sink]
     for p in bld.stages[bld.stageAt] { argv.push(p) }
     for f in BINARYEN_FEATURES { argv.push(f) }
-    if bld.map {
+    if bld.placed {
       for a in ["--input-source-map", bld.mapScratch, "--output-source-map"] {
         argv.push(a)
       }
@@ -478,21 +509,20 @@ function bNextStage(bld: Build): i32 {
 // The module the chain ended with (or the emitter's, with no `-O`): its map and its
 // `sourceMappingURL`, named by the map's file name so the two move together.
 function bAfterOpt(bld: Build): i32 {
-  if bld.map && !bld.lines {
+  // The cache keeps the text without the mark.
+  const map = if bld.placed { srcMapMarked(bld.mapText, bld.module, bld.rung != 0) } else { "" }
+  if bld.map {
     const mp = bld.out + ".map"
-    bPut(bld, BUILD_WRITE_FILE, mp, bld.mapText, [])
+    bPut(bld, BUILD_WRITE_FILE, mp, map, [])
     const url = spFileName(mp)
     bld.module = optMapUrlOf(bld.module, if url == "" { mp } else { url })
+  } else if bld.placed {
+    bld.module = optSectionOf(bld.module, MAP_SECTION, map.bytes())
   }
   if bld.out != "-" { bPut(bld, BUILD_WRITE_BYTES, bld.out, "", bld.module) }
   // Stderr: stdout carries the module and nothing else.
-  if !bRun(bld) {
-    bErr(
-      bld,
-      "wrote " + bOutLabel(bld) + " (" + i32ToStr(bld.module.length) + " bytes)",
-    )
-  }
-  if bld.map && !bld.lines { bErr(bld, "wrote " + bld.out + ".map") }
+  if !bRun(bld) { bWrote(bld, bld.module.length) }
+  if bld.map { bErr(bld, "wrote " + bld.out + ".map") }
   if bld.dts != "" {
     bPut(bld, BUILD_WRITE_FILE, bld.dts, bld.dtsText, [])
     bErr(bld, "wrote " + bld.dts)
@@ -554,16 +584,14 @@ function bBuilt(bld: Build): i32 {
   return bEnd(bld, 0)
 }
 
-// The finished module, counting its objects by line. Its `vl-src` is of other bytes, and the new module has its own.
+// The finished module, counting its objects by line, with a map of its own.
 function bCounting(bld: Build): u8[] {
-  const map = a2lParseMap(bld.mapText)
   const texts: Map<string, string[]> = Map()
   const textOf = (file: string, line: i32) => {
     const lines = texts[file] ?? cliSplitLines(sourceSpelled(file))
     texts[file] = lines
     return if line < 1 || line > lines.length { "" } else { lines[line - 1].trim() }
   }
-  const plain = optStripOf(bld.module, "vl-src")
   const notes = if bld.rung == 0 { [
     {
       file: "",
@@ -571,7 +599,20 @@ function bCounting(bld: Build): u8[] {
       text: "this build stores no list flat; `-O` does, and says why where it does not",
     },
   ] } else { boxedListNotes() }
-  return if map == null { plain } else { countLines(plain, map, textOf, notes) ?? plain }
+  const plain = optStripOf(optStripOf(bld.module, "vl-src"), MAP_SECTION)
+  const counted = countLines(
+    plain,
+    srcPlacesOf(bld.module, null).src,
+    textOf,
+    notes,
+  )
+  if counted == null { return bld.module }
+  const map = srcMapMarked(
+    srcMapText(counted.src, "", ""),
+    counted.bytes,
+    bld.rung != 0,
+  )
+  return optSectionOf(counted.bytes, MAP_SECTION, map.bytes())
 }
 
 function bRun(bld: Build): boolean { return bld.facts[2] == "1" }
@@ -579,6 +620,11 @@ function bRun(bld: Build): boolean { return bld.facts[2] == "1" }
 function bEnd(bld: Build, code: BuildExit): i32 {
   bld.exit = code
   return bAsk(bld, BUILD_DONE, "", "", [], K_NONE)
+}
+
+// Says that the output of `n` bytes is written.
+function bWrote(bld: Build, n: i32) {
+  bErr(bld, "wrote " + bOutLabel(bld) + " (" + i32ToStr(n) + " bytes)")
 }
 
 function bErr(bld: Build, line: string) {
@@ -635,6 +681,8 @@ function bInvalidOut(): string {
 
 // The source map of the loaded rows, its sources named relative to the map's directory.
 function bMapJson(bld: Build): string {
+  // A run's report spells files as the rows do.
+  if !bld.map { return srcMapText(bld.src, "", "") }
   let root = ""
   if bld.realOut != "" && bld.realIn != "" {
     root = spRelative(bld.realOut, bld.realIn)
@@ -665,7 +713,7 @@ function bArgvOut(): string[] {
 
 function bOptions(bld: Build): i32 {
   let o = bNum(bld.facts[0], 0)
-  if bld.map { o = o | O_MAP }
+  if bld.placed { o = o | O_MAP }
   if bld.names { o = o | O_NAMES }
   if bld.wasmtime { o = o | O_ENGINE_WASMTIME }
   return o
@@ -674,7 +722,7 @@ function bOptions(bld: Build): i32 {
 // The chain's result as one stored blob: under a map, the map and a NUL; then the module.
 function bPack(bld: Build): u8[] {
   const v: u8[] = []
-  if bld.map {
+  if bld.placed {
     putText(v, bld.mapText)
     v.push(0)
   }
@@ -684,7 +732,7 @@ function bPack(bld: Build): u8[] {
 
 function bUnpack(bld: Build, b: u8[]): boolean {
   let at = 0
-  if bld.map {
+  if bld.placed {
     while at < b.length && b[at] != 0 { at = at + 1 }
     if at == b.length { return false }
     bld.mapText = __str_from_bytes__(b, 0, at)

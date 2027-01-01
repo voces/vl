@@ -25,6 +25,8 @@ that makes an object. The reasons for a list that is not flat are those of [`fla
 - **Code that `wasm-opt` copied.** Whose a function is, its name says (`name@file:line`), and the start section
   says which one is the top-level code. Code of std in a function of the program counts for
   that function.
+- **Its places.** The code's lines are those that [`module-places`](module-places.md) gives for the finished module, and the counting
+  module carries a marked map of its own.
 - **The host** (`scripts/vl-host/src/main.rs:line_report`) samples stacks and reads `vl:counts` when the program ends, by itself, by
   `exit` or by a trap. It gives both to `compiler/line_report.vl:lineInCommit` in a new instance of the seed, which writes the text.
 - **The notes** (`compiler/flat_notes.vl:boxedNotes`) say the reasons at each line that fills such a list.

@@ -1,7 +1,7 @@
 // Compiles a program by `compiler/core/` (docs/architecture/core/README.md) for `driver.vl`.
 
 import { trapState, workAt } from "./trap_site"
-import { P, dgDropped, i32ToStr, tokStreamLen } from "./ast"
+import { P, dgDropped, i32ToStr } from "./ast"
 import { digestOfText } from "./core/digest"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
@@ -12,7 +12,7 @@ import { stdTable } from "./core/std_table"
 import { intrinsicRecvRow } from "./check_builtin_names"
 import { Boundary } from "./emit_dts"
 import { compileCore } from "./core/program"
-import { Facts, Module, Saved, nothingSaved } from "./core/record"
+import { Facts, Saved, nothingSaved } from "./core/record"
 import { longestChain } from "./core/syntax"
 import { factsBytes, factsOf } from "./core/texts"
 import { Outline } from "./lexer"
@@ -45,14 +45,7 @@ import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
 import { ByteRope, writerNew } from "./gen_state"
 import { hostDemandWords, importsNothing } from "./host_demand"
 import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
-import {
-  srcmapEntryKey,
-  srcmapFileOfTok,
-  srcmapModOfTok,
-  srcmapPlaceOfTok,
-} from "./srcmap"
-import { listed } from "./core_listing"
-import { TypeRow } from "./type_rows"
+import { srcmapEntryKey, srcmapFileOfTok, srcmapPlaceOfTok } from "./srcmap"
 import { vcParseBlocked } from "./tok_load"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { DISCARD, declNameTokOf, nodeTokOf, tokLine } from "./core/tree"
@@ -160,6 +153,7 @@ function offer(
 }
 
 export function recordsKeep(on: i32): i32 {
+  if core.keepsClosed { return 0 }
   core.records.had = if on != 0 { nothingSaved() } else { null }
   core.records.left.clear()
   core.records.given = 0
@@ -343,17 +337,6 @@ function stdExports(done: Done): string {
 }
 
 export function coreProgram(): Built | null { return core.done.asked }
-
-// What `vl type` lists of that program's file, the last of its modules.
-function typeRows(done: Done): TypeRow[] {
-  if done.asked == null { return [] }
-  let home: Module | null = null
-  for _key, m in done.asked.run.modules { home = m }
-  const end = tokStreamLen()
-  let from = end
-  while from > 0 && srcmapModOfTok(from - 1) == 0 { from -= 1 }
-  return if home == null { [] } else { listed(done.asked.run, done.asked.walked, home, from, end) }
-}
 
 // The digest of each module's source.
 type Digest = { src: string, digest: string }
@@ -564,14 +547,19 @@ function setNewCore() {
         bodyTok: (drv, i) => tokOf(drv, core.done, i),
         bodyName: (i) => nameOf(core.done, i),
       },
-      typeRows: () => typeRows(core.done),
       boxedLists: () => core.done.boxed,
     },
   )
 }
 
 // Has each build for `-O` make its program for machine code, which `closedProgram` gives, and no wasm file.
-export function keepClosed() { core.keepsClosed = true }
+// Such a build reads and leaves no records: a program for machine code has functions of its own in place of the host's,
+// and a module's record doesn't say which it calls.
+export function keepClosed() {
+  recordsKeep(0)
+  core.records.taken = false
+  core.keepsClosed = true
+}
 // The program that the last build compiled, or null.
 export function closedProgram(): Closed | null { return core.done.closed }
 

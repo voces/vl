@@ -118,7 +118,6 @@ function argsValueFlags(cmd: string): string[] {
   if cmd == "build" { return ["-o", "--compiler", "--dts"] }
   if cmd == "check" { return ["--compiler", "--severity", "--exclude"] }
   if cmd == "fmt" { return ["--compiler"] }
-  if cmd == "type" { return ["--compiler", "--at"] }
   if cmd == "test" {
     return ["--compiler", "-t", "--jobs", "--exclude", "--extern"]
   }
@@ -597,7 +596,13 @@ function argsIsWasm(bytes: u8[]): boolean {
 const BUILD_FLAGS = [
   "--wat", "--source-map", "--low-memory-unused", "--concise",
 ]
-const BUILD_EQ_FLAGS = ["--low-memory-unused=", "--root=", "--engine="]
+const BUILD_EQ_FLAGS = [
+  "--low-memory-unused=", "--root=", "--engine=", "--target=",
+]
+// What `vl build --target=` takes, and the flags that go with it; the others are about a wasm module.
+const TARGET = "linux-x64"
+const TARGET_FLAGS = ["-o", "-O", "-O3", "--concise", "--compiler"]
+const TARGET_USAGE = "`--target=linux-x64` is the one target; leave the flag out for a WebAssembly module"
 // `--root=` with no directory: the host reads the flag's value (modules.md M3.7).
 export const ROOT_EMPTY = "`--root=` takes a directory, e.g. `--root=.`"
 // The prefixes of the layout flags, which the layout pass reads, and refuses misspelled in its
@@ -615,9 +620,25 @@ function argsBuild(cl: CmdLine): i32 {
   // `--keep-invalid`'s value; a path that begins with `-` is given after `--`.
   let input = ""
   let hasInput = false
+  // The `--target=` flag, and the first flag that is about a module.
+  let target = ""
+  let ofModule = ""
   let i = 0
   while i < cl.args.length {
     const a = cl.args[i]
+    if startsWith(a, "--target=") {
+      if a != "--target=" + TARGET {
+        return argsUsage(cl, "`" + a + "` — " + TARGET_USAGE)
+      }
+      target = a
+    } else if argsDashed(a)
+      && a != "-"
+      && a != "--"
+      && ofModule == ""
+      && !TARGET_FLAGS.includes(a)
+      && !startsWith(a, "--root=") {
+      ofModule = a
+    }
     if a == "--" {
       if hasInput || i + 2 < cl.args.length || i + 1 >= cl.args.length {
         return argsBuildErr(
@@ -648,6 +669,13 @@ function argsBuild(cl: CmdLine): i32 {
           if startsWith(a, p) { known = true }
         }
         if a == "--engine" { return argsBuildErr(cl, ENGINE_BARE, a) }
+        if a == "--target" {
+          return argsBuildErr(
+            cl,
+            "`--target` takes its value after `=`: " + TARGET_USAGE,
+            a,
+          )
+        }
         if !known { return argsBuildErr(cl, "unknown flag `" + a + "`", a) }
         if a == "--root=" { return argsBuildErr(cl, ROOT_EMPTY, a) }
       } else if hasInput {
@@ -681,8 +709,28 @@ function argsBuild(cl: CmdLine): i32 {
   // input with `.wasm` for `.vl`; `-` is stdout.
   let out = input
   if endsWith(out, ".vl") { out = out.slice(0, out.length - 3) }
-  out = out + ".wasm"
   const o = argsIndex(cl.args, "-o")
+  if target != "" {
+    if ofModule != "" {
+      return argsUsage(
+        cl,
+        "`"
+          + ofModule
+          + "` is about a WebAssembly module, and `--target=linux-x64` writes a native program — drop one of them",
+      )
+    }
+    if out == input && o + 1 >= cl.args.length {
+      return argsUsage(
+        cl,
+        "`"
+          + input
+          + "` doesn't end in `.vl`, so name the program with `-o`",
+      )
+    }
+    argsPut(cl, "target", TARGET)
+  } else {
+    out = out + ".wasm"
+  }
   if o + 1 < cl.args.length { out = cl.args[o + 1] }
   argsPut(cl, "out", out)
   argsPutAfter(cl, "compiler", "--compiler")
@@ -692,7 +740,7 @@ function argsBuild(cl: CmdLine): i32 {
     if cl.stdoutTty {
       return argsFail2(
         cl,
-        "vl build: `-o -` writes a binary module to stdout, but stdout is a terminal",
+        "vl build: `-o -` writes a binary file to stdout, but stdout is a terminal",
         "    redirect it (`-o - > out.wasm`) or pipe it (`-o - | …`)",
       )
     }
@@ -908,7 +956,7 @@ function argsBuildErr(cl: CmdLine, msg: string, token: string = ""): i32 {
   lines.push(
     "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, "
       + argsSharedUsage()
-      + ", --wat, --keep-invalid <path>, --source-map, --engine=<name>, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
+      + ", --wat, --keep-invalid <path>, --source-map, --engine=<name>, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n>, --target=linux-x64 and --root=<dir>; `vl help build` shows each.",
   )
   return argsEnd(cl, lines)
 }

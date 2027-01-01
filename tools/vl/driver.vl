@@ -20,6 +20,7 @@ import {
   readFile,
   readTextFile,
   realPath,
+  removeFile,
   removeTree,
   writeFile,
 } from "std:fs"
@@ -377,13 +378,30 @@ function serve(cmd: i32) {
       if ask.path == "-" {
         stdout.writeBytes(ask.bytes)
       } else {
-        must(writeFile(ask.path, ask.bytes))
+        let bad = writeFile(ask.path, ask.bytes)
+        // A program that runs can't be written over, but its name can go to a new file.
+        if bad != null && ask.data == "program" && bad.code == EBUSY {
+          must(removeFile(ask.path))
+          bad = writeFile(ask.path, ask.bytes)
+        }
+        must(bad)
+        if ask.data == "program" { letRun(ask.path) }
       }
     }
     24 => cliAnswer(true, scratchFile(), [])
     29 => must(ensureDir(ask.path.dirname()))
     _ => stop("this build of the compiler runs no programs", 2)
   }
+}
+
+// What `IoError.code` says of a program that runs, which can't be written over.
+const EBUSY = 10
+
+// Lets file `path` be run. A device stays as it is, and so does a file that can be run already.
+function letRun(path: string) {
+  const line = "[ ! -f \"$0\" ] || [ -x \"$0\" ] || chmod +x -- \"$0\""
+  const r = runProgram("sh", ["-c", line, path])
+  if r is IoError || r.code != 0 { stop("cannot make `\{path}` a program") }
 }
 
 // Whether colour codes may reach standard stream `fd`: a terminal, unless `$NO_COLOR` is set or
@@ -421,9 +439,7 @@ function stdFacts(): string[] {
 function argvOf(given: string[]): string[] {
   const cmd = if given.length == 0 { "" } else { given[0] }
   const rest = given.slice(1, given.length)
-  if ["check", "fmt", "type", "test", "addr2line"].includes(cmd) {
-    return given
-  }
+  if ["check", "fmt", "test", "addr2line"].includes(cmd) { return given }
   const facts = match cmd {
     "build" => ["0"]
     // The facts of a build that a run has none of are empty; then `--root` and whether stdin is a terminal.
@@ -474,9 +490,7 @@ function refuse(given: string[]) {
     }
   }
   // `vl std`, a help screen and an unknown command take no `--compiler`: the parser refuses it.
-  const served = [
-    "build", "check", "fmt", "type", "seed", "addr2line", "run", "test",
-  ]
+  const served = ["build", "check", "fmt", "seed", "addr2line", "run", "test"]
   if !served.includes(cmd) { return }
   for a in rest {
     if a == "--compiler" {
