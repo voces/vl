@@ -61,6 +61,10 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 (`Solve.tries`). Once the ring has settled, `solve.vl:asksFirm` has it walked anew without those to blame, until none is
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
+A number may still be to blame for what is wrong somewhere that the call doesn't lead to, such as in a function that the
+one called returns. Once the module has settled, its search for those finds such a number too, and the call keeps it an
+`i32` (`Run.shortArgs`, [Numbers](numbers.md)).
+
 Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
 numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused
 with a message that asks for the types of the parameters (`Solve.crowded`), and nothing more is asked in that program. So
@@ -95,13 +99,8 @@ once the program's instances are filled.
 
 ## Gaps
 
-- Of functions handed over within a record, a list or a union, `((t: T) => T) | null` among them, nothing is asked:
-  `ap(1, { f: (v) => xs[v] })` is refused where `ap` puts the number in an `i64`, and `ap(1, (v) => xs[v])` is not.
 - A whole number stays an `i32` where the function stores it, or its caller the result, in an unannotated list, map or
   field that began with an `i32`: that refuses an `i64`, as a declared one does.
-- A whole number that the function puts in an `i64` and one handed over in the call stores in an unannotated variable,
-  list or field from outside is an `i64` there, and refused where that goes to an `i32`: `keep(1, (q) => { at = q })`,
-  `xs[at]`. A `let` in its place stays an `i32` (`module.vl:asksOwn`).
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
