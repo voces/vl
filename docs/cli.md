@@ -43,6 +43,18 @@ where the module names it, or else from `app.wasm.map`. The map has a mark of th
 that of another build gives no lines instead of wrong ones. For a module that is already in use, build again
 with the same flags and `--source-map`, which moves no code, and give the trap's offset to `vl addr2line`.
 
+## Modules for a web page or Node
+
+A module for a page or for Node is loaded by `@voces/vl-runtime`, which has no files, processes, servers, arguments or environment
+to give it. Loading refuses a program that needs one. `vl build app.vl --target=browser`, or `--target=node`, says so while it
+builds, at each such call:
+
+```text
+[ERROR]: `readTextFile` needs `std:fs`, which a web page doesn't have: declare an `extern function` and have the page provide it
+```
+
+Both refuse the same calls, also those that `-O` would remove. The module is the same as without the flag.
+
 ## Native programs for Linux
 
 `vl build app.vl --target=linux-x64 -o app` writes a program for Linux on x86-64 instead of a WebAssembly module: one

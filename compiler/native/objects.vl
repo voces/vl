@@ -1,11 +1,11 @@
 // Objects: making records, reading and writing their parts, and telling them apart by type.
 //
-// An object is reached as `r14 + 8 * reference`. An address into one (`lea` from r14) is good until the next call or new
+// An object is reached as `HEAP_START + 8 * reference`. An address into one is good until the next call or new
 // object, and the checker forgets it there.
 import { includes, mapIndexed, reduce } from "std:array"
 import { max } from "std:math"
 import { HeapPart } from "../heap_types"
-import { OStr, OVar, Opnd, RGlobalGet, RRawOp, irOpndRep } from "../ir"
+import { OVar, Opnd, RGlobalGet, RRawOp, irOpndRep } from "../ir"
 import { repIsNonNull, repStoreHeap } from "../ir_rep_store"
 import { callAt, keptAt, laterAt } from "./chains"
 import { isRare, makes, rhsOf } from "./frames"
@@ -14,97 +14,52 @@ import {
   Gen,
   NEXT,
   ROOM_END,
-  RegKind,
   SLOTS,
-  Test,
-  XMM1,
   fnLabel,
   handsOver,
-  inPlace,
   inReg,
-  inSse,
-  isReg,
-  isSse,
   kindIn,
-  mov,
-  movBits,
-  movKind,
   moveAll,
   moveOf,
   placeAt,
   placeOf,
   refuse,
   slotsOf,
-  textBits,
-  trapTo,
+  sourceOf,
 } from "./gen"
-import { youngEnd } from "./collect"
-import { FLOAT_SAVED, SAVED, argHomes, lastsIn } from "./homes"
 import {
-  HEAD_BITS,
-  LARGEST,
-  STEP,
-  STEP_BITS,
-  headOf,
-  numbersOf,
-  partBytes,
-} from "./layout"
-import { Mem, Place, tagPlace } from "./machine"
-import {
-  CC_A,
-  CC_AE,
-  CC_BE,
-  CC_E,
-  CMP,
-  LEA,
-  MOV,
-  MOV16_TO,
-  MOV8_TO,
-  MOVSD,
-  MOVSD_TO,
-  MOVSS,
-  MOVSS_TO,
-  MOVSX16,
-  MOVSX8,
-  MOVUPS,
-  MOVUPS_TO,
-  MOVZX16,
-  MOVZX8,
-  MOV_TO,
-  R11,
-  R14,
-  RAX,
-  RCX,
-  RDX,
-  RSP,
-  SHR,
-  SUB,
-  TEST,
+  F1,
+  RegKind,
+  STACK,
+  Source,
+  T0,
+  T1,
+  T2,
+  T3,
+  Test,
+  Width,
   bind,
-  call as callTo,
-  callSmall,
-  ins,
-  insImm,
-  jcc,
-  jmp,
+  callOf,
+  inSse,
   memAt,
+  mov,
+  movBits,
   movImm,
   newLabel,
-  shift,
   stand,
-  storeImm,
-  storeImm8,
-} from "./x64"
+  trapTo,
+  when,
+  whenIs,
+} from "./asm"
+import { youngEnd } from "./collect"
+import { FLOAT_SAVED, SAVED, argHomes, lastsIn } from "./homes"
+import { LARGEST, STEP, headOf, inObject, numbersOf } from "./layout"
+import { Mem, Place, tagPlace } from "./machine"
 
 const NO_OBJECT = "null reference"
 const BAD_CAST = "cast failure"
 
 // ── parts ────────────────────────────────────────────────────────────────────
-
-// The place `disp` bytes into the object that register `r` refers to.
-export function inObject(r: i32, disp: i32): Mem {
-  return { base: R14, index: r, scale: STEP_BITS, disp }
-}
 
 // Part `i` of the objects of type `heap`, and how far into them it stands.
 type Part = { of: HeapPart, at: i32 }
@@ -126,12 +81,11 @@ function heapOf(fn: Fn, o: Opnd): i32 {
 }
 
 function trapNull(g: Gen, r: i32) {
-  ins(g.a, TEST, true, r, r)
-  jcc(g.a, CC_E, trapTo(g, NO_OBJECT))
+  whenIs(g.a, r, "eq", 0, trapTo(g.a, NO_OBJECT))
 }
 
 // The register that has the reference `o`, or `t` once it is there; the program stops where it is null.
-export function objectIn(g: Gen, fn: Fn, o: Opnd, t: i32 = RAX): i32 {
+export function objectIn(g: Gen, fn: Fn, o: Opnd, t: i32 = T0): i32 {
   const r = inReg(g, fn, o, t)
   if !repIsNonNull(fn.f.reps, irOpndRep(fn.f, o)) { trapNull(g, r) }
   return r
@@ -159,30 +113,16 @@ export function loadPart(
   to: Place,
   signed: boolean,
 ) {
-  const a = g.a
-  const wide = partBytes(p, g.table.sizes) == 8
-  if p.hpAs == "v128" {
-    const t = if to is i32 { to } else { XMM1 }
-    ins(a, MOVUPS, false, t, from)
-    movKind(a, to, t, "v128")
-  } else if p.hpAs == "f32" || p.hpAs == "f64" {
-    const t = if isSse(to) && to is i32 { to } else { XMM1 }
-    ins(a, if wide { MOVSD } else { MOVSS }, false, t, from)
-    if !isSse(to) { mov(a, to, t) }
-  } else {
-    // Four bytes clear the other half of the register, which a reference needs.
-    const code = match p.hpAs {
-      "i8" => if signed { MOVSX8 } else { MOVZX8 }
-      "i16" => if signed { MOVSX16 } else { MOVZX16 }
-      _ => MOV
-    }
-    const t = if isReg(to) && to is i32 { to } else { RAX }
-    ins(a, code, wide, t, from)
-    if !isReg(to) { mov(a, to, t) }
-  }
+  // Four bytes clear the other half of the register, which a reference needs.
+  g.a.m.read(g.a, widthOf(g, p), from, if signed { 32 } else { 0 }, to)
 }
 
-// Writes `o` to the place `to` of a part `p`. It uses xmm1 and `t`, a scratch register. For a reference the caller says by
+function widthOf(g: Gen, p: HeapPart): Width {
+  if p.hpAs != "ref" { return p.hpAs }
+  return if g.table.sizes.ref == 8 { "i64" } else { "i32" }
+}
+
+// Writes `o` to the place `to` of a part `p`. It uses `F1` and `t`, a scratch register. For a reference the caller says by
 // `isHeard` that the object is a new one, or that it makes the marks itself.
 export function putPart(
   g: Gen,
@@ -190,43 +130,14 @@ export function putPart(
   p: HeapPart,
   to: Mem,
   o: Opnd,
-  t: i32 = RCX,
+  t: i32 = T1,
   isHeard: boolean = false,
 ) {
   if p.hpAs == "ref" && !isHeard {
     g.wrong.push(fn.f.irName + ": a write of a reference without a mark")
   }
-  const a = g.a
-  if p.hpAs == "v128" {
-    return ins(a, MOVUPS_TO, false, inReg(g, fn, o, XMM1), to)
-  }
-  const bytes = partBytes(p, g.table.sizes)
-  const wide = bytes == 8
-  if !(o is OVar) {
-    const bits = if o is OStr { textBits(g, o) } else { o.oiBits }
-    if bytes == 1 { return storeImm8(a, to, (bits as% i32) & 255) }
-    const v = if wide { bits } else { (bits as% i32) as i64 }
-    if bytes == 2 {
-      movImm(a, t, v & 65535)
-      return ins(a, MOV16_TO, false, t, to)
-    }
-    if v >= -2147483648 && v <= 2147483647 {
-      return storeImm(a, wide, to, v as% i32)
-    }
-    movImm(a, t, v)
-    return ins(a, MOV_TO, wide, t, to)
-  }
-  const kind = kindIn(g, fn, o, "a part")
-  if !inSse(kind) {
-    const code = match bytes {
-      1 => MOV8_TO
-      2 => MOV16_TO
-      _ => MOV_TO
-    }
-    return ins(a, code, wide, inReg(g, fn, o, t), to)
-  }
-  const code = if wide { MOVSD_TO } else { MOVSS_TO }
-  ins(a, code, false, inReg(g, fn, o, XMM1), to)
+  const from = if o is OVar { inReg(g, fn, o, if inSse(kindIn(g, fn, o, "a part")) { F1 } else { t }) } else { sourceOf(g, fn, o) }
+  g.a.m.write(g.a, widthOf(g, p), from, to, t)
 }
 
 // Writes the reference `o` to part `p` at `to`, in the object `of`, one that the program had before. Every such write is
@@ -238,35 +149,35 @@ export function putRef(
   p: HeapPart,
   to: Mem,
   o: Opnd,
-  t: i32 = RCX,
+  t: i32 = T1,
 ) {
   if !p.hpMut { g.wrong.push(fn.f.irName + ": a write to a fixed reference") }
   putPart(g, fn, p, to, o, t, true)
   if !(o is OVar) { return }
   const a = g.a
   const done = newLabel(a)
-  isYoung(g, inReg(g, fn, o, t), t)
-  jcc(a, CC_AE, done)
-  insImm(a, CMP, true, inReg(g, fn, of, t), youngEnd(g.shape))
-  jcc(
+  unlessYoung(g, inReg(g, fn, o, t), t, done)
+  whenIs(
     a,
-    CC_AE,
+    inReg(g, fn, of, t),
+    "geu",
+    youngEnd(g.shape),
     behind(g, fn, () => {
-      ins(a, LEA, true, RAX, to)
-      ins(a, LEA, true, RCX, memAt(RAX, g.table.sizes.ref))
-      callSmall(a, g.runtime.note, [RAX, RCX], NOTE_LOSES)
-      jmp(a, done)
+      a.m.address(a, T0, to)
+      a.m.address(a, T1, memAt(T0, g.table.sizes.ref))
+      a.m.callSmall(a, g.runtime.note, [T0, T1], NOTE_LOSES)
+      a.m.jump(a, done)
     }),
   )
   bind(a, done)
 }
 
-export const NOTE_LOSES = [RAX, RCX, RDX, R11]
+export const NOTE_LOSES = [T0, T1, T2, T3]
 
-// Sets the flags so that the reference in `r` is one to a new object where it is below: neither null nor an old one.
-export function isYoung(g: Gen, r: i32, t: i32) {
-  ins(g.a, LEA, true, t, memAt(r, -1))
-  insImm(g.a, CMP, true, t, youngEnd(g.shape) - 1)
+// Goes to `to` unless the reference in `r` is one to a new object: neither null nor an old one. It uses `t`.
+export function unlessYoung(g: Gen, r: i32, t: i32, to: i32) {
+  g.a.m.address(g.a, t, memAt(r, -1))
+  whenIs(g.a, t, "geu", youngEnd(g.shape) - 1, to)
 }
 
 // Writes `v` to part `i` of the object `o`, as `getPart` reads it.
@@ -297,10 +208,10 @@ export function getGlobal(
   to: Place,
   kind: RegKind,
 ) {
-  if !r.ggNonNull { return movKind(g.a, to, from, kind) }
-  mov(g.a, RAX, from)
-  trapNull(g, RAX)
-  mov(g.a, to, RAX)
+  if !r.ggNonNull { return g.a.m.move(g.a, to, from, kind) }
+  mov(g.a, T0, from)
+  trapNull(g, T0)
+  mov(g.a, to, T0)
 }
 
 // ── new objects ──────────────────────────────────────────────────────────────
@@ -319,45 +230,52 @@ export function makeRecord(
   newObject(g, fn, heap, l.size)
   for o, i in parts {
     const p = partOf(g, heap, i)
-    if p != null { putPart(g, fn, p.of, inObject(RAX, p.at), o, RCX, true) }
+    if p != null { putPart(g, fn, p.of, inObject(T0, p.at), o, T1, true) }
   }
-  mov(g.a, to, RAX)
+  mov(g.a, to, T0)
 }
 
-// Puts a reference to a new object of `size` bytes in rax, with its header. Its parts are to be read behind that, since the
+// Puts a reference to a new object of `size` bytes in `T0`, with its header. Its parts are to be read behind that, since the
 // objects before it may move.
 export function newObject(g: Gen, fn: Fn, heap: i32, size: i32) {
   const a = g.a
   const head = headOf(g.table, heap)
   if head == null { return refuse(g, "an object of no type") }
   const have = newLabel(a)
-  mov(a, RAX, NEXT)
-  ins(a, LEA, true, RCX, memAt(RAX, size ~/ STEP))
-  ins(a, CMP, true, RCX, ROOM_END)
+  mov(a, T0, NEXT)
+  a.m.address(a, T1, memAt(T0, size ~/ STEP))
   const id = fn.now
-  jcc(
+  when(
     a,
-    CC_A,
+    T1,
+    "gtu",
+    ROOM_END,
     behind(g, fn, () => {
-      movImm(a, RCX, (size ~/ STEP) as i64)
+      movImm(a, T1, (size ~/ STEP) as i64)
       findRoom(g, fn, id)
-      jmp(a, have)
+      a.m.jump(a, have)
     }),
   )
-  mov(a, NEXT, RCX)
+  mov(a, NEXT, T1)
   bind(a, have)
-  storeImm(a, g.table.sizes.header == 8, inObject(RAX, 0), head)
+  a.m.write(
+    a,
+    if g.table.sizes.header == 8 { "i64" } else { "i32" },
+    { bits: head },
+    inObject(T0, 0),
+    T3,
+  )
 }
 
 // The label of code that `write` writes behind the function. It may go back only to a label that is bound whatever
-// `x64.vl:isOver` says, which doesn't know of it yet.
+// `asm.vl:isOver` says, which doesn't know of it yet.
 export function behind(g: Gen, fn: Fn, write: () => void): i32 {
   const label = newLabel(g.a)
   fn.slow.push({ label, at: g.a.place, write })
   return label
 }
 
-// Finds room for an object of rcx steps that statement `id` makes: its place in rax.
+// Finds room for an object of `T1` steps that statement `id` makes: its place in `T0`.
 export function findRoom(g: Gen, fn: Fn, id: i32) {
   keeping(g, fn, id, (kept) => callAt(g, g.runtime.more, 0, kept))
 }
@@ -377,12 +295,12 @@ function keeping(g: Gen, fn: Fn, id: i32, run: (kept: i32[]) => void) {
   })
   for v, i in saves {
     const at = spills[i]
-    movKind(a, at, placeOf(g, fn, v), fn.varKinds[v])
+    a.m.move(a, at, placeOf(g, fn, v), fn.varKinds[v])
     if fn.varKinds[v] == "ref" && !(at is i32) { kept.push(at.disp) }
   }
   run(kept)
   for v, i in saves {
-    movKind(
+    a.m.move(
       a,
       placeAt(fn, fn.homes[v]),
       tagPlace(spills[i], 2 * v),
@@ -397,12 +315,12 @@ export function rareCall(g: Gen, fn: Fn, at: i32, args: Opnd[]) {
   keeping(g, fn, fn.now, (kept) => {
     const homes = argHomes(args.map((o) => kindIn(g, fn, o, "an argument")))
     const to = homes.map(
-      (h): Place => if h >= 0 { h } else { memAt(RSP, 8 * (-1 - h)) },
+      (h): Place => if h >= 0 { h } else { memAt(STACK, 8 * (-1 - h)) },
     )
     moveAll(a, to.mapIndexed((p, i) => moveOf(g, fn, p, args[i])))
     for p, i in to { handsOver(g, p, args[i]) }
     const print_ = if at < g.p.imports.length { g.runtime.prints[g.p.imports[at]] } else { null }
-    if print_ != null { callTo(a, print_, 0) }
+    if print_ != null { callOf(a, print_, 0) }
     else if g.fns.has(at) { callAt(g, fnLabel(g, at), fn.room, kept) }
     else { refuse(g, "a rare call") }
   })
@@ -449,38 +367,24 @@ export function writeSlow(g: Gen, fn: Fn) {
 
 // ── types ────────────────────────────────────────────────────────────────────
 
-// Asks whether the object that register `r` refers to is a `heap`; null is none, since the heap starts with a 0.
-function isA(g: Gen, r: i32, heap: i32): Test {
-  const a = g.a
+// Whether the object of `object` is a `heap`; null is none, since the heap starts with a 0.
+function isA(g: Gen, object: Source, heap: i32): Test {
   const ns = numbersOf(g.table, heap)
   if ns == null || ns[0] > ns[1] {
     refuse(g, "a test for no type")
-    return { cc: CC_E, nan: null }
+    return { object, first: 0, last: 0 }
   }
-  ins(a, MOV, false, RCX, inObject(r, 0))
-  shift(a, SHR, false, RCX, HEAD_BITS)
-  if ns[0] == ns[1] {
-    insImm(a, CMP, false, RCX, ns[0])
-    return { cc: CC_E, nan: null }
-  }
-  insImm(a, SUB, false, RCX, ns[0])
-  insImm(a, CMP, false, RCX, ns[1] - ns[0])
-  return { cc: CC_BE, nan: null }
+  return { object, first: ns[0], last: ns[1] }
 }
 
-// Sets the flags for the boolean that `r` gives of references, or answers null where it is no test.
+// The test for the boolean that `r` gives of references, or null where it is none.
 export function refTest(g: Gen, fn: Fn, r: RRawOp): Test | null {
   const x = r.rwArgs
-  if r.rwOp == "ref.test" { return isA(g, inReg(g, fn, x[0], RAX), r.rwHeap) }
-  if r.rwOp == "ref.eq" {
-    ins(g.a, CMP, true, inReg(g, fn, x[0], RAX), inPlace(g, fn, x[1], RCX))
-  } else if r.rwOp == "ref.is_null" {
-    const o = inReg(g, fn, x[0], RAX)
-    ins(g.a, TEST, true, o, o)
-  } else {
-    return null
-  }
-  return { cc: CC_E, nan: null }
+  if r.rwOp == "ref.test" { return isA(g, sourceOf(g, fn, x[0]), r.rwHeap) }
+  const isNull = r.rwOp == "ref.is_null"
+  if r.rwOp != "ref.eq" && !isNull { return null }
+  const y = if isNull { { bits: 0 } } else { sourceOf(g, fn, x[1]) }
+  return { asks: "eq", x: sourceOf(g, fn, x[0]), y, ofKind: "ref" }
 }
 
 // Puts the value of the operation `r` on references at `to`.
@@ -491,18 +395,15 @@ export function rawRef(g: Gen, fn: Fn, r: RRawOp, to: Place) {
     "struct.new" => makeRecord(g, fn, r.rwHeap, r.rwArgs, to)
     "ref.null" => movBits(a, to, "ref", 0)
     "ref.as_non_null" => {
-      const o = inReg(g, fn, r.rwArgs[0], RAX)
+      const o = inReg(g, fn, r.rwArgs[0], T0)
       trapNull(g, o)
       mov(a, to, o)
     }
     "ref.cast" => {
-      const o = inReg(g, fn, r.rwArgs[0], RAX)
+      const o = inReg(g, fn, r.rwArgs[0], T0)
       const fine = newLabel(a)
-      if r.rwImm == 1 {
-        ins(a, TEST, true, o, o)
-        jcc(a, CC_E, fine)
-      }
-      jcc(a, isA(g, o, r.rwHeap).cc ^ 1, trapTo(g, BAD_CAST))
+      if r.rwImm == 1 { whenIs(a, o, "eq", 0, fine) }
+      g.a.m.goIf(g.a, isA(g, o, r.rwHeap), false, trapTo(g.a, BAD_CAST))
       bind(a, fine)
       mov(a, to, o)
     }
