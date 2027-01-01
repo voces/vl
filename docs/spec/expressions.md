@@ -450,8 +450,10 @@ These rules apply at every depth. Fields that a type does not show are compared 
 > values, so `==` asks whether two values are the same, not which member they came from. Records with other
 > field names are refused by choice, so that `==` only compares fields that both types show.
 
-> Status: partial: no warning where a narrowing makes a comparison impossible for a record, list, map or set with a `new`
-> type in it, if the narrowing asked for the base of that type.
+> Status: partial: no warning where a narrowing makes a comparison impossible for a record, list, map or set
+> with a `new` type in it, if the narrowing asked for the base of that type. Two lists or records that are both
+> written in the comparison, or made there by `.map`, are compared although their number types differ, if one of
+> these types holds the numbers of both.
 
 ### <a id="e3-1b"></a>**E3.1b** Comparing empty lists, maps and sets
 
@@ -714,6 +716,8 @@ print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 
 > silently do another shift. A literal has no size until its use gives it one. If nothing does, a count of
 > 32 to 63 can only mean a 64-bit shift.
 
+> Status: partial: where a `u32` or a small integer is asked for, a constant count of 32 or more is refused too.
+
 ## <a id="e7"></a>E7. Assignment
 
 ### <a id="e7-1"></a>**E7.1** An assignment has a value
@@ -839,8 +843,6 @@ For `as%`, see [E8.4a](#e8-4a).
 
 > Why: A cast converts a value and does not annotate a literal. If it did, `300 as% u8` would be refused,
 > since 300 is no `u8`, but it should give 44.
-
-> Status: partial: where a `u32` is asked for or cast to, `>>>` and `~` of a decimal number past 32 bits drop its high bits.
 
 ### <a id="e8-2"></a>**E8.2** What happens when a cast fails
 

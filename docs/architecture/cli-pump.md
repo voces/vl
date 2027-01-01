@@ -50,6 +50,7 @@ compile was told of.
 - **The verdict on a module.** `CMD_VALIDATE` and `CMD_COMPILED` ask for it. The Rust host asks its engine
   (`engine_verdict`); `tools/vl/driver.vl:verdictOn` asks `tools/vl/wasm_valid.vl:invalid`, which refuses what it has no
   rule for and reads the module with the readers of `compiler/wasm_read.vl`, which fail on a number that none has.
+- **A write that fails** leaves a plain file as it was, and no new file (`driver.vl:write`, `main.rs:write_file`).
 - **Its kept results** (`tools/vl/compile_cache.vl`). A kept result is served only where every fact that its compile was
   told, of a file, a folder, a tool or by way of another kept result, has the same digest again. Each fact has a key:
   `driver.vl` notes it as the compiler is told it (`noteRead`), and `driver.vl:askAgain` asks for it anew, without ending
@@ -94,6 +95,11 @@ compile was told of.
   numbers end when `compiler/cli.vl` exports them, and the copy when the compiler finds a module's root itself.
 - `tools/vl/driver.vl` has a copy (`argvOf`, `refuse`) of which commands take the host's facts and which take
   `--compiler`. It goes when the compiler exports them.
+- `tools/vl/driver.vl` has copies of what the environment tells a compile (`chainFacts`, `armCompiler`), of how many threads
+  a tool gets (`coresFor`) and of how a file is written (`write`, `writeProgram`). The Rust host's go with that host; the
+  numbers of the `-O` switches end when `compiler/opt_pipe.vl` exports them.
+- `driver.vl:osError` turns WASI's numbers back into the system's, the inverse of `native/linux.vl:wasi`, which merges
+  some and calls what it doesn't have an I/O error. It goes when a failure carries the system's own number.
 - `tools/vl/native.vl` plans `vl test`, `vl run --batch` and `vl check` of several files as the Rust host does: how many
   compile, check and run at once, `$VL_JOBS`, how many cases compile before they run, and going on behind a test or a
   file that ended the program. The Rust host's copy goes with that host. `native.vl` and `native/tests.vl` also

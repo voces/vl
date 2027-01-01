@@ -7,13 +7,15 @@
 A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
 may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
 
-It is a part of [`core`](README.md): one question is answered in one place, `jobs.vl:findingsOf`. A function that it passes
-changes nothing and reads nothing that other code can change or see meanwhile. Code that has no rule here is refused.
+**Invariant.** A function that `findingsOf` passes gives one result on any thread, for its input and for a copy of it, and changes
+no object that it didn't make.
+
+It is a part of [`core`](README.md): one question is answered in one place, `jobs.vl:findingsOf`. Code that has no rule here is refused.
 
 ## How it works
 
 `jobs.vl:findingsOf` takes an instance, which is a function at the types of one call, once the program is walked. A
-generic function can so be a job for one caller and none for another. It gives what it finds first of each of three kinds,
+generic function can so be a job for one caller and none for another. It gives what it finds first of each of four kinds,
 since a caller may one day allow one kind and not another:
 
 | Kind | What it is |
@@ -21,6 +23,7 @@ since a caller may one day allow one kind and not another:
 | `shares` | it reads or writes a module variable that can change, changes its input, or uses raw memory |
 | `outside` | it prints, reads a clock, files, random bytes or a variable of the host, or calls an `extern` |
 | `form` | a function crosses from one thread to the other, or something has no rule |
+| `copy` | it can tell its input from a copy of it, by what a constant holds |
 
 Each finding has the functions that lead to it from the job, by the shortest way, and `jobWords` makes the sentence:
 "`moveUnit` can't be a job: it calls `log`, which prints". Where the way ends in functions of std, only the first of
@@ -41,6 +44,15 @@ closures and maps. It gives the objects that a function changes, and which call 
 (`changeOf`). `findingsOf` hands it the same functions for each call through a type, and sets `Effects.byField`, so that the
 fields of a parameter are told apart: a callback that counts in one variable and reads the input by another changes only
 the first. A change is told by the field, and the caller finds what is in it, so two fields that hold one list are no gap.
+What a function makes and gives back is told apart too, each object by the statement that made it (`Effects.sites`), and so
+are the fields, elements, keys and values in it. So a helper may put the input and the job's own lists into one record.
+
+**What tells a copy.** A job gets its input as it is or as a copy, in which
+the same records are the same. So `other === me` has one answer for both where both are of the input. `p === ORIGIN` for a
+constant has two. `effects.vl` notes each two places whose objects `===` compares (`Effect.meets`), carries them to the callers as it does
+changes, and `meetOf` gives the way to one where just one of the two came in by a parameter. An object that the job made
+is in none, since it is the same as no other. A look in an identity map compares the key with those of the map, and a `==` of two such
+maps compares their keys. A `ref.eq` that only saves work is marked `UNSEEN`; any other counts.
 
 **Constants.** `job_constants.vl:whyNotRead` says whether a job may read a module variable. It goes by the text and the top
 level of the module that declares it, so no importer changes the answer for a library:
@@ -49,11 +61,19 @@ level of the module that declares it, so no importer changes the answer for a li
 - Anything else has to be made by the module itself and be left nowhere else, by itself or in another object
   (`effects.vl:keptAlone`). Where the top level gets functions out of a variable, each call through a type
   may keep what it gets and give what others hold.
-- Then either its type lets nobody write it or anything in it, as `readonly i32[]` does, or nothing exports it and each
+- Then either its type lets nobody write it or anything in it, as `readonly i32[]` does (`isSettled`), or nothing exports it and each
   mention of it only reads. A mention reads that leads to a number or a text, is walked by a `for`, gives a name to a part
   that is only read, or hands a part to a function that only reads that parameter. Names are all that is looked at, so
   another variable of the same name counts as the constant. A method is the module's own only where the text shows that no
   other can be meant (`isOwnMethod`): what stands before the dot is a parameter written to be of the type of its `self`.
+
+A record shows what it was made with to code that tests for that type. So a type settles nothing for a constant that holds a
+record made at a type with a part to write, also where that part is in a field that the constant's type doesn't name. `keptAlone` gives the types
+at which the records of each constant were made.
+
+What a settled constant holds may be in other constants too, in this module or another one: `fixedOf` gives those
+constants to `effects.vl`, where sharing what they hold is no fault (`FIXED`). A write of it still is one. The patterns of `std:regex` share their
+ranges so.
 
 `READS` has the methods of lists, maps and sets that only read and give elements, keys or numbers. A name that is missing there
 refuses a constant and never lets one through.
@@ -75,11 +95,12 @@ its name.
 | why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | tests |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
-| what does it change, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
+| what does it change, which objects does it compare, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:meetOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
 
 ## Prevents
 
 - A list, a closure, a method or a generic function that hides a print, a clock or a write from the check.
+- A job whose answer for its input differs from that for a copy.
 - An importer that makes a library's function stop being a job.
 - A new kind of statement that is let through because nobody thought of it.
 
@@ -95,18 +116,27 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Only tests can ask. `tests/vl/support/jobs.vl` shows how: it needs the run and the instance.
 - A function that a job returns is refused, and so is one that holds variables of the function that made it. To judge one, its
   variables would have to count as the job's own, and what the maker kept of them would have to be known.
-- The input counts as a copy. `p === ORIGIN`, for a parameter and a constant, is false for a copy and may be true for a job
-  that ran in place. Who runs jobs in place has to settle that; nothing is said of it here.
+- The input is one copy of all arguments of a call. What else can tell it from the original rests on how it is copied, such as a record that the
+  input holds at two types, and is for whoever copies it to settle.
+- A test takes a record with a `readonly` list, map or set in a field for one of a type that may write it. Where a program uses that to write a constant that
+  counts as settled, a job that reads the constant passes. A job that writes one so itself is refused.
+- A `===` in a function of std counts too, as the one by which `inspect` of `std:debug` finds a record inside itself. It is refused
+  for a value that holds both a part of the input and a constant.
 - The elements of a list are one to `effects.vl`. A job that puts a part of its input into a list and then writes another
   element through the list is refused.
+- A call tells 32 of the objects that it gives apart (`MOST`), and counts the others as one.
 - The fields of a parameter are told apart one level deep. A helper that counts in `m.s.at` while `m.s.o` is the input is
   refused.
 - A map can't be filled at the top level and then be read. It has to be made by a function.
 - A constant that a function of the module gives away is refused, also where no caller writes to it. Its type has to be
   `readonly` at each level.
-- A job that uses `std:regex` is refused: the fields of a `Regex` can be written, so its constants can change.
 - A part of a constant may be used by `[]`, `.` and the methods of `READS`. `T[x]?.n`, `T.find(…)`, a method of the element's own and
   a constant list of functions are refused.
 - Functions that one job puts at the same type count as one where that type is called. A job that hands its input to one and its
   own list to the other, which writes it, is refused.
 - A constant that is only `null` at a type with an object, such as `readonly i32[] | null`, is refused.
+- A job that uses `clone` of `std:copy` is refused where its value may have one object in two places, also for what the job made
+  itself: `clone` marks each list while it copies, in the list. A copy made without marks would allow it.
+- An `IdentityMap` or an `IdentitySet` gives a record, a map or a set a number when it is first a key, and writes it into that
+  object. The check doesn't see that, so a job that uses a part of its input as such a key passes. Who runs jobs in place has to
+  settle that too.

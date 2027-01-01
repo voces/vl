@@ -22,6 +22,7 @@ import {
   RDeliver,
   RGetField,
   RGlobalGet,
+  RHidden,
   RListCopy,
   RListCut,
   RListGet,
@@ -141,11 +142,7 @@ import {
 import { HEAP_HOST, HEAP_STRUCT, HeapPart, heapList } from "../heap_types"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
-import {
-  fsIntrinsicCount,
-  fsIntrinsicNameAt,
-  fsIntrinsicSlot,
-} from "../check_intrinsics"
+import { fsIntrinsicCount, fsIntrinsicSlot } from "../check_intrinsics"
 import {
   IO_WINDOW_BYTES,
   MemFacts,
@@ -161,7 +158,7 @@ import { HostSide, abiOf, shownOf } from "./abi"
 import { crossingOf } from "./crossing"
 import { Export } from "./exports"
 import { Live, liveName, slotLives } from "./live"
-import { hostKey } from "./hosts"
+import { floorSlot, hostKey } from "./hosts"
 import { WINDOW } from "./machine"
 import { FACTS, SYSTEM_CALLS } from "./machine_sigs"
 import { splitNumbers } from "./null_numbers"
@@ -467,9 +464,13 @@ function asksHost(used: string[], g: Glance): boolean {
 // and then every function that a module declares `extern`, whether it is called or not.
 function importsOf(all: Instance[], g: Glance, hosts: Host[]): Import[] {
   const used: Map<string, Callee> = Map()
+  const rows: Map<i32, Callee> = Map()
   for f in all {
     for c in f.code.calls {
-      if c.host { used[c.key] = c }
+      if !c.host { continue }
+      used[c.key] = c
+      const k = floorSlot(c)
+      if k >= 0 { rows[k] = c }
     }
   }
   const out: Import[] = []
@@ -488,7 +489,7 @@ function importsOf(all: Instance[], g: Glance, hosts: Host[]): Import[] {
     }
   }
   for k in 0 until fsIntrinsicCount() {
-    const c = used[fsIntrinsicNameAt(k)]
+    const c = rows[k]
     if c == null { continue }
     out.push(
       {
@@ -1629,8 +1630,8 @@ function partSig(x: Part): { params: i32[], result: i32 } {
     "write" => ({ params: [x.rec, x.field], result: VOID })
     "at" => ({ params: [x.rec, I32], result: x.field })
     "setAt" => ({ params: [x.rec, I32, x.field], result: VOID })
-    "size" => ({ params: [x.rec], result: I32 })
-    "cut" => ({ params: [x.rec, I32], result: VOID })
+    "size" | "hidden" => ({ params: [x.rec], result: I32 })
+    "cut" | "hide" => ({ params: [x.rec, I32], result: VOID })
     "append" => ({ params: [x.rec, x.field], result: I32 })
   }
 }
@@ -2418,6 +2419,15 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     RListGet => partCall(p, f, c, "at", r.lgV, 0, [r.lgIx])
     RListLen => partCall(p, f, c, "size", r.llV, 0, [])
     RListCut => partCall(p, f, c, "cut", r.lkV, 0, [r.lkN])
+    RHidden => partCall(
+      p,
+      f,
+      c,
+      if r.hnTo.length == 0 { "hidden" } else { "hide" },
+      r.hnV,
+      0,
+      r.hnTo,
+    )
     RListPush => partCall(p, f, c, "append", r.lpV, 0, [r.lpX])
     _ => null
   }
