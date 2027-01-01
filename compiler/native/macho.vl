@@ -1,0 +1,215 @@
+// A program's file for macOS on 64-bit ARM: its headers, its code, the addresses that the system's loader fills in, and the
+// signature without which the system runs none. No linker or signing tool is behind it.
+//
+// Such a program always has the system's loader in front and uses the system's library, `libSystem`, since the numbers of
+// the system's calls may change. The loader puts the address of each function named in `symbols` into the page behind the
+// code, in their order, and then takes the right to write there away.
+import { sha256 } from "std:hash"
+
+// The pages of memory, and the smaller ones that the signature has a digest of.
+export const MAC_PAGE = 16384
+const SIGNED_PAGE = 4096
+// Where the code stands in the file and in memory, behind the headers.
+export const MAC_CODE = 4096
+// Where the system puts a program if it moves it nowhere. Nothing may be in the 4 GB below.
+const BASE: i64 = 0x100000000
+
+const LIBRARY = "/usr/lib/libSystem.B.dylib"
+const LOADER = "/usr/lib/dyld"
+// The name that the signature has for every program.
+const NAMED = "vl"
+
+const READS = 1
+const READS_WRITES = 3
+const READS_RUNS = 5
+// A segment that the loader makes read-only once it has filled it in.
+const THEN_READ_ONLY = 0x10
+
+const DIGEST = 32
+
+function put(out: u8[], x: i64, size: i32) {
+  for k in 0 until size { out.push((x >> (8 * k) as i64) as% u8) }
+}
+function words(out: u8[], xs: i32[]) {
+  for x in xs { put(out, x as i64, 4) }
+}
+// The signature has the high byte first.
+function wordsUp(out: u8[], xs: i32[]) {
+  for x in xs {
+    for k in 3 to 0 step -1 { out.push((x >> (8 * k)) as% u8) }
+  }
+}
+function putText(out: u8[], text: string) {
+  for c in text.bytes() { out.push(c) }
+  out.push(0)
+}
+// `text` in a field of 16 bytes.
+function putName(out: u8[], text: string) {
+  for c in text.bytes() { out.push(c) }
+  for _ in text.length until 16 { out.push(0) }
+}
+function fillTo(out: u8[], each: i32) {
+  while out.length % each != 0 { out.push(0) }
+}
+function pagesUp(n: i32): i32 { return (n + MAC_PAGE - 1) & -MAC_PAGE }
+
+// Part `name` of memory from `at` on, which the `size` bytes of the file from there on fill, and `room` bytes of memory.
+function segment(
+  out: u8[],
+  name: string,
+  at: i32,
+  size: i32,
+  room: i32,
+  mode: i32,
+  sections: i32,
+  flags: i32,
+) {
+  words(out, [0x19, 72 + 80 * sections])
+  putName(out, name)
+  put(out, BASE + at as i64, 8)
+  put(out, room as i64, 8)
+  put(out, at as i64, 8)
+  put(out, size as i64, 8)
+  words(out, [mode, mode, sections, flags])
+}
+
+// The `size` bytes at `at`, a multiple of `1 << align`, as section `name` of segment `of`.
+function section(
+  out: u8[],
+  name: string,
+  of: string,
+  at: i32,
+  size: i32,
+  align: i32,
+  flags: i32,
+) {
+  putName(out, name)
+  putName(out, of)
+  put(out, BASE + at as i64, 8)
+  put(out, size as i64, 8)
+  words(out, [at, align, 0, 0, flags, 0, 0, 0])
+}
+
+// A command of kind `kind` with `text` behind the numbers `xs`.
+function withText(out: u8[], kind: i32, xs: i32[], text: string) {
+  const head = 12 + 4 * xs.length
+  const size = (head + text.length + 1 + 7) & -8
+  words(out, [kind, size, head, ...xs])
+  putText(out, text)
+  fillTo(out, 8)
+}
+
+// What the loader does: into the third segment, from its start on, it puts the address of each of `symbols`.
+function bindings(symbols: readonly string[]): u8[] {
+  // From the first library, as addresses.
+  const out: u8[] = [0x11, 0x51, 0x72, 0]
+  for s in symbols {
+    out.push(0x40)
+    putText(out, "_" + s)
+    out.push(0x90)
+  }
+  out.push(0)
+  fillTo(out, 8)
+  return out
+}
+
+// The file of a program whose first instruction is byte `start` of `code`, called as C's `main` is. `code` ends where a
+// page does, and the addresses of `symbols` are to follow it.
+export function machoFile(
+  code: u8[],
+  start: i32,
+  symbols: readonly string[],
+): u8[] {
+  const text = MAC_CODE + code.length
+  const known = 8 * symbols.length
+  if text % MAC_PAGE != 0 || known > MAC_PAGE { __trap__() }
+  const binds = bindings(symbols)
+  const edit = text + MAC_PAGE
+  // An empty table of symbols and its texts, and then the signature.
+  const names = edit + binds.length
+  const signed = (names + 8 + 15) & -16
+  const slots = (signed + SIGNED_PAGE - 1) ~/ SIGNED_PAGE
+  const signature = 20 + 88 + NAMED.length + 1 + slots * DIGEST
+
+  const head: u8[] = []
+  segment(head, "__PAGEZERO", 0, 0, 0, 0, 0, 0)
+  // That one has no place in the file, and ends where the program begins.
+  for k in 0 until 8 {
+    head[24 + k] = 0
+    head[32 + k] = if k == 4 { 1 } else { 0 }
+  }
+  segment(head, "__TEXT", 0, text, text, READS_RUNS, 1, 0)
+  // At a multiple of 64, with instructions in it.
+  section(head, "__text", "__TEXT", MAC_CODE, code.length, 6, 0x80000400 as% i32)
+  segment(
+    head,
+    "__DATA_CONST",
+    text,
+    MAC_PAGE,
+    MAC_PAGE,
+    READS_WRITES,
+    1,
+    THEN_READ_ONLY,
+  )
+  section(head, "__got", "__DATA_CONST", text, known, 3, 0)
+  const last = signed + signature - edit
+  segment(head, "__LINKEDIT", edit, last, pagesUp(last), READS, 0, 0)
+  words(head, [0x80000022 as% i32, 48, 0, 0, edit, binds.length])
+  words(head, [0, 0, 0, 0, 0, 0])
+  words(head, [2, 24, names, 0, names, 8])
+  words(head, [11, 80])
+  for _ in 0 until 18 { words(head, [0]) }
+  withText(head, 14, [], LOADER)
+  // The same program has the same number, and another one another.
+  const id = sha256(code)
+  id[6] = (id[6] & 15 | 0x30) as% u8
+  id[8] = (id[8] & 63 | 0x80) as% u8
+  words(head, [0x1b, 24])
+  for x in id.slice(0, 16) { head.push(x) }
+  // For macOS 11, the first one on this processor.
+  words(head, [0x32, 24, 1, 0xb0000, 0xb0000, 0])
+  words(head, [0x80000028 as% i32, 24, MAC_CODE + start, 0, 0, 0])
+  withText(head, 12, [2, 0x10000, 0x10000], LIBRARY)
+  words(head, [0x1d, 16, signed, signature])
+
+  // For 64-bit ARM, a program of 13 commands that may stand anywhere and asks for its library's functions by name.
+  const out: u8[] = []
+  words(out, [0xfeedfacf as% i32, 0x100000c, 0, 2, 13, head.length, 0x200085, 0])
+  for x in head { out.push(x) }
+  if out.length > MAC_CODE { __trap__() }
+  while out.length < MAC_CODE { out.push(0) }
+  for x in code { out.push(x) }
+  for _ in 0 until MAC_PAGE { out.push(0) }
+  for x in binds { out.push(x) }
+  put(out, 0, 8)
+  fillTo(out, 16)
+  sign(out, text, slots, signature)
+  return out
+}
+
+// Puts the signature behind `out`: the digest of each page of it. It names nobody. `text` is the length of the part with the code.
+function sign(out: u8[], text: i32, slots: i32, size: i32) {
+  const length = out.length
+  const s: u8[] = []
+  const hashes = 88 + NAMED.length + 1
+  // One part, a list of digests, 20 bytes in.
+  wordsUp(s, [0xfade0cc0 as% i32, size, 1, 0, 20])
+  // Made without a key, as a linker does.
+  wordsUp(
+    s,
+    [0xfade0c02 as% i32, size - 20, 0x20400, 0x20002, hashes, 88, 0, slots, length],
+  )
+  // SHA-256, of pages of 2^12 bytes.
+  s.push(DIGEST as% u8, 2, 0, 12)
+  wordsUp(s, [0, 0, 0, 0, 0, 0])
+  // The part with the code, of a main program.
+  wordsUp(s, [0, 0, 0, text, 0, 1])
+  putText(s, NAMED)
+  for k in 0 until slots {
+    const from = k * SIGNED_PAGE
+    const to = if from + SIGNED_PAGE < length { from + SIGNED_PAGE } else { length }
+    for x in sha256(out.slice(from, to)) { s.push(x) }
+  }
+  if s.length != size { __trap__() }
+  for x in s { out.push(x) }
+}

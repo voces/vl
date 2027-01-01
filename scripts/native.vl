@@ -1,7 +1,8 @@
 // Compiles programs to Linux files for x86-64, or with `--arm64` for 64-bit ARM, by `compiler/native/`, and compares them with what wasmtime makes of them.
 // Kind: grader
 //
-//     vl run scripts/native.vl -- [--arm64] build <file.vl> <out>
+//     vl run scripts/native.vl -- [--arm64|--macos] build <file.vl> <out>
+//     vl run scripts/native.vl -- --macos pack <folder> [<k>/<n>] [<dir>]
 //     vl run scripts/native.vl -- [--arm64] [--moves] [--short] [--checked] [--sizes 8+4|8+8] grade [<k>/<n>] [<dir>]
 //
 // `grade` takes the `k`-th of every `n` files under `<dir>` (tests/cases), runs each program that both compile, and
@@ -17,6 +18,7 @@ import { parseI32 } from "std:fmt"
 import { getEnv } from "std:env"
 import { sorted } from "std:array"
 import {
+  HostModule,
   compileSrc,
   diagCount,
   diagLine,
@@ -37,6 +39,7 @@ import { Shape, shapeOf } from "../compiler/native/collect"
 import { SMALL_SIZES } from "../compiler/native/layout"
 import { Native, nativeFile } from "../compiler/native/program"
 import { ARM64 } from "../compiler/native/arm64_machine"
+import { ARM64_MAC } from "../compiler/native/arm64_mac"
 import { forProcessor } from "../compiler/native/system"
 import { X64 } from "../compiler/native/x64_machine"
 import { die, vlFilesIn } from "./lib/common"
@@ -188,12 +191,49 @@ function grade(files: string[]) {
   if differ > 0 || same == 0 { exit(1) }
 }
 
+// Puts the program of each of `files` into folder `to`, and beside it what the one for this machine writes and ends with, for
+// another machine to compare. `own` keeps the names of two shares apart.
+function pack(files: string[], to: string, own: string) {
+  const other = machine
+  const exe = makeTempDir() + "/program"
+  let n = 0
+  let refused = 0
+  for f in files {
+    machine = other
+    const theirs = compiled(f)
+    if theirs == null || theirs.file.length == 0 {
+      refused += 1
+      continue
+    }
+    if theirs.wrong.length > 0 {
+      die("native: \{f}: \{theirs.wrong.join("; ")}", 1)
+    }
+    machine = X64
+    const here = compiled(f)
+    if here == null { die("native: \{f} is made for one machine alone", 1) }
+    makeRunnable(exe, here.file)
+    const r = runProgram("timeout", ["10", exe])
+    if r is IoError { die("native: " + r.msg, 2) }
+    const at = "\{to}/\{own}-\{n}"
+    makeRunnable(at, theirs.file)
+    writeFile(at + ".out", r.stdout)
+    writeFile(at + ".err", r.stderr)
+    writeFile(at + ".code", "\{f} \{r.code}\n".bytes())
+    n += 1
+  }
+  print("native: \{n} packed, \{refused} not")
+}
+
 const given = programArgs()
 if !(given is string[]) { die("native: no arguments", 2) }
 let args: string[] = given
 if args.length > 0 && args[0] == "--arm64" {
   machine = ARM64
   by = ["qemu-aarch64-static", "-cpu", "cortex-a53"]
+  args = args.slice(1, args.length)
+}
+if args.length > 0 && args[0] == "--macos" {
+  machine = ARM64_MAC
   args = args.slice(1, args.length)
 }
 if args.length > 0 && args[0] == "--moves" {
@@ -214,15 +254,18 @@ if args.length > 1 && args[0] == "--sizes" {
 }
 setOptimized(1)
 keepClosed()
-setHostModules(
-  [
+const served: HostModule[] = [
+  { key: FLOATS_MODULE, serves: (name) => name == "print" },
+]
+if machine !== ARM64_MAC {
+  served.push(
     {
       key: SYSTEM_MODULE,
       serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
     },
-    { key: FLOATS_MODULE, serves: (name) => name == "print" },
-  ],
-)
+  )
+}
+setHostModules(served)
 if args.length == 3 && args[0] == "build" {
   const n = compiled(args[1], folderOf(args[1]))
   if n == null {
@@ -238,18 +281,21 @@ if args.length == 3 && args[0] == "build" {
     die("native: the compiler made a mistake: " + n.wrong.join("; "), 2)
   }
   makeRunnable(args[2], n.file)
-} else if args.length > 0 && args[0] == "grade" {
-  const part = (if args.length > 1 { args[1] } else { "1/1" }).split("/")
+} else if args.length > 0 && ["grade", "pack"].includes(args[0]) {
+  const isPack = args[0] == "pack"
+  const to = if isPack && args.length > 1 { args[1] } else { "" }
+  args = args.slice(if isPack { 2 } else { 1 }, args.length)
+  const part = (if args.length > 0 { args[0] } else { "1/1" }).split("/")
   const k = parseI32(part[0]) ?? 1
   const n = parseI32(part[1]) ?? 1
-  const dir = if args.length > 2 { args[2] } else { "tests/cases" }
+  const dir = if args.length > 1 { args[1] } else { "tests/cases" }
   const all = vlFilesIn(dir)
   if all is IoError { die("native: " + all.msg, 2) }
   const own: string[] = []
   for f, i in all {
     if i % n == k - 1 { own.push(dir + "/" + f) }
   }
-  grade(own)
+  if isPack { pack(own, to, "\{k}") } else { grade(own) }
 } else {
   die("usage: native.vl build <file.vl> <out> | grade [<k>/<n>] [<dir>]", 2)
 }

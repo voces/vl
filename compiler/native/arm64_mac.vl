@@ -1,0 +1,149 @@
+// macOS on 64-bit ARM: the processor's operations (`arm64_machine.vl`), and the system by way of its library.
+//
+// A number of a system call is that of a function of the library here, with what is special about it. The program calls it
+// on the stack that the system gave it, by the processor's own stack pointer, which its code doesn't use (`arm64_steps.vl`).
+import { A0, A4, Asm, STACK, T0, T2, bind, does, enter, newLabel } from "./asm"
+import { NONE } from "./machine"
+import { armUnder } from "./arm64_machine"
+import {
+  ADD,
+  ADDS,
+  ANDS,
+  CALL,
+  CALL_AT,
+  CC_EQ,
+  CC_NE,
+  CSEL,
+  LOAD_64,
+  LOAD_SX32,
+  LOAD_V128,
+  SBFM,
+  SP,
+  STORE_64,
+  STORE_V128,
+  SUB,
+  UBFM,
+  UXTX,
+  V0,
+  ZR,
+  atDisp,
+  atIndex,
+  bits,
+  byReg,
+  choose,
+  three,
+  withImm,
+} from "./arm64"
+import { X, goOnly, labelTo, own, put, same, toLabel } from "./arm64_steps"
+import { MAC_CODE, MAC_PAGE, machoFile } from "./macho"
+
+// What a function of the library gives is a number of 32 bits, with anything above them.
+const SHORT = 0x100
+// The functions that the program may call, by their numbers.
+const FUNCTIONS: readonly string[] = [
+  "__error",
+  "_exit",
+  "write",
+  "mmap",
+  "sigaction",
+]
+const ERROR = 0
+
+// The labels in `Asm.own`: of the code that calls a function, and of the addresses of all.
+const CROSSING = 0
+const ADDRESSES = 1
+
+function label(a: Asm, which: i32): i32 {
+  while a.own.length <= which { a.own.push(newLabel(a)) }
+  return a.own[which]
+}
+
+// The code that calls a function keeps what a system call does, so what is around it needs to know of no call.
+function system(a: Asm) {
+  toLabel(a, CALL, label(a, CROSSING))
+  does(a, "change", T0, NONE, 0)
+}
+
+// The registers that a system call leaves alone and a function of C may change: the arguments, and the floats, whole.
+const KEPT = [A0, 6, T2, A4, 8, 9]
+const FLOATS = 16
+const ROOM = 16 + 48 + 16 * FLOATS
+
+// Calls the function whose number is in `T0`. Where it fails, as -1 says, this gives the system's number for the error,
+// below 0, as Linux does.
+function finish(a: Asm) {
+  const fine = newLabel(a)
+  const number = own(T0)
+  enter(a, label(a, CROSSING), "__system_call__")
+  put(a, withImm(SUB, true, SP, SP, ROOM))
+  const each = (integer: i32, float: i32) => {
+    for r, i in KEPT { put(a, atDisp(integer, own(r), SP, 16 + 8 * i)) }
+    for i in 0 until FLOATS { put(a, atDisp(float, V0 + i, SP, 64 + 16 * i)) }
+  }
+  each(STORE_64, STORE_V128)
+  put(a, atDisp(STORE_64, number, SP, 0))
+  labelTo(a, X, label(a, ADDRESSES))
+  put(a, bits(UBFM, true, number, number, 0, 7))
+  put(a, atIndex(LOAD_64, X, X, number, UXTX, true))
+  put(a, byReg(CALL_AT, X))
+  put(a, atDisp(LOAD_64, X, SP, 0))
+  put(a, bits(SBFM, true, number, 0, 0, 31))
+  put(a, withImm(ANDS, true, ZR, X, SHORT as i64))
+  put(a, choose(CSEL, true, number, 0, number, CC_EQ))
+  put(a, withImm(ADDS, true, ZR, number, 1))
+  goOnly(a, CC_NE, fine)
+  labelTo(a, X, label(a, ADDRESSES))
+  put(a, atDisp(LOAD_64, X, X, 8 * ERROR))
+  put(a, byReg(CALL_AT, X))
+  put(a, atDisp(LOAD_SX32, number, 0, 0))
+  put(a, three(SUB, true, number, ZR, number))
+  bind(a, fine)
+  each(LOAD_64, LOAD_V128)
+  put(a, withImm(ADD, true, SP, SP, ROOM))
+  a.m.giveBack(a)
+}
+
+// The page for the addresses begins where the code's last one ends.
+function close(a: Asm) {
+  while (MAC_CODE + a.code.length) % MAC_PAGE != 0 { a.code.push(0) }
+  bind(a, label(a, ADDRESSES))
+}
+
+// The system calls the first code as C's `main`. What it was started with goes where the program looks for it: three words,
+// of how many arguments there are, where their addresses stand, and where those of the variables. Below them is a stack
+// until the program has made its own, and below that the library's.
+const FIRST_STACK = 1024
+function checkProcessor(a: Asm, _bad: i32) {
+  put(a, withImm(SUB, true, SP, SP, FIRST_STACK + 32))
+  put(a, withImm(ADD, true, own(STACK), SP, FIRST_STACK))
+  for r in 0 until 3 { put(a, atDisp(STORE_64, r, own(STACK), 8 * r)) }
+}
+
+function number(name: string): i32 { return FUNCTIONS.indexOf(name) }
+
+const calls = {
+  write: number("write"),
+  mmap: number("mmap"),
+  sigaction: number("sigaction") | SHORT,
+  exit: number("_exit"),
+  // `posix_spawn` starts programs here.
+  clone: -1,
+  execve: -1,
+  chdir: -1,
+  // MAP_PRIVATE | MAP_NORESERVE | MAP_ANON
+  privately: 0x1042,
+}
+
+export const ARM64_MAC = armUnder(
+  {
+    calls,
+    linux: [],
+    system,
+    // No code here starts a program by copying this one.
+    sameFile: (_a) => __trap__(),
+    checkProcessor,
+    finish,
+    close,
+    file: (code, start, _tools) => machoFile(code, start, FUNCTIONS),
+  },
+)
