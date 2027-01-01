@@ -48,7 +48,8 @@ A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]
 Null alone says nothing of what else is there. The first other value `T` in the same walk gives the name `T | null`, and
 from the next walk on the name is null beside an open part of its own (`opens.vl:typeNow`, `OpenType.isRest`), which a
 later use gives its type. Each part is split so before a walk begins (`opens.vl:besideNulls`), so a list of such lists
-has the open part too, whichever comes first. That part never hears null. Where no use says it, no value has its type: a
+has the open part too, whichever comes first. A part of a module's variable that took null alone from a list takes what that
+list holds later (`opens.vl:rise`). The part beside null never hears null. Where no use says it, no value has its type: a
 test for the rest leaves none, and a message shows the null alone. What is read out of such a list is a plain null, so
 it says nothing of the list, wherever it goes (`lists.vl:elementAt`, `opens.vl:isNullSoFar`). A choice of a new list and
 null, as `if c { [] } else { null }`, says both to the list that it goes into (`lists.vl:intoSlot`). Of the elements of
@@ -163,8 +164,10 @@ that part joins its own to it (`toldBy`, `hearsOuts`), and a call that gives suc
 (`resultAt`), so a use of any of them says it of all.
 
 Each `typeof` of a variable has the type that the round before found, so a row of lists that take each other's type
-settles one list a round, and a ring of them never does. `growth.vl:holdsItself` ends the rounds where the same variables
-have grown around what they were for more rounds than there are of them, and `module.vl:refuseRing` says so.
+settles one list after another, and a ring of them never does. In a row other variables grow after each round or two, so
+`growth.vl:holdsItself` ends the rounds where the same ones have grown around what they were for longer, and
+`module.vl:refuseRing` says so. A type with functions of the program in it grows by rules of its own (self_made.vl)
+and is left out.
 
 **A type parameter that a call leaves out** ([T9.6](../../spec/functions.md#t9-6)), as `none(null)` does for
 `function none<T>(t: T | null): T[]`, takes its type from later uses like any other open part
@@ -268,9 +271,9 @@ that type and becomes what gave it.
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask
   `partsOf` before the names are taken off.
-- A list that began with null is refused in a shared list which got a new `[]` from a function before: `a.push(b)` after
-  `b.push(null)` and `function m() { const l = []` / `a.push(l) }`, where `b.push(1)` comes later. The step that removes it:
-  the part of `l` stands beside null from the meeting on, as that of `b` does.
+- A type that holds the next one twice, `{ l: x, r: x }` for `x` the next list, doubles with each: a row of 20 takes more
+  than 10 s. The step that removes it: what `opens.vl:given` and the comparisons of types find of a part is kept by its
+  type, so that each is looked at once.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - A write to a field whose type is in one of two members of one form is refused where no other use says that part: `c.v
   = "a"` after `const c = mk(1, [])` for `{ v: T } | { v: E }`.
