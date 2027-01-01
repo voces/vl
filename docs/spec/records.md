@@ -561,8 +561,9 @@ const r = half(8)
 if r.ok { print(r.v) } else { print(r.e) } // prints 4
 ```
 
-**If the program puts another value in that field** of one of these records, or adds a record with
-another value to a list of them, the field is a plain `string`, number or `boolean` in all of them.
+**If the program puts another value in that field** of one of these records, or puts a record with
+another value where one of them is held, such as in a variable, a field or a list, the field is a plain
+`string`, number or `boolean` in all of them.
 That is allowed, and a test of the field no longer says which record it is:
 
 ```vl
@@ -597,7 +598,7 @@ print(y / 2) // prints 0.5
 ```
 
 > Why: A new record can be built with any type that fits. An existing one is shared, so it keeps its own, as
-> a list does ([T6.2](#t6-2)). A tag that nothing changes says as much as a declared one, and a program
+> a list does ([T6.2](#t6-2)). A field that nothing changes says as much as a declared one, and a program
 > that changes it should not need a type to be allowed to.
 
 > Status: partial: a literal counts as its exact value only in a module that would be refused otherwise. In one that is right without, also where it tests `k`, `{ k: "a", v: 1 }` beside `{ k: "b", v: "s" }` is one record. It counts or doesn't for all new records of the module with the same field names together, so a write to one stops the test of another. A record that a function of another module made isn't told apart if that function declares no result type, or has an untyped parameter and is called from outside its module only. Nor are records with an `i32` in the field of one and an `i64` in the other. A place of a written type with that field as a plain `string`, number or `boolean`, such as a parameter `x: { ok: boolean }`, counts as a write, unless the field is `readonly` there. Where such a record is also held in a list, map or field of a type that the program spells, such as `{ ok: boolean }[]`, a write through that is refused instead of the read. `{ a: 1 }` beside `{ a: 1, b: 2 }` is an `{a: i32}`, not a union.

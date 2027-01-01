@@ -22,11 +22,14 @@ without them says what is wrong. The records are then what a written type would 
 This is the last try, so a module that is right without it never has it.
 
 **When one is taken back.** What is wrong in such a walk and was not in the one before the first (`Tags.base`) needs
-more than the literals. `tags.vl:turnsOff` asks which field that is of: the one that the value goes to (`Tags.uses`),
-else each whose records have other values on the two sides of what doesn't fit (`asked.vl:typesOf`), else any in the
-types it names. The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse.
-The field then counts in no record that one test tells from that one (`Tags.beside`, `tags.vl:spreadOff`), and the
-module is walked once more. So a field only goes from asked to counting to not counting, and the walks end.
+more than the literals. `tags.vl:turnsOff` asks which field that is of. At a store it is the one that the value goes to,
+in the walk that has the mistake (`Tags.uses`), so a function that stores in two kinds of records is asked for each.
+Where a whole record goes somewhere, it is each field that has other values on the two sides of what doesn't fit
+(`asked.vl:typesOf`), or any in these types where none has. In a function of another module, which reads literals, it is
+any of the records that the function takes. The question doesn't matter, but for a pattern that no record has, which the
+literals rightly refuse. The field then counts in no record that one test tells from that one (`Tags.beside`,
+`tags.vl:spreadOff`), and the module is walked once more. So a field only goes from asked to counting to not counting,
+and the walks end.
 
 Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
 names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or

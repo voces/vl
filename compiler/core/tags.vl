@@ -106,10 +106,12 @@ export function keepsTags(run: Run, all: Instance[]): boolean {
     tags.base = Set()
     for f in faults { tags.base.add(placeOf(f)) }
   } else {
-    for f in faults {
-      // A pattern that no record has is a slip of the pen, which the literals tell.
-      if f.asked.q != "never matches" && !tags.base.has(placeOf(f)) {
-        turnsOff(run, f)
+    for i in all {
+      for f in i.faults {
+        // A pattern that no record has is a slip of the pen, which the literals tell.
+        if f.asked.q != "never matches" && !tags.base.has(placeOf(f)) {
+          turnsOff(run, i, f)
+        }
       }
     }
   }
@@ -173,12 +175,17 @@ function placeOf(f: Fault): string {
   return intText(nodeOf(f)) + " " + intText(f.at.node) + " " + f.asked.q
 }
 
-// Takes off the fields that `f` is about: those that the value there goes to, or else those that the types it names have at
-// other values, or else any in these types.
-function turnsOff(run: Run, f: Fault) {
+// Takes off the fields that `f`, in `i`, is about: those that the value there goes to, or else those that the types it names
+// have at other values, or else any in these types. A function of another module may have read a literal: then those of the
+// records that it takes.
+function turnsOff(run: Run, i: Instance, f: Fault) {
   const tags = run.tags
   const at = nodeOf(f)
-  const stored = (tags.uses[at] ?? []).filter((key) => tags.on.has(key))
+  const uses = tags.uses[at] ?? []
+  const own = uses.filter((u) => u.of == i.key)
+  const stored = (if own.length > 0 { own } else { uses })
+    .map((u) => u.key)
+    .filter((key) => tags.on.has(key))
   const sides = typesOf(f.asked)
     .filter((t) => t >= 0 && !isGone(t))
     .map((t) => fieldsIn(run, t))
@@ -187,10 +194,15 @@ function turnsOff(run: Run, f: Fault) {
     .filter((key) => sides.some((s) => s.tags.has(key)))
   // Those that one of `of` has other values for than the records with that field in another side.
   const unlike = (of: Fields[]) => held.filter((key) => of.some((s) => hasOther(sides, s, key)))
+  const taken = () => {
+    const from = if i.home.key == tags.home { [] } else { i.params.filter((t) => t >= 0 && !isGone(t)).map((t) => fieldsIn(run, t)) }
+    return tags.on.values().filter((key) => from.some((x) => x.tags.has(key)))
+  }
   const found = [stored, unlike(sides.slice(0, 1)), unlike(sides), held].find(
     (keys) => keys.length > 0,
   )
-  for key in found ?? [] {
+    ?? taken()
+  for key in found {
     // One that is off already has its first place.
     if !tags.off.has(key) { tags.off[key] = at }
   }
@@ -295,7 +307,8 @@ function keysOf(w: Walk, of: i32, name: string): string[] {
 
 function usesTag(w: Walk, key: string, node: i32) {
   const all = w.run.tags.uses[node] ?? []
-  if !all.includes(key) { all.push(key) }
+  const of = w.i.key
+  if !all.some((u) => u.of == of && u.key == key) { all.push({ of, key }) }
   w.run.tags.uses[node] = all
 }
 
