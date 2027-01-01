@@ -258,7 +258,11 @@ function newFunction(
   const rec = closureOf(w, ty)
   const kids = typeAt(w.ts, rec).kids
   const fields = [numberOf(w.b, typeKey(w.ts, ty))]
-  for v, k in vs { fields.push(intoSlot(w, v, kids[k + 1], node)) }
+  for v, k in vs {
+    // What a test showed of it is used where the function runs.
+    const own = if isShown(w.opens, v.ty) { plain(storedType(w, v.ty), v.op) } else { v }
+    fields.push(intoSlot(w, own, kids[k + 1], node))
+  }
   w.b.node = node
   const made = let_(
     w.b,
@@ -278,14 +282,19 @@ function asOurs(v: Value): Value {
   return v
 }
 
-// The type at which a function keeps a value of type `t` from around it. A function that is read at a type with an open
-// part stays known by itself too, as an argument does: what its call takes is its own to say.
+// The type that a function knows a value of type `t` from around it by: with what a test showed of an empty container in it,
+// which says what its uses in there are (T6.1a).
 function keptType(w: Walk, t: i32): i32 {
+  return if isShown(w.opens, t) { t } else { storedType(w, t) }
+}
+
+// The type at which its object has that. A function that is read at a type with an open part stays known by itself too, as an
+// argument does: what its call takes is its own to say.
+function storedType(w: Walk, t: i32): i32 {
   const n = typeAt(w.ts, t)
   return if n.form == "seen"
     && kindOf(w.ts, n.kids[1]).form == "func"
-    && isOpen(w.opens, n.kids[1])
-    || isShown(w.opens, t) { t } else { slotType(w.ts, t) }
+    && isOpen(w.opens, n.kids[1]) { t } else { slotType(w.ts, t) }
 }
 
 // Types `held` of what a function captures, as the object that `own` keeps has them where they differ in the names of
@@ -359,7 +368,7 @@ export function calledTok(a: Answer): i32 {
 // has its name.
 function closureOf(w: Walk, ty: i32): i32 {
   const n = typeAt(w.ts, ty)
-  const kids = [I32].concat(n.kids)
+  const kids = [I32].concat(n.kids.map((t) => storedType(w, t)))
   return typeNode(
     w.ts,
     "record",
@@ -390,7 +399,7 @@ export function capturedBy(w: Walk, f: Value, node: i32): Value[] {
   return n.kids.mapIndexed((_t, k) => {
     const t = fieldOf(w.ts, rec, intText(k + 1))
     return plain(
-      [held[k], heldAt(w.ts, held[k])].find((h) => same(w.ts, t, h)) ?? t,
+      if isShown(w.opens, held[k]) { held[k] } else { [held[k], heldAt(w.ts, held[k])].find((h) => same(w.ts, t, h)) ?? t },
       let_(w.b, t, { gfV: ovOf(at), gfIx: k + 1 }),
     )
   })
