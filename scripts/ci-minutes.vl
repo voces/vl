@@ -1,0 +1,156 @@
+// What CI costs: job minutes of all workflows per merged pull request, and how long a push and a full run wait, beside
+// the goals for both.
+// Kind: report
+// Siblings: scripts/bookkeeping-preflight.vl runs before a push what most often fails one
+//
+//     vl run scripts/ci-minutes.vl -- <day>...      days in UTC, as 2027-01-01
+//
+// A minute is a minute of one job, as GitHub reports its start and end. A push is a run of ci.yml's fast tier, a full
+// run one of its full tier; both are timed from their creation to the end of their last job, first attempts only. Reads
+// GitHub through `gh`, one request for each run: under a minute for a busy day.
+
+import { programArgs } from "std:args"
+import { sorted } from "std:array"
+import { parseI32 } from "std:fmt"
+import { IoError, runProgram } from "std:process"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { die } from "./lib/common"
+
+const REPO = "repos/voces/vl/"
+// The goals: job minutes for each merged pull request, and seconds that nine of ten pushes take at most.
+const MINUTES = 45
+const PUSH = 300
+
+type Run = { kind: string, made: i32, first: boolean, ended: boolean }
+
+function rowsOf(cmd: string, args: string[]): string[][] {
+  const r = runProgram(cmd, args)
+  if r is IoError { die("ci-minutes: cannot run \{cmd}: \{r.msg}", 2) }
+  if r.code != 0 { die("ci-minutes: \{decodeUtf8Lossy(r.stderr)}", 2) }
+  return split(decodeUtf8Lossy(r.stdout), "\n")
+    .filter((l) => l != "")
+    .map((l) => split(l, "\t"))
+}
+
+// Every row that `jq` makes of the list at `path`, 100 entries a page, until a page has no entry or `isPast` says so.
+function pages(
+  path: string,
+  jq: string,
+  isPast: (row: string[]) => boolean,
+): string[][] {
+  const all: string[][] = []
+  let page = 1
+  while true {
+    const rows = rowsOf(
+      "gh",
+      ["api", "\{REPO}\{path}&per_page=100&page=\{page}", "--jq", jq],
+    )
+    for row in rows { all.push(row) }
+    if rows.length < 100 || isPast(rows[rows.length - 1]) { return all }
+    page += 1
+  }
+}
+
+function whole(s: string): i32 {
+  const n = parseI32(s)
+  return if n is i32 { n } else { die("ci-minutes: not a whole number: \{s}", 2) }
+}
+
+// The value below which `part` of ten of `xs` lie.
+function tenth(xs: i32[], part: i32): i32 {
+  const s = sorted(xs, (a, b) => a < b)
+  return s[min(s.length - 1, s.length * part ~/ 10)]
+}
+
+function min(a: i32, b: i32): i32 { return if a < b { a } else { b } }
+
+function clock(s: i32): string {
+  const rest = s % 60
+  return "\{s ~/ 60}:\{if rest < 10 { "0" } else { "" }}\{rest}"
+}
+
+const days = programArgs()
+if !(days is string[]) || days.length == 0 {
+  die("usage: vl run scripts/ci-minutes.vl -- <day>...", 2)
+}
+
+// What one run comes to: its id, the seconds of its jobs, the end of the last, and whether it had the checks and the
+// jobs of the full tier. A run in two attempts lists the jobs that it kept twice.
+const JOBS = join(
+  [
+    "[.jobs[] | select(.started_at and .completed_at and .conclusion and .conclusion != \"skipped\")",
+    "| {id: .run_id, name, s: (.started_at | fromdate), e: (.completed_at | fromdate)}] | unique | select(length > 0)",
+    "| [.[0].id, (map([.e - .s, 0] | max) | add), (map(.e) | max),",
+    "any(.name | startswith(\"checks (\")), any(.name == \"ci-release-shape\")] | @tsv",
+  ],
+  " ",
+)
+
+for day in days {
+  const merged = pages(
+    "pulls?state=closed&base=master&sort=updated&direction=desc",
+    ".[] | [.updated_at[:10], (.merged_at // \"\")[:10]] | @tsv",
+    (row) => row[0] < day,
+  )
+    .filter((row) => row[1] == day)
+    .length
+  const runs = Map<string, Run>()
+  const listed = pages(
+    "actions/runs?created=\{day}",
+    ".workflow_runs[] | [.id, (.path | split(\"/\") | last), .run_attempt, (.created_at | fromdate), .conclusion] | @tsv",
+    (_row) => false,
+  )
+  for row in listed {
+    runs[row[0]] = {
+      kind: row[1],
+      made: whole(row[3]),
+      first: row[2] == "1",
+      ended: row[4] == "success" || row[4] == "failure",
+    }
+  }
+  const ids = listed.map((row) => row[0])
+  const jobs = rowsOf(
+    "bash",
+    [
+      "-c",
+      "q=$1; shift; printf '%s\\n' \"$@\" | xargs -P 8 -I{} gh api \"\{REPO}actions/runs/{}/jobs?filter=all&per_page=100\" --jq \"$q\"",
+      "ci-minutes",
+      JOBS,
+      ...ids,
+    ],
+  )
+  const spent = Map<string, i32>()
+  const pushes: i32[] = []
+  const fulls: i32[] = []
+  let all = 0
+  for row in jobs {
+    const run = runs[row[0]]
+    if run == null { continue }
+    const seconds = whole(row[1])
+    const isFull = row[4] == "true"
+    const kind = if run.kind != "ci.yml" { run.kind } else if isFull { "ci.yml, full" } else { "ci.yml, push" }
+    spent[kind] = (spent[kind] ?? 0) + seconds
+    all += seconds
+    if run.kind != "ci.yml" || !run.first || !run.ended || row[3] != "true" {
+      continue
+    }
+    const waited = whole(row[2]) - run.made
+    if isFull { fulls.push(waited) } else { pushes.push(waited) }
+  }
+  print("\{day}: \{all ~/ 60} job minutes, \{merged} pull requests merged")
+  if merged > 0 {
+    print("  for each: \{all ~/ 60 ~/ merged} minutes, goal \{MINUTES}")
+  }
+  for kind, s in spent { print("  \{kind}: \{s ~/ 60}") }
+  if pushes.length > 0 {
+    print(
+      "  a push waits \{clock(tenth(pushes, 5))}, nine of ten at most \{clock(tenth(pushes, 9))}, goal \{clock(PUSH)}",
+    )
+  }
+  if fulls.length > 0 {
+    print(
+      "  a full run waits \{clock(tenth(fulls, 5))}, nine of ten at most \{clock(tenth(fulls, 9))}",
+    )
+  }
+}
