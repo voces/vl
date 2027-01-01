@@ -599,6 +599,7 @@ of several number types, the rule for unions above holds:
 
 ```vl
 import { toString } from "std:fmt"
+
 print(toString(0xFFFFFFFF)) // refused: 0xFFFFFFFF may stand for its bits or its digits in i32 | i64 | boolean | f64 | f32
 ```
 

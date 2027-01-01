@@ -45,6 +45,7 @@ import {
   VOID,
   isInteger,
   isUnsigned,
+  pairKey,
   typeAt,
 } from "./table"
 import { literalOf, numberFor, numberTypes, readNumber } from "./unions"
@@ -160,28 +161,43 @@ export function holdsBits(v: Value): boolean {
 
 // Whether type `t`, or a part of it, is a number.
 export function holdsNumber(ts: Types, t: i32): boolean {
-  return holdsAny(ts, t, [I32, I64, U32, U64, F32, F64])
+  return holdsType(ts, t, I32)
 }
 
 // Whether type `t`, or a part of it, may read a radix constant as another number than an `i32` does.
 export function readsWider(ts: Types, t: i32): boolean {
-  return holdsAny(ts, t, [I64, U32, U64, F32, F64])
+  return holdsType(ts, t, I64)
 }
 
-// Whether one of the types `all`, numbers or type parameters, is type `t` or a part of it. One that holds itself has its
-// parts behind its name.
-export function holdsAny(ts: Types, t: i32, all: i32[]): boolean {
-  return isInside(ts, t, all, Map())
+// Whether `of` is type `t` or a part of it: a type parameter, `I32` for any number type, or `I64` for any but an `i32`.
+// A type that holds itself has its parts behind its name.
+export function holdsType(ts: Types, t: i32, of: i32): boolean {
+  if t < 0 { return false }
+  const key = pairKey(t, of)
+  const had = ts.holding[key]
+  if had != null { return had }
+  const all = if of == I32 { [I32, I64, U32, U64, F32, F64] } else if of == I64 { [I64, U32, U64, F32, F64] } else { [of] }
+  const seen: Set<i32> = Set()
+  const is_ = isInside(ts, t, of, all, seen)
+  // A part that isn't known yet may say more.
+  if !seen.has(-1) { ts.holding[key] = is_ }
+  return is_
 }
 
-// The same past the types `seen`, which have none.
+// The same, where `all` are the types that `of` stands for, past the types `seen`, which have none.
 function isInside(
   ts: Types,
   t: i32,
+  of: i32,
   all: i32[],
-  seen: Map<i32, boolean>,
+  seen: Set<i32>,
 ): boolean {
-  if t < 0 { return false }
+  if t < 0 {
+    seen.add(-1)
+    return false
+  }
+  const had = ts.holding[pairKey(t, of)]
+  if had != null { return had }
   // A small integer and a literal are stored as the number type that they belong to.
   const forms = [t, asStored(ts, t)]
   if forms.some((x) => all.includes(x))
@@ -190,9 +206,9 @@ function isInside(
   }
   return forms.some((x) => {
     const own = structure(ts, x)
-    if seen.has(own) { return false }
-    seen[own] = true
-    return typeAt(ts, own).kids.some((kid) => isInside(ts, kid, all, seen))
+    const isSeen = own < 0 || seen.has(own)
+    seen.add(own)
+    return !isSeen && typeAt(ts, own).kids.some((kid) => isInside(ts, kid, of, all, seen))
   })
 }
 
