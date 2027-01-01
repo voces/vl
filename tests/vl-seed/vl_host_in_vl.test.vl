@@ -230,6 +230,44 @@ function runsPrograms(vl: string) {
   expect(answer(vl, ["test", "killed.test.vl"])).toEqual(
     "1\n\nkilled.test.vl\n  FAIL killed\n       the program was ended by signal 9\n  ok   after\n1 file · 1 passed · 1 failed\n",
   )
+  // What a test starts is called before the test is over. What the file starts is there for all of them.
+  writeIn(
+    dir,
+    "later.test.vl",
+    "import { afterEach, describe, expect, it, toEqual } from \"std:test\"\nimport { after, every } from \"std:timer\"\n"
+      + "let n = 0\nevery(1, (_) => { n += 1 })\n"
+      + "it(\"right\", () => { after(20, (_) => { expect(n > 2).toEqual(true); print(\"called\") }) })\n"
+      + "it(\"wrong\", () => { after(1, (_) => { expect(1).toEqual(2) }) })\n"
+      + "describe(\"in\", () => {\n  let isCalled = false\n  afterEach(() => { expect(isCalled).toEqual(true) })\n"
+      + "  it(\"order\", () => { after(1, (_) => { isCalled = true }) })\n})\n"
+      + "it(\"stops\", () => { after(1, (_) => { const xs = [1]; print(xs[n + 1]) }) })\n"
+      + "it(\"open\", () => { every(1000, (_) => {}) })\nit(\"last\", () => {})\n",
+  )
+  // What a call of the file's or of a hook makes is no part of the test that runs meanwhile.
+  writeIn(
+    dir,
+    "owners.test.vl",
+    "import { afterEach, beforeEach, describe, it } from \"std:test\"\nimport { after } from \"std:timer\"\n"
+      + "import { connect, drop } from \"std:net\"\nimport { close, serve, text } from \"std:http\"\n"
+      + "let n = 0\nfunction beat() { after(5, (_) => { n += 1; beat() }) }\nbeat()\n"
+      + "const open = () => {\n  const s = serve({ port: 0, request: (q) => text(q.path) })\n"
+      + "  const c = connect({ port: s.port }, (_) => ({ data: (_) => {} }))\n  return () => { c.drop(); s.close() }\n}\nopen()\n"
+      + "it(\"file\", () => { after(50, (_) => {}) })\n"
+      + "describe(\"in\", () => {\n  let end = () => {}\n  beforeEach(() => { end = open() })\n  afterEach(() => { end() })\n"
+      + "  it(\"hook\", () => { after(50, (_) => {}) })\n})\n",
+  )
+  expect(answer(vl, ["test", "owners.test.vl"]).includes("2 passed · 0 failed")).toEqual(
+    true,
+  )
+  const later = answer(vl, ["test", "later.test.vl"])
+  for part in [
+    "  ok   right\n  FAIL wrong\n       expected 1 to equal 2\n         at later.test.vl:6:47\n  ok   in > order\n  FAIL stops\n",
+    "out of bounds array access\n         at later.test.vl:12:67\n  FAIL open\n"
+      + "       still open 10 seconds after the test: timers 1, listeners and connections 0\n  ok   last\n",
+    "1 file · 3 passed · 3 failed\n",
+  ] {
+    if !later.includes(part) { fail(later) }
+  }
   runsMany(vl, dir, answer)
   // What `vl` itself takes from the system is no function of a program's host.
   const own = answer(
