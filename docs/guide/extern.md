@@ -73,7 +73,7 @@ print(simulate(4, (done) => print(done)))
 ## Types that cross
 
 Parameters and results may be numbers of any type, `boolean`, `string` and `u8[]`, a choice of
-written strings or whole numbers, and any of these or `null`:
+written strings, or of whole numbers that all fit `i32` or all don't, and any of these or `null`:
 
 ```vl
 type Format = "text" | "markdown"
@@ -236,7 +236,7 @@ await load(bytes, {
 * `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`.
 
 `WebAssembly.Module.imports(module)` lists the ones this module needs. At this level a string, a
-list, a record or a number that may be `null` is an opaque reference, and a `boolean` is 0 or 1. A
+list, a record, or a number or `boolean` that may be `null`, is an opaque reference, and a `boolean` is 0 or 1. A
 module exports the `__vl_*__` functions that read and build the values its externs and exports take
 or return. `VlExports` lists them.
 
@@ -258,7 +258,7 @@ them either way:
 * pass one instance's exports as the other's `extern` imports;
 * use `wasm-merge` (below).
 
-Link only numbers and booleans this way. Two units can hold a `string` or a `u8[]` in different
+Link only numbers and booleans this way, without a choice or `| null`. Two units can hold a `string` or a `u8[]` in different
 wasm types, and then the link fails. If the types match, the link works, but both units share one
 list, so a change in one shows in the other. Load both with the loader instead, and pass
 `vl.exports` of the one as the `externs` of the other. It copies each value.

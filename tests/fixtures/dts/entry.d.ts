@@ -49,7 +49,7 @@ export interface VlExports {
   __vl_u8_of_str__(s: unknown): unknown;
   /** Builds and reads a number that may be null, where it isn't. */
   __vl_some_u64__(value: bigint): unknown;
-  __vl_value_u64__(some: unknown): bigint;
+  __vl_value_u64__(value: unknown): bigint;
   memory: WebAssembly.Memory;
   /** After a call traps on an index: that index, and the length it was checked against, else -1. */
   __vl_trap_index__: WebAssembly.Global;
