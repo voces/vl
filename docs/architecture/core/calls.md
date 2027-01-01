@@ -101,8 +101,10 @@ that is handed out come in, so does all in what comes in, and so does what can b
 at some type argument (`fits.vl:testsAtSome`).
 No walk asks this, so a type that an export takes may rest on any walk (`typeof`), and no answer
 depends on the order of the walks or of the declarations. Who imports the module doesn't decide either what comes in.
-A `const` of a module that holds a function, and a field of a record that the module keeps to itself (`own_records.vl:ownRecords`),
-have their function before another module can hand one in, so a call of one isn't counted under that name (`calls.vl:isOwnCallee`).
+A value whose functions the module's text names came from nowhere else (`Value.ours`), and a call of it isn't counted under that
+name: a lambda, a function by its name, and what a `const` of a module holds or a field of a record that the module keeps to itself
+and never writes, where its text gives it one of these (`own_records.vl:ownFunctions`). A `const` inside a function and a choice
+take it over. What a call gave isn't such a value: a module that ran before may have handed it in.
 
 **A host function that may call back** counts as a write of anything, in every walk, as does a call through a slot that a module
 above may fill (`Walk.guest`).
@@ -192,7 +194,7 @@ between a test and a read, or call functions inside others through others, and `
   `const g = () => { f() }`, `g()` keeps the facts that `f()` ends.
 - A call through a type that fits what an export takes ends facts where the function called is always the module's own, too:
   beside an exported `each(f: () => i32)`, `for f in kept { f() }` for a private list, `kept.a.f()` for a record in a record, `kept.f()` where
-  the module also passes `kept` on, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
+  the module also writes `kept` or names it other than for a field, as in `const { f } = kept`, or begins it with what a call gives, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
   with no written result hands out, and that lets the function in, the call ends the fact. To remove this, follow which
   variables and fields a value that came in reaches.
 - A parameter of an export with no written type brings in nothing, since each call knows the functions that it gives one.
