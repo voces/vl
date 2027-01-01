@@ -1,0 +1,259 @@
+// Preflight: yes
+// Functions in which every arm of a construct ends, as native code: an `if`, a switch, a block and loops, one in another at
+// random, whose ends are a return, a trap, a call that never returns and a branch out of a block. Each is run and has to
+// print what the same steps give here.
+
+import { expect, it } from "std:test"
+import { filled } from "std:array"
+import { Rng, nextBelow } from "std:random"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IrFn, Opnd, RCall, oiOf, ovOf, sIf } from "../../../compiler/ir"
+import { REP_BOOL, REP_I32 } from "../../../compiler/rep_table"
+import {
+  FIRST,
+  VOID,
+  body,
+  br,
+  callOf,
+  done,
+  local,
+  param,
+  prim,
+  print_,
+  run,
+  set,
+  start,
+  stmt,
+} from "../support/native_ir"
+
+// A "call" prints in a function of its own; as the first step of a "when", an `if` without an `else`, it may put that arm
+// behind the function. `at` is the number that a step prints, what an `if` or a switch compares with, or how many blocks
+// "out" leaves behind the one around it. A "count" goes through its arm `at` times: its loop is a block too, and going out
+// of that one is its next turn.
+type Kind =
+  "say"
+  | "call"
+  | "return"
+  | "trap"
+  | "never"
+  | "out"
+  | "if"
+  | "when"
+  | "switch"
+  | "block"
+  | "loop"
+  | "count"
+type Step = { kind: Kind, at: i32, arms: Step[][] }
+
+let serial = 0
+
+function steps(rng: Rng, depth: i32, blocks: i32): Step[] {
+  const said: Step[] = match rng.nextBelow(4) {
+    0 => [{ kind: "say", at: number(), arms: [] }]
+    1 => [{ kind: "call", at: number(), arms: [] }]
+    _ => []
+  }
+  // What goes on behind the arm of a "when" ends by itself.
+  const when: Step[] = []
+  if depth > 0 && rng.nextBelow(2) == 0 {
+    when.push(
+      {
+        kind: "when",
+        at: rng.nextBelow(5),
+        arms: [steps(rng, depth - 1, blocks)],
+      },
+    )
+  }
+  const arms = (n: i32, around: i32) => filled(n, 0).map((_) => steps(rng, depth - 1, around))
+  const k = if depth == 0 { [5, 6, 7, 8, 10][rng.nextBelow(5)] } else { rng.nextBelow(11) }
+  const last: Step = match k {
+    0 | 1 => { kind: "if", at: rng.nextBelow(5), arms: arms(2, blocks) }
+    2 => { kind: "switch", at: rng.nextBelow(3), arms: arms(3, blocks) }
+    3 => { kind: "block", at: 0, arms: arms(1, blocks + 1) }
+    4 => { kind: "loop", at: 0, arms: arms(1, blocks) }
+    5 => { kind: "trap", at: 0, arms: [] }
+    6 => if blocks > 0 { { kind: "out", at: rng.nextBelow(blocks), arms: [] } } else { { kind: "never", at: number(), arms: [] } }
+    7 => { kind: "never", at: number(), arms: [] }
+    8 => { kind: "say", at: number(), arms: [] }
+    9 => { kind: "count", at: rng.nextBelow(4), arms: arms(1, blocks + 2) }
+    _ => { kind: "return", at: number(), arms: [] }
+  }
+  // Nothing runs behind a step that ends.
+  const more: Step[] = if rng.nextBelow(4) > 0 { [] } else { [{ kind: "say", at: number(), arms: [] }] }
+  return [...said, ...when, last, ...more]
+}
+
+function number(): i32 {
+  serial = serial + 1
+  return serial
+}
+
+// Writes `all` in a function of `n`; `labels` are those of the blocks around it.
+function write(all: Step[], n: Opnd, labels: i32[]) {
+  const arm = (x: Step[]) => body(() => write(x, n, labels))
+  for s in all {
+    match s.kind {
+      "say" => print_(REP_I32, oiOf(REP_I32, s.at as i64))
+      "call" => stmt(
+        {
+          srOp: "call",
+          srHeap: -1,
+          srArgs: [oiOf(REP_I32, s.at as i64)],
+          srImm: FIRST + 1,
+        },
+      )
+      "return" => {
+        print_(REP_I32, oiOf(REP_I32, s.at as i64))
+        stmt({ rtHas: false, rtV: oiOf(REP_I32, 0) })
+      }
+      "trap" => stmt({ tpWhy: 0 })
+      "never" => {
+        const stop = callOf(
+          VOID,
+          FIRST,
+          [REP_I32],
+          [oiOf(REP_I32, s.at as i64)],
+        )
+        if stop is RCall { stop.caNever = true }
+        stmt({ efRhs: stop })
+      }
+      "out" => br(labels[labels.length - 1 - s.at])
+      "if" => {
+        const c = prim(REP_BOOL, "lt", n, oiOf(REP_I32, s.at as i64))
+        stmt(sIf(c, arm(s.arms[0]), arm(s.arms[1]), -1, true))
+      }
+      "when" => {
+        const c = prim(REP_BOOL, "lt", n, oiOf(REP_I32, s.at as i64))
+        stmt(sIf(c, arm(s.arms[0]), [], -1, true))
+      }
+      "switch" => stmt(
+        {
+          isTail: false,
+          isOut: -1,
+          isOn: n,
+          isWide: false,
+          isLo: s.at,
+          isTable: [0, 1],
+          isArms: [arm(s.arms[0]), arm(s.arms[1])],
+          isElse: arm(s.arms[2]),
+        },
+      )
+      "block" => {
+        const label = number()
+        const inside = body(() => write(s.arms[0], n, [...labels, label]))
+        stmt({ bkLabel: label, bkBody: inside, bkOut: -1 })
+      }
+      "count" => {
+        const past = number()
+        const top = number()
+        const i = local(REP_I32)
+        set(i, oiOf(REP_I32, 0))
+        const turn = body(() => {
+          const go = prim(REP_BOOL, "lt", ovOf(i), oiOf(REP_I32, s.at as i64))
+          stmt(sIf(go, [], body(() => br(past)), -1, true))
+          set(i, prim(REP_I32, "add", ovOf(i), oiOf(REP_I32, 1)))
+          write(s.arms[0], n, [...labels, past, top])
+          br(top)
+        })
+        const turns = body(() => stmt({ lpLabel: top, lpBody: turn }))
+        stmt({ bkLabel: past, bkBody: turns, bkOut: -1 })
+      }
+      "loop" => stmt({ lpLabel: number(), lpBody: arm(s.arms[0]) })
+    }
+  }
+}
+
+// What `all` prints for `n` goes to `out`. Its answer is how it ends: it goes on, returns or stops the program, or is the
+// number of blocks that it leaves behind the first.
+const ON = -1
+const RETURNS = -2
+const STOPS = -3
+function follow(all: Step[], n: i32, out: string[]): i32 {
+  for s in all {
+    let end = ON
+    match s.kind {
+      "say" | "call" => {
+        out.push("\{s.at}")
+      }
+      "return" => {
+        out.push("\{s.at}")
+        end = RETURNS
+      }
+      "trap" => {
+        end = STOPS
+      }
+      "never" => {
+        out.push("\{s.at}")
+        end = STOPS
+      }
+      "out" => {
+        end = s.at
+      }
+      "if" => {
+        end = follow(s.arms[if n < s.at { 0 } else { 1 }], n, out)
+      }
+      "when" => {
+        if n < s.at { end = follow(s.arms[0], n, out) }
+      }
+      "switch" => {
+        const k = n - s.at
+        end = follow(s.arms[if k == 0 || k == 1 { k } else { 2 }], n, out)
+      }
+      "block" => {
+        end = follow(s.arms[0], n, out)
+        if end >= 0 { end = end - 1 }
+      }
+      "loop" => {
+        end = follow(s.arms[0], n, out)
+      }
+      "count" => {
+        let turns = s.at
+        while turns > 0 {
+          turns = turns - 1
+          end = follow(s.arms[0], n, out)
+          if end == 0 { end = ON }
+          if end != ON { break }
+        }
+        if end > 0 { end = if end == 1 { ON } else { end - 2 } }
+      }
+    }
+    if end != ON { return end }
+  }
+  return ON
+}
+
+// A function that prints what it is given, and returns or not.
+function printer(returns: boolean): IrFn {
+  start(VOID)
+  print_(REP_I32, param(REP_I32))
+  if !returns { stmt({ tpWhy: 0 }) }
+  return done()
+}
+
+it("constructs whose arms all end, one in another", () => {
+  const rng = Rng(7)
+  const helpers = [printer(false), printer(true)]
+  for k in 0 until 300 {
+    const all = steps(rng, 1 + k % 4, 0)
+    start(VOID)
+    write(all, param(REP_I32), [])
+    const tested = done()
+    const want: string[] = []
+    let end = ON
+    start(VOID)
+    for n in 0 until 6 {
+      stmt(
+        { efRhs: callOf(VOID, FIRST + 2, [REP_I32], [oiOf(REP_I32, n as i64)]) },
+      )
+      print_(REP_I32, oiOf(REP_I32, -n as i64))
+      if end != STOPS { end = follow(all, n, want) }
+      if end != STOPS { want.push("\{-n}") }
+    }
+    const r = run("ends", [...helpers, tested, done()], [])
+    const out = decodeUtf8Lossy(r.stdout)
+    expect("\{k} \{r.code} \{out}").toEqual(
+      "\{k} \{if end == STOPS { 1 } else { 0 }} "
+        + want.map((l) => l + "\n").join(""),
+    )
+  }
+})
