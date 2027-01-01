@@ -3604,6 +3604,16 @@ fn register_fs_imports(
         .filter(|i| i.module() == "imports")
         .filter_map(|i| Some((i.name().to_string(), i.ty().func()?.clone())))
         .collect();
+    for (name, _) in &declared {
+        let row = FLOOR_SIGS.iter().any(|(n, _)| n == name);
+        if row && !HOST_FLOOR.iter().any(|(n, _)| n == name) {
+            let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
+            bail!(
+                "the program uses `std:{module}`, which only a native program has: build it with \
+                 `vl build --target=linux-x64`"
+            );
+        }
+    }
     for &(name, handler) in HOST_FLOOR {
         let Some((_, ft)) = declared.iter().find(|(n, _)| n == name) else { continue };
         let Some((_, sig)) = FLOOR_SIGS.iter().find(|(n, _)| *n == name) else {

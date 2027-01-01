@@ -5,8 +5,8 @@
 **Status:** partial
 
 **Invariant.** Everything a JavaScript host needs to know of a value that crosses, and of the records and lists it reads
-in place, is in the module's `vl-abi` section, written from the checked type and the rep that the signatures are
-written from, and `runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module into an
+in place, is in the module's `vl-abi` section and the names of the helpers that it exports, written from the checked type and the
+rep that the signatures are written from, and `runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module into an
 instance.
 
 ## Prevents by construction
@@ -144,11 +144,17 @@ names and `memory` are dropped exactly as the section drops them.
   or `i32 | string`. A later kind can widen either.
 - `null` is exempt from the kind-8 brand in both directions. The engine's own parameter type
   check refuses `null` at a non-nullable reference, and only a reference valtype is kind 8.
+- A union of types that are stored in different ways, such as `i32 | string | null`, has its `null` in a box. For the type
+  with number *n* (below) the
+  module exports `__vl_null<n>_is__` and, where a signature has it, `__vl_null<n>_new__`, which the loader finds by name and
+  tells and makes such a `null` with. A file without such a union has neither. A loader of version 0.2.0 doesn't look
+  for them: it hands out the box and takes it back, as it does for a module that has none, so the generation stays.
 - A build stores many types as one reference type, such as `{ k: "a" }` and `{ k: string }`. So after the
   four vectors it writes which kind-8 type may stand in for which, and a loader that finds
   that part refuses the rest by name:
   - for each position of the export and global rows, and then of the live types, in order, the number of its
-    type, or 0 where it is no kind 8. `null` beside a type doesn't change its number;
+    type, or 0 where it is no kind 8. `null` beside a type doesn't change its number, unless it is in a
+    box;
   - for each type, from number 1, `vec(number)`: the types whose positions take its values.
 
   A type goes where its values fit as they are, with `null` left out, since the host can test for it
@@ -206,8 +212,8 @@ without the word helpers go a byte a call.
 
 **Live objects.** JavaScript reads a record or a list that an export returns in place, and can't write it. A *live
 type* is a record or list type, alone or beside `null`, that the result of an exported function has, or a part of
-another live type. Maps, sets, functions, unions of records and `flat type` records are opaque. So is a record type that only parameters have, since
-no value of it gets out. `compiler/core/live.vl:livesOf` finds them, and the module exports for live type *n*:
+another live type. Maps, sets, functions, unions of several types and `flat type` records are opaque. So is a record type that
+only parameters have, since no value of it gets out. `compiler/core/live.vl:livesOf` finds them, and the module exports for live type *n*:
 
 - `__vl_live<n>_<i>__` for each field of a record, which reads it, and `__vl_live<n>_size__` and
   `__vl_live<n>_at__` for a list. They are functions of the program, like those of `nullHelpers`, so they follow however
@@ -272,8 +278,9 @@ vl.instance;               // the raw instance
 ## Interface
 
 - **Producer:** `compiler/core/crossing.vl:crossingOf`, which `abi.vl:abiOf`, `hosts.vl:declareHosts`, `host_entries.vl:nullHelpers`,
-  `live.vl:livesOf`, `unit.vl:helpersOf` and `boundary.vl` read. `livesOf` gives `Walked.lives`, and `live.vl:slotLives` writes
-  `Layouts.slotted`, which says which structs have a slot. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
+  `live.vl:livesOf`, `unit.vl:helpersOf` and `boundary.vl` read. `crossing.vl:boxesNull` says which types have their `null` in a
+  box. `abi.vl:refsOf` numbers the kind-8 types, for the section and for the names that `host_entries.vl:boxedNullHelpers`
+  gives. `livesOf` gives `Walked.lives`, and `live.vl:slotLives` writes `Layouts.slotted`, which says which structs have a slot. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
   as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**
@@ -286,7 +293,7 @@ vl.instance;               // the raw instance
 ## Gaps
 
 - A record, another list and a union of several types don't cross an extern.
-- A union of records, a map, a set and a `flat type` record are opaque to JavaScript, which can't read them in place.
+- A union of several types, a map, a set and a `flat type` record are opaque to JavaScript, which can't read them in place.
 - A live record costs the program one more reference in each record, which slows loops over many records, most where a
   loop makes them anew.
 - A kind-9 value is a new token at each read, so a field of a `new` number type or a function never equals itself in
@@ -306,8 +313,8 @@ vl.instance;               // the raw instance
 ## How it is checked
 
 - `tests/node/dts.ts`: the rows, `VlApi` and the module's own exports and imports are equal.
-- `tests/node/live.ts`: records and lists read in place at each build level, what each refuses, identity, and that the slot
-  is in no comparison, walk or JSON.
+- `tests/node/live.ts`: records and lists read in place at each build level, what each refuses, identity, that the slot
+  is in no comparison, walk or JSON, and the `null` of a union in both directions.
 - `tests/node/loader.ts`: every kind in both directions at the default build and at `-O3`, each refused
   value by name, an unknown generation, a module with no section, and memory after growth.
 - `tests/vl-scripts/runtime_sites.test.vl` refuses a JS or TS file outside the loader that instantiates a

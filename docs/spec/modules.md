@@ -160,9 +160,12 @@ for the VL modules that import them. `docs/guide/extern.md` says how the host ca
 `export extern function` is not exported to the host ([M8.1](#m8-1)). [M8](#m8) is the other direction: what a
 program uses of the host.
 
+**Numbers in JavaScript.** Through the JavaScript loader, an `i64` or a `u64` is a `BigInt` and any other number a
+`number`, and a `u32` or a `u64` has no sign. An export of the module that is called without the loader gives the bits
+of a `u32` or a `u64`, which JavaScript reads as signed: 4294967295 is -1 there.
+
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
-> would keep code that nobody calls. A number crosses to the host as it is, a `u32` or a `u64` as
-> its bits, which JavaScript reads as signed. A string, a list, a record or a number or `boolean` that may be `null` crosses
+> would keep code that nobody calls. A string, a list, a record or a number or `boolean` that may be `null` crosses
 > as a reference that the host cannot read or build itself. The module has helper functions, with which the
 > JavaScript loader copies a string or a `u8[]`, turns such a number or `boolean` into a JavaScript one, and shows a
 > record or a list that a function returns as an object that reads it in place. JavaScript cannot change one: a write
