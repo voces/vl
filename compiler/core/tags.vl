@@ -5,33 +5,36 @@
 import { every, includes, some } from "std:array"
 import { join as joinText } from "std:str"
 import { sortStable } from "../listutil"
-import { AskedGrant, Fault, typesOf } from "./asked"
+import { Fault, typesOf } from "./asked"
 import { objectOf } from "./free_names"
-import { BarredTag, Instance, Tags } from "./record"
+import { Instance, Tags } from "./record"
 import {
   allMembers,
   literalBase,
   membersOf,
   shapeOf,
   structure,
+  unionOf,
 } from "./shapes"
 import { TypeNode, Types, intText, sortOf, typeAt } from "./table"
 import { slotType } from "./types"
+import { ownOf } from "./fits"
 import { nodeChildren } from "./tree"
-import { Run, Value, Walk, bare, isGone, placeText } from "./values"
+import { Run, Value, Walk, bare, isGone, placeText, plain } from "./values"
 
-// None, for the records of the module of key `home`. `barred` are those of the whole run.
-export function newTags(home: string, barred: Map<i32, BarredTag>): Tags {
+// None, for the records of the module of key `home`, after those of the module `before`.
+export function newTags(home: string, before: Tags | null): Tags {
   return {
     home,
     on: Set(),
     base: Set(),
-    literals: Map(),
     asked: Map(),
     beside: [],
     off: Map(),
-    stores: Map(),
-    barred,
+    uses: Map(),
+    tested: Set(),
+    barred: if before == null { Map() } else { before.barred },
+    tried: if before == null { Set() } else { before.tried },
   }
 }
 
@@ -103,7 +106,10 @@ export function keepsTags(run: Run, all: Instance[]): boolean {
   if gone.length > 0 { return true }
   const more = wanted(run, all, faults)
   for key in more { tags.on.add(key) }
-  if more.length > 0 { return true }
+  if more.length > 0 {
+    tags.tried.add(tags.home)
+    return true
+  }
   const now: Set<string> = Set()
   for f in faults { now.add(placeOf(f)) }
   if tags.on.length == 0 || !tags.base.values().every((p) => now.has(p)) {
@@ -154,41 +160,30 @@ function placeOf(f: Fault): string {
   return intText(nodeOf(f)) + " " + intText(f.at.node) + " " + f.asked.q
 }
 
-// Takes off the fields that `f` is about: those that it names, or whose records are in a type that it names. Where there are
-// none, those that have a literal in such a type.
+// Takes off the fields that `f` is about: those that the value there goes to or is read from, and those of records that are in
+// a type that it names.
 function turnsOff(run: Run, f: Fault) {
   const ts = run.ts
-  const asked = f.asked
-  const named = run.tags.stores[nodeOf(f)]
-    ?? (if asked is AskedGrant { asked.name } else { "" })
-  const types = typesOf(asked).filter((t) => t >= 0 && !isGone(t))
-  const own: string[] = []
-  const alike: string[] = []
-  // One that is off already may be what it is about.
-  for key in run.tags.on.values().concat(run.tags.off.keys()) {
+  const tags = run.tags
+  const at = nodeOf(f)
+  const types = typesOf(f.asked).filter((t) => t >= 0 && !isGone(t))
+  const used = tags.uses[at] ?? []
+  // One that is off already has its first place.
+  for key in tags.on {
     const name = key.slice(0, key.indexOf(" "))
     const isOf = (n: TypeNode) => n.form == "record"
       && n.names.includes(name)
       && tagKey(n.names, name) == key
       && isLiterals(ts, n.kids[n.names.indexOf(name)])
-    const lits = run.tags.literals[key] ?? Set<i32>()
-    if named == name || types.some((t) => holds(ts, t, (n, _at) => isOf(n))) {
-      own.push(key)
-    } else if types.some((t) => holds(ts, t, (_n, at) => lits.has(at))) {
-      alike.push(key)
+    if (used.includes(key) || types.some((t) => holds(ts, t, isOf)))
+      && !tags.off.has(key) {
+      tags.off[key] = at
     }
-  }
-  for key in if own.length > 0 { own } else { alike } {
-    if !run.tags.off.has(key) { run.tags.off[key] = nodeOf(f) }
   }
 }
 
 // Whether `t` has a part, at any depth, of which `is_` holds.
-function holds(
-  ts: Types,
-  t: i32,
-  is_: (n: TypeNode, at: i32) => boolean,
-): boolean {
+function holds(ts: Types, t: i32, is_: (n: TypeNode) => boolean): boolean {
   const seen: Set<i32> = Set()
   const todo = [t]
   while todo.length > 0 {
@@ -196,7 +191,7 @@ function holds(
     if seen.has(s) { continue }
     seen.add(s)
     const n = typeAt(ts, s)
-    if is_(n, s) { return true }
+    if is_(n) { return true }
     for k in n.kids { todo.push(k) }
   }
   return false
@@ -220,9 +215,59 @@ function spreadOff(run: Run) {
   }
 }
 
-// Notes that the value at `node` goes to field `name` of a record.
-export function storesTag(w: Walk, name: string, node: i32) {
-  if w.run.tags.on.length > 0 { w.run.tags.stores[node] = name }
+// Notes that the value at `node` goes to field `name` of a new record with the fields `names`.
+export function makesTag(w: Walk, names: string[], name: string, node: i32) {
+  if w.run.tags.on.length > 0 { usesTag(w, tagKey(names, name), node) }
+}
+
+// Notes that the value at `node` goes to field `name` of a record of type `of`, or is read from it.
+export function storesTag(w: Walk, of: i32, name: string, node: i32) {
+  if w.run.tags.on.length == 0 || isGone(of) { return }
+  // The record itself may have more fields than its place says.
+  for m in membersOf(w.ts, of).concat(membersOf(w.ts, ownOf(w.ts, of))) {
+    const n = typeAt(w.ts, structure(w.ts, slotType(w.ts, m)))
+    if n.form == "record" && n.names.includes(name) {
+      usesTag(w, tagKey(n.names, name), node)
+    }
+  }
+}
+
+function usesTag(w: Walk, key: string, node: i32) {
+  const all = w.run.tags.uses[node] ?? []
+  if !all.includes(key) { all.push(key) }
+  w.run.tags.uses[node] = all
+}
+
+// Notes that the value at `node` is read to be tested against patterns.
+export function testsTag(w: Walk, node: i32) {
+  if w.run.tags.on.length > 0 { w.run.tags.tested.add(bare(node)) }
+}
+
+// `v`, read at `node` from field `name` of a record of type `of`, for a place of type `want`, or -1. A literal that tells
+// records apart does so in its record: what reads it for no written type gets its base, as anywhere (T3.2).
+export function tagRead(
+  w: Walk,
+  v: Value,
+  of: i32,
+  name: string,
+  node: i32,
+  want: i32,
+): Value {
+  const tags = w.run.tags
+  if tags.on.length == 0 || isGone(v.ty) || isGone(of) { return v }
+  storesTag(w, of, name, node)
+  if want >= 0
+    || tags.tested.has(bare(node))
+    || !(tags.uses[node] ?? []).some((key) => tags.on.has(key)) {
+    return v
+  }
+  const ty = unionOf(
+    w.ts,
+    membersOf(w.ts, v.ty).map(
+      (m) => literalBase(w.ts, shapeOf(w.ts, m)),
+    ),
+  )
+  return if ty == v.ty || !isLiterals(w.ts, v.ty) { v } else { plain(ty, w.run.restored(w, v.op, v.ty, ty)) }
 }
 
 // The type of the literals that `v` is one of, as field `name` of a new record with the fields `names` keeps it, or -1.
@@ -232,9 +277,6 @@ export function tagOf(w: Walk, v: Value, names: string[], name: string): i32 {
   const key = tagKey(names, name)
   const t = if v.words >= 0 { v.words } else { w.run.literalOf(w.ts, v) }
   if !tags.on.has(key) || !isLiterals(w.ts, t) { return -1 }
-  const all = tags.literals[key] ?? Set<i32>()
-  for m in membersOf(w.ts, t) { all.add(structure(w.ts, m)) }
-  tags.literals[key] = all
   return t
 }
 

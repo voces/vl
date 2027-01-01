@@ -417,7 +417,8 @@ print(9223372036854775808) // refused: integer literal … overflows i64
 
 > Why: An unannotated number has a number type such as `i32`, not a literal type such as `3`. Literal
 > number types come only from an annotation such as `let x: 0 | 1`, or from `typeof` of a constant
-> ([T11.2](functions.md#t11-2)). Strings are the other way round ([T2.7](#t2-7)).
+> ([T11.2](functions.md#t11-2)). A whole number in a field of a new record can also tell it from another
+> ([T4.10](records.md#t4-10)). Strings are the other way round ([T2.7](#t2-7)).
 
 ### <a id="t2-2"></a>**T2.2** Numbers with a fraction or an exponent
 

@@ -549,8 +549,9 @@ Two details of the first case:
 - A literal with a field that the other type does not have does not fit it ([T4.4](#t4-4)). So `{ a:
   1 }` beside `{ a: 1, b: 2 }` is a union.
 
-**A literal in a new record** counts as its exact value here, if it is a string, a whole number,
-`true` or `false`. So you can test a field of records that you wrote without a type:
+**A literal in a new record** counts as its exact value here where the program tests that field, if it
+is a string, a whole number, `true` or `false`. So the test tells apart records that you wrote without
+a type:
 
 ```vl
 function half(n: i32) {
@@ -560,9 +561,9 @@ const r = half(8)
 if r.ok { print(r.v) } else { print(r.e) } // prints 4
 ```
 
-**If the program writes another value to that field**, in any of the records that a test has to tell
-apart, the field is a plain `string`, number or `boolean` in all of them. The write is allowed, and a
-test of the field no longer says which record it is:
+**If the program puts another value in that field** of one of these records, or adds a record with
+another value to a list of them, the field is a plain `string`, number or `boolean` in all of them.
+That is allowed, and a test of the field no longer says which record it is:
 
 ```vl
 const r = if 1 < 2 { { ok: true, v: 7 } } else { { ok: false, e: "no" } }
@@ -599,7 +600,7 @@ print(y / 2) // prints 0.5
 > a list does ([T6.2](#t6-2)). A tag that nothing changes says as much as a declared one, and a program
 > that changes it should not need a type to be allowed to.
 
-> Status: partial: a literal counts as its exact value only in a module that tests the field and would be refused otherwise. Elsewhere `{ k: "a", v: 1 }` beside `{ k: "b", v: "s" }` is one record. In such a module it counts in all new records that have the same field names. So a write to one stops the test of another, and records like `{ x: 1, y: 1 }` beside `{ x: 2, y: 2.5 }` become a union, with `y` an `i32` in the first. A record that a function of another module made isn't told apart if that function declares no result type, or has an untyped parameter and is called from outside its module only. Nor are records with an `i32` in the field of one and an `i64` in the other. Where such a record is also held in a list, map or field of a type that the program spells, such as `{ ok: boolean }[]`, a write through that is refused instead of the read. `{ a: 1 }` beside `{ a: 1, b: 2 }` is an `{a: i32}`, not a union.
+> Status: partial: a literal counts as its exact value only in a module that would be refused otherwise. In one that is right without, `{ k: "a", v: 1 }` beside `{ k: "b", v: "s" }` is one record. It counts or doesn't for all new records of the module with the same field names together, so a write to one stops the test of another. A record that a function of another module made isn't told apart if that function declares no result type, or has an untyped parameter and is called from outside its module only. Nor are records with an `i32` in the field of one and an `i64` in the other. Where such a record is also held in a list, map or field of a type that the program spells, such as `{ ok: boolean }[]`, a write through that is refused instead of the read. `{ a: 1 }` beside `{ a: 1, b: 2 }` is an `{a: i32}`, not a union.
 
 ## <a id="t5"></a>T5. Nullability
 
