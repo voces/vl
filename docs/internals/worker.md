@@ -54,6 +54,8 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
 - **Second to merge**: when a chapter that shares a file with yours lands first, merge master, rebuild, and rerun your checks before `READY`.
 - **Owner-locked surfaces** (`AGENTS.md`) stay untouched unless the brief carries the owner's approval.
 - **Check the caps early**: `vl run scripts/check-health-caps.vl`. It reports compiler lines, which have no cap; code that supersedes other code still deletes it.
+- **Repairs stay small**: ideally a repair adds few lines, in the compiler and in tests. Look for the cause that several faults share before adding code for one.
+- **Testing a repair**: one random-program check for the rule, and one or two readable examples in `tests/cases/`. Extend the rule's generator if it has one, so that it makes programs like the one that failed; the programs for the first review come from it too. A later fault of the same rule widens that check and gets no pile of cases of its own.
 - **No vacuous tests or silent-to-loud dodges**: every new `@run` test asserts `@log` or `@trap`, and turning a miscompile into *"not yet supported by codegen"* does not close a bug.
 
 ## Performance measurements
@@ -67,11 +69,13 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
    ```sh
    vl run scripts/bookkeeping-preflight.vl
    ```
-   It runs `scripts/lint-self.sh`, `scripts/check-health-caps.vl`, `scripts/arch-ratchets-check.vl`, the dead-export budget, `std` freshness, new-case lints, and the fast `// Preflight: yes` suites in about 2.5 minutes.
+   It runs `scripts/lint-self.sh`, `scripts/check-health-caps.vl`, `scripts/tool-index.vl -- --check` (each tool under `scripts/` has a purpose, a `Kind:` and a caller), `scripts/arch-ratchets-check.vl`, the dead-export budget, `std` freshness, new-case lints, and the fast `// Preflight: yes` suites in about 2.5 minutes.
 2. **Second-pass reviewers**, before the PR is final (`AGENTS.md`, "Mandatory second-pass reviews"). On Claude Code each is a subagent of the same name; elsewhere, run its `.claude/agents/<name>.md` file as the prompt of a fresh session with the diff. Before the first review of a change to compiler behavior, generate at least 2,000 fresh programs aimed at the change and compare their output, refusals and traps with current master's. The corpus alone misses regressions. Work out each program's expected output from the program itself, because a comparison misses a wrong answer both compilers give.
    - New compiler producer, mechanism, or arm, or a `docs/architecture/proposals/` edit: `architecture-reviewer`. `PER-ROW` means redesign.
    - `docs/spec/` semantics: `spec-reviewer`. `UNSOUND` blocks.
-   - `std/*.vl` exports: `std-api-reviewer`.
+   - `std/*.vl` exports: `std-api-reviewer`. `INCONSISTENT` blocks.
+
+   Put each grade in the PR body in the reviewer's exact words, with the commit it read. After a failing grade, have the reviewer read the new form. After a passing one, list what you changed since, and the integrator decides who reads it.
 3. **Once, on the head to submit**:
    ```sh
    vl run scripts/ready-check.vl
