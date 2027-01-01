@@ -270,6 +270,9 @@ program again and again in processes of their own, and harms the files between t
 
 ## Gaps
 
+- A shared `let` that begins as `null` and is stored a new value made of a variable that a test showed to be `null`, where
+  another function stores something else in that one: after `if a != null { panic("x") }`, `let b = a`, `let c = null` and
+  `c = box(b)` with `() => { b = "z" }` is refused. `let c: { v: string | null } | null = null` works.
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
