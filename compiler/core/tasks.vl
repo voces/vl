@@ -87,47 +87,57 @@ function isOld(w: Walk, o: Opnd, passed: boolean): boolean {
   if !(o is OVar) { return true }
   const made = w.b.code.vars[o.ov]
   if made.slot >= 0 || made.role == "param" { return true }
-  const all = w.b.code.stmts
-  const first = all.find((s) => s is SLet && s.lDst == o.ov)
-  if first is SLet { return comesOld(w, first.lRhs, passed) }
-  const puts = all.filter((s) => s is SAssign && s.asDst == o.ov)
-  return puts.length > 0
-    && puts.every((s) => s is SAssign && isOld(w, s.asSrc, passed))
+  const from = sourceOf(w, o.ov)
+  if from.rhs != null { return comesOld(w, from.rhs, passed) }
+  for s in from.puts {
+    if !isOld(w, s, passed) { return false }
+  }
+  return from.puts.length > 0
+}
+
+// What gives variable `v` its value: the one right side that makes it, or what each branch puts there.
+function sourceOf(w: Walk, v: i32): { rhs: Rhs | null, puts: Opnd[] } {
+  const puts: Opnd[] = []
+  for s in w.b.code.stmts {
+    const rhs = if s is SLet && s.lDst == v { s.lRhs } else { null }
+    if rhs != null { return { rhs, puts } }
+    const put = if s is SAssign && s.asDst == v { s.asSrc } else { null }
+    if put != null { puts.push(put) }
+  }
+  return { rhs: null, puts }
 }
 
 // Whether what `r` gives is older than the expression, as what it reads out of a record or a list is that it doesn't write itself.
 function comesOld(w: Walk, r: Rhs, passed: boolean): boolean {
-  const from = readOf(r)
-  if from != null { return !isWritten(w, from) }
+  if isRead(r) { return !isWritten(w, irRhsOpnds(r)[0]) }
   if r is RGlobalGet { return true }
-  if r is RDeliver { return isOld(w, r.dvV, passed) }
-  if r is RCopy { return isOld(w, r.cpV, passed) }
-  if r is RRawOp && ["ref.cast", "ref.as_non_null"].includes(r.rwOp) {
-    return isOld(w, r.rwArgs[0], passed)
+  if isSame(r) { return isOld(w, irRhsOpnds(r)[0], passed) }
+  if !passed { return false }
+  for o in irRhsOpnds(r) {
+    if o is OVar && holdsTask(w.ts, w.b.code.vars[o.ov].ty) { return true }
   }
-  return passed
-    && irRhsOpnds(r).some(
-    (o) => o is OVar && holdsTask(w.ts, w.b.code.vars[o.ov].ty),
-  )
+  return false
 }
 
-// What `r` reads a field or an element of, or null.
-function readOf(r: Rhs): Opnd | null {
-  const isRead = r is RGetField
-    || r is RListGet
-    || r is RListElem
-    || r is RMapEntryRead
-  return if isRead { irRhsOpnds(r)[0] } else { null }
+// Whether `r` reads a field or an element of its first operand.
+function isRead(r: Rhs): boolean {
+  return r is RGetField | RListGet | RListElem | RMapEntryRead
+}
+
+// Whether `r` gives its first operand itself.
+function isSame(r: Rhs): boolean {
+  return r is RDeliver | RCopy
+    || r is RRawOp && (r.rwOp == "ref.cast" || r.rwOp == "ref.as_non_null")
 }
 
 // Whether `o` is a record or a list that the expression itself writes out, or a part of one.
 function isWritten(w: Walk, o: Opnd): boolean {
   if !(o is OVar) || w.b.code.vars[o.ov].slot >= 0 { return false }
-  return w.b.code.stmts.some((s) => {
-    if s is SAssign { return s.asDst == o.ov && isWritten(w, s.asSrc) }
-    if !(s is SLet) || s.lDst != o.ov { return false }
-    const r = s.lRhs
-    const from = if r is RDeliver { r.dvV } else { readOf(r) }
-    return r is RMakeRec || r is RMakeList || from != null && isWritten(w, from)
-  })
+  const from = sourceOf(w, o.ov)
+  const r = from.rhs
+  if r != null {
+    return r is RMakeRec | RMakeList
+      || (isRead(r) || isSame(r)) && isWritten(w, irRhsOpnds(r)[0])
+  }
+  return from.puts.length > 0 && isWritten(w, from.puts[0])
 }
