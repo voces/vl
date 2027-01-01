@@ -100,7 +100,7 @@ gives a node in a copy a number of its own, and every such table is read and wri
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
 `r.[f]` name the field of the copy (`walkedPlace`), so a record under construction ([its page](building.md))
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
-the spec leaves free to change (STD3.10a).
+`std:json` leaves free to change.
 
 **The changes that a call of `std:copy` writes** (`records.vl:changesFor`): the second argument of `clone`, `with` or `assign` is
 read at the type of the first. It alone decides which changes are merged, and the type of the record that it hands over says so: a
@@ -110,7 +110,7 @@ record, which goes in itself by the rules of any place (`replacing`), and one of
 `std:copy` only asks whether the two types are one. Until then a whole value is what a slot of that type holds (`types.vl:heldAt`),
 as it may have more fields than the type names; `addChange` gives it the written type. An error is told at the field (STD3.15). For `assign`, which
 writes them into the record that is there by `r.[f] = v`, a change that replaces a `readonly` field of a record that is merged is told
-there too (`changed`, STD3.15c). Only these three exports are read so,
+there too (`changed`). Only these three exports are read so,
 because no type says "any of these fields".
 
 **What a copy remembers** (`repeats.vl:repeatedParts`): `__copies__` gives `clone` an empty record with one field for each
