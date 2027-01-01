@@ -1,4 +1,4 @@
-// `vl build --target=linux-x64`: a compiler that imports this module makes native programs. The native driver does, and
+// `vl build --target=`: a compiler that imports this module makes native programs. The native driver does, and
 // the compiler inside the `vl` that people download (`scripts/lib/native_entry.vl`); the editor's and the playground's
 // don't, since it makes them larger.
 
@@ -12,7 +12,11 @@ import { closedProgram, keepClosed } from "../../compiler/core_build"
 import { FLOATS_MODULE } from "../../compiler/core/served"
 import { HostModule, setHostModules, setOptimized } from "../../compiler/driver"
 import { PLAIN } from "../../compiler/native/collect"
+import { ARM64 } from "../../compiler/native/arm64_machine"
+import { Machine } from "../../compiler/native/asm"
 import { Native, nativeFile } from "../../compiler/native/program"
+import { forProcessor } from "../../compiler/native/system"
+import { X64 } from "../../compiler/native/x64_machine"
 import { carriedNative } from "./native_carried"
 
 // What a native program is given in place of a host.
@@ -27,17 +31,18 @@ export const servedNatively: readonly HostModule[] = [
   },
 ]
 
-// The program that was compiled, or why there is none. `folder` is that of its file, for a program that tools are to read
+// The program that was compiled, for `machine`, or why there is none. `folder` is that of its file, for a program that tools are to read
 // (`program.vl:nativeFile`). `noHost` says it of what only a host has: `extern <name>` for a
 // function, the name alone for a variable or a function of `std`'s own, or null where it has nothing to say of them.
 export function machineCode(
+  machine: Machine,
   inColor: boolean,
   folder: string | null,
   noHost: (names: string[]) => string | null,
 ): Native | NoProgram {
   const p = closedProgram()
   if p == null { return { why: "the compiler kept no program", isBug: true } }
-  const n = nativeFile(p, true, PLAIN, inColor, folder)
+  const n = nativeFile(p, true, PLAIN, inColor, folder, machine)
   if n.wrong.length > 0 {
     const why = "the compiler made a mistake: " + join(n.wrong, "; ")
     return { why, isBug: true }
@@ -66,26 +71,36 @@ function refusal(names: string[]): string | null {
   return "`\{name}` is `extern`, so a host gives it, and a native program has none"
 }
 
-// The texts of `servedNatively` and of no other module, since no program may import what is given here.
+// What the next program is for.
+let machine = X64
+
+// The texts of `servedNatively` for it, and of no other module, since no program may import what is given here.
 function modules(): Map<string, string> {
   const all: Map<string, string> = Map()
   for m in carriedNative {
     const key = "std:" + m.name
-    if servedNatively.some((h) => h.key == key) { all[key] = m.src }
+    if servedNatively.some((h) => h.key == key) {
+      all[key] = if key == SYSTEM_MODULE { forProcessor(machine, m.src) } else { m.src }
+    }
   }
   return all
 }
 
 setNativeTarget(
   {
-    arm: () => {
+    arm: (target) => {
+      machine = match target {
+        "linux-x64" => X64
+        "linux-arm64" => ARM64
+        _ => __trap__()
+      }
       setOptimized(1)
       keepClosed()
       setHostModules([...servedNatively])
       return modules()
     },
     program: (folder) => {
-      const made = machineCode(false, folder, refusal)
+      const made = machineCode(machine, false, folder, refusal)
       return if made is NoProgram { made } else { made.file }
     },
   },
