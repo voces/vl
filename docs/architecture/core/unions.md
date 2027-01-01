@@ -21,6 +21,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test before left a `new` type in parts | `compiler/core/joins.vl:inParts` | `is`, `match`, casts |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
+| what an arm of a choice in a new list or record gives: written out, read, or either | `compiler/core/lists.vl:eachOrigin`, in `Part.comes` | `beside.vl:one`, `exprs.vl:clashOf` |
 | which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
 | whether two types can hold one value | `compiler/core/tests.vl:haveCommon`, by what a place knows each as | `equalSeveral`, `exprs.vl:namesApart`, `areShownApart` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
@@ -211,8 +212,9 @@ place of the other side's type: of several records that have the same types for 
 types leave several (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside
 an `i64` is refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
 (`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
-refused. A constant (`values.vl:isOfConstants`) is compared as the `new` type beside it (`exprs.vl:nominalFor`). Two records,
-lists, maps or sets in unions are compared only if some value is of both (`tests.vl:haveCommon`).
+refused. A constant (`isOfConstants`) is compared as the `new` type beside it (`nominalFor`). What another arm of its choice
+reads is not: where the two may be stored alike (`lists.vl:eachOrigin`, by `Value.constants`), the compare is not built. If an
+arm may give a number, a text or a `boolean` of no `new` type, all of the choice is compared at the type that it has.
 
 ## Prevents by construction
 
@@ -220,7 +222,7 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
 - A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
-- A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
+- A value of the base that gets a `new` type in a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the string's hash, unless two of the texts share it.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
@@ -245,28 +247,25 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
 
 ## Casts
 
-`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a cast there
-unless its operand is one number type, or a union of numbers that all fit the target. A literal type counts as its
-number type. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is
-the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of
-its type, or null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
+`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a cast there unless
+its operand is one number type, or a union of numbers that all fit the target. A literal type counts as its number type. A pick
+asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's (E8.2): `as!`
+stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of its type, or null where the text
+gives it no union, whatever a call gives a type parameter ([bounds](lent.md)). A cast that names no member is refused where the
+type of its operand is written. In a call of a function whose parameter took its type from the call, it is a miss. `Value.room`
+says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of those, a choice of them). A cast
+to a type with that room converts and can't miss.
 
-A cast that names no member is refused where the type of its operand is written. In a call of a function whose
-parameter took its type from the call, it is a miss.
-
-What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy: it
-gives the object it was given, and a place of the cast's type refuses it with the code of a copy (`words.vl:ofUnnamed`),
-as deep as the types differ. A loop or a `map` over a cast rests on what the program writes (`nulls.vl:restsOnWrites`):
-where a turn may write another kind of element, the program is refused by name. A place with no type of its own takes the
-type that the value was declared with, or that of the member which the test's type is within (`values.vl:asDeclared`,
-`unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to write (`words.vl:ofShown`).
+What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy: it gives
+the object it was given, and a place of the cast's type refuses it with the code of a copy (`words.vl:ofUnnamed`), as deep as
+the types differ. A loop or a `map` over a cast rests on what the program writes (`nulls.vl:restsOnWrites`): where a turn may
+write another kind of element, the program is refused by name. A place with no type of its own takes the type that the value was
+declared with, or that of the member which the test's type is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place
+that asks for the narrower type is refused with the copy to write (`words.vl:ofShown`).
 
 The value after `??` joins the one before it as the arms of an `if` do, so `xs ?? [1]` for a `boolean[]` is a
-`boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and
-take the type before them (`exprs.vl:takesType`).
-
-`Value.room` says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of
-those, a choice of them). A cast to a type with that room converts and can't miss.
+`boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and take the
+type before them (`exprs.vl:takesType`).
 
 ## Gaps
 
@@ -303,6 +302,7 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 - `[v] == [x]` for an `i32` beside an `i64`, as `v == x` is, and an `(i32 | null)[]` with an `(i64 | null)[]`. So is `==`
   where a call gives a function's variables numbers of two types, as an `i64 | string` and a `3`.
 - Beside an arm that has a type, a named constant or a choice or sum of texts: `if b { k } else { c }`.
+- A new list or record with a choice in it that tells neither arm: `[w ?? { a: 2 }]` beside a `new { a: i32 }`.
 - `x == y` or `x == 3` where a test left a member that shares nothing with the other side (`newtypes.vl:atBase`). Where the
   places share a type E3.1a asks for a warning.
 - A record in a variable that holds an `i32[]`, with a union of which a member has an `i64[]` there, is not built.
