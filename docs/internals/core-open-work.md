@@ -13,7 +13,6 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 |---|---|---|
 | a whole number stays an `i32`, and may wrap, where it, or what the call gives, is stored in an unannotated list, map or field that began with an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `const l = [0]`, `l.push(x)`, `const b: i64 = x` in a function called with 2147483647: `l[1] + 1` is -2147483648 | `const l: i64[] = [0]` |
 | a `let` begun by a whole number, or a parameter given one, stays an `i32`, and may wrap, where only a function value that nothing calls puts it in an `i64` ([T2.5](../spec/types.md#t2-5), [T9.5a](../spec/functions.md#t9-5a)) | `return { next: () => n + 1, save: () => to64(n) }` with `n = 2147483647` and no call of `save`: `next()` is -2147483648 | `let n: i64 = 2147483647` |
-| a call of a function that came into an exported function in a list or a record, or through a `const` or `??`, doesn't end what a test showed of a field, where nothing in the program hands in one that writes it ([N5.1a](../spec/narrowing.md#n5-1a)) | `if o.v != null { h.f(); return o.v }` for an exported `run(o: Rec, h: { f: () => void }): i32`. So with `const g = f`, `g()`, and `(f ?? idle)()` | a parameter `f: () => void`, called by its name |
 | `==` beside a new list or record with a choice of new records in it takes a constant by its name at its base, not as the `new` type beside it, where another record of the choice has other fields, also fewer ([E3.1](../spec/expressions.md#e3-1)). | `[if c { { v: one } } else { { id: 9 } }] == [r]` is false for `const one = 1`, `r: { v: Id }` that holds 1, `type Id = new i32` | the choice without the list, or `1` for `one` |
 | `==` of two records in unions is true past a test and false before it, where one has a `new` type in a field in which the other has its base; beside null alone it is refused past the test ([E3.1a](../spec/expressions.md#e3-1a)) | `if x is { v: i32 } { print(x == y) }` for `type A = new (i32 \| string)`, `x: { v: A } \| string`, `y: { v: i32 } \| string` | `x.v as i32 == y.v` |
 | `==` of a field, read past a test of a part of it at the base of a `new` type where the record stands beside another, with a record written out is false or refused, and with a union false where the field holds one too ([N2.2a](../spec/narrowing.md#n2-2a)) | `if o is { n: { a: i32 } } { print(o.n == { a: k, t: 2 }) }` for `type R = { a: Id, t: i32 }`, `o: { n: R } \| { b: i32 }`, `k: Id` | `const r: R = { a: k, t: 2 }`, `o.n == r` |
@@ -84,8 +83,7 @@ the owner, who may change the rule instead.
 - Gaps of type parameters in a union ([T9.6c](../spec/functions.md#t9-6c)), each in its `Status:` line: a function that leaves
   a parameter out, or a literal beside it, at `T | ((prev: T) => T)`; a union of function types alone; an `i32[] | string[]`
   at `T | T[]`; members that say an `i64` and an `f64`, of which the call takes one; a literal `0.5`, or
-  a place of `f64`, where the first member says an `i32` and the next one an `f64`; a
-  bound that only the next member's type meets. The error for a call whose members say
+  a place of `f64`, where the first member says an `i32` and the next one an `f64`. The error for a call whose members say
   different types names one member, and not that there is a choice.
 - A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
   1.5)` for a `D<i32>` or `both(d, null)` ([T9.6c](../spec/functions.md#t9-6c)). A record written as the argument itself
@@ -271,7 +269,10 @@ With another message:
   `const c = { g: () => later }`, `const later = [1].length`, `print(c.g())` is refused there.
 - A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
   test of a `let` that an exported function writes, `run(g)` keeps the test if the program's `g` is harmless. So does a direct `g()` after an `is` test of a record. A `let` that only a
-  function no other module can call writes loses its test, though it could keep it.
+  function no other module can call writes loses its test, though it could keep it. So does a test of a field at a call of a function that the module
+  keeps in a list or a record that it passes on, of a type that an export takes too: `for f in kept { f() }` for `const kept: F[]` beside an exported `each(f: F)`. So does a test of a record
+  that the function made itself. The other way round, a call keeps the test, and the program's function decides, for `f()` in
+  `a<F>(o: Rec, f: F)`, and for the parameter of a lambda that is handed to an imported function.
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - A fault in the IR of a program names a type by its shape and not by its name.
 - The hint on a redundant annotation is wrong for a list that a generic call fills and one that a `readonly` list of unions
@@ -317,6 +318,8 @@ compiler does better. None of these changes what a program prints.
   `strings/json-render` and `unions/arm-read-wide` are the benchmarks that show it most.
 - *Loops.* A loop over a range with a written end, `0 to n`, keeps the check of the index
   (`list_walk_hoist`, `release_bce:range-proven`).
+- A program that compares records with a `readonly` map that holds the record itself compares literal texts by content,
+  and so does one that compares two recursive records with `readonly` fields, one of literal texts and one of `string`.
 
 ## Code that nothing needs
 
