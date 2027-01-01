@@ -42,7 +42,7 @@ export function reached(
 
 // How many calls of this walk take something of their place in the next.
 export function toldIn(w: Walk): i32 {
-  return w.places.refused.length + w.places.broken.length
+  return w.places.refused.length + w.places.read.length + w.places.broken.length
 }
 
 // Notes that the call at `node`, of a function with signature `s`, is to hand its arguments what its place of type `want`
@@ -80,9 +80,13 @@ export function reaches(
   if !isWrong && !isOther && (v.ty == want || isTaken(w, v, want)) {
     w.places.rest.push(place)
   } else if saysAny(w, place) {
-    if isOther && !isWrong { w.places.isRead = true }
-    if !isWrong { w.places.refused.push(factAt(w, node)) }
-    else if toldIn(w) == told { w.places.broken.push(factAt(w, node)) }
+    if !isWrong {
+      (if isOther { w.places.read } else { w.places.refused }).push(
+        factAt(w, node),
+      )
+    } else if toldIn(w) == told {
+      w.places.broken.push(factAt(w, node))
+    }
   }
 }
 
@@ -104,12 +108,13 @@ export function refusedAt(w: Walk, v: Value, node: i32) {
 
 // Whether `i` has something wrong in it, or a call that its place reads otherwise.
 export function isUnsettled(i: Instance): boolean {
-  return i.faults.length > 0 || i.places.isRead
+  return i.faults.length > 0 || i.places.read.length > 0
 }
 
 // Whether a call in `all`, the instances that the program reaches, doesn't take what its place says yet, and is to: a walk
 // of them from here on has it do so. Asked once all their types stand, since what a call gives may be refused only
-// because one of them isn't known yet. Where no place refuses anything, a call that has or runs something wrong is
+// because one of them isn't known yet. Without a mistake a place took what it seemed to refuse, as a `let` of functions does,
+// so only the numbers that it reads otherwise count. Where no place refuses anything, a call that has or runs something wrong is
 // next, if this `mayGuess`: `isRight` says which, and of two such the one that the other runs.
 export function reachesMore(
   run: Run,
@@ -118,14 +123,16 @@ export function reachesMore(
   isRight: (w: Walk, i: Instance) => boolean,
 ): "no" | "refused" | "guessed" {
   if !all.some(isUnsettled) { return "no" }
+  const isWrong = all.some((i) => i.faults.length > 0)
   let isRefused = false
   for i in all {
-    if i.places.refused.length == 0 { continue }
+    const more = if isWrong { i.places.read.concat(i.places.refused) } else { i.places.read }
+    if more.length == 0 { continue }
     isRefused = true
-    tell(run, i, i.places.refused)
+    tell(run, i, more)
   }
   if isRefused { return "refused" }
-  if !mayGuess { return "no" }
+  if !isWrong || !mayGuess { return "no" }
   const wrong: Wrong[] = []
   for i in all { wrong.push(...wrongIn(run, i, isRight)) }
   const keys: Set<string> = Set()

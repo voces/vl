@@ -26,13 +26,15 @@ call around it, goes to. A hexadecimal number that, at a place that says a type,
 ## How it works
 
 A walk says nothing of a place to the arguments of a call at first, and they bind the type parameters
-(`generics.vl:boundBy`). It leaves on its instance three kinds of calls (`Instance.places`): those whose place
-refuses what they give (`Places.refused`), those with something wrong in them (`Places.broken`), and the rest
+(`generics.vl:boundBy`). It leaves on its instance four kinds of calls (`Instance.places`): those whose place
+refuses what they give (`Places.refused`), those with a hexadecimal number that the place reads otherwise (`Places.read`),
+those with something wrong in them (`Places.broken`), and the rest
 (`Places.rest`). `reachesMore` reads these once all types of the module stand, and not before: in an earlier round a
 place may refuse a result only because a variable, or a function in a ring, has no type yet. It reads them of the
 instances that the program reaches: one that a call tried, and didn't choose, says nothing.
 
-`reachesMore` keeps the refused calls in `Instance.reaches`, and the module is walked again. Only in a round without a
+`reachesMore` keeps the refused and the read calls in `Instance.reaches`, and the module is walked again. In a program
+without a mistake it takes the read ones alone: there each place took what it seemed to refuse. Only in a round without a
 new one does it look at calls with something wrong in them, or in what they run (`calls.vl:isRight`), since a refusal
 below may be all that is wrong there. Of those it takes the ones that run no other. So a program that is accepted
 without the rule is walked as if there were none, and a call whose place takes its result is left as it is beside one
@@ -101,6 +103,9 @@ type of the place's elements (`list_calls.vl:listCall`).
   all numbers in it: a typed one there keeps a hexadecimal one at -1.
 - A `let` that began as a literal doesn't grow for what a call gives: after `let y = 1`, `y = keep(0xFFFFFFFF)` makes it -1
   also where `y` goes to an `i64`.
+- A `let` of functions with no written type takes a function that its place seems to refuse. So after `let r = (x: i64) => x`,
+  the lambda in `r = same((x) => x + 2147483647)` has an `i32`, and an `i64` while another call in the program is refused, for
+  `same<A>(f: (x: A) => A): (x: A) => A`.
 - A message names the types, not the number: `keep(0xFFFFFFFF)` at an `f32`, which doesn't hold it, asks for `x as f32`.
 - A place of `T | null` says `T` without `null`, and the calls in the arguments hear that: `may(first([may(0xFFFFFFFF)]))`
   is refused at an `i64 | null`, for `may<T>(x: T): T | null`.
