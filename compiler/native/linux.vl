@@ -44,6 +44,7 @@ const READLINK = 89
 const CHMOD = 90
 const GETUID = 102
 const PTRACE = 101
+const GETEUID = 107
 const GETPPID = 110
 const SIGTIMEDWAIT = 128
 const PRCTL = 157
@@ -55,6 +56,7 @@ const EPOLL_WAIT = 232
 const EPOLL_CTL = 233
 const OPENAT = 257
 const UNLINKAT = 263
+const UTIMENSAT = 280
 const ACCEPT4 = 288
 const EPOLL_CREATE1 = 291
 const PIPE2 = 293
@@ -266,6 +268,7 @@ function close(fd: i64) { const _ = __system__(CLOSE, fd, 0, 0, 0, 0, 0) }
 const STAT_BYTES = 144
 const AT_INODE = 8
 const AT_MODE = 24
+const AT_OWNER = 28
 const AT_SIZE = 48
 const AT_MODIFIED = 88
 const AT_CHANGED = 104
@@ -576,7 +579,10 @@ function joined(parts: u8[][], n: i32, isRoot: boolean): u8[] {
   return if out.length > 0 || !isRoot { out } else { ['/'] }
 }
 
-export function fs_mkdirs(path: u8[]): i32 {
+export function fs_mkdirs(path: u8[]): i32 { return makeDirs(path, 0o777) }
+
+// Makes the directory `path` and those above it that aren't there, each with the rights `mode`.
+export function makeDirs(path: u8[], mode: i32): i32 {
   if has(path, 0) { return answer(EINVAL) }
   const parts = partsOf(path)
   const isRoot = path.length > 0 && path[0] == '/'
@@ -585,7 +591,7 @@ export function fs_mkdirs(path: u8[]): i32 {
   let up = true
   while n > 0 {
     const here = joined(parts, n, isRoot)
-    const r = onPath(MKDIR, here, 0o777)
+    const r = onPath(MKDIR, here, mode as i64)
     if up && r == -L_ENOENT && n > 1 {
       n -= 1
       continue
@@ -1162,6 +1168,40 @@ export function processors(): i32 {
 
 // Lets the file at `path` be started as a program.
 export function letRun(path: u8[]): i64 { return onPath(CHMOD, path, 0o755) }
+
+// What the system says of the file that `path` names, links followed: `mode` has its kind and rights, and the times are
+// in nanoseconds since 1970.
+export type FileFacts = {
+  device: i64,
+  inode: i64,
+  mode: i32,
+  owner: i32,
+  size: i64,
+  modified: i64,
+  changed: i64,
+}
+export function factsOf(path: u8[]): FileFacts | null {
+  const s = zeros(STAT_BYTES)
+  if stat(STAT, path, s) < 0 { return null }
+  return {
+    device: long(s, 0),
+    inode: long(s, AT_INODE),
+    mode: word(s, AT_MODE),
+    owner: word(s, AT_OWNER),
+    size: long(s, AT_SIZE),
+    modified: long(s, AT_MODIFIED) * 1000000000 + long(s, AT_MODIFIED + 8),
+    changed: long(s, AT_CHANGED) * 1000000000 + long(s, AT_CHANGED + 8),
+  }
+}
+
+// The user that this program acts as.
+export function userId(): i32 { return sys(GETEUID) as% i32 }
+
+// Says that the file at `path` was changed now.
+export function touch(path: u8[]): i64 {
+  const p = named(path)
+  return if p == null { -L_EINVAL } else { sys(UTIMENSAT, -100, __bytes_address__(p)) }
+}
 
 // The file at `path`, emptied, for a program that `startBeside` starts; it is none of the standard streams.
 export function newFile(path: u8[]): i64 {
