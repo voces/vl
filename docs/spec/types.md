@@ -714,7 +714,8 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 
 > Status: partial: a use in a function value that nothing calls, or in another module, does not make the variable larger.
 > Neither does any use where the number goes into a list, map or field that began empty and that a function inside gave an
-> `i32` before, or into any place that began empty whose content goes where an `i64` is refused.
+> `i32` before, or into any place that began empty whose content goes where an `i64` is refused, or to the later ones of
+> more than a dozen variables that take the number from one another through such places.
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 

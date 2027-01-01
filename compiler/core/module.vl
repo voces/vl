@@ -6,7 +6,7 @@ import { LOOP_MODULE, stdFunction, unserved } from "./served"
 import { Foreknown } from "./through_writes"
 import { fillInside } from "./opens"
 import { fieldOf } from "./joins"
-import { membersOf } from "./shapes"
+import { hasPart, membersOf } from "./shapes"
 import { holdsAny, widens } from "./fits"
 import {
   fitsSeveral,
@@ -288,6 +288,7 @@ export function newRun(
     dropped: Set(),
     drops: false,
     grown: false,
+    forgot: 0,
     clears: false,
     short: Set(),
     doubted: Map(),
@@ -612,6 +613,7 @@ function settleModule(
   run.takes.on = false
   m.begun = false
   run.grown = false
+  run.forgot = 0
   run.doubted = Map()
   run.filled = Map()
   run.bases = Map()
@@ -636,7 +638,6 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
-  let grows = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
   const trial = newTrial()
   let own: Instance[] = []
@@ -711,7 +712,6 @@ function settleModule(
         run.filled = Map()
         fills = 0
         forgets(run)
-        if run.clears { grows += 1 }
       }
       if trial.goes {
         for i in shared { freshen(i) }
@@ -727,7 +727,6 @@ function settleModule(
       rounds = 0
     }
     if rounds > most()
-      || grows > MOST_GROWS
       || fills > 4 * (run.filled.length + run.remade.length) + 4 {
       start.faults.push(unsettled(start))
       break
@@ -923,7 +922,8 @@ function tries(run: Run, t: Trial, wide: string[]): boolean {
   return true
 }
 
-// The numbers that `asksOwn` tries: those that became `i64`s beside a place that began empty.
+// The numbers that `asksOwn` tries: all that became `i64`s, where a place that began empty took an `i64`. Which function
+// has the place, and which the number, has no say, since the number may go through any.
 function suspects(
   run: Run,
   own: Instance[],
@@ -939,21 +939,20 @@ function suspects(
       }
     }
   }
-  const began = (i: Instance) => {
-    return i.opens.values().some((o) => o.ty >= 0)
-      || i.raised.values().some((ty) => mayBeNull(run.ts, ty))
-  }
-  const shared = run.commons.values().slice(commons, run.commons.length)
-  const isShared = shared.some(began)
-  if isShared || own.some(began) {
-    for i in own { add(i) }
-  }
-  for h in shared {
-    if !holdsNeeds(h) { add(h) }
-  }
-  for i in reached {
-    if own.some((x) => x === i) || !isShared && !began(i) { continue }
-    if withChecks(run, [i]).some((x) => x.faults.length > 0) { add(i) }
+  const shared = run.commons
+    .values()
+    .slice(commons, run.commons.length)
+    .filter((h) => !holdsNeeds(h))
+  const all = reached
+    .concat(shared)
+    .concat(own.filter((i) => !reached.some((x) => x === i)))
+  const holds64 = (t: i32) => t >= 0 && hasPart(run.ts, t, [I64])
+  const tookOne = all.some((i) => {
+    return i.opens.values().some((o) => holds64(o.ty))
+      || i.raised.values().some((t) => mayBeNull(run.ts, t) && holds64(t))
+  })
+  if tookOne {
+    for i in all { add(i) }
   }
   return out
 }
@@ -974,9 +973,6 @@ function withChecks(run: Run, from: Instance[]): Instance[] {
   return out
 }
 
-// How many rounds of a module may each have its places forget what they took.
-const MOST_GROWS = 100
-
 // Has `shared`, places that outlive a round, forget what they took from numbers that had another size, but where it `keeps`
 // them for the sizes of their own numbers.
 function clearShared(shared: Instance[], keeps: boolean) {
@@ -993,6 +989,7 @@ function clearShared(shared: Instance[], keeps: boolean) {
 // more. All wait together, so the rounds do not grow with the numbers.
 function forgets(run: Run) {
   run.grown = false
+  if run.clears { run.forgot += 1 }
   for at in run.doubting { run.doubted[at] = (run.doubted[at] ?? 0) + 1 }
 }
 
@@ -1068,12 +1065,12 @@ function askStill(
   const filled = run.filled.length
   let rounds = 0
   let waits = 0
-  let grows = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake }
   const trial = newTrial()
   run.roundKnew = -1
   run.takes.on = false
   run.grown = false
+  run.forgot = 0
   run.doubted = Map()
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
@@ -1103,7 +1100,6 @@ function askStill(
         run.filled.delete(name)
       }
       forgets(run)
-      if run.clears { grows += 1 }
       if trial.goes {
         for i in shared { freshen(i) }
         run.doubted = Map()
@@ -1111,7 +1107,7 @@ function askStill(
       }
       rounds = 0
     }
-    if isDone || rounds > most() || grows > MOST_GROWS {
+    if isDone || rounds > most() {
       run.mayWait = false
       run.all.widths = Map()
       closeCommons(run)

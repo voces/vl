@@ -103,7 +103,9 @@ that is so at once only for a result that is a number, which holds nothing of th
 round again (`Run.stale`). A place that functions share, or a variable of the module, outlives the walk of the function.
 So a use that would take back an `i64` after a number grew (`Run.grown`) asks for a round that begins such places empty
 (`Run.clears`, `module.vl:clearShared`) and decides after it. All numbers with such a use wait for the same round, each
-at most `MOST_DOUBTS` times (`Run.doubted`), so the rounds do not grow with the functions. Only a place where an `i32`
+at most `MOST_DOUBTS` times (`Run.doubted`), and a module has at most `MOST_FORGOT` such rounds (`Run.forgot`), where
+each of a chain of numbers waits for the one before. After those a use decides at once. So the rounds do not grow with
+the functions. Only a place where an `i32`
 would fit takes an `i64` back (`values.vl:arrive`): any other refuses the number at both sizes. A number grows once, and
 goes back once where a use refuses it (`Instance.narrow`), so this ends. A walk that only tries a function
 (`Instance.near`) begins again too, and never has the module go round.
@@ -115,12 +117,13 @@ and `findAnew` keeps the number of a function that is not walked again. `exprs.v
 
 **What an `i64` makes wrong keeps an `i32`.** A place that began empty takes the `i64` of a number and may go on to where only
 an `i32` or a float fits, where nothing tells of the number any more. So where something is wrong in a module that has
-settled, and a place began empty there, `module.vl:asksOwn` finds the numbers to blame. What a place still has of a
-number's old size is no reason, so a round first begins the shared places empty. Then all such numbers of the functions
-concerned stay `i32`s (`Run.short`) in a round that begins from nothing. If no less is wrong, all get their `i64` back. If
+settled, and a place that began empty took an `i64` there, `module.vl:asksOwn` finds the numbers to blame. It asks all
+that became `i64`s, whichever function has the number and whichever the place. What a place still has of a
+number's old size is no reason, so a round first begins the shared places empty. Then all such numbers stay `i32`s (`Run.short`) in a round that begins from nothing. If no less is wrong, all get their `i64` back. If
 less is, two rounds for each bit of a number's place among them have those with the bit as `i64`s, and then the others:
 the rounds in which a fault shows spell the one number that is to blame. Those that a fault needs together are found by
-halves. Only a program that is wrong with each of its numbers an `i64` pays for these rounds. It is the rule of a call's
+halves. Only a program that is wrong with each of its numbers an `i64` pays for these rounds, so one that is refused for
+another reason does too. It is the rule of a call's
 argument (`solve.vl:asksFirm`) for a variable. One that a list or record was written with is refused, as
 [T9.5a](../../spec/functions.md#t9-5a) says for an argument.
 
@@ -183,7 +186,8 @@ inside and below tests.
 ## Gaps
 
 - What a function value that nothing calls does with a number says nothing of it, of a `let` or a parameter: `{ add,
-  save: () => to64(total) }` leaves `total` an `i32` where only `add` is called. `uncalled.vl:walkStored` walks such a
+  save: () => to64(total) }` leaves `total` an `i32` where only `add` is called. One that needs an `i32` through a place
+  that began empty is refused where the number is an `i64`. `uncalled.vl:walkStored` walks such a
   function once all types stand.
 - A parameter that a test shows to be one number, and a function inside needs as a `u32`, stays an `i32` and is refused:
   `if x == 1 { ap(() => toU32(x)) }`. `toU32(x)` right there makes it a `u32`.
@@ -191,8 +195,13 @@ inside and below tests.
   stays one of `i32`s: a list has the type that the functions inside gave it when its walk begins (`opens.vl:typeNow`).
   So that number stays an `i32`: `const c = []`, `ap(() => { c.push(5) })`, `c.push(x)`, `to64(x)`.
 - A place that took an `i64` stays one where the number goes back to an `i32` after it.
-- Where faults each need two numbers together to be `i32`s, the work of `module.vl:asksOwn` grows with the square of such
-  pairs: a function with 40 of them takes about 14 times as long as one with 10.
+- Where faults each need two or more numbers together to be `i32`s, or are found one after another, the work of
+  `module.vl:asksOwn` grows with the square of the numbers: a function with 40 such pairs takes about 14 times as long
+  as one with 10.
+- Of a chain of more than a dozen numbers, each of which goes to the next through a list, map or variable that began
+  empty and a function inside (`MOST_FORGOT`), the later ones stay `i32`s: `ap(() => { l.push(a) })`, `b = l[0]`.
+- A parameter that goes to an `i64` through a variable which something else began stays an `i32`: `let y = 0`, `y = x`,
+  `to64(y)`.
 - A `let` of a module that only another module puts in an `i64` stays an `i32`, since a module settles alone.
 - Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
   with each level.
@@ -216,7 +225,8 @@ inside and below tests.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
 - A `let` that one use makes an `i64` is refused where another needs an `i32` and `narrowed` can't take it back, which it
-  does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
+  does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a call of a
+  function without types that needs an `i32` (`function at(v) { return [5, 6][v] }`), what a callback gives `map`, a choice
   of it that has a name, or a variable that it was stored in.
 - A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
 - Beside a radix literal in another branch, a sum of more than 256 combinations with a number past 32 bits is an `i64`

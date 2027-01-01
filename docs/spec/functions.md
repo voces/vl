@@ -760,7 +760,8 @@ To fix that, write the type where the value is stored, as in `const p: { a: i32 
 > stays one if it, or what the call gives, is stored in an unannotated list, map or record field that
 > began with an `i32`, or that began empty and got one in a function inside before. Where the result
 > keeps a number an `i32`, an unannotated variable that the function stored it in may be an `i64` all
-> the same. A use in a function value that nothing calls does not count, nor one as a `u32` in a
+> the same. A use in a function value that nothing calls does not count, nor one of a
+> variable that another number began and the parameter was assigned to, nor one as a `u32` in a
 > function inside below a test for one number. A number is refused beside a function that needs it as an
 > `i32` and stands in a record, a list or a union. Functions that call one another and pass very many
 > whole numbers (about ten in each call) can be refused with a message that asks for the types of their
