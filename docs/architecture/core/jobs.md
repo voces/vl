@@ -21,13 +21,13 @@ since a caller may one day allow one kind and not another:
 | Kind | What it is |
 |---|---|
 | `shares` | it reads or writes a module variable that can change, changes its input, or uses raw memory |
-| `outside` | it prints, reads a clock, files, random bytes or a variable of the host, or calls an `extern`, or begins a job in the background, which is told by that name, since std's own code would name what std keeps to itself |
+| `outside` | it prints, reads a clock, files, random bytes or a variable of the host, or calls an `extern`, or begins a job in the background |
 | `form` | a function crosses from one thread to the other, or something has no rule |
 | `copy` | it can tell its input from a copy of it, by what a constant holds |
 
 Each finding has the functions that lead to it from the job, by the shortest way, and `jobWords` makes the sentence:
 "`moveUnit` can't be a job: it calls `log`, which prints". Where the way ends in functions of std, only the first of
-those is named.
+those is named. So that no finding names what std keeps to itself, `background` is told as such and its code isn't asked.
 
 **What runs.** `job_reach.vl:reachedBy` follows the calls from the job. A call through a function type could go to each
 function that stands at the type anywhere in the program. A job gets no function, holds no variable around it and reads no
@@ -232,6 +232,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
   computed, clones a list, or compares objects, nor a loop whose results have a record in them. Nothing tells the author.
 - A job that returns a record of its input, or a list of them, as it is, has no helpers either: its argument then has the function type that
   `std:thread` writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
+- A `new` type made from a union with a record, list, map or set in it has no bytes, so a job with one has no helpers.
 - A type that holds itself has no bytes, so a job with linked records runs on the program's thread. In the background the page stands
   still for it.
 - Where memory runs out as a result in the background arrives, the program stops, also if the job itself would have had enough.
