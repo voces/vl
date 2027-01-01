@@ -1,90 +1,157 @@
-# VL runtime
+# @voces/vl-runtime
 
-Loads a WebAssembly module that `vl build` wrote, and runs it from JavaScript (browsers, Node 22+,
-Deno, Bun). The module's `vl-abi` section tells the loader how each value crosses, so a
-`string` or `u8[]` parameter takes a JS string or a `Uint8Array`, and a `boolean` result is
-`true` or `false`.
+Run programs written in [VL](https://github.com/voces/vl) from JavaScript. VL is a typed language that compiles to
+WebAssembly. This package loads the `.wasm` file that `vl build` writes, connects `print` and the functions your program
+takes from JavaScript, and converts the values that cross, so you call an exported VL function like any other.
 
-```js
-import { load } from "@voces/vl-runtime";
+It works in browsers with WebAssembly GC, Node 22 and later, Deno and Bun. It has no dependencies.
 
-const bytes = await (await fetch("app.wasm")).arrayBuffer();
-const vl = await load(bytes, {
-  print: (line) => console.log(line), // the default
-  trap: (reason) => console.error(reason), // the default
-  externs: {
-    drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
-    ask: (question) => prompt(question), // `extern function ask(question: string): string | null`
-  },
-});
-vl.exports.shout("hi"); // "hi!" for `export function shout(s: string): string`
-vl.memory?.u8(); // the current byte view of the module's memory, re-made after it grows
+```sh
+npm install @voces/vl-runtime
 ```
 
-- `print` receives each printed line.
-- `trap` receives the reason a failed runtime check traps with (`as!`, `__trap__(msg)`, a std
-  precondition, a list or string index out of range), just before `load` or the call rejects.
-- `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
-  `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
-  defaults. A `string` or `u8[]` that an extern takes or returns is a JS string or a `Uint8Array`, as
-  for an export. A missing extern is refused by name before the module loads. Pass a function
-  `(vl) => ({ ... })` to reach `vl.memory` and `vl.exports` from an extern. A `boolean` global's
-  value is checked when the module loads; a later write to a mutable one is not checked.
-- A value outside its kind is refused by name (`VlLoadError`): an `i32` argument of `1.5`, a
-  `boolean` argument of `1`, a string with a lone surrogate.
-- A record, list or other reference crosses as an opaque value. It can be passed back only to
-  the instance that returned it. So does a value the module holds as a number but whose type is
-  not one (`boolean | null`, a literal union, a function value): JS gets a token object.
-- The program's top level runs after the instance exists, so an extern it calls can read
-  `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
-- The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`) is not provided:
-  a module that imports it is refused, naming the std module. Run such a program with `vl run`, or pass the rows you
-  implement as `imports: (vl) => ({ ... })`. `vl.u8In(bytes)` and `vl.u8Out(list)` cross a `u8[]`.
+You also need the `vl` compiler, which is [one file to download](https://github.com/voces/vl#quick-start).
 
-A module with no `vl-abi` section (built before it existed, or stripped) still loads. Its
-exports are then the raw wasm exports, as `vl build --dts` declares them in `VlExports`.
-Its externs are given raw wasm values too, as in `VlImports`: a string is an opaque reference.
+## Example
 
-`vl build --dts app.d.ts` writes `VlApi`, the type of `vl.exports`:
-`load(bytes) as Promise<Loaded & { exports: VlApi }>`. It writes `VlExterns` too, the type of the
-`externs` option.
+`cart.vl` exports two functions and takes one from JavaScript:
+
+```vl
+type Item = { name: string, price: f64 }
+
+extern function discount(name: string): f64
+
+const items: Item[] = []
+
+export function add(name: string, price: f64) {
+  items.push({ name, price: price * (1.0 - discount(name)) })
+  print("added \{name}")
+}
+
+export function cart(): Item[] { return items }
+```
+
+Build it:
+
+```sh
+vl build cart.vl -o cart.wasm
+```
+
+**In Node**, save this as `main.mjs` and run `node main.mjs`:
+
+```js
+import { readFile } from "node:fs/promises";
+import { load } from "@voces/vl-runtime";
+
+const vl = await load(await readFile("cart.wasm"), {
+  externs: { discount: (name) => (name === "tea" ? 0.5 : 0) },
+});
+
+vl.exports.add("tea", 4); // prints: added tea
+vl.exports.add("cake", 3); // prints: added cake
+for (const item of vl.exports.cart()) console.log(item.name, item.price); // tea 2, then cake 3
+```
+
+**In a page**, save this as `index.html`, serve the folder (for example with `npx serve`) and open it:
+
+```html
+<!doctype html>
+<ul id="cart"></ul>
+<script type="importmap">
+  { "imports": { "@voces/vl-runtime": "./node_modules/@voces/vl-runtime/loader.js" } }
+</script>
+<script type="module">
+  import { load } from "@voces/vl-runtime";
+
+  const response = await fetch("cart.wasm");
+  const vl = await load(await response.arrayBuffer(), {
+    externs: { discount: (name) => (name === "tea" ? 0.5 : 0) },
+  });
+
+  vl.exports.add("tea", 4);
+  vl.exports.add("cake", 3);
+  for (const item of vl.exports.cart()) {
+    const row = document.createElement("li");
+    row.textContent = `${item.name}: ${item.price}`;
+    document.querySelector("#cart").append(row);
+  }
+</script>
+```
+
+With a bundler you don't need the import map.
+
+## Options
+
+`load(bytes, options)` takes these, all optional:
+
+| Option | What it does | Default |
+| --- | --- | --- |
+| `externs` | The functions the program declares with `extern function`, by name | The clock and random numbers that `std:time` and `std:random` use |
+| `print` | Receives each line the program prints | `console.log` |
+| `trap` | Receives the reason when a run-time check fails, just before the call throws | `console.error` |
+| `stdin`, `stderr` | Input and error output of `std:io` | Empty, `console.error` |
+
+## Values
+
+| In VL | In JavaScript | Can JavaScript pass one in? |
+| --- | --- | --- |
+| `i64`, `u64` | `bigint` | yes |
+| Other numbers | `number` | yes |
+| `boolean` | `boolean` | yes |
+| `string` | `string` | yes |
+| `u8[]` | `Uint8Array`, a copy | yes |
+| `"on" \| "off"`, `1 \| 2` | That string or number | yes |
+| `null` | `null`, never `undefined` | yes |
+| Records, other lists | An object that reads the program's own data | Only one that the program gave you |
+| Maps, sets, functions, other unions, `new` and `flat type` types | An object without fields | Only one that the program gave you |
+
+An `extern function` can't take or return the last two rows, and the compiler says so. Pass a record or a list as text, with
+`toJson` from `std:json`.
+
+A record or a list is not a copy: `vl.exports.cart()[0].price` is the value at that moment. JavaScript can't write to it,
+so export a function that makes the change. To keep a copy of a list, use `structuredClone([...list])`.
+
+## TypeScript
+
+`vl build` can write the types of your program:
+
+```sh
+vl build cart.vl -o cart.wasm --dts cart.d.ts
+```
+
+Then, in `main.mts`:
+
+```ts
+import { readFile } from "node:fs/promises";
+import { load, type Loaded } from "@voces/vl-runtime";
+import type { VlApi, VlExterns } from "./cart.js";
+
+const externs: VlExterns = { discount: (name) => (name === "tea" ? 0.5 : 0) };
+const vl = (await load(await readFile("cart.wasm"), { externs })) as Loaded & { exports: VlApi };
+
+vl.exports.add("tea", 4);
+const first: string = vl.exports.cart()[0].name;
+```
+
+## Errors
+
+The loader throws a `VlLoadError` for these:
+
+| Message | What to do |
+| --- | --- |
+| ``the module needs extern `discount`; pass it in `externs` `` | Add the function to `externs` |
+| ``export `add` argument 1: "4" is not a f64`` | Pass a value of the type in the table above |
+| ``extern `discount` result: undefined is not a f64`` | Return a value. An extern can't be `async` |
+| ``the module imports `std:fs`, which this host does not provide`` | Files, processes, environment variables and arguments need `vl run` |
+| ``the module was built by a newer vl than this loader reads`` | Update this package |
+
+A failed check in the program itself, such as a list index out of range, throws a `WebAssembly.RuntimeError`. The reason
+goes to `trap`.
 
 ## Versions
 
-The module's `vl-abi` section carries a generation. A loader refuses a module of a generation above
-its `ABI_GENERATION`, or with a crossing kind it does not know, and says to update. A minor release
-reads new kinds and generations; a major release drops a generation.
+Use the newest version of this package: it also loads modules from older compilers. Version 0.1 refuses modules whose exports
+return records or lists, or whose externs take strings, among others. Its error is `built by a vl whose vl-abi generation
+is 2; this loader reads generation 1`. Update to 0.2.
 
-Generation 2 is a module with an extern that takes or returns more than an `i32`, `i64`, `f32`, `f64` or
-`boolean`, or with an export that has a choice (`"on" | "off"`) or `| null`. It needs
-version 0.2.0. Any other module is of generation 1.
-
-## Publishing
-
-Releases are published by the `publish-runtime` job of `.github/workflows/release.yml` when a `runtime-v<version>` tag
-is pushed. The workflow uses npm trusted publishing: GitHub's OIDC token stands in for an npm
-token, and npm attaches the provenance attestation itself. The tag must match the `version` in
-`package.json`. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
-`tsc`, so run `npm ci` at the repo root first.
-
-npm sets up a trusted publisher only for a package that already exists, so the owner does these
-steps once:
-
-1. Publish `0.1.0` by hand, with the account's 2FA:
-   `npm ci` at the repo root, then `cd runtime && npm publish --access public`.
-2. On npmjs.com, open `@voces/vl-runtime`, then Settings, then Trusted publishing. Choose GitHub
-   Actions and fill in:
-   - organization `voces`;
-   - repository `vl`;
-   - workflow filename `release.yml`.
-
-   Leave `npm publish` unticked under allowed actions, so the workflow's `npm stage publish`
-   uploads a staged version that goes live only after a maintainer approves it with 2FA.
-
-   The configuration expires unless a publish through it succeeds within 2 days, so push the
-   next `runtime-v*` tag soon after.
-3. Optionally, under Publishing access, choose "Require two-factor authentication and disallow
-   tokens". Trusted publishing keeps working under that setting.
-
-Trusted publishing needs npm 11.5.1 or later, Node 22.14 or later, a GitHub-hosted runner, the
-`id-token: write` permission, and `repository.url` in `package.json` matching the repo.
+More on calling VL from JavaScript: [the extern guide](https://github.com/voces/vl/blob/master/docs/guide/extern.md).

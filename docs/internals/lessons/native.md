@@ -12,6 +12,10 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - Plant mistakes in the generator, each new mechanism with one of its own; each must end with a "step N" message of the checker. Of the first twelve, five went unseen because no program reached them. Include distances that are not multiples of 8.
 - Compare wasm output with a compiler built from the same merge base. `seed-latest` is older than master.
 - After `refresh --quick`, the compare in `optimize-seed.vl --native` fails: it needs a proven fixpoint.
+- A driver keeps no results in the first two seconds after it was built. Set `VL_COMPILE_CACHE_TRACE=1` to see what it
+  takes from the cache, and `VL_NO_CACHE=1` to time a compile. To try the cache, start the driver in place of the Rust host
+  in `tests/vl/compile_cache_*.test.vl` (`VL_BIN`), and run folders of `tests/cases` twice, the second time under
+  `VL_COMPILE_CACHE_VERIFY=1`.
 - The seed tests (`tests/vl-seed`) run nightly only and are the one check that compiles the driver. Run them once by hand, not beside the linked tests.
 - Programs that write or remove files run as another user in a throwaway folder (`setpriv --reuid 65534 --regid 65534 --clear-groups`). Never probe `removeTree` on `/` or `/tmp`.
 
@@ -22,7 +26,7 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - Native skips the wasm link step. What that step did on the side, such as flat types and the refusal of an export named `memory`, is called for it.
 - `raw.vl` turns list, text and map operations into raw steps. Whatever `copyRun` copies in place is spelled out again (`Spell.one`).
 - `array.copy` asks its bounds and a new array stops at a length below 0: sums of lengths wrap, and the limits of wasm engines hide that.
-- Loops have their test at the end and start at an address aligned to 32. A bad place costs a factor of 2.
+- A loop that begins with a test the flags can say (`numbers.vl:isTest`) has it at the end. Loops and functions start at a multiple of 64 (`x64.vl:toLine`): either alone gains little, and a bad place costs up to a factor of 2. A new kind of loop is looked at in the disassembly: its branch back goes behind the filler, not before it.
 - A copied tail call keeps its caller's frame, and calls that come with a copy are not copied into again. Test early returns inside an `if` or `match` that gives a value.
 - A pass that copies, replaces or drops a statement moves its source lines. Nothing checks that, and `grade` trusts wasm's lines: add exact frames to `tests/vl/core/linked/native.vl`.
 - A new routine of the runtime begins with `enter`, not `bind`. "A place with two ways back" means that one label is reached with two stack depths.
@@ -44,6 +48,7 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - A literal of thousands of records builds in quadratic time and memory (suspects: the live sets in `frames.vl`, and `machine.vl`).
 - Many small test files cost 100 ms each, since `linux.vl` and `tests.vl` are compiled again for each.
 - Times vary by up to 30% between runs, and a program with identical code by 11%. Alternate the builds and look at the disassembly before believing a change.
+- A few bytes more or less move all code behind them, which alone can change a benchmark by 5 to 20%. To tell a change from its placement, build each side in five or more layouts, by gaps of random size behind jumps (`x64.vl:jmp`), where they never run, and compare the means and the worst. Or give the old code do-nothing bytes as long as the new: if it gets as slow, the cause is the placement.
 
 ## Driver, processes and files
 

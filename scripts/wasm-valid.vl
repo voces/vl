@@ -1,0 +1,119 @@
+// Compares the verdicts of `tools/vl/wasm_valid.vl` with those of Node, on wasm modules and on copies with a mistake.
+// Kind: tool
+//
+//     vl run scripts/wasm-valid.vl -- <dir> [<mistakes> [<seed>]]
+//
+// `<dir>` has modules, such as `$VL_CHECK_KEEP_MODULES` leaves. Each must be valid. Then it takes one at random, plants
+// a mistake and asks both, `<mistakes>` times. Many of those mistakes leave a valid module. It prints each module that the
+// two judge differently and keeps it in `<dir>.wrong`, and exits 1 where there is one.
+
+import { programArgs } from "std:args"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  makeTempDir,
+  readFile,
+  removeTree,
+  writeFile,
+} from "std:fs"
+import { parseI32 } from "std:fmt"
+import { joinPath } from "std:path"
+import { exit, runProgram } from "std:process"
+import { split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { invalid } from "../tools/vl/wasm_valid"
+import { die } from "./lib/common"
+import { dice, mistakeIn } from "./lib/wasm-mistakes"
+
+// Prints for each file of a directory, in the order of its numbers, `1` or why it isn't valid.
+const JUDGE = "const fs=require('fs');const [d,n]=process.argv.slice(1);for(let i=0;i<+n;i++){const b=fs.readFileSync(`${d}/${i}.wasm`);let s='1';if(!WebAssembly.validate(b)){try{new WebAssembly.Module(b);s='0'}catch(e){s=String(e.message).split('\\n')[0]}}console.log(s)}"
+
+// Two refusals that Node has only in code that can be reached. The specification and wasmtime have them everywhere.
+const LAX = [
+  "found heap type", "br_on_non_null target does not end with heap type",
+]
+
+// How many that Node accepts are refused for an instruction or a section that vl never writes.
+let unknown = 0
+
+type Judged = { what: string, bytes: u8[], why: string | null }
+
+function main() {
+  const args = programArgs()
+  if !(args is string[]) || args.length == 0 {
+    die("usage: vl run scripts/wasm-valid.vl -- <dir> [<mistakes> [<seed>]]", 2)
+  }
+  const dir = args[0]
+  const names = listDir(dir)
+  if names is IoError || names.length == 0 { die("no modules in \{dir}", 2) }
+  const count = if args.length > 1 { parseI32(args[1]) ?? 0 } else { 0 }
+  const seed = if args.length > 2 { parseI32(args[2]) ?? 1 } else { 1 }
+  let wrong = 0
+  let refused = 0
+  let some: Judged[] = []
+  const flush = () => {
+    wrong += differing(some, dir + ".wrong", wrong)
+    some = []
+  }
+  const judge = (what: string, bytes: u8[]) => {
+    const why = invalid(bytes)
+    if why != null { refused += 1 }
+    some.push({ what, bytes, why })
+    if some.length == 2000 { flush() }
+  }
+  const moduleAt = (i: i32): u8[] => {
+    const b = readFile(dir.joinPath(names[i]))
+    if b is IoError { die(b.msg, 2) }
+    return b
+  }
+  for name, i in names { judge(name, moduleAt(i)) }
+  flush()
+  if refused > 0 { die("\{refused} of \{names.length} modules are refused", 1) }
+  const roll = dice(seed)
+  for n in 0 until count {
+    const i = roll(names.length)
+    const m = mistakeIn(moduleAt(i), roll)
+    judge("mistake \{n} in \{names[i]}: \{m.what}", m.bytes)
+  }
+  flush()
+  print(
+    "\{names.length} modules and \{count} mistakes, \{refused} of them refused (\{unknown} for what vl never writes), \{wrong} judged differently",
+  )
+  if wrong > 0 { exit(1) }
+}
+
+// Asks Node for the modules `some`, and keeps those that it judges differently in `to`. Gives how many.
+function differing(some: Judged[], to: string, had: i32): i32 {
+  const dir = makeTempDir("wasm-valid-")
+  if dir is IoError { die(dir.msg, 2) }
+  for s, i in some {
+    const bad = writeFile("\{dir}/\{i}.wasm", s.bytes)
+    if bad != null { die(bad.msg, 2) }
+  }
+  const ran = runProgram("node", ["-e", JUDGE, dir, "\{some.length}"])
+  if ran is IoError { die(ran.msg, 2) }
+  const said = split(decodeUtf8Lossy(ran.stdout), "\n")
+  if ran.code != 0 || said.length != some.length + 1 {
+    die("node: \{decodeUtf8Lossy(ran.stderr)}", 2)
+  }
+  removeTree(dir)
+  let n = had
+  for s, i in some {
+    if (said[i] == "1") == (s.why == null) { continue }
+    const why = s.why ?? ""
+    // What the compiler never writes, and Node knows.
+    if why.includes(" no rule ") {
+      unknown += 1
+      continue
+    }
+    if said[i] == "1" && LAX.some((x) => why.includes(x)) { continue }
+    ensureDir(to)
+    writeFile("\{to}/\{n}.wasm", s.bytes)
+    print("\{n}: \{s.what}\n  vl:   \{s.why ?? "valid"}\n  node: \{said[i]}")
+    n += 1
+  }
+  return n - had
+}
+
+main()

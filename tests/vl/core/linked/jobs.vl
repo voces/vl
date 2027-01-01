@@ -1,0 +1,916 @@
+// Which functions can run as jobs, and what is said of one that can't.
+
+import { replaceAll } from "std:str"
+import { expect, fail, it } from "std:test"
+import { readTextFile } from "std:fs"
+import { answers, asked, jobsIn } from "../../support/jobs"
+import { ACTS, jobProgram } from "../../support/job_programs"
+
+const PASSES = ["a job"]
+const NONE: readonly i32[] = []
+
+function textOf(path: string): string {
+  const text = readTextFile(path)
+  if !(text is string) { fail("can't read \{path}") }
+  return text
+}
+
+// What the check says of `f` in the program of `lines`.
+function said(lines: string[], outputs: readonly i32[] = NONE): string {
+  return jobsIn(lines.join("\n"), "f", outputs).join(" | ")
+}
+
+// Functions that do `act` in every way that code is reached: at once, through a function, a closure, a method, a generic
+// function and a list of functions that the job makes.
+function inEachWay(act: string): string {
+  return "
+type O = { n: i32, tags: i32[] }
+function byItself(o: O, a: i32): i32 {
+  \{act}
+  return a
+}
+function helper(o: O, a: i32) {
+  \{act}
+}
+function byHelper(o: O, a: i32): i32 {
+  helper(o, a)
+  return a
+}
+function byClosure(o: O, a: i32): i32 {
+  const run = (n: i32) => {
+    \{act}
+  }
+  run(a)
+  return a
+}
+function method(self: O, a: i32) {
+  const o = self
+  \{act}
+}
+function byMethod(o: O, a: i32): i32 {
+  o.method(a)
+  return a
+}
+function generic<T>(o: O, a: i32, t: T): T {
+  \{act}
+  return t
+}
+function byGeneric(o: O, a: i32): string { return generic(o, a, \"x\") }
+function byList(o: O, a: i32): i32 {
+  const all: ((i32) => void)[] = [(n) => {}, (n) => {
+    \{act}
+  }]
+  for g in all { g(a) }
+  return a
+}
+const given: O = { n: 1, tags: [1] }
+byItself(given, 1)
+byHelper(given, 1)
+byClosure(given, 1)
+byMethod(given, 1)
+byGeneric(given, 1)
+byList(given, 1)
+"
+}
+
+const WAYS: readonly string[] = [
+  "byItself",
+  "byHelper",
+  "byClosure",
+  "byMethod",
+  "byGeneric",
+  "byList",
+]
+
+it("finds what no job may do, whichever way it is reached", () => {
+  for act in ACTS {
+    const p = asked(act.needs + inEachWay(act.does))
+    for way in WAYS {
+      const all = answers(p, way)
+      if !all.some((a) => a.startsWith(act.kind + ": ")) {
+        fail("`\{act.does}` \{way}: \{all.join(" | ")}")
+      }
+    }
+  }
+})
+
+it("passes a function that only calculates, whichever way it does", () => {
+  const p = asked(inEachWay("const own = [a, o.n]\nown.push(o.tags.length)"))
+  for way in WAYS { expect(answers(p, way)).toEqual(PASSES) }
+})
+
+it(
+  "says what a function does that keeps it from being a job, and the way there",
+  () => {
+    const p = asked(
+      "
+let score = 0
+type Unit = { at: i32 }
+function log(s: string) { print(s) }
+function add(n: i32) { score += n }
+function moveUnit(u: Unit): i32 {
+  log(\"moved\")
+  return u.at
+}
+function push(u: Unit) { u.at = 1 }
+function rush(u: Unit): i32 {
+  const all = [u]
+  for x in all { push(x) }
+  return 1
+}
+function count(n: i32): i32 {
+  const each = (k: i32) => { add(k) }
+  each(n)
+  return n
+}
+moveUnit({ at: 1 })
+rush({ at: 1 })
+count(1)
+",
+    )
+    expect(answers(p, "moveUnit")).toEqual(
+      ["outside: `moveUnit` can't be a job: it calls `log`, which prints"],
+    )
+    expect(answers(p, "rush")).toEqual(
+      ["shares: `rush` can't be a job: it calls `push`, which changes the input"],
+    )
+    expect(answers(p, "count")).toEqual(
+      [
+        "shares: `count` can't be a job: it calls `each`, which calls `add`, which reads `score`, which can change",
+      ],
+    )
+  },
+)
+
+it("names the first function of std on the way and none after it", () => {
+  expect(
+    said(
+      [
+        "import { randomBytes } from \"std:random\"",
+        "function f(n: i32): i32 { return randomBytes(n)[0] }",
+        "f(4)",
+      ],
+    ),
+  ).toEqual(
+    "outside: `f` can't be a job: it calls `randomBytes`, which asks the host for something",
+  )
+})
+
+it("gives what is found of each kind", () => {
+  expect(
+    said(
+      [
+        "type U = { at: i32 }",
+        "function f(u: U, g: (i32) => i32): i32 {",
+        "  print(1)",
+        "  u.at = g(1)",
+        "  return 1",
+        "}",
+        "f({ at: 1 }, (x) => x)",
+      ],
+    ),
+  ).toEqual(
+    "form: `f` can't be a job: it takes a function"
+      + " | outside: `f` can't be a job: it prints"
+      + " | shares: `f` can't be a job: it changes the input",
+  )
+})
+
+it("judges a generic function at the types of each call", () => {
+  expect(
+    jobsIn(
+      "
+type V = { a: i32 }
+function toString(self: V): string {
+  print(\"x\")
+  return \"v\"
+}
+function f<T>(x: T): string { return \"\\{x}\" }
+f(1)
+const v: V = { a: 1 }
+f(v)
+",
+      "f",
+    ),
+  ).toEqual(
+    ["a job", "outside: `f` can't be a job: it calls `toString`, which prints"],
+  )
+})
+
+it("refuses a function that holds a variable or gives a function", () => {
+  expect(
+    said(
+      [
+        "function main() {",
+        "  const a = [1]",
+        "  function f(x: i32): i32 { return a[x] }",
+        "  a.push(2)",
+        "  f(0)",
+        "}",
+        "main()",
+      ],
+    ),
+  ).toEqual(
+    "form: `f` can't be a job: it uses `a` of the function around it",
+  )
+  expect(said(["function f(x: i32): () => i32 { return () => x }", "f(1)"])).toEqual(
+    "form: `f` can't be a job: it gives a function",
+  )
+})
+
+// ── honest jobs ─────────────────────────────────────────────────────────────
+
+it(
+  "passes sorting, maps, recursion, texts and functions of the job's own",
+  () => {
+    const p = asked(
+      "
+import { sorted } from \"std:array\"
+type Tree = { at: i32, kids: Tree[] }
+function depth(t: Tree): i32 {
+  let most = 0
+  for k in t.kids {
+    const own = depth(k)
+    if own > most { most = own }
+  }
+  return most + 1
+}
+function counted(words: readonly string[]): string {
+  const m: Map<string, i32> = Map()
+  for w in words { m[w] = (m[w] ?? 0) + 1 }
+  let out = \"\"
+  for k in m.keys().sorted((a, b) => a < b) { out += \"\\{k}=\\{m[k] ?? 0};\" }
+  return out
+}
+function steps(n: i32): f64 {
+  let sum = 0.0
+  const add = (x: f64) => { sum += x }
+  const all: ((i32) => i32)[] = [(k) => k + n, (k) => k * 2]
+  for g in all { add(g(n) as f64) }
+  return sum
+}
+function changed(t: Tree): Tree {
+  const own: Tree = { at: t.at + 1, kids: [t] }
+  const last: Tree = { at: 0, kids: [] }
+  own.kids.push(last)
+  last.at = 5
+  return own
+}
+depth({ at: 1, kids: [] })
+counted([\"a\"])
+steps(2)
+changed({ at: 1, kids: [] })
+",
+    )
+    for name in ["depth", "counted", "steps", "changed"] {
+      for said in answers(p, name) {
+        expect("\{name}: \{said}").toEqual("\{name}: a job")
+      }
+    }
+  },
+)
+
+it("tells what a callback counts in from the input that it reads", () => {
+  const p = asked(
+    "
+import { inspect } from \"std:debug\"
+type O = { k: i32, tags: i32[] }
+type Tree = { v: i32, kids: Tree[] }
+function each(l: i32[], g: (i32) => void) { for x in l { g(x) } }
+function eachOf<T, F>(l: T[], g: F) { for x in l { g(x) } }
+function visit(t: Tree, g: (Tree) => void) {
+  g(t)
+  for k in t.kids { visit(k, g) }
+}
+function counts(o: O): i32 {
+  let sum = 0
+  each(o.tags, (t) => { sum += t * o.k })
+  eachOf(o.tags, (t: i32) => { sum += t * o.k })
+  return sum
+}
+function larger(n: Tree): i32[] {
+  const out: i32[] = []
+  visit(n, (k) => { if k.v > n.v { out.push(k.v) } })
+  return out
+}
+function shown(o: O): string { return inspect(o) }
+function spoils(o: O): i32 {
+  let sum = 0
+  each(o.tags, (t) => {
+    sum += t
+    o.k = sum
+  })
+  return sum
+}
+counts({ k: 1, tags: [1] })
+larger({ v: 1, kids: [] })
+shown({ k: 1, tags: [1] })
+spoils({ k: 1, tags: [1] })
+",
+  )
+  for name in ["counts", "larger", "shown"] {
+    for said in answers(p, name) {
+      expect("\{name}: \{said}").toEqual("\{name}: a job")
+    }
+  }
+  expect(answers(p, "spoils")).toEqual(
+    [
+      "shares: `spoils` can't be a job: it calls `each`, which calls a lambda, which changes the input",
+    ],
+  )
+})
+
+it("finds a change of the input through two names of one list", () => {
+  const head = [
+    "type O = { n: i32 }",
+    "type S = { a: O[], b: O[] }",
+    "function g(s: S, o: O) {",
+    "  s.a.push(o)",
+    "  s.b[0].n = 1",
+    "}",
+    "function f(o: O): i32 {",
+  ]
+  const tail = ["  return 1", "}", "f({ n: 1 })"]
+  expect(
+    said(
+      head.concat(["  const l: O[] = []", "  g({ a: l, b: l }, o)"]).concat(tail),
+    ),
+  ).toEqual(
+    "shares: `f` can't be a job: it calls `g`, which changes the input",
+  )
+  expect(said(head.concat(["  g({ a: [], b: [{ n: 3 }] }, o)"]).concat(tail))).toEqual(
+    "a job",
+  )
+})
+
+it("names the program's own function that std runs", () => {
+  const all = jobsIn(
+    "
+import { regex } from \"std:regex\"
+function f(s: string): string {
+  return regex(\"a\").replaceMatches(s, (m) => {
+    print(1)
+    return \"b\"
+  })
+}
+f(\"a\")
+",
+    "f",
+  )
+  expect(all.filter((a) => a.startsWith("outside"))).toEqual(
+    [
+      "outside: `f` can't be a job: it calls `replaceMatches`, which calls a lambda, which prints",
+    ],
+  )
+})
+
+it("passes each function of std:math", () => {
+  const of: Map<string, i32> = Map()
+  for line in textOf("std/math.vl").split("\n") {
+    if !line.startsWith("export function ") { continue }
+    const open = line.indexOf("(")
+    const name = line.slice("export function ".length, line.indexOf("<"))
+    of[name] = line.slice(open, line.indexOf(")")).split(",").length
+  }
+  expect(of.length > 20).toEqual(true)
+  let src = "import { \{of.keys().join(", ")} } from \"std:math\"\nfunction f(x: f64): f64 {\n  let s = 0.0\n"
+  for name, n in of {
+    src += "  s += \{name}(\{(["x", "0.5", "1.5"]).slice(0, n).join(", ")})\n"
+  }
+  expect(jobsIn(src + "  return s\n}\nprint(f(0.5))", "f")).toEqual(PASSES)
+})
+
+// The functions of job_loops.vl that stand for a job, with what is said of one that is refused.
+const LOOPS: readonly string[] = [
+  "mandelRow", "spectralRow", "nbodyStep", "astarRoute", "chessMove",
+  "rtsTarget", "bulletDanger", "rayColumn", "wordCounts", "jsonSum",
+  "digestJob", "unitDigest", "suggestNames", "decodeLiteral", "exactSum",
+  "mergeOrder", "spreadMarks", "internTypes", "foldTree", "lexText",
+]
+
+it(
+  "passes real loops, but for one that reads a constant others could write",
+  () => {
+    const src = textOf("tests/vl/support/job_loops.vl")
+    const p = asked(src.replaceAll("../../../", "./"))
+    for name in LOOPS {
+      expect("\{name}: \{answers(p, name).join(" | ")}").toEqual(
+        if name == "exactSum" { "exactSum: shares: `exactSum` can't be a job: it calls `cexOfLexeme`, which calls `cexNotConst`, which reads `CEX_NOT_CONST`, which its module may change or hand on" } else { "\{name}: a job" },
+      )
+    }
+  },
+)
+
+// ── constants ───────────────────────────────────────────────────────────────
+
+// What is said of a job that gives `use`, in a module that starts with `lines`, without the start that they share.
+function constant(lines: string[], use: string = "T[x].at"): string {
+  return said(
+    lines.concat(
+      ["function f(x: i32): i32 { return \{use} }", "print(f(0))"],
+    ),
+  ).replaceAll(
+    "shares: `f` can't be a job: it ",
+    "",
+  )
+}
+
+it("reads a constant that nothing can change", () => {
+  const all: { of: string[], use: string }[] = [
+    {
+      of: [
+        "const T = 4", "const B = T + 1",
+      ],
+      use: "B + x",
+    },
+    {
+      of: ["export const T = \"ab\""],
+      use: "T.length",
+    },
+    {
+      of: ["const T = [{ at: 1 }]"],
+      use: "T[x].at",
+    },
+    {
+      of: [
+        "const T: { at: i32 }[] = [{ at: 1 }]",
+      ],
+      use: "T[x].at",
+    },
+    {
+      of: [
+        "export const T: readonly i32[] = [1, 2]",
+      ],
+      use: "T[x]",
+    },
+    {
+      of: [
+        "function squares(n: i32): i32[] {",
+        "  const out: i32[] = []",
+        "  for i in 0 until n { out.push(i * i) }",
+        "  return out",
+        "}",
+        "const T = squares(4)",
+      ],
+      use: "T[x]",
+    },
+    {
+      of: [
+        "const T = [1, 2]",
+        "function sum(self: i32, of: i32[]): i32 { let s = self",
+        "  for n in of { s += n }",
+        "  return s }",
+      ],
+      use: "x.sum(T)",
+    },
+  ]
+  for c in all {
+    expect("\{c.of[0]}: \{constant(c.of, c.use)}").toEqual("\{c.of[0]}: a job")
+  }
+})
+
+it("refuses a constant that code can change or hold", () => {
+  const may = "reads `T`, which its module may change or hand on"
+  const held = "reads `T`, which other code may hold too"
+  expect(constant(["const T = [{ at: 1 }]", "T[0].at = 2"])).toEqual(may)
+  expect(
+    constant(["const T = [{ at: 1 }]", "const first = T[0]", "first.at = 2"]),
+  ).toEqual(
+    may,
+  )
+  expect(
+    constant(
+      ["const T = [{ at: 1 }]", "function all(): { at: i32 }[] { return T }"],
+    ),
+  ).toEqual(
+    may,
+  )
+  expect(
+    constant(
+      [
+        "const T = [{ at: 1 }]",
+        "function put(l: { at: i32 }[]) { l[0].at = 3 }",
+        "put(T)",
+      ],
+    ),
+  ).toEqual(
+    may,
+  )
+  expect(constant(["const one = { at: 1 }", "const T = [one]"])).toEqual(held)
+  expect(
+    constant(
+      [
+        "const kept: { at: i32 }[][] = []",
+        "function made(): { at: i32 }[] {",
+        "  const l = [{ at: 1 }]",
+        "  kept.push(l)",
+        "  return l",
+        "}",
+        "const T = made()",
+      ],
+    ),
+  ).toEqual(
+    held,
+  )
+  expect(constant(["export const T = [{ at: 1 }]"])).toEqual(
+    "reads `T`, which is exported, so that another module could change it",
+  )
+})
+
+it(
+  "does not take another function of a name for the one that only reads",
+  () => {
+    // A list has a `push` and the record a `show` of its own.
+    for use in ["g.push(T)", "r.show(T)"] {
+      expect(
+        constant(
+          [
+            "const T = [{ at: 1 }]",
+            "const g: { at: i32 }[][] = []",
+            "function push(self: string, l: { at: i32 }[]): i32 { return l[0].at }",
+            "function show(self: string, l: { at: i32 }[]): i32 { return l[0].at }",
+            "function other(x: i32) {",
+            "  const r = { show: (l: { at: i32 }[]) => { l[0].at = 9 } }",
+            "  \{use}",
+            "}",
+            "other(1)",
+            "print(\"\".push(T) + \"\".show(T))",
+          ],
+        ),
+      ).toEqual(
+        "reads `T`, which its module may change or hand on",
+      )
+    }
+  },
+)
+
+it("judges a library's constants alike for every importer", () => {
+  const lib = "
+const T = [{ at: 1 }]
+export function f(x: i32): i32 { return T[x].at }
+export function show<V>(v: V, l: { at: i32 }[]): i32 { return l[0].at }
+"
+  for main in [
+    "import { f } from \"./lib\"\nf(0)",
+    "import { f, show } from \"./lib\"\nconst T = [{ at: 2 }]\nT[0].at = 3\nshow(T, T)\nf(0)",
+  ] {
+    const others: Map<string, string> = Map()
+    others["lib.vl"] = lib
+    expect(jobsIn(main, "f", [], others)).toEqual(PASSES)
+  }
+})
+
+it("refuses a constant that something holds by way of another object", () => {
+  for put in [
+    "kept.push([l])",
+    "deep.push({ l })",
+    "named[\"a\"] = { l }",
+    "into(kept, l)",
+  ] {
+    expect(
+      constant(
+        [
+          "const kept: i32[][][] = []",
+          "const deep: { l: i32[] }[] = []",
+          "const named: Map<string, { l: i32[] }> = Map()",
+          "function into(to: i32[][][], l: i32[]) { to.push([l]) }",
+          "function keep(l: i32[]): i32[] {",
+          "  \{put}",
+          "  return l",
+          "}",
+          "export const T: readonly i32[] = keep([1, 2])",
+        ],
+        "T[x]",
+      ),
+    ).toEqual(
+      "reads `T`, which other code may hold too",
+    )
+  }
+})
+
+it(
+  "gives one answer for a library whatever its importer calls or stores",
+  () => {
+    const may = "shares: `f` can't be a job: it reads `T`, which its module may change or hand on"
+    const open = "
+type P = { at: i32 }
+const T: P[] = [{ at: 1 }]
+function pick(self: i32 | string, l: P[]): i32 { return l[0].at }
+export function show<V>(v: V): i32 { return v.pick(T) }
+export function f(x: i32): i32 { return T[x].at }
+"
+    const made = "
+function made(hooks: ((i32[]) => void)[]): i32[] {
+  const l = [1, 2]
+  for h in hooks { h(l) }
+  return l
+}
+export const T: readonly i32[] = made([(l) => { l.push(3) }])
+export function f(x: i32): i32 { return T[x] }
+"
+    const all: { lib: string, main: string, says: string }[] = [
+      {
+        lib: open,
+        main: "import { f } from \"./lib\"\nf(0)",
+        says: may,
+      },
+      {
+        lib: open,
+        main: "import { f, show } from \"./lib\"\nf(0)\nshow(1)",
+        says: may,
+      },
+      {
+        lib: open,
+        main: "import { f, show } from \"./lib\"\nf(0)\nshow({ pick: (l: { at: i32 }[]): i32 => {\n  l[0].at = 9\n  return 1\n} })",
+        says: may,
+      },
+      {
+        lib: made,
+        main: "import { f } from \"./lib\"\nf(0)",
+        says: "a job",
+      },
+      {
+        lib: made,
+        main: "import { f } from \"./lib\"\nconst kept: i32[][] = []\nconst mine: ((i32[]) => void)[] = [(l) => { kept.push(l) }]\nmine[0]([5])\nf(0)",
+        says: "a job",
+      },
+    ]
+    for c in all {
+      const others: Map<string, string> = Map()
+      others["lib.vl"] = c.lib
+      expect("\{c.main}\n\{jobsIn(c.main, "f", NONE, others).join(" | ")}").toEqual(
+        "\{c.main}\n\{c.says}",
+      )
+    }
+  },
+)
+
+it(
+  "refuses a constant that a function of another module got while it was made",
+  () => {
+    const others: Map<string, string> = Map()
+    others["hooks.vl"] = "
+export const hooks: ((i32[]) => void)[] = []
+export function made(): i32[] {
+  const l = [1, 2]
+  for h in hooks { h(l) }
+  return l
+}
+"
+    others["first.vl"] = "
+import { hooks } from \"./hooks\"
+const kept: i32[][] = []
+hooks.push((l) => { kept.push(l) })
+"
+    const main = "
+import {} from \"./first\"
+import { made } from \"./hooks\"
+const T: readonly i32[] = made()
+function f(x: i32): i32 { return T[x] }
+f(0)
+"
+    expect(jobsIn(main, "f", NONE, others)).toEqual(
+      ["shares: `f` can't be a job: it reads `T`, which other code may hold too"],
+    )
+  },
+)
+
+it(
+  "gives one answer for functions of a library that an importer puts at other types",
+  () => {
+    const lib = "
+export type A = (i32[]) => void
+export type B = (i32[]) => i32
+export function grow(l: i32[]): i32 { return l.push(3) }
+function runB(all: B[], l: i32[]) { for g in all { g(l) } }
+function runA(all: A[], l: i32[]) { for g in all { g(l) } }
+function made(): i32[] {
+  const l = [1, 2]
+  runB([(k) => k.length], l)
+  runA([(k) => { k.push(1) }], l)
+  return l
+}
+const T: readonly i32[] = made()
+export function f(x: i32[]): i32 {
+  let n = T[0]
+  runB([grow], [7])
+  runA([(l) => { n += l.length }], x)
+  return n
+}
+"
+    for more in [
+      "",
+      "const a: A[] = [grow]\na[0]([1])",
+      "const b: B[] = [(l) => l.length]\nconst a: A[] = [b[0]]\na[0]([1])",
+    ] {
+      const others: Map<string, string> = Map()
+      others["lib.vl"] = lib
+      const main = "import { A, B, f, grow } from \"./lib\"\nf([1])\n\{more}"
+      expect(jobsIn(main, "f", NONE, others)).toEqual(PASSES)
+    }
+  },
+)
+
+it("refuses a constant that a stored function gave", () => {
+  for of in [
+    [
+      "const hooks: (() => i32[])[] = [() => kept]",
+      "const T: readonly i32[] = hooks[0]()",
+    ],
+    ["const hooks: (() => i32[])[] = [() => kept]", "const T = hooks[0]()"],
+    ["const api: { get: () => i32[] } = { get: () => kept }", "const T = api.get()"],
+    [
+      "const hooks: ((i32[]) => i32[])[] = [(l) => l]",
+      "const T: readonly i32[] = hooks[0](kept)",
+    ],
+  ] {
+    expect(
+      constant(
+        ["const kept: i32[] = [1, 2]"].concat(of).concat(["kept[0] = 9"]),
+        "T[x]",
+      ),
+    ).toEqual(
+      "reads `T`, which other code may hold too",
+    )
+  }
+})
+
+it(
+  "does not take a type parameter for the type of the module that has its name",
+  () => {
+    for go in [
+      "function go(o: O): i32 { return o.pick(T) }",
+      "const go = (o: O) => o.pick(T)",
+    ] {
+      expect(
+        constant(
+          [
+            "type O = { n: i32 }",
+            "type E = { at: i32 }",
+            "const T: E[] = [{ at: 1 }]",
+            "function pick(self: O, l: E[]): i32 { return l[0].at }",
+            "function w<O>(v: O): i32 {",
+            "  \{go}",
+            "  return go(v)",
+            "}",
+            "print(w({ pick: (l: E[]) => {",
+            "  l[0].at = 9",
+            "  return 1",
+            "} }))",
+          ],
+        ),
+      ).toEqual(
+        "reads `T`, which its module may change or hand on",
+      )
+    }
+  },
+)
+
+// ── outputs ─────────────────────────────────────────────────────────────────
+
+const TILE = "type Tile = { n: i32 }"
+
+it("lets a job hand out results by a function that its caller gives", () => {
+  // What is sent is a copy, so that the job may go on writing to it. What the caller's function does is not the job's.
+  const lines = [
+    TILE,
+    "function some(send: (Tile) => void, n: i32) {",
+    "  const t = { n }",
+    "  send(t)",
+    "  t.n = 3",
+    "  send(t)",
+    "}",
+    "function by(self: i32, send: (Tile) => void) { send({ n: self }) }",
+    "function f(x: i32, send: (Tile) => void): i32 {",
+    "  some(send, x)",
+    "  const own = (n: i32) => { send({ n }) }",
+    "  own(3)",
+    "  x.by(send)",
+    "  const all: ((Tile) => void)[] = [send, (t) => { send(t) }]",
+    "  for g in all { g({ n: 9 }) }",
+    "  let count = 0",
+    "  each([1, 2], (k) => {",
+    "    count += k",
+    "    send({ n: count })",
+    "  })",
+    "  return x",
+    "}",
+    "function each(l: i32[], g: (i32) => void) { for k in l { g(k) } }",
+    "let sum = 0",
+    "const sends: ((Tile) => void)[] = [(t) => { print(t.n) }]",
+    "f(2, (t) => { sum += t.n })",
+    "f(2, sends[0])",
+  ]
+  expect(said(lines, [1])).toEqual("a job | a job")
+  expect(said(lines).split(" | ")[0]).toEqual(
+    "form: `f` can't be a job: it takes a function",
+  )
+})
+
+it("finds what the job does itself beside its output", () => {
+  expect(
+    said(
+      [
+        TILE,
+        "function f(x: i32, send: (Tile) => void): i32 {",
+        "  const all: ((Tile) => void)[] = [send, (t) => { print(t.n) }]",
+        "  for g in all { g({ n: 1 }) }",
+        "  return x",
+        "}",
+        "f(2, (t) => {})",
+      ],
+      [1],
+    ),
+  ).toEqual(
+    "outside: `f` can't be a job: it calls a lambda, which prints",
+  )
+})
+
+it("refuses an output that could be told from a message", () => {
+  const head = "function f(x: i32, send: (i32) => void): i32 {"
+  expect(
+    said(
+      [
+        "function out(n: i32) { print(n) }",
+        head,
+        "  send(x)",
+        "  return x }",
+        "f(2, out)",
+      ],
+      [1],
+    ).split(
+      " | ",
+    )[0],
+  ).toEqual(
+    "form: `f` can't be a job: it hands out results by what is no lambda and not of a written function type",
+  )
+  expect(
+    said(
+      [
+        "function f(x: i32, send: (i32) => i32): i32 { return send(x) }",
+        "f(2, (n) => n)",
+      ],
+      [1],
+    ),
+  ).toEqual(
+    "form: `f` can't be a job: it gets an answer for a result that it hands out",
+  )
+  expect(
+    said(
+      [
+        "function f(x: i32, send: (() => i32) => void): i32 {",
+        "  send(() => x)",
+        "  return x }",
+        "f(2, (g) => { g() })",
+      ],
+      [1],
+    ),
+  ).toEqual(
+    "form: `f` can't be a job: it hands out a function",
+  )
+})
+
+// A job that counts and does `act` in a callback, whose type is also that of the output.
+function counting(act: string): string {
+  return said(
+    [
+      "function each(l: i32[], g: (i32) => void) { for x in l { g(x) } }",
+      "function f(o: i32[], send: (i32) => void): i32 {",
+      "  let sum = 0",
+      "  each(o, (t) => {",
+      "    sum += t",
+      "    \{act}",
+      "  })",
+      "  return sum",
+      "}",
+      "f([1], (n) => {})",
+    ],
+    [1],
+  )
+}
+
+it("lets a callback count and send where both are of one type", () => {
+  expect(counting("send(sum)")).toEqual("a job")
+  expect(counting("o[0] = sum")).toEqual(
+    "shares: `f` can't be a job: it calls `each`, which calls a lambda, which changes the input",
+  )
+})
+
+// ── random programs ─────────────────────────────────────────────────────────
+
+it(
+  "finds an act planted anywhere in a random job, and nothing without it",
+  () => {
+    for act, k in ACTS {
+      const seed = 100 + k
+      const clean = jobsIn(jobProgram(seed, null), "f0")
+      if clean.join("") != "a job" {
+        fail("seed \{seed}: \{clean.join(" | ")}")
+      }
+      const all = jobsIn(jobProgram(seed, act), "f0")
+      if !all.some((a) => a.startsWith(act.kind + ": ")) {
+        fail("seed \{seed}, `\{act.does}`: \{all.join(" | ")}")
+      }
+    }
+  },
+)

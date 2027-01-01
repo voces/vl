@@ -26,14 +26,19 @@ import {
   ABI_U8S,
   ABI_VOID,
 } from "./abi_kinds"
-import { join } from "std:str"
+import { findIndex } from "std:array"
+import { join, startsWith } from "std:str"
 
 // A `vl-abi` kind with its flags: whether the value may be null, and the values that it is one of, as TypeScript
-// writes them, or none for any.
-export type DtsKind = { kind: i32, orNull: boolean, only: string[] }
+// writes them, or none for any. `live`: which of `Boundary.lives` it is, or -1.
+export type DtsKind = { kind: i32, live: i32, orNull: boolean, only: string[] }
 
 // How one value crosses: the TS type of the raw wasm value, and how the loader has it.
 export type DtsValue = { name: string, raw: string, abi: DtsKind }
+
+// A type of records that the loader shows in place, with its fields, or of lists, with an element. `name` is how VL
+// shows it.
+export type DtsLive = { name: string, isList: boolean, parts: DtsValue[] }
 
 export type DtsFn = { name: string, params: DtsValue[], result: DtsValue }
 
@@ -52,7 +57,8 @@ export type Boundary = {
   externs: DtsFn[],
   fns: DtsFn[],
   vars: DtsVar[],
-  // The helpers that it exports to make and read a number that may be null.
+  lives: DtsLive[],
+  // The helpers that it exports to make and read a number that may be null, and the parts of `lives`.
   own: DtsFn[],
   // Whether it exports the helpers that make and read a `u8[]`, and those of a `string`.
   bytes: boolean,
@@ -187,9 +193,87 @@ function dtsImportsFloor(floor: string[]): string {
 }
 
 // The TS type of a value that crosses as `c` through the loader.
-function dtsOfCrossing(c: DtsKind): string {
-  const one = if c.only.length > 0 { c.only.join(" | ") } else { dtsOfAbiKind(c.kind) }
+function dtsOfCrossing(lives: DtsLive[], c: DtsKind): string {
+  const one = if c.only.length > 0 { c.only.join(" | ") } else if c.live >= 0 { dtsOfLive(lives, c.live) } else { dtsOfAbiKind(c.kind) }
   return if c.orNull { one + " | null" } else { one }
+}
+
+// The TS type of live type `at`, by name where `dtsRecords` writes an interface for it.
+function dtsOfLive(lives: DtsLive[], at: i32): string {
+  return if isDtsNamed(lives, at) { dtsLiveName(lives, at) } else { dtsArrayOf(lives, at) }
+}
+
+function dtsArrayOf(lives: DtsLive[], at: i32): string {
+  return "ReadonlyArray<" + dtsOfCrossing(lives, lives[at].parts[0].abi) + ">"
+}
+
+// Whether live type `at` has an interface: a record, or a list that is an element of itself through lists alone, as in
+// `type Nest = Nest[]`, which has no end when written out.
+function isDtsNamed(lives: DtsLive[], at: i32): boolean {
+  let to = at
+  for _i in 0 until lives.length {
+    if to < 0 { return false }
+    if !lives[to].isList { return to == at }
+    to = lives[to].parts[0].abi.live
+    if to == at { return true }
+  }
+  return false
+}
+
+// The name of the interface for live type `at`: its own where no type before it has that, and TypeScript and this file
+// don't either, which begin their type names with a small letter and with `Vl`.
+function dtsLiveName(lives: DtsLive[], at: i32): string {
+  const name = lives[at].name
+  const isOwn = isDtsName(name)
+    && !["Array", "ReadonlyArray", "Uint8Array", "WebAssembly"].includes(
+    name,
+  )
+    && lives.findIndex((x) => x.name == name) == at
+  if isOwn { return name }
+  return (if lives[at].isList { "VlList" } else { "VlRecord" }) + i32ToStr(at)
+}
+
+function isDtsName(name: string): boolean {
+  for c, i in name {
+    const isLetter = c >= 'A' && c <= 'Z'
+      || i > 0
+      && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_')
+    if !isLetter { return false }
+  }
+  return name != "" && !startsWith(name, "Vl")
+}
+
+// An interface for each type that JavaScript reads in place and `isDtsNamed` picks.
+function dtsRecords(lives: DtsLive[]): string {
+  let out = ""
+  for x, at in lives {
+    if x.isList {
+      if isDtsNamed(lives, at) {
+        out = out
+          + "\n/** A list of the program's, read in place. */\nexport interface "
+          + dtsLiveName(lives, at)
+          + " extends "
+          + dtsArrayOf(lives, at)
+          + " {}\n"
+      }
+      continue
+    }
+    out = out
+      + "\n/** A record of the program's, read in place: each field has its value of that moment. */\n"
+      + "export interface "
+      + dtsLiveName(lives, at)
+      + " {\n"
+    for p in x.parts {
+      out = out
+        + "  readonly "
+        + p.name
+        + ": "
+        + dtsOfCrossing(lives, p.abi)
+        + ";\n"
+    }
+    out = out + "}\n"
+  }
+  return out
 }
 
 function dtsOfAbiKind(k: i32): string {
@@ -213,16 +297,25 @@ function isRawBool(v: DtsValue): boolean {
 
 // `f` as a member of an interface: typed as the wasm values, or with `api` as the loader gives and
 // takes them, by crossing kind. `mark` stands behind its name.
-function dtsMember(f: DtsFn, api: boolean, ind: string, mark: string): string {
+function dtsMember(
+  lives: DtsLive[],
+  f: DtsFn,
+  api: boolean,
+  ind: string,
+  mark: string,
+): string {
   let sig = ""
   const boolPs: string[] = []
   for p, i in f.params {
     const nm = dtsParamName(p.name, i)
     if !api && isRawBool(p) { boolPs.push(nm) }
     if i > 0 { sig = sig + ", " }
-    sig = sig + nm + ": " + (if api { dtsOfCrossing(p.abi) } else { p.raw })
+    sig = sig
+      + nm
+      + ": "
+      + (if api { dtsOfCrossing(lives, p.abi) } else { p.raw })
   }
-  const ret = if api { dtsOfCrossing(f.result.abi) } else { f.result.raw }
+  const ret = if api { dtsOfCrossing(lives, f.result.abi) } else { f.result.raw }
   const note = dtsBoolNote(boolPs, !api && isRawBool(f.result), ind)
   return note + ind + f.name + mark + "(" + sig + "): " + ret + ";\n"
 }
@@ -231,7 +324,7 @@ function dtsMember(f: DtsFn, api: boolean, ind: string, mark: string): string {
 function dtsExternMember(b: Boundary): string {
   if b.externs.length == 0 && b.cells.length == 0 { return "" }
   let out = "  /** Every `extern` the program declares, under its link name. */\n  extern: {\n"
-  for f in b.externs { out = out + dtsMember(f, false, "    ", "") }
+  for f in b.externs { out = out + dtsMember(b.lives, f, false, "    ", "") }
   return out + dtsExternVars(b.cells, "    ") + "  };\n"
 }
 
@@ -261,6 +354,7 @@ function dtsExterns(b: Boundary): string {
   for f in b.externs {
     out = out
       + dtsMember(
+      b.lives,
       f,
       true,
       "  ",
@@ -273,16 +367,21 @@ function dtsExterns(b: Boundary): string {
 // The `VlApi` members: what `load` from the JS loader gives for each exported function and global.
 function dtsApi(b: Boundary): string {
   let out = ""
-  for f in b.fns { out = out + dtsMember(f, true, "  ", "") }
+  for f in b.fns { out = out + dtsMember(b.lives, f, true, "  ", "") }
   for v in b.vars {
-    out = out + "  readonly " + v.name + ": " + dtsOfCrossing(v.abi) + ";\n"
+    out = out
+      + "  readonly "
+      + v.name
+      + ": "
+      + dtsOfCrossing(b.lives, v.abi)
+      + ";\n"
   }
   return out
 }
 
 function dtsExports(b: Boundary): string {
   let out = ""
-  for f in b.fns { out = out + dtsMember(f, false, "  ", "") }
+  for f in b.fns { out = out + dtsMember(b.lives, f, false, "  ", "") }
   for v in b.vars {
     out = out
       + "  /** The module binding's `"
@@ -310,9 +409,21 @@ function dtsExports(b: Boundary): string {
   }
   if b.own.length > 0 {
     out = out
-      + "  /** Builds and reads a number that may be null, where it isn't. */\n"
+      + "  /** The VL loader makes nulls and numbers that may be null with these, and reads values of the program's. */\n"
   }
-  for f in b.own { out = out + dtsMember(f, false, "  ", "") }
+  for f in b.own { out = out + dtsMember(b.lives, f, false, "  ", "") }
+  for x, at in b.lives {
+    if x.isList { continue }
+    out = out
+      + "  /** The object that the VL loader shows a `"
+      + dtsLiveName(b.lives, at)
+      + "` as. */\n  __vl_live"
+      + i32ToStr(at)
+      + "_read__(record: unknown): unknown;\n"
+      + "  __vl_live"
+      + i32ToStr(at)
+      + "_write__(record: unknown, shown: unknown): void;\n"
+  }
   if b.ownMemory { out = out + "  memory: WebAssembly.Memory;\n" }
   if !b.traps { return out }
   return out
@@ -332,6 +443,7 @@ export function dtsBuild(b: Boundary): i32 {
   }
   out = out + "}\n\nexport interface VlExports {\n" + dtsExports(b) + "}\n"
   out = out
+    + dtsRecords(b.lives)
     + "\n/** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */\n"
     + "export interface VlApi {\n"
     + dtsApi(b)

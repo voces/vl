@@ -8,7 +8,7 @@
 `compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
-whatever way the code came there.
+whatever way the code came there. Every timer and socket has one owner, given when it is made.
 
 ## Prevents by construction
 
@@ -24,7 +24,10 @@ runs with a part left out: whatever has no code adds its name to `Gen.refused`, 
 empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
 from: `x64.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
-a place that has two is not made (`Asm.torn`).
+a place that has two is not made (`Asm.torn`). A way on behind a construct whose arms
+all end, as only the assembler is asked for one (`x64.vl:isOver`), and an arm written later goes to no label around it
+(`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
+made, or that a call of one of those made, is still open.
 
 ## Interface
 
@@ -33,6 +36,10 @@ a place that has two is not made (`Asm.torn`).
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
 - **Labels.** A branch, a call, a jump table and the address of a constant (`leaLabel`) name labels.
   `compiler/native/x64.vl:link` fills in each as a distance at the end and refuses a label with no place.
+  `x64.vl:follow` alone knows whether code goes on and which labels something written so far goes to. `code.vl` asks it by
+  `isOver`: before each statement, behind each arm and construct, and at the function's end.
+- **ARM.** `compiler/native/arm64.vl` has the instructions of 64-bit ARM as numbers, each operand held to its bits.
+  No program is made of them. `tests/vl/native/arm64.test.vl` compares them with GNU's assembler.
 - **The file.** `compiler/native/elf.vl:elfFile` takes the parts of memory, with their bytes and rights, and writes a
   static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
   the code, then what the module's variables begin with, then the texts. Those could run as code, which nothing jumps
@@ -70,8 +77,8 @@ a place that has two is not made (`Asm.torn`).
   below it differ by the constant itself. A variable that the program didn't name is named only in the body that makes
   it, so that none is kept in a register for an arm that may not run.
 - **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
-  Its code stands behind the function and saves the registers itself, so what surrounds it is written as if nothing were
-  called.
+  It saves the registers itself, so what surrounds it is written as if nothing were called. An `if` without `else` that
+  begins with one has its arm behind the function, unless the arm goes to a label around it.
 - **Homes.** `compiler/native/homes.vl:giveHomes` gives every variable one place for its whole life, a register or a
   slot of the frame, by a linear scan over the statement tree. One that some way through the function reads before it
   writes it, which `compiler/native/frames.vl:readsOf` alone says, starts as zero. A variable that lives over a call
@@ -79,6 +86,10 @@ a place that has two is not made (`Asm.torn`).
   `compiler/native/frames.vl:calls` alone says which statements change the other registers, and `helperOf` there which
   operation calls a shared helper. The homes, the space for arguments and the lists of references all ask them, and a
   call that they don't name is a mistake where it is written (`callFn`).
+- **Placement.** `compiler/native/x64.vl:toLine` alone fills up to a line of the processor's cache, 64 bytes.
+  `compiler/native/code.vl` asks it before each function and before the place where a loop's branch back goes, so that the
+  speed of both depends little on the code before them. The runtime's routines, the loops inside one operation and a
+  function that goes on in itself at its end stand where they fall.
 - **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
   hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. A signed
   division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
@@ -199,10 +210,10 @@ a place that has two is not made (`Asm.torn`).
   program is the same one as without `--profile`; the collector counts its runs in the thread's block (`collect.vl:DONE_AT`)
   in every program, and the driver reads that before the program ends.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
-  std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
-  `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
-  call of the host's function into one of this module's function of that name and those types, before the passes, so
-  both are checked and inlined like any other. A function that the module lacks, or has at other types, stays the
+  std: files, programs, arguments, environment, streams, clocks, random bytes, sockets and the wait for them and for
+  timers, with WASI's numbers for errors. `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
+  call of the host's function into one of this module's function of that name and those types, where a part that is only
+  read takes any value that may be read as one, before the passes, so both are checked and inlined like any other. A function that the module lacks, or has at other types, stays the
   host's, and the file is refused.
 - **Floats.** `compiler/native/floats.vl` is the module `std:native/floats`, which prints an `f64` or `f32` as the text
   that `std:fmt` gives it, so what is printed has one writer. Types are not known when `driver.vl:setHostModules` adds
@@ -210,7 +221,12 @@ a place that has two is not made (`Asm.torn`).
   of the host's would stand. The reason of a failed cast rounds its number in the helper that the wasm output has too
   (`ir_helper.vl:irNumFailFnCode`).
 - **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
-  a call of its `vltServe`, which runs the tests that `vl test` names. There the program's own errors go to another file
+  a call of its `vltServe`, which runs the tests that `vl test` names. Between a test's body and its `afterEach` it runs
+  `std:loop` until nothing of the body's is left, and behind the `afterEach` until nothing of the hooks' is. It fails the
+  test after 10 seconds. `std:loop` notes the owner of each timer and socket: the code that made it, or the owner of the
+  call it was made in, so an accepted connection belongs to who opened the listener. What a body does on a connection that
+  a hook or the top level made isn't waited for. If a call of what the top level made fails, the test that runs then
+  fails, and behind the last test nothing does. There the program's own errors go to another file
   than stderr (`linux.vl:asTests`), so stderr has only what ended it.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
   function that it can declare.
@@ -234,7 +250,8 @@ a place that has two is not made (`Asm.torn`).
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
   and arrays of every size,
-  `machine.test.vl` plants mistakes for the checker, `melt.test.vl` counts the objects left, and `indexes.test.vl` the
+  `ends.test.vl` with constructs at random whose arms all end, `machine.test.vl` plants mistakes for the checker,
+  `melt.test.vl` counts the objects left, and `indexes.test.vl` the
   indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the

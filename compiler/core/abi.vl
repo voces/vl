@@ -13,13 +13,13 @@ import {
 } from "../abi_kinds"
 import { mapIndexed } from "std:array"
 import { putUleb } from "../wasm_names"
-import { crossingOf } from "./crossing"
+import { boxesNull, crossingOf } from "./crossing"
 import { deliver } from "./deliver"
 import { Export } from "./exports"
 import { madeKind } from "./fits"
-import { HostHelper } from "./host_entries"
 import { Walked } from "./module"
 import { Host } from "./record"
+import { HostHelper, Live } from "./live"
 import {
   isSmall,
   membersOf,
@@ -58,7 +58,8 @@ export type HostSide = {
   hosts: Host[],
   shown: Export[],
   helpers: string[],
-  // Those of them that are functions of the program's.
+  lives: Live[],
+  // Those of the helpers that are functions of the program's.
   own: HostHelper[],
   ownMemory: boolean,
   givenMemory: boolean,
@@ -100,6 +101,37 @@ function withoutNull(ts: Types, t: i32): i32 {
   return if rest.length == 0 || rest.length == ms.length { t } else { unionOf(ts, rest) }
 }
 
+// The types of the references that `exports` take and give and `lives` have in them, each under its number less 1. The
+// first `signed` are those of the exports: a value comes back only there. Null beside a type doesn't make another, unless it
+// is in a box.
+export function refsOf(
+  ts: Types,
+  exports: Export[],
+  lives: Live[],
+): { refs: i32[], signed: i32 } {
+  const refs: i32[] = []
+  const see = (t: i32) => {
+    const s = refOf(ts, t)
+    if s >= 0 && !refs.includes(s) { refs.push(s) }
+  }
+  for x in exports {
+    if x.code == null { continue }
+    for t in x.code.params { see(t) }
+    see(x.code.result)
+  }
+  const signed = refs.length
+  for x in lives {
+    for t in x.kids { see(t) }
+  }
+  return { refs, signed }
+}
+
+// The type among `refsOf` that a `t` crosses as, or -1 where it is no reference.
+function refOf(ts: Types, t: i32): i32 {
+  if crossingOf(ts, t).kind != ABI_REF { return -1 }
+  return shapeOf(ts, if boxesNull(ts, t) { t } else { withoutNull(ts, t) })
+}
+
 // The body of the section, or none for a program that has nothing to do with its host.
 export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   const shown = shownOf(w, own)
@@ -108,7 +140,7 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   // A value crosses back only where the numbers of the two types agree.
   const domains: string[] = []
   // The types of the references that cross, and the number of each place that has one, 0 for any other.
-  const refs: i32[] = []
+  const { refs, signed } = refsOf(ts, shown, w.lives)
   const places: i32[] = []
   const label = (text: string) => {
     const bytes = text.bytes()
@@ -127,13 +159,7 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
       putUleb(out, c.only.length)
       for m in c.only { label(typeAt(ts, m).name) }
     }
-    if k == ABI_REF {
-      const s = shapeOf(ts, t)
-      if !refs.includes(s) { refs.push(s) }
-      places.push(refs.indexOf(s) + 1)
-    } else {
-      places.push(0)
-    }
+    places.push(refs.indexOf(refOf(ts, t)) + 1)
     if k != ABI_SCALAR { return }
     const key = typeKey(ts, t)
     if !domains.includes(key) { domains.push(key) }
@@ -162,7 +188,8 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
     (x) => x.code != null
       && [...x.code.params, x.code.result].some((t) => isWide(t, ABI_LAST)),
   )
-  out.push((if wide { ABI_GEN_WIDE } else { ABI_GEN }) as% u8)
+  const isWideFile = wide || w.lives.length > 0
+  out.push((if isWideFile { ABI_GEN_WIDE } else { ABI_GEN }) as% u8)
   putUleb(out, functions.length)
   for x in functions {
     if x.code != null { row(x.name, x.code.params, x.code.result) }
@@ -174,11 +201,25 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   for h in calls { row(h.name, h.params, h.result) }
   putUleb(out, taken.length)
   for h in taken { row(h.name, [], h.result) }
+  const last = places.length
+  if isWideFile { putUleb(out, w.lives.length) }
+  for x in w.lives {
+    out.push(if x.isList { 1 } else { 0 })
+    putUleb(out, refs.indexOf(shapeOf(ts, x.ty)) + 1)
+    putUleb(out, x.kids.length)
+    for k, i in x.kids {
+      label(if x.isList { "" } else { x.names[i] })
+      put(k)
+    }
+  }
   if refs.length == 0 { return out }
-  for i in 0 until crossing { putUleb(out, places[i]) }
+  for i in 0 until places.length {
+    if i < crossing || i >= last { putUleb(out, places[i]) }
+  }
   putUleb(out, refs.length)
   for from in refs {
     const to = refs
+      .slice(0, signed)
       .mapIndexed((t, i) => if mayGo(ts, ls, from, t) { i + 1 } else { 0 })
       .filter((x) => x > 0)
     putUleb(out, to.length)

@@ -1,0 +1,297 @@
+// Plants a mistake in a wasm module, of the kinds that a compiler makes: a wrong index, a wrong, lost or doubled
+// instruction, a type that is off by one part, and any byte. `scripts/wasm-valid.vl` has the result judged twice.
+// Kind: lib
+
+import { wcNew, wcOp, wcU32 } from "../../compiler/wasm_read"
+import {
+  WasmBody,
+  WasmModule,
+  WasmSubType,
+  wmRead,
+  wmWrite,
+} from "../../compiler/wasm_write"
+import { join } from "std:str"
+import { min } from "std:math"
+import { copyBytes, putUleb } from "../../compiler/wasm_names"
+
+// Gives a number from 0 until `n`.
+export type Dice = (n: i32) => i32
+
+export function dice(seed: i32): Dice {
+  let x = seed as i64 * 2654435761 + 1
+  return (n) => {
+    x = (x * 1103515245 + 12345) & 0x7fffffffffff
+    return ((x >> 16) % n) as! i32
+  }
+}
+
+export type Mistake = { what: string, bytes: u8[] }
+
+export function mistakeIn(module: u8[], roll: Dice): Mistake {
+  const kind = roll(20)
+  if kind == 0 { return wrongByte(module, roll) }
+  const m = wmRead(module)
+  if kind == 1 { return wrongNumber(m, roll) }
+  const what = if kind < 6 { inTypes(m, roll) } else { inCode(m, roll) }
+  return { what, bytes: wmWrite(m).bytes }
+}
+
+function wrongByte(module: u8[], roll: Dice): Mistake {
+  const bytes = module.slice(0, module.length)
+  const at = roll(bytes.length)
+  const b = roll(256)
+  bytes[at] = b as! u8
+  return { what: "byte \{at} is \{b}", bytes }
+}
+
+// A number written too large, longer than it has to be or below 0, or a flag that is neither 0 nor 1: in the head of a
+// section half of the time.
+function wrongNumber(m: WasmModule, roll: Dice): Mistake {
+  const k = roll(m.secId.length)
+  const c = wcNew(m.b, m.secStart[k] + 1, m.secEnd[k])
+  wcU32(c)
+  const at = if c.pos == c.end || roll(2) == 0 { c.pos } else { c.pos + roll(c.end - c.pos) }
+  const own = if at < c.end { m.b[at] as i32 & 0x7f } else { 0 }
+  const put = [
+    [0xff, 0xff, 0xff, 0xff, 0x0f],
+    [0x80, 0x80, 0x80, 0x80, 0x08],
+    [own | 0x80, 0],
+    [own | 0x80, 0x40],
+    [2],
+  ][roll(5)]
+  const rest = min(at + 1, c.end)
+  const bytes = m.b.slice(0, m.secStart[k] + 1)
+  putUleb(bytes, c.end - rest + put.length + at - c.pos)
+  copyBytes(bytes, m.b, c.pos, at - c.pos)
+  for b in put { bytes.push(b as! u8) }
+  copyBytes(bytes, m.b, rest, m.b.length - rest)
+  return {
+    what: "byte \{at} is the number \{join(put.map((b) => "\{b}"), " ")}",
+    bytes,
+  }
+}
+
+// ── types ────────────────────────────────────────────────────────────────────
+
+function copied(t: WasmSubType): WasmSubType {
+  return {
+    prefix: t.prefix,
+    supers: t.supers.slice(0, t.supers.length),
+    form: t.form,
+    params: t.params.slice(0, t.params.length),
+    results: t.results.slice(0, t.results.length),
+    mutable: t.mutable.slice(0, t.mutable.length),
+  }
+}
+
+function inTypes(m: WasmModule, roll: Dice): string {
+  const at = roll(m.types.length)
+  const t = m.types[at]
+  match roll(8) {
+    0 => {
+      if t.mutable.length == 0 { return "nothing" }
+      const i = roll(t.mutable.length)
+      t.mutable[i] = !t.mutable[i]
+      return "type \{at}: field \{i} changed whether it is mutable"
+    }
+    1 => {
+      if t.params.length == 0 { return "nothing" }
+      const i = roll(t.params.length)
+      const from = m.types[roll(m.types.length)].params
+      if from.length == 0 { return "nothing" }
+      t.params[i] = from[roll(from.length)]
+      return "type \{at}: part \{i} is another"
+    }
+    2 => {
+      t.prefix = [0, 0x4f, 0x50][roll(3)]
+      if t.prefix == 0 { t.supers = [] }
+      return "type \{at}: prefix \{t.prefix}"
+    }
+    3 => {
+      if t.prefix == 0 { t.prefix = 0x50 }
+      t.supers = [roll(m.types.length)]
+      return "type \{at}: extends \{t.supers[0]}"
+    }
+    4 => {
+      if m.funcTypes.length == 0 { return "nothing" }
+      const f = roll(m.funcTypes.length)
+      m.funcTypes[f] = roll(m.types.length)
+      return "function \{f}: type \{m.funcTypes[f]}"
+    }
+    _ => {
+      return again(m, roll)
+    }
+  }
+}
+
+// Repeats a group of types behind the others, exactly or with one part changed, and has instructions and types name the
+// copies. An exact copy is the same types, so the module stays valid.
+function again(m: WasmModule, roll: Dice): string {
+  const g = roll(m.groupSize.length)
+  let from = 0
+  for i in 0 until g { from += m.groupSize[i] }
+  const size = m.groupSize[g]
+  const to = m.types.length
+  // A reference into the group goes into the copy.
+  const moved = (p: i32): i32 => {
+    const own = (p >> 8) - 0x100 >> 1
+    return if own >= from && own < from + size { p + (to - from << 9) } else { p }
+  }
+  for i in from until from + size {
+    const t = copied(m.types[i])
+    t.supers = t.supers.map(
+      (s) => if s >= from && s < from + size { s + to - from } else { s },
+    )
+    t.params = t.params.map(moved)
+    t.results = t.results.map(moved)
+    m.types.push(t)
+  }
+  m.groupSize.push(size)
+  m.groupExplicit.push(m.groupExplicit[g])
+  let what = "types \{from} to \{from + size - 1} again from \{to}"
+  if roll(2) == 0 {
+    const t = m.types[to + roll(size)]
+    if t.mutable.length > 0 && roll(2) == 0 {
+      const i = roll(t.mutable.length)
+      t.mutable[i] = !t.mutable[i]
+      what = what + ", one field changed whether it is mutable"
+    } else if t.supers.length == 0 {
+      t.prefix = if t.prefix == 0x50 { 0 } else { 0x50 }
+      what = what + ", one changed whether it is final"
+    }
+  }
+  for b, i in m.bodies {
+    if roll(3) > 0 { continue }
+    m.bodies[i] = renamed(b, from, size, to)
+  }
+  for f, i in m.funcTypes {
+    if f >= from && f < from + size && roll(2) == 0 {
+      m.funcTypes[i] = f - from + to
+    }
+  }
+  return what
+}
+
+// Body `b`, whose instructions name the copy of each type of the group.
+function renamed(b: WasmBody, from: i32, size: i32, to: i32): WasmBody {
+  const src = []
+  const c = wcNew(b.src, b.from, b.to)
+  while c.pos < c.end && !c.failed {
+    const at = c.pos
+    wcOp(c)
+    const i = indexAt(b.src, at)
+    if i != null
+      && i.kind == "type"
+      && i.index >= from
+      && i.index < from + size {
+      put(src, b.src, at, i.at)
+      putUleb(src, i.index - from + to)
+      put(src, b.src, i.end, c.pos)
+    } else {
+      put(src, b.src, at, c.pos)
+    }
+  }
+  return bodyOf(b, src)
+}
+
+// ── code ─────────────────────────────────────────────────────────────────────
+
+function put(out: u8[], from: u8[], at: i32, end: i32) {
+  for i in at until end { out.push(from[i]) }
+}
+
+function bodyOf(b: WasmBody, src: u8[]): WasmBody {
+  return {
+    localCount: b.localCount,
+    localType: b.localType,
+    src,
+    from: 0,
+    to: src.length,
+  }
+}
+
+type Index = { kind: "type" | "other", index: i32, at: i32, end: i32 }
+
+// The first index that the instruction at `at` names, or null.
+function indexAt(b: u8[], at: i32): Index | null {
+  const op = b[at]
+  const c = wcNew(b, at + 1, b.length)
+  let kind: "type" | "other" = "other"
+  if op == 0xfb {
+    const sub = wcU32(c)
+    if sub == 15 || sub >= 20 { return null }
+    kind = "type"
+  } else if !(op == 0x10
+      || op == 0x12
+      || op == 0x0c
+      || op == 0x0d
+      || op >= 0x20 && op <= 0x24) {
+    return null
+  }
+  const from = c.pos
+  return { kind, index: wcU32(c), at: from, end: c.pos }
+}
+
+function inCode(m: WasmModule, roll: Dice): string {
+  if m.bodies.length == 0 { return "nothing" }
+  const f = roll(m.bodies.length)
+  const b = m.bodies[f]
+  // Where each instruction begins, and the end.
+  const starts = []
+  const c = wcNew(b.src, b.from, b.to)
+  while c.pos < c.end && !c.failed {
+    starts.push(c.pos)
+    wcOp(c)
+  }
+  starts.push(b.to)
+  const n = starts.length - 1
+  const k = roll(n)
+  const src = []
+  put(src, b.src, b.from, starts[k])
+  const own = () => put(src, b.src, starts[k], starts[k + 1])
+  let what = ""
+  const i = indexAt(b.src, starts[k])
+  const way = roll(8)
+  if i != null && way < 6 {
+    const other = if i.kind == "type" { alike(m, i.index, roll) } else if way < 3 { i.index + roll(5) - 2 } else { roll(i.index + 8) }
+    const index = if other < 0 { 0 } else { other }
+    put(src, b.src, starts[k], i.at)
+    putUleb(src, index)
+    put(src, b.src, i.end, starts[k + 1])
+    what = "names \{index} for \{i.index}"
+  } else if way == 0 {
+    what = "is gone"
+  } else if way == 1 {
+    own()
+    own()
+    what = "is there twice"
+  } else if way == 2 || way == 3 {
+    const j = roll(n)
+    put(src, b.src, starts[j], starts[j + 1])
+    what = "is instruction \{j}"
+  } else if way == 4 {
+    const j = roll(n)
+    own()
+    put(src, b.src, starts[j], starts[j + 1])
+    what = "has instruction \{j} behind it"
+  } else {
+    own()
+    // Another instruction of the same kind often has the same length.
+    const at = src.length - (starts[k + 1] - starts[k])
+    const op = b.src[starts[k]] as i32 + roll(5) - 2
+    src[at] = (op & 0xff) as! u8
+    what = "is 0x\{op}"
+  }
+  put(src, b.src, starts[k + 1], b.to)
+  m.bodies[f] = bodyOf(b, src)
+  return "function \{f}: instruction \{k} \{what}"
+}
+
+// Another type of the same form as `t`, if there is one.
+function alike(m: WasmModule, t: i32, roll: Dice): i32 {
+  const same = []
+  for x, i in m.types {
+    if i != t && x.form == m.types[t].form { same.push(i) }
+  }
+  return if same.length == 0 { t + 1 } else { same[roll(same.length)] }
+}

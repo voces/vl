@@ -20,6 +20,10 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
   reads and writes, which registers a call destroys, where jumps go, which other places it names. It does no
   optimization. A checker reads it and proves that every value is where its next use expects it, also after a
   collection. Both processors use it.
+- **Operations.** A processor is a value: its registers, and a function for each operation, which is named by its meaning and
+  takes places and constants. It writes the bytes, and a step of the machine form for each instruction that it writes.
+  The shared code says what to do and where the operands are, never how: it sees no flags, no form of address and no
+  question which processor it is. So the checker reads what was really written.
 - **Shared operations.** Operations on lists, text and maps are written once, in Logical IR: every runtime helper
   (`compiler/gen_helpers.vl:tailHelpFnCode`) is an `IrFn` over records, arrays and references. Six operations on
   arrays stay an instruction of each target, because a loop over `array.get` is much slower in wasm: a new array of
@@ -214,7 +218,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
 | `vl test`, `vl check` and `--batch` on several workers | 900 | native code; the native driver starts copies of itself |
-| the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
+| the compile cache and the kept records | 900 | native code; `tools/vl/compile_cache.vl` is the cache of the native driver, which keeps no records on disk |
 | JavaScript engines (`--engine=node`) | 450 | nothing: `tools/vl/engine.vl` does it in the native driver |
 | finding `std` and a module's root | 500 | native code; the driver does both |
 
@@ -271,17 +275,42 @@ waits for the engine to end, to show a trap with its source lines.
 file, and a new copy goes on behind it. Under `--batch` that file's record says so; without it the driver then checks
 the file itself, and ends as it does for that file alone.
 
-**Times**, native against the Rust host with its compile cache off (`VL_NO_CACHE=1`) and with the program cached, the
-median of 5 to 9 runs on 4 cores:
+**The verdict on a module**, for `vl build`, the steps of its `-O`, `vl check --codegen` and `--fix`, comes from a
+validator in VL (`tools/vl/wasm_valid.vl`) and needs no engine. It has its signatures from the WebAssembly
+specification, apart from the tables that the compiler writes code by, and refuses what it has no rule for: a module is
+never called valid because nobody looked. An instruction that the compiler begins to write needs its rule there. Inside
+a function its offsets are wasmtime's and its words nearly so; the offset leads to the function at fault.
+`scripts/wasm-valid.vl` compares it with Node, on modules as they are and with planted mistakes: after a change to it,
+run that on all modules of `tests/cases`, which `$VL_CHECK_KEEP_MODULES` keeps. It takes 0.1 ms of a one-line build and
+0.7% of the compiler's own. A program that runs as machine code has no module to judge, so `vl run` and
+`vl test` refuse `$VL_FAULT_INJECT`.
 
-| command | native | Rust host, no cache | Rust host, cached |
-|---|---|---|---|
-| `vl run`, one line | 14 ms | 41 ms | 4 ms |
-| `vl run scripts/fuzzgen.vl`, 1,409 lines | 107 ms | 290 ms | 7 ms |
-| `vl run bench/games/rts/main.vl` | 1.33 s | 1.97 s | 1.88 s |
-| `vl test`, 40 files of one small test | 0.33 s | 0.46 s | 0.04 s |
-| `vl run --batch`, the same 40 files | 0.14 s | 0.41 s | 0.05 s |
-| `vl check tests/cases/maps` | 1.07 s | 1.51 s | 0.02 s |
+**The compile cache** (`tools/vl/compile_cache.vl`) has the folder, the variables, the limits and the files of the Rust
+host's (`scripts/vl-host/src/compile_cache.rs`), so a user sees one cache. `driver.vl` tells it what the compiler is told
+(`noteRead`) and asks for the same again on a lookup (`askAgain`). A `vl run`, `build` or `check` is kept whole: what it
+said and wrote, and the program. The files of a `vl test` and the cases of a batch are kept one by one
+(`native.vl:compileOrTake`): the driver asks for each before a copy gets it, and the copy says what it read (`.reads`).
+
+- **Which `vl` compiled** is part of each name: the device, inode, size and times of the driver's own file, as the system
+  has them. To hash its 33 MB would take 0.5 s at each start. Nothing can write to a program that runs, so what one run
+  keeps belongs to the bytes that its file had then, and any later write moves the time. Some file systems count whole
+  seconds, so nothing is kept in the first two seconds after the file was written. A copy of the driver begins with
+  nothing kept.
+- **A read that says anything but the text or "there is no such file"** is not kept: no rights, bytes that are not text, a
+  pipe. Nor is a command that changed files it may have read, took stdin, or ran a tool that said something.
+- **What the driver carries** (`std`, the modules in place of a host) stands for its build, so it is not listed.
+
+**Times**, native against the Rust host, each without a compile cache (`VL_NO_CACHE=1`) and with the program kept, the
+median of 3 to 9 runs on 4 cores:
+
+| command | native | native, cached | Rust host | Rust host, cached |
+|---|---|---|---|---|
+| `vl run`, one line | 15 ms | 3 ms | 45 ms | 5 ms |
+| `vl run scripts/fuzzgen.vl`, 1,409 lines | 86 ms | 8 ms | 272 ms | 9 ms |
+| `vl run bench/games/rts/main.vl` | 1.37 s | 1.34 s | 2.22 s | 2.11 s |
+| `vl test`, 40 files of one small test | 0.39 s | 0.06 s | 0.63 s | 0.06 s |
+| `vl run --batch`, the same 40 files | 0.16 s | 0.04 s | 0.55 s | 0.06 s |
+| `vl check tests/cases/maps` | 1.31 s | 0.05 s | 1.87 s | 0.02 s |
 
 **What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many
 tests under `tests/vl` fail when they start the driver in its place. As their runner, the driver runs all of those files
@@ -289,12 +318,10 @@ but the one of `std:wasm`, with the same results.
 
 | command | lacks | tests |
 |---|---|---|
-| `build`, `check`, `run` | the caches | 45 |
-| `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
 | `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
 | `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function, `std:wasm` | 3 |
 | `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile=perf` and `=jitdump`, `--profile` of a module | 5 |
-| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
+| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and `$VL_CHECK_KEEP_MODULES` | 25 |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs
@@ -305,15 +332,11 @@ A test file can have no function `vltServe` of its own.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
-   a validator in VL or an engine.
-2. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
+1. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
    owner's decision.
-3. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+2. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-4. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
-   `vl test`.
-5. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+3. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
@@ -324,8 +347,10 @@ A test file can have no function `vltServe` of its own.
 - **`vl run`** needs a file on macOS and Windows. macOS signs and Windows may scan every new file, so a thousand starts
   are timed there first; if that is slow, `vl` loads the code itself.
 - **Processors.** x86-64-v2, checked at the start, and all 64-bit ARM, where division by zero and conversions that
-  don't fit are tested in the code.
-- **Files.** ELF; Mach-O with 16 KB pages and a signature that the compiler writes; PE with a table of frames.
+  don't fit are tested in the code. ARM code keeps to ARMv8.0. Macs with an Intel processor get no native `vl`, and
+  their download ends with the Rust host.
+- **Files.** ELF, for ARM with parts on multiples of 64 KB, the largest page of its kernels; Mach-O with 16 KB pages and a
+  signature that the compiler writes; PE with a table of frames. Code is never both writable and runnable.
 - **C libraries** are not reachable from VL. A Linux program without a system library can't load one, so this would be
   a second kind of program. Threads start in one place, and the system's thread register is left alone, to keep it
   possible.
@@ -347,7 +372,7 @@ wasmtime.
 | 9 | inlining ahead of both targets; the compiler builds itself | the wasm compiler's bytes, twice in a row, with no other tool present |
 | 10 | the area for new objects, old objects, marks for writes, deep stacks | a self-build stays below 1 GB; the default sizes are confirmed |
 | 11 | `vl` on linux-x64 without the Rust host | everything in `scripts/gate.sh` runs on it |
-| 12 | Linux ARM, macOS ARM and x64, Windows x64 and ARM | as step 11, on each |
+| 12 | Linux ARM, then macOS ARM, then Windows x64 and ARM | as step 11, on each |
 | 13 | workers in `std`, native and browser | one program agrees on both |
 | 14 | tasks and network | a proposal of its own |
 

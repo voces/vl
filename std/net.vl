@@ -1,0 +1,536 @@
+// `std:net` — connections between programs, over TCP and Unix sockets.
+//
+//     import { IoError, listen } from "std:net"
+//     const l = listen({ port: 9000 }, (c) => ({ data: (bytes) => { c.send(bytes) } }))
+//     if l is IoError { print(l.msg) }
+//
+// Nothing here waits: functions are called once the top-level code has ended, one at a time, until
+// every listener and connection is closed and no timer of `std:timer` is left. Only programs built
+// with `vl build --target=linux-x64` have it. No names but `localhost`, no TLS and no UDP.
+
+import { EINVAL, IoError, errnoName } from "std:fs"
+import { includes } from "std:array"
+import { zeroBytes } from "std:bytes"
+import {
+  Source,
+  Timer,
+  ask,
+  callSoon,
+  cancel,
+  hold,
+  release,
+  startTimer,
+} from "std:loop"
+
+// What an error is, and the codes of this module's worth branching on: `std:fs`'s own names.
+export {
+  EACCES,
+  EADDRINUSE,
+  EADDRNOTAVAIL,
+  ECONNREFUSED,
+  ECONNRESET,
+  EINVAL,
+  ENOENT,
+  ETIMEDOUT,
+  IoError,
+  errnoName,
+} from "std:fs"
+
+// Where to listen or connect: a TCP port, or the path of a Unix socket. `host` is `localhost` unless
+// given, which only this machine reaches, or a numeric address; listening at `0.0.0.0` takes
+// connections from every IPv4 network, and at `::` from IPv6 ones too.
+export type Address = { port: i32, host: string | null } | { path: string }
+
+// What is called for one connection.
+export type Handlers = {
+  // `connect` has reached the other side. Once the program has called `end`, only `close` is called.
+  open: (() => void) | null,
+  // Bytes came. A message may come in several pieces, and several in one.
+  data: (u8[]) => void,
+  // All that had to wait is sent.
+  drained: (() => void) | null,
+  // The connection is over, and nothing is called for it any more; with the reason if it broke.
+  close: ((IoError | null) => void) | null,
+}
+
+// One side of a connection. `unsent` is how many bytes still wait to be sent: read it, and don't write it. The
+// other fields are private: do not read them, write them, or build a `Connection` from a literal.
+export type Connection = new {
+  unsent: i64,
+  source: Source | null,
+  handlers: Handlers | null,
+  // What waits, from index `sent` of its first list on.
+  waits: u8[][],
+  first: i32,
+  sent: i32,
+  // Where `connect` still has to try.
+  tries: Place[],
+  isOpen: boolean,
+  isPaused: boolean,
+  // No more is taken to be sent.
+  isEnding: boolean,
+  hasAll: boolean,
+  isOver: boolean,
+  // Closes the socket while it waits for the other side to close.
+  part: (() => void) | null,
+}
+
+// What `listen` opened. `port` is its TCP port, which the system chose if 0 was asked for: read it, and don't
+// write it. The other fields are private, as those of a `Connection` are.
+export type Listener = new {
+  port: i32,
+  path: u8[],
+  source: Source | null,
+  start: (Connection, Listener) => Handlers,
+}
+
+// An address as the system takes it: 4 or 16 bytes and a port, or a path and -1.
+type Place = { at: u8[], port: i32 }
+
+const READ = 1
+const WRITE = 4
+
+const EAGAIN = -6
+// No more sockets, or no memory for one.
+const NO_ROOM = [-33, -41, -42, -48]
+
+const buffer = zeroBytes(65536)
+const noPath: u8[] = []
+
+function failed(what: string, code: i32): IoError {
+  return { code: -code, msg: "net.\{what}: " + errnoName(-code) }
+}
+
+// The same for an address that is none.
+function noPlace(what: string, a: Address): IoError {
+  const why = if a is { port: i32 } && (a.port < 0 || a.port > 65535) { "a port is 0 to 65535" } else { "the host is no address in numbers, and names are not looked up" }
+  return { code: EINVAL, msg: "net.\{what} \{shown(a)}: EINVAL (\{why})" }
+}
+
+function shown(a: Address): string {
+  if a is { path: string } { return a.path }
+  const host = a.host ?? "localhost"
+  return if host.includes(":") { "[\{host}]:\{a.port}" } else { "\{host}:\{a.port}" }
+}
+
+// Opens a port or path and calls `start` with each connection that comes, and the listener if it takes
+// one, for what to call for it. Clients may connect from now on. An error says why it can't be opened; a
+// program that ignores it may just end. A socket's file that an ended program left is replaced, and no
+// other file.
+export function listen(
+  at: Address,
+  start: (Connection, Listener) => Handlers,
+): Listener | IoError {
+  const places = placesOf(at)
+  if places.length == 0 { return noPlace("listen", at) }
+  const p = places[0]
+  const fd = __net_listen__(p.at, p.port)
+  if fd < 0 { return failed("listen " + shown(at), fd) }
+  const l: Listener = {
+    port: if p.port < 0 { 0 } else { __net_port__(fd) },
+    path: if p.port < 0 { p.at } else { noPath },
+    source: null,
+    start,
+  }
+  const s = hold(fd, READ, (_, _) => { takeFrom(l) })
+  if s is i32 {
+    __net_close__(fd, l.path)
+    return failed("listen " + shown(at), s)
+  }
+  l.source = s
+  return l
+}
+
+// Takes no more connections. Those it has stay open.
+export function close(self: Listener) {
+  const s = self.source
+  if s == null { return }
+  self.source = null
+  s.release()
+  __net_close__(s.fd, self.path)
+}
+
+// Connects to `at` and calls `start` for what to call for the connection, which is also the result.
+// What is sent before `open` goes out first. If it can't connect, `close` gets the reason.
+export function connect(
+  at: Address,
+  start: (Connection) => Handlers,
+): Connection {
+  const c = newConnection(placesOf(at))
+  if c.tries.length == 0 {
+    over(c, noPlace("connect", at))
+  } else {
+    tryNext(c, 0, shown(at))
+  }
+  c.handlers = start(c)
+  return c
+}
+
+// Sends `bytes`, without waiting: what the other side doesn't take yet is kept without limit, and counts as
+// `unsent`. Nothing is sent once the connection has ended. Each call that needs no waiting is one of
+// the system's, so small pieces are best joined first.
+export function send(self: Connection, bytes: readonly u8[]) {
+  if self.isEnding || bytes.length == 0 { return }
+  const s = self.source
+  let n = 0
+  if s != null && self.isOpen && self.unsent == 0 {
+    n = __net_send__(s.fd, bytes, 0)
+    if n == EAGAIN { n = 0 }
+    if n < 0 {
+      over(self, failed("send", n))
+      return
+    }
+    if n == bytes.length { return }
+  }
+  keep(self, bytes, n)
+  look(self)
+}
+
+// Ends the connection once what is unsent is sent, however long the other side takes to read it. No more
+// bytes are taken or given. Then the other side has 2 seconds to close too, for which the program stays.
+export function end(self: Connection) {
+  if self.isEnding { return }
+  self.isEnding = true
+  if self.isOpen { finish(self) }
+}
+
+// Ends the connection at once, without what is unsent, and also one that `end` has still waiting.
+export function drop(self: Connection) {
+  over(self, null)
+  const f = self.part
+  if f != null { f() }
+}
+
+// Gives no more bytes until `resume`. Then the other side can soon send no more, which a program that
+// passes bytes on needs when `unsent` grows. That the other side has ended also shows only then, or if
+// it has closed fully, after something is sent: then what came during the pause is lost.
+export function pause(self: Connection) {
+  self.isPaused = true
+  look(self)
+}
+
+// Gives bytes again.
+export function resume(self: Connection) {
+  self.isPaused = false
+  look(self)
+}
+
+// ── connections ──────────────────────────────────────────────────────────────
+
+function newConnection(tries: Place[]): Connection {
+  return {
+    unsent: 0,
+    source: null,
+    handlers: null,
+    waits: [],
+    first: 0,
+    sent: 0,
+    tries,
+    isOpen: false,
+    isPaused: false,
+    isEnding: false,
+    hasAll: false,
+    isOver: false,
+    part: null,
+  }
+}
+
+// Takes up to 64 connections, so that the others get their turn too.
+function takeFrom(l: Listener) {
+  for _ in 0 until 64 {
+    const s = l.source
+    // `start` may have had it wait.
+    if s == null || s.asks == 0 { return }
+    const fd = __net_accept__(s.fd)
+    if fd == EAGAIN { return }
+    if NO_ROOM.includes(fd) {
+      rest(l, s)
+      return
+    }
+    // A client may be gone again.
+    if fd < 0 { continue }
+    const c = newConnection([])
+    c.isOpen = true
+    const own = hold(fd, READ, (_, what) => { ready(c, what) })
+    if own is i32 {
+      __net_close__(fd, noPath)
+      rest(l, s)
+      return
+    }
+    c.source = own
+    const start = l.start
+    c.handlers = start(c, l)
+  }
+}
+
+// Takes no connections for a while, as the system has no room. The clients wait in its queue.
+function rest(l: Listener, s: Source) {
+  s.ask(0)
+  startTimer(100, false, (_) => {
+    if l.source === s && s.ask(READ) < 0 { rest(l, s) }
+  })
+}
+
+// Connects to the next place. `first` is why the first one failed, or 0.
+function tryNext(c: Connection, first: i32, name: string) {
+  let why = first
+  while c.tries.length > 0 {
+    const p = c.tries[0]
+    const fd = __net_connect__(p.at, p.port)
+    if fd == EAGAIN {
+      // The queue of a Unix socket is full.
+      startTimer(10, false, (_) => { tryNext(c, why, name) })
+      return
+    }
+    c.tries = c.tries.slice(1, c.tries.length)
+    if fd >= 0 {
+      const s = hold(fd, WRITE, (_, what) => {
+        if c.isOpen {
+          ready(c, what)
+          return
+        }
+        const e = __net_error__(fd)
+        if e < 0 {
+          shut(c)
+          tryNext(c, if why == 0 { e } else { why }, name)
+        } else {
+          opened(c)
+        }
+      })
+      if !(s is i32) {
+        c.source = s
+        return
+      }
+      __net_close__(fd, noPath)
+      if why == 0 { why = s }
+    } else if why == 0 {
+      why = fd
+    }
+  }
+  over(c, failed("connect " + name, why))
+}
+
+function opened(c: Connection) {
+  c.isOpen = true
+  const waited = c.unsent > 0
+  flush(c)
+  if c.isEnding { return }
+  const f = c.handlers?.open
+  if f != null { f() }
+  if waited { tellSent(c) }
+}
+
+function tellSent(c: Connection) {
+  if c.unsent > 0 || c.isEnding { return }
+  const f = c.handlers?.drained
+  if f != null { f() }
+}
+
+// Has the system tell what the connection waits for.
+function look(c: Connection) {
+  const s = c.source
+  if s == null || !c.isOpen { return }
+  const reads = if c.isPaused || c.isEnding { 0 } else { READ }
+  const r = s.ask(reads | if c.unsent > 0 { WRITE } else { 0 })
+  if r < 0 { over(c, failed("watch", r)) }
+}
+
+function ready(c: Connection, what: i32) {
+  if (what & WRITE) != 0 && c.unsent > 0 {
+    flush(c)
+    tellSent(c)
+  }
+  const s = c.source
+  if s == null || c.isPaused || c.isEnding || (what & ~WRITE) == 0 { return }
+  const n = __net_read__(s.fd, buffer)
+  if n == EAGAIN { return }
+  if n < 0 {
+    over(c, failed("read", n))
+  } else if n == 0 {
+    c.hasAll = true
+    c.end()
+  } else {
+    const f = c.handlers?.data
+    if f != null { f(buffer.slice(0, n)) }
+  }
+}
+
+// Keeps a copy of `bytes` from index `from` on to be sent. Small ones share a list. Only where nothing
+// waits has a part been sent, so `from` is 0 otherwise.
+function keep(c: Connection, bytes: readonly u8[], from: i32) {
+  c.unsent += bytes.length - from
+  if c.waits.length > 0 {
+    const last = c.waits[c.waits.length - 1]
+    if last.length + bytes.length <= buffer.length {
+      last.push(...bytes)
+      return
+    }
+  }
+  c.waits.push(bytes.slice(from, bytes.length))
+}
+
+// Sends what waits, as far as the other side takes it.
+function flush(c: Connection) {
+  const s = c.source
+  if s == null { return }
+  while c.unsent > 0 {
+    const b = c.waits[c.first]
+    const n = __net_send__(s.fd, b, c.sent)
+    if n == EAGAIN { break }
+    if n < 0 {
+      over(c, failed("send", n))
+      return
+    }
+    c.unsent -= n
+    c.sent += n
+    if c.sent < b.length { break }
+    c.waits[c.first] = []
+    c.first += 1
+    c.sent = 0
+  }
+  if c.unsent == 0 {
+    c.waits = []
+    c.first = 0
+  }
+  finish(c)
+}
+
+// Closes a connection that is to end and has sent everything.
+function finish(c: Connection) {
+  const s = c.source
+  if s == null || !c.isEnding || c.unsent > 0 {
+    look(c)
+    return
+  }
+  if !c.hasAll {
+    c.source = null
+    s.ask(0)
+    s.release()
+    leave(c, s.fd)
+  }
+  over(c, null)
+}
+
+// How long the other side has to close too, in milliseconds.
+const PARTING = 2000
+
+// Closes a socket once the other side has all that was sent. The system would throw that away if the
+// socket were closed while bytes that nobody read had come.
+function leave(c: Connection, fd: i32) {
+  __net_finish__(fd)
+  let late: Timer | null = null
+  const gone = (s: Source) => {
+    c.part = null
+    late?.cancel()
+    s.release()
+    __net_close__(fd, noPath)
+  }
+  const s = hold(fd, READ, (s, _) => {
+    const n = __net_read__(fd, buffer)
+    if n == 0 || n < 0 && n != EAGAIN { gone(s) }
+  })
+  if s is i32 {
+    __net_close__(fd, noPath)
+    return
+  }
+  late = startTimer(PARTING, false, (_) => { gone(s) })
+  c.part = () => { gone(s) }
+}
+
+function shut(c: Connection) {
+  const s = c.source
+  if s == null { return }
+  c.source = null
+  s.release()
+  __net_close__(s.fd, noPath)
+}
+
+function over(c: Connection, why: IoError | null) {
+  if c.isOver { return }
+  c.isOver = true
+  c.isEnding = true
+  c.waits = []
+  c.unsent = 0
+  c.tries = []
+  shut(c)
+  callSoon(() => {
+    const f = c.handlers?.close
+    if f != null { f(why) }
+  })
+}
+
+// ── addresses ────────────────────────────────────────────────────────────────
+
+const HERE: u8[] = [127, 0, 0, 1]
+const HERE_6: u8[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+
+// The places that `a` names, in the order to try them: none if it is no address.
+function placesOf(a: Address): Place[] {
+  if a is { path: string } { return [{ at: a.path.bytes(), port: -1 }] }
+  const port = a.port
+  if port < 0 || port > 65535 { return [] }
+  const host = a.host ?? "localhost"
+  if host == "localhost" { return [{ at: HERE, port }, { at: HERE_6, port }] }
+  const at = fourOf(host) ?? sixOf(host)
+  return if at == null { [] } else { [{ at, port }] }
+}
+
+// The bytes of `127.0.0.1`. A leading 0 would be octal to some programs, so it is none.
+function fourOf(s: string): u8[] | null {
+  const out: u8[] = []
+  for part in s.split(".") {
+    if part.length == 0
+      || part.length > 3
+      || part[0] == '0' && part.length > 1 {
+      return null
+    }
+    let n = 0
+    for c in part.bytes() {
+      if c < '0' || c > '9' { return null }
+      n = n * 10 + (c - '0')
+    }
+    if n > 255 { return null }
+    out.push(n as! u8)
+  }
+  return if out.length == 4 { out } else { null }
+}
+
+// The bytes of an IPv6 address such as `::1`, `fe80::1:2` or `::ffff:1.2.3.4`.
+function sixOf(s: string): u8[] | null {
+  const halves = s.split("::")
+  if halves.length > 2 { return null }
+  const isShort = halves.length == 2
+  const front = groupsOf(halves[0], !isShort)
+  const back = if isShort { groupsOf(halves[1], true) } else { [] }
+  if front == null || back == null { return null }
+  const n = front.length + back.length
+  if if isShort { n > 14 } else { n != 16 } { return null }
+  return [...front, ...zeroBytes(16 - n), ...back]
+}
+
+function groupsOf(s: string, mayEndInFour: boolean): u8[] | null {
+  const out: u8[] = []
+  if s == "" { return out }
+  const parts = s.split(":")
+  for part, k in parts {
+    if mayEndInFour && k == parts.length - 1 && part.includes(".") {
+      const four = fourOf(part)
+      if four == null { return null }
+      out.push(...four)
+      continue
+    }
+    if part.length == 0 || part.length > 4 { return null }
+    let n = 0
+    for c in part.bytes() {
+      const d = digitOf(c)
+      if d < 0 { return null }
+      n = n * 16 + d
+    }
+    out.push((n >> 8) as! u8, (n & 255) as! u8)
+  }
+  return out
+}
+
+function digitOf(c: i32): i32 {
+  return if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { -1 }
+}

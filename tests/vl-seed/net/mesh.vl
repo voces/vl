@@ -1,0 +1,82 @@
+import {
+  Connection,
+  IoError,
+  Listener,
+  close,
+  connect,
+  drop,
+  end,
+  listen,
+  send,
+} from "std:net"
+import { after, cancel, every } from "std:timer"
+
+// Everyone closes others while events wait; each connection tells which one it is, so a stale event shows.
+const N = 300
+let opens = 0
+let closes = 0
+let wrong = 0
+let echoes = 0
+const all: Connection[] = []
+let seed: i64 = 12345
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return ((seed >> 8) % n as i64) as! i32
+}
+function done(l: Listener) {
+  if closes == 40 * N {
+    l.close(); print("\{opens} \{closes} \{wrong} \{echoes > 0}")
+  }
+}
+const l = listen({ port: 0 }, (c, l) => {
+  let id = -1
+  let over = false
+  all.push(c)
+  return {
+    data: (b) => {
+      if over { wrong += 1 }
+      for x in b {
+        if id < 0 { id = x as i32 } else if id != x as i32 { wrong += 1 }
+      }
+      c.send(b)
+      const o = all[pick(all.length)]
+      if pick(3) == 0 { o.drop() } else if pick(3) == 0 { o.end() }
+    },
+    close: (_) => {
+      if over { wrong += 1 }
+      over = true
+      closes += 1
+      done(l)
+    },
+  }
+})
+if l is IoError {
+  print(l.msg)
+} else {
+  let left = 20 * N
+  const start = (k: i32) => {
+    left -= 1
+    let over = false
+    connect(
+      { port: l.port },
+      (c) => ({
+        open: () => { opens += 1; c.send([(k % 250) as! u8]) },
+        data: (b) => {
+          if over { wrong += 1 }
+          for x in b {
+            if x as i32 != k % 250 { wrong += 1 }
+            echoes += 1
+          }
+          if pick(4) == 0 { c.end() } else { c.send([(k % 250) as! u8]) }
+        },
+        close: (_) => {
+          if over { wrong += 1 }
+          over = true
+          closes += 1
+          if left > 0 { start(left) } else { done(l) }
+        },
+      }),
+    )
+  }
+  for k in 0 until N { start(k) }
+}

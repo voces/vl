@@ -42,7 +42,7 @@ import {
   SReturn,
   SSetField,
   STrap,
-  irBodyLeaves,
+  irPushBodies,
   ovOf,
 } from "../ir"
 import { irDuOf, irDuUses } from "../ir_defuse"
@@ -96,6 +96,7 @@ import {
   branch,
   deliver,
   intrinsic,
+  isTest,
   prim,
   setTest,
   testNonZero,
@@ -142,13 +143,13 @@ import {
   RSP,
   SUB,
   XMM0,
-  alignLoop,
   bind,
   call as callTo,
   does,
   enter,
   ins,
   insImm,
+  isOver,
   jcc,
   jmp,
   jmpTable,
@@ -159,6 +160,7 @@ import {
   ret,
   stand,
   storeImm,
+  toLine,
   ud2,
 } from "./x64"
 
@@ -450,14 +452,17 @@ function onlyBranch(fn: Fn, body: i32[]): i32 | null {
   return if n is SBr && !n.brHas { openAt(fn, n.brLabel)?.to } else { null }
 }
 
-// The test that loop `n` starts with, where it leaves unless that holds.
+// The test that loop `n` starts with, where it leaves unless that holds and the flags can say so.
 function turnOf(g: Gen, fn: Fn, n: SLoop): Turn | null {
   if n.lpBody.length < 2 { return null }
   const x = fn.f.irNodes[n.lpBody[0]]
   const y = fn.f.irNodes[n.lpBody[1]]
   if !(x is SLet) || !(y is SIf) || !isVar(y.siCond, x.lDst) { return null }
   const leave = onlyBranch(fn, y.siElse)
-  if leave == null || y.siThen.length > 0 || fn.uses[x.lDst] != 1 {
+  if leave == null
+    || y.siThen.length > 0
+    || fn.uses[x.lDst] != 1
+    || !isTest(x.lRhs) {
     return null
   }
   return { asks: x.lRhs, inside: newLabel(g.a), leave }
@@ -478,7 +483,8 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
   const past = newLabel(a)
   if n.siElse.length == 0
     && n.siThen.length > 0
-    && isRare(fn.f.irNodes[n.siThen[0]]) {
+    && isRare(fn.f.irNodes[n.siThen[0]])
+    && !branchesOut(fn, n.siThen) {
     const open = [...fn.open]
     branch(
       g,
@@ -487,7 +493,7 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
       behind(g, fn, () => {
         fn.open = open
         body(g, fn, n.siThen)
-        if !irBodyLeaves(fn.f, n.siThen) { jmp(a, past) }
+        if !isOver(a) { jmp(a, past) }
       }),
     )
     return bind(a, past)
@@ -501,11 +507,11 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
     const other = newLabel(a)
     branch(g, t, false, other)
     body(g, fn, n.siThen)
-    if !irBodyLeaves(fn.f, n.siThen) { jmp(a, past) }
+    if !isOver(a) { jmp(a, past) }
     bind(a, other)
   }
   body(g, fn, n.siElse)
-  bind(a, past)
+  if !isOver(a, past) { bind(a, past) }
 }
 
 function switchOn(g: Gen, fn: Fn, n: SIntSwitch) {
@@ -527,16 +533,32 @@ function switchOn(g: Gen, fn: Fn, n: SIntSwitch) {
   for b, k in n.isArms {
     bind(a, arms[k])
     body(g, fn, b)
-    if !irBodyLeaves(fn.f, b) { jmp(a, past) }
+    if !isOver(a) { jmp(a, past) }
   }
   bind(a, other)
   body(g, fn, n.isElse)
-  bind(a, past)
+  if !isOver(a, past) { bind(a, past) }
 }
 
+// Whether `ids` or a body in them goes to a label around them. Written behind the function, that would come too late for
+// `isOver`, which knows the branches written so far.
+function branchesOut(fn: Fn, ids: i32[]): boolean {
+  const bodies = [ids]
+  while true {
+    const b = bodies.pop()
+    if b == null { return false }
+    for id in b {
+      const n = fn.f.irNodes[id]
+      if n is SBr && openAt(fn, n.brLabel) != null { return true }
+      irPushBodies(fn.f, id, bodies, [])
+    }
+  }
+}
+
+// Writes the statements `ids`, up to one that ends the code.
 function body(g: Gen, fn: Fn, ids: i32[]) {
   let i = 0
-  while i < ids.length {
+  while i < ids.length && !isOver(g.a) {
     const next = if i + 1 < ids.length { fn.f.irNodes[ids[i + 1]] } else { null }
     const n = fn.f.irNodes[ids[i]]
     fn.now = ids[i]
@@ -623,19 +645,19 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       fn.open.push({ of: n.bkLabel, to: past, out: n.bkOut, turn: null })
       body(g, fn, n.bkBody)
       fn.open.pop()
-      bind(a, past)
+      if !isOver(a, past) { bind(a, past) }
     }
     SLoop => {
       const top = newLabel(a)
       const turn = turnOf(g, fn, n)
-      if turn == null { alignLoop(a) }
+      if turn == null { toLine(a) }
       bind(a, top)
       fn.open.push({ of: n.lpLabel, to: top, out: -1, turn })
       if turn == null {
         body(g, fn, n.lpBody)
       } else {
         body(g, fn, n.lpBody.slice(0, 2))
-        alignLoop(a)
+        toLine(a)
         bind(a, turn.inside)
         body(g, fn, n.lpBody.slice(2, n.lpBody.length))
       }
@@ -645,8 +667,8 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       const x = openAt(fn, n.brLabel)
       if x == null { return refuse(g, "a branch out of its frames") }
       if n.brHas { assign(g, fn, x.out, n.brVal) }
-      const t = if x.turn == null { null } else { testOf(g, fn, x.turn.asks) }
-      if x.turn == null || t == null { return jmp(a, x.to) }
+      if x.turn == null { return jmp(a, x.to) }
+      const t = testOf(g, fn, x.turn.asks) ?? __trap__()
       branch(g, t, true, x.turn.inside)
       jmp(a, x.turn.leave)
     }
@@ -735,6 +757,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   g.stops = []
   fn.whole = 2 * wholePlace(g.lines, g.p.sources, at)
     + (if fn.hasFrame { 0 } else { 1 })
+  toLine(a)
   enter(a, fnLabel(g, at), f.irName, true, at, fn.whole ~/ 2)
   // Before it has its frame, the function is not on the way back that the stack tells.
   stand(a, 1, fn.whole)
@@ -779,7 +802,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     }
   }
   body(g, fn, f.irBody)
-  if !irBodyLeaves(f, f.irBody) { leave(g, fn) }
+  if !isOver(a) { leave(g, fn) }
   writeSlow(g, fn)
   if g.checks {
     const refs = fn.varKinds.map((k) => k == "ref")

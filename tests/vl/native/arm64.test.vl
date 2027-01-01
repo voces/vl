@@ -1,0 +1,724 @@
+// Preflight: yes
+// The instructions of 64-bit ARM beside what GNU's assembler makes of their text, which `support/arm64_words.txt` holds: each
+// one's text and its number. Where `aarch64-linux-gnu-as` is installed the file is checked against it too, and made anew with
+// `VL_WRITE_ARM64=1`.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { mapIndexed } from "std:array"
+import { includes, split } from "std:str"
+import { parseI32 } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { getEnv } from "std:env"
+import { IoError, runProgram } from "std:process"
+import {
+  build,
+  makeDir,
+  mustRun,
+  readOrFail,
+  runLogs,
+  scratchDir,
+  vl,
+  writeOrFail,
+} from "../support/harness"
+import {
+  ADD,
+  ADDRESS,
+  ADDS,
+  AND,
+  ANDS,
+  ASR,
+  ASRV,
+  BIC,
+  BITS_OF,
+  CALL,
+  CALL_AT,
+  CC_EQ,
+  CC_GE,
+  CC_GT,
+  CC_HI,
+  CC_HS,
+  CC_LE,
+  CC_LO,
+  CC_LS,
+  CC_LT,
+  CC_MI,
+  CC_NE,
+  CC_PL,
+  CC_VC,
+  CC_VS,
+  CLZ,
+  CSEL,
+  CSINC,
+  CSINV,
+  CSNEG,
+  CUT,
+  CUT_UNSIGNED,
+  EOR,
+  FABS,
+  FADD,
+  FDIV,
+  FENCE,
+  FMAX,
+  FMIN,
+  FMOV,
+  FMUL,
+  FNEG,
+  FRINTM,
+  FRINTN,
+  FRINTP,
+  FRINTZ,
+  FROM_BITS,
+  FSQRT,
+  FSUB,
+  GO,
+  GO_TO,
+  LOAD_64,
+  LOAD_ACQUIRE,
+  LOAD_EXCLUSIVE,
+  LOAD_F32,
+  LOAD_F64,
+  LOAD_PAIR,
+  LOAD_PAIR_AFTER,
+  LOAD_S16,
+  LOAD_S8,
+  LOAD_SX16,
+  LOAD_SX32,
+  LOAD_SX8,
+  LOAD_U16,
+  LOAD_U32,
+  LOAD_U8,
+  LOAD_V128,
+  LSL,
+  LSLV,
+  LSR,
+  LSRV,
+  MADD,
+  MOVK,
+  MOVN,
+  MOVZ,
+  MSUB,
+  NARROW,
+  NOP,
+  ORN,
+  ORR,
+  PAGE_ADDRESS,
+  RBIT,
+  RET,
+  RORV,
+  SBFM,
+  SDIV,
+  SMADDL,
+  SMULH,
+  SP,
+  STOP,
+  STORE_16,
+  STORE_32,
+  STORE_64,
+  STORE_8,
+  STORE_F32,
+  STORE_F64,
+  STORE_PAIR,
+  STORE_PAIR_FIRST,
+  STORE_RELEASE,
+  STORE_V128,
+  SUB,
+  SUBS,
+  SXTW,
+  SYSTEM_CALL,
+  TO_FLOAT,
+  UBFM,
+  UDIV,
+  UNSIGNED_TO_FLOAT,
+  UXTW,
+  UXTX,
+  V0,
+  WIDEN,
+  ZR,
+  addBytes,
+  addressOf,
+  aim,
+  atDisp,
+  atIndex,
+  between,
+  bits,
+  byReg,
+  canAim,
+  choose,
+  constant,
+  countOnes,
+  fitsMask,
+  fitsSum,
+  float2,
+  float3,
+  floatCompare,
+  floatIsZero,
+  goBit,
+  goWhere,
+  goZero,
+  moveWide,
+  multiply,
+  one,
+  ordered,
+  pair,
+  reaches,
+  rotated,
+  shifted,
+  storeExclusive,
+  sum,
+  three,
+  two,
+  vectorCopy,
+  vectorZero,
+  widthOf,
+  withImm,
+} from "../../../compiler/native/arm64"
+
+const WORDS = "tests/vl/support/arm64_words.txt"
+const TOOL = "aarch64-linux-gnu-"
+const DIGITS = "0123456789abcdef"
+
+type Named = { name: string, code: i32 }
+type Said = { lines: string[] }
+
+function named(name: string, code: i32): Named { return { name, code } }
+
+function hex(word: i32): string {
+  let out = ""
+  for k in 0 until 8 {
+    const d = (word >>> (28 - 4 * k)) & 15
+    out += DIGITS.slice(d, d + 1)
+  }
+  return out
+}
+
+function say(s: Said, text: string, word: i32) {
+  s.lines.push(text + " ; " + hex(word))
+}
+
+// Register `r` of a general kind, whose number 31 is `last`, and of a float one.
+function x(r: i32, wide: boolean, last: string = "zr"): string {
+  if r == ZR || r == SP {
+    return if wide { if last == "zr" { "xzr" } else { "sp" } } else { "w" + last }
+  }
+  return (if wide { "x" } else { "w" }) + "\{r}"
+}
+function d(r: i32, isDouble: boolean): string {
+  return (if isDouble { "d" } else { "s" }) + "\{r}"
+}
+
+const BOTH = [false, true]
+const CONDITIONS = [
+  named("eq", CC_EQ),
+  named("ne", CC_NE),
+  named("hs", CC_HS),
+  named("lo", CC_LO),
+  named("mi", CC_MI),
+  named("pl", CC_PL),
+  named("vs", CC_VS),
+  named("vc", CC_VC),
+  named("hi", CC_HI),
+  named("ls", CC_LS),
+  named("ge", CC_GE),
+  named("lt", CC_LT),
+  named("gt", CC_GT),
+  named("le", CC_LE),
+]
+const SHIFTS = [named("lsl", LSL), named("lsr", LSR), named("asr", ASR)]
+const MASKS: i64[] = [1, 255, 0x7ffffffe]
+const HALF_MASKS: i64[] = [0xff00ff, 0x55555555, 0xf000000f]
+const WIDE_MASKS: i64[] = [
+  -2, 0xffffffff, 0x0f0f0f0f0f0f0f0f, -9223372036854775807, 0x3ffffffffffc0,
+]
+
+function wholeNumbers(s: Said) {
+  const sums = [
+    named("add", ADD),
+    named("adds", ADDS),
+    named("sub", SUB),
+    named("subs", SUBS),
+  ]
+  const logic = [
+    named("and", AND),
+    named("orr", ORR),
+    named("eor", EOR),
+    named("ands", ANDS),
+  ]
+  const turned = [named("bic", BIC), named("orn", ORN)]
+  for w in BOTH {
+    for o in [...sums, ...logic, ...turned] {
+      say(
+        s,
+        "\{o.name} \{x(1, w)}, \{x(30, w)}, \{x(17, w)}",
+        three(o.code, w, 1, 30, 17),
+      )
+      for h, i in SHIFTS {
+        const by = if w { 63 - i } else { 31 - i }
+        say(
+          s,
+          "\{o.name} \{x(ZR, w)}, \{x(8, w)}, \{x(ZR, w)}, \{h.name} #\{by}",
+          three(o.code, w, ZR, 8, ZR, h.code, by),
+        )
+      }
+    }
+    for o in sums {
+      const flags = o.code == ADDS || o.code == SUBS
+      const to = if flags { ZR } else { SP }
+      const last = if flags { "zr" } else { "sp" }
+      for v in [0 as i64, 1, 4095, 4096, 0xfff000] {
+        say(
+          s,
+          "\{o.name} \{x(to, w, last)}, \{x(SP, w, "sp")}, #\{v}",
+          withImm(o.code, w, to, SP, v),
+        )
+      }
+      say(
+        s,
+        "\{o.name} \{x(3, w)}, \{x(SP, w, "sp")}, w9, uxtw #2",
+        sum(o.code, w, 3, SP, 9, UXTW, 2),
+      )
+      say(
+        s,
+        "\{o.name} \{x(3, w)}, \{x(4, w)}, w9, sxtw",
+        sum(o.code, w, 3, 4, 9, SXTW),
+      )
+    }
+    for o in logic {
+      for v in MASKS.concat(if w { WIDE_MASKS } else { HALF_MASKS }) {
+        say(
+          s,
+          "\{o.name} \{x(7, w)}, \{x(21, w)}, #\{v}",
+          withImm(o.code, w, 7, 21, v),
+        )
+      }
+    }
+    const most = if w { 63 } else { 31 }
+    for k in [0, 1, 13, most] {
+      for h in SHIFTS {
+        say(
+          s,
+          "\{h.name} \{x(2, w)}, \{x(29, w)}, #\{k}",
+          shifted(h.code, w, 2, 29, k),
+        )
+      }
+      say(s, "ror \{x(2, w)}, \{x(29, w)}, #\{k}", rotated(w, 2, 29, k))
+      say(
+        s,
+        "ubfm \{x(5, w)}, \{x(6, w)}, #\{k}, #\{most - k}",
+        bits(UBFM, w, 5, 6, k, most - k),
+      )
+      say(
+        s,
+        "sbfm \{x(5, w)}, \{x(6, w)}, #0, #\{k}",
+        bits(SBFM, w, 5, 6, 0, k),
+      )
+    }
+    for o in [
+      named("udiv", UDIV),
+      named("sdiv", SDIV),
+      named("lslv", LSLV),
+      named("lsrv", LSRV),
+      named("asrv", ASRV),
+      named("rorv", RORV),
+    ] {
+      say(
+        s,
+        "\{o.name} \{x(1, w)}, \{x(18, w)}, \{x(30, w)}",
+        two(o.code, w, 1, 18, 30),
+      )
+    }
+    for o in [named("rbit", RBIT), named("clz", CLZ)] {
+      say(s, "\{o.name} \{x(16, w)}, \{x(15, w)}", one(o.code, w, 16, 15))
+    }
+    for o in [named("madd", MADD), named("msub", MSUB)] {
+      say(
+        s,
+        "\{o.name} \{x(1, w)}, \{x(2, w)}, \{x(3, w)}, \{x(ZR, w)}",
+        multiply(o.code, w, 1, 2, 3, ZR),
+      )
+      say(
+        s,
+        "\{o.name} \{x(30, w)}, \{x(29, w)}, \{x(28, w)}, \{x(27, w)}",
+        multiply(o.code, w, 30, 29, 28, 27),
+      )
+    }
+    for o in [
+      named("csel", CSEL),
+      named("csinc", CSINC),
+      named("csinv", CSINV),
+      named("csneg", CSNEG),
+    ] {
+      for c in CONDITIONS {
+        say(
+          s,
+          "\{o.name} \{x(4, w)}, \{x(20, w)}, \{x(ZR, w)}, \{c.name}",
+          choose(o.code, w, 4, 20, ZR, c.code),
+        )
+      }
+    }
+    for o in [named("movz", MOVZ), named("movn", MOVN), named("movk", MOVK)] {
+      for k in 0 until (if w { 4 } else { 2 }) {
+        say(
+          s,
+          "\{o.name} \{x(11, w)}, #\{65535 - k}, lsl #\{16 * k}",
+          moveWide(o.code, w, 11, 65535 - k, k),
+        )
+      }
+    }
+  }
+  say(s, "add sp, x3, x4, uxtx #4", sum(ADD, true, SP, 3, 4, UXTX, 4))
+  say(s, "sub sp, sp, x4, uxtx", sum(SUB, true, SP, SP, 4, UXTX))
+  say(s, "subs xzr, sp, x4, uxtx", sum(SUBS, true, ZR, SP, 4, UXTX))
+  say(s, "and sp, x3, #-16", withImm(AND, true, SP, 3, -16))
+  say(s, "orr wsp, wzr, #-16", withImm(ORR, false, SP, ZR, -16))
+  say(s, "ands xzr, x3, #1", withImm(ANDS, true, ZR, 3, 1))
+  say(s, "smaddl x1, w2, w3, x4", multiply(SMADDL, true, 1, 2, 3, 4))
+  say(s, "smulh x1, x2, x3", multiply(SMULH, true, 1, 2, 3, ZR))
+}
+
+type Access = { name: string, code: i32, reg: string }
+
+function memory(s: Said) {
+  const of = (name: string, code: i32, reg: string): Access => ({ name, code, reg })
+  const all = [
+    of("ldrb", LOAD_U8, "w"),
+    of("ldrsb", LOAD_S8, "w"),
+    of("ldrsb", LOAD_SX8, "x"),
+    of("ldrh", LOAD_U16, "w"),
+    of("ldrsh", LOAD_S16, "w"),
+    of("ldrsh", LOAD_SX16, "x"),
+    of("ldr", LOAD_U32, "w"),
+    of("ldrsw", LOAD_SX32, "x"),
+    of("ldr", LOAD_64, "x"),
+    of("ldr", LOAD_F32, "s"),
+    of("ldr", LOAD_F64, "d"),
+    of("ldr", LOAD_V128, "q"),
+    of("strb", STORE_8, "w"),
+    of("strh", STORE_16, "w"),
+    of("str", STORE_32, "w"),
+    of("str", STORE_64, "x"),
+    of("str", STORE_F32, "s"),
+    of("str", STORE_F64, "d"),
+    of("str", STORE_V128, "q"),
+  ]
+  for o in all {
+    const kind = if o.reg == "w" || o.reg == "x" { 0 } else { V0 }
+    const bytes = 1 << widthOf(o.code)
+    for k in [0, 1, 4095] {
+      say(
+        s,
+        "\{o.name} \{o.reg}30, [sp, #\{k * bytes}]",
+        atDisp(o.code, kind + 30, SP, k * bytes),
+      )
+    }
+    const plain = o.name.slice(0, 2) + "u" + o.name.slice(2, o.name.length)
+    for k in [-256, -1] {
+      say(s, "\{plain} \{o.reg}0, [x28, #\{k}]", atDisp(o.code, kind, 28, k))
+    }
+    if bytes > 1 {
+      say(s, "\{plain} \{o.reg}0, [x28, #255]", atDisp(o.code, kind, 28, 255))
+    }
+    const by = widthOf(o.code)
+    for scaled in BOTH {
+      const end = if scaled { " #\{by}" } else { "" }
+      const index = (how: string): string => "\{o.name} \{o.reg}9, [x10, \{how}\{end}]"
+      say(
+        s,
+        index("w11, uxtw"),
+        atIndex(o.code, kind + 9, 10, 11, UXTW, scaled),
+      )
+      say(
+        s,
+        index("w11, sxtw"),
+        atIndex(o.code, kind + 9, 10, 11, SXTW, scaled),
+      )
+      say(
+        s,
+        if scaled { index("x11, lsl") } else { "\{o.name} \{o.reg}9, [x10, x11]" },
+        atIndex(o.code, kind + 9, 10, 11, UXTX, scaled),
+      )
+    }
+  }
+  for k in [-512, 0, 504] {
+    say(s, "ldp x29, x30, [sp, #\{k}]", pair(LOAD_PAIR, 29, 30, SP, k))
+    say(s, "stp x29, xzr, [x2, #\{k}]", pair(STORE_PAIR, 29, ZR, 2, k))
+    say(s, "stp x29, x30, [sp, #\{k}]!", pair(STORE_PAIR_FIRST, 29, 30, SP, k))
+    say(s, "ldp x29, x30, [sp], #\{k}", pair(LOAD_PAIR_AFTER, 29, 30, SP, k))
+  }
+  for end, w in ["b", "h", "", ""] {
+    const r = if w == 3 { "x" } else { "w" }
+    say(s, "ldar\{end} \{r}1, [x2]", ordered(LOAD_ACQUIRE, w, 1, 2))
+    say(s, "stlr\{end} \{r}1, [x2]", ordered(STORE_RELEASE, w, 1, 2))
+    say(s, "ldaxr\{end} \{r}1, [x2]", ordered(LOAD_EXCLUSIVE, w, 1, 2))
+    say(s, "stlxr\{end} w17, \{r}1, [x2]", storeExclusive(w, 17, 1, 2))
+  }
+  say(s, "dmb ish", FENCE)
+}
+
+function branches(s: Said) {
+  for to in ["nop ; " + hex(NOP), "ret ; " + hex(RET)] { s.lines.push(to) }
+  say(s, "svc #0", SYSTEM_CALL)
+  say(s, "brk #0", STOP)
+  say(s, "br x17", byReg(GO_TO, 17))
+  say(s, "blr x30", byReg(CALL_AT, 30))
+  const far = (name: string, word: i32, half: i32) => {
+    for by in [0, 4, -4, half - 4, -half] {
+      say(s, "\{name} .+\{by}", aim(word, by))
+    }
+  }
+  far("b", GO, 134217728)
+  far("bl", CALL, 134217728)
+  for c in CONDITIONS { far("b." + c.name, goWhere(c.code), 1048576) }
+  for w in BOTH {
+    far("cbz \{x(30, w)},", goZero(w, true, 30), 1048576)
+    far("cbnz \{x(ZR, w)},", goZero(w, false, ZR), 1048576)
+  }
+  for bit in [0, 31, 32, 63] {
+    far("tbz x5, #\{bit},", goBit(true, 5, bit), 32768)
+    far("tbnz x5, #\{bit},", goBit(false, 5, bit), 32768)
+  }
+  for by in [0, 1, 2, 3, -1, 1048575, -1048576] {
+    say(s, "adr x3, .+\{by}", aim(addressOf(ADDRESS, 3), by))
+  }
+  // The assembler writes no distance of pages without a linker.
+  say(s, "adrp x30, 0x0", addressOf(PAGE_ADDRESS, 30))
+}
+
+function floats(s: Said) {
+  for w in BOTH {
+    for o in [
+      named("fadd", FADD),
+      named("fsub", FSUB),
+      named("fmul", FMUL),
+      named("fdiv", FDIV),
+      named("fmax", FMAX),
+      named("fmin", FMIN),
+    ] {
+      say(
+        s,
+        "\{o.name} \{d(31, w)}, \{d(1, w)}, \{d(16, w)}",
+        float3(o.code, w, V0 + 31, V0 + 1, V0 + 16),
+      )
+    }
+    for o in [
+      named("fmov", FMOV),
+      named("fabs", FABS),
+      named("fneg", FNEG),
+      named("fsqrt", FSQRT),
+      named("frintn", FRINTN),
+      named("frintp", FRINTP),
+      named("frintm", FRINTM),
+      named("frintz", FRINTZ),
+    ] {
+      say(
+        s,
+        "\{o.name} \{d(7, w)}, \{d(31, w)}",
+        float2(o.code, w, V0 + 7, V0 + 31),
+      )
+    }
+    say(s, "fcmp \{d(7, w)}, \{d(31, w)}", floatCompare(w, V0 + 7, V0 + 31))
+    say(s, "fcmp \{d(7, w)}, #0.0", floatIsZero(w, V0 + 7))
+    for g in BOTH {
+      for o in [named("fcvtzs", CUT), named("fcvtzu", CUT_UNSIGNED)] {
+        say(
+          s,
+          "\{o.name} \{x(30, g)}, \{d(31, w)}",
+          between(o.code, g, w, 30, V0 + 31),
+        )
+      }
+      for o in [named("scvtf", TO_FLOAT), named("ucvtf", UNSIGNED_TO_FLOAT)] {
+        say(
+          s,
+          "\{o.name} \{d(31, w)}, \{x(30, g)}",
+          between(o.code, g, w, V0 + 31, 30),
+        )
+      }
+    }
+    say(s, "fmov \{x(30, w)}, \{d(31, w)}", between(BITS_OF, w, w, 30, V0 + 31))
+    say(
+      s,
+      "fmov \{d(31, w)}, \{x(30, w)}",
+      between(FROM_BITS, w, w, V0 + 31, 30),
+    )
+  }
+  say(s, "fcvt d1, s2", float2(WIDEN, false, V0 + 1, V0 + 2))
+  say(s, "fcvt s1, d2", float2(NARROW, true, V0 + 1, V0 + 2))
+  say(s, "mov v3.16b, v30.16b", vectorCopy(V0 + 3, V0 + 30))
+  say(s, "movi v3.2d, #0", vectorZero(V0 + 3))
+  say(s, "cnt v3.8b, v30.8b", countOnes(V0 + 3, V0 + 30))
+  say(s, "addv b3, v30.8b", addBytes(V0 + 3, V0 + 30))
+}
+
+function every(): string[] {
+  const s: Said = { lines: [] }
+  wholeNumbers(s)
+  memory(s)
+  branches(s)
+  floats(s)
+  return s.lines
+}
+
+// What the assembler makes of the texts of `lines`: each text with its number.
+function assembled(lines: string[]): string[] {
+  const dir = scratchDir("native_arm64")
+  makeDir(dir)
+  const texts = lines.map((l) => split(l, " ; ")[0])
+  writeOrFail(dir + "/all.s", texts.join("\n") + "\n")
+  // By ARMv8.0, which is the default.
+  mustRun(TOOL + "as", [dir + "/all.s", "-o", dir + "/all.o"])
+  const text = mustRun(TOOL + "objdump", ["-d", "-z", dir + "/all.o"])
+  const words: string[] = []
+  for l in split(text, "\n") {
+    const cells = split(l, "\t")
+    if cells.length >= 3 { words.push(cells[1].trim()) }
+  }
+  expect(words.length).toEqual(texts.length)
+  return texts.mapIndexed((t, i) => t + " ; " + words[i])
+}
+
+function same(got: string[], want: string[]) {
+  for l, i in got {
+    if i >= want.length || l != want[i] {
+      fail("\{l}, not \{if i < want.length { want[i] } else { "the end" }}")
+    }
+  }
+  expect(got.length).toEqual(want.length)
+}
+
+it("writes each instruction as GNU's assembler does", () => {
+  const got = every()
+  if !(runProgram(TOOL + "as", ["--version"]) is IoError) {
+    const made = assembled(got)
+    if getEnv("VL_WRITE_ARM64") == "1" {
+      writeOrFail(WORDS, made.join("\n") + "\n")
+    }
+    same(made, split(readOrFail(WORDS).trim(), "\n"))
+  }
+  same(got, split(readOrFail(WORDS).trim(), "\n"))
+})
+
+// The constant that the 13 bits `n`, `r` and `s` of an instruction stand for, as ARM's manual calculates it, or null where
+// they stand for none.
+function decoded(n: i32, r: i32, s: i32): i64 | null {
+  let top = -1
+  const sizes = n << 6 | (~s & 63)
+  for k in 0 until 7 {
+    if (sizes >> k & 1) == 1 { top = k }
+  }
+  if top < 1 { return null }
+  const each = 1 << top
+  const ones = s & (each - 1)
+  if ones == each - 1 { return null }
+  const turn = r & (each - 1)
+  let out: i64 = 0
+  for k in 0 to ones {
+    for from in 0 until 64 ~/ each {
+      const at = (k - turn + each) % each + from * each
+      out = out | (1 as i64) << at as i64
+    }
+  }
+  return out
+}
+
+it("says every constant that an instruction can hold, and no other", () => {
+  let count = 0
+  const all: Set<i64> = Set()
+  for n in 0 to 1 {
+    for s in 0 until 64 {
+      for r in 0 until 64 {
+        const v = decoded(n, r, s)
+        if v == null || all.has(v) { continue }
+        all.add(v)
+        count += 1
+        const word = withImm(AND, true, 0, 0, v)
+        const back = decoded(word >> 22 & 1, word >> 16 & 63, word >> 10 & 63)
+        if back != v { fail("\{v} comes back as \{back ?? 0}") }
+      }
+    }
+  }
+  expect(count).toEqual(5334)
+  for v in [0 as i64, -1, 5, 0x1234, 0x5555555555555554] {
+    expect(fitsMask(v, true)).toEqual(false)
+  }
+  expect(fitsMask(0xffffffff, false)).toEqual(false)
+  expect(fitsMask(0xffffffff, true)).toEqual(true)
+})
+
+// What the words of `constant` leave in the register.
+function ran(words: i32[]): i64 {
+  let out: i64 = 0
+  for w in words {
+    const by = (16 * (w >> 21 & 3)) as i64
+    const v = (w >> 5 & 0xffff) as i64 << by
+    const op = w & 0x7f800000
+    if op == MOVZ {
+      out = v
+    } else if op == MOVN {
+      out = if w < 0 { ~v } else { ~v & 0xffffffff }
+    } else if op == MOVK {
+      out = out & ~((0xffff as i64) << by) | v
+    } else {
+      const mask = decoded(w >> 22 & 1, w >> 16 & 63, w >> 10 & 63) ?? 0
+      out = if w < 0 { mask } else { mask & 0xffffffff }
+    }
+  }
+  return out
+}
+
+it("puts any constant in a register, in as few steps as it has parts", () => {
+  const parts: i64[] = [0, 0xffff, 0x1234, 0x8000]
+  for a in parts {
+    for b in parts {
+      for c in parts {
+        for e in parts {
+          const v = a << 48 | b << 32 | c << 16 | e
+          const words = constant(9, v)
+          if ran(words) != v { fail("\{v} comes out as \{ran(words)}") }
+          const zeros = [a, b, c, e].filter((x) => x == 0).length
+          const ones = [a, b, c, e].filter((x) => x == 0xffff).length
+          const least = 4 - (if zeros > ones { zeros } else { ones })
+          expect(words.length <= (if least < 1 { 1 } else { least })).toEqual(
+            true,
+          )
+        }
+      }
+    }
+  }
+})
+
+it("writes the distance of a page", () => {
+  const page = addressOf(PAGE_ADDRESS, 3)
+  expect(hex(aim(page, 1))).toEqual("b0000003")
+  expect(hex(aim(page, -1))).toEqual("f0ffffe3")
+})
+
+it("knows what an instruction can't reach", () => {
+  expect(fitsSum(4095)).toEqual(true)
+  expect(fitsSum(4097)).toEqual(false)
+  expect(fitsSum(16777216)).toEqual(false)
+  expect(fitsSum(-1)).toEqual(false)
+  expect(reaches(LOAD_64, 32760)).toEqual(true)
+  expect(reaches(LOAD_64, 32768)).toEqual(false)
+  expect(reaches(LOAD_64, 257)).toEqual(false)
+  expect(reaches(LOAD_U8, 4096)).toEqual(false)
+  expect(reaches(LOAD_V128, -257)).toEqual(false)
+  expect(canAim(goWhere(CC_LE), 1048576)).toEqual(false)
+  expect(canAim(GO, 134217728)).toEqual(false)
+  expect(canAim(GO, 2)).toEqual(false)
+  expect(canAim(goBit(true, 0, 0), 32768)).toEqual(false)
+  expect(canAim(addressOf(ADDRESS, 0), 1048576)).toEqual(false)
+})
+
+it("traps for an operand that an instruction can't have", () => {
+  const dir = scratchDir("native_arm64_wrong")
+  makeDir(dir)
+  const wasm = build("tests/vl/support/arm64_wrong.vl", dir + "/wrong.wasm", [])
+  const count = parseI32(runLogs(wasm)[0]) ?? 0
+  expect(count > 50).toEqual(true)
+  for k in 0 until count {
+    const r = vl(["run", wasm, "--", "\{k}"])
+    const why = decodeUtf8Lossy(r.stderr)
+    if r.code == 0 || !why.includes("`unreachable`") {
+      fail("number \{k} of support/arm64_wrong.vl: exit \{r.code}\n\{why}")
+    }
+  }
+})
