@@ -3,15 +3,7 @@
 
 import { every, find, includes, mapIndexed, some } from "std:array"
 import { join as joinText } from "std:str"
-import {
-  ArrayLit,
-  Call,
-  FieldInit,
-  Ident,
-  LetDecl,
-  ObjLit,
-  Paren,
-} from "../ast"
+import { ArrayLit, Call, FieldInit, LetDecl, ObjLit, Paren } from "../ast"
 import { nodeOr } from "./around"
 import {
   Tree,
@@ -30,6 +22,7 @@ import {
   asWritten,
   holdsFunc,
   isApart,
+  isKnown,
   isNumeralPast,
   numeralAlone,
   numeralFits,
@@ -73,7 +66,7 @@ import {
   typeAt,
 } from "./table"
 import { Field, kindsOf, listOf, numeralOf, recordOf, slotType } from "./types"
-import { callHasTyArgs, nodeAt } from "./tree"
+import { nodeAt } from "./tree"
 
 // A list, map or record that only the expression at hand holds. `at` are the literals and calls that made
 // it, and `ty` is its type with a numeral for every number written out in it.
@@ -935,7 +928,7 @@ function writableIn(ts: Types, t: i32, have: i32, at: i32, seen: i32[]): i32 {
         return isContainer(y)
           && !y.marks[0]
           && isOneForm(x, y)
-          && (isNewAt(value)
+          && (isOpenAt(ts, value, y)
           || deliver(ts, o, writableOf(ts, m), false).how != "refused")
       })
       return if isOwn { writableOf(ts, m) } else if own.length == 1 { writableIn(ts, m, own[0], value, around) } else { m }
@@ -963,14 +956,14 @@ function fieldAt(node: i32, name: string): i32 {
   return -1
 }
 
-// Whether the expression at `node` is a new list, map or set with no type written, which is made at any type that takes what
-// goes in.
-function isNewAt(node: i32): boolean {
+// Whether a wider type of the place at hand leaves what is written at `node`, of a container type `t`, open to writes: it began
+// empty with no type written, or is a list of functions, whose types name each one put in. Another keeps to the values that it
+// has, so a place that reads it as a wider type has it `readonly`, which a narrower one can be assigned to.
+function isOpenAt(ts: Types, node: i32, t: TypeNode): boolean {
   const at = writtenAt(node)
   const n = nodeOr(at)
-  if n is ArrayLit { return true }
-  const f = if n is Call && n.callArgs.length == 0 && !callHasTyArgs(at) { nodeOr(n.callFn) } else { null }
-  return f is Ident && (f.identName == "Map" || f.identName == "Set")
+  return if n is ArrayLit { n.arrElems.length == 0
+    || membersOf(ts, inner(t)).some((k) => isKnown(ts, ownOf(ts, k))) } else { ts.begun.has(at) }
 }
 
 // Container type `t` without its own `readonly`, or another `t` itself.
@@ -1052,7 +1045,7 @@ function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
   // One that several members of `want` take is built as what they say of it together.
   const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { settled(ts, ownOf(ts, d.at)) } else { slotType(ts, d.at) }
   if meetsNew(ts, ty, at, m.parts) { return -1 }
-  const to = writableFor(ts, m, withRest(ts, ty, at), ty, want)
+  const to = writableFor(ts, m, withRest(ts, ty, at), have, want)
   if same(ts, to, have)
     || to != at && deliver(ts, to, want, true).how == "refused"
     || m.held.some((h) => !staysAt(ts, h, to)) {

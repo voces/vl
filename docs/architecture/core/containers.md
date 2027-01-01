@@ -115,9 +115,9 @@ A variable that functions share is made at a wider type by a use of its own name
 and one that a function only reads by a use inside it (`compiler/core/functions.vl:bringAround`). A new list or record that
 holds a shared variable's value lists it (`Made.held`), and is never made at a type which that value does not have. A `const`
 with no type that begins as another name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both
-hold it at one type. One made again for a place that only reads a list, map or set in it keeps that one writable, in its fields
-and those of the records there (`compiler/core/made.vl:writableFor`). So `const c: { fs: readonly i32[] } = r` takes nothing
-from `r`, and `c.fs = x` is refused unless `x` is known to be a writable list of that type.
+hold it at one type. A place that only reads a list, map or set in a record leaves it writable (`made.vl:writableFor`) where
+its elements stay as they are, it began empty, or it holds functions. So `const c: { fs: readonly i32[] } = r` takes nothing
+from `r`, and `c.fs = x` is refused for a `readonly` `x`.
 
 **Containers that start empty** have [a page of their own](empty-lists.md), and so have [tests of them](tested-empty.md).
 
@@ -285,8 +285,9 @@ directly. Random values of one type are compared, and used as keys, where the an
 
 ## Gaps
 
-- What stands inside a list, map or set that functions share takes `readonly` from a place that only reads it: after
-  `const c: readonly (readonly i32[])[] = r` with `const r = [[1]]`, `r[0][0] = 2` is refused.
+- What functions share takes `readonly` from a place that only reads it inside a list, map or set, or as a wider type: with
+  `const c: readonly (readonly i32[])[] = r`, `r[0][0] = 2` is refused, and with `const c: { fs: readonly (string | null)[] }
+  = r` for `{ fs: ["a"] }`, `r.fs.push("b")` is. `r.fs = ys` is taken for a `string[]`.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
