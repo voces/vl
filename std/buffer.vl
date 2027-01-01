@@ -2,9 +2,9 @@
 //
 //     import { Buffer, bufferMark, bufferRelease, loadI32, storeI32 } from "std:buffer"
 //
-// A `Buf` is a plain value describing linear memory a host reads in place. Only the u8, u16,
-// i32 and f32 views (there is no signed narrow view), `window` and `storeBytes`/`loadBytes`
-// check a range and trap; any other access past a `Buf`'s end, or through a view whose
+// A `Buf` is a plain value describing linear memory a host reads in place. Only the u8, u16, i32
+// and f32 views (there is no signed narrow view), `window`, `storeBytes`/`loadBytes` and the row
+// functions check a range and trap; any other access past a `Buf`'s end, or through a view whose
 // `base`/`length` was overwritten, reaches whatever is there. `bufferRelease(mark)` invalidates
 // every later `Buf`. `Buffer` uses only the heap window, [1024, 2 GiB) unless `vl build` moves
 // it. Under `--shared-memory` its first 8 bytes hold the pointer; a release frees only its `Buf`s.
@@ -367,6 +367,142 @@ export function window(self: Buf, off: i32, len: i32): Buf {
     __trap__("std:buffer.window: [off, off + len) is not inside the buffer")
   }
   return { base: self.base + off, length: len }
+}
+
+// ── records as rows ──────────────────────────────────────────────────────────
+
+// A row is a copy: changing its bytes never changes a record. Over a shared memory, another
+// instance reads what `storeRows` wrote once the two have agreed on it, with `std:atomic` for one.
+
+// The bytes in a row of `T`: its fields, one after another with nothing between them, a `flat` type's
+// in the order it declares and any other record's in the order of their names. A field is a number,
+// or a record of numbers, in place. A host's typed array needs a field at a multiple of its width.
+export function rowSize<T>(): i32 {
+  // A narrower number also fits a wider one's arm, so the narrowest come first.
+  return match T {
+    u8 => width<u8, T>(1)
+    i8 => width<i8, T>(1)
+    u16 => width<u16, T>(2)
+    i16 => width<i16, T>(2)
+    i32 => width<i32, T>(4)
+    u32 => width<u32, T>(4)
+    f32 => width<f32, T>(4)
+    i64 => width<i64, T>(8)
+    u64 => width<u64, T>(8)
+    f64 => width<f64, T>(8)
+    record => {
+      let n = 0
+      for field _f: F in T { n += rowSize<F>() }
+      n
+    }
+    _ => refuse "a row holds numbers, and records of numbers"
+  }
+}
+
+// `n`, the bytes of the number `N`, where `T` is `N` itself and not a choice of its literals.
+function width<N, T>(n: i32): i32 {
+  if N !is T { return literals<T>() } else { return n }
+}
+
+function literals<T>(): i32 {
+  return match T {
+    _ => refuse "a row's field can't be a choice of literals, whose bytes could hold another number: make it an `i32`"
+  }
+}
+
+// Writes the fields of `T` from `row` at byte `off`; fields that only `row`'s own type has are left
+// out. Traps, writing nothing, unless the whole row lies inside `self`.
+export function storeRow<T>(self: Buf, off: i32, row: T) {
+  rowsBase("storeRow", self, off, 1, rowSize<T>())
+  putRow<T>(self, off, row)
+}
+
+// The row of `T` at byte `off`, as a new record. Traps unless the whole row lies inside `self`.
+export function loadRow<T>(self: Buf, off: i32): T {
+  rowsBase("loadRow", self, off, 1, rowSize<T>())
+  return takeRow<T>(self, off)
+}
+
+// Writes a row of `T` for each of `rows` from byte `off`, one after another, so row `i` starts at
+// `off + i * rowSize<T>()`. Traps, writing nothing, unless all of them lie inside `self`.
+export function storeRows<T>(self: Buf, off: i32, rows: readonly T[]) {
+  const size = rowSize<T>()
+  rowsBase("storeRows", self, off, rows.length, size)
+  let at = off
+  for row in rows {
+    putRow<T>(self, at, row)
+    at += size
+  }
+}
+
+// The `count` rows of `T` from byte `off`, as a new list of new records. Traps on a negative `count`
+// and unless all of them lie inside `self`. To fill records you have, copy the fields of `loadRow`.
+export function loadRows<T>(self: Buf, off: i32, count: i32): T[] {
+  const size = rowSize<T>()
+  rowsBase("loadRows", self, off, count, size)
+  const out: T[] = []
+  for i in 0 until count { out.push(takeRow<T>(self, off + i * size)) }
+  return out
+}
+
+// Traps for `fn` unless `count` rows of `size` bytes from byte `off` lie inside `self`.
+function rowsBase(fn: string, self: Buf, off: i32, count: i32, size: i32) {
+  if off < 0
+    || off > self.length
+    || count < 0
+    || (count as i64) * (size as i64) > ((self.length - off) as i64) {
+    stop(
+      "std:buffer.\{fn}: \{count} times \{size} bytes at byte \{off} are not inside a buffer of \{self.length} bytes",
+    )
+  }
+}
+
+// `storeRow` without the range check.
+function putRow<T>(b: Buf, at: i32, x: T) {
+  match T {
+    u8 | i8 => store8(b, at, x)
+    u16 | i16 => store16(b, at, x)
+    i32 => storeI32(b, at, x)
+    u32 => storeI32(b, at, x as% i32)
+    f32 => storeF32(b, at, x)
+    i64 => storeI64(b, at, x)
+    u64 => storeI64(b, at, x as% i64)
+    f64 => storeF64(b, at, x)
+    record => {
+      let p = at
+      for field f: F in T {
+        putRow<F>(b, p, x.[f])
+        p += rowSize<F>()
+      }
+    }
+    _ => refuse "a row holds numbers, and records of numbers"
+  }
+}
+
+// `loadRow` without the range check.
+function takeRow<T>(b: Buf, at: i32): T {
+  return match T {
+    u8 => loadU8(b, at) as% u8
+    i8 => loadI8(b, at) as% i8
+    u16 => loadU16(b, at) as% u16
+    i16 => loadI16(b, at) as% i16
+    i32 => loadI32(b, at)
+    u32 => loadI32(b, at) as% u32
+    f32 => loadF32(b, at)
+    i64 => loadI64(b, at)
+    u64 => loadI64(b, at) as% u64
+    f64 => loadF64(b, at)
+    record => {
+      let end = at
+      { for field _f: F in T: match F {
+        _ => {
+          end += rowSize<F>()
+          takeRow<F>(b, end - rowSize<F>())
+        }
+      } }
+    }
+    _ => refuse "a row holds numbers, and records of numbers"
+  }
 }
 
 // ── typed views ──────────────────────────────────────────────────────────────
