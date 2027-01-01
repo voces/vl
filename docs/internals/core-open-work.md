@@ -89,7 +89,8 @@ the owner, who may change the rule instead.
 - For a place `(n: i32) => T`, a function with one more parameter, that a call can leave out, where its result isn't
   written or its own parameter is generic: `g(add)` with `function add(n: i32, by = 3) { return n + by }`, or `function
   a<A>(n: A, by: i32 = 3): A`. `function add(n: i32, by: i32 = 3): i32` works. For a `T | ((n: i32) => T)` such a function is a
-  `T` as a whole, and so is a function without a written result for a `T | ((x: T) => T)`.
+  `T` as a whole, and so is a function without a written result where the parameter is a type
+  parameter too: `app(2, (a) => a + 1)` for `app<A, B>(x: A, f: B | ((a: A) => B)): B`. `(a: i32): i32 => a + 1` works.
 - A call at a `T | (() => T)` whose place is a function type with a type parameter of another call takes what the function
   gives, not the function: `take(3, st(() => 4))` for `take<U>(a: U, b: () => U)`. `take<i32>(3, st(() => 4))` works.
 - In a function without a written result, a call of itself inside a function that stands in a list or in two fields of a
