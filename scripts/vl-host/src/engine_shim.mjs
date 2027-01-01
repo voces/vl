@@ -338,6 +338,10 @@ function tie(p) {
     detached: true,
   });
   guard.on("error", () => {});
+  if (guard.pid === undefined) {
+    p.kill("SIGKILL");
+    throw new Error("nothing can end the program with this one");
+  }
   guard.stdin?.on("error", () => {});
   guard.unref();
   guard.stdin?.unref?.();
@@ -588,6 +592,7 @@ const floor = {
     let p;
     try {
       p = startBeside(toStart(d, b, e), ["pipe", "pipe", "pipe"], false);
+      tie(p);
     } catch (err) {
       errno = errnoOf("__proc_begin__", err);
       return -errno;
@@ -595,7 +600,6 @@ const floor = {
     errno = 0;
     const id = madeBeside++;
     const held = { child: p, out: [[], []], code: 0, isOver: false };
-    tie(p);
     beside.set(id, held);
     const arrived = vlh.waitFor(() => isOurs(held) && sendTo(p.pid, 9));
     for (const [k, from] of [p.stdout, p.stderr].entries()) from.on("data", (c) => held.out?.[k].push(c));

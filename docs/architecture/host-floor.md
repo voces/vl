@@ -118,7 +118,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - **A program that fails in the middle of its work for want of a host function:** it is refused at load, by the module's name.
 - **A build for a host that passes a program which the host refuses at load:** both go by the rows that the running code calls.
 - **A signal from `cancel()`, or at this program's end, to a process that got the id of a child that has ended:** each host keeps
-  the id by not asking for the end, or tests that it hasn't.
+  the id by not asking for the end, or tests that it hasn't. Only the shell that ends a program after its engine can't test it, so the id is unprotected for the moment between the two ends.
 - **A call into the program while its code runs, and an order of timers that differs by host:** the host only calls
   `turn`, and `std/loop.vl` alone orders what is due.
 
@@ -158,6 +158,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - What a program of `startProgram` started survives a crash of the starter. So does a program that takes another user's rights, such as `sudo`: the system
   then forgets that it was to end with a native starter. On Windows the program itself survives an engine that ends without calling its `exit` handlers.
 - A system older than Linux 5.3 has no file for the end of a process (`pidfd_open`). A native program there waits for a child's end once its output is closed, and does nothing else meanwhile.
+- Where the loop has no room to watch one more file, a native program ends the child it has just started and tells the error, but keeps its files until it ends itself.
 - Node, Bun and Deno don't say at once why a program didn't start, so the shim starts it again for the reason, and ends it after a millisecond if it does start then.
 - A cancel ends by force only the program itself and what is below it then: something that ignores the first signal and has lost its starter stays. On Windows it reaches only
   the program itself, and `isRunning` and `sendSignal` stop the program with an error under `vl run`.
