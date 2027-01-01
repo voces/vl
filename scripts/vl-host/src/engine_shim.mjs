@@ -649,7 +649,7 @@ const floor = {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
           continue;
         }
-        // STD3.7: any other failure ends the program with the reason and 1, after the output
+        // STD3.6b: any other failure ends the program with the reason and 1, after the output
         // written so far, as a failed stdout write does.
         if (!e || e.code !== "EOF") {
           flushOut();
