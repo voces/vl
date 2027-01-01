@@ -170,6 +170,9 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
   field, as `{ u: 3 }` for a `u8`. A user's own function around `clone` has its changes read at the call of `clone`.
 - A change that an `if` or a `match` gives has the type that it has alone, so one that is merged may be refused where the
   field is a `u8` or a choice of literals: `{ k: if c { { s: "a" } } else { { s: "b" } } }`.
+  So is a whole one with a field of a `new` type, which an assignment takes.
+- `x.assign(…)` and `x.clone(…)` inside a test `x is T` that narrows what the fields of `x` hold are refused (N1.2), and the
+  error proposes a copy, which the changes of `assign` would miss.
 - Changes in a variable with a function that the field's own names don't know may be refused as not built yet.
 - `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
 - A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.

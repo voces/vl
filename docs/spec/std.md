@@ -1670,10 +1670,11 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 > `clone`, `with` and `assign` ([STD3.14c](#std3-14c)) check changes like this. A function of yours takes them as a parameter without a type.
 
 > Status: partial: a call with the changes first, as `clone(changes: c, self: x)`, is refused for some changes that fit, and so
-> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record with some of the
-> fields that an `if` or a `match` gives, what you write out has the type that it would have alone. So it may be refused
-> where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an `f64[]`, a record for a `new` type, or a
-> whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of `clone`, `with` or `assign` itself, or give it its type first.
+> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record that an
+> `if` or a `match` gives, if it has some of the fields or holds one of a `new` type, what you write out has the type that it
+> would have alone. So it may be refused where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an
+> `f64[]`, a record for a `new` type, or a whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of
+> `clone`, `with` or `assign` itself, or give it its type first.
 > A value with a field whose type is a union of a list and a `readonly` list of the same elements cannot be copied.
 
 ### <a id="std3-14a"></a>**STD3.14a** What a value holds in two places, copied
@@ -1761,9 +1762,13 @@ print("\{unit.hp} \{pos.x} \{pos.y}") // prints 0 5 2
   that may change. Where both name a field, either may count. Where one replaces a record and the other is merged there, the
   merge may go into the old record or into the new one, which is the one that you gave.
 - `x` needs one record type: a list, a union or a value that may be `null` is refused.
+- After a test that narrows what the fields of `x` hold, as `x is { n: i32 }` for an `{ n: i32 | string }`, `x` can't be passed on
+  ([narrowing.md §N1.2](narrowing.md#n1-2)), so `x.assign(…)` is refused. Don't copy `x`, as the error proposes, because the
+  copy would get the changes. Test the field instead: `x.n is i32`. A test for `null` or for a member of a union is fine.
 
 A change can't replace a `readonly` field. It can be merged into a record that such a field holds, if the fields that it
-names there aren't `readonly`, as `t.at.x = 5` can be written:
+names there aren't `readonly`, as `t.at.x = 5` can be written. A record given whole may replace one that has `readonly`
+fields, because the old one isn't written:
 
 ```vl
 import { assign } from "std:copy"
@@ -1777,6 +1782,3 @@ t.assign({ at: { x: 5, y: 6 } }) // refused: `at` is read-only
 
 > Why: `clone` and `with` may set a `readonly` field, because the record that they set it in is new. `assign` writes a
 > record that others may hold, so it may do what an assignment may ([functions.md §T9.12b](functions.md#t9-12b)).
-
-> Status: partial: inside a test `x is T` of a whole record, `x.assign(…)` is refused, and the error proposes a copy, which
-> the changes would then miss. Call it outside the test.
