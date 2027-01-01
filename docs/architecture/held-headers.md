@@ -30,8 +30,8 @@ before each read of it, and to such a path, stands for the path (`compiler/ir_bc
 that the path reads, so both are one list in every turn. In the bounds
 proofs a local set to a list shares its facts until either is written (`compiler/ir_bce.vl:noteName`). A unit may read
 a local or a global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
-loop sets it. A global read at a rep without null, and with no test, always holds a value (`compiler/core/unit.vl:emptyOf`),
-so a path from it is held. One read with a test is not.
+loop sets it. A path from a global is held only where the read says that the global holds a value from before any
+code runs (`RGlobalGet.ggHolds`), which the core says where it starts the variable as an object (`compiler/core/unit.vl:emptyOf`).
 
 ## Relation to other pages
 
