@@ -7,8 +7,9 @@
 // Every fresh module is run on V8 once; a shared-instance module with equal bytes needs no run.
 //
 // Run: node --test tests/node/instance_state_leak.ts
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { nativeRun } from "./support/nativeRun.ts";
@@ -278,4 +279,140 @@ test("instance-leak: the editor's lint never reuses another check's typed `+` li
       .map((d) => d.range.start.line);
     assertEq(lines, [3], `lines linted after checking under ${dir}`);
   }
+});
+
+// ── pairs and a sample of the corpus ─────────────────────────────────────────
+
+/** How each program of `steps` compiles on one instance, a crash as its message. */
+const inTurn = (steps: string[]): Result[] => {
+  const e = seedExports();
+  const out: Result[] = [];
+  for (const src of steps) {
+    try {
+      out.push(compile(e, src));
+    } catch (x) {
+      // No host uses an instance again after a crash.
+      out.push(`crash: ${x}`);
+      break;
+    }
+  }
+  return out;
+};
+
+const SET_BESIDE_STRING = "unions/layout-family-literal-set-beside-string.vl";
+// A declared union and a nullable constant of the module.
+const NULLABLE = 'type Circle = { kind: "circle", r: f64 }\ntype Rect   = { kind: "rect", w: f64 }\n' +
+  "type Shape  = Circle | Rect\nconst gn: Circle | null = null\n";
+// Results that are unions of values and of records, where the program after it has nullable ones.
+const UNION_RESULTS = "type Cat = { meow: i32 }\ntype Dog = { woof: i32 }\n" +
+  "function pick(b: boolean) {\n  if b { return { meow: 3 } }\n  return { woof: 4 }\n}\n" +
+  'function val(b: boolean) {\n  if b { return 5 }\n  return "s"\n}\n' +
+  "const e = pick(true)\nif e is Cat { print(e.meow) }\nconst v = val(false)\nif v is string { print(v) }\n";
+const SPREADS = "const s = [{ x: 1 }, null]\nconst v = [...s, { x: 2.5 }]\nprint((v[0] ?? { x: 0.0 }).x + 0.25)\n" +
+  "print(v[1] == null)\nprint((s[0] ?? { x: 0.0 }).x + 0.25)\nprint((s[0] ?? { x: 0 }).x)\nconst e = s[0]\n" +
+  "if e != null { print(e.x + 0.25) }\nconst a: { x: f64 } | null = { x: 2.5 }\nconst s2 = [{ x: 1 }, null]\n" +
+  "const w = [a, ...s2]\nprint((w[1] ?? { x: 0.0 }).x + 0.25)\nconst s3 = [{ x: 1 }]\nconst u = [...s3, { x: 2.5 }]\n" +
+  "print((s3.pop() ?? { x: 0.0 }).x + 0.25)\nprint(u.length)\n";
+
+// A program, and one that compiled otherwise after it once: each a path under tests/cases or the program's text.
+const PAIRS: [string, string][] = [
+  [NULLABLE, "unions/paren-narrowed-receiver-read.vl"],
+  ["unions/paren-narrowed-receiver-read.vl", NULLABLE],
+  ["conditionals/tail-if-value-less-arm.vl", "eval-order/binary-operands.vl"],
+  [UNION_RESULTS, "closures/closure-nullable-array-factory.vl"],
+  [
+    SET_BESIDE_STRING,
+    'type A = { v: i32 }\ntype C = { v: i32, s: string }\nconst x: C = { v: 7, s: "a" }\nconst z: A = x\n' +
+      "print(z.v)\nprint(x.s)\n",
+  ],
+  [
+    SET_BESIDE_STRING,
+    "type A = { v: i32 }\ntype B = { s: string }\ntype C = { v: i32, s: string }\n" +
+      'function g(a: A | B): string { match a { A => { return "A" }, B => { return "B" } } }\n' +
+      'const x: C = { v: 7, s: "a" }\nconst y: B = x\nconst z: A = x\nprint(g(y))\nprint(g(z))\nprint(g(x))\n',
+  ],
+  [
+    "closures/record-seeded-by-hole-param-field-written-with-named-fn.vl",
+    "closures/uncalled-hole-fn-param-written-in-closure.vl",
+  ],
+  [
+    "std/generic-closure-forward.vl",
+    "function k<T>(x: T): T { return x }\nfunction mk() { return k }\nconst r = { f: mk(), g: 7 }\n" +
+      'function get() { return r }\nprint(r.f(1))\nprint(r.f("z"))\nprint(get().g)\nconst r2 = { f: mk(), g: 7 }\n' +
+      "const xs = [r2]\n",
+  ],
+  ["index/operator-in-function-bodies.vl", "closures/empty-map-and-set-per-instance-of-hole-template.vl"],
+  ["closures/conv-entry-record-row-shared-with-another-record-type.vl", "lists/list-get-sweep-nested-arg-record.vl"],
+  [
+    SPREADS,
+    "type R = { k: f64[] }\ntype S = { k: f64[], m: f64 }\ntype T = { k: i32[], m: i32 }\ntype B = { k: boolean }\n" +
+      'type I = { h: i32 }\ntype N = { k: string }\ntype K = "a" | "b"\ntype L = { j: K }\n' +
+      "function assigned() {\n  let v: R = { k: [1.5] }\n  v = { k: [1, 2] }\n  return v.k[1] / 4.0\n}\n" +
+      "function mk() { return { k: [1, 2] } }\n" +
+      "function assignedTwo() {\n  let v: S = { k: [1.5], m: 1.5 }\n  v = { k: [3], m: 1 }\n  return v.k[0] / 2.0\n}\n" +
+      "function mkT(): T { return { k: [5], m: 6 } }\n" +
+      "function main() {\n  print(assigned())\n  const r: R = mk()\n  print(r.k[1] / 4.0)\n" +
+      "  print(assignedTwo() + mkT().m - 6.0)\n  const b: B = { k: true }\n  const n = { k: 7 }\n  print(n.k)\n" +
+      "  print(b.k)\n  const xs = [1, 2]\n  const li = { h: xs }\n}\nmain()\n",
+  ],
+  [
+    "generics/hole-call-of-generic-at-its-own-instance.vl",
+    "function add(a, b) { return a + b }\n" +
+      'function apply2(g) {\n  print(g(1, 2))\n  print(g("x", "y"))\n}\n' +
+      'function apply3(g) {\n  print(g(10, 20))\n  print(g("p", "q"))\n}\n' +
+      "const fs = [apply2, apply3]\nlet i = 0\nwhile i < fs.length {\n  fs[i](add)\n  i = i + 1\n}\n",
+  ],
+];
+
+test("instance-leak: each pair compiles its second program as a fresh instance does", { skip }, () => {
+  const bad: string[] = [];
+  for (const pair of PAIRS) {
+    const [first, second] = programs([["first", pair[0]], ["second", pair[1]]]);
+    for (const p of [first, second]) if (typeof fresh(p) === "string") bad.push(`${p.name}: ${fresh(p)}`);
+    // The first one several times, as what it leaves may add up.
+    const d = difference(inTurn([...Array(8).fill(first.src), second.src]).at(-1)!, fresh(second));
+    if (d !== "") bad.push(`${second.name}\n  after ${first.name}\n  ${d}`);
+  }
+  if (bad.length > 0) throw new Error(bad.join("\n"));
+});
+
+/** The names a leak can meet again: `T:` the types that `src` declares, and `F:` the fields on the first line of each. */
+const declaredNames = (src: string): string[] => {
+  const out = new Set<string>();
+  for (const [, type, body] of src.matchAll(/\btype\s+(\w+)\s*(?:<[^>]*>)?\s*=\s*([^\n]*)/g)) {
+    out.add(`T:${type}`);
+    for (const [, field] of body.matchAll(/(\w+)\s*\??:/g)) out.add(`F:${field}`);
+  }
+  return [...out];
+};
+
+// Each case after the two that share the most names with it, and after one other. `$VL_SHARED_EVERY=1` takes the whole
+// corpus, for a change to state that an instance keeps.
+test("instance-leak: a sample of the corpus after programs with the same names", { skip }, () => {
+  const cases = join(ROOT, "tests/cases");
+  const paths = readdirSync(cases, { recursive: true, encoding: "utf8" }).filter((p) => p.endsWith(".vl")).sort();
+  const corpus = paths.map((name) => ({ name, src: caseText(name) }))
+    .filter((p) => !/^\s*import\b/m.test(p.src) && !p.src.includes("// file:"));
+  if (corpus.length < 1000) throw new Error(`want the corpus, got ${corpus.length} programs`);
+  const holders = new Map<string, number[]>();
+  const names = corpus.map((p, i) => {
+    const ns = declaredNames(p.src);
+    for (const n of ns) holders.set(n, [...holders.get(n) ?? [], i]);
+    return ns;
+  });
+  const every = Number(process.env.VL_SHARED_EVERY ?? 80);
+  const bad: string[] = [];
+  for (let i = 0; i < corpus.length; i += every) {
+    const shared = new Map<number, number>();
+    for (const n of names[i]) for (const j of holders.get(n)!) if (j !== i) shared.set(j, (shared.get(j) ?? 0) + 1);
+    const before = [...shared].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 2).map(([j]) => j);
+    before.push((i + 1 + (i * 2654435761) % (corpus.length - 1)) % corpus.length);
+    const [want] = inTurn([corpus[i].src]);
+    for (const j of before) {
+      const got = inTurn([corpus[j].src, corpus[i].src]);
+      const d = got.length < 2 ? "" : difference(got[1], want);
+      if (d !== "") bad.push(`${corpus[i].name}\n  after ${corpus[j].name}\n  ${d}`);
+    }
+  }
+  if (bad.length > 0) throw new Error(bad.join("\n"));
 });

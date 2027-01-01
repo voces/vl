@@ -1,6 +1,6 @@
 // Allocation census: each program built, instrumented by `scripts/lib/alloc-rewrite.vl`
-// (its header says what it counts) and run beside the plain module as `std:wasm` "program"
-// guests; prints the output agreement and the allocations by kind (count, field bytes). `--self`
+// (its header says what it counts) and run beside the plain module on Node
+// (`scripts/lib/guest.mjs`); prints the output agreement and the allocations by kind (count, field bytes). `--self`
 // instruments a seed and compiles `entry` on it. `--sites` adds list backings per allocating
 // function and calls to the `__grow_*` helpers; `--by-fn` (with `--self`) each function's list
 // headers and backings ($AC_ALL: all rows). Names come from the name section. `--wasm` takes
@@ -11,28 +11,16 @@
 //     vl run scripts/alloc-census.vl -- [--json] [--sites] [--no-same-output] [--wasm] <program>...
 //     vl run scripts/alloc-census.vl -- [--sites] [--by-fn] [--no-same-output] --self <seed> <entry>
 
-import {
-  WasmError,
-  WasmInstance,
-  compileWasm,
-  dropWasm,
-  instantiateWasm,
-  readWasmBytes,
-  readWasmGlobal,
-  wasmStdout,
-} from "std:wasm"
-import { IoError, readFile } from "std:fs"
+import { IoError, readFile, readTextFile, writeFile } from "std:fs"
 import { programArgs } from "std:args"
 import { exit, runProgram } from "std:process"
 import { getEnv } from "std:env"
-import { parseI32, toFixed, toString } from "std:fmt"
-import { endsWith, padStart, startsWith } from "std:str"
+import { parseI32, parseI64, toFixed, toString } from "std:fmt"
+import { endsWith, padStart, split, startsWith } from "std:str"
 import { sorted } from "std:array"
 import { decodeUtf8Lossy } from "std:utf8"
-import { encodeBase64 } from "std:base64"
 import { die, envOr, jsonStr, mktempDirArgs } from "./lib/common"
 import { spawn } from "./lib/corpus"
-import { compileEntry, readSource } from "./lib/seed-guest"
 import { u32At } from "./lib/wasm-rewrite"
 import { instrument } from "./lib/alloc-rewrite"
 
@@ -125,9 +113,12 @@ function fnOf(names: Map<i32, string>, ex: string): string {
   return names[idx] ?? "#" + toString(idx)
 }
 
-function global(i: WasmInstance, name: string): i64 {
-  const v = i.readWasmGlobal(name)
-  if v is WasmError { die("alloc-census: global \{name}: \{v.msg}", 1) }
+// What a module counted, by the names of its exported globals.
+type Counts = Map<string, i64>
+
+function global(i: Counts, name: string): i64 {
+  const v = i[name]
+  if v == null { die("alloc-census: no global \{name}", 1) }
   return v
 }
 
@@ -148,23 +139,45 @@ function instrumented(
   return instrument(inp, { sites: sites, callsTo: callsTo, byFn: perFn })
 }
 
-function instance(
-  bytes: u8[],
-  kind: "none" | "program",
+// A run's standard output, and what it counted.
+type Ran = { out: string, counts: Counts }
+
+// `module` run on Node in the directory `tmp`: as a program, or with `compiling` as a compiler of that file, whose
+// module is then `tmp`/out.wasm.
+function runOnNode(
+  module: u8[],
+  tmp: string,
   what: string,
-): WasmInstance {
-  const m = compileWasm(bytes)
-  if m is WasmError { die("alloc-census: \{what}: \{m.msg}", 1) }
-  const i = m.instantiateWasm(kind)
-  if i is WasmError { die("alloc-census: \{what}: \{i.kind}: \{i.msg}", 1) }
-  return i
+  compiling: string | null = null,
+): Ran {
+  const path = tmp + "/guest.wasm"
+  const counted = tmp + "/globals"
+  const w = writeFile(path, module)
+  if w is IoError { die("alloc-census: cannot write \{path} (\{w.msg})", 1) }
+  // Deep programs need more than V8's 1 MB of stack; the system gives 8.
+  const args = ["--stack-size=7000", "scripts/lib/guest.mjs"]
+  if compiling is string {
+    args.push("compile", path, counted, compiling, "std", tmp + "/out.wasm")
+  } else {
+    args.push("run", path, counted)
+  }
+  const r = spawn(envOr("VL_NODE", "node"), args)
+  if r.code != 0 { die("alloc-census: \{what}: \{r.err}", 1) }
+  const text = readTextFile(counted)
+  if text is IoError { die("alloc-census: \{what}: \{text.msg}", 1) }
+  const counts: Counts = Map()
+  for l in split(text, "\n") {
+    const at = l.indexOf(" ")
+    if at > 0 { counts[l.slice(0, at)] = parseI64(l.slice(at + 1, l.length)) ?? 0 }
+  }
+  return { out: r.out, counts }
 }
 
 // The kinds' counts and bytes: one JSON row with their totals, or one text line.
 function report(
   name: string,
   same: boolean | null,
-  i: WasmInstance,
+  i: Counts,
   asJson: boolean,
 ): string {
   const s = if same is boolean { if same { "true" } else { "false" } } else { "null" }
@@ -197,7 +210,7 @@ function pad(v: i64, w: i32): string { return padStart(toString(v), w) }
 function printSites(
   label: string,
   b: u8[],
-  i: WasmInstance,
+  i: Counts,
   names: Map<i32, string>,
 ) {
   const rows: Site[] = []
@@ -270,7 +283,7 @@ function printSites(
   }
 }
 
-function printByFn(b: u8[], i: WasmInstance, names: Map<i32, string>) {
+function printByFn(b: u8[], i: Counts, names: Map<i32, string>) {
   const rows: Row[] = []
   let th: i64 = 0
   let tk: i64 = 0
@@ -297,31 +310,20 @@ function bytesOf(path: string): u8[] {
   return b
 }
 
-// `entry` compiled on seed instance `i`: the emitted module's bytes, as base64.
-function compileWith(i: WasmInstance, entry: string): string {
-  const rc = compileEntry(i, entry, readSource(entry), "std/").rc
-  if rc != 0 { die("alloc-census: compileSrc on \{entry}: \{rc}", 1) }
-  const r = i.readWasmBytes("rbyteLen", "rbyteAt", [])
-  if r is WasmError { die("alloc-census: the emitted bytes: \{r.msg}", 1) }
-  return encodeBase64(r)
-}
-
-function runSelf(seedPath: string, entry: string) {
+function runSelf(seedPath: string, entry: string, tmp: string) {
   const seed = bytesOf(seedPath)
   const names = funcNames(seed)
   const inst = instrumented(seed, names, byFn)
-  const ins = instance(inst, "none", "the instrumented seed")
-  const out = compileWith(ins, entry)
+  const ins = runOnNode(inst, tmp, "the instrumented seed", entry).counts
   let same: boolean | null = null
   if !noSame {
-    const plain = instance(seed, "none", "the seed")
-    same = compileWith(plain, entry) == out
-    plain.dropWasm()
+    const out = bytesOf(tmp + "/out.wasm")
+    runOnNode(seed, tmp, "the seed", entry)
+    same = bytesOf(tmp + "/out.wasm") == out
   }
   print(report("self:" + entry, same, ins, true))
   if sites { printSites("self:" + entry, inst, ins, names) }
   if byFn { printByFn(inst, ins, names) }
-  ins.dropWasm()
 }
 
 function runFile(f: string, tmp: string) {
@@ -336,16 +338,11 @@ function runFile(f: string, tmp: string) {
   const plain = bytesOf(path)
   const names = funcNames(plain)
   const inst = instrumented(plain, names, false)
-  const ins = instance(inst, "program", f + ", instrumented")
+  const ins = runOnNode(inst, tmp, f + ", instrumented")
   let same: boolean | null = null
-  if !noSame {
-    const ref = instance(plain, "program", f)
-    same = encodeBase64(ref.wasmStdout()) == encodeBase64(ins.wasmStdout())
-    ref.dropWasm()
-  }
-  print(report(f, same, ins, json))
-  if sites { printSites(f, inst, ins, names) }
-  ins.dropWasm()
+  if !noSame { same = runOnNode(plain, tmp, f).out == ins.out }
+  print(report(f, same, ins.counts, json))
+  if sites { printSites(f, inst, ins.counts, names) }
 }
 
 const argv = programArgs()
@@ -371,11 +368,9 @@ if argv is string[] {
   if self.length == 1 || (self.length == 0 && files.length == 0) {
     die("usage: see the header of scripts/alloc-census.vl", 2)
   }
-  if self.length == 2 { runSelf(self[0], self[1]) }
-  if files.length > 0 {
-    const tmp = spawn("mktemp", mktempDirArgs("vl-alloc-")).out.trim()
-    for f in files { runFile(f, tmp) }
-    const _ = runProgram("rm", ["-rf", tmp])
-  }
+  const tmp = spawn("mktemp", mktempDirArgs("vl-alloc-")).out.trim()
+  if self.length == 2 { runSelf(self[0], self[1], tmp) }
+  for f in files { runFile(f, tmp) }
+  const _ = runProgram("rm", ["-rf", tmp])
   exit(0)
 }
