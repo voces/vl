@@ -7,6 +7,16 @@ export type Act = { needs: string, does: string, kind: string }
 
 export const ACTS: readonly Act[] = [
   {
+    needs: "const ORIGIN: { readonly n: i32 } = { n: 1 }",
+    does: "const seen = o === ORIGIN",
+    kind: "copy",
+  },
+  {
+    needs: "const ORIGIN: { readonly n: i32 } = { n: 1 }",
+    does: "const known = IdentitySet<{ readonly n: i32 }>()\nknown.add(ORIGIN)\nconst seen = known.has(o)",
+    kind: "copy",
+  },
+  {
     needs: "",
     does: "o.n = a",
     kind: "shares",
@@ -64,6 +74,21 @@ export const ACTS: readonly Act[] = [
   {
     needs: "type C = { acc: i32[], from: O }\nfunction spoil(c: C) {\n  c.acc.push(1)\n  c.from.n = 1\n}",
     does: "spoil({ acc: [a], from: o })",
+    kind: "shares",
+  },
+  {
+    needs: "type Kept = { of: O, mine: i32[][] }\nfunction kept(o: O): Kept { return { of: o, mine: [[1]] } }",
+    does: "const k = kept(o)\nk.mine[0].push(a)\nk.of.tags.push(a)",
+    kind: "shares",
+  },
+  {
+    needs: "function rowsOf(o: O, n: i32): i32[][] { return if n == 0 { [o.tags] } else { [[n]].concat(rowsOf(o, n - 1)) } }",
+    does: "rowsOf(o, 2)[2][0] = a",
+    kind: "shares",
+  },
+  {
+    needs: "type Shut = { readonly l: readonly i32[] }\ntype Open = { readonly l: i32[] }\nconst CASE: Shut = { l: [1] }\nfunction poke(x: {}) {\n  const u: {} | Open = x\n  if u is Open { u.l[0] = 2 }\n}",
+    does: "poke(CASE)",
     kind: "shares",
   },
   {
@@ -135,7 +160,15 @@ const NAMES: readonly string[] = [\"a\", \"b\"]
 function make(n: i32): O { return { n, tags: [n, 2], name: \"own\" } }
 function each(l: i32[], g: (i32) => void) { for x in l { g(x) } }
 type Both = { acc: i32[], from: O }
-function gather(b: Both) { b.acc.push(b.from.n) }"
+function gather(b: Both) { b.acc.push(b.from.n) }
+type Work = { of: O, open: i32[], rows: i32[][], last: O }
+function begin(o: O, n: i32): Work {
+  return { of: o, open: [n], rows: [o.tags.slice(0, 1), [n]], last: make(n) }
+}
+function work(w: Work, n: i32) {
+  w.open.push(n + w.of.n)
+  w.rows[1][0] = n
+}"
 
 // The program of `seed`, with `act` planted or, for null, without any.
 export function jobProgram(seed: i32, act: Act | null): string {
@@ -216,7 +249,7 @@ function statement(p: Plan, k: i32, depth: i32) {
   }
   p.count += 1
   const v = fresh(p)
-  match below(if depth > 2 { 11 } else { 15 }) {
+  match below(if depth > 2 { 12 } else { 16 }) {
     0 => p.lines.push("s = (s * 31 + o.n) % 1009")
     1 => p.lines.push("own.n += s\nown.tags.push(s)\ns += own.tags.length")
     2 => p.lines.push(
@@ -242,9 +275,12 @@ function statement(p: Plan, k: i32, depth: i32) {
     10 => p.lines.push(
       "const \{v} = { acc: [s], from: o }\ngather(\{v})\ns += \{v}.acc[1]",
     )
-    11 => block(p, k, depth, "for i in 0 until 3 {")
-    12 => block(p, k, depth, "if s % 3 != 1 {")
-    13 => block(p, k, depth, "for x in o.tags {")
+    11 => p.lines.push(
+      "const \{v} = begin(o, s)\nwork(\{v}, s)\n\{v}.last.tags.push(\{v}.open.pop() ?? 0)\n\{v}.rows[0][0] += 1\ns += \{v}.rows.length + \{v}.of.n",
+    )
+    12 => block(p, k, depth, "for i in 0 until 3 {")
+    13 => block(p, k, depth, "if s % 3 != 1 {")
+    14 => block(p, k, depth, "for x in o.tags {")
     _ => if k + 1 < p.forms.length { call(
       p,
       k + 1 + below(p.forms.length - k - 1),
