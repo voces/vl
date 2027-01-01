@@ -80,7 +80,6 @@ test("oracle: verdicts", () => {
 // Programs the oracle once got wrong, with the stdout the compiler and the spec agree on.
 test("oracle: pinned regressions", () => {
   const pins: [string, string][] = [
-    ["print((-2147483648) - 0x7fffffff)", "1"], // a radix tree at i32: `-2147483648` is an i32 literal
     ["print(7 + 0xFFFFFFFF)", "6"],
     ["print(0x1_0000_0000)", "4294967296"],
     ["print(0.1 + 0.2)", "0.30000000000000004"], // E9.1: a float constant folds in IEEE
@@ -98,9 +97,6 @@ test("oracle: pinned regressions", () => {
     ["print(0xFFFFFFFF as f64)", "4294967295"],
     ["print(0xFFFFFFFFFFFFFFFF as f64)", "18446744073709552000"],
     ["print(0x1_0000_0001 as f32)", "4294967300"],
-    // E8.1: a radix tree under a float cast computes at 32 bits for `f32` and at 64 for `f64`.
-    ["print((0x7FFFFFFF + 1) as f32)", "-2147483600"],
-    ["print((0xFFFFFFFF << 44) as f64)", "-17592186044416"],
     ["print(-0xFFFFFFFF as f32)", "-4294967300"],
     ["print(1.5 + 0xFFFFFFFF)", "4294967296.5"],
     ["print(0xFFFFFFFF)", "-1"], // an integer context keeps the pattern
@@ -226,9 +222,27 @@ test("oracle: the size a constant is read at", () => {
     ["const n: i32 = 100\nconst b: i64 = n + (if n == 0 { -9000000003 } else { 0xFFFFFFFF })\nprint(b)", "4294967395"],
     ["const n: i32 = 1\nconst w: i64 = 1\nprint(((if n == 0 { 0xFFFFFFFF } else { 1 }) % 9) != w)", "false"],
     ["print((-(-0xFFFFFFFF)) as f32)", "-1"],
+    // Each radix number is read for the type asked for, and the calculation is then a decimal one (T2.3).
+    ["const x: i32 = 0xFFFFFFFF ~/ 2\nprint(x)", "0"],
+    ["const x: f32 = -0x100 * 3\nprint(x)", "-768"],
+    ["const x: i32 | f64 = 0x1_0000_0000 - 1\nprint(x is f64)", "true"],
+    ["const x: f32 = 0x100 ~/ 0xFFFFFFFF\nprint(x)", "0"],
+    ["const u: i32 | f64 = 2.5\nprint(u != 0x7FFFFFFF)", "true"],
+    ["const x: u8 = 256 - 0x1\nprint(x)", "255"],
+    ["const x: u8 = 0xFFFFFFFF ~/ 0x1000000\nprint(x)", "0"],
+    ["print(1 << (0xFFFFFFFF + 3))", "4"],
+    ["const c = false\nprint([2.5, if c { 1.5 } else { 0xFFFFFFFF }][1])", "4294967295"],
   ]) {
     const o = interpret(src + "\n");
     if (o.kind !== "ok" || o.out.join("\n") !== want) throw new Error(`${src}: want ${want}, got ${o.kind} ${JSON.stringify(o.out)} ${o.msg}`);
+  }
+  for (const src of [
+    "print((-2147483648) - 0x7fffffff)", "print((0x7FFFFFFF + 1) as f32)", "print((0xFFFFFFFF << 44) as f64)", "const x: i32 = -0x80000000",
+    "const x: i32 = 2147483648 - 0x1", "const x: i8 = 0xFF", "const x: i32 | f64 = 0xFFFFFFFF", "const u: i32 | f64 = 2.5\nprint(u < 0xFFFFFFFF)",
+    "const x: f64 = (-1 >>> 1) + 0x1", "print(0x1_0000_0000_0000_0000)",
+  ]) {
+    const o = interpret(src + "\n");
+    if (o.kind !== "fault") throw new Error(`${src}: want fault, got ${o.kind} ${JSON.stringify(o.out)}`);
   }
 });
 
