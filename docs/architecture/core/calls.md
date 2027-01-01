@@ -104,7 +104,7 @@ depends on the order of the walks or of the declarations. Who imports the module
 A value whose functions the module's text names came from nowhere else (`Value.ours`), and a call of it isn't counted under that
 name: a lambda, a function by its name, and what a `const` of a module holds or a field of a record that the module keeps to itself
 and never writes, where its text gives it one of these (`own_records.vl:ownFunctions`). A `const` inside a function and a choice
-take it over. What a call gave isn't such a value: a module that ran before may have handed it in.
+take it over, and every other value starts without it. What a call gave has none: a module that ran before may have handed it in.
 
 **A host function that may call back** counts as a write of anything, in every walk, as does a call through a slot that a module
 above may fill (`Walk.guest`).
@@ -149,7 +149,7 @@ What a call hands over for a function further inside has no name in the function
   made by `throughWrites` and `withHanded`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
   walk took to hold, and `restedOn` has the last word on whether it does (`Run.broke`).
   What comes into a module has one producer, `comes_in.vl:comingInto`, which reads `export_slots.vl:shownBy` as `openSlots` and
-  `fillShown` do; `Run.handed` has the calls that ask. `testsAtSome` also tells which member of a union decides a type parameter (`bind.vl:closest`).
+  `fillShown` do; `Run.handed` has the calls that ask. `Value.ours` is set by `ownFunctions` and `closures.vl:asOurs`, and read by `calls.vl:throughEnded`. `testsAtSome` also tells which member of a union decides a type parameter (`bind.vl:closest`).
   `Run.used` has what any walk used of `Run.given`, written only where that is asked (`givenEnds`, `isDoubted`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
@@ -194,7 +194,8 @@ between a test and a read, or call functions inside others through others, and `
   `const g = () => { f() }`, `g()` keeps the facts that `f()` ends.
 - A call through a type that fits what an export takes ends facts where the function called is always the module's own, too:
   beside an exported `each(f: () => i32)`, `for f in kept { f() }` for a private list, `kept.a.f()` for a record in a record, `kept.f()` where
-  the module also writes `kept` or names it other than for a field, as in `const { f } = kept`, or begins it with what a call gives, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
+  the module also writes `kept` or names it other than for a field, as in `const { f } = kept`, or begins it with a call, a field or a choice,
+  `k()` for a `const k: F | null` of the module, a `let` that nothing writes, a field of a record that the function makes or a `const` of another module, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
   with no written result hands out, and that lets the function in, the call ends the fact. To remove this, follow which
   variables and fields a value that came in reaches.
 - A parameter of an export with no written type brings in nothing, since each call knows the functions that it gives one.
