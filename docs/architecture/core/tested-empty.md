@@ -60,7 +60,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
    field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest gives
-   its own. A container of others that are open may hand one out, so code that takes its elements uses the record. The
+   its own, or the same again where another of them is open. `lookOf` says before, for all of them, what the read gives. A container of others that are open may hand one out, so code that takes its elements uses the record. The
    record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it is, since
    what is read of it may be given another function.
 5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
@@ -83,7 +83,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is
-   of the tested type, also as a field of a record (`joins.vl:filledAs`). An argument at a union, `N<T | null>`, keeps
+   of the tested type, also as a field of a record (`joins.vl:filledAs`). An argument at a union, `N<T | null>`, also through another `new` type, keeps
    its open member in the shape (`shapes.vl:partShape`), so once a use decides `T` it is no `N<null>`. It passes none for another
    declaration or another decided argument. An argument that the stored form lacks, as in `type Id<T> = new i32`, is
    told by no use, so there `mk() is Id<string>` is false, as a place for an `Id<string>` refuses it. Where another
@@ -102,7 +102,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - An argument whose open parts go by what the body of the function does and not by the written type of the parameter
   (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
   (`opens.vl:saidByText`).
-- A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
+- A test and its arm that disagree about an undecided nominal type: the arm asks `isUndecidedOf`, which asks the test
+  (`fits.vl:tests`).
 - A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
 - A method that is a look for a list alone and a use for one in a field, or that goes by its name: both ask the resolved one.
 - Two arms that disagree and aren't refused, where the value is one of several: `usedIn` takes each member by its own type.
@@ -152,7 +153,9 @@ in records, are compared with outputs worked out from the rule.
 - An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
   and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A `Map<T, T | null>` fails the test for a `Map<string, string>` in a list, since its shape leaves out the open member
-  (`shapes.vl:partShape`). The step that removes it: the shape of every container keeps the open members of its parts.
+  (`shapes.vl:partShape`). So does a `new` type whose argument holds such a union in a list or a record: for
+  `xs = [mk()]` and `mk<T>(): N<(T | null)[]>`, `xs[0] is N<(i32 | null)[]>` is false. The step that removes both: the
+  shape of every container and record keeps the open members of its parts.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
   a module's container in a lambda.
@@ -185,6 +188,10 @@ in records, are compared with outputs worked out from the rule.
   `if c is i32[][] { c.filter((e) => true)[0] } else { y }` for `const c = [[]]` and a `y: string[]` of two gives 2. So
   does `d.kids[0].v` for a `new { kids: { v: T[] }[], v: T[] }`. The step that removes it: `lookedAt` counts code that
   takes elements of such a list as a use, as `lookedField` does.
+- Past two tests of other arms, the read of a neighbouring field that one of them narrowed uses the record: for a
+  `b: { v: T[], k: i32 | string } | B`, `b.k` in the arm of `b is { v: boolean[], k: i32 | string }` after
+  `if b is { v: string[] } { }` and `if b is { k: i32 } { }`. The step that removes it: `lookOf` reads the field as the
+  record's own type says and then as the test does.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`. So does a write to

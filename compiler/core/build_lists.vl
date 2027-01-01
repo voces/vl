@@ -353,29 +353,33 @@ function asUsed(w: Walk, v: Value, node: i32): Value {
   )
 }
 
-// Field `name` of `v`, one of several records, where the read, at `node`, is no use of `v` (T6.1a); else null, as where no
-// member of its type is one that a test showed to be what nothing said before. A container that nothing said is read by
-// code that only looks at it, and is another one of the tested type, as `lookedAt` gives.
-function lookedField(w: Walk, v: Value, name: string, node: i32): Value | null {
+// What a read of field `name` that is no use of the record gives for a record of several types. `yes` are those alike of
+// which a test showed what nothing said before, told from the others, `no`, by a test for `one`. Their field is an `own`,
+// or where `taken` isn't -1 another container of that type. `ty` is what the read gives for all.
+type Look = { one: i32, yes: i32, no: i32, own: i32, taken: i32, ty: i32 }
+
+// `Look` for a record of type `t` read at `node`; null where the read uses a record of it (T6.1a), or can't tell them. Where
+// no test showed such a thing of any, `one` is -1.
+function lookOf(w: Walk, t: i32, name: string, node: i32): Look | null {
   const ts = w.ts
-  const ms = membersOf(ts, v.ty)
-  const m = ms.find((k) => isShown(w.opens, k))
-  if m == null { return null }
-  const isOne = ms.length == 1
-  const one = withoutFunctions(ts, slotType(ts, ownOf(ts, m)))
-  const s = split(ts, v.ty, one)
-  const own = fieldOf(ts, m, name)
-  const rest = if isOne { NEVER } else if s.no == NEVER { -1 } else { fieldOf(ts, s.no, name) }
-  if own < 0 || rest < 0 || !isOne && untold(ts, v.ty, one) != "" {
+  const shown = membersOf(ts, t).filter((k) => isShown(w.opens, k))
+  if shown.length == 0 {
+    const ty = fieldOf(ts, t, name)
+    return if ty < 0 { null } else { { one: -1, yes: NEVER, no: t, own: ty, taken: -1, ty } }
+  }
+  const one = withoutFunctions(ts, slotType(ts, ownOf(ts, shown[0])))
+  const s = split(ts, t, one)
+  const own = fieldOf(ts, shown[0], name)
+  const all = membersOf(ts, s.yes)
+  // Those alike are read as one.
+  if own < 0
+    || shown.some((k) => all.includes(k) && !same(ts, fieldOf(ts, k, name), own))
+    || s.no != NEVER && untold(ts, t, one) != "" {
     return null
   }
   const n = typeAt(ts, own)
-  // A nominal type is held in the field, and the other records have it at the one tested for.
-  const isAlike = !isOne
-    && typeAt(ts, rest).form == "held"
-    && same(ts, slotType(ts, knownAs(ts, own)), slotType(ts, rest))
-  // A container of others that nothing said the type of may hand one out, which is a use of it.
   const now = given(w.opens, own)
+  // A container of others that nothing said the type of may hand one out, which is a use of it.
   const hasOpen = isContainer(madeKind(ts, now))
     && isOpen(w.opens, now)
     && !isUnsaid(w, now)
@@ -385,38 +389,85 @@ function lookedField(w: Walk, v: Value, name: string, node: i32): Value | null {
     return null
   }
   const isTaken = (n.form == "proved" || n.form == "seen")
-    && isUnsaid(w, given(w.opens, own))
+    && isUnsaid(w, now)
     && !isOpen(w.opens, n.kids[1])
   // Read as its own type says, the record is used for no more than this field.
   const passed = unionOf(
     ts,
-    membersOf(ts, if isOne { v.ty } else { s.yes }).map(
+    all.map(
       (k) => if isShown(w.opens, k) { ownOf(ts, k) } else { k },
     ),
   )
   const unseen = fieldOf(ts, passed, name)
   if unseen < 0
-    || (isOne || passed != s.yes)
+    || (s.no == NEVER || passed != s.yes)
       && !isOpen(w.opens, own)
       && !same(ts, unseen, own) {
     return null
   }
+  const first = if isTaken { n.kids[1] } else { own }
+  const taken = if isTaken { first } else { -1 }
+  if s.no == NEVER {
+    return { one, yes: passed, no: NEVER, own, taken, ty: first }
+  }
+  const rest = lookOf(w, s.no, name, node)
+  if rest == null { return null }
+  // A nominal type is held in the field, and the other records have it at the one tested for.
+  const isAlike = isTaken
+    && typeAt(ts, rest.ty).form == "held"
+    && same(ts, slotType(ts, first), slotType(ts, rest.ty))
+  return {
+    one,
+    yes: passed,
+    no: s.no,
+    own,
+    taken,
+    ty: if isAlike { rest.ty } else { unionOf(ts, [first, rest.ty]) },
+  }
+}
+
+// Field `name` of `v`, one of several records, where the read, at `node`, is no use of `v` (T6.1a); else null, as where no
+// member of its type is one that a test showed to be what nothing said before. A container that nothing said is read by
+// code that only looks at it, and is another one of the tested type, as `lookedAt` gives.
+function lookedField(w: Walk, v: Value, name: string, node: i32): Value | null {
+  const look = lookOf(w, v.ty, name, node)
+  return if look == null || look.one < 0 { null } else { plain(look.ty, lookedOp(w, v, look, look.ty, name, node)) }
+}
+
+// The same as a value of type `ty`, where `look` is that of `v`.
+function lookedOp(
+  w: Walk,
+  v: Value,
+  look: Look,
+  ty: i32,
+  name: string,
+  node: i32,
+): Opnd {
+  const ts = w.ts
   const o = lasting(w, v.op)
-  const first_ = if isTaken { n.kids[1] } else { own }
-  const ty = if isOne { first_ } else if isAlike && isTaken { rest } else { unionOf(ts, [first_, rest]) }
-  const read = (t: i32) => {
-    const at = plain(t, narrowedTo(w, o, v.ty, t))
-    const x = lookedField(w, at, name, node) ?? readField(w, at, name, node)
+  const first = () => {
+    // All that passes holds nothing there, in whichever record it is.
+    if look.taken >= 0 {
+      const x = lookedAt(w, plain(look.own, o), node)
+      return w.run.restored(w, x.op, look.taken, ty)
+    }
+    const x = readField(
+      w,
+      plain(look.yes, narrowedTo(w, o, v.ty, look.yes)),
+      name,
+      node,
+    )
     // What it holds is as the test showed it.
-    if t == passed && isOpen(w.opens, own) { x.ty = own }
+    if isOpen(w.opens, look.own) { x.ty = look.own }
     return if x.ty == NEVER { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
   }
-  // All that passes holds nothing there, in whichever record it is.
-  const taken = () => w.run.restored(w, lookedAt(w, plain(own, o), node).op, n.kids[1], ty)
-  if isOne { return plain(ty, if isTaken { taken() } else { read(passed) }) }
-  const is_ = lasting(w, testOf(w, o, v.ty, one))
-  const first = if isTaken { taken } else { () => read(passed) }
-  return plain(ty, choice(w, ty, is_, first, () => read(s.no)))
+  if look.no == NEVER { return first() }
+  const is_ = lasting(w, testOf(w, o, v.ty, look.one))
+  return choice(w, ty, is_, first, () => {
+    const at = plain(look.no, narrowedTo(w, o, v.ty, look.no))
+    const x = lookedField(w, at, name, node) ?? readField(w, at, name, node)
+    return if x.ty == NEVER { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
+  })
 }
 
 // Field `name` of `v`, the record that `of` gives, as code at `node` reads it.
