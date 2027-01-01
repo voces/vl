@@ -1786,8 +1786,9 @@ The result of a job rests only on its input, its number and constants. So neithe
 - read a `let` of a module, or a `const` with a list, map, set or record that other code could write to;
 - print, read a clock or a file, or call the host in any other way.
 
-The input and the result hold no function, and a lambda uses no variable of the function around it. Otherwise a job is a
-function as any other: it changes what it made, passes lambdas on, calls itself, and calls `parallel`:
+The input and the result hold no function, and a job that is a lambda uses no variable of the function around it. Otherwise a
+job is a function as any other: it changes what it made, passes lambdas that use its variables to other functions, calls
+itself, and calls `parallel`:
 
 ```vl
 import { parallel } from "std:thread"
@@ -1795,7 +1796,7 @@ import { parallel } from "std:thread"
 const LIMIT = 10
 const scores = [[3, 12], [7, 8, 20]]
 const tops = parallel(scores.length, scores, (all, i) => {
-  const low = all[i].filter((x) => x < LIMIT)
+  const low = all[i].filter((x) => x < LIMIT + i)
   low.push(i)
   return low
 })

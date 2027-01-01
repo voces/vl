@@ -71,15 +71,17 @@ its name.
 **The calls that ask.** `std:thread` asks with `__job__(f)`, for a function that the asking function calls itself. The walk
 leaves a stand-in variable for the answer (`code.vl:JOB_FACT`), since what `f` runs is known only when the whole program is
 walked. Then `job_calls.vl:jobFaults` finds the calls outside std that lead there, and from each the function that it hands on:
-by the name that the asking function is compiled for, or, where the argument is a name or a lambda, by what the call notes
-there. Any other argument is refused, as it may be one of several functions. Each fault is told at the program's own call. A
+by the type of the argument, which says which function it is, or, where the argument is a name or a lambda, by what the call
+notes there. Where the type doesn't say it, any other argument is refused, as it may be one of several functions. Each fault is told at the program's own call. A
 job that asks for jobs itself is judged once its own questions are answered (`settle`).
 
 **Copies that nobody sees.** The caller and the job count on copies. `parallel` leaves one out only where every operation that
 the job runs, and every type that its result is read at, gives the same for a value and for its `clone`
-(`job_copies.vl`). A clone differs in three ways: its objects are others, a record in it has only the fields that its type
-names, and an object that stands at two types is one copy for each. So first the types are asked, with the records that the
-program makes: can a record have more fields than its place names (`canBeWider`), and can one object stand at two types
+(`job_copies.vl`). A clone differs in four ways, which rest on `std/copy.vl:copy`: its objects are others, a record in it has only the
+fields that its type names, a list that is read at another type of number is stored at that type, and an object that stands at
+two types is one copy for each. So first the types are asked, with the records that the
+program makes: can a record have more fields than its place names, or a
+`readonly` list other numbers (`canBeOther`), and can one object stand at two types
 (`hasTwoTypes`)?
 
 - `__job__` is about the input (`readsAlike`). Where both answers are no and the job reads no constant with objects, nothing can
