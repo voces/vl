@@ -3,6 +3,7 @@ import { inObject } from "./layout"
 import { START_AT } from "./collect"
 import { Fn, Gen, Outside, inReg, moveAll, moveOf, refuse } from "./gen"
 import { getPart } from "./objects"
+import { SAVES } from "./homes"
 import { NONE, Place } from "./machine"
 import { rawAt } from "./memory"
 import {
@@ -13,8 +14,6 @@ import {
   A4,
   Asm,
   F0,
-  FRAME,
-  HEAP_START,
   Machine,
   S0,
   S1,
@@ -223,10 +222,8 @@ function outsideOf(g: Gen): Outside {
   return o
 }
 
-// What the program counts on behind a call, and C or the loader may change: whole registers, and seven float ones from `F8` on.
-const KEPT = [FRAME, S0, S1, S2, HEAP_START, THREAD]
-const F8 = F0 + 8
-const FLOATS = 7
+// What the program counts on behind a call, and C or the loader may change. The stack's own register goes by itself.
+const KEPT = [...SAVES.saved, ...SAVES.always].filter((r) => r != STACK)
 
 // Writes the code of `Gen.outside` if the program uses it. `A3` is a stack for C, which checks no limit, so it isn't the program's. The
 // loader changes every register and knows only its stack, so the way back to the program's stands there, where `comeBack` reads it.
@@ -244,20 +241,18 @@ export function writeOutside(g: Gen) {
       a.m.labelAddress(a, T1, o.back)
       mov(a, memAt(A0, 0), T1)
     }
-    for r in KEPT { a.m.push(a, r) }
-    for k in 0 until FLOATS {
-      a.m.move(a, T1, F8 + k, "f64")
-      a.m.push(a, T1)
+    for r in KEPT {
+      if r >= F0 { a.m.move(a, T1, r, "f64") }
+      a.m.push(a, if r >= F0 { T1 } else { r })
     }
     mov(a, memAt(A3, 16), STACK)
     a.m.leaveTo(a, isCall)
   }
   bind(a, o.back)
   a.m.comeBack(a)
-  for k in 1 to FLOATS {
-    a.m.pop(a, T1)
-    a.m.move(a, F8 + FLOATS - k, T1, "f64")
+  for r in KEPT.reversed() {
+    a.m.pop(a, if r >= F0 { T1 } else { r })
+    if r >= F0 { a.m.move(a, r, T1, "f64") }
   }
-  for k in 0 until KEPT.length { a.m.pop(a, KEPT[KEPT.length - 1 - k]) }
   a.m.giveBack(a)
 }
