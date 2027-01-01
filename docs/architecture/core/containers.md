@@ -219,7 +219,8 @@ follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the 
 are or hold one, a `readonly` list or records of several layouts, or for keys whose type holds itself
 (`compiler/core/equals.vl:ownKeyAt`), the program has two functions of its own: `equals.vl:wholeHash`, and the compare
 of two values as keys (`Mode.keys`), where a `NaN` is itself. `withEquals` adds both for each map type that the program
-names, and `unit.vl:mintedMap` tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one
+names, and `unit.vl:mintedMap` tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Both take a `new` type
+made of a union as that union (`equals.vl:storedKey`), and so does a look-up (`entryOf`). Two keys that are one
 have one hash: a sum over the parts, each mixed with a code of its place (`equals.vl:hashOf`). The code comes from a
 field's place in the order of the names, an element's index, or a map's key, so the order in which the parts are done
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
