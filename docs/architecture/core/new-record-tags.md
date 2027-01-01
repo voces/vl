@@ -22,19 +22,18 @@ without them says what is wrong. The records are then what a written type would 
 This is the last try, so a module that is right without it never has it.
 
 **When one is taken back.** What is wrong in such a walk and was not in the one before the first (`Tags.base`) needs
-more than the literals. `tags.vl:turnsOff` asks which field that is of. At a store it is the one that the value goes to,
-in the walk that has the mistake (`Tags.uses`), so a function that stores in two kinds of records is asked for each.
-Where a whole value goes somewhere, its type and the place's (`asked.vl:typesOf`) are compared part by part, each member
-of a union beside the one that it differs least from, or beside each of several that it differs from as little, and
-functions by what they take and give, and it is each field that holds other values in one than in the other
-(`misfits.vl:noteMisfits`). Where no field does, it is any in these types. A function of another module reads literals,
-so what is wrong there can name one alone: then it is the field with that literal in the records that the function, or
-one that calls it there, takes (`tags.vl:readBy`).
+more than the literals. At a store the field is the one that the value goes to, in the walk that has the mistake
+(`Tags.uses`, `tags.vl:storesMore`), so a function that stores in two kinds of records is asked for each. Where a whole
+value goes somewhere, no one place has the field, and the walk itself says which it is: the module is walked without one
+of those in the types of the mistake (`asked.vl:typesOf`, `tags.vl:heldIn`), and the mistake is about the first one
+without which it is gone. Where none is enough alone, all are left out, and each that the mistake stays gone with is put
+back (`Tags.trial`, `tags.vl:tries`, `tags.vl:tried`). So nothing but the check that refuses a value decides whether it fits.
 
 The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. A place that was
-wrong in the first walk too may have a second cause, so there a field is taken back only where the two types differ in
-it. The field then counts in no record that one test tells from that one (`Tags.beside`, `tags.vl:spreadOff`), and the
-module is walked once more. So a field only goes from asked to counting to not counting, and the walks end.
+wrong in the first walk too may have a second cause, so it is asked about last, and there a field is taken back only where
+it is enough alone. A mistake in a function of another module, which reads literals, may name none of these types: then any
+field can be it. The field then counts in no record that one test tells from that one (`Tags.beside`, `tags.vl:takesOff`).
+Each mistake is asked about once, and a field only goes from asked to counting to not counting, so the walks end.
 
 Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
 names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or
@@ -55,10 +54,11 @@ module that is refused with one of those in it is walked again with none before 
 
 | What | Who makes it | Who reads it |
 |---|---|---|
-| `Tags.asked`, `Tags.beside` | `asksTag`, at each test (`nulls.vl`) | `wanted`, `spreadOff` |
-| `Tags.uses` | `makesTag`, `storesTag`, at each store (`records.vl`) | `turnsOff` |
+| `Tags.asked`, `Tags.beside` | `asksTag`, at each test (`nulls.vl`) | `wanted`, `besides` |
+| `Tags.uses` | `makesTag`, `storesTag`, at each store (`records.vl`) | `storesMore` |
+| `Tags.trial`, `Tags.tried` | `tries`, `tried` | `keepsTags`, `endsTrial` |
 | `Tags.on` | `keepsTags`, between rounds (`module.vl:tellsIn`) | `tagOf`, `tagRead` |
-| `Tags.off` | `turnsOff`, `spreadOff` | `wanted`, `asksTag` |
+| `Tags.off` | `takesOff` | `wanted`, `asksTag` |
 | `Tags.barred` | `asksTag`, of a field that is off | `barredNote` |
 | `Tags.counted`, `Module.testsTags` | `keepsTags`, `asksTag` | `restsOnTags` |
 | `Tags.took`, `Tags.whole` | `reuse`, `keepsTags` | `keepsTags`, `reuse` |
@@ -72,10 +72,8 @@ module that is refused with one of those in it is walked again with none before 
 
 ## Gaps
 
-- `misfits.vl` compares two types again after `fits.vl` did, which gives no place in a type. Where it finds no field that
-  differs, each field in the two types is taken back, so more tests than needed may tell nothing. None tells too much.
-- Where a function of another module takes records of two kinds with one literal in both, what it does with the one that it
-  read from the first takes back the field of the second too.
+- Where a mistake is gone without either of two fields, the first alone is taken back.
+- A mistake that no store names costs up to two walks of the module for each field that counts.
 - A field is known by its name and the names of all the fields of its record, so what takes it back in one counts for every
   new record of the module with the same names.
 - Records keep what the module that makes them gave them: an import with no written result has the bases, and so has a
