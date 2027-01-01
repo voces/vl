@@ -40,6 +40,9 @@ function tagKey(names: string[], name: string): string {
   return name + " of " + all.joinText(" ")
 }
 
+// How many walks of a module may leave out fields.
+const MOST_TRIALS = 300
+
 // None, for the records of the module of key `home`, after those of the module `before`.
 export function newTags(home: string, before: Tags | null): Tags {
   return {
@@ -51,6 +54,7 @@ export function newTags(home: string, before: Tags | null): Tags {
     off: Map(),
     trial: null,
     tried: Set(),
+    walks: 0,
     uses: Map(),
     tested: Set(),
     barred: if before == null { Map() } else { before.barred },
@@ -113,11 +117,10 @@ export function keepsTags(run: Run, all: Instance[]): boolean {
   if tags.asked.length == 0 { return false }
   const faults: Fault[] = []
   for i in all { faults.push(...i.faults) }
-  const now: Set<string> = Set()
-  for f in faults { now.add(placeOf(f)) }
+  const now = places(all)
   const trial = tags.trial
   if trial != null {
-    const found = tried(tags, trial, !now.has(trial.place))
+    const found = tried(tags, trial, now)
     if found == null { return true }
     tags.trial = null
     tags.on = trial.all
@@ -207,7 +210,7 @@ function isNew(tags: Tags, f: Fault): boolean {
 // whether there is one: of those that were there without the literals too where `isOld`, and else of the others.
 function tries(run: Run, all: Instance[], isOld: boolean): boolean {
   const tags = run.tags
-  if tags.on.length == 0 { return false }
+  if tags.on.length == 0 || isOld && tags.walks > MOST_TRIALS { return false }
   for i in all {
     for f in i.faults {
       const place = placeOf(f)
@@ -239,6 +242,8 @@ function tries(run: Run, all: Instance[], isOld: boolean): boolean {
         left: if isOld { [] } else { others.concat(held) },
         at: 0,
         alone: held.length > 0,
+        beside: places(all),
+        hides: [],
       }
       leaves(tags, tags.trial)
       return true
@@ -255,6 +260,7 @@ function without(all: string[], at: i32): string[] {
 // Has the next walk leave out what `t` asks about.
 function leaves(tags: Tags, t: Trial | null) {
   if t == null { return }
+  tags.walks += 1
   const out = besides(
     tags,
     if t.alone { [t.held[t.at]] } else { without(t.left, t.at) },
@@ -266,12 +272,19 @@ function leaves(tags: Tags, t: Trial | null) {
 }
 
 // The fields that the mistake of `t` is about, or null where another walk has to say, after one in which it was gone or not:
-// one of those in its types that is enough alone, or else no more of all than it takes. It may be about none.
-function tried(tags: Tags, t: Trial, isGone: boolean): string[] | null {
+// one of those in its types that is enough alone, or else no more of all than it takes. It may be about none. Of several that
+// are enough it is the first without which nothing else is wrong `now`, as a new mistake may only hide this one.
+function tried(tags: Tags, t: Trial, now: Set<string>): string[] | null {
+  const isGone = !now.has(t.place)
   if t.alone {
-    if isGone { return [t.held[t.at]] }
+    if isGone {
+      const found = [t.held[t.at]]
+      if now.values().every((p) => t.beside.has(p)) { return found }
+      if t.hides.length == 0 { t.hides = found }
+    }
     t.at += 1
     if t.at == t.held.length {
+      if t.hides.length > 0 { return t.hides }
       t.alone = false
       t.at = 0
     }
@@ -281,6 +294,10 @@ function tried(tags: Tags, t: Trial, isGone: boolean): string[] | null {
     t.at += 1
   }
   if !t.alone && (t.at == t.left.length || t.left.length == 1) { return t.left }
+  // No more walks than a person waits for.
+  if tags.walks > MOST_TRIALS {
+    return if t.hides.length > 0 { t.hides } else { t.left }
+  }
   leaves(tags, t)
   return null
 }
@@ -322,6 +339,15 @@ export function readsIn(node: i32, out: string[]) {
 // The node of mistake `f`, in the function that has it where a call caused it.
 export function nodeOf(f: Fault): i32 {
   return if f.by == null || f.by.node < 0 { f.at.node } else { f.by.node }
+}
+
+// Those of the mistakes in `all`.
+function places(all: Instance[]): Set<string> {
+  const out: Set<string> = Set()
+  for i in all {
+    for f in i.faults { out.add(placeOf(f)) }
+  }
+  return out
 }
 
 // Where `f` is and what it asks, whatever the types.

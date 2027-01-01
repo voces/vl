@@ -26,7 +26,7 @@ more than the literals. At a store the field is the one that the value goes to, 
 (`Tags.uses`, `tags.vl:storesMore`), so a function that stores in two kinds of records is asked for each. Where a whole
 value goes somewhere, no one place has the field, and the walk itself says which it is: the module is walked without one
 of those in the types of the mistake (`asked.vl:typesOf`, `tags.vl:heldIn`), and the mistake is about the first one
-without which it is gone. Where none is enough alone, all are left out, and each that the mistake stays gone with is put
+without which it is gone and no other comes, or else the first without which it is gone. Where none is enough alone, all are left out, and each that the mistake stays gone with is put
 back (`Tags.trial`, `tags.vl:tries`, `tags.vl:tried`). So nothing but the check that refuses a value decides whether it fits.
 
 The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. A place that was
@@ -72,8 +72,11 @@ module that is refused with one of those in it is walked again with none before 
 
 ## Gaps
 
-- Where a mistake is gone without either of two fields, the first alone is taken back.
-- A mistake that no store names costs up to two walks of the module for each field that counts.
+- Where a mistake is gone without either of two fields, the first alone is taken back. A mistake also counts as gone where
+  another one hides it, so where each field brings others, one that nothing writes may be taken back.
+- A place that was wrong without the literals too and needs two fields taken back keeps its mistake.
+- Each mistake that no store names costs up to two walks of the module for each field that counts. After 300 in a module
+  (`tags.vl:MOST_TRIALS`) each field that could be it is taken back, so a module with dozens of both may be refused.
 - A field is known by its name and the names of all the fields of its record, so what takes it back in one counts for every
   new record of the module with the same names.
 - Records keep what the module that makes them gave them: an import with no written result has the bases, and so has a
