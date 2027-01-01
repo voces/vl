@@ -66,7 +66,7 @@ import { fieldOf, split } from "./joins"
 import { Told } from "./known"
 import { isRewritten, testedTo, toldOf } from "./nulls"
 import { meaningsOf } from "./overloads"
-import { Answer, Holes, withTold } from "./record"
+import { Answer, Holes, LOST, UNLOST, withTold } from "./record"
 import {
   hasPart,
   isSmall,
@@ -382,6 +382,11 @@ function stepSays(w: Walk, step: Step, of: i32): i32 {
 // What the text says of an element of a list, or an entry of a map, of which it says `of`. `key` asks for the key.
 export function elementSays(w: Walk, of: i32, key: boolean): i32 {
   if same(w.ts, of, ownMark(w)) { return of }
+  const ms = membersOf(w.ts, of)
+  if ms.length > 1 {
+    const parts = ms.map((m) => elementSays(w, m, key))
+    return if parts.some((t) => same(w.ts, t, unsaid(w))) { unsaid(w) } else { unionOf(w.ts, parts) }
+  }
   if !isHolder(w, of) { return unsaid(w) }
   const n = kindOf(w.ts, of)
   if key && n.form == "list" { return ownMark(w) }
@@ -1172,11 +1177,60 @@ export function beginSays(
   init: i32,
   t: i32,
 ): i32 {
-  if !isSaying(w) { return -1 }
-  // What is left past the tests that the value passed is all that the new name knows of them.
-  const left = if typeNames(w).casts && isTold(w, init) { leftSays(w, init) } else { null }
-  const says = if left == null { saidOf(w, init) } else { unionOf(w.ts, left) }
-  return everySays(w, node, name, madeSays(w, says, init, t), isTyped(w, init))
+  return if isSaying(w) { everySays(
+    w,
+    node,
+    name,
+    madeSays(w, saidOf(w, init), init, t),
+    isTyped(w, init),
+  ) } else { -1 }
+}
+
+// `Binding.left` of variable `name`, declared without a type, which begins with the value of `init`.
+export function beginLeft(w: Walk, name: string, init: i32): i32 {
+  if !typeNames(w).casts || !holdsShown(w, init) { return UNLOST }
+  const isRead = nodeAt(bare(init)) is Ident || stepOf(init) != null
+  const left = if isRead && !isAssigned(w, w.i.decl, name) { leftSays(w, init) } else { null }
+  return if left == null { LOST } else { unionOf(w.ts, left) }
+}
+
+// The same of variable `name` of a loop over the value of `iter`. `key` as in `elementSays`.
+export function turnLeft(w: Walk, name: string, iter: i32, key: boolean): i32 {
+  const all = beginLeft(w, name, iter)
+  const e = if all < 0 { all } else { elementSays(w, all, key) }
+  return if e >= 0 && same(w.ts, e, unsaid(w)) { LOST } else { e }
+}
+
+// Whether the value of `node` is or holds one that a test or an assignment showed something of.
+function holdsShown(w: Walk, node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(bare(node))
+  const step = stepOf(node)
+  if step != null { return isShownIn(w, node) || holdsShown(w, step.from) }
+  if n is Ident { return isShownIn(w, node) || leftOf(w, node) != UNLOST }
+  const isNew = n is ArrayLit
+    || n is ObjLit
+    || n is FieldInit
+    || n is Spread
+    || n is IfStmt
+    || n is MatchExpr
+    || n is Block
+    || n is BinExpr && n.binOp == "??"
+  return isNew && nodeChildren(bare(node)).some((k) => holdsShown(w, k))
+}
+
+// Whether `node` makes or picks its value, of one that a test or an assignment showed something of.
+function isNewOfShown(w: Walk, node: i32): boolean {
+  return !(nodeAt(bare(node)) is Ident)
+    && stepOf(node) == null
+    && holdsShown(w, node)
+}
+
+// `Binding.left` of the variable that `node` reads.
+function leftOf(w: Walk, node: i32): i32 {
+  const n = nodeAt(bare(node))
+  return (if n is Ident { bindingOf(w, n.identName)?.left } else { null })
+    ?? UNLOST
 }
 
 // What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or every use
@@ -1455,10 +1509,11 @@ function isWhole(w: Walk, b: Binding, all: i32[]): boolean {
   return true
 }
 
-// Whether the variable that `node` reads a part of may have lost a type by a test that its name doesn't know.
+// Whether the variable that `node` reads, or a part of it, may have lost a type by a test that its name doesn't know.
 function isCut(w: Walk, node: i32): boolean {
   const step = stepOf(node)
-  if step == null { return false }
+  if step == null { return leftOf(w, node) != UNLOST || isNewOfShown(w, node) }
+  if leftOf(w, step.from) != UNLOST { return true }
   const n = nodeAt(bare(step.from))
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
   if b == null { return isCut(w, step.from) }
@@ -1492,14 +1547,19 @@ function leftSays(w: Walk, node: i32): i32[] | null {
     return null
   }
   const part = if step == null || from == null { -1 } else { stepSays(w, step, unionOf(w.ts, from)) }
-  const all = membersOf(w.ts, if part < 0 { saidOf(w, node) } else { part })
+  const known = leftOf(w, node)
+  if known == LOST || isNewOfShown(w, node) { return null }
+  const all = membersOf(
+    w.ts,
+    if known != UNLOST { known } else if part < 0 { saidOf(w, node) } else { part },
+  )
   if all.some((m) => same(w.ts, ownMark(w), m) || same(w.ts, unsaid(w), m))
     && !isOwnParam(w, node) {
     return null
   }
   const n = nodeAt(bare(node))
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  if b != null && !isWhole(w, b, all) { return null }
+  if b != null && known == UNLOST && !isWhole(w, b, all) { return null }
   const told = toldOf(w, node)
   const left = if told != null { leftBy(w, told, all, IdentityMap()) } else if testedTo(w, node) { null } else { all }
   return if left == null || left.length == 0 { null } else { left }
@@ -1519,7 +1579,9 @@ function asksOf(w: Walk, told: Told | null, field: string): boolean {
 // Whether tests that the text knows took something off the value of `node`, or off what has it.
 function isTold(w: Walk, node: i32): boolean {
   const step = stepOf(node)
-  return toldOf(w, node) != null || step != null && isTold(w, step.from)
+  return toldOf(w, node) != null
+    || leftOf(w, node) >= 0
+    || step != null && isTold(w, step.from)
 }
 
 // The same by `told`. `met` has what is worked out already.

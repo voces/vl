@@ -21,9 +21,10 @@ name, and else `null` ([E8.6](../../spec/expressions.md#e8-6)). Where those test
 every answer that the text allows is the same. A type parameter that no test names stays, and a parameter without a type
 is as one of a type parameter. So a fact keeps the tests that showed it as the text writes them (`known.vl:Fact.told`),
 and `says.vl:leftSays` takes them off the text in order, and off what has the value first: a test of a field also takes
-the records of a union off that can't pass it (`Asks.field`). They don't go with the value to another name. A variable
-without a written type begins with what they left of the text (`beginSays`), and that counts only if it still holds all
-of it (`isWhole`).
+the records of a union off that can't pass it (`Asks.field`). They don't go with the value to another name: a variable
+without a written type keeps what they left of the text (`record.vl:Binding.left`), apart from what is said for its
+methods, or that it isn't known, as for a new list that holds the value. One of a function around knows its tests only
+if it holds all that the text says of it (`isWhole`).
 
 **Class prevented.** A failed cast whose result changes because a call made a type parameter a union, or because a test
 took the type of a type argument off the value. A bound met by one function and a body that calls another, or that calls
@@ -160,10 +161,10 @@ the caller's for a value of its own, and a function value that does what another
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests aren't
   known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value, or a write
   to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for a lambda
-  that reads a tested one, or a new name of it, and past a test of the record that has it, if the value can no longer be
-  what the call gave a type parameter, or if two types of the text are one in the call; and, where a type argument is a
-  union, if nothing is said of the value. So is one of a value of which nothing is said in a lambda inside a function or
-  lambda that has a parameter without a type.
+  that reads a tested one, a new name of it that is assigned, or a new list or record that holds it, and past a test of
+  the record that has it, if the value can no longer be what the call gave a type parameter, or if two types of the text
+  are one in the call; and, where a type argument is a union, if nothing is said of the value. So is one of a value of
+  which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
 - A failed plain `as` of a field of a `new` type with type arguments, or of a variable without a type that holds a
   call's result, asks the types of the call, as the text says nothing there: one call gives null where another gives the
   value.
