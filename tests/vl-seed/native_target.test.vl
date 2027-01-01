@@ -301,6 +301,46 @@ it("a program asks servers as Node does, and checks their certificates", () => {
   )
 })
 
+it("a program keeps data in SQLite, and hears what goes wrong", () => {
+  const build = ran(
+    [
+      "build",
+      root + "/tests/vl-seed/sqlite/sqlite.vl",
+      TARGET,
+      "-o",
+      "sqlite",
+    ],
+  )
+  expect(text(build).slice(0, 2)).toEqual("0 ")
+  const want = readTextFile("\{root}/tests/vl-seed/sqlite/sqlite.out")
+  if want is IoError { fail(want.msg) }
+  expect(text(runIn(dir, ["timeout", "60", "./sqlite", "data.db"]))).toEqual(
+    "0 " + want,
+  )
+  // Nobody can wait for a task while the file is locked.
+  writeIn(
+    dir,
+    "waits.vl",
+    "import { Database, openDatabase, transaction } from \"std:sqlite\"\nimport { Task } from \"std:task\"\n"
+      + "export function f(db: Database, t: Task<i32>) { db.transaction(() => await t) }\n",
+  )
+  const r = ran(["build", "waits.vl", TARGET])
+  expect(r.code).toEqual(1)
+  expect(text(r).includes("nobody waits for the task")).toEqual(true)
+  writeIn(
+    dir,
+    "elsewhere.vl",
+    "import { Database, openDatabase } from \"std:sqlite\"\nconst db = openDatabase(\"x.db\") as! Database\n",
+  )
+  expect(
+    text(ran(["run", "elsewhere.vl"])).includes(
+      "the program uses `std:sqlite`, which only a native program has: build it with `vl build --target=linux-x64`",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
 it("a program opens WebSockets, and says why one failed", () => {
   const want = readTextFile("\{root}/tests/vl-seed/net/dial.out")
   if want is IoError { fail(want.msg) }

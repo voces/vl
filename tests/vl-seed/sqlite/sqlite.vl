@@ -1,0 +1,317 @@
+// What `std:sqlite` gives for what goes well and for what goes wrong, on a new file at the path that it gets, as sqlite.out.
+import {
+  Database,
+  Sql,
+  SqlError,
+  all,
+  close,
+  first,
+  migrate,
+  openDatabase,
+  rollback,
+  run,
+  runScript,
+  transaction,
+} from "std:sqlite"
+import { monotonicNanos } from "std:time"
+import { inspect } from "std:debug"
+import { programArgs } from "std:args"
+
+function say<T>(what: string, v: T) {
+  if v is SqlError {
+    print("\{what}: \{v.kind} \{v.code}: \{v.msg}")
+  } else {
+    print("\{what}: \{inspect(v)}")
+  }
+}
+const path = (programArgs() as! string[])[0]
+const missing = openDatabase(path, library: "libnone.so.0")
+say("missing library", missing)
+const db = openDatabase(path) as! Database
+const b = openDatabase(path, lockWait: 300) as! Database
+type Row = { id: i32, coins: i32 }
+
+print("-- columns")
+say(
+  "schema",
+  db.runScript(
+    "create table t(id integer, coins integer); insert into t values(7, 50)",
+  ),
+)
+say("before", db.first<Row>("select * from t"))
+say(
+  "other",
+  b.runScript(
+    "drop table t; create table t(coins integer, id integer); insert into t values(50, 7)",
+  ),
+)
+say("after", db.first<Row>("select * from t"))
+say("more", b.runScript("alter table t add column name text"))
+say("new column", db.first<{ name: string | null }>("select * from t"))
+say("twice", db.first<{ id: i32 }>("select 1 as id, 2 as id"))
+say("twice, not asked", db.first<{ x: i32 }>("select 1 as id, 2 as id, 3 as x"))
+say("twice, none", db.all<{ id: i32 }>("select 1 as id, 2 as id where 0"))
+
+print("-- statements")
+say("items", db.runScript("create table items(name text primary key, n real)"))
+say(
+  "second wrong",
+  db.run("insert into items values ('sneaky', 1); selec broken"),
+)
+say("second", db.run("insert into items values ('sneaky', 1); select 1"))
+say("empty tail", db.run("insert into items values ('ok', 1);  ; -- done\n"))
+say("none", db.run(" -- nothing"))
+say("items now", db.all<string>("select name from items"))
+say("begin", db.run("begin"))
+say("begin behind a comment", db.run("/* now */ -- and\n  BEGIN"))
+say(
+  "script begin",
+  db.runScript("begin; insert into items values ('b', 1); commit"),
+)
+say(
+  "script",
+  db.runScript(
+    "insert into items values ('half', 1); insert into nowhere values (1)",
+  ),
+)
+say("items now", db.all<string>("select name from items"))
+
+print("-- values")
+say("not utf-8", db.first<string>("select cast(x'41ff42c3' as text)"))
+say("nan", db.run("insert into items values (?, 0.0)", [0.0 / 0.0]))
+say(
+  "nan field",
+  db.run("insert into items values ('nan', :n)", { n: 0.0 / 0.0 }),
+)
+say("inf", db.first<f64>("select ?", [1.0 / 0.0]))
+say("big as f64", db.first<f64>("select 9007199254740993"))
+say("even big as f64", db.first<f64>("select 9007199254740994"))
+say("most as f64", db.first<f64>("select 9223372036854775807"))
+say("whole as f64", db.first<f64>("select -3"))
+say(
+  "extra field",
+  db.run(
+    "update items set n = :n where name = :name",
+    { name: "ok", n: 2.5, level: 3 },
+  ),
+)
+say(
+  "missing field",
+  db.run("update items set n = :n where name = :name", { name: "ok" }),
+)
+say(
+  "list for names",
+  db.run("update items set n = :n where name = :name", [1.0, 2.0]),
+)
+say("zero text", db.first<i64>("select length(cast(? as blob))", ["a\0b"]))
+say("no rows", db.first<i64>("select max(n) from items where name = 'x'"))
+const some: u8[] = [1, 0, 255]
+const none: u8[] = []
+say("bytes", db.first<u8[]>("select ?", [some]))
+say("no bytes", db.first<u8[]>("select ?", [none]))
+type Kinds = {
+  a: string,
+  b: i32,
+  c: i64,
+  d: f64,
+  e: boolean,
+  f: u8[],
+  g: string | null,
+  h: "on" | "off",
+}
+const kinds: Kinds = {
+  a: "ä\0",
+  b: -2147483648,
+  c: 9223372036854775807,
+  d: -0.1,
+  e: true,
+  f: [7],
+  g: null,
+  h: "on",
+}
+say(
+  "kinds",
+  db.first<Kinds>(
+    "select :a as a, :b as b, :c as c, :d as d, :e as e, :f as f, :g as g, :h as h",
+    kinds,
+  ),
+)
+say(
+  "off",
+  db.first<Kinds>(
+    "select :a as a, :b as b, :c as c, :d as d, :e as e, :f as f, :g as g, 'no' as h",
+    kinds,
+  ),
+)
+say("small", db.first<i32>("select 2147483648"))
+say("boolean", db.first<boolean>("select 2"))
+say("mixed list", db.all<string>("select ? || ? || ?", ["a", 1, true]))
+say(
+  "list in JSON",
+  db.all<i64>("select value from json_each(?) where value > 1", ["[1, 2, 3]"]),
+)
+// Numbers in registers that C may use are still there behind a call.
+let sum = 0.5
+let product = 1.0
+for i in 1 to 20 {
+  const x = db.first<f64>("select ? * 1.5", [i as f64])
+  sum += if x is f64 { x } else { 0.0 }
+  product = product * 1.5 + sum
+}
+say("sums", [sum, product])
+
+print("-- changes")
+say("insert", db.run("insert into items values ('c', 1)"))
+say("create", db.run("create table if not exists u(x)"))
+say("select", db.run("select 1"))
+say("none", db.run("update items set n = 1 where name = 'zz'"))
+say("two", db.run("update items set n = 1"))
+say("id", db.first<i64>("insert into items values ('d', 1) returning rowid"))
+
+print("-- transactions")
+say(
+  "returning misfit",
+  db.first<string>("update items set n = 9 returning 0.5"),
+)
+say("n", db.first<f64>("select max(n) from items"))
+say("returning", db.all<f64>("update items set n = 9 returning n"))
+say("pragma", db.first<string>("pragma journal_mode"))
+say(
+  "rollback, then success",
+  db.transaction(() => {
+    db.run("update items set n = 1")
+    db.rollback("not enough coins")
+    say("  after", db.run("update items set n = 2"))
+    return "bought"
+  }),
+)
+say(
+  "nested rollback",
+  db.transaction(() => {
+    db.run("update items set n = 1")
+    say(
+      "  inner",
+      db.transaction(() => {
+        if true { return db.rollback("no") }
+        return "x"
+      }),
+    )
+    return "saved"
+  }),
+)
+say(
+  "nested",
+  db.transaction(() => {
+    say("  inner", db.transaction(() => db.run("update items set n = 3")))
+    return "saved"
+  }),
+)
+const nothing: null | SqlError = db.transaction(() => { db.run("update items set n = 4") })
+say("no result", nothing)
+function early(stops: boolean): SqlError | null {
+  return db.transaction(() => {
+    if stops { return }
+    db.run("update nowhere set n = 4")
+  })
+}
+say("early", early(true))
+say("not early", early(false))
+say(
+  "conflict rollback",
+  db.transaction(() => {
+    db.run("update items set n = 5")
+    db.run("insert or rollback into items values ('ok', 1)")
+    db.run("insert into items values ('later', 1)")
+    return "saved"
+  }),
+)
+say("n", db.all<f64>("select distinct n from items"))
+say("rollback alone", db.rollback("x"))
+say("unique", db.run("insert into items values ('ok', 1)"))
+
+print("-- migrate")
+const steps: Sql[] = [
+  "create table m(x); insert into m values (1)", "alter table m add column y",
+]
+say("one", db.migrate(steps.slice(0, 1)))
+say("two", db.migrate(steps))
+say("again", db.migrate(steps))
+say("older program", db.migrate(steps.slice(0, 1)))
+say("broken", db.migrate([...steps, "create table k(x); oops" as Sql]))
+say("k", db.first<i64>("select count(*) from sqlite_master where name = 'k'"))
+say("version", db.first<i64>("pragma user_version"))
+
+print("-- kept statements")
+for i in 0 until 1000 { db.first<i64>("select \{i}" as Sql) }
+say("kept", db.kept.length)
+say("still", db.first<Row>("select id, coins from t"))
+
+print("-- locks and limits")
+// Whether it's `n` ms or more since `t`, but not much more.
+function took(n: i64, t: i64): boolean {
+  const ms = (monotonicNanos() - t) ~/ 1000000
+  return ms >= n && ms < n + 5000
+}
+const lim = openDatabase(path, limit: 100) as! Database
+let t = monotonicNanos()
+say(
+  "endless",
+  lim.first<i64>(
+    "with recursive n(x) as (select 1 union all select x + 1 from n) select count(*) from n",
+  ),
+)
+say("  in time", took(100, t))
+say("works on", lim.first<i64>("select 7"))
+say(
+  "limit in a transaction",
+  lim.transaction(() => {
+    lim.run("update items set n = 77")
+    const e = lim.first<i64>(
+      "with recursive n(x) as (select 1 union all select x + 1 from n) select count(*) from n",
+    )
+    lim.run("update items set n = 78")
+    return "done"
+  }),
+)
+say(
+  "limit in a write",
+  lim.transaction(() => {
+    lim.run(
+      "insert into items with recursive n(x) as (select 1 union all select x + 1 from n) select x, x from n",
+    )
+    return "done"
+  }),
+)
+say("n", lim.all<f64>("select distinct n from items"))
+say(
+  "held",
+  db.transaction(() => {
+    db.run("update items set n = 6")
+    let u = monotonicNanos()
+    say("  limit 100", lim.run("update items set n = 7"))
+    say("  in time", took(100, u))
+    u = monotonicNanos()
+    say(
+      "  limit 100, returning",
+      lim.first<f64>("update items set n = 7 returning n"),
+    )
+    say("  in time", took(100, u))
+    u = monotonicNanos()
+    say("  wait 300", b.run("update items set n = 7"))
+    say("  waited", took(300, u))
+    say("  reads", lim.first<f64>("select n from items"))
+    return 1
+  }),
+)
+say("other library", openDatabase(path, library: "/x.so"))
+say("bad path", openDatabase("/none/x.db"))
+say("vacuum into", db.run("vacuum into ?", [path + ".copy"]))
+const copy = openDatabase(path + ".copy", readOnly: true) as! Database
+say("copy", copy.first<i64>("select count(*) from items"))
+say("writes", copy.run("delete from items"))
+say("closed inside", copy.transaction(() => { copy.close(); return 1 }))
+copy.close()
+lim.close()
+b.close()
+db.close()
+say("closed", db.run("select 1"))

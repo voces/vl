@@ -2,10 +2,10 @@
 
 [Architecture](README.md) › `native-c`
 
-**Status:** partial. Built in `compiler/native/tls.vl`, `compiler/native/system.vl:writeOutside`, `std/secure.vl` and
-`std/client.vl`; the gaps are below.
+**Status:** partial. Built in `compiler/native/c.vl`, `tls.vl`, `sqlite.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
+`std/client.vl` and `std/sqlite.vl`; the gaps are below.
 
-**Spec:** `docs/spec/std.md`, for `fetch` of `std:http`.
+**Spec:** `docs/spec/std.md`, for `fetch` of `std:http` and for `std:sqlite`.
 
 **Invariant.** No C code that the program calls runs on the program's stack or holds the address of an object after its call,
 and every register that the program counts on is as it was when C comes back.
@@ -14,29 +14,37 @@ and every register that the program counts on is as it was when C comes back.
 
 An object that moves while C reads it, and a program's stack that C overruns: only `system.vl:writeOutside` leaves for C, on a
 stack of its own, and no object is made before it comes back. `machine.vl:mistakeIn` refuses a function that makes one between
-`__bytes_address__` and the call. A register that is kept in every function and lost in C: both follow the one list `homes.vl:SAVES`.
+`__bytes_address__` and the call, one that stores the address, and one that returns it or hands it to a function that makes an
+object itself or by one that it calls (`Chain.makes`). A register that is kept in every function and lost in C: both follow the
+one list `homes.vl:SAVES`.
 
 ## Interface
 
-- **OpenSSL.** `compiler/native/tls.vl` is the module `std:native/tls`, which serves the `__tls_*` rows of the
-  [host floor](host-floor.md) with the system's OpenSSL. So the file stays static and starts without a C library, and a
-  program that never opens an `https:` address needs none.
-- **The system's loader.** The first `https:` address maps it into the program and has it load a program of 1 KiB from
-  memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`tls.vl:load`).
+- **Libraries.** `compiler/native/c.vl` is the module `std:native/c`, which alone loads and calls C. Each module of
+  `check_intrinsics.vl:LIBRARY_MODULES` serves the rows of one prefix of the [host floor](host-floor.md) with one library: `tls.vl`
+  the `__tls_*` rows with OpenSSL, and `sqlite.vl` the `__sqlite_*` rows with SQLite. Above the rows there are numbers and bytes, never
+  an address, so what a program passes to a row can't reach memory that isn't the library's. The file stays static and starts
+  without a C library, and a program that never uses one needs none.
+- **The system's loader.** The first use maps it into the program and has it load a program of 1 KiB from
+  memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`c.vl:load`).
   The loader goes on at that program's first code, which is the program's own way back.
 - **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in, and a library can do
-  that too. So a copy of the program first loads and starts OpenSSL (`tls.vl:tried`), for 5 seconds at most, and what the
-  loader says there, or that the copy crashes or hangs, is an `IoError`. No failure is kept: each later request tries again,
+  that too. So a copy of the program first loads and starts each library (`c.vl:tried`), for 5 seconds at most, and what the
+  loader says there, or that the copy crashes or hangs, is an error that the program gets. No failure is kept: each later use tries again,
   in which time the program does nothing else.
 - **Calls.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only system
   modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard, and
   the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
   stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it. `system.vl:WAY_BACK` says
-  where, and `tls.vl:load` asks for it to lay out the stack.
+  where, and `c.vl:load` asks for it to lay out the stack.
+- **Floats.** C takes an `f64` in a register of its own, so `writeOutside` puts the bits of the third argument there too, and keeps
+  what is in that register when C comes back behind the way back, for `c.vl:floatGiven`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
-- **Waiting.** OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
-  `std:net`, so C never waits and many connections go at once.
+- **Time limits.** SQLite asks a function between its steps whether to stop. That is `asm.vl:Machine.isLate`, a few instructions that
+  read the clock and are no code of the program's, so the line above holds.
+- **Waiting.** SQLite waits for its files, and the program with it. OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
+  `std:net`, so many connections go at once.
 - **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through
   `std/message.vl`, so both refuse a body that could be read in two ways.
 - A program that doesn't use this has none of its code.
@@ -46,12 +54,13 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 `tests/vl-seed/native_target.test.vl` runs `tests/vl-seed/net/fetch.vl` against a server of its own: certificates that are good, expired,
 foreign and for another name, answers that break the rules, limits and cancelling; the cases that Node can do too must give the same
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
-one where the loader has no C library, and where the loader is asked only to report.
+one where the loader has no C library, and where the loader is asked only to report. The same file runs `tests/vl-seed/sqlite/sqlite.vl`:
+values of each kind there and back, floats kept in registers over calls, every kind of error, transactions, locks and time limits.
+`tests/vl/native/machine.test.vl` has the check on addresses.
 
 ## Gaps
 
 - No test makes an ARM program that calls C. None has objects that move; `scripts/native.vl -- --moves build` makes such a program.
-- An address that is handed to a function which isn't copied into its caller is not followed by `mistakeIn`.
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.
