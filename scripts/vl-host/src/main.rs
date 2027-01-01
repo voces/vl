@@ -1751,7 +1751,10 @@ fn read_module_key(key: &str) -> Option<String> {
     } else if let Some(tool) = key.strip_prefix(SPAWN_QUERY) {
         tool_identity(tool)
     } else if let Some(name) = key.strip_prefix(EMBEDDED_STD_QUERY) {
-        embedded_std(name).map(str::to_string)
+        match name {
+            LANGUAGE_PAGE => Some(std_embedded::LANGUAGE.to_string()),
+            _ => embedded_std(name).map(str::to_string),
+        }
     } else if let Some(name) = key.strip_prefix("std:") {
         read_std_module(name)
     } else {
@@ -1770,8 +1773,10 @@ const DIR_QUERY: &str = "\0dir:";
 const REAL_QUERY: &str = "\0real:";
 /// The identity of a tool `CMD_SPAWN` runs (`tool_identity`):
 const SPAWN_QUERY: &str = "\0spawn:";
-/// A module of this binary's own std copy, whatever std the `std:` keys resolve to:
+/// A module of this binary's own std copy, whatever std the `std:` keys resolve to, or the page
+/// about the language that `--dump` writes beside them:
 const EMBEDDED_STD_QUERY: &str = "\0embedded-std:";
+const LANGUAGE_PAGE: &str = "language.md";
 
 /// The entries of directory `path` as `CMD_LIST_DIR` commits them, in `read_dir` order: per
 /// entry a `1` (a directory) or `0`, its name, and a NUL. `None` when `path` is not a directory.
