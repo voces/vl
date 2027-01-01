@@ -3,10 +3,15 @@
 // that has the same fields keeping the literal of that one.
 
 import { every, includes, some } from "std:array"
-import { join as joinText } from "std:str"
-import { sortStable } from "../listutil"
 import { Fault, typesOf } from "./asked"
 import { objectOf } from "./free_names"
+import {
+  isLiteral,
+  newMisfits,
+  noteMisfits,
+  resultsOf,
+  tagKey,
+} from "./misfits"
 import { Instance, Tags } from "./record"
 import {
   allMembers,
@@ -16,7 +21,7 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { Types, intText, sortOf, typeAt } from "./table"
+import { Types, intText, typeAt } from "./table"
 import { slotType } from "./types"
 import { ownOf } from "./fits"
 import { nodeChildren } from "./tree"
@@ -38,17 +43,6 @@ export function newTags(home: string, before: Tags | null): Tags {
     took: false,
     whole: false,
   }
-}
-
-// What names field `name` of the records that have the fields `names`.
-function tagKey(names: string[], name: string): string {
-  const all = names.slice(0, names.length)
-  sortStable(all, (a, b) => a < b)
-  return name + " of " + all.joinText(" ")
-}
-
-function isLiteral(ts: Types, t: i32): boolean {
-  return ["strLit", "intLit", "boolLit"].includes(sortOf(ts, shapeOf(ts, t)))
 }
 
 // Notes that the test of `node` asks whether field `name` of a value of type `of` is the literal `x`.
@@ -84,10 +78,6 @@ export function asksTag(w: Walk, of: i32, name: string, x: i32, node: i32) {
   if beside.length > 1 { w.run.tags.beside.push(beside) }
 }
 
-function nameOfKey(key: string): string {
-  return key.slice(0, key.indexOf(" "))
-}
-
 // Whether another round has other fields that count, where `all` have what this one says is wrong. The first after one without
 // any has those that a test asked for. A field that a mistake is about which that one did not have needs more than its
 // literals, and counts no more. Where the literals put nothing right, a last round has none.
@@ -109,8 +99,8 @@ export function keepsTags(run: Run, all: Instance[]): boolean {
     for i in all {
       for f in i.faults {
         // A pattern that no record has is a slip of the pen, which the literals tell.
-        if f.asked.q != "never matches" && !tags.base.has(placeOf(f)) {
-          turnsOff(run, i, f)
+        if f.asked.q != "never matches" {
+          turnsOff(run, all, i, f, tags.base.has(placeOf(f)))
         }
       }
     }
@@ -175,10 +165,17 @@ function placeOf(f: Fault): string {
   return intText(nodeOf(f)) + " " + intText(f.at.node) + " " + f.asked.q
 }
 
-// Takes off the fields that `f`, in `i`, is about: those that the value there goes to, or else those that the types it names
-// have at other values, or else any in these types. A function of another module may have read a literal: then those of the
-// records that it takes.
-function turnsOff(run: Run, i: Instance, f: Fault) {
+// Takes off the fields that `f`, in `i`, is about: those that the value there goes to, or else those that hold other values on the
+// two sides of what doesn't fit, or else any in these types. A function of another module may have read a literal: then
+// those that it is of. A mistake that is there without the literals too, as `isOld` says, may have a second cause in the
+// same place: then only those that differ.
+function turnsOff(
+  run: Run,
+  all: Instance[],
+  i: Instance,
+  f: Fault,
+  isOld: boolean,
+) {
   const tags = run.tags
   const at = nodeOf(f)
   const uses = tags.uses[at] ?? []
@@ -186,35 +183,66 @@ function turnsOff(run: Run, i: Instance, f: Fault) {
   const stored = (if own.length > 0 { own } else { uses })
     .map((u) => u.key)
     .filter((key) => tags.on.has(key))
-  const sides = typesOf(f.asked)
-    .filter((t) => t >= 0 && !isGone(t))
-    .map((t) => fieldsIn(run, t))
-  const held = tags.on
-    .values()
-    .filter((key) => sides.some((s) => s.tags.has(key)))
-  // Those that one of `of` has other values for than the records with that field in another side.
-  const unlike = (of: Fields[]) => held.filter((key) => of.some((s) => hasOther(sides, s, key)))
-  const taken = () => {
-    const from = if i.home.key == tags.home { [] } else { i.params.filter((t) => t >= 0 && !isGone(t)).map((t) => fieldsIn(run, t)) }
-    return tags.on.values().filter((key) => from.some((x) => x.tags.has(key)))
+  const types = typesOf(f.asked).filter((t) => t >= 0 && !isGone(t))
+  const m = newMisfits(run)
+  for t, k in types {
+    if k > 0 { noteMisfits(m, types[0], t) }
   }
-  const found = [stored, unlike(sides.slice(0, 1)), unlike(sides), held].find(
-    (keys) => keys.length > 0,
-  )
-    ?? taken()
+  const differ = m.fields.values().filter((key) => tags.on.has(key))
+  const held = () => tags.on
+    .values()
+    .filter((key) => types.some((t) => partsOf(run, t).tags.has(key)))
+  let found = if isOld { [] } else { stored }
+  if found.length == 0 { found = differ }
+  if found.length == 0 && !isOld { found = held() }
+  if found.length == 0 && !isOld { found = readBy(run, all, i, types) }
   for key in found {
     // One that is off already has its first place.
     if !tags.off.has(key) { tags.off[key] = at }
   }
 }
 
-// The literals of each field that tells records apart in the records of a type, at any depth, and the types of each field by
-// its name alone.
-type Fields = { tags: Map<string, Set<i32>>, named: Map<string, Set<i32>> }
+// The fields that `i`, a function of another module, may have read one of the literals in `types` from: those with one of them
+// in the records that it takes, or that what calls it in such modules does.
+function readBy(
+  run: Run,
+  all: Instance[],
+  i: Instance,
+  types: i32[],
+): string[] {
+  const tags = run.tags
+  const lits: Set<i32> = Set()
+  for t in types {
+    for x in partsOf(run, t).literals { lits.add(x) }
+  }
+  const out: Set<string> = Set()
+  const seen: Set<string> = Set()
+  const todo = [i]
+  while todo.length > 0 {
+    const x = todo.pop()
+    if x.home.key == tags.home || seen.has(x.key) { continue }
+    seen.add(x.key)
+    for p in x.params {
+      if p < 0 || isGone(p) { continue }
+      for key, has in partsOf(run, p).tags {
+        if tags.on.has(key) && has.values().some((l) => lits.has(l)) {
+          out.add(key)
+        }
+      }
+    }
+    for by in all {
+      if by.calls.some((c) => c.key == x.key) { todo.push(by) }
+    }
+  }
+  return out.values()
+}
 
-function fieldsIn(run: Run, t: i32): Fields {
+// The literals of each field that tells records apart in the records of a type, at any depth, and every literal in it.
+type Parts = { tags: Map<string, Set<i32>>, literals: Set<i32> }
+
+function partsOf(run: Run, t: i32): Parts {
   const ts = run.ts
-  const out: Fields = { tags: Map(), named: Map() }
+  const out: Parts = { tags: Map(), literals: Set() }
   const seen: Set<i32> = Set()
   const todo = [t]
   while todo.length > 0 {
@@ -222,45 +250,19 @@ function fieldsIn(run: Run, t: i32): Fields {
     if seen.has(s) { continue }
     seen.add(s)
     const n = typeAt(ts, s)
+    if isLiteral(ts, s) { out.literals.add(s) }
     todo.push(...n.kids)
-    // A known function has what its walks gave.
-    const f = if n.form == "known" { run.funcs[n.name] } else { null }
-    if f != null {
-      for i in run.all.list {
-        if i.decl == f.node && i.result >= 0 && !isGone(i.result) {
-          todo.push(i.result)
-        }
-      }
-    }
+    todo.push(...resultsOf(run, n))
     if n.form != "record" { continue }
     for name, k in n.names {
-      addTypes(ts, out.named, name, n.kids[k])
-      if isLiterals(ts, n.kids[k]) {
-        addTypes(ts, out.tags, tagKey(n.names, name), n.kids[k])
-      }
+      if !isLiterals(ts, n.kids[k]) { continue }
+      const key = tagKey(n.names, name)
+      const all = out.tags[key] ?? Set<i32>()
+      for m in membersOf(ts, n.kids[k]) { all.add(structure(ts, m)) }
+      out.tags[key] = all
     }
   }
   return out
-}
-
-// Whether the records of `s` have a value in the field of `key` by its name that those of another of `sides` with all its fields
-// don't.
-function hasOther(sides: Fields[], s: Fields, key: string): boolean {
-  const all = s.named[nameOfKey(key)]
-  if all == null { return false }
-  for x in sides {
-    const has = x.tags[key]
-    if has == null { continue }
-    if all.values().some((t) => !has.has(t)) { return true }
-  }
-  return false
-}
-
-// Adds the members of `t` to those that `to` has by `key`.
-function addTypes(ts: Types, to: Map<string, Set<i32>>, key: string, t: i32) {
-  const all = to[key] ?? Set<i32>()
-  for m in membersOf(ts, t) { all.add(structure(ts, m)) }
-  to[key] = all
 }
 
 // A field that got another value tells none of the records that a test has beside its own either.

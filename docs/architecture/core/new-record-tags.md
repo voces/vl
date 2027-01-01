@@ -24,12 +24,16 @@ This is the last try, so a module that is right without it never has it.
 **When one is taken back.** What is wrong in such a walk and was not in the one before the first (`Tags.base`) needs
 more than the literals. `tags.vl:turnsOff` asks which field that is of. At a store it is the one that the value goes to,
 in the walk that has the mistake (`Tags.uses`), so a function that stores in two kinds of records is asked for each.
-Where a whole record goes somewhere, it is each field that has other values on the two sides of what doesn't fit
-(`asked.vl:typesOf`), or any in these types where none has. In a function of another module, which reads literals, it is
-any of the records that the function takes. The question doesn't matter, but for a pattern that no record has, which the
-literals rightly refuse. The field then counts in no record that one test tells from that one (`Tags.beside`,
-`tags.vl:spreadOff`), and the module is walked once more. So a field only goes from asked to counting to not counting,
-and the walks end.
+Where a whole value goes somewhere, its type and the place's (`asked.vl:typesOf`) are compared part by part, each member
+of a union beside the one that it differs least from, and it is each field that holds other values in one than in the
+other (`misfits.vl:noteMisfits`). Where no field does, it is any in these types. A function of another module reads
+literals, so what is wrong there can name one alone: then it is the field with that literal in the records that the
+function, or one that calls it there, takes (`tags.vl:readBy`).
+
+The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. A place that was
+wrong in the first walk too may have a second cause, so there a field is taken back only where the two types differ in
+it. The field then counts in no record that one test tells from that one (`Tags.beside`, `tags.vl:spreadOff`), and the
+module is walked once more. So a field only goes from asked to counting to not counting, and the walks end.
 
 Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
 names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or
@@ -65,6 +69,8 @@ module that is refused with one of those in it is walked again with none before 
 
 ## Gaps
 
+- Where a function of another module takes records of two kinds with one literal in both, what it does with the one that it
+  read from the first takes back the field of the second too.
 - A field is known by its name and the names of all the fields of its record, so what takes it back in one counts for every
   new record of the module with the same names.
 - Records keep what the module that makes them gave them: an import with no written result has the bases, and so has a

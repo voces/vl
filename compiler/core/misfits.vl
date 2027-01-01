@@ -1,0 +1,181 @@
+// Where two types differ: the fields of their records that hold other values in one than in the other (`tags.vl`).
+
+import { includes, some } from "std:array"
+import { join as joinText } from "std:str"
+import { sortStable } from "../listutil"
+import { literalBase, membersOf, shapeOf, structure } from "./shapes"
+import { TypeNode, Types, pairKey, sortOf, typeAt } from "./table"
+import { slotType } from "./types"
+import { Run, isGone } from "./values"
+
+// What names field `name` of the records that have the fields `names`.
+export function tagKey(names: string[], name: string): string {
+  const all = names.slice(0, names.length)
+  sortStable(all, (a, b) => a < b)
+  return name + " of " + all.joinText(" ")
+}
+
+export function isLiteral(ts: Types, t: i32): boolean {
+  return ["strLit", "intLit", "boolLit"].includes(sortOf(ts, shapeOf(ts, t)))
+}
+
+// What `noteMisfits` finds: `fields`, as `tagKey` names them. `counts` has how many parts of two types differ, and is 0 for two
+// that are being compared, so that a type that holds itself ends.
+export type Misfits = { run: Run, fields: Set<string>, counts: Map<i64, i32> }
+
+export function newMisfits(run: Run): Misfits {
+  return { run, fields: Set(), counts: Map() }
+}
+
+// What the walks of known function `n` gave, and nothing for any other type.
+export function resultsOf(run: Run, n: TypeNode): i32[] {
+  const f = if n.form == "known" { run.funcs[n.name] } else { null }
+  if f == null { return [] }
+  return run.all.list
+    .filter((i) => i.decl == f.node && i.result >= 0 && !isGone(i.result))
+    .map((i) => i.result)
+}
+
+// Notes the fields that hold other values in `b` than in `a`, each member of `a` beside the one of `b` that differs least.
+export function noteMisfits(m: Misfits, a: i32, b: i32) {
+  noteIn(m, a, b, Set())
+}
+
+function noteIn(m: Misfits, a: i32, b: i32, seen: Set<i64>) {
+  const pair = pairKey(a, b)
+  if seen.has(pair) { return }
+  seen.add(pair)
+  for x in membersOf(m.run.ts, a) {
+    for y in nearest(m, x, membersOf(m.run.ts, b)) {
+      noteBetween(m, x, y, seen)
+    }
+  }
+}
+
+// Those of `all` that `x` differs least from.
+function nearest(m: Misfits, x: i32, all: i32[]): i32[] {
+  let least = -1
+  let out: i32[] = []
+  for y in all {
+    const n = between(m, x, y)
+    if least < 0 || n < least {
+      least = n
+      out = []
+    }
+    if n == least { out.push(y) }
+  }
+  return out
+}
+
+function noteBetween(m: Misfits, x: i32, y: i32, seen: Set<i64>) {
+  const ts = m.run.ts
+  const a = kindIn(ts, x)
+  const b = kindIn(ts, y)
+  if a.form == "record" && b.form == "record" {
+    for name, k in a.names {
+      const at = b.names.indexOf(name)
+      if at < 0 { continue }
+      if isOtherValue(ts, a.kids[k], b.kids[at]) {
+        m.fields.add(tagKey(a.names, name))
+        m.fields.add(tagKey(b.names, name))
+      } else {
+        noteIn(m, a.kids[k], b.kids[at], seen)
+      }
+    }
+    return
+  }
+  for p in partsBeside(m, a, b) { noteIn(m, p.a, p.b, seen) }
+}
+
+// How many parts of `a` differ from `b`, each member beside the one that differs least.
+function differ(m: Misfits, a: i32, b: i32): i32 {
+  if a == b { return 0 }
+  const pair = pairKey(a, b)
+  const had = m.counts[pair]
+  if had != null { return had }
+  m.counts[pair] = 0
+  let n = 0
+  for x in membersOf(m.run.ts, a) {
+    let least = 1000
+    for y in membersOf(m.run.ts, b) {
+      const one = between(m, x, y)
+      if one < least { least = one }
+    }
+    n += least
+  }
+  const all = if n > 1000 { 1000 } else { n }
+  m.counts[pair] = all
+  return all
+}
+
+// The same of `x` and `y`, a member of each.
+function between(m: Misfits, x: i32, y: i32): i32 {
+  const ts = m.run.ts
+  if structure(ts, slotType(ts, x)) == structure(ts, slotType(ts, y)) {
+    return 0
+  }
+  const a = kindIn(ts, x)
+  const b = kindIn(ts, y)
+  let n = 0
+  if a.form == "record" && b.form == "record" {
+    for name in b.names {
+      if !a.names.includes(name) { n += 1 }
+    }
+    for name, k in a.names {
+      const at = b.names.indexOf(name)
+      n += if at < 0 { 1 } else if isLeaf(ts, a.kids[k]) && isLeaf(ts, b.kids[at]) { if sameValues(ts, a.kids[k], b.kids[at]) { 0 } else { 1 } } else { differ(m, a.kids[k], b.kids[at]) }
+    }
+    return n
+  }
+  const parts = partsBeside(m, a, b)
+  if parts.length == 0 { return 1 }
+  for p in parts { n += differ(m, p.a, p.b) }
+  return n
+}
+
+type Beside = { a: i32, b: i32 }
+
+// The parts of `a` and `b`, two types that are no records, that stand for one another: those of two lists, maps or sets, and what two
+// functions give.
+function partsBeside(m: Misfits, a: TypeNode, b: TypeNode): Beside[] {
+  const out: Beside[] = []
+  const isFunc = (n: TypeNode) => n.form == "func" || n.form == "known"
+  if isFunc(a) && isFunc(b) {
+    for x in givenBy(m.run, a) {
+      for y in givenBy(m.run, b) { out.push({ a: x, b: y }) }
+    }
+  } else if a.form == b.form && a.kids.length == b.kids.length {
+    for x, k in a.kids { out.push({ a: x, b: b.kids[k] }) }
+  }
+  return out
+}
+
+// What a function of type `n` gives.
+function givenBy(run: Run, n: TypeNode): i32[] {
+  return if n.form == "known" { resultsOf(run, n) } else { n.kids.slice(n.kids.length - 1, n.kids.length) }
+}
+
+function kindIn(ts: Types, t: i32): TypeNode {
+  return typeAt(ts, structure(ts, slotType(ts, t)))
+}
+
+// Whether `a` and `b` are texts, numbers or truths of one base, and not of the same values.
+function isOtherValue(ts: Types, a: i32, b: i32): boolean {
+  if !isLeaf(ts, a) || !isLeaf(ts, b) || sameValues(ts, a, b) { return false }
+  const bases = membersOf(ts, b).map((y) => literalBase(ts, shapeOf(ts, y)))
+  return membersOf(ts, a).some(
+    (x) => bases.includes(literalBase(ts, shapeOf(ts, x))),
+  )
+}
+
+function isLeaf(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).every(
+    (m) => isLiteral(ts, m) || sortOf(ts, shapeOf(ts, m)) == "prim",
+  )
+}
+
+function sameValues(ts: Types, a: i32, b: i32): boolean {
+  const own = membersOf(ts, a).map((x) => shapeOf(ts, x))
+  const all = membersOf(ts, b).map((x) => shapeOf(ts, x))
+  return own.every((x) => all.includes(x)) && all.every((x) => own.includes(x))
+}
