@@ -1,4 +1,4 @@
-// scripts/migrate-division.vl names each file that the compiler didn't check because an import of it fails.
+// scripts/migrate-division.vl checks only files that no other one imports, and names each file that it couldn't check.
 
 import { expect, it, toEqual } from "std:test"
 import {
@@ -13,7 +13,7 @@ import { root, run } from "./support/meta"
 const START = "import { labelOf } from \"./labels\"\nfunction middle(lo: i32, hi: i32): i32 { return (lo + hi) / 2 }\nprint(middle(2, 9))\nprint(labelOf(0))\n"
 const LABELS = "import { LABELS } from \"./made/labels\"\nexport function labelOf(i: i32): string { return LABELS[i] }\n"
 
-function migrated(dir: string): string {
+function migrated(dir: string, code: i32): string {
   const r = run(
     dir,
     [
@@ -26,7 +26,7 @@ function migrated(dir: string): string {
       "app",
     ],
   )
-  expect(r.code).toEqual(0)
+  expect(r.code).toEqual(code)
   return r.out
 }
 
@@ -37,14 +37,56 @@ it(
     makeDir(dir + "/app/made")
     writeIn(dir, "app/labels.vl", LABELS)
     const start = writeIn(dir, "app/start.vl", START)
-    expect(migrated(dir)).toEqual(
-      "look: app/labels.vl:1:24 Cannot resolve import \"./made/labels\" (no module \"app/made/labels.vl\")\nnot checked: app/start.vl, since app/labels.vl fails\n0 divisions changed in 0 files, 1 to look at, 1 not checked because of another file\n",
+    expect(migrated(dir, 0)).toEqual(
+      "round 1: checking 1 of 2 files, which bring in the others\nround 2: checking 2 of 2 files, which bring in the others\nlook: app/labels.vl:1:24 Cannot resolve import \"./made/labels\" (no module \"app/made/labels.vl\")\nnot checked: app/start.vl, since app/labels.vl fails\n0 divisions changed in 0 files, 1 to look at, 1 not checked because of another file\n",
     )
     expect(readOrFail(start)).toEqual(START)
     writeIn(dir, "app/made/labels.vl", "export const LABELS = [\"a\", \"b\"]\n")
-    expect(migrated(dir)).toEqual(
-      "1 divisions changed in 1 files, 0 to look at, 0 not checked because of another file\n",
+    expect(migrated(dir, 0)).toEqual(
+      "round 1: checking 1 of 2 files, which bring in the others\n  changed 1 divisions in 1 files\nround 2: checking 1 of 2 files, which bring in the others\n1 divisions changed in 1 files, 0 to look at, 0 not checked because of another file\n",
     )
     expect(readOrFail(start)).toEqual(START.replace(") / 2", ") ~/ 2"))
+  },
+)
+
+it(
+  "the one file that brings in the others is checked, and a file that doesn't parse comes first",
+  () => {
+    const dir = scratchDir("migrate-division-tops")
+    makeDir(dir + "/app")
+    writeIn(dir, "vl.json", "")
+    const half = writeIn(
+      dir,
+      "app/half.vl",
+      "export function half(n: i32): i32 { return n / 2 }\n",
+    )
+    writeIn(
+      dir,
+      "app/third.vl",
+      "import { half } from \"root:app/half\"\nexport function third(n: i32): i32 { return half(n) / 3 }\n",
+    )
+    writeIn(
+      dir,
+      "app/start.vl",
+      "import { third } from \"./third\"\nprint(third(9)) / 2\nlet = 1\n",
+    )
+    const broken = migrated(dir, 1)
+    expect(broken.startsWith("repair first: app/start.vl: parse error [")).toEqual(
+      true,
+    )
+    expect(broken.endsWith("\nnothing changed; files that don't parse: 1\n")).toEqual(
+      true,
+    )
+    expect(readOrFail(half)).toEqual(
+      "export function half(n: i32): i32 { return n / 2 }\n",
+    )
+    writeIn(
+      dir,
+      "app/start.vl",
+      "import { third } from \"./third\"\nprint(third(9))\n",
+    )
+    expect(migrated(dir, 0)).toEqual(
+      "round 1: checking 1 of 3 files, which bring in the others\n  changed 2 divisions in 2 files\nround 2: checking 1 of 3 files, which bring in the others\n2 divisions changed in 2 files, 0 to look at, 0 not checked because of another file\n",
+    )
   },
 )
