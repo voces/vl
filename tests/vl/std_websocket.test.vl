@@ -1,0 +1,291 @@
+// The handshake of `std:websocket`. `tests/vl-seed/net/websocket.vl` has the connections.
+
+import { RawHandlers, Request, Response, testRequest } from "std:http"
+import { Socket, SocketHandlers, upgrade } from "std:websocket"
+import { decodeUtf8Lossy } from "std:utf8"
+import { repeat } from "std:str"
+import { describe, expect, fail, it, toBeTrue, toEqual } from "std:test"
+
+// The request of RFC 6455, section 1.3.
+function asked(origin: string | null = null): Request {
+  const q = testRequest("GET", "/chat")
+  q.headers["upgrade"] = "websocket"
+  q.headers["connection"] = "Upgrade"
+  q.headers["sec-websocket-version"] = "13"
+  q.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
+  if origin != null { q.headers["origin"] = origin }
+  return q
+}
+
+function answer(q: Request, origins: string[] | null = null): Response {
+  const none: SocketHandlers = {}
+  return upgrade(q, (_) => none, origins)
+}
+
+describe("upgrade", () => {
+  it("answers the request of the standard", () => {
+    const r = answer(asked())
+    expect(r.status).toEqual(101)
+    expect(r.headers["upgrade"]).toEqual("websocket")
+    expect(r.headers["sec-websocket-accept"]).toEqual(
+      "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    )
+    expect(r.takeOver != null).toBeTrue()
+  })
+
+  it("takes other protocols beside `websocket`, in any case", () => {
+    const q = asked()
+    q.headers["upgrade"] = "h2c, WebSocket"
+    expect(answer(q).status).toEqual(101)
+  })
+
+  it("refuses a request that asks for no WebSocket", () => {
+    const r = answer(testRequest("GET", "/chat"))
+    expect(r.status).toEqual(426)
+    expect(r.headers["sec-websocket-version"]).toEqual("13")
+    expect(r.takeOver == null).toBeTrue()
+    const other = asked()
+    other.headers["upgrade"] = "h2c"
+    expect(answer(other).status).toEqual(426)
+    const old = asked()
+    old.headers["sec-websocket-version"] = "8"
+    expect(answer(old).status).toEqual(426)
+    const post = asked()
+    post.method = "POST"
+    expect(answer(post).status).toEqual(426)
+  })
+
+  it("refuses a wrong key", () => {
+    for key in [
+      "", "abc", "dGhlIHNhbXBsZSBub25jZQ=", "dGhlIHNhbXBsZSBub25jZ!==",
+      "dGhlIHNhbXBsZSBub25jZQaa",
+    ] {
+      const q = asked()
+      q.headers["sec-websocket-key"] = key
+      expect(answer(q).status).toEqual(400)
+    }
+    const q = asked()
+    q.headers.delete("sec-websocket-key")
+    expect(answer(q).status).toEqual(400)
+  })
+
+  it("takes pages of its own host, and of those it is told", () => {
+    const status = (origin: string, host: string) => {
+      const q = asked(origin)
+      q.headers["host"] = host
+      return answer(q, ["https://game.example"]).status
+    }
+    expect(status("http://localhost:8080", "localhost:8080")).toEqual(101)
+    expect(status("https://A.example", "a.EXAMPLE")).toEqual(101)
+    expect(status("http://a.example", "a.example:80")).toEqual(101)
+    expect(status("https://a.example", "a.example:443")).toEqual(101)
+    expect(status("https://game.example", "127.0.0.1:8080")).toEqual(101)
+    expect(status("http://localhost:5173", "localhost:8080")).toEqual(403)
+    expect(status("http://game.example", "127.0.0.1:8080")).toEqual(403)
+    expect(status("https://a.example.evil", "a.example")).toEqual(403)
+    expect(status("https://evil/a.example", "a.example")).toEqual(403)
+    expect(status("a.example", "a.example")).toEqual(403)
+    expect(status("null", "a.example")).toEqual(403)
+  })
+
+  it("says how to let a page in, but not one that hides its address", () => {
+    const why = (origin: string) => decodeUtf8Lossy(answer(asked(origin)).body)
+    expect(why("http://localhost:5173")).toEqual(
+      "a page of http://localhost:5173 may not open this WebSocket. If it may, pass `origins: [\"http://localhost:5173\"]` to `upgrade`",
+    )
+    expect(why("null")).toEqual(
+      "a page that hides its address may not open this WebSocket",
+    )
+  })
+})
+
+// A socket over a connection that isn't there. `waiting` is what the client hasn't taken, and `takes` whether it takes more.
+type Trial = {
+  socket: Socket,
+  raw: RawHandlers,
+  sent: u8[][],
+  waiting: i64,
+  takes: boolean,
+  isOver: boolean,
+  log: string[],
+}
+
+function opened(): Trial {
+  const sent: u8[][] = []
+  const log: string[] = []
+  let socket: Socket | null = null
+  let t: Trial | null = null
+  const r = upgrade(
+    asked(),
+    (s) => {
+      socket = s
+      return {
+        message: (m) => {
+          log.push(if m is string { m } else { "\{m.length} bytes" })
+        },
+        close: (c) => { log.push("\{c.code} \{c.reason}") },
+      }
+    },
+    limits: { messageBytes: 10, unsentBytes: 100, pingSeconds: 2 },
+  )
+  const f = r.takeOver
+  if f == null { fail("no `takeOver`") }
+  const over = () => {
+    if t != null { t.isOver = true }
+  }
+  const raw = f(
+    {
+      send: (b) => {
+        if t != null && !t.takes { return }
+        sent.push(b.slice(0, b.length))
+        if t != null && t.waiting > 0 { t.waiting += b.length }
+      },
+      unsent: () => t?.waiting ?? 0,
+      end: over,
+      drop: over,
+    },
+  )
+  if socket == null { fail("no socket") }
+  const made: Trial = {
+    socket,
+    raw,
+    sent,
+    waiting: 0,
+    takes: true,
+    isOver: false,
+    log,
+  }
+  t = made
+  return made
+}
+
+function pass(t: Trial, seconds: i32) {
+  const f = t.raw.everySecond
+  for _ in 0 until seconds {
+    if f != null && !t.isOver { f() }
+  }
+}
+
+function gets(t: Trial, b: u8[]) {
+  const f = t.raw.data
+  f(b)
+}
+
+function ends(t: Trial): string[] {
+  const f = t.raw.close
+  if f != null { f(null) }
+  return t.log
+}
+
+// An empty answer to a ping, and a goodbye, with the mask 0.
+const pong: u8[] = [0x8a, 0x80, 0, 0, 0, 0]
+const bye: u8[] = [0x88, 0x82, 0, 0, 0, 0, 3, 232]
+
+describe("a socket", () => {
+  it("stays as long as the client answers pings", () => {
+    const t = opened()
+    for _ in 0 until 20 {
+      pass(t, 1)
+      gets(t, pong)
+    }
+    expect(t.isOver).toEqual(false)
+    expect(t.sent.length >= 9).toBeTrue()
+    expect(t.sent[0]).toEqual([0x89, 0])
+  })
+
+  it("ends when nothing comes, with a second more for a late answer", () => {
+    const t = opened()
+    pass(t, 2)
+    gets(t, pong)
+    pass(t, 1)
+    expect(t.isOver).toEqual(false)
+    pass(t, 5)
+    expect(t.isOver).toBeTrue()
+    expect(ends(t)).toEqual(["1006 no answer to a ping"])
+  })
+
+  it("ends when the client takes nothing, whatever it sends", () => {
+    for isClosing in [false, true] {
+      const t = opened()
+      t.waiting = 50
+      t.socket.send("a")
+      expect(t.socket.unsent()).toEqual(53)
+      if isClosing { t.socket.close() }
+      for _ in 0 until 6 {
+        pass(t, 1)
+        if !t.isOver { gets(t, pong) }
+      }
+      expect(t.isOver).toBeTrue()
+      expect(ends(t)).toEqual(["1006 nothing read for 2 seconds"])
+    }
+  })
+
+  it(
+    "ends when the other side has finished and takes nothing, while the program sends on",
+    () => {
+      const t = opened()
+      t.waiting = 50
+      t.socket.send("a")
+      t.takes = false
+      for _ in 0 until 6 {
+        if !t.isOver { t.socket.send("more") }
+        pass(t, 1)
+      }
+      expect(t.isOver).toBeTrue()
+    },
+  )
+
+  it("stays while a slow client takes something", () => {
+    const t = opened()
+    t.waiting = 90
+    for _ in 0 until 20 {
+      pass(t, 1)
+      t.waiting -= 3
+    }
+    expect(t.isOver).toEqual(false)
+  })
+
+  it(
+    "takes a message of any length, and the next one only if the client isn't behind",
+    () => {
+      const t = opened()
+      t.socket.send("x".repeat(1000))
+      expect(t.isOver).toEqual(false)
+      t.waiting = 101
+      t.socket.send("y")
+      expect(t.isOver).toBeTrue()
+      expect(ends(t)).toEqual(["1006 more than 100 bytes unread"])
+    },
+  )
+
+  it("waits for the client's goodbye, but not for long", () => {
+    const t = opened()
+    t.socket.close(4000, "é".repeat(100))
+    t.socket.send("never")
+    expect(t.sent.length).toEqual(1)
+    expect(t.sent[0].length).toEqual(2 + 2 + 122)
+    pass(t, 2)
+    expect(t.isOver).toEqual(false)
+    gets(t, bye)
+    expect(t.isOver).toBeTrue()
+    expect(t.sent.length).toEqual(1)
+    expect(ends(t)).toEqual(["1000 "])
+    const u = opened()
+    u.socket.close()
+    pass(u, 3)
+    expect(ends(u)).toEqual(["1006 no answer to the goodbye"])
+  })
+
+  it("says 1006 where a client breaks a rule after the goodbye", () => {
+    const t = opened()
+    t.socket.close(4000)
+    gets(t, [0x81, 0])
+    expect(ends(t)).toEqual(["1006 a frame without a mask"])
+  })
+
+  it("sends only UTF-8 as text", () => {
+    const t = opened()
+    t.socket.send("é".slice(0, 1))
+    expect(t.sent[0]).toEqual([0x81, 3, 0xef, 0xbf, 0xbd])
+  })
+})
