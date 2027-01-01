@@ -156,6 +156,7 @@ import {
   rendererWithin,
   strayRenderer,
   takersOf,
+  takesHolder,
   takesSelf,
 } from "./overloads"
 import {
@@ -253,6 +254,7 @@ import {
 import {
   ASKS_ON,
   LeftOut,
+  MethodKind,
   OWN,
   Value,
   Walk,
@@ -323,7 +325,7 @@ import {
 } from "./nulls"
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
-import { lookedAtBy, takenUnder } from "./free_names"
+import { lookedAtBy, takenByCall } from "./free_names"
 import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -580,30 +582,23 @@ function looksInto(w: Walk, a: Answer): boolean {
     && readThrough(w.ts, sig, sig) != 0
 }
 
-// What call `n` of built-in method `name` takes out of its receiver and uses, where `ways` is what is used of what it gives.
-function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
-  const out: Path[] = []
-  if isWriter(name) { return ITSELF }
-  if isListCall(name) {
-    for arg in n.callArgs {
-      const f = nodeAt(bare(arg))
-      if !(f is FuncDecl) { return ALL_OUT }
-      const p = if f.fnParams.length == 0 { null } else { nodeAt(f.fnParams[0]) }
-      if p is Param { out.push(...takenUnder(f.fnBody, p.parName, ["[]"])) }
-    }
+// What a call of method `name` means where the walk stands, whatever it is called on: where a function in scope may be meant,
+// that one.
+export function methodKind(w: Walk, name: string): MethodKind {
+  const own = bindingOf(w, name)
+  if own != null && !own.ahead { return "own" }
+  const all = meaningsOf(w, name).filter(
+    (a) => a.means == "function"
+      && (a.sig == null || a.sig.self && takesHolder(w.ts, a.sig)),
+  )
+  if all.length > 0 {
+    return if all.every((a) => isReader(w, a)) { "reader" } else { "own" }
   }
-  const gives = yieldOf(name)
-  if gives == "all" { return ALL_OUT }
-  if gives == "one" {
-    out.push(...ways.map((way) => ["[]"].concat(way)))
-  } else if gives == "each" {
-    // The second variable of a loop over a list is an index, and the first is what the container holds.
-    for way in ways {
-      if way.length == 0 { out.push(["[]"]) }
-      else if way[0] != "2" { out.push(["[]"].concat(way.slice(1))) }
-    }
+  if isWriter(name) || isListMethod(name) || yieldOf(name) != "all" {
+    return "built-in"
   }
-  return out
+  const std = publicsOf(w, "std:array", name)
+  return if std.length > 0 && std.every((a) => isReader(w, a)) { "reader" } else { "own" }
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
@@ -622,15 +617,12 @@ function methodOf(
   const r = receiverAt(w, of, selfFor(w, all, of), false)
   // What is used of what the call gives.
   const ways = if w.looked == bare(node) { w.waysOut } else { ITSELF }
-  let { x } = r
-  const uses = (taken: Path[]) => {
-    usesOut(w, r, taken)
-    x = r.x
-  }
+  const { x } = r
+  const uses = (taken: Path[]) => { usesOut(w, r, taken) }
   // What a built-in method hands out of a receiver that is good for a look alone is good for no more.
   const usesBuiltIn = () => {
     if !r.isLent { return }
-    uses(takenByCall(n, name, ways))
+    uses(takenByCall(w, n.callArgs, name, ways))
     if r.isLent
       && w.looked == bare(node)
       && ["one", "each"].includes(yieldOf(name)) {
