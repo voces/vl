@@ -163,6 +163,12 @@ dropped statement gives a scalar (`lint_facts.vl`). They are noted as
 findings are, the two about strings need only the callers there are, and they go to the linter's tables instead of the reader
 (`driver.vl:reportSite`).
 
+It asks, too, which fields the program's walks come to (`walks.vl:fieldsWalked`, from the `copies` of every
+instance that runs, std's included), since a field that only `toJson(x)` reads is no `unused-field`. A walk counts
+whatever its body does with the field: its name, its type or its place may decide the result. The names go to
+`LintRun.walked`, after a build too (`vl check --codegen`). It is null for a program with a mistake, whose walks may not all be known, and in
+the editor, which lints before it checks; then no declared type is told to have an unused field.
+
 The map question has no answer without a check to go with the lint, so `map-has-guard-reread` is not given
 in the editor, which lints before it checks.
 
@@ -176,6 +182,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 
 ## Gaps
 
+- `unused-field` goes by the name alone: a field `name` that `x.name` or a walk reads in one record is told in none.
 - `b ?? n` for a boolean `b` offers an "or" also for an `n` that is no boolean, since the type of a default that is never
   used is not known. It offers none for `x!`, `(x ?? c)`, an `if` or a cast, which may be booleans too.
 - The note on a missing `return` is also given where the body has a bare `return` elsewhere, which then needs a value too.

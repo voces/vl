@@ -42,7 +42,9 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `rings.vl`, `result_rings.vl` | whether a type rests on itself through `typeof`, by the declarations and by what functions gave | `compiler/core/rings.vl:ringOf`, `compiler/core/result_rings.vl:refuseRings` |
 | `typeofs.vl` | where a `typeof` stands in what a node spells | `compiler/core/typeofs.vl:typeofsAt` |
 | `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
-| `syntax.vl` | what is wrong with a number, an empty block or an `extern` whatever its type, and the longest chain of over 500 links | `compiler/core/syntax.vl:miswritten`, `compiler/core/syntax.vl:wrongExterns`, `compiler/core/syntax.vl:longestChain` |
+| `syntax.vl` | what is wrong with a number or an empty block whatever its type, and the longest chain of over 500 links | `compiler/core/syntax.vl:miswritten`, `compiler/core/syntax.vl:longestChain` |
+| `hosts.vl` | what the program takes from its host, and what is wrong with an `extern` | `compiler/core/hosts.vl:declareHosts`, `compiler/core/hosts.vl:hostCall` |
+| `crossing.vl` | how a value of a type goes to the host and back ([js-embed.md](../js-embed.md)) | `compiler/core/crossing.vl:crossingOf`, `compiler/core/crossing.vl:mayCross` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
 | `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
 | `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing, a method that gives nothing used as a value | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |

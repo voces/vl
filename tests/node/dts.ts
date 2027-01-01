@@ -84,13 +84,15 @@ const boundaryMatches = (wasm: string, text: string) => {
     [...abi.externs, ...abi.externGlobals].map((r) => r.name).sort(),
     importEntries(bytes).filter((i) => i.module === "extern").map((i) => i.name).sort(),
   );
-  // The JS type of each kind that an extern in the fixture has.
-  const JS = ["void", "number", "bigint", "number", "number", "boolean", "string", "Uint8Array"];
+  // The JS type of each kind.
+  const JS = ["void", "number", "bigint", "number", "number", "boolean", "string", "Uint8Array", "", "", "number", "number", "number", "number", "number", "bigint"];
+  const typeOf = (k: number, only: unknown[] | null) =>
+    (only ? only.map((x) => JSON.stringify(x)).join(" | ") : JS[k & 31]) + (k & 64 ? " | null" : "");
   const taken = text.split("export interface VlExterns {\n")[1];
   for (const r of abi.externs) {
-    const types = new RegExp(`^  ${r.name}\\??\\((.*)\\): (\\w+);$`, "m").exec(taken);
+    const types = new RegExp(`^  ${r.name}\\??\\((.*)\\): (.+);$`, "m").exec(taken);
     const params = types?.[1] ? types[1].split(", ").map((p) => p.split(": ")[1]) : [];
-    sameList(`VlExterns types of ${r.name}`, [...r.params, r.result].map((k) => JS[k]), [...params, types?.[2] ?? ""]);
+    sameList(`VlExterns types of ${r.name}`, [...r.params, r.result].map((k, i) => typeOf(k, r.only[i])), [...params, types?.[2] ?? ""]);
   }
   const exported = new Set(exportEntries(bytes).map((e) => e.name));
   const missing = [...abi.exports, ...abi.globals].filter((r) => !exported.has(r.name));
@@ -146,6 +148,7 @@ const imports: VlImports = {
     drawRect: (_x: number, _y: number, _w: number, _h: number) => {},
     isReady: () => 1,
     caption: (text: unknown, _icon: unknown) => text,
+    choose: (_last: unknown, _level: number) => null,
     frameBudget: new WebAssembly.Global({ value: "i32" }, 60),
     ticks: new WebAssembly.Global({ value: "i64", mutable: true }, 0n),
   },
@@ -206,6 +209,7 @@ const externs: VlExterns = {
   drawRect: () => {},
   isReady: () => true,
   caption: (text: string, icon: Uint8Array) => ${caption},
+  choose: (last, level) => last === "on" ? BigInt(level) : null,
   frameBudget: new WebAssembly.Global({ value: "i32" }, 60),
   ticks: new WebAssembly.Global({ value: "i64", mutable: true }, 0n),
 };

@@ -5,12 +5,14 @@
 import { keyedNamed } from "./table"
 import {
   ArrayLit,
+  BinExpr,
   Call,
   FuncDecl,
   Ident,
   LetDecl,
   ObjLit,
   StrLit,
+  Unary,
   declExported,
   tsTypeofOps,
   tsWritesParamNames,
@@ -24,6 +26,7 @@ import { walkedAt } from "./place"
 import { Instance, asideOf, isInside, newInstance } from "./record"
 import { namesKey, shapeOf } from "./shapes"
 import { settle } from "./solve"
+import { I32 } from "./table"
 import { funcOf, heldAt, slotType } from "./types"
 import {
   Binding,
@@ -31,6 +34,8 @@ import {
   Value,
   Walk,
   bare,
+  bindingOf,
+  factAt,
   finds,
   holderOf,
   isGone,
@@ -66,6 +71,26 @@ export function findsGiver(w: Walk, b: Binding, v: Value) {
   if n is LetDecl {
     finds(w, b.node, false, plainly("redundant-type", b.ty, b.node, n.letName))
   }
+}
+
+// Notes that the annotation of each `const` that the number at `node` reads says more than its value does: `node` goes to
+// a parameter that would take the number as an `i64`. `seen` holds the constants on the way.
+export function notesTyped(w: Walk, node: i32, seen: Set<i32>) {
+  if node < 0 { return }
+  const n = nodeAt(bare(node))
+  if n is Unary { notesTyped(w, n.unArg, seen) }
+  if n is BinExpr {
+    notesTyped(w, n.binLeft, seen)
+    notesTyped(w, n.binRight, seen)
+  }
+  if !(n is Ident) { return }
+  const at = bindingOf(w, n.identName)?.node
+    ?? answerOf(w, w.m, n.identName).node
+  const d = if at < 0 { null } else { nodeAt(at) }
+  if !(d is LetDecl) || d.letKw != "const" || seen.has(at) { return }
+  seen.add(at)
+  if d.letType < 0 { return notesTyped(w, d.letInit, seen) }
+  finds(w, at, false, plainly("redundant-type", I32, at, d.letName))
 }
 
 // Whether this walk leaves out the annotation of the binding at `node`.
@@ -104,6 +129,13 @@ function startsEmpty(node: i32): boolean {
 // `gotAlone` for a variable that functions share. Uses that this walk doesn't see may give an empty one its
 // type, and so may the place one to a record inside the value, unless a function's own text says the type.
 export function gotShared(w: Walk, node: i32, v: Value) {
+  // Without the annotation, a number that a call gives would be an `i64` where another function reads it.
+  const d = nodeAt(node)
+  if d is LetDecl
+    && d.letInit >= 0
+    && w.i.narrow.has(factAt(w, bare(d.letInit))) {
+    return
+  }
   const own = slotType(w.ts, v.ty)
   if !startsEmpty(node) && (heldAt(w.ts, own) == own || isSaidByCall(w, node)) {
     gotAlone(w, node, v, v.ty)

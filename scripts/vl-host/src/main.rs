@@ -2386,6 +2386,20 @@ fn start_guest_profile(engine: &Engine, module: &Module) -> Result<()> {
     Ok(())
 }
 
+/// Bumps `engine`'s epoch once per sample interval, until `stop` or the engine's end.
+fn sample_clock(engine: &Engine, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    let weak = engine.weak();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(GUEST_SAMPLE_INTERVAL);
+            match weak.upgrade() {
+                Some(engine) => engine.increment_epoch(),
+                None => break,
+            }
+        }
+    })
+}
+
 /// A sampler over `module` on `engine`, whose epoch a timer thread bumps every
 /// `GUEST_SAMPLE_INTERVAL`; stores on it sample from their deadline callbacks.
 fn start_sampler(
@@ -2401,19 +2415,7 @@ fn start_sampler(
         vec![(label.to_string(), module.clone())],
     )?)));
     let stop = Arc::new(AtomicBool::new(false));
-    let timer = {
-        let stop = stop.clone();
-        let weak = engine.weak();
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(GUEST_SAMPLE_INTERVAL);
-                match weak.upgrade() {
-                    Some(engine) => engine.increment_epoch(),
-                    None => break,
-                }
-            }
-        })
-    };
+    let timer = sample_clock(engine, stop.clone());
     Ok(GuestProfile {
         profiler,
         stop,
@@ -2682,8 +2684,9 @@ fn finish_guest_profile() {
 }
 
 /// What `vl run --profile` asked for, as the seed decided it (`profile-kind`): a
-/// Firefox-profiler JSON at `profile`, or a map Linux `perf` reads.
+/// Firefox-profiler JSON at `profile`, a report by source line, or a map Linux `perf` reads.
 enum ProgramProfile {
+    Lines,
     Json(String),
     Perf(ProfilingStrategy),
 }
@@ -2714,6 +2717,8 @@ static PROGRAM_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
 struct StackTally {
     samples: u64,
     by_name: std::collections::HashMap<String, (u64, u64)>,
+    /// How often each stack was seen, by its frames' module offsets, innermost first.
+    stacks: std::collections::HashMap<Vec<usize>, u64>,
 }
 
 impl StackTally {
@@ -2723,6 +2728,8 @@ impl StackTally {
             return;
         }
         self.samples += 1;
+        let offsets = frames.iter().filter_map(|f| f.module_offset()).collect();
+        *self.stacks.entry(offsets).or_default() += 1;
         let name = |f: &FrameInfo| match f.func_name() {
             Some(n) => n.to_string(),
             None => format!("wasm-function[{}]", f.func_index()),
@@ -2767,6 +2774,53 @@ static PROGRAM_TALLY: Mutex<Option<StackTally>> = Mutex::new(None);
 /// How many functions `vl run --profile`'s stderr summary lists.
 const PROFILE_TOP: usize = 10;
 
+/// The export of a module that counts its objects by line (`compiler/line_counts.vl`).
+const LINE_COUNTS: &str = "vl:counts";
+
+/// The counts of a `--profile=lines` program, read when it ends.
+static LINES_MADE: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// Keeps what `counts`, the module's `LINE_COUNTS` global, holds. A module that counts nothing has
+/// none.
+fn note_line_counts(mut cx: impl AsContextMut<Data = ()>, counts: Option<Extern>) {
+    let Some(Extern::Global(g)) = counts else {
+        return;
+    };
+    let mut cx = RootScope::new(&mut cx);
+    let Val::AnyRef(Some(r)) = g.get(&mut cx) else {
+        return;
+    };
+    let array = r.to_rooted(&mut cx).and_then(|r| r.unwrap_array(&cx)?.to_rooted(&mut cx));
+    let Ok(array) = array else {
+        return;
+    };
+    let counts = match array.elems(&mut cx) {
+        Ok(vs) => vs.filter_map(|v| v.i64()).collect(),
+        Err(_) => Vec::new(),
+    };
+    *LINES_MADE.lock().unwrap() = counts;
+}
+
+/// The report of a `--profile=lines` run whose stacks are `stacks`, as the seed makes it
+/// (`compiler/line_report.vl`).
+fn line_report(stacks: &std::collections::HashMap<Vec<usize>, u64>) -> Result<String> {
+    let words = |ns: &mut dyn Iterator<Item = String>| ns.collect::<Vec<_>>().join(" ");
+    let mut said = words(&mut LINES_MADE.lock().unwrap().iter().map(|n| n.to_string()));
+    if said.is_empty() {
+        bail!("`--profile=lines` reports on a program run from its source, and this module counts nothing");
+    }
+    for (frames, n) in stacks {
+        said.push('\n');
+        said.push_str(&format!("{n} "));
+        said.push_str(&words(&mut frames.iter().map(|f| f.to_string())));
+    }
+    let mut g = load_compiler(&copying_seed_engine()?, &report_seed())?.0;
+    src_rows_load(&mut g, SRC_MODULE.lock().unwrap().as_deref().unwrap_or_default())?;
+    g.call("lineInReset", ())?;
+    g.commit("lineIn", &said)?;
+    g.text("lineReport")
+}
+
 /// When this process began: `vl run --profile`'s compile time runs from here.
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -2798,7 +2852,12 @@ fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
     if let ProgramProfile::Json(out_path) = &run.profile {
         *PROGRAM_PROFILE.lock().unwrap() =
             Some(start_sampler(engine, "program", module, out_path.clone())?);
+    }
+    if !matches!(run.profile, ProgramProfile::Perf(_)) {
         *PROGRAM_TALLY.lock().unwrap() = Some(StackTally::default());
+    }
+    if matches!(run.profile, ProgramProfile::Lines) {
+        sample_clock(engine, Arc::default());
     }
     Ok(())
 }
@@ -2835,9 +2894,9 @@ fn arm_program_store(store: &mut Store<()>) {
             if let Some(p) = p.lock().unwrap().as_mut() {
                 p.sample(&cx, GUEST_SAMPLE_INTERVAL);
             }
-            if let Some(t) = PROGRAM_TALLY.lock().unwrap().as_mut() {
-                t.add(&WasmBacktrace::capture(&cx));
-            }
+        }
+        if let Some(t) = PROGRAM_TALLY.lock().unwrap().as_mut() {
+            t.add(&WasmBacktrace::capture(&cx));
         }
         Ok(UpdateDeadline::Continue(1))
     });
@@ -2881,11 +2940,17 @@ fn finish_program_profile() {
             "vl: profile: wrote /tmp/perf-{}.map, which `perf report` reads",
             std::process::id()
         ),
-        ProgramProfile::Json(_) => {
+        ProgramProfile::Json(_) | ProgramProfile::Lines => {
             if let Some(g) = PROGRAM_PROFILE.lock().unwrap().take() {
                 write_sampler(g);
             }
-            if let Some(t) = PROGRAM_TALLY.lock().unwrap().take() {
+            let tally = PROGRAM_TALLY.lock().unwrap().take();
+            if let (ProgramProfile::Lines, Some(t)) = (&run.profile, &tally) {
+                match line_report(&t.stacks) {
+                    Ok(text) => eprint!("{text}"),
+                    Err(e) => eprintln!("vl: profile: {e}"),
+                }
+            } else if let Some(t) = tally {
                 for line in t.report(PROFILE_TOP) {
                     eprintln!("{line}");
                 }
@@ -3699,10 +3764,12 @@ fn floor_fs_write_from(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<
 }
 
 /// `__proc_exit__(code)` — end the process now, its streams flushed. Never returns.
-fn floor_proc_exit(_f: &Floor, _c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
+fn floor_proc_exit(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
     use std::io::Write;
     let code = int(&a[0])?;
     stdout_or_stop(std::io::stdout().flush());
+    let counts = c.get_export(LINE_COUNTS);
+    note_line_counts(&mut *c, counts);
     finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
@@ -3798,6 +3865,11 @@ fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
     )
 }
 
+/// The instances of the store that trapped with `e`, for a trap in a start function.
+fn trapped_in(e: &Error) -> Vec<Instance> {
+    e.downcast_ref::<WasmCoreDump>().map(|d| d.instances().to_vec()).unwrap_or_default()
+}
+
 /// An index that failed on its way to a trap (diagnostics.md D6.5), as the reason a host
 /// reports: what the module's exported `__vl_trap_index__` and `__vl_trap_length__` hold when the
 /// length is not -1, cleared once read. `inst` is the instance called; with none, after a trap in
@@ -3805,7 +3877,7 @@ fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
 fn failed_index(store: &mut Store<()>, inst: Option<Instance>, e: &Error) -> Option<String> {
     let insts = match inst {
         Some(i) => vec![i],
-        None => e.downcast_ref::<WasmCoreDump>()?.instances().to_vec(),
+        None => trapped_in(e),
     };
     insts.iter().find_map(|i| {
         let at = i.get_global(&mut *store, "__vl_trap_index__")?;
@@ -4699,11 +4771,18 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
     const ABI_GENS: std::ops::RangeInclusive<u8> = 1..=2;
     const ABI_BOOL: u8 = 5;
     const ABI_SCALAR: u8 = 9;
-    // A kind-9 byte is followed by its domain key, a ULEB.
+    // The value is one of those listed behind its kind.
+    const ABI_CHOICE: u8 = 0x20;
+    // A kind-9 byte is followed by its domain key, a ULEB, and a choice by its values.
     fn kind(r: &mut BinaryReader) -> wasmparser::Result<u8> {
         let k = r.read_u8()?;
         if k == ABI_SCALAR {
             r.read_var_u32()?;
+        }
+        if k & ABI_CHOICE != 0 {
+            for _ in 0..r.read_var_u32()? {
+                r.read_string()?;
+            }
         }
         Ok(k)
     }
@@ -4876,6 +4955,11 @@ fn instantiate_program(
     register_extern_imports(&mut linker, &mut store, module, ext_bools)?;
     let ran = linker.instantiate(&mut store, module);
     // The window's bytes go out before any report; before a trap's, a failed send is dropped.
+    let counts = match &ran {
+        Ok(inst) => inst.get_export(&mut store, LINE_COUNTS),
+        Err(e) => trapped_in(e).iter().find_map(|i| i.get_export(&mut store, LINE_COUNTS)),
+    };
+    note_line_counts(&mut store, counts);
     match &ran {
         Ok(inst) => {
             if let Some(w) = io_win_of_instance(&mut store, inst) {
@@ -5018,6 +5102,7 @@ impl RunReq {
             "" => return None,
             "perfmap" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
             "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
+            "lines" => ProgramProfile::Lines,
             _ => ProgramProfile::Json(self.field(3).to_string()),
         })
     }
@@ -5030,7 +5115,7 @@ fn program_engine(req: &RunReq) -> Result<Engine> {
     let collector = run_collector()?;
     let mut cfg = gc_engine_config(collector, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
     match &profile {
-        Some(ProgramProfile::Json(_)) => {
+        Some(ProgramProfile::Json(_) | ProgramProfile::Lines) => {
             cfg.epoch_interruption(true);
         }
         Some(ProgramProfile::Perf(strategy)) => {

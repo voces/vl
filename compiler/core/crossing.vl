@@ -1,0 +1,122 @@
+// How a value of a type goes to the host and back (docs/architecture/js-embed.md). `vl-abi`, the helpers that a file
+// gives its host, `vl build --dts` and the check of an `extern`'s types all ask here.
+
+import {
+  ABI_BOOL,
+  ABI_F32,
+  ABI_F64,
+  ABI_I16,
+  ABI_I32,
+  ABI_I64,
+  ABI_I8,
+  ABI_REF,
+  ABI_SCALAR,
+  ABI_STR,
+  ABI_U16,
+  ABI_U32,
+  ABI_U64,
+  ABI_U8,
+  ABI_U8S,
+  ABI_VOID,
+} from "../abi_kinds"
+import { every, indexOf, some } from "std:array"
+import {
+  SMALLS,
+  isLiteral,
+  isNew,
+  literalBase,
+  membersOf,
+  rootOf,
+  shapeOf,
+  structure,
+} from "./shapes"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  U32,
+  U64,
+  U8,
+  VOID,
+  sortOf,
+  typeAt,
+} from "./table"
+import { slotType } from "./types"
+
+// A value crosses as its `kind`, or as null where it is null and `orNull`. Where it is one of a few written values, these
+// are the literal types `only`.
+export type Crossing = { kind: i32, orNull: boolean, only: i32[] }
+
+const NUMBERS = [I32, I64, F32, F64, BOOL, ...SMALLS, U32, U64]
+const NUMBER_KINDS = [
+  ABI_I32,
+  ABI_I64,
+  ABI_F32,
+  ABI_F64,
+  ABI_BOOL,
+  ABI_U8,
+  ABI_I8,
+  ABI_U16,
+  ABI_I16,
+  ABI_U32,
+  ABI_U64,
+]
+
+// The number type or `boolean` that crosses as `kind`, or NEVER.
+export function numberOfKind(kind: i32): i32 {
+  const at = NUMBER_KINDS.indexOf(kind)
+  return if at < 0 { NEVER } else { NUMBERS[at] }
+}
+
+// How a value of type `t` crosses.
+export function crossingOf(ts: Types, t: i32): Crossing {
+  const alone = (kind: i32): Crossing => ({ kind, orNull: false, only: [] })
+  const ms = membersOf(ts, slotType(ts, t))
+  const own = ms.filter((m) => m != NULL)
+  if own.length == 0 { return alone(kindOf(ts, t)) }
+  const orNull = own.length < ms.length
+  const only = own.map((m) => structure(ts, m))
+  const base = literalBase(ts, only[0])
+  // Values of several types are stored in boxes.
+  if only.every((m) => isLiteral(ts, m) && literalBase(ts, m) == base) {
+    return { kind: kindOf(ts, base), orNull, only }
+  }
+  if !orNull { return alone(kindOf(ts, t)) }
+  const kind = if own.length == 1 { kindOf(ts, own[0]) } else { ABI_REF }
+  return if kind == ABI_SCALAR || kind == ABI_REF { alone(ABI_REF) } else { { kind, orNull, only: [] } }
+}
+
+// Whether an `extern function` may take or give a `t`.
+export function mayCross(ts: Types, t: i32): boolean {
+  const kind = crossingOf(ts, t).kind
+  return kind != ABI_REF
+    && kind != ABI_SCALAR
+    && !membersOf(ts, slotType(ts, t)).some((m) => isNew(ts, m))
+}
+
+// Whether `t` is a choice of literals. Their storage doesn't say which of them a value may be, so
+// the engine can't refuse one of another choice.
+function isChoice(ts: Types, t: i32): boolean {
+  return membersOf(ts, rootOf(ts, t)).every(
+    (m) => isLiteral(ts, structure(ts, m)),
+  )
+}
+
+// The kind of a type that is not null beside another, and no choice of literals but a nominal or a mixed one.
+function kindOf(ts: Types, t: i32): i32 {
+  if t == VOID || t == NEVER { return ABI_VOID }
+  const known = NUMBERS.indexOf(shapeOf(ts, t))
+  if known >= 0 { return NUMBER_KINDS[known] }
+  if rootOf(ts, t) == STR { return ABI_STR }
+  const n = typeAt(ts, structure(ts, rootOf(ts, slotType(ts, t))))
+  if n.form == "list" && shapeOf(ts, n.kids[0]) == U8 { return ABI_U8S }
+  if n.form == "func" || isChoice(ts, t) { return ABI_SCALAR }
+  // What is left of the primitives is a number type with a name of its own, or a vector.
+  return if sortOf(ts, structure(ts, rootOf(ts, t))) == "prim" { ABI_SCALAR } else { ABI_REF }
+}
