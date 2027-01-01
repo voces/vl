@@ -6,7 +6,8 @@
 
 /**
  * The highest `vl-abi` generation this loader reads (from 1), and the highest crossing kind it knows.
- * In a module of generation 2 an extern takes or gives more than an `i32` to a `boolean`, or a kind has a flag.
+ * In a module of generation 2 an extern takes or gives more than an `i32` to a `boolean`, a kind has a flag, or a
+ * record or list is read in place.
  */
 export const ABI_GENERATION = 2;
 const KIND_MAX = 15;
@@ -35,7 +36,10 @@ export class VlLoadError extends Error {
  *   A kind in `params` and `result` has its flags. `only[i]` has the values of position `i`, where it takes only some.
  *   `keys[i]` is the domain key of kind-9 position `i` (the result last), or the type number of a
  *   kind-8 one where the module says which types may stand in for which (`goes`), else 0.
- * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[], goes: Set<number>[] | null }} Abi
+ * @typedef {{ list: boolean, type: number, names: string[], kinds: number[], keys: number[] }} AbiLive
+ *   A type of records, or of lists, that JavaScript reads in place: its type number, and how each field, or an element,
+ *   crosses, as in `AbiRow`.
+ * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[], lives: AbiLive[], goes: Set<number>[] | null }} Abi
  * @typedef {{
  *   print?: (line: string) => void,
  *   trap?: (reason: string) => void,
@@ -160,6 +164,11 @@ export function readAbi(b) {
     if (gen < 1 || gen > ABI_GENERATION) {
       throw new VlLoadError(`${TOO_OLD} (vl-abi generation ${gen}; this loader reads 1 to ${ABI_GENERATION})`);
     }
+    const position = () => {
+      const kind = b[at.p++];
+      const only = kind & CHOICE ? Array.from({ length: uleb(b, at) }, () => written(kind & ~(CHOICE | OR_NULL), nameAt(b, at))) : null;
+      return { kind, only, key: kind === SCALAR ? uleb(b, at) : 0 };
+    };
     /** @returns {AbiRow[]} */
     const vector = () => {
       const rows = [];
@@ -170,10 +179,10 @@ export function readAbi(b) {
         /** @type {(unknown[] | null)[]} */
         const only = [];
         const kind = () => {
-          const k = b[at.p++];
-          only.push(k & CHOICE ? Array.from({ length: uleb(b, at) }, () => written(k & ~(CHOICE | OR_NULL), nameAt(b, at))) : null);
-          keys.push(k === SCALAR ? uleb(b, at) : 0);
-          return k;
+          const p = position();
+          only.push(p.only);
+          keys.push(p.key);
+          return p.kind;
         };
         const params = [];
         for (let k = uleb(b, at); k > 0; k--) params.push(kind());
@@ -182,9 +191,19 @@ export function readAbi(b) {
       return rows;
     };
     /** @type {Abi} */
-    const abi = { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector(), goes: null };
+    const abi = { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector(), lives: [], goes: null };
+    for (let n = gen > 1 ? uleb(b, at) : 0; n > 0; n--) {
+      const live = { list: b[at.p++] === 1, type: uleb(b, at), names: /** @type {string[]} */ ([]), kinds: /** @type {number[]} */ ([]), keys: /** @type {number[]} */ ([]) };
+      for (let k = uleb(b, at); k > 0; k--) {
+        live.names.push(nameAt(b, at));
+        const { kind, key } = position();
+        live.kinds.push(kind);
+        live.keys.push(key);
+      }
+      abi.lives.push(live);
+    }
     if (at.p < s.end) {
-      for (const row of [...abi.exports, ...abi.globals]) {
+      for (const row of [...abi.exports, ...abi.globals, ...abi.lives]) {
         row.keys = row.keys.map((key) => uleb(b, at) || key);
       }
       abi.goes = [new Set()];
@@ -439,7 +458,7 @@ const named = (k, only) => {
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, some(k: number, v: unknown): unknown, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, some(k: number, v: unknown): unknown, held(v: unknown): { type: number, raw: unknown } | null, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  * @param {unknown[] | null} [only] the values of a position that takes only some
  * @param {boolean} [orNull] whether it takes null too, for an error
@@ -486,7 +505,12 @@ function inbound(k, v, where, cx, key = 0, only = null, orNull = false) {
     case U8S:
       if (!(v instanceof Uint8Array)) throw bad();
       return cx.toU8(v);
-    case REF:
+    case REF: {
+      const live = cx.held(v);
+      if (live) {
+        if (!cx.goes?.[live.type].has(key)) throw new VlLoadError(`${where}: the value was handed out at a position of another type`);
+        return live.raw;
+      }
       if (v !== null && !(typeof v === "object" && cx.brand.has(v))) {
         throw new VlLoadError(`${where}: the value is not one this instance handed out`);
       }
@@ -494,6 +518,7 @@ function inbound(k, v, where, cx, key = 0, only = null, orNull = false) {
         throw new VlLoadError(`${where}: the value was handed out at a position of another type`);
       }
       return v;
+    }
     case SCALAR: {
       // A token crosses back only into a position of its own domain; key 0 (a function value,
       // whose numbering is per tag family) crosses back nowhere.
@@ -518,7 +543,7 @@ function inbound(k, v, where, cx, key = 0, only = null, orNull = false) {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, value(k: number, v: unknown): unknown, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, value(k: number, v: unknown): unknown, shows: ((raw: any) => object)[], brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  * @returns {any}
  */
@@ -545,6 +570,7 @@ function outbound(k, v, where, cx, key = 0) {
     case U64:
       return BigInt.asUintN(64, v);
     case REF:
+      if (v !== null && cx.shows[key]) return cx.shows[key](v);
       if (v !== null && typeof v === "object") {
         const had = cx.brand.get(v);
         if (had) had.add(key);
@@ -564,6 +590,194 @@ function outbound(k, v, where, cx, key = 0) {
       }
       return v;
   }
+}
+
+// ── live objects ─────────────────────────────────────────────────────────────
+
+const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+const unchanged = (/** @type {string} */ what) =>
+  new TypeError(`${what} can't be changed from JavaScript: export a function that changes it`);
+
+/**
+ * What Node prints for a live object: one copy of it during a print, brought up to date, so that Node finds cycles. Held
+ * weakly, since a copy of a list keeps its records.
+ * @type {WeakMap<object, WeakRef<object>>}
+ */
+const printed = new WeakMap();
+/** @param {object} live @param {object} now its parts @param {object} none an empty object or list */
+const printedAs = (live, now, none) => {
+  const copy = printed.get(live)?.deref() ?? none;
+  printed.set(live, new WeakRef(copy));
+  if (Array.isArray(copy)) copy.length = 0;
+  return Object.defineProperties(copy, Object.getOwnPropertyDescriptors(now));
+};
+
+/** The target of a live list's proxy. Node prints a proxy by its target's `INSPECT`. */
+class ListTarget extends Array {
+  [INSPECT]() {
+    return printedAs(this, [...this], []);
+  }
+}
+
+/**
+ * The JavaScript objects that show records and lists in place. A record has one object at each type that it is handed
+ * out at: its fields are accessors of the object's own, so that `{ ...u }`, `JSON.stringify` and `structuredClone` see
+ * them, and each calls the module. The record itself keeps the first object in a slot, since a `WeakMap` with many short-lived
+ * keys makes the engine's collector stop for long. A list is a `Proxy` over an array, which asks the module for each
+ * element; it has no slot.
+ * @param {Abi | null} abi
+ * @param {() => Record<string, any>} helpers the module's exports
+ * @param {(kind: number, key: number, v: any, where: string) => any} out a value of the module's as it crosses
+ */
+function liveObjects(abi, helpers, out) {
+  const TYPE = Symbol("vl type");
+  /** What each live type calls its objects' record or list, by type number. @type {symbol[]} */
+  const raws = [];
+  /** @type {((raw: any) => object)[]} */
+  const shows = [];
+  abi?.lives.forEach((live, n) => {
+    const RAW = Symbol("vl value");
+    raws[live.type] = RAW;
+    /** @type {((raw: any) => object) | null} */
+    let show = null;
+    shows[live.type] = (raw) => (show ??= (live.list ? listShow : recordShow)(live, `__vl_live${n}_`, RAW))(raw);
+  });
+
+  /** @param {(raw: any) => object} make @returns {(raw: any) => any} */
+  const kept = (make) => {
+    const all = new WeakMap();
+    return (raw) => {
+      let o = all.get(raw);
+      if (!o) all.set(raw, o = make(raw));
+      return o;
+    };
+  };
+
+  /** @param {AbiLive} live @param {string} prefix @param {symbol} RAW */
+  function recordShow(live, prefix, RAW) {
+    const x = helpers();
+    /** @type {PropertyDescriptorMap} */
+    const fields = Object.create(null);
+    live.names.forEach((name, i) => {
+      const read = x[`${prefix}${i}__`];
+      const kind = live.kinds[i], key = live.keys[i], where = `field \`${name}\``;
+      const isNumber = kind >= I32 && kind <= F64 || kind > SCALAR && kind < U32;
+      fields[name] = {
+        enumerable: true,
+        get: isNumber
+          ? /** @this {any} */ function () {
+            return read(this[RAW]);
+          }
+          : /** @this {any} */ function () {
+            return out(kind, key, read(this[RAW]), where);
+          },
+        set() {
+          throw unchanged(where);
+        },
+      };
+    });
+    const base = Object.create(Object.prototype, {
+      [TYPE]: { value: live.type },
+      [INSPECT]: {
+        value() {
+          return printedAs(this, { ...this }, {});
+        },
+      },
+    });
+    const proto = new Proxy(base, {
+      set(_, name) {
+        throw new TypeError(`a vl record has no field \`${String(name)}\`, and can't be changed from JavaScript`);
+      },
+    });
+    const make = (/** @type {any} */ raw) =>
+      Object.defineProperty(Object.defineProperties(Object.create(proto), fields), RAW, { value: raw });
+    const read = x[`${prefix}read__`], write = x[`${prefix}write__`];
+    const other = kept(make);
+    return (/** @type {any} */ raw) => {
+      const had = read(raw);
+      if (had === null) {
+        const o = make(raw);
+        write(raw, o);
+        return o;
+      }
+      // One that was handed out at another type first has that object in its slot.
+      return had[RAW] === undefined ? other(raw) : had;
+    };
+  }
+
+  /** @param {AbiLive} live @param {string} prefix @param {symbol} RAW */
+  function listShow(live, prefix, RAW) {
+    const x = helpers();
+    /** @type {(raw: any) => number} */
+    const size = x[`${prefix}size__`];
+    const at = x[`${prefix}at__`];
+    const one = (/** @type {any} */ raw, /** @type {number} */ i) => out(live.kinds[0], live.keys[0], at(raw, i), "a list's element");
+    /** The index that property `k` is, or -1. @param {string | symbol} k */
+    const index = (k) => {
+      if (typeof k !== "string") return -1;
+      const c = k.charCodeAt(0);
+      if (!(c >= 48 && c <= 57)) return -1;
+      const i = Number(k);
+      return Number.isInteger(i) && String(i) === k ? i : -1;
+    };
+    /** @type {Record<string | symbol, unknown>} */
+    const own = {
+      at(/** @type {number} */ i) {
+        const raw = /** @type {any} */ (this)[RAW];
+        const n = size(raw);
+        i = Math.trunc(i) || 0;
+        if (i < 0) i += n;
+        return i >= 0 && i < n ? one(raw, i) : undefined;
+      },
+      *[Symbol.iterator]() {
+        const raw = /** @type {any} */ (this)[RAW];
+        for (let i = 0; i < size(raw); i++) yield one(raw, i);
+      },
+    };
+    own.values = own[Symbol.iterator];
+    const no = () => {
+      throw unchanged("a vl list");
+    };
+    /** @type {ProxyHandler<any>} */
+    const handler = {
+      get(t, k, self) {
+        const i = index(k);
+        if (i >= 0) return i < size(t[RAW]) ? one(t[RAW], i) : undefined;
+        if (k === "length") return size(t[RAW]);
+        if (k === RAW) return t[RAW];
+        if (k === TYPE) return live.type;
+        return Object.hasOwn(own, k) ? own[k] : Reflect.get(Array.prototype, k, self);
+      },
+      has(t, k) {
+        const i = index(k);
+        return i >= 0 ? i < size(t[RAW]) : k === "length" || k in Array.prototype;
+      },
+      ownKeys: (t) => [...Array(size(t[RAW])).keys()].map(String).concat("length"),
+      getOwnPropertyDescriptor(t, k) {
+        if (k === "length") return { value: size(t[RAW]), writable: true, enumerable: false, configurable: false };
+        const i = index(k);
+        return i >= 0 && i < size(t[RAW])
+          ? { value: one(t[RAW], i), enumerable: true, configurable: true, writable: false }
+          : undefined;
+      },
+      getPrototypeOf: () => Array.prototype,
+      set: no,
+      deleteProperty: no,
+      defineProperty: no,
+      setPrototypeOf: no,
+      preventExtensions: no,
+    };
+    return kept((raw) => new Proxy(Object.defineProperty(new ListTarget(), RAW, { value: raw, configurable: true }), handler));
+  }
+
+  return {
+    shows,
+    /** The record or list that `v` shows, and its type number, or null. @param {any} v */
+    held(v) {
+      const type = v !== null && typeof v === "object" ? v[TYPE] : undefined;
+      return type === undefined ? null : { type, raw: v[raws[type]] };
+    },
+  };
 }
 
 // ── bulk copies ──────────────────────────────────────────────────────────────
@@ -786,8 +1000,11 @@ export async function load(source, options = {}) {
   let made;
   /** The bulk copier for `n` bytes, made at the first use. @param {number} n */
   const copier = (n) => (n < BULK_MIN ? null : (made === undefined ? (made = copierFor(helpers())) : made));
+  const lives = liveObjects(abi, helpers, (kind, key, v, where) => outbound(kind, v, where, cx, key));
   const cx = {
     brand,
+    shows: lives.shows,
+    held: lives.held,
     goes: abi?.goes,
     scalars: new WeakMap(),
     /** @param {Uint8Array} b */

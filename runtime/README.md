@@ -32,7 +32,10 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
   value is checked when the module loads; a later write to a mutable one is not checked.
 - A value outside its kind is refused by name (`VlLoadError`): an `i32` argument of `1.5`, a
   `boolean` argument of `1`, a string with a lone surrogate.
-- A record, list or other reference crosses as an opaque value. It can be passed back only to
+- A record or a list that an export returns is read in place: `vl.exports.units()[0].hp` is the value of that moment.
+  JavaScript can't change it: a write throws, and a program exports functions that make changes. `structuredClone` takes
+  a record, but not a list: clone `[...list]`. This needs version 0.2.0.
+- A map, a union or another reference crosses as an opaque value. It can be passed back only to
   the instance that returned it. So does a value the module holds as a number but whose type is
   not one (`boolean | null`, a literal union, a function value): JS gets a token object.
 - The program's top level runs after the instance exists, so an extern it calls can read
@@ -56,7 +59,7 @@ its `ABI_GENERATION`, or with a crossing kind it does not know, and says to upda
 reads new kinds and generations; a major release drops a generation.
 
 Generation 2 is a module with an extern that takes or returns more than an `i32`, `i64`, `f32`, `f64` or
-`boolean`, or with an export that has a choice (`"on" | "off"`) or `| null`. It needs
+`boolean`, with an export that has a choice (`"on" | "off"`) or `| null`, or with one that returns a record or a list. It needs
 version 0.2.0. Any other module is of generation 1.
 
 ## Publishing
