@@ -23,6 +23,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord` | `stmts.vl`, `exprs.vl` |
+| the field that a write of `x.[f]` names | `compiler/core/walks.vl:walkedPlace` | `exprs.vl` |
 | the copy, and so the field, that a walk's variable means | `compiler/core/values.vl:copyFor` | `walks.vl`, `nulls.vl:partName`, `tops.vl:partType` |
 | whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
@@ -107,8 +108,9 @@ into `x`, `readonly` fields and the facts that end are decided there, and by not
 construction must be of the very type walked. What is known of `x.[f]` is what is known of that field by its name
 (`nulls.vl:partName`), and a fault keeps the field that each walk was at (`Fault.turns`), which its sentence names.
 
-**Reads only.** But for `x.[f]`, whose writes are checked against the field. What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
-write through a value of a type parameter that its function looks at is refused by its text (T9.11e).
+**Writes through a looked-at value.** What fits a pattern may be `readonly`, or hold narrower values than the pattern
+says, so a write through a value of a type parameter that its function looks at is refused by its text (T9.11e). A
+write of `x.[f]` is not: it is checked against that field.
 
 ## Prevents by construction
 

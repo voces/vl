@@ -1805,8 +1805,8 @@ const p: { b: i32, a: f64 } = { b: 1, a: 2.5 }
 print(names(p)) // prints ab
 ```
 
-`T` is any type that is one record: a type parameter, the name of a type, or `typeof x` for the type of a value
-([T11.1](#t11-1)). `: F` names the field's type. A walk that does not need the name leaves it out:
+`T` is any type that is one record: a type parameter, the name of a type, the `F` of a walk around it, or `typeof x`
+for the type that `x` is declared with ([T11.1](#t11-1)). `: F` names the field's type. A walk that does not need the name leaves it out:
 
 ```vl
 type Pos = { x: i32, y: i32 }
@@ -1879,7 +1879,7 @@ const x: A | B = { n: 3, a: 1 }
 print(sum<A, A | B>(x)) // prints 4
 ```
 
-`f` is not a value: it has no other use than these and `typeof f.name` ([T11.2](#t11-2)). In `x.[e]`, `e` must be the walk's own `f`, because this is
+`f` is not a value: it has no other use than these, `typeof f.name` and `typeof f.index` ([T11.2](#t11-2)). In `x.[e]`, `e` must be the walk's own `f`, because this is
 not a way to read or write a field by a computed name.
 
 If the block always returns, the function needs no `return` after the walk, unless the record has no
@@ -2050,8 +2050,9 @@ print(count<string>()) // refused: `for member` walks a union, and `string` is n
 ### <a id="t9-12b"></a>**T9.12b** Writing a record's fields
 
 In a field walk, `x.[f] = v` assigns the field of `x` that the walk is at. It follows the rules of `x.hp = v`: `x`
-needs a field of that name, `v` must convert to that field's type, and a `readonly` field is refused. `x` can have
-more fields than the type walked. So one function can copy some fields into any record:
+needs a field of that name, `v` must convert to that field's type, and a `readonly` field is refused. A test on
+`f.name` does not skip this check. `x` can have more fields than the type walked. So one function can copy some
+fields into any record:
 
 ```vl
 type Unit = { readonly id: i32, hp: i32, name: string }
@@ -2096,7 +2097,7 @@ u.assign({ team: red })
 ```
 
 > Why: Each write is checked against the field it writes, so a walk cannot change a `readonly` field or store a value
-> of the wrong type. Writing a field by a name that is only known at run time could not be checked so.
+> of the wrong type. A name known only at run time could not be checked this way.
 
 ### <a id="t9-13"></a>**T9.13** Bounds that list the accepted types
 
