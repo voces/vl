@@ -11,25 +11,28 @@
 import { concat, find, includes, some } from "std:array"
 import { Fault, PAST_TEST, faultAt } from "./asked"
 import { Instance, Module, Write } from "./record"
-import { Types, orderedBy, pairKey, sortOf, typeAt } from "./table"
+import { Types, orderedBy, pairKey, sortOf } from "./table"
 import {
   NEVER_FITS,
   holdsFunc,
   isOneOf,
   isOtherNumber,
   ownOf,
+  readTwoWays,
   tests,
 } from "./fits"
-import {
-  blind,
-  haveNoCommon,
-  layoutsIn,
-  membersOf,
-  same,
-  structure,
-} from "./shapes"
+import { blind, layoutsIn, membersOf, same } from "./shapes"
 import { opened, slotType } from "./types"
-import { Broken, Layouts, Put, brokenBy, valuesOf } from "./storage"
+import {
+  Broken,
+  Layouts,
+  Place,
+  Put,
+  before,
+  brokenBy,
+  valuesOf,
+} from "./storage"
+import { fieldOf } from "./joins"
 import { ImportDecl, P, Program } from "../ast"
 import { BY_NAME, Run } from "./values"
 import { leaves, lookKey, looksOf } from "./looked"
@@ -199,28 +202,43 @@ function broken(ts: Types, ls: Layouts, w: Write, near: string): Broken | null {
   return first ?? brokenBy(ts, ls, x, w.name, w.value, "", own)
 }
 
-// The records of the program that read `w` finds to be a `w.value` and another member of `w.to` too, where the two read the
-// field as numbers of two types, each with its place, the first place first (T4.9).
+// The records of the program that read `w` finds to be a `w.value` and that come as another member of `w.to`, where the two
+// read the field as numbers of two types, each with its place, the first place first (T4.9).
 function readTwice(ts: Types, ls: Layouts, w: Write): Broken[] {
   const x = slotType(ts, w.value)
+  const read = fieldOf(ts, x, w.name)
+  const ofX = putsAt(ts, ls, x)
   const out: Broken[] = []
   for m in membersOf(ts, w.to) {
     const y = slotType(ts, ownOf(ts, m))
-    if same(ts, x, y) || !readsApart(ts, x, y, w.name) { continue }
-    const isBoth = (o: i32) => tests(ts, o, x) != NEVER_FITS && tests(ts, o, y) != NEVER_FITS
-    const ofX = putsAt(ts, ls, x)
-    const ofY = putsAt(ts, ls, y)
-    for p in ofY.concat(ofX) {
-      const isIn = (ps: Put[], slot: i32) => same(ts, p.own, slot) || ps.some((q) => q.own == p.own)
-      if isIn(ofX, x) && isIn(ofY, y) && isBoth(p.own) {
-        out.push({ slot: y, own: p.own, place: p.trace.place })
+    const other = fieldOf(ts, y, w.name)
+    if same(ts, x, y)
+      || read < 0
+      || other < 0
+      || !readTwoWays(ts, read, other) {
+      continue
+    }
+    const see = (own: i32, place: Place) => {
+      const f = fieldOf(ts, own, w.name)
+      const isApart = f >= 0
+        && (isOtherNumber(ts, f, read, [])
+        || isOtherNumber(ts, f, other, []))
+      if isApart
+        && tests(ts, own, x) != NEVER_FITS
+        && tests(ts, own, y) != NEVER_FITS {
+        out.push({ slot: y, own, place })
       }
     }
+    for p in putsAt(ts, ls, y) {
+      const came = p.trace.came
+      const isIn = same(ts, p.own, x) || ofX.some((q) => q.own == p.own)
+      if came != null && isIn { see(p.own, came) }
+    }
+    for p in ofX {
+      if same(ts, p.own, y) { see(p.own, p.trace.place) }
+    }
   }
-  return out.orderedBy(
-    (a, b) => a.place.module < b.place.module
-      || a.place.module == b.place.module && a.place.at < b.place.at,
-  )
+  return out.orderedBy((a, b) => before(a.place, b.place))
 }
 
 // The values that the program puts in a slot of type `t`, but for those known by a slot's type alone.
@@ -232,21 +250,6 @@ function putsAt(ts: Types, ls: Layouts, t: i32): Put[] {
     }
   }
   return out
-}
-
-// Whether records `a` and `b` read field `name` as numbers of two types, and no field, as a literal tag, tells them apart.
-function readsApart(ts: Types, a: i32, b: i32, name: string): boolean {
-  const n = typeAt(ts, structure(ts, a))
-  const y = typeAt(ts, structure(ts, b))
-  const i = n.names.indexOf(name)
-  const j = y.names.indexOf(name)
-  if i < 0 || j < 0 { return false }
-  for f, k in n.names {
-    const at = y.names.indexOf(f)
-    if at >= 0 && haveNoCommon(ts, n.kids[k], y.kids[at]) { return false }
-  }
-  return isOtherNumber(ts, n.kids[i], y.kids[j], [])
-    || isOtherNumber(ts, y.kids[j], n.kids[i], [])
 }
 
 // Write `w` of function `i` breaks what `b` says, as `m` sees the two: at the write if it is `m`'s own, else at

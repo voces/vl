@@ -666,14 +666,14 @@ it("finds a record that fits two members equal to itself", () => {
 it("refuses a read where nothing tells the type of the number", () => {
   const told = (more: string[]) => wrong(BOTH.concat(more).join("\n"))
   expect(told(["function f(x: A | B) { print(x.n) }", "f(w)"])).toEqual(
-    "not built yet: the {n: i32, a: i32, b: i32} that line 8 puts here fits both A and B, which read its `n` as numbers of two types: test it first, as with `is A`",
+    "not built yet: the {n: i32, a: i32, b: i32} that line 8 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
   )
   expect(
     told(
       ["function f(c: boolean) { print((if c { v } else { w }).n) }", "f(true)"],
     ),
   ).toEqual(
-    "not built yet: the {n: i32, a: i32, b: i32} that line 5 puts here fits both A and B, which read its `n` as numbers of two types: test it first, as with `is A`",
+    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
   )
   // One that came as the second of them, which has all fields of the first.
   expect(
@@ -690,7 +690,7 @@ it("refuses a read where nothing tells the type of the number", () => {
       ),
     ),
   ).toEqual(
-    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: test it first, as with `is A`",
+    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
   )
   // None of the program's records is both of these, or none of both goes to a place for the two.
   expect(
@@ -746,6 +746,136 @@ it("gives a member no record that stores a number which it can't read", () => {
     "A 2.5",
   )
 })
+
+it(
+  "hands on a record that a test shows to be one of two that read a number as two types",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-goes",
+        [
+          "type Circle = { readonly id: i64, r: f64 }",
+          "type Box = { readonly id: f64, w: f64 }",
+          "type Shape = Circle | Box",
+          "function area(self: Circle): f64 { return self.r * self.r }",
+          "function side(self: Box): f64 { return self.w }",
+          "const all: Shape[] = [{ id: 1, r: 2 }, { id: 2.5, w: 3 }]",
+          "for s in all {",
+          "  if s is Circle { print(area(s)) } else { print(side(s)) }", "}",
+        ],
+      ),
+    ).toEqual(
+      "4 3",
+    )
+    expect(
+      prints(
+        "readonly-fields-kept",
+        [
+          "type A = { readonly n: i64, a: i32 }",
+          "type B = { readonly n: f64, b: i32 }",
+          "function total(y: B): f64 { return y.n * 2.0 }",
+          "function f(x: A | B): f64 {", "  if x is B { return total(x) }",
+          "  return 0.0", "}", "function only(l: (A | B)[]): B[] {",
+          "  const out: B[] = []", "  for x in l {",
+          "    if x is B { out.push(x) }", "  }", "  return out", "}",
+          "print(f({ n: 1.5, b: 2 }))",
+          "print(only([{ n: 1, a: 2 }, { n: 1.5, b: 2 }]).length)",
+        ],
+      ),
+    ).toEqual(
+      "3 1",
+    )
+    expect(
+      prints(
+        "readonly-fields-match",
+        [
+          "type A = { readonly n: i64, a: i32 }",
+          "type B = { readonly n: f64, b: i32 }",
+          "function h(y: A) { print(y.n) }", "function k(y: B) { print(y.n) }",
+          "function f(x: A | B) { match x { A => h(x), B => k(x) } }",
+          "f({ n: 1, a: 2 })", "f({ n: 1.5, b: 2 })",
+        ],
+      ),
+    ).toEqual(
+      "1 1.5",
+    )
+    expect(
+      prints(
+        "readonly-fields-method",
+        [
+          "type A = { readonly n: i64, a: i32 }",
+          "type B = { readonly n: f64, b: i32 }",
+          "function half(self: B): f64 { return self.n / 2.0 }",
+          "function f(x: A | B) { if x is B { print(x.half()) } else { print(x.n) } }",
+          "f({ n: 3, b: 1 })", "f({ n: 3, a: 1 })",
+        ],
+      ),
+    ).toEqual(
+      "1.5 3",
+    )
+  },
+)
+
+it("takes what is one of two records by its own fields", () => {
+  // A literal with just the fields of a member is that one, also where it has all fields of another.
+  expect(
+    prints(
+      "readonly-fields-literal",
+      [
+        "type Int = { readonly value: i32, readonly base: i32 }",
+        "type Dec = { readonly value: f64 }", "type Num = Int | Dec",
+        "function show(n: Num): string { return \"\\{n.value}\" }",
+        "const ns: Num[] = [{ value: 1, base: 10 }, { value: 2.5 }]",
+        "for n in ns { print(show(n)) }",
+      ],
+    ),
+  ).toEqual(
+    "1 2.5",
+  )
+  // No number is read in two ways where the field holds none.
+  expect(
+    prints(
+      "readonly-fields-none",
+      [
+        "type A = { readonly n: i64 | null, a: i32 }",
+        "type B = { readonly n: f64 | null, b: i32 }",
+        "type S = { n: null, a: i32, b: i32 }",
+        "const s: S = { n: null, a: 1, b: 2 }", "const b: B = s",
+        "function f(x: A | B) { print(x.n == null) }", "f(b)",
+        "f({ n: 1.5, b: 2 })", "f({ n: 1, a: 2 })",
+      ],
+    ),
+  ).toEqual(
+    "true false false",
+  )
+})
+
+it(
+  "finds a record out of a list to be each of two members that it fits",
+  () => {
+    const made = BOTH.concat(["const l: B[] = [s]"])
+    expect(
+      prints(
+        "readonly-fields-listed",
+        made.concat(
+          [
+            "function f(x: A | B) { if x is A { print(x.n is i64) } else { print(x.n) } }",
+            "f(l[0])",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "true",
+    )
+    expect(
+      wrong(
+        made.concat(["function f(x: A | B) { print(x.n) }", "f(l[0])"]).join("\n"),
+      ),
+    ).toEqual(
+      "not built yet: the {n: i32, a: i32, b: i32} that line 7 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
+    )
+  },
+)
 
 it("reads a choice of two records by what each of them is", () => {
   const made = [
