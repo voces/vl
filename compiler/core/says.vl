@@ -61,9 +61,9 @@ import { kindOf } from "./fits"
 import { methodsAsked } from "./lent"
 import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
-import { split } from "./joins"
+import { fieldOf, split } from "./joins"
 import { Told } from "./known"
-import { testedTo, toldOf } from "./nulls"
+import { isRewritten, testedTo, toldOf } from "./nulls"
 import { meaningsOf } from "./overloads"
 import { Answer, Holes, withTold } from "./record"
 import {
@@ -361,8 +361,16 @@ function stepOf(node: i32): Step | null {
 }
 
 // What the text says of the part that `step` takes of a value of which it says `of`, or -1 where it isn't known to be one that
-// the language itself takes: a program may declare a function for the others.
+// the language itself takes: a program may declare a function for the others. A record of several types has a field if each
+// has it.
 function stepSays(w: Walk, step: Step, of: i32): i32 {
+  const ms = membersOf(w.ts, of)
+  if ms.length > 1 {
+    const parts = ms.map(
+      (m) => if kindOf(w.ts, m).form == "record" { stepSays(w, step, m) } else { -1 },
+    )
+    return if parts.some((t) => t < 0) { -1 } else if parts.some((t) => same(w.ts, t, unsaid(w))) { unsaid(w) } else { unionOf(w.ts, parts) }
+  }
   if isHolder(w, of) {
     return if step.field == "" { elementSays(w, of, false) } else if step.field == "length" { ownMark(w) } else { -1 }
   }
@@ -1358,7 +1366,7 @@ export function handsBack(
   const now = if isSeveral { "value" } else { "null" }
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
   if !(d is FuncDecl) { return now }
-  const says = saidOf(w, node)
+  const says = mostSays(w, node)
   const all = membersOf(w.ts, says)
   if !all.some((m) => hasMark(w, m)) { return now }
   const hasBare = hasBareParam(d)
@@ -1373,7 +1381,7 @@ export function handsBack(
   if (isShownIn(w, node) || all.length > 1 && isLess(all))
     && !isPartOfOwn(w, node) {
     const left = leftSays(w, node)
-    if left != null && (toldOf(w, node) != null || !isLess(left)) {
+    if left != null && (isTold(w, node) || !isLess(left)) {
       return if left.length > 1 { "value" } else { "null" }
     }
     // Then the types of this call say what is left, where no type parameter of the text is of a type that is gone.
@@ -1390,6 +1398,18 @@ export function handsBack(
   }
   if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
   return if all.filter((m) => isWithin(w, t, inCall(w, m))).length > 1 { "unclear" } else { "null" }
+}
+
+// What the text says of the value of `node`, also of a field that not every type of its record has: then some of it may be
+// gone by a test.
+function mostSays(w: Walk, node: i32): i32 {
+  const says = saidOf(w, node)
+  const step = stepOf(node)
+  if step == null || !same(w.ts, says, unsaid(w)) { return says }
+  const ms = membersOf(w.ts, besideNull(w, mostSays(w, step.from)))
+  if ms.length < 2 || !ms.every((m) => isRecord(w, m)) { return says }
+  const parts = ms.map((m) => stepSays(w, step, m)).filter((t) => t >= 0)
+  return if parts.length == 0 || parts.some((t) => same(w.ts, t, unsaid(w))) { says } else { unionOf(w.ts, parts) }
 }
 
 // Type `m` of the text as this call has it.
@@ -1451,6 +1471,11 @@ function leftSays(w: Walk, node: i32): i32[] | null {
   const step = stepOf(node)
   const from = if step == null { null } else { leftSays(w, step.from) }
   if step != null && from == null { return null }
+  if step != null
+    && asksOf(w, toldOf(w, step.from), step.field)
+    && isRewritten(w, step.from, step.field) {
+    return null
+  }
   const part = if step == null || from == null { -1 } else { stepSays(w, step, unionOf(w.ts, from)) }
   const all = membersOf(w.ts, if part < 0 { saidOf(w, node) } else { part })
   if all.some((m) => same(w.ts, ownMark(w), m) || same(w.ts, unsaid(w), m))
@@ -1463,6 +1488,23 @@ function leftSays(w: Walk, node: i32): i32[] | null {
   const told = toldOf(w, node)
   const left = if told != null { leftBy(w, told, all, IdentityMap()) } else if testedTo(w, node) { null } else { all }
   return if left == null || left.length == 0 { null } else { left }
+}
+
+// Whether `told` has a test that a record passed for one with field `field`.
+function asksOf(w: Walk, told: Told | null, field: string): boolean {
+  return told != null
+    && (told.from.some((t) => asksOf(w, t, field))
+    || told.yes
+    && told.of.some(
+    (a) => a.field == ""
+      && fieldOf(w.ts, if a.text < 0 { a.ty } else { textSays(w, a.text) }, field) >= 0,
+  ))
+}
+
+// Whether tests that the text knows took something off the value of `node`, or off what has it.
+function isTold(w: Walk, node: i32): boolean {
+  const step = stepOf(node)
+  return toldOf(w, node) != null || step != null && isTold(w, step.from)
 }
 
 // The same by `told`. `met` has what is worked out already.
@@ -1493,6 +1535,16 @@ function passes(w: Walk, left: i32[], told: Told): i32[] | null {
   }
   const marked = asked.filter((m) => hasMark(w, m))
   if marked.some((m) => same(w.ts, m, unsaid(w))) { return null }
+  const field = told.of[0].field
+  if field != "" {
+    const x = unionOf(w.ts, asked)
+    return left.filter((m) => mayAnswer(w, m, field, x, told.yes))
+  }
+  if marked.length == 0
+    && asked.every((x) => isRecord(w, x))
+    && left.every((m) => isRecord(w, m) || !hasMark(w, m)) {
+    return passRecords(w, left, asked, told.yes)
+  }
   if told.yes && left.some((m) => hasMark(w, m)) { return asked }
   if told.yes && marked.length > 0 { return null }
   const plainly = asked.filter((m) => !hasMark(w, m))
@@ -1509,6 +1561,72 @@ function passes(w: Walk, left: i32[], told: Told): i32[] | null {
     }
   }
   return out
+}
+
+function isRecord(w: Walk, t: i32): boolean {
+  return kindOf(w.ts, t).form == "record"
+}
+
+// What is left of `left` past a test for one of the records `asked`, which names no type parameter: a record fails it by a
+// field that is told whatever they are.
+function passRecords(w: Walk, left: i32[], asked: i32[], yes: boolean): i32[] {
+  const out: i32[] = []
+  const may = (m: i32, x: i32, k: i32, answer: boolean) => {
+    const n = kindOf(w.ts, x)
+    return mayAnswer(w, m, n.names[k], n.kids[k], answer)
+  }
+  for m in left {
+    const names = kindOf(w.ts, m).names
+    if !hasMark(w, m) {
+      const s = split(w.ts, m, unionOf(w.ts, asked))
+      const rest = if yes { s.yes } else { s.no }
+      if rest != NEVER { out.push(...membersOf(w.ts, rest)) }
+    } else if yes {
+      for x in asked {
+        const all = kindOf(w.ts, x).names
+        if all.every((name) => names.includes(name))
+          && all.mapIndexed((_n, k) => may(m, x, k, true)).every((b) => b) {
+          out.push(filled(w, m, x))
+        }
+      }
+    } else if asked.every(
+        (x) => kindOf(w.ts, x).names
+          .mapIndexed((name, k) => !names.includes(name) || may(m, x, k, false))
+          .some((b) => b),
+      ) {
+      out.push(m)
+    }
+  }
+  return out
+}
+
+// Record `m` once it passed a test for record `x`.
+function filled(w: Walk, m: i32, x: i32): i32 {
+  const n = kindOf(w.ts, m)
+  const to = kindOf(w.ts, x)
+  return recordOf(
+    w.ts,
+    n.names.mapIndexed((name, k): Field => {
+      const at = to.names.indexOf(name)
+      const ty = if at < 0 { n.kids[k] } else if hasMark(w, n.kids[k]) { to.kids[at] } else { split(w.ts, n.kids[k], to.kids[at]).yes }
+      return { name, ty, readonly_: n.marks[k] }
+    }),
+  )
+}
+
+// Whether a test of field `field` of an `m` for an `x` may give `yes`, whatever the type parameters are.
+function mayAnswer(
+  w: Walk,
+  m: i32,
+  field: string,
+  x: i32,
+  yes: boolean,
+): boolean {
+  const n = kindOf(w.ts, m)
+  const k = if n.form == "record" { n.names.indexOf(field) } else { -1 }
+  if k < 0 || hasMark(w, n.kids[k]) || hasMark(w, x) { return true }
+  const s = split(w.ts, n.kids[k], x)
+  return (if yes { s.yes } else { s.no }) != NEVER
 }
 
 // Whether `node` reads a parameter without a type, which is as one of a type parameter (T9.5), but for a lambda, whose
