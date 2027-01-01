@@ -1,0 +1,305 @@
+// The calls that ask for a job: whether what each names can be one, and whether it has to be given a copy of its input.
+// `check_intrinsics.vl:JOB` asks, in a function of std that calls the job. What is wrong is told at the program's own call.
+// The answer takes the place of the question in the code before a build looks at it, so that no list is stored in another
+// way for a copy that is never made.
+
+import { Call } from "../ast"
+import { JOB } from "../check_intrinsics"
+import {
+  OVar,
+  RCall,
+  RGlobalGet,
+  RMakeRec,
+  RRawOp,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SIf,
+  SLet,
+  SLoop,
+  SReturn,
+  irRhsOf,
+} from "../ir"
+import { Fault, faultAt } from "./asked"
+import { Callee, Code, Global, JOB_FACT } from "./code"
+import { knownAs, ownOf } from "./fits"
+import { isPlain } from "./job_constants"
+import { findingsOf, jobWords, newJobs } from "./jobs"
+import { reachedBy } from "./job_reach"
+import { mayBeOne } from "./overlaps"
+import { Instance, isStd } from "./record"
+import { close, open } from "./saved_code"
+import { rootOf, shapeMembers, shapeOf, structure } from "./shapes"
+import { Types, typeAt } from "./table"
+import { nodeAt } from "./tree"
+import { Run, bare } from "./values"
+
+// The module whose functions ask.
+const THREAD = "std:thread"
+
+// Whether a program may ask for a job.
+export function asksForJobs(run: Run): boolean { return run.modules.has(THREAD) }
+
+// The faults of the calls among `seen`. Where there are none, the functions that ask have their answers.
+export function jobFaults(run: Run, seen: Instance[]): Fault[] {
+  const out: Fault[] = []
+  if !asksForJobs(run) { return out }
+  const j = newJobs(run)
+  const told: Set<i32> = Set()
+  for by in seen {
+    if by.home.key != THREAD { continue }
+    const said = open(run.ts, by.code)
+    const g = by.code.globals.find((g) => g.key.startsWith(JOB_FACT))
+    close(run.ts, by.code, said)
+    if g == null { continue }
+    const f = typeAt(run.ts, structure(run.ts, ownOf(run.ts, g.ty)))
+    const own = if f.form == "known" { run.funcs[f.name] } else { null }
+    const named = if own == null { null } else { jobOf(run, by, own.node) }
+    // One question stands in a function.
+    const isOnInput = g.key.startsWith(JOB_FACT + JOB + " ")
+    let isSame = true
+    for a in askedAt(seen, by) {
+      const job = named ?? handedAt(run, a)
+      const found = if job == null { [] } else { findingsOf(j, job, []) }
+      const words = if job == null { NOT_NAMED } else if found.length > 0 { jobWords(job, found[0]) } else { "" }
+      if job == null || words != "" {
+        if !told.has(a.node) { out.push(faultAt(a.node, { q: "job", name: words })) }
+        told.add(a.node)
+      } else if !(if isOnInput { readsAlike(run, by, job) } else { givesNew(run, job) }) {
+        isSame = false
+      }
+    }
+    answer(run.ts, by.code, !isSame)
+  }
+  return out
+}
+
+// Whether `job` gives a record that it has made in that call, with nothing in it that other code may hold.
+function givesNew(run: Run, job: Instance): boolean {
+  const ts = run.ts
+  const made = structure(ts, rootOf(ts, job.result))
+  const n = typeAt(ts, made)
+  if n.form != "record" || !n.kids.every((k) => isPlain(ts, k)) { return false }
+  const code = job.code
+  const said = open(ts, code)
+  const news: Map<i32, i32> = Map()
+  const gone: Set<i32> = Set()
+  let isNew = true
+  for s in code.stmts {
+    if s is SLet && s.lRhs is RMakeRec { news[s.lDst] = code.vars[s.lDst].ty }
+    if s is SAssign { gone.add(s.asDst) }
+  }
+  for s in code.stmts {
+    if !(s is SReturn) { continue }
+    const v = s.rtV
+    const t = if v is OVar && !gone.has(v.ov) { news[v.ov] } else { null }
+    // One with more fields than the type names isn't what a copy of it is.
+    if t == null || structure(ts, rootOf(ts, t)) != made { isNew = false }
+  }
+  close(ts, code, said)
+  return isNew
+}
+
+// Puts `isCopied` in the place of the question in `c`: the `if` over it leaves the statements of the arm that runs.
+function answer(ts: Types, c: Code, isCopied: boolean) {
+  const ends = open(ts, c)
+  // Nothing of what another build has of it stands for this code.
+  if ends != null { c.digest = "" }
+  const at = c.globals.findIndex((g) => g.key.startsWith(JOB_FACT))
+  let asked = -1
+  const body: i32[] = []
+  for id in c.body {
+    const n = c.stmts[id]
+    if n is SLet {
+      const h = n.lRhs
+      if h is RGlobalGet && h.ggSym == at {
+        asked = n.lDst
+        continue
+      }
+    }
+    if n is SIf && asked >= 0 {
+      const on = n.siCond
+      if on is OVar && on.ov == asked {
+        if isCopied { body.push(...n.siThen) }
+        continue
+      }
+    }
+    body.push(id)
+  }
+  c.body = body
+  keepOnly(c)
+}
+
+// Lets go of the statements of `c` that its body lacks, and of the functions and variables that only they name.
+function keepOnly(c: Code) {
+  const left: Set<i32> = Set()
+  const todo = c.body.slice(0)
+  while todo.length > 0 {
+    const id = todo.pop()
+    if id == null { continue }
+    left.add(id)
+    const n = c.stmts[id]
+    match n {
+      SIf => { todo.push(...n.siThen, ...n.siElse) }
+      SBlock => { todo.push(...n.bkBody) }
+      SLoop => { todo.push(...n.lpBody) }
+      _ => {}
+    }
+  }
+  const calls: Callee[] = []
+  const globals: Global[] = []
+  for n, id in c.stmts {
+    if !left.has(id) {
+      c.stmts[id] = { tpWhy: 0 }
+      continue
+    }
+    const h = irRhsOf(n)
+    if h is RCall {
+      const f = c.calls[h.caCallee]
+      let k = calls.findIndex((x) => x.key == f.key)
+      if k < 0 { k = calls.push(f) - 1 }
+      h.caCallee = k
+    } else if h is RGlobalGet {
+      const g = c.globals[h.ggSym]
+      let k = globals.findIndex((x) => x.key == g.key)
+      if k < 0 { k = globals.push(g) - 1 }
+      h.ggSym = k
+    }
+  }
+  c.calls = calls
+  c.globals = globals
+}
+
+const NOT_NAMED = "a job has to be a function that the call names, or a lambda written there, since a value of a function type may be any function"
+
+// A call outside std that asks for a job, as a node in the code of `of`.
+type Asking = { node: i32, of: Instance }
+
+// The calls outside std that lead to `to`.
+function askedAt(seen: Instance[], to: Instance): Asking[] {
+  const out: Asking[] = []
+  const todo = [to]
+  const had: Set<string> = Set()
+  while todo.length > 0 {
+    const i = todo.pop()
+    if i == null || had.has(i.key) { continue }
+    had.add(i.key)
+    for of in seen {
+      for c in of.calls {
+        if c.key != i.key { continue }
+        if isStd(of.home) { todo.push(of) } else { out.push({ node: c.node, of }) }
+      }
+    }
+  }
+  return out
+}
+
+// The instance of the function declared at `decl` that `by` has called, itself or by another of its module.
+function jobOf(run: Run, by: Instance, decl: i32): Instance | null {
+  const all = [by]
+  let next = 0
+  while next < all.length {
+    for i in calledBy(run, all[next]) {
+      if i.decl == decl { return i }
+      if i.home.key == THREAD && !all.some((x) => x === i) { all.push(i) }
+    }
+    next += 1
+  }
+  return null
+}
+
+// The functions of the program that `i` calls by their names.
+function calledBy(run: Run, i: Instance): Instance[] {
+  const out: Instance[] = []
+  for c in i.code.calls {
+    const k = run.all.byKey[c.key]
+    if k != null && run.all.list[k].stands == null { out.push(run.all.list[k]) }
+  }
+  return out
+}
+
+// The function that call `a` hands on at a function type: what stands for it there is noted at the argument.
+function handedAt(run: Run, a: Asking): Instance | null {
+  const n = nodeAt(a.node)
+  const args = if n is Call { n.callArgs.map(bare) } else { [] }
+  for c in a.of.calls {
+    const k = run.all.byKey[c.key]
+    if k == null || !args.includes(bare(c.node)) { continue }
+    const i = run.all.list[k]
+    if i.stands != null { return calledBy(run, i).get(0) ?? null }
+  }
+  return null
+}
+
+// Whether `job`, called by `by`, gives the same with its input in place as with a copy. A copy has other objects than the original, and only
+// the fields that its type names. That shows by `===`, by a key that is an object, by the `==` of records, and in a union
+// of which one object may be two members.
+function readsAlike(run: Run, by: Instance, job: Instance): boolean {
+  const ts = run.ts
+  const told: Map<i32, boolean> = Map()
+  const shows = (t: i32): boolean => {
+    const had = told[t]
+    if had != null { return had }
+    const now = tellsCopy(ts, t, Set())
+    told[t] = now
+    return now
+  }
+  if by.params.some(shows) || shows(by.result) { return false }
+  for k in reachedBy(run, job, []).order {
+    const code = run.all.list[k].code
+    const said = open(ts, code)
+    const isSeen = code.vars.some((v) => shows(v.ty))
+      || code.stmts.some((n) => {
+      const h = irRhsOf(n)
+      return h != null && comparesObjects(ts, code, h)
+    })
+    close(ts, code, said)
+    if isSeen { return false }
+  }
+  return true
+}
+
+function comparesObjects(ts: Types, code: Code, h: Rhs): boolean {
+  if h is RRawOp { return h.rwOp == "ref.eq" }
+  if !(h is RValEq) { return false }
+  return [h.veL, h.veR].some((o) => o is OVar && holdsRecord(ts, code.vars[o.ov].ty, Set()))
+}
+
+// Whether a value of type `t` can be, or hold, a record.
+function holdsRecord(ts: Types, t: i32, met: Set<i32>): boolean {
+  const s = shapeOf(ts, knownAs(ts, t))
+  if met.has(s) { return false }
+  met.add(s)
+  return shapeMembers(ts, s).some((m) => {
+    const n = typeAt(ts, structure(ts, rootOf(ts, m)))
+    return n.form == "record" || partsOf(ts, m).some((k) => holdsRecord(ts, k, met))
+  })
+}
+
+// The types of what an object of type `m` holds.
+function partsOf(ts: Types, m: i32): i32[] {
+  const own = rootOf(ts, m)
+  const n = typeAt(ts, structure(ts, own))
+  return if n.form == "union" { [own] } else if ["list", "map", "set", "record"].includes(n.form) { n.kids } else { [] }
+}
+
+// Whether what code does with a `t` can tell an object from its copy.
+function tellsCopy(ts: Types, t: i32, met: Set<i32>): boolean {
+  if t < 0 { return false }
+  const s = shapeOf(ts, knownAs(ts, t))
+  if met.has(s) { return false }
+  met.add(s)
+  const all = shapeMembers(ts, s)
+  const objects = all.filter((m) => holdsRecord(ts, m, Set()))
+  for a, i in objects {
+    for k in i + 1 until objects.length {
+      if mayBeOne(ts, a, objects[k], Map()) { return true }
+    }
+  }
+  return all.some((m) => {
+    const n = typeAt(ts, structure(ts, rootOf(ts, m)))
+    const isKeyed = n.form == "map" || n.form == "set"
+    return isKeyed && !isPlain(ts, n.kids[0]) || partsOf(ts, m).some((k) => tellsCopy(ts, k, met))
+  })
+}
