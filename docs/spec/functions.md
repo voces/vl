@@ -2395,7 +2395,8 @@ refused, even if that function would never run there. If you write the function 
 is checked where you put it there instead.
 
 **If one of them returns nothing**, the call gives nothing. You can write it as a statement, but you
-cannot read its result ([types.md §T1.4](types.md#t1-4)). A `let` follows [T9.15](#t9-15) instead.
+cannot read its result ([types.md §T1.4](types.md#t1-4)). Where another may give a `Task`, the call is refused, since nobody would
+hear of it ([statements.md §S1.2a](statements.md#s1-2a)). A `let` follows [T9.15](#t9-15) instead.
 
 **Which functions count.** Every function that the module may put there, wherever it does so:
 - An assignment or a `push` after the call counts as much as one before it. An assignment to a variable
@@ -2552,7 +2553,7 @@ get(m) // refused: argument 1: expected (i32) => i32, got ((_) => void) | ((_) =
 ```
 
 **If the first function returns nothing**, any function can be assigned later, but the result of a call
-can never be read:
+can never be read. So if one of them may give a `Task`, the call is refused ([statements.md §S1.2a](statements.md#s1-2a)):
 
 ```vl
 function inner(u) { print(u) }

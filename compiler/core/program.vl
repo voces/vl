@@ -24,7 +24,7 @@ import { NEVER, NULL, Types, UNKNOWN, intText, newTypes, typeAt } from "./table"
 import { aroundAll } from "./around"
 import { sentence, writtenFunc } from "./place_words"
 import { declName, showType } from "./shapes"
-import { ofFinding } from "./words"
+import { ofFinding, taskExportWords } from "./words"
 import { reached } from "./place"
 import { buildProgram } from "./unit"
 import { lackingCalls, lackingWords } from "./host_calls"
@@ -66,6 +66,7 @@ import {
 } from "./name_words"
 import { importIn, repairOf } from "./repairs"
 import { isOpen } from "./dead_tests"
+import { mayBeTask } from "./fits"
 import { admitsImport, exportersOf } from "./overloads"
 import { mimpModule } from "../missing_import"
 import { srcmapModOfTok, srcmapPathOf } from "../srcmap"
@@ -507,7 +508,7 @@ function isForHost(f: Fault): boolean {
 // Compiles the program of `sources`, or only checks it without `emit`. What `before` walked and still stands is kept;
 // with `keep`, `saved` has what the next build may take, but for an `optimized` file. Where an editor `asks`, what only
 // a host needs is no fault. `outside` files may import this one, and only an export whose uses disagree is wrong. `readers`
-// parse the bodies left out of `sources`. `host` is "", "browser", "node", or "native", which gives only `closed`.
+// parse bodies that `sources` lack. `host`: "" for a run, "module" for any, "browser", "node", or "native" (only `closed`).
 export function compileCore(
   sources: Source[],
   before: Saved | null,
@@ -722,11 +723,22 @@ function compiled(
     )
   }
   const native = host == "native"
-  const lacking = if emit && !native && host != "" { lackingCalls(walked) } else { [] }
-  if lacking.length > 0 {
+  const lacking = if emit && ["browser", "node"].includes(host) { lackingCalls(walked) } else { [] }
+  const handed = if emit && !native && host != "" { done.exports.filter((x) => x.code != null && mayBeTask(ts, x.code.result)) } else { [] }
+  if lacking.length + handed.length > 0 {
     const wrong = lacking.map((x): Wrong => {
       return { node: x.node, tok: -1, text: lackingWords(x, host), fix: null }
     })
+    for x in handed {
+      wrong.push(
+        {
+          node: x.code?.decl ?? -1,
+          tok: -1,
+          text: taskExportWords(x.name),
+          fix: null,
+        },
+      )
+    }
     return noFile(wrong, findings, sites, saved, run, done)
   }
   const jobs = jobAnswers(run, seen, emit && !native)
@@ -781,9 +793,9 @@ function compiled(
     return noFile(
       [
         {
-          node: b.at ?? -1,
+          node: b.taken ?? b.at ?? -1,
           tok: -1,
-          text: if startsWith(b.why, "not built yet") { b.why } else { "internal compiler error: the code of " + b.why },
+          text: if b.taken != null { memoryTaken(last, b.taken) } else if startsWith(b.why, "not built yet") { b.why } else { "internal compiler error: the code of " + b.why },
         },
       ],
       findings,
@@ -816,6 +828,13 @@ function compiled(
     run,
     walked: done,
   }
+}
+
+// What is wrong with the function at node `at`, which module `m`, the one that the program starts with, exports as `memory`.
+function memoryTaken(m: Module | null, at: i32): string {
+  const isOwn = m == null || at >= m.span.node && at < m.span.nodeEnd
+  return "can't export a function named `memory` here: this program uses linear memory, which is exported under that name. "
+    + (if isOwn { "Rename the function" } else { "Export it under another name, as in `export { memory as mem } from …`" })
 }
 
 // What the file of `w` imports though no statement asks for it, its `memory` among that, or null.

@@ -1,0 +1,226 @@
+// Random programs on tasks (`std/work.vl`) beside a model of what has to run and in which order. Prints each seed whose
+// two logs differ, and then how many ran. The model knows the rules alone: one queue of calls for answers, and ends that
+// run at once.
+
+import { after } from "std:timer"
+import {
+  Task,
+  answer,
+  cancel,
+  detach,
+  finish,
+  newTask,
+  onDone,
+  onEnd,
+} from "../../../std/work"
+
+type Kind = "done" | "end" | "cancel" | "finish" | "detach" | "ask"
+// One thing to do to task `on`. `id` is what its function notes when it runs, and `inner` what that does then.
+type Act = { kind: Kind, on: i32, id: i32, inner: Act[] }
+
+const TASKS = 3
+const SEEDS = 600
+const TURNS = 4
+// More rounds than calls can follow from each other.
+const ROUNDS = 12
+
+let state = 1
+function random(below: i32): i32 {
+  state = (state * 1103515245 + 12345) % 2147483648
+  return ((state ~/ 65536) % below) as! i32
+}
+
+let ids = 0
+function acts(most: i32, depth: i32): Act[] {
+  const kinds: Kind[] = [
+    "done", "done", "end", "end", "cancel", "finish", "finish", "detach", "ask",
+  ]
+  const out: Act[] = []
+  for _ in 0 until random(most + 1) {
+    const kind = kinds[random(kinds.length)]
+    ids += 1
+    const hears = kind == "done" || kind == "end"
+    out.push(
+      {
+        kind,
+        on: random(TASKS),
+        id: ids,
+        inner: if hears && depth > 0 { acts(3, depth - 1) } else { [] },
+      },
+    )
+  }
+  return out
+}
+
+// ── the model ───────────────────────────────────────────────────────────────
+
+type Known = {
+  state: string,
+  value: i32,
+  quiet: boolean,
+  heard: Act[],
+  ends: Act[],
+}
+type World = { all: Known[], queue: { on: i32, act: Act }[], log: string[] }
+
+function isOver(w: World, k: i32, state: string, a: Act) {
+  const t = w.all[k]
+  if t.state != "running" { return }
+  t.state = state
+  t.value = a.id
+  if state == "cancelled" {
+    w.log.push("stop \{k}")
+  } else {
+    for h in t.heard { w.queue.push({ on: k, act: h }) }
+  }
+  const ends = t.ends
+  t.ends = []
+  for e in ends { expectEnd(w, e) }
+}
+
+function expectEnd(w: World, e: Act) {
+  w.log.push("end \{e.id}")
+  expectAll(w, e.inner)
+}
+
+function expectAll(w: World, all: Act[]) {
+  for a in all {
+    const t = w.all[a.on]
+    match a.kind {
+      "done" => {
+        if t.state == "running" { t.heard.push(a) }
+        else if t.state == "answered" { w.queue.push({ on: a.on, act: a }) }
+      }
+      "end" => {
+        if t.state == "running" { t.ends.push(a) } else { expectEnd(w, a) }
+      }
+      "cancel" => {
+        t.quiet = true
+        isOver(w, a.on, "cancelled", a)
+      }
+      "finish" => {
+        isOver(w, a.on, "answered", a)
+      }
+      "detach" => {}
+      "ask" => {
+        w.log.push(
+          "\{a.on} \{if t.state == "answered" { "gave \{t.value}" } else { t.state }}",
+        )
+      }
+    }
+  }
+}
+
+function expected(turns: Act[][]): string[] {
+  const w: World = { all: [], queue: [], log: [] }
+  for _ in 0 until TASKS {
+    w.all.push(
+      { state: "running", value: 0, quiet: false, heard: [], ends: [] },
+    )
+  }
+  for turn in turns {
+    w.log.push("turn")
+    expectAll(w, turn)
+    for at in 0 until 100000 {
+      if at >= w.queue.length { break }
+      const { on, act } = w.queue[at]
+      const t = w.all[on]
+      if t.quiet { continue }
+      w.log.push("done \{act.id} \{t.value}")
+      expectAll(w, act.inner)
+    }
+    w.queue = []
+  }
+  return w.log
+}
+
+// ── the tasks ───────────────────────────────────────────────────────────────
+
+// How many functions of the program are running.
+let inside = 0
+
+function doAll(tasks: Task<i32>[], all: Act[], log: string[]) {
+  inside += 1
+  for a in all {
+    const t = tasks[a.on]
+    match a.kind {
+      "done" => {
+        t.onDone((v) => {
+          if inside != 0 { log.push("inside other code") }
+          log.push("done \{a.id} \{v}")
+          doAll(tasks, a.inner, log)
+        })
+      }
+      "end" => {
+        t.onEnd(() => {
+          log.push("end \{a.id}")
+          doAll(tasks, a.inner, log)
+        })
+      }
+      "cancel" => {
+        t.cancel()
+      }
+      "finish" => {
+        finish(t, a.id)
+      }
+      "detach" => {
+        t.detach()
+      }
+      "ask" => {
+        const now = t.answer()
+        log.push(
+          "\{a.on} \{if now is { value: i32 } { "gave \{now.value}" } else { now }}",
+        )
+      }
+    }
+  }
+  inside -= 1
+}
+
+type Play = { turns: Act[][], tasks: Task<i32>[], log: string[] }
+const plays: Play[] = []
+for seed in 0 until SEEDS {
+  state = seed + 1
+  const turns: Act[][] = []
+  for _ in 0 until TURNS { turns.push(acts(9, 2)) }
+  const log: string[] = []
+  const tasks: Task<i32>[] = []
+  for k in 0 until TASKS {
+    tasks.push(newTask<i32>(() => { log.push("stop \{k}") }))
+  }
+  plays.push({ turns, tasks, log })
+}
+
+function play(turn: i32) {
+  if turn == TURNS { return judge() }
+  for p in plays {
+    p.log.push("turn")
+    doAll(p.tasks, p.turns[turn], p.log)
+  }
+  settle(turn, ROUNDS)
+}
+
+// All calls of a turn come before the next one begins.
+function settle(turn: i32, rounds: i32) {
+  const _ = after(0, (_) => {
+    if rounds == 0 { play(turn + 1) } else { settle(turn, rounds - 1) }
+  })
+}
+
+function judge() {
+  let events = 0
+  for p, seed in plays {
+    const want = expected(p.turns)
+    events += want.length
+    let at = 0
+    while at < want.length && p.log.get(at) == want[at] { at += 1 }
+    if at < want.length || p.log.length != want.length {
+      print(
+        "seed \{seed}, line \{at}: \{p.log.slice(0, at + 1).join(", ")}; wanted \{want.slice(0, at + 1).join(", ")}",
+      )
+    }
+  }
+  print("\{SEEDS} seeds, \{events} lines")
+}
+
+play(0)

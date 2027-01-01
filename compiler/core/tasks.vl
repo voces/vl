@@ -1,0 +1,122 @@
+// A task that nothing keeps (S1.2a): where its value is dropped, and where a variable holds it.
+//
+// Whether something still holds a task is asked of the code that made the value, not of how the source is written: a getter
+// is a call there, and both sides of a `??` lead to what gave them.
+
+import { Unary } from "../ast"
+import {
+  OVar,
+  Opnd,
+  RCall,
+  RListElem,
+  Rhs,
+  SAssign,
+  SLet,
+  irRhsOpnds,
+} from "../ir"
+import { plainly } from "./costs"
+import { TASK_MODULE, holdsTask, mayBeTask } from "./fits"
+import { Answer } from "./record"
+import { VOID } from "./table"
+import { nodeAt } from "./tree"
+import { Value, Walk, bare, fault, finds, isGone } from "./values"
+
+// Refuses value `v` of `node`, which nothing uses, with what `q` says, where it may be a task that only this value is.
+export function refuseDropped(
+  w: Walk,
+  node: i32,
+  v: Value,
+  q: "dropped task" | "discarded task" = "dropped task",
+) {
+  if isTask(w, v) && !isHeld(w, v, false) { fault(w, node, { q }) }
+}
+
+// Judges a call `node` of `a` that is `onEnd` of the task `v` at `self`: where nothing else holds the task, nobody hears its
+// answer. And the linter is told that reading the variable at `self` doesn't wait for it.
+export function refuseUnheard(
+  w: Walk,
+  a: Answer,
+  self: i32,
+  v: Value,
+  node: i32,
+) {
+  if a.home.key != TASK_MODULE || a.name != "onEnd" { return }
+  if isHeld(w, v, true) {
+    let at = self
+    let n = nodeAt(bare(at))
+    while n is Unary {
+      at = n.unArg
+      n = nodeAt(bare(at))
+    }
+    findsTask(w, bare(at), v.ty)
+  } else {
+    fault(w, node, { q: "unheard task" })
+  }
+}
+
+// Notes the variable `node` of type `ty`, or for -1 of the type of `v`, where it gets a task that nothing else holds or may get
+// one later.
+export function findsKept(w: Walk, node: i32, ty: i32, v: Value) {
+  if !isTask(w, v) || !isHeld(w, v, true) {
+    findsTask(w, node, if ty < 0 { v.ty } else { ty })
+  }
+}
+
+// Notes that variable `node` holds a task, for what the linter says where nothing reads it.
+export function findsTask(w: Walk, node: i32, ty: i32) {
+  if ty >= 0 && ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty) {
+    finds(w, node, true, plainly("holds task", VOID, node, ""))
+  }
+}
+
+function isTask(w: Walk, v: Value): boolean {
+  const ty = v.maybe?.ty ?? v.ty
+  return ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty)
+}
+
+// Whether something else holds the task `v`: a variable, a field or an element. With `passed`, a call is taken to give one that
+// is held where it gives a record or a list with it, or takes one that is, as `all.get(id)` does.
+function isHeld(w: Walk, v: Value, passed: boolean): boolean {
+  return v.read != null || v.maybe != null || isOld(w, v.op, passed)
+}
+
+// The same of `o`, which may be a part of the value or what a part is read out of. Only a call makes a task, so what any other
+// operation gives is held where all that it takes is.
+function isOld(w: Walk, o: Opnd, passed: boolean): boolean {
+  if !(o is OVar) { return true }
+  const made = w.b.code.vars[o.ov]
+  if made.slot >= 0 || made.role == "param" { return true }
+  const from = sourceOf(w, o.ov)
+  const r = from.rhs
+  if r == null { return from.puts.length > 0 && areOld(w, from.puts, passed) }
+  if r is RListElem && r.elTake && !passed { return false }
+  if !(r is RCall) { return areOld(w, irRhsOpnds(r), passed) }
+  if !passed { return false }
+  if !mayBeTask(w.ts, made.ty) { return true }
+  const given = irRhsOpnds(r).filter((x) => isOfTask(w, x))
+  return given.length > 0 && areOld(w, given, passed)
+}
+
+// Whether each of `all` that has a task in it is held.
+function areOld(w: Walk, all: Opnd[], passed: boolean): boolean {
+  for o in all {
+    if isOfTask(w, o) && !isOld(w, o, passed) { return false }
+  }
+  return true
+}
+
+function isOfTask(w: Walk, o: Opnd): boolean {
+  return o is OVar && holdsTask(w.ts, w.b.code.vars[o.ov].ty)
+}
+
+// What gives variable `v` its value: the one right side that makes it, or what each branch puts there.
+function sourceOf(w: Walk, v: i32): { rhs: Rhs | null, puts: Opnd[] } {
+  const puts: Opnd[] = []
+  for s in w.b.code.stmts {
+    const rhs = if s is SLet && s.lDst == v { s.lRhs } else { null }
+    if rhs != null { return { rhs, puts } }
+    const put = if s is SAssign && s.asDst == v { s.asSrc } else { null }
+    if put != null { puts.push(put) }
+  }
+  return { rhs: null, puts }
+}
