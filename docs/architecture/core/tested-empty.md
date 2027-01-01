@@ -69,8 +69,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    parts, and the tested one. For a record that already has a type, `joins.vl:filledAs` adds the tested type of each
    field that holds an open container, by each member of a field of several types. A test of a part, `s.v is i32[]` or
    `s[0] is i32[]`, also says of each value around it that this passes the test for one with such a part
-   (`nulls.vl:showsAround`), by the same `split` as a test written for the whole. So `take(s)` and `const t = s` use the
-   part, in the arm as in a function there.
+   (`nulls.vl:showsAround`), by the same `split` as a test written for the whole. Of a nominal value that is its own
+   type, with the arguments that the part says (`opens.vl:asSaid`). So `take(s)` and `const t = s` use the part, in the
+   arm as in a function there.
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: both are looks
@@ -238,6 +239,9 @@ in records, are compared with outputs worked out from the rule.
   shape of every container and record keeps the open members of its parts.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), and a module's container in a lambda.
+- Two arms that disagree aren't refused where one hands on a function in a record, `{ k: () => { s[0].v.push(1) } }`, for an
+  element of a list that comes by a parameter, nor where both hand on a function that uses a `new` value by one name, `h`.
+  The step that removes both: `opens.vl:untell` keeps what each function said by where it is made.
 - Two arms that each write a function into one `let` aren't refused where the functions need the list at two types:
   `if s is i32[] { hold = () => ints(s); hold() }` and then `if s is string[] { hold = () => texts(s); hold() }`. The step
   that removes it: a `let` keeps the functions of all its writes in one round.
