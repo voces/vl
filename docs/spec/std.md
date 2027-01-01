@@ -1270,8 +1270,8 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
 - a timer never before its time, and timers that are due in the order of their times, and of their
   making where these are equal;
 - until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A
-  connection that was ended counts as open until the other side has closed too, but once everything is
-  sent for 2 seconds at most ([STD3.12b](#std3-12b)).
+  connection that was ended counts as open until the other side has closed too, but, once everything is
+  sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
 
 `exit` and an error that stops the program end it at once.
 
@@ -1386,8 +1386,8 @@ connect({ port: 1 }, (_) => ({ open: () => {} })) // refused: this object litera
 - **Once everything is sent** after `c.end()`, `close` is called, and the other side has 2 seconds to close
   too, or until `c.drop()`. If it still sends after that, it may not receive the rest.
 - **`c.pause()`** has `data` not called until **`c.resume()`**. That the other side has ended also shows only
-  then, or when something is sent: then the connection is over, and what came during the pause is lost.
-- If the system has no room to watch a connection again after a pause, the program stops.
+  then, or if it has closed fully, after something is sent: then the connection is over, and what came during
+  the pause is lost.
 
 ```vl
 import { connect, listen } from "std:net"
