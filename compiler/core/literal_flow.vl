@@ -70,6 +70,7 @@ import {
   Callee,
   Code,
   WALK_KEY,
+  onlyReads,
 } from "./code"
 import { isAny } from "./fits"
 import { fieldNames, nameIn } from "./parts"
@@ -364,8 +365,9 @@ function nearIn(
 }
 
 // The pairs of types asked about already in a round of `settleFlows`, and those of a container and the member that it is
-// read as. One that doesn't fit ends the round, so all of them fit if the round gets to its end.
-type Met = { pairs: Set<i64>, read: Set<i64> }
+// read as. One that doesn't fit ends the round, so all of them fit if the round gets to its end. `readOnly`: who takes
+// these values writes nothing into them.
+type Met = { pairs: Set<i64>, read: Set<i64>, readOnly: boolean }
 
 // How a `from` fits where a `to` is, and what it hides there, which goes into `h`.
 function fitOf(
@@ -432,7 +434,7 @@ function isReadAs(
   // A part stored as a `has` is read, and written unless `isRead`, as a `kid`.
   const fits = (has: i32, kid: i32, isRead: boolean): boolean => {
     return fitOf(ts, h, has, kid, true, met) == "fits"
-      && (isRead || !isFixedType(ts, has) || textsOf(ts, kid) != "any")
+      && (isRead || met.readOnly || !isFixedType(ts, has) || textsOf(ts, kid) != "any")
   }
   if n.form != "record" {
     for kid, i in z.kids {
@@ -836,7 +838,8 @@ function lookupsAmong(
   h: Hidden,
 ): Map<string, Lookup> | null {
   const out: Map<string, Lookup> = Map()
-  const met: Met = { pairs: Set(), read: Set() }
+  const met: Met = { pairs: Set(), read: Set(), readOnly: false }
+  const looks: Met = { pairs: Set(), read: Set(), readOnly: true }
   for x in f.flows {
     const fit = fitOf(ts, h, x.from, x.to, x.part, met)
     if fit == "apart" { return null }
@@ -851,7 +854,8 @@ function lookupsAmong(
       if numbered.has(x.key) { continue }
       return null
     }
-    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true, met) == "fits"
+    const by = if onlyReads(x.key) { looks } else { met }
+    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true, by) == "fits"
     if !goes(s.result, x.result) { return null }
     for t, k in x.params {
       if k < s.params.length && !goes(t, s.params[k]) { return null }
