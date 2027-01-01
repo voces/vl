@@ -1,7 +1,9 @@
 // Arrays: what lists and texts keep their elements in. One is a header, its length and the elements, which are all of one
 // width. Whoever reads or writes one element has asked for its bounds, which `Shape.moves` asks for again.
+import { includes } from "std:array"
+import { min } from "std:math"
 import { HeapPart } from "../heap_types"
-import { OImm, Opnd, RRawOp, SRawOp } from "../ir"
+import { OImm, OVar, Opnd, RRawOp, SRawOp } from "../ir"
 import {
   NOTE_LOSES,
   behind,
@@ -36,7 +38,7 @@ import {
   wideOf,
 } from "./layout"
 import { FULL, MARKS_AT, NOTED_END_AT, youngEnd } from "./collect"
-import { Mem, Place } from "./machine"
+import { Mem, Place, regOf } from "./machine"
 import {
   ADD,
   AND,
@@ -56,6 +58,7 @@ import {
   MOVD_TO,
   MOVSD,
   MOVSD_TO,
+  MOVSXD,
   MOVUPS,
   MOVUPS_TO,
   MOVZX8,
@@ -110,37 +113,72 @@ function kindOfArray(g: Gen, heap: i32): Kind | null {
 
 // ── elements ─────────────────────────────────────────────────────────────────
 
-// Stops the program where element `at` isn't one of the `n` in front of the end of the array in register `r`.
-function mustHave(g: Gen, fn: Fn, k: Kind, r: i32, at: Opnd) {
+// Stops the program where element `at + more` isn't one of those of the array in register `r`. It changes rdx.
+function mustHave(g: Gen, fn: Fn, k: Kind, r: i32, at: Opnd, more: i32) {
   if !g.shape.moves { return }
   const a = g.a
-  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  ins(a, CMP, false, RCX, inObject(r, k.l.count))
+  ins(a, MOV, false, RDX, inReg(g, fn, at, RDX))
+  insImm(a, ADD, false, RDX, more)
+  ins(a, CMP, false, RDX, inObject(r, k.l.count))
   jcc(a, CC_AE, trapTo(g, OUT_OF_BOUNDS))
 }
 
 // The place `rcx` elements behind register `r`. It changes rcx.
 function stepped(a: Asm, k: Kind, r: i32): Mem {
-  if k.wide <= 3 { return { base: r, index: RCX, scale: k.wide, disp: 0 } }
-  ins(a, ADD, true, RCX, RCX)
-  return { base: r, index: RCX, scale: 3, disp: 0 }
+  if k.wide > 3 { ins(a, ADD, true, RCX, RCX) }
+  return { base: r, index: RCX, scale: min(k.wide, 3), disp: 0 }
 }
 
-// The place of element `at` of array `o`, by way of rax and rcx.
-function elementOf(g: Gen, fn: Fn, k: Kind, o: Opnd, at: Opnd): Mem {
+// Whether rax and rcx still have the address and the index of variable `at` in array `o`, as `elementOf` left them: no
+// step since then writes one of the four or leads here from elsewhere.
+function isNear(g: Gen, fn: Fn, o: i32, at: i32): boolean {
+  const near = fn.near
+  if near == null || near.o != o || near.at != at { return false }
+  const steps = g.a.steps
+  while near.step < steps.length {
+    const x = steps[near.step]
+    const isKept = match x.doing {
+      "ask" | "name" => true
+      "copy" | "into" | "address" | "change" => !(x.target is i32) || ![RAX, RCX].includes(regOf(x.target))
+      "settle" => x.arg != o && x.arg != at
+      "call" | "stop" | "stack" | "jump" | "branch" | "bind" | "leave" => false
+    }
+    if !isKept { return false }
+    near.step += 1
+  }
+  return true
+}
+
+// The place of element `x[1]` of array `x[0]`, or of the one as many behind it as the constant at `x[more]` says, where
+// there is one, by way of rax and rcx. Reads and writes that follow each other use one address (`isNear`).
+function elementOf(g: Gen, fn: Fn, k: Kind, x: Opnd[], more: i32): Mem {
   const a = g.a
-  const r = objectIn(g, fn, o)
-  mustHave(g, fn, k, r, at)
-  if at is OImm {
-    const n = at.oiBits as% i32
-    if n >= 0 && n < 1 << (30 - k.wide) {
-      return inObject(r, k.l.size + n * k.l.each)
+  const o = x[0]
+  const at = x[1]
+  const plus = if more < x.length { x[more] } else { null }
+  const by = if plus is OImm { plus.oiBits as% i32 } else { 0 }
+  const near = if o is OVar && at is OVar { { o: o.ov, at: at.ov, step: 0 } } else { null }
+  const isThere = near != null && isNear(g, fn, near.o, near.at)
+  if !isThere || g.shape.moves {
+    const r = objectIn(g, fn, o, if isThere { R11 } else { RAX })
+    mustHave(g, fn, k, r, at, by)
+    if at is OImm {
+      const n = at.oiBits as% i32
+      if n >= 0 && n < 1 << (30 - k.wide) {
+        return inObject(r, k.l.size + n * k.l.each)
+      }
+    }
+    if !isThere {
+      ins(a, LEA, true, RAX, inObject(r, k.l.size))
+      // An `i32` may have anything in the other half of its register, and one below 0 has a constant that makes up for it.
+      const code = if by == 0 { MOV } else { MOVSXD }
+      ins(a, code, by != 0, RCX, inReg(g, fn, at, RCX))
+      if k.wide > 3 { ins(a, ADD, true, RCX, RCX) }
+      if near != null { near.step = a.steps.length }
+      fn.near = near
     }
   }
-  ins(a, LEA, true, RAX, inObject(r, k.l.size))
-  // An `i32` may have anything in the other half of its register.
-  ins(a, MOV, false, RCX, inReg(g, fn, at, RCX))
-  return stepped(a, k, RAX)
+  return { base: RAX, index: RCX, scale: min(k.wide, 3), disp: by * k.l.each }
 }
 
 // The operation `r` on an array, whose value goes to `to`.
@@ -149,7 +187,7 @@ export function rawArray(g: Gen, fn: Fn, r: RRawOp, to: Place) {
   if k == null { return }
   const x = r.rwArgs
   if r.rwOp == "array.get" {
-    loadPart(g, k.of, elementOf(g, fn, k, x[0], x[1]), to, r.rwImm == 1)
+    loadPart(g, k.of, elementOf(g, fn, k, x, 2), to, r.rwImm == 1)
   } else if r.rwOp == "array.len" {
     ins(g.a, MOV, false, RAX, inObject(objectIn(g, fn, x[0]), k.l.count))
     mov(g.a, to, RAX)
@@ -175,7 +213,7 @@ export function effArray(g: Gen, fn: Fn, n: SRawOp) {
   const x = n.srArgs
   match n.srOp {
     "array.set" => {
-      const to = elementOf(g, fn, k, x[0], x[1])
+      const to = elementOf(g, fn, k, x, 3)
       if k.of.hpAs == "ref" {
         putRef(g, fn, x[0], k.of, to, x[2], RDX)
       } else {
