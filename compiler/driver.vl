@@ -93,18 +93,12 @@ import {
   srcmapModOfTok,
   srcmapPathOf,
   srcmapPush,
+  srcmapSingle,
 } from "./srcmap"
-import {
-  ropeAt,
-  ropeReset,
-  ropeSeek,
-  wBytes,
-  wName,
-  wSection,
-  wTarget,
-  wULEB,
-} from "./emit_bytes"
-import { ByteChunk, ByteRope, ropeNew, writerNew } from "./gen_state"
+import { SrcRows, srcRowsPut } from "./src_rows"
+import { LineNote } from "./line_counts"
+import { ropeAt, ropeReset, ropeSeek, wSection } from "./emit_bytes"
+import { ByteChunk, ByteRope, ropeNew } from "./gen_state"
 
 import { extCollect } from "./extents"
 import { some } from "std:array"
@@ -186,6 +180,8 @@ export type Driver = {
   // Which of the sections for a reader of the file go into it (`setEmitNames`, `setEmitSrcMap`).
   names: boolean,
   srcMap: boolean,
+  // Whether a build says why lists are not stored flat (`boxedListNotes`).
+  asksBoxed: boolean,
   // Whether the check that comes next is the only one, whose sources nothing reads again.
   checksOnce: boolean,
   // Set by a host that compiles once per instance and then drops it (`setOneShot`). The cache is
@@ -237,6 +233,7 @@ function driverNew(): Driver {
     hosts: [],
     names: false,
     srcMap: true,
+    asksBoxed: false,
     checksOnce: false,
     oneShot: 0,
     paths: {
@@ -259,7 +256,15 @@ function driverNew(): Driver {
       saidAt: -1,
       saidText: "",
     },
-    bank: { gen: 0, of: -1, armed: false, sites: [], modules: [] },
+    bank: {
+      gen: 0,
+      of: -1,
+      paired: false,
+      armed: false,
+      sites: [],
+      walked: null,
+      modules: [],
+    },
     linted: [],
     formatted: "",
     built: ropeNew(),
@@ -380,9 +385,13 @@ type Load = {
 type Bank = {
   gen: i32,
   of: i32,
+  // Whether the next lint is of the program that `gen` read, and whether `modules` has its answers.
+  paired: boolean,
   armed: boolean,
   // The answers that `reportSite` noted.
   sites: PlSite[],
+  // What `reportWalked` noted, of a check or a build, or null.
+  walked: string[] | null,
   modules: PlMod[],
 }
 type PlSite = { table: PlTable, node: i32, answer: i32 }
@@ -714,6 +723,9 @@ export function setEmitNames(on: i32): i32 {
   return 0
 }
 
+// Has each build say why lists are not stored flat (`boxedListNotes`).
+export function setAsksBoxed() { driver.asksBoxed = true }
+
 // Whether the `vl-src` section goes with it, as it does unless the host opts out. `vl build -O` does, since
 // binaryen rewrites every body the section's offsets describe.
 export function setEmitSrcMap(on: i32): i32 {
@@ -740,6 +752,8 @@ export type Core = {
   // What is known of the text `src` of module `key`, or null.
   outline: (key: string, src: string) => Outline | null,
   stdExports: () => string,
+  // Why lists that the last build filled are not stored flat, where `setAsksBoxed` asked.
+  boxedLists: () => LineNote[],
   after: AfterCore,
 }
 // What a core says once it stopped, for a report about the compiler or the file it wrote.
@@ -756,6 +770,10 @@ type AfterCore = {
 export function setCore(c: Core) { driver.core = c }
 // The host's entry sets one before the first program.
 function core(drv: Driver): Core { return drv.core ?? __trap__() }
+
+export function boxedListNotes(): LineNote[] {
+  return core(driver).boxedLists()
+}
 
 // What the file that the last compile wrote has at its host's side.
 export function builtBoundary(): Boundary {
@@ -961,6 +979,11 @@ export function reportSite(drv: Driver, node: i32, code: string) {
   )
 }
 
+// Notes the names of the fields that walks over records come to in a program without a mistake.
+export function reportWalked(drv: Driver, names: string[]) {
+  drv.bank.walked = names
+}
+
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
 // `fix` is what the text says to write.
 export function reportWrong(
@@ -1054,6 +1077,7 @@ export function checkSrc(): i32 { return buildBy(driver, false, false) }
 function plusLinksClear(bank: Bank) {
   bank.gen = bank.gen + 1
   bank.sites = []
+  bank.walked = null
   bank.modules = []
 }
 
@@ -1063,8 +1087,8 @@ export function checkGen(): i32 { return driver.bank.gen }
 // Let the next `lintSrc`/`lintGraph` read the bank, when `gen` names the check that filled
 // it and no check has started since. The caller asserts the lint is of that check's program.
 export function lintUseCheck(gen: i32): i32 {
-  driver.bank.armed = gen == driver.bank.gen
-    && driver.bank.of == driver.bank.gen
+  driver.bank.paired = gen == driver.bank.gen
+  driver.bank.armed = driver.bank.paired && driver.bank.of == driver.bank.gen
   return 0
 }
 
@@ -1103,6 +1127,16 @@ function plBankSites(bank: Bank, table: PlTable) {
     }
     to[tokStart(tk)] = x.answer
   }
+}
+
+function unpair(bank: Bank) {
+  bank.paired = false
+  bank.armed = false
+}
+
+// The fields that the walks of the program about to be linted come to, or null where that isn't known.
+function walkedFor(bank: Bank): string[] | null {
+  return if bank.paired { bank.walked } else { null }
 }
 
 // What the banked check says of module `m`, when the bank covers `src`.
@@ -1195,7 +1229,7 @@ function checkOriginKeyOf(paths: Paths, rawKey: string): string {
 // or -1 on a lex/parse error; the host reads each via `lintCount`/`lintSev*`/`lintMsg*`.
 export function lintSrc(): i32 {
   const n = lintSrcRun(driver)
-  driver.bank.armed = false
+  unpair(driver.bank)
   return n
 }
 
@@ -1215,7 +1249,12 @@ function lintSrcRun(drv: Driver): i32 {
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
   markNeverCallsByDecl()
-  return lint(root, stagedText(drv), lintSitesFor(drv.bank, 0, stagedText(drv)))
+  return lint(
+    root,
+    stagedText(drv),
+    lintSitesFor(drv.bank, 0, stagedText(drv)),
+    walkedFor(drv.bank),
+  )
 }
 
 export function lintSevLen(i: i32): i32 { return lintSevAt(i).length }
@@ -1308,9 +1347,11 @@ function plSitesKnown(drv: Driver) {
     }
     at[i] = k
   }
+  const walked = drv.bank.walked
+  const head = if walked == null { "at" } else { "walked " + walked.join(",") + " at" }
   for x in P.files {
     const m = x.mod
-    let text = "at"
+    let text = head
     let last = -1
     for k in nums[m] {
       if k != last { text = text + " " + i32ToStr(k) }
@@ -1357,7 +1398,7 @@ function lgKeep(drv: Driver, m: i32, sites: string, from: i32) {
 
 function lintGraphRun(drv: Driver, scope: LintScope): i32 {
   const n = lintGraphOver(drv, scope)
-  drv.bank.armed = false
+  unpair(drv.bank)
   return n
 }
 
@@ -1392,7 +1433,12 @@ function lintGraphOver(drv: Driver, scope: LintScope): i32 {
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() && !dgDropped() {
         markNeverCallsByDecl()
-        lint(root, mods[m].src, lintSitesFor(drv.bank, m, mods[m].src))
+        lint(
+          root,
+          mods[m].src,
+          lintSitesFor(drv.bank, m, mods[m].src),
+          walkedFor(drv.bank),
+        )
         lgCopySink(drv, m)
         lgKeep(drv, m, sites, count)
       }
@@ -1902,33 +1948,24 @@ function emitSrcRows(
   // A single-file program has no module table: its one file is the entry, spelled as the
   // module table spells an entry, by its name.
   if files.length > 0 && files[0] == "" { files[0] = srcmapEntryName(keys) }
-  const payload: u8[] = []
-  const wr = writerNew(true)
-  wTarget(wr, payload)
-  wULEB(wr, files.length)
-  for x in files { wName(wr, x) }
-  // One row per span: the byte range, its anchor's line and column, and which file. A row
-  // with line 0 has no anchor at all, so it is dropped rather than written and skipped — and
-  // the count is a ULEB prefix, so the kept rows are counted before any are written.
-  let kept = 0
-  for v in toks {
-    if spanTokLine(v) > 0 { kept = kept + 1 }
-  }
-  wULEB(wr, kept)
+  // A row with line 0 has no anchor at all, so it is dropped rather than written and skipped.
+  const src: SrcRows = { files, rows: [] }
   for t, i in toks {
-    const ln = spanTokLine(t)
-    if ln > 0 {
-      wULEB(wr, from[i])
-      wULEB(wr, to[i])
-      wULEB(wr, ln)
-      wULEB(wr, spanTokCol(t))
-      wULEB(wr, spanTokModule(t))
+    const line = spanTokLine(t)
+    if line > 0 {
+      src.rows.push(
+        {
+          from: from[i],
+          to: to[i],
+          line,
+          col: spanTokCol(t),
+          file: spanTokModule(t),
+        },
+      )
     }
   }
   const sec: u8[] = []
-  wTarget(wr, sec)
-  wName(wr, "vl-src")
-  wBytes(wr, payload)
+  srcRowsPut(sec, src)
   // Appended to the finished module: legal for a custom section, and it leaves every other
   // section's bytes at the offsets the rows name.
   wSection(driver.built, 0, sec)
@@ -2303,6 +2340,18 @@ export function modKeyAtCharAt(m: i32, j: i32): i32 {
 // diagnostic renderer quotes after a compile (`diagReportBuild`).
 export function modKeyOf(m: i32): string { return driver.graph.modules[m].key }
 export function modSrcOf(m: i32): string { return driver.graph.modules[m].src }
+
+// The source of the file that a trace spells `file`, or "" for none.
+export function sourceSpelled(file: string): string {
+  const keys = fileKeys(driver)
+  if srcmapSingle() || file == srcmapEntryName(keys) {
+    return if driver.graph.modules.length == 0 { stagedText(driver) } else { modSrcOf(0) }
+  }
+  for m in 0 until keys.length {
+    if srcmapPathOf(keys, m) == file { return modSrcOf(m) }
+  }
+  return ""
+}
 
 // The text of the module that token `at` is of.
 export function textOfTok(drv: Driver, at: i32): string {

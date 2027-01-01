@@ -6,12 +6,14 @@
 
 /**
  * The highest `vl-abi` generation this loader reads (from 1), and the highest crossing kind it knows.
- * A module of generation 2 has an extern that takes or gives a `string` or a `u8[]`.
+ * In a module of generation 2 an extern takes or gives more than an `i32` to a `boolean`, or a kind has a flag.
  */
 export const ABI_GENERATION = 2;
 const KIND_MAX = 15;
 const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar", "u8", "i8", "u16", "i16", "u32", "u64"];
 const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR, U32, U64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
+/** Flags on a kind: one of the values listed behind it, or null. */
+const [CHOICE, OR_NULL] = [0x20, 0x40];
 /** The least and the most of the small integer kinds and of `u32`, from kind 10. */
 const SMALL = [[0, 255], [-128, 127], [0, 65535], [-32768, 32767], [0, 2 ** 32 - 1]];
 const TOO_OLD = "the module was built by a newer vl than this loader reads; update `@voces/vl-runtime`";
@@ -29,7 +31,8 @@ export class VlLoadError extends Error {
 }
 
 /**
- * @typedef {{ name: string, params: number[], result: number, keys: number[] }} AbiRow
+ * @typedef {{ name: string, params: number[], result: number, keys: number[], only: (unknown[] | null)[] }} AbiRow
+ *   A kind in `params` and `result` has its flags. `only[i]` has the values of position `i`, where it takes only some.
  *   `keys[i]` is the domain key of kind-9 position `i` (the result last), or the type number of a
  *   kind-8 one where the module says which types may stand in for which (`goes`), else 0.
  * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[], goes: Set<number>[] | null }} Abi
@@ -164,14 +167,17 @@ export function readAbi(b) {
         const name = nameAt(b, at);
         /** @type {number[]} */
         const keys = [];
+        /** @type {(unknown[] | null)[]} */
+        const only = [];
         const kind = () => {
           const k = b[at.p++];
+          only.push(k & CHOICE ? Array.from({ length: uleb(b, at) }, () => written(k & ~(CHOICE | OR_NULL), nameAt(b, at))) : null);
           keys.push(k === SCALAR ? uleb(b, at) : 0);
           return k;
         };
         const params = [];
         for (let k = uleb(b, at); k > 0; k--) params.push(kind());
-        rows.push({ name, params, result: kind(), keys });
+        rows.push({ name, params, result: kind(), keys, only });
       }
       return rows;
     };
@@ -192,7 +198,7 @@ export function readAbi(b) {
     for (const rows of [abi.exports, abi.globals, abi.externs, abi.externGlobals]) {
       for (const row of rows) {
         for (const k of [...row.params, row.result]) {
-          if (k > KIND_MAX) {
+          if ((k & ~(CHOICE | OR_NULL)) > KIND_MAX) {
             throw new VlLoadError(`${TOO_OLD} (\`${row.name}\` has crossing kind ${k}; this loader reads 0 to ${KIND_MAX})`);
           }
         }
@@ -412,20 +418,47 @@ export function ioImports(write) {
 
 // ── crossing ─────────────────────────────────────────────────────────────────
 
+/** The value of kind `k` that a module writes as `text`. @param {number} k @param {string} text */
+const written = (k, text) => (k === STR ? text : k === BOOL ? text === "true" : k === I64 ? BigInt(text) : Number(text));
+/** `v` as an error shows it. @param {unknown} v */
+const shown = (v) => {
+  if (typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "bigint") return `${v}n`;
+  try {
+    return String(v);
+  } catch {
+    return "an object"; // it has no text
+  }
+};
+/** What a value of kind `k` has to be, as an error says it. @param {number} k @param {unknown[] | null} only */
+const named = (k, only) => {
+  if (only) return `one of ${only.slice(0, 8).map(shown).join(", ")}${only.length > 8 ? ", …" : ""}`;
+  return `a ${KIND_NAMES[k]}${k === I64 || k === U64 ? " (a BigInt)" : ""}`;
+};
+
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, some(k: number, v: unknown): unknown, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
+ * @param {unknown[] | null} [only] the values of a position that takes only some
+ * @param {boolean} [orNull] whether it takes null too, for an error
+ * @returns {any}
  */
-function inbound(k, v, where, cx, key = 0) {
+function inbound(k, v, where, cx, key = 0, only = null, orNull = false) {
   const bad = () => {
-    let shown = "an object";
-    try {
-      shown = String(v);
-    } catch { /* it has no text */ }
-    return new VlLoadError(`${where}: ${shown} is not a ${KIND_NAMES[k]}`);
+    return new VlLoadError(`${where}: ${shown(v)} is not ${named(k, only)}${orNull ? " or null" : ""}`);
   };
+  if (k & OR_NULL) {
+    if (v === null) return null;
+    const kind = k & ~(OR_NULL | CHOICE);
+    const to = inbound(k & ~OR_NULL, v, where, cx, 0, only, true);
+    return kind === STR || kind === U8S ? to : cx.some(kind, to);
+  }
+  if (k & CHOICE) {
+    if (!only?.includes(v)) throw bad();
+    return inbound(k & ~CHOICE, v, where, cx);
+  }
   switch (k) {
     case I32:
       if (!Number.isInteger(v) || /** @type {number} */ (v) < -(2 ** 31) || /** @type {number} */ (v) >= 2 ** 31) throw bad();
@@ -485,10 +518,17 @@ function inbound(k, v, where, cx, key = 0) {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, value(k: number, v: unknown): unknown, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
+ * @returns {any}
  */
 function outbound(k, v, where, cx, key = 0) {
+  if (k & (OR_NULL | CHOICE)) {
+    const kind = k & ~(OR_NULL | CHOICE);
+    if (!(k & OR_NULL)) return outbound(kind, v, where, cx);
+    if (v === null) return null;
+    return outbound(kind, kind === STR || kind === U8S ? v : cx.value(kind, v), where, cx);
+  }
   switch (k) {
     case VOID:
       return undefined;
@@ -759,6 +799,11 @@ export async function load(source, options = {}) {
     toStr(s) {
       return helpers().__vl_str_of_u8__(cx.toU8(enc.encode(s)));
     },
+    // A number that may be null is an object of the module's, which makes and reads it.
+    /** @param {number} k @param {unknown} v */
+    some: (k, v) => helpers()[`__vl_some_${KIND_NAMES[k]}__`](v),
+    /** @param {number} k @param {unknown} v */
+    value: (k, v) => helpers()[`__vl_value_${KIND_NAMES[k]}__`](v),
     /** @param {unknown} l */
     fromU8(l) {
       const raw = helpers();
@@ -875,7 +920,7 @@ export async function load(source, options = {}) {
         if (args.length !== row.params.length) {
           throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
         }
-        const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
+        const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i], row.only[i]));
         // An extern may have caught an index trap from a raw export; it is not this call's.
         clearIndex();
         try {
@@ -932,8 +977,8 @@ function wrapExtern(name, row, f, cx) {
   return (/** @type {unknown[]} */ ...args) => {
     let r = f(...args.map((a, i) => outbound(row.params[i], a, places[i], cx)));
     if (row.result === VOID) return undefined;
-    if (row.result === BOOL && (r === 0 || r === 1)) r = r === 1;
-    return inbound(row.result, r, result, cx);
+    if ((row.result & ~OR_NULL) === BOOL && (r === 0 || r === 1)) r = r === 1;
+    return inbound(row.result, r, result, cx, 0, row.only[row.params.length]);
   };
 }
 

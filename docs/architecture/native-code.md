@@ -163,9 +163,9 @@ a place that has two is not made (`Asm.torn`).
   `floats.vl`.
 - **Places.** A trap names the source line of each frame on the way to it, up to 20, and those of the functions that were
   copied into each. A function that ended in a call of another has no frame. A function made to hand another on at some
-  type is not named (`compiler/native/lines.vl`). The IR's spans say which syntax node each statement comes from,
+  type is not named (`compiler/source_places.vl`, `compiler/native/lines.vl`). The IR's spans say which syntax node each statement comes from,
   and the inliner notes a span of kind `IR_COPIED` around a copy, with the callee's own spans inside
-  (`ir_copy.vl:noteCopied`). `lines.vl:placesIn` turns them into a place for each statement before `raw.vl` spells it
+  (`ir_copy.vl:noteCopied`). `compiler/source_places.vl:placesIn` turns them into a place for each statement before `raw.vl` spells it
   out. `x64.vl:Asm.place` is where the code being written stands, and every call adds a row to `Asm.rows` where that
   changed. A check that fails jumps to a call of its own behind the function (`gen.vl:trapTo`), so what stopped the
   program always stands behind a call too. `start.vl:writeStopped` goes over the frames by rbp. The last bit of a row

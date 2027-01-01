@@ -7,12 +7,19 @@
 // the compile cache. Everything else is here: the heap-window checks, `--dts`, the source map,
 // the `-O` chain (`opt_pipe.vl`) and its rung, `--wat`, and the engine's verdict.
 
-import { indexOf, join } from "std:str"
+import { indexOf, join, trim } from "std:str"
+import { srcPlacesOf } from "./addr2line"
+import { countLines } from "./line_counts"
 import { CmdLine, argsAll, argsGet, argsHex, argsI64Str } from "./cli_args"
 import { helpStyled } from "./cli_help"
 import { i32ToStr } from "./ast"
 import { cliSplitLines } from "./cli_util"
-import { builtBoundary, builtChunks } from "./driver"
+import {
+  boxedListNotes,
+  builtBoundary,
+  builtChunks,
+  sourceSpelled,
+} from "./driver"
 import {
   setHeapWindow,
   setImportMemory,
@@ -126,7 +133,8 @@ export type Build = {
   keep: string,
   names: boolean,
   map: boolean,
-  // Whether the chain keeps places: for a map, or for the traps of a program that `vl run -O` runs.
+  lines: boolean, // the module counts its objects by line (`line_counts.vl`), for `vl run --profile=lines`
+  // Whether the chain keeps places: for a map, for the traps of a program that `vl run -O` runs, or for `lines`.
   placed: boolean,
   rung: i32, // 1 for `-O`, 3 for `-O3`, 0 for neither
   low: i32,  // the `--low-memory-unused` bytes, -1 for none
@@ -166,6 +174,7 @@ export function buildBegin(
   args: CmdLine,
   hostFacts: string,
   wasmtime: boolean,
+  lines: boolean = false,
 ): Build {
   const opt = argsGet(args, "opt")
   const facts = cliSplitLines(hostFacts)
@@ -176,9 +185,12 @@ export function buildBegin(
     out: argsGet(args, "out"),
     dts: argsGet(args, "dts"),
     keep: argsGet(args, "keep-invalid"),
-    names: argsGet(args, "names") != "",
+    names: lines || argsGet(args, "names") != "",
     map: argsGet(args, "source-map") != "",
-    placed: argsGet(args, "source-map") != "" || opt != "" && facts[2] == "1",
+    placed: lines
+      || argsGet(args, "source-map") != ""
+      || opt != "" && facts[2] == "1",
+    lines,
     rung: if opt == "O3" { 3 } else if opt != "" { 1 } else { 0 },
     low: bNum(argsGet(args, "low-memory"), -1),
     facts,
@@ -563,8 +575,48 @@ function bFail(bld: Build, line: string, code: BuildExit): i32 {
 
 // The finished module: `vl run` hands it to the host to run, `vl build` is done.
 function bBuilt(bld: Build): i32 {
-  if bRun(bld) { return bAsk(bld, BUILD_RUN, "", "", bld.module, K_RAN) }
+  if bRun(bld) {
+    return bAsk(
+      bld,
+      BUILD_RUN,
+      "",
+      "",
+      if bld.lines { bCounting(bld) } else { bld.module },
+      K_RAN,
+    )
+  }
   return bEnd(bld, 0)
+}
+
+// The finished module, counting its objects by line, with a map of its own.
+function bCounting(bld: Build): u8[] {
+  const texts: Map<string, string[]> = Map()
+  const textOf = (file: string, line: i32) => {
+    const lines = texts[file] ?? cliSplitLines(sourceSpelled(file))
+    texts[file] = lines
+    return if line < 1 || line > lines.length { "" } else { lines[line - 1].trim() }
+  }
+  const notes = if bld.rung == 0 { [
+    {
+      file: "",
+      line: 0,
+      text: "this build stores no list flat; `-O` does, and says why where it does not",
+    },
+  ] } else { boxedListNotes() }
+  const plain = optStripOf(optStripOf(bld.module, "vl-src"), MAP_SECTION)
+  const counted = countLines(
+    plain,
+    srcPlacesOf(bld.module, null).src,
+    textOf,
+    notes,
+  )
+  if counted == null { return bld.module }
+  const map = srcMapMarked(
+    srcMapText(counted.src, "", ""),
+    counted.bytes,
+    bld.rung != 0,
+  )
+  return optSectionOf(counted.bytes, MAP_SECTION, map.bytes())
 }
 
 function bRun(bld: Build): boolean { return bld.facts[2] == "1" }
