@@ -204,10 +204,24 @@ fn std_source() -> &'static (StdSource, StdOrigin) {
     })
 }
 
-/// A distribution binary carries its own std, so a `std/` beside it is not read; says so.
+/// A distribution binary carries its own std, so a `std/` beside it is not read. Says so where that
+/// makes a difference: a copy that `vl std --dump` wrote holds the same.
 fn note_ignored_sibling_std() {
     let exe = std::env::current_exe().ok();
-    if !exe.and_then(|e| Some(e.parent()?.join("std").is_dir())).unwrap_or(false) {
+    let Some(dir) = exe.and_then(|e| Some(e.parent()?.join("std"))).filter(|d| d.is_dir()) else {
+        return;
+    };
+    let is_same = |(name, src): &(&str, &str)| {
+        std::fs::read(dir.join(format!("{name}.vl"))).is_ok_and(|b| b == src.as_bytes())
+    };
+    let is_ours = |e: std::fs::DirEntry| {
+        let file = e.file_name();
+        let module = file.to_str().and_then(|f| f.strip_suffix(".vl"));
+        module.is_none_or(|m| std_embedded::STD_MODULES.iter().any(|(name, _)| *name == m))
+    };
+    if std_embedded::STD_MODULES.iter().all(is_same)
+        && std::fs::read_dir(&dir).is_ok_and(|mut files| files.all(|e| e.is_ok_and(is_ours)))
+    {
         return;
     }
     eprintln!(

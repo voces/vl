@@ -1,0 +1,164 @@
+// `vl check --fix` for the names that std had, and for `/` between integers (D4.5): it writes what means the same, and leaves
+// the rest as it is.
+
+import { expect, it } from "std:test"
+import { env, readOrFail, scratchDir, vl, writeIn } from "./support/harness"
+
+let cases = 0
+
+// The file of `src` after `--fix`, and whether `vl check` then accepts it. `lib` is the text of `lib.vl` beside it.
+function fixed(src: string, lib: string): { text: string, ok: boolean } {
+  cases += 1
+  const dir = scratchDir("renamed-\{cases}")
+  if lib != "" { writeIn(dir, "lib.vl", lib) }
+  const file = writeIn(dir, "main.vl", src)
+  const compiler = env("VL_COMPILER_WASM")
+  vl(["check", file, "--fix", "--concise", "--compiler", compiler])
+  const again = vl(["check", file, "--concise", "--compiler", compiler])
+  return { text: readOrFail(file), ok: again.code == 0 }
+}
+
+function becomes(src: string, want: string) {
+  expect(fixed(src, "")).toEqual({ text: want, ok: true })
+}
+
+function stays(src: string, lib: string = "") {
+  expect(fixed(src, lib)).toEqual({ text: src, ok: false })
+}
+
+it("labels the arguments of a renamed function", () => {
+  becomes(
+    "import { indexOfFrom } from \"std:str\"\n\nconst s = \"a, b, c\"\nprint(indexOfFrom(s, \", \", 2))\nprint(s.indexOfFrom(\"(\", indexOfFrom(s, \"b\", 1)))\nprint(\"\\{s.indexOfFrom(\", \", 2)}\")\n",
+    "import { indexOf } from \"std:str\"\n\nconst s = \"a, b, c\"\nprint(indexOf(s, \", \", from: 2))\nprint(s.indexOf(\"(\", from: indexOf(s, \"b\", from: 1)))\nprint(\"\\{s.indexOf(\", \", from: 2)}\")\n",
+  )
+})
+
+it(
+  "drops an import that the file has by its new name, and keeps an alias",
+  () => {
+    becomes(
+      "import { indexOf, indexOfFrom, startsWithAt as at } from \"std:str\"\n\nprint(indexOf(\"ab\", \"b\") + indexOfFrom(\"ab\", \"b\", 1))\nprint(at(\"ab\", \"b\", 1))\n",
+      "import { indexOf, startsWith as at } from \"std:str\"\n\nprint(indexOf(\"ab\", \"b\") + indexOf(\"ab\", \"b\", from: 1))\nprint(at(\"ab\", \"b\", at: 1))\n",
+    )
+  },
+)
+
+it("writes the options of `runProgramWith` as arguments", () => {
+  becomes(
+    "import { runProgramWith } from \"std:process\"\n\nconst r = runProgramWith(\"true\", [], {\n  cwd: \"/tmp\",\n  stdin: null,\n  env: null,\n})\nprint(r is { code: i32 })\n",
+    "import { runProgram } from \"std:process\"\n\nconst r = runProgram(\"true\", [], cwd: \"/tmp\",\n  stdin: null,\n  env: null)\nprint(r is { code: i32 })\n",
+  )
+})
+
+it("writes a method or a field for a function", () => {
+  becomes(
+    "import { encodeUtf8, utf8Length } from \"std:utf8\"\n\nconst s = \"ab\"\nprint(utf8Length(s) + utf8Length(s + \"c\") + s.utf8Length())\nprint(encodeUtf8(s).length + s.encodeUtf8().length)\n",
+    "\nconst s = \"ab\"\nprint(s.length + (s + \"c\").length + s.length)\nprint(s.bytes().length + s.bytes().length)\n",
+  )
+})
+
+it("follows a name to another module", () => {
+  becomes(
+    "import { padLeft } from \"std:fmt\"\nimport { Pattern, regex } from \"std:pattern\"\n\nexport function f(p: Pattern): Pattern { return p }\nprint(padLeft(\"a\", 2, \"-\"))\nprint(f(regex(\"b\")) is Pattern)\n",
+    "import { padStart } from \"std:str\"\nimport { Regex, regex } from \"std:regex\"\n\nexport function f(p: Regex): Regex { return p }\nprint(padStart(\"a\", 2, \"-\"))\nprint(f(regex(\"b\")) is Regex)\n",
+  )
+})
+
+it(
+  "leaves a name whose uses it can't write, or whose new name is taken",
+  () => {
+    // As a value.
+    stays(
+      "import { indexOfFrom } from \"std:str\"\n\nconst f = indexOfFrom\nprint(f(\"ab\", \"b\", 1) + indexOfFrom(\"ab\", \"b\", 1))\n",
+    )
+    // For something of the file's own.
+    stays(
+      "import { indexOfFrom } from \"std:str\"\n\nfunction indexOf(x: i32): i32 { return x }\nprint(indexOf(1) + indexOfFrom(\"ab\", \"b\", 1))\n",
+    )
+    // With options that a variable holds.
+    stays(
+      "import { runProgramWith } from \"std:process\"\n\nconst o = { cwd: null, stdin: null, env: null }\nprint(runProgramWith(\"true\", [], o) is { code: i32 })\n",
+    )
+    // As a field's name.
+    stays(
+      "import { padLeft } from \"std:fmt\"\n\nconst o = { padLeft }\nprint(o.padLeft(\"a\", 2, \"-\"))\n",
+    )
+    // Beside a parameter with the new name.
+    stays(
+      "import { indexOf, indexOfFrom } from \"std:str\"\n\nfunction f(indexOf: i32): i32 { return indexOfFrom(\"ab\", \"b\", indexOf) }\nprint(f(1) + indexOf(\"ab\", \"b\"))\n",
+    )
+    // Under an import that can't go without its comment.
+    stays(
+      "import { encodeUtf8 } from \"std:utf8\" // for the hash\n\nprint(encodeUtf8(\"ab\").length)\n",
+    )
+    // Handed on to other modules under its name.
+    stays("export { padLeft } from \"std:fmt\"\n")
+  },
+)
+
+it("leaves a method that may be the program's own", () => {
+  stays(
+    "import { utf8Length } from \"std:utf8\"\nimport { doc } from \"./lib\"\n\nprint(utf8Length(\"ab\") + doc.utf8Length())\n",
+    "export type Doc = { length: i32, utf8Length: () => i32 }\nexport const doc: Doc = { length: 1000, utf8Length: () => 6 }\n",
+  )
+})
+
+it("leaves the import of a name that a file of the program has too", () => {
+  stays(
+    "import { padLeft } from \"std:fmt\"\nimport { padLeft as mine } from \"./lib\"\n\nprint(mine(\"a\", 2))\nprint(\"a\".padLeft(2, \"-\"))\n",
+    "export function padLeft(self: string, n: i32, by: string = \"\"): string { return \"own\" }\n",
+  )
+})
+
+it("rewrites a call over several lines, as `vl fmt` writes it", () => {
+  becomes(
+    "import { encodeUtf8, utf8Length } from \"std:utf8\"\n\nconst s = \"ab\"\nconst a = encodeUtf8(\n  s + \"c\",\n)\nfunction f(): i32 {\n  return utf8Length(\n    s,\n  )\n}\nprint(a.length + f() + encodeUtf8(s,).length)\n",
+    "\nconst s = \"ab\"\nconst a = (\n  s + \"c\"\n).bytes()\nfunction f(): i32 {\n  return (\n    s\n  ).length\n}\nprint(a.length + f() + s.bytes().length)\n",
+  )
+})
+
+it("writes `~/` where the result goes to an integer's place", () => {
+  becomes(
+    "type Id = i32\ntype P = { at: i32 }\nconst xs = [1, 2, 3, 4]\nconst n = xs.length\nfunction all(): i32[] { return xs }\nconst ys = all()\nconst id: Id = n / 2\nconst p: P = { at: n / 2 }\nconst l: i32[] = [n / 2]\nconst c: i32 = if n > 2 { n / 2 } else { 0 }\nfunction half(n: i32): i32 { return n / 2 }\nprint(xs[n / 2] + ys[(n - 1) / 2] + half(half(8) / 2))\nprint(id + p.at + l[0] + c)\nfor i in 0 until n / 2 { print(i) }\n",
+    "type Id = i32\ntype P = { at: i32 }\nconst xs = [1, 2, 3, 4]\nconst n = xs.length\nfunction all(): i32[] { return xs }\nconst ys = all()\nconst id: Id = n ~/ 2\nconst p: P = { at: n ~/ 2 }\nconst l = [n ~/ 2]\nconst c = if n > 2 { n ~/ 2 } else { 0 }\nfunction half(n: i32): i32 { return n ~/ 2 }\nprint(xs[n ~/ 2] + ys[(n - 1) ~/ 2] + half(half(8) ~/ 2))\nprint(id + p.at + l[0] + c)\nfor i in 0 until n ~/ 2 { print(i) }\n",
+  )
+  // An index in such an assignment is the index's.
+  becomes(
+    "const xs = [1, 2, 3]\nconst n = 2\nlet k = 1\nk = k + xs[n / 2]\nprint(k)\n",
+    "const xs = [1, 2, 3]\nconst n = 2\nlet k = 1\nk = k + xs[n ~/ 2]\nprint(k)\n",
+  )
+  becomes(
+    "function f(k: i32): i32 {\n  k /= 2\n  return k\n}\nprint(f(9))\n",
+    "function f(k: i32): i32 {\n  k ~/= 2\n  return k\n}\nprint(f(9))\n",
+  )
+})
+
+it("leaves a `/` whose fraction may be wanted", () => {
+  stays("const n = 7\nconst half = n / 2\nprint(half)\n")
+  stays("const n = 7\nconst half: f64 = n / 2\nprint(half)\n")
+  stays("let k = 9\nk /= 2\nprint(k)\n")
+  stays("let k = 9\nk = (k / 2)\nprint(k)\n")
+  stays("const m = Map<f64, i32>()\nconst n = 7\nprint(m[n / 2] ?? 0)\n")
+  stays("function f(x: f64): f64 { return x }\nconst n = 7\nprint(f(n / 2))\n")
+  stays(
+    "function f<T>(x: T, y: T): T { return y }\nconst n = 7\nprint(f(1, n / 2))\n",
+  )
+  // Stored where no type is written, by whatever way.
+  stays(
+    "function f(won: i32, all: i32) {\n  let share = 0\n  share = if all > 0 { won / all } else { 0 }\n  print(share * 100)\n}\nf(3, 4)\n",
+  )
+  stays(
+    "function f(won: i32, all: i32) {\n  let share = 0\n  share = match all {\n    0 => 0\n    _ => won / all\n  }\n  print(share * 100)\n}\nf(3, 4)\n",
+  )
+  stays(
+    "const o = { share: 0 }\nconst n = 3\no.share = n / 4\nprint(o.share)\n",
+  )
+  stays("const xs = [1]\nconst n = 3\nxs[0] = n / 4\nprint(xs[0])\n")
+  stays("let xs = [1]\nconst n = 3\nxs = [n / 4]\nprint(xs[0])\n")
+  // As a part of more, where a whole number would be the wrong one.
+  stays("const n = 3\nconst share: i32 = n / 4 * 100\nprint(share)\n")
+  stays("let price: i32 = 200\nconst n = 3\nprice *= n / 2\nprint(price)\n")
+  stays(
+    "type R = { half: (x: f64) => f64 }\nfunction half(r: R, x: i32): f64 { return 0.0 }\nconst r: R = { half: (x: f64) => x }\nconst n = 7\nprint(r.half(n / 2))\n",
+  )
+})

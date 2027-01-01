@@ -60,7 +60,8 @@ with `f64`, are refused, because the conversion could lose information; write th
 mean. Nothing narrows implicitly: `x as! i32` goes the other way and fails if the value does
 not fit (see [Casts](#casts) below).
 
-For a program written with `/` between integers, a script writes `~/` wherever the compiler refuses the `/`. It changes the
+`vl check --fix` writes `~/` for a refused `/` whose result goes straight to an integer's place, such as an index or a variable
+typed `i32`. Elsewhere you choose between `~/` and a float. For a program written with `/` between integers, a script writes `~/` wherever the compiler refuses the `/`. It changes the
 files in place, and lists what you have to decide yourself. It doesn't find a `/` in a function that nothing calls:
 
 ```sh
