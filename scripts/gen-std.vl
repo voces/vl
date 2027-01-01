@@ -1,7 +1,8 @@
 // Generates the checked-in copies of `std/*.vl` from one walk of one tree: `std/embedded.ts`
 // (the LSP bundle's and playground's module map), `scripts/vl-host/src/std_embedded.rs` (the
 // `vl` binary's baked-in std), `tools/vl/std_carried.vl` (that of the host in VL, with the modules
-// that a program without a host is given, `compiler/native/`, in `tools/vl/native_carried.vl`) and
+// that a program without a host is given, `compiler/native/`, and the JavaScript that runs a wasm
+// module on an engine, in `tools/vl/native_carried.vl`) and
 // `compiler/std_receivers.vl` (std's value exports and receiver-style functions, which the
 // checker's missing-import hint names without loading the module). That table is the
 // compiler's own reading of std (`vl check --std-exports=`), so it needs the `vl` binary and a seed.
@@ -126,12 +127,16 @@ const VL_HEAD = [
   "",
 ]
 
-function renderCarried(sources: StdModule[], what: string[]): string {
+function renderRows(sources: StdModule[]): string {
   const rows: string[] = []
   for s in sources {
     rows.push("  {\n    name: \{json(s.name)},\n    src: \{json(s.src)},\n  },")
   }
-  return "\{join([...VL_HEAD, ...what], "\n")}\n\{join(rows, "\n")}\n]\n"
+  return join(rows, "\n")
+}
+
+function renderCarried(sources: StdModule[], what: string[]): string {
+  return "\{join([...VL_HEAD, ...what], "\n")}\n\{renderRows(sources)}\n]\n"
 }
 
 function nativeModules(): StdModule[] {
@@ -140,6 +145,31 @@ function nativeModules(): StdModule[] {
     if src is IoError { die(src.msg) }
     return { name: "native/" + name, src }
   })
+}
+
+// What `tools/vl/engine.vl` puts beside a module, by the name it has there.
+const ENGINE_JS = [
+  {
+    name: "shim.mjs",
+    path: "scripts/vl-host/src/engine_shim.mjs",
+  },
+  { name: "loader.js", path: "runtime/loader.js" },
+]
+
+function renderNative(): string {
+  const js = ENGINE_JS.map((f) => {
+    const src = readTextFile(f.path)
+    if src is IoError { die(src.msg) }
+    return { name: f.name, src }
+  })
+  const own = renderCarried(
+    nativeModules(),
+    [
+      "// What a program without a host is given in place of one, from `compiler/native/`.",
+      "export const carriedNative: readonly StdModule[] = [",
+    ],
+  )
+  return "\{own}\n// The JavaScript that runs a wasm module on an engine.\nexport const carriedEngine: readonly StdModule[] = [\n\{renderRows(js)}\n]\n"
 }
 
 function renderEmbedded(sources: StdModule[]): string {
@@ -357,16 +387,7 @@ function main() {
         ],
       ),
     },
-    {
-      path: OUT_NATIVE,
-      text: renderCarried(
-        nativeModules(),
-        [
-          "// What a program without a host is given in place of one, from `compiler/native/`.",
-          "export const carriedNative: readonly StdModule[] = [",
-        ],
-      ),
-    },
+    { path: OUT_NATIVE, text: renderNative() },
     { path: OUT_RECV, text: renderStdReceivers(table) },
   ]
   let stale = 0

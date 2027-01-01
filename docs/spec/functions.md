@@ -260,10 +260,12 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 
 > Status: partial: a call through a union of annotated function types whose parameters differ is refused as
 > "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
-> A function from a place annotated with a wider type, such as one that gives a `string` in a variable of type
-> `(x: i32) => string | null`, may be tested as that wider type in an annotated union or a list:
-> `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
-> test is refused as "not built yet: a test between two function types".
+> A function that a test shows to be of a narrower type than its place is called at the place's type, and refused where
+> the narrower type is expected, as "not built yet: a value that only a test shows to be of the type its place asks for".
+> In a union that names the tested type itself, a function put there as another member is none of it: `u is S` is false for
+> a `u: W | S` that got a `W`. A copy of `u` made past the test is an `S` if the function fits it. A test of `u` for an `S`
+> that a test or an assignment before it ruled out is refused, as is a test between two function types in a record or a
+> list that is tested as a whole, as "not built yet".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 > A lambda that leaves parameters out is refused if only its unwritten result tells apart members of a union that take
 > different numbers of parameters. A written result picks one: `(): string => "s"`.
@@ -645,7 +647,8 @@ calls, too.
 
 A whole-number literal passed to an unannotated parameter is normally an `i32`. It is an `i64`
 instead when the body puts the parameter somewhere that needs an `i64`, and nothing needs it to be an
-`i32`. A function that it is passed on to can need the `i64` too, with the limits below.
+`i32`. A function that it is passed on to can need the `i64` too, with the limits below. It becomes a `u32` or a `u64` in the
+same way.
 
 ```vl
 function next(x) {

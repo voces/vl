@@ -2,7 +2,17 @@
 // stores (`slotOf`) and what a read of it gives (`readOf`) are two questions, since an element of a
 // small integer type is an `i32` once it is read.
 
-import { Held, Made, eitherExact, madeAlone, madeOpen, numeralAs } from "./made"
+import {
+  Held,
+  Made,
+  Origin,
+  Part,
+  eitherExact,
+  isHandedBack,
+  madeAlone,
+  madeOpen,
+  numeralAs,
+} from "./made"
 import {
   given,
   givenSoFar,
@@ -26,8 +36,7 @@ import {
   stageAt,
   stmt,
 } from "./code"
-import { Tree, isRun, withParts } from "./consts"
-import { waysOf } from "./joints"
+import { Tree, isRun, waysOf, withParts } from "./consts"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
 import { elementOf, keyOf } from "./joins"
 import { areApart, areOneEach, isGeneric } from "./known_funcs"
@@ -496,37 +505,68 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
   return all
 }
 
-// The parts of a new list or record of `vs` that come from elsewhere (`Made.parts`), as for `heldIn`.
-export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
-  const all: Held[] = []
+// What a new list or record of `vs` is made of (`Made.parts`), as for `heldIn`. `exact` has the `partExact` of each.
+export function partsIn(
+  w: Walk,
+  vs: Value[],
+  names: string[],
+  exact: (i32 | null)[],
+): Part[] | null {
+  // Most literals have nothing to tell apart, and a long one pays for each element.
+  if vs.every((v) => isPlain(w, v)) { return [] }
+  const all: Part[] = []
   for v, i in vs {
-    const m = v.made
     const name = if i < names.length { names[i] } else { "" }
-    if isWritten(v) || v.ty == NULL { continue }
-    if v.tree != null {
-      // A number that is not written out goes where a literal does, but to no nominal type.
-      all.push({ path: [name], ty: partMade(w, v), short: true })
-      continue
-    }
-    const arms = armsMade(w, v)
-    if arms != null {
-      for arm in arms { addHeld(all, name, arm.parts ?? []) }
-      continue
-    }
-    if m == null {
-      all.push(
-        {
-          path: [name],
-          ty: if v.called { partMade(w, v) } else { v.ty },
-          constants: v.constants || v.called,
-        },
-      )
-      continue
-    }
-    const parts = m.parts
+    const own = valuesOf(w, v, name, exact[i] ?? -1)
+    if own == null { return null }
+    for p in own { all.push(p) }
+  }
+  const isBare = (p: Part) => p.comes == "written" && p.parts.length == 0
+  return if all.every(isBare) { [] } else { all }
+}
+
+// Whether `v` is written out there with all that is in it, and is no choice.
+function isPlain(w: Walk, v: Value): boolean {
+  if isWritten(v) || v.ty == NULL { return true }
+  const m = v.made
+  return m != null
+    && v.tree == null
+    && v.read == null
+    && m.parts != null
+    && m.parts.length == 0
+    && !isHandedBack(m)
+    && !isShared(w, m)
+}
+
+// The values that part `name`, which is `v` and `exact`ly that, may be, or null where nothing says what one is made of.
+function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
+  const one = (comes: Origin, ty: i32): Part[] => [{ name, comes, ty, exact, parts: [] }]
+  if isWritten(v) || v.ty == NULL { return one("written", v.ty) }
+  // A number that is not written out goes where a literal does, but to no nominal type.
+  if v.tree != null { return one("named", partMade(w, v)) }
+  const m = v.made
+  const arms = armsMade(w, v) ?? (if m == null { [] } else { [m] })
+  if arms.length == 0 {
+    return if v.called { one("constants", partMade(w, v)) } else if v.constants { one("constants", v.ty) } else { one("fixed", v.ty) }
+  }
+  const all: Part[] = []
+  for arm in arms {
+    const parts = arm.parts
     if parts == null { return null }
-    if v.read != null { all.push({ path: [name], ty: m.ty, short: true }) }
-    addHeld(all, name, parts)
+    const isApart = m != null && isShared(w, m)
+    const comes: Origin = if v.read != null { if isApart { "fixed" } else { "named" } } else if isApart { "shared" } else if isHandedBack(arm) { "given" } else { "written" }
+    all.push(
+      {
+        name,
+        comes,
+        ty: if isApart || m == null { v.ty } else { m.ty },
+        exact: if m != null { exact } else { exactly(w, arm).exact ?? -1 },
+        parts,
+      },
+    )
+  }
+  if mayBeNull(w.ts, v.ty) {
+    all.push({ name, comes: "written", ty: NULL, exact: NULL, parts: [] })
   }
   return all
 }
@@ -534,14 +574,7 @@ export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
 // Adds `parts`, those of what is at `name`, to `all`.
 function addHeld(all: Held[], name: string, parts: Held[]) {
   for h in parts {
-    all.push(
-      {
-        path: [name].concat(h.path),
-        ty: h.ty,
-        short: h.short,
-        constants: h.constants,
-      },
-    )
+    all.push({ path: [name].concat(h.path), ty: h.ty, short: h.short })
   }
 }
 

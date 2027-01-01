@@ -80,6 +80,7 @@ import {
 import {
   asOwn,
   asTaken,
+  besideTyped,
   byNumber,
   eachNumber,
   isNull,
@@ -178,6 +179,7 @@ import {
   computedTree,
   constAt,
   countTree,
+  isBelowZero,
   isDivision,
   isFixed,
   isZeroAt,
@@ -185,6 +187,7 @@ import {
   needsTwoWidths,
   noConstant,
   opTree,
+  waysOf,
 } from "./consts"
 import { Listener, nameTokOf } from "./hear"
 import {
@@ -216,7 +219,11 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  bitsOf,
   intText,
+  isInteger,
+  isUnsigned,
+  machineOf,
   pairKey,
   sortOf,
 } from "./table"
@@ -252,6 +259,7 @@ import {
   Way,
   alikeBase,
   asDeclared,
+  asSmall,
   asWide,
   asked,
   badConstant,
@@ -1455,9 +1463,13 @@ function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
     const t = opTree(if n.unOp == "-" { "neg" } else { "~" }, [v.tree])
     return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { computedOf(w, t, node) }
   }
-  const whole = v.ty == I32 || v.ty == I64
+  const whole = isInteger(v.ty)
   if n.unOp == "~" && whole {
     return madeOf(v, v.ty, operation(w.b, v.ty, "xor", v.op, imm(v.ty, -1)))
+  }
+  if n.unOp == "-" && isUnsigned(v.ty) {
+    fault(w, node, { q: "unsigned minus", on: v.ty })
+    return noValue()
   }
   if n.unOp == "-" && whole {
     return madeOf(v, v.ty, operation(w.b, v.ty, "sub", imm(v.ty, 0), v.op))
@@ -1811,7 +1823,10 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
     return wrongOperands(w, op, l, r, node)
   }
   if narrowed(w, l) || narrowed(w, r) { return noValue() }
-  if isIntegerOp(op) && isNum(l.ty) && isNum(r.ty) {
+  if isIntegerOp(op)
+    && isNum(l.ty)
+    && isNum(r.ty)
+    && isUnsigned(l.ty) == isUnsigned(r.ty) {
     return wrongOperands(w, op, l, r, node)
   }
   fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
@@ -1846,13 +1861,13 @@ function arithmetic(
     return if !works(op, if t.float { F64 } else { I64 }) { wrongOperands(w, op, l, r, node) } else { computedOf(w, t, node) }
   }
   if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
-  const p = binPrimOp(op, false)
   const t = meeting(w, l, r)
+  const p = binPrimOp(op, isUnsigned(t))
   if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
   if (t == F32 || t == F64) && (narrowed(w, l) || narrowed(w, r)) {
     return noValue()
   }
-  const whole = t == I32 || t == I64
+  const whole = isInteger(t)
   if !works(op, t) { return wrongOperands(w, op, l, r, node) }
   if r.tree != null && whole {
     if isDivision(op) && isZeroAt(r.tree, t) {
@@ -1864,7 +1879,7 @@ function arithmetic(
   const a = numberAt(w, l, t, lAt)
   const v = plain(t, operation(w.b, t, p, a, b))
   v.wide = if l.wide >= 0 { l.wide } else { r.wide }
-  if whole { v.room = roomAfter(op, l, r) }
+  if whole { v.room = roomAfter(op, l, r, t) }
   if t == F64 && !same(w.ts, l.ty, r.ty) {
     v.beside = if r.ty == F32 { l.read } else if l.ty == F32 { r.read } else { null }
   }
@@ -1888,16 +1903,16 @@ function shift(
   lAt: i32,
   rAt: i32,
 ): Value {
-  const p = binPrimOp(op, false)
   const t = shapeOf(w.ts, l.ty)
   const from = shapeOf(w.ts, r.ty)
-  if p == null || t != I32 && t != I64 || from != I32 && from != I64 {
+  const p = binPrimOp(op, isUnsigned(t))
+  if p == null || !isInteger(t) || !isInteger(from) {
     return wrongOperands(w, op, l, r, node)
   }
   if r.tree != null && isFixed(r.tree) {
     const c = constAt(r.tree, from)
     if badConstant(w, c.amiss, rAt, from, c.text) { return noValue() }
-    if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
+    if c.bits < 0 || c.bits >= bitsOf(t) {
       fault(
         w,
         rAt,
@@ -1911,8 +1926,8 @@ function shift(
     }
     const a = numberAt(w, l, t, lAt)
     const v = madeOf(l, t, operation(w.b, t, p, a, imm(t, c.bits)))
-    if op == ">>>" {
-      v.room = roomShifted(l, c.bits as% i32, if t == I32 { 32 } else { 64 })
+    if op == ">>>" || op == ">>" && isUnsigned(t) {
+      v.room = roomShifted(l, c.bits as% i32, bitsOf(t))
     }
     return v
   }
@@ -1935,8 +1950,8 @@ function ordering(
   n: BinExpr,
 ): Value {
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
-  const p = binPrimOp(op, false)
   const t = meeting(w, l, r)
+  const p = binPrimOp(op, isUnsigned(t))
   if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
   const b = numberAt(w, r, t, n.binRight)
   const a = numberAt(w, l, t, n.binLeft)
@@ -2843,7 +2858,14 @@ function equality(
   findsNullBeside(w, op, l, r, node, n)
   if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, byValue) }
   const t = meeting(w, l, r)
-  if t == NEVER || l.tree == null && r.tree == null && a != b {
+  // A number without a type of its own, or that is shown to fit the other's, goes there.
+  const isShown = isUnsigned(t) && isUnsigned(a) != isUnsigned(b)
+  if t == NEVER
+    || !isShown
+      && l.tree == null
+      && r.tree == null
+      && a != b
+      && machineOf(a) != machineOf(b) {
     fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })
     return noValue()
   }
@@ -3584,6 +3606,20 @@ function chosen(
       )
     }
   }
+  // What an arm shows to fit goes to the place by itself.
+  if want >= 0 && a.live && b.live {
+    for arm in [a, b] {
+      arm.value = asSmall(w.ts, arm.value, want)
+      w.b.at = arm.body
+      arm.value = besideTyped(
+        w,
+        arm.value,
+        if arm === a { b.value } else { a.value },
+        want,
+        arm.node,
+      )
+    }
+  }
   const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if both >= 0 { both } else if x != null
@@ -3691,6 +3727,9 @@ function chosen(
 function wordFor(ts: Types, v: Value, want: i32): i32 {
   if want < 0 || v.tree == null && v.ty != STR { return -1 }
   const isRefused = () => deliver(ts, v.ty, want, false).how == "refused"
+  const t = v.tree
+  const isHeld = (m: i32) => t != null && isUnsigned(m) && constAt(t, m).amiss == "none"
+  if membersOf(ts, want).some((m) => isHeld(shapeOf(ts, m))) { return -1 }
   // The type of a long choice is dear, and asked for last.
   if v.tree != null && v.tree.op == "pick" && !isRefused() { return -1 }
   const own = writtenType(ts, v)
@@ -3832,7 +3871,7 @@ function eachAt(w: Walk, a: Value, b: Value, met: i32, want: i32): boolean {
     && [a, b].every((v) => isNumeric(w.ts, v.ty, false))
     && deliver(w.ts, met, want, false).how == "refused"
     && [a, b].every((v) => {
-    const one = literalOf(w.ts, v)
+    const one = if v.tree != null && v.tree.op == "pick" { numeralIn(w.ts, v.tree) } else { literalOf(w.ts, v) }
     return deliver(w.ts, if one >= 0 { one } else { v.ty }, want, one >= 0).how
       != "refused"
   })
@@ -3957,11 +3996,14 @@ function metNow(w: Walk, a: Value, b: Value): i32 {
   }
   const m = meeting(w, a, b)
   const c = a.tree ?? b.tree
-  // A whole number that an `f32` doesn't hold keeps its own type.
-  const rounds = m == F32
-    && c != null
+  // A whole number that an `f32` doesn't hold keeps its own type, and so does one below zero beside an unsigned type.
+  const rounds = c != null
     && !c.float
-    && constAt(c, F32).amiss == "inexact"
+    && (m == F32 && constAt(c, F32).amiss == "inexact"
+    || isUnsigned(m)
+    && waysOf(c).some(
+    (k) => isBelowZero(k) && constAt(k, m).amiss != "none",
+  ))
   if m != NEVER && c != null && !rounds { return m }
   // Where nothing calls the function, a part of an open type may be any type.
   if [a.ty, b.ty].some((t) => holdsAny(w.ts, t, [UNKNOWN])) { return UNKNOWN }

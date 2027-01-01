@@ -114,12 +114,19 @@ import {
   STR,
   TypeNode,
   Types,
+  U32,
+  U64,
   UNKNOWN,
   VOID,
+  bitsOf,
   dropAnswers,
   intText,
   isContainer,
+  isInteger,
+  isNumber,
   isOneForm,
+  isUnsigned,
+  machineOf,
   pairKey,
   sortOf,
   typeAt,
@@ -136,6 +143,7 @@ import {
   leavesOut,
   madeAt,
   numeralIn,
+  partsWith,
   settled,
   staysAt,
   withElement,
@@ -545,6 +553,8 @@ export type Walk = {
   writes: Write[],
   // As in `Instance`.
   stores: Store[],
+  // The values in `stores` by name.
+  storesOf: Map<string, Set<i32>>,
   trusts: Map<i32, i32>,
   doubts: Set<i32>,
   relies: Map<string, Set<string>>,
@@ -999,6 +1009,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     puts: newPuts(i.home.key),
     writes: [],
     stores: [],
+    storesOf: Map(),
     trusts: Map(),
     doubts: Set(),
     relies: Map(),
@@ -1609,7 +1620,7 @@ function computed(
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
-      primOf(t.op),
+      primOf(t.op, ty),
       partOperand(w, t.kids[0], ty, node, r),
       ty,
       t.kids[1].at,
@@ -1618,7 +1629,7 @@ function computed(
   }
   const a = partOperand(w, t.kids[0], ty, node, r)
   if t.op == "float" || t.op == "computed" { return a }
-  const whole = ty == I32 || ty == I64
+  const whole = isInteger(ty)
   if t.op == "neg" {
     return let_(
       w.b,
@@ -1630,15 +1641,15 @@ function computed(
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
   const b = partOperand(w, t.kids[1], ty, node, readingOf(t, 1, r))
-  return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
+  return let_(w.b, ty, { poOp: primOf(t.op, ty), poArgs: [a, b] })
 }
 
 // The wasm instruction that takes the low half of an `i64`.
 const WRAP = 0xa7
 
-// The IR's name for a tree's binary operator.
-function primOf(op: string): PrimOp {
-  const p = binPrimOp(op, false)
+// The IR's name for a tree's binary operator at number type `ty`.
+function primOf(op: string, ty: i32): PrimOp {
+  const p = binPrimOp(op, isUnsigned(ty))
   if p == null { __trap__() }
   return p
 }
@@ -1652,7 +1663,7 @@ export function shifted(
   count: Opnd,
   from: i32,
 ): Opnd {
-  const n = if from == I64 && ty == I32 { let_(w.b, I32, { nxArgs: [count], nxOp: WRAP, nxSel: "op", nxPrim: "i64" }) } else { convert(w, count, from, ty) }
+  const n = convert(w, count, from, ty)
   return let_(w.b, ty, { poOp: op, poArgs: [a, n] })
 }
 
@@ -1730,28 +1741,37 @@ export function numberAt(w: Walk, v: Value, to: i32, node: i32): Opnd {
   )
 }
 
-// A number operand converted from type `from` to a wider one.
+// A number operand converted from type `from` to a wider one, or the low half of a whole one that `to` is known to hold.
 export function convert(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
-  if from == to { return o }
+  if machineOf(from) == machineOf(to) { return o }
+  if isInteger(from) && bitsOf(to) == 32 {
+    return let_(
+      w.b,
+      to,
+      { nxArgs: [o], nxOp: WRAP, nxSel: "op", nxPrim: "i64" },
+    )
+  }
   return let_(
     w.b,
     to,
-    { dvV: o, dvOp: { dwSrc: numKind(from), dwDst: numKind(to) } },
+    {
+      dvV: o,
+      dvOp: { dwSrc: numKind(from), dwDst: numKind(machineOf(to)) },
+    },
   )
 }
 
 export function numKind(t: i32): i32 {
   return match t {
     I32 => 1
-    I64 => 3
+    U32 => 2
+    I64 | U64 => 3
     F64 => 4
     _ => 5
   }
 }
 
-export function isNum(t: i32): boolean {
-  return t == I32 || t == I64 || t == F32 || t == F64
-}
+export function isNum(t: i32): boolean { return isNumber(t) }
 
 // The parameter whose value `b` holds and whose type its uses may choose, or -1.
 export function givenBy(b: Binding): i32 {
@@ -2152,7 +2172,7 @@ export function exactly(w: Walk, m: Made): Made {
     ty: m.ty,
     lists: m.lists,
     held: m.held,
-    parts: m.parts,
+    parts: partsWith(w.ts, m, puts),
     exact: if all == null { null } else { withElement(w.ts, m.ty, all) },
     empty: m.empty,
     named: m.named,
@@ -2393,16 +2413,27 @@ function deliverFrom(w: Walk, v: Value, to: i32, node: i32, text: i32): Opnd {
 
 // `v` as the small integer type of a place of type `to` that holds all it may be, by what wrote it: `x & 255` as a `u8`.
 export function asSmall(ts: Types, v: Value, to: i32): Value {
-  if v.tree != null || v.room < 0 || v.ty != I32 || isGone(to) { return v }
+  if v.tree != null || v.room < 0 || !isInteger(v.ty) || isGone(to) { return v }
   const all = shapeMembers(ts, rootOf(ts, to))
-  const at = all.find((t) => {
-    const r = smallRange(t)
-    return r != null && (1 as i64) << v.room <= r.most + 1
-  })
-  if at == null || all.includes(I32) { return v }
-  const out = plain(at, v.op)
+  if all.includes(v.ty) { return v }
+  const at = all.find((t) => holdsRoom(v, t))
+  if at == null { return v }
+  const out = plain(if v.ty == I32 && at == U64 { U32 } else { at }, v.op)
   out.end = v.end
   return out
+}
+
+// Whether `v`, a whole number of another type, is one of type `t` by what wrote it, and has its bits.
+function holdsRoom(v: Value, t: i32): boolean {
+  if v.room < 0 || v.tree != null || !isInteger(v.ty) { return false }
+  const r = smallRange(t)
+  if r != null {
+    return bitsOf(v.ty) == 32
+      && v.room < 32
+      && (1 as i64) << v.room <= r.most + 1
+  }
+  if !isInteger(t) || isUnsigned(t) == isUnsigned(v.ty) { return false }
+  return (bitsOf(t) == bitsOf(v.ty) || v.ty == I32) && v.room < bitsOf(v.ty)
 }
 
 // Makes `v` an `i32` where it is a small integer, as operators work on it.
@@ -3187,9 +3218,11 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
 // Logs that a value of type `ty` went to field `name` of a record, `NEVER` where that isn't told.
 export function logStore(w: Walk, name: string, ty: i32) {
   const value = given(w.opens, ty)
-  if !w.stores.some((s) => s.name == name && s.value == value) {
-    w.stores.push({ name, value })
-  }
+  const had = w.storesOf[name] ?? Set()
+  if had.has(value) { return }
+  had.add(value)
+  w.storesOf[name] = had
+  w.stores.push({ name, value })
 }
 
 // Whether a slot of type `t` is one that a module above may put functions into.
@@ -3778,6 +3811,11 @@ export function meeting(w: Walk, l: Value, r: Value): i32 {
   if !isNum(a) || !isNum(b) { return NEVER }
   if l.tree != null && r.tree == null { return beside(l.tree, b) }
   if r.tree != null && l.tree == null { return beside(r.tree, a) }
+  // A whole number that is known not to be negative is one of the unsigned type beside it.
+  if isUnsigned(b) && holdsRoom(l, b) { return b }
+  if isUnsigned(a) && holdsRoom(r, a) { return a }
+  if holdsRoom(l, b) { return b }
+  if holdsRoom(r, a) { return a }
   const t = commonNumber(w.ts, a, b)
   return if isNum(t) { t } else { NEVER }
 }
@@ -3789,9 +3827,9 @@ export function beside(c: Tree, t: i32): i32 {
     // It is a whole number that no constant says.
     return if t == F64 && aloneType(c) == I32 { t } else { NEVER }
   }
-  if t == I32 && c.float { return F64 }
-  if t == I64 && c.float { return NEVER }
-  return if t == I32
+  if (t == I32 || t == U32) && c.float { return F64 }
+  if (t == I64 || t == U64) && c.float { return NEVER }
+  return if (t == I32 || t == U32)
     && aloneType(c) == I64
-    && (c.bits || ["range", "pattern"].includes(constAt(c, I32).amiss)) { I64 } else { t }
+    && (t == I32 && c.bits || ["range", "pattern"].includes(constAt(c, t).amiss)) { I64 } else { t }
 }

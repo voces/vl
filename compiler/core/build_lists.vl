@@ -75,6 +75,7 @@ import {
   NULL,
   UNKNOWN,
   VOID,
+  isNumber,
   typeAt,
 } from "./table"
 import { listOf } from "./types"
@@ -181,10 +182,11 @@ export function listLiteral(
     const v = armValue(w, e, read)
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
-    if to < 0 { asTaken(w, v, e, true) }
+    if to < 0 { asTaken(w, v, e, false) }
     vs.push(v)
     marks.push(w.b.at.length)
   }
+  if to < 0 { smallsWidened(w, vs, n.arrElems) }
   if to < 0 { allRead(w, vs, n.arrElems) }
   if !known || vs.some((v) => v.ty == NEVER) { return noValue() }
   // A parameter that a call gives null makes a list of nulls, and so does a type parameter bound to null.
@@ -309,16 +311,22 @@ export function lookedAt(w: Walk, v: Value, node: i32): Value {
 // The new list of `vs` that literal `node`, or the call with rest list `restAt`, makes, whose elements are stored at `slot`.
 export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
   let elem = if vs.length == 0 { slot } else { partMade(w, vs[0]) }
-  const exact = eachExact(w.ts, vs.map((v) => partExact(w, v)))
+  const each = vs.map((v) => partExact(w, v))
+  const exact = eachExact(w.ts, each)
   for v in vs {
     if elem >= 0 { elem = eitherType(w.ts, elem, partMade(w, v)) }
   }
   // A name for a constant beside a nominal type is none of that type, and the elements are of both.
-  for v in vs {
+  for v, i in vs {
     const own = partMade(w, v)
     if elem < 0 || own == elem || isWritten(v) { continue }
     const one = listOf(w.ts, own, false)
-    if meetsNew(w.ts, one, listOf(w.ts, elem, false), partsIn(w, [v], [])) {
+    if meetsNew(
+        w.ts,
+        one,
+        listOf(w.ts, elem, false),
+        partsIn(w, [v], [], [each[i]]),
+      ) {
       elem = -1
     }
   }
@@ -326,7 +334,7 @@ export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
     at: [factAt(w, node)],
     lists: [],
     held: heldIn(w, vs, []),
-    parts: partsIn(w, vs, []),
+    parts: partsIn(w, vs, [], each),
     ty: listOf(w.ts, if elem < 0 { slot } else { elem }, false),
     exact: if exact == null { null } else { listOf(w.ts, exact, false) },
     empty: vs.length == 0,
@@ -427,9 +435,31 @@ function isNumbers(node: i32): boolean {
   return n is ArrayLit && n.arrElems.every((e) => nodeAt(e) is NumLit)
 }
 
+// Makes each small integer of `vs`, at `nodes`, what a new list of them takes: an `i32`, but beside an unsigned type that
+// holds it itself.
+function smallsWidened(w: Walk, vs: Value[], nodes: i32[]) {
+  // The number types there, alone or beside others, which are few however many values there are.
+  const all: i32[] = []
+  const seen: Set<i32> = Set()
+  for v in vs {
+    if seen.has(v.ty) { continue }
+    seen.add(v.ty)
+    for m in membersOf(w.ts, v.ty) {
+      const t = shapeOf(w.ts, m)
+      if isNumber(t) && !all.includes(t) { all.push(t) }
+    }
+  }
+  for v, k in vs {
+    const own = shapeOf(w.ts, v.ty)
+    if !all.some((t) => t != own && widens(own, t)) {
+      widenedTo(w.ts, v, w.run.wideAt(w, v.ty, nodes[k]))
+    }
+  }
+}
+
 // The type of a list of the parts `p`, whose place asks for none, or -1 after a fault.
 function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
-  // A copy of lists of one small integer type is one too. Beside anything else such a number is an `i32`.
+  // A copy of lists of one small integer type is one too. Beside others `smallsWidened` says what it is.
   const slots = p.lists.map(
     (l) => if l == null { -1 } else { shapeOf(w.ts, slotOf(w, l.ty)) },
   )
@@ -442,10 +472,9 @@ function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
   if some_.length > 0 {
     const at: i32[] = []
     for v, k in p.vs {
-      if isOpen(w.opens, v.ty) { continue }
-      at.push(p.nodes[k])
-      widenedTo(w.ts, v, w.run.wideAt(w, v.ty, p.nodes[k]))
+      if !isOpen(w.opens, v.ty) { at.push(p.nodes[k]) }
     }
+    smallsWidened(w, some_, at)
     return full(typeOfAll(w, some_, at, meet))
   }
   for v in p.vs { meets(w, p.vs[0].ty, v.ty, "place", p.nodes[0]) }

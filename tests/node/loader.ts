@@ -14,6 +14,7 @@
 //      the end of input when it is not given.
 //      A module without the bulk helpers crosses the same values, a byte a call.
 //   8. A leading byte order mark is kept in every text the loader decodes.
+//   9. A string and a `u8[]` cross an extern both ways as copies, and a wrong answer is refused.
 //
 // @test-timing native
 
@@ -43,9 +44,13 @@ export function rev(b: u8[]): u8[] {
   return out
 }
 export function next(b: u8) { return b + 1 }
+export function seen(b: readonly u8[]): readonly u8[] { return b }
 export function same(b: i8, w: i16) { return if b == 0 { w } else { b } }
 export function first(s: string) { return s[0] }
 export const top: u16 = 65535
+export function plus(a: u32, b: u32): u32 { return a + b }
+export function less(a: u64): u64 { return a - 1 }
+export const all: u64 = 0xFFFFFFFFFFFFFFFF
 type Box = { v: i32 }
 export function box(v: i32): Box { return { v: v } }
 export function unbox(b: Box): i32 { return b.v }
@@ -78,11 +83,14 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
     assertEq(x.half(3), 1.5, "f64");
     assertEq(x.narrow(0.5), 0.5, "f32");
     assertEq([x.next(255), x.same(-128, 0), x.same(0, -32768), x.first("a"), x.top], [256, -128, -32768, 97, 65535], "small integers");
+    assertEq([x.plus(4294967295, 0), x.plus(2 ** 31, 0), x.plus(4294967295, 2)], [4294967295, 2 ** 31, 1], "u32 both ways");
+    assertEq([x.less(2n ** 64n - 1n), x.less(0n), x.all], [2n ** 64n - 2n, 2n ** 64n - 1n, 2n ** 64n - 1n], "u64 both ways");
     assertEq(x.not(false), true, "boolean both ways");
     assertEq(x.isPos(3), true, "an inferred boolean result");
     assertEq(x.shout("héllo"), "héllo!", "string both ways");
     assertEq(x.len("héllo"), 6, "a string's UTF-8 length");
     assertEq([...x.rev(Uint8Array.of(1, 2, 3))], [3, 2, 1], "u8[] both ways");
+    assertEq([...x.seen(Uint8Array.of(1, 2))], [1, 2], "readonly u8[] both ways");
     assertEq(x.unbox(x.box(7)), 7, "an opaque reference round trip");
     assertEq(x.flag, true, "an exported boolean global");
     // A long list crosses in bulk, a page of eight-byte words at a time, and its last bytes singly.
@@ -112,6 +120,10 @@ test("loader: a value outside its kind is refused by name", { skip: SKIP }, asyn
   await refused("u8 256", () => x.next(256), "256 is not a u8");
   await refused("i8 -129", () => x.same(-129, 0), "-129 is not a i8");
   await refused("i16 0.5", () => x.same(0, 0.5), "export `same` argument 1");
+  await refused("u32 -1", () => x.plus(0, -1), "export `plus` argument 1");
+  await refused("u32 2^32", () => x.plus(2 ** 32, 0), "export `plus` argument 0");
+  await refused("u64 -1", () => x.less(-1n), "export `less` argument 0");
+  await refused("u64 2^64", () => x.less(2n ** 64n), "export `less` argument 0");
   await refused("i64 number", () => x.wide(1), "export `wide` argument 0");
   await refused("i64 2^63", () => x.wide(2n ** 63n), "export `wide` argument 0");
   await refused("boolean 1", () => x.not(1), "export `not` argument 0");
@@ -370,8 +382,10 @@ test("loader: no section loads raw; an unknown generation is refused; memory fol
   const raw = await load(stripped, { print: () => {} });
   assertEq(raw.abi, null, "no section");
   assertEq(raw.exports.f(1), 2, "a raw export");
-  const future = bumpGeneration(bytes);
-  await refused("generation 2", () => load(future), "vl-abi generation is 2");
+  assertEq(generationOf(bytes), 1, "a file with no text in an extern keeps the first generation");
+  const future = Uint8Array.from(bytes);
+  future[generationAt(future)] = 3;
+  await refused("generation 3", () => load(future), "update `@voces/vl-runtime` (vl-abi generation 3; this loader reads 1 to 2)");
   const mem = await load(build(`
 import { Buffer } from "std:buffer"
 export function grow(): i32 { return Buffer(200000).base }
@@ -402,18 +416,100 @@ function stripCustom(b: Uint8Array, name: string): Uint8Array {
   return Uint8Array.from(out);
 }
 
-/** `b` with its `vl-abi` generation byte set to 2. */
-function bumpGeneration(b: Uint8Array): Uint8Array {
-  const out = Uint8Array.from(b);
-  const tag = new TextEncoder().encode("\x06vl-abi");
-  for (let i = 0; i + tag.length < out.length; i++) {
-    if (tag.every((t, k) => out[i + k] === t)) {
-      out[i + tag.length] = 2;
-      return out;
-    }
-  }
-  throw new Error("want a vl-abi section");
+/** Where `b` has its `vl-abi` generation byte. */
+function generationAt(b: Uint8Array): number {
+  const at = Buffer.from(b).indexOf("\x06vl-abi");
+  if (at < 0) throw new Error("want a vl-abi section");
+  return at + 7;
 }
+
+const generationOf = (b: Uint8Array): number => b[generationAt(b)];
+
+const TEXT_EXTERNS = `
+import { decodeUtf8Unchecked } from "std:bytes"
+extern function ask(question: string): string
+extern function save(name: string, data: u8[], on: boolean): boolean
+extern function flip(data: readonly u8[]): readonly u8[]
+extern function say(s: string): void
+const own: u8[] = [1, 2, 255]
+const fixed: readonly u8[] = [5, 6]
+print(ask("Näme?") + "!")
+print(save("a.bin", own, true))
+print(own.length + own[0])
+print(["a", "b"].map(ask).join(","))
+const first = flip([1, 2, 3])
+const second = flip([4])
+print(first[0] * 10 + second[0])
+function views(held: { data: readonly u8[] }): i32 {
+  const by = flip
+  return flip(fixed).length + by(fixed).length + flip(held.data).length
+}
+print(views({ data: own }))
+export function again(q: string): string { return ask(q) }
+export function bytes(b: u8[]): u8[] {
+  const out: u8[] = []
+  for x in flip(b) { out.push(x) }
+  return out
+}
+export function broken() { say(decodeUtf8Unchecked([65, 255], 0, 2)) }
+`;
+
+for (const flags of [[], ...(WASM_OPT ? [["-O"], ["-O3"]] : [])]) {
+  test(`loader: strings and bytes cross an extern both ways, as copies ${flags.join(" ")}`, { skip: SKIP }, async () => {
+    const bytes = build(TEXT_EXTERNS, flags);
+    assertEq(generationOf(bytes), 2, "a loader that would pass raw references refuses the file");
+    const lines: string[] = [];
+    const saved: unknown[] = [];
+    // One array for every answer: the program keeps a copy of each.
+    const shared = new Uint8Array(1);
+    let answer: (q: string) => unknown = (q) => q.toUpperCase();
+    const vl = await load(bytes, {
+      print: (l) => lines.push(l),
+      externs: {
+        ask: (q: string) => answer(q),
+        save: (name: string, data: Uint8Array, on: boolean) => {
+          saved.push(name, [...data], on);
+          data[0] = 9;
+          return true;
+        },
+        flip: (data: Uint8Array) => {
+          if (data.length > 3) return data.toReversed();
+          shared[0] = data.length;
+          return shared;
+        },
+        say: () => {},
+      },
+    });
+    assertEq(saved, ["a.bin", [1, 2, 255], true], "what the host was given");
+    assertEq(lines, ["NÄME?!", "true", "4", "A,B", "31", "3"], "what the program was given");
+    const long = "héllo 🚀 漢字 ".repeat(9000);
+    for (const s of ["", "\u{feff}a", "a\0b", long]) assertEq(vl.exports.again(s) === s.toUpperCase(), true, "a string both ways");
+    const list = Uint8Array.from({ length: 65543 }, (_, i) => (i * 7) & 255);
+    assertEq(Buffer.compare(vl.exports.bytes(list), list.toReversed()), 0, "a long list both ways");
+    answer = (q) => (q.length > 3 ? "end" : vl.exports.again(q + "a") + q);
+    assertEq(vl.exports.again("a"), "endaaaaaa", "an extern that calls back");
+    for (const [v, has] of [
+      [undefined, "undefined is not a string"],
+      [null, "null is not a string"],
+      [5, "5 is not a string"],
+      [Object.create(null), "an object is not a string"],
+      [Promise.resolve("a"), "[object Promise] is not a string"],
+      ["\ud83d", "lone surrogate"],
+    ] as const) {
+      answer = () => v;
+      await refused(has, () => vl.exports.again("a"), "extern `ask` result: ");
+      await refused(has, () => vl.exports.again("a"), has);
+    }
+    await refused("bytes that are not UTF-8", () => vl.exports.broken(), "extern `say` argument 0: the module's string is not UTF-8");
+  });
+}
+
+test("loader: an extern that takes text is refused while the start function runs inside instantiation", { skip: SKIP }, async () => {
+  const bytes = build(TEXT_EXTERNS);
+  const none = () => {};
+  const externs = { ask: none, save: none, flip: none, say: none };
+  await refused("deferStart: false", () => load(bytes, { print: none, externs, deferStart: false }), "not instantiated yet");
+});
 
 test("loader: the default externs are the native host's `EXTERN_FNS`", () => {
   const src = readFileSync(join(ROOT, "scripts/vl-host/src/main.rs"), "utf8");

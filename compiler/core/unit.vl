@@ -155,7 +155,8 @@ import {
   memLimits,
   memMinPages,
 } from "../host_memory"
-import { HostSide, abiOf, shownOf } from "./abi"
+import { ABI_STR, ABI_U8S } from "../abi_kinds"
+import { HostSide, abiOf, kindOf as crossingOf, shownOf } from "./abi"
 import { Export } from "./exports"
 import { hostKey } from "./hosts"
 import { WINDOW } from "./machine"
@@ -252,7 +253,6 @@ import {
   functionObject,
   isSmall,
   membersOf,
-  rootOf,
   same,
   shapeOf,
   structure,
@@ -271,10 +271,12 @@ import {
   NULL,
   STR,
   Types,
+  U64,
   U8,
   VOID,
   intText,
   isByIdentity,
+  machineOf,
   typeAt,
 } from "./table"
 import { Layouts, canHold, repAt, repType, storageOf } from "./storage"
@@ -356,6 +358,8 @@ type Build = {
   // By the rep of a value that may be null: the heap type of the object a number or a boolean is in,
   // or -1 for a reference, which is null itself.
   nullable: Map<i32, i32>,
+  // By the rep of a number, that of it or null.
+  nullOf: Map<i32, i32>,
   // The reps of slots that hold records of several layouts.
   several: Map<i32, boolean>,
   // The reps whose values are on any struct type.
@@ -520,11 +524,6 @@ const BYTE_HELPERS = [
 ]
 const TEXT_HELPERS = ["__vl_str_of_u8__", "__vl_u8_of_str__"]
 
-function isBytes(ts: Types, t: i32): boolean {
-  const n = typeAt(ts, structure(ts, rootOf(ts, t)))
-  return n.form == "list" && shapeOf(ts, n.kids[0]) == U8
-}
-
 // The key of the file's variable that `x`, which is no function, is.
 function cellOf(x: Export): string {
   return if x.known != null { x.name + " exported" } else { x.cell }
@@ -535,8 +534,9 @@ function helpersOf(ts: Types, imports: Import[], exports: Export[]): string[] {
   let bytes = false
   let text = false
   const see = (t: i32) => {
-    if isBytes(ts, t) { bytes = true }
-    if rootOf(ts, t) == STR { text = true }
+    const k = crossingOf(ts, t)
+    if k == ABI_U8S { bytes = true }
+    if k == ABI_STR { text = true }
   }
   for f in imports {
     for t in f.params { see(t) }
@@ -741,6 +741,7 @@ export function buildProgram(
     names,
     missing: "",
     nullable: Map(),
+    nullOf: Map(),
     structs: Map(),
     several: Map(),
     kids: Map(),
@@ -794,7 +795,8 @@ export function buildProgram(
     }
     if irIsCalm(ir) { p.calm[p.numbers[key] ?? -1] = true }
     if p.missing != "" { return "not built yet: " + p.missing }
-    const digest = (if own == null { key + p.places } else { bodyDigest(ts, k, key, own) })
+    // Under `-O` nothing is kept, so no digest has to tell the body from that of another build.
+    const digest = (if own == null { key + p.places } else if optimized { key } else { bodyDigest(ts, k, key, own) })
       + oneText(p.asked)
     const needs = needsOf(
       p,
@@ -1095,7 +1097,10 @@ function made(p: Build, r: i32, n: RepNode): i32 {
 
 function mintedPrim(p: Build, r: i32, n: RPrim): i32 {
   // Null alone is a number that nothing reads.
-  const own = if n.rpK == "null" { minted(p, storageOf(p.ts, p.layouts, I32)) } else { repMint(p.gen.reps, n) }
+  const own = if n.rpK == "null" { minted(p, storageOf(p.ts, p.layouts, I32)) } else { repMint(
+    p.gen.reps,
+    { rpK: n.rpK, rpPacked: if n.rpK == "u8" { n.rpPacked } else { 0 } },
+  ) }
   p.minted[r] = own
   if n.rpK == "str" {
     repStoreNote(p.gen.reps, own, runtimeType(p.gen, "string"), -1)
@@ -1393,7 +1398,14 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
     if kids != null { p.kids[own] = kids }
     return own
   }
-  const key = "null or " + typeKey(p.ts, repType(p.layouts, n.rnInner))
+  // Two types of one rep, as an `i32` and a `u32`, have one box.
+  const same_ = p.nullOf[inner]
+  if same_ != null {
+    p.minted[r] = same_
+    return same_
+  }
+  const key = "null or "
+    + typeKey(p.ts, machineOf(repType(p.layouts, n.rnInner)))
   const heap = unitType(p.gen, key)
   const box = repReserve(p.gen.reps)
   repStoreNote(p.gen.reps, box, heap, -1)
@@ -1408,6 +1420,7 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   p.minted[r] = own
   repStoreNote(p.gen.reps, own, heap, -1)
   p.nullable[own] = heap
+  p.nullOf[inner] = own
   return own
 }
 
@@ -2249,7 +2262,7 @@ function keyCall(p: Build, f: IrFn, c: Code, r: RRawOp): Rhs {
 function numKindOf(t: i32): i32 {
   return match t {
     STR => -1
-    I64 => 3
+    I64 | U64 => 3
     F64 => 4
     F32 => 5
     _ => 0
@@ -2774,6 +2787,7 @@ function fileOf(
     floor: x.imports
       .filter((f) => f.module == "imports")
       .map((f) => f.name),
+    hosts: w.hosts,
     shown: shownOf(w, memory != null && !given),
     helpers: x.helpers,
     ownMemory: memory != null && !given,
