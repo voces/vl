@@ -3271,7 +3271,7 @@ fn guest_result(c: &mut Caller<'_, ()>, f: Func, arg: Val, name: &str) -> Result
 }
 
 /// Build a guest `u8[]` holding `bytes`, never null. The module makes the value itself when it
-/// exports `__vl_u8_from__` (one `array.copy`) or `__vl_u8_new__` (each byte set here), as its
+/// exports `__vl_u8_from__` (which takes the array) or `__vl_u8_new__` (each byte set here), as its
 /// `--closed-world` build assumes; a module exporting neither gets one built from its types.
 fn make_u8_list(
     caller: &mut Caller<'_, ()>,
@@ -6005,7 +6005,7 @@ const CMD_CACHE_GET: i32 = 20;
 const CMD_CACHE_PUT: i32 = 21;
 // `vl build`'s requests. CMD_SPAWN runs tool `cliCmdPath` with the `\n`-separated argv
 // `cliCmdData` and commits `<exit code> <executable>`, or not-found. CMD_WRITE_BYTES writes
-// `optOut` to `cliCmdPath` (`-` is stdout). CMD_SCRATCH commits a fresh temporary path the
+// `optOut` to `cliCmdPath` (`-` is stdout), which can be run where `cliCmdData` is `program`. CMD_SCRATCH commits a fresh temporary path the
 // session removes when it ends. CMD_COMPILED follows each compile (`cliCmdData` its rc): the
 // host prints the compile's instruments, commits the engine's verdict on `rbyte` when the
 // compile took an IR claim (1 otherwise), and stages `$VL_FAULT_INJECT`'s corruption of the
@@ -6202,6 +6202,8 @@ enum Event {
     Err(String),
     /// A file a `vl build` session wrote, rewritten by a replay.
     Write(String, Vec<u8>),
+    /// The same, for a file that is a program: whoever may read it may run it.
+    WriteProgram(String, Vec<u8>),
 }
 
 /// What a pump session prints and writes. By default each event happens at once; under the
@@ -6240,9 +6242,16 @@ impl PumpOut {
     }
 
     /// `bytes` to file `path`, or to stdout for `-`; a replay repeats it unless it is scratch.
-    fn write(&mut self, path: String, bytes: Vec<u8>) -> Result<()> {
+    fn write(&mut self, path: String, bytes: Vec<u8>, program: bool) -> Result<()> {
         if path == "-" {
             return self.emit(Event::Out(bytes));
+        }
+        if program {
+            write_program(&path, &bytes)?;
+            if let Some(events) = self.capture.as_mut() {
+                events.push(Event::WriteProgram(path, bytes));
+            }
+            return Ok(());
         }
         write_file(&path, &bytes)?;
         if let (false, Some(events)) = (self.scratch.0.contains(&path), self.capture.as_mut()) {
@@ -6283,6 +6292,43 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     })
 }
 
+/// Writes file `path` as a program. One that runs can't be written over, but its name can go to a new file, also
+/// where the name is a link: what it led to stays as it is.
+fn write_program(path: &str, bytes: &[u8]) -> Result<()> {
+    if let Err(e) = write_file(path, bytes) {
+        let busy = e
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy);
+        if !busy {
+            return Err(e);
+        }
+        std::fs::remove_file(path)?;
+        write_file(path, bytes)?;
+    }
+    let_run(path)
+}
+
+/// Lets everyone who may read file `path` run it. A device stays as it is, and so does a file with that right.
+fn let_run(path: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let set = || {
+            let about = std::fs::metadata(path)?;
+            let mode = about.permissions().mode();
+            let to = mode | (mode & 0o444) >> 2;
+            if !about.is_file() || to == mode {
+                return Ok(());
+            }
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(to))
+        };
+        set().map_err(|e: std::io::Error| Error::from(e).context(format!("making `{path}` a program")))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Prints `text` to stdout.
 fn say(text: String) -> Result<()> {
     play(&[Event::Out(text.into_bytes())], false)
@@ -6301,7 +6347,10 @@ fn play(events: &[Event], writes: bool) -> Result<()> {
                 eprintln!("{text}");
             }
             Event::Write(path, bytes) if writes => write_file(path, bytes)?,
-            Event::Write(..) => {}
+            Event::WriteProgram(path, bytes) if writes => {
+                write_program(path, bytes)?;
+            }
+            Event::Write(..) | Event::WriteProgram(..) => {}
         }
     }
     sent(out.flush())
@@ -6503,7 +6552,7 @@ fn session_result(
 }
 
 /// A session result as one stored blob: the exit code, then per event its tag (`0` stdout, `1`
-/// a stderr line, `2` a write) and its length-prefixed fields.
+/// a stderr line, `2` a write, `4` that of a program) and its length-prefixed fields.
 fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
     let mut v = code.to_le_bytes().to_vec();
     let field = |v: &mut Vec<u8>, b: &[u8]| {
@@ -6515,6 +6564,7 @@ fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
             Event::Out(t) => (0, t, None),
             Event::Err(t) => (1, t.as_bytes(), None),
             Event::Write(p, b) => (2, p.as_bytes(), Some(b)),
+            Event::WriteProgram(p, b) => (4, p.as_bytes(), Some(b)),
         };
         v.push(tag);
         field(&mut v, a);
@@ -6553,6 +6603,7 @@ fn unpack_session(b: &[u8]) -> Option<(i32, PumpOut)> {
             0 => Event::Out(field(&mut at)?),
             1 => Event::Err(text(field(&mut at)?)?),
             2 => Event::Write(text(field(&mut at)?)?, field(&mut at)?),
+            4 => Event::WriteProgram(text(field(&mut at)?)?, field(&mut at)?),
             _ => return None,
         });
     }
@@ -6687,7 +6738,7 @@ fn pump_session(
                 let path = g.text("cliCmdPath")?;
                 let data = g.text("cliCmdData")?;
                 sink.side_effect |= !build;
-                sink.write(path, data.into_bytes())?;
+                sink.write(path, data.into_bytes(), false)?;
             }
             CMD_READ_STDIN => {
                 sink.side_effect = true;
@@ -6980,7 +7031,10 @@ fn pump_session(
                 }
                 g.reply(Some(&format!("{code} {exe}")))?;
             }
-            CMD_WRITE_BYTES => sink.write(g.text("cliCmdPath")?, g.bytes("buildBytes")?)?,
+            CMD_WRITE_BYTES => {
+                let program = g.text("cliCmdData")? == "program";
+                sink.write(g.text("cliCmdPath")?, g.bytes("buildBytes")?, program)?
+            }
             CMD_MAKE_PARENT => {
                 sink.side_effect = true;
                 if let Some(dir) = std::path::Path::new(&g.text("cliCmdPath")?).parent() {

@@ -42,6 +42,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
   value by its byte position forgets the last instruction first (`compiler/ir_lower.vl:aboveLive`).
 - **Builder** (`compiler/core/`): emits only variable and immediate operands, and defines every target (a call's
   receiver and callee, an assignment's place) before the operands that follow it (spec E10.1).
+  A value made from another before it is placed keeps the point where its code ends
+  (`compiler/core/values.vl:numbered` for a number), and code added for it goes there.
 
 ## Status and gaps
 

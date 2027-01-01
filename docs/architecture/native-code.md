@@ -196,7 +196,8 @@ of the statement being written.
   while it stops for another reason. A write to a pipe that nobody reads is an error here; a program that this one
   starts has the system's default, which ends it.
 - **Where it is.** `compiler/entry_tooling.vl`, `scripts/native.vl` and `tools/vl/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
-  doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
+  doesn't, so the seed, the editor and the playground have none of it (`tests/vl-scripts/ci_needs.test.vl`). The released `vl`
+  has it through `tools/vl/linux_target.vl`.
 - **Proof.** With `Shape.moves` a collection of new objects and one of all run whenever an object is made, the old ones are overwritten with what no
   object begins with, which a collection stops at, and so are the registers that a call may change.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
