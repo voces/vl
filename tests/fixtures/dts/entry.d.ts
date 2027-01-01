@@ -34,6 +34,8 @@ export interface VlExports {
   total(a: number, b: number): number;
   label(n: number): unknown;
   scratch(bytes: number): void;
+  everyone(): unknown;
+  strike(p: unknown, by: unknown): unknown;
   /** The module binding's `i32` cell. */
   score: WebAssembly.Global;
   /** Builds and reads a `u8[]` the host crosses; called by a host, not by a program. */
@@ -50,10 +52,59 @@ export interface VlExports {
   /** Builds and reads a number that may be null, where it isn't. */
   __vl_some_u64__(value: bigint): unknown;
   __vl_value_u64__(some: unknown): bigint;
+  __vl_some_i32__(value: number): unknown;
+  __vl_value_i32__(some: unknown): number;
+  /** Reads a `Player[]` in place; the VL loader calls these. */
+  __vl_live0_size__(list: unknown): number;
+  __vl_live0_at__(list: unknown, index: number): unknown;
+  /** Reads a `{hit: boolean}` in place; the VL loader calls these. */
+  __vl_live1_0__(record: unknown): number;
+  __vl_live1_read__(record: unknown): unknown;
+  __vl_live1_write__(record: unknown, shown: unknown): void;
+  /** Reads a `Player` in place; the VL loader calls these. */
+  __vl_live2_0__(record: unknown): unknown;
+  __vl_live2_1__(record: unknown): unknown;
+  __vl_live2_2__(record: unknown): unknown;
+  __vl_live2_3__(record: unknown): unknown;
+  __vl_live2_4__(record: unknown): unknown;
+  __vl_live2_5__(record: unknown): unknown;
+  __vl_live2_6__(record: unknown): number;
+  __vl_live2_read__(record: unknown): unknown;
+  __vl_live2_write__(record: unknown, shown: unknown): void;
+  /** Reads a `Spot` in place; the VL loader calls these. */
+  __vl_live3_0__(record: unknown): number;
+  __vl_live3_1__(record: unknown): number;
+  __vl_live3_read__(record: unknown): unknown;
+  __vl_live3_write__(record: unknown, shown: unknown): void;
+  /** Reads a `string[]` in place; the VL loader calls these. */
+  __vl_live4_size__(list: unknown): number;
+  __vl_live4_at__(list: unknown, index: number): unknown;
   memory: WebAssembly.Memory;
   /** After a call traps on an index: that index, and the length it was checked against, else -1. */
   __vl_trap_index__: WebAssembly.Global;
   __vl_trap_length__: WebAssembly.Global;
+}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface VlRecord1 {
+  readonly hit: boolean;
+}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface Player {
+  readonly at: Spot;
+  readonly best: number | null;
+  readonly foe: Player | null;
+  readonly name: string;
+  readonly seen: unknown;
+  readonly tags: ReadonlyArray<string>;
+  readonly team: 1 | 2;
+}
+
+/** A record of the program's, read in place: each field has its value of that moment. */
+export interface Spot {
+  readonly x: number;
+  readonly y: number;
 }
 
 /** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */
@@ -62,6 +113,8 @@ export interface VlApi {
   total(a: number, b: number): number;
   label(n: number): string;
   scratch(bytes: number): void;
+  everyone(): ReadonlyArray<Player>;
+  strike(p: Player, by: unknown): VlRecord1 | null;
   readonly score: number;
 }
 

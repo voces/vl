@@ -1,0 +1,119 @@
+// The records and lists that JavaScript reads in place (docs/architecture/js-embed.md): which types they have, and the
+// functions that the file gives its host to read one.
+
+import { ABI_REF } from "../abi_kinds"
+import { ovOf } from "../ir"
+import { findIndex } from "std:array"
+import { let_, newBuilder, param, stmt } from "./code"
+import { crossingOf } from "./crossing"
+import { Export } from "./exports"
+import { kindsAt } from "./by_layout"
+import { Instance, Module, newInstance } from "./record"
+import { membersOf, rootOf, shapeOf, structure } from "./shapes"
+import { Layouts } from "./storage"
+import { I32, NULL, Types, typeAt } from "./table"
+import { heldAt, slotType } from "./types"
+
+// A record type, with the names and types of its fields, or a list type, with no names and the type of its elements.
+// `ty` is the type without null, and `named` that under the name the program gives it.
+export type Live = { ty: i32, named: i32, isList: boolean, names: string[], kids: i32[] }
+
+// A function that the file gives its host under `name`.
+export type HostHelper = { name: string, code: Instance }
+
+// `t` as a live type, or null where a value of it is opaque to JavaScript or crosses as a copy.
+function liveOf(ts: Types, t: i32): Live | null {
+  if crossingOf(ts, t).kind != ABI_REF { return null }
+  const own = membersOf(ts, t).filter((m) => m != NULL)
+  if own.length != 1 { return null }
+  const n = typeAt(ts, structure(ts, rootOf(ts, slotType(ts, own[0]))))
+  const isList = n.form == "list"
+  // A record with a name here is flat, or what a function captured.
+  if !isList && !(n.form == "record" && n.name == "") { return null }
+  return { ty: own[0], named: own[0], isList, names: n.names, kids: n.kids.map((k) => heldAt(ts, k)) }
+}
+
+// The types of the parts of `x`, each under its name: a shape has none for its parts.
+function namedKids(ts: Types, x: Live): i32[] {
+  let at = slotType(ts, x.named)
+  while typeAt(ts, at).form == "alias" && ts.bodies[at] >= 0 { at = ts.bodies[at] }
+  const kids = typeAt(ts, at).kids
+  return if kids.length == x.kids.length { kids } else { x.kids }
+}
+
+// The live types that `exports` give, and those that their parts lead to, each shape once.
+export function livesOf(ts: Types, exports: Export[]): Live[] {
+  const out: Live[] = []
+  const seen: Set<i32> = Set()
+  const see = (t: i32, named: i32) => {
+    const x = liveOf(ts, t)
+    if x == null || seen.has(shapeOf(ts, x.ty)) { return }
+    seen.add(shapeOf(ts, x.ty))
+    x.named = membersOf(ts, slotType(ts, named)).find((m) => m != NULL) ?? x.ty
+    out.push(x)
+  }
+  for x in exports {
+    if x.code != null { see(x.code.result, x.code.result) }
+  }
+  let at = 0
+  while at < out.length {
+    const named = namedKids(ts, out[at])
+    for k, i in out[at].kids { see(k, named[i]) }
+    at += 1
+  }
+  return out
+}
+
+// Which of `lives` a value of type `t` is where it isn't null, or -1.
+export function liveAt(ts: Types, lives: Live[], t: i32): i32 {
+  const x = liveOf(ts, t)
+  return if x == null { -1 } else { lives.findIndex((l) => shapeOf(ts, l.ty) == shapeOf(ts, x.ty)) }
+}
+
+// The name of function `part` for live type `at`: the number of a field, or what it does.
+export function liveName(at: i32, part: string): string { return "__vl_live\{at}_\{part}__" }
+
+// The functions that read each field of the records of `lives`, and the length and an element of the lists.
+export function liveReads(ts: Types, home: Module, lives: Live[]): HostHelper[] {
+  const out: HostHelper[] = []
+  for x, at in lives {
+    if x.isList {
+      const size = reader(home, liveName(at, "size"), [x.ty], I32)
+      stmt(size.b, { rtHas: true, rtV: let_(size.b, I32, { llV: size.args[0] }) })
+      out.push(size.made)
+      const one = reader(home, liveName(at, "at"), [x.ty, I32], x.kids[0])
+      const list = one.args[0]
+      const ix = one.args[1]
+      stmt(one.b, { bcV: list, bcIx: ix })
+      stmt(one.b, { rtHas: true, rtV: let_(one.b, x.kids[0], { lgV: list, lgIx: ix, lgProven: false, lgSlots: -1 }) })
+      out.push(one.made)
+      continue
+    }
+    for k, i in x.kids {
+      const r = reader(home, liveName(at, "\{i}"), [x.ty], k)
+      stmt(r.b, { rtHas: true, rtV: let_(r.b, k, { gfV: r.args[0], gfIx: i }) })
+      out.push(r.made)
+    }
+  }
+  return out
+}
+
+function reader(home: Module, name: string, params: i32[], result: i32) {
+  const code = newInstance(name, home, -1, params, result)
+  const b = newBuilder(result)
+  const args = params.map((t) => ovOf(param(b, t)))
+  code.code = b.code
+  const made: HostHelper = { name, code }
+  return { made, b, args }
+}
+
+// Notes the layouts of records that have a slot for the JavaScript object that shows them.
+export function slotLives(ts: Types, ls: Layouts, lives: Live[]) {
+  for x in lives {
+    if x.isList { continue }
+    for k in kindsAt(ts, ls, x.ty) {
+      const n = typeAt(ts, structure(ts, k))
+      if n.form == "record" && n.name == "" { ls.slotted.add(structure(ts, k)) }
+    }
+  }
+}
