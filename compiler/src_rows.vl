@@ -1,12 +1,13 @@
 // The `vl-src` rows of a module the emitter wrote, for three readers: the source map
 // `vl build --source-map` writes, the source frames under a trap, and `vl addr2line`'s
 // fallback for a module with no map. `srcRowsMove` carries the rows through a `-O` step that
-// moved code. The host stages the module of a trap with `srcInLoad` and calls `srcRowsLoad`;
-// `srcPlaceOf` and `srcFunctionNameOf` answer about that one.
+// moved code. The host stages the module of a trap with `srcInLoad` and calls
+// `addr2line.vl:srcRowsLoad`; `srcPlaceOf` and `srcFunctionNameOf` answer about that one.
 import { u8ListLoadStaged } from "./listutil"
 import { i32ToStr } from "./ast"
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { spIsFile } from "./src_paths"
+import { quickDigest } from "./core/digest"
 import { WasmFuncs, wfAt, wfName, wfRead } from "./wasm_funcs"
 
 // A range of module byte offsets and the position it is of. Rows nest, a statement's range
@@ -15,14 +16,23 @@ type SrcRow = { from: i32, to: i32, line: i32, col: i32, file: i32 }
 
 export type SrcRows = { files: string[], rows: SrcRow[] }
 
+// The section that holds the source map of a module that `vl run -O` made, whose code binaryen moved.
+export const MAP_SECTION = "vl-map"
+
 export function srcNoRows(): SrcRows { return { files: [], rows: [] } }
 
 // The module the host staged, which it asks about in later calls, and its functions once one
-// is asked for.
-type Staged = { bytes: u8[], src: SrcRows, funcs: WasmFuncs | null }
+// is asked for. Where an optimizer `moved` the code, it may be of a function inlined into the one that
+// holds it, so no function is named.
+type Staged = {
+  bytes: u8[],
+  src: SrcRows,
+  moved: boolean,
+  funcs: WasmFuncs | null,
+}
 
 function newStaged(): Staged {
-  return { bytes: [], src: srcNoRows(), funcs: null }
+  return { bytes: [], src: srcNoRows(), moved: false, funcs: null }
 }
 let staged = newStaged()
 
@@ -40,19 +50,35 @@ export function srcInLoad(count: i32): i32 {
 
 // Stages module `bytes`, for a host that holds it as a list.
 export function srcStage(bytes: u8[]) {
-  staged = { bytes, src: srcNoRows(), funcs: null }
+  staged = newStaged()
+  staged.bytes = bytes
 }
 
-// Reads the staged module's rows. Returns 1, or 0 when it has none.
-export function srcRowsLoad(): i32 {
-  const src = srcRowsRead(staged.bytes)
-  staged.src = src ?? srcNoRows()
-  return if src == null { 0 } else { 1 }
+export function srcStagedBytes(): u8[] { return staged.bytes }
+
+// Has the staged module's places answered from `src`; `moved` where an optimizer moved its code.
+export function srcStagedUse(src: SrcRows, moved: boolean) {
+  staged.src = src
+  staged.moved = moved
 }
+
+export function srcStagedRows(): SrcRows { return staged.src }
+export function srcStagedMoved(): boolean { return staged.moved }
 
 // The rows of module `b`'s `vl-src` section, or null when it has no such section or it does
 // not decode.
 export function srcRowsRead(b: u8[]): SrcRows | null {
+  const c = srcSectionOf(b, "vl-src")
+  return if c == null { null } else { srReadRows(c, c.end) }
+}
+
+// The bytes of module `b`'s custom section `name`, or null when it has none.
+export function srcSectionOf(b: u8[], name: string): WasmCursor | null {
+  return srSectionAt(b, 0, name)
+}
+
+// The contents of the first section of module `b` with id `want`, named `name` where it is custom.
+function srSectionAt(b: u8[], want: i32, name: string): WasmCursor | null {
   if b.length < 8 || b[0] != 0 || b[1] != 0x61 || b[2] != 0x73 || b[3] != 0x6d {
     return null
   }
@@ -62,7 +88,9 @@ export function srcRowsRead(b: u8[]): SrcRows | null {
     const size = wcU32(c)
     if c.failed || size < 0 || size > c.end - c.pos { return null }
     const end = c.pos + size
-    if id == 0 && srReadName(c, end) == "vl-src" { return srReadRows(c, end) }
+    if id == want && (id != 0 || srReadName(c, end) == name) {
+      return wcNew(b, c.pos, end)
+    }
     c.pos = end
   }
   return null
@@ -107,26 +135,30 @@ export function srcRowsMove(src: SrcRows, b: u8[]): SrcRows | null {
   return if c.failed || c.pos != c.end { null } else { { files: src.files, rows } }
 }
 
-// `file:line:col` (`line:col` for a row with no file; the column 1-based) of the narrowest row
-// of the staged module that contains byte offset `off` and has a line, the first such on a
-// tie; "" when none does.
 export function srcPlaceOf(off: i32): string {
+  return srcPlaceIn(staged.src, off)
+}
+
+// `file:line:col` (`line:col` for a row with no file; the column 1-based) of the narrowest row
+// of `src` that contains byte offset `off` and has a line, the first such on a tie; "" when none does.
+export function srcPlaceIn(src: SrcRows, off: i32): string {
   let best: SrcRow | null = null
-  for r in staged.src.rows {
+  for r in src.rows {
     if off >= r.from && off < r.to && r.line != 0 {
       if best == null || r.to - r.from < best.to - best.from { best = r }
     }
   }
   if best == null { return "" }
   const at = i32ToStr(best.line) + ":" + i32ToStr(best.col + 1)
-  const files = staged.src.files
+  const files = src.files
   const f = if best.file < 0 || best.file >= files.length { "" } else { files[best.file] }
   return if f == "" { at } else { f + ":" + at }
 }
 
 // The name of the staged module's function whose body holds byte offset `off`, without its
-// `@file:line` suffix; "" when no named function does.
+// `@file:line` suffix; "" when no named function does, or the code `moved`.
 export function srcFunctionNameOf(off: i32): string {
+  if staged.moved { return "" }
   const funcs = staged.funcs ?? wfRead(staged.bytes)
   staged.funcs = funcs
   const f = wfAt(funcs, off)
@@ -149,6 +181,25 @@ export function srcMapText(src: SrcRows, root: string, entry: string): string {
   srMappings(out, src.rows)
   srPut(out, "\"}\n")
   return __str_from_bytes__(out, 0, out.length)
+}
+
+// What `x_vl` says in the source map of module `b`: where its code starts, which the map's offsets count
+// in, a digest of the code, and whether an optimizer moved it. "" when `b` has no code.
+export function srcMapMark(b: u8[], moved: boolean): string {
+  const c = srSectionAt(b, 10, "")
+  if c == null { return "" }
+  return i32ToStr(c.pos)
+    + " "
+    + quickDigest(b.slice(c.pos, c.end))
+    + (if moved { " moved" } else { "" })
+}
+
+// Source map `text`, an object with members, marked as the map of module `b`.
+export function srcMapMarked(text: string, b: u8[], moved: boolean): string {
+  return "{\"x_vl\":\""
+    + srcMapMark(b, moved)
+    + "\","
+    + text.slice(1, text.length)
 }
 
 // The length-prefixed name at the cursor, or null when it does not fit before `end`.
