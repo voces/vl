@@ -6,21 +6,14 @@
 //     const server = serve(echo, port: 8080)
 //
 // `connect("ws://localhost:8080/", …)` opens one, in a web page, in Node and in a native program; `upgrade` needs `serve`.
-// NOT here: compression and `wss:` in native programs. For a server, one such as nginx in front adds `wss:`. That has to pass
-// on `upgrade`, and `host` unless `origins` has the site.
+// NOT here: compression, and TLS for a server of its own. One such as nginx in front adds `wss:`. That has to pass on
+// `upgrade`, and `host` unless `origins` has the site.
 
 import { encodeBase64 } from "std:base64"
 import { i32be, i64be, u16be } from "std:bytes"
 import { RawConnection, RawHandlers, Request, Response, text } from "std:http"
-import {
-  Connection,
-  connect as connectTo,
-  drop,
-  end as endOf,
-  send as sendTo,
-} from "std:net"
 import { callSoon, eachTurn } from "std:loop"
-import { Site, siteOf } from "std:secure"
+import { Site, Wire, dial as connectTo, siteOf, wordsOf } from "std:secure"
 import { Timer, cancel, every } from "std:timer"
 import { randomBytes } from "std:random"
 import { stderr, writeLine } from "std:io"
@@ -254,7 +247,7 @@ export function upgrade(
 }
 
 // Opens a WebSocket to `url`, as `"ws://example.com:8080/play"`: in a web page and in Node with the host's own, and in a native
-// Linux program, so far without TLS. `start` is called at once for what to call later. What is sent before `open` goes out with
+// Linux program by itself, which needs the system's OpenSSL for `wss:`. `start` is called at once for what to call later. What is sent before `open` goes out with
 // it, unless `close` comes first. If there is no connection, or the server refuses, `close` gets 1006, and the reason as far as
 // the host tells it. Only a native program keeps to all of `limits`.
 export function connect(
@@ -448,11 +441,12 @@ function pushBig(out: u8[], x: i64, n: i32) {
 // open()
 // ```
 //
-// - In a page (`vl build --target=browser`) and in Node (`--target=node`, from version 22) the host opens the socket. So it
-//   can be a `wss:` one, and from a page of `https:` it has to be. The host may send cookies and an `origin`. A page doesn't
-//   learn why a connection failed.
+// - A `wss:` address is asked with TLS. From a page of `https:` it has to be one.
+// - In a page (`vl build --target=browser`) and in Node (`--target=node`, from version 22) the host opens the socket, and may
+//   send cookies and an `origin`. A page doesn't learn why a connection failed.
 // - A native program (`--target=linux-x64`) sends no `origin` and offers no compression. It waits 20 seconds for a
-//   connection.
+//   connection. For `wss:` it uses the system's OpenSSL and checks certificates as `fetch` of `std:http` does.
+//   `s.unsent()` and `unsentBytes` also count what the protocol and TLS add to each message.
 // - An address that is none doesn't stop the program: `close` gets 1006 and the reason, as for a server that isn't there.
 // - It offers no protocols and follows no redirects. A server that chooses a protocol is refused.
 // - The server pings, and ends a connection on which nothing comes back. So does a native program. A page and Node don't, so
@@ -461,7 +455,7 @@ function pushBig(out: u8[], x: i64, n: i32) {
 
 // A connection to a server, which isn't a socket until the server has agreed.
 type Dial = {
-  to: Connection | null,
+  to: Wire | null,
   // What the program has sent meanwhile, and its bytes.
   early: u8[][],
   waits: i64,
@@ -499,12 +493,12 @@ function faultOfAddress(url: string): string | null {
 function lineOf(d: Dial): RawConnection {
   return {
     send: (b) => {
-      if d.isOpen { d.to?.sendTo(b); return }
+      if d.isOpen { d.to?.send(b); return }
       d.early.push(b.slice(0, b.length))
       d.waits += b.length
     },
-    unsent: () => if d.isOpen { d.to?.unsent ?? 0 } else { d.waits },
-    end: () => { d.to?.endOf() },
+    unsent: () => if d.isOpen { d.to?.unsent() ?? 0 } else { d.waits },
+    end: () => { d.to?.end() },
     drop: () => { forget(d); d.to?.drop() },
   }
 }
@@ -515,15 +509,12 @@ function forget(d: Dial) {
   d.waits = 0
 }
 
-// The server that `url` names, or why it names none that can be reached.
+// The server that `url` names, or why it names none.
 function serverOf(url: string): Site | string {
-  const fault = faultOfAddress(url)
-  if fault != null { return fault }
-  const site = siteOf(url)
-  return if site is string || !site.isSecure { site } else { "`wss:` isn't there yet in native programs" }
+  return faultOfAddress(url) ?? siteOf(url)
 }
 
-// Opens a WebSocket over a connection of `std:net`.
+// Opens a WebSocket over a connection of this program's own.
 function openByNet(
   url: string,
   start: (Socket) => SocketHandlers,
@@ -562,9 +553,9 @@ function dial(d: Dial, s: Peer, raw: RawHandlers, site: Site) {
     if d.isOpen { pass(s) }
     else if d.seconds > OPENING { lose(s, "no answer in \{OPENING} seconds") }
   })
-  connectTo({ host: site.host, port: site.port }, (c) => {
+  connectTo(site, (c) => {
     d.to = c
-    c.sendTo(
+    c.send(
       "GET \{site.path} HTTP/1.1\r\nhost: \{site.name}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: \{key}\r\nsec-websocket-version: 13\r\n\r\n".bytes(),
     )
     return {
@@ -579,7 +570,11 @@ function dial(d: Dial, s: Peer, raw: RawHandlers, site: Site) {
           s.closed.reason = "the server ended before it agreed"
         }
         const f = raw.close
-        if f != null { f(why) }
+        if f != null {
+          f(
+            if why == null { null } else { { code: why.code, msg: wordsOf(why) } },
+          )
+        }
       },
     }
   })
@@ -607,7 +602,7 @@ function agreed(d: Dial, s: Peer, key: string, b: u8[]): u8[] {
   }
   d.head = []
   d.isOpen = true
-  for e in d.early { d.to?.sendTo(e) }
+  for e in d.early { d.to?.send(e) }
   d.early = []
   const f = s.handlers?.open
   if f != null { f() }
@@ -682,8 +677,10 @@ function give(s: Peer, kind: i32, content: readonly u8[]) {
     out.push(...content)
   }
   s.link.send(out)
-  // A connection whose other side has finished takes nothing more, and doesn't say so.
-  if waiting == 0 || s.link.unsent() > waiting { s.given += out.length }
+  // In the bytes of the connection, as TLS adds some. While bytes wait nothing leaves at once, and one whose other side has finished
+  // takes nothing more.
+  const now = s.link.unsent()
+  s.given += if waiting > 0 { now - waiting } else if now > out.length { now } else { out.length }
 }
 
 // Ends the connection at once.

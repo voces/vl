@@ -36,7 +36,7 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
 - **Waiting.** OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
-  `std:net`, so C never waits and many connections go at once.
+  `std:net`, so C never waits and many connections go at once. `connect` of `std:websocket` is over it too.
 - **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through
   `std/message.vl`, so both refuse a body that could be read in two ways.
 - A program that doesn't use this has none of its code.
@@ -47,6 +47,7 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 foreign and for another name, answers that break the rules, limits and cancelling; the cases that Node can do too must give the same
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
 one where the loader has no C library, and where the loader is asked only to report.
+`tests/vl-seed/net/wss.vl` opens WebSockets through the same server, natively alone.
 
 ## Gaps
 

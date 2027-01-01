@@ -278,7 +278,7 @@ Some std modules need something from the host, such as files.
 | `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
 | `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:wasm` |
 | the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
-| a program from `vl build --target=linux-x64` | every one but `std:wasm`; `fetch` of `std:http` needs the system's OpenSSL for `https:` |
+| a program from `vl build --target=linux-x64` | every one but `std:wasm`; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and `connect` of `std:websocket` for `wss:` |
 
 Every other std module works on any host.
 
