@@ -72,7 +72,7 @@ export type LoopSite = {
   // What the statements before a loop of a unit write, by node: a function of many loops asks it at each. `loopsIn`
   // is done with a statement before a later one asks.
   lsWrites: Map<i32, Map<i32, boolean>>,
-  // The locals that each written-out turn has its own of (`ownIn`).
+  // The locals that each written-out turn has its own of (`ownOf`).
   lsOwn: Map<i32, boolean>,
 }
 
@@ -485,13 +485,15 @@ export function labelsPast(f: IrFn, from: i32): Labels {
     next = next + 1
     return next - 1
   }
-  return { lbNew: mint, lbWrites: Map() }
+  return { lbNew: mint, lbWrites: Map(), lbOwn: null }
 }
 
-// `lbNew` gives a new label at each call; `lbWrites` is `LoopSite.lsWrites`.
+// `lbNew` gives a new label at each call; `lbWrites` is `LoopSite.lsWrites`, and `lbOwn` what `ownOf` says once a loop
+// has asked.
 export type Labels = {
   lbNew: () => i32,
   lbWrites: Map<i32, Map<i32, boolean>>,
+  lbOwn: Map<i32, boolean> | null,
 }
 
 // Where a loop is written that has no syntax nodes.
@@ -514,34 +516,23 @@ export function unitSite(
   }
 }
 
-// The locals that a turn of loop body `body` sets, in one place, before it reads them, where its turns may be written out:
-// those of a slice, and those of a record. Each copy needs its own, since what is read without an object is a local set in
-// one place (`irStrViewSplit`, `native/melt.vl`), and the fields that one copy reads are that copy's alone
-// (`flatMarkReads`). The loop still stands in its function.
-function ownIn(f: IrFn, body: i32[]): Map<i32, boolean> {
+// The locals of `f` set in one place, before any read: those of a slice, and those of a record. Each copy of a loop's
+// body that sets one needs its own, since what is read without an object is a local set in one place (`irStrViewSplit`,
+// `native/melt.vl`), and the fields that one copy reads are that copy's alone (`flatMarkReads`). One answer does for all
+// loops: a copy's own local is one more (`RunCopy.cpOwn`), and the rolled loop keeps the first.
+function ownOf(f: IrFn): Map<i32, boolean> {
   const out: Map<i32, boolean> = Map()
-  const sets: i32[] = []
-  const bodies: i32[][] = [body]
-  while bodies.length > 0 {
-    for id in bodies.pop() ?? [] {
-      irPushBodies(f, id, bodies, [])
-      const n = f.irNodes[id]
-      if n is SAssign
-        && (repPrim(f.irVars[n.asDst].vRep) == "str"
-          || repNodeAt(f.reps, f.irVars[n.asDst].vRep) is RRecord) {
-        sets.push(id)
-      }
-    }
-  }
-  if sets.length == 0 { return out }
   const d = irDuOf(f)
-  for id in sets {
-    const n = f.irNodes[id]
-    if !(n is SAssign) || !irDuSetFirst(f, d, n.asDst) { continue }
-    const isText = repPrim(f.irVars[n.asDst].vRep) == "str"
-    if if isText { irSliceDef(f, d, n.asDst) == id } else { irDuDefs(d, n.asDst).length == 1 } {
-      out[n.asDst] = true
+  for x, v in f.irVars {
+    const isText = repPrim(x.vRep) == "str"
+    if x.vKind != "local"
+      || !isText && !(repNodeAt(f.reps, x.vRep) is RRecord) {
+      continue
     }
+    if if isText { irSliceDef(f, d, v) < 0 } else { irDuDefs(d, v).length != 1 } {
+      continue
+    }
+    if irDuSetFirst(f, d, v) { out[v] = true }
   }
   return out
 }
@@ -565,7 +556,9 @@ function loopsIn(gen: Module, f: IrFn, b: i32[], noValue: i32, label: Labels) {
       false,
     )
     if cost >= 0 && cost <= UNROLL_MAX_NODES {
-      site.lsOwn = ownIn(f, lp.lpBody)
+      const own = label.lbOwn ?? ownOf(f)
+      label.lbOwn = own
+      site.lsOwn = own
     }
     while b.length > at { b.pop() }
     lengthBefore(site, b, id, lp.lpBody)

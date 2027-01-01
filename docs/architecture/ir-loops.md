@@ -47,7 +47,8 @@ is per-trip overhead that V8 keeps, and four copies get most of eight's gain at 
 expression and not a chained increment, so `local-cse` can merge reads of one element.
 
 Here and in a loop written out, each copy has its own variable for a slice or a record that the body sets once before it
-reads it (`compiler/ir_loops.vl:ownIn`). Why: what is read without an object is a variable set in one place, and with one
+reads it (`compiler/ir_loops.vl:ownOf`, which one look at
+the function answers for all its loops). Why: what is read without an object is a variable set in one place, and with one
 variable for all copies each turn would make the record of a flat list again.
 
 **Rolled.** Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`). Why: the bottom-tested form

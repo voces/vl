@@ -17,7 +17,9 @@ to fewer bits than it has. A register or a slot read after it lost its value, an
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
 into an object. A new object lost because only an old one refers to it: a write of a reference that
 neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
-holds only an object whose every use it knows and that is made above each. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
+holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
+for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
+`arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
 empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
@@ -91,7 +93,8 @@ a place that has two is not made (`Asm.torn`).
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
   array is all zeros. Reads and writes of one array and index variable that follow each other use one address, in rax and
   rcx, with the constant in the instruction: `compiler/native/arrays.vl:isNear` looks through the steps written since, and a
-  call, a jump, a label or a write to either register or variable ends it. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
+  call, a jump, a label or a write to either register or variable ends it. The checker doesn't know which
+  element an address is of: `isNear` alone answers for that. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
   among, asks itself. A sum of lengths too large for an `i32` wraps: to less than 0, and the new array ends the program as
   one without room, or to more, and the copy into it stops. No array
   reaches 4 GB, or 2^31 elements, so what is written one by one never passes a length that wrapped. The new array and the copy are routines of
