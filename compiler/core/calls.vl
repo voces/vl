@@ -207,12 +207,12 @@ import { givesAlone } from "./listed_bounds"
 import { grows } from "./growth"
 import {
   hasMethod,
-  isMany,
   isStr,
   literalText,
   method,
   ofCodePoint,
   ofCodePoints,
+  refuseTextless,
 } from "./strings"
 import {
   BOOL,
@@ -3020,15 +3020,18 @@ function print(w: Walk, n: Call, node: i32): Value {
     return noValue()
   }
   if !isGone(v.ty) { readAsText(w, v.ty, n.callArgs[0], had) }
-  if !isGone(v.ty) && membersOf(w.ts, v.ty).some((m) => isMany(w, m)) {
-    fault(w, n.callArgs[0], { q: "print", on: v.ty })
-    return noValue()
-  }
-  return printed(w, asPlain(w, v), node, n.callArgs[0])
+  return printed(w, asPlain(w, v), node, n.callArgs[0], null)
 }
 
-// Prints `v`, the value of `arg`, for the `print` at `node`.
-function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
+// Prints `v`, the value of `arg`, for the `print` at `node`. `textless` is given for a member of a union, and takes one that
+// has no text.
+function printed(
+  w: Walk,
+  v: Value,
+  node: i32,
+  arg: i32,
+  textless: i32[] | null,
+): Value {
   const t = rootOf(w.ts, v.ty)
   if isGone(t) { return goneBy([t]) }
   if t == NOTHING {
@@ -3038,33 +3041,35 @@ function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
   }
   const ms = shapeMembers(w.ts, t)
   if isNew(w.ts, v.ty) && ms.length > 1 {
-    return printed(w, plain(t, operand(w, v, arg)), node, arg)
+    return printed(w, plain(t, operand(w, v, arg)), node, arg, textless)
   }
   const alike = alikeBase(w.ts, t)
   if alike >= 0 {
-    return printed(w, plain(alike, operand(w, v, arg)), node, arg)
+    return printed(w, plain(alike, operand(w, v, arg)), node, arg, textless)
   }
   if t == NULL {
     const o = operand(w, v, arg)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
-    return printed(w, literalText("\"null\""), node, arg)
+    return printed(w, literalText("\"null\""), node, arg, textless)
   }
   if mayBeNull(w.ts, v.ty) || isBox(w.ts, v.ty) {
+    const lacks = textless ?? []
     eachWay(
       w,
       plain(v.ty, operand(w, v, arg)),
       VOID,
-      (x) => printed(w, asPlain(w, x), node, arg).op,
+      (x) => printed(w, asPlain(w, x), node, arg, lacks).op,
     )
+    if textless == null { refuseTextless(w, "print member", v.ty, lacks, arg) }
     return plain(VOID, ovOf(-1))
   }
   const o = operand(w, v, arg)
   const base = literalBase(w.ts, t)
   if base == U32 {
-    return printed(w, plain(I64, convert(w, o, U32, I64)), node, arg)
+    return printed(w, plain(I64, convert(w, o, U32, I64)), node, arg, textless)
   }
   if base == U64 {
-    return printed(w, wholeText(w, plain(U64, o), arg), node, arg)
+    return printed(w, wholeText(w, plain(U64, o), arg), node, arg, textless)
   }
   const host = match base {
     BOOL => "__print_bool__"
@@ -3075,7 +3080,11 @@ function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
     _ => ""
   }
   if base != STR && host == "" {
-    fault(w, arg, { q: "print", on: v.ty })
+    if textless == null {
+      fault(w, arg, { q: "print", on: v.ty })
+    } else {
+      textless.push(v.ty)
+    }
     return noValue()
   }
   if host != "" && servedHere(w, host, [base], VOID, [o], node) != null {
