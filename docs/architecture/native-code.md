@@ -6,7 +6,7 @@
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
 its processor's `compiler/native/x64.vl` or `arm64.vl` alone makes the instructions, each operand exactly. Whenever a collection of new objects starts, every place in an old object
-or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
+or a constant that refers to a new one has its mark. While old objects are marked, no reference in an old object or a constant is overwritten before the object it leads to has its bit or is on the list of those to read. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
 whatever way the code came there. Every timer and socket has one owner, given when it is made.
 
@@ -16,7 +16,7 @@ An operand written as a different one: a register numbered past its kind, `ah` f
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
 into an object. A new object lost because only an old one refers to it: a write of a reference that
-neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
+neither makes marks nor says that the object is new is a mistake (`putPart`). An old object lost because the last reference to it was overwritten unread: every such write goes through `putRef` or `severalOf`. A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
 for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
 `arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
@@ -182,17 +182,17 @@ made, or that a call of one of those made, is still open.
   eighth empty beside them goes on another. Objects that become old fill the holes of such blocks from 128 bytes on, then the
   first hole on the list that has the room, then fresh blocks. Arrays without references and what is larger than 8 KiB take
   only the last two. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
-- **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that a
-  pause is as long as 512 KiB of new objects take to copy and one step to do. `vl build` doesn't set it. The steps clear the
-  live bits, mark, and then free. One is due for each 16 KiB that became old, and `ROOM` does it when the program has made as
-  much new memory. A large array does all of its own but eight at once. An object is kept by these rules:
+- **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that most
+  pauses are as long as 512 KiB of new objects take to copy and one step to do. `vl build` doesn't set it. The steps clear the
+  live bits, mark, and then free. One is due for each 16 KiB that became old, and an object for which `ROOM` finds room does as many of them as it is
+  large by the same measure, one at least. A large array counts as old at once: it does its own too, but for eight that may wait. An object is kept by these rules:
   1. Marking begins right behind a collection of new objects, so there are none (`ROOTS`), with the frames and variables.
   2. While it lasts, a write to an old object or a constant first puts what stood there on the list of objects to read
      (`arrays.vl:writeShade`), whatever it writes, null too; a copy or a fill does so for all it overwrites.
-  3. What becomes old while others are marked or freed gets its live bits at once (`COPY`, `NEW_BLOCK`, `ROOM`), and so
-     does the room that is left of the block being filled.
-  4. Holes come from blocks looked through since the last marking. Only the list of those of 8 KiB and more, which says where they
-     are without live bits, lasts until the next freeing begins.
+  3. What becomes old while others are marked or freed gets its live bits at once (`COPY`, `NEW_BLOCK`, `ROOM`), as
+     does the room left of the block being filled, or it goes to a hole of a block that was already looked through.
+  4. Holes come from blocks looked through since the last marking. Only the lists of those of 8 KiB and more, one for each size, which say where they
+     are without live bits, last until the next freeing begins.
   5. The next marking begins when all is freed, and first clears the bits of every block and large object.
   6. A mark for a place that refers to a new object is used up before an object can be freed, since the collection that
      marking begins behind reads them all, and the program writes only to what is reachable then.
@@ -201,7 +201,7 @@ made, or that a call of one of those made, is still open.
   a variable or a constant was cut before it was read, and the first cut put the rest of that way on the list.
 - **The heap's end.** A collection can't stop halfway, so before the program goes on, as many blocks must be free as all that
   the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, the area shrinks to its smallest, then old objects are
-  marked, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
+  marked, in steps a second time if the first began before they died, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
   all of the heap can be alive if it is full of small objects. Since old objects stay, one that lives in each block leaves no
   place for a large array and none that `FITS` counts, which ends a program of which little is alive. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
 - **Roots.** The collector finds a frame's list by its return address, the frames by `FRAME`, and the variables by what the code reads or writes
@@ -338,13 +338,13 @@ refuses a function with more than six parameters of 16 bytes, a record of more t
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
-reason of output that can't be written is the system's number. A trap's
-report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement
+reason of output that can't be written is the system's number. A trap's report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement
 around it, and a function that only hands another on has no frame here. Nothing checks that a pass moves its spans; where
 one doesn't, a trap names the statement around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. A debugger shows no values of variables. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
-recursion the outermost ones have too few samples under `incl%`. Memory that a collection
+recursion the outermost ones have too few samples under `incl%`. With `Shape.short` a pause is longer where the stack is deep (9 ms at 100,000 calls), where a large array is made
+(8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four and a half times what is alive, since room is looked for in 64 holes of a size. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).

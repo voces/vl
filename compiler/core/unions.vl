@@ -3,6 +3,7 @@
 // another, `restored` writes what that takes.
 
 import { every, find, includes, some } from "std:array"
+import { eachProved } from "./overlaps"
 import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
@@ -28,6 +29,7 @@ import {
   Place,
   hasNoParts,
   holdsFunc,
+  holdsName,
   isAny,
   isKnown,
   isOtherNumber,
@@ -138,6 +140,7 @@ import {
   isFunction,
   isGone,
   isNum,
+  isOfSeveral,
   isTemp,
   lasting,
   mayBeNull,
@@ -702,15 +705,16 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
 }
 
-// The type that a new variable, list or map takes from `v`.
-export function takenType(v: Value): i32 {
-  return if v.named >= 0 { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
+// The type that a new variable, list or map takes from `v`. What a test took at the base of a nominal type over one type goes
+// there as the base.
+export function takenType(ts: Types, v: Value): i32 {
+  return if isOfSeveral(ts, v) { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
 }
 
 // Gives `v`, which a new variable, list or record takes its type from, the type that it is typed as there
 // (`Value.typed`), and says whether it had one. `node` is asked for a `new` type beside its base, unless it is -1.
 export function asTyped(w: Walk, v: Value, node: i32): boolean {
-  if v.named < 0 { return ofLiteral(w, v, node) }
+  if !isOfSeveral(w.ts, v) { return ofLiteral(w, v, node) }
   const own = asNamed(w, v)
   v.ty = own.ty
   v.op = own.op
@@ -1373,7 +1377,15 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 // holds a member by its own type may write what that one can't have, or a member that has every field of it
 // does not go where it is asked for (N1.2).
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
-  return if isShown(w.ts, v.ty) { viewed(w, v, node) } else { v }
+  if !isShown(w.ts, v.ty) { return v }
+  const all = if w.ts.brands.length == 0 { [] } else { eachProved(w.ts, v.ty) }
+  if all.length < 2 || !all.some((x) => holdsName(w.ts, x.ty)) {
+    return viewed(w, v, node)
+  }
+  const shown = plain(v.ty, lasting(w, v.op))
+  const out = viewed(w, shown, node)
+  if out.ty != v.ty { out.shown = shown }
+  return out
 }
 
 // Whether a value of type `t` is read as what its tests showed.
