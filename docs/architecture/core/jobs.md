@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-jobs`
 
-**Status:** partial. Tests alone reach it: no program can ask for it, and no build runs it.
+**Status:** partial. `std:thread` asks for it, and runs all jobs on the thread of the caller.
 
 A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
 may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
@@ -68,11 +68,30 @@ make it. Where the type of the parameter says which lambda it is, calls of that 
 is right as long as the job doesn't make it itself. A function with a name is refused there, since the job could call it by
 its name.
 
+**The calls that ask.** `std:thread` asks with `__job__(f)`, for a function that the asking function calls itself. The walk leaves a stand-in
+variable for the answer (`code.vl:JOB_FACT`), since what `f` runs is known only when the whole program is walked. Then
+`job_calls.vl:jobFaults` finds the calls outside std that lead there, and from each the function that it hands on: by the
+name that the asking function is compiled for, or by what the call notes at its argument. A function known only by its type is
+refused. Each fault is told at the program's own call.
+
+**Copies that nobody sees.** The same place answers two questions about a job, for all calls that share one compiled function:
+
+- `__job__`: could it tell its input from a copy (`readsAlike`)? It could by `==` on records, since one may have more fields than its type and its copy
+  has not; by an object as a key; by a union of which one object may be two members; and by `===` where the job also reads a
+  constant with records, or the input can have one object at two types, which `clone` copies once for each.
+- `__job_keeps__`: may its result hold an object that it didn't make in that call (`givesNew`, over
+  `effects.vl:givesOwn`), or a record with more fields than its type names?
+
+The answer takes the place of the question: `answer` keeps the arm of the `if` that runs and drops the rest from the code. That happens
+before a build looks at it, because how a list is stored rests on all code that is reached, also on an arm that
+never runs. Each arm that copies is a function of its own, so that one that nobody needs isn't reached at all.
+
 ## Interface
 
 | Question | Answered by | Asked by |
 |---|---|---|
-| why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | tests |
+| why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | `job_calls.vl`, tests |
+| which calls ask for a job, and does each need copies | `compiler/core/job_calls.vl:jobFaults` | `program.vl` |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
 | what does it change, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
@@ -87,16 +106,19 @@ its name.
 
 `tests/vl/core/linked/jobs.vl` has each forbidden act by six ways: at once, through a function, a closure, a method, a
 generic function and a list of functions that the job makes. It has the honest jobs beside them, and twenty loops of `bench/`
-and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). `tests/vl/support/job_programs.vl` makes random
+and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). The cases `tests/cases/std/thread-*.vl` run programs that
+would print something else if an input or a result were shared. `tests/vl/support/job_programs.vl` makes random
 jobs and plants one act at a random place in what they run; the check has to find it, and to pass the program without it.
 
 ## Gaps
 
-- Only tests can ask. `tests/vl/support/jobs.vl` shows how: it needs the run and the instance.
+- A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
+  wrapper is at fault.
+- `__job__` stands in the condition of an `if` without an `else`, at the top of a function that asks only one question.
 - A function that a job returns is refused, and so is one that holds variables of the function that made it. To judge one, its
   variables would have to count as the job's own, and what the maker kept of them would have to be known.
-- The input counts as a copy. `p === ORIGIN`, for a parameter and a constant, is false for a copy and may be true for a job
-  that ran in place. Who runs jobs in place has to settle that; nothing is said of it here.
+- The input counts as a copy in `findingsOf`: `p === ORIGIN`, for a parameter and a constant, is false for a copy. Who runs
+  jobs in place asks `readsAlike`, as `std:thread` does.
 - The elements of a list are one to `effects.vl`. A job that puts a part of its input into a list and then writes another
   element through the list is refused.
 - The fields of a parameter are told apart one level deep. A helper that counts in `m.s.at` while `m.s.o` is the input is

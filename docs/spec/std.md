@@ -341,6 +341,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:test` | writing tests in VL, run by `vl test` |
+| `std:thread` | loops whose calls may run on several threads at once ([STD3.15](#std3-15) to [STD3.15b](#std3-15b)) |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later ([STD3.11](#std3-11)) |
 | `std:utf16` | strings as UTF-16 code units, and back |
@@ -1734,3 +1735,100 @@ print(next.tags === state.tags) // prints true
 - A record that `x` holds in two places changes only in the place that the changes name.
 
 > Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.
+
+### <a id="std3-15"></a>**STD3.15** A loop over several threads
+
+`parallel(n, input, job)` from `std:thread` gives the list of `job(input, i)` for each `i` from 0 until `n`, in that order.
+Several threads may share the calls, and the program can't tell how many did:
+
+```vl
+import { parallel } from "std:thread"
+
+type Unit = { x: f64, y: f64 }
+type World = { units: readonly Unit[], reach: f64 }
+
+function nearby(w: World, i: i32): i32 {
+  const me = w.units[i]
+  let n = 0
+  for u in w.units {
+    if (u.x - me.x).abs() + (u.y - me.y).abs() <= w.reach { n += 1 }
+  }
+  return n
+}
+const units: Unit[] = [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 9, y: 9 }]
+const counts = parallel(units.length, { units, reach: 3 }, nearby)
+print("\{counts[0]} \{counts[1]} \{counts[2]}") // prints 2 2 1
+```
+
+- `job` is a function that only calculates ([STD3.15a](#std3-15a)).
+- The jobs read a copy of `input` as `clone` makes it ([STD3.14](#std3-14)), from the time of the call. So `===` in a job never
+  finds a value of the program outside the job, and a record has only the fields that its type names.
+- Each result is a copy too, made on its own. Two results share no record, list, map or set, also where both jobs gave the same part of
+  the input. What one result holds in two places is one value in it ([STD3.14a](#std3-14a)).
+- `parallel` returns when all results are there. No other code of the program runs in the meantime.
+- If a job stops the program, the program stops as if the call were a loop: on the first such `i`, with the same message.
+- With an `n` of 0 or less, `job` isn't called.
+
+> Why: The result of a loop may not depend on the computer that it runs on, so nothing that a thread could show is left to
+> see. A copy that no job could tell from the original is never made, so a loop of numbers costs as much as one written by hand.
+
+> Status: partial: all calls run on the thread of the caller.
+
+### <a id="std3-15a"></a>**STD3.15a** What a job may do
+
+The result of a job rests on its input and its number alone. So neither it nor a function that it calls may:
+
+- write to the input, or to a variable outside the job;
+- read a variable that can change, or a `const` with a list, map, set or record that other code could write to;
+- print, read a clock or a file, or call the host in any other way;
+- take or give a function, or use a variable of the function around it.
+
+Everything that it makes itself it may change. The call is an error for any other function, and says what it does:
+
+```vl
+import { parallel } from "std:thread"
+
+let bonus = 0
+bonus += 1
+function score(points: readonly i32[], i: i32): i32 { return points[i] + bonus }
+print(parallel(2, [3, 4], score)[0]) // error: `score` can't be a job: it reads `bonus`, which can change
+```
+
+Pass what the job needs in `input` instead. The call has to name the function or hold a lambda. A parameter or a field of a function type is
+refused, since it may be any function:
+
+```vl
+import { parallel } from "std:thread"
+
+function total(job: (i32, i32) => i32): i32 {
+  let sum = 0
+  for x in parallel(3, 1, job) { sum += x } // error: a job has to be a function that the call names
+  return sum
+}
+print(total((q, i) => q + i))
+```
+
+A generic function is asked about at the types of each call, and so is one whose parameter for the job has no type.
+
+> Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.
+
+### <a id="std3-15b"></a>**STD3.15b** Writing results to the items of a list
+
+`list.parallelInto(input, job)` from `std:thread` writes the result of `job(input, i)` to item `i` of `list`, for each item:
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { name: string, x: f64, vx: f64 }
+const units: Unit[] = [{ name: "a", x: 1, vx: 2 }, { name: "b", x: 5, vx: -1 }]
+units.parallelInto({ units, dt: 0.5 }, (w, i) => {
+  const u = w.units[i]
+  return { x: u.x + u.vx * w.dt }
+})
+print("\{units[0].name} \{units[0].x} \{units[1].x}") // prints a 2 4.5
+```
+
+- A result that is a record sets the fields that the job's result type names, and the item keeps the others. A field that the item's type lacks or has as
+  `readonly` is an error. Any other result takes the item's place in the list.
+- Nothing is written until all results are there. So `input` may hold the list, and each job sees every item as it was.
+- The writes go in the order of the list. A record that is in the list twice keeps the later result.

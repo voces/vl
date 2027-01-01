@@ -20,10 +20,10 @@ import {
   irRhsOf,
 } from "../ir"
 import { Fault, faultAt } from "./asked"
-import { Callee, Code, Global, JOB_FACT } from "./code"
+import { Callee, Code, Global, JOB_FACT, isFunctionObject } from "./code"
 import { Effects, ensure, givesOwn, newEffects } from "./effects"
 import { knownAs, ownOf } from "./fits"
-import { isPlain } from "./job_constants"
+import { isPlain, isSilent } from "./job_constants"
 import { findingsOf, jobWords, newJobs } from "./jobs"
 import { reachedBy } from "./job_reach"
 import { mayBeOne } from "./overlaps"
@@ -38,7 +38,9 @@ import { Run, bare } from "./values"
 const THREAD = "std:thread"
 
 // Whether a program may ask for a job.
-export function asksForJobs(run: Run): boolean { return run.modules.has(THREAD) }
+export function asksForJobs(run: Run): boolean {
+  return run.modules.has(THREAD)
+}
 
 // The faults of the calls among `seen`. Where there are none, the functions that ask have their answers.
 export function jobFaults(run: Run, seen: Instance[]): Fault[] {
@@ -64,7 +66,9 @@ export function jobFaults(run: Run, seen: Instance[]): Fault[] {
       const found = if job == null { [] } else { findingsOf(j, job, []) }
       const words = if job == null { NOT_NAMED } else if found.length > 0 { jobWords(job, found[0]) } else { "" }
       if job == null || words != "" {
-        if !told.has(a.node) { out.push(faultAt(a.node, { q: "job", name: words })) }
+        if !told.has(a.node) {
+          out.push(faultAt(a.node, { q: "job", name: words }))
+        }
         told.add(a.node)
       } else if !(if isOnInput { readsAlike(run, by, job) } else { givesNew(run, fx, job) }) {
         isSame = false
@@ -90,7 +94,9 @@ function givesNew(run: Run, fx: Effects, job: Instance): boolean {
     const isWider = code.stmts.some((s) => {
       if !(s is SLet && s.lRhs is RMakeRec) { return false }
       const has = typeAt(ts, structure(ts, rootOf(ts, code.vars[s.lDst].ty))).names
-      return given.some((g) => g.length < has.length && g.every((n) => has.includes(n)))
+      return given.some(
+        (g) => g.length < has.length && g.every((n) => has.includes(n)),
+      )
     })
     close(ts, code, said)
     return !isWider
@@ -149,9 +155,15 @@ function keepOnly(c: Code) {
     left.add(id)
     const n = c.stmts[id]
     match n {
-      SIf => { todo.push(...n.siThen, ...n.siElse) }
-      SBlock => { todo.push(...n.bkBody) }
-      SLoop => { todo.push(...n.lpBody) }
+      SIf => {
+        todo.push(...n.siThen, ...n.siElse)
+      }
+      SBlock => {
+        todo.push(...n.bkBody)
+      }
+      SLoop => {
+        todo.push(...n.lpBody)
+      }
       _ => {}
     }
   }
@@ -196,7 +208,11 @@ function askedAt(seen: Instance[], to: Instance): Asking[] {
     for of in seen {
       for c in of.calls {
         if c.key != i.key { continue }
-        if isStd(of.home) { todo.push(of) } else { out.push({ node: c.node, of }) }
+        if isStd(of.home) {
+          todo.push(of)
+        } else {
+          out.push({ node: c.node, of })
+        }
       }
     }
   }
@@ -240,9 +256,9 @@ function handedAt(run: Run, a: Asking): Instance | null {
   return null
 }
 
-// Whether `job`, called by `by`, gives the same with its input in place as with a copy. A copy has other objects than the original, and only
-// the fields that its type names. That shows by `===`, by a key that is an object, by the `==` of records, and in a union
-// of which one object may be two members.
+// Whether `job`, called by `by`, gives the same with its input in place as with a copy. A copy has other objects than the
+// original, one for each type that it stands there at, and only the fields that its type names. That shows by `===`, by a
+// key that is an object, by the `==` of records, and in a union of which one object may be two members.
 function readsAlike(run: Run, by: Instance, job: Instance): boolean {
   const ts = run.ts
   const told: Map<i32, boolean> = Map()
@@ -254,24 +270,67 @@ function readsAlike(run: Run, by: Instance, job: Instance): boolean {
     return now
   }
   if by.params.some(shows) || shows(by.result) { return false }
+  let isCompared = false
+  let isBeside = false
   for k in reachedBy(run, job, []).order {
     const code = run.all.list[k].code
     const said = open(ts, code)
-    const isSeen = code.vars.some((v) => shows(v.ty))
-      || code.stmts.some((n) => {
+    let isSeen = code.vars.some((v) => shows(v.ty))
+    for n in code.stmts {
       const h = irRhsOf(n)
-      return h != null && comparesObjects(ts, code, h)
-    })
+      const how = if h == null { "" } else { comparedBy(ts, code, h) }
+      if how == "==" { isSeen = true }
+      if how == "===" { isCompared = true }
+    }
+    if holdRecords(ts, code.globals) { isBeside = true }
     close(ts, code, said)
     if isSeen { return false }
   }
-  return true
+  // Two objects of the input are one in a copy as they are here, but for one that two types have.
+  return !isCompared || !isBeside && !by.params.some((t) => hasTwoTypes(ts, t))
 }
 
-function comparesObjects(ts: Types, code: Code, h: Rhs): boolean {
-  if h is RRawOp { return h.rwOp == "ref.eq" }
-  if !(h is RValEq) { return false }
-  return [h.veL, h.veR].some((o) => o is OVar && holdsRecord(ts, code.vars[o.ov].ty))
+// What the operation `h` finds of objects: "===" whether two are one, "==" what two records hold, or "".
+function comparedBy(ts: Types, code: Code, h: Rhs): string {
+  if h is RRawOp { return if h.rwOp == "ref.eq" { "===" } else { "" } }
+  if !(h is RValEq) { return "" }
+  const isOn = [h.veL, h.veR].some(
+    (o) => o is OVar && holdsRecord(ts, code.vars[o.ov].ty),
+  )
+  return if isOn { "==" } else { "" }
+}
+
+// Whether what `globals` name holds records, which are those of no input.
+function holdRecords(ts: Types, globals: readonly Global[]): boolean {
+  return globals.some((g) => {
+    return !isFunctionObject(ts, g)
+      && !isSilent(g.key)
+      && !g.key.startsWith(JOB_FACT)
+      && holdsRecord(ts, g.ty)
+  })
+}
+
+// Whether one object in a value of type `t` may stand there at two types, for each of which its copy is another.
+function hasTwoTypes(ts: Types, t: i32): boolean {
+  const all: i32[] = []
+  objectsIn(ts, t, Set(), all)
+  return all.some(
+    (a, i) => all.slice(i + 1).some((b) => mayBeOne(ts, a, b, Map())),
+  )
+}
+
+// Adds the type of each object that a value of type `t` can be, or hold.
+function objectsIn(ts: Types, t: i32, met: Set<i32>, out: i32[]) {
+  const s = shapeOf(ts, knownAs(ts, t))
+  if met.has(s) { return }
+  met.add(s)
+  for m in shapeMembers(ts, s) {
+    const own = rootOf(ts, m)
+    if typeAt(ts, structure(ts, own)).kids.length > 0 && !out.includes(own) {
+      out.push(own)
+    }
+    for k in partsOf(ts, m) { objectsIn(ts, k, met, out) }
+  }
 }
 
 // Whether a value of type `t` can be, or hold, a record.
@@ -304,6 +363,7 @@ function tellsCopy(ts: Types, t: i32, met: Set<i32>): boolean {
   return all.some((m) => {
     const n = typeAt(ts, structure(ts, rootOf(ts, m)))
     const isKeyed = n.form == "map" || n.form == "set"
-    return isKeyed && !isPlain(ts, n.kids[0]) || partsOf(ts, m).some((k) => tellsCopy(ts, k, met))
+    return isKeyed && !isPlain(ts, n.kids[0])
+      || partsOf(ts, m).some((k) => tellsCopy(ts, k, met))
   })
 }

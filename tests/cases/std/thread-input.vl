@@ -1,0 +1,67 @@
+import { parallel, parallelInto } from "std:thread"
+
+// Every job sees the input as it was at the call, and can't tell whether it has a copy. The results are written once all are
+// there, in the order of the list
+// @run
+// @log 2 3 1
+// @log 20 1
+// @log 7 7
+// @log true false
+// @log false 1
+// @log false 1
+// @log false true
+// @log 0
+// @log 1 1
+type N = { n: i32, next: N | null }
+const ring: N[] = [
+  { n: 1, next: null },
+  { n: 2, next: null },
+  { n: 3, next: null },
+]
+for x, i in ring { x.next = ring[(i + 1) % 3] }
+// The items are reached through the input, each through the one before it.
+ring.parallelInto(ring[0], (q, i) => {
+  let at = q
+  for _k in 0 until i + 1 { at = at.next ?? at }
+  return { n: at.n }
+})
+print("\{ring[0].n} \{ring[1].n} \{ring[2].n}")
+// An item that stands in the list twice keeps the later result.
+const a: N = { n: 1, next: null }
+const twice = [a, a]
+twice.parallelInto(twice, (q, i) => ({ n: q[i].n * (i + 1) * 10 }))
+print("\{a.n} \{parallel(1, 1, (q, _i) => q)[0]}")
+// A list of records whose job gives the input's own.
+type P = { x: i32 }
+const ps: P[] = [{ x: 3 }, { x: 7 }]
+ps.parallelInto(ps, (q, _i) => q[1])
+print("\{ps[0].x} \{ps[1].x}")
+// One record at two places stays one, and two stay two.
+print(
+  "\{parallel(1, { l: a, r: a }, (q, _i) => q.l === q.r)[0]} \{parallel(1, ps, (q, _i) => q[0] === q[1])[0]}",
+)
+// A copy has the fields that the input's type names, and nothing tells it from the input.
+type Q = { x: i32, y: i32 }
+const wide: Q = { x: 1, y: 2 }
+const pair: { l: P, r: Q } = { l: wide, r: wide }
+print(
+  "\{parallel(1, pair, (q, _i) => q.l === q.r)[0]} \{parallel(1, pair, (q, _i) => q.l.x)[0]}",
+)
+const narrow: { l: P, r: P } = { l: wide, r: { x: 1 } }
+function isSame<T>(q: { l: T, r: T }, _i: i32): boolean { return q.l == q.r }
+print(
+  "\{narrow.l == narrow.r} \{if parallel(1, narrow, isSame)[0] { 1 } else { 0 }}",
+)
+// The same through a function that the job calls.
+function helper(l: P, r: P): boolean { return l === r }
+print(
+  "\{parallel(1, narrow, (q, _i) => helper(q.l, q.r))[0]} \{parallel(1, { l: a, r: a }, (q, _i) => q.l === q.r)[0]}",
+)
+const either: { a: i32 } | { b: i32 } = { a: 1, b: 2 }
+print(parallel(1, either, (q, _i) => if q is { b: i32 } { 1 } else { 0 })[0])
+const tags: { k: "a" | "b" }[] = [{ k: "a" }, { k: "b" }]
+const m = Map<string, i32>()
+m["a"] = 1
+print(
+  "\{parallel(2, { tags, m }, (q, i) => q.m[q.tags[i].k] ?? 0)[0]} \{parallel(1, m, (q, _i) => q.length)[0]}",
+)
