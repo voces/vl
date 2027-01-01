@@ -1,0 +1,110 @@
+// Builds the native `vl` of this tree, `build/vl-native`, where its sources changed: by the one that is there, in under
+// a minute, or else by the seed and scripts/native.vl, in about three.
+// By itself, its machine code is of the earlier one's code generator, as the wasm compiler's is of the seed's; what it
+// builds is of this tree's. `--fresh` takes the seed.
+// Kind: seed
+// Siblings: scripts/refresh-compiler.sh makes the wasm compiler of the same sources; scripts/native.vl makes a native
+// program of any file, and grades them
+//
+//     vl run --compiler build/vl-compiler.wasm scripts/build-native.vl [-- --fresh]
+//
+//   --fresh   by the seed in any case
+//
+// `VL_NATIVE=build/vl-native bash scripts/vl-test.sh` runs the tests with it.
+
+import { encodeHex } from "std:bytes"
+import { programArgs } from "std:args"
+import {
+  readFile,
+  readTextFile,
+  removeFile,
+  rename,
+  writeTextFile,
+} from "std:fs"
+import { Sha256, digest, sha256, update } from "std:hash"
+import {
+  EnvOverride,
+  IoError,
+  ProcessOutput,
+  exit,
+  runProgram,
+} from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { die, envOr, exists, hasFlag, vlFilesIn } from "./lib/common"
+
+const OUT = "build/vl-native"
+const MAIN = "tools/vl/native.vl"
+const host = envOr("VL_BIN", "scripts/vl-host/target/release/vl")
+const seed = envOr("VL_COMPILER_WASM", "build/vl-compiler.wasm")
+const std: EnvOverride[] = [{ name: "VL_STD", value: "std" }]
+
+function ran(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgram(cmd, args, env: std)
+  if r is IoError { die("build-native: " + r.msg, 2) }
+  return r
+}
+function must(cmd: string, args: string[]) {
+  const r = ran(cmd, args)
+  if r.code != 0 {
+    die(
+      "build-native: \{cmd} \{args.join(" ")}:\n\{decodeUtf8Lossy(r.stderr)}\{decodeUtf8Lossy(r.stdout)}",
+      1,
+    )
+  }
+}
+
+// What the sources are, by name and text.
+function sources(): string {
+  const all = Sha256()
+  for dir in ["compiler", "std", "tools/vl"] {
+    const files = vlFilesIn(dir)
+    if files is IoError { die("build-native: " + files.msg, 2) }
+    for f in files {
+      const text = readFile("\{dir}/\{f}")
+      if text is IoError { die("build-native: " + text.msg, 2) }
+      all.update("\{dir}/\{f} \{text.length}\n".bytes())
+      all.update(text)
+    }
+  }
+  return all.digest().encodeHex()
+}
+
+const args = programArgs()
+if !(args is string[]) { die("build-native: " + args.msg, 2) }
+const isFresh = hasFlag(args, "--fresh")
+
+must(host, ["run", "--compiler", seed, "scripts/gen-std.vl"])
+// A build belongs to its sources where the file beside it has both digests.
+const made = sources()
+function keyOf(path: string): string {
+  const bytes = readFile(path)
+  return if bytes is IoError { "" } else { "\{made} \{sha256(bytes).encodeHex()}\n" }
+}
+if !isFresh && exists(OUT) && readTextFile(OUT + ".key") == keyOf(OUT) {
+  print("build-native: \{OUT} is of these sources")
+  exit(0)
+}
+const next = OUT + ".next"
+const byItself = !isFresh
+  && exists(OUT)
+  && ran(OUT, ["build", MAIN, "--target=linux-x64", "-o", next]).code
+  == 0
+if !byItself {
+  must(
+    host,
+    ["run", "--compiler", seed, "scripts/native.vl", "--", "build", MAIN, next],
+  )
+}
+const says = ran(next, ["run", "-e", "print(6 * 7)"])
+if decodeUtf8Lossy(says.stdout) != "42\n" {
+  die(
+    "build-native: \{next} doesn't run a program:\n\{decodeUtf8Lossy(says.stderr)}",
+    1,
+  )
+}
+removeFile(OUT + ".key")
+const bad = rename(next, OUT) ?? writeTextFile(OUT + ".key", keyOf(OUT))
+if bad != null { die("build-native: " + bad.msg, 2) }
+print(
+  "build-native: made \{OUT} by \{if byItself { "itself" } else { "the seed" }}",
+)

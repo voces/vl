@@ -140,8 +140,41 @@ it(
     expect(made == readFile(vlHost())).toEqual(true)
     runsPrograms(vl)
     keepsResults(vl)
+    failsToWrite(vl)
   },
 )
+
+// A write that stops part way, as on a full disk: a new file is gone, an old one is as it was, also where the new bytes are
+// fewer, and a link stays. Both hosts say why.
+function failsToWrite(vl: string) {
+  const dir = scratchDir("vl-native-full")
+  const long = (n: i32) => {
+    let src = ""
+    for i in 0 until n { src = src + "let a\{i} = \{i}\nprint(a\{i})\n" }
+    return src
+  }
+  writeIn(dir, "long.vl", long(900))
+  writeIn(dir, "longer.vl", long(950))
+  writeIn(dir, "small.vl", "print(1)\n")
+  const sh = [
+    "trap '' XFSZ",
+    "for p in small longer; do \"$0\" build $p.vl -o $p.wasm && cp $p.wasm $p.kept; done; ln -s away link.wasm",
+    "(ulimit -f 4; for o in new small longer link; do \"$0\" build long.vl -o $o.wasm; echo $?; done) 2>&1",
+    "for p in small longer; do cmp $p.wasm $p.kept && echo kept; done; ls",
+    "ln -s loop loop; for o in /dev/full loop small.vl/x; do \"$0\" build small.vl -o $o 2>&1; done",
+  ]
+  const says = (exe: string) => {
+    const argv = ["env", "-u", "VL_STD", "VL_NO_CACHE=1", "sh", "-c"]
+    const said = runIn(dir, [...argv, join(sh, "\n"), exe]).stdout
+    runIn(dir, ["rm", "-f", "away", "link.wasm", "loop"])
+    return decodeUtf8Lossy(said)
+  }
+  const want = says(env("VL_BIN"))
+  expect(want.includes("kept\nkept\n")).toEqual(true)
+  expect(want.includes("File too large")).toEqual(true)
+  expect(want.includes("No space left")).toEqual(true)
+  expect(says(vl)).toEqual(want)
+}
 
 // The compile cache of the driver `vl`, by its trace: a second run hits and shows the same, an edit of a module misses,
 // what can be read only once is not kept, and a kept result that is wrong is found.
