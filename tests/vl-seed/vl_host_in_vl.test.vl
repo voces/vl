@@ -15,6 +15,8 @@ import {
   trim,
 } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
+import { JsonError, parseJson } from "std:json"
+import { parseI32 } from "std:fmt"
 import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
 const SRC = "import { join } from \"std:str\"\nimport { part } from \"root:part\"\nprint(join([\"a\", part], \"-\"))\n"
@@ -474,6 +476,33 @@ function runsMany(
   expect(wrote("c/ends.vl.err")).toEqual("the program exited with code 3\n")
   expect(wrote("c/ends.vl.out")).toEqual("x\n")
   expect(wrote("c/m1.vl.out")).toEqual("1\n")
+  // Where the time of a program goes that starts another, stops and ends itself: its functions, but not the wait.
+  writeIn(
+    dir,
+    "hot.vl",
+    "import { exit, runProgram } from \"std:process\"\nrunProgram(\"sleep\", [\"0.5\"])\nfunction spin(n: i32): i32 {\n  let s = 0\n  for i in 0 until n { s = (s + i * 7) % 1000003 }\n  return s\n}\n"
+      + "let t = 0\nfor k in 0 until 200 { t = (t + spin(200000 + t % 2)) % 1000003 }\nexit(3)\n",
+  )
+  const said = answer(vl, ["run", "hot.vl", "--profile=p.json"])
+  const lines = split(said, "\n")
+  const samples = parseI32(split(lines[4], " ")[2]) ?? 0
+  if lines[0] != "3"
+    || !startsWith(lines[2], "vl: profile: compile ")
+    || !startsWith(lines[3], "vl: profile: wrote p.json (open it at ")
+    || samples < 40
+    || !includes(lines[6], "  spin@hot.vl:3") {
+    fail(said)
+  }
+  const profile = parseJson(wrote("p.json"))
+  if profile is JsonError { fail(profile.msg) }
+  // One that is over before anybody can look at it, or that begins without streams, ends with its own code too.
+  writeIn(dir, "ends.vl", "import { exit } from \"std:process\"\nexit(7)\n")
+  for k in 0 until 20 {
+    const argv = [vl, "run", "ends.vl", "--profile=p.json"]
+    const line = join(argv, " ") + (if k % 2 == 0 { "" } else { " <&- >&-" })
+    const r = runProgram("sh", ["-c", line], cwd: dir)
+    if r is IoError || r.code != 7 { fail("a profile of a short program") }
+  }
 }
 
 // What `argv` answers from the checkout's root: exit code, stdout and stderr in one
